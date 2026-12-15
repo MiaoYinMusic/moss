@@ -177,7 +177,7 @@ impl Pitch {
 
 /// As [`Position`] reads it, without what is 1 at the end.
 pub fn position(tick: Ticks, bars: &Bars) -> String {
-    let tick = tick.max(0) + TICKS_PER_SHOWN_TICK / 2;
+    let tick = tick.max(0);
     let bar = bars.at(tick);
     let beat = bar.signature.beat_length();
     let in_beat = (tick - bar.start) % beat;
@@ -203,8 +203,8 @@ pub fn length(ticks: Ticks, at: Ticks, bars: &Bars) -> String {
     let first = bars.at(at);
     let beat = first.signature.beat_length();
     let count = |n: Ticks, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
-    let last = bars.at(first.start + ticks);
-    if ticks > 0 && first.start + ticks == last.start {
+    let last = bars.at(at + ticks);
+    if ticks > 0 && at == first.start && at + ticks == last.start {
         return count(last.index - first.index, "bar");
     }
     if ticks > 0 && ticks % beat == 0 {
@@ -218,8 +218,8 @@ pub fn length(ticks: Ticks, at: Ticks, bars: &Bars) -> String {
             }
         }
     }
-    let shown = (ticks as f64 / TICKS_PER_SHOWN_TICK as f64).round() as Ticks;
-    count(shown.max(1), "tick")
+    let shown = ticks as f64 / TICKS_PER_SHOWN_TICK as f64;
+    format!("{shown} tick{}", if shown == 1. { "" } else { "s" })
 }
 
 pub fn pitch(key: u8) -> String {

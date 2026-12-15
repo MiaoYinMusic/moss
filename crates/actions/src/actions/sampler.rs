@@ -72,7 +72,7 @@ impl Act for Add {
     }
 }
 fn zone(s: &Stage, name: &str) -> Result<ZoneId, Problem> {
-    match s.find(name) {
+    match s.find(name)? {
         Some(Thing::Zone(id)) => Ok(id),
         _ => Err(Problem::new("Read zones and choose a sample such as z1.")),
     }

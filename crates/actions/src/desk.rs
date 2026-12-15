@@ -1,6 +1,8 @@
 //! Where requests come in.
 
+use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use moss_model::{EditError, HistoryEntry};
 use moss_session::Session;
@@ -8,7 +10,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::names::Names;
+use crate::names::{Names, Thing};
 use crate::stage::{Pointing, Stage};
 use crate::{Problem, actions};
 
@@ -31,6 +33,15 @@ pub struct Request {
     pub id: Option<String>,
 }
 
+impl Request {
+    pub fn parse(input: Value) -> Result<Self, Problem> {
+        actions::parse(
+            input,
+            r#"{"label":"Tempo","actions":[{"do":"set_tempo","at":"1","bpm":112}]}"#,
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
     /// "done" lists effects and omissions. Edits include a "step" for [`Desk::undo`].
@@ -41,32 +52,85 @@ pub enum Outcome {
     NotYet(String),
 }
 
+type ParameterSteps = BTreeMap<u64, (String, moss_model::SlotId)>;
+
+/// One open project. All its connections share short ids and know which
+/// steps still belong to an open connection.
+#[derive(Clone, Default)]
+pub struct SharedDesks {
+    names: Rc<RefCell<Names>>,
+    live: Rc<RefCell<BTreeSet<u64>>>,
+    parameters: Rc<RefCell<ParameterSteps>>,
+}
+
 /// The place where one agent works on one project.
 pub struct Desk {
     agent: String,
-    names: Names,
+    shared: SharedDesks,
     pub(crate) jobs: crate::jobs::Jobs,
     answered: Vec<(Request, Value, u64)>,
-    // Two clients can give the same display name. Each can undo only its own work.
+    // Released on disconnect, including jobs that finished after the last call.
     steps: BTreeSet<u64>,
-    pub(crate) parameter_steps: BTreeMap<u64, moss_model::SlotId>,
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        let mut live = self.shared.live.borrow_mut();
+        for step in &self.steps {
+            live.remove(step);
+        }
+    }
 }
 
 impl Desk {
     /// `agent` is the name that the history shows.
     pub fn new(agent: impl Into<String>) -> Self {
+        Self::with_shared(agent, SharedDesks::default())
+    }
+
+    pub fn shared(&self) -> SharedDesks {
+        self.shared.clone()
+    }
+
+    pub fn with_shared(agent: impl Into<String>, shared: SharedDesks) -> Self {
         Self {
             agent: agent.into(),
-            names: Names::default(),
+            shared,
             jobs: Default::default(),
             answered: Vec::new(),
             steps: BTreeSet::new(),
-            parameter_steps: BTreeMap::new(),
         }
     }
 
-    pub(crate) fn names(&mut self) -> &mut Names {
-        &mut self.names
+    pub(crate) fn names(&mut self) -> RefMut<'_, Names> {
+        self.shared.names.borrow_mut()
+    }
+
+    // Unconfirmed requests are known only while this project is open.
+    // A confirmed request can also be found in a reopened project's history.
+    pub(crate) fn parameter_steps(
+        &self,
+        session: &Session,
+        history: &[HistoryEntry],
+    ) -> BTreeMap<u64, moss_model::SlotId> {
+        let mut steps: BTreeMap<_, _> = self
+            .shared
+            .parameters
+            .borrow()
+            .iter()
+            .filter(|(_, (name, _))| name == &self.agent)
+            .map(|(&task, (_, slot))| (task, *slot))
+            .collect();
+        for entry in history {
+            if entry.author.person == session.editor().me()
+                && let Some(agent) = &entry.author.agent
+                && agent.name == self.agent
+                && let Some(slot) = session.editor().parameter_slot(entry.id)
+            {
+                steps.insert(agent.task, slot);
+            }
+        }
+        steps
     }
 
     /// Carries out all actions of a request, or none.
@@ -77,9 +141,18 @@ impl Desk {
         request: &Request,
     ) -> Result<Outcome, Problem> {
         if request.id.is_some()
-            && let Some((original, answer, _)) =
+            && let Some((original, answer, task)) =
                 self.answered.iter().find(|(r, _, _)| r.id == request.id)
         {
+            if session.history().iter().any(|h| {
+                h.is_undone
+                    && h.author.person == session.editor().me()
+                    && h.author.agent.as_ref().is_some_and(|a| a.task == *task)
+            }) {
+                return Err(Problem::new(format!(
+                    "Step {task} was undone. Use a new id to do it again."
+                )));
+            }
             if original != request {
                 return Err(Problem::new(
                     "This id was used for another request. Choose a new id.",
@@ -101,11 +174,18 @@ impl Desk {
                 "Give a short, single-line history label (1–160 characters).",
             ));
         }
+        let mut names = self.names().clone();
+        for (i, action) in request.actions.iter().enumerate() {
+            if let Some(alias) = action.get("as").and_then(Value::as_str) {
+                check_alias(&names, alias, i)?;
+            }
+        }
         let by = session.agent_edit(&self.agent, &request.label);
         let step = by.agent.task;
-        let mut names = self.names.clone();
+        let mut ambiguous = Vec::new();
         let mut new = BTreeMap::new();
         let mut reports = Vec::with_capacity(request.actions.len());
+        let mut answer_bytes = 0;
         let mut problem = None;
         let catalog = if request.actions.iter().any(|a| {
             matches!(
@@ -142,6 +222,7 @@ impl Desk {
                         frames,
                         request_pitch: &mut request_pitch,
                         new: &mut new,
+                        ambiguous: &mut ambiguous,
                         left_out: Vec::new(),
                     };
                     match actions::run(action, &mut stage) {
@@ -154,6 +235,13 @@ impl Desk {
                             }
                             if !stage.left_out.is_empty() {
                                 report["left_out"] = json!(stage.left_out);
+                            }
+                            crate::shorten_names(&mut report);
+                            // Leave room for the envelope. A repeated operation on
+                            // many objects can exceed the wire even with short names.
+                            answer_bytes+=report.to_string().len()+1;
+                            if answer_bytes>crate::MAX_ANSWER_BYTES-4096 {
+                                return Err(EditError::Impossible("the answer is too large. Send fewer actions or choose fewer regions"));
                             }
                             reports.push(report);
                         }
@@ -174,8 +262,25 @@ impl Desk {
         }
         match (problem, result) {
             (Some(problem), _) if problem.is_early => Ok(Outcome::NotYet(problem.text)),
-            (Some(problem), _) => {
-                self.names.keep_existing(names, session.project());
+            (Some(mut problem), _) => {
+                if !ambiguous.is_empty() {
+                    // Only issue ids for the choices that still exist after rollback.
+                    let advice = if ambiguous
+                        .iter()
+                        .all(|&id| session.project().track(id).is_some())
+                    {
+                        let mut names = self.names();
+                        let ids: Vec<_> = ambiguous
+                            .iter()
+                            .map(|&id| names.of(Thing::Track(id)))
+                            .collect();
+                        format!("use {}", ids.join(" or "))
+                    } else {
+                        "give each new track a different “as” name and use it in this request"
+                            .into()
+                    };
+                    problem.text.push_str(&format!(": {advice}"));
+                }
                 Err(problem)
             }
             (None, Err(error)) => Err(error.into()),
@@ -201,10 +306,12 @@ impl Desk {
                     {
                         answer["job"] = json!(number);
                     } else if let Some(slot) = parameter {
-                        self.parameter_steps.insert(step, slot);
+                        self.shared
+                            .parameters
+                            .borrow_mut()
+                            .insert(step, (self.agent.clone(), slot));
                         // A live plug-in can refuse. Only a confirmed state appears in history.
                         answer["pending_step"] = json!(step);
-                        self.steps.insert(step);
                     }
                 } else if session.editor().unsent().any(|entry| {
                     entry.author.person == session.editor().me()
@@ -212,10 +319,14 @@ impl Desk {
                 }) {
                     answer["step"] = json!(step);
                 }
-                if answer.get("step").is_some() || answer.get("job").is_some() {
+                if answer.get("step").is_some()
+                    || answer.get("job").is_some()
+                    || answer.get("pending_step").is_some()
+                {
+                    self.shared.live.borrow_mut().insert(step);
                     self.steps.insert(step);
                 }
-                self.names = names;
+                *self.names() = names;
                 if request.id.is_some() {
                     self.answered.push((request.clone(), answer.clone(), step));
                     let old = self.answered.len().saturating_sub(REMEMBERED);
@@ -229,36 +340,63 @@ impl Desk {
     /// Takes back one request by this agent for the current person. Fails if somebody
     /// else has built on it.
     pub fn undo(&mut self, session: &mut Session, step: u64) -> Result<(), Problem> {
-        if !self.steps.contains(&step) {
-            return Err(Problem::new("Choose a step made on this connection."));
-        }
         let me = session.editor().me();
         let history = session.history();
         let is_it = |entry: &&HistoryEntry| {
             let agent = entry.author.agent.as_ref();
             entry.author.person == me
                 && !entry.is_undone
+                && !matches!(
+                    entry.kind,
+                    moss_model::ChangeKind::Undo(_) | moss_model::ChangeKind::Redo(_)
+                )
                 && agent.is_some_and(|agent| agent.task == step && agent.name == self.agent)
         };
         let ids: Vec<_> = history.iter().filter(is_it).map(|entry| entry.id).collect();
         if ids.is_empty() {
             return Err(Problem::new(format!(
-                "there is no step {step} that could be undone. The history tells what there is"
+                "Cannot undo step {step}. Read history and choose an active step by {} for the current person.",
+                self.agent
             )));
         }
-        if let Some(&slot) = self.parameter_steps.get(&step)
-            && session.plugin_parameters(slot).is_some()
-            && !session
-                .prepare_parameter_edit(slot)
-                .map_err(|e| Problem::new(e.to_string()))?
+        if !self.steps.contains(&step) && self.shared.live.borrow().contains(&step) {
+            return Err(Problem::new(format!(
+                "Step {step} belongs to another connection that is still open. Undo it there or close that connection first."
+            )));
+        }
+        for slot in ids
+            .iter()
+            .filter_map(|id| session.editor().parameter_slot(*id))
+            .collect::<Vec<_>>()
         {
-            return Err(Problem::new(
-                "Wait for the latest plug-in settings to be saved before undoing.",
-            ));
+            if session.plugin_parameters(slot).is_some()
+                && !session
+                    .prepare_parameter_edit(slot)
+                    .map_err(|e| Problem::new(e.to_string()))?
+            {
+                return Err(Problem::new(
+                    "Wait for the latest plug-in settings to be saved before undoing.",
+                ));
+            }
         }
         let by = session.agent_edit(&self.agent, "Undo");
         session.edit(|editor| editor.undo_agent_changes(&ids, by.agent, step))?;
-        self.answered.retain(|(_, _, task)| *task != step);
+
         Ok(())
     }
+}
+
+fn check_alias(names: &Names, alias: &str, i: usize) -> Result<(), Problem> {
+    let name = alias.trim();
+    if matches!(
+        name.to_ascii_lowercase().as_str(),
+        "" | "all" | "selected" | "next" | "off" | "no output" | "stereo out"
+    ) || names.find(name).is_some()
+    {
+        return Err(Problem::new(format!(
+            "action {}: choose a different “as” name instead of “{name}”, for example “verse_take”. Avoid empty names, reserved words and assigned ids.",
+            i + 1
+        )));
+    }
+    Ok(())
 }

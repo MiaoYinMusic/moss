@@ -5,7 +5,7 @@ mod wire;
 
 use crate::{piano_roll::PianoRoll, timeline::Timeline, workspace::Selection};
 use gpui::{App, Entity, Global, WeakEntity};
-use moss_actions::{Desk, Pointing};
+use moss_actions::{Desk, Pointing, SharedDesks};
 use moss_model::{ClipId, NoteId};
 use moss_session::Session;
 use serde_json::Value;
@@ -28,6 +28,7 @@ impl Global for Status {}
 
 #[derive(Default)]
 pub struct Agents {
+    shared: SharedDesks,
     server: Option<Server>,
     problem: Option<String>,
     allowed: BTreeSet<String>,
@@ -179,8 +180,13 @@ impl Agents {
             if self.clients.len() < 16 {
                 self.next += 1;
                 let approved = self.allowed.contains(&name);
-                self.clients
-                    .push_back(Client::new(self.next, name, peer, approved));
+                self.clients.push_back(Client::new(
+                    self.next,
+                    name,
+                    peer,
+                    approved,
+                    self.shared.clone(),
+                ));
             } else {
                 peer.reply(Reply::Closed(
                     "Disconnect an agent in Settings first.".into(),
@@ -255,11 +261,11 @@ impl Agents {
 }
 
 impl Client {
-    fn new(id: u64, name: String, peer: Peer, approved: bool) -> Self {
+    fn new(id: u64, name: String, peer: Peer, approved: bool, shared: SharedDesks) -> Self {
         Self {
             id,
             approved,
-            desk: Desk::new(&name),
+            desk: Desk::with_shared(&name, shared),
             name,
             peer,
             calls: VecDeque::new(),
@@ -290,24 +296,32 @@ impl Client {
         if !self.peer.alive() {
             return false;
         }
-        for _ in 0..16 {
+        for _ in 0..32 {
             let Ok(msg) = self.peer.input.try_recv() else {
                 break;
             };
             match msg {
                 Request::Hello { .. } => return false,
                 Request::Cancel(key) => self.calls.retain(|call| call.key != key),
-                Request::Call { key, tool, args } => {
+                Request::Call {
+                    key,
+                    tool,
+                    args,
+                    received_ms,
+                } => {
                     if self.calls.len() >= 16 || !args.is_object() {
-                        return false;
+                        self.peer.reply(Reply::Answer(key,Err(serde_json::json!({"error":"Wait for an outstanding call to finish, then send an object."}))));
+                        continue;
                     }
                     let now = Instant::now();
+                    let waited = Duration::from_millis(wire::now_ms().saturating_sub(received_ms))
+                        .min(WAIT_FOR_JOB);
                     self.calls.push_back(Call {
                         key,
                         tool,
                         args,
                         pointing: None,
-                        received: now,
+                        received: now.checked_sub(waited).unwrap_or(now),
                         progress: 0,
                         next: now,
                     });
@@ -464,9 +478,61 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_full_queue_preserves_the_other_calls_and_time_already_waited() {
+        let (peer, mut other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut client = Client::new(
+            1,
+            "Codex".into(),
+            Peer::start(peer).unwrap(),
+            true,
+            SharedDesks::default(),
+        );
+        client.jobs.insert(
+            1,
+            Job {
+                label: "Mix".into(),
+                state: json!({"finished":false}),
+            },
+        );
+        for key in 1..=16 {
+            wire::send(
+                &mut other,
+                &json!({"Call":{"key":key,"tool":"job","args":{"job":1},"received_ms":1}}),
+            )
+            .unwrap();
+        }
+        wire::send(&mut other, &Request::Cancel(16)).unwrap();
+        // A complete burst, including a cancellation, before the first tick.
+        wire::send(
+            &mut other,
+            &Request::Call {
+                key: 17,
+                tool: "look".into(),
+                args: json!({}),
+                received_ms: wire::now_ms(),
+            },
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !client.calls.iter().any(|c| c.key == 17) {
+            assert!(client.receive() && Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(client.calls.pop_back().unwrap().key, 17);
+        assert_eq!(client.calls.len(), 15);
+        assert!(client.is_ready(&client.calls[0]));
+    }
+
+    #[test]
     fn a_job_answers_when_it_is_done_and_holds_up_nothing_else() {
         let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
-        let mut client = Client::new(1, "Codex".into(), Peer::start(peer).unwrap(), true);
+        let mut client = Client::new(
+            1,
+            "Codex".into(),
+            Peer::start(peer).unwrap(),
+            true,
+            SharedDesks::default(),
+        );
         let state = |finished| Job {
             label: "Measure".into(),
             state: json!({"job": 1, "finished": finished}),

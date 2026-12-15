@@ -298,6 +298,21 @@ impl Editor {
         self.undo_selected(ids, UndoBy::History)
     }
 
+    /// A live parameter edit saves the whole plug-in state. Recover its slot
+    /// from the saved change even after the original connection has closed.
+    pub fn parameter_slot(&self, id: ChangeId) -> Option<SlotId> {
+        let change = &self.history.step(id)?.change;
+        match change.writes.as_slice() {
+            [write]
+                if write.field == Field::STATE
+                    && matches!(change.kind, ChangeKind::Edit | ChangeKind::Plugin) =>
+            {
+                Some(SlotId(write.object))
+            }
+            _ => None,
+        }
+    }
+
     /// Undo only the requested task. A later task of the same agent could
     /// have overwritten a person's intervening edit. It must go first.
     pub fn undo_agent_changes(
@@ -372,7 +387,7 @@ impl Editor {
                     editor.check_untouched(*id, by, true)?;
                 }
                 let first = undone.first().copied().unwrap_or(undo);
-                editor.restore(first, values, &HashSet::new())
+                editor.restore(first, values, &HashSet::new(), by)
             })?;
             if !self.history.redo.contains(&undo) {
                 return Ok(label);
@@ -438,7 +453,7 @@ impl Editor {
                             .then(|| Restored::new(object, write.field, before))
                     })
                     .collect();
-                editor.restore(*id, values, &born)?;
+                editor.restore(*id, values, &born, by)?;
             }
             Ok(())
         })
@@ -451,7 +466,15 @@ impl Editor {
         id: ChangeId,
         values: Vec<Restored>,
         born: &HashSet<ObjectId>,
+        by: UndoBy,
     ) -> Result<(), EditError> {
+        let changed: HashSet<_> = values.iter().map(|v| ClipId(v.object)).collect();
+        let midi: Vec<_> = changed
+            .into_iter()
+            .filter_map(|clip| self.project.clip(clip))
+            .filter(|c| c.kind == crate::TrackKind::Instrument)
+            .cloned()
+            .collect();
         let visible: Vec<_> = self.project.clips().map(|c| (c.id, c.track)).collect();
         let used = self.takes_in_comps(born);
         let placed: Vec<_> = (values.iter())
@@ -462,6 +485,10 @@ impl Editor {
             self.put_from(value.object, value.field, value.value, Some(value.origin));
         }
         self.settle();
+
+        for clip in midi {
+            self.check_events(&clip, id, by)?;
+        }
 
         let is_deleted = |clip: ClipId| {
             let record = self.document.record(clip.0);
@@ -533,6 +560,52 @@ impl Editor {
         Ok(())
     }
 
+    // Notes and controllers are stored on a source, not on the region.
+    // Restoring a region can change their audible span without writing them.
+    fn check_events(&self, old: &crate::Clip, id: ChangeId, by: UndoBy) -> Result<(), EditError> {
+        let now = self.project.clip(old.id);
+        if now == Some(old) {
+            return Ok(());
+        }
+        let check = |object: ObjectId, start, end| {
+            let span = |c: &crate::Clip| {
+                (c.source == old.source && (c.source_start..c.source_end).contains(&start)).then(
+                    || {
+                        (
+                            c.track,
+                            c.to_timeline(start),
+                            c.to_timeline(c.source_end.min(end)),
+                        )
+                    },
+                )
+            };
+            if span(old).is_some()
+                && span(old) != now.and_then(span)
+                && let Some(origin) = self
+                    .document
+                    .record(object)
+                    .into_iter()
+                    .flat_map(Record::entries)
+                    .map(|(_, e)| e.origin)
+                    .filter(|&origin| self.later_work(origin, id, by))
+                    .max()
+            {
+                return Err(self.blocked(
+                    Some(origin),
+                    format!("has edited events in {}", self.describe(old.id.0)),
+                ));
+            }
+            Ok(())
+        };
+        for n in self.project.notes(old.source).iter() {
+            check(n.id.0, n.start, n.end())?;
+        }
+        for c in self.project.controls(old.source).iter() {
+            check(c.id.0, c.tick, c.tick)?;
+        }
+        Ok(())
+    }
+
     /// Where comps play takes that are about to go away, with the stroke that chose
     /// them. Not in comps that go away themselves.
     fn takes_in_comps(&self, born: &HashSet<ObjectId>) -> Vec<(CompId, ObjectId)> {
@@ -555,6 +628,15 @@ impl Editor {
         used
     }
 
+    fn later_work(&self, origin: ChangeId, id: ChangeId, by: UndoBy) -> bool {
+        origin > id
+            && !self.can_undo(origin, by)
+            && !self
+                .history
+                .step(origin)
+                .is_some_and(|s| s.change.kind == ChangeKind::Automatic)
+    }
+
     /// Fails if somebody else has changed later what step `id` wrote, or
     /// something about the objects that it created or split.
     fn check_untouched(&self, id: ChangeId, by: UndoBy, redo: bool) -> Result<(), EditError> {
@@ -562,12 +644,7 @@ impl Editor {
             return Ok(());
         };
         let is_mine = |origin| self.can_undo(origin, by);
-        // Moss notes some things about a plug-in by itself, for whoever runs it.
-        let is_automatic = |origin| {
-            let step = self.history.step(origin);
-            step.is_some_and(|step| step.change.kind == ChangeKind::Automatic)
-        };
-        let theirs = |origin: ChangeId| origin > id && !is_mine(origin) && !is_automatic(origin);
+        let theirs = |origin| self.later_work(origin, id, by);
         let check = |object: ObjectId, entry: &Entry| {
             if !theirs(entry.origin) {
                 return Ok(());
@@ -580,6 +657,52 @@ impl Editor {
             let mut entries = record.into_iter().flat_map(Record::entries);
             entries.try_for_each(|(_, entry)| check(object, entry))
         };
+
+        // A pass writes its boundary values from the previous curve. Even a
+        // pass entirely inside another one can therefore depend on it.
+        let mut curves = HashMap::new();
+        let mut lanes = HashMap::new();
+        for write in &step.change.writes {
+            let Some(record) = self.document.record(write.object) else {
+                continue;
+            };
+            let start = record.integer(Field::START);
+            let (span, t) = match record.birth() {
+                Some(Birth::Point { of, tick, .. }) => (
+                    curves.entry(*of).or_insert((*tick, *tick)),
+                    start.unwrap_or(*tick),
+                ),
+                Some(Birth::Control {
+                    source, kind, tick, ..
+                }) => (
+                    lanes.entry((*source, *kind)).or_insert((*tick, *tick)),
+                    start.unwrap_or(*tick),
+                ),
+                _ => continue,
+            };
+            span.0 = span.0.min(t);
+            span.1 = span.1.max(t);
+        }
+        for (of, (from, to)) in curves {
+            for p in self
+                .project
+                .points(of)
+                .iter()
+                .filter(|p| (from..=to).contains(&p.tick))
+            {
+                check_all(p.id.0)?;
+            }
+        }
+        for ((source, kind), (from, to)) in lanes {
+            for c in self
+                .project
+                .controls(source)
+                .iter()
+                .filter(|c| c.kind == kind && (from..=to).contains(&c.tick))
+            {
+                check_all(c.id.0)?;
+            }
+        }
 
         let mut born = step.born();
         let mut hides_regions = false;
@@ -719,6 +842,17 @@ impl Editor {
                     })?;
                 }
                 Some(Birth::Slot(_)) => {
+                    for bus in self.project.tracks.values() {
+                        if let Some((since, _, slot, _)) = bus.wanted_input
+                            && slot.0 == object
+                            && theirs(since)
+                        {
+                            return Err(self.blocked(
+                                Some(since),
+                                format!("uses this instrument on {}", self.describe(bus.id.0)),
+                            ));
+                        }
+                    }
                     for (zone, _) in self.project.zones(SlotId(object)) {
                         check_all(zone.0)?;
                     }
@@ -817,7 +951,11 @@ impl Editor {
                 Some(author) => self.author_name(author),
                 None => "Somebody".to_owned(),
             },
-            what,
+            what: match author.and_then(|a| a.agent.as_ref()) {
+                Some(a) => format!("{what}. Undo step {} first.", a.task),
+                None if self.agent.is_some() => format!("{what}. Undo that change first."),
+                None => what,
+            },
         }
     }
 
@@ -1145,6 +1283,35 @@ mod tests {
         b.undo(Edits).unwrap();
         sync(&mut a, &mut b);
         assert_eq!(a.project().group_members(group).count(), 0);
+    }
+
+    #[test]
+    fn an_output_bus_needs_the_instrument_it_was_added_to() {
+        let mut a = open(1);
+        let track = a.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let agent = crate::Agent {
+            name: "Band".into(),
+            task: 1,
+        };
+        a.set_agent(Some(agent.clone()));
+        let device = crate::Device::Instrument {
+            number: 0,
+            name: "Synth".into(),
+        };
+        let slot = a.add_slot(track, device, None, None).unwrap();
+        a.set_agent(None);
+        let change = a.history().last().unwrap().id;
+        a.set_output_names(slot, &["Main".into(), "Room".into()])
+            .unwrap();
+        a.add_output_bus(track).unwrap();
+        let before = a.document().clone();
+        assert!(matches!(
+            a.undo_agent_changes(&[change], agent.clone(), 1),
+            Err(EditError::UndoBlocked { .. })
+        ));
+        assert_eq!(a.document(), &before);
+        a.undo(UndoScope::Everything).unwrap();
+        a.undo_agent_changes(&[change], agent, 1).unwrap();
     }
 
     #[test]

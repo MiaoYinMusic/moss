@@ -32,7 +32,7 @@ pub struct Action {
     /// A request that works, as JSON without "do".
     pub example: &'static str,
     schema: fn() -> Value,
-    run: fn(Value, &mut Stage) -> Result<Value, Problem>,
+    run: fn(&Action, Value, &mut Stage) -> Result<Value, Problem>,
 }
 
 // An omitted setting is unchanged, while an explicit null clears it.
@@ -57,9 +57,8 @@ pub(crate) const fn action<A: Act>(
         group,
         example,
         schema: schema_of::<A>,
-        run: |input, stage| {
-            let action: A = serde_json::from_value(input)
-                .map_err(|error| Problem::new(format!("the parameters do not fit: {error}")))?;
+        run: |spec, input, stage| {
+            let action: A = decode(input, spec.schema(), spec.example)?;
             action.act(stage)
         },
     }
@@ -281,13 +280,170 @@ pub(crate) fn run(request: &Value, stage: &mut Stage) -> Result<Value, Problem> 
         };
         return Err(Problem::new(format!("there is no action “{name}”. {hint}")));
     };
-    let mut report = (action.run)(input, stage).map_err(|problem| Problem {
-        text: format!("{name}: {}", problem.text),
-        ..problem
-    })?;
+    let mut report = check_fields(&input, action.schema(), "", false)
+        .and_then(|()| (action.run)(action, input, stage))
+        .map_err(|problem| Problem {
+            text: format!("{name}: {}", problem.text),
+            ..problem
+        })?;
     if !report.is_object() {
         report = serde_json::json!({});
     }
     report["do"] = Value::String(name);
     Ok(report)
+}
+
+// Serde handles values and ranges. Its errors for flattened structs and
+// untagged alternatives often lose the field name, so walk the inline
+// schema for unknown fields and, on failure, to explain the expected value.
+fn check_fields(input: &Value, schema: &Value, path: &str, explain: bool) -> Result<(), Problem> {
+    let matches_type = |kind: &str| match kind {
+        "string" => input.is_string(),
+        "integer" => input.is_i64() || input.is_u64(),
+        "number" => input.is_number(),
+        "boolean" => input.is_boolean(),
+        "array" => input.is_array(),
+        "object" => input.is_object(),
+        "null" => input.is_null(),
+        _ => true,
+    };
+    let fits = |s: &Value| match &s["type"] {
+        Value::String(t) => matches_type(t),
+        Value::Array(ts) => ts.iter().any(|t| t.as_str().is_some_and(matches_type)),
+        _ => true,
+    };
+    if let Some(choices) = schema["anyOf"]
+        .as_array()
+        .or_else(|| schema["oneOf"].as_array())
+    {
+        let best = choices.iter().filter(|s| fits(s)).max_by_key(|s| {
+            input.as_object().map_or(0, |obj| {
+                obj.keys()
+                    .filter(|k| s["properties"].get(k).is_some())
+                    .count()
+            })
+        });
+        if let Some(best) = best {
+            return check_fields(input, best, path, explain);
+        }
+        if explain {
+            let kinds: Vec<_> = choices.iter().filter_map(|s| s["type"].as_str()).collect();
+            return Err(Problem::new(format!(
+                "Give {path} as {}.",
+                kinds.join(" or ")
+            )));
+        }
+    }
+    let field = |key: &str| {
+        if path.is_empty() {
+            key.into()
+        } else {
+            format!("{path}.{key}")
+        }
+    };
+    if let (Some(obj), Some(fields)) = (input.as_object(), schema["properties"].as_object()) {
+        for key in obj.keys() {
+            if !fields.contains_key(key) {
+                let allowed = fields.keys().cloned().collect::<Vec<_>>().join(", ");
+                return Err(Problem::new(format!(
+                    "unknown field `{}`. Choose from {allowed}.",
+                    field(key)
+                )));
+            }
+        }
+        if explain && let Some(required) = schema["required"].as_array() {
+            for key in required.iter().filter_map(Value::as_str) {
+                if !obj.contains_key(key) {
+                    return Err(Problem::new(format!(
+                        "Give {} ({}).",
+                        field(key),
+                        expected(&fields[key])
+                    )));
+                }
+            }
+        }
+        for (k, v) in obj {
+            check_fields(v, &fields[k], &field(k), explain)?;
+        }
+    } else if let Some(rows) = input.as_array() {
+        for (i, v) in rows.iter().enumerate() {
+            let item = schema["prefixItems"].get(i).unwrap_or(&schema["items"]);
+            if item.is_object() {
+                check_fields(v, item, &format!("{path}[{i}]"), explain)?;
+            }
+        }
+    } else if let Some(map) = input.as_object()
+        && schema["additionalProperties"].is_object()
+    {
+        for (k, v) in map {
+            check_fields(v, &schema["additionalProperties"], &field(k), explain)?;
+        }
+    }
+    if explain
+        && (!fits(schema)
+            || schema["enum"]
+                .as_array()
+                .is_some_and(|allowed| !allowed.contains(input))
+            || input.as_f64().is_some_and(|x| {
+                schema["minimum"].as_f64().is_some_and(|n| x < n)
+                    || schema["maximum"].as_f64().is_some_and(|n| x > n)
+                    || matches!(
+                        schema["format"].as_str(),
+                        Some("uint" | "uint8" | "uint16" | "uint32" | "uint64" | "uintsize")
+                    ) && x < 0.
+            }))
+    {
+        return Err(Problem::new(format!(
+            "Give {path} as {}.",
+            expected(schema)
+        )));
+    }
+    Ok(())
+}
+
+fn expected(schema: &Value) -> String {
+    if let Some(values) = schema["enum"].as_array() {
+        return values
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join(" or ");
+    }
+    let kind = schema["type"]
+        .as_str()
+        .or_else(|| schema["type"][0].as_str())
+        .unwrap_or("a value like the example");
+    if let Some(min) = schema["minimum"].as_f64() {
+        format!("{kind} of at least {min}")
+    } else {
+        kind.into()
+    }
+}
+
+fn decode<T: DeserializeOwned>(input: Value, schema: &Value, example: &str) -> Result<T, Problem> {
+    T::deserialize(&input).map_err(|_| explain_input(&input, schema, example))
+}
+
+fn explain_input(input: &Value, schema: &Value, example: &str) -> Problem {
+    let why = check_fields(input, schema, "", true).err().map_or_else(
+        || {
+            format!(
+                "Check the fields {}.",
+                input
+                    .as_object()
+                    .map(|o| o.keys().cloned().collect::<Vec<_>>().join(", "))
+                    .unwrap_or_default()
+            )
+        },
+        |e| e.text,
+    );
+    Problem::new(format!("{why} For example, {example}"))
+}
+
+pub(crate) fn parse<T: DeserializeOwned + JsonSchema>(
+    input: Value,
+    example: &str,
+) -> Result<T, Problem> {
+    // Reads are frequent and normally valid. Generate their schema only on error.
+    T::deserialize(&input).map_err(|_| explain_input(&input, &schema_of::<T>(), example))
 }

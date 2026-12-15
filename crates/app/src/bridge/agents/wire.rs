@@ -17,7 +17,7 @@ use std::sync::{
 use std::thread;
 use std::time::Duration;
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 const SOCKET: &str = "moss.sock";
 pub const MAX: usize = 1024 * 1024;
 pub const LOST: &str = "The connection to Moss closed. Open the project, check Settings → Agents and look again before editing. Check history before repeating an edit.";
@@ -25,8 +25,16 @@ pub const OLD: &str = "The helper and Moss use different versions. Copy the curr
 
 #[derive(Serialize, Deserialize)]
 pub enum Request {
-    Hello { version: u32, name: String },
-    Call { key: u64, tool: String, args: Value },
+    Hello {
+        version: u32,
+        name: String,
+    },
+    Call {
+        key: u64,
+        tool: String,
+        args: Value,
+        received_ms: u64,
+    },
     Cancel(u64),
 }
 
@@ -36,6 +44,14 @@ pub enum Reply {
     Progress(u64, u64, String),
     Answer(u64, Result<Value, Value>),
     Closed(String),
+}
+
+// Both processes run on this Mac. Convert this to an Instant on receipt.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 pub fn clean(name: &str) -> String {
@@ -79,6 +95,32 @@ pub fn line(reader: &mut impl BufRead, limit: usize) -> io::Result<Option<Vec<u8
 
 pub fn send(writer: &mut impl Write, v: &impl Serialize) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(v)?;
+    bytes.push(b'\n');
+    writer.write_all(&bytes)?;
+    writer.flush()
+}
+
+// An exceptionally large read must fail on its own, without losing the
+// other calls. Edits check their reports before committing.
+fn send_reply(writer: &mut impl Write, answer: &Reply) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec(answer)?;
+    if bytes.len() > moss_actions::MAX_ANSWER_BYTES {
+        match answer {
+            Reply::Answer(key, _) => {
+                return send(
+                    writer,
+                    &Reply::Answer(
+                        *key,
+                        Err(Value::from(
+                            "The answer is too large. Read one track or region at a time.",
+                        )),
+                    ),
+                );
+            }
+            Reply::Progress(..) => return Ok(()),
+            _ => {}
+        }
+    }
     bytes.push(b'\n');
     writer.write_all(&bytes)?;
     writer.flush()
@@ -244,7 +286,8 @@ impl Peer {
         // Accepted sockets inherit O_NONBLOCK from the listener on macOS.
         socket.set_nonblocking(false)?;
         peer(&socket)?;
-        let (post, input) = mpsc::sync_channel(16);
+        // A cancellation may follow each of the 16 outstanding calls.
+        let (post, input) = mpsc::sync_channel(32);
         let (output, answers) = mpsc::sync_channel(16);
         let open = Arc::new(AtomicBool::new(true));
         let mut reader = BufReader::new(socket.try_clone()?);
@@ -254,7 +297,7 @@ impl Peer {
             .name("Agent replies".into())
             .spawn(move || {
                 for answer in answers {
-                    if send(&mut writer, &answer).is_err() {
+                    if send_reply(&mut writer, &answer).is_err() {
                         break;
                     }
                 }
@@ -272,7 +315,9 @@ impl Peer {
                     let Ok(msg) = serde_json::from_slice(&bytes) else {
                         break;
                     };
-                    if post.try_send(msg).is_err() {
+                    // Only this dedicated reader waits for space. Dropping the
+                    // peer releases it even if the window never ticks again.
+                    if post.send(msg).is_err() {
                         break;
                     }
                     let _ = reader.get_ref().set_read_timeout(None);

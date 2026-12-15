@@ -38,6 +38,7 @@ pub(crate) struct Stage<'a> {
     pub hits: &'a Hits<'a>,
     /// Named by earlier actions of the same request.
     pub new: &'a mut BTreeMap<String, Thing>,
+    pub ambiguous: &'a mut Vec<TrackId>,
     pub left_out: Vec<serde_json::Value>,
 }
 
@@ -86,6 +87,13 @@ impl Stage<'_> {
     /// Gives what an action has made the name that the request wants for it.
     pub fn made(&mut self, thing: Thing, wanted: Option<&str>) -> Result<String, Problem> {
         if let Some(name) = wanted
+            && self.names.find(name).is_some()
+        {
+            return Err(Problem::new(format!(
+                "“{name}” is already an id. Choose another “as” name."
+            )));
+        }
+        if let Some(name) = wanted.map(str::trim)
             && self.new.insert(name.to_owned(), thing).is_some()
         {
             return Err(Problem::new(format!(
@@ -95,33 +103,20 @@ impl Stage<'_> {
         Ok(self.names.of(thing))
     }
 
-    pub fn find(&self, name: &str) -> Option<Thing> {
-        let is_there = |thing: &Thing| match thing {
-            Thing::Group(id) => self.project().group(*id).is_some(),
-            Thing::Zone(id) => self.project().zone(*id).is_some(),
-            Thing::Track(id) => self.project().track(*id).is_some(),
-            Thing::Region(id) => self.project().clip(*id).is_some(),
-            Thing::Slot(id) => self.project().slot(*id).is_some(),
-            Thing::Marker(id) => self.project().markers().iter().any(|m| m.id == *id),
-            Thing::Section(id) => self.project().song_sections().iter().any(|s| s.id == *id),
-            Thing::Send(id) => self.project().send(*id).is_some(),
-        };
-        let found = self
-            .new
-            .get(name)
-            .copied()
-            .or_else(|| self.names.find(name));
-        found.filter(is_there)
+    pub fn find(&self, name: &str) -> Result<Option<Thing>, Problem> {
+        if let Some(thing) = self.new.get(name.trim()) {
+            return thing.current(self.project(), name).map(Some);
+        }
+        self.names.resolve(self.project(), name)
     }
 
     pub fn track(&mut self, wanted: &TrackRef) -> Result<Track, Problem> {
         let name = wanted.0.trim();
-        if let Some(Thing::Track(id)) = self.find(name)
-            && let Some(track) = self.project().track(id)
-        {
-            return Ok(track.clone());
+        if let Some(thing) = self.find(name)? {
+            return self.names.as_track(self.editor.project(), thing, name);
         }
-        self.names.track(self.editor.project(), name)
+        self.names
+            .by_track_name(self.editor.project(), name, Some(self.ambiguous))
     }
 
     pub fn targets(
@@ -161,7 +156,7 @@ impl Stage<'_> {
     }
 
     pub fn slot(&self, name: &str) -> Result<&moss_model::Slot, Problem> {
-        if let Some(Thing::Slot(id)) = self.find(name)
+        if let Some(Thing::Slot(id)) = self.find(name)?
             && let Some(slot) = self.project().slot(id)
         {
             return Ok(slot);
@@ -172,7 +167,7 @@ impl Stage<'_> {
     }
 
     pub fn send(&self, name: &str) -> Result<moss_model::SendId, Problem> {
-        match self.find(name) {
+        match self.find(name)? {
             Some(Thing::Send(id)) => Ok(id),
             _ => Err(Problem::new("choose a send from read strip, such as b1")),
         }
@@ -185,7 +180,7 @@ impl Stage<'_> {
     }
 
     pub fn region(&self, name: &str) -> Result<Clip, Problem> {
-        let found = match self.find(name.trim()) {
+        let found = match self.find(name.trim())? {
             Some(Thing::Region(id)) => self.project().clip(id).cloned(),
             _ => None,
         };
@@ -197,61 +192,13 @@ impl Stage<'_> {
     }
 
     pub fn regions(&mut self, wanted: &Regions) -> Result<Chosen, Problem> {
-        let mut is_named = false;
-        let mut clips: Vec<Clip> = match wanted {
-            Regions::Word(word) if word == "all" => self.project().clips().cloned().collect(),
-            Regions::Word(word) if word == "selected" => {
-                is_named = true;
-                let ids = &self.pointing.regions;
-                ids.iter()
-                    .filter_map(|id| self.project().clip(*id).cloned())
-                    .collect()
-            }
-            Regions::Word(name) => {
-                is_named = true;
-                vec![self.region(name)?]
-            }
-            Regions::Named(names) => {
-                is_named = true;
-                names
-                    .iter()
-                    .map(|name| self.region(name))
-                    .collect::<Result<_, _>>()?
-            }
-            Regions::Where { track, from, to } => {
-                if track.is_none() && from.is_none() && to.is_none() {
-                    return Err(Problem::new("give a track or range, or say all"));
-                }
-                let track = track.as_ref().map(|track| self.track(track)).transpose()?;
-                let edge = |edge: &Option<Position>, other| match edge {
-                    Some(edge) => edge.read(self.bars()),
-                    None => Ok(other),
-                };
-                let (from, to) = (edge(from, 0)?, edge(to, Ticks::MAX)?);
-                if from >= to {
-                    return Err(Problem::new("choose an end after the start"));
-                }
-                let clips = self.project().clips();
-                let wanted = |clip: &&Clip| {
-                    track.as_ref().is_none_or(|track| track.id == clip.track)
-                        && clip.start < to
-                        && clip.repeats_until > from
-                };
-                clips.filter(wanted).cloned().collect()
-            }
-        };
-        clips.sort_by_key(|clip| (clip.start, clip.track, clip.id));
-        let mut seen = BTreeSet::new();
-        clips.retain(|clip| seen.insert(clip.id));
-        if clips.is_empty() {
-            return Err(Problem::new(match wanted {
-                Regions::Word(word) if word == "selected" => {
-                    "nothing is selected. Ask the person to select regions, or name them"
-                }
-                _ => "there are no such regions",
-            }));
-        }
-        Ok(Chosen { clips, is_named })
+        let track = wanted
+            .track()
+            .map(|t| self.track(t).map(|v| v.id))
+            .transpose()?;
+        wanted.choose(self.project(), self.pointing, track, |name| {
+            self.region(name)
+        })
     }
 
     /// A region is left out of many for this reason, or the request fails.
@@ -392,13 +339,30 @@ pub(crate) fn onsets(
 }
 
 impl Names {
-    pub fn track(&mut self, project: &Project, name: &str) -> Result<Track, Problem> {
-        let name = name.trim();
-        if let Some(Thing::Track(id)) = self.find(name)
+    fn as_track(&self, project: &Project, thing: Thing, name: &str) -> Result<Track, Problem> {
+        if let Thing::Track(id) = thing
             && let Some(t) = project.track(id)
         {
             return Ok(t.clone());
         }
+        Err(Problem::new(format!(
+            "{name} is not a track. Choose a track id from look."
+        )))
+    }
+
+    pub fn track(&mut self, project: &Project, name: &str) -> Result<Track, Problem> {
+        if let Some(thing) = self.resolve(project, name)? {
+            return self.as_track(project, thing, name);
+        }
+        self.by_track_name(project, name.trim(), None)
+    }
+
+    fn by_track_name(
+        &mut self,
+        project: &Project,
+        name: &str,
+        ambiguous: Option<&mut Vec<TrackId>>,
+    ) -> Result<Track, Problem> {
         let named = project.strips_in_order().into_iter();
         let mut found: Vec<Track> = named
             .filter(|track| track.name.eq_ignore_ascii_case(name))
@@ -410,6 +374,10 @@ impl Names {
                 "there is no track “{name}”. Look at the project again"
             ))),
             _ => {
+                if let Some(ids) = ambiguous {
+                    ids.extend(found.iter().map(|t| t.id));
+                    return Err(Problem::new(format!("several tracks are called “{name}”")));
+                }
                 let names: Vec<_> = found.iter().map(|t| self.of(Thing::Track(t.id))).collect();
                 Err(Problem::new(format!(
                     "several tracks are called “{name}”: use {}",
@@ -417,5 +385,77 @@ impl Names {
                 )))
             }
         }
+    }
+}
+
+impl Regions {
+    pub fn track(&self) -> Option<&TrackRef> {
+        match self {
+            Self::Where { track, .. } => track.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn choose(
+        &self,
+        project: &Project,
+        pointing: &Pointing,
+        track: Option<TrackId>,
+        region: impl Fn(&str) -> Result<Clip, Problem>,
+    ) -> Result<Chosen, Problem> {
+        let mut is_named = false;
+        let mut clips: Vec<Clip> = match self {
+            Regions::Word(word) if word == "all" => project.clips().cloned().collect(),
+            Regions::Word(word) if word == "selected" => {
+                is_named = true;
+                let ids = &pointing.regions;
+                ids.iter()
+                    .filter_map(|id| project.clip(*id).cloned())
+                    .collect()
+            }
+            Regions::Word(name) => {
+                is_named = true;
+                vec![region(name)?]
+            }
+            Regions::Named(names) => {
+                is_named = true;
+                names
+                    .iter()
+                    .map(|name| region(name))
+                    .collect::<Result<_, _>>()?
+            }
+            Regions::Where { from, to, .. } => {
+                if track.is_none() && from.is_none() && to.is_none() {
+                    return Err(Problem::new("give a track or range, or say all"));
+                }
+                let edge = |edge: &Option<Position>, other| match edge {
+                    Some(edge) => edge.read(project.bars()),
+                    None => Ok(other),
+                };
+                let (from, to) = (edge(from, 0)?, edge(to, Ticks::MAX)?);
+                if from >= to {
+                    return Err(Problem::new("choose an end after the start"));
+                }
+                let clips = project.clips();
+                let wanted = |clip: &&Clip| {
+                    track.is_none_or(|id| id == clip.track)
+                        && clip.start < to
+                        && clip.repeats_until > from
+                };
+                clips.filter(wanted).cloned().collect()
+            }
+        };
+        clips.sort_by_key(|clip| (clip.start, clip.track, clip.id));
+        let mut seen = BTreeSet::new();
+        clips.retain(|clip| seen.insert(clip.id));
+        if clips.is_empty() {
+            return Err(Problem::new(match self {
+                Regions::Word(word) if word == "selected" => {
+                    "nothing is selected. Ask the person to select regions, or name them"
+                }
+                _ => "there are no such regions",
+            }));
+        }
+        Ok(Chosen { clips, is_named })
     }
 }

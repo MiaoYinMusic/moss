@@ -19,9 +19,12 @@ mod words;
 use std::fmt;
 
 pub use actions::{Action, all, find};
-pub use desk::{Desk, Outcome, Request};
+pub use desk::{Desk, Outcome, Request, SharedDesks};
 pub use stage::Pointing;
 pub use words::Position;
+
+/// Largest serialized reply that the local MCP helper can receive.
+pub const MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
 
 /// Why nothing was done, and what to do instead. For the one who sent the request.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,5 +64,39 @@ impl std::error::Error for Problem {}
 impl From<moss_model::EditError> for Problem {
     fn from(error: moss_model::EditError) -> Self {
         Self::new(error.to_string())
+    }
+}
+
+// A long name can occur hundreds of times in the same answer. Keep the
+// full name in the song and use the id to distinguish identical prefixes.
+fn shorten_names(value: &mut serde_json::Value) {
+    use serde_json::Value;
+    match value {
+        Value::Array(rows) => rows.iter_mut().for_each(shorten_names),
+        Value::Object(fields) => {
+            for (key, v) in fields {
+                if let Value::String(s) = v
+                    && matches!(
+                        key.as_str(),
+                        "name"
+                            | "owner"
+                            | "belongs_to"
+                            | "person"
+                            | "author"
+                            | "agent"
+                            | "vendor"
+                            | "file"
+                            | "instrument"
+                            | "plays"
+                    )
+                    && let Some((end, _)) = s.char_indices().nth(200)
+                {
+                    s.truncate(end);
+                } else {
+                    shorten_names(v);
+                }
+            }
+        }
+        _ => {}
     }
 }

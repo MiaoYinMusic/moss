@@ -102,8 +102,21 @@ def other_desk(step):
         assert select.select([other.stdout], [], [], 5)[0], "No batch response"
         replies = {reply["id"]: reply["result"] for reply in json.loads(other.stdout.readline())}
         assert replies[4] == {} and not replies[5]["isError"], replies
+        assert "still open" in result["content"][0]["text"]
+        # Reverse the roles so the main connection can continue the song.
+        trial = dict(label="Check reconnect", actions=[
+            dict(do="add_marker", at="1", name="Temporary cue")])
+        rpc = dict(jsonrpc="2.0", id=6, method="tools/call",
+                   params={"name": "do", "arguments": trial})
+        other.stdin.write((json.dumps(rpc) + "\n").encode())
+        assert select.select([other.stdout], [], [], 5)[0]
+        made = json.loads(other.stdout.readline())["result"]
+        temporary = json.loads(made["content"][0]["text"])["step"]
+        denied = receive(send("tools/call", {"name": "undo", "arguments": {"step": temporary}}))
+        assert denied["isError"] and "still open" in denied["content"][0]["text"]
         other.stdin.close()
         other.wait(3)
+    assert tool("undo", step=temporary)["undone"] == temporary
 
 
 def story():

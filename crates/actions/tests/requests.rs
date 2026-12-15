@@ -1267,7 +1267,11 @@ fn pending_bounce_reserves_a_step_before_another_desk_edits() {
     let step = done["result"]["step"].as_u64().unwrap();
     assert_ne!(other["step"], step);
     assert!(Desk::new("Second").undo(&mut s, step).is_err());
-    assert!(Desk::new("Band").undo(&mut s, step).is_err());
+    assert!(
+        Desk::with_shared("Band", d.shared())
+            .undo(&mut s, step)
+            .is_err()
+    );
     d.undo(&mut s, step).unwrap();
     assert!(s.project().markers().iter().any(|m| m.name == "Keep"));
 }
@@ -1359,7 +1363,7 @@ fn agent_undo_preserves_personal_redo() {
 }
 
 #[test]
-fn retry_id_requires_the_same_request_until_undo() {
+fn retry_id_requires_a_fresh_id_after_undo() {
     let mut rig = Rig::new("Anna");
     let mut desk = Desk::new("Claude");
     let mut add = request(json!([{"do":"add_track","kind":"audio","name":"A"}]));
@@ -1369,6 +1373,8 @@ fn retry_id_requires_the_same_request_until_undo() {
     assert!(perform(&mut desk, &mut rig, &add).is_err());
     desk.undo(&mut rig, first["step"].as_u64().unwrap())
         .unwrap();
+    assert!(perform(&mut desk, &mut rig, &add).is_err());
+    add.id = Some("two".into());
     assert_ne!(
         perform(&mut desk, &mut rig, &add).unwrap()["step"],
         first["step"]

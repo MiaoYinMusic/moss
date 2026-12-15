@@ -68,21 +68,17 @@ fn tick(v: &Value, bars: &Bars) -> Ticks {
     Position(string(v).into()).read(bars).unwrap()
 }
 
-// A displayed tick is 1/960 quarter. Check the exact nearest displayed tick,
+// A displayed tick is 1/960 quarter. Check the last displayed tick reached,
 // even for humanized events and the internal tick just before an automation edge.
 fn shown(t: Ticks) -> Ticks {
-    (t + UNIT / 2) / UNIT * UNIT
+    t / UNIT * UNIT
 }
 
 fn span(at: &Value, length: &Value, start: Ticks, duration: Ticks, bars: &Bars) {
     let t = tick(at, bars);
     assert_eq!(t, shown(start), "{at}");
     let n = Length(string(length).into()).read(t, bars).unwrap();
-    assert_eq!(
-        n,
-        shown(duration).max(UNIT),
-        "{at} for {length}, raw {start} + {duration}"
-    );
+    assert_eq!(n, duration, "{at} for {length}, raw {start} + {duration}");
 }
 
 fn read(d: &mut Desk, s: &Session, query: &Value, skip: usize) -> Value {
@@ -296,7 +292,7 @@ fn inspect_strip(d: &mut Desk, s: &Session, t: &moss_model::Track, id: &Value) -
     assert_eq!(strip["name"], t.name);
     assert_eq!(strip["volume_db"], (t.volume_db * 100.).round() / 100.);
     if t.kind != TrackKind::Folder {
-        assert_eq!(strip["pan"], (t.pan * 100.).round())
+        assert_eq!(strip["pan"], (t.pan * 100. * 100.).round() / 100.)
     }
     let points = pages(d, s, json!({"kind":"automation","track":id}));
     let mut items = list(&points["items"]).iter();
@@ -1258,7 +1254,6 @@ fn example(actions: Value) -> (Desk, Session, Rig) {
 }
 
 #[test]
-#[ignore = "words::length uses the meter before the rounded start"]
 fn rounding_across_a_signature_preserves_the_note_duration() {
     let (mut d, s, _rig) = example(json!([
         {"do":"set_signature","at":"2","signature":"3/4"},
@@ -1279,7 +1274,6 @@ fn rounding_across_a_signature_preserves_the_note_duration() {
 }
 
 #[test]
-#[ignore = "look rounds the last automation point onto the return point"]
 fn automation_positions_can_be_reused() {
     let (mut d, mut s, _rig) = example(json!([
         {"do":"write_automation","target":{"track":"Stereo Out","control":"pan"},"from":"1","to":"2","line":[0,50]}
@@ -1402,7 +1396,6 @@ fn recordings(seed: u64) -> Counts {
 }
 
 #[test]
-#[ignore = "read strip rounds accepted fractional pan settings to integers"]
 fn fractional_pan_survives_read() {
     let (mut d, s, _rig) = example(json!([
         {"do":"set_strip","track":"Stereo Out","pan":76.25}

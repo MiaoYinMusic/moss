@@ -19,7 +19,9 @@ impl Client {
             "find_actions" => {
                 let words = match args.get("words") {
                     None => "",
-                    Some(v) => v.as_str().ok_or_else(invalid)?,
+                    Some(v) => v.as_str().ok_or_else(|| {
+                        Problem::new(r#"Give words as text, for example {"words":"swing"}."#)
+                    })?,
                 };
                 if words.trim().is_empty() {
                     return Ok(json!(
@@ -57,8 +59,7 @@ impl Client {
                         id: None,
                     }
                 } else {
-                    serde_json::from_value(args.clone())
-                        .map_err(|e| Problem::new(format!("Give a label and actions. {e}")))?
+                    Request::parse(args.clone())?
                 };
                 if self.jobs.len() >= 32 {
                     return Err(Problem::new(
@@ -75,16 +76,29 @@ impl Client {
                 }
             }
             "undo" => {
-                let step = args["step"].as_u64().ok_or_else(invalid)?;
+                let step = args["step"].as_u64().filter(|n| *n > 0).ok_or_else(|| {
+                    Problem::new(
+                        r#"Give a positive step number from read history, for example {"step":2}."#,
+                    )
+                })?;
                 self.desk.undo(s, step)?;
                 Ok(json!({"undone":step}))
             }
             "transport" => transport(s, args),
             "job" => {
-                let id = args["job"].as_u64().ok_or_else(invalid)?;
-                let job = self.jobs.get(&id).ok_or_else(|| {
-                    Problem::new("Choose an outstanding job from this connection.")
-                })?;
+                let choose = || {
+                    let jobs = self.jobs.keys().map(u64::to_string).collect::<Vec<_>>();
+                    let current = if jobs.is_empty() {
+                        "none".into()
+                    } else {
+                        jobs.join(", ")
+                    };
+                    Problem::new(format!(
+                        r#"Give a job number, for example {{"job":1}}. Outstanding jobs on this connection: {current}."#
+                    ))
+                };
+                let id = args["job"].as_u64().ok_or_else(choose)?;
+                let job = self.jobs.get(&id).ok_or_else(choose)?;
                 let answer = job.state.clone();
                 if answer["finished"] == true {
                     self.jobs.remove(&id);
@@ -113,7 +127,7 @@ enum Transport {
 fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
     let pos = |text| Position(text).read(s.project().bars());
     let command = serde_json::from_value(args.clone()).map_err(|_| {
-        Problem::new("Choose play, stop, seek with at, cycle with from and to, or cycle_off.")
+        Problem::new(r#"Give action as play, stop, seek, cycle or cycle_off. Use text for at, from and to, for example {"action":"seek","at":"2.3"} or {"action":"cycle","from":"1","to":"5"}."#)
     })?;
     let command = match command {
         Transport::Play { at } => Audition::Play(at.map(pos).transpose()?),
@@ -164,11 +178,42 @@ mod tests {
     }
 
     #[test]
+    fn missing_arguments_give_examples_and_outstanding_jobs() {
+        let mut rig = Rig::new("Anna");
+        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut client = Client::new(
+            1,
+            "Codex".into(),
+            super::super::Peer::start(peer).unwrap(),
+            true,
+            Default::default(),
+        );
+        client.jobs.insert(
+            42,
+            super::super::Job {
+                label: "Mix".into(),
+                state: Value::Null,
+            },
+        );
+        for (tool, field) in [
+            ("job", "42"),
+            ("undo", "step"),
+            ("read", "kind"),
+            ("do", "label"),
+        ] {
+            let e = client
+                .execute(&mut rig, &Pointing::default(), tool, &json!({}))
+                .unwrap_err();
+            assert!(e.text.contains(field) && e.text.contains("example"), "{e}");
+        }
+    }
+
+    #[test]
     fn named_actions_all_come_with_their_schemas() {
         let mut rig = Rig::new("Anna");
         let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
         let peer = super::super::Peer::start(peer).unwrap();
-        let mut client = Client::new(1, "Codex".into(), peer, true);
+        let mut client = Client::new(1, "Codex".into(), peer, true, Default::default());
         let mut find = |words: &str| {
             let args = json!({ "words": words });
             let found = client

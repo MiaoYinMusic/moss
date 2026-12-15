@@ -23,8 +23,8 @@ fn tools() -> Value {
     };
     json!({"tools":[
         tool("look","Survey tracks, short IDs, BPM, selection, playhead and cycle in bars. Example {}",json!({}),&[]),
-        tool("read",r#"Inspect one item in pages, 500 events of a region or 100 other items. Track for strip/automation, region for notes, details or pitches (set_strip flex pitch first), slot for knobs, presets or zones. Groups needs no target. Positions in bars. Example {"kind":"region","region":"r1","skip":0}"#,
-            json!({"kind":{"type":"string","enum":["project","pointing","tempo","signatures","markers","sections","history","plugins","strip","automation","knobs","parameters","region","details","takes","flex","pitches","groups","zones","presets"]},"region":string,"slot":string,"track":string,"skip":{"type":"integer","minimum":0}}),&["kind"]),
+        tool("read",r#"Inspect one region (500 events) or 100 other items per page. For kind region, give regions instead of region to read all, selected, an ID list or a track/range in pages of up to 1500 events. While more is positive pass the returned skip. Track for strip/automation, region for notes, details or pitches (set_strip flex pitch first), slot for knobs, presets or zones. Groups needs no target. Positions in bars. Example {"kind":"region","region":"r1","skip":0}"#,
+            json!({"kind":{"type":"string","enum":["project","pointing","tempo","signatures","markers","sections","history","plugins","strip","automation","knobs","parameters","region","details","takes","flex","pitches","groups","zones","presets"]},"region":string,"regions":{"anyOf":[string,{"type":"array","items":string},{"type":"object","properties":{"track":string,"from":string,"to":string},"additionalProperties":false}]},"slot":string,"track":string,"skip":{"type":"integer","minimum":0}}),&["kind"]),
         tool("find_actions",r#"List names with no words. Give names of actions for all of their schemas and examples, or other words for the best matches. Example {"words":"swing add_track set_strip"}"#,json!({"words":string}),&[]),
         tool("do",r#"Edit in order as one undo step. Use as for later references and a fresh id per request. Retry with the same label and actions. Send jobs alone. Example {"label":"Set tempo","actions":[{"do":"set_tempo","at":"1","bpm":112}]}"#,
             json!({"label":string,"id":string,"actions":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"object","properties":{"do":string},"required":["do"]}}}),&["label","actions"]),
@@ -36,7 +36,7 @@ fn tools() -> Value {
 }
 
 enum Event {
-    Input(Result<Value, String>),
+    Input(Result<Value, String>, u64),
     Socket(Reply),
     End,
 }
@@ -56,13 +56,15 @@ pub fn run() -> ExitCode {
     thread::spawn(move || {
         let mut stdin = io::stdin().lock();
         loop {
-            let value = match wire::line(&mut stdin, wire::MAX) {
+            let line = wire::line(&mut stdin, wire::MAX);
+            let received_ms = wire::now_ms();
+            let value = match line {
                 Ok(Some(line)) => serde_json::from_slice(&line)
                     .map_err(|_| "Invalid JSON. Send one JSON message per line.".into()),
                 Err(e) if e.kind() == io::ErrorKind::InvalidData => Err(e.to_string()),
                 _ => break,
             };
-            if input.send(Event::Input(value)).is_err() {
+            if input.send(Event::Input(value, received_ms)).is_err() {
                 return;
             }
         }
@@ -144,7 +146,7 @@ impl Helper {
         let mut reader = BufReader::new(stream.try_clone()?);
         let tx = self.events.clone();
         thread::Builder::new().spawn(move || {
-            while let Ok(Some(bytes)) = wire::line(&mut reader, 16 * wire::MAX) {
+            while let Ok(Some(bytes)) = wire::line(&mut reader, moss_actions::MAX_ANSWER_BYTES) {
                 let Ok(reply) = serde_json::from_slice(&bytes) else {
                     break;
                 };
@@ -161,23 +163,25 @@ impl Helper {
 
     fn handle(&mut self, event: Event, out: &mut impl Write) -> io::Result<()> {
         match event {
-            Event::Input(Ok(Value::Array(items))) if self.accepts_batches && !items.is_empty() => {
+            Event::Input(Ok(Value::Array(items)), received_ms)
+                if self.accepts_batches && !items.is_empty() =>
+            {
                 let first = self.next + 1;
                 let replies = items
                     .into_iter()
-                    .filter_map(|item| self.request(item))
+                    .filter_map(|item| self.request_at(item, received_ms))
                     .collect();
                 self.batches.push(Batch {
                     keys: first..=self.next,
                     replies,
                 });
             }
-            Event::Input(Ok(v)) => {
-                if let Some(reply) = self.request(v) {
+            Event::Input(Ok(v), received_ms) => {
+                if let Some(reply) = self.request_at(v, received_ms) {
                     wire::send(out, &reply)?;
                 }
             }
-            Event::Input(Err(e)) => wire::send(out, &error(&Value::Null, -32700, &e))?,
+            Event::Input(Err(e), _) => wire::send(out, &error(&Value::Null, -32700, &e))?,
             Event::Socket(Reply::Ready(VERSION)) | Event::End => {}
             Event::Socket(Reply::Ready(_)) => self.close(wire::OLD.into(), out)?,
             Event::Socket(Reply::Closed(reason)) => self.close(reason, out)?,
@@ -226,7 +230,12 @@ impl Helper {
         }
         Ok(())
     }
+    #[cfg(test)]
     fn request(&mut self, v: Value) -> Option<Value> {
+        self.request_at(v, wire::now_ms())
+    }
+
+    fn request_at(&mut self, v: Value, received_ms: u64) -> Option<Value> {
         let id = &v["id"];
         let params = &v["params"];
         if v["jsonrpc"] != "2.0"
@@ -319,6 +328,7 @@ impl Helper {
                 if wire::send(
                     self.link.as_mut()?,
                     &Request::Call {
+                        received_ms,
                         key,
                         tool: tool.into(),
                         args,
@@ -365,7 +375,8 @@ mod tests {
         ));
         let mut bytes = Vec::new();
         let batch = json!([rpc(2,"ping",json!({})), {"jsonrpc":"2.0","method":"notifications/initialized"}, rpc(3,"bad",json!({}))]);
-        h.handle(Event::Input(Ok(batch)), &mut bytes).unwrap();
+        h.handle(Event::Input(Ok(batch), wire::now_ms()), &mut bytes)
+            .unwrap();
         let replies: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(replies[0]["id"], 2);
         assert_eq!(replies[1]["id"], 3);
@@ -379,7 +390,8 @@ mod tests {
             rpc(4, "ping", json!({})),
             rpc(5, "tools/call", json!({"name":"look"}))
         ]);
-        h.handle(Event::Input(Ok(batch)), &mut bytes).unwrap();
+        h.handle(Event::Input(Ok(batch), wire::now_ms()), &mut bytes)
+            .unwrap();
         assert!(bytes.is_empty());
         h.handle(Event::Socket(Reply::Answer(1, Ok(json!({})))), &mut bytes)
             .unwrap();
@@ -395,8 +407,11 @@ mod tests {
         for version in ["2024-11-05", "2025-03-26", "2025-06-18"] {
             let mut h = Helper::new(dir.path().into(), mpsc::sync_channel(16).0);
             let mut bytes = Vec::new();
-            h.handle(Event::Input(Err("broken".into())), &mut bytes)
-                .unwrap();
+            h.handle(
+                Event::Input(Err("broken".into()), wire::now_ms()),
+                &mut bytes,
+            )
+            .unwrap();
             assert_eq!(
                 serde_json::from_slice::<Value>(&bytes).unwrap()["error"]["code"],
                 -32700

@@ -151,12 +151,20 @@ impl Act for AddMarker {
     }
 }
 fn marker(s: &Stage, name: &str) -> Result<moss_model::Marker, Problem> {
-    if let Some(Thing::Marker(id)) = s.find(name)
-        && let Some(m) = s.project().markers().iter().find(|m| m.id == id)
+    let found = s.find(name)?;
+    let mut matches = s.project().markers().iter().filter(|m| match found {
+        Some(Thing::Marker(id)) => m.id == id,
+        Some(_) => false,
+        None => m.name.eq_ignore_ascii_case(name.trim()),
+    });
+    if let Some(m) = matches.next()
+        && matches.next().is_none()
     {
         return Ok(m.clone());
     }
-    Err(Problem::new("read markers and use a short name such as m1"))
+    Err(Problem::new(format!(
+        "Cannot identify one marker “{name}”. Read markers and choose an id such as m1."
+    )))
 }
 /// Move or rename a marker without moving the music.
 #[derive(Deserialize, JsonSchema)]
@@ -194,14 +202,19 @@ impl Act for DeleteMarker {
 }
 
 fn section(s: &Stage, name: &str) -> Result<SongSectionId, Problem> {
-    if let Some(Thing::Section(id)) = s.find(name) {
-        return Ok(id);
+    if let Some(thing) = s.find(name)? {
+        return match thing {
+            Thing::Section(id) => Ok(id),
+            _ => Err(Problem::new(format!(
+                "{name} is not a section. Read sections and choose a section id."
+            ))),
+        };
     }
     let matches: Vec<_> = s
         .project()
         .song_sections()
         .iter()
-        .filter(|p| p.name.eq_ignore_ascii_case(name))
+        .filter(|p| p.name.eq_ignore_ascii_case(name.trim()))
         .collect();
     match matches.as_slice() {
         [one] => Ok(one.id),

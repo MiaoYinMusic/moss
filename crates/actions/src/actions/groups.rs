@@ -98,7 +98,7 @@ struct Remove {
 }
 
 fn group(s: &Stage, name: &str) -> Result<ObjectId, Problem> {
-    match s.find(name) {
+    match s.find(name)? {
         Some(Thing::Group(id)) => Ok(id),
         _ => Err(Problem::new("Read groups and choose a group such as g1.")),
     }

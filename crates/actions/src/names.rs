@@ -3,7 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use moss_model::{ClipId, MarkerId, SendId, SlotId, SongSectionId, TrackId};
+use crate::Problem;
+use moss_model::{ClipId, MarkerId, Project, SendId, SlotId, SongSectionId, TrackId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Thing {
@@ -49,25 +50,33 @@ impl Names {
         name
     }
 
-    /// Keep IDs quoted in an error, even if the failed request also assigned
-    /// temporary IDs to objects that have since been rolled back.
-    pub fn keep_existing(&mut self, attempted: Self, project: &moss_model::Project) {
-        for (thing, name) in attempted.by_thing {
-            if self.by_thing.contains_key(&thing) {
-                continue;
-            }
-            let letter = match thing {
-                Thing::Track(id) if project.track(id).is_some() => 't',
-                Thing::Region(id) if project.clip(id).is_some() => 'r',
-                _ => continue,
-            };
-            self.counts.insert(letter, attempted.counts[&letter]);
-            self.by_thing.insert(thing, name.clone());
-            self.by_name.insert(name, thing);
-        }
+    pub fn find(&self, name: &str) -> Option<Thing> {
+        self.by_name.get(&name.trim().to_ascii_lowercase()).copied()
     }
 
-    pub fn find(&self, name: &str) -> Option<Thing> {
-        self.by_name.get(name.trim()).copied()
+    pub fn resolve(&self, project: &Project, name: &str) -> Result<Option<Thing>, Problem> {
+        self.find(name)
+            .map(|thing| thing.current(project, name))
+            .transpose()
+    }
+}
+
+impl Thing {
+    pub fn current(self, project: &Project, name: &str) -> Result<Self, Problem> {
+        let present = match self {
+            Self::Group(id) => project.group(id).is_some(),
+            Self::Zone(id) => project.zone(id).is_some(),
+            Self::Track(id) => project.track(id).is_some(),
+            Self::Region(id) => project.clip(id).is_some(),
+            Self::Slot(id) => project.slot(id).is_some(),
+            Self::Marker(id) => project.markers().iter().any(|m| m.id == id),
+            Self::Section(id) => project.song_sections().iter().any(|s| s.id == id),
+            Self::Send(id) => project.send(id).is_some(),
+        };
+        present.then_some(self).ok_or_else(|| {
+            Problem::new(format!(
+                "{name} was deleted or undone. Look again and choose a current id."
+            ))
+        })
     }
 }
