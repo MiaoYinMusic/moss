@@ -816,6 +816,7 @@ impl Worker {
         *self.shared.socket.lock().expect("connection") = Some(socket.clone());
         let result = self.session(&socket, delay, until, create_until.is_some(), key);
         self.shared.socket.lock().expect("connection").take();
+        crate::connection::ask_again(&self.config.address);
         result
     }
 

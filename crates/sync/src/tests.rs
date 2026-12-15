@@ -762,6 +762,7 @@ fn cannot_queue_a_room_takeover_while_disconnected() {
 
 // 0.2.2 reads six bytes, refuses an unknown version and closes.
 fn refuse_http(listener: &TcpListener) {
+    listener.set_nonblocking(false).unwrap();
     let (socket, _) = listener.accept().unwrap();
     let mut preface = [0; 6];
     wire::read_exact(&socket, &mut preface, Instant::now() + LIMIT).unwrap();
@@ -1562,6 +1563,7 @@ fn a_tls_client_reconnects_without_the_creation_key() {
     wire::write(&first, &Reply::Welcome).unwrap();
     guest.wait(|e| matches!(e, Event::Connected));
     drop(first);
+    refuse_http(&listener);
     let (second, hello) = accept_hello(&listener);
     assert!(!hello.create && hello.key.is_none());
     wire::write(&second, &Reply::Welcome).unwrap();
@@ -1871,9 +1873,9 @@ fn dns_changes_and_short_connections_back_off() {
         None,
         resolver,
     ));
-    refuse_http(&first);
     let mut start = Instant::now();
     for (listener, minimum) in [(&first, 0), (&second, 190), (&second, 390)] {
+        refuse_http(listener);
         let (socket, _) = accept_hello(listener);
         assert!(start.elapsed() >= Duration::from_millis(minimum));
         wire::write(&socket, &Reply::Welcome).unwrap();
@@ -2743,6 +2745,7 @@ fn a_large_pending_change_does_not_skew_the_first_ping_on_reconnect() {
         })
         .unwrap();
 
+    refuse_http(&listener);
     let (socket, _) = accept_hello(&listener);
     wire::write(&socket, &Reply::Welcome).unwrap();
     // Answer only the first ping so later samples cannot hide a bad one.

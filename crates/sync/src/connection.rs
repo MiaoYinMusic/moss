@@ -250,6 +250,15 @@ impl Resolver {
     }
 }
 
+// Servers without a door, and until when Moss does not ask them again.
+static OLD: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Default::default);
+
+/// A connection to this server ended. It may be back with a newer version.
+pub fn ask_again(address: &Address) {
+    let name = address.to_string().to_ascii_lowercase();
+    OLD.lock().expect("door cache").remove(&name);
+}
+
 fn dial_deadline(now: Instant, until: Instant) -> Instant {
     now + (until.saturating_duration_since(now) / 2).min(Duration::from_secs(6))
 }
@@ -319,7 +328,6 @@ impl Connection {
         };
         // Cache only the absence of a door. A failed dial says nothing
         // about whether a fresh offer will work on the next connection.
-        static OLD: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Default::default);
         let name = address.to_string().to_ascii_lowercase();
         let old = {
             let now = Instant::now();

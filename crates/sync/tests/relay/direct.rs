@@ -193,6 +193,24 @@ fn legacy_join_time_and_route() {
     eprintln!("Legacy join {:?}", now.elapsed());
 }
 
+#[test]
+fn an_upgraded_server_is_asked_again_as_soon_as_the_connection_ends() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let entrance = Entrance::start(listener.local_addr().unwrap());
+    let mut guest = Guest::new(connect_to(&entrance, 1));
+    // 0.2.2 answers a question with a refusal of its own.
+    let mut socket = question(&listener, &entrance);
+    socket.write_all(b"\0\0\0\x01\x0f").unwrap();
+    drop(socket);
+    let (socket, _) = accept_hello(&listener);
+    wire::write(&socket, &Reply::Welcome).unwrap();
+    guest.wait(|e| matches!(e, Event::Connected));
+    drop(socket);
+    guest.wait(|e| matches!(e, Event::Disconnected { .. }));
+    listener.set_nonblocking(false).unwrap();
+    question(&listener, &entrance);
+}
+
 fn question(listener: &TcpListener, entrance: &Entrance) -> TcpStream {
     let (socket, _) = listener.accept().unwrap();
     let request = moss_direct::request(
