@@ -251,11 +251,11 @@ impl Editor {
         let Some(Birth::SongSection { length: first }) = record.birth() else {
             return;
         };
-        let more = length - length_of(record, *first);
+        let more = length.saturating_sub(length_of(record, *first));
         let way = record.integer(side).unwrap_or_default();
         let way = match side == Field::LEFT {
-            true => way - more,
-            false => way + more,
+            true => way.saturating_sub(more),
+            false => way.saturating_add(more),
         };
         self.put(id, side, way);
     }
@@ -523,7 +523,7 @@ impl Editor {
                 within_song(to + b.by)?;
                 if !b.copy && Some(from) == original {
                     if b.by != 0 || from != c.start || to == b.to {
-                        self.place_chord(c, from + b.by, to - from);
+                        self.place_chord(c, from..to, b.by);
                     }
                 } else {
                     self.new_chord(from + b.by, to - from, c.chord);

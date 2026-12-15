@@ -123,8 +123,7 @@ impl Act for Change {
         if let Some(text) = self.symbol {
             s.editor.set_chord(c.id, symbol(&text)?)?;
         }
-        // Cover only the final span, even when moving and shortening together.
-        s.editor.resize_chord(c.id, at, at + length)?;
+        s.editor.move_and_resize_chord(c.id, at, length)?;
         Ok(json!({"chord":s.name_of(Thing::Chord(c.id))}))
     }
 }

@@ -69,18 +69,19 @@ impl Project {
                 continue;
             };
             let name = r.text(Field::NAME).to_owned();
+            let colour = r.colour().filter(|&rgb| rgb <= 0xffffff);
             match r.birth() {
                 Some(Birth::Marker { tick, author }) => self.markers.push(Marker {
                     id: MarkerId(id),
                     tick: r.integer(Field::START).unwrap_or(*tick).clamp(0, MAX_TIME),
                     name,
                     author: *author,
-                    colour: r.colour(),
+                    colour,
                 }),
                 Some(Birth::SongSection { length }) => {
                     let order = r.integer(Field::ORDER).unwrap_or_default();
                     let length = length_of(r, *length).clamp(1, MAX_TIME);
-                    sections.push((order, SongSectionId(id), length, name, r.colour()));
+                    sections.push((order, SongSectionId(id), length, name, colour));
                 }
                 _ => {}
             }

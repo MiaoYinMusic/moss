@@ -1045,14 +1045,16 @@ impl Project {
             else {
                 continue;
             };
-            let start = r
-                .integer(Field::START)
-                .unwrap_or(start)
-                .clamp(0, MAX_TIME - 1);
-            let length = r
-                .integer(Field::LENGTH)
-                .unwrap_or(length)
-                .clamp(1, MAX_TIME - start);
+            let origin = r.integer(Field::START).unwrap_or(start);
+            let start = origin
+                .saturating_add(r.integer(Field::LEFT).unwrap_or(0))
+                .max(0);
+            let end = origin
+                .saturating_add(r.integer(Field::RIGHT).unwrap_or(length))
+                .min(MAX_TIME);
+            if end <= start {
+                continue;
+            }
             let chord = match r.raw(Field::CHORD) {
                 Value::Chord(value) => *value,
                 _ => chord,
@@ -1062,7 +1064,7 @@ impl Project {
                 ChordSpan {
                     id: ChordId(id),
                     start,
-                    length,
+                    length: end - start,
                     chord: chord.repaired(),
                     author,
                 },

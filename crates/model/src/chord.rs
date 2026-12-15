@@ -143,6 +143,12 @@ impl Extensions {
 }
 
 impl Chord {
+    pub(crate) fn with_unknown_bits_from(mut self, other: Self) -> Self {
+        let known = (1 << Extension::ALL.len()) - 1;
+        self.extensions.0 = (self.extensions.0 & known) | (other.extensions.0 & !known);
+        self
+    }
+
     pub(crate) fn repaired(self) -> Self {
         let mut extensions = self.extensions;
         for e in [Seventh, FlatFifth] {

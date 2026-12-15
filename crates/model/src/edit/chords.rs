@@ -52,8 +52,8 @@ impl Editor {
     }
 
     pub(super) fn change_chord(&mut self, span: ChordSpan, chord: Chord) {
+        let chord = chord.with_unknown_bits_from(span.chord);
         if span.chord != chord {
-            self.remove_hidden_chords(span.start);
             self.put(span.id, Field::CHORD, Value::Chord(chord));
         }
     }
@@ -134,7 +134,7 @@ impl Editor {
                 if copy {
                     copies.push(e.new_chord(start, c.length, c.chord));
                 } else {
-                    e.place_chord(c, start, c.length);
+                    e.place_chord(c, c.start..c.end(), by);
                 }
             }
             Ok(copies)
@@ -145,13 +145,32 @@ impl Editor {
         self.edit(ChangeKind::Edit, "Resize Chord", |e| {
             let span = e.find_chord(id)?;
             check_span(start, end.saturating_sub(start))?;
-            if (start, end) != (span.start, span.end()) {
-                let range = start..end;
-                e.cover_chords(&[range], &[id]);
-                e.place_chord(span, start, end - start);
-            }
+            e.replace_span(span, start..end, 0);
             Ok(())
         })
+    }
+
+    /// Move and set the length without covering anything on the way.
+    pub fn move_and_resize_chord(
+        &mut self,
+        id: ChordId,
+        start: Ticks,
+        length: Ticks,
+    ) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Move Chord", |e| {
+            let span = e.find_chord(id)?;
+            check_span(start, length)?;
+            e.replace_span(span, span.start..span.start + length, start - span.start);
+            Ok(())
+        })
+    }
+
+    fn replace_span(&mut self, span: ChordSpan, part: Range<Ticks>, by: Ticks) {
+        if by != 0 || part != (span.start..span.end()) {
+            let range = part.start + by..part.end + by;
+            self.cover_chords(&[range], &[span.id]);
+            self.place_chord(span, part, by);
+        }
     }
 
     pub fn delete_chords(&mut self, ids: &[ChordId]) -> Result<(), EditError> {
@@ -165,6 +184,13 @@ impl Editor {
                     ranges.push(span.start..span.end());
                 }
                 ranges.sort_unstable_by_key(|r| r.start);
+                let mut last = None;
+                for range in &ranges {
+                    if last != Some(range.start) {
+                        e.leave_gap(range.start);
+                    }
+                    last = Some(range.end);
+                }
                 e.cover_chords(&ranges, &[]);
                 Ok(())
             },
@@ -179,65 +205,88 @@ impl Editor {
     ) -> Result<Vec<ChordId>, EditError> {
         self.edit(ChangeKind::Edit, "Write Chords", |e| {
             check_span(range.start, range.end.saturating_sub(range.start))?;
+            let mut ids = Vec::with_capacity(chords.len());
             let mut from = range.start;
-            for &(start, length, _) in chords {
+            for &(start, length, chord) in chords {
                 check_span(start, length)?;
                 if start < from || start + length > range.end {
                     return Err(EditError::OutOfRange(
                         "Place chords in order inside the selection, without overlap.",
                     ));
                 }
+                if from < start {
+                    e.leave_gap(from);
+                }
                 from = start + length;
+                if let Some(c) = e.project.chord_at(start)
+                    && c.start == start
+                    && c.length == length
+                    && c.chord == chord.with_unknown_bits_from(c.chord)
+                {
+                    ids.push(c.id);
+                } else {
+                    ids.push(e.new_chord(start, length, chord));
+                }
             }
-            e.cover_chords(&[range], &[]);
-            Ok(chords
-                .iter()
-                .map(|&(start, length, chord)| e.new_chord(start, length, chord))
-                .collect())
+            if from < range.end {
+                e.leave_gap(from);
+            }
+            e.cover_chords(&[range], &ids);
+            Ok(ids)
         })
     }
 
-    pub(super) fn place_chord(&mut self, c: ChordSpan, start: Ticks, length: Ticks) {
-        if c.start != start {
-            self.put(c.id, Field::START, start);
+    /// Trim in the old position, then move the origin.
+    pub(super) fn place_chord(&mut self, c: ChordSpan, part: Range<Ticks>, by: Ticks) {
+        let Some(r) = self.document.record(c.id.0) else {
+            return;
+        };
+        let Some(&Birth::Chord { start, length, .. }) = r.birth() else {
+            return;
+        };
+        let origin = r.integer(Field::START).unwrap_or(start);
+        let right = r.integer(Field::RIGHT).unwrap_or(length);
+        if by != 0 {
+            self.put(c.id, Field::START, origin.saturating_add(by));
         }
-        // Another writer may have left a longer chord behind its neighbour.
-        let written = self.document.record(c.id.0).and_then(|r| {
-            let Birth::Chord { length, .. } = r.birth()? else {
-                return None;
-            };
-            Some(r.integer(Field::LENGTH).unwrap_or(*length))
-        });
-        if written != Some(length) {
-            self.put(c.id, Field::LENGTH, length);
+        if part.start != c.start {
+            self.put(c.id, Field::LEFT, part.start.saturating_sub(origin));
         }
-        if start != c.start || length != c.length {
+        // A neighbour may have cut the visible chord short.
+        let end = part.end.saturating_sub(origin);
+        let clipped = right > end && (by != 0 || part.start == c.start);
+        if part.end != c.end() || clipped {
+            self.put(c.id, Field::RIGHT, end);
+        }
+        if by != 0 || part.start != c.start {
             self.remove_hidden_chords(c.start);
+        }
+    }
+
+    // A concurrent overlap must not grow back into a gap we leave.
+    fn leave_gap(&mut self, at: Ticks) {
+        if let Some(&c) = self.project.chord_at(at - 1)
+            && c.end() == at
+        {
+            self.place_chord(c, c.start..at, 0);
         }
     }
 
     /// Cut all destinations from one snapshot. Two drops can both land
     /// inside the same long chord, leaving a piece between them.
-    fn cover_chords(&mut self, ranges: &[Range<Ticks>], moving: &[ChordId]) {
-        let moving: BTreeSet<_> = moving.iter().copied().collect();
+    fn cover_chords(&mut self, ranges: &[Range<Ticks>], excluded: &[ChordId]) {
+        let excluded: BTreeSet<_> = excluded.iter().copied().collect();
         let mut cuts = ranges;
         for i in 0..self.project.chords().len() {
             let span = self.project.chords()[i];
-            if moving.contains(&span.id) {
+            cuts = &cuts[cuts.partition_point(|r| r.end <= span.start)..];
+            if excluded.contains(&span.id) {
+                if cuts.first().is_none_or(|r| r.start > span.start) {
+                    self.leave_gap(span.start);
+                }
                 continue;
             }
-            cuts = &cuts[cuts.partition_point(|r| r.end <= span.start)..];
             if cuts.first().is_none_or(|r| r.start >= span.end()) {
-                // A concurrent overlap must not grow back into a gap we leave.
-                if cuts.first().is_some_and(|r| r.start == span.end())
-                    || self
-                        .project
-                        .chords()
-                        .get(i + 1)
-                        .is_some_and(|next| next.start == span.end() && moving.contains(&next.id))
-                {
-                    self.place_chord(span, span.start, span.length);
-                }
                 continue;
             }
             let mut kept = false;
@@ -246,7 +295,7 @@ impl Editor {
                     if kept {
                         self.new_chord(start, end - start, span.chord);
                     } else {
-                        self.place_chord(span, start, end - start);
+                        self.place_chord(span, start..end, 0);
                         kept = true;
                     }
                 }

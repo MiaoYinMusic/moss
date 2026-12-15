@@ -797,16 +797,36 @@ fn chord_notes(chord: Chord, key: KeySignature) -> Vec<String> {
 fn section_chords(project: &Project, from: Ticks, until: Ticks) -> String {
     let chords = project.chords();
     let first = chords.partition_point(|c| c.end() <= from);
-    let mut text = String::new();
-    let mut bar = project.bars().at(from);
-    for c in chords[first..].iter().take_while(|c| c.start < until) {
-        if !text.is_empty() {
-            text.push_str(if c.start >= bar.end { " | " } else { " " });
-        }
-        text.push_str(&c.chord.to_string());
-        bar = project.bars().at(c.start.max(from));
+    let mut rest = &chords[first..];
+    if rest.first().is_none_or(|c| c.start >= until) {
+        return String::new();
     }
-    text
+    let mut cells = Vec::new();
+    let mut at = from;
+    let mut held_until = from;
+    while at < until {
+        if cells.len() == 64 {
+            cells.push("…".to_owned());
+            break;
+        }
+        let end = project.bars().at(at).end.min(until);
+        let (here, later) = rest.split_at(rest.partition_point(|c| c.start < end));
+        let cell = if let Some(last) = here.last() {
+            held_until = last.end();
+            here.iter()
+                .map(|c| c.chord.to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else if at < held_until {
+            "%".to_owned()
+        } else {
+            "N.C.".to_owned()
+        };
+        cells.push(cell);
+        rest = later;
+        at = end;
+    }
+    cells.join(" | ")
 }
 
 fn mixer(s: &Session, names: &mut Names, t: &Track, skip: usize) -> Value {

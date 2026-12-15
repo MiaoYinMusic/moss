@@ -103,6 +103,7 @@ impl TempoMap {
 | `Project::chords()`、`chord_at(tick)` | 按时间读和弦 |
 | `add_chord(at, length, chord)`、`set_chord(id, chord)` | 加一个，改一个。长度是 `None` 就是一小节，遇到下一个和弦为止 |
 | `move_chords(ids, by)`、`copy_chords(ids, by)`、`resize_chord(id, start, end)`、`delete_chords(ids)` | 移、复制、拖边界、删 |
+| `move_and_resize_chord(id, start, length)` | 一起改位置和长度，只盖住最后放下的地方 |
 | `write_chords(range, chords)` | 一次写好一段时间里的和弦，代替原来的 |
 
 ## 9. 调号
@@ -115,9 +116,12 @@ impl TempoMap {
 ## 10. 和弦
 
 - 和弦是 `Chord { root, kind, extensions, bass }`，音名带升降号（C♯ 和 D♭ 不同）。`Chord::parse` 读文字，写法和 Logic 一样，也认 `maj7`、`M7`、`Δ`、`-7`、`ø`、`°7`、`♭`、`♯` 等常见写法；`Display` 只有一种写法，读回来一定是同一个和弦。`Chord::pitch_classes()` 给出它的音，agent 和以后跟着和弦走的功能都用它。
-- 一个和弦是一个对象：`Birth::Chord { start, length, chord, author }`，以后的改动写 `START`、`LENGTH`、`CHORD`。有自己的长度，所以和弦之间可以空着，空着就是没有和弦。
+- 一个和弦是一个对象，建好时记下 `Birth::Chord { start, length, chord, author }`。原点 `START` 起初在 `start`，左、右边界离原点多远分别写在 `LEFT` 和 `RIGHT`，起初是 0 和 `length`。`LEFT` 可以是负数。原点加上这两个数就是开头和结尾，只显示曲子里的部分。两头剪到一起或剪过了，就不显示。和弦之间可以空着。
 - **和弦不重叠。** 放上去的盖住原来的：盖住一头就剪短，全盖住就去掉，落在中间就把原来的切成前后两个。移动、复制、拖边界、粘贴都是这条规则，Logic 也是。
-- 两个人同时写仍可能重叠，规则在 `refresh_chords` 里，不写回：按开始时间排，每个和弦到下一个开始为止；开始时间相同的，后建的显示，另一个藏着，下次在那里编辑时一起去掉。移动写位置，改和弦写内容，所以一个人移走一段、另一个人同时改里面的和弦，两次都算数。
+- 移动只写 `START`，拖哪一头就写哪一头，改和弦符号只写 `CHORD`。两个人各拖一头，或一个人移动、另一个人剪短，两次都算数。重写一串和弦时，位置、长度和符号都没变的沿用原来的编号，不再写一遍。
+- 两个人同时写仍可能重叠。`refresh_chords` 按开始时间排，每个和弦最多到下一个开始为止，不写回。挪开下一个、让中间空出来时，才把前一个的右边界写下来。开始时间相同的，后建的显示，另一个藏着。移走、改开头或删掉显示的那个，才把藏着的一起去掉，改符号时留着。
+- 一步里新建了和弦，又动了原有和弦的位置或边界，后来别人再动这个和弦的位置或边界，就不能撤销或重做这一步。只改符号不影响。
+- 旧版 Moss 会保留调号和和弦，但移动段落时不会把它们一起带走，共享时两个人都要更新。
 - 加号在播放头所在的格子加一小节长的主和弦，然后打开 Edit Chord。双击空处、铅笔、右键 Create Chord 加在点的地方。Edit Chord 里可以打字，也可以点 Root、Type、Extensions、Bass。**Tab** 存下这一个，走到下一个和弦；后面没有了就在下一小节新建一个，一路打字就能写完整首歌。⇧Tab 往回走。
 - 和 Logic 不同的地方：没有和弦组、预设的和弦进行、音阶、用 MIDI 键盘输入，因为它们是给 Session Players 用的，Moss 没有。要重复一段就多选后 ⌥ 拖，或者复制粘贴。
 

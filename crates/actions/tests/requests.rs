@@ -1035,6 +1035,29 @@ fn harmony_and_colours_follow_a_section_and_undo_together() {
 }
 
 #[test]
+fn section_chords_show_each_bar_including_holds_and_gaps() {
+    let mut rig = Rig::new("Mo");
+    let mut d = Desk::new("Band");
+    perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"add_section","name":"Intro","length":"2 beats"},
+            {"do":"add_section","name":"Verse","length":"18 beats"},
+            {"do":"add_section","name":"Outro","length":"65 bars"},
+            {"do":"write_chords","at":"1","until":"7","chords":[["1","C"],["3","N.C."],["4","G","1 beat"],["4.3","F"]]}
+        ])),
+    ).unwrap();
+    let sections = read(&mut d, &rig, json!({"kind":"sections"}));
+    assert_eq!(sections["items"][0]["chords"], "C");
+    assert_eq!(sections["items"][1]["chords"], "C | % | N.C. | G F | %");
+    assert_eq!(
+        sections["items"][2]["chords"],
+        format!("F | {}…", "N.C. | ".repeat(63))
+    );
+}
+
+#[test]
 fn a_chord_keeps_its_name_and_covers_only_its_final_span() {
     let mut rig = Rig::new("Mo");
     let mut d = Desk::new("Band");
@@ -1162,6 +1185,17 @@ fn chord_pages_keep_the_overview_short() {
     assert_eq!(look["key"], "C");
     assert!(look.get("keys").is_none());
     assert_eq!(look["chords"], 101);
+    let before = rig.project().chords().to_vec();
+    let again = perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"copy_chords","from":"1","until":"2","to":"2","times":100}
+        ])),
+    )
+    .unwrap();
+    assert!(again.get("step").is_none());
+    assert_eq!(rig.project().chords(), before);
     for kind in ["markers", "sections"] {
         assert!(
             read(&mut d, &rig, json!({"kind":kind}))["items"][0]

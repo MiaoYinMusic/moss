@@ -369,7 +369,7 @@ fn bad_values_are_repaired_in_the_project_and_future_bits_survive() {
                 id,
                 Field::BIRTH,
                 Birth::Chord {
-                    start: Ticks::MIN,
+                    start: -1,
                     length: Ticks::MAX,
                     chord: bad,
                     author: e.me(),
@@ -390,4 +390,82 @@ fn bad_values_are_repaired_in_the_project_and_future_bits_survive() {
         matches!(e.document().record(id).unwrap().birth(), Some(Birth::Chord { chord, .. }) if *chord == bad)
     );
     check(&e);
+}
+
+#[test]
+fn a_damaged_chord_does_not_leave_a_tick_or_cut_its_neighbour() {
+    use crate::value::Birth;
+    use crate::{ChangeKind, Field};
+
+    let mut e = editor(0);
+    e.add_chord(0, Some(100), chord("G")).unwrap();
+    e.edit(ChangeKind::Edit, "Import", |e| {
+        for (start, length) in [
+            (10, 0),
+            (20, Ticks::MIN),
+            (Ticks::MIN, Ticks::MAX),
+            (Ticks::MAX, 1),
+        ] {
+            let id = e.new_id();
+            e.put(
+                id,
+                Field::BIRTH,
+                Birth::Chord {
+                    start,
+                    length,
+                    chord: chord("C"),
+                    author: e.me(),
+                },
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(layout(&e), [(0, 100, "G".into())]);
+    check(&e);
+}
+
+#[test]
+fn confirming_a_symbol_keeps_unknown_extensions_without_an_edit() {
+    let mut e = editor(0);
+    let mut future = chord("C7");
+    future.extensions = postcard::from_bytes(&postcard::to_stdvec(&0x8002_u16).unwrap()).unwrap();
+    let id = e.add_chord(0, Some(BAR), future).unwrap();
+    let before = e.document().clone();
+    e.set_chord(id, chord("C7")).unwrap();
+    assert_eq!(
+        e.write_chords(0..BAR, &[(0, BAR, chord("C7"))]).unwrap(),
+        [id]
+    );
+    assert_eq!(e.document(), &before);
+    e.set_chord(id, chord("G7")).unwrap();
+    assert_eq!(e.project().chords()[0].chord.extensions, future.extensions);
+}
+
+#[test]
+fn only_the_edges_that_changed_are_written() {
+    use crate::Field;
+
+    let mut e = editor(0);
+    let id = e.add_chord(100, Some(100), chord("C")).unwrap();
+    let fields = |e: &mut Editor| {
+        let change = e.take_outgoing().pop().unwrap();
+        change
+            .writes
+            .iter()
+            .filter(|w| w.object == id.0)
+            .map(|w| w.field)
+            .collect::<Vec<_>>()
+    };
+    e.resize_chord(id, 80, 200).unwrap();
+    assert_eq!(fields(&mut e), [Field::LEFT]);
+    e.move_chords(&[id], 100).unwrap();
+    assert_eq!(fields(&mut e), [Field::START]);
+    e.resize_chord(id, 180, 290).unwrap();
+    assert_eq!(fields(&mut e), [Field::RIGHT]);
+    e.resize_chord(id, 190, 300).unwrap();
+    assert_eq!(fields(&mut e), [Field::LEFT, Field::RIGHT]);
+    e.move_and_resize_chord(id, 400, 50).unwrap();
+    assert_eq!(fields(&mut e), [Field::START, Field::RIGHT]);
+    assert_eq!(layout(&e), [(400, 450, "C".into())]);
 }

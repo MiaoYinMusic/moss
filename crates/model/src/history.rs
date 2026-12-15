@@ -590,6 +590,9 @@ impl Editor {
         let mut hides_regions = false;
         // Whoever has moved one half of a split clip did not mean the whole.
         let has_new_clips = born.iter().any(|o| self.birth(*o) == Some(&Birth::Clip));
+        let is_chord = |object| matches!(self.birth(object), Some(Birth::Chord { .. }));
+        let has_new_chords = born.iter().copied().any(is_chord);
+        let chord_span = [Field::START, Field::LEFT, Field::RIGHT];
         for (write, before) in step.change.writes.iter().zip(&step.before) {
             let object = write.object;
             if matches!(write.value, Value::Birth(Birth::PitchNote { .. })) {
@@ -623,6 +626,12 @@ impl Editor {
             {
                 // The same holds for the parts of a pitch note.
                 check_all(object)?;
+            } else if has_new_chords && chord_span.contains(&write.field) && is_chord(object) {
+                for field in chord_span {
+                    if let Some(entry) = self.document.entry(object, field) {
+                        check(object, field, entry)?;
+                    }
+                }
             } else if let Some(entry) = self.document.entry(object, write.field) {
                 check(object, write.field, entry)?;
             }

@@ -850,3 +850,28 @@ fn chords_and_keys_follow_the_music_even_across_cuts() {
         check(&e);
     }
 }
+
+#[test]
+fn a_damaged_section_can_be_resized_and_bad_colours_are_ignored() {
+    use crate::value::Birth;
+    use crate::{ChangeKind, Field};
+
+    let mut band = Band::new(2);
+    let e = &mut band.editors[1];
+    let marker = e.add_marker(0, "").unwrap();
+    let section = e
+        .edit(ChangeKind::Edit, "Import", |e| {
+            let id = SongSectionId(e.new_id());
+            e.put(id, Field::BIRTH, Birth::SongSection { length: Ticks::MIN });
+            e.put(id, Field::COLOUR, 0x1000000_i64);
+            e.put(marker, Field::COLOUR, i64::from(u32::MAX));
+            Ok(id)
+        })
+        .unwrap();
+    band.sync_all();
+    let e = &mut band.editors[0];
+    assert_eq!(e.project().song_sections()[0].colour, None);
+    assert_eq!(e.project().markers()[0].colour, None);
+    e.resize_song_section(section, BAR).unwrap();
+    band.sync_all();
+}

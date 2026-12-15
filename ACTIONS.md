@@ -75,7 +75,7 @@ struct Quantize {
 | --- | --- |
 | `project`、`pointing`、`tempo`、`signatures`、`history`、`plugins` | 无。插件清单只读缓存，`format` 区分 AU 和 VST3 |
 | `keys`、`chords` | 无。调号按位置列出，如 `["1","Am"]`。和弦有短编号、位置、和弦符号、长度和组成音，指定的低音排在最前面 |
-| `markers`、`sections` | 无。选过颜色的给出 `colour`。段落里有和弦时，`chords` 用 `\|` 分小节 |
+| `markers`、`sections` | 无。选过颜色的给出 `colour`。段落里有和弦时给出 `chords`，每小节一格，用 `\|` 隔开。写这一小节开始的和弦，第一格也写从前面延续过来的和弦。只有延续的和弦写 `%`，整小节没有和弦写 `N.C.`。超过 64 小节，后面用 `…` 代替 |
 | `groups` | 无。给出每组的名称、颜色、成员和所有联动开关 |
 | `strip`、`automation` | `track`，如 `"t1"`。通道条列出组、Flex 模式、MIDI 效果、乐器和音频效果、侧链来源、输出对及对应通道条。Drums 的 `pads` 把鼓名映射到音名 |
 | `knobs`、`parameters`、`presets` | `slot`，如 `"s1"`。Chord 的 `knobs` 另列逐键和弦。AU 和 VST3 参数来自运行中的实例 |

@@ -547,7 +547,15 @@ impl Session {
             (104, Some(id), _) => e.set_chord(*id, chord)?,
             (105, Some(_), _) => e.move_chords(&chosen, by)?,
             (106, Some(_), _) => drop(e.copy_chords(&chosen, by)?),
-            (107, Some(id), _) => e.resize_chord(*id, tick, tick + BEAT)?,
+            (107, Some(id), _) => {
+                let c = e.project().chords().iter().find(|c| c.id == *id).unwrap();
+                let (start, end) = match n % 3 {
+                    0 => (tick.min(c.end() - 1), c.end()),
+                    1 => (c.start, tick.max(c.start + 1)),
+                    _ => (tick, tick + BEAT),
+                };
+                e.resize_chord(*id, start, end)?;
+            }
             (108, Some(_), _) => e.delete_chords(&chosen)?,
             _ => drop(e.add_chord(tick, None, chord)?),
         }
@@ -843,6 +851,9 @@ impl Session {
         );
         let visible: HashSet<_> = project.clips().map(|clip| clip.id).collect();
         for (id, record) in document.objects() {
+            if matches!(record.birth(), Some(crate::value::Birth::Chord { .. })) {
+                assert!(record.integer(crate::Field::LENGTH).is_none());
+            }
             let is_clip = record.birth() == Some(&crate::value::Birth::Clip);
             if !is_clip || record.is_deleted() || visible.contains(&ClipId(id)) {
                 continue;
