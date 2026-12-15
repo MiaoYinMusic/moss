@@ -182,6 +182,7 @@ impl Choice {
         let missing = segments.iter().enumerate().rev();
         let mut missing = missing.filter(|(_, segment)| !runs(segment, material));
         let last = missing.clone().next().map(|(index, _)| index);
+        let mut is_coming = false;
         let found = missing.find_map(|(index, segment)| {
             if (segment.through.iter()).any(|slot| material.is_in_hand(*slot)) {
                 return None;
@@ -190,6 +191,7 @@ impl Choice {
             if let Some(print) = project.exact_print(passage, segment) {
                 let placed = project.placed(passage, print);
                 needs.push(need_for(&placed));
+                is_coming = true;
                 if is_loaded(print.file) {
                     let state = match is_complete {
                         true => RegionSound::UpToDate,
@@ -202,8 +204,13 @@ impl Choice {
             let older = |is_there: &dyn Fn(FileHash) -> bool| {
                 project.older_print(passage, segment, must_fit, is_there)
             };
-            let parts = older(&is_loaded).or_else(|| older(&|file| material.is_here(file)))?;
+            let parts = older(&is_loaded)
+                .or_else(|| older(&|file| material.is_here(file)))
+                // The next setting can be here before the print of the last one. That
+                // is still better than nothing, until there is a newer one.
+                .or_else(|| older(&|_| !is_coming))?;
             needs.extend(parts.iter().map(need_for));
+            is_coming = true;
             let state = match is_complete {
                 true => RegionSound::Older,
                 false => RegionSound::WithoutEffects,
