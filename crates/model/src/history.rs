@@ -956,10 +956,16 @@ impl Editor {
                 Some(author) => self.author_name(author),
                 None => "Somebody".to_owned(),
             },
-            what: match author.and_then(|a| a.agent.as_ref()) {
-                Some(a) => format!("{what}. Undo step {} first.", a.task),
-                None if self.agent.is_some() => format!("{what}. Undo that change first."),
-                None => what,
+            what: match (&self.agent, author) {
+                (None, _) => what,
+                // Each person's steps are counted separately.
+                (Some(_), Some(author)) if author.person != self.me => {
+                    format!("{what}. Only they can undo that.")
+                }
+                (Some(_), Some(Author { agent: Some(a), .. })) => {
+                    format!("{what}. Undo step {} first.", a.task)
+                }
+                (Some(_), _) => format!("{what}. Undo that change first."),
             },
         }
     }
@@ -1340,6 +1346,28 @@ mod tests {
             sync(&mut a, &mut b);
             assert_eq!(b.project().instrument(track).unwrap().output_names, names);
         }
+    }
+
+    #[test]
+    fn an_agent_is_not_given_the_step_number_of_somebody_else() {
+        let (mut a, mut b) = (open(1), open(2));
+        let agent = |task| crate::Agent {
+            name: "Band".into(),
+            task,
+        };
+        a.set_agent(Some(agent(1)));
+        let track = a.add_track(TrackKind::Audio, "Vox", None).unwrap();
+        a.set_agent(None);
+        let change = a.history().last().unwrap().id;
+        sync(&mut a, &mut b);
+        b.set_agent(Some(agent(9)));
+        b.rename_track(track, "Lead").unwrap();
+        b.set_agent(None);
+        sync(&mut a, &mut b);
+        let blocked = a.undo_agent_changes(&[change], agent(1), 1);
+        let text = blocked.unwrap_err().to_string();
+        assert!(text.contains("Only they can undo that"), "{text}");
+        assert!(!text.contains("step 9"), "{text}");
     }
 
     #[test]
