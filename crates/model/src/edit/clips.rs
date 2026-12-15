@@ -124,8 +124,8 @@ impl Editor {
     }
 
     /// Adds what was played between `start` and `end`, in time of the project.
-    /// It is merged into the region `into`, which grows if necessary. Without
-    /// one, a new region from bar line to bar line is made. What was played
+    /// The region `into` grows to fit unless it loops. Without one, a new
+    /// region from bar line to bar line is made. What was played
     /// before the source of `into` begins gets a new region, too.
     pub fn record_midi(
         &mut self,
@@ -181,8 +181,8 @@ impl Editor {
     ) -> Result<ClipId, EditError> {
         let mut clip = self.find_clip(clip)?;
         check_kind(self.find_track(clip.track)?, TrackKind::Instrument)?;
-        self.check_notes(clip.source)?;
-        if end > clip.end() {
+        self.edit_notes(clip.source)?;
+        if clip.looped == Loop::Off && end > clip.end() {
             check_range(clip.start, end - clip.start)?;
             let end = clip.to_source(end);
             match clip.is_open_ended {
@@ -193,6 +193,7 @@ impl Editor {
         let first = notes.iter().map(|note| note.start);
         let first = first.chain(controls.iter().map(|control| control.tick));
         if let Some(first) = first.min()
+            && clip.looped == Loop::Off
             && first < clip.start
             && clip.source_start > 0
         {
@@ -477,6 +478,7 @@ impl Editor {
         } else if self.written_left(clip, to) != clip.source_start {
             self.put(to, Field::LEFT, clip.source_start);
         }
+        self.keep_loop_edge(clip, to, clip.looped);
         if let Loop::Until(until) = clip.looped {
             let until = until.saturating_add(target.start - clip.start);
             self.put(to, Field::LOOP, Value::Loop(Loop::Until(until)));
@@ -599,6 +601,7 @@ impl Editor {
             for clip in editor.find_clips(clips)? {
                 if clip.kind == TrackKind::Instrument {
                     let source = editor.copy_of_source(clip.source, &mut sources)?;
+                    editor.keep_loop_edge(&clip, clip.id, clip.looped);
                     editor.put(clip.id, Field::SOURCE, Value::Object(source.0));
                 }
             }
@@ -738,6 +741,7 @@ impl Editor {
             Field::FADE_IN_BEFORE,
         ];
         self.copy_values(clip.id.0, right.0, &skipped);
+        self.keep_loop_edge(clip, right, clip.looped);
         if clip.reversed {
             self.put(right, Field::LEFT, clip.source_start);
             self.put(right, Field::RIGHT, cut);
@@ -943,7 +947,21 @@ impl Editor {
             Loop::Off => Value::Unset,
             looped => Value::Loop(looped),
         };
-        self.change_clips(label, clips, |_| (Field::LOOP, value.clone()))
+        self.edit(ChangeKind::Edit, label, |editor| {
+            for clip in editor.find_clips(clips)? {
+                // Send the edge with the loop. A concurrent note may already
+                // have grown the source on the receiving computer.
+                editor.keep_loop_edge(&clip, clip.id, looped);
+                editor.put(clip.id, Field::LOOP, value.clone());
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn keep_loop_edge(&mut self, clip: &Clip, to: ClipId, looped: Loop) {
+        if looped != Loop::Off && clip.kind == TrackKind::Instrument && clip.is_open_ended {
+            self.put(to, Field::RIGHT, clip.source_end);
+        }
     }
 
     pub fn mute_clips(&mut self, clips: &[ClipId], muted: bool) -> Result<(), EditError> {

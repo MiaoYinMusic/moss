@@ -436,7 +436,10 @@ fn region(session: &Session, names: &mut Names, clip: &Clip) -> Value {
         about["gain_db"] = json!(rounded(clip.gain_db));
     }
     if clip.kind == TrackKind::Instrument {
-        about["notes"] = json!(project.notes(clip.source).len());
+        let notes = project.notes(clip.source);
+        let first = notes.partition_point(|n| n.start < clip.source_start);
+        let end = notes.partition_point(|n| n.start < clip.source_end);
+        about["notes"] = json!(end - first);
         if let Some(owner) = session.editor().notes_locked_by(clip.source)
             && let Some(owner) = project.person(owner)
         {
@@ -564,37 +567,56 @@ impl Desk {
                 let clip = region(self.names())?;
                 details(s, self.names(), clip)
             }
-            "tempo" => page(skip, p.tempo_points().map(|t| {
-                json!({"at": at(t.tick), "bpm": rounded(t.bpm.get()), "bend": t.bend})
-            })),
-            "signatures" => page(skip, p.bars().signatures().map(|(t,sig)| json!([at(t),sig.to_string()]))),
-            "markers" => page(skip, p.markers().iter().map(|m| {
-                json!({
-                    "id": self.names().of(Thing::Marker(m.id)),
-                    "at": at(m.tick), "name": m.name,
-                    "author": s.editor().name_of(m.author)
-                })
-            })),
-            "sections" => page(skip, p.song_sections().iter().map(|a| {
-                json!({
-                    "id": self.names().of(Thing::Section(a.id)),
-                    "at": at(a.start), "name": a.name,
-                    "length": length(a.length,a.start,p.bars())
-                })
-            })),
-            "history" => {
-                let history=s.history();
-                let saved=history.iter().filter(|h|h.author.person==s.editor().me())
-                    .filter_map(|h|h.author.agent.as_ref().map(|a|a.task))
-                    .collect::<std::collections::BTreeSet<_>>();
-                let mut result=page(skip,history.into_iter().rev().map(|h| {
+            "tempo" => page(
+                skip,
+                p.tempo_points().map(
+                    |t| json!({"at": at(t.tick), "bpm": rounded(t.bpm.get()), "bend": t.bend}),
+                ),
+            ),
+            "signatures" => page(
+                skip,
+                p.bars()
+                    .signatures()
+                    .map(|(t, sig)| json!([at(t), sig.to_string()])),
+            ),
+            "markers" => page(
+                skip,
+                p.markers().iter().map(|m| {
                     json!({
-                        "label": h.label, "person": s.editor().name_of(h.author.person),
-                        "agent": h.author.agent.as_ref().map(|a| &a.name),
-                        "step": h.author.agent.map(|a| a.task),
-                        "undone": h.is_undone, "unix_ms": h.unix_ms
+                        "id": self.names().of(Thing::Marker(m.id)),
+                        "at": at(m.tick), "name": m.name,
+                        "author": s.editor().name_of(m.author)
                     })
-                }));
+                }),
+            ),
+            "sections" => page(
+                skip,
+                p.song_sections().iter().map(|a| {
+                    json!({
+                        "id": self.names().of(Thing::Section(a.id)),
+                        "at": at(a.start), "name": a.name,
+                        "length": length(a.length,a.start,p.bars())
+                    })
+                }),
+            ),
+            "history" => {
+                let history = s.history();
+                let saved = history
+                    .iter()
+                    .filter(|h| h.author.person == s.editor().me())
+                    .filter_map(|h| h.author.agent.as_ref().map(|a| a.task))
+                    .collect::<std::collections::BTreeSet<_>>();
+                let mut result = page(
+                    skip,
+                    history.into_iter().rev().map(|h| {
+                        json!({
+                            "label": h.label, "person": s.editor().name_of(h.author.person),
+                            "agent": h.author.agent.as_ref().map(|a| &a.name),
+                            "step": h.author.agent.map(|a| a.task),
+                            "undone": h.is_undone, "unix_ms": h.unix_ms
+                        })
+                    }),
+                );
                 result["parameter_steps"]=self.parameter_steps.iter().rev().skip(skip).take(MOST).map(|(&task,&slot)| {
                     if saved.contains(&task) {
                         json!({"pending_step":task,"finished":true,"step":task})
@@ -605,34 +627,65 @@ impl Desk {
                     }
                 }).collect();
                 result
-            },
-            "plugins" => page(skip,s.installed_plugins().iter().filter_map(|device| {
-                let v = device.plugin()?;
-                let format = if device.is_audio_unit() { "AU" } else { "VST3" };
-                Some(json!({"name":v.name,"vendor":v.vendor,"format":format,"instrument":v.is_instrument,"version":v.version}))
-            })),
+            }
+            "plugins" => {
+                let installed = s.installed_plugins();
+                let mut list = page(
+                    skip,
+                    installed.iter().filter_map(|device| {
+                        let v = device.plugin()?;
+                        let format = if device.is_audio_unit() { "AU" } else { "VST3" };
+                        Some(json!({
+                            "name":v.name, "vendor":v.vendor, "format":format,
+                            "instrument":v.is_instrument, "version":v.version
+                        }))
+                    }),
+                );
+                list["built_in"] = json!({
+                    "instruments":moss_session::Instrument::ALL.map(|i| i.name()),
+                    "effects":moss_effects::Effect::ALL.iter().map(|e| e.name()).collect::<Vec<_>>(),
+                    "midi_effects":moss_model::MidiEffect::ALL.map(|e| e.name())
+                });
+                list
+            }
             "strip" => {
-                let track=track(self.names())?;
-                mixer(s,self.names(),&track,skip)
+                let track = track(self.names())?;
+                mixer(s, self.names(), &track, skip)
             }
-            "groups"=>page(skip,p.groups().map(|g|groups::describe(p,self.names(),g.id))),
-            "pitches"=>{
-                let c=region(self.names())?;
-                let r=tuning::recording(p,c)?;
-                let pitches=s.pitches_for(c.source).ok_or_else(||tuning::waiting(s.file_state(r.file)))?;
-                let notes=tuning::visible(p,c,pitches)?;
-                page(skip,notes.into_iter().enumerate().map(|(i,n)|tuning::describe(p,c,r,i,n)))
+            "groups" => page(
+                skip,
+                p.groups().map(|g| groups::describe(p, self.names(), g.id)),
+            ),
+            "pitches" => {
+                let c = region(self.names())?;
+                let r = tuning::recording(p, c)?;
+                let pitches = s
+                    .pitches_for(c.source)
+                    .ok_or_else(|| tuning::waiting(s.file_state(r.file)))?;
+                let notes = tuning::visible(p, c, pitches)?;
+                page(
+                    skip,
+                    notes
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, n)| tuning::describe(p, c, r, i, n)),
+                )
             }
-            "presets"|"zones"|"knobs" | "parameters" => {
-                let Some(Thing::Slot(id))=q.slot.as_ref().and_then(|n|self.names().find(n)) else {
+            "presets" | "zones" | "knobs" | "parameters" => {
+                let Some(Thing::Slot(id)) = q.slot.as_ref().and_then(|n| self.names().find(n))
+                else {
                     return Err(Problem::new("give a current slot such as s1"));
                 };
-                let slot=p.slot(id).ok_or_else(||Problem::new("Read strip and choose a current slot."))?;
-                match q.kind.as_str(){
-                    "presets"=>page(skip,presets(&slot.device).into_iter().map(Value::from)),
-                    "zones"=>{
-                        if s.instrument(id)!=Some(moss_session::Instrument::Sampler){return Err(Problem::new("Choose a Sampler slot."))}
-                        let seconds=|f:u64|f as f64/moss_model::SAMPLE_RATE;
+                let slot = p
+                    .slot(id)
+                    .ok_or_else(|| Problem::new("Read strip and choose a current slot."))?;
+                match q.kind.as_str() {
+                    "presets" => page(skip, presets(&slot.device).into_iter().map(Value::from)),
+                    "zones" => {
+                        if s.instrument(id) != Some(moss_session::Instrument::Sampler) {
+                            return Err(Problem::new("Choose a Sampler slot."));
+                        }
+                        let seconds = |f: u64| f as f64 / moss_model::SAMPLE_RATE;
                         page(skip,p.zones(id).map(|(id,z)|json!({
                             "id":self.names().of(Thing::Zone(id)),
                             "file":s.editor().zone_name(id).map(str::to_owned).unwrap_or_else(||z.file.to_string()),
@@ -642,25 +695,33 @@ impl Desk {
                             "gain_db":z.gain_db,"pan":z.pan*100.,"cents":z.cents,"choke":z.choke,"reverse":z.reverse
                         })))
                     }
-                    _=>knobs(s,id,skip)?
+                    _ => knobs(s, id, skip)?,
                 }
             }
             "automation" => {
-                let track=track(self.names())?;
-                automation(s,self.names(),&track,skip)
+                let track = track(self.names())?;
+                automation(s, self.names(), &track, skip)
             }
             "flex" => {
-                let c=region(self.names())?;
-                let recording=p.recording(c.source).ok_or_else(||Problem::new("choose a recording for Flex"))?;
-                let place=|frame| at(c.tick_of_frame(recording,frame as f64).round() as i64);
-                page(skip,p.flex(c.source).points().iter().map(|m| {
-                    json!({"original":place(m.frame),"at":place(m.heard_at)})
-                }))
+                let c = region(self.names())?;
+                let recording = p
+                    .recording(c.source)
+                    .ok_or_else(|| Problem::new("choose a recording for Flex"))?;
+                let place = |frame| at(c.tick_of_frame(recording, frame as f64).round() as i64);
+                page(
+                    skip,
+                    p.flex(c.source)
+                        .points()
+                        .iter()
+                        .map(|m| json!({"original":place(m.frame),"at":place(m.heard_at)})),
+                )
             }
-            "takes" => takes(s,region(self.names())?,skip)?,
-            _ => return Err(Problem::new(
-                "choose groups, pitches, zones, presets, project, pointing, region, details, takes, flex, strip, knobs, parameters, plugins, automation, tempo, signatures, markers, sections or history"
-            )),
+            "takes" => takes(s, region(self.names())?, skip)?,
+            _ => {
+                return Err(Problem::new(
+                    "choose groups, pitches, zones, presets, project, pointing, region, details, takes, flex, strip, knobs, parameters, plugins, automation, tempo, signatures, markers, sections or history",
+                ));
+            }
         };
         answer["names_are_data"] = json!(true);
         Ok(answer)

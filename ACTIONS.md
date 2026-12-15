@@ -73,7 +73,7 @@ struct Quantize {
 
 | kind | 还要给什么 |
 | --- | --- |
-| `project`、`pointing`、`tempo`、`signatures`、`markers`、`sections`、`history`、`plugins` | 无。插件清单只读缓存，`format` 区分 AU 和 VST3 |
+| `project`、`pointing`、`tempo`、`signatures`、`markers`、`sections`、`history`、`plugins` | 无。`plugins` 的 `items` 只读已安装插件的缓存，`format` 区分 AU 和 VST3。另列 `built_in` 下的乐器 `instruments`、音频效果 `effects` 和 MIDI 效果 `midi_effects` |
 | `groups` | 无。给出每组的名称、颜色、成员和所有联动开关 |
 | `strip`、`automation` | `track`，如 `"t1"`。通道条列出组、Flex 模式、MIDI 效果、乐器和音频效果、侧链来源、输出对及对应通道条。Drums 的 `pads` 把鼓名映射到音名 |
 | `knobs`、`parameters`、`presets` | `slot`，如 `"s1"`。Chord 的 `knobs` 另列逐键和弦。AU 和 VST3 参数来自运行中的实例 |
@@ -81,7 +81,7 @@ struct Quantize {
 | `pitches` | 开了 Flex Pitch 的录音片段 `region`。分析没完会提示稍等。列出音名、偏差音分、位置、长度、电平和逐音调整，移调前的值 |
 | `region`、`details`、`takes`、`flex` | `region`，如 `"r1"` |
 
-大工程的 `look` 标有 `compact:true`，片段只保留编号、位置和长度，插件和发送可能只给数量。用 `read strip` 和 `read region` 取详情。长列表每页 100 项，片段里的音符、控制器和起音每页 500 个，`skip` 从 0 开始，`more` 是剩余数。片段内音符按读出的顺序从 1 编号，控制器另计。修改后重新读编号。
+大工程的 `look` 标有 `compact:true`，片段只保留编号、位置和长度，插件和发送可能只给数量。用 `read strip` 和 `read region` 取详情。长列表每页 100 项，片段里的音符、控制器和起音每页 500 个，`skip` 从 0 开始，`more` 是剩余数。片段的 `notes` 只统计起点在裁剪范围内的音符，按读出的顺序从 1 编号，控制器另计。修改后重新读编号。
 
 ## 5. 改
 
@@ -93,13 +93,21 @@ struct Quantize {
 - **时间**：速度、拍号、标记、段落，以及下面这一组。
 - **文件**：导入录音和 MIDI、工程内导出、就地并轨、归一化和测量。
 
-`add_region` 可以直接写音符，`add_notes` 向已有的片段追加。默认用歌曲位置，`relative:true` 从片段开头按起始拍号计数。下例把第一小节重复到四小节，鼓默认每格十六分音符，`X` 是重音。
+`add_region` 可以直接写音符，`add_notes` 向已有的片段追加。默认用歌曲位置，`relative:true` 从片段开头按起始拍号计数。用 `bars` 表示长度或复制间隔时，整小节按沿途实际的小节线数，余下的小数按到达的小节折算。例如从第 1 小节起，拍号从第 2 小节改为 3/4，`1.5 bars` 就是第一小节加一拍半。`repeat_bars` 也逐小节重复，起音须放得进较短的小节。下例把第一小节重复到四小节，鼓默认每格十六分音符，`X` 是重音。
 
 ```json
 {"do":"add_notes","region":"r1","relative":true,"repeat_bars":4,
  "notes":[["1","1 beat",["C3","E3","G3"],90]],
  "drums":{"kick":"X...x...x...x...","snare":"....x.......x..."}}
 ```
+
+`change_notes` 改力度时三选一。用 `velocity` 统一设值，`scale_velocity` 按百分比缩放，`add_velocity` 加减整数（−126 到 126）。例如 `"add_velocity":-10` 让每个音轻 10，保留原来的力度差，碰到 1 或 127 时逐音截住。
+
+`change_notes`、`delete_notes`、`transpose`、`legato`、`change_speed` 的 `choose` 可以只匹配部分片段。没匹配的片段编号列在 `without_match`，全部匹配就省略这个字段。一个音都没选到才报错。点名了录音或别人锁住的片段仍会失败。
+
+- `set_region` 的 `loop_until` 可以给位置、`"next"` 或 `"off"`。给位置时，遇到同轨下一个起点就停，结果的 `loop_until` 按片段编号列出提前停下的位置。没有空间时，点名的报错，批量的列在 `left_out`。MIDI 片段一开循环就固定每遍的长度，关掉仍保留。改音符和控制器不改变每遍的长度，用 `trim_region` 改边缘。
+- `copy_regions` 给了 `to` 就从那里复制。省略时从原片段后面找，每隔 `every` 看一次，整组在各自目标轨道上都有空位才放下。可以反复发，也可用 `times` 连续复制。默认间隔是整组选区的跨度，循环到下一片段的只算一遍。结果的 `at` 和 `regions` 一一对应。
+- `split_regions` 拆开循环片段后，只有右半段继续循环。要把每一遍都切开，先关循环，用 `copy_regions` 做出各遍，再拆分。
 
 `write_automation` 用 `points`、`line` 或 `hold`，音量和发送用 dB，声像从 −100 到 100。自带效果器、MIDI 效果和乐器的旋钮都用各自的单位。用 `read knobs` 读名称、范围和单位，`add_effect`、`set_effect` 的 `knobs` 和曲线用同一个名字（例如 Drums 的 `Kick Level`），AU 和 VST3 用 0 到 1。乐器轨上的 AU 和 VST3 参数曲线随片段存储，归乐器主人。
 
@@ -171,7 +179,7 @@ struct Quantize {
 | `find_actions` | 不传参数列出名称。`words` 里写操作名就返回这几个的参数和例子，一次可以写多个。写别的词返回最匹配的三个 |
 | `do` | 第 2 节的 `label`、`actions` 和可选字符串 `id`。需要等待分析时自动重试，客户端给了 `_meta.progressToken` 就报告进度 |
 | `undo` | `{"step":2}` 只撤销本连接做的这一步。本人手动、其他连接（即使同名）或其他成员后来在上面做过修改时拒绝。同一连接的后续步骤改了同一处，也要先撤销后面的步骤。撤销也记在 agent 名下，不动本人的重做列表。本人在历史窗口里的撤销权限不变 |
-| `measure` | 可选 `track`、`from`、`to`，默认整首混音。也可以只给 `region`，用片段表测量整段录音，返回峰值、RMS 和综合响度，不含频谱。返回任务号 |
+| `measure` | 可选 `track`、`from`、`to`，默认整首混音。测轨道时包含片段的增益和渐变。只给 `region` 时测整段录音，忽略片段的增益和渐变，返回峰值、RMS 和综合响度，不含频谱。返回任务号 |
 | `transport` | `action` 为 `play`（可给 `at`）、`stop`、`seek`（给 `at`）、`cycle`（给 `from` 和 `to`）、`cycle_off`。只在本机操作，录音和一起播放时拒绝 |
 | `job` | `{"job":1}` 等结果，有了马上返回。等了 25 秒还没有就返回进度，再调用一次接着等。另给 `"cancel":true` 取消。完成结果只取一次 |
 

@@ -815,6 +815,7 @@ impl Editor {
                     } else {
                         Value::Loop(Loop::Until(until))
                     };
+                    self.keep_loop_edge(&clip, id, clip.looped);
                     self.put(id, Field::LOOP, value);
                 }
             }
@@ -883,6 +884,7 @@ impl Editor {
         } else if partial && c.fixed_pass {
             self.put(id, Field::PASS_LENGTH, Value::Unset);
         }
+        self.keep_loop_edge(c, id, c.looped);
         let anchor = self.cut_piece(c, id, piece, sound_end, crossed);
         if id != c.id || block.by != 0 || pass != c.start || (from != pass && !c.reversed) {
             let placement = Placement {

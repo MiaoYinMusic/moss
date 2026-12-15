@@ -2975,3 +2975,256 @@ fn stack_selection_at_completion_does_not_steer_agent_midi_import() {
     assert_eq!(new.stack, None);
     assert_eq!(new.output, Some(moss_model::TrackId::OUTPUT));
 }
+
+fn piano(actions: Value) -> (Desk, Rig) {
+    let mut rig = Rig::new("Anna");
+    rig.add_instrument("Keys");
+    let mut d = Desk::new("Arranger");
+    perform(&mut d, &mut rig, &request(actions)).unwrap();
+    (d, rig)
+}
+
+#[test]
+fn softening_preserves_differences_and_limits_each_note() {
+    let (mut d, mut rig) = piano(json!([
+        {"do":"add_region","track":"Keys","at":"1","length":"1 bar",
+        "notes":[["1","1/8",60,5],["1.2","1/8",61,80],["1.3","1/8",62,110]]}
+    ]));
+    for extra in [
+        json!({"add_velocity":-127}),
+        json!({"add_velocity":127}),
+        json!({"add_velocity":0.5}),
+        json!({"add_velocity":2,"scale_velocity":80}),
+        json!({"add_velocity":2,"velocity":80}),
+        json!({"velocity":90,"scale_velocity":80}),
+    ] {
+        let mut action = extra;
+        action["do"] = json!("change_notes");
+        action["regions"] = json!("r1");
+        assert!(perform(&mut d, &mut rig, &request(json!([action]))).is_err());
+    }
+    for (by, expected) in [(-10, [1, 70, 100]), (30, [31, 100, 127])] {
+        let answer = perform(
+            &mut d,
+            &mut rig,
+            &request(json!([{"do":"change_notes","regions":"r1","add_velocity":by}])),
+        )
+        .unwrap();
+        assert!(answer["done"][0].get("without_match").is_none());
+        let clip = rig.project().clips().next().unwrap();
+        let velocities: Vec<_> = rig
+            .project()
+            .notes(clip.source)
+            .iter()
+            .map(|n| n.velocity)
+            .collect();
+        assert_eq!(velocities, expected);
+    }
+}
+
+#[test]
+fn filters_may_miss_some_regions_but_not_all() {
+    let (mut d, mut rig) = piano(json!([
+        eighths("Keys","Hats"),
+        {"do":"add_region","track":"Keys","at":"2","length":"1 bar"}
+    ]));
+    for action in [
+        json!({"do":"change_notes","regions":["r1","r2"],"choose":{"to":"2"},"velocity":85}),
+        json!({"do":"transpose","regions":["r1","r2"],"choose":{"to":"2"},"semitones":2}),
+        json!({"do":"delete_notes","regions":["r1","r2"],"choose":{"to":"2"}}),
+    ] {
+        let result = perform(&mut d, &mut rig, &request(json!([action]))).unwrap();
+        assert_eq!(result["done"][0]["without_match"], json!(["r2"]));
+        assert_eq!(result["done"][0]["notes"], 8);
+    }
+    let err = perform(
+        &mut d,
+        &mut rig,
+        &request(json!([{"do":"delete_notes","regions":"all"}])),
+    )
+    .unwrap_err();
+    assert!(err.text.contains("no notes match"));
+}
+
+#[test]
+fn loop_stops_at_the_next_start_and_reports_no_room() {
+    let (mut d, mut rig) = piano(json!([
+        eighths("Keys","Hats"),
+        {"do":"add_region","track":"Keys","at":"3","length":"1 bar"},
+        {"do":"add_region","track":"Keys","at":"4","length":"1 bar"}
+    ]));
+    let set = |regions| request(json!([{"do":"set_region","regions":regions,"loop_until":"8"}]));
+    let error = perform(&mut d, &mut rig, &set("r2")).unwrap_err();
+    assert!(error.text.contains("no room"));
+    let answer = perform(&mut d, &mut rig, &set("all")).unwrap();
+    let done = &answer["done"][0];
+    assert_eq!(done["left_out"][0]["region"], "r2");
+    assert_eq!(done["loop_until"], json!({"r1":"3"}));
+    assert_eq!(d.read_region(&rig, "r1", 0).unwrap()["loops_until"], "3");
+}
+
+#[test]
+fn copies_continue_on_the_grid_even_with_a_loop_to_next() {
+    let (mut d, mut rig) = piano(json!([
+        eighths("Keys","Hats"),
+        {"do":"add_region","track":"Keys","at":"3.2","length":"1 beat"},
+        {"do":"set_region","regions":"r1","loop_until":"next"}
+    ]));
+    let copy = request(json!([{"do":"copy_regions","regions":"r1","times":2}]));
+    for at in [json!(["2", "4"]), json!(["5", "6"])] {
+        let answer = perform(&mut d, &mut rig, &copy).unwrap();
+        let done = &answer["done"][0];
+        assert_eq!(done["at"], at);
+        for (i, id) in done["regions"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(
+                d.read_region(&rig, id.as_str().unwrap(), 0).unwrap()["at"],
+                at[i]
+            );
+        }
+    }
+    let result = perform(
+        &mut d,
+        &mut rig,
+        &request(json!([{"do":"copy_regions","regions":"r1","to":"3","times":2}])),
+    )
+    .unwrap();
+    assert_eq!(result["done"][0]["at"], json!(["3", "4"]));
+}
+
+#[test]
+fn copies_run_out_of_room() {
+    let (mut d, mut rig) =
+        piano(json!([{"do":"add_region","track":"Keys","at":"69905","length":"1 bar"}]));
+    let why = perform(
+        &mut d,
+        &mut rig,
+        &request(json!([{"do":"copy_regions","regions":"r1","every":"1 tick"}])),
+    )
+    .unwrap_err();
+    assert!(why.text.contains("no room"), "{why}");
+}
+
+#[test]
+fn bars_and_fractions_follow_meter_changes() {
+    let (mut d, rig) = piano(json!([
+        {"do":"set_signature","at":"2","signature":"3/4"},
+        {"do":"add_region","track":"Keys","at":"1","length":"3 bars","repeat_bars":3,"notes":[["1","1/8",60,90]]},
+        {"do":"add_region","track":"Keys","at":"1","length":"1.5 bars"}
+    ]));
+    let first = d.read_region(&rig, "r1", 0).unwrap();
+    assert_eq!(first["details"]["end"], "4");
+    assert_eq!(first["length"], "3 bars");
+    assert_eq!(first["events"][2][0], "3");
+    assert_eq!(
+        d.read_region(&rig, "r2", 0).unwrap()["details"]["end"],
+        "2.2.3"
+    );
+}
+
+#[test]
+fn copy_steps_count_real_bars() {
+    let (mut d, rig) = piano(json!([
+        {"do":"set_signature","at":"2","signature":"3/4"},
+        {"do":"add_region","track":"Keys","at":"1","length":"1 beat"},
+        {"do":"copy_regions","regions":"r1","to":"1","every":"1 bar","times":3}
+    ]));
+    assert_eq!(d.read_region(&rig, "r4", 0).unwrap()["at"], "3");
+}
+
+#[test]
+fn read_counts_only_visible_notes() {
+    let (mut d, rig) = piano(json!([
+        {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1","1/8",60,90]]},
+        {"do":"trim_region","region":"r1","from":"1.2"}
+    ]));
+    let shown = d.read_region(&rig, "r1", 0).unwrap();
+    assert_eq!(shown["events"], json!([]));
+    assert_eq!(shown["notes"], 0);
+}
+
+#[test]
+fn plugins_list_built_ins_separately() {
+    let mut d = Desk::new("Arranger");
+    let rig = Rig::new("Anna");
+    let list = read(&mut d, &rig, json!({"kind":"plugins"}));
+    for (kind, name) in [
+        ("instruments", "Synth"),
+        ("effects", "Reverb"),
+        ("midi_effects", "Arpeggiator"),
+    ] {
+        assert!(
+            list["built_in"][kind]
+                .as_array()
+                .unwrap()
+                .contains(&json!(name))
+        );
+    }
+}
+
+#[test]
+fn job_points_to_an_available_tool() {
+    let mut rig = Rig::new("Anna");
+    let why = Desk::new("Arranger").job(&mut rig, 999).unwrap_err();
+    assert!(why.text.contains("measure") && !why.text.contains("perform"));
+}
+
+#[test]
+fn action_descriptions_explain_loop_splits_and_metering() {
+    let about = |name: &str| all().iter().find(|a| a.name == name).unwrap().about();
+    assert!(about("split_regions").contains("right") && about("split_regions").contains("copies"));
+    assert!(about("measure").contains("gain") && about("measure").contains("fades"));
+}
+
+#[test]
+fn copies_move_as_a_group_past_obstacles_on_either_track() {
+    let (mut d, mut rig) = piano(json!([
+        {"do":"add_track","kind":"instrument","name":"Winds"},
+        {"do":"add_region","track":"Keys","at":"1","length":"1 beat"},
+        {"do":"add_region","track":"Winds","at":"1.3","length":"1 beat"},
+        {"do":"add_region","track":"Winds","at":"2.3","length":"1 beat"},
+        {"do":"add_region","track":"Keys","at":"3","length":"1 beat"}
+    ]));
+    let copy = request(json!([{"do":"copy_regions","regions":["r1","r2"],"every":"1 bar"}]));
+    let answer = perform(&mut d, &mut rig, &copy).unwrap();
+    assert_eq!(answer["done"][0]["at"], json!(["4", "4.3"]));
+}
+
+#[test]
+fn alias_filter_reads_shared_notes_before_editing_them() {
+    let (mut d, mut rig) = piano(json!([
+        eighths("Keys","Hats"),
+        {"do":"copy_regions","regions":"r1","alias":true}
+    ]));
+    let result = perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"change_notes","regions":"all","choose":{"velocity":[100,100]},"add_velocity":-10}
+        ])),
+    )
+    .unwrap();
+    let done = &result["done"][0];
+    assert_eq!(done["shared_notes_counted_once"], 8);
+    assert!(done.get("without_match").is_none());
+    assert_eq!(d.read_region(&rig, "r2", 0).unwrap()["events"][0][3], 90);
+}
+
+#[test]
+fn repeated_whole_bar_notes_end_on_each_new_bar_line() {
+    let (mut d, mut rig) = piano(json!([
+        {"do":"set_signature","at":"2","signature":"3/4"},
+        {"do":"add_region","track":"Keys","at":"1","length":"3 bars","repeat_bars":3,
+            "notes":[["1","1 bar",60,90]]}
+    ]));
+    let shown = d.read_region(&rig, "r1", 0).unwrap();
+    assert_eq!(shown["events"][1][1], "1 bar");
+    assert_eq!(shown["details"]["end"], "4");
+    let bad = request(json!([{"do":"add_notes","region":"r1","repeat_bars":3,
+        "notes":[["1.4","1/8",60,90]]}]));
+    assert!(
+        perform(&mut d, &mut rig, &bad)
+            .unwrap_err()
+            .text
+            .contains("shorter")
+    );
+}

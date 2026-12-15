@@ -401,3 +401,28 @@ fn an_early_acknowledgement_does_not_hide_what_is_still_missing() {
     assert_eq!(anna.seen(), 2);
     assert_eq!(anna.project().people().len(), 2);
 }
+
+#[test]
+fn loop_pass_and_a_concurrent_note_agree_in_both_orders() {
+    for first in [0, 1] {
+        let (mut band, _, id) = band();
+        let source = band.editors[0].project().clip(id).unwrap().source;
+        band.editors[1]
+            .loop_clips(&[id], crate::Loop::Until(12 * BAR))
+            .unwrap();
+        assert!(matches!(
+            band.editors[1].add_notes(source, &[note(4 * BAR, BEAT, 64)]),
+            Err(EditError::Locked { .. })
+        ));
+        band.editors[0]
+            .add_notes(source, &[note(4 * BAR, BEAT, 64)])
+            .unwrap();
+        band.sync(first);
+        band.sync_all();
+        assert_eq!(band.editors[0].span(id), (0, 4 * BAR));
+        assert_eq!(
+            band.editors[1].project().source(source).unwrap().end,
+            5 * BAR
+        );
+    }
+}

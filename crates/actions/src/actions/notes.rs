@@ -107,48 +107,57 @@ impl Act for AddNotes {
 impl Phrase {
     fn write(self, s: &mut Stage, c: &Clip) -> Result<usize, Problem> {
         let bars = s.bars();
-        let signature = bars.at(c.start).signature;
-        let bar = signature.bar_length();
+        let first = bars.at(c.start);
+        let signature = first.signature;
+        let offset = |pass| bars.get(first.index + pass).start - first.start;
         let mut local = Bars::default();
         local.set(0, Some(signature));
         let count = i64::from(self.repeat_bars.unwrap_or(1));
-        if count == 0 || self.repeat_bars.is_some() && bar * count > c.length {
+        if count == 0 || self.repeat_bars.is_some() && offset(count) > c.length {
             return Err(Problem::new(
                 "choose a positive repeat_bars that fits in the region",
             ));
         }
         let mut notes = Vec::with_capacity(self.notes.len());
-        let mut add = |at: Ticks, length: Ticks, key: u8, velocity: u8| -> Result<(), Problem> {
-            if !(c.start..c.end()).contains(&at)
-                || self.repeat_bars.is_some() && at >= c.start + bar
-            {
-                return Err(Problem::new(
-                    "start inside the region, in its first bar for repeats",
-                ));
-            }
-            if !(1..=127).contains(&velocity) {
-                return Err(Problem::new("give a velocity from 1 to 127"));
-            }
-            // Even the object id alone would exceed the sharing limit.
-            if notes.len() + count as usize > moss_session::MAX_CHANGE / 16 {
-                return Err(Problem::new(
-                    "too large to share. Write fewer bars in several parts",
-                ));
-            }
-            for pass in 0..count {
-                let start = c.to_source(at + pass * bar);
-                if start < 0 || start + length > moss_model::MAX_TIME {
-                    return Err(Problem::new("choose a note inside the source time limits"));
+        let mut add =
+            |at: Ticks, duration: &Length, key: u8, velocity: u8| -> Result<(), Problem> {
+                if !(c.start..c.end()).contains(&at)
+                    || self.repeat_bars.is_some() && at >= c.start + offset(1)
+                {
+                    return Err(Problem::new(
+                        "start inside the region, in its first bar for repeats",
+                    ));
                 }
-                notes.push(NewNote {
-                    start,
-                    length,
-                    key,
-                    velocity,
-                });
-            }
-            Ok(())
-        };
+                if !(1..=127).contains(&velocity) {
+                    return Err(Problem::new("give a velocity from 1 to 127"));
+                }
+                // Even the object id alone would exceed the sharing limit.
+                if notes.len() + count as usize > moss_session::MAX_CHANGE / 16 {
+                    return Err(Problem::new(
+                        "too large to share. Write fewer bars in several parts",
+                    ));
+                }
+                for pass in 0..count {
+                    let tick = at + offset(pass);
+                    if self.repeat_bars.is_some() && tick >= c.start + offset(pass + 1) {
+                        return Err(Problem::new(
+                            "move this note earlier to fit the shorter repeated bar",
+                        ));
+                    }
+                    let start = c.to_source(tick);
+                    let length = duration.read(tick, bars)?;
+                    if start < 0 || start + length > moss_model::MAX_TIME {
+                        return Err(Problem::new("choose a note inside the source time limits"));
+                    }
+                    notes.push(NewNote {
+                        start,
+                        length,
+                        key,
+                        velocity,
+                    });
+                }
+                Ok(())
+            };
         for (i, row) in self.notes.into_iter().enumerate() {
             let entry = || {
                 let (pos, len, keys, vel) = Entry::deserialize(row).map_err(|_| {
@@ -159,15 +168,14 @@ impl Phrase {
                 } else {
                     pos.read(bars)?
                 };
-                let length = len.read(at, bars)?;
                 match keys {
-                    Keys::One(k) => add(at, length, k.read()?, vel)?,
+                    Keys::One(k) => add(at, &len, k.read()?, vel)?,
                     Keys::Chord(keys) => {
                         if keys.is_empty() {
                             return Err(Problem::new("give at least one pitch in a chord"));
                         }
                         for k in keys {
-                            add(at, length, k.read()?, vel)?;
+                            add(at, &len, k.read()?, vel)?;
                         }
                     }
                 }
@@ -175,11 +183,8 @@ impl Phrase {
             };
             entry().map_err(|e| Problem::new(format!("note {}: {e}", i + 1)))?;
         }
-        let step = self
-            .step
-            .map_or(Ok(moss_model::TICKS_PER_WHOLE / 16), |l| {
-                l.read(c.start, bars)
-            })?;
+        let duration = self.step.unwrap_or_else(|| Length("1/16".into()));
+        let step = duration.read(c.start, bars)?;
         for (drum, pattern) in self.drums {
             let key = drum_key(&drum)?;
             if let Some(slot) = s.project().instrument(c.sound_from)
@@ -205,7 +210,7 @@ impl Phrase {
                         )));
                     }
                 };
-                add(c.start + i as i64 * step, step, key, velocity)
+                add(c.start + i as i64 * step, &duration, key, velocity)
                     .map_err(|e| Problem::new(format!("{drum} step {}: {e}", i + 1)))?;
             }
         }

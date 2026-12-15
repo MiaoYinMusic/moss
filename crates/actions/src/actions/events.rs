@@ -79,6 +79,8 @@ fn edit(
     }
     let mut seen = BTreeSet::new();
     let mut count = 0;
+    let mut without_match = Vec::new();
+    let mut edits = Vec::new();
     let mut shared = 0;
     for c in &chosen.clips {
         if c.kind != TrackKind::Instrument {
@@ -114,11 +116,11 @@ fn edit(
             .map(|(_, n)| *n)
             .collect();
         if picked.is_empty() {
-            s.leave_out(&chosen, c, "no notes match. Widen the range".into())?;
+            without_match.push(c.id);
             continue;
         }
         let before = picked.len();
-        picked.retain(|n| seen.insert(n.id));
+        picked.retain(|n| !seen.contains(&n.id));
         shared += before - picked.len();
         if picked.is_empty() {
             continue;
@@ -127,18 +129,31 @@ fn edit(
             s.leave_out(&chosen, c, e.text)?;
             continue;
         }
+        seen.extend(picked.iter().map(|n| n.id));
+        count += picked.len();
+        edits.push((c.source, picked));
+    }
+    if count == 0 {
+        return Err(Problem::new("no notes match. Widen the range"));
+    }
+    // Match aliases against the same notes, even for deletion or a change
+    // to the very value the filter tests.
+    for (source, picked) in edits {
         if let Some(label) = change_label {
-            s.editor.change_notes(c.source, &picked, label)?;
+            s.editor.change_notes(source, &picked, label)?;
         } else {
             let ids: Vec<_> = picked.iter().map(|n| n.id).collect();
-            s.editor.delete_notes(c.source, &ids)?;
+            s.editor.delete_notes(source, &ids)?;
         }
-        count += picked.len();
     }
-    Ok(json!({"notes":count,"shared_notes_counted_once":shared}))
+    let mut answer = json!({"notes":count,"shared_notes_counted_once":shared});
+    if !without_match.is_empty() {
+        answer["without_match"] = json!(s.region_names(&without_match));
+    }
+    Ok(answer)
 }
 
-/// Set pitch, start, length or velocity together. Scale velocity as a percentage of the old value.
+/// Change pitch, start or length. Choose one velocity edit. add_velocity keeps differences until clipped, scale_velocity uses percent, velocity sets all alike.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Change {
@@ -148,19 +163,27 @@ struct Change {
     start: Option<Position>,
     length: Option<Length>,
     velocity: Option<u8>,
+    /// Add an integer from -126 to 126, limited per note to 1–127.
+    add_velocity: Option<i16>,
     scale_velocity: Option<f64>,
 }
 impl Act for Change {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let bars = s.bars().clone();
-        if self.velocity.is_some() && self.scale_velocity.is_some() {
-            return Err(Problem::new("choose velocity or scale_velocity"));
+        let velocities = [
+            self.velocity.is_some(),
+            self.scale_velocity.is_some(),
+            self.add_velocity.is_some(),
+        ]
+        .into_iter()
+        .filter(|&set| set)
+        .count();
+        if velocities > 1 {
+            return Err(Problem::new(
+                "choose only one of velocity, add_velocity or scale_velocity",
+            ));
         }
-        if self.velocity.is_none()
-            && self.scale_velocity.is_none()
-            && self.pitch.is_none()
-            && self.start.is_none()
-            && self.length.is_none()
+        if velocities == 0 && self.pitch.is_none() && self.start.is_none() && self.length.is_none()
         {
             return Err(Problem::new(
                 "give a pitch, start, length or velocity to change",
@@ -170,6 +193,9 @@ impl Act for Change {
         let start = self.start.map(|p| p.read(&bars)).transpose()?;
         if let Some(v) = self.velocity {
             check(v.into(), 1., 127., "velocity")?;
+        }
+        if let Some(v) = self.add_velocity {
+            check(v.into(), -126., 126., "add_velocity")?;
         }
         if let Some(v) = self.scale_velocity {
             check(v, 0., 12700., "scale_velocity")?;
@@ -195,6 +221,9 @@ impl Act for Change {
                     }
                     if let Some(v) = self.velocity {
                         n.velocity = v;
+                    }
+                    if let Some(v) = self.add_velocity {
+                        n.velocity = (i16::from(n.velocity) + v).clamp(1, 127) as u8;
                     }
                     if let Some(v) = self.scale_velocity {
                         n.velocity =

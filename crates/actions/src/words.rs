@@ -62,7 +62,21 @@ impl Position {
     }
 }
 
+/// The distance between two bar lines, keeping the offset into the
+/// starting bar. The fractional part belongs to the bar reached last.
+pub(crate) fn bar_ticks(at: Ticks, count: f64, bars: &Bars) -> Ticks {
+    let first = bars.at(at);
+    // Bound the index before multiplying by a bar length in Bars::get.
+    let last = bars.get(first.index + (count as i64).min(MAX_TIME));
+    last.start - first.start + (count.fract() * (last.end - last.start) as f64).round() as Ticks
+}
+
 impl Length {
+    pub(crate) fn bar_count(&self) -> Option<f64> {
+        let text = self.0.trim().trim_end_matches('s').strip_suffix("bar")?;
+        text.trim().parse().ok()
+    }
+
     /// `at` is where it begins, because bars and beats can be of several lengths.
     pub fn read(&self, at: Ticks, bars: &Bars) -> Result<Ticks, Problem> {
         let wrong = || {
@@ -76,7 +90,14 @@ impl Length {
         let (number, unit) = text.split_at(text.len() - digits.len());
         let bar = bars.at(at);
         let one = match unit.trim().trim_end_matches('s') {
-            "bar" => bar.signature.bar_length(),
+            "bar" => {
+                let count = self.bar_count().ok_or_else(wrong)?;
+                let ticks = bar_ticks(at, count, bars);
+                return (1..=MAX_TIME)
+                    .contains(&ticks)
+                    .then_some(ticks)
+                    .ok_or_else(wrong);
+            }
             "beat" => bar.signature.beat_length(),
             "tick" => TICKS_PER_SHOWN_TICK,
             "" | "T" | "t" if number.contains('/') => {
@@ -173,11 +194,12 @@ pub fn position(tick: Ticks, bars: &Bars) -> String {
 
 /// As [`Length`] reads it.
 pub fn length(ticks: Ticks, at: Ticks, bars: &Bars) -> String {
-    let signature = bars.at(at).signature;
-    let (bar, beat) = (signature.bar_length(), signature.beat_length());
+    let first = bars.at(at);
+    let beat = first.signature.beat_length();
     let count = |n: Ticks, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
-    if ticks > 0 && ticks % bar == 0 {
-        return count(ticks / bar, "bar");
+    let last = bars.at(first.start + ticks);
+    if ticks > 0 && first.start + ticks == last.start {
+        return count(last.index - first.index, "bar");
     }
     if ticks > 0 && ticks % beat == 0 {
         return count(ticks / beat, "beat");

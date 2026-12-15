@@ -428,3 +428,195 @@ fn a_locked_quantize_turns_no_reversed_region_round() {
     e.set_region_reverse(&[reversed], false).unwrap();
     e.quantize_audio(x, &HITS, BEAT, 1.).unwrap();
 }
+
+fn old_loop(e: &mut Editor, id: ClipId) {
+    // Earlier versions wrote only LOOP, leaving the end to follow the source.
+    e.group("Loop", |e| {
+        e.put(
+            id,
+            Field::LOOP,
+            crate::Value::Loop(crate::Loop::Until(4 * BAR)),
+        );
+        Ok(())
+    })
+    .unwrap();
+    assert!(e.project().clip(id).unwrap().is_open_ended);
+}
+
+#[test]
+fn loop_pass_survives_change_and_still_sounds_four_times() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let id = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let source = e.project().clip(id).unwrap().source;
+    e.add_notes(source, &[note(3 * BEAT, BEAT, 60)]).unwrap();
+    e.loop_clips(&[id], crate::Loop::Until(4 * BAR)).unwrap();
+    let before = e.project().performance(track);
+    assert_eq!(before.notes.len(), 4);
+    let mut last = e.project().notes(source)[0];
+    last.start += 6;
+    e.change_notes(source, &[last], "Move").unwrap();
+    assert_eq!(e.project().notes(source)[0], last);
+    let after = e.project().performance(track);
+    assert_eq!(after.notes.len(), 4);
+    for (a, b) in before.notes.iter().zip(after.notes) {
+        assert_eq!((b.start, b.end), (a.start + 6, a.end));
+    }
+    assert_eq!(e.span(id), (0, BAR));
+    e.undo(UndoScope::Edits).unwrap();
+    assert!(!e.project().clip(id).unwrap().is_open_ended);
+    e.undo(UndoScope::Edits).unwrap();
+    let clip = e.project().clip(id).unwrap();
+    assert!(clip.is_open_ended && clip.looped == crate::Loop::Off);
+    e.loop_clips(&[id], crate::Loop::UntilNext).unwrap();
+    e.loop_clips(&[id], crate::Loop::Off).unwrap();
+    e.add_notes(source, &[note(BAR, BEAT, 61)]).unwrap();
+    assert_eq!(e.span(id), (0, BAR));
+}
+
+#[test]
+fn loop_pass_of_an_old_alias_uses_its_own_pinned_end() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let other = e.synth_track("Piano");
+    let id = e.chords(track, 0, BAR);
+    let version = e.render(id).unwrap();
+    let source = e.project().clip(id).unwrap().source;
+    let alias = e
+        .copy_clips(
+            &[ClipTarget {
+                clip: id,
+                track: other,
+                start: BEAT,
+            }],
+            true,
+        )
+        .unwrap()[0];
+    e.pin_version(alias, Some(version)).unwrap();
+    e.add_notes(source, &[note(BAR, BEAT, 62)]).unwrap();
+    old_loop(&mut e, alias);
+    e.add_notes(source, &[note(2 * BAR, BEAT, 63)]).unwrap();
+    assert!(!e.project().clip(alias).unwrap().is_open_ended);
+    assert_eq!(e.span(id), (0, 3 * BAR));
+    e.pin_version(alias, None).unwrap();
+    assert_eq!(e.span(alias), (BEAT, BEAT + BAR));
+    e.undo(UndoScope::Edits).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    assert!(e.project().clip(alias).unwrap().is_open_ended);
+}
+
+#[test]
+fn loop_pass_before_quantize_swing_humanize_and_record() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let id = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let source = e.project().clip(id).unwrap().source;
+    let ids = e
+        .add_notes(source, &[note(3 * BEAT - 6, BEAT + 6, 60)])
+        .unwrap();
+    old_loop(&mut e, id);
+    for gesture in [
+        "Quantize",
+        "Swing",
+        "Humanize",
+        "Record",
+        "Add",
+        "Controller",
+        "Delete",
+    ] {
+        match gesture {
+            "Quantize" => e.quantize_notes(source, &ids, BEAT, 1.).unwrap(),
+            "Swing" => {
+                e.bend(&[region(id)], swing(BEAT, 0.6)).unwrap();
+            }
+            "Humanize" => {
+                e.retime(&[region(id)], Moves::Beginnings, gesture, &|n| Onset {
+                    at: n.at + 6.,
+                    ..n
+                })
+                .unwrap();
+            }
+            "Record" => {
+                e.record_midi(track, Some(id), 0, 2 * BAR, &[note(BAR - 1, BEAT, 61)], &[])
+                    .unwrap();
+            }
+            "Add" => {
+                e.add_notes(source, &[note(BAR - 1, BEAT, 61)]).unwrap();
+            }
+            "Controller" => {
+                e.add_controls(
+                    source,
+                    &[NewControl {
+                        tick: BAR + 1,
+                        kind: ControlKind::Pressure,
+                        amount: 0.5,
+                    }],
+                )
+                .unwrap();
+            }
+            _ => e.delete_notes(source, &ids).unwrap(),
+        }
+        assert_eq!(e.span(id), (0, BAR), "{gesture}");
+        assert!(!e.project().clip(id).unwrap().is_open_ended, "{gesture}");
+        e.undo(UndoScope::Edits).unwrap();
+        assert!(e.project().clip(id).unwrap().is_open_ended);
+    }
+}
+
+#[test]
+fn loop_pass_is_kept_when_copying_and_splitting_old_regions() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let id = e.chords(track, 0, BAR);
+    old_loop(&mut e, id);
+    let copy = e
+        .copy_clips(
+            &[ClipTarget {
+                clip: id,
+                track,
+                start: 4 * BAR,
+            }],
+            false,
+        )
+        .unwrap()[0];
+    let right = e.split_clips(&[id], BEAT).unwrap()[0];
+    for id in [copy, right] {
+        let clip = e.project().clip(id).unwrap();
+        assert!(!clip.is_open_ended);
+        assert_eq!(clip.source_end, BAR);
+    }
+}
+
+#[test]
+fn loop_pass_stays_put_for_recording_but_can_be_trimmed() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let id = e.chords(track, 0, BAR);
+    e.loop_clips(&[id], crate::Loop::UntilNext).unwrap();
+    e.record_midi(track, Some(id), 0, 2 * BAR, &[note(BAR - 1, BEAT, 61)], &[])
+        .unwrap();
+    assert_eq!(e.span(id), (0, BAR));
+    e.trim_right(&[(id, BAR + BEAT)]).unwrap();
+    assert_eq!(e.span(id), (0, BAR + BEAT));
+    let audio = e.audio_track();
+    let take = e.add_recording(audio, two_bars(1), 0, 0, "").unwrap();
+    e.loop_clips(&[take], crate::Loop::UntilNext).unwrap();
+    assert!(e.project().clip(take).unwrap().is_open_ended);
+}
+
+#[test]
+fn loop_pass_in_a_copied_section_keeps_the_old_edge() {
+    let mut e = editor(0);
+    let section = e.add_song_section("Verse", 4 * BAR).unwrap();
+    let track = e.synth_track("Keys");
+    let id = e.chords(track, 0, BAR);
+    old_loop(&mut e, id);
+    e.copy_song_sections(&[section], None).unwrap();
+    let copy = e
+        .project()
+        .clips_on(track)
+        .find(|c| c.start == 4 * BAR)
+        .unwrap();
+    assert_eq!(copy.repeats_until, 8 * BAR);
+    assert!(!copy.is_open_ended);
+}

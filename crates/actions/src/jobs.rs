@@ -376,11 +376,12 @@ impl Act for Export {
     }
 }
 
-/// Measure integrated LUFS, peak, RMS and spectrum in dBFS for a track after pan or the full mix. Send alone.
+/// Measure LUFS, peak, RMS and spectrum for a mix or track after pan, including region gain and fades.
+/// A region alone excludes gain, fades and spectrum. Send alone.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Measure {
-    /// One complete audio region without the mixer or spectrum. Omit track, from and to.
+    /// One complete audio region. Omit track, from and to.
     region: Option<String>,
     track: Option<TrackRef>,
     from: Option<Position>,
@@ -548,11 +549,10 @@ impl Jobs {
 impl Desk {
     /// After Session::tick, poll one job. The final result or failure is returned once.
     pub fn job(&mut self, s: &mut Session, number: u64) -> Result<Value, Problem> {
-        let pending = self
-            .jobs
-            .pending
-            .remove(&number)
-            .ok_or_else(|| Problem::new("choose a pending job number from perform"))?;
+        let pending =
+            self.jobs.pending.remove(&number).ok_or_else(|| {
+                Problem::new("use a pending job number returned by do or measure")
+            })?;
         let running =
             |fraction: Option<f32>| json!({"job":number,"progress":fraction,"finished":false});
         let done = |result: Result<Value, String>| {

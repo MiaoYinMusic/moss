@@ -4,7 +4,7 @@ use crate::{
     Problem,
     names::Thing,
     stage::{Regions, Stage, TrackRef},
-    words::{Length, Position, check, colour, position},
+    words::{Length, Position, bar_ticks, check, colour, position},
 };
 use moss_model::{
     Choice, Clip, ClipId, ClipTarget, EditError, Editor, Loop, MAX_CLIP_GAIN_DB, MAX_FADE_MS,
@@ -90,7 +90,7 @@ struct Move {
     track: Option<TrackRef>,
 }
 impl Move {
-    fn targets(self, s: &mut Stage) -> Result<Vec<ClipTarget>, Problem> {
+    fn targets(self, s: &mut Stage, copying: bool) -> Result<(Ticks, Vec<ClipTarget>), Problem> {
         let chosen = s.regions(&self.regions)?;
         let t = self.track.map(|t| s.track(&t)).transpose()?;
         let first = chosen.clips[0].start;
@@ -103,7 +103,7 @@ impl Move {
                 }
             }
             (None, Some(p)) => p.read(s.bars())? - first,
-            (None, None) if t.is_some() => 0,
+            (None, None) if copying || t.is_some() => 0,
             _ => {
                 return Err(Problem::new(
                     "choose by, to or a destination track. Do not combine by and to",
@@ -130,27 +130,28 @@ impl Move {
                 });
             }
         }
-        Ok(targets)
+        Ok((first + by, targets))
     }
 }
 impl Act for Move {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let targets = self.targets(s)?;
+        let (_, targets) = self.targets(s, false)?;
         s.editor.move_clips(&targets)?;
         let ids: Vec<_> = targets.iter().map(|t| t.clip).collect();
         Ok(json!({"regions":s.region_names(&ids)}))
     }
 }
 
-/// Copy regions one or more times starting at a song position. Aliases share notes.
+/// Give to for an exact position. Otherwise append at free multiples of every.
+/// Aliases share notes. Results list starts in the same order as the regions.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Copy {
     regions: Regions,
-    to: Position,
+    to: Option<Position>,
     track: Option<TrackRef>,
     times: Option<u16>,
-    /// Distance between copies. Defaults to the span of the selection.
+    /// Defaults to the selection span, counting one pass for loops to next.
     every: Option<Length>,
     #[serde(default)]
     alias: bool,
@@ -159,42 +160,129 @@ struct Copy {
 }
 impl Act for Copy {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let at = self.to.read(s.bars())?;
-        let mut targets = Move {
+        let automatic = self.to.is_none();
+        let (at, originals) = Move {
             regions: self.regions,
-            to: Some(self.to),
+            to: self.to,
             by: None,
             track: self.track,
         }
-        .targets(s)?;
-        let span = targets
-            .iter()
-            .filter_map(|t| {
-                Some(
-                    t.start + s.project().clip(t.clip)?.repeats_until
-                        - s.project().clip(t.clip)?.start
-                        - at,
-                )
-            })
-            .max()
-            .unwrap_or(0);
-        let step = self.every.map_or(Ok(span), |l| l.read(at, s.bars()))?;
+        .targets(s, true)?;
         let n = self.times.unwrap_or(1);
         if !(1..=500).contains(&n) {
             return Err(Problem::new("choose 1 to 500 copies at a time"));
         }
-        let mut copies = vec![];
+        let span = originals
+            .iter()
+            .filter_map(|t| {
+                let c = s.project().clip(t.clip)?;
+                Some(t.start - at + copy_end(c) - c.start)
+            })
+            .max()
+            .unwrap_or(0);
+        let bars = s.bars().clone();
+        let step = self
+            .every
+            .as_ref()
+            .map_or(Ok(span), |l| l.read(at, &bars))?;
+        let count = self.every.as_ref().and_then(Length::bar_count);
+        let distance = |i: i64| match count {
+            Some(b) => bar_ticks(at, b * i as f64, &bars),
+            None => step.saturating_mul(i),
+        };
+        let mut copies = Vec::new();
+        let mut positions = Vec::new();
+        let mut multiple = 0;
+        let mut minimum = span;
         for _ in 0..n {
-            copies.extend(s.editor.copy_clips(&targets, self.alias)?);
-            for t in &mut targets {
-                t.start += step;
+            if originals.is_empty() {
+                break;
             }
+            let mut targets = originals.clone();
+            loop {
+                if automatic {
+                    multiple = first_multiple(minimum, distance);
+                }
+                let by = distance(multiple);
+                if by > moss_model::MAX_TIME - at {
+                    return Err(no_room());
+                }
+                for (t, original) in targets.iter_mut().zip(&originals) {
+                    t.start = original.start + by;
+                }
+                if !automatic {
+                    break;
+                }
+                let skip = occupied(s.project(), &targets)?;
+                if skip == 0 {
+                    break;
+                }
+                minimum = by + skip;
+            }
+            copies.extend(s.editor.copy_clips(&targets, self.alias)?);
+            positions.extend(targets.iter().map(|t| position(t.start, &bars)));
+            multiple += 1;
+            minimum = distance(multiple);
         }
         if let Some(first) = copies.first() {
             s.made(Thing::Region(*first), self.r#as.as_deref())?;
         }
-        Ok(json!({"regions":s.region_names(&copies)}))
+        Ok(json!({"regions":s.region_names(&copies),"at":positions}))
     }
+}
+
+fn copy_end(c: &Clip) -> Ticks {
+    match c.looped {
+        Loop::UntilNext => c.end(),
+        _ => c.repeats_until,
+    }
+}
+
+fn no_room() -> Problem {
+    Problem::new(
+        "no room for the copies before the project time limit. Choose fewer copies or an earlier position",
+    )
+}
+
+// Jump over long obstacles even when the step is one tick. Bar distances
+// increase across changes of meter, but need not increase uniformly.
+fn first_multiple(minimum: Ticks, distance: impl Fn(i64) -> Ticks) -> i64 {
+    let (mut lo, mut hi) = (1, 1);
+    while distance(hi) < minimum {
+        hi *= 2;
+    }
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if distance(mid) < minimum {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// How far the whole group has to move to clear the current overlaps.
+fn occupied(project: &moss_model::Project, targets: &[ClipTarget]) -> Result<Ticks, Problem> {
+    let mut skip = 0;
+    for t in targets {
+        let c = project.clip(t.clip).ok_or(EditError::NoSuchClip(t.clip))?;
+        let pass = c.length_at(t.start, 1.);
+        let length = match c.looped {
+            Loop::Until(until) => (until - c.start).max(pass),
+            _ => pass,
+        };
+        let end = t.start + length;
+        if end > moss_model::MAX_TIME {
+            return Err(no_room());
+        }
+        for other in project.clips_on(t.track) {
+            if other.start < end {
+                skip = skip.max(copy_end(other) - t.start);
+            }
+        }
+    }
+    Ok(skip)
 }
 
 /// Delete regions and their loops without deleting the tracks.
@@ -216,7 +304,8 @@ impl Act for Delete {
     }
 }
 
-/// Split regions at song positions inside them. Both halves share the original source.
+/// Split inside a region. Both halves share the source. Only the right half loops.
+/// To cut every pass, turn off looping and make copies first.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Split {
@@ -336,7 +425,7 @@ struct Set {
     /// #RRGGBB or auto.
     colour: Option<String>,
     mute: Option<bool>,
-    /// A song position, "next" or "off".
+    /// A position capped at the next region on this track, "next" or "off".
     loop_until: Option<String>,
     gain_db: Option<f64>,
     fade_in_ms: Option<f64>,
@@ -394,12 +483,30 @@ impl Act for Set {
             || self.stretch_percent.is_some()
             || self.fade_in_curve.is_some()
             || self.fade_out_curve.is_some();
-        each(s, &self.regions, |s, c| {
+        let mut limited = serde_json::Map::new();
+        let mut answer = each(s, &self.regions, |s, c| {
             if audio && c.kind != TrackKind::Audio {
                 return Err(wrong_kind());
             }
-            if matches!(looped,Some(Loop::Until(t)) if t<=c.end()) {
-                return Err(Problem::new("choose a loop end after the region"));
+            let mut setting = looped;
+            if let Some(Loop::Until(wanted)) = looped {
+                if wanted <= c.end() {
+                    return Err(Problem::new("choose a loop end after the region"));
+                }
+                // Same limit as the upper-right handle in the tracks area.
+                let next = s
+                    .project()
+                    .clips_on(c.track)
+                    .map(|other| other.start)
+                    .filter(|&start| start > c.start)
+                    .min();
+                let end = next.map_or(wanted, |next| wanted.min(next));
+                if end <= c.end() {
+                    return Err(Problem::new(
+                        "no room to loop. Move the next region or shorten this one",
+                    ));
+                }
+                setting = Some(Loop::Until(end));
             }
             let ids = &[c.id];
             s.editor.group("Change Region", |e| {
@@ -412,7 +519,7 @@ impl Act for Set {
                 if let Some(v) = self.mute {
                     e.mute_clips(ids, v)?;
                 }
-                if let Some(v) = looped {
+                if let Some(v) = setting {
                     e.loop_clips(ids, v)?;
                 }
                 if let Some(v) = self.gain_db {
@@ -460,8 +567,20 @@ impl Act for Set {
                 }
                 Ok(())
             })?;
+            if setting != looped
+                && let Some(Loop::Until(end)) = setting
+            {
+                limited.insert(
+                    s.name_of(Thing::Region(c.id)),
+                    json!(position(end, s.bars())),
+                );
+            }
             Ok(one(c))
-        })
+        })?;
+        if !limited.is_empty() {
+            answer["loop_until"] = Value::Object(limited);
+        }
+        Ok(answer)
     }
 }
 

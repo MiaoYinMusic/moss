@@ -70,6 +70,33 @@ pub fn repeat_distance(length: Ticks, grid: Ticks) -> Ticks {
     (length + grid - 1) / grid * grid
 }
 
+/// For each possible first note beyond a loop, the furthest end from
+/// there on. Cache it so moving the playhead need not scan every note.
+#[derive(Default)]
+pub struct NoteSpan(Vec<(Ticks, Ticks)>);
+
+impl NoteSpan {
+    pub fn new(notes: impl Iterator<Item = (Ticks, Ticks)>) -> Self {
+        let mut ends: Vec<_> = notes.map(|(at, length)| (at, at + length)).collect();
+        ends.sort_unstable();
+        let mut last = 0;
+        for (_, end) in ends.iter_mut().rev() {
+            last = last.max(*end);
+            *end = last;
+        }
+        Self(ends)
+    }
+
+    pub fn length(&self) -> Ticks {
+        self.0.first().map_or(0, |&(_, end)| end)
+    }
+
+    fn beyond(&self, edge: Ticks) -> Ticks {
+        let i = self.0.partition_point(|&(at, _)| at < edge);
+        self.0.get(i).map_or(0, |&(_, end)| end)
+    }
+}
+
 /// Menus and edits use the same rules. Only the new part of the region
 /// needs free space, and a note ending on a bar line fits exactly.
 pub fn placement_end(
@@ -78,15 +105,22 @@ pub fn placement_end(
     bars: &Bars,
     limit: Ticks,
     start: Ticks,
-    length: Ticks,
+    notes: &NoteSpan,
+    looped: bool,
 ) -> Result<Ticks, &'static str> {
     if start < region.0 || start < offset {
         return Err("Move the playhead to the start of the MIDI region or later.");
     }
-    let last = start + length;
+    let last = start + notes.length();
     if last > MAX_TIME || last - offset > MAX_TIME {
         return Err("Move the notes earlier so they fit in the project.");
     }
+    // Only a start outside the pass asks to move its edge.
+    let last = if looped {
+        start + notes.beyond(region.1 - start)
+    } else {
+        last
+    };
     if last <= region.1 {
         return Ok(region.1);
     }
@@ -349,7 +383,7 @@ struct Limits {
 struct SelectionInfo {
     ids: Vec<u128>,
     first: Ticks,
-    last: Ticks,
+    span: NoteSpan,
     join: bool,
     legato: bool,
     overlap: bool,
@@ -364,6 +398,7 @@ impl SelectionInfo {
         chosen.sort_unstable_by_key(|n| n.start);
         let mut info = Self {
             ids: ids.to_vec(),
+            span: NoteSpan::new(chosen.iter().map(|n| (n.start - chosen[0].start, n.length))),
             ..Self::default()
         };
         let mut next = None;
@@ -372,7 +407,6 @@ impl SelectionInfo {
             for n in chord {
                 let end = n.start + n.length;
                 info.first = n.start;
-                info.last = info.last.max(end);
                 info.legato |= next.is_some_and(|t| t != end);
                 info.overlap |= pitches[usize::from(n.key)].is_some_and(|t| t < end);
             }
@@ -427,7 +461,8 @@ pub struct PianoRoll {
     recording: Vec<RollNote>,
     is_recording: bool,
     clipboard: Arc<[NewNote]>,
-    clipboard_length: Ticks,
+    clipboard_span: NoteSpan,
+    looped: bool,
     selection_info: SelectionInfo,
     right_limit: Ticks,
     selected: Vec<u128>,
@@ -464,7 +499,8 @@ impl PianoRoll {
             recording: Vec::new(),
             is_recording: false,
             clipboard: Arc::default(),
-            clipboard_length: 0,
+            clipboard_span: NoteSpan::default(),
+            looped: false,
             selection_info: SelectionInfo::default(),
             right_limit: MAX_TIME,
             selected: Vec::new(),
@@ -590,8 +626,9 @@ impl PianoRoll {
         }
     }
 
-    pub fn set_right_limit(&mut self, end: Ticks, cx: &mut Context<Self>) {
-        if self.right_limit != end {
+    pub fn set_right_limit(&mut self, end: Ticks, looped: bool, cx: &mut Context<Self>) {
+        if self.right_limit != end || self.looped != looped {
+            self.looped = looped;
             self.right_limit = end;
             cx.notify();
         }
@@ -603,7 +640,7 @@ impl PianoRoll {
 
     pub fn clear_clipboard(&mut self, cx: &mut Context<Self>) {
         self.clipboard = Arc::default();
-        self.clipboard_length = 0;
+        self.clipboard_span = NoteSpan::default();
         self.strip.clipboard = Arc::default();
         cx.notify();
     }
@@ -615,7 +652,6 @@ impl PianoRoll {
         }
         let limits = self.limits();
         self.strip.clipboard = Arc::default();
-        self.clipboard_length = limits.latest - limits.earliest;
         self.clipboard = self
             .selected
             .iter()
@@ -629,6 +665,7 @@ impl PianoRoll {
                 }
             })
             .collect();
+        self.clipboard_span = NoteSpan::new(self.clipboard.iter().map(|n| (n.start, n.length)));
         cx.notify();
     }
 
