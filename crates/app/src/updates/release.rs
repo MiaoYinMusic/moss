@@ -1,7 +1,7 @@
 //! The releases of Moss on GitHub, and the one that has been downloaded.
 //!
-//! The repository is private, so Moss leaves it to the GitHub CLI `gh` to log in.
-//! It never sees a password or token itself.
+//! Updates require a signed-in GitHub CLI (`gh`). Moss asks it for release
+//! details and downloads without handling passwords or tokens.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -143,8 +143,7 @@ impl Source {
         let path = format!("repos/{REPOSITORY}/releases/latest");
         let answer = self.folder.join(ANSWER);
         let missing = Problem::Lasting(format!(
-            "GitHub shows no release of Moss to your account. If you were invited to \
-             {REPOSITORY}, accept the invitation on github.com first."
+            "GitHub could not find the latest Moss release. Check https://github.com/{REPOSITORY}/releases."
         ));
         self.ask_github(&[&path, "--jq", QUERY], &answer, ANSWER_LIMIT, missing)?;
         let text = fs::read_to_string(&answer).map_err(failed)?;

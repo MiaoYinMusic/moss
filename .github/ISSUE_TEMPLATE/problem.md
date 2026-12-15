@@ -6,6 +6,10 @@ labels: bug
 
 **What happened?**
 
+*Issues and their attachments are public. Leave out invitations and server links (`moss://…`, `moss+tls://…`, `moss+server://…`), because whoever has one can join.*
+
+*If Moss has quit by itself, the newest `moss-….ips` from `~/Library/Logs/DiagnosticReports` helps. It contains your user name, file paths and plug-in names. Remove them before you attach it.*
+
 
 **What did you expect instead?**
 
@@ -16,6 +20,4 @@ labels: bug
 
 **Where did it happen?**
 
-<!-- Moss > Report a Problem… fills this in. In Terminal, /Applications/Moss.app/Contents/MacOS/moss --version prints it.
-If Moss has quit by itself, add the newest file moss-….ips from ~/Library/Logs/DiagnosticReports.
-Leave out invitations (moss://…): whoever has one can join the project. -->
+<!-- Moss > Report a Problem… fills this in. In Terminal, /Applications/Moss.app/Contents/MacOS/moss --version prints it. -->

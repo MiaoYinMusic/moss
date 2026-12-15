@@ -238,7 +238,7 @@ fn it_says_what_has_to_be_done_about_github() {
         "echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1",
         "gh auth login",
     );
-    lasting("echo 'gh: Not Found (HTTP 404)' >&2; exit 1", "invitation");
+    lasting("echo 'gh: Not Found (HTTP 404)' >&2; exit 1", "/releases");
     lasting("echo nonsense", "does not understand");
     for script in [
         "echo 'dial tcp: no such host' >&2; exit 1",

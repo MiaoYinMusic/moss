@@ -27,7 +27,8 @@ app ──► actions
 | `midi` | MIDI 键盘 | 其他 crate |
 | `stretch` | 改变音频的长度而不改变音高（Signalsmith Stretch，MIT）；按 Flex 标记逐段拉伸；找瞬态、分析单音、逐音校音和整段移调 | 其他 crate |
 | `effects` | 自带的 EQ、压缩、混响、延迟、限制器和增益：声音、旋钮的单位和编号 | UI、工程 |
-| `sync` | 本机用回环 TCP，远程用 TLS 连接转发到服务器的入口。协议第 2 版同步修改、文件、在线的人和一起播放，服务器密钥只用于新建工程 | 其他 crate |
+| `sync` | 本机用回环 TCP，远程用 TLS 连接转发到服务器的入口。协议第 2 版同步修改、文件、在线的人和一起播放，服务器密钥只用于新建工程和查看列表 | 除 `direct` 以外的 crate |
+| `direct` | Moss 和分享服务器之间的直连：服务器一侧的入口，Moss 一侧的拨号 | 其他 crate |
 | `session` | 一个打开的工程，不含窗口：把上面几个接起来 | GPUI |
 | `actions` | 给 agent 和脚本的操作、查询和后台任务，依赖 session、model 和 effects | GPUI、具体插件格式 |
 | `app` | GPUI 界面、本机 MCP 和授权 | |
@@ -230,7 +231,7 @@ Flex Pitch 轨道和显式请求才触发文件的单音分析。Files 在分析
 
 发布版会自己更新，代码在 `crates/app/src/updates`。只有 `scripts/release.sh` 编译的才算发布版（编译时带着 `MOSS_RELEASE`），自己编译的不会更新。
 
-1. 每小时用 `gh` 查一次 GitHub 上最新的 release。仓库是私有的，登录由 `gh` 负责，Moss 不接触任何密码和令牌。
+1. 每小时用 GitHub CLI（`gh`）查询最新的发布版本。自动更新需要先用 `gh auth login` 登录 GitHub，Moss 不接触密码或令牌。
 2. 版本号更高，就下载 zip，和 GitHub 给出的 SHA-256 比较，解压，检查签名，再用 `--version` 启动一次，确认它在这台 Mac 上能运行。结果放在用户设置文件夹的 `Updates` 里。
 3. Moss 退出时，等工程和插件都关好，再检查一次新版本（约 0.2 秒），然后用 `renamex_np(RENAME_SWAP)` 让新旧两个 Moss.app 交换位置，所以任何时候都有一个完整的 Moss。不能在运行时换，因为插件进程是用同一个文件启动的。
 4. 下次启动时，新版本说明更新了什么，然后删掉旧版本。

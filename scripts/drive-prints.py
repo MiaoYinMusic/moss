@@ -1,6 +1,6 @@
 """What Ben hears of a plug-in that only Anna has. The folder needs to have that effect:
 
-MOSS_EFFECT="Comp FET-76" MOSS_DRIVE_PLUGINS_ANNA=... scripts/drive-pair.sh target/prints scripts/drive-prints.py
+MOSS_EFFECT="Some Effect" MOSS_DRIVE_PLUGINS_ANNA=... scripts/drive-pair.sh target/prints scripts/drive-prints.py
 """
 
 import os

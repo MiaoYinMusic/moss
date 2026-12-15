@@ -126,14 +126,14 @@ Anna 用 `#midi-fx-add` 插入琶音器并选预设。Ben 点 `#midi-fx-slot` �
 两边默认都没有插件。只给一个人装插件，用 `MOSS_DRIVE_PLUGINS_ANNA` 或 `MOSS_DRIVE_PLUGINS_BEN` 指定文件夹。`scripts/drive-prints.py` 检查 Ben 没有装某个效果器时听到的是否和 Anna 一样，`MOSS_EFFECT` 写效果器的名字：
 
 ```sh
-MOSS_EFFECT="Comp FET-76" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
+MOSS_EFFECT="效果器名" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
     scripts/drive-pair.sh target/prints scripts/drive-prints.py
 ```
 
 `scripts/drive-song.py` 检查 MIDI 文件、弯音和踏板，以及同时录乐器和人声，乐器只有 Anna 有：
 
 ```sh
-MOSS_INSTRUMENT="Repro-1" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
+MOSS_INSTRUMENT="乐器名" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
     scripts/drive-pair.sh target/song scripts/drive-song.py
 ```
 
