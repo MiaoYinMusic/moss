@@ -81,6 +81,8 @@ def deployment(folder, address, unavailable):
     original = {"TCP": {"8443": {"TCPForward": "127.0.0.1:18795", "TerminateTLS": "host.test"}},
                 "AllowFunnel": {"host.test:8443": True}}
     other = {"TCP": {"443": {"HTTPS": True}}}
+    # Turning a TCP rule off leaves its permission behind. It forwards nothing.
+    leftover = {"AllowFunnel": original["AllowFunnel"]}
     foreign = json.loads(json.dumps(original))
     foreign["TCP"]["8443"]["TCPForward"] = "127.0.0.1:1234"
     foreground = {"Foreground": {"session": original}}
@@ -278,11 +280,11 @@ fake_funnel() {
         'funnel status --json')
             [[ $MODE != unavailable ]] || return 1
             printf '%s\\n' "$CONFIG"
-            if [[ $MODE == late_failure && $CONFIG == '{}' ]]; then return 1; fi ;;
+            if [[ $MODE == late_failure && $CONFIG == "$LEFTOVER" ]]; then return 1; fi ;;
         'funnel --tls-terminated-tcp=8443 off')
             echo off >> "$HOME/calls"
             [[ $MODE != fail ]] || return 1
-            if [[ $MODE != stuck ]]; then CONFIG='{}'; fi
+            if [[ $MODE != stuck ]]; then CONFIG=$LEFTOVER; fi
             if [[ $INTERRUPT == off ]]; then kill -KILL "$$"; fi ;;
         'funnel --bg --tls-terminated-tcp=8443 tcp://127.0.0.1:18795')
             [[ -f $HOME/ready ]] || touch "$HOME/premature"
@@ -308,7 +310,8 @@ fake_funnel() {
                                 capture_output=True, env=dict(os.environ, HOME=str(home), MODE=mode,
                                 SERVER=str(SERVER), LISTENER=f"{LOOPBACK}:{address[1]}", INTERRUPT=interrupt,
                                 UNAVAILABLE=f"{LOOPBACK}:{unavailable[1]}",
-                                CONFIG=json.dumps(status), OUR_RULE=json.dumps(original)), timeout=10)
+                                CONFIG=json.dumps(status), OUR_RULE=json.dumps(original),
+                                LEFTOVER=json.dumps(leftover)), timeout=10)
         if interrupt:
             assert result.returncode == -signal.SIGKILL, (interrupt, result)
         if retry:
@@ -371,11 +374,11 @@ fake_funnel() {
             first = "rollback" if step in during_rollback else ""
             ok, calls = run("install.sh", original, first, interrupt=step)
             assert not ok and calls in (["off"], ["off", "on"]), (step, calls)
-            status = original if calls[-1] == "on" else {}
+            status = original if calls[-1] == "on" else leftover
             (home / "calls").unlink()
             ok, calls = run("install.sh", status, mode, retry=True)
             assert ok == (mode == ""), (step, mode, calls)
-            assert calls == (["off", "on"] if status else ["on"]), (step, mode, calls)
+            assert calls == (["off", "on"] if status == original else ["on"]), (step, mode, calls)
             assert marker.read_text() == ownership and not (home / "exposed").exists()
             assert not previous.exists() and not (base / "rollback").exists()
             if ok:
