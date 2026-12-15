@@ -6,7 +6,7 @@ mod http;
 
 pub use dial::{DialOptions, Dialer, Link, Route};
 pub use door::{Door, DoorOptions};
-pub use http::{Auth, Offer, Welcome, request, response};
+pub use http::{Auth, CheckError, Offer, Welcome, request, response};
 
 use iroh::{
     Endpoint, NetReportConfig, RelayConfig, RelayMap, RelayMode, SecretKey,
@@ -25,14 +25,16 @@ use std::{
 use tokio::{
     io::{self, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     runtime,
+    sync::Notify,
     task::spawn_blocking,
+    time::timeout,
 };
 
 #[derive(Clone, Copy, Default)]
 pub enum Lookup {
     /// Use only the sharing server’s relay.
     None,
-    /// Also use iroh’s default relays for QUIC address discovery.
+    /// Use iroh’s public servers for QUIC address discovery only.
     #[default]
     Iroh,
 }
@@ -112,13 +114,31 @@ impl Resolver for SystemDns {
     }
 }
 
+// In iroh 1.7 a successful address probe can also elect a home relay.
+// QAD uses the host and separate UDP port. The native client cannot
+// change a non-special scheme to wss, so it fails before dialing TCP.
+// Sort these before https as iroh only probes the first five entries.
+#[cfg(any(test, not(feature = "test-relay")))]
+fn discovery_only(public: RelayMap) -> RelayMap {
+    public
+        .relays::<Vec<_>>()
+        .into_iter()
+        .filter_map(|relay| {
+            let url = format!("discovery://{}/", relay.url.host_str()?)
+                .parse()
+                .ok()?;
+            Some(RelayConfig::new(url, relay.quic.clone()))
+        })
+        .collect()
+}
+
 fn relays(lookup: Lookup, own: RelayConfig) -> RelayMap {
     let map = match lookup {
         Lookup::None => RelayMap::empty(),
         #[cfg(any(test, feature = "test-relay"))]
         Lookup::Iroh => panic!("Public lookup disabled in tests"),
         #[cfg(not(any(test, feature = "test-relay")))]
-        Lookup::Iroh => RelayMode::Default.relay_map(),
+        Lookup::Iroh => discovery_only(RelayMode::Default.relay_map()),
     };
     map.insert(own.url.clone(), own.into());
     map
@@ -189,27 +209,85 @@ fn direct(conn: &Connection) -> bool {
     conn.paths().iter().any(|p| p.is_selected() && p.is_ip())
 }
 
+// The two copies share a single EOF notification. Before EOF an idle
+// reader is fine. Afterwards, keep draining only while bytes are moving.
+async fn next_chunk(
+    reader: &mut (impl AsyncRead + Unpin),
+    buf: &mut [u8],
+    eof: &Notify,
+    draining: &mut bool,
+) -> io::Result<usize> {
+    if !*draining {
+        tokio::select! {
+            biased;
+            _ = eof.notified() => *draining = true,
+            n = reader.read(buf) => {
+                if matches!(n, Ok(0)) {
+                    eof.notify_one();
+                }
+                return n;
+            }
+        }
+    }
+    timeout(TEN, reader.read(buf)).await?
+}
+
+// A stalled destination can hide EOF from the copy entirely. Renew
+// the deadline on each partial write, even within a single large chunk.
+async fn write_progress(
+    writer: &mut (impl AsyncWrite + Unpin),
+    mut bytes: &[u8],
+) -> io::Result<()> {
+    while !bytes.is_empty() {
+        let n = timeout(TEN, writer.write(bytes)).await??;
+        if n == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        bytes = &bytes[n..];
+    }
+    Ok(())
+}
+
+async fn copy_half(
+    mut reader: impl AsyncRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
+    eof: &Notify,
+) -> io::Result<()> {
+    let mut buf = vec![0; 16384];
+    let mut draining = false;
+    loop {
+        let n = next_chunk(&mut reader, &mut buf, eof, &mut draining).await?;
+        if n == 0 {
+            break;
+        }
+        write_progress(&mut writer, &buf[..n]).await?;
+    }
+    timeout(TEN, writer.shutdown()).await?
+}
+
 async fn bridge(
     socket: impl AsyncRead + AsyncWrite + Unpin,
-    (mut tx, mut rx): Stream,
+    (mut tx, rx): Stream,
     conn: Connection,
 ) -> io::Result<()> {
-    let (mut read, mut write) = io::split(socket);
+    let (mut read, write) = io::split(socket);
+    let eof = Notify::new();
     let upload = async {
         // iroh-relay refills its limiter only every 100 ms. Pace bulk
         // writes below that limit to leave room for ACKs and small streams.
         const RELAY_BYTES_PER_SECOND: usize = 12 << 20;
-        let mut buf = vec![0; 64 * 1024];
         let mut sent = 0;
         let mut start = tokio::time::Instant::now();
+        let mut buf = vec![0; 64 * 1024];
+        let mut draining = false;
         loop {
-            let n = read.read(&mut buf).await?;
+            let n = next_chunk(&mut read, &mut buf, &eof, &mut draining).await?;
             if n == 0 {
-                return tx.shutdown().await;
+                break;
             }
             // Prefer writes that fit in a single packet over queued file data.
             tx.set_priority(i32::from(n <= 1024))?;
-            tx.write_all(&buf[..n]).await?;
+            write_progress(&mut tx, &buf[..n]).await?;
             sent += n;
             if sent >= buf.len() {
                 if direct(&conn) {
@@ -223,11 +301,9 @@ async fn bridge(
                 sent = 0;
             }
         }
+        timeout(TEN, tx.shutdown()).await?
     };
-    let download = async {
-        io::copy(&mut rx, &mut write).await?;
-        write.shutdown().await
-    };
+    let download = copy_half(rx, write, &eof);
     tokio::select! {
         result = async { tokio::try_join!(upload, download) } => result.map(|_| ()),
         _ = conn.closed() => Ok(()),

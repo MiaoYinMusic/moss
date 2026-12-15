@@ -1,11 +1,13 @@
-use super::TEN;
+use super::{TEN, copy_half};
 use serde::Deserialize;
 use std::{fmt, io, net::SocketAddr, sync::Arc};
+use subtle::ConstantTimeEq;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
+    io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
+    sync::Notify,
     task::spawn_blocking,
-    time::timeout,
+    time::{Instant, timeout, timeout_at},
 };
 
 pub enum Auth {
@@ -211,10 +213,16 @@ fn authorization<'a>(lines: impl Iterator<Item = &'a str>) -> Option<Option<Auth
     Some(auth)
 }
 
-pub(super) type Check = dyn Fn(&Auth) -> Result<(), String> + Send + Sync;
+#[derive(Debug, PartialEq, Eq)]
+pub enum CheckError {
+    Refused(String),
+    Unavailable,
+}
+
+pub(super) type Check = dyn Fn(&Auth) -> Result<(), CheckError> + Send + Sync;
 
 pub(super) struct Entrance {
-    pub server: SocketAddr,
+    pub legacy: Option<SocketAddr>,
     pub relay: SocketAddr,
     pub check: Arc<Check>,
     pub offer: Offer,
@@ -236,14 +244,58 @@ async fn header(socket: &mut TcpStream, buf: &mut [u8]) -> io::Result<usize> {
     Ok(n)
 }
 
+fn authorized_relay<'a>(lines: impl Iterator<Item = &'a str>, token: &str) -> bool {
+    let mut valid = false;
+    for line in lines {
+        let Some((name, value)) = field(line) else {
+            return false;
+        };
+        if name.eq_ignore_ascii_case("authorization") {
+            if valid
+                || !value
+                    .strip_prefix("Bearer ")
+                    .is_some_and(|v| bool::from(v.as_bytes().ct_eq(token.as_bytes())))
+            {
+                return false;
+            }
+            valid = true;
+        }
+    }
+    valid
+}
+
+async fn empty(socket: &mut TcpStream, status: &str) -> io::Result<()> {
+    let reply = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    socket.write_all(reply.as_bytes()).await
+}
+
+fn probe_response<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+    let mut response = "HTTP/1.1 204 No Content\r\nConnection: close\r\n".to_owned();
+    if let Some((_, challenge)) = lines
+        .filter_map(field)
+        .find(|(name, _)| name.eq_ignore_ascii_case("X-Iroh-Challenge"))
+        && (1..64).contains(&challenge.len())
+        && challenge
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+    {
+        response.push_str(&format!("X-Iroh-Response: response {challenge}\r\n"));
+    }
+    response.push_str("\r\n");
+    response
+}
+
 impl Entrance {
     pub async fn handle(&self, mut socket: TcpStream) -> io::Result<()> {
         socket.set_nodelay(true)?;
         let mut buf = [0; 4096];
-        let n = timeout(TEN, header(&mut socket, &mut buf)).await??;
+        let until = Instant::now() + TEN;
+        let n = timeout_at(until, header(&mut socket, &mut buf)).await??;
         let bytes = &buf[..n];
-        if bytes.starts_with(b"MOSS") {
-            return forward(socket, bytes, self.server).await;
+        if bytes.starts_with(b"MOSS")
+            && let Some(server) = self.legacy
+        {
+            return forward(socket, bytes, server).await;
         }
         if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n")
             && let Ok(head) = std::str::from_utf8(&bytes[..end])
@@ -255,30 +307,44 @@ impl Entrance {
                 (words.next(), words.next(), words.next(), words.next())
             {
                 match path {
-                    "/.well-known/moss" => return self.welcome(socket, authorization(lines)).await,
-                    "/relay" | "/ping" | "/generate_204" => {
+                    "/.well-known/moss" => {
+                        return self.welcome(socket, authorization(lines), until).await;
+                    }
+                    "/relay" => {
+                        if !authorized_relay(lines, &self.offer.token) {
+                            return empty(&mut socket, "403 Forbidden").await;
+                        }
                         return forward(socket, bytes, self.relay).await;
+                    }
+                    // Answer a single probe. Never forward pipelined requests.
+                    "/ping" => return empty(&mut socket, "200 OK").await,
+                    "/generate_204" => {
+                        return socket.write_all(probe_response(lines).as_bytes()).await;
                     }
                     _ => {}
                 }
             }
         }
-        socket
-            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            .await
+        empty(&mut socket, "404 Not Found").await
     }
 
-    async fn welcome(&self, mut socket: TcpStream, auth: Option<Option<Auth>>) -> io::Result<()> {
+    async fn welcome(
+        &self,
+        mut socket: TcpStream,
+        auth: Option<Option<Auth>>,
+        until: Instant,
+    ) -> io::Result<()> {
         let result = match auth {
             Some(None) => Ok(None),
             Some(Some(auth)) => {
                 let check = self.check.clone();
-                spawn_blocking(move || check(&auth))
-                    .await
-                    .map_err(|_| io::Error::other("Authorization failed."))?
-                    .map(|_| Some(&self.offer))
+                let task = spawn_blocking(move || check(&auth));
+                match timeout_at(until, task).await {
+                    Ok(Ok(result)) => result.map(|_| Some(&self.offer)),
+                    _ => Err(CheckError::Unavailable),
+                }
             }
-            None => Err("Invalid authorization.".into()),
+            None => return empty(&mut socket, "400 Bad Request").await,
         };
         let (status, body) = match result {
             Ok(None) => ("200 OK", r#"{"moss":1}"#.to_owned()),
@@ -290,7 +356,10 @@ impl Entrance {
                     offer.token
                 ),
             ),
-            Err(reason) => {
+            Err(CheckError::Unavailable) => {
+                return empty(&mut socket, "503 Service Unavailable").await;
+            }
+            Err(CheckError::Refused(reason)) => {
                 let mut reason = serde_json::to_string(&reason)?;
                 if reason.len() > 7800 {
                     reason = r#""Access refused.""#.into();
@@ -312,7 +381,10 @@ impl Entrance {
 async fn forward(mut socket: TcpStream, prefix: &[u8], addr: SocketAddr) -> io::Result<()> {
     let mut dest = timeout(TEN, TcpStream::connect(addr)).await??;
     dest.set_nodelay(true)?;
-    dest.write_all(prefix).await?;
-    copy_bidirectional(&mut socket, &mut dest).await?;
+    super::write_progress(&mut dest, prefix).await?;
+    let (up, down) = socket.split();
+    let (reply, request) = dest.split();
+    let eof = Notify::new();
+    tokio::try_join!(copy_half(up, request, &eof), copy_half(reply, down, &eof))?;
     Ok(())
 }

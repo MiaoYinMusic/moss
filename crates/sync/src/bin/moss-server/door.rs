@@ -1,5 +1,5 @@
-use moss_direct::{Auth, Door, DoorOptions, Lookup};
-use moss_sync::{Address, Invite, TlsOptions, check_key};
+use moss_direct::{Door, DoorOptions, Lookup};
+use moss_sync::Server;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener};
@@ -97,21 +97,6 @@ pub fn monitor(pipe: File) -> io::Result<mpsc::Receiver<()>> {
     Ok(rx)
 }
 
-fn check(server: SocketAddr, auth: &Auth) -> Result<(), String> {
-    let address = Address::Local(server);
-    let tls = TlsOptions::default();
-    match auth {
-        Auth::Project { id, secret } => Invite {
-            address,
-            project: *id,
-            secret: *secret,
-        }
-        .check(&tls),
-        Auth::Key(key) => check_key(&address, key, &tls),
-    }
-    .map_err(|e| e.to_string())
-}
-
 pub fn run() -> io::Result<()> {
     let listener = TcpListener::from(io::stdout().as_fd().try_clone_to_owned()?);
     let mut pipe = File::from(io::stdin().as_fd().try_clone_to_owned()?);
@@ -127,7 +112,7 @@ pub fn run() -> io::Result<()> {
     pipe.read_exact(&mut key)?;
     let relay = TcpListener::bind("127.0.0.1:0")?;
     #[cfg(target_os = "linux")]
-    super::isolation::restrict_door()
+    super::isolation::restrict_door(server.port(), relay.local_addr()?.port(), lookup)
         .map_err(|e| io::Error::other(format!("Cannot isolate the sharing door. {e}")))?;
     watch(pipe.try_clone()?, None)?;
     let door = Door::start_with_relay(
@@ -136,7 +121,7 @@ pub fn run() -> io::Result<()> {
             server,
             key,
             lookup,
-            check: Box::new(move |auth| check(server, auth)),
+            check: Box::new(move |auth| Server::check_access(server, auth)),
         },
         relay,
     )?;

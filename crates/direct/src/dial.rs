@@ -229,6 +229,10 @@ impl Dialer {
 }
 #[cfg(test)]
 impl Link {
+    pub(crate) fn close_session(&self) {
+        self.conn.close(0u32.into(), b"idle");
+    }
+
     pub(crate) fn session(&self) -> usize {
         self.conn.stable_id()
     }

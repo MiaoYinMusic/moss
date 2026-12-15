@@ -250,6 +250,10 @@ impl Resolver {
     }
 }
 
+fn dial_deadline(now: Instant, until: Instant) -> Instant {
+    now + (until.saturating_duration_since(now) / 2).min(Duration::from_secs(6))
+}
+
 impl Connection {
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
@@ -300,7 +304,7 @@ impl Connection {
             Some((name, addr)) if host.eq_ignore_ascii_case(name) => vec![*addr],
             _ => resolver.resolve(host, port, until).map_err(|_| failed())?,
         };
-        let entrance = || {
+        let entrance = |until| {
             let socket = addresses
                 .iter()
                 .find_map(|addr| TcpStream::connect_timeout(addr, remaining(until).ok()?).ok())
@@ -324,12 +328,20 @@ impl Connection {
             old.contains_key(&name)
         };
         if !old {
-            let answer = entrance()?.ask(auth, &name, until);
+            // Include the first TCP and TLS handshakes in discovery. Leave
+            // enough time for the old greeting even if both attempts stall.
+            let now = Instant::now();
+            let ask_until = now + until.saturating_duration_since(now) / 3;
+            let answer = match entrance(ask_until) {
+                Ok(socket) => socket.ask(auth, &name, ask_until),
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(e),
+                Err(e) => Err(e),
+            };
             match answer {
                 Ok(Welcome::Hello) if auth.is_none() => return Ok(Opening::Checked),
                 Ok(Welcome::Refused(reason)) => return Ok(Opening::Refused(reason)),
                 Ok(Welcome::Offer(offer)) if auth.is_some() => {
-                    let deadline = until.min(Instant::now() + Duration::from_secs(6));
+                    let deadline = dial_deadline(Instant::now(), until);
                     if let Ok(link) = resolver
                         .dialer(options)
                         .connect(host, port, &offer, deadline)
@@ -347,7 +359,7 @@ impl Connection {
                 _ => {}
             }
         }
-        entrance().map(Opening::Connected)
+        entrance(until).map(Opening::Connected)
     }
 
     pub(super) fn tls(
@@ -525,6 +537,17 @@ impl wire::TimedWrite for &Connection {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn dial_leaves_half_the_remaining_time_and_never_takes_more_than_six_seconds() {
+        let now = Instant::now();
+        for (left, budget) in [(0, 0), (3, 1500), (10, 5000), (30, 6000)] {
+            assert_eq!(
+                dial_deadline(now, now + Duration::from_secs(left)),
+                now + Duration::from_millis(budget)
+            );
+        }
+    }
 
     #[test]
     fn separate_checks_share_four_lookup_slots_and_one_per_name() {

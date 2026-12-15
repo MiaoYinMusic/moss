@@ -5,14 +5,15 @@ use super::{
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayConfig, SecretKey, endpoint::Connection};
 use iroh_relay::server::{
-    Access, AccessControl, ClientRateLimit, ClientRequest, RelayConfig as HttpRelay, Server,
-    ServerConfig,
+    Access, AccessControl, ClientRateLimit, ClientRequest, ConnectionId, RelayConfig as HttpRelay,
+    Server, ServerConfig,
 };
 use std::{
+    collections::HashSet,
     fmt,
     net::{self, Ipv4Addr, SocketAddr},
     num::NonZeroU32,
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -29,7 +30,7 @@ pub struct DoorOptions {
     pub server: SocketAddr,
     pub key: [u8; 32],
     pub lookup: Lookup,
-    /// Runs on a blocking worker. The refusal text goes to the requester.
+    /// Runs on a blocking worker. Only CheckError::Refused text goes to the requester.
     pub check: Box<Check>,
 }
 
@@ -50,6 +51,7 @@ impl Door {
         Self::launch(options, relay, true)
     }
 
+    /// Disable both direct IP paths and legacy TCP forwarding in relay tests.
     #[cfg(feature = "test-relay")]
     pub fn relay_only(options: DoorOptions) -> io::Result<Self> {
         Self::launch(
@@ -131,6 +133,16 @@ impl Drop for Door {
 struct AccessList {
     own: [EndpointId; 2],
     token: String,
+    admitted: Mutex<HashSet<(EndpointId, ConnectionId)>>,
+}
+impl AccessList {
+    fn contains(&self, peer: EndpointId) -> bool {
+        self.admitted
+            .lock()
+            .expect("relay clients")
+            .iter()
+            .any(|(id, _)| *id == peer)
+    }
 }
 impl fmt::Debug for AccessList {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -144,10 +156,21 @@ impl AccessControl for AccessList {
                 .auth_token()
                 .is_some_and(|t| bool::from(t.as_bytes().ct_eq(self.token.as_bytes())))
         {
+            self.admitted
+                .lock()
+                .expect("relay clients")
+                .insert((request.endpoint_id(), request.connection_id()));
             Access::Allow
         } else {
             Access::Deny { reason: None }
         }
+    }
+
+    fn on_disconnect(&self, id: EndpointId, connection: ConnectionId) {
+        self.admitted
+            .lock()
+            .expect("relay clients")
+            .remove(&(id, connection));
     }
 }
 
@@ -162,10 +185,12 @@ async fn serve(
     let probe_key = SecretKey::generate();
     let token = hex(&SecretKey::generate().to_bytes());
     let mut http = HttpRelay::from_http_listener(relay)?;
-    http.access = Arc::new(AccessList {
+    let access = Arc::new(AccessList {
         own: [key.public(), probe_key.public()],
         token: token.clone(),
+        admitted: Mutex::default(),
     });
+    http.access = access.clone();
     // Leave some burst capacity across the relay's 100 ms refill boundary.
     http.limits.client_rx = NonZeroU32::new(16 << 20).map(|rate| {
         let mut limit = ClientRateLimit::new(rate);
@@ -199,7 +224,7 @@ async fn serve(
     .await?;
     let probe = endpoint(probe_key, own.clone().into(), &local, false, true).await?;
     let entrance = Arc::new(Entrance {
-        server: options.server,
+        legacy: ip.then_some(options.server),
         relay: addr,
         check: options.check.into(),
         offer: Offer {
@@ -211,7 +236,7 @@ async fn serve(
     tokio::select! {
         _ = relay.join() => Err(io::Error::other("The relay stopped. Restart the door.")),
         result = health(&ep, &probe, target, ready) => result,
-        result = accept_quic(&ep, options.server) => result,
+        result = accept_quic(&ep, options.server, access) => result,
         result = accept_tcp(listener, entrance) => result,
     }
 }
@@ -236,35 +261,48 @@ async fn accept_tcp(listener: TcpListener, entrance: Arc<Entrance>) -> io::Resul
     }
 }
 
-async fn accept_quic(ep: &Endpoint, server: SocketAddr) -> io::Result<()> {
+async fn accept_quic(ep: &Endpoint, server: SocketAddr, access: Arc<AccessList>) -> io::Result<()> {
     let slots = Arc::new(Semaphore::new(64));
     while let Some(incoming) = ep.accept().await {
         let Ok(permit) = slots.clone().try_acquire_owned() else {
             incoming.refuse();
             continue;
         };
+        let access = access.clone();
         tokio::spawn(async move {
             let _permit = permit;
             let Ok(Ok(conn)) = timeout(TEN, async { incoming.await }).await else {
                 return;
             };
-            let Ok(Ok(first)) = timeout(TEN, conn.accept_bi()).await else {
+            // An IP-only stranger could keep opening rejected streams.
+            // Check once, so a direct session survives losing its relay.
+            if !access.contains(conn.remote_id()) {
+                conn.close(0u32.into(), b"not admitted");
                 return;
-            };
-            let mut streams = tokio::task::JoinSet::new();
-            streams.spawn(forward(first, server, conn.clone()));
-            loop {
-                tokio::select! {
-                    stream = conn.accept_bi(), if streams.len() < 16 => {
-                        let Ok(stream) = stream else { break };
-                        streams.spawn(forward(stream, server, conn.clone()));
-                    }
-                    _ = streams.join_next(), if !streams.is_empty() => {}
-                }
             }
+            serve_streams(conn, server).await;
         });
     }
     Err(io::Error::other("The endpoint stopped. Restart the door."))
+}
+
+async fn serve_streams(conn: Connection, server: SocketAddr) {
+    let mut streams = tokio::task::JoinSet::new();
+    let mut idle = TEN;
+    loop {
+        tokio::select! {
+            stream = conn.accept_bi(), if streams.len() < 16 => {
+                let Ok(stream) = stream else { return };
+                streams.spawn(forward(stream, server, conn.clone()));
+                idle = Duration::from_secs(60);
+            }
+            _ = streams.join_next(), if !streams.is_empty() => {}
+            _ = sleep(idle), if streams.is_empty() => {
+                conn.close(0u32.into(), b"idle");
+                return;
+            }
+        }
+    }
 }
 
 async fn forward((mut tx, mut rx): Stream, server: SocketAddr, conn: Connection) -> io::Result<()> {
@@ -274,11 +312,11 @@ async fn forward((mut tx, mut rx): Stream, server: SocketAddr, conn: Connection)
         return Ok(());
     }
     let Ok(Ok(tcp)) = timeout(TEN, TcpStream::connect(server)).await else {
-        tx.write_all(&[0]).await?;
+        timeout(TEN, tx.write_all(&[0])).await??;
         return Ok(());
     };
     tcp.set_nodelay(true)?;
-    tx.write_all(&[1]).await?;
+    timeout(TEN, tx.write_all(&[1])).await??;
     bridge(tcp, (tx, rx), conn).await
 }
 

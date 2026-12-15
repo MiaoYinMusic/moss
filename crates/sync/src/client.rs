@@ -12,7 +12,7 @@ use crate::transfers::{Job, Transfers};
 use crate::wire::{self, Hello, Reply, Request, SILENCE, invalid, now};
 use crate::{Address, ListedSession, ServerLink, TlsOptions, valid_listing};
 use crate::{Change, Hash, Id, MAX_CHANGE, MAX_NAME, MAX_STATUS, Person, Room};
-use moss_direct::{Auth, Route};
+use moss_direct::{Auth, CheckError, Route};
 
 #[derive(Clone)]
 pub struct ClientConfig {
@@ -87,6 +87,40 @@ impl crate::Invite {
     /// Check the project and secret without joining, creating, or announcing a person.
     pub fn check(&self, tls: &TlsOptions) -> io::Result<()> {
         probe(&self.address, tls, probe_hello(Some(self))).map(|_| ())
+    }
+}
+
+impl crate::Server {
+    /// Check one request from the door. Only the songs process can refuse it.
+    pub fn check_access(server: std::net::SocketAddr, auth: &Auth) -> Result<(), CheckError> {
+        let hello = match auth {
+            Auth::Key(key) => Hello {
+                seen: wire::CHECK_KEY,
+                key: Some(*key),
+                ..probe_hello(None)
+            },
+            Auth::Project { id, secret } => Hello {
+                seen: wire::CHECK_INVITE,
+                project: *id,
+                secret: *secret,
+                ..probe_hello(None)
+            },
+        };
+        let until = Instant::now() + Duration::from_secs(3);
+        let Ok(Opening::Connected(socket)) = Connection::connect(
+            &Address::Local(server),
+            &TlsOptions::default(),
+            &Resolver::default(),
+            None,
+            until,
+        ) else {
+            return Err(CheckError::Unavailable);
+        };
+        match wire::greet(socket.as_ref(), &hello, until) {
+            Ok(Reply::Checked) => Ok(()),
+            Ok(Reply::Refused(reason)) => Err(CheckError::Refused(reason)),
+            _ => Err(CheckError::Unavailable),
+        }
     }
 }
 

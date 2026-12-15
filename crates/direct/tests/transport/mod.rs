@@ -1,7 +1,7 @@
 use crate::test_relay as support;
 use crate::{
-    Auth, DialOptions, Dialer, Door, DoorOptions, Link, Lookup, Offer, Route, Welcome, request,
-    response,
+    Auth, CheckError, DialOptions, Dialer, Door, DoorOptions, Link, Lookup, Offer, Route, Welcome,
+    request, response,
 };
 use std::{
     io::{self, Read, Write},
@@ -70,7 +70,7 @@ fn options(listener: TcpListener, server: SocketAddr) -> DoorOptions {
         check: Box::new(|auth| match auth {
             Auth::Key(k) if *k == [5; 32] => Ok(()),
             Auth::Project { id, secret } if *id == [2; 16] && *secret == [3; 32] => Ok(()),
-            _ => Err("Wrong \"key\".\nTry again.".into()),
+            _ => Err(CheckError::Refused("Wrong \"key\".\nTry again.".into())),
         }),
     }
 }
@@ -186,9 +186,8 @@ fn old_client_and_welcome() {
         s.addr,
         b"GET /.well-known/moss HTTP/1.1\r\nAuthorization: Moss key secret\r\n\r\n",
     );
-    assert!(
-        matches!(response(&malformed),Ok(Welcome::Refused(reason)) if !reason.contains("secret"))
-    );
+    assert!(malformed.starts_with(b"HTTP/1.1 400"));
+    assert!(!String::from_utf8_lossy(&malformed).contains("secret"));
 }
 
 #[test]
@@ -339,6 +338,17 @@ fn slow_and_oversized_headers_do_not_block_the_listener() {
 }
 
 #[test]
+fn a_closed_cached_session_is_replaced_before_sending_data() {
+    let s = Setup::start();
+    let dialer = Dialer::new(s.options());
+    let old = s.connect(&dialer);
+    old.close_session();
+    let mut fresh = s.connect(&dialer);
+    assert_ne!(old.session(), fresh.session());
+    ping(&mut fresh);
+}
+
+#[test]
 fn blocked_stream_open_is_retried_on_a_fresh_connection() {
     let s = Setup::start();
     let dialer = Dialer::new(s.options());
@@ -453,4 +463,106 @@ fn server_half_close_keeps_the_upload_open() {
     let mut data = Vec::new();
     backend.read_to_end(&mut data).unwrap();
     assert_eq!(data, b"after EOF");
+}
+
+#[test]
+fn probes_close_and_relay_needs_one_bearer_before_upgrade() {
+    let setup = Setup::start();
+    let token = offer(setup.addr).token;
+    for (path, header, status) in [
+        ("ping", "", "200"),
+        ("generate_204", "X-Iroh-Challenge: ts_local\r\n", "204"),
+        ("relay", "", "403"),
+        ("relay", "Authorization: Bearer wrong\r\n", "403"),
+        (
+            "relay",
+            &format!("Authorization: Bearer {token}\r\nAuthorization: Bearer {token}\r\n"),
+            "403",
+        ),
+    ] {
+        let mut socket = tcp(setup.addr);
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        write!(
+            socket,
+            "GET /{path} HTTP/1.1\r\nHost: local\r\n{header}\r\n"
+        )
+        .unwrap();
+        let mut answer = String::new();
+        socket.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with(&format!("HTTP/1.1 {status}")));
+        if path == "generate_204" {
+            assert!(answer.contains("X-Iroh-Response: response ts_local\r\n"));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn blocked_write_expires_even_before_eof_but_partial_writes_renew_it() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
+    let (mut from, reader) = duplex(16);
+    let (writer, mut to) = duplex(1);
+    from.write_all(b"abcd").await.unwrap();
+    let copy =
+        tokio::spawn(
+            async move { crate::copy_half(reader, writer, &tokio::sync::Notify::new()).await },
+        );
+    for byte in b"ab" {
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        assert_eq!(to.read_u8().await.unwrap(), *byte);
+    }
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    assert!(copy.is_finished());
+    assert_eq!(
+        copy.await.unwrap().unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+}
+
+#[tokio::test]
+async fn raw_half_close_drains_while_progress_continues_then_releases_the_handler() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+        time::{advance, pause, resume, timeout},
+    };
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut peer = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let entrance = crate::http::Entrance {
+        legacy: Some(server.local_addr().unwrap()),
+        relay: server.local_addr().unwrap(),
+        check: std::sync::Arc::new(|_| unreachable!()),
+        offer: Offer {
+            endpoint: [0; 32],
+            token: String::new(),
+        },
+    };
+    let socket = listener.accept().await.unwrap().0;
+    let job = tokio::spawn(async move { entrance.handle(socket).await });
+    peer.write_all(b"MOSS").await.unwrap();
+    let mut backend = timeout(LIMIT, server.accept()).await.unwrap().unwrap().0;
+    backend.read_exact(&mut [0; 4]).await.unwrap();
+    backend.shutdown().await.unwrap();
+    assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+    for _ in 0..2 {
+        pause();
+        advance(Duration::from_secs(7)).await;
+        resume();
+        peer.write_all(b"x").await.unwrap();
+        assert_eq!(backend.read_u8().await.unwrap(), b'x');
+    }
+    pause();
+    advance(Duration::from_secs(11)).await;
+    resume();
+    let error = timeout(Duration::from_secs(1), job)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(backend.read(&mut [0]).await.unwrap(), 0);
 }

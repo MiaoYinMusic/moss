@@ -50,7 +50,8 @@ fn sharing(route: Route) {
     let server = start("127.0.0.1:0".parse::<SocketAddr>().unwrap());
     let addr = server.address();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let entrance = Entrance::start(listener.local_addr().unwrap());
+    let listener_addr = listener.local_addr().unwrap();
+    let entrance = Entrance::start(listener_addr);
     let checks = Arc::new(AtomicUsize::new(0));
     let count = checks.clone();
     let options = DoorOptions {
@@ -60,16 +61,7 @@ fn sharing(route: Route) {
         lookup: Lookup::None,
         check: Box::new(move |auth| {
             count.fetch_add(1, Ordering::SeqCst);
-            match auth {
-                Auth::Key(key) => check_key(&addr.into(), key, &TlsOptions::default()),
-                Auth::Project { id, secret } => Invite {
-                    address: addr.into(),
-                    project: *id,
-                    secret: *secret,
-                }
-                .check(&TlsOptions::default()),
-            }
-            .map_err(|e| e.to_string())
+            Server::check_access(addr, auth)
         }),
     };
     let _door = match route {
@@ -105,8 +97,16 @@ fn sharing(route: Route) {
         invite.check(&tls).unwrap_err().to_string(),
         wire::BAD_INVITE
     );
-    // Frozen 0.2.2 bytes, with no HTTP exchange.
-    {
+    // Relay-only must reject the old way, even though both have the same
+    // route label. Otherwise a failed QUIC dial could pass this whole test.
+    if route == Route::Entrance {
+        let mut socket = TcpStream::connect(listener_addr).unwrap();
+        socket.write_all(wire::PREFACE).unwrap();
+        let mut reply = [0; 4];
+        wire::read_exact(&socket, &mut reply, Instant::now() + LIMIT).unwrap();
+        assert_eq!(&reply, b"HTTP");
+    } else {
+        // Frozen 0.2.2 bytes, with no HTTP exchange.
         use wire::TimedWrite;
         let until = Instant::now() + LIMIT;
         let socket = connection::Connection::tls(
@@ -142,6 +142,7 @@ fn sharing(route: Route) {
         guest.wait(|e| matches!(e, Event::Disconnected { .. }));
         assert_eq!(guest.client.route(), None);
     }
+    owner.client.send(change(6)).unwrap();
     let _server = start(addr);
     let mut owner = connected(owner, route);
     let mut member = connected(member, route);
@@ -149,8 +150,10 @@ fn sharing(route: Route) {
     if route == Route::Direct {
         drop(entrance);
     }
-    owner.client.send(change(7)).unwrap();
     member.history(1);
+    assert_eq!(member.changes, [(1, change(6))]);
+    owner.client.send(change(7)).unwrap();
+    member.history(2);
     let source = temp.0.join("recording");
     let data: Vec<_> = (0..50_000_000u32).map(|i| (i / 13) as u8).collect();
     fs::write(&source, &data).unwrap();
@@ -190,6 +193,21 @@ fn legacy_join_time_and_route() {
     eprintln!("Legacy join {:?}", now.elapsed());
 }
 
+fn question(listener: &TcpListener, entrance: &Entrance) -> TcpStream {
+    let (socket, _) = listener.accept().unwrap();
+    let request = moss_direct::request(
+        Some(&Auth::Project {
+            id: [1; 16],
+            secret: [2; 32],
+        }),
+        &format!("{NAME}:{}", entrance.addr.port()),
+    );
+    let mut received = vec![0; request.len()];
+    wire::read_exact(&socket, &mut received, Instant::now() + LIMIT).unwrap();
+    assert!(received == request);
+    socket
+}
+
 #[test]
 fn failed_dial_falls_back_once_without_caching_a_missing_door() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -197,17 +215,7 @@ fn failed_dial_falls_back_once_without_caching_a_missing_door() {
     let config = connect_to(&entrance, 1);
     let mut guest = Guest::new(config);
     let answer = |status: &str, body: &str| {
-        let (mut socket, _) = listener.accept().unwrap();
-        let request = moss_direct::request(
-            Some(&Auth::Project {
-                id: [1; 16],
-                secret: [2; 32],
-            }),
-            &format!("{NAME}:{}", entrance.addr.port()),
-        );
-        let mut received = vec![0; request.len()];
-        wire::read_exact(&socket, &mut received, Instant::now() + LIMIT).unwrap();
-        assert!(received == request);
+        let mut socket = question(&listener, &entrance);
         write!(socket, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
     };
     // y=2 is not a point on the Ed25519 curve. The HTTP offer is well-formed.
@@ -236,17 +244,104 @@ fn failed_dial_falls_back_once_without_caching_a_missing_door() {
 fn a_server_that_restarts_is_not_taken_for_an_old_one() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let entrance = Entrance::start(listener.local_addr().unwrap());
-    let _guest = Guest::new(connect_to(&entrance, 1));
-    let request = || {
-        let (socket, _) = listener.accept().unwrap();
-        let mut start = [0; 6];
-        wire::read_exact(&socket, &mut start, Instant::now() + LIMIT).unwrap();
-        start
-    };
+    let mut guest = Guest::new(connect_to(&entrance, 1));
     // The entrance accepts, but nothing answers behind it yet.
-    assert_eq!(&request(), b"GET /.");
-    assert_eq!(&request(), wire::PREFACE);
-    assert_eq!(&request(), b"GET /.");
+    drop(question(&listener, &entrance));
+    let (socket, _) = listener.accept().unwrap();
+    let mut start = [0; 6];
+    wire::read_exact(&socket, &mut start, Instant::now() + LIMIT).unwrap();
+    assert_eq!(&start, wire::PREFACE);
+    drop(socket);
+    guest.wait(|e| matches!(e, Event::Disconnected { .. }));
+    guest.client.send(change(3)).unwrap();
+    let mut socket = question(&listener, &entrance);
+    socket
+        .write_all(
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .unwrap();
+    drop(socket);
+    let (socket, hello) = accept_hello(&listener);
+    assert!(!hello.create);
+    wire::write(&socket, &Reply::Welcome).unwrap();
+    guest.wait(|e| matches!(e, Event::Connected));
+    let until = Instant::now() + LIMIT;
+    let received = loop {
+        match wire::read::<Request>(&socket, 1024, until).unwrap() {
+            Request::Ping { .. } => continue,
+            Request::Send(c) => break c,
+            _ => panic!("expected the queued change"),
+        }
+    };
+    assert_eq!(received, change(3));
+    wire::write(&socket, &Reply::Ack(received.id, 1)).unwrap();
+    wire::write(&socket, &Reply::Change(1, received)).unwrap();
+    guest.wait(|e| matches!(e, Event::Acknowledged { number: 1, .. }));
+    guest.history(1);
+}
+
+#[test]
+fn failed_backend_checks_are_private_and_retryable() {
+    let backend = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = backend.local_addr().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _door = Door::start(DoorOptions {
+        listener,
+        server,
+        key: [7; 32],
+        lookup: Lookup::None,
+        check: Box::new(move |auth| Server::check_access(server, auth)),
+    })
+    .unwrap();
+    let ask = move || {
+        let mut socket = TcpStream::connect(addr).unwrap();
+        socket.set_read_timeout(Some(2 * LIMIT)).unwrap();
+        socket
+            .write_all(&moss_direct::request(Some(&Auth::Key(SERVER_KEY)), NAME))
+            .unwrap();
+        let mut bytes = String::new();
+        socket.read_to_string(&mut bytes).unwrap();
+        bytes
+    };
+    let unavailable =
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let check = thread::spawn(ask);
+    let (socket, _) = accept_hello(&backend);
+    wire::write(&socket, &Reply::Refused("Wrong key.".into())).unwrap();
+    let reply = check.join().unwrap();
+    assert!(
+        matches!(moss_direct::response(reply.as_bytes()),Ok(moss_direct::Welcome::Refused(r)) if r=="Wrong key.")
+    );
+    let check = thread::spawn(ask);
+    let (socket, _) = accept_hello(&backend);
+    wire::write(&socket, &Reply::Welcome).unwrap();
+    assert_eq!(check.join().unwrap(), unavailable);
+    let check = thread::spawn(ask);
+    let (_stalled, _) = accept_hello(&backend);
+    assert_eq!(check.join().unwrap(), unavailable);
+    drop(backend);
+    assert_eq!(ask(), unavailable);
+}
+
+#[test]
+fn a_silent_question_leaves_time_for_creation_over_tls() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let entrance = Entrance::start(listener.local_addr().unwrap());
+    let config = connect_to(&entrance, 1);
+    let start = Instant::now();
+    let until = start + Duration::from_millis(1500);
+    let mut guest = Guest::with(Client::create_until(config, until));
+    let (question, _) = listener.accept().unwrap();
+    let mut prefix = [0; 6];
+    wire::read_exact(&question, &mut prefix, until).unwrap();
+    assert_eq!(&prefix, b"GET /.");
+    let (socket, hello) = accept_hello(&listener);
+    assert!(hello.create);
+    assert!(start.elapsed() < Duration::from_millis(1000));
+    wire::write(&socket, &Reply::Welcome).unwrap();
+    guest.wait(|e| matches!(e, Event::Connected));
+    assert!(Instant::now() < until);
 }
 
 #[test]

@@ -551,12 +551,20 @@ fn check_busy_room(address: SocketAddr, sender: &Client, receiver: &Client, extr
 #[cfg(target_os = "linux")]
 #[test]
 fn door_isolation_on_all_threads() {
-    use std::net::{TcpListener, UdpSocket};
+    use std::net::{TcpListener, ToSocketAddrs, UdpSocket};
+    use std::os::unix::net::{UnixListener, UnixStream};
     if let Some(root) = env::var_os("MOSS_DOOR_ISOLATION") {
         let root = PathBuf::from(root);
         let listener = TcpListener::bind(LOCAL).unwrap();
         let addr = listener.local_addr().unwrap();
-        let restricted = isolation::restrict_door().unwrap();
+        let relay = TcpListener::bind(LOCAL).unwrap();
+        let other = TcpListener::bind(LOCAL).unwrap();
+        let path = root.join("socket");
+        let _unix = UnixListener::bind(&path).unwrap();
+        let relay_addr = relay.local_addr().unwrap();
+        let restricted =
+            isolation::restrict_door(addr.port(), relay_addr.port(), moss_direct::Lookup::Iroh)
+                .unwrap();
         let check = || {
             assert!(fs::read(root.join("song")).is_err());
             assert!(fs::read_dir(&root).is_err());
@@ -570,11 +578,32 @@ fn door_isolation_on_all_threads() {
                 std::io::Error::last_os_error().raw_os_error(),
                 Some(libc::EPERM)
             );
+            assert_eq!(
+                UnixStream::connect(&path).unwrap_err().raw_os_error(),
+                Some(libc::EPERM)
+            );
+            UnixStream::pair().unwrap();
+            assert!(
+                ("localhost", 0)
+                    .to_socket_addrs()
+                    .unwrap()
+                    .any(|a| a.ip().is_loopback())
+            );
+            TcpStream::connect_timeout(&relay_addr, WAIT).unwrap();
+            relay.accept().unwrap();
+            let result = TcpStream::connect_timeout(&other.local_addr().unwrap(), WAIT);
+            // SAFETY: The call takes plain integers and must not return a descriptor.
+            let mptcp = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 262) };
+            assert_eq!(mptcp, -1);
             if restricted {
+                assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EACCES));
                 assert_eq!(
                     TcpListener::bind(LOCAL).unwrap_err().raw_os_error(),
                     Some(libc::EACCES)
                 );
+            } else {
+                result.unwrap();
+                other.accept().unwrap();
             }
             let udp = UdpSocket::bind(LOCAL).unwrap();
             udp.send_to(b"x", udp.local_addr().unwrap()).unwrap();
