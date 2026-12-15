@@ -178,7 +178,14 @@ async fn discovery_survives_a_new_report_without_a_public_websocket() {
     .await
     .unwrap();
     let stats = public.metrics().server.clone();
-    assert!(stats.qad_connections.get() > 0);
+    // The client can know its address before the server has counted it.
+    timeout(TEN, async {
+        while stats.qad_connections.get() == 0 {
+            sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .unwrap();
     let before = stats.qad_connections.get();
     ep.network_change().await;
     // A full report discards the old address connections and probes again.
