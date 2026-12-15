@@ -28,7 +28,7 @@ ssh -t '<ssh-host>' 'sudo tailscale set --operator="$(id -un)"'
 ssh '<ssh-host>' 'tailscale funnel status'
 ```
 
-**不能用 443。** 这台机器的 443 已有仅供 tailnet 使用的服务。在这个端口启用 Funnel 会把它们全部公开。下面的命令只改 8443。
+**不要用 443。** 很多机器的 443 上已有仅供 tailnet 使用的服务，在这个端口启用 Funnel 会把它们全部公开。下面的命令只改 8443。
 
 ## 2. 构建并安装
 

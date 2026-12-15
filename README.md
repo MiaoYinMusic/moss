@@ -33,20 +33,15 @@ Moss is in early development. You'll need **macOS 14 or later on Apple silicon**
 
 ### Install
 
-This repository is private, so you need an invitation to it, and the [GitHub CLI](https://cli.github.com) (`brew install gh`, then `gh auth login`). Accept the invitation on github.com, then run this in Terminal.
+Download the latest `Moss-…-arm64.zip` from the repository’s [Releases page](https://github.com/MiaoYinMusic/moss/releases), unzip it and move `Moss.app` to Applications.
 
-```sh
-gh release download -R MiaoYinMusic/moss -p 'Moss-*.zip' -O /tmp/Moss.zip --clobber &&
-  ditto -x -k /tmp/Moss.zip /Applications && open /Applications/Moss.app
-```
+Moss builds have only an ad hoc signature. They have no Developer ID signature or Apple notarization. The first time you try to open a copy downloaded in a browser, Gatekeeper blocks it. If you trust the download, go to **System Settings → Privacy & Security → Open Anyway** and confirm that you want to open Moss.
 
-Don't download the file with a browser instead. Moss isn't registered with Apple yet, so macOS refuses to open such a copy.
-
-**Moss keeps itself up to date.** It looks for a new version every hour, downloads and checks it, and changes to it when you quit. To get it at once, choose **Moss → Check for Updates**. You can turn this off in **Settings → General**.
+**Automatic updates require the [GitHub CLI](https://cli.github.com) (`gh`) and a GitHub login.** In Terminal, run `brew install gh`, then `gh auth login`. Moss checks for updates every hour, downloads and verifies the new version, and installs it when you quit. Choose **Moss → Check for Updates** to check now, or turn off automatic updates in **Settings → General**.
 
 ### Build it yourself
 
-You'll need the Xcode Command Line Tools and Rust via rustup. The repository pins the [Rust toolchain](rust-toolchain.toml). From the repository root, build and open `target/Moss.app` with one command. Such a copy doesn't update itself.
+You'll need the Xcode Command Line Tools and Rust via rustup. The repository pins the [Rust toolchain](rust-toolchain.toml). The bundle script builds offline. On a new checkout, run `cargo fetch --locked --target aarch64-apple-darwin` from the repository root to cache the dependencies first. Then build and open `target/Moss.app` with the command below. Local builds don't update themselves.
 
 ```sh
 scripts/bundle.sh --open
@@ -101,7 +96,7 @@ An agent can do the same from Terminal. It should say what happened, what you ex
 gh issue create -R MiaoYinMusic/moss --label bug --title "…" --body "…"
 ```
 
-Leave out invitations (`moss://…` or `moss+tls://…`) because anyone with one can join the project.
+Issues are public. Leave out invitations and server links (`moss://…`, `moss+tls://…` or `moss+server://…`) because anyone with one can join.
 
 ## Features
 
@@ -153,7 +148,7 @@ To duck a bass line, open **Compressor** on Bass and choose the kick under **Sid
 
 Both people can edit notes, presets, automation and sample zones on the three built-in instruments. Each Mac plays them locally. Drag a file or an audio region onto Sampler. To play slices from C1 upwards, right-click an audio region and choose **Convert to New Sampler Track**. The slices keep the region’s start and repeats. The original stays muted until you unmute it or undo the conversion. If a sample is missing, bounces and measurements identify affected regions. Bounce in Place leaves those sources intact.
 
-For VST3 instruments, here's the design for two Macs. Today you can try both roles on one Mac.
+This is how the sound of a plug-in instrument reaches the other Mac.
 
 ```mermaid
 flowchart LR
@@ -186,8 +181,8 @@ If you have the same plug-in, you can **take over** the instrument. Right-click 
 
 | Stage | Scope |
 | --- | --- |
-| Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, Audio Units, VST3, arranging, tempo changes, markers and song sections, Flex Time and Flex Pitch, automation, buses, sends and side chains, groups and track stacks, built-in instruments, effects and MIDI effects, agents that edit the project over MCP, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place and sharing between two local copies |
-| Next | Test sharing across Macs through a self-hosted server |
+| Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, Audio Units, VST3, arranging, tempo changes, markers and song sections, Flex Time and Flex Pitch, automation, buses, sends and side chains, groups and track stacks, built-in instruments, effects and MIDI effects, agents that edit the project over MCP, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place, and sharing between two copies on one Mac or between Macs through [a server of your own](docs/relay.md) |
+| Next | More tests of sharing between Macs in different networks |
 | Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
 | Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |
 
@@ -209,6 +204,7 @@ Moss is written in Rust with GPUI. Each Audio Unit or VST3 instance runs in its 
 | `moss-instruments` | The built-in Synth, Drums and Sampler |
 | `moss-actions` | What agents can do, with the same features as the window |
 | `moss-sync` | Project edits, file transfers, presence and shared playback over TCP |
+| `moss-direct` | Direct connections between Moss and a sharing server |
 
 Read the [Logic Pro key commands and differences](LOGIC.md), [collaboration design](COLLABORATION.md), [mixing design](MIXING.md), [track stacks](STACKS.md), [agent actions](ACTIONS.md) and [architecture](ARCHITECTURE.md) in Chinese.
 
@@ -227,10 +223,16 @@ The [plug-in process test](crates/host/tests/plugin_process.rs) opens an editor 
 
 For scripted UI checks, see the [driver guide](docs/DRIVE.md). The script runs Moss hidden and muted by default.
 
-To publish a version, raise `version` in `Cargo.toml`, commit and push, and write what is new into a file. `scripts/release.sh NOTES.md` builds Moss, checks the result and publishes it. Every installed Moss gets it within an hour, so **whoever can write to this repository can change the Moss on everybody's Mac**.
+After changing dependencies, run `python3 scripts/notices.py` to refresh [the third-party notices](THIRD_PARTY_NOTICES.md).
+
+To publish a version, raise `version` in `Cargo.toml`, commit and push, and write what is new into a file. `scripts/release.sh NOTES.md` builds Moss, checks the result and publishes it. **Anyone who can publish a release can change the app on Macs with automatic updates enabled.**
 
 ## Credits
 
 Moss uses GPUI for the interface, CPAL for audio I/O, rtrb for ring buffers, the vst3 crate for plug-in bindings and Signalsmith Stretch for time stretching.
+
+[Third-party notices](THIRD_PARTY_NOTICES.md)
+
+VST is a registered trademark of Steinberg Media Technologies GmbH.
 
 Logic Pro is a trademark of Apple Inc. Moss is not affiliated with Apple.

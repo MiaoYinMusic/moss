@@ -432,7 +432,7 @@ mod tests {
 
     #[test]
     fn a_long_name_still_fits_into_the_button() {
-        assert_eq!(short("Xufei G."), "Xufei");
+        assert_eq!(short("Anna B."), "Anna");
         assert_eq!(short("妙音"), "妙音");
         assert_eq!(short("Bartholomew"), "Bartholomew");
         assert_eq!(short("Bartholomews"), "Bartholomew…");

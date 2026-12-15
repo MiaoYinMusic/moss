@@ -7,7 +7,7 @@
   <img src="https://img.shields.io/badge/macOS%2014%2B-Apple%20silicon-40566b" alt="仅支持搭载 Apple 芯片、运行 macOS 14 或更高版本的 Mac">
   <img src="https://img.shields.io/badge/Rust-1.100.1-995331" alt="Rust 1.100.1">
   <img src="https://img.shields.io/badge/Audio%20Units%20%2B%20VST3-Instruments%20%26%20effects-584d86" alt="Audio Units 和 VST3 乐器和效果器">
-  <img src="https://img.shields.io/badge/Sharing-One%20Mac%20only-356658" alt="目前只能在同一台 Mac 上共享工程">
+  <img src="https://img.shields.io/badge/Sharing-Experimental-356658" alt="共享工程还在试验阶段">
 </p>
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
@@ -33,20 +33,15 @@ Moss 还在开发早期。需要一台**搭载 Apple 芯片、运行 macOS 14 �
 
 ### 安装
 
-这个仓库是私有的，要先收到邀请，并装好 [GitHub CLI](https://cli.github.com)（先运行 `brew install gh`，再运行 `gh auth login` 登录）。在 github.com 上接受邀请，然后在终端里运行下面的命令。
+从本仓库的 [Releases 页面](https://github.com/MiaoYinMusic/moss/releases)下载最新版的 `Moss-…-arm64.zip`，解压后把 `Moss.app` 移到“应用程序”文件夹。
 
-```sh
-gh release download -R MiaoYinMusic/moss -p 'Moss-*.zip' -O /tmp/Moss.zip --clobber &&
-  ditto -x -k /tmp/Moss.zip /Applications && open /Applications/Moss.app
-```
+Moss 发布版只有临时签名（ad hoc），没有 Developer ID 签名，也没有经过 Apple 公证。第一次打开用浏览器下载的副本时，Gatekeeper 会阻止它运行。如果你信任下载的文件，请前往**系统设置 → 隐私与安全性 → 仍要打开**，确认打开 Moss。
 
-不要改用浏览器下载。Moss 还没有在 Apple 那里登记，浏览器下载的副本会被 macOS 拦住，打不开。
-
-**Moss 会自动更新。** 它每小时查一次新版本，下载并检查好，等你退出时换上。想马上更新，就选 **Moss → Check for Updates**。不想自动更新，可以在 **Settings → General** 里关掉。
+**自动更新需要安装 [GitHub CLI](https://cli.github.com)（`gh`）并登录 GitHub。** 在终端运行 `brew install gh`，再运行 `gh auth login` 登录。Moss 每小时检查一次新版本，下载并校验后，等你退出时安装。想立即检查，选 **Moss → Check for Updates**。也可以在 **Settings → General** 里关闭自动更新。
 
 ### 自己编译
 
-需要 Xcode 命令行工具和 rustup。仓库里的[配置文件](rust-toolchain.toml)指定了 Rust 版本。在仓库根目录运行下面的命令，就能生成并打开 `target/Moss.app`。自己编译的 Moss 不会自动更新。
+需要 Xcode 命令行工具和 rustup。仓库里的[配置文件](rust-toolchain.toml)指定了 Rust 版本。打包脚本离线编译。首次编译前，在仓库根目录运行 `cargo fetch --locked --target aarch64-apple-darwin` 缓存依赖。然后运行下面的命令，生成并打开 `target/Moss.app`。自己编译的 Moss 不会自动更新。
 
 ```sh
 scripts/bundle.sh --open
@@ -70,7 +65,7 @@ scripts/bundle.sh --open
 
 ### 在一台 Mac 上开两个 Moss
 
-目前只在同一台 Mac 上用两个 Moss 试过协作。邀请也只能在这台 Mac 上用。
+要在两台 Mac 之间共享，先[架一台分享服务器](docs/relay.md)。这样你关掉 Moss 以后，搭档也能打开工程。只有一台 Mac 时，可以这样试。
 
 1. 在工程窗口右上角点 **Share**，在对话框里再点一次 **Share**。等邀请出现后点 **Copy**。
 2. 保持工程打开，在仓库根目录运行下面的命令。第二个 Moss 有自己的一套设置。
@@ -101,7 +96,7 @@ scripts/bundle.sh --open
 gh issue create -R MiaoYinMusic/moss --label bug --title "…" --body "…"
 ```
 
-不要贴邀请（`moss://…`）：谁拿到邀请，谁就能加入工程。
+issue 是公开的。不要贴邀请和服务器链接（`moss://…`、`moss+tls://…`、`moss+server://…`），拿到的人都能加入。
 
 ## 主要功能
 
@@ -153,7 +148,7 @@ Moss 的窗口布局和快捷键沿用 Logic Pro 的习惯。双击 MIDI 片段�
 
 三件自带乐器在各自的 Mac 上发声。两个人都能改音符、预设、自动化和采样分区。可以把文件或音频片段直接拖到 Sampler 上。右键点音频片段，选 **Convert to New Sampler Track**，就能从 C1 开始弹切片。切片保留原起点和循环。原片段保留并静音，撤销一步即可恢复。导出和测量会列出缺少采样的片段，原位并轨时保留这些源片段。
 
-下图画的是用 VST3 乐器时两台 Mac 之间的协作。现在可以在一台 Mac 上分别试这两个角色。
+下图是插件乐器的声音怎样到另一台 Mac。
 
 ```mermaid
 flowchart LR
@@ -186,8 +181,8 @@ VST3 乐器轨道上的 MIDI 片段默认用最新的声音。如果只想让某
 
 | 进度 | 功能 |
 | --- | --- |
-| 现在能用 | MIDI 文件导入和导出、MIDI 和麦克风录音、录音时经过轨道效果器监听输入、Audio Units、VST3、编排、速度变化、标记和段落、Flex Time 和 Flex Pitch、自动化、总线、发送和侧链、编组和轨道文件夹、自带乐器、效果器和 MIDI 效果、智能体通过 MCP 编辑工程、听到搭档的插件效果、并轨成 WAV、分轨和片段导出、原位并轨、同一台 Mac 上的两个 Moss 共享工程 |
-| 接下来 | 两台 Mac 共享工程 |
+| 现在能用 | MIDI 文件导入和导出、MIDI 和麦克风录音、录音时经过轨道效果器监听输入、Audio Units、VST3、编排、速度变化、标记和段落、Flex Time 和 Flex Pitch、自动化、总线、发送和侧链、编组和轨道文件夹、自带乐器、效果器和 MIDI 效果、智能体通过 MCP 编辑工程、听到搭档的插件效果、并轨成 WAV、分轨和片段导出、原位并轨、共享工程（同一台 Mac 上的两个 Moss，或者几台 Mac 通过[自己的服务器](docs/relay.md)） |
+| 接下来 | 在不同网络的 Mac 之间多测试共享 |
 | 只有设计 | [让智能体通过 MCP 编写扩展](EXTENSIONS.md)，还没有实现。 |
 | 不打算做 | 隔着网络实时合奏、杜比全景声、音色库、分轨拆分 |
 
@@ -209,6 +204,7 @@ Moss 用 Rust 编写，界面用 GPUI。每个 Audio Units 或 VST3 插件实例
 | `moss-instruments` | 自带的 Synth、Drums 和 Sampler |
 | `moss-actions` | 智能体能做的操作，和窗口用同一套功能 |
 | `moss-sync` | 通过 TCP 同步工程修改、文件、在线状态和播放进度 |
+| `moss-direct` | 让 Moss 和分享服务器直接连接 |
 
 详见 [Logic Pro 快捷键对照和差异](LOGIC.md)、[协作设计](COLLABORATION.md)、[混音设计](MIXING.md)、[轨道文件夹](STACKS.md)、[智能体的操作](ACTIONS.md)和[程序架构](ARCHITECTURE.md)。
 
@@ -227,10 +223,16 @@ MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-host
 
 要用脚本操作界面，见[脚本测试指南](docs/DRIVE.md)。脚本默认隐藏窗口并静音。
 
-发布新版本时，先调高 `Cargo.toml` 里的 `version`，提交并推送，再把更新内容写进一个文件。`scripts/release.sh NOTES.md` 会编译 Moss、检查结果并发布。所有装好的 Moss 一小时内都会收到，所以**谁能写这个仓库，谁就能更换每个人电脑上的 Moss**。
+更改依赖后，运行 `python3 scripts/notices.py` 更新[第三方许可声明](THIRD_PARTY_NOTICES.md)。
+
+发布新版本时，先调高 `Cargo.toml` 里的 `version`，提交并推送，再把更新内容写进一个文件。`scripts/release.sh NOTES.md` 会编译 Moss、检查结果并发布。**有权发布新版本的人也能更换开启了自动更新的 Mac 上的 Moss。**
 
 ## 致谢
 
 感谢 GPUI、CPAL、rtrb、vst3 和 Signalsmith Stretch。Moss 分别用它们来绘制界面、处理音频输入和输出、在线程间传递数据、调用插件和实现变速不变调。
+
+[第三方许可声明](THIRD_PARTY_NOTICES.md)
+
+VST 是 Steinberg Media Technologies GmbH 的注册商标。
 
 Logic Pro 是 Apple Inc. 的商标。Moss 与 Apple 没有关联。

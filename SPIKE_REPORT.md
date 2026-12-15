@@ -2,12 +2,14 @@
 
 2026-12-12，Apple M1 Max，macOS 27.0.1，Rust 1.100.1，GPUI 0.3.0。
 
+这是最初原型的报告，命令、限制和建议都是当时的。Moss 现在的样子见 [README.zh-CN.md](README.zh-CN.md) 和 [ARCHITECTURE.md](ARCHITECTURE.md)。
+
 ## 结论
 
 两个问题的答案都是可以。
 
 1. **GPUI 画得动 DAW 时间线。** 1000 个 clip 连续滚动和缩放时，屏幕上稳定在 120 Hz：帧间隔中位数 8.33 ms，1195 帧里有 11 帧迟到。
-2. **Rust 能加载真实的 VST3，让音频经过它，并显示它的界面。** 本机 558 个插件中有 484 个能正常扫描。从中挑了 44 个深入测试，41 个没有崩溃、卡死或报错。
+2. **Rust 能加载真实的 VST3，让音频经过它，并显示它的界面。** 从扫描通过的插件中抽取 44 个深入测试，41 个没有崩溃、卡死或报错。
 
 建议沿用 GPUI + cpal + 自己写的 VST3 宿主。每个插件都在单独的进程里运行：插件崩溃或卡死时，app 继续播放，插件可以带着原来的设置重启。代价是每个音频块多约 23 µs，不增加延迟。
 
@@ -26,7 +28,7 @@ cargo run --release
 启动时直接加载一个插件：
 
 ```bash
-cargo run --release -- --plugin /Library/Audio/Plug-Ins/VST3/Pigments.vst3 --play
+cargo run --release -- --plugin "/path/to/Example.vst3" --play
 ```
 
 在屏幕上测帧率，测完自动退出：
@@ -89,34 +91,24 @@ cargo run --release --features offscreen -- --bench-offscreen --clips 1000
 
 ## Milestone 3：插件
 
-| 扫描 558 个插件 | 数量 |
+扫描时，Moss 给每个插件 15 秒的加载时间。扫描期间没有崩溃，但有些插件在等授权服务或其他进程响应，超过了时限。只有 Intel 版本的插件需要换成支持 Apple 芯片的版本。
+
+深入测试会加载插件、送入音符或音频、保存再恢复默认状态、打开界面、关闭。它不检查改过的参数能否恢复。通过的插件里有 5 个没有出声，可能是因为没有载入音色。有 3 个插件未通过测试，观察到以下现象。
+
+| 阶段 | 观察到的现象 |
 | --- | --- |
-| 正常 | 484 |
-| 超时 | 66 |
-| 只有 Intel 版本 | 8 |
-| 崩溃 | 0 |
+| 关闭界面 | 15 次里有 1 次崩溃，后台线程访问了已经销毁的锁 |
+| 打开界面 | 等待用户确认授权，测试没有继续 |
+| 退出 | 21 次里有 1 次进程被系统终止，原因未查明 |
 
-- **超时**：Kilohearts 37 个、Slate Digital 16 个、Harrison 5 个、Eiosis 3 个，另有 ANA2、Lustrous Plates、TH-U Slate、Repeater、SSL LMC+。超时指 15 秒内没有加载完。查看过两个：kHs Gain 在等 iLok 授权服务，ANA2 在启动时等待另一个进程的回应。其余原因是推测，66 个里有 25 个的程序文件含有 iLok 字样。
-- **只有 Intel 版本**：Vital、SubLab、Analog Lab 4、Jup-8 V3、Stage-73 V、Super 8、Iris 2、Trash 2。需要换成支持 Apple 芯片的版本。
-
-深入测试会加载插件、送入音符或音频、保存再恢复默认状态、打开界面、关闭。它不检查改过的参数能否恢复。通过的插件里有 5 个没有出声（Kontakt 7、Reaktor 6、Komplete Kontrol、Splice Sounds、ACE Bridge），可能是因为没有载入音色。没有通过的三个：
-
-| 插件 | 现象 | 原因 |
-| --- | --- | --- |
-| Battery 4 | 15 次里有 1 次在关闭界面时崩溃 | 插件自己的后台线程用了已经销毁的锁 |
-| Reason Rack Plugin | 打开界面时停住 | 它弹出了自己的授权窗口，没有代为操作 |
-| Neo-Soul Keys Studio 2 | 21 次里有 1 次在退出时被系统终止 | 没有查明，不能排除是我们的问题 |
-
-在 app 里实际加载、播放并正常退出过的有：Pigments、Mini V3、Massive X、FM8、FabFilter Pro-Q 3、ValhallaVintageVerb、RC-20、Stratus、Neutron 4。
-
-界面截图在 `docs/`。
+另在 app 里验证了 9 个插件的加载、播放和正常退出。
 
 ## 单独的插件进程
 
 上面的深入测试是插件还在 app 进程里时做的。之后每个插件搬进了自己的进程，又重新测了一遍：
 
-- **同样的 44 个插件全部通过**，包括之前偶尔崩溃的 Battery 4 和 Neo-Soul Keys Studio 2。这次每个只跑了一次，没有打开界面，所以不能说明那两个偶发问题消失了。
-- 另外抽了 12 个打开界面，都正常。Reason Rack Plugin 没有测界面，因为它会弹出授权窗口。
+- **同样的 44 个插件全部通过**。这次每个只跑了一次，没有打开界面，所以不能说明那两个偶发问题消失了。
+- 另外抽了 12 个打开界面，都正常。需要手动确认授权的情况没有复测界面。
 
 **多出来的时间**（`plugin-probe`，48 kHz，256 帧，每块 5333 µs，测试时系统负载约 25–80）：
 
@@ -128,10 +120,10 @@ cargo run --release --features offscreen -- --bench-offscreen --clips 1000
 
 | 插件 | 缓冲 | 每块平均多出 | 单块最大 | 超时的块 |
 | --- | --- | --- | --- | --- |
-| Analog Lab V | 256 帧 | 25 µs | 89 µs | 0 / 9796 |
-| Auto-Tune Pro，和上面同时运行 | 256 帧 | 15 µs | 40 µs | 0 / 7430 |
-| FM8 | 128 帧 | 20 µs | 84 µs | 0 / 6499 |
-| FM8 | 64 帧 | 17 µs | 84 µs | 0 / 12765 |
+| 乐器 A | 256 帧 | 25 µs | 89 µs | 0 / 9796 |
+| 效果器 B，与乐器 A 同时运行 | 256 帧 | 15 µs | 40 µs | 0 / 7430 |
+| 乐器 C | 128 帧 | 20 µs | 84 µs | 0 / 6499 |
+| 乐器 C | 64 帧 | 17 µs | 84 µs | 0 / 12765 |
 
 64 帧时一个回调是 1451 µs，多出的时间约占 1%。插件进程的音频线程必须申请实时优先级。原型里不申请时，最慢的一块多了 3.1 ms。
 
@@ -139,15 +131,13 @@ cargo run --release --features offscreen -- --bench-offscreen --clips 1000
 
 | 操作 | 结果 |
 | --- | --- |
-| `kill -9` Pigments 的进程 | 漏掉 5 块，app 继续播放，界面保持 120 fps，提示插件崩溃 |
+| `kill -9` 结束插件进程 | 漏掉 5 块，app 继续播放，界面保持 120 fps，提示插件崩溃 |
 | 点 Restart | 插件重新加载，改过的设置逐字节恢复（用自制的测试插件验证） |
 | `kill -STOP` 让进程停住 | 3 秒后提示没有响应。`kill -CONT` 之后自动恢复 |
 | 点 Stop | 进程结束，可以重启或移除 |
 | 插件在恢复设置时弹出对话框 4 秒 | 不会误报没有响应（用测试插件验证） |
 | 一个插件加载时卡住，同时重启另一个 | 互不影响，卡住的可以取消 |
 | `kill -9` app | 插件进程在 0.2–0.5 秒内自己结束，没有残留 |
-
-![插件崩溃后的界面](docs/plugin-crashed.png)
 
 **独立审查**：做完后请几个独立的审查者分头找问题，每个发现再由另一个人试着推翻。第一轮 24 个发现全部成立，包括一个插件输出 NaN 会弄坏后面的效果器、插件留下副本时 app 看不出它已经崩溃。全部修好后，第二轮只审查这些修复，又找到 12 个，多数很小，例如空编译一次就不能再加载插件、双击 Cancel 会误删效果器。也都修了。
 
@@ -156,20 +146,19 @@ cargo run --release --features offscreen -- --bench-offscreen --clips 1000
 测一个或几个插件，加上 `--editor` 会打开界面：
 
 ```bash
-cargo run --release -p moss-host --bin plugin-probe -- --editor /Library/Audio/Plug-Ins/VST3/Pigments.vst3
+cargo run --release -p moss-host --bin plugin-probe -- --editor "/path/to/Example.vst3"
 ```
 
-## 和 prompt 假设不同的地方
+## 和最初设想不同的地方
 
 | 假设 | 实际 |
 | --- | --- |
-| 先做 CLAP | 本机没有 CLAP 插件，改为直接做 VST3。`vst3` 0.3 是纯 Rust 绑定，不需要 C++ SDK |
+| 先做 CLAP | 直接用 VST3 验证宿主。`vst3` 0.3 是纯 Rust 绑定，不需要 C++ SDK |
 | `gpui-component` 可用 | 它依赖另一个包 `gpui-pre`，类型和官方 GPUI 不兼容，没有用 |
 | 需要完整的 Metal 编译器 | 启用 `runtime_shaders` 后不需要 |
 | cpal 报告的延迟可以直接用 | 它把缓冲和安全偏移算了两次，又漏掉流延迟，所以自己向 CoreAudio 查询 |
-| 每个 milestone 停一次 | M1 到 M3 一次做完，因为要试 VST 就得把三部分串起来 |
 
-prompt 没列出的直接依赖有 `vst3`、`ulid`、`libc`、`futures-channel` 和 `objc2` 系列，都是轻量库。后三个本来就随 GPUI 和 cpal 进入依赖树。离屏测量功能另外用到 `anyhow` 和 `image`，也是 GPUI 已经在用的版本。
+计划外的直接依赖有 `vst3`、`ulid`、`libc`、`futures-channel` 和 `objc2` 系列，都是轻量库。后三个本来就随 GPUI 和 cpal 进入依赖树。离屏测量功能另外用到 `anyhow` 和 `image`，也是 GPUI 已经在用的版本。
 
 ## GPUI 的痛点
 
@@ -187,10 +176,10 @@ prompt 没列出的直接依赖有 `vst3`、`ulid`、`libc`、`futures-channel` 
 - 加载没有超时，因为有的插件在等用户操作授权窗口。界面会显示已经等了几秒，可以取消。
 - 插件崩溃后不会自动重启，要点一下 Restart。只能找回上次成功保存的设置。即使插件不报告修改，关闭插件界面也会触发自动保存。
 - 每个插件多占一个进程的内存，几乎空的测试插件占 19 MB。
-- 点 Scan 会启动所有还没扫描过的插件，每次同时 6 个，可能一下弹出多个 iLok 授权窗口。只加载某一个插件时，不会启动其他插件。
+- 点 Scan 会启动所有还没扫描过的插件，每次同时 6 个，可能一下弹出多个授权窗口。只加载某一个插件时，不会启动其他插件。
 - 没有延迟补偿。插件要求重新加载、改变总线或延迟时只记日志。
 - 没有 MIDI CC、弯音和自动化。只用第一组输入输出。
-- 早期原型发现 Massive X 改过的 macro 旋钮没有进入保存的状态，没有再验证。
+- 早期原型里有一次修改宏旋钮后，保存的状态没有反映这项改动。尚未复测。
 
 工程和音频：
 
