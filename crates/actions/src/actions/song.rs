@@ -81,6 +81,7 @@ impl Act for Tempo {
     }
 }
 /// Write a tempo map with ramps. Replace existing points between the first and last changes inclusive.
+/// Playback steps through a ramp every sixteenth note from its start. At a sixteenth or less it jumps at the end.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Map {
@@ -345,7 +346,9 @@ struct Remove {
 }
 impl Act for Remove {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let ids = sections(s, &self.sections)?;
+        let mut ids = sections(s, &self.sections)?;
+        ids.sort_unstable();
+        ids.dedup();
         s.editor.remove_song_sections(&ids)?;
         Ok(json!({"removed":ids.len()}))
     }

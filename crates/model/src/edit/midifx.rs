@@ -96,47 +96,51 @@ impl Editor {
         }
         self.group("Apply MIDI Effects to Region", |e| {
             for (track, mut clips) in tracks {
-                clips.sort_by_key(|c| (c.start, c.id));
+                // Muted placements must neither feed an audible arpeggio
+                // nor receive notes that were audible before the edit.
+                clips.sort_by_key(|c| (c.muted, c.start, c.id));
                 let consumes_pedal = e
                     .project
                     .midi_chain(track)
                     .is_some_and(|chain| chain.has_arp());
-                let mut music = e.project.performance_of(&clips);
-                e.project.process_midi(track, &mut music, &clips);
-                let mut parts = vec![Vec::new(); clips.len()];
-                // One generated attack belongs to one region even when the
-                // selected regions overlap. Prefer a window that fits its gate.
-                let mut first = 0;
-                for n in music.notes {
-                    while first < clips.len() && clips[first].repeats_until <= n.start {
-                        first += 1;
+                for clips in clips.chunk_by(|a, b| a.muted == b.muted) {
+                    let mut music = e.project.performance_of(clips);
+                    e.project.process_midi(track, &mut music, clips);
+                    let mut parts = vec![Vec::new(); clips.len()];
+                    // One generated attack belongs to one region even when the
+                    // selected regions overlap. Prefer a window that fits its gate.
+                    let mut first = 0;
+                    for n in music.notes {
+                        while first < clips.len() && clips[first].repeats_until <= n.start {
+                            first += 1;
+                        }
+                        let mut at = n.start;
+                        while at < n.end {
+                            let (i, clip) = clips
+                                .iter()
+                                .enumerate()
+                                .skip(first)
+                                .take_while(|(_, c)| c.start <= at)
+                                .filter(|(_, c)| at < c.repeats_until)
+                                .max_by_key(|(_, c)| c.repeats_until)
+                                .ok_or(EditError::Impossible(
+                                    "join the regions to fit the generated notes",
+                                ))?;
+                            let end = n.end.min(clip.repeats_until);
+                            parts[i].push(NewNote {
+                                start: at - clip.start + clip.source_start,
+                                length: end - at,
+                                key: n.key,
+                                velocity: n.velocity,
+                            });
+                            at = end;
+                        }
                     }
-                    let mut at = n.start;
-                    while at < n.end {
-                        let (i, clip) = clips
-                            .iter()
-                            .enumerate()
-                            .skip(first)
-                            .take_while(|(_, c)| c.start <= at)
-                            .filter(|(_, c)| at < c.repeats_until)
-                            .max_by_key(|(_, c)| c.repeats_until)
-                            .ok_or(EditError::Impossible(
-                                "join the regions to fit the generated notes",
-                            ))?;
-                        let end = n.end.min(clip.repeats_until);
-                        parts[i].push(NewNote {
-                            start: at - clip.start + clip.source_start,
-                            length: end - at,
-                            key: n.key,
-                            velocity: n.velocity,
-                        });
-                        at = end;
-                    }
-                }
-                for (clip, notes) in clips.iter().zip(parts) {
-                    e.write_midi_notes(clip, notes)?;
-                    if consumes_pedal {
-                        e.remove_midi_pedal(clip)?;
+                    for (clip, notes) in clips.iter().zip(parts) {
+                        e.write_midi_notes(clip, notes)?;
+                        if consumes_pedal {
+                            e.remove_midi_pedal(clip)?;
+                        }
                     }
                 }
                 for slot in e.project.midi_slots(track).to_vec() {

@@ -28,6 +28,7 @@ pub(super) const ACTIONS: &[Action] = &[
         r##"{"track":"t1","volume_db":-6,"colour":"#3A7BD5"}"##,
     ),
     action::<SetOutput>("set_output", GROUP, r#"{"tracks":["Bass"],"to":"Room"}"#),
+    action::<Solo>("solo_tracks", GROUP, r#"{"tracks":["Clicks"],"on":true}"#),
     action::<Arm>("arm_tracks", GROUP, r#"{"tracks":["Bass"],"on":true}"#),
     action::<Inputs>(
         "set_track_inputs",
@@ -148,7 +149,13 @@ impl Act for AddTrack {
                 name: kind.name().into(),
             };
             let slot = stage.editor.add_slot(track, device, None, None)?;
-            super::effects::apply(stage, slot, self.preset, self.knobs, true)?;
+            super::effects::apply(
+                stage,
+                slot,
+                self.preset.as_deref(),
+                self.knobs.as_ref(),
+                true,
+            )?;
             answer["slot"] = json!(stage.made(Thing::Slot(slot), self.slot_as.as_deref())?);
         } else if self.knobs.is_some() || self.slot_as.is_some() || self.preset.is_some() {
             return Err(Problem::new(
@@ -295,7 +302,8 @@ impl Act for SetStrip {
     }
 }
 
-/// Delete a track and its regions. Outputs to a deleted bus return to Stereo Out.
+/// Delete tracks and their regions. Strips feeding a deleted bus return to their enclosing summing stack
+/// or Stereo Out. The outputs map gives each rerouted strip and its new destination.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct DeleteTrack {
@@ -307,9 +315,24 @@ impl Act for DeleteTrack {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let tracks = s.targets(self.track, self.tracks)?;
         let affected = affected(s, &tracks);
+        let before: Vec<_> = s
+            .project()
+            .strips_in_order()
+            .iter()
+            .map(|t| (t.id, t.output))
+            .collect();
         s.editor.delete_tracks(&tracks)?;
+        let mut outputs = json!({});
+        for (id, old) in before {
+            if let Some(t) = s.project().track(id)
+                && t.output != old
+            {
+                let output = t.output.map(|to| s.name_of(Thing::Track(to)));
+                outputs[s.name_of(Thing::Track(id))] = json!(output);
+            }
+        }
         let names = s.track_names(&tracks);
-        Ok(json!({"deleted":names[0],"tracks":names,"affected":affected}))
+        Ok(json!({"deleted":names[0],"tracks":names,"affected":affected,"outputs":outputs}))
     }
 }
 
@@ -324,6 +347,7 @@ struct DuplicateTrack {
     #[serde(default)]
     content: bool,
     name: Option<String>,
+    /// Alias for the first duplicate.
     r#as: Option<String>,
 }
 impl Act for DuplicateTrack {
@@ -490,6 +514,45 @@ impl Act for SetOutput {
     }
 }
 
+/// Solo tracks on this Mac only. Send alone. Omit tracks with on:false to clear all solos.
+/// A single-track measure ignores solo. Measuring the mix follows solo.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Solo {
+    tracks: Option<Vec<TrackRef>>,
+    on: bool,
+    /// Ignore solo links in mix groups.
+    #[serde(default)]
+    alone: bool,
+}
+impl Act for Solo {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let tracks = match self.tracks {
+            Some(tracks) => s.tracks(&tracks)?,
+            None if !self.on => Vec::new(),
+            None => {
+                return Err(Problem::new(
+                    "Choose tracks to solo, or use on:false to clear all solos.",
+                ));
+            }
+        };
+        if tracks.contains(&TrackId::OUTPUT) {
+            let output = s.name_of(Thing::Track(TrackId::OUTPUT));
+            return Err(Problem::new(format!(
+                "{output} is the main output. Choose tracks or buses to solo."
+            )));
+        }
+        *s.work = Some(crate::jobs::Work::Local(
+            tracks,
+            crate::jobs::Local::Solo {
+                on: self.on,
+                linked: !self.alone,
+            },
+        ));
+        Ok(json!({"local":true}))
+    }
+}
+
 /// Arm or disarm tracks on this Mac. Send alone. Does not start recording.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -632,6 +695,7 @@ struct AddSend {
     /// -96 to +6 dB.
     level_db: Option<f64>,
     tap: Option<Where>,
+    /// Alias for the first send.
     r#as: Option<String>,
     /// Include strips linked at this send position. Defaults to true.
     take_along: Option<bool>,

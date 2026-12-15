@@ -193,6 +193,8 @@ impl Desk {
                 Some(
                     "duplicate_track"
                         | "add_effect"
+                        | "set_effect"
+                        | "set_zone"
                         | "replace_effect"
                         | "set_parameter"
                         | "write_automation"

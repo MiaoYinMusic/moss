@@ -5,11 +5,12 @@ use super::{
 };
 use crate::{
     Problem,
+    names::Thing,
     stage::{Stage, TrackRef},
     words::{Position, check},
 };
 use moss_effects::Parameter;
-use moss_model::{Automated, MAX_VOLUME_DB, MIN_VOLUME_DB, TrackKind};
+use moss_model::{Automated, MAX_VOLUME_DB, MIN_VOLUME_DB, Ticks, TrackKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -156,16 +157,45 @@ impl Lane {
     }
 }
 
+// Region parameters are source events. A bounded song edit must never
+// change another pass, even if the request starts in the second pass.
+fn check_repeats(s: &mut Stage, of: Automated, a: Ticks, b: Ticks) -> Result<(), Problem> {
+    if let Automated::Parameter(slot, _) = of
+        && let Some(t) = s.project().track_of(of)
+        && s.project()
+            .track(t)
+            .is_some_and(|t| t.kind == TrackKind::Instrument)
+        && let Some(c) = s.editor.project().clips_on(t).find(|c| {
+            !c.muted
+                && c.sound_from == t
+                && c.repeats_until > c.end()
+                && c.start < b
+                && c.repeats_until > a
+        })
+    {
+        let region = s.names.of(Thing::Region(c.id));
+        let slot = s.names.of(Thing::Slot(slot));
+        return Err(Problem::new(format!(
+            "{region} repeats the same {slot} curve. Set loop_until to off and use copy_regions for independent passes."
+        )));
+    }
+    Ok(())
+}
+
 /// Ride a fader, pan, mute, send or effect over part of the song. Choose one shape.
-/// Keep the old curve outside the range. Mute always moves in steps.
+/// Return to the old curve unless keep_last is true. Mute always moves in steps.
+/// For region parameters, turn loops into independent copies first.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Write {
     target: Target,
     from: Position,
-    /// Return to the previous curve here.
+    /// End of the write. Return here unless keep_last is true.
     to: Position,
-    /// [song position, value] pairs, in order.
+    /// Hold the final value until the next later point, or through the rest of the song.
+    #[serde(default)]
+    keep_last: bool,
+    /// [song position, value] pairs in order. Two values at one position make a jump.
     points: Option<Vec<(Position, Value)>>,
     /// [first value, last value] in the units of the target.
     line: Option<[Value; 2]>,
@@ -179,17 +209,31 @@ impl Act for Write {
         if b <= a {
             return Err(Problem::new("choose an end after the start"));
         }
+        check_repeats(s, lane.of, a, b)?;
         let points = match (self.points, self.line, self.hold) {
             (Some(list), None, None) if !list.is_empty() => {
-                let mut points = Vec::new();
+                let mut points: Vec<(Ticks, f64)> = Vec::new();
                 for (p, v) in list {
                     let t = p.read(s.bars())?;
                     if !(a..=b).contains(&t)
-                        || points.last().is_some_and(|&(prev, _)| prev >= t.min(b - 1))
+                        || points.last().is_some_and(|&(prev, _)| prev > t)
+                        || points.len() >= 2 && points[points.len() - 2].0 == t
                     {
-                        return Err(Problem::new("give increasing points inside the range"));
+                        return Err(Problem::new(
+                            "Give points in time order inside the range, at most two at one position.",
+                        ));
                     }
-                    points.push((t.min(b - 1), lane.value(&v)?));
+                    points.push((t, lane.value(&v)?));
+                }
+                // At the excluded end the second value is the return to
+                // the old curve. Keep the incoming value on the last tick.
+                if points.last().is_some_and(|p| p.0 == b) {
+                    if !self.keep_last && points.len() >= 2 && points[points.len() - 2].0 == b {
+                        points.pop();
+                    }
+                    for p in points.iter_mut().rev().take_while(|p| p.0 == b) {
+                        p.0 = b - 1;
+                    }
                 }
                 points
             }
@@ -201,8 +245,13 @@ impl Act for Write {
             }
             _ => return Err(Problem::new("give points, line or hold, just one")),
         };
-        s.editor
-            .write_automation(lane.of, a..b, &points, lane.fixed)?;
+        if self.keep_last {
+            s.editor
+                .write_automation_holding(lane.of, a..b, &points, lane.fixed)?;
+        } else {
+            s.editor
+                .write_automation(lane.of, a..b, &points, lane.fixed)?;
+        }
         let total = s.project().points(lane.of).len();
         Ok(json!({"points_on_curve":total}))
     }
@@ -218,25 +267,56 @@ struct Delete {
 }
 impl Act for Delete {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let of = self.target.lane(s)?.of;
-        let old = s.project().points(of);
-        match (self.from, self.to) {
-            (None, None) => s.editor.delete_automation(&[of])?,
+        let lane = self.target.lane(s)?;
+        let of = lane.of;
+        let range = match (self.from, self.to) {
+            (None, None) => None,
             (Some(a), Some(b)) => {
                 let range = a.read(s.bars())?..b.read(s.bars())?;
                 if range.is_empty() {
                     return Err(Problem::new("choose an end after the start"));
                 }
-                let ids: Vec<_> = old
-                    .iter()
-                    .filter(|p| range.contains(&p.tick))
-                    .map(|p| p.id)
-                    .collect();
-                s.editor.delete_points(of, &ids)?;
+                check_repeats(s, of, range.start, range.end)?;
+                Some(range)
             }
             _ => return Err(Problem::new("give both from and to or omit both")),
+        };
+        if let Automated::Parameter(slot, parameter) = of
+            && let Some(track) = s.project().track_of(of)
+            && s.project()
+                .track(track)
+                .is_some_and(|t| t.kind == TrackKind::Instrument)
+            && let Some(kind) = s.project().parameter_kind(slot, parameter)
+        {
+            for c in s
+                .editor
+                .project()
+                .clips_on(track)
+                .filter(|c| c.sound_from == track)
+            {
+                if let Some(owner) = s.editor.notes_locked_by(c.source)
+                    && s.editor.project().controls(c.source).iter().any(|event| {
+                        event.kind == kind
+                            && range.as_ref().is_none_or(|r| {
+                                !c.muted
+                                    && (c.source_start..c.source_end).contains(&event.tick)
+                                    && r.contains(&c.to_timeline(event.tick))
+                            })
+                    })
+                {
+                    s.left_out.push(json!({"region":s.names.of(Thing::Region(c.id)), "name":c.name,
+                        "owner":s.editor.name_of(owner),"reason":"Ask the owner to delete these parameter points."}));
+                }
+            }
         }
-        Ok(json!({"deleted":old.len().saturating_sub(s.project().points(of).len())}))
+        let deleted = if let Some(range) = range {
+            s.editor.delete_automation_range(of, range, lane.fixed)?
+        } else {
+            let old = s.project().points(of).len();
+            s.editor.delete_automation(&[of])?;
+            old.saturating_sub(s.project().points(of).len())
+        };
+        Ok(json!({"deleted":deleted}))
     }
 }
 
@@ -245,12 +325,13 @@ impl Act for Delete {
 #[serde(deny_unknown_fields)]
 struct Thin {
     target: Target,
-    /// Maximum difference in percent of full travel.
+    /// Maximum difference from 0 to 100 percent of full travel.
     tolerance: f64,
 }
 impl Act for Thin {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let of = self.target.lane(s)?.of;
+        check(self.tolerance, 0., 100., "tolerance in percent")?;
         let removed = s.editor.thin_automation(&[of], self.tolerance / 100.)?;
         Ok(json!({"removed":removed}))
     }

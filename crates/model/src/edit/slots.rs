@@ -4,8 +4,12 @@ use crate::{
     Automated, ChangeKind, Device, EditError, Editor, Field, FileHash, PersonId, Slot, SlotId,
     TrackId, TrackKind, Value,
 };
+use std::collections::BTreeSet;
 
 impl Editor {
+    /// Audio inserts behind the optional instrument.
+    pub const MAX_AUDIO_EFFECTS: usize = 8;
+
     /// Adds a plug-in, which then belongs to me. An instrument takes the place
     /// of the one that is there; an effect goes to `index` among the effects, or
     /// to the end.
@@ -41,14 +45,111 @@ impl Editor {
             editor.put(slot, Field::STATE, state);
             match device.is_instrument() {
                 true => editor.put(slot, Field::STRIP, Value::Strip(track, 0)),
-                false => editor.place_effect(slot, track, index, device.midi_effect().is_some()),
+                false => editor.place_effect(slot, track, index, &device)?,
             }
             Ok(slot)
         })
     }
 
     /// Puts an effect at `index` among the other effects of the track.
-    fn place_effect(&mut self, slot: SlotId, track: TrackId, index: Option<usize>, midi: bool) {
+    fn place_effect(
+        &mut self,
+        slot: SlotId,
+        track: TrackId,
+        index: Option<usize>,
+        device: &Device,
+    ) -> Result<(), EditError> {
+        let Some(class) = device.class() else {
+            self.order_effect(slot, track, index, device.midi_effect().is_some());
+            return Ok(());
+        };
+        let from = self.project.slot(slot).map(|old| old.track);
+        let crossing = from.is_some_and(|old| old != track);
+        let destination = self.find_track(track)?.kind;
+        let stranded = EditError::Impossible(
+            "this plug-in has parameter automation. Delete its curves first or move it within the same strip",
+        );
+        if crossing
+            && destination == TrackKind::Instrument
+            && self.project.automated_knobs(slot).next().is_some()
+        {
+            return Err(stranded);
+        }
+
+        // Regions address the nth instance of a class. Resolve before changing
+        // the order, including events hidden by a trim or a muted placement.
+        let mut events = Vec::new();
+        for t in from.into_iter().chain([track]).collect::<BTreeSet<_>>() {
+            if self.find_track(t)?.kind != TrackKind::Instrument
+                || !self
+                    .project
+                    .slots(t)
+                    .iter()
+                    .any(|s| s.device.class() == Some(class))
+            {
+                continue;
+            }
+            let sources: BTreeSet<_> = self
+                .project
+                .clips()
+                .filter(|c| c.sound_from == t)
+                .map(|c| c.source)
+                .collect();
+            for source in sources {
+                for c in self.project.controls(source).iter() {
+                    if let Some((id, p)) = self.project.resolve_parameter(t, c.kind) {
+                        if crossing && id == slot {
+                            return Err(stranded);
+                        }
+                        events.push((source, *c, id, p));
+                    }
+                }
+            }
+        }
+        self.order_effect(slot, track, index, false);
+        if events.is_empty() {
+            return Ok(());
+        }
+        self.settle();
+        let mut checked = BTreeSet::new();
+        for (source, c, id, p) in events {
+            let kind = self
+                .project
+                .parameter_kind(id, p)
+                .ok_or(EditError::NoSuchSlot(id))?;
+            if kind == c.kind {
+                continue;
+            }
+            if checked.insert(source) {
+                self.check_notes(source)?;
+                if self
+                    .project
+                    .clips()
+                    .filter(|c| c.source == source)
+                    .map(|c| c.sound_from)
+                    .collect::<BTreeSet<_>>()
+                    .len()
+                    > 1
+                {
+                    return Err(EditError::Impossible(
+                        "make aliases on other instruments independent before reordering these plug-ins",
+                    ));
+                }
+            }
+            self.put(c.id, Field::DELETED, true);
+            self.put_control(
+                source,
+                &crate::NewControl {
+                    tick: c.tick,
+                    amount: c.amount,
+                    kind,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn order_effect(&mut self, slot: SlotId, track: TrackId, index: Option<usize>, midi: bool) {
         let rack = if midi {
             self.project.midi_slots(track)
         } else {
@@ -181,19 +282,27 @@ impl Editor {
             editor.audio_path(track)?;
             editor.check_slot(&old)?;
             if old.side_chain.is_some_and(|from| editor.project.would_cycle(from, track)) {
-                return Err(EditError::Impossible("disconnect the side chain first to avoid a feedback loop"));
+                return Err(EditError::Impossible(
+                    "disconnect the side chain first to avoid a feedback loop",
+                ));
             }
             if old.device.is_instrument() {
                 return Err(EditError::Impossible(
-                    "an instrument always comes first on its track; add it to the other track instead",
+                    "an instrument always comes first. Add it to the other track instead",
                 ));
             }
             let midi = old.device.midi_effect().is_some();
-            if midi && track != old.track {
-                editor.midi_room(track)?;
+            if track != old.track {
+                if midi {
+                    editor.midi_room(track)?;
+                } else if editor.project.slots(track).iter()
+                    .filter(|s|!s.device.is_instrument()).count() >= Self::MAX_AUDIO_EFFECTS {
+                    return Err(EditError::Impossible(
+                        "the destination is full. Remove an audio effect first or choose another strip",
+                    ));
+                }
             }
-            editor.place_effect(slot, track, Some(index), midi);
-            Ok(())
+            editor.place_effect(slot, track, Some(index), &old.device)
         })
     }
 
@@ -318,5 +427,63 @@ impl Editor {
             editor.put(slot, Field::OWNER, Value::Object(to.0));
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Person, Plugin};
+
+    fn editor() -> Editor {
+        Editor::with_session(
+            Person {
+                id: PersonId::from_raw(1),
+                name: "Anna".into(),
+                colour: None,
+            },
+            1,
+            crate::Clock::fixed(1000),
+        )
+    }
+    fn echo() -> Device {
+        Device::AudioUnit(Plugin {
+            class_id: [2; 16],
+            vendor: "Maker".into(),
+            name: "Echo".into(),
+            version: "1".into(),
+            is_instrument: false,
+        })
+    }
+    #[test]
+    fn reordering_twins_preserves_each_instances_curve() {
+        let mut e = editor();
+        let t = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        e.add_midi_clip(t, 0, 100, "").unwrap();
+        let [a, b] = [0, 1].map(|_| e.add_slot(t, echo(), None, None).unwrap());
+        let lane = |s| Automated::Parameter(s, 7);
+        e.add_points(lane(a), &[(1, 0.25)]).unwrap();
+        e.add_points(lane(b), &[(1, 0.75)]).unwrap();
+        e.move_slot(a, t, 1).unwrap();
+        assert_eq!(e.project().slots(t)[0].id, b);
+        assert_eq!(e.project().curve(lane(a)).unwrap().at(1.), 0.25);
+        assert_eq!(e.project().curve(lane(b)).unwrap().at(1.), 0.75);
+    }
+    #[test]
+    fn a_move_cannot_orphan_parameter_points() {
+        let mut e = editor();
+        let t = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let v = e.add_track(TrackKind::Audio, "Voice", None).unwrap();
+        e.add_midi_clip(t, 0, 100, "").unwrap();
+        for (from, to) in [(v, t), (t, v)] {
+            let slot = e.add_slot(from, echo(), None, None).unwrap();
+            let lane = Automated::Parameter(slot, 7);
+            e.add_points(lane, &[(1, 0.5)]).unwrap();
+            let before = e.document().clone();
+            assert!(e.move_slot(slot, to, 0).is_err());
+            assert_eq!(&before, e.document());
+            e.delete_automation(&[lane]).unwrap();
+            e.move_slot(slot, to, 0).unwrap();
+        }
     }
 }

@@ -1077,6 +1077,11 @@ fn round(seed: u64) -> Counts {
             assert_eq!(p.counts.failed, failed + 1)
         }
     }
+    let mic = &named(&p.view, "Mic")["id"];
+    p.send(
+        &mut s,
+        json!([{"do":"solo_tracks","tracks":[mic],"on":true}]),
+    );
     let rename = generate("rename", &p.view, &mut r, s.project().bars());
     p.send(&mut s, rename);
     p.counts

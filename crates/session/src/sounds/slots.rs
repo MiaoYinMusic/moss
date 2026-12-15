@@ -28,6 +28,7 @@ const USUAL_START: Duration = Duration::from_secs(10);
 const LOOK_AGAIN: Duration = Duration::from_millis(500);
 /// Of a track, behind the instrument.
 const EFFECTS: usize = MAX_SLOTS - 1;
+const _: () = assert!(EFFECTS == moss_model::Editor::MAX_AUDIO_EFFECTS);
 
 #[derive(Default)]
 pub(super) struct Slots {

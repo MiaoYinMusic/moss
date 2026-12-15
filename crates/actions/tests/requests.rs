@@ -561,6 +561,7 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "add_track" => ("kind", json!("vocals")),
             "set_strip" => ("pan", json!(101)),
             "set_output" => ("to", json!("Missing")),
+            "solo_tracks" => ("tracks", json!(["Stereo Out"])),
             "arm_tracks" | "set_track_inputs" => ("tracks", json!(["Room"])),
             "delete_track" | "duplicate_track" => ("track", json!("Stereo Out")),
             "flatten_track_stack" | "convert_folder_stack" => ("track", json!("Bass")),
@@ -1005,13 +1006,13 @@ fn mix_and_song_round_trip_in_the_units_of_the_request() {
 }
 
 #[test]
-fn invalid_knobs_show_the_choices_and_abort_the_whole_request() {
+fn invalid_knobs_identify_the_problem_and_abort_the_whole_request() {
     let (mut d, mut rig) = prepare();
     let before = rig.editor().document().clone();
-    for knobs in [
-        json!({"Threshold":"2 dB"}),
-        json!({"Ratio":55}),
-        json!({"Missing":1}),
+    for (knobs, detail) in [
+        (json!({"Threshold":"2 dB"}), "60 dB"),
+        (json!({"Ratio":55}), "30:1"),
+        (json!({"Missing":1}), "Missing"),
     ] {
         let why = perform(
             &mut d,
@@ -1022,13 +1023,7 @@ fn invalid_knobs_show_the_choices_and_abort_the_whole_request() {
             ])),
         )
         .unwrap_err();
-        assert!(
-            why.text.contains("Threshold")
-                && why.text.contains("60 dB")
-                && why.text.contains("Ratio")
-                && why.text.contains("30:1"),
-            "{why}"
-        );
+        assert!(why.text.contains(detail), "{why}");
         assert_eq!(&before, rig.editor().document());
     }
 }

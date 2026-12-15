@@ -578,6 +578,20 @@ impl Editor {
         })
     }
 
+    /// A saved part on either side can keep the original note divided
+    /// after the neighbouring part is reset. Ordinary tuning has no cut.
+    pub fn pitch_split_remains(&self, source: SourceId, reset: &[PitchNote]) -> bool {
+        let starts: BTreeSet<_> = reset.iter().map(|n| (n.from, n.heard)).collect();
+        let ends: BTreeSet<_> = reset.iter().map(|n| (n.to, n.heard)).collect();
+        self.project.pitch_notes(source, &[]).iter().any(|part| {
+            (starts.contains(&(part.to, part.heard)) || ends.contains(&(part.from, part.heard)))
+                && self
+                    .document
+                    .record(ObjectId::pitch(source, part.from))
+                    .is_some_and(|r| r.flag(Field::PITCH_PART))
+        })
+    }
+
     pub fn reset_pitch(&mut self, clip: ClipId, notes: &[PitchNote]) -> Result<(), EditError> {
         self.group("Reset Pitch", |e| {
             let clip = e.pitch_targets(clip, notes)?;
@@ -630,6 +644,9 @@ impl Editor {
         right: i64,
     ) -> Result<(), EditError> {
         let c = self.pitch_targets(clip, notes)?;
+        if left == 0 && right == 0 {
+            return Ok(());
+        }
         let map = self.project.flex(c.source);
         let mut points = BTreeMap::new();
         let edges = self
@@ -937,5 +954,14 @@ mod tests {
             assert!(a.join_pitch_notes(c, &[shown[2], shown[0]]).is_err());
             assert_eq!(a.project().pitch_notes(s, &sung), shown);
         }
+    }
+
+    #[test]
+    fn stationary_pitch_notes_leave_follow_tempo_off() {
+        let (mut e, _, c, _) = voices();
+        let notes = [PitchNote::new(12000, 48000, 6000)];
+        let before = e.document().clone();
+        e.move_pitch_notes(c, &notes, &notes, 0, 0).unwrap();
+        assert_eq!(&before, e.document());
     }
 }
