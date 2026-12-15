@@ -1382,7 +1382,7 @@ fn tls_checks_name_trust_and_protocol_without_creating_a_project() {
 }
 
 #[test]
-fn only_project_creation_needs_the_server_key() {
+fn project_creation_needs_the_server_key_and_joining_does_not() {
     let temp = Temp::new();
     let key = parse_key(&format!("  {}\n", "ab".repeat(32))).unwrap();
     for bad in ["123", &"zz".repeat(32), &"a".repeat(65)] {
@@ -1425,10 +1425,15 @@ fn adding_a_key_keeps_a_preexisting_folder_readable() {
     record.extend(&bytes);
     record.extend(Sha256::digest(&bytes));
     fs::write(folder.join("changes"), record).unwrap();
-    let server = Server::start_with_key(temp.0.join("server"), 0, Some([4; 32])).unwrap();
+    let server = Server::start_with_key(temp.0.join("server"), 0, Some(SERVER_KEY)).unwrap();
+    assert!(sessions(&server).is_empty());
     let mut guest = Guest::join(server.address(), 4);
     guest.history(1);
     assert_eq!(guest.changes, [(1, change(7))]);
+    assert_eq!(guest.listed(), None);
+    guest.client.set_listed(Some("Old song".into())).unwrap();
+    assert_eq!(guest.listed().as_deref(), Some("Old song"));
+    assert_eq!(sessions(&server)[0].project, [1; 16]);
 }
 
 #[test]
@@ -2369,7 +2374,7 @@ fn a_download_cannot_move_the_clock_even_when_the_last_chunk_precedes_the_pong()
         &socket,
         &Reply::Pong {
             t0,
-            time: t0 + 40_000,
+            time: wire::now() - 40_000,
         },
     )
     .unwrap();
@@ -2479,7 +2484,7 @@ fn five_thousand_changes_cross_the_relay_in_order_once() {
                     assert_eq!(number, acked);
                     assert_eq!(id, edit(number).id);
                 }
-                Event::People(_) => {}
+                Event::People(_) | Event::Listed(None) => {}
                 e => panic!("{e:?}"),
             }
         }
@@ -2545,7 +2550,7 @@ fn both_clocks_stay_within_twenty_ms_during_a_relay_download() {
                     a.wait(|e| matches!(e, Event::Room(_)));
                     return;
                 }
-                Event::People(_) | Event::Room(_) => {}
+                Event::People(_) | Event::Room(_) | Event::Listed(None) => {}
                 other => panic!("{other:?}"),
             }
         }
@@ -2833,4 +2838,579 @@ fn replay_on_an_older_relay_does_not_promote_chunks_or_freeze_the_clock() {
         }
         guest.collect();
     }
+}
+
+const SERVER_KEY: [u8; 32] = [0xab; 32];
+
+fn link(server: &Server) -> ServerLink {
+    ServerLink {
+        address: server.address().into(),
+        key: SERVER_KEY,
+    }
+}
+
+fn sessions(server: &Server) -> Vec<ListedSession> {
+    list_sessions(&link(server), &TlsOptions::default()).unwrap()
+}
+
+impl Guest {
+    fn owner(server: &Server) -> Self {
+        let mut guest = Self::with(Client::create(ClientConfig {
+            key: Some(SERVER_KEY),
+            ..config(server.address(), 1)
+        }));
+        guest.wait(|e| matches!(e, Event::Connected));
+        guest
+    }
+
+    fn listed(&mut self) -> Option<String> {
+        let event = self.wait(|e| matches!(e, Event::Listed(_) | Event::ListingFailed { .. }));
+        let Event::Listed(name) = event else {
+            panic!("{event:?}")
+        };
+        assert!(self.client.can_list());
+        name
+    }
+}
+
+#[test]
+fn server_links_are_local_or_tls_and_debug_hides_both_secrets() {
+    for host in ["127.0.0.1:8443", "[::1]:8443", "relay.moss.test:8443"] {
+        let text = format!("moss+server://{host}/{}", hex(&SERVER_KEY));
+        let link: ServerLink = text.parse().unwrap();
+        assert_eq!(link.to_string(), text);
+        assert_eq!(link, text.parse().unwrap());
+        assert_eq!(
+            matches!(link.address, Address::Local(_)),
+            host != "relay.moss.test:8443"
+        );
+        assert!(!format!("{link:?}").contains("abab"));
+        assert!(!format!("{link:?}").contains("171"));
+        let mut wrong = link.clone();
+        wrong.key[31] ^= 1;
+        assert_ne!(wrong, link);
+        for bad in [
+            text.replace("moss+server", "moss+tls"),
+            text.replace(host, "192.0.2.1:8443"),
+            text.replace(host, "host:0"),
+            text.replace("ab", "ø"),
+            text[..text.len() - 1].into(),
+            format!("{text}/"),
+        ] {
+            assert!(bad.parse::<ServerLink>().is_err());
+        }
+    }
+    let session = ListedSession {
+        project: [1; 16],
+        secret: [0xee; 32],
+        name: "Song".into(),
+        people: vec![],
+        changed: 1,
+    };
+    let debug = format!("{:?}", Reply::Sessions(vec![session]));
+    assert!(!debug.contains("eeee") && !debug.contains("238"));
+}
+
+#[test]
+fn listing_probes_check_only_the_server_key() {
+    let temp = Temp::new();
+    let tls = TlsOptions::default();
+    let server = temp.server();
+    let open = link(&server);
+    check_key(&open.address, &SERVER_KEY, &tls).unwrap();
+    assert!(
+        list_sessions(&open, &tls)
+            .unwrap_err()
+            .to_string()
+            .starts_with("This server has no server key, so it cannot list its sessions.")
+    );
+    drop(server);
+
+    let root = temp.0.join("server");
+    let server = Server::start_with_limits(&root, 0, Some(SERVER_KEY), u64::MAX, 0).unwrap();
+    let link = link(&server);
+    check_key(&link.address, &link.key, &tls).unwrap();
+    assert!(sessions(&server).is_empty());
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    let mut owner = Guest::owner(&server);
+    owner.client.set_listed(Some("Song".into())).unwrap();
+    assert_eq!(owner.listed(), None);
+    assert_eq!(owner.listed().as_deref(), Some("Song"));
+    let wrong = ServerLink {
+        key: [3; 32],
+        ..link
+    };
+    let error = check_key(&wrong.address, &wrong.key, &tls)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("server key"));
+    assert_eq!(list_sessions(&wrong, &tls).unwrap_err().to_string(), error);
+    for seen in [wire::LIST_SESSIONS, wire::CHECK_KEY] {
+        for project in [[1; 16], [9; 16]] {
+            for key in [None, Some(wrong.key)] {
+                let socket = TcpStream::connect(server.address()).unwrap();
+                let hello = Hello {
+                    project,
+                    secret: [2; 32],
+                    key,
+                    create: false,
+                    seen,
+                    person: Person {
+                        id: [4; 16],
+                        name: String::new(),
+                        colour: 1,
+                        status: vec![],
+                    },
+                };
+                assert!(
+                    matches!(wire::greet(&socket, &hello, Instant::now()+LIMIT).unwrap(),
+                    Reply::Refused(reason) if reason == error)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn listing_is_opt_in_and_includes_only_online_people_without_status() {
+    let temp = Temp::new();
+    let server =
+        Server::start_with_limits(temp.0.join("server"), 0, Some(SERVER_KEY), u64::MAX, 0).unwrap();
+    let mut owner = Guest::owner(&server);
+    assert_eq!(owner.listed(), None);
+    assert!(sessions(&server).is_empty());
+    for bad in [
+        String::new(),
+        "x\ny".into(),
+        "bad\u{85}".into(),
+        "é".repeat(MAX_NAME / 2 + 1),
+    ] {
+        assert!(owner.client.set_listed(Some(bad)).is_err());
+    }
+    let name = "é".repeat(MAX_NAME / 2);
+    owner.client.set_listed(Some(name.clone())).unwrap();
+    assert_eq!(owner.listed(), Some(name.clone()));
+    let mut copy = Guest::join(server.address(), 1);
+    assert_eq!(copy.listed(), Some(name.clone()));
+    copy.client.set_status(vec![7; MAX_STATUS]).unwrap();
+    owner.wait(|e| matches!(e,Event::People(p) if p[0].status.len() == MAX_STATUS));
+    let listed = sessions(&server);
+    assert_eq!(listed.len(), 1);
+    let song = &listed[0];
+    assert_eq!(song.name, name);
+    assert_eq!(
+        song.people,
+        [Person {
+            id: [1; 16],
+            name: "Guest 1".into(),
+            colour: 1,
+            status: vec![]
+        }]
+    );
+    let invite = Invite {
+        address: link(&server).address,
+        project: song.project,
+        secret: song.secret,
+    };
+    invite.check(&TlsOptions::default()).unwrap();
+    let mut guest = Guest::new(ClientConfig {
+        address: invite.address,
+        project: invite.project,
+        secret: invite.secret,
+        ..config(server.address(), 2)
+    });
+    assert_eq!(guest.listed(), Some(name));
+    assert_eq!(sessions(&server)[0].people.len(), 2);
+    guest.client.set_listed(Some("Renamed".into())).unwrap();
+    for peer in [&mut owner, &mut copy, &mut guest] {
+        assert_eq!(peer.listed().as_deref(), Some("Renamed"));
+    }
+    assert_eq!(sessions(&server)[0].name, "Renamed");
+    guest.client.set_listed(None).unwrap();
+    assert_eq!(owner.listed(), None);
+    assert_eq!(guest.listed(), None);
+    assert!(!temp.folder().join("listing").exists());
+    assert!(sessions(&server).is_empty());
+    assert_eq!(Guest::join(server.address(), 3).listed(), None);
+}
+
+#[test]
+fn concurrent_listing_changes_have_one_order_even_after_restart() {
+    let temp = Temp::new();
+    let root = temp.0.join("server");
+    let server = Server::start_with_limits(&root, 0, Some(SERVER_KEY), u64::MAX, 0).unwrap();
+    let mut a = Guest::owner(&server);
+    let mut b = Guest::join(server.address(), 2);
+    assert_eq!(a.listed(), None);
+    assert_eq!(b.listed(), None);
+    a.client.set_listed(Some("A".into())).unwrap();
+    b.client.set_listed(Some("B".into())).unwrap();
+    let order = [a.listed().unwrap(), a.listed().unwrap()];
+    assert_ne!(order[0], order[1]);
+    assert_eq!([b.listed().unwrap(), b.listed().unwrap()], order);
+    assert_eq!(sessions(&server)[0].name, order[1]);
+    drop(b);
+    let address = server.address();
+    drop(server);
+    a.wait(|e| matches!(e, Event::Disconnected { .. }));
+    assert!(!a.client.can_list());
+    let server = Server::start_with_limits(&root, address, Some(SERVER_KEY), u64::MAX, 0).unwrap();
+    assert_eq!(a.listed().unwrap(), order[1]);
+    assert_eq!(sessions(&server)[0].name, order[1]);
+    a.client.set_listed(None).unwrap();
+    assert_eq!(a.listed(), None);
+}
+
+#[test]
+fn listing_replacement_releases_bytes_and_disk_failure_leaves_edits_alone() {
+    let temp = Temp::new();
+    // Key and two single-letter listings, including the temporary file.
+    let max = 32 + 2 * 34;
+    let server =
+        Server::start_with_project_limit(temp.0.join("server"), 0, Some(SERVER_KEY), max, 0, max)
+            .unwrap();
+    let mut owner = Guest::owner(&server);
+    assert_eq!(owner.listed(), None);
+    for n in ["a", "b", "c"] {
+        owner.client.set_listed(Some(n.into())).unwrap();
+        assert_eq!(owner.listed().as_deref(), Some(n));
+    }
+    owner.client.set_listed(Some("too big".into())).unwrap();
+    assert_eq!(
+        owner.wait(|e| matches!(e, Event::ListingFailed { .. })),
+        Event::ListingFailed {
+            reason: space::PROJECT_FULL.into()
+        }
+    );
+    assert_eq!(sessions(&server)[0].name, "c");
+    assert!(!temp.folder().join("listing.tmp").exists());
+    owner.client.set_listed(None).unwrap();
+    assert_eq!(owner.listed(), None);
+    owner.client.set_listed(Some("now fits".into())).unwrap();
+    assert_eq!(owner.listed().as_deref(), Some("now fits"));
+    assert!(
+        !owner
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Disconnected { .. } | Event::ChangesPaused { .. }))
+    );
+}
+
+#[test]
+fn listing_five_hundred_closed_projects_skips_damage_and_never_repairs_logs() {
+    let temp = Temp::new();
+    let root = temp.0.join("server");
+    let folder = |n: u128| root.join(hex(&n.to_be_bytes()));
+    let name = "s".repeat(MAX_NAME);
+    let listing = wire::encode(&([2u8; 32], &name)).unwrap();
+    let add = |n: u128| {
+        let folder = folder(n);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("key"), Sha256::digest([2; 32])).unwrap();
+        let mut history = fs::File::create(folder.join("changes")).unwrap();
+        history.write_all(&[0]).unwrap();
+        history
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(n as u64))
+            .unwrap();
+        fs::write(folder.join("listing"), &listing).unwrap();
+    };
+    for n in 1..=500 {
+        add(n);
+    }
+    let server = Server::start_with_limits(&root, 0, Some(SERVER_KEY), u64::MAX, 0).unwrap();
+    let start = Instant::now();
+    let songs = sessions(&server);
+    let elapsed = start.elapsed();
+    eprintln!("500 closed projects over loopback in {elapsed:?}");
+    assert!(elapsed < LIMIT, "{elapsed:?}");
+    assert_eq!(songs.len(), 500);
+    for (song, n) in songs.iter().zip((1..=500u128).rev()) {
+        assert_eq!(song.project, n.to_be_bytes());
+        assert_eq!(song.changed, n as u64);
+        assert_eq!(song.name, name);
+        assert!(song.people.is_empty());
+        assert_eq!(fs::metadata(folder(n).join("changes")).unwrap().len(), 1);
+    }
+
+    for n in 501..=505 {
+        add(n);
+    }
+    fs::write(folder(502).join("listing"), b"damaged").unwrap();
+    fs::File::create(folder(503).join("listing"))
+        .unwrap()
+        .set_len(1 << 30)
+        .unwrap();
+    fs::write(
+        folder(504).join("listing"),
+        wire::encode(&([3u8; 32], "Wrong secret")).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        folder(505).join("listing"),
+        wire::encode(&([2u8; 32], "Bad\rname")).unwrap(),
+    )
+    .unwrap();
+    let songs = sessions(&server);
+    assert_eq!(songs.len(), 500);
+    assert_eq!(songs.first().unwrap().changed, 501);
+    assert_eq!(songs.last().unwrap().changed, 2);
+}
+
+#[test]
+fn listing_resends_only_the_last_unconfirmed_wish() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut guest = Guest::new(config(listener.local_addr().unwrap(), 1));
+    let connect = || {
+        let (socket, _) = accept_hello(&listener);
+        wire::write(&socket, &Reply::Welcome).unwrap();
+        let ping = wire::read(&socket, 1024, Instant::now() + LIMIT).unwrap();
+        assert!(matches!(
+            ping,
+            Request::Ping {
+                t0: wire::LIST_PING
+            }
+        ));
+        wire::write(
+            &socket,
+            &Reply::Listed {
+                name: None,
+                confirmed: false,
+            },
+        )
+        .unwrap();
+        socket
+    };
+    let next = |s: &TcpStream| wire::read::<Request>(s, 1024, Instant::now() + LIMIT).unwrap();
+    let socket = connect();
+    assert_eq!(guest.listed(), None);
+    guest.client.set_listed(Some("First".into())).unwrap();
+    assert!(matches!(next(&socket), Request::SetListed(Some(n)) if n == "First"));
+    guest.client.set_listed(Some("Second".into())).unwrap();
+    guest.client.set_listed(None).unwrap();
+    // The first confirmation must not clear the newer wish.
+    wire::write(
+        &socket,
+        &Reply::Listed {
+            name: Some("First".into()),
+            confirmed: true,
+        },
+    )
+    .unwrap();
+    assert!(matches!(next(&socket), Request::SetListed(None)));
+    // A matching broadcast from someone else is not our confirmation.
+    wire::write(
+        &socket,
+        &Reply::Listed {
+            name: None,
+            confirmed: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(guest.listed().as_deref(), Some("First"));
+    assert_eq!(guest.listed(), None);
+    drop(socket);
+    guest.wait(|e| matches!(e, Event::Disconnected { .. }));
+    let socket = connect();
+    assert_eq!(guest.listed(), None);
+    assert!(matches!(next(&socket), Request::SetListed(None)));
+    wire::write(
+        &socket,
+        &Reply::Listed {
+            name: None,
+            confirmed: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(guest.listed(), None);
+    drop(socket);
+    guest.wait(|e| matches!(e, Event::Disconnected { .. }));
+    let socket = connect();
+    assert_eq!(guest.listed(), None);
+    guest.client.set_status(vec![1]).unwrap();
+    assert!(matches!(next(&socket), Request::Status(_)));
+}
+
+// Frozen 0.2.2 postcard layouts. Single-byte tags keep these peers independent
+// of changes to the request and reply enums and of the new greeting code.
+type OldPerson = (Id, String, u32, Vec<u8>);
+type OldHello = (Id, [u8; 32], OldPerson, u64, bool, Option<[u8; 32]>);
+
+fn old_server(listener: &TcpListener) -> (TcpStream, OldHello) {
+    let (mut socket, _) = listener.accept().unwrap();
+    socket.set_nodelay(true).unwrap();
+    let until = Instant::now() + LIMIT;
+    let mut preface = [0; 6];
+    wire::read_exact(&socket, &mut preface, until).unwrap();
+    assert_eq!(&preface, b"MOSS\0\x02");
+    socket.write_all(&[0, 0, 0, 1, 15]).unwrap(); // Ready
+    let hello = wire::read(&socket, MAX_NAME + MAX_STATUS + 128, until).unwrap();
+    (socket, hello)
+}
+
+#[test]
+fn listing_on_a_0_2_2_server_explains_the_refusal_and_sends_no_new_request() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let link = ServerLink {
+        address: addr.into(),
+        key: SERVER_KEY,
+    };
+    let check = thread::spawn(move || list_sessions(&link, &TlsOptions::default()));
+    let (socket, (_, _, _, seen, create, key)) = old_server(&listener);
+    assert!(!create && key == Some(SERVER_KEY) && seen == wire::LIST_SESSIONS);
+    wire::write(
+        &socket,
+        &(1u8, "Cannot join. Check the invite and try again."),
+    )
+    .unwrap();
+    assert!(
+        check
+            .join()
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .starts_with("This server runs an older version of Moss, without a list of sessions.")
+    );
+    let mut guest = Guest::new(config(addr, 1));
+    guest.client.set_listed(Some("Wish".into())).unwrap();
+    let (socket, (project, secret, person, seen, create, key)) = old_server(&listener);
+    assert!(project == [1; 16] && secret == [2; 32] && seen == 0 && !create && key.is_none());
+    wire::write(&socket, &0u8).unwrap(); // Welcome
+    wire::write(&socket, &(5u8, vec![person])).unwrap(); // People
+    let until = Instant::now() + LIMIT;
+    let (tag, t0): (u8, i64) = wire::read(&socket, 128, until).unwrap();
+    assert_eq!(tag, 3);
+    wire::write(&socket, &(6u8, t0.saturating_abs(), wire::now())).unwrap();
+    guest.until(|g| g.client.rtt_us().is_some());
+    guest.client.set_listed(None).unwrap();
+    guest.client.set_status(vec![42]).unwrap();
+    let status: (u8, Vec<u8>) = wire::read(&socket, 1024, until).unwrap();
+    assert_eq!(status, (2, vec![42]));
+    let (tag, _): (u8, i64) = wire::read(&socket, 128, until).unwrap();
+    assert_eq!(tag, 3);
+    guest.collect();
+    assert!(!guest.client.can_list());
+    assert!(matches!(
+        guest.events.as_slice(),
+        [Event::Connected, Event::People(_)]
+    ));
+}
+
+#[test]
+fn listing_updates_never_reach_a_0_2_2_client() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut owner = Guest::create(server.address(), 1);
+    assert_eq!(owner.listed(), None);
+    owner.wait(|e| matches!(e, Event::People(p) if p.len() == 1));
+    for remote in [true, false] {
+        let mut socket = TcpStream::connect(server.address()).unwrap();
+        socket.write_all(b"MOSS\0\x02").unwrap();
+        let until = Instant::now() + LIMIT;
+        assert_eq!(wire::read::<u8>(&socket, 1024, until).unwrap(), 15);
+        let hello: OldHello = (
+            [1; 16],
+            [2; 32],
+            ([2; 16], "Old".into(), 2, vec![]),
+            0,
+            false,
+            None,
+        );
+        wire::write(&socket, &hello).unwrap();
+        assert_eq!(wire::read::<u8>(&socket, 1024, until).unwrap(), 0);
+        let (tag, people): (u8, Vec<OldPerson>) =
+            wire::read(&socket, wire::FRAME_LIMIT, until).unwrap();
+        assert_eq!((tag, people.len()), (5, 2));
+        let ping = |t0: i64| {
+            wire::write(&socket, &(3u8, t0)).unwrap();
+            let (tag, echo, _): (u8, i64, i64) = wire::read(&socket, 128, until).unwrap();
+            assert_eq!((tag, echo), (6, t0.abs()));
+        };
+        ping(if remote { -wire::now() } else { wire::now() });
+        owner.client.set_listed(Some("Song".into())).unwrap();
+        assert_eq!(owner.listed().as_deref(), Some("Song"));
+        ping(wire::now());
+        drop(socket);
+        owner.wait(|e| matches!(e, Event::People(p) if p.len() == 2));
+        owner.wait(|e| matches!(e, Event::People(p) if p.len() == 1));
+    }
+}
+
+#[test]
+fn listing_over_tls_checks_the_certificate_and_the_key() {
+    if !test_relay::available() {
+        return;
+    }
+    let temp = Temp::new();
+    let server =
+        Server::start_with_limits(temp.0.join("server"), 0, Some(SERVER_KEY), u64::MAX, 0).unwrap();
+    let relay = test_relay::Relay::start(server.address(), false);
+    let link = ServerLink {
+        address: relay.address(),
+        key: SERVER_KEY,
+    };
+    let mut tls = relay.options();
+    check_key(&link.address, &link.key, &tls).unwrap();
+    let mut owner = Guest::with(Client::create(ClientConfig {
+        address: link.address.clone(),
+        key: Some(link.key),
+        tls: tls.clone(),
+        ..config(server.address(), 1)
+    }));
+    owner.client.set_listed(Some("Song".into())).unwrap();
+    assert_eq!(owner.listed(), None);
+    assert_eq!(owner.listed().as_deref(), Some("Song"));
+    assert_eq!(list_sessions(&link, &tls).unwrap()[0].name, "Song");
+    tls.extra_root_pem = None;
+    assert!(connection::certificate_error(
+        &list_sessions(&link, &tls).unwrap_err()
+    ));
+}
+
+#[test]
+fn listing_rejects_invalid_wire_names_and_a_full_server_can_still_unlist() {
+    let temp = Temp::new();
+    let root = temp.0.join("server");
+    let server = Server::start_with_limits(&root, 0, None, 32 + 34, 0).unwrap();
+    let socket = raw(server.address());
+    assert!(matches!(reply(&socket), Reply::People(_)));
+    wire::write(
+        &socket,
+        &Request::Ping {
+            t0: wire::LIST_PING,
+        },
+    )
+    .unwrap();
+    assert!(matches!(reply(&socket), Reply::Pong { .. }));
+    assert!(matches!(
+        reply(&socket),
+        Reply::Listed {
+            name: None,
+            confirmed: false
+        }
+    ));
+    for name in [String::new(), "x\0y".into(), "a".repeat(MAX_NAME + 1)] {
+        wire::write(&socket, &Request::SetListed(Some(name))).unwrap();
+        assert!(matches!(reply(&socket), Reply::ListingFailed(_)));
+        assert!(!temp.folder().join("listing").exists());
+    }
+    wire::write(&socket, &Request::SetListed(Some("a".into()))).unwrap();
+    assert!(matches!(
+        reply(&socket),
+        Reply::Listed {
+            name: Some(_),
+            confirmed: true
+        }
+    ));
+    wire::write(&socket, &Request::SetListed(Some("b".into()))).unwrap();
+    assert!(matches!(reply(&socket), Reply::ListingFailed(reason) if reason == space::FULL));
+    wire::write(&socket, &Request::SetListed(None)).unwrap();
+    assert!(matches!(
+        reply(&socket),
+        Reply::Listed {
+            name: None,
+            confirmed: true
+        }
+    ));
+    assert!(!temp.folder().join("listing").exists());
 }
