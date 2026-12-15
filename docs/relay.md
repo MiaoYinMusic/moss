@@ -12,6 +12,12 @@
 - Mac 要有仓库指定的 Rust 工具链、本机 Cargo 缓存里的依赖、Python 3 和 OpenSSL 3 或 4。检查脚本会优先使用 Apple silicon 上 Homebrew 的 OpenSSL 3。
 - 请 tailnet 管理员在策略文件里给这台机器加上 `funnel` 节点属性。有标签的机器用它的标签作目标。也可以在第一次启用时把命令打印的授权链接交给管理员批准，批准后重跑安装命令。
 
+安装脚本以 SSH 用户的身份修改 Tailscale 设置。如果开启 Funnel 时提示 `Access denied: serve config denied`，请机器管理员执行一次下面的命令，再重跑安装命令。之后这个用户不用 sudo 就能更改这台机器的 Tailscale 设置。
+
+```sh
+ssh -t '<ssh-host>' 'sudo tailscale set --operator="$(id -un)"'
+```
+
 先查看已有的入口，确认 **8443 专供 Moss**。如果已有其他用途，请停在这里。只有安装脚本开启的 8443 转发才能自动关闭。
 
 ```sh
@@ -88,7 +94,7 @@ Moss 会分别提示空间不足和工程修改条数达到上限。两种情况
 
 清空 **A server** 的地址后，旧地址和密钥会被清除。设置未保存时不能新建分享。请填写有效的地址和密钥，或明确选择 **This Mac**。已有分享沿用各自的服务器。
 
-Funnel 还在测试阶段，有带宽限制，Tailscale 没有公布具体数值。先试短音频和少量轨道。如果传输太慢，下一步可考虑 Tailscale 节点共享。朋友需要一个免费的 Tailscale 账号，可以访问你共享的机器，无需加入你的 tailnet。
+Funnel 有带宽限制，Tailscale 没有公布具体数值。2026 年 12 月实测，所有连接合计约 25 Mbit/s，而两端网络都快得多。3 分钟的 48 kHz、24 位立体声录音约 52 MB，需要 17 秒左右。修改不受影响，约 0.06 秒到达对方。如果传输太慢，下一步可考虑 Tailscale 节点共享。朋友需要一个免费的 Tailscale 账号，可以访问你共享的机器，无需加入你的 tailnet。
 
 ## 数据和权限
 
