@@ -45,7 +45,9 @@ impl ShareData {
     }
 
     fn can_disconnect(&self) -> bool {
-        self.is_host || self.remote()
+        // A server joined by a loopback link has a list, too. Its invitations
+        // use the same scheme as those of a project hosted on this Mac.
+        self.is_host || self.remote() || (self.listed.is_some() && self.invite.is_some())
     }
 
     fn can_retry(&self) -> bool {
@@ -243,6 +245,12 @@ impl ShareDialog {
                     .as_ref()
                     .filter(|_| self.is_complete)
                     .map(|invite| {
+                        #[cfg(feature = "drive")]
+                        let invite = if cx.has_global::<crate::drive::Hidden>() {
+                            "Invitation hidden"
+                        } else {
+                            invite.as_str()
+                        };
                         div()
                             .flex_none()
                             .flex()
@@ -258,7 +266,7 @@ impl ShareDialog {
                                     .py_1()
                                     .text_xs()
                                     .truncate()
-                                    .child(invite.clone()),
+                                    .child(invite.to_owned()),
                             )
                             .child(
                                 ui::button(
@@ -315,7 +323,11 @@ impl ShareDialog {
                         cx.listener(move |_, _, _, cx| cx.emit(ShareEvent::SetListed(!listed))),
                     ),
             )
-            .child(div().text_xs().text_color(theme::text_dim()).child(hint))
+            .child(
+                ui::text("listing-hint", hint)
+                    .text_xs()
+                    .text_color(theme::text_dim()),
+            )
             .children(
                 self.data
                     .listing_error
@@ -548,6 +560,27 @@ mod tests {
         assert_eq!(events.try_recv().unwrap(), ShareEvent::StopSharing);
         assert_eq!(events.try_recv().unwrap(), ShareEvent::Close);
         assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn leave_is_available_for_a_loopback_session_even_when_unlisted(cx: &mut TestAppContext) {
+        let (dialog, cx) = cx.add_window_view(ShareDialog::new);
+        let mut events = cx.events(&dialog);
+        for listed in [None, Some(true), Some(false)] {
+            let data = ShareData {
+                state: ShareState::Connected,
+                invite: Some("moss://127.0.0.1:1234/example".into()),
+                listed,
+                ..Default::default()
+            };
+            dialog.update(cx, |d, cx| d.set_data(data, cx));
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("leave-project").is_some(), listed.is_some());
+            assert!(cx.debug_bounds("stop-sharing").is_none());
+        }
+        click(cx, "leave-project");
+        click(cx, "confirm-stop");
+        assert_eq!(events.try_recv().unwrap(), ShareEvent::StopSharing);
     }
 
     #[gpui::test]

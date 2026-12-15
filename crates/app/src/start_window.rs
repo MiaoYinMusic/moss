@@ -862,7 +862,7 @@ impl StartWindow {
                 .map(|p| p.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            detail = detail.child(dim(names).min_w_0());
+            detail = detail.child(session_detail("session-people", names).min_w_0());
         }
         let row = div()
             .id(SharedString::from(format!(
@@ -889,7 +889,7 @@ impl StartWindow {
                     .child(div().truncate().child(song.name.clone()))
                     .child(detail),
             )
-            .children(local.map(|text| dim(text.into()).flex_none()))
+            .children(local.map(|text| session_detail("session-local", text.into()).flex_none()))
             .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 this.suggestion = None;
                 this.selected_session = Some(key.clone());
@@ -919,6 +919,13 @@ fn online_person(person: &moss_sync::Person) -> PersonData {
         together: false,
         status: String::new(),
     }
+}
+
+fn session_detail(_id: &'static str, text: String) -> Div {
+    #[cfg(feature = "drive")]
+    return ui::findable(dim(text.clone()).relative(), _id, text);
+    #[cfg(not(feature = "drive"))]
+    dim(text)
 }
 
 fn dim(text: String) -> Div {
