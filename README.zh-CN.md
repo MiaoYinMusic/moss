@@ -115,6 +115,8 @@ gh issue create -R MiaoYinMusic/moss --label bug --title "…" --body "…"
 
 Moss 的窗口布局和快捷键沿用 Logic Pro 的习惯。双击 MIDI 片段打开钢琴卷帘。拖动音符可以改音高和位置，拖动下方的力度杆可以改力度。选中音符后按 `Q` 量化。回到轨道区，按 `⌘T` 在播放头处拆分片段。
 
+按 `G` 显示全局轨道，编辑段落、标记、速度、拍号、调号和和弦。输入和弦时按 `Tab` 接着写下一个，改调号时勾选 **Transpose Chords** 让和弦跟着移调。
+
 点乐器上方的 **MIDI FX** 添加 Arpeggiator、Chord、Transposer、Velocity、Note Repeater 或 Randomizer。最多八个，从上到下处理。键盘和片段一起经过同一条链，录音保留原来的弹法。要手改生成的音符，选中片段，在检查器点 **Apply MIDI Effects to Region**。整条轨道的 MIDI 效果都会旁通，撤销一步即可同时恢复音符和效果。
 
 在片段检查器的 **More** 或钢琴卷帘工具栏里设置 **Q-Swing**、**Q-Strength** 和 **Q-Range**，再量化。范围用 tick 表示。正数只移动离网格不超过这个距离的音符，负数只移动更远的音符，零表示全部。
@@ -186,7 +188,7 @@ VST3 乐器轨道上的 MIDI 片段默认用最新的声音。如果只想让某
 
 | 进度 | 功能 |
 | --- | --- |
-| 现在能用 | MIDI 文件导入和导出、MIDI 和麦克风录音、录音时经过轨道效果器监听输入、Audio Units、VST3、编排、速度变化、标记和段落、Flex Time 和 Flex Pitch、自动化、总线、发送和侧链、编组和轨道文件夹、自带乐器、效果器和 MIDI 效果、智能体通过 MCP 编辑工程、听到搭档的插件效果、并轨成 WAV、分轨和片段导出、原位并轨、同一台 Mac 上的两个 Moss 共享工程 |
+| 现在能用 | MIDI 文件导入和导出、MIDI 和麦克风录音、录音时经过轨道效果器监听输入、Audio Units、VST3、编排、速度变化、标记、段落、拍号、调号和和弦、Flex Time 和 Flex Pitch、自动化、总线、发送和侧链、编组和轨道文件夹、自带乐器、效果器和 MIDI 效果、智能体通过 MCP 编辑工程、听到搭档的插件效果、并轨成 WAV、分轨和片段导出、原位并轨、同一台 Mac 上的两个 Moss 共享工程 |
 | 接下来 | 两台 Mac 共享工程 |
 | 只有设计 | [让智能体通过 MCP 编写扩展](EXTENSIONS.md)，还没有实现。 |
 | 不打算做 | 隔着网络实时合奏、杜比全景声、音色库、分轨拆分 |

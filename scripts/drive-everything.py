@@ -540,6 +540,9 @@ def export():
     print("11  Export both layers, then print the delay in place.")
     ben.do("key z", "wait-idle")
     for p in players:
+        # The first shared sections can reveal the global tracks above the layers.
+        if "global Arrangement" in p.state():
+            p.do("key g", "wait-idle")
         (p.folder / "stems").mkdir()
         p.do("click 267,159", "click 267,243 shift", "key cmd-e", "wait-idle")
     pictures(ben, "export")

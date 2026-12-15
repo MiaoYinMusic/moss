@@ -34,6 +34,9 @@ pub fn read(cx: &App) -> String {
             shell.meters.levels[0], shell.meters.levels[1]
         );
         let _ = writeln!(out, "dropouts {}", shell.meters.underruns);
+        for (track, _) in shell.timeline.read(cx).global_rows() {
+            let _ = writeln!(out, "global {}", track.name());
+        }
     }
     out
 }

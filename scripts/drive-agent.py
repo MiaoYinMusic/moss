@@ -115,7 +115,10 @@ def story():
                         "clientInfo": {"name": "Claude Code", "version": "test"}})
     assert receive(number)["protocolVersion"] == "2025-06-18"
     send("notifications/initialized", {}, True)
-    assert len(receive(send("tools/list", {}))["tools"]) == 8
+    tools = receive(send("tools/list", {}))["tools"]
+    assert len(tools) == 8
+    read = next(t for t in tools if t["name"] == "read")
+    assert {"keys", "chords"} <= set(read["inputSchema"]["properties"]["kind"]["enum"])
     key = send("tools/call", {"name": "look"})
     assert receive(key)["isError"], "Off by default"
     anna.do("size 1560,900", "key cmd-,", "wait-idle", "window settings",
@@ -246,6 +249,23 @@ def story():
     assert made["done"][-3]["notes_moved"] > 0 and not made["done"][-3].get("left_out")
     assert tool("read", kind="history")["items"][0]["agent"] == "Claude Code"
     assert "Build" in expect('side chain "Kick"')
+    verse, build = tool("read", kind="sections")["items"]
+    assert verse["name"] == "Verse" and build["name"] == "Build"
+    before = agree()
+    symbols = ["Am", "F", "G", "Em"] * 2
+    rows = [[str(i), symbol] for i, symbol in enumerate(symbols, int(verse["at"]))]
+    edit("Write the verse chords", dict(do="write_chords", at=verse["at"],
+                                         until=build["at"], chords=rows))
+    written = tool("read", kind="chords")["items"]
+    assert [[c["at"], c["symbol"]] for c in written] == rows
+    assert all(c["length"] == "1 bar" for c in written)
+    assert agree().count("\nchord ") == len(rows)
+    print("Anna undoes the verse chords in one step")
+    anna.do("key ctrl-alt-cmd-z", 'wait-for "Write the verse chords"',
+            'move "Write the verse chords"', "wait-idle", 'click "Undo"', "wait-idle",
+            "key ctrl-alt-cmd-z", "wait-idle")
+    assert not tool("read", kind="chords")["items"]
+    assert agree() == before
     gain_slot = made["done"][-2]["slot"]
     for person in (anna, ben):
         person.do("size 1560,900", "key cmd-a", "key z", "wait-idle", "shot working.png")

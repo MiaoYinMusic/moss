@@ -75,7 +75,10 @@ impl Shell {
                 None => return,
             },
             Subject::Signature { start } => {
-                music = Music::Time(start, project.bars().signature_at(start));
+                music = Music::Time {
+                    start,
+                    existing: project.bars().signature_at(start).is_some(),
+                };
                 project.bars().at(start).signature.to_string()
             }
             Subject::Key { start } => {
@@ -133,7 +136,14 @@ impl Shell {
         }
         // Return alone changes nothing, not even what somebody else has changed since.
         let is_same = text.trim() == entry.proposed
-            && matches!(subject, Subject::Tempo { .. } | Subject::Signature { .. });
+            && matches!(
+                subject,
+                Subject::Tempo { .. } | Subject::Signature { .. } | Subject::Key { .. }
+            );
+        self.check_entry(window, cx);
+        if self.entry.is_none() {
+            return;
+        }
         if is_same || self.enter(subject, &text, cx) {
             self.close_entry(window, cx);
         } else {

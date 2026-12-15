@@ -2,8 +2,8 @@
 
 use gpui::{Context, Div, Window, div, prelude::*, px};
 use moss_model::{
-    Chord, ChordKind, ChordSpan, Extension, KeySignature, MAX_TIME, NoteName, Project, Ticks,
-    TimeSignature,
+    Chord, ChordKind, ChordSpan, EditError, Editor, Extension, KeySignature, MAX_TIME, NoteName,
+    Project, Ticks,
 };
 
 use super::Subject;
@@ -16,10 +16,12 @@ use crate::{theme, ui};
 #[derive(Clone, Copy)]
 pub(super) enum Music {
     None,
-    Time(Ticks, Option<TimeSignature>),
+    Time {
+        start: Ticks,
+        existing: bool,
+    },
     Key {
         start: Ticks,
-        before: KeySignature,
         existing: bool,
         key: KeySignature,
         transpose: bool,
@@ -36,7 +38,6 @@ impl Music {
     pub fn key(start: Ticks, project: &Project) -> Self {
         Self::Key {
             start,
-            before: project.keys().at(start),
             existing: project.keys().starting_at(start).is_some(),
             key: project.keys().at(start),
             transpose: true,
@@ -78,25 +79,42 @@ impl Music {
         }
     }
 
-    fn current(self, project: &Project) -> bool {
+    fn refresh(&mut self, project: &Project) -> bool {
         match self {
             Self::None => true,
-            Self::Time(start, before) => project.bars().signature_at(start) == before,
-            Self::Key {
-                start,
-                before,
-                existing,
-                ..
-            } => {
-                project.keys().at(start) == before
-                    && project.keys().starting_at(start).is_some() == existing
+            Self::Time { start, existing } => {
+                !*existing || project.bars().signature_at(*start).is_some()
             }
-            Self::Chord { span, after, .. } => {
-                project.chord_at(span.start) == Some(&span)
-                    && (after.is_none() || project.chords().last() == Some(&span))
+            Self::Key {
+                start, existing, ..
+            } => !*existing || project.keys().starting_at(*start).is_some(),
+            Self::Chord { span, .. } => {
+                let here = project.chord_at(span.start).filter(|c| c.id == span.id);
+                let Some(current) =
+                    here.or_else(|| project.chords().iter().find(|c| c.id == span.id))
+                else {
+                    return false;
+                };
+                *span = *current;
+                true
             }
         }
     }
+}
+
+// A neighbour may have arrived while the proposal was open.
+fn put_after(editor: &mut Editor, at: Ticks, length: Ticks, chord: Chord) -> Result<(), EditError> {
+    let list = editor.project().chords();
+    let next = list.get(list.partition_point(|c| c.start < at));
+    if let Some(c) = next
+        && c.start == at
+    {
+        return editor.set_chord(c.id, chord);
+    }
+    let room = next.map_or(MAX_TIME, |c| c.start) - at;
+    editor
+        .add_chord(at, Some(length.min(room)), chord)
+        .map(drop)
 }
 
 fn has_chords(project: &Project, start: Ticks) -> bool {
@@ -113,8 +131,8 @@ impl Shell {
         if !w.is_closed()
             && self
                 .entry
-                .as_ref()
-                .is_some_and(|e| !e.music.current(w.project()))
+                .as_mut()
+                .is_some_and(|e| !e.music.refresh(w.project()))
         {
             self.close_entry(window, cx);
         }
@@ -160,11 +178,14 @@ impl Shell {
     }
 
     pub(super) fn cancel_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Music::Chord {
-            span,
-            after: Some(length),
-            ..
-        }) = self.entry.as_ref().map(|e| e.music)
+        self.check_entry(window, cx);
+        if let Some(entry) = &self.entry
+            && let Music::Chord {
+                span,
+                after: Some(length),
+                ..
+            } = entry.music
+            && span.chord.symbol() == entry.proposed
         {
             self.extend_chord(span, length, cx);
         }
@@ -173,12 +194,12 @@ impl Shell {
 
     fn extend_chord(&mut self, span: ChordSpan, length: Ticks, cx: &mut Context<Self>) -> bool {
         if self.document.read(cx).project().chords().last() != Some(&span) {
-            return false;
+            return true;
         }
         self.document
             .update(cx, |w, cx| {
                 w.edit(cx, |e| {
-                    e.resize_chord(span.id, span.start, span.end() + length)
+                    e.resize_chord(span.id, span.start, (span.end() + length).min(MAX_TIME))
                 })
             })
             .is_some()
@@ -190,25 +211,25 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.check_entry(window, cx);
         let Some(entry) = &self.entry else { return };
         let Music::Chord { span, after, .. } = entry.music else {
             return;
         };
-        if !entry.music.current(self.document.read(cx).project()) {
-            return self.close_entry(window, cx);
-        }
         let Some(chord) = Chord::parse(entry.field.read(cx).text()) else {
             return;
         };
-        let at = if after.is_some() && chord != span.chord {
+        // Compare with what we opened, even if the chord has since moved or changed.
+        let changed = chord.symbol() != entry.proposed;
+        let at = if changed && after.is_some() {
             span.end()
         } else {
             span.start
         };
-        if chord != span.chord {
+        if changed {
             let saved = self.document.update(cx, |w, cx| {
                 w.edit(cx, |e| match after {
-                    Some(length) => e.add_chord(at, Some(length), chord).map(drop),
+                    Some(length) => put_after(e, at, length, chord),
                     None => e.set_chord(span.id, chord),
                 })
             });
@@ -217,12 +238,13 @@ impl Shell {
             }
         } else if let Some(length) = after
             && forward != Some(false)
+            && chord == span.chord
             && !self.extend_chord(span, length, cx)
         {
             return;
         }
         self.close_entry(window, cx);
-        let back_to_previous = after.is_some() && chord == span.chord;
+        let back_to_previous = after.is_some() && !changed;
         self.next_chord(at, forward, back_to_previous, window, cx);
     }
 
