@@ -758,6 +758,59 @@ impl Editor {
         Ok(())
     }
 
+    /// Copy only the music in a range. Use the arrangement cuts so fades,
+    /// split notes and partial passes keep the same boundaries.
+    pub fn duplicate_part(
+        &mut self,
+        tracks: &[crate::TrackId],
+        from: Ticks,
+        to: Ticks,
+        at: Ticks,
+    ) -> Result<Vec<ClipId>, EditError> {
+        if !(0..to).contains(&from) || to > MAX_TIME || !(0..=MAX_TIME).contains(&at) {
+            return Err(EditError::OutOfRange(
+                "Choose a range and destination inside the song.",
+            ));
+        }
+        self.edit(ChangeKind::Edit, "Duplicate Part", |editor| {
+            let block = Block {
+                from,
+                to,
+                by: at - from,
+                copy: true,
+            };
+            let mut copies = Copies::default();
+            let mut ids = Vec::new();
+            let clips: Vec<_> = editor
+                .project
+                .clips()
+                .filter(|c| tracks.contains(&c.track) && c.start < to && c.repeats_until > from)
+                .cloned()
+                .collect();
+            let crossings = editor.project.crossing_owners(tracks.iter().copied());
+            let mut pieces = Vec::new();
+            for c in clips {
+                block.pieces(&c, &mut pieces);
+                for piece in pieces.drain(..) {
+                    let id = editor.copy_piece(&c, true, &mut copies)?;
+                    editor.place_piece(&c, id, piece, crossings.contains(&c.id))?;
+                    if c.looped == Loop::UntilNext {
+                        let until = piece.until + block.by;
+                        let looped = (piece.until > piece.pass + c.length)
+                            .then_some(Value::Loop(Loop::Until(until)));
+                        editor.put(id, Field::LOOP, looped);
+                    }
+                    if c.chosen.is_some() {
+                        editor.settle();
+                        editor.put_fallback(id)?;
+                    }
+                    ids.push(id);
+                }
+            }
+            Ok(ids)
+        })
+    }
+
     fn arrange_regions(&mut self, blocks: &[Block]) -> Result<(), EditError> {
         let mut copies = Copies::default();
         let mut folders = Vec::new();

@@ -296,18 +296,12 @@ impl Stage<'_> {
     /// The regions with what begins in them. Those that may not be changed are left out.
     pub fn retimings(&mut self, chosen: &Chosen) -> Result<Vec<Retiming>, Problem> {
         let mut regions = Vec::new();
+        let mut checked = BTreeMap::new();
         for clip in &chosen.clips {
-            if clip.kind == TrackKind::Instrument {
-                if let Some(owner) = self.editor.notes_locked_by(clip.source) {
-                    self.locked_notes(chosen, clip, owner)?;
-                    continue;
-                }
-            } else if matches!(
-                clip.chosen.map(|chosen| chosen.choice),
-                Some(moss_model::Choice::Comp(_))
-            ) {
-                let why = "it is a comp of several takes. Flatten it first".to_owned();
-                self.leave_out(chosen, clip, why)?;
+            if clip.kind == TrackKind::Instrument
+                && let Some(owner) = self.editor.notes_locked_by(clip.source)
+            {
+                self.locked_notes(chosen, clip, owner)?;
                 continue;
             }
             let mut timing = Retiming {
@@ -315,20 +309,19 @@ impl Stage<'_> {
                 transients: Vec::new(),
                 mode: None,
             };
-            if let Some(recording) = self.project().recording(clip.source) {
-                if let Err(e) = self.project().check_timing(clip.track) {
-                    self.leave_out(chosen, clip, e.to_string())?;
-                    continue;
+            if clip.kind == TrackKind::Audio {
+                if !checked.contains_key(&clip.id) {
+                    self.check_pass(clip.id, &mut checked)?;
                 }
-                match analysis(self.hits, recording.file) {
+                match checked[&clip.id].as_ref() {
                     Ok(found) => {
                         timing.transients =
                             found.transients.iter().map(|h| h.frame as i64).collect();
                         timing.mode = Some(found.mode);
                     }
-                    Err(e) if e.is_early => return Err(e),
+                    Err(e) if e.is_early => return Err(e.clone()),
                     Err(e) => {
-                        self.leave_out(chosen, clip, e.text)?;
+                        self.leave_out(chosen, clip, e.text.clone())?;
                         continue;
                     }
                 }
@@ -336,6 +329,67 @@ impl Stage<'_> {
             regions.push(timing);
         }
         Ok(regions)
+    }
+
+    /// A locked microphone can change even when it was not selected.
+    /// Check the whole pass before any member receives markers.
+    fn check_pass(
+        &mut self,
+        first: ClipId,
+        checked: &mut BTreeMap<ClipId, Result<Arc<Analysis>, Problem>>,
+    ) -> Result<(), Problem> {
+        let mut pending = vec![first];
+        let mut group = BTreeSet::new();
+        let mut failure = None;
+        while let Some(id) = pending.pop() {
+            if !group.insert(id) {
+                continue;
+            }
+            let c = self
+                .project()
+                .clip(id)
+                .ok_or(moss_model::EditError::NoSuchClip(id))?;
+            let result = self.timing_analysis(c);
+            if let Err(e) = &result
+                && (failure.is_none() || !e.is_early)
+            {
+                failure = Some((id, e.clone()));
+            }
+            checked.insert(id, result);
+            pending.extend(self.editor.quantize_partners(id)?);
+        }
+        if let Some((id, error)) = failure
+            && group.len() > 1
+        {
+            let partner = self.name_of(Thing::Region(id));
+            for other in group {
+                if other != id {
+                    checked.insert(
+                        other,
+                        Err(Problem {
+                            text: format!("Quantize Locked includes {partner}. {error}"),
+                            ..error.clone()
+                        }),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn timing_analysis(&self, c: &Clip) -> Result<Arc<Analysis>, Problem> {
+        self.project().check_timing(c.track)?;
+        if matches!(
+            c.chosen.map(|choice| choice.choice),
+            Some(moss_model::Choice::Comp(_))
+        ) {
+            return Err(Problem::new("Flatten the comp first."));
+        }
+        let recording = self
+            .project()
+            .recording(c.source)
+            .ok_or_else(|| Problem::new("Choose a region with a recording."))?;
+        analysis(self.hits, recording.file)
     }
 
     pub fn transients(&self, clip: &Clip) -> Result<Vec<(i64, f64)>, Problem> {
@@ -382,11 +436,11 @@ pub(crate) fn onsets(
     for part in project.sections(clip) {
         let mut window = clip.clone();
         window.source = part.source;
-        window.start = clip.edge_at(part.start);
+        window.start = clip.edge_at(if clip.reversed { part.end } else { part.start });
         window.source_start = part.start;
         window.source_end = part.end;
         let found = transients(project, hits, &window)?;
-        onsets.extend(project.onsets(&window, &found));
+        onsets.extend(project.audible_onsets(&window, &found));
     }
     Ok(onsets)
 }

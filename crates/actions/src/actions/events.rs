@@ -1,11 +1,12 @@
 //! Visible note numbers and MIDI controller steps.
 use super::{Act, Action, action};
+use crate::names::Thing;
 use crate::{
     Problem,
     stage::{Regions, Stage},
     words::{Length, Pitch, Position, check},
 };
-use moss_model::{Clip, ControlKind, Note, Ticks, TrackKind};
+use moss_model::{Clip, ClipId, ControlKind, Note, Ticks, TrackKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -42,10 +43,75 @@ pub(super) const ACTIONS: &[Action] = &[
     ),
 ];
 
+/// The events are shared by aliases. Keep their old snapshots until we
+/// know whether the edit actually changed a source or extended a region.
+pub(super) struct Linked {
+    regions: Vec<(ClipId, Ticks, bool)>,
+    sources: std::collections::BTreeMap<moss_model::SourceId, Events>,
+}
+struct Events {
+    notes: std::sync::Arc<Vec<Note>>,
+    controls: std::sync::Arc<Vec<moss_model::Control>>,
+}
+impl Linked {
+    pub(super) fn new(s: &Stage, ids: impl IntoIterator<Item = ClipId>) -> Self {
+        let chosen: BTreeSet<_> = ids.into_iter().collect();
+        let p = s.project();
+        let mut sources = std::collections::BTreeMap::new();
+        for c in chosen
+            .iter()
+            .filter_map(|&id| p.clip(id))
+            .filter(|c| c.kind == TrackKind::Instrument)
+        {
+            sources.entry(c.source).or_insert_with(|| Events {
+                notes: p.notes(c.source),
+                controls: p.controls(c.source),
+            });
+        }
+        let regions = p
+            .clips()
+            .filter(|c| sources.contains_key(&c.source))
+            .map(|c| (c.id, c.end(), chosen.contains(&c.id)))
+            .collect();
+        Self { regions, sources }
+    }
+
+    pub(super) fn report(self, s: &mut Stage, answer: &mut Value) {
+        let changed: BTreeSet<_> = self
+            .sources
+            .into_iter()
+            .filter_map(|(id, old)| {
+                (s.project().notes(id) != old.notes || s.project().controls(id) != old.controls)
+                    .then_some(id)
+            })
+            .collect();
+        let mut grew = serde_json::Map::new();
+        let mut linked = Vec::new();
+        for (id, end, chosen) in self.regions {
+            let Some(c) = s.project().clip(id) else {
+                continue;
+            };
+            if !chosen && changed.contains(&c.source) {
+                linked.push(id);
+            }
+            if c.end() > end {
+                let at = crate::words::position(c.end(), s.bars());
+                grew.insert(s.name_of(Thing::Region(id)), json!(at));
+            }
+        }
+        if !grew.is_empty() {
+            answer["grew"] = Value::Object(grew);
+        }
+        if !linked.is_empty() {
+            answer["linked_regions"] = json!(s.region_names(&linked));
+        }
+    }
+}
+
 /// Match note starts in song time. All filters apply together.
 #[derive(Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
-struct Choose {
+pub(super) struct Choose {
     from: Option<Position>,
     /// Exclusive.
     to: Option<Position>,
@@ -56,27 +122,137 @@ struct Choose {
     /// Visible notes counted from 1 in read order. Name one region.
     numbers: Option<BTreeSet<usize>>,
 }
+impl Choose {
+    pub(super) fn pick(&self, s: &Stage, c: &Clip, regions: usize) -> Result<Vec<Note>, Problem> {
+        let from = self.from.as_ref().map_or(Ok(0), |p| p.read(s.bars()))?;
+        let to = self
+            .to
+            .as_ref()
+            .map_or(Ok(Ticks::MAX), |p| p.read(s.bars()))?;
+        let (lo, hi) = match &self.pitch {
+            Some([a, b]) => (a.read()?, b.read()?),
+            None => (0, 127),
+        };
+        let [min, max] = self.velocity.unwrap_or([1, 127]);
+        if from >= to {
+            let from = self.from.as_ref().map_or("1", |p| &p.0);
+            let to = self.to.as_ref().map_or("end", |p| &p.0);
+            return Err(Problem::new(format!(
+                "choose.from ({from}) must precede choose.to ({to}). Give an increasing range."
+            )));
+        }
+        if lo > hi {
+            return Err(Problem::new(format!(
+                "choose.pitch [{lo},{hi}] must start with the lower pitch. Try [{hi},{lo}]."
+            )));
+        }
+        if min > max || min == 0 || max > 127 {
+            return Err(Problem::new(format!(
+                "choose.velocity [{min},{max}] must go from low to high within 1 to 127."
+            )));
+        }
+        let notes = s.project().notes(c.source);
+        let shown = notes
+            .iter()
+            .filter(|n| (c.source_start..c.source_end).contains(&n.start));
+        if let Some(ids) = &self.numbers
+            && (regions != 1
+                || ids.is_empty()
+                || ids.contains(&0)
+                || ids.last().is_some_and(|i| *i > shown.clone().count()))
+        {
+            return Err(Problem::new(
+                "read one region and choose note numbers from 1 through its last visible note",
+            ));
+        }
+        let picked: Vec<_> = shown
+            .enumerate()
+            .filter(|(i, n)| {
+                self.numbers.as_ref().is_none_or(|ns| ns.contains(&(i + 1)))
+                    && (from..to).contains(&c.to_timeline(n.start))
+                    && (lo..=hi).contains(&n.key)
+                    && (min..=max).contains(&n.velocity)
+            })
+            .map(|(_, n)| *n)
+            .collect();
+        Ok(picked)
+    }
+}
+
+pub(super) fn no_match(s: &Stage) -> Problem {
+    if s.left_out.is_empty() {
+        return Problem::new("no notes match. Widen the range");
+    }
+    let reasons = s
+        .left_out
+        .iter()
+        .map(|row| {
+            let id = row["region"].as_str().unwrap_or_default();
+            let reason = row["reason"].as_str().unwrap_or_default();
+            let owner = row["owner"]
+                .as_str()
+                .map_or(String::new(), |who| format!("locked by {who}. "));
+            format!("{id}: {owner}{reason}")
+        })
+        .collect::<Vec<_>>();
+    Problem::new(reasons.join(". "))
+}
+
+/// Compare only notes that both windows show. An unfiltered legato can
+/// end at the next chord in the longer window or at the shorter one's edge.
+fn conflict(
+    s: &Stage,
+    clip: &Clip,
+    original: &[Note],
+    changed: &[Note],
+    unfiltered: bool,
+    change: &impl Fn(&Clip, &mut [Note]) -> Result<(), Problem>,
+) -> Option<ClipId> {
+    for other in s.project().clips().filter(|c| {
+        c.source == clip.source
+            && (c.source_start, c.source_end) != (clip.source_start, clip.source_end)
+    }) {
+        let visible = |n: &Note| (other.source_start..other.source_end).contains(&n.start);
+        if !original.iter().any(visible) {
+            continue;
+        }
+        let mut there: Vec<_> = if unfiltered && clip.source_end < other.source_end {
+            s.project()
+                .notes(clip.source)
+                .iter()
+                .copied()
+                .filter(visible)
+                .collect()
+        } else {
+            original.iter().copied().filter(visible).collect()
+        };
+        let wanted = changed
+            .iter()
+            .zip(original)
+            .filter(|(_, n)| visible(n))
+            .map(|(n, _)| n);
+        let ids: BTreeSet<_> = original.iter().map(|n| n.id).collect();
+        if change(other, &mut there).is_err()
+            || there.iter().filter(|n| ids.contains(&n.id)).ne(wanted)
+        {
+            return Some(other.id);
+        }
+    }
+    None
+}
+
 fn edit(
     s: &mut Stage,
     regions: &Regions,
     choose: Option<Choose>,
     change_label: Option<&str>,
-    mut change: impl FnMut(&Clip, &mut [Note]) -> Result<(), Problem>,
+    depends_on_edges: bool,
+    change: impl Fn(&Clip, &mut [Note]) -> Result<(), Problem>,
 ) -> Result<Value, Problem> {
     let chosen = s.regions(regions)?;
+    let unfiltered = choose.is_none();
     let q = choose.unwrap_or_default();
-    let from = q.from.map_or(Ok(0), |p| p.read(s.bars()))?;
-    let to = q.to.map_or(Ok(Ticks::MAX), |p| p.read(s.bars()))?;
-    let (lo, hi) = match q.pitch {
-        Some([a, b]) => (a.read()?, b.read()?),
-        None => (0, 127),
-    };
-    let [min, max] = q.velocity.unwrap_or([1, 127]);
-    if from >= to || lo > hi || min > max || min == 0 || max > 127 {
-        return Err(Problem::new(
-            "give increasing ranges with velocity 1 to 127",
-        ));
-    }
+    let linked = Linked::new(s, chosen.clips.iter().map(|c| c.id));
     let mut seen = BTreeSet::new();
     let mut count = 0;
     let mut without_match = Vec::new();
@@ -91,30 +267,7 @@ fn edit(
             s.locked_notes(&chosen, c, owner)?;
             continue;
         }
-        let notes = s.project().notes(c.source);
-        let shown = notes
-            .iter()
-            .filter(|n| (c.source_start..c.source_end).contains(&n.start));
-        if let Some(ids) = &q.numbers
-            && (chosen.clips.len() != 1
-                || ids.is_empty()
-                || ids.contains(&0)
-                || ids.last().is_some_and(|i| *i > shown.clone().count()))
-        {
-            return Err(Problem::new(
-                "read one region and choose note numbers from 1 through its last visible note",
-            ));
-        }
-        let mut picked: Vec<_> = shown
-            .enumerate()
-            .filter(|(i, n)| {
-                q.numbers.as_ref().is_none_or(|ns| ns.contains(&(i + 1)))
-                    && (from..to).contains(&c.to_timeline(n.start))
-                    && (lo..=hi).contains(&n.key)
-                    && (min..=max).contains(&n.velocity)
-            })
-            .map(|(_, n)| *n)
-            .collect();
+        let mut picked = q.pick(s, c, chosen.clips.len())?;
         if picked.is_empty() {
             without_match.push(c.id);
             continue;
@@ -125,8 +278,30 @@ fn edit(
         if picked.is_empty() {
             continue;
         }
+        let original = depends_on_edges.then(|| picked.clone());
         if let Err(e) = change(c, &mut picked) {
             s.leave_out(&chosen, c, e.text)?;
+            continue;
+        }
+        if let Some(original) = original
+            && let Some(id) = conflict(s, c, &original, &picked, unfiltered, &change)
+        {
+            let other = s.name_of(Thing::Region(id));
+            let why = format!(
+                "Shared notes need different edits in {other}. Use make_independent on one region first."
+            );
+            s.leave_out(&chosen, c, why)?;
+            continue;
+        }
+        if picked
+            .iter()
+            .any(|n| n.start < 0 || n.length <= 0 || n.end() > moss_model::MAX_TIME)
+        {
+            s.leave_out(
+                &chosen,
+                c,
+                "Choose a start and length within the source, or move the region first.".into(),
+            )?;
             continue;
         }
         seen.extend(picked.iter().map(|n| n.id));
@@ -134,7 +309,7 @@ fn edit(
         edits.push((c.source, picked));
     }
     if count == 0 {
-        return Err(Problem::new("no notes match. Widen the range"));
+        return Err(no_match(s));
     }
     // Match aliases against the same notes, even for deletion or a change
     // to the very value the filter tests.
@@ -150,6 +325,7 @@ fn edit(
     if !without_match.is_empty() {
         answer["without_match"] = json!(s.region_names(&without_match));
     }
+    linked.report(s, &mut answer);
     Ok(answer)
 }
 
@@ -205,6 +381,7 @@ impl Act for Change {
             &self.regions,
             self.choose,
             Some("Change Notes"),
+            false,
             |c, notes| {
                 for n in notes {
                     if let Some(k) = pitch {
@@ -212,7 +389,9 @@ impl Act for Change {
                     }
                     if let Some(at) = start {
                         if !(c.start..c.end()).contains(&at) {
-                            return Err(Problem::new("choose a start inside the region"));
+                            return Err(Problem::new(
+                                "choose a start inside the region or extend it with trim_region",
+                            ));
                         }
                         n.start = c.to_source(at);
                     }
@@ -245,7 +424,7 @@ struct Delete {
 }
 impl Act for Delete {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        edit(s, &self.regions, self.choose, None, |_, _| Ok(()))
+        edit(s, &self.regions, self.choose, None, false, |_, _| Ok(()))
     }
 }
 
@@ -264,6 +443,7 @@ impl Act for Transpose {
             &self.regions,
             self.choose,
             Some("Transpose Notes"),
+            false,
             |_, notes| {
                 for n in notes {
                     let k = i32::from(n.key) + i32::from(self.semitones);
@@ -289,17 +469,24 @@ struct Legato {
 }
 impl Act for Legato {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        edit(s, &self.regions, self.choose, Some("Legato"), |c, notes| {
-            let mut end = c.source_end;
-            for chord in notes.chunk_by_mut(|a, b| a.start == b.start).rev() {
-                let start = chord[0].start;
-                for n in chord {
-                    n.length = end - start;
+        edit(
+            s,
+            &self.regions,
+            self.choose,
+            Some("Legato"),
+            true,
+            |c, notes| {
+                let mut end = c.source_end;
+                for chord in notes.chunk_by_mut(|a, b| a.start == b.start).rev() {
+                    let start = chord[0].start;
+                    for n in chord {
+                        n.length = end - start;
+                    }
+                    end = start;
                 }
-                end = start;
-            }
-            Ok(())
-        })
+                Ok(())
+            },
+        )
     }
 }
 
@@ -328,6 +515,7 @@ impl Act for Speed {
             &self.regions,
             self.choose,
             Some("Change Speed"),
+            true,
             |c, notes| {
                 for n in notes {
                     n.start = c.source_start + scale(n.start - c.source_start);
@@ -360,23 +548,42 @@ fn lane(
     let c = s.region(region)?;
     let kind = match cc {
         Controller::Number(n @ 0..=127) => ControlKind::Controller(n),
-        Controller::Name(n) if n == "pitch bend" || n == "pitch_bend" => ControlKind::PitchBend,
+        Controller::Name(n)
+            if matches!(
+                n.as_str(),
+                "pitch bend" | "pitch_bend" | "pitch bend, -1 to 1"
+            ) =>
+        {
+            ControlKind::PitchBend
+        }
+        Controller::Name(n) if n == "pressure" => ControlKind::Pressure,
+        Controller::Name(n)
+            if let Some(number @ 0..=127) = n
+                .strip_prefix("controller ")
+                .and_then(|v| v.parse::<u8>().ok()) =>
+        {
+            ControlKind::Controller(number)
+        }
         Controller::Name(n) if n == "pedal" || n == "sustain pedal" => ControlKind::Controller(64),
         Controller::Name(n) if n == "modulation" => ControlKind::Controller(1),
         _ => {
             return Err(Problem::new(
-                "choose pitch bend, pedal, modulation or a controller from 0 to 127",
+                "choose pressure, pitch bend, pedal, modulation or a controller from 0 to 127 such as 74",
             ));
         }
     };
     let (a, b) = (a.read(s.bars())?, b.read(s.bars())?);
     if a >= b || a < c.start || b > c.end() {
-        return Err(Problem::new("choose an increasing range inside the region"));
+        return Err(Problem::new(format!(
+            "{region}: from {} must precede to {} and both must lie inside the region.",
+            crate::words::position(a, s.bars()),
+            crate::words::position(b, s.bars())
+        )));
     }
     let range = c.to_source(a)..c.to_source(b);
     Ok((c, kind, range))
 }
-/// Draw pitch bend (-1 to 1), pedal, modulation or a MIDI CC (0 to 1).
+/// Draw pitch bend (-1 to 1), pressure, pedal, modulation or a MIDI CC (0 to 1). Use a number or the label from read region.
 /// Steps hold until the next point. Song positions, end excluded.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -397,6 +604,7 @@ impl Act for Write {
         for (at, v) in self.points {
             points.push((c.to_source(at.read(s.bars())?), v));
         }
+        let before = Linked::new(s, [c.id]);
         s.editor
             .draw_controls(c.source, kind, range.clone(), &points)?;
         let kept = s
@@ -405,11 +613,13 @@ impl Act for Write {
             .iter()
             .filter(|p| p.kind == kind && range.contains(&p.tick))
             .count();
-        Ok(json!({"points":kept}))
+        let mut answer = json!({"points":kept});
+        before.report(s, &mut answer);
+        Ok(answer)
     }
 }
 
-/// Delete events of one MIDI controller in a song range, end excluded.
+/// Delete pressure, pitch bend, pedal or other controller events in a song range, end excluded. Use a number or the label from read region.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Erase {
@@ -421,14 +631,47 @@ struct Erase {
 impl Act for Erase {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let (c, kind, range) = lane(s, &self.region, self.controller, self.from, self.to)?;
-        let ids: Vec<_> = s
-            .project()
-            .controls(c.source)
-            .iter()
-            .filter(|p| p.kind == kind && range.contains(&p.tick))
+        let before = Linked::new(s, [c.id]);
+        let events = s.project().controls(c.source);
+        let lane = events.iter().filter(|p| p.kind == kind);
+        let mut ids: Vec<_> = lane
+            .clone()
+            .filter(|p| range.contains(&p.tick))
             .map(|p| p.id)
             .collect();
+        if kind == ControlKind::Controller(64) {
+            let down = |amount: f32| amount >= ControlKind::PEDAL_DOWN;
+            let prior = lane.clone().rfind(|p| p.tick < range.start);
+            let release = lane
+                .clone()
+                .find(|p| range.contains(&p.tick) && !down(p.amount));
+            if let Some(press) = prior.filter(|p| down(p.amount))
+                && let Some(up) = release
+            {
+                // Keep an existing release at the edge. Otherwise lift the
+                // hidden press where the region begins, as in the piano roll.
+                let tick = if press.tick < c.source_start {
+                    c.source_start
+                } else {
+                    range.start
+                };
+                if up.tick == tick {
+                    ids.retain(|id| *id != up.id);
+                } else {
+                    s.editor.add_controls(
+                        c.source,
+                        &[moss_model::NewControl {
+                            tick,
+                            kind,
+                            amount: 0.,
+                        }],
+                    )?;
+                }
+            }
+        }
         s.editor.delete_controls(c.source, &ids)?;
-        Ok(json!({"deleted":ids.len()}))
+        let mut answer = json!({"deleted":ids.len()});
+        before.report(s, &mut answer);
+        Ok(answer)
     }
 }

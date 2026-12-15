@@ -54,7 +54,8 @@ struct Phrase {
     #[serde(default)]
     #[schemars(with = "Vec<Entry>")]
     notes: Vec<Value>,
-    /// Use 1 for the start of the region. Otherwise use song positions.
+    /// Use 1 for the region start. Count actual song bars, keeping the
+    /// start's offset from the bar line, then count beats in that bar's meter.
     #[serde(default)]
     relative: bool,
     /// Repeat the first bar to fill this many bars, counting the first.
@@ -72,6 +73,26 @@ enum Keys {
     Chord(Vec<Pitch>),
 }
 type Entry = (Position, Length, Keys, u8);
+
+fn read_entry(row: &Value) -> Result<Entry, Problem> {
+    let Some([pos, len, keys, velocity]) = row.as_array().map(Vec::as_slice) else {
+        let count = row.as_array().map_or(0, Vec::len);
+        return Err(Problem::new(format!(
+            "found {count} fields. Give four [position, length, pitch or chord, velocity 1 to 127]"
+        )));
+    };
+    Ok((
+        Position::deserialize(pos)
+            .map_err(|_| Problem::new("write the position as a string such as “1.2”"))?,
+        Length::deserialize(len)
+            .map_err(|_| Problem::new("write the length as a string such as “1/8”"))?,
+        Keys::deserialize(keys).map_err(|_| {
+            Problem::new("give a pitch such as C3 or 60, or a list of pitches for a chord")
+        })?,
+        u8::deserialize(velocity)
+            .map_err(|_| Problem::new("give an integer velocity from 1 to 127"))?,
+    ))
+}
 
 impl Act for AddRegion {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
@@ -122,11 +143,18 @@ impl Act for AddRegion {
 impl Act for AddNotes {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let c = s.region(&self.region)?;
-        let n = self.phrase.write(s, &c)?;
+        let before = super::events::Linked::new(s, [c.id]);
+        let name = s.name_of(Thing::Region(c.id));
+        let n = self.phrase.write(s, &c).map_err(|e| Problem {
+            text: format!("{name}: {e}"),
+            ..e
+        })?;
         if n == 0 {
             return Err(Problem::new("give at least one note or drum hit"));
         }
-        Ok(json!({"region":s.name_of(Thing::Region(c.id)),"notes":n}))
+        let mut answer = json!({"region":name,"notes":n});
+        before.report(s, &mut answer);
+        Ok(answer)
     }
 }
 
@@ -138,6 +166,11 @@ impl Phrase {
         let offset = |pass| bars.get(first.index + pass).start - first.start;
         let mut local = Bars::default();
         local.set(0, Some(signature));
+        if self.relative {
+            for (at, meter) in bars.signatures().filter(|(at, _)| *at > first.start) {
+                local.set(at - first.start, Some(meter));
+            }
+        }
         let count = i64::from(self.repeat_bars.unwrap_or(1));
         if count == 0 || self.repeat_bars.is_some() && offset(count) > c.length {
             return Err(Problem::new(
@@ -173,7 +206,7 @@ impl Phrase {
                                 "start the region on a bar line so the shorter bar can repeat",
                             ));
                         }
-                        if at - c.start >= room {
+                        if at - first.start >= room {
                             return Err(Problem::new(
                                 "move this note earlier to fit the shorter repeated bar",
                             ));
@@ -194,10 +227,8 @@ impl Phrase {
                 Ok(())
             };
         for (i, row) in self.notes.into_iter().enumerate() {
-            let entry = || {
-                let (pos, len, keys, vel) = Entry::deserialize(row).map_err(|_| {
-                    Problem::new("write [position, length, pitch or chord, velocity 1 to 127]")
-                })?;
+            let mut entry = || {
+                let (pos, len, keys, vel) = read_entry(&row)?;
                 let at = if self.relative {
                     c.start + pos.read(&local)?
                 } else {
@@ -216,7 +247,7 @@ impl Phrase {
                 }
                 Ok(())
             };
-            entry().map_err(|e| Problem::new(format!("note {}: {e}", i + 1)))?;
+            entry().map_err(|e| Problem::new(format!("note {} {row}: {e}", i + 1)))?;
         }
         let duration = self.step.unwrap_or_else(|| Length("1/16".into()));
         let step = duration.read(c.start, bars)?;
