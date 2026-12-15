@@ -1,4 +1,5 @@
-//! Sharing one project over loopback TCP or TLS. Anyone with the invite can join.
+//! Project sharing over loopback TCP or TLS. Anyone with an invite can join.
+//! A server link gives access to the invitations of projects that opt in.
 //!
 //! The caller persists outgoing changes until acknowledged, and advances
 //! `seen` only as it commits consecutive changes (including its own).
@@ -20,7 +21,9 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-pub use client::{Client, ClientConfig, Event, check_listener, check_server};
+pub use client::{
+    Client, ClientConfig, Event, check_key, check_listener, check_server, list_sessions,
+};
 pub use connection::{Address, TlsOptions, UNENCRYPTED};
 pub use server::{ProjectLimits, Server};
 
@@ -66,6 +69,83 @@ pub struct Person {
     pub name: String,
     pub colour: u32,
     pub status: Vec<u8>,
+}
+
+/// A server key allows both listing sessions and creating projects.
+#[derive(Clone, Eq)]
+pub struct ServerLink {
+    pub address: Address,
+    pub key: [u8; 32],
+}
+
+impl PartialEq for ServerLink {
+    fn eq(&self, other: &Self) -> bool {
+        use subtle::ConstantTimeEq;
+        self.address == other.address && bool::from(self.key.ct_eq(&other.key))
+    }
+}
+
+impl fmt::Debug for ServerLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerLink")
+            .field("address", &self.address)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for ServerLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "moss+server://{}/{}", self.address, hex(&self.key))
+    }
+}
+
+impl FromStr for ServerLink {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        const INCOMPLETE: &str = "This server link is not complete. Copy the full moss+server:// link from the server owner.";
+        let (address, key) = s
+            .strip_prefix("moss+server://")
+            .and_then(|s| s.split_once('/'))
+            .ok_or(INCOMPLETE)?;
+        let address = match address.parse::<SocketAddr>() {
+            Ok(addr) => Address::Local(addr),
+            Err(_) => address.parse()?,
+        };
+        address.validate()?;
+        Ok(Self {
+            address,
+            key: decode(key).map_err(|_| INCOMPLETE)?,
+        })
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedSession {
+    pub project: Id,
+    pub secret: [u8; 32],
+    pub name: String,
+    /// Online people, once each, with empty status.
+    pub people: Vec<Person>,
+    /// Unix seconds of the last edit to the project history.
+    pub changed: u64,
+}
+
+impl fmt::Debug for ListedSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ListedSession")
+            .field("project", &hex(&self.project))
+            .field("name", &self.name)
+            .field("people", &self.people)
+            .field("changed", &self.changed)
+            .finish_non_exhaustive()
+    }
+}
+
+const INVALID_LISTING: &str = "Enter a session name of 1 to 128 bytes without control characters.";
+
+fn valid_listing(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_NAME && !name.chars().any(char::is_control)
 }
 
 #[derive(Clone, Eq)]

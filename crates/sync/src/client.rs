@@ -10,7 +10,7 @@ use crate::connection::{Connection, Resolver};
 use crate::space;
 use crate::transfers::{Job, Transfers};
 use crate::wire::{self, Hello, Reply, Request, SILENCE, invalid, now};
-use crate::{Address, TlsOptions};
+use crate::{Address, ListedSession, ServerLink, TlsOptions, valid_listing};
 use crate::{Change, Hash, Id, MAX_CHANGE, MAX_NAME, MAX_STATUS, Person, Room};
 
 #[derive(Clone)]
@@ -45,13 +45,47 @@ pub fn check_server(address: &Address, tls: &TlsOptions) -> io::Result<()> {
             "Enter the DNS name and port of the sharing server.",
         ));
     }
-    probe(address, tls, None)
+    probe(address, tls, probe_hello(None)).map(|_| ())
+}
+
+/// Check creation authority without creating or opening a project.
+pub fn check_key(address: &Address, key: &[u8; 32], tls: &TlsOptions) -> io::Result<()> {
+    let hello = Hello {
+        seen: wire::CHECK_KEY,
+        key: Some(*key),
+        ..probe_hello(None)
+    };
+    probe(address, tls, hello).map(|_| ())
+}
+
+/// Fetch the newest listed sessions. Blocks for up to ten seconds, including DNS.
+pub fn list_sessions(link: &ServerLink, tls: &TlsOptions) -> io::Result<Vec<ListedSession>> {
+    let hello = Hello {
+        seen: wire::LIST_SESSIONS,
+        key: Some(link.key),
+        ..probe_hello(None)
+    };
+    if let Reply::Sessions(sessions) = probe(&link.address, tls, hello)?
+        && sessions.len() <= wire::MAX_SESSIONS
+        && sessions.iter().all(|s| {
+            valid_listing(&s.name)
+                && s.people.len() <= wire::MAX_CLIENTS
+                && s.people
+                    .iter()
+                    .all(|p| p.name.len() <= MAX_NAME && p.status.is_empty())
+        })
+    {
+        return Ok(sessions);
+    }
+    Err(invalid(
+        "Invalid list of sessions. Ask the server owner to check the server.",
+    ))
 }
 
 impl crate::Invite {
     /// Check the project and secret without joining, creating, or announcing a person.
     pub fn check(&self, tls: &TlsOptions) -> io::Result<()> {
-        probe(&self.address, tls, Some(self))
+        probe(&self.address, tls, probe_hello(Some(self))).map(|_| ())
     }
 }
 
@@ -95,16 +129,15 @@ fn probe_hello(invite: Option<&crate::Invite>) -> Hello {
     }
 }
 
-fn probe(address: &Address, tls: &TlsOptions, invite: Option<&crate::Invite>) -> io::Result<()> {
-    let hello = probe_hello(invite);
+fn probe(address: &Address, tls: &TlsOptions, hello: Hello) -> io::Result<Reply> {
     let patience = match address {
-        Address::Local(_) => Duration::from_secs(3),
-        Address::Tls { .. } => SILENCE,
+        Address::Local(_) if hello.seen != wire::LIST_SESSIONS => Duration::from_secs(3),
+        _ => SILENCE,
     };
     // The system resolver can block. Bound the entire check, including DNS.
     let until = Instant::now() + patience;
     match probe_reply(address, tls, &hello, until) {
-        Ok(()) => Ok(()),
+        Ok(reply) => Ok(reply),
         Err(e) if e.kind() == io::ErrorKind::InvalidData => Err(e),
         _ => Err(io::Error::other(address.unreachable())),
     }
@@ -115,14 +148,25 @@ fn probe_reply(
     tls: &TlsOptions,
     hello: &Hello,
     until: Instant,
-) -> io::Result<()> {
+) -> io::Result<Reply> {
     let mut delay = BACKOFF;
     loop {
         let socket = Connection::connect(address, tls, &Resolver::default(), until)?;
         let reply = wire::greet(&socket, hello, until);
         drop(socket);
         match reply {
-            Ok(Reply::Checked) => return Ok(()),
+            Ok(Reply::Checked) if hello.seen != wire::LIST_SESSIONS => return Ok(Reply::Checked),
+            Ok(reply @ Reply::Sessions(_)) if hello.seen == wire::LIST_SESSIONS => {
+                return Ok(reply);
+            }
+            Ok(Reply::Refused(reason))
+                if matches!(hello.seen, wire::LIST_SESSIONS | wire::CHECK_KEY)
+                    && reason == wire::BAD_INVITE =>
+            {
+                return Err(invalid(
+                    "This server runs an older version of Moss, without a list of sessions. Ask the owner to update the sharing server.",
+                ));
+            }
             Ok(Reply::Refused(reason))
                 if hello.seen == wire::CHECK_INVITE && reason == wire::TOO_MANY_CONNECTIONS =>
             {
@@ -185,6 +229,12 @@ pub enum Event {
     Room(Room),
     /// One entry per person, using the last connection to join or update status.
     People(Vec<Person>),
+    /// Current server state, including the initial snapshot on each connection.
+    Listed(Option<String>),
+    /// The server could not save the requested listing. Editing can continue.
+    ListingFailed {
+        reason: String,
+    },
 }
 
 enum Command {
@@ -195,12 +245,19 @@ enum Command {
 
 type Waker = Arc<dyn Fn() + Send + Sync>;
 
+struct ListingWish {
+    name: Option<String>,
+    sent: bool,
+}
+
 #[derive(Default)]
 struct Shared {
     waker: Mutex<Option<Waker>>,
     stop: Arc<AtomicBool>,
     socket: Mutex<Option<Arc<Connection>>>,
     status: Mutex<Option<Vec<u8>>>,
+    can_list: AtomicBool,
+    listing: Mutex<Option<ListingWish>>,
     offset: AtomicI64,
     rtt: AtomicI64,
     in_room: AtomicBool,
@@ -358,6 +415,23 @@ impl Client {
         self.remote
     }
 
+    /// True after the first Listed event on this connection.
+    pub fn can_list(&self) -> bool {
+        self.shared.can_list.load(Ordering::Acquire)
+    }
+
+    /// Use None for invitation only. Keep the latest wish until confirmed.
+    /// After a failure, retry on reconnect or when called again.
+    /// Older servers receive nothing.
+    pub fn set_listed(&self, name: Option<String>) -> io::Result<()> {
+        if name.as_deref().is_some_and(|n| !valid_listing(n)) {
+            return Err(invalid(crate::INVALID_LISTING));
+        }
+        *self.shared.listing.lock().expect("listing") = Some(ListingWish { name, sent: false });
+        self.worker.thread().unpark();
+        Ok(())
+    }
+
     /// Best round trip of the last sixteen clean samples on this connection.
     pub fn rtt_us(&self) -> Option<i64> {
         let rtt = self.shared.rtt.load(Ordering::Relaxed);
@@ -398,6 +472,7 @@ impl Drop for Client {
 
 #[derive(Default)]
 struct Clock {
+    remote: bool,
     outstanding: VecDeque<i64>,
     probe: Option<i64>,
     short_supported: bool,
@@ -417,7 +492,7 @@ impl Clock {
             self.probe = Some(t0);
         }
         Ok(Request::Ping {
-            t0: if probe { -t0 } else { t0 },
+            t0: if probe { wire::LIST_PING } else { t0 },
         })
     }
 
@@ -429,13 +504,13 @@ impl Clock {
         transfers: &mut Transfers,
         shared: &Shared,
     ) -> bool {
-        // Old v2 servers echo the negative probe unchanged.
-        if self.probe == Some(t0.saturating_abs()) {
-            if t0 > 0 {
-                self.short_supported = true;
-            }
-            self.probe = None;
-            t0 = t0.saturating_abs();
+        // The first Ping carries a capability marker instead of a timestamp.
+        // Restore the actual send time even on v2 servers that echo its sign.
+        if t0.saturating_abs() == -wire::LIST_PING
+            && let Some(sent) = self.probe.take()
+        {
+            self.short_supported = self.remote && t0 > 0;
+            t0 = sent;
         }
         // A long history frame can delay or coalesce pongs.
         let Some(index) = self.outstanding.iter().position(|&t| t == t0) else {
@@ -681,6 +756,10 @@ impl Worker {
                 }
             })?;
             let result = self.pump(socket, rx, delay);
+            self.shared.can_list.store(false, Ordering::Release);
+            if let Some(wish) = self.shared.listing.lock().expect("listing").as_mut() {
+                wish.sent = false;
+            }
             self.shared
                 .generation
                 .update(Ordering::Release, Ordering::Relaxed, |n| {
@@ -796,7 +875,9 @@ impl Worker {
         let mut retry_at = None;
         let mut retry_delay = PING;
         let mut ping = connected;
+        let mut awaiting_listing = false;
         let mut clock = Clock {
+            remote,
             hold_until: remote.then_some(connected + 2 * PING),
             ..Clock::default()
         };
@@ -805,6 +886,23 @@ impl Worker {
             if let Ok((message, received)) = rx.try_recv() {
                 idle = false;
                 match message? {
+                    Reply::Listed { name, confirmed }
+                        if name.as_deref().is_none_or(valid_listing) =>
+                    {
+                        if confirmed {
+                            awaiting_listing = false;
+                            let mut wish = self.shared.listing.lock().expect("listing");
+                            if wish.as_ref().is_some_and(|w| w.sent && w.name == name) {
+                                *wish = None;
+                            }
+                        }
+                        self.shared.can_list.store(true, Ordering::Release);
+                        self.emit(Event::Listed(name));
+                    }
+                    Reply::ListingFailed(reason) if awaiting_listing => {
+                        awaiting_listing = false;
+                        self.emit(Event::ListingFailed { reason });
+                    }
                     Reply::Refused(reason)
                         if matches!(
                             reason.as_str(),
@@ -857,12 +955,22 @@ impl Worker {
                 }
             }
             if Instant::now() >= ping {
-                let request = clock.ping(
-                    remote && ping == connected,
-                    self.transfers.outstanding() > 0,
-                )?;
+                let request = clock.ping(ping == connected, self.transfers.outstanding() > 0)?;
                 wire::write(socket, &request)?;
                 ping = Instant::now() + PING;
+            }
+            if !awaiting_listing && self.shared.can_list.load(Ordering::Acquire) {
+                let request = {
+                    let mut wish = self.shared.listing.lock().expect("listing");
+                    wish.as_mut().filter(|w| !w.sent).map(|w| {
+                        w.sent = true;
+                        Request::SetListed(w.name.clone())
+                    })
+                };
+                if let Some(request) = request {
+                    awaiting_listing = true;
+                    wire::write(socket, &request)?;
+                }
             }
             // A transport command can pass the whole backlog of edits and files.
             if let Ok((when, room)) = self.room_input.try_recv() {
@@ -997,7 +1105,10 @@ mod tests {
 
     #[test]
     fn old_server_echo_keeps_original_v2_requests() {
-        let mut clock = Clock::default();
+        let mut clock = Clock {
+            remote: true,
+            ..Clock::default()
+        };
         let mut transfers = Transfers::default();
         let shared = Shared::default();
         let Request::Ping { t0 } = clock.ping(true, false).unwrap() else {

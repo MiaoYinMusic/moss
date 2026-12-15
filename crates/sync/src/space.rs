@@ -175,6 +175,34 @@ impl Space {
         }
         Ok(())
     }
+
+    // A listing uses bytes but no media slot. The temporary file is
+    // already charged by grow. Release the old bytes only after success.
+    pub fn replace_listing(&self, path: &Path, temporary: Option<&Path>) -> io::Result<()> {
+        let mut usage = self.usage.as_ref().map(|s| s.lock().expect("server space"));
+        let old = match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => meta.len(),
+            Ok(_) => 0,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if temporary.is_none() {
+                    return Ok(());
+                }
+                0
+            }
+            Err(e) => return Err(e),
+        };
+        match temporary {
+            Some(temp) => fs::rename(temp, path)?,
+            None => fs::remove_file(path)?,
+        }
+        if let Some(usage) = &mut usage {
+            usage.used = usage.used.saturating_sub(old);
+            if let Some(totals) = usage.projects.get_mut(&self.project) {
+                totals.bytes = totals.bytes.saturating_sub(old);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Usage {
