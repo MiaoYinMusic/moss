@@ -8,7 +8,10 @@ use crate::{Document, Field, HistoryObject, ObjectId, Value};
 
 /// What is there of one object.
 fn state(document: &Document, id: ObjectId) -> BTreeMap<Field, Value> {
-    let record = document.record(id).filter(|record| !record.is_deleted());
+    // Without the insertion, a later automatic snapshot has no slot to describe.
+    let record = document
+        .record(id)
+        .filter(|record| record.birth().is_some() && !record.is_deleted());
     let entries = record.into_iter().flat_map(|record| record.entries());
     (entries.filter(|(_, entry)| !matches!(entry.value, Value::Unset | Value::Flag(false))))
         .map(|(field, entry)| (field, entry.value.clone()))

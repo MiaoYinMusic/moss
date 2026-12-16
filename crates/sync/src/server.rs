@@ -1926,6 +1926,28 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_folder_stays_exclusive_until_the_server_releases_it() {
+        let temp = crate::tests::Temp::new();
+        let guard = File::create(temp.0.join("server.lock")).unwrap();
+        guard.try_lock().unwrap();
+        let start = || {
+            Server::start_in(
+                &temp.0,
+                || unreachable!(),
+                None,
+                8,
+                |_| Err(io::Error::other("folder acquired")),
+            )
+            .err()
+            .unwrap()
+            .to_string()
+        };
+        assert!(start().contains("other Moss server"));
+        drop(guard);
+        assert_eq!(start(), "folder acquired");
+    }
+
+    #[test]
     fn making_room_resumes_queued_edits_in_order_without_reconnecting() {
         use crate::{Client, Event, tests};
         let temp = tests::Temp::new();

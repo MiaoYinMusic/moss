@@ -233,7 +233,7 @@ impl Session {
         if !self.sharing_through_server() {
             return removing.then(|| warning.to_owned());
         }
-        self.sharing.pending_settings |= self.sounds.finish_settings(&mut self.core, false);
+        self.sharing.pending_settings |= self.finish_settings(false);
         let sharing = self.sharing();
         let mut pending = Vec::new();
         if removing {

@@ -568,6 +568,11 @@ impl Dirty {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CLIP_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Project {
     pub fn name(&self) -> &str {
         &self.name
@@ -773,11 +778,14 @@ impl Project {
 
     /// All clips, in id order.
     pub fn clips(&self) -> impl ExactSizeIterator<Item = &Clip> {
-        self.clips.values()
+        let clips = self.clips.values();
+        #[cfg(test)]
+        let clips = clips.inspect(|_| CLIP_VISITS.set(CLIP_VISITS.get() + 1));
+        clips
     }
 
     pub fn clips_on(&self, track: TrackId) -> impl Iterator<Item = &Clip> {
-        self.clips.values().filter(move |clip| clip.track == track)
+        self.clips().filter(move |clip| clip.track == track)
     }
 
     pub fn source(&self, id: SourceId) -> Option<&Source> {

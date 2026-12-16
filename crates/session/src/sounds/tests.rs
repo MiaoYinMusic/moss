@@ -192,6 +192,25 @@ fn the_newest_edit_is_rendered_first() {
     assert_eq!(order, [1, 0, 2]);
 }
 
+#[test]
+fn opening_an_old_project_without_renders_does_not_write_settings() {
+    let mut stage = Stage::new();
+    let (_, slot, _) = stage.add_song("Keys", 1);
+    // Close before the plug-in can start, as if written by 0.2.3.
+    stage.rig.open();
+    assert_eq!(state(&stage.rig, slot), None);
+    let before = stage.rig.editor().document().clone();
+    stage.rig.until("it is ready", |session| {
+        is_ready(session, slot) && session.sounds.slots.is_saved()
+    });
+    assert_eq!(state(&stage.rig, slot), None);
+    assert_eq!(*stage.rig.editor().document(), before);
+    assert!(!stage.rig.prepare_parameter_edit(slot).unwrap());
+    stage.until("the first settings are saved", |session| {
+        state(session, slot).is_some()
+    });
+}
+
 /// Opening a project must not change it, and its files are right as they are.
 #[test]
 fn an_older_project_gets_the_first_settings_when_it_changes() {
