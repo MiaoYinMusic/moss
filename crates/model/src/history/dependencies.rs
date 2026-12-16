@@ -182,3 +182,262 @@ impl Editor {
             .collect()
     }
 }
+
+impl Editor {
+    // The arrangement could not carry a deleted object along. Use its section and
+    // offset as they were when it disappeared, including for a marker at a border.
+    pub(super) fn restore_places(
+        &mut self,
+        id: ChangeId,
+        deleted: Vec<ObjectId>,
+        notices: &mut LeftOut,
+    ) {
+        let Some(step) = self.history.step(id) else {
+            return;
+        };
+        let section = |o| matches!(self.birth(o), Some(Birth::SongSection { .. }));
+        let writes = &step.change.writes;
+        if writes.iter().any(|w| section(w.object)) {
+            return;
+        }
+        if deleted.is_empty() || !matches!(step.change.kind, ChangeKind::Edit) {
+            return;
+        }
+        let at = self.history.places[&id];
+        let rearranged = self.history.steps[at + 1..].iter().any(|later| {
+            later
+                .change
+                .writes
+                .iter()
+                .any(|w| section(w.object) && matches!(w.field, Field::ORDER | Field::DELETED))
+        });
+        if !rearranged {
+            return;
+        }
+        let old = self.sections_of(self.history.steps[..at].iter().map(|s| &s.change));
+        // A copy can itself have been taken back earlier in this very
+        // undo. Moving a border alone does not move what it encloses.
+        let new = self.project.song_sections();
+        if !old.iter().map(|s| s.id).eq(new.iter().map(|s| s.id)) {
+            self.follow_sections(&old, deleted, notices);
+        }
+    }
+
+    // A section move has no placement writes for anything deleted at the
+    // time. When taking the move back, carry along any restored placements.
+    pub(super) fn follow_restored(&mut self, id: ChangeId, old: &[SongSection]) {
+        let new = self.project.song_sections();
+        if old == new || !self.moves_with_sections(id, old, new) {
+            return;
+        }
+        let mut restored = Vec::new();
+        for (object, record) in self.document.objects() {
+            let Some(deletion) = record.entry(Field::DELETED) else {
+                continue;
+            };
+            if deletion.stamp <= id || record.is_deleted() {
+                continue;
+            }
+            let Some(step) = self.history.step(deletion.stamp) else {
+                continue;
+            };
+            if matches!(step.change.kind, ChangeKind::Undo(_))
+                && step.change.writes.iter().any(|w| {
+                    w.object == object
+                        && matches!(w.field, Field::PLACEMENT | Field::START)
+                        && record
+                            .entry(w.field)
+                            .is_some_and(|e| e.origin < id && self.history.contains(e.stamp))
+                })
+            {
+                restored.push(object);
+            }
+        }
+        self.follow_sections(old, restored, &mut Vec::new());
+    }
+
+    fn follow_sections(
+        &mut self,
+        old: &[SongSection],
+        deleted: Vec<ObjectId>,
+        notices: &mut LeftOut,
+    ) {
+        for object in deleted {
+            let Some(record) = self.document.record(object).filter(|r| !r.is_deleted()) else {
+                continue;
+            };
+            let (tick, field) = match record.birth() {
+                Some(Birth::Clip) => {
+                    let Some(c) = self.project.clip(ClipId(object)) else {
+                        continue;
+                    };
+                    (c.start, Field::PLACEMENT)
+                }
+                Some(
+                    Birth::Marker { tick, .. }
+                    | Birth::Point { tick, .. }
+                    | Birth::Chord { start: tick, .. },
+                ) => (record.integer(Field::START).unwrap_or(*tick), Field::START),
+                _ => continue,
+            };
+            let new = self.project.song_sections();
+            let (home, offset) = place(old, tick);
+            let target = match home {
+                None if new.len() >= old.len() => tick,
+                None => new.last().map_or(0, |s| s.start + s.length) + offset,
+                Some(home) => {
+                    let Some(s) = new.iter().find(|s| s.id == home) else {
+                        let who = self
+                            .document
+                            .entry(home.0, Field::DELETED)
+                            .map(|e| e.origin);
+                        let why = self.blocked(who, "has removed its section".into());
+                        if let EditError::UndoBlocked { who, what, .. } = why {
+                            notices.push((
+                                self.things([(object, field)]),
+                                format!("Restored at its old position because {who} {what}"),
+                            ));
+                        }
+                        continue;
+                    };
+                    s.start + offset
+                }
+            };
+            if target == tick {
+                continue;
+            }
+            let origin = record.entry(field).map_or(record.created(), |e| e.origin);
+            let delta = target - tick;
+            let value = match record.raw(field) {
+                Value::Placement(p) => Value::Placement(crate::Placement {
+                    at: p.at + delta,
+                    ..*p
+                }),
+                _ => Value::Integer(target),
+            };
+            if let Some(entry) = record.entry(Field::LOOP)
+                && let Value::Loop(crate::Loop::Until(end)) = entry.value
+            {
+                self.put_from(
+                    object,
+                    Field::LOOP,
+                    Value::Loop(crate::Loop::Until(end + delta)),
+                    Some(entry.origin),
+                );
+            }
+            self.put_from(object, field, value, Some(origin));
+        }
+        self.settle();
+    }
+
+    /// Whether one of these changes has edited the music that `copied` has made. Then it is
+    /// the same edit, made again there, and goes with the first one.
+    fn is_made_again(&self, ids: &[ChangeId], copied: ChangeId) -> bool {
+        let births = self.history.step(copied).into_iter();
+        let births = births.flat_map(|step| step.born());
+        let copies: HashSet<_> = births
+            .filter(|o| matches!(self.birth(*o), Some(Birth::Midi { .. })))
+            .collect();
+        let later = ids.iter().filter(|id| **id > copied);
+        let steps = later.filter_map(|id| self.history.step(*id));
+        let mut written = steps.flat_map(|step| &step.change.writes);
+        written.any(|w| self.music_of(w.object).is_some_and(|m| copies.contains(&m)))
+    }
+
+    // A successful table write need not reach the music. Check the placements that
+    // played the edited source, even if the last one has since got its own copy.
+    pub(super) fn check_result(
+        &self,
+        id: ChangeId,
+        ids: &[ChangeId],
+        keep: &Mask,
+        by: UndoBy,
+    ) -> Result<(), EditError> {
+        let Some(step) = self.history.step(id) else {
+            return Ok(());
+        };
+        let mut clips = BTreeSet::new();
+        let mut sources = HashSet::new();
+        for w in &step.change.writes {
+            if keep.contains(&(w.object, w.field)) {
+                continue;
+            }
+            match self.birth(w.object) {
+                Some(Birth::Clip) => {
+                    clips.insert(w.object);
+                }
+                Some(Birth::Note { source, .. } | Birth::Control { source, .. }) => {
+                    sources.insert(source.0);
+                }
+                _ => {}
+            }
+        }
+        if !sources.is_empty() {
+            // Only the source in use at this step matters. Earlier aliases
+            // that were already independent never played this edit.
+            let mut at = HashMap::new();
+            for s in &self.history.steps[..self.history.places[&id]] {
+                for w in &s.change.writes {
+                    if w.field == Field::SOURCE {
+                        let old = at.entry(w.object).or_insert((s.change.id, &w.value));
+                        if old.0 < s.change.id {
+                            *old = (s.change.id, &w.value);
+                        }
+                    }
+                }
+            }
+            for (object, (_, value)) in at {
+                if let Value::Object(source) = value
+                    && sources.contains(source)
+                {
+                    clips.insert(object);
+                }
+            }
+        }
+        for object in clips {
+            let Some(record) = self.document.record(object) else {
+                continue;
+            };
+            let later = |field| {
+                record
+                    .entry(field)
+                    .filter(|e| self.later_work(e.origin, id, by))
+            };
+            let track = match record.raw(Field::PLACEMENT) {
+                Value::Placement(p) => p.track.0,
+                _ => continue,
+            };
+            let hidden = self
+                .document
+                .entry(track, Field::DELETED)
+                .filter(|e| e.value == Value::Flag(true) && self.later_work(e.origin, id, by));
+            let gone = later(Field::DELETED).filter(|e| {
+                e.value == Value::Flag(true)
+                    && !step
+                        .change
+                        .writes
+                        .iter()
+                        .any(|w| w.object == object && w.deletes())
+            });
+            let changed = later(Field::SOURCE).filter(|_| !sources.is_empty());
+            let stretched = record
+                .object(Field::SOURCE)
+                .filter(|source| sources.contains(source))
+                .and_then(|source| self.document.entry(source, Field::LENGTH))
+                .filter(|e| {
+                    self.later_work(e.origin, id, by)
+                        && later(Field::RIGHT).is_some_and(|r| r.origin == e.origin)
+                });
+            if let Some(e) = gone.or(hidden).or(changed).or(stretched) {
+                if self.is_made_again(ids, e.origin) {
+                    continue;
+                }
+                return Err(self.blocked(
+                    Some(e.origin),
+                    format!("has changed where {} plays", self.describe(object)),
+                ));
+            }
+        }
+        Ok(())
+    }
+}

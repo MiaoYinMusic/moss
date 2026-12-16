@@ -704,7 +704,7 @@ fn a_part_of_a_step_stays_where_somebody_goes_on() {
     assert_eq!(anna.history().last().unwrap().label, "Undo Part of Up");
     // There is nothing more to take away.
     let before = anna.project().clone();
-    assert_eq!(undo_partly(&mut anna, &ids).unwrap(), left);
+    assert!(undo_partly(&mut anna, &ids).is_err());
     assert!(*anna.project() == before);
 }
 
@@ -963,4 +963,149 @@ fn a_step_is_compared_without_what_others_did_meanwhile() {
     let keys = |p: &Project| p.notes(source).iter().map(|n| n.key).collect::<Vec<_>>();
     assert_eq!(keys(&before), [72]);
     assert_eq!(keys(&after), [60, 64, 72]);
+}
+
+#[test]
+fn remove_then_clear_cannot_hide_half_a_recording() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let [verse, chorus] = ["Verse", "Chorus"].map(|name| e.add_song_section(name, BAR).unwrap());
+    let clip = e.add_recording(track, two_bars(1), 0, 0, "Voice").unwrap();
+    let (ids, ()) = as_agent(&mut e, |e| e.remove_song_sections(&[verse]).unwrap());
+    e.set_agent(Some(agent(3205)));
+    e.clear_song_sections(&[chorus]).unwrap();
+    e.set_agent(None);
+    let clear = e.history().last().unwrap().id;
+    let error = e.undo_agent_changes(&ids, agent(2), 1).unwrap_err();
+    assert!(error.to_string().contains("3205"), "{error}");
+    e.undo_agent_changes(&[clear], agent(3), 3205).unwrap();
+    e.undo_agent_changes(&ids, agent(4), 1).unwrap();
+    assert_eq!(e.span(clip), (0, 2 * BAR));
+}
+
+#[test]
+fn undo_of_redo_after_the_other_person_took_their_edit_back() {
+    for first in [0, 1] {
+        let mut band = Band::new(2);
+        let e = &mut band.editors[0];
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let clip = e.chords(track, 0, BAR);
+        let source = e.project().clip(clip).unwrap().source;
+        let n = e.project().notes(source)[0].id;
+        let (ids, ()) = as_agent(e, |e| e.move_notes(source, &[n], 0, 2).unwrap());
+        e.undo_agent_changes(&ids, agent(2), 1).unwrap();
+        let undo = e.history().last().unwrap().id;
+        band.sync_all();
+        let before = band.editors[0].project().clone();
+        band.editors[first].set_clock_correction(1000);
+        let (ben, ()) = as_agent(&mut band.editors[1], |e| {
+            e.move_notes(source, &[n], 0, 12).unwrap()
+        });
+        band.editors[0]
+            .undo_agent_changes(&[undo], agent(3), 2)
+            .unwrap();
+        band.sync_all();
+        band.editors[1]
+            .undo_agent_changes(&ben, agent(2), 1)
+            .unwrap();
+        band.sync_all();
+        band.editors[0]
+            .undo_agent_changes(&ids, agent(4), 1)
+            .unwrap();
+        band.sync_all();
+        assert_eq!(band.editors[0].project(), &before);
+    }
+}
+
+#[test]
+fn a_region_hidden_by_undo_is_reported_once_and_comes_back() {
+    for first in [0, 1] {
+        let mut band = Band::new(2);
+        let (ids, track) = as_agent(&mut band.editors[0], |e| {
+            e.add_track(TrackKind::Instrument, "Keys", None).unwrap()
+        });
+        band.sync_all();
+        for e in &mut band.editors {
+            e.settle_crossings().unwrap();
+        }
+        band.editors[first].set_clock_correction(1000);
+        let anna = &mut band.editors[0];
+        anna.undo_agent_changes(&ids, agent(2), 1).unwrap();
+        let undo = anna.history().last().unwrap().id;
+        let (ben, clip) = as_agent(&mut band.editors[1], |e| {
+            e.add_midi_clip(track, BAR, BAR, "Solo").unwrap()
+        });
+        band.sync(first);
+        band.sync_all();
+        let e = &mut band.editors[1];
+        let news = e.settle_crossings().unwrap();
+        assert!(
+            news.iter()
+                .any(|c| c.outcome == crate::Outcome::Lost && c.changes == ben),
+            "{news:?}"
+        );
+        assert!(e.settle_crossings().unwrap().is_empty());
+        band.editors[0]
+            .undo_agent_changes(&[undo], agent(3), 2)
+            .unwrap();
+        band.sync_all();
+        assert!(band.editors[1].project().clip(clip).is_some());
+    }
+}
+
+#[test]
+fn a_deleted_marker_follows_its_section_or_reports_the_old_place() {
+    for remove in [false, true] {
+        let mut band = Band::new(2);
+        let e = &mut band.editors[0];
+        let [a, b] = ["A", "B"].map(|name| e.add_song_section(name, BAR).unwrap());
+        let marker = e.add_marker(BAR + BEAT, "Inside B").unwrap();
+        e.delete_markers(&[marker]).unwrap();
+        band.sync_all();
+        let other = &mut band.editors[1];
+        if remove {
+            other.remove_song_sections(&[b]).unwrap();
+        } else {
+            other.move_song_sections(&[b], Some(a)).unwrap();
+        }
+        band.sync_all();
+        let e = &mut band.editors[0];
+        let why = undo(e).unwrap();
+        let expected = if remove { BAR + BEAT } else { BEAT };
+        assert_eq!(e.project().markers()[0].tick, expected);
+        assert_eq!(why.contains("old position"), remove, "{why}");
+        redo(e).unwrap();
+        undo(e).unwrap();
+        assert_eq!(e.project().markers()[0].tick, expected);
+        band.sync_all();
+        let other = &mut band.editors[1];
+        undo(other).unwrap();
+        assert_eq!(other.project().markers()[0].tick, BAR + BEAT);
+        redo(other).unwrap();
+        assert_eq!(other.project().markers()[0].tick, expected);
+    }
+}
+
+#[test]
+fn a_pan_change_keeps_only_the_pan_on_a_strip() {
+    let mut e = editor(0);
+    let t = e.audio_track();
+    let old = e.project().track(t).unwrap().clone();
+    let (ids, ()) = as_agent(&mut e, |e| {
+        e.group("Mix", |e| {
+            e.rename_track(t, "New")?;
+            e.set_pan(t, 0.2)?;
+            e.set_volume(t, -5.0)
+        })
+        .unwrap()
+    });
+    e.set_pan(t, -0.1).unwrap();
+    let left = undo_partly(&mut e, &ids).unwrap();
+    assert_eq!(left.len(), 1);
+    let mut expected = old.clone();
+    expected.pan = -0.1;
+    assert_eq!(*e.project().track(t).unwrap(), expected);
+    e.undo(UndoScope::Everything).unwrap();
+    e.undo_agent_changes(&ids, agent(3), 1).unwrap();
+    assert_eq!(*e.project().track(t).unwrap(), old);
 }

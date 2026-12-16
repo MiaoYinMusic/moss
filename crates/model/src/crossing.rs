@@ -378,6 +378,12 @@ impl Editor {
         let staying = self.find_going();
         let cuts = self.take_back_losers(&mut met)?;
         self.renew_take_backs()?;
+        if self.history.steps[self.looked.told.min(end)..end]
+            .iter()
+            .any(|s| s.has_arrived && matches!(s.change.kind, ChangeKind::Undo(_)))
+        {
+            self.restore_shared_deletes()?;
+        }
         // Only now are the edges where they belong.
         for (id, winner, cuts) in cuts {
             if !self.cut_again(&cuts) {
@@ -1391,7 +1397,10 @@ impl Editor {
     }
 
     /// The sections of the song for somebody who has only these changes.
-    fn sections_of<'a>(&self, changes: impl Iterator<Item = &'a Change>) -> Vec<SongSection> {
+    pub(crate) fn sections_of<'a>(
+        &self,
+        changes: impl Iterator<Item = &'a Change>,
+    ) -> Vec<SongSection> {
         let (mut document, mut ids) = (Document::default(), BTreeSet::new());
         for change in changes {
             for write in &change.writes {

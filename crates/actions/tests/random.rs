@@ -802,9 +802,20 @@ impl Player {
             }));
             plan(s);
             let first = inspect(&mut self.desk, s);
-            self.desk
+            let edited = s.project().clone();
+            let undo = self
+                .desk
                 .undo(s, number)
                 .unwrap_or_else(|e| panic!("undo {actions}: {e}"));
+            restored(&before, s.project(), &request);
+            let redo = self
+                .desk
+                .undo(s, undo["step"].as_u64().unwrap())
+                .unwrap_or_else(|e| panic!("redo {actions}: {e}"));
+            assert!(s.project() == &edited, "redo {actions}");
+            self.desk
+                .undo(s, redo["step"].as_u64().unwrap())
+                .unwrap_or_else(|e| panic!("undo redo {actions}: {e}"));
             restored(&before, s.project(), &request);
             assert!(
                 s.project() == &Project::of(s.editor().document()),
@@ -1364,10 +1375,10 @@ fn random_requests() {
     let n = seeds();
     assert!(n > 0);
     let mut counts = Counts::default();
-    for seed in 1..=n {
+    for seed in seed_range(n) {
         counts.add(round(seed));
     }
-    for seed in 1..=n {
+    for seed in seed_range(n) {
         counts.add(recordings(seed));
         plugin_requests(seed, &mut counts);
     }
@@ -1456,10 +1467,50 @@ impl Server {
 }
 
 #[test]
+fn the_author_hears_once_about_a_hidden_region() {
+    let rig = Rig::without_project("Undo track");
+    for seed in 1..=4 {
+        let mut r = Random(seed);
+        let mut s = [session(1, &rig), session(2, &rig)];
+        let mut p = [Player::new(&mut s[0]), Player::new(&mut s[1])];
+        let mut server = Server::default();
+        let request = |action| Request {
+            label: "Write".into(),
+            actions: vec![action],
+            id: None,
+        };
+        let track = request(json!({"do":"add_track","kind":"instrument","name":"Lead"}));
+        let made = perform(&mut p[0].desk, &mut s[0], &track).unwrap();
+        server.sync(&mut s, &mut p, &mut r);
+        let undo = p[0]
+            .desk
+            .undo(&mut s[0], made["step"].as_u64().unwrap())
+            .unwrap();
+        let add = request(
+            json!({"do":"add_region","track":"Lead","at":"1","length":"1 bar","name":"Solo","notes":[["1","1 beat",60,90]]}),
+        );
+        let solo = perform(&mut p[1].desk, &mut s[1], &add).unwrap();
+        server.sync(&mut s, &mut p, &mut r);
+        let news = p[1].desk.others(&mut s[1]).unwrap();
+        assert_eq!(news["yours"][0]["step"], solo["step"], "{news}");
+        assert_eq!(news["yours"][0]["outcome"], "not_in_the_song");
+        assert!(p[1].desk.others(&mut s[1]).is_none());
+        p[0].desk
+            .undo(&mut s[0], undo["step"].as_u64().unwrap())
+            .unwrap();
+        server.sync(&mut s, &mut p, &mut r);
+        for person in &s {
+            let c = person.project().clips().next().unwrap();
+            assert_eq!(person.project().notes(c.source)[0].key, 60);
+        }
+    }
+}
+
+#[test]
 fn partners() {
     let rig = Rig::without_project("Partners");
     let mut undone = 0;
-    for seed in 1..=seeds() {
+    for seed in seed_range(seeds()) {
         if std::env::var_os("MOSS_TRACE").is_some() {
             eprintln!("seed {seed}");
         }
@@ -1536,6 +1587,11 @@ fn partners() {
         assert_eq!(s[0].project().markers().len() + 2, n);
     }
     assert!(seeds() < 5 || undone as u64 >= seeds(), "{undone}");
+}
+
+fn seed_range(n: u64) -> std::ops::Range<u64> {
+    let first = std::env::var("MOSS_SEEDS_FROM").map_or(1, |s| s.parse().unwrap());
+    first..first + n
 }
 
 fn seeds() -> u64 {

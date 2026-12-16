@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use moss_model::{ChangeKind, HistoryEntry, PersonId};
+use moss_model::{HistoryEntry, PersonId};
 use moss_session::Session;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -53,7 +53,7 @@ pub(crate) fn person(s: &Session, id: PersonId) -> String {
 }
 
 fn is_record(h: &HistoryEntry) -> bool {
-    matches!(h.kind, ChangeKind::Redo(_)) || h.is_take_back()
+    h.is_take_back()
 }
 
 /// After redo, the original step is active again.

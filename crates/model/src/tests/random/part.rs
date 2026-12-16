@@ -77,6 +77,7 @@ fn round(seed: u64) -> Outcome {
         name: "Band".into(),
         task,
     };
+    let initial = s.editors[0].project().clone();
     let start = s.editors[0].history_len();
     s.editors[0].set_agent(Some(agent(1)));
     for _ in 0..1 + s.below(5) {
@@ -114,6 +115,93 @@ fn round(seed: u64) -> Outcome {
     for step in &e.history.steps {
         if !ids.contains(&step.change.id) {
             without.merge(&step.change);
+        }
+    }
+    // A raw replay has no placement writes for objects that were absent
+    // during rearrangement. Predict their position from the surviving section.
+    let replay = Project::of(&without);
+    // Dragging a section border only changes the frame. The music stays put.
+    if !initial
+        .song_sections()
+        .iter()
+        .map(|s| s.id)
+        .eq(replay.song_sections().iter().map(|s| s.id))
+    {
+        let hidden = e
+            .history
+            .steps
+            .iter()
+            .filter(|step| ids.contains(&step.change.id));
+        for w in hidden
+            .flat_map(|step| &step.change.writes)
+            .filter(|w| w.deletes())
+        {
+            let object = w.object;
+            let Some(record) = without.record(object) else {
+                continue;
+            };
+            let tick = match record.birth() {
+                Some(Birth::Marker { tick, .. } | Birth::Point { tick, .. }) => {
+                    record.integer(Field::START).unwrap_or(*tick)
+                }
+                Some(Birth::Clip) => {
+                    let Some(clip) = initial.clip(ClipId(object)) else {
+                        continue;
+                    };
+                    clip.start
+                }
+                _ => continue,
+            };
+            let old = initial.song_sections();
+            let new = replay.song_sections();
+            let delta = if let Some(s) = old
+                .iter()
+                .find(|s| (s.start..s.start + s.length).contains(&tick))
+            {
+                let Some(now) = new.iter().find(|now| now.id == s.id) else {
+                    continue;
+                };
+                now.start - s.start
+            } else if new.len() < old.len() {
+                // Removing a section also shifts the unsectioned tail.
+                new.iter().map(|s| s.length).sum::<Ticks>()
+                    - old.iter().map(|s| s.length).sum::<Ticks>()
+            } else {
+                continue;
+            };
+            if delta == 0 {
+                continue;
+            }
+            let shift = |field, value| {
+                let mut entry = without
+                    .entry(object, field)
+                    .or_else(|| without.entry(object, Field::BIRTH))
+                    .unwrap()
+                    .clone();
+                entry.value = value;
+                entry
+            };
+            let (field, value) = match without.value(object, Field::PLACEMENT) {
+                Value::Placement(p) => (
+                    Field::PLACEMENT,
+                    Value::Placement(crate::Placement {
+                        at: p.at + delta,
+                        ..*p
+                    }),
+                ),
+                _ => (Field::START, Value::Integer(tick + delta)),
+            };
+            let entry = shift(field, value);
+            let looped = match without.value(object, Field::LOOP) {
+                Value::Loop(Loop::Until(t)) => {
+                    Some(shift(Field::LOOP, Value::Loop(Loop::Until(t + delta))))
+                }
+                _ => None,
+            };
+            without.write(object, field, entry);
+            if let Some(entry) = looped {
+                without.write(object, Field::LOOP, entry);
+            }
         }
     }
     let passes: Vec<_> = (project.clips())
@@ -163,7 +251,10 @@ fn round(seed: u64) -> Outcome {
     for (of, parts) in music(&[&before, &without, after]) {
         let stays = parts.iter().all(|id| is(&before, *id));
         let goes = parts.iter().all(|id| is(&without, *id));
-        assert!(stays || goes, "{of:?} was cut in half");
+        assert!(
+            stays || goes,
+            "{of:?} was cut in half at seed {seed}, {left:?}"
+        );
     }
     let parts = music(&[&before, &without]);
     let is_marker = |id: &&ObjectId| {
@@ -244,7 +335,11 @@ fn round(seed: u64) -> Outcome {
     assert!(came.is_disjoint(&back), "a region is there twice");
     if left.is_empty() {
         for (id, _) in before.objects() {
-            assert!(is(&without, id), "{id:?} is still there");
+            assert_eq!(
+                state(after, id),
+                state(&without, id),
+                "{id:?} at seed {seed}"
+            );
         }
     } else {
         for (things, why) in &left {
@@ -266,6 +361,87 @@ fn round(seed: u64) -> Outcome {
     outcome
 }
 
+// Only one of the things added together has a later edit. Retry the part that
+// stayed, sometimes after replaying the undo, with the blocker gone or still there.
+fn retry(seed: u64) {
+    let mut s = Session::empty(SplitMix64(seed), 2);
+    s.exchange_now();
+    let n = 2 + s.below(9);
+    let chosen = s.below(n);
+    let e = &mut s.editors[0];
+    let track = e.add_track(TrackKind::Instrument, "Pad", None).unwrap();
+    let clip = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let source = e.project().clip(clip).unwrap().source;
+    let agent = |task| Agent {
+        name: "Band".into(),
+        task,
+    };
+    let before = e.project().clone();
+    e.set_agent(Some(agent(1)));
+    let regions = seed.is_multiple_of(2);
+    let mut clips = Vec::new();
+    let mut notes = Vec::new();
+    e.group("Phrase", |e| {
+        for i in 0..n {
+            if regions {
+                clips.push(e.add_midi_clip(track, (i + 1) as Ticks * BAR, BAR, "Copy")?);
+            } else {
+                notes.extend(e.add_notes(source, &[note(0, BEAT, i as u8)])?);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    e.set_agent(None);
+    let id = e.history().last().unwrap().id;
+    s.exchange_now();
+    let e = &mut s.editors[1];
+    e.set_agent(Some(agent(897)));
+    if regions {
+        e.rename_clips(&[clips[chosen]], "Ben").unwrap();
+    } else {
+        e.set_velocity(source, &[notes[chosen]], 30).unwrap();
+    }
+    e.set_agent(None);
+    let edit = e.history().last().unwrap().id;
+    s.exchange_now();
+    let e = &mut s.editors[0];
+    let left = e.undo_agent_partly(&[id], agent(2), 1, |_| Ok(())).unwrap();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].1.contains("Ben 897"), "{left:?}");
+    assert_eq!(e.project().clips().len(), 1 + usize::from(regions));
+    assert_eq!(e.project().notes(source).len(), usize::from(!regions));
+    assert!(!e.history().iter().find(|h| h.id == id).unwrap().is_undone);
+    let undo = e.history().last().unwrap().id;
+    if seed.is_multiple_of(3) {
+        e.undo_agent_changes(&[undo], agent(3), 2).unwrap();
+    }
+    s.exchange_now();
+    s.editors[1]
+        .undo_agent_changes(&[edit], agent(898), 897)
+        .unwrap();
+    s.exchange_now();
+    let e = &mut s.editors[0];
+    if seed % 3 == 1 {
+        e.undo_agent_changes(&[undo], agent(3), 2).unwrap();
+    }
+    if seed & 2 == 0 {
+        e.undo_agent_changes(&[id], agent(4), 1).unwrap();
+    } else {
+        assert!(
+            e.undo_agent_partly(&[id], agent(4), 1, |_| Ok(()))
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert_eq!(
+        heard_on(e.project(), track),
+        heard_on(&before, track),
+        "seed {seed}"
+    );
+    assert!(e.history().iter().find(|h| h.id == id).unwrap().is_undone);
+}
+
 #[test]
 fn an_agent_undoes_whole_things_or_leaves_them() {
     let seeds = std::env::var("MOSS_SEEDS")
@@ -274,11 +450,28 @@ fn an_agent_undoes_whole_things_or_leaves_them() {
     let seeds: u64 = seeds.unwrap_or(5) * 400;
     let mut outcomes = BTreeMap::new();
     for seed in seed_range(seeds) {
-        eprintln!("part seed {seed}");
+        if seed % 8 < 2 {
+            retry(seed);
+        }
         *outcomes.entry(round(seed)).or_insert(0) += 1;
     }
     println!("{outcomes:?}");
     assert!(outcomes[&Outcome::Refused] > 50 && outcomes[&Outcome::Part] > 50);
+}
+
+#[test]
+fn deleted_marker_moves_with_its_section() {
+    round(472260);
+    round(476621);
+    round(485045);
+    round(486927);
+    round(498615);
+}
+
+#[test]
+fn a_folder_and_rearrangement_undo_together() {
+    round(1446);
+    round(472008);
 }
 
 #[test]

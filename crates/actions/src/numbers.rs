@@ -38,7 +38,7 @@ pub(crate) enum Row {
     Frame(FileHash, i64),
 }
 
-type Key = (ClipId, List);
+pub(crate) type Key = (ClipId, List);
 
 /// The visible ones, as `read region` counts them.
 pub(crate) fn notes(p: &Project, c: &Clip) -> Vec<Row> {
@@ -91,6 +91,7 @@ fn holder(now: &[Row], row: Row, known: Option<&Known>, start: &[Row]) -> Option
 pub(crate) struct Told {
     /// In the order of the answer, and whether it is the whole list.
     shown: Vec<(Key, BTreeMap<usize, Row>, bool)>,
+    read: BTreeSet<Key>,
     used: BTreeMap<Key, BTreeMap<usize, Row>>,
     /// Notes that stand for what was in a region before it got its own.
     copies: BTreeMap<(ClipId, Row), Row>,
@@ -99,6 +100,7 @@ pub(crate) struct Told {
 impl Told {
     /// A page of a list. `shown` counts from 0.
     pub fn page(&mut self, clip: ClipId, list: List, all: &[Row], shown: Range<usize>) {
+        self.read.insert((clip, list));
         let end = shown.end.min(all.len());
         let start = shown.start.min(end);
         let rows = (start + 1..).zip(all[start..end].iter().copied());
@@ -131,6 +133,7 @@ struct Known {
 #[derive(Debug, Default)]
 pub(crate) struct Numbers {
     lists: BTreeMap<Key, Known>,
+    previous: BTreeSet<Key>,
     count: usize,
     clock: u64,
 }
@@ -139,7 +142,13 @@ impl Numbers {
     /// Read a take by the same identity an edit would use, including after a deletion.
     pub fn take(&self, p: &Project, c: &Clip, n: usize) -> Result<usize, Problem> {
         let rows = takes(p, c);
-        let known = self.lists.get(&(c.id, List::Take));
+        let key = (c.id, List::Take);
+        if self.previous.contains(&key) {
+            return Err(Problem::new(
+                "These numbers belonged to an earlier connection. Please read takes again.",
+            ));
+        }
+        let known = self.lists.get(&key);
         let place = if let Some(row) = known.and_then(|l| l.rows.get(&n)) {
             rows.iter().position(|r| r == row)
         } else if known
@@ -154,8 +163,22 @@ impl Numbers {
         })
     }
 
+    pub fn starting(previous: Option<&BTreeSet<Key>>) -> Self {
+        Self {
+            previous: previous.cloned().unwrap_or_default(),
+            ..Self::default()
+        }
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = Key> + '_ {
+        self.lists.keys().copied()
+    }
+
     /// Only for what was really answered.
     pub fn learn(&mut self, mut told: Told) {
+        for key in &told.read {
+            self.previous.remove(key);
+        }
         let copied: BTreeSet<_> = told.copies.keys().map(|(clip, _)| *clip).collect();
         for clip in copied {
             if let Some(known) = self.lists.get_mut(&(clip, List::Note)) {
@@ -281,6 +304,11 @@ impl Stage<'_> {
         let mut used = BTreeMap::new();
         let mut found = Vec::new();
         for n in numbers {
+            if self.known.previous.contains(&key) {
+                return Err(Problem::new(format!(
+                    "These numbers belonged to an earlier connection. Please read the region again. {again}"
+                )));
+            }
             let row = match known.and_then(|known| known.rows.get(&n)) {
                 Some(row) => *row,
                 None if !stands => {
