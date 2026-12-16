@@ -7,7 +7,7 @@ use crate::{
     stage::Stage,
     words::{Pitch, check, pitch, seconds},
 };
-use moss_model::{Device, Zone, ZoneId};
+use moss_model::{Device, FileHash, Zone, ZoneId};
 use moss_session::{Instrument, SAMPLE_RATE, Session};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -33,7 +33,7 @@ struct Add {
     slot: String,
     /// Audio region ID. Uses its full original file without effects or trims.
     region: Option<String>,
-    /// Recording hash from read zones or read details. Uses the whole project recording.
+    /// Recording ID from read zones or read details. Uses the whole project recording.
     recording: Option<String>,
     /// Absolute audio file path given by the person. Send alone and poll job for the zone.
     path: Option<PathBuf>,
@@ -76,38 +76,44 @@ impl Act for Add {
     }
 }
 
-fn recording(s: &Stage, target: &str, hash: &str) -> Result<(Zone, String), Problem> {
+/// The beginning of the hash. The whole would be most of what an agent reads of
+/// a region, and 48 bits tell the recordings of a project apart.
+pub(crate) fn recording_id(file: FileHash) -> String {
+    let mut id = file.to_string();
+    id.truncate(12);
+    id
+}
+
+fn recording(s: &Stage, target: &str, wanted: &str) -> Result<(Zone, String), Problem> {
     let unknown = || {
         Problem::new(format!(
             "{target}: choose a project recording from read zones or give an audio region."
         ))
     };
-    let file = hash.parse().map_err(|_| unknown())?;
     let p = s.project();
     for c in p.clips() {
         if let Some(r) = p.recording(c.source)
-            && r.file == file
+            && recording_id(r.file) == wanted
         {
             let name = s.editor.recording_file_name(c.source).unwrap_or(&c.name);
-            return Ok((Zone::new(file, r.frames), name.to_owned()));
+            return Ok((Zone::new(r.file, r.frames), name.to_owned()));
         }
     }
-    // A sample imported directly may never have had a region. Only
-    // accept hashes attached to samples in the current project.
-    let (id, _) = p
+    // A sample imported directly may never have had a region.
+    let (id, zone) = p
         .strips_in_order()
         .into_iter()
         .filter_map(|t| p.instrument(t.id))
         .flat_map(|slot| p.zones(slot.id))
-        .find(|(_, z)| z.file == file)
+        .find(|(_, z)| recording_id(z.file) == wanted)
         .ok_or_else(unknown)?;
-    let frames = (s.frames)(file).ok_or_else(|| {
+    let frames = (s.frames)(zone.file).ok_or_else(|| {
         Problem::new(format!(
             "{target}: wait for the sample to load or choose another recording from read zones."
         ))
     })?;
     Ok((
-        Zone::new(file, frames),
+        Zone::new(zone.file, frames),
         s.editor.zone_name(id).unwrap_or_default().to_owned(),
     ))
 }

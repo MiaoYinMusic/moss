@@ -9,7 +9,7 @@ pub(crate) mod groups;
 pub(crate) mod notes;
 pub(crate) mod pitch;
 mod regions;
-mod sampler;
+pub(crate) mod sampler;
 mod song;
 mod timing;
 mod tracks;

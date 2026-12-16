@@ -163,7 +163,7 @@ fn align_interpolates_to_fixed_edges() {
     assert_eq!(events[0][0], "1");
     assert_eq!(events[1][0], "1.2");
     // 3/7 of the way from the match to the right edge.
-    assert_eq!(events[2][0], "1.3.2.35+5/16");
+    assert_eq!(events[2][0], "1.3.2.35.3125");
 }
 #[test]
 fn conflicting_alias_edges_require_independent_notes() {

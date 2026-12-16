@@ -10,7 +10,7 @@ use crate::Problem;
 const SIXTEENTH: Ticks = TICKS_PER_WHOLE / 16;
 
 /// A place in the song as bar.beat.sixteenth.tick, all counted from 1: "17", "17.3" or
-/// "17.3.2.120". A sixteenth has 240 ticks. A suffix like +15/16 adds a fraction of a tick.
+/// "17.3.2.120". A sixteenth has 240 ticks. The tick may have a decimal fraction.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct Position(pub String);
@@ -37,16 +37,18 @@ impl Position {
                 self.0
             ))
         };
-        let (whole, fraction) = match self.0.trim().split_once('+') {
-            Some((whole, suffix)) => {
-                let n = suffix
-                    .strip_suffix("/16")
-                    .and_then(|n| n.parse::<Ticks>().ok())
-                    .filter(|n| (1..TICKS_PER_SHOWN_TICK).contains(n))
-                    .ok_or_else(wrong)?;
-                (whole, n)
+        let text = self.0.trim();
+        let (whole, fraction) = match text.rsplit_once('.') {
+            Some((whole, digits))
+                if whole.split(['.', ' ']).filter(|p| !p.is_empty()).count() == 4 =>
+            {
+                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(wrong());
+                }
+                let part = text[whole.len()..].parse::<f64>().map_err(|_| wrong())?;
+                (whole, (part * TICKS_PER_SHOWN_TICK as f64).round() as Ticks)
             }
-            None => (self.0.trim(), 0),
+            _ => (text, 0),
         };
         let parts = whole.split(['.', ' ']).filter(|part| !part.is_empty());
         let numbers: Option<Vec<i64>> = parts
@@ -195,19 +197,24 @@ pub fn position(tick: Ticks, bars: &Bars) -> String {
         in_beat / SIXTEENTH,
         in_beat % SIXTEENTH / TICKS_PER_SHOWN_TICK,
     ];
-    let shown = parts
-        .iter()
-        .rposition(|part| *part != 0)
-        .map_or(1, |last| last + 1);
-    let parts: Vec<_> = parts[..shown]
+    let fraction = in_beat % TICKS_PER_SHOWN_TICK;
+    let shown = match fraction {
+        0 => parts
+            .iter()
+            .rposition(|p| *p != 0)
+            .map_or(1, |last| last + 1),
+        _ => parts.len(),
+    };
+    let mut text: Vec<_> = parts[..shown]
         .iter()
         .map(|part| (part + 1).to_string())
         .collect();
-    let whole = parts.join(".");
-    match in_beat % TICKS_PER_SHOWN_TICK {
-        0 => whole,
-        rest => format!("{whole}+{rest}/{TICKS_PER_SHOWN_TICK}"),
+    if fraction > 0 {
+        // A sixteenth of a tick is 0.0625, so these digits are exact.
+        let decimal = (fraction as f64 / TICKS_PER_SHOWN_TICK as f64).to_string();
+        text.push(decimal.trim_start_matches("0.").to_owned());
     }
+    text.join(".")
 }
 
 /// As [`Length`] reads it.
@@ -341,10 +348,38 @@ mod tests {
             "0",
             "1.0",
             "one",
-            "1.2.3.4.5",
+            "1.2.3.4.5.6",
             "-3",
             "99999999999999999999",
         ] {
+            assert_eq!(at(wrong, &bars), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn every_tick_survives_writing_and_reading() {
+        let mut bars = Bars::default();
+        bars.set(TICKS_PER_WHOLE, TimeSignature::new(6, 8));
+        // This signature cuts a bar short.
+        bars.set(2 * TICKS_PER_WHOLE, TimeSignature::new(7, 32));
+        bars.set(3 * TICKS_PER_WHOLE + 1, TimeSignature::new(3, 4));
+        for tick in 0..4 * TICKS_PER_WHOLE {
+            let text = position(tick, &bars);
+            assert_eq!(at(&text, &bars), Some(tick), "{text}");
+            let text = length(tick + 1, tick / 2, &bars);
+            let read = Length(text.clone()).read(tick / 2, &bars).ok();
+            assert_eq!(read, Some(tick + 1), "{text} at {}", tick / 2);
+        }
+        for (text, tick) in [
+            ("1.1.1.1.0625", 1),
+            ("1.1.1.1.5", 8),
+            ("1.4.4.240.9375", TICKS_PER_WHOLE - 1),
+        ] {
+            assert_eq!(position(tick, &bars), text);
+        }
+        // Rounded like the ticks of a length, up to the next tick.
+        assert_eq!(at("1.1.1.1.97", &bars), Some(TICKS_PER_SHOWN_TICK));
+        for wrong in ["1.1.1.1+15/16", "1.1.1.1.5e1", "1.1.1.1.-5"] {
             assert_eq!(at(wrong, &bars), None, "{wrong}");
         }
     }

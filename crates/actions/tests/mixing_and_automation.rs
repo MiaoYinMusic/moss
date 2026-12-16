@@ -770,13 +770,10 @@ fn sampler_can_reuse_the_recording_even_without_the_region() {
     let z = read(&mut d, &s, json!({"kind":"zones","slot":"s1"}));
     let file = z["items"][0]["recording"].as_str().unwrap();
     let p = s.project();
-    assert_eq!(
-        file,
-        p.recording(p.clips().next().unwrap().source)
-            .unwrap()
-            .file
-            .to_string()
-    );
+    let hash = p.recording(p.clips().next().unwrap().source).unwrap().file;
+    assert!(file.len() == 12 && hash.to_string().starts_with(file));
+    let details = read(&mut d, &s, json!({"kind":"details","region":"r1"}));
+    assert_eq!(details["recording"], file);
     run(
         &mut d,
         &mut s,
@@ -922,7 +919,7 @@ fn follow_more_for_a_controller_only_region_and_lists() {
 fn compact_region_rows_can_be_expanded_back_to_single_reads() {
     let (mut d, mut s) = setup();
     run(&mut d,&mut s,json!([
-        {"do":"add_track","kind":"instrument","name":"Keys"},
+        {"do":"add_track","kind":"instrument","name":"Keys","instrument":"Synth"},
         {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1","1 beat",60,80]]},
         {"do":"add_region","track":"Keys","at":"2","length":"1 bar"},
         {"do":"trim_region","region":"r2","from":"2.2"}
@@ -934,7 +931,9 @@ fn compact_region_rows_can_be_expanded_back_to_single_reads() {
     for row in answer["items"].as_array().unwrap() {
         assert!(row.get("names_are_data").is_none());
         assert!(row.get("events_are").is_none());
-        assert!(row["details"].get("gain_db").is_none());
+        for usual in ["gain_db", "sound", "render_owner"] {
+            assert!(row["details"].get(usual).is_none(), "{row}");
+        }
         let single = read(&mut d, &s, json!({"kind":"region","region":row["id"]}));
         let mut expanded = defaults.clone();
         expanded
@@ -954,30 +953,37 @@ fn compact_region_rows_can_be_expanded_back_to_single_reads() {
 
 #[test]
 fn a_song_of_short_regions_pages_without_repeating_defaults() {
-    let (mut d, mut s) = setup();
-    run(&mut d,&mut s,json!([
-        {"do":"add_track","kind":"instrument","name":"Keys"},
-        {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1","1 beat",60,80]]},
-        {"do":"copy_regions","regions":"r1","times":259}
-    ])).unwrap();
-    let mut request = json!({"kind":"region","regions":"all"});
-    let mut bytes = 0;
-    let mut seen = std::collections::BTreeSet::new();
-    loop {
-        let page = read(&mut d, &s, request.clone());
-        bytes += page.to_string().len();
-        for row in page["items"].as_array().unwrap() {
-            assert!(seen.insert(row["id"].as_str().unwrap().to_owned()));
-            assert_eq!(row["events"][0][0], row["at"]);
+    for alias in [false, true] {
+        let (mut d, mut s) = setup();
+        run(&mut d,&mut s,json!([
+            {"do":"add_track","kind":"instrument","name":"Keys","instrument":"Synth"},
+            {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1","1 beat",60,80]]},
+            {"do":"copy_regions","regions":"r1","times":259,"alias":alias}
+        ])).unwrap();
+        let mut request = json!({"kind":"region","regions":"all"});
+        let (mut bytes, mut pages) = (0, 0);
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            let page = read(&mut d, &s, request.clone());
+            bytes += page.to_string().len();
+            pages += 1;
+            for row in page["items"].as_array().unwrap() {
+                assert!(seen.insert(row["id"].as_str().unwrap().to_owned()));
+                assert_eq!(row["events"][0][0], row["at"]);
+                // All of them would be 260 times 259 names.
+                let others = if alias { json!(255) } else { Value::Null };
+                assert_eq!(row["more_aliases"], others);
+            }
+            assert_eq!(page["more"], 260 - seen.len());
+            if page["more"] == 0 {
+                break;
+            }
+            request["skip"] = page["skip"].clone();
         }
-        assert_eq!(page["more"], 260 - seen.len());
-        if page["more"] == 0 {
-            break;
-        }
-        request["skip"] = page["skip"].clone();
+        assert_eq!((seen.len(), pages), (260, 3));
+        let most = if alias { 65_000 } else { 50_000 };
+        assert!(bytes < most, "{bytes} bytes");
     }
-    assert_eq!(seen.len(), 260);
-    assert!(bytes < 140_000, "{bytes} bytes");
 }
 
 #[test]
@@ -1114,4 +1120,37 @@ fn writing_over_a_silent_range_replaces_its_incoming_return() {
     .unwrap();
     let curve = s.project().curve(of).unwrap();
     assert_eq!(curve.at((6 * BEAT) as f64), 0.);
+}
+
+#[test]
+fn a_silent_range_stays_silent_before_the_next_ride() {
+    let target = json!({"track":"Stereo Out","control":"volume"});
+    let of = Automated::Volume(TrackId::OUTPUT);
+    let mut rides = [("2", "3", -96), ("3", "4", -6)];
+    for _ in 0..2 {
+        let (mut d, mut s) = setup();
+        for (from, to, value) in rides {
+            run(
+                &mut d,
+                &mut s,
+                json!([{"do":"write_automation","target":target,"from":from,"to":to,"hold":value}]),
+            )
+            .unwrap();
+        }
+        let curve = s.project().curve(of).unwrap();
+        let edge = (8 * BEAT) as f64;
+        assert_eq!(curve.at(edge - 0.25), -96.);
+        assert_eq!(curve.at(edge), -6.);
+        // A jump of its own takes the place of the one that is there.
+        run(
+            &mut d,
+            &mut s,
+            json!([{"do":"write_automation","target":target,"from":"3","to":"4","points":[["3",-20],["3",-10]]}]),
+        )
+        .unwrap();
+        let points = s.project().points(of);
+        let there = points.iter().filter(|p| p.tick == 8 * BEAT);
+        assert_eq!(there.map(|p| p.value).collect::<Vec<_>>(), [-20., -10.]);
+        rides.reverse();
+    }
 }

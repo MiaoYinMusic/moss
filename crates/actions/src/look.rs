@@ -4,6 +4,7 @@
 use crate::actions::{
     effects::{info, param_name, presets, title},
     groups, pitch as tuning,
+    sampler::recording_id,
 };
 use moss_model::{Automated, Bars, Choice, Clip, ControlKind, Loop, SlotId, Tap, Track, TrackKind};
 use moss_session::Session;
@@ -18,6 +19,9 @@ use crate::{Desk, Problem};
 const MOST: usize = 100;
 /// Notes, controllers or hits of a region. A part of 16 bars has some hundred of them.
 const EVENTS: usize = 500;
+/// Aliases that each of many regions names. With all of them, the answer about a loop
+/// with hundreds of copies would grow with their square.
+const ALIASES: usize = 4;
 
 fn signatures(bars: &Bars) -> impl Iterator<Item = Value> + '_ {
     bars.signatures().map(|(at, sig)| {
@@ -272,7 +276,7 @@ impl Desk {
         let mut offset = skip;
         let mut next = skip;
         for clip in &chosen.clips {
-            if budget < 3 || items.len() + left_out.len() >= MOST {
+            if budget < 2 || items.len() + left_out.len() >= MOST {
                 break;
             }
             let (mut row, total) = match events(
@@ -304,10 +308,9 @@ impl Desk {
             }
             let count = |key: &str| row[key].as_array().map_or(0, Vec::len);
             let (notes, controls) = (count("events"), count("controller_events"));
-            let linked = count("shares_notes_with");
-            budget -= notes + controls + linked;
+            budget -= notes + controls;
             // Even an empty region consumes a row so we can continue a page.
-            let rows = notes.max(controls).max(linked).max(1);
+            let rows = notes.max(controls).max(1);
             next += rows;
             if items.is_empty() {
                 defaults["events_are"] = row["events_are"].clone();
@@ -335,6 +338,7 @@ fn region_defaults() -> Value {
             "fade_type":"out","reverse":false,"reversed":false,"stretch_percent":100.,
             "transpose":0,"fine_tune":0,"follow_tempo":false,"loop_until":"off",
             "missing_effects":[],"trim_left":"0 ticks","trim_right":"0 ticks",
+            "sound":"UpToDate","render_owner":null,
             "hidden_left":{"notes":0,"controllers":0},"hidden_right":{"notes":0,"controllers":0}
         }
     })
@@ -411,18 +415,17 @@ fn events(
             &controls[control_range]
         };
         let (total, count) = (notes.len(), controls.len());
-        // All three lists advance by the same number of rows.
-        let linked = aliases
-            .get(&clip.source)
-            .map_or(0, |ids| ids.len().saturating_sub(1));
+        // All lists advance by the same number of rows.
+        let mut linked = 0;
         if budget.is_some() {
-            let lists = [total, count, linked]
-                .into_iter()
-                .filter(|&n| n > skip)
-                .count();
-            limit /= lists.max(1);
+            if skip < total.min(count) {
+                limit /= 2;
+            }
+            shared_notes(&mut about, names, clip, aliases, 0, ALIASES);
+        } else {
+            linked = aliases.get(&clip.source).map_or(0, |ids| ids.len() - 1);
+            shared_notes(&mut about, names, clip, aliases, skip, limit);
         }
-        shared_notes(&mut about, names, clip, aliases, skip, limit);
         let initial = project.controllers_before(clip);
         if !initial.is_empty() {
             about["initial_controllers"] = initial
@@ -475,11 +478,12 @@ fn events(
             ..e
         })?;
         let rows = onsets.len();
-        let events = onsets
-            .into_iter()
-            .skip(skip)
-            .take(limit)
-            .map(|hit| json!([position(hit.at.round() as i64, bars), hit.strength]));
+        let events = onsets.into_iter().skip(skip).take(limit).map(|hit| {
+            json!([
+                position(hit.at.round() as i64, bars),
+                hundredths(hit.strength)
+            ])
+        });
         (events.collect(), rows)
     };
     about["details"] = details(session, names, clip);
@@ -548,7 +552,7 @@ fn strip(
             }
             db += value;
         }
-        about["effective_volume_db"] = json!(db);
+        about["effective_volume_db"] = json!(hundredths(db));
     }
     if track.muted {
         about["muted"] = json!(true);
@@ -633,7 +637,7 @@ fn strip(
             .take(MOST)
             .map(|clip| {
                 let mut row = region(session, names, clip);
-                shared_notes(&mut row, names, clip, aliases, 0, 4);
+                shared_notes(&mut row, names, clip, aliases, 0, ALIASES);
                 row
             })
             .collect();
@@ -719,6 +723,11 @@ fn controller(kind: ControlKind) -> String {
     }
 }
 
+/// For what nobody writes back. Longer numbers only cost the agent.
+fn hundredths(value: f64) -> f64 {
+    (value * 100.).round() / 100.
+}
+
 fn continuation(answer: &mut Value, skip: usize, limit: usize, more: usize) {
     answer["more"] = json!(more);
     if more > 0 {
@@ -750,7 +759,7 @@ fn details(session: &Session, names: &mut Names, c: &Clip) -> Value {
         "missing_effects":session.missing_effects(c.id).iter().map(|id|names.of(Thing::Slot(*id))).collect::<Vec<_>>(),
     });
     if let Some(r) = p.recording(c.source) {
-        details["recording"] = json!(r.file.to_string());
+        details["recording"] = json!(recording_id(r.file));
     }
     if c.kind == TrackKind::Instrument {
         let notes = p.notes(c.source);
@@ -976,8 +985,8 @@ impl Desk {
                         }
                         page(skip,p.zones(id).map(|(id,z)|json!({
                             "id":self.names().of(Thing::Zone(id)),
-                            "recording":z.file.to_string(),
-                            "file":s.editor().zone_name(id).map(str::to_owned).unwrap_or_else(||z.file.to_string()),
+                            "recording":recording_id(z.file),
+                            "file":s.editor().zone_name(id).map(str::to_owned).unwrap_or_else(||recording_id(z.file)),
                             "root":pitch(z.root),"keys":[pitch(z.keys.0),pitch(z.keys.1)],"velocities":z.velocities,
                             "start_seconds":seconds(z.start,z.end),"end_seconds":seconds(z.end,z.end),
                             "loop_seconds":z.sustain.map(|(a,b)|[seconds(a,z.end),seconds(b,z.end)]),"crossfade_seconds":seconds(z.crossfade,z.end),

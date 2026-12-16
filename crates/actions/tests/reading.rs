@@ -162,3 +162,47 @@ fn parsing_json_numbers_keeps_the_last_digit() {
         assert_eq!(serde_json::from_str::<f64>(&n.to_string()).unwrap(), n);
     }
 }
+
+#[test]
+fn fractions_of_a_tick_can_be_read_and_chosen() {
+    let (mut d, mut s) = start();
+    let notes: Vec<_> = (1..=4)
+        .flat_map(|beat| [1, 3].map(|n| json!([format!("1.{beat}.{n}"), "1/16", 60, 80])))
+        .collect();
+    run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":notes},
+            {"do":"swing","regions":"r1","grid":"1/8","amount":58},
+            {"do":"humanize","regions":"r1","timing_ms":10,"seed":7}
+        ]),
+    );
+    let region = read(&mut d, &s, json!({"kind":"region","region":"r1"}));
+    let events = region["events"].as_array().unwrap();
+    let split = events[4][0].clone();
+    assert_eq!(split.as_str().unwrap().split('.').count(), 5, "{split}");
+    // From one note as it was read up to the next one is just that note.
+    for (i, pair) in events.windows(2).enumerate() {
+        run(
+            &mut d,
+            &mut s,
+            json!([{"do":"change_notes","regions":"r1","choose":{"from":pair[0][0],"to":pair[1][0]},"velocity":100+i}]),
+        );
+    }
+    let region = read(&mut d, &s, json!({"kind":"region","region":"r1"}));
+    let loud = region["events"].as_array().unwrap().iter();
+    let loud: Vec<_> = loud.map(|e| e[3].as_u64().unwrap()).collect();
+    assert_eq!(loud, [100, 101, 102, 103, 104, 105, 106, 80]);
+    run(
+        &mut d,
+        &mut s,
+        json!([{"do":"split_regions","regions":"r1","at":[split]}]),
+    );
+    for (edge, first) in [("from", split.clone()), ("to", json!("1"))] {
+        let q = json!({"kind":"region","regions":{(edge):split}});
+        let found = read(&mut d, &s, q);
+        assert_eq!(found["items"].as_array().unwrap().len(), 1, "{found}");
+        assert_eq!(found["items"][0]["at"], first);
+    }
+}

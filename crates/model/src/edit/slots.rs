@@ -4,9 +4,10 @@ use crate::{
     Automated, ChangeKind, Device, EditError, Editor, Field, FileHash, PersonId, Slot, SlotId,
     TrackId, TrackKind, Value,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-type RegionParameter = (crate::SourceId, crate::Control, SlotId, u32);
+/// An event of a region on this track, and the parameter that it moves.
+type RegionParameter = (TrackId, crate::SourceId, crate::Control, SlotId, u32);
 
 impl Editor {
     /// Audio inserts behind the optional instrument.
@@ -80,7 +81,7 @@ impl Editor {
 
         let tracks = from.into_iter().chain([track]).collect::<BTreeSet<_>>();
         let events = self.region_parameters(tracks);
-        if crossing && events.iter().any(|(_, _, id, _)| *id == slot) {
+        if crossing && events.iter().any(|(.., id, _)| *id == slot) {
             return Err(stranded);
         }
         self.order_effect(slot, track, index, false);
@@ -113,7 +114,7 @@ impl Editor {
             for source in sources {
                 for c in self.project.controls(source).iter() {
                     if let Some((id, p)) = self.project.resolve_parameter(t, c.kind) {
-                        events.push((source, *c, id, p));
+                        events.push((t, source, *c, id, p));
                     }
                 }
             }
@@ -126,27 +127,22 @@ impl Editor {
             return Ok(());
         }
         self.settle();
-        let mut checked = BTreeSet::new();
-        for (source, c, id, p) in events {
+        let mut checked = BTreeMap::new();
+        for (track, source, c, id, p) in events {
             let kind = self.project.parameter_kind(id, p);
             if kind == Some(c.kind) {
                 continue;
             }
-            if checked.insert(source) {
-                self.check_notes(source)?;
-                if self
-                    .project
-                    .clips()
-                    .filter(|c| c.source == source)
-                    .map(|c| c.sound_from)
-                    .collect::<BTreeSet<_>>()
-                    .len()
-                    > 1
-                {
-                    return Err(EditError::Impossible(
-                        "make aliases on other instruments independent before changing these plug-ins",
-                    ));
+            let is_free = *checked
+                .entry(source)
+                .or_insert_with(|| self.check_region_parameters(source).is_ok());
+            if !is_free {
+                // Nothing plays an event of a removed instance that has no heir.
+                // It can stay in a region that is not mine to change.
+                if kind.is_none() && self.project.resolve_parameter(track, c.kind).is_none() {
+                    continue;
                 }
+                return self.check_region_parameters(source);
             }
             self.put(c.id, Field::DELETED, true);
             // A removed instance has no destination. Do not leave its
@@ -160,6 +156,18 @@ impl Editor {
                     kind,
                 },
             )?;
+        }
+        Ok(())
+    }
+
+    /// Whether I can change these events without changing another instrument.
+    fn check_region_parameters(&self, source: crate::SourceId) -> Result<(), EditError> {
+        self.check_notes(source)?;
+        let clips = self.project.clips().filter(|c| c.source == source);
+        if clips.map(|c| c.sound_from).collect::<BTreeSet<_>>().len() > 1 {
+            return Err(EditError::Impossible(
+                "make aliases on other instruments independent before changing these plug-ins",
+            ));
         }
         Ok(())
     }
@@ -511,6 +519,31 @@ mod tests {
         assert_eq!(e.project().curve(lane(b)).unwrap().at(1.), 0.75);
         let next = e.add_slot(t, echo(), None, None).unwrap();
         assert!(e.project().curve(lane(next)).is_none());
+    }
+
+    #[test]
+    fn the_last_instance_goes_although_its_curve_is_in_a_region_of_somebody_else() {
+        let (mut e, t, a, b) = twins();
+        let organ = Device::AudioUnit(Plugin {
+            class_id: [4; 16],
+            vendor: "Maker".into(),
+            name: "Organ".into(),
+            version: "1".into(),
+            is_instrument: true,
+        });
+        let organ = e.add_slot(t, organ, None, None).unwrap();
+        let ben = Person {
+            id: PersonId::from_raw(2),
+            name: "Ben".into(),
+            colour: None,
+        };
+        e.introduce(&ben).unwrap();
+        e.hand_over_slot(organ, ben.id).unwrap();
+        // The events of the second one would have to change in Ben's region.
+        assert!(matches!(e.remove_slot(a), Err(EditError::Locked { .. })));
+        e.remove_slot(b).unwrap();
+        e.remove_slot(a).unwrap();
+        assert_eq!(e.project().slots(t).len(), 1);
     }
 
     #[test]

@@ -353,8 +353,18 @@ impl Editor {
             let is_there = |tick| list.iter().any(|point| point.tick == tick);
             let has_earlier = list.iter().any(|point| point.tick < before);
             let has_later = list.iter().any(|point| point.tick > range.end);
+            // The incoming side of a jump at the start belongs to what comes before,
+            // unless the new course begins with a jump of its own.
+            let jumps = new.get(1).is_some_and(|(tick, _)| *tick == range.start);
+            let incoming = list
+                .windows(2)
+                .find(|pair| pair.iter().all(|p| p.tick == range.start))
+                .filter(|_| !new.is_empty() && !jumps)
+                .map(|pair| pair[0].id);
             for point in list.iter().filter(|p| range.contains(&p.tick)) {
-                editor.put(point.id, Field::DELETED, true);
+                if Some(point.id) != incoming {
+                    editor.put(point.id, Field::DELETED, true);
+                }
             }
             let [(before, left), (after, right)] = ends;
             let first = new.first().map_or(right, |(_, value)| *value);
