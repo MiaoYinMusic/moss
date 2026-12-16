@@ -56,6 +56,9 @@ def tool(name, **args):
 
 
 def complete(answer):
+    # What is ready at once comes without a job.
+    if "job" not in answer:
+        return answer
     for _ in range(2000):
         state = tool("job", job=answer["job"])
         if state["finished"]:
@@ -289,7 +292,8 @@ def story():
         dict(do="write_automation", target={"slot": "voice", "knob": "Cutoff"},
              **{"from": "1", "to": "5", "line": ["400 Hz", "1200 Hz"]})])
     voice = tool("do", **trial)
-    assert tool("do", **trial) == voice
+    again = tool("do", **trial)
+    assert again["repeated"] and all(again[k] == voice[k] for k in ("done", "step")), (again, voice)
     reused = dict(trial, label="A different request")
     conflict = receive(send("tools/call", {"name": "do", "arguments": reused}))
     assert conflict["isError"] and "new id" in conflict["content"][0]["text"]
