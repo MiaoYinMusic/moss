@@ -93,8 +93,30 @@ enum Frames {
     Rebuilt,
 }
 
+#[derive(Default)]
+struct TakeEdits {
+    flattened: Vec<(ObjectId, Option<ObjectId>)>,
+    chosen: Vec<ObjectId>,
+    painted: Vec<ObjectId>,
+}
+
+impl TakeEdits {
+    // Flatten copies the choice into ordinary regions. The fallback source of
+    // a concurrent choice must never replace the music in those regions.
+    fn conflicts(&self, other: &Self) -> bool {
+        self.flattened.iter().any(|(clip, comp)| {
+            other.chosen.contains(clip) || comp.is_some_and(|id| other.painted.contains(&id))
+        })
+    }
+
+    fn changed(&self) -> bool {
+        !self.flattened.is_empty() || !self.chosen.is_empty() || !self.painted.is_empty()
+    }
+}
+
 /// What another change may not fit together with.
 struct Shape {
+    takes: TakeEdits,
     frames: Frames,
     /// Regions that went with their sections.
     moved: HashSet<ObjectId>,
@@ -130,7 +152,11 @@ impl Shape {
             })
         };
         let is_cut = draws(self, other) || draws(other, self);
-        frames && !is_cut && !self.heirs.iter().any(is_twice)
+        frames
+            && !is_cut
+            && !self.heirs.iter().any(is_twice)
+            && !self.takes.conflicts(&other.takes)
+            && !other.takes.conflicts(&self.takes)
     }
 
     /// Whether this would be wrong without the older one, which its author knew.
@@ -317,6 +343,7 @@ impl Editor {
         let born = change.writes.iter().filter(|w| w.field == Field::BIRTH);
         let born: HashSet<_> = born.map(|w| w.object).collect();
         let mut frames = Frames::Same;
+        let mut takes = TakeEdits::default();
         let (mut made, mut deleted, mut edges) = (HashSet::new(), HashSet::new(), Vec::new());
         let (mut moved, mut has_music, mut has_notes) = (HashSet::new(), false, false);
         for (i, write) in change.writes.iter().enumerate() {
@@ -340,8 +367,21 @@ impl Editor {
                 (Some(Birth::Clip), _) if is_there => drop(made.insert(id)),
                 (Some(Birth::Clip), _) if is_gone => drop(deleted.insert(id)),
                 (Some(Birth::Clip), Field::LEFT | Field::RIGHT | Field::TAKE) if is_old => {
-                    edges.push((write, before.get(i).and_then(Option::as_ref)));
+                    let old = before.get(i).and_then(Option::as_ref);
+                    if write.field == Field::TAKE {
+                        if write.value == Value::Unset {
+                            let choice = old.and_then(|e| match e.value {
+                                Value::Object(id) => Some(id),
+                                _ => None,
+                            });
+                            takes.flattened.push((id, choice));
+                        } else {
+                            takes.chosen.push(id);
+                        }
+                    }
+                    edges.push((write, old));
                 }
+                (Some(Birth::CompPart { comp, .. }), _) => takes.painted.push(comp.0),
                 (Some(Birth::Clip), Field::PLACEMENT) if is_old => drop(moved.insert(id)),
                 (Some(Birth::Midi { .. }), _) => has_notes |= is_there,
                 _ => {}
@@ -393,6 +433,7 @@ impl Editor {
             moved.clear();
         }
         Shape {
+            takes,
             frames,
             moved,
             heirs,
@@ -414,10 +455,15 @@ impl Editor {
     /// The same on every computer.
     fn shape_of(&self, step: &Step) -> Shape {
         let change = &step.change;
-        let is_edge = |w: &&Write| matches!(w.field, Field::LEFT | Field::RIGHT);
+        let is_edge = |w: &&Write| {
+            matches!(w.field, Field::LEFT | Field::RIGHT)
+                || w.field == Field::TAKE && w.value == Value::Unset
+        };
         let edges = change.writes.iter().filter(is_edge);
         let edges: HashSet<_> = edges.map(|w| (w.object, w.field)).collect();
-        let has_before = self.is_by_me(step) || !change.writes.iter().any(Write::deletes);
+        let has_before = self.is_by_me(step)
+            || !change.writes.iter().any(Write::deletes)
+                && !edges.iter().any(|(_, field)| *field == Field::TAKE);
         if has_before || edges.is_empty() {
             return self.shape(change, &step.before);
         }
@@ -454,7 +500,7 @@ impl Editor {
             return false;
         }
         let shape = self.shape(change, before);
-        shape.frames != Frames::Same || !shape.heirs.is_empty()
+        shape.frames != Frames::Same || !shape.heirs.is_empty() || shape.takes.changed()
     }
 
     /// Whether `step`, which has a number, has to go because of `other`, which its author

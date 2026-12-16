@@ -259,6 +259,51 @@ impl Project {
         }
     }
 }
+
+fn pitch_room(
+    map: &crate::FlexMap,
+    edges: (FlexPoint, FlexPoint),
+    points: &[FlexPoint],
+    error: EditError,
+) -> EditError {
+    // Intersect the travel of every moving edge. Shared edges
+    // between selected notes travel with them.
+    let mut pins = BTreeMap::from([
+        (edges.0.frame, edges.0.heard_at),
+        (edges.1.frame, edges.1.heard_at),
+    ]);
+    pins.extend(map.points().iter().map(|p| (p.frame, p.heard_at)));
+    let mut moving = Vec::new();
+    for p in points {
+        let at = map.heard_at(p.frame as f64).round() as i64;
+        if p.heard_at != at {
+            pins.remove(&p.frame);
+            moving.push((p.frame, at));
+        } else {
+            pins.insert(p.frame, at);
+        }
+    }
+    let (mut lo, mut hi) = (i64::MIN, i64::MAX);
+    for (frame, at) in moving {
+        let gap = crate::flex::CLOSEST;
+        let low = pins
+            .range(..frame)
+            .next_back()
+            .map_or(edges.0.heard_at, |(_, v)| v + gap);
+        let high = pins
+            .range(frame..)
+            .next()
+            .map_or(edges.1.heard_at, |(_, v)| v - gap);
+        lo = lo.max(low - at);
+        hi = hi.min(high - at);
+    }
+    if lo <= hi {
+        EditError::PitchRoom(lo, hi)
+    } else {
+        error
+    }
+}
+
 impl Editor {
     fn pitch_targets(
         &self,
@@ -329,9 +374,7 @@ impl Editor {
     fn pitch_source(&mut self, clip: &Clip, notes: &[PitchNote]) -> Result<SourceId, EditError> {
         let source = self.unique_recording(clip)?;
         if source != clip.source {
-            for p in self.project.flex(clip.source).points() {
-                self.put_marker(source, p);
-            }
+            self.copy_markers(source, &self.project.flex(clip.source));
         }
         // Before changing a clipped head, detach every place where it
         // resumes. Use the original recording even when this edit made a copy.
@@ -725,10 +768,25 @@ impl Editor {
                 FlexPoint::new(f, (map.heard_at(f as f64).round() as i64).saturating_add(d))
             })
             .collect();
+        let moved = map.moved(edges, &points).map_err(|error| {
+            if left == 0 || right == 0 || left == right {
+                pitch_room(&map, edges, &points, error)
+            } else {
+                error
+            }
+        })?;
+        let starts: BTreeSet<_> = all.iter().map(|n| n.from as i64).collect();
+        let moved = moved.marking(|f| {
+            if points.binary_search_by_key(&f, |p| p.frame).is_ok() {
+                !starts.contains(&f)
+            } else {
+                map.is_release(f)
+            }
+        });
         if let Some(crate::Choice::Take(take)) = c.chosen.map(|v| v.choice) {
-            self.flex_take(&c, take, &points)
+            self.flex_take(&c, take, &moved)
         } else {
-            self.flex(c.id, &points, "Move Pitch Notes")
+            self.group("Move Pitch Notes", |e| e.edit_markers(c.id, &moved))
         }
     }
 

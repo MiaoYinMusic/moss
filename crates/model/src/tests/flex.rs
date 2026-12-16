@@ -982,3 +982,97 @@ fn a_cut_stays_when_somebody_else_works_with_one_part() {
     b.editors[0].undo(UndoScope::Edits).unwrap();
     assert_eq!(changed(&b.editors[0], c), [tuned]);
 }
+
+#[test]
+fn pitch_releases_never_compete_with_attacks_for_the_grid() {
+    let attacks = [720, 49_200, 97_440, 145_440];
+    let notes = attacks.map(|f| PitchNote::new(f as u64, f as u64 + 43_200, 6040));
+    for locked in [false, true] {
+        for delta in [-960, 1440, 3000] {
+            let (mut e, t, clip) = rig();
+            let mut clips = vec![clip];
+            if locked {
+                let room = e.audio_track();
+                clips.push(e.add_recording(room, two_bars(2), 0, 0, "Room").unwrap());
+                let g = e.add_group("Pair", 1, &[t, room]).unwrap();
+                e.set_group_setting(g, crate::Field::GROUP_QUANTIZE_LOCKED, true)
+                    .unwrap();
+            }
+            e.set_track_flex(t, Some(FlexMode::Pitch)).unwrap();
+            for &id in &clips {
+                let track = e.project().clip(id).unwrap().track;
+                let later = e
+                    .add_recording(track, two_bars(3), 3 * BAR, 0, "Later")
+                    .unwrap();
+                e.tune_notes(
+                    later,
+                    &notes[..1],
+                    PitchEdit {
+                        shift: Some(70),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            }
+            let map = |e: &Editor, id| e.project().flex(e.project().clip(id).unwrap().source);
+            let quantize = |e: &mut Editor| {
+                e.quantize_recording(clip, &attacks, BEAT, FlexMode::Slicing)
+                    .unwrap()
+            };
+            quantize(&mut e);
+            let plain = map(&e, clip);
+            e.undo(UndoScope::Edits).unwrap();
+            e.move_pitch_notes(clip, &notes[2..3], &notes, delta, delta)
+                .unwrap();
+            for &id in &clips {
+                let edges = e
+                    .project()
+                    .flex_edges(e.project().clip(id).unwrap())
+                    .unwrap();
+                let m = map(&e, id);
+                assert!(m.points().iter().any(|p| p.frame == notes[1].to as i64));
+                assert_eq!(m.hit_frames(edges, attacks.into_iter()), attacks);
+            }
+            quantize(&mut e);
+            for &id in &clips {
+                let t = e.project().clip(id).unwrap().track;
+                assert_eq!(e.project().track(t).unwrap().flex, Some(FlexMode::Pitch));
+                assert_eq!(e.project().audio_spans(t)[1].pitch.notes[0].shift, 70);
+                assert!(map(&e, id).is_release(notes[2].to as i64));
+                for hit in attacks {
+                    assert_eq!(map(&e, id).heard_at(hit as f64), plain.heard_at(hit as f64));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shared_pitch_edge_is_an_attack_and_cloned_releases_stay_releases() {
+    let (mut e, track, c) = rig();
+    e.set_track_flex(track, Some(FlexMode::Pitch)).unwrap();
+    let notes = [
+        PitchNote::new(24000, 48000, 6100),
+        PitchNote::new(48000, 72000, 6300),
+    ];
+    e.move_pitch_notes(c, &notes, &notes, 500, 500).unwrap();
+    let copy = e
+        .copy_clips(
+            &[ClipTarget {
+                clip: c,
+                track,
+                start: 3 * BAR,
+            }],
+            false,
+        )
+        .unwrap()[0];
+    for id in [c, copy] {
+        let p = e.project();
+        let region = p.clip(id).unwrap();
+        let m = p.flex(region.source);
+        assert_eq!(
+            m.hit_frames(p.flex_edges(region).unwrap(), std::iter::empty()),
+            [24000, 48000]
+        );
+    }
+}

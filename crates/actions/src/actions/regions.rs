@@ -994,11 +994,10 @@ impl Played {
         Self(folders.map(|c| (c.id, p.sections(c))).collect())
     }
 
-    /// Those on other tracks than the one that was edited.
+    /// Include the other halves of a split on the named track too.
     pub(super) fn moved_with(self, s: &mut Stage, edited: &Clip) -> Vec<String> {
         let Self(now) = Self::new(s);
-        let p = s.project();
-        let is_other = |id: &ClipId| p.clip(*id).is_some_and(|c| c.track != edited.track);
+        let is_other = |id: &ClipId| *id != edited.id;
         let moved = now
             .into_iter()
             .filter(|(id, now)| self.0.get(id) != Some(now));
@@ -1008,7 +1007,7 @@ impl Played {
 }
 
 fn folder() -> Problem {
-    Problem::new("read a take folder and choose a take or comp number from 1")
+    Problem::new("Choose a take folder or use pack_takes first.")
 }
 
 /// Comp a performance from parts of takes. Later choices cover earlier ones.

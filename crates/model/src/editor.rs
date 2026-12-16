@@ -168,6 +168,7 @@ pub enum EditError {
     OutOfRange(&'static str),
     /// It cannot be done, with the reason and what to do instead.
     Impossible(&'static str),
+    PitchRoom(i64, i64),
     LowerFader(String),
     /// Recordings of one performance that could not stay together.
     NotTogether {
@@ -208,6 +209,12 @@ impl fmt::Display for EditError {
             Self::WrongKind(text) | Self::OutOfRange(text) | Self::Impossible(text) => {
                 f.write_str(text)
             }
+            Self::PitchRoom(lo, hi) => write!(
+                f,
+                "Move the notes by {lo} to {hi} recording frames ({:.2} to {:.2} ms) so adjacent markers stay in order.",
+                *lo as f64 * 1000. / crate::SAMPLE_RATE,
+                *hi as f64 * 1000. / crate::SAMPLE_RATE
+            ),
             Self::LowerFader(name) => write!(
                 f,
                 "lower the volume of ‘{name}’ before flattening to stay below +6 dB"

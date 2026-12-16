@@ -144,13 +144,13 @@ impl Marker {
             for m in [before, after] {
                 held.push(m.frame);
             }
-            // Several microphones only stay in phase if they are sliced.
+            // Prefer slicing for a new locked pass unless a microphone uses Pitch.
             let mode = match is_alone {
                 true => timing.mode,
                 false => Some(FlexMode::Slicing),
             };
-            if p.track(c.track).is_some_and(|t| t.flex.is_none()) {
-                s.editor.set_track_flex(c.track, mode)?;
+            if let Some(mode) = mode {
+                s.editor.enable_timing(c.track, mode)?;
             }
             s.editor.flex(c.id, &points, "Set Flex Marker")?;
         }

@@ -97,6 +97,7 @@ impl Project {
         if stored {
             frames = map.hit_frames(edges, transients.iter().map(|t| t.0));
             if first.frame < last.frame
+                && !map.is_release(first.frame)
                 && map.points().binary_search(&first).is_ok()
                 && frames.first() != Some(&first.frame)
             {

@@ -800,6 +800,8 @@ impl Project {
                 .clamp(0, MAX_TIME),
             fade_in_before_ms: fade(Field::FADE_IN_BEFORE),
             fade_out_after_ms: fade(Field::FADE_OUT_AFTER),
+            comp_seam: record.flag(Field::COMP_SEAM),
+            cross_length: fade(Field::CROSS_LENGTH),
             time,
         })
     }
@@ -1010,6 +1012,7 @@ fn flex_marker(id: FlexId, document: &Document) -> Option<FlexMarker> {
         id,
         frame: *frame,
         heard_at: record.integer(Field::START).unwrap_or(*heard_at),
+        pitch_end: record.flag(Field::PITCH_END),
     })
 }
 

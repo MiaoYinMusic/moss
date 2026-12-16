@@ -129,6 +129,10 @@ impl Field {
     pub const FORMANT: Self = Self(96);
     // A split or joined note exists even with all controls at their defaults.
     pub const PITCH_PART: Self = Self(97);
+    pub const PITCH_END: Self = Self(98);
+    // Keep a plain X fade as the fallback for an older player.
+    pub const COMP_SEAM: Self = Self(99);
+    pub const CROSS_LENGTH: Self = Self(86);
 
     /// Of a mixer group. Each switch is a value of its own.
     pub const GROUP_VOLUME: Self = Self(100);

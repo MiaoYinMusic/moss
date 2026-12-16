@@ -1340,3 +1340,46 @@ fn a_destination_before_the_song_is_refused_before_computing_the_shift() {
     assert!(e.move_clips(&targets).is_err());
     assert!(e.copy_clips(&targets, true).is_err());
 }
+
+#[test]
+fn splitting_either_handle_keeps_the_original_crossing_clock() {
+    for kind in [
+        crate::FadeType::EqP,
+        crate::FadeType::X,
+        crate::FadeType::XS,
+    ] {
+        for ms in [40., 300., 1000., 5000.] {
+            let mut e = editor(0);
+            let t = e.audio_track();
+            let edge = 2 * BAR;
+            let a = e.add_recording(t, two_bars(1), 0, 0, "").unwrap();
+            let b = e.add_recording(t, two_bars(2), edge, 0, "").unwrap();
+            e.set_fade_type(&[a], kind).unwrap();
+            e.set_fade_length(&[a], false, ms).unwrap();
+            e.set_fade_curve(&[a], false, 42).unwrap();
+            let check = |e: &Editor| {
+                let s = e.project().audio_spans(t);
+                assert_eq!(s.len(), 2);
+                assert_eq!(
+                    (s[0].cross_out, s[0].fade_out_ms, s[0].fade_out_curve),
+                    (kind, ms, 42)
+                );
+                assert_eq!(
+                    (s[1].cross_in, s[1].fade_in_ms, s[1].fade_in_curve),
+                    (kind, ms, 42)
+                );
+                assert_eq!((s[0].fade_out_after_ms, s[1].fade_in_before_ms), (0., 0.));
+            };
+            check(&e);
+            let cut = BEAT / 32;
+            e.split_clips(&[a], edge - cut).unwrap();
+            check(&e);
+            e.split_clips(&[b], edge + cut).unwrap();
+            check(&e);
+            e.duplicate_part(&[t], edge - cut, edge + cut, 5 * BAR)
+                .unwrap();
+            let s = e.project().audio_spans(t);
+            assert_eq!((s[2].fade_out_ms, s[3].fade_in_ms), (ms, ms));
+        }
+    }
+}
