@@ -67,9 +67,13 @@ struct Sent {
 }
 
 impl Relay {
-    // Ignore an isolated delay, but three slow full chunks can already
-    // hold up a Play command for several seconds on a slower connection.
-    const RECENT: usize = 3;
+    /// Enough to see past the answers that Wi-Fi holds up.
+    const RECENT: usize = 8;
+    /// In the room, three slow full chunks can already hold up a Play command for
+    /// several seconds on a slower connection.
+    const RECENT_IN_ROOM: usize = 3;
+    /// Keeps the line busy while some answers are late.
+    const MARGIN_US: u64 = 50_000;
 
     fn new(rtt_us: u64) -> Self {
         Self {
@@ -108,14 +112,15 @@ impl Relay {
             }
             self.recent.push_back(alone.min(in_turn).max(1));
         }
-        if let Some(us) = self.short_chunk_us() {
-            let target = 1 + self.rtt_us.div_ceil((us * bytes.max(short) / short).max(1));
+        if let Some(us) = self.short_chunk_us(Self::RECENT) {
+            let full = self.rtt_us + Self::MARGIN_US;
+            let target = 1 + full.div_ceil((us * bytes.max(short) / short).max(1));
             self.window = (self.window + 1).min(target).min(WINDOW);
         }
     }
 
-    fn short_chunk_us(&self) -> Option<u64> {
-        self.recent.iter().min().copied()
+    fn short_chunk_us(&self, recent: usize) -> Option<u64> {
+        self.recent.iter().rev().take(recent).min().copied()
     }
 }
 
@@ -301,10 +306,14 @@ impl Transfers {
         // 64 ms. Drain the previous stride before changing offsets, and do
         // not change it again for a small difference.
         let limit = if self.short { 8_000 } else { 12_000 };
+        let recent = match self.in_room {
+            true => Relay::RECENT_IN_ROOM,
+            false => Relay::RECENT,
+        };
         let short = self
             .relay
             .as_ref()
-            .is_some_and(|relay| relay.short_chunk_us().is_none_or(|us| us >= limit));
+            .is_some_and(|relay| relay.short_chunk_us(recent).is_none_or(|us| us >= limit));
         if self.short != short {
             if self.outstanding() > 0 {
                 return 1;
@@ -741,6 +750,18 @@ mod tests {
     }
 
     #[test]
+    fn answers_that_come_unevenly_do_not_leave_the_line_idle() {
+        for (rtt_us, bytes_per_ms) in [(24_000, 8_000), (193_000, 8_000), (60_000, 3_000)] {
+            let held = |n: usize| (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) % 40_000;
+            let (time, _) = over_a_line(rtt_us, bytes_per_ms, bytes_per_ms * 20_000, held);
+            assert!(
+                time < Duration::from_secs(24),
+                "{rtt_us} µs, {bytes_per_ms}: {time:?}"
+            );
+        }
+    }
+
+    #[test]
     fn only_about_a_round_trip_of_data_is_on_its_way() {
         for (rtt_us, bytes_per_ms) in [
             (24_000, 8_000),
@@ -755,7 +776,7 @@ mod tests {
             } else {
                 files::SHORT_CHUNK
             };
-            let limit = rtt_us * bytes_per_ms / 1_000 + 2 * chunk as u64;
+            let limit = (rtt_us + Relay::MARGIN_US) * bytes_per_ms / 1_000 + 2 * chunk as u64;
             assert!(
                 most <= limit,
                 "{rtt_us} µs, {bytes_per_ms}: {most} > {limit}"
