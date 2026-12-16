@@ -175,7 +175,7 @@ impl Act for Measure {
                 let length = Length(text.into());
                 let mut a = from;
                 while a < to {
-                    let b = (a + length.read(a, s.bars())?).min(to);
+                    let b = (a + length.read(a, p)?).min(to);
                     add(frame(a), frame(b))?;
                     a = b;
                 }

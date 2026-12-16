@@ -11,7 +11,7 @@ use crate::Problem;
 use crate::names::Thing;
 use crate::stage::{Chosen, Regions, Stage};
 use crate::words::Length;
-use moss_model::{ClipId, FlexMap, TrackId};
+use moss_model::{ClipId, FlexMap, FlexMode, TrackId};
 use std::collections::{BTreeMap, BTreeSet};
 
 const GROUP: &str = "Timing";
@@ -106,7 +106,7 @@ struct Align {
     regions: Regions,
     /// What it is brought to. These regions stay still even when included in regions.
     to: Regions,
-    /// The furthest way that a beginning may go. The default is "1/32".
+    /// The furthest way that a beginning may go, such as "50 ms". The default is "1/32".
     within: Option<Length>,
     /// In percent. The default is 100.
     #[schemars(range(min = PERCENT.0, max = PERCENT.1))]
@@ -244,12 +244,8 @@ impl Act for Swing {
 
 impl Act for Align {
     fn act(self, stage: &mut Stage) -> Result<Value, Problem> {
-        let within = self
-            .within
-            .as_ref()
-            .map(|within| step(stage, within))
-            .transpose()?;
-        let within = within.unwrap_or(moss_model::TICKS_PER_WHOLE / 32) as f64;
+        let within = self.within.unwrap_or_else(|| Length("1/32".into()));
+        within.read(0, stage.project())?;
         let strength = percent("strength", self.strength, 100.0)?;
         let references = stage.regions(&self.to)?;
         let reference: Vec<f64> = reference_onsets(stage, &references)?
@@ -312,8 +308,11 @@ impl Act for Align {
             }
         }
         played.sort_unstable_by(f64::total_cmp);
-        let anchors = Anchors::toward(&played, &reference, within);
-        let tempo = stage.project().tempo();
+        let project = stage.project();
+        let anchors = Anchors::toward(&played, &reference, |at| {
+            within.read(at.round() as Ticks, project).unwrap_or(0) as f64
+        });
+        let tempo = project.tempo();
         let ways = anchors
             .pairs()
             .iter()
@@ -536,7 +535,7 @@ fn move_regions(
 /// The switches belong to tracks and regions, while a Flex map belongs
 /// to a source. A recording may acquire its own source during the edit.
 pub(super) struct FlexChanges {
-    off: BTreeSet<TrackId>,
+    modes: BTreeMap<TrackId, Option<FlexMode>>,
     fixed: BTreeSet<ClipId>,
     partners: BTreeMap<ClipId, FlexMap>,
     looped: BTreeSet<ClipId>,
@@ -551,14 +550,14 @@ impl FlexChanges {
             targets.extend(s.partners(id).unwrap_or_default());
         }
         let p = s.project();
-        let mut off = BTreeSet::new();
+        let mut modes = BTreeMap::new();
         let mut fixed = BTreeSet::new();
         let mut partners = BTreeMap::new();
         let mut looped = BTreeSet::new();
         for id in targets {
             let Some(c) = p.clip(id) else { continue };
-            if p.track(c.track).is_some_and(|t| t.flex.is_none()) {
-                off.insert(c.track);
+            if let Some(track) = p.track(c.track) {
+                modes.insert(c.track, track.flex);
             }
             if !c.follow_tempo {
                 fixed.insert(id);
@@ -571,7 +570,7 @@ impl FlexChanges {
             }
         }
         Self {
-            off,
+            modes,
             fixed,
             partners,
             looped,
@@ -580,11 +579,14 @@ impl FlexChanges {
 
     pub(super) fn report(self, s: &mut Stage, answer: &mut Value) {
         let p = s.project();
-        let enabled: Vec<_> = self
-            .off
-            .into_iter()
-            .filter(|&id| p.track(id).is_some_and(|t| t.flex.is_some()))
-            .collect();
+        let (mut enabled, mut sliced) = (Vec::new(), Vec::new());
+        for (id, old) in self.modes {
+            match (old, p.track(id).and_then(|t| t.flex)) {
+                (None, Some(_)) => enabled.push(id),
+                (Some(old), Some(FlexMode::Slicing)) if old != FlexMode::Slicing => sliced.push(id),
+                _ => {}
+            }
+        }
         let follow: Vec<_> = self
             .fixed
             .into_iter()
@@ -601,6 +603,9 @@ impl FlexChanges {
         answer["moved_with"] = json!(s.region_names(&moved));
         if !enabled.is_empty() {
             answer["flex_enabled"] = json!(s.track_names(&enabled));
+        }
+        if !sliced.is_empty() {
+            answer["switched_to_slicing"] = json!(s.track_names(&sliced));
         }
         if !follow.is_empty() {
             answer["follow_tempo_enabled"] = json!(s.region_names(&follow));
@@ -658,7 +663,13 @@ fn reference_onsets(stage: &mut Stage, chosen: &Chosen) -> Result<Vec<Onset>, Pr
 }
 
 fn step(stage: &Stage, length: &Length) -> Result<Ticks, Problem> {
-    length.read(0, stage.bars())
+    if length.is_time() {
+        return Err(Problem::new(format!(
+            "“{}” is no grid. Write a note value such as “1/16”",
+            length.0
+        )));
+    }
+    length.read(0, stage.project())
 }
 
 fn swing_grid(

@@ -6,7 +6,7 @@ use crate::{
     Problem,
     names::Thing,
     stage::{Regions, Stage, TrackRef},
-    words::{Length, Position, bar_ticks, check, colour, position},
+    words::{Length, Position, check, colour, position},
 };
 use moss_model::{
     Choice, Clip, ClipId, ClipTarget, EditError, Loop, MAX_CLIP_GAIN_DB, MAX_FADE_MS, Stroke,
@@ -119,28 +119,13 @@ struct Move {
     #[serde(default)]
     overlap: Overlap,
 }
-pub(super) fn distance(
-    l: &Length,
-    first: Ticks,
-    bars: &moss_model::Bars,
-) -> Result<Ticks, Problem> {
-    if let Some(rest) = l.0.strip_prefix('-') {
-        let length = Length(rest.into());
-        let ticks = length.read(first, bars)?;
-        Ok(length
-            .bar_count()
-            .map_or(-ticks, |n| bar_ticks(first, -n, bars)))
-    } else {
-        l.read(first, bars)
-    }
-}
 impl Move {
     fn targets(self, s: &mut Stage, copying: bool) -> Result<(Ticks, Vec<ClipTarget>), Problem> {
         let chosen = s.regions(&self.regions)?;
         let t = self.track.map(|t| s.track(&t)).transpose()?;
         let first = chosen.clips[0].start;
         let by = match (self.by, self.to) {
-            (Some(l), None) => distance(&l, first, s.bars())?,
+            (Some(l), None) => l.read_signed(first, s.project())?,
             (None, Some(p)) => p.read(s.bars())? - first,
             (None, None) if copying || t.is_some() => 0,
             _ => {
@@ -262,14 +247,11 @@ impl Act for Copy {
             .max()
             .unwrap_or(0);
         let bars = s.bars().clone();
-        let step = self
-            .every
-            .as_ref()
-            .map_or(Ok(span), |l| l.read(at, &bars))?;
-        let count = self.every.as_ref().and_then(Length::bar_count);
-        let distance = |i: i64| match count {
-            Some(b) => bar_ticks(at, b * i as f64, &bars),
-            None => step.saturating_mul(i),
+        let tempo = s.project().tempo().clone();
+        let every = self.every.map(|l| l.steps(at, &bars, &tempo)).transpose()?;
+        let distance = |i: i64| match &every {
+            Some(steps) => steps(i),
+            None => span.saturating_mul(i),
         };
         let mut copies = Vec::new();
         let mut drops = Vec::new();
@@ -495,7 +477,7 @@ impl Act for Stretch {
                 continue;
             }
             let ratio = if let Some(l) = &self.length {
-                l.read(c.start, s.bars())? as f64 / c.length as f64
+                l.read(c.start, s.project())? as f64 / c.length as f64
             } else {
                 self.ratio.unwrap_or_default()
             };

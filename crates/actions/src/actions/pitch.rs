@@ -288,7 +288,7 @@ impl Act for Move {
         let r = recording(s.project(), c, &self.region)?;
         let (a, b) = span(s.project(), c, r, q.notes[0]);
         let start = match (self.by, self.at) {
-            (Some(l), None) => a + super::regions::distance(&l, a, s.bars())?,
+            (Some(l), None) => a + l.read_signed(a, s.project())?,
             (None, Some(at)) if q.notes.len() == 1 => at.read(s.bars())?,
             (None, None) if self.length.is_some() => a,
             _ => {
@@ -305,7 +305,7 @@ impl Act for Move {
         let frame = |t| c.frame_of_tick(r, t as f64).round() as i64;
         let left = frame(start) - frame(a);
         let right = if let Some(l) = self.length {
-            let end = start + l.read(start, s.bars())?;
+            let end = start + l.read(start, s.project())?;
             if end > c.end() {
                 return Err(Problem::new("End the note inside the region."));
             }

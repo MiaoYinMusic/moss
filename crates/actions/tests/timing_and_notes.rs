@@ -166,6 +166,29 @@ fn align_interpolates_to_fixed_edges() {
     assert_eq!(events[2][0], "1.3.2.35.3125");
 }
 #[test]
+fn milliseconds_are_a_tolerance_and_a_spacing_at_the_tempo_of_their_place() {
+    let (mut d, mut r) = keys();
+    // 60 ticks are 31 ms in the first bar and 63 ms after it.
+    let a = perform(&mut d, &mut r, json!([
+        {"do":"set_tempo","at":"2","bpm":60},
+        {"do":"add_region","track":"Keys","at":"1","length":"2 bars","notes":[["1.2","1/8",60,80],["2.2","1/8",60,80]]},
+        {"do":"add_region","track":"Keys","at":"1","length":"2 bars","notes":[["1.2.1.61","1/8",60,80],["2.2.1.61","1/8",60,80]]},
+        {"do":"align","regions":"r3","to":"r2","within":"40 ms","strength":0},
+        {"do":"align","regions":"r3","to":"r2","within":"70 ms","strength":0},
+        {"do":"add_region","track":"Keys","at":"3","length":"1/16","drums":{"kick":"xxx"},"step":"62.5 ms"},
+        {"do":"copy_regions","regions":"r4","every":"500 ms","times":2}
+    ]))
+    .unwrap();
+    assert_eq!(
+        [&a[3], &a[4]].map(|a| a["with_counterpart"].clone()),
+        [1, 2]
+    );
+    let events = d.read_region(&r, "r4", 0).unwrap()["events"].clone();
+    let at: Vec<_> = events.as_array().unwrap().iter().map(|e| &e[0]).collect();
+    assert_eq!(at, ["3", "3.1.1.61", "3.1.1.121"]);
+    assert_eq!(a[6]["at"], json!(["3.1.3", "3.2"]));
+}
+#[test]
 fn conflicting_alias_edges_require_independent_notes() {
     for (trim, action) in [
         (
@@ -1506,6 +1529,10 @@ fn moving_pitch_notes_also_reports_locked_markers() {
         .map(|c| r.project().flex(c.source))
         .collect();
     assert_eq!(maps[0], maps[1]);
+    let quantize = json!({"do":"quantize","regions":"r1","grid":"1/4"});
+    let a = perform(&mut d, &mut r, json!([quantize, quantize])).unwrap();
+    assert_eq!(a[0]["switched_to_slicing"], json!(["t1", "t3"]));
+    assert!(a[1]["switched_to_slicing"].is_null());
 }
 
 #[test]

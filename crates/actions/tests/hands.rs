@@ -232,6 +232,65 @@ fn nudge_keeps_chords_and_aliases_together() {
     );
 }
 #[test]
+fn milliseconds_move_notes_regions_and_hits_across_a_tempo_change() {
+    let (mut d, mut r) = audio();
+    // A beat takes 500 ms in the first bar and 1000 ms after it.
+    perform(&mut d, &mut r, json!([
+        {"do":"set_tempo","at":"2","bpm":60},
+        {"do":"add_track","kind":"instrument","name":"Keys"},
+        {"do":"add_region","track":"Keys","at":"1.4","length":"4 bars","notes":[["1.4","250 ms",60,80],["2.2","250 ms",64,80]]}
+    ]))
+    .unwrap();
+    let notes = |r: &Rig| {
+        let p = r.project();
+        let c = p.clips().find(|c| !p.notes(c.source).is_empty()).unwrap();
+        let notes = p.notes(c.source);
+        let notes = notes.iter().map(|n| (c.to_timeline(n.start), n.length));
+        (c.start, notes.collect::<Vec<_>>())
+    };
+    let first = [(3 * BEAT, BEAT / 2), (5 * BEAT, BEAT / 4)];
+    assert_eq!(notes(&r), (3 * BEAT, first.to_vec()));
+    // Half a second on each side of the change. The notes keep their distance.
+    for (by, moved) in [("1000 ms", BEAT * 3 / 2), ("-1000 ms", 0)] {
+        let edit = json!({"do":"change_notes","regions":{"track":"Keys"},"by":by});
+        perform(&mut d, &mut r, json!([edit])).unwrap();
+        let moved = first.map(|(at, length)| (at + moved, length));
+        assert_eq!(notes(&r), (3 * BEAT, moved.to_vec()), "{by}");
+    }
+    for (by, start) in [
+        ("1000 ms", BEAT * 9 / 2),
+        ("-750 ms", BEAT * 7 / 2),
+        ("-250 ms", 3 * BEAT),
+    ] {
+        let edit = json!({"do":"move_regions","regions":{"track":"Keys"},"by":by});
+        perform(&mut d, &mut r, json!([edit])).unwrap();
+        assert_eq!(notes(&r).0, start, "{by}");
+    }
+    // The last hit is heard shortly after the change, and then before it.
+    let q = json!({"kind":"flex","region":"r1"});
+    let frame = d.read(&r, &Pointing::default(), q).unwrap()["hits"][3]["frame"].clone();
+    let heard = |r: &Rig| {
+        let p = r.project();
+        let c = p.clips().find(|c| p.recording(c.source).is_some()).unwrap();
+        let frame = p.flex(c.source).heard_at(frame.as_f64().unwrap());
+        let tick = c.tick_of_frame(p.recording(c.source).unwrap(), frame);
+        p.tempo().frames_at(tick) / 48.
+    };
+    let before = heard(&r);
+    let edit = json!({"do":"flex_marker","region":"r1","hit":4,"by":"-100 ms"});
+    perform(&mut d, &mut r, json!([edit])).unwrap();
+    assert!(before > 2000. && heard(&r) < 2000., "{before}");
+    assert!((before - heard(&r) - 100.).abs() < 0.1, "{}", heard(&r));
+    for edit in [
+        json!({"do":"quantize","regions":"r1","grid":"30 ms"}),
+        json!({"do":"swing","regions":"r1","grid":"30 ms","amount":60}),
+        json!({"do":"apply_groove","regions":"r1","from":"r2","grid":"30 ms"}),
+    ] {
+        refused(&mut d, &mut r, edit, &["30 ms", "no grid", "1/16"]);
+    }
+}
+
+#[test]
 fn stretch_midi_detaches_and_scales_controllers() {
     let (mut d, mut r) = keys();
     perform(&mut d,&mut r,json!([

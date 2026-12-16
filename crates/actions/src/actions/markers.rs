@@ -25,8 +25,8 @@ pub(crate) fn hits(p: &Project, c: &Clip, frames: impl Iterator<Item = i64>) -> 
 }
 
 /// Move one hit of a recording, such as a late snare, while the hits next to it stay.
-/// This places or moves its Flex marker. Choose hit or source frame from read flex.
-/// Only the first pass is editable.
+/// This places or moves its Flex marker, also on its Quantize Locked microphones.
+/// Choose hit or source frame from read flex, in the first pass of a loop.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Marker {
@@ -36,7 +36,7 @@ struct Marker {
     frame: Option<i64>,
     /// Song position. Omit to and by to pin the hit where it is.
     to: Option<Position>,
-    /// Move it by a signed length instead, such as "-60 ticks".
+    /// Move it by a signed length instead, such as "-30 ms" or "1/64".
     by: Option<Length>,
     /// Delete its marker.
     #[serde(default)]
@@ -92,7 +92,7 @@ impl Marker {
         let from = position(now, p.bars());
         let to = match (&self.to, &self.by) {
             (Some(to), None) => Some(to.read(p.bars())?),
-            (None, Some(by)) => Some(now + super::regions::distance(by, now, p.bars())?),
+            (None, Some(by)) => Some(now + by.read_signed(now, p)?),
             (None, None) => None,
             _ => return Err(Problem::new("Choose to or by.")),
         };

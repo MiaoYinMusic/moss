@@ -255,7 +255,7 @@ fn a_recording_goes_to_the_hits_of_another_one() {
         onsets.iter().map(|onset| onset.at).collect()
     };
     let hits: Vec<_> = late.iter().map(|hit| (*hit, 1.0)).collect();
-    let anchors = Anchors::toward(&at(bass, &hits), &at(kick, &kicks), BEAT as f64 / 8.0);
+    let anchors = Anchors::toward(&at(bass, &hits), &at(kick, &kicks), |_| BEAT as f64 / 8.0);
     assert_eq!(anchors.pairs().len(), 3);
     let regions = [Retiming {
         clip: bass,

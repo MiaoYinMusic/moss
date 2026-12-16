@@ -1,7 +1,7 @@
 //! Positions, lengths and pitches as agents write and read them: in the words of the
 //! control bar and the piano roll, never in ticks.
 
-use moss_model::{Bars, MAX_TIME, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks};
+use moss_model::{Bars, MAX_TIME, Project, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, TempoMap, Ticks};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -16,7 +16,7 @@ const SIXTEENTH: Ticks = TICKS_PER_WHOLE / 16;
 pub struct Position(pub String);
 
 /// "2 bars", "3 beats", a note value such as "1/16", "1/8T" (triplet) or "1/4." (dotted),
-/// or "120 ticks" (960 to a quarter note).
+/// "120 ticks" (960 to a quarter note), or "30 ms" at the tempo there.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct Length(pub String);
@@ -74,7 +74,7 @@ impl Position {
 
 /// The distance between two bar lines, keeping the offset into the
 /// starting bar. The fractional part belongs to the bar reached last.
-pub(crate) fn bar_ticks(at: Ticks, count: f64, bars: &Bars) -> Ticks {
+fn bar_ticks(at: Ticks, count: f64, bars: &Bars) -> Ticks {
     let first = bars.at(at);
     // Bound the index before multiplying by a bar length in Bars::get.
     // Going backwards, half a bar from a bar line uses the preceding bar.
@@ -88,34 +88,56 @@ pub(crate) fn bar_ticks(at: Ticks, count: f64, bars: &Bars) -> Ticks {
 }
 
 impl Length {
-    pub(crate) fn bar_count(&self) -> Option<f64> {
-        let text = self.0.trim().trim_end_matches('s').strip_suffix("bar")?;
-        text.trim().parse().ok()
+    /// How far it leads from `at`. Bars, beats and time are not equally long everywhere.
+    pub fn read(&self, at: Ticks, project: &Project) -> Result<Ticks, Problem> {
+        Ok(self.steps(at, project.bars(), project.tempo())?(1))
     }
 
-    /// `at` is where it begins, because bars and beats can be of several lengths.
-    pub fn read(&self, at: Ticks, bars: &Bars) -> Result<Ticks, Problem> {
+    /// As [`read`](Self::read), or back from there with a minus, such as "-30 ms".
+    pub(crate) fn read_signed(&self, at: Ticks, project: &Project) -> Result<Ticks, Problem> {
+        match self.0.trim().strip_prefix('-') {
+            Some(rest) => {
+                let steps = Length(rest.into());
+                Ok(steps.steps(at, project.bars(), project.tempo())?(-1))
+            }
+            None => self.read(at, project),
+        }
+    }
+
+    /// Whether it is given in milliseconds, which makes no grid.
+    pub(crate) fn is_time(&self) -> bool {
+        self.0.trim().ends_with("ms")
+    }
+
+    /// How far this many of them in a row lead from `at`, also back. Time and parts of
+    /// bars are rounded only once.
+    pub(crate) fn steps<'a>(
+        &self,
+        at: Ticks,
+        bars: &'a Bars,
+        tempo: &'a TempoMap,
+    ) -> Result<impl Fn(i64) -> Ticks + use<'a>, Problem> {
+        enum Unit {
+            Bars(f64),
+            Milliseconds(f64),
+            Ticks(Ticks),
+        }
         let wrong = || {
             Problem::new(format!(
-                "“{}” is no length. Write “2 bars”, “3 beats”, “1/16”, “1/8T”, “1/4.” or “120 ticks”",
+                "“{}” is no length. Write “2 bars”, “3 beats”, “1/16”, “1/8T”, “1/4.”, “120 ticks” or “30 ms”",
                 self.0
             ))
         };
         let text = self.0.trim();
         let digits = text.trim_start_matches(|c: char| c.is_ascii_digit() || ".,/".contains(c));
         let (number, unit) = text.split_at(text.len() - digits.len());
-        let bar = bars.at(at);
-        let one = match unit.trim().trim_end_matches('s') {
-            "bar" => {
-                let count = self.bar_count().ok_or_else(wrong)?;
-                let ticks = bar_ticks(at, count, bars);
-                return (1..=MAX_TIME)
-                    .contains(&ticks)
-                    .then_some(ticks)
-                    .ok_or_else(wrong);
-            }
-            "beat" => bar.signature.beat_length(),
-            "tick" => TICKS_PER_SHOWN_TICK,
+        let count = || number.parse::<f64>().map_err(|_| wrong());
+        let ticks = |count: f64, one: Ticks| Unit::Ticks((count * one as f64).round() as Ticks);
+        let length = match unit.trim() {
+            "ms" => Unit::Milliseconds(count()?),
+            "bar" | "bars" => Unit::Bars(count()?),
+            "beat" | "beats" => ticks(count()?, bars.at(at).signature.beat_length()),
+            "tick" | "ticks" => ticks(count()?, TICKS_PER_SHOWN_TICK),
             "" | "T" | "t" if number.contains('/') => {
                 let value = number.trim_end_matches('.');
                 let (over, under) = value.split_once('/').ok_or_else(wrong)?;
@@ -125,22 +147,26 @@ impl Length {
                     return Err(wrong());
                 }
                 let length = over * TICKS_PER_WHOLE / under;
-                return Ok(match (unit.trim(), number.ends_with('.')) {
+                Unit::Ticks(match (unit.trim(), number.ends_with('.')) {
                     ("", false) => length,
                     ("", true) => length * 3 / 2,
                     (_, false) => length * 2 / 3,
                     _ => return Err(wrong()),
-                });
+                })
             }
             _ => return Err(wrong()),
         };
-        let number: f64 = number.parse().map_err(|_| wrong())?;
-        let length = (number * one as f64).round() as Ticks;
-        if (1..=MAX_TIME).contains(&length) {
-            Ok(length)
-        } else {
-            Err(wrong())
-        }
+        let steps = move |n: i64| match length {
+            Unit::Bars(count) => bar_ticks(at, count * n as f64, bars),
+            Unit::Milliseconds(ms) => {
+                tempo.ticks_for_seconds(at, ms * n as f64 / 1000.).round() as Ticks
+            }
+            Unit::Ticks(ticks) => ticks.saturating_mul(n),
+        };
+        (1..=MAX_TIME)
+            .contains(&steps(1))
+            .then_some(steps)
+            .ok_or_else(wrong)
     }
 }
 
@@ -320,14 +346,25 @@ pub fn check(value: f64, low: f64, high: f64, name: &str) -> Result<f64, Problem
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moss_model::{TICKS_PER_QUARTER, TimeSignature};
+    use moss_model::{Bpm, Clock, Editor, Person, PersonId, TICKS_PER_QUARTER, TimeSignature};
 
     fn at(text: &str, bars: &Bars) -> Option<Ticks> {
         Position(text.into()).read(bars).ok()
     }
 
-    fn long(text: &str, bars: &Bars) -> Option<Ticks> {
-        Length(text.into()).read(0, bars).ok()
+    fn long(text: &str) -> Option<Ticks> {
+        Length(text.into()).read(0, &Project::default()).ok()
+    }
+
+    fn song(change: impl FnOnce(&mut Editor)) -> Project {
+        let person = Person {
+            id: PersonId::from_raw(1),
+            name: "Anna".into(),
+            colour: None,
+        };
+        let mut editor = Editor::with_session(person, 1, Clock::fixed(1000));
+        change(&mut editor);
+        editor.project().clone()
     }
 
     #[test]
@@ -358,16 +395,23 @@ mod tests {
 
     #[test]
     fn every_tick_survives_writing_and_reading() {
-        let mut bars = Bars::default();
-        bars.set(TICKS_PER_WHOLE, TimeSignature::new(6, 8));
-        // This signature cuts a bar short.
-        bars.set(2 * TICKS_PER_WHOLE, TimeSignature::new(7, 32));
-        bars.set(3 * TICKS_PER_WHOLE + 1, TimeSignature::new(3, 4));
+        let p = song(|e| {
+            for (tick, beats, unit) in [
+                (TICKS_PER_WHOLE, 6, 8),
+                // This signature cuts a bar short.
+                (2 * TICKS_PER_WHOLE, 7, 32),
+                (3 * TICKS_PER_WHOLE + 1, 3, 4),
+            ] {
+                e.set_signature(tick, TimeSignature::new(beats, unit))
+                    .unwrap();
+            }
+        });
+        let bars = p.bars();
         for tick in 0..4 * TICKS_PER_WHOLE {
-            let text = position(tick, &bars);
-            assert_eq!(at(&text, &bars), Some(tick), "{text}");
-            let text = length(tick + 1, tick / 2, &bars);
-            let read = Length(text.clone()).read(tick / 2, &bars).ok();
+            let text = position(tick, bars);
+            assert_eq!(at(&text, bars), Some(tick), "{text}");
+            let text = length(tick + 1, tick / 2, bars);
+            let read = Length(text.clone()).read(tick / 2, &p).ok();
             assert_eq!(read, Some(tick + 1), "{text} at {}", tick / 2);
         }
         for (text, tick) in [
@@ -375,12 +419,12 @@ mod tests {
             ("1.1.1.1.5", 8),
             ("1.4.4.240.9375", TICKS_PER_WHOLE - 1),
         ] {
-            assert_eq!(position(tick, &bars), text);
+            assert_eq!(position(tick, bars), text);
         }
         // Rounded like the ticks of a length, up to the next tick.
-        assert_eq!(at("1.1.1.1.97", &bars), Some(TICKS_PER_SHOWN_TICK));
+        assert_eq!(at("1.1.1.1.97", bars), Some(TICKS_PER_SHOWN_TICK));
         for wrong in ["1.1.1.1+15/16", "1.1.1.1.5e1", "1.1.1.1.-5"] {
-            assert_eq!(at(wrong, &bars), None, "{wrong}");
+            assert_eq!(at(wrong, bars), None, "{wrong}");
         }
     }
 
@@ -395,14 +439,59 @@ mod tests {
             ("1/4.", TICKS_PER_QUARTER * 3 / 2),
             ("7 ticks", 7 * TICKS_PER_SHOWN_TICK),
         ] {
-            assert_eq!(long(text, &bars), Some(ticks), "{text}");
+            assert_eq!(long(text), Some(ticks), "{text}");
             assert_eq!(length(ticks, 0, &bars), text);
         }
-        assert_eq!(long("1.5 beats", &bars), Some(TICKS_PER_QUARTER * 3 / 2));
-        assert_eq!(long("3/16", &bars), Some(3 * SIXTEENTH));
-        for wrong in ["", "4", "1/0", "0 bars", "-1 bar", "1/8.T", "a bar", "1//2"] {
-            assert_eq!(long(wrong, &bars), None, "{wrong}");
+        assert_eq!(long("1.5 beats"), Some(TICKS_PER_QUARTER * 3 / 2));
+        assert_eq!(long("3/16"), Some(3 * SIXTEENTH));
+        for wrong in [
+            "",
+            "4",
+            "1/0",
+            "0 bars",
+            "-1 bar",
+            "1/8.T",
+            "a bar",
+            "1//2",
+            "ms",
+            "0 ms",
+            "-30 ms",
+            "30 m",
+            "1/8 ms",
+            "99999999999 ms",
+        ] {
+            assert_eq!(long(wrong), None, "{wrong}");
         }
+    }
+
+    #[test]
+    fn milliseconds_follow_the_tempo_from_where_they_begin() {
+        const BAR: Ticks = TICKS_PER_WHOLE;
+        // A beat takes 500 ms in the first bar and 1000 ms after it.
+        let p = song(|e| {
+            let bpm = |n| Bpm::new(n).unwrap();
+            e.write_tempo(&[(0, bpm(120.), None), (BAR, bpm(60.), None)])
+                .unwrap();
+        });
+        let beat = TICKS_PER_QUARTER;
+        for (text, at, ticks) in [
+            ("500 ms", 0, beat),
+            ("500ms", BAR, beat / 2),
+            // Half of it lies on each side of the change.
+            ("1000 ms", BAR - beat, beat + beat / 2),
+            ("-500 ms", BAR - beat, -beat),
+            ("-1000 ms", BAR + beat / 2, -beat / 2 - beat),
+            ("-1 beat", BAR, -beat),
+            ("62.5 ms", 0, beat / 8),
+        ] {
+            let read = Length(text.into()).read_signed(at, &p);
+            assert_eq!(read.ok(), Some(ticks), "{text} at {at}");
+        }
+        // A seventh of a beat is no whole tick, but seven of them are a beat.
+        let seventh = Length("71.4285714286 ms".into());
+        let steps = seventh.steps(0, p.bars(), p.tempo()).unwrap();
+        assert_ne!(steps(1) * 7, beat);
+        assert_eq!((steps(7), steps(28), steps(-7)), (beat, BAR, -beat));
     }
 
     #[test]

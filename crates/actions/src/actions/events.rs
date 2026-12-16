@@ -192,19 +192,21 @@ pub(super) fn no_match(s: &Stage) -> Problem {
     if s.left_out.is_empty() {
         return Problem::new("no notes match. Widen the range");
     }
-    let reasons = s
-        .left_out
+    let mut reasons: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for row in &s.left_out {
+        let id = row["region"].as_str().unwrap_or_default();
+        let reason = row["reason"].as_str().unwrap_or_default();
+        let owner = row["owner"]
+            .as_str()
+            .map_or(String::new(), |who| format!("locked by {who}. "));
+        let reason = format!("{owner}{}", reason.trim_end_matches('.'));
+        reasons.entry(reason).or_default().push(id);
+    }
+    let reasons: Vec<_> = reasons
         .iter()
-        .map(|row| {
-            let id = row["region"].as_str().unwrap_or_default();
-            let reason = row["reason"].as_str().unwrap_or_default();
-            let owner = row["owner"]
-                .as_str()
-                .map_or(String::new(), |who| format!("locked by {who}. "));
-            format!("{id}: {owner}{reason}")
-        })
-        .collect::<Vec<_>>();
-    Problem::new(reasons.join(". "))
+        .map(|(reason, ids)| format!("{}: {reason}.", ids.join(", ")))
+        .collect();
+    Problem::new(reasons.join(" "))
 }
 
 /// Compare only notes that both windows show. An unfiltered legato can
@@ -470,7 +472,6 @@ struct Change {
 }
 impl Act for Change {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let bars = s.bars().clone();
         let velocities = [
             self.velocity.is_some(),
             self.scale_velocity.is_some(),
@@ -498,7 +499,7 @@ impl Act for Change {
             ));
         }
         let pitch = self.pitch.map(|p| p.read()).transpose()?;
-        let start = self.start.map(|p| p.read(&bars)).transpose()?;
+        let start = self.start.map(|p| p.read(s.bars())).transpose()?;
         if let Some(v) = self.velocity {
             check(v.into(), VELOCITY.0.into(), VELOCITY.1.into(), "velocity")?;
         }
@@ -515,8 +516,8 @@ impl Act for Change {
             Edit::Change("Change Notes", Edges::Independent),
             |s, c, notes| {
                 if let Some(length) = &self.by {
-                    let by =
-                        super::regions::distance(length, c.to_timeline(notes[0].start), &bars)?;
+                    let first = c.to_timeline(notes[0].start);
+                    let by = length.read_signed(first, s.project())?;
                     if !s.editor.can_move_notes(c, notes, by) {
                         return Err(Problem::new(
                             "Move by less or extend the region. Check linked regions with read region.",
@@ -539,7 +540,7 @@ impl Act for Change {
                         n.start = c.to_source(at);
                     }
                     if let Some(l) = &self.length {
-                        n.length = l.read(c.to_timeline(n.start), &bars)?;
+                        n.length = l.read(c.to_timeline(n.start), s.project())?;
                     }
                     if let Some(v) = self.velocity {
                         n.velocity = v;

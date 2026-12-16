@@ -362,7 +362,7 @@ impl Act for AddSection {
             .song_sections()
             .last()
             .map_or(0, |p| p.start + p.length);
-        let length = self.length.read(start, s.bars())?;
+        let length = self.length.read(start, s.project())?;
         let id = s.editor.add_song_section(&self.name, length)?;
         Ok(json!({"section":s.made(Thing::Section(id),self.r#as.as_deref())?}))
     }
@@ -388,7 +388,7 @@ impl Act for Section {
                 .iter()
                 .find(|p| p.id == id)
                 .map_or(0, |p| p.start);
-            let length = l.read(start, s.bars())?;
+            let length = l.read(start, s.project())?;
             s.editor.resize_song_section(id, length)?;
         }
         Ok(json!({"section":s.name_of(Thing::Section(id))}))

@@ -1,4 +1,4 @@
-//! Set MOSS_SEEDS to the last seed (default 5), MOSS_TRACE to print requests.
+//! Set MOSS_SEEDS to the last seed (default 5), MOSS_TRACE to print requests and refusals.
 //! Run with --nocapture for counts. Replays don't inflate them.
 #[path = "../../session/tests/support.rs"]
 mod support;
@@ -66,10 +66,10 @@ fn tick(v: &Value, bars: &Bars) -> Ticks {
     Position(string(v).into()).read(bars).unwrap()
 }
 
-fn span(at: &Value, length: &Value, start: Ticks, duration: Ticks, bars: &Bars) {
-    let t = tick(at, bars);
+fn span(at: &Value, length: &Value, start: Ticks, duration: Ticks, p: &Project) {
+    let t = tick(at, p.bars());
     assert_eq!(t, start, "{at}");
-    let n = Length(string(length).into()).read(t, bars).unwrap();
+    let n = Length(string(length).into()).read(t, p).unwrap();
     assert_eq!(n, duration, "{at} for {length}, raw {start} + {duration}");
 }
 
@@ -144,7 +144,7 @@ fn region(d: &mut Desk, s: &Session, c: &moss_model::Clip, id: &Value) -> Value 
     assert_eq!(r["id"], *id);
     assert_eq!(r["name"], c.name);
     assert!(c.start >= 0 && c.length > 0 && c.repeats_until >= c.end());
-    span(&r["at"], &r["length"], c.start, c.length, bars);
+    span(&r["at"], &r["length"], c.start, c.length, p);
     assert_eq!(tick(&details["end"], bars), c.end());
     assert_eq!(r["loops_until"].is_string(), c.repeats_until > c.end());
     if c.repeats_until > c.end() {
@@ -184,7 +184,7 @@ fn region(d: &mut Desk, s: &Session, c: &moss_model::Clip, id: &Value) -> Value 
                 if note.to > left.frame as u64 && note.from < right.frame as u64 {
                     let row = rows.next().unwrap();
                     let (a, b) = (edge(note.from), edge(note.to));
-                    span(&row["at"], &row["length"], a.min(b), (a - b).abs(), bars);
+                    span(&row["at"], &row["length"], a.min(b), (a - b).abs(), p);
                 }
             }
             assert_eq!(rows.next(), None);
@@ -198,7 +198,7 @@ fn region(d: &mut Desk, s: &Session, c: &moss_model::Clip, id: &Value) -> Value 
         assert!((1..=127).contains(&note.velocity) && note.key <= 127 && note.length > 0);
         if visible.contains(&note.start) {
             let e = events.next().unwrap();
-            span(&e[0], &e[1], c.to_timeline(note.start), note.length, bars);
+            span(&e[0], &e[1], c.to_timeline(note.start), note.length, p);
             assert_eq!(Pitch::Name(string(&e[2]).into()).read().unwrap(), note.key);
             assert_eq!(e[3], note.velocity);
         }
@@ -273,7 +273,7 @@ fn inspect(d: &mut Desk, s: &Session) -> Value {
     for (row, a) in list(&view["sections"]).iter().zip(p.song_sections()) {
         assert_eq!(end, a.start);
         assert!(a.length > 0);
-        span(&row["at"], &row["length"], a.start, a.length, bars);
+        span(&row["at"], &row["length"], a.start, a.length, p);
         assert_eq!(row["name"], a.name);
         end += a.length;
     }
@@ -287,7 +287,51 @@ fn inspect(d: &mut Desk, s: &Session) -> Value {
     {
         *row = inspect_strip(d, s, t, &row["id"]);
     }
+    inspect_summaries(d, s, &view);
     view
+}
+
+// What one answer says about many things is the same as reading each of them.
+fn inspect_summaries(d: &mut Desk, s: &Session, view: &Value) {
+    let found = read(d, s, &json!({"kind":"check"}), 0);
+    assert!(list(&found["remarks"]).iter().all(Value::is_string));
+    let all = read(d, s, &json!({"kind":"region","regions":"all"}), 0);
+    assert!(all["more"] != 0 || list(&all["items"]).len() == regions(view).count());
+    for row in list(&all["items"]) {
+        let single = regions(view).find(|r| r["id"] == row["id"]).unwrap();
+        let same = |single: &Value, row: &Value, defaults: &Value| {
+            let given = row.as_object().unwrap();
+            for (key, value) in given {
+                // Only the first few aliases are listed in a summary, and pages differ.
+                if !["details", "shares_notes_with", "more_aliases", "more"].contains(&&**key) {
+                    assert_eq!(&single[key], value, "{key} of {}", row["id"]);
+                }
+            }
+            for (key, value) in defaults.as_object().unwrap() {
+                // A recording has no notes or controllers to speak of.
+                let is_left_out = !given.contains_key(key) && !single[key].is_null();
+                if is_left_out && !["details", "more"].contains(&&**key) {
+                    assert_eq!(&single[key], value, "{key} of {}", row["id"]);
+                }
+            }
+        };
+        same(single, row, &all["defaults"]);
+        same(
+            &single["details"],
+            &row["details"],
+            &all["defaults"]["details"],
+        );
+    }
+    for t in tracks(view).iter().filter(|t| slots(t).next().is_some()) {
+        let turned = read(d, s, &json!({"kind":"knobs","track":t["id"]}), 0);
+        for row in list(&turned["items"]) {
+            let slot = slots(t).find(|s| s["id"] == row["slot"]).unwrap();
+            let knobs = row["knobs"].as_object().into_iter().flatten();
+            for (name, text) in knobs {
+                assert_eq!(&by(&slot["knobs"], "name", &json!(name))["text"], text);
+            }
+        }
+    }
 }
 
 fn inspect_strip(d: &mut Desk, s: &Session, t: &moss_model::Track, id: &Value) -> Value {
@@ -349,7 +393,7 @@ fn inspect_strip(d: &mut Desk, s: &Session, t: &moss_model::Track, id: &Value) -
     strip
 }
 
-// The editor deliberately keeps unused MIDI sources and take membership for
+// The editor deliberately keeps unused sources and take membership for
 // aliases and redo (as in requests.rs). Only permit that for source creators.
 fn restored(before: &Project, after: &Project, request: &Request) {
     if before == after {
@@ -370,6 +414,7 @@ fn restored(before: &Project, after: &Project, request: &Request) {
                 | "unpack_takes"
                 | "stretch_midi"
                 | "flex_marker"
+                | "reset_flex"
                 | "flatten_takes"
                 | "comp"
                 | "notes_from_audio"
@@ -657,6 +702,9 @@ impl Player {
                     reason.split_whitespace().count() >= 2 && reason.contains(char::is_alphabetic),
                     "{actions}: {e}"
                 );
+                if std::env::var_os("MOSS_TRACE").is_some() {
+                    eprintln!("refused: {e}");
+                }
                 self.counts.failed += 1;
                 plan(s);
                 self.view = inspect(&mut self.desk, s);
@@ -714,6 +762,16 @@ impl Player {
             assert_eq!(s.history(), history);
             plan(s);
             after = inspect(&mut self.desk, s);
+        }
+        if let Some(step) = step {
+            let changed = read(&mut self.desk, s, &json!({"kind":"history","step":step}), 0);
+            assert!(
+                changed
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .any(|v| !list(v).is_empty())
+            );
         }
         assert_eq!(list(&answer["done"]).len(), request.actions.len());
         for (a, r) in request.actions.iter().zip(list(&answer["done"])) {
@@ -781,8 +839,12 @@ fn order(r: &mut Random) -> Vec<&'static str> {
         vec![
             "add_notes",
             "change_notes",
+            "split_notes",
+            "nudge_notes",
             "transpose",
             "legato",
+            "remove_overlaps",
+            "join_notes",
             "change_speed",
             "delete_notes",
         ],
@@ -793,6 +855,7 @@ fn order(r: &mut Random) -> Vec<&'static str> {
             "move_regions",
             "split_regions",
             "join_regions",
+            "stretch_midi",
         ],
         vec!["add_marker", "set_marker", "delete_marker"],
         vec![
@@ -850,7 +913,8 @@ fn automate(target: Value, lo: Value, hi: Value) -> Value {
     json!({"do":"write_automation","target":target,"from":"1","to":"2","line":[lo,hi]})
 }
 
-fn generate(op: &str, v: &Value, r: &mut Random, bars: &Bars) -> Value {
+fn generate(op: &str, v: &Value, r: &mut Random, p: &Project) -> Value {
+    let bars = p.bars();
     let keys = named(v, "Keys");
     let bass = named(v, "Bass");
     let mic = &named(v, "Mic")["id"];
@@ -861,6 +925,7 @@ fn generate(op: &str, v: &Value, r: &mut Random, bars: &Bars) -> Value {
     let colour = format!("#{:06X}", r.next(1 << 24));
     let name = r.pick(&["η", "Bridge", "🎵", "Take 2"]);
     let grid = r.pick(&["1/16", "1/8T", "1/4.", "1/32T"]);
+    let length = r.pick(&["1/16", "1/8T", "1/4.", "30 ms", "400 ms"]);
     let at = r.pick(&["1.2", "1.1.3.21", "2", "3.2", "4.1.2", "5"]);
     let clips: Vec<_> = regions(v)
         .filter(|c| c["notes"].as_u64().unwrap_or(0) > 0)
@@ -962,7 +1027,7 @@ fn generate(op: &str, v: &Value, r: &mut Random, bars: &Bars) -> Value {
         "split_section" => {
             let t = tick(&section["at"], bars);
             let n = Length(string(&section["length"]).into())
-                .read(t, bars)
+                .read(t, p)
                 .unwrap();
             json!({"do":op,"section":a,"at":words::position(t+n/2,bars)})
         }
@@ -976,6 +1041,7 @@ fn generate(op: &str, v: &Value, r: &mut Random, bars: &Bars) -> Value {
                 json!({"do":"set_strip","track":"x","pan":101}),
                 json!({"do":"add_region","track":"x","at":"0","length":"1/0"}),
                 json!({"do":"change_notes","regions":"all","velocity":0}),
+                json!({"do":"quantize","regions":"all","grid":"30 ms"}),
                 json!({"do":"add_track","kind":"bus","name":"Room","as":"x"})])]);
         }
         "ambiguous" => {
@@ -984,9 +1050,9 @@ fn generate(op: &str, v: &Value, r: &mut Random, bars: &Bars) -> Value {
         "add_region" => phrase(t, at, r),
         _ if clips.is_empty() => phrase(t, "1", r),
         "set_region" => {
-            json!({"do":op,"regions":clip["id"],"name":name,"colour":colour,"gain_db":-4,"fade_in_ms":12,"fade_out_ms":20,"loop_until":r.pick(&["next","off","8"])})
+            json!({"do":op,"regions":clip["id"],"name":name,"colour":colour,"gain_db":-4,"loop_until":r.pick(&["next","off","8"])})
         }
-        _ => region_action(op, v, clip, r, bars, at, grid),
+        _ => region_action(op, v, clip, r, bars, at, [grid, length]),
     };
     json!([action])
 }
@@ -998,7 +1064,7 @@ fn region_action(
     r: &mut Random,
     bars: &Bars,
     at: &str,
-    grid: &str,
+    [grid, length]: [&str; 2],
 ) -> Value {
     let keys = named(v, "Keys");
     let id = &clip["id"];
@@ -1006,11 +1072,28 @@ fn region_action(
     let end = &clip["details"]["end"];
     let between = |a: &Value, b: &Value| words::position((tick(a, bars) + tick(b, bars)) / 2, bars);
     let other = &keys["regions"][0]["id"];
+    let overlap = r.pick(&["layer", "trim", "crossfade"]);
     match op {
         "add_notes" => {
-            json!({"do":op,"region":id,"notes":[[start,grid,r.next(128),1+r.next(127)]]})
+            json!({"do":op,"region":id,"notes":[[start,length,r.next(128),1+r.next(127)]]})
         }
-        "change_notes" => json!({"do":op,"regions":id,"velocity":1+r.next(127),"length":grid}),
+        "change_notes" => json!({"do":op,"regions":id,"velocity":1+r.next(127),"length":length}),
+        "nudge_notes" => {
+            json!({"do":"change_notes","regions":id,"by":r.pick(&["1/64","30 ms","-30 ms","-1 tick"])})
+        }
+        // Aliases and the halves of a split are edited once with their original.
+        "split_notes" => {
+            let regions = [id.clone(), json!({"track":clip["details"]["track"]})];
+            let regions = r.pick(&regions);
+            match r.next(2) {
+                0 => json!({"do":op,"regions":regions,"parts":2+r.next(3)}),
+                _ => json!({"do":op,"regions":regions,"at":[between(start,end),at]}),
+            }
+        }
+        "join_notes" | "remove_overlaps" => {
+            json!({"do":op,"regions":r.pick(&[id.clone(), json!("all")])})
+        }
+        "stretch_midi" => json!({"do":op,"regions":id,"ratio":r.pick(&[0.5,1.25])}),
         "delete_notes" => {
             json!({"do":op,"regions":id,"choose":{"numbers":[1+r.next(list(&clip["events"]).len())]}})
         }
@@ -1025,9 +1108,11 @@ fn region_action(
             json!({"do":op,"region":c["id"],"controller":"pedal","from":c["at"],"to":c["details"]["end"]})
         }
         "move_regions" => {
-            json!({"do":op,"regions":id,"by":r.pick(&["-1 bar","1/8T","1.5 bars","-1 tick"])})
+            json!({"do":op,"regions":id,"overlap":overlap,"by":r.pick(&["-1 bar","1/8T","1.5 bars","-1 tick","-30 ms","400 ms"])})
         }
-        "copy_regions" => json!({"do":op,"regions":id,"alias":true,"times":2,"to":at,"every":grid}),
+        "copy_regions" => {
+            json!({"do":op,"regions":id,"alias":true,"times":2,"to":at,"every":length,"overlap":overlap})
+        }
         "make_independent" | "delete_regions" => json!({"do":op,"regions":id}),
         "duplicate_part" => {
             json!({"do":op,"tracks":[clip["details"]["track"]],"from":start,"to":end,"at":at})
@@ -1041,7 +1126,7 @@ fn region_action(
         "swing" => {
             json!({"do":op,"regions":{"from":"1","to":"5"},"grid":grid,"amount":30+r.next(41)})
         }
-        "align" => json!({"do":op,"regions":id,"to":other,"within":grid}),
+        "align" => json!({"do":op,"regions":id,"to":other,"within":length}),
         "apply_groove" => json!({"do":op,"regions":"all","from":{"track":keys["id"]},"grid":grid}),
         "humanize" => {
             json!({"do":op,"regions":"all","timing_ms":r.next(50),"velocity":r.next(60),"seed":r.0})
@@ -1082,7 +1167,7 @@ fn round(seed: u64) -> Counts {
         .unwrap();
     p.view = inspect(&mut p.desk, &s);
     for op in order(&mut r) {
-        let actions = generate(op, &p.view, &mut r, s.project().bars());
+        let actions = generate(op, &p.view, &mut r, s.project());
         let failed = p.counts.failed;
         p.send(&mut s, actions);
         if matches!(op, "wrong" | "ambiguous") {
@@ -1094,7 +1179,7 @@ fn round(seed: u64) -> Counts {
         &mut s,
         json!([{"do":"solo_tracks","tracks":[mic],"on":true}]),
     );
-    let rename = generate("rename", &p.view, &mut r, s.project().bars());
+    let rename = generate("rename", &p.view, &mut r, s.project());
     p.send(&mut s, rename);
     p.counts
 }
@@ -1107,7 +1192,7 @@ fn random_requests() {
     for seed in 1..=n {
         counts.add(round(seed));
     }
-    for seed in 1..=n.min(4) {
+    for seed in 1..=n {
         counts.add(recordings(seed));
     }
     println!("{} requests, {} refused", counts.requests, counts.failed);
@@ -1219,6 +1304,12 @@ fn partners() {
             "humanize",
             "swing",
             "delete_notes",
+            "nudge_notes",
+            "split_notes",
+            "join_notes",
+            "remove_overlaps",
+            "split_regions",
+            "stretch_midi",
             "pan",
             "wrong",
         ];
@@ -1227,7 +1318,7 @@ fn partners() {
             let i = if j < 2 { j } else { r.next(2) };
             if j < 20 {
                 let op = *r.pick(&ops);
-                let actions = generate(op, &p[i].view, &mut r, s[i].project().bars());
+                let actions = generate(op, &p[i].view, &mut r, s[i].project());
                 made[i].extend(p[i].send(&mut s[i], actions));
             } else if !made[i].is_empty() {
                 // Both take back what the other may be working on.
@@ -1296,7 +1387,7 @@ fn rounding_across_a_signature_preserves_the_note_duration() {
         &row[1],
         c.to_timeline(n.start),
         n.length,
-        s.project().bars(),
+        s.project(),
     );
 }
 
@@ -1383,7 +1474,9 @@ fn recordings(seed: u64) -> Counts {
         &mut s,
         json!([
             {"do":"add_track","kind":"instrument","instrument":"Sampler","name":"Sampler"},
-            {"do":"set_strip","track":track,"flex":"pitch"}
+            {"do":"set_strip","track":track,"flex":"pitch"},
+            {"do":"duplicate_track","track":track,"content":true,"name":"Far"},
+            {"do":"add_group","name":"Mics","tracks":[track,"Far"],"settings":{"quantize_locked":true}}
         ]),
     )
     .unwrap();
@@ -1406,7 +1499,11 @@ fn recordings(seed: u64) -> Counts {
         json!({"do":"edit_change","kind":"tempo","at":"8","to":r.pick(&["7","9"])}),
         json!({"do":"edit_take","region":take,"take":1+r.next(2),"name":"Guide"}),
         json!({"do":"flex_marker","region":region,"frame":24000+r.next(1000)}),
-        json!({"do":"flex_marker","region":region,"hit":1+r.next(3),"by":r.pick(&["-60 ticks","1/64"])}),
+        json!({"do":"flex_marker","region":region,"hit":1+r.next(3),"by":r.pick(&["-60 ticks","1/64","-30 ms"])}),
+        json!({"do":"quantize","regions":region,"grid":"1/8","strength":r.next(101)}),
+        json!({"do":"swing","regions":"all","grid":"1/8","amount":55+r.next(10)}),
+        // The lock has switched both to Slicing.
+        json!({"do":"set_strip","track":track,"flex":"pitch"}),
         json!({"do":"set_signature","at":"9","signature":"3/4"}),
         json!({"do":"edit_change","kind":"signature","at":"9","to":r.pick(&["7","12"])}),
         json!({"do":"move_regions","regions":keys,"by":"1 bar","overlap":"trim"}),
@@ -1415,6 +1512,7 @@ fn recordings(seed: u64) -> Counts {
         json!({"do":"unpack_takes","regions":{"track":track,"from":"5"},"new_tracks":r.next(2)==0}),
     ] {
         p.send(&mut s, json!([action]));
+        in_phase(&s);
     }
     let sampler = named(&p.view, "Sampler")["plug_ins"][0]["id"].clone();
     p.send(
@@ -1431,7 +1529,7 @@ fn recordings(seed: u64) -> Counts {
             "transpose":r.next(49) as i32-24,"fine_tune":r.next(201) as i32-100}),
         json!({"do":"correct_pitch","region":region,"scale":"A minor","strength":r.next(101)}),
         json!({"do":"set_pitch","region":region,"numbers":[1],"shift_cents":r.next(100),"gain_db":-1}),
-        json!({"do":"move_pitch_notes","region":region,"numbers":[1],"by":"12 ticks"}),
+        json!({"do":"move_pitch_notes","region":region,"numbers":[1],"by":r.pick(&["1 tick","-1 tick"])}),
     ];
     r.shuffle(&mut edits);
     edits.extend([
@@ -1447,8 +1545,20 @@ fn recordings(seed: u64) -> Counts {
     ]);
     for a in edits {
         p.send(&mut s, json!([a]));
+        in_phase(&s);
     }
     p.counts
+}
+
+// Whatever moved the hits of one microphone has moved those of the other.
+fn in_phase(s: &Session) {
+    let p = s.project();
+    for c in p.clips() {
+        for other in s.editor().quantize_partners(c.id).unwrap_or_default() {
+            let other = p.clip(other).unwrap();
+            assert_eq!(p.flex(c.source), p.flex(other.source));
+        }
+    }
 }
 
 #[test]

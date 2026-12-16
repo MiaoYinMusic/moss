@@ -246,10 +246,10 @@ fn middle(values: impl Iterator<Item = f64>) -> f64 {
 pub struct Anchors(Vec<(f64, f64)>);
 
 impl Anchors {
-    /// Takes onsets to those of a reference that are not further away than `within`.
-    /// Each goes to the one nearest to it, and of two that want the same one, only
-    /// the nearer goes there.
-    pub fn toward(onsets: &[f64], reference: &[f64], within: f64) -> Self {
+    /// Takes onsets to those of a reference that are not further away than `within` gives
+    /// for their place. Each goes to the one nearest to it, and of two that want the same
+    /// one, only the nearer goes there.
+    pub fn toward(onsets: &[f64], reference: &[f64], within: impl Fn(f64) -> f64) -> Self {
         let mut reference = reference.to_vec();
         reference.sort_unstable_by(f64::total_cmp);
         let mut onsets = onsets.to_vec();
@@ -263,7 +263,7 @@ impl Anchors {
                 .flatten()
                 .filter_map(|i| reference.get(i));
             let nearest = around.min_by(|a, b| (*a - at).abs().total_cmp(&(*b - at).abs()));
-            let Some(&there) = nearest.filter(|there| (*there - at).abs() <= within) else {
+            let Some(&there) = nearest.filter(|there| (*there - at).abs() <= within(at)) else {
                 continue;
             };
             match pairs.last_mut() {
@@ -449,7 +449,7 @@ mod tests {
     fn the_bass_goes_to_the_kick() {
         let kick = [0.0, 1000.0, 2000.0, 4000.0];
         let bass = [30.0, 900.0, 1070.0, 1500.0, 3100.0, 4040.0];
-        let anchors = Anchors::toward(&bass, &kick, 150.0);
+        let anchors = Anchors::toward(&bass, &kick, |_| 150.0);
         let expected = [(30.0, 0.0), (1070.0, 1000.0), (4040.0, 4000.0)];
         assert_eq!(anchors.pairs(), expected);
         near(anchors.place(30.0), 0.0);

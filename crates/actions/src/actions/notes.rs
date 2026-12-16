@@ -5,7 +5,7 @@ use crate::{
     Problem,
     names::Thing,
     stage::{Stage, TrackRef},
-    words::{Length, Pitch, Position, bar_ticks},
+    words::{Length, Pitch, Position},
 };
 use moss_model::{Bars, Clip, NewNote, Ticks, TrackKind};
 use schemars::JsonSchema;
@@ -105,7 +105,7 @@ impl Act for AddRegion {
             return Err(Problem::new("choose an instrument track for a MIDI region"));
         }
         let start = self.at.read(s.bars())?;
-        let length = self.length.read(start, s.bars())?;
+        let length = self.length.read(start, s.project())?;
         let id =
             s.editor
                 .add_midi_clip(t.id, start, length, self.name.as_deref().unwrap_or(&t.name))?;
@@ -164,7 +164,8 @@ impl Act for AddNotes {
 
 impl Phrase {
     fn write(self, s: &mut Stage, c: &Clip) -> Result<usize, Problem> {
-        let bars = s.bars();
+        let project = s.project();
+        let bars = project.bars();
         let first = bars.at(c.start);
         let signature = first.signature;
         let offset = |pass| bars.get(first.index + pass).start - first.start;
@@ -217,7 +218,7 @@ impl Phrase {
                         }
                     }
                     let start = c.to_source(tick);
-                    let length = duration.read(tick, bars)?;
+                    let length = duration.read(tick, project)?;
                     if start < 0 || start + length > moss_model::MAX_TIME {
                         return Err(Problem::new("choose a note inside the source time limits"));
                     }
@@ -254,8 +255,9 @@ impl Phrase {
             entry().map_err(|e| Problem::new(format!("note {} {row}: {e}", i + 1)))?;
         }
         let duration = self.step.unwrap_or_else(|| Length("1/16".into()));
-        duration.read(c.start, bars)?;
-        let step_bars = duration.bar_count();
+        let steps = duration.steps(c.start, bars, project.tempo())?;
+        // Each beat is one of the time signature at its place.
+        let is_in_beats = duration.0.contains("beat");
         for (drum, pattern) in self.drums {
             let key = drum_key(&drum)?;
             if let Some(slot) = s.project().instrument(c.sound_from)
@@ -272,9 +274,9 @@ impl Phrase {
             let mut at = c.start;
             for (i, hit) in pattern.chars().filter(|c| !c.is_whitespace()).enumerate() {
                 if i > 0 {
-                    at = match step_bars {
-                        Some(count) => c.start + bar_ticks(c.start, count * i as f64, bars),
-                        None => at.saturating_add(duration.read(at, bars)?),
+                    at = match is_in_beats {
+                        true => at.saturating_add(duration.read(at, project)?),
+                        false => c.start.saturating_add(steps(i as i64)),
                     };
                 }
                 let velocity = match hit {
@@ -292,6 +294,7 @@ impl Phrase {
                     .map_err(|e| Problem::new(format!("{drum} step {}: {e}", i + 1)))?;
             }
         }
+        drop(steps);
         if !notes.is_empty() {
             s.editor.add_notes(c.source, &notes)?;
         }
