@@ -775,6 +775,11 @@ impl Editor {
         Some(&self.history.next_undo(scope)?.change.label)
     }
 
+    /// The step of that label.
+    pub fn next_undo(&self, scope: UndoScope) -> Option<ChangeId> {
+        Some(self.history.next_undo(scope)?.change.id)
+    }
+
     pub fn redo_label(&self, scope: UndoScope) -> Option<&str> {
         let (_, undone) = self.history.next_redo(scope)?;
         Some(&self.history.step(*undone.first()?)?.change.label)

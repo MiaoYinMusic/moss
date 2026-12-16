@@ -8,8 +8,8 @@ use std::sync::Arc;
 use gpui::{App, Context, EventEmitter, Hsla, SharedString, rgb};
 use moss_media::Peaks;
 use moss_model::{
-    Bpm, Clip, ClipId, EditError, Editor, FileHash, PersonId, PointId, Project, Slot, SlotId,
-    SourceId, Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
+    Bpm, ChangeId, Clip, ClipId, EditError, Editor, FileHash, PersonId, PointId, Project, Slot,
+    SlotId, SourceId, Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
 };
 use moss_session::{Changed, RecordingPreview, RegionSound, Session, SessionError};
 
@@ -58,6 +58,8 @@ pub struct Workspace {
     /// The first click of a double click has already collapsed the selection.
     before_name_click: Option<(TrackId, Vec<TrackId>)>,
     pub notices: Notices,
+    /// My step that undo has just refused.
+    blocked_undo: Option<ChangeId>,
     lanes: HashMap<TrackId, Vec<Entry>>,
     locked: HashMap<SourceId, PersonId>,
     aliases: HashSet<ClipId>,
@@ -148,6 +150,7 @@ impl Workspace {
             selected: HashSet::new(),
             before_name_click: None,
             notices: Notices::default(),
+            blocked_undo: None,
             lanes: HashMap::new(),
             locked: HashMap::new(),
             aliases: HashSet::new(),
@@ -760,8 +763,36 @@ impl Workspace {
         });
     }
 
+    /// A step that somebody else has built on says so once. Asked again, it stays as it is
+    /// and the one before it is undone.
     pub fn undo(&mut self, cx: &mut Context<Self>) {
-        self.change(cx, |session| session.undo(UndoScope::Edits));
+        const SCOPE: UndoScope = UndoScope::Edits;
+        let refused = self.blocked_undo.take();
+        let mut blocked = None;
+        self.change(cx, |session| {
+            let next = |session: &Session| session.editor().next_undo(SCOPE);
+            let is_blocked =
+                |result: &Result<_, _>| matches!(result, Err(EditError::UndoBlocked { .. }));
+            let mut result = session.undo(SCOPE);
+            if is_blocked(&result) && refused.is_some() && refused == next(session) {
+                session.edit(|e| {
+                    e.skip_undo(SCOPE);
+                    Ok(())
+                })?;
+                result = session.undo(SCOPE);
+            }
+            if is_blocked(&result) {
+                blocked = next(session);
+            }
+            result.map_err(|error| match blocked {
+                Some(_) => SessionError::Say(format!(
+                    "{} Undo again to leave it as it is and undo your step before it.",
+                    SessionError::from(error)
+                )),
+                None => error.into(),
+            })
+        });
+        self.blocked_undo = blocked;
     }
 
     pub fn redo(&mut self, cx: &mut Context<Self>) {
@@ -1077,5 +1108,38 @@ fn the_window_stacks_recordings_as_they_sound(cx: &mut gpui::TestAppContext) {
     doc.update(cx, |w, _| {
         let found: Vec<_> = w.between(track, 10, 11).map(|c| c.id).collect();
         assert_eq!(found, [b, a]);
+    });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn a_blocked_step_is_in_the_way_of_undo_only_once(cx: &mut gpui::TestAppContext) {
+    use crate::bridge::support::Rig;
+    use gpui::AppContext;
+    let rig = Rig::without_project("Anna");
+    let mut anna = Editor::in_memory(rig.profile.me().clone());
+    let mut ben = Editor::in_memory(Rig::without_project("Ben").profile.me().clone());
+    let [keys, lead] =
+        ["Keys", "Lead"].map(|name| anna.add_track(TrackKind::Instrument, name, None).unwrap());
+    anna.rename_track(lead, "Solo").unwrap();
+    anna.rename_track(keys, "Piano").unwrap();
+    ben.receive((1..).zip(anna.take_outgoing())).unwrap();
+    ben.rename_track(keys, "Organ").unwrap();
+    anna.receive((100..).zip(ben.take_outgoing())).unwrap();
+
+    let document = cx.new(|_| Workspace::new(Session::with_editor(anna, rig.setup()).unwrap()));
+    let names = |w: &Workspace| [keys, lead].map(|id| w.project().track(id).unwrap().name.clone());
+    document.update(cx, |w, cx| {
+        w.undo(cx);
+        let said = w.notices.banner().unwrap().text.clone();
+        assert!(
+            said.contains("Ben") && said.contains("Undo again"),
+            "{said}"
+        );
+        assert_eq!(names(w), ["Organ", "Solo"]);
+        w.undo(cx);
+        assert_eq!(names(w), ["Organ", "Lead"]);
+        w.redo(cx);
+        assert_eq!(names(w), ["Organ", "Solo"]);
     });
 }
