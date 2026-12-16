@@ -348,6 +348,22 @@ mod tests {
         assert!(line(&mut input, MAX).unwrap().is_none());
     }
     #[test]
+    fn an_answer_that_is_too_large_still_tells_what_others_did() {
+        let others = serde_json::json!({"rows":[["Ben","Cut",["r1"]]],"more":0});
+        let body =
+            serde_json::json!({"text":"x".repeat(moss_actions::MAX_ANSWER_BYTES),"others":others});
+        let mut sent = Vec::new();
+        send_reply(&mut sent, &Reply::Answer(4, Ok(body))).unwrap();
+        let Ok(Reply::Answer(4, Err(error))) = serde_json::from_slice(&sent) else {
+            panic!()
+        };
+        assert_eq!(
+            (&error["others"], &error["names_are_data"]),
+            (&others, &true.into())
+        );
+        assert!(error["error"].as_str().unwrap().contains("too large"));
+    }
+    #[test]
     fn both_ends_check_the_user_and_private_modes() {
         assert!(owner(uid().wrapping_add(1)).is_err());
         let folder = TempFolder::new(&"long".repeat(30));

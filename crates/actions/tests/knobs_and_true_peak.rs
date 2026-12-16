@@ -35,7 +35,7 @@ fn job(d: &mut Desk, s: &mut Rig, action: Value) -> Value {
     panic!("the job stalled")
 }
 
-fn try_knobs(d: &mut Desk, s: &Rig, mut what: Value) -> Result<Value, Problem> {
+fn try_knobs(d: &mut Desk, s: &mut Rig, mut what: Value) -> Result<Value, Problem> {
     what["kind"] = json!("knobs");
     d.read(s, &Pointing::default(), what)
 }
@@ -78,7 +78,7 @@ fn only_turned_knobs_of_a_whole_track() {
 
     // The same texts as in the list of one effect, and in the order of the request.
     let slot = items[2]["slot"].clone();
-    let one = try_knobs(&mut d, &s, json!({"slot":slot})).unwrap();
+    let one = try_knobs(&mut d, &mut s, json!({"slot":slot})).unwrap();
     let threshold = (one["items"].as_array().unwrap().iter())
         .find(|k| k["name"] == "Threshold")
         .unwrap();
@@ -109,10 +109,10 @@ fn only_turned_knobs_of_a_whole_track() {
         json!({"slots":["t1"]}),
         json!({"track":"Nobody"}),
     ] {
-        try_knobs(&mut d, &s, wrong).unwrap_err();
+        try_knobs(&mut d, &mut s, wrong).unwrap_err();
     }
     let strip = json!({"kind":"strip","track":"Pad","slots":[gain]});
-    d.read(&s, &Pointing::default(), strip).unwrap_err();
+    d.read(&mut s, &Pointing::default(), strip).unwrap_err();
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn a_preset_says_more_than_its_knobs() {
         (&Value::Null, &json!({}))
     );
     let presets = json!({"kind":"presets","slot":slot});
-    let presets = d.read(&s, &Pointing::default(), presets).unwrap();
+    let presets = d.read(&mut s, &Pointing::default(), presets).unwrap();
     let name = presets["items"][2].clone();
     act(
         &mut d,
@@ -142,7 +142,7 @@ fn a_preset_says_more_than_its_knobs() {
     assert_eq!(loaded["preset"], name);
     assert_eq!(loaded["knobs"], json!({}));
     // A knob that is turned back to its default differs from the preset.
-    let all = try_knobs(&mut d, &s, json!({"slot":slot})).unwrap();
+    let all = try_knobs(&mut d, &mut s, json!({"slot":slot})).unwrap();
     let turned = (all["items"].as_array().unwrap().iter())
         .find(|k| k["unit"] != "choice" && k["unit"] != "switch")
         .unwrap();
@@ -195,7 +195,7 @@ fn a_plug_in_is_asked_until_it_has_answered() {
     let (_, organ) = s.add_instrument("Organ");
     s.until("catalog", |s| s.plugin_parameters(organ).is_some());
     let what = json!({"track":"Organ"});
-    let early = try_knobs(&mut d, &s, what.clone()).unwrap_err();
+    let early = try_knobs(&mut d, &mut s, what.clone()).unwrap_err();
     assert!(early.is_early, "{}", early.text);
     let answer = knobs(&mut d, &mut s, what.clone());
     assert_eq!(answer["items"][0]["knobs"], json!({}));
@@ -213,7 +213,7 @@ fn a_plug_in_is_asked_until_it_has_answered() {
             moss_session::SlotStatus::Crashed(_)
         )
     });
-    let answer = try_knobs(&mut d, &s, what).unwrap();
+    let answer = try_knobs(&mut d, &mut s, what).unwrap();
     assert!(answer["items"][0]["unknown"].is_string(), "{answer}");
     assert!(answer["items"][0]["knobs"].is_null(), "{answer}");
 }

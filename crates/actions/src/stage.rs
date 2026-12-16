@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use crate::Problem;
 use crate::names::{Names, Thing};
+use crate::numbers::{Numbering, Numbers};
 use crate::words::Position;
 
 /// What the person points at in the window, so that they can say “this”.
@@ -31,6 +32,8 @@ pub(crate) struct Stage<'a> {
     pub work: &'a mut Option<crate::jobs::Work>,
     pub editor: &'a mut Editor,
     pub names: &'a mut Names,
+    pub known: &'a Numbers,
+    pub numbers: &'a mut Numbering,
     pub pointing: &'a Pointing,
     pub pitches: &'a dyn Fn(&Project, moss_model::SourceId) -> Option<moss_session::Pitches>,
     pub request_pitch: &'a mut Option<FileHash>,
@@ -385,7 +388,11 @@ fn analysis(hits: &Hits, file: FileHash) -> Result<Arc<Analysis>, Problem> {
     })
 }
 
-fn transients(project: &Project, hits: &Hits, clip: &Clip) -> Result<Vec<(i64, f64)>, Problem> {
+pub(crate) fn transients(
+    project: &Project,
+    hits: &Hits,
+    clip: &Clip,
+) -> Result<Vec<(i64, f64)>, Problem> {
     let recording = project
         .recording(clip.source)
         .ok_or_else(|| Problem::new("Choose a recording."))?;

@@ -73,7 +73,7 @@ fn span(at: &Value, length: &Value, start: Ticks, duration: Ticks, p: &Project) 
     assert_eq!(n, duration, "{at} for {length}, raw {start} + {duration}");
 }
 
-fn read(d: &mut Desk, s: &Session, query: &Value, skip: usize) -> Value {
+fn read(d: &mut Desk, s: &mut Session, query: &Value, skip: usize) -> Value {
     let mut q = query.clone();
     q["skip"] = json!(skip);
     let answer = d
@@ -84,7 +84,7 @@ fn read(d: &mut Desk, s: &Session, query: &Value, skip: usize) -> Value {
 }
 
 // Also start inside a page. A broken skip can otherwise go unnoticed in small songs.
-fn pages(d: &mut Desk, s: &Session, q: Value) -> Value {
+fn pages(d: &mut Desk, s: &mut Session, q: Value) -> Value {
     let fields: &[(&str, &str)] = match string(&q["kind"]) {
         "project" => &[("tracks", "more")],
         "strip" => &[("regions", "more"), ("plug_ins", "more_slots")],
@@ -94,7 +94,11 @@ fn pages(d: &mut Desk, s: &Session, q: Value) -> Value {
         ],
         _ => &[("items", "more")],
     };
-    let limit = if q["kind"] == "region" { 500 } else { 100 };
+    let limit = match string(&q["kind"]) {
+        "region" => 500,
+        "history" => 20,
+        _ => 100,
+    };
     let mut result = read(d, s, &q, 0);
     for &(key, more) in fields {
         assert!(result[key].is_null() || result[key].is_array(), "{q}");
@@ -122,7 +126,16 @@ fn pages(d: &mut Desk, s: &Session, q: Value) -> Value {
                 assert_eq!(next["first_note_number"], skip + 1);
             }
             let overlap = combined.len() - skip;
-            assert_eq!(&combined[skip..], &page[..overlap], "{q}");
+            for (before, now) in combined[skip..].iter().zip(page) {
+                let (mut before, mut now) = (before.clone(), now.clone());
+                // Left out where there was no time to try it, as on a busy computer.
+                if before["undoable"].is_null() || now["undoable"].is_null() {
+                    for row in [&mut before, &mut now] {
+                        row.as_object_mut().map(|row| row.remove("undoable"));
+                    }
+                }
+                assert_eq!(before, now, "{q}");
+            }
             combined.extend_from_slice(&page[overlap..]);
             if combined.len() == count {
                 break;
@@ -134,8 +147,7 @@ fn pages(d: &mut Desk, s: &Session, q: Value) -> Value {
     result
 }
 
-fn region(d: &mut Desk, s: &Session, c: &moss_model::Clip, id: &Value) -> Value {
-    let p = s.project();
+fn region(d: &mut Desk, s: &mut Session, p: &Project, c: &moss_model::Clip, id: &Value) -> Value {
     let bars = p.bars();
     let mut r = pages(d, s, json!({"kind":"region","region":id}));
     let mut details = read(d, s, &json!({"kind":"details","region":id}), 0);
@@ -221,8 +233,9 @@ fn region(d: &mut Desk, s: &Session, c: &moss_model::Clip, id: &Value) -> Value 
     r
 }
 
-fn inspect(d: &mut Desk, s: &Session) -> Value {
-    let p = s.project();
+fn inspect(d: &mut Desk, s: &mut Session) -> Value {
+    // Reading the history tries what could be undone, and has to leave everything as it is.
+    let p = &s.project().clone();
     let bars = p.bars();
     let look = d.look(s, &Pointing::default());
     let mut view = pages(d, s, json!({"kind":"project"}));
@@ -285,14 +298,15 @@ fn inspect(d: &mut Desk, s: &Session) -> Value {
         .iter_mut()
         .zip(tracks)
     {
-        *row = inspect_strip(d, s, t, &row["id"]);
+        *row = inspect_strip(d, s, p, t, &row["id"]);
     }
     inspect_summaries(d, s, &view);
+    assert_eq!(s.project(), p);
     view
 }
 
 // What one answer says about many things is the same as reading each of them.
-fn inspect_summaries(d: &mut Desk, s: &Session, view: &Value) {
+fn inspect_summaries(d: &mut Desk, s: &mut Session, view: &Value) {
     let found = read(d, s, &json!({"kind":"check"}), 0);
     assert!(list(&found["remarks"]).iter().all(Value::is_string));
     let all = read(d, s, &json!({"kind":"region","regions":"all"}), 0);
@@ -334,8 +348,13 @@ fn inspect_summaries(d: &mut Desk, s: &Session, view: &Value) {
     }
 }
 
-fn inspect_strip(d: &mut Desk, s: &Session, t: &moss_model::Track, id: &Value) -> Value {
-    let p = s.project();
+fn inspect_strip(
+    d: &mut Desk,
+    s: &mut Session,
+    p: &Project,
+    t: &moss_model::Track,
+    id: &Value,
+) -> Value {
     let bars = p.bars();
     let mut strip = pages(d, s, json!({"kind":"strip","track":id}));
     assert_eq!(strip["id"], *id);
@@ -386,7 +405,7 @@ fn inspect_strip(d: &mut Desk, s: &Session, t: &moss_model::Track, id: &Value) -
     clips.sort_by_key(|c| (c.start, c.id));
     assert_eq!(list(&strip["regions"]).len(), clips.len());
     for (i, c) in clips.into_iter().enumerate() {
-        let r = region(d, s, c, &strip["regions"][i]["id"]);
+        let r = region(d, s, p, c, &strip["regions"][i]["id"]);
         assert_eq!(r["details"]["track"], *id);
         strip["regions"][i] = r;
     }
@@ -664,7 +683,7 @@ struct Player {
 }
 
 impl Player {
-    fn new(s: &Session) -> Self {
+    fn new(s: &mut Session) -> Self {
         let mut desk = Desk::new("Band");
         let view = inspect(&mut desk, s);
         Self {
@@ -735,6 +754,8 @@ impl Player {
                 s.project() == &Project::of(s.editor().document()),
                 "undo differs from rebuild"
             );
+            // What it was told after the edit is not what the request meant.
+            inspect(&mut self.desk, s);
             let again = perform(&mut self.desk, s, &request).unwrap();
             step = Some(again["step"].as_u64().expect("replay lost step"));
             let mut ids = BTreeMap::new();
@@ -1153,7 +1174,7 @@ fn round(seed: u64) -> Counts {
     let rig = Rig::without_project("Band");
     let mut s = session(1, &rig);
     let _input = s.use_offline_input(4);
-    let mut p = Player::new(&s);
+    let mut p = Player::new(&mut s);
     p.send(&mut s, setup(&mut r)).unwrap();
     // Give a built-in instrument two extra pairs without loading a plug-in.
     let slot = s
@@ -1165,7 +1186,7 @@ fn round(seed: u64) -> Counts {
         .id;
     s.edit(|e| e.set_output_names(slot, &["Main".into(), "Pair 2".into(), "Pair 3".into()]))
         .unwrap();
-    p.view = inspect(&mut p.desk, &s);
+    p.view = inspect(&mut p.desk, &mut s);
     for op in order(&mut r) {
         let actions = generate(op, &p.view, &mut r, s.project());
         let failed = p.counts.failed;
@@ -1281,7 +1302,7 @@ fn partners() {
         }
         let mut r = Random(seed);
         let mut s = [session(1, &rig), session(2, &rig)];
-        let mut p = [Player::new(&s[0]), Player::new(&s[1])];
+        let mut p = [Player::new(&mut s[0]), Player::new(&mut s[1])];
         let mut server = Server::default();
         p[0].send(&mut s[0], setup(&mut r)).unwrap();
         server.sync(&mut s, &mut p, &mut r);
@@ -1398,7 +1419,7 @@ fn automation_positions_can_be_reused() {
     ]));
     let page = read(
         &mut d,
-        &s,
+        &mut s,
         &json!({"kind":"automation","track":"Stereo Out"}),
         0,
     );
@@ -1465,7 +1486,7 @@ fn audio_fixture() -> Rig {
 fn recordings(seed: u64) -> Counts {
     let mut r = Random(seed);
     let mut s = audio_fixture();
-    let mut p = Player::new(&s);
+    let mut p = Player::new(&mut s);
     let melody = named(&p.view, "Melody");
     let track = melody["id"].clone();
     let region = melody["regions"][0]["id"].clone();
@@ -1563,10 +1584,15 @@ fn in_phase(s: &Session) {
 
 #[test]
 fn fractional_pan_survives_read() {
-    let (mut d, s, _rig) = example(json!([
+    let (mut d, mut s, _rig) = example(json!([
         {"do":"set_strip","track":"Stereo Out","pan":76.25}
     ]));
-    let strip = read(&mut d, &s, &json!({"kind":"strip","track":"Stereo Out"}), 0);
+    let strip = read(
+        &mut d,
+        &mut s,
+        &json!({"kind":"strip","track":"Stereo Out"}),
+        0,
+    );
     assert_eq!(strip["pan"], 76.25);
 }
 
@@ -1574,7 +1600,7 @@ fn fractional_pan_survives_read() {
 fn past_the_first_page() {
     let rig = Rig::without_project("Pages");
     let mut s = session(1, &rig);
-    let mut player = Player::new(&s);
+    let mut player = Player::new(&mut s);
     let notes: Vec<_> = (1..=501)
         .map(|i| json!([format!("1.1.1.{i}"), "1 tick", 60, 1 + i % 127]))
         .collect();

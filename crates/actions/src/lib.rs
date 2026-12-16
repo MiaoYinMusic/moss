@@ -13,13 +13,16 @@ mod desk;
 mod jobs;
 mod look;
 mod names;
+mod numbers;
+mod others;
 mod stage;
 mod words;
 
 use std::fmt;
 
 pub use actions::{Action, all, check_tool_arguments, find};
-pub use desk::{Desk, Outcome, Request, SharedDesks};
+pub use desk::{Desk, Outcome, Request, SharedDesks, Undo};
+pub use look::StepNumber;
 pub use stage::Pointing;
 pub use words::Position;
 

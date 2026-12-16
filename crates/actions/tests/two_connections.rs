@@ -1,0 +1,875 @@
+//! Agents that work in one song at the same time: what their numbers mean, what they
+//! hear of each other, and what they can take back.
+
+#[path = "../../session/tests/support.rs"]
+mod support;
+
+use std::collections::BTreeMap;
+
+use moss_actions::{Desk, Outcome, Pointing, Problem, Request, Undo};
+use moss_model::{Choice, Clip, UndoScope};
+use moss_session::{Session, SharingStatus};
+use serde_json::{Value, json};
+use support::Rig;
+
+fn send(d: &mut Desk, r: &mut Rig, actions: Value) -> Result<Value, Problem> {
+    let request = Request::parse(json!({"label":"Arrange","actions":actions}))?;
+    for _ in 0..2000 {
+        match d.perform(r, &Pointing::default(), &request)? {
+            Outcome::Done(answer) => return Ok(answer),
+            Outcome::NotYet(_) => r.tick(),
+        };
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("analysis did not finish")
+}
+
+fn one(d: &mut Desk, r: &mut Rig, action: Value) -> Value {
+    let answer = send(d, r, json!([action])).unwrap();
+    answer["done"][0].clone()
+}
+
+/// What an agent does not get, and that nothing has changed.
+fn refused(d: &mut Desk, r: &mut Rig, action: Value, words: &[&str]) {
+    let before = r.editor().document().clone();
+    let error = send(d, r, json!([action])).unwrap_err().text;
+    assert_eq!(r.editor().document(), &before);
+    for word in words {
+        assert!(error.contains(word), "{error} lacks {word}");
+    }
+}
+
+fn read(d: &mut Desk, r: &mut Rig, what: Value) -> Value {
+    d.read(r, &Pointing::default(), what).unwrap()
+}
+
+/// A region r1 with these notes, and two connections of one person.
+fn notes(keys: &[&str]) -> (Rig, Desk, Desk) {
+    let mut r = Rig::new("Anna");
+    let mut a = Desk::new("Band");
+    let b = Desk::with_shared("Band", a.shared());
+    let notes: Vec<_> = (keys.iter().enumerate())
+        .map(|(i, key)| json!([format!("1.{}", i + 1), "1/8", key, 80]))
+        .collect();
+    let actions = json!([
+        {"do":"add_track","kind":"instrument","name":"Keys"},
+        {"do":"add_region","track":"Keys","at":"1","length":"2 bars","notes":notes}
+    ]);
+    send(&mut a, &mut r, actions).unwrap();
+    (r, a, b)
+}
+
+fn delete(number: usize) -> Value {
+    json!({"do":"delete_notes","regions":"r1","choose":{"numbers":[number]}})
+}
+
+fn change(number: usize, pitch: &str) -> Value {
+    json!({"do":"change_notes","regions":"r1","choose":{"numbers":[number]},"pitch":pitch})
+}
+
+fn keys(d: &mut Desk, r: &mut Rig, region: &str) -> Vec<String> {
+    let mut other = Desk::with_shared("Reader", d.shared());
+    let events = other.read_region(r, region, 0).unwrap()["events"].take();
+    let events = events.as_array().unwrap().iter();
+    events.map(|e| e[2].as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn a_number_means_what_this_connection_was_told() {
+    let (mut r, mut a, mut b) = notes(&["C3", "D3", "E3", "F3"]);
+    b.read_region(&r, "r1", 0).unwrap();
+    let step = send(&mut a, &mut r, json!([delete(1)])).unwrap()["step"].as_u64();
+    a.read_region(&r, "r1", 0).unwrap();
+    one(&mut b, &mut r, change(3, "G4"));
+    assert_eq!(keys(&mut a, &mut r, "r1"), ["D3", "G4", "F3"]);
+    // The same number is another note for the one who has read later.
+    one(&mut a, &mut r, change(3, "A4"));
+    assert_eq!(keys(&mut a, &mut r, "r1"), ["D3", "G4", "A4"]);
+    let gone = ["Note 1 of r1 was deleted by Band, for Anna. Read r1 again."];
+    refused(&mut b, &mut r, change(1, "C4"), &gone);
+    // Back again, and it is still the same note.
+    a.undo(&mut r, step.unwrap()).unwrap();
+    one(&mut b, &mut r, change(1, "C4"));
+    assert_eq!(keys(&mut a, &mut r, "r1"), ["C4", "D3", "G4", "A4"]);
+
+    // Somebody who comes back has read nothing.
+    one(&mut a, &mut r, delete(1));
+    let mut c = Desk::with_shared("Band", b.shared());
+    one(&mut c, &mut r, change(1, "B3"));
+    assert_eq!(keys(&mut a, &mut r, "r1"), ["B3", "G4", "A4"]);
+}
+
+#[test]
+fn numbers_stay_while_a_request_deletes_what_it_has_numbered() {
+    for has_read in [false, true] {
+        let (mut r, _, mut b) = notes(&["C3", "D3", "E3", "F3"]);
+        if has_read {
+            b.read_region(&r, "r1", 0).unwrap();
+        }
+        send(&mut b, &mut r, json!([delete(1), change(2, "G4")])).unwrap();
+        assert_eq!(keys(&mut b, &mut r, "r1"), ["G4", "E3", "F3"]);
+        // The next request still says the same with them.
+        one(&mut b, &mut r, change(2, "A4"));
+        refused(&mut b, &mut r, delete(1), &["Note 1 of r1 was deleted"]);
+        assert_eq!(keys(&mut b, &mut r, "r1"), ["A4", "E3", "F3"]);
+        // What it was never told is uncertain now, so it is not guessed.
+        if !has_read {
+            refused(&mut b, &mut r, delete(3), &["has changed", "Read r1 again"]);
+        }
+        b.read_region(&r, "r1", 0).unwrap();
+        one(&mut b, &mut r, change(3, "C5"));
+        assert_eq!(keys(&mut b, &mut r, "r1"), ["A4", "E3", "C5"]);
+        let twice = json!([delete(2), change(2, "C2")]);
+        let before = r.editor().document().clone();
+        let error = send(&mut b, &mut r, twice).unwrap_err().text;
+        assert!(
+            error.contains("An earlier action of this request"),
+            "{error}"
+        );
+        assert_eq!(r.editor().document(), &before);
+        refused(&mut b, &mut r, change(9, "C2"), &["Choose from 1 to 3"]);
+    }
+}
+
+#[test]
+fn regions_that_share_notes_have_numbers_of_their_own() {
+    let (mut r, mut a, mut b) = notes(&["C3", "D3", "E3", "F3"]);
+    let copy = json!({"do":"copy_regions","regions":"r1","to":"5","alias":true});
+    one(&mut a, &mut r, copy);
+    one(
+        &mut a,
+        &mut r,
+        json!({"do":"trim_region","region":"r2","from":"5.2"}),
+    );
+    assert_eq!(keys(&mut a, &mut r, "r2"), ["D3", "E3", "F3"]);
+    for region in ["r1", "r2"] {
+        b.read_region(&r, region, 0).unwrap();
+    }
+    one(&mut a, &mut r, delete(2));
+    let change = |region: &str, number: usize, pitch: &str| json!({"do":"change_notes","regions":region,"choose":{"numbers":[number]},"pitch":pitch});
+    one(&mut b, &mut r, change("r2", 2, "G4"));
+    one(&mut b, &mut r, change("r1", 4, "A4"));
+    assert_eq!(keys(&mut a, &mut r, "r1"), ["C3", "G4", "A4"]);
+    refused(
+        &mut b,
+        &mut r,
+        change("r2", 1, "C2"),
+        &["Note 1 of r2 was deleted"],
+    );
+
+    // A region that gets its own copy of the notes keeps their numbers, at once and later.
+    send(
+        &mut b,
+        &mut r,
+        json!([{"do":"make_independent","regions":"r2"}, change("r2", 3, "B4")]),
+    )
+    .unwrap();
+    one(&mut b, &mut r, change("r2", 2, "C5"));
+    assert_eq!(keys(&mut a, &mut r, "r2"), ["C5", "B4"]);
+    assert_eq!(keys(&mut a, &mut r, "r1"), ["C3", "G4", "A4"]);
+    one(
+        &mut a,
+        &mut r,
+        json!({"do":"copy_regions","regions":"r1","to":"9","alias":true}),
+    );
+    send(
+        &mut b,
+        &mut r,
+        json!([{"do":"stretch_midi","regions":"r1","ratio":0.5}, change("r1", 4, "D5")]),
+    )
+    .unwrap();
+    assert_eq!(keys(&mut a, &mut r, "r1"), ["C3", "G4", "D5"]);
+    assert_eq!(keys(&mut a, &mut r, "r3"), ["C3", "G4", "A4"]);
+}
+
+#[test]
+fn pages_add_up_until_the_list_has_moved_between_them() {
+    let (mut r, mut a, mut b) = notes(&[]);
+    let many: Vec<_> = (0..700)
+        .map(|i| {
+            json!([
+                format!("{}.1.1.{}", i / 100 + 1, i % 100 * 2 + 1),
+                "1/64",
+                60,
+                1 + i % 100
+            ])
+        })
+        .collect();
+    let long = json!({"do":"add_region","track":"Keys","at":"5","length":"8 bars","relative":true,"notes":many});
+    let r2 = one(&mut a, &mut r, long)["region"].clone();
+    let r2 = r2.as_str().unwrap();
+    let louder = |number: usize| json!({"do":"change_notes","regions":r2,"choose":{"numbers":[number]},"velocity":127});
+    let loud = |r: &Rig| -> Vec<usize> {
+        let clip = r.project().clips().max_by_key(|c| c.start).unwrap();
+        let notes = r.project().notes(clip.source);
+        let loud = notes.iter().enumerate().filter(|(_, n)| n.velocity == 127);
+        loud.map(|(i, _)| i + 1).collect()
+    };
+    let page = b.read_region(&r, r2, 0).unwrap();
+    assert_eq!((&page["more"], &page["skip"]), (&json!(200), &json!(500)));
+    b.read_region(&r, r2, 500).unwrap();
+    let first = |n: usize| json!({"do":"delete_notes","regions":r2,"choose":{"numbers":[n]}});
+    one(&mut a, &mut r, first(1));
+    send(&mut b, &mut r, json!([louder(2), louder(650)])).unwrap();
+    assert_eq!(loud(&r), [1, 649]);
+
+    // Now 600 is told a second time, for the next note. The first page is worth nothing.
+    b.read_region(&r, r2, 500).unwrap();
+    one(&mut b, &mut r, louder(600));
+    assert_eq!(loud(&r), [1, 600, 649]);
+    refused(
+        &mut b,
+        &mut r,
+        louder(3),
+        &["r2 has changed", "Read r2 again"],
+    );
+    b.read_region(&r, r2, 0).unwrap();
+    one(&mut b, &mut r, louder(3));
+    assert_eq!(loud(&r), [1, 3, 600, 649]);
+}
+
+#[test]
+fn numbers_in_the_answer_of_an_action_count() {
+    let (mut r, mut a, mut b) = notes(&[]);
+    let region = json!({"do":"add_region","track":"Keys","at":"5","length":"1 bar","notes":[
+        ["5","1/8",60,80],["5.2","2 bars",64,80],["5.3","1/8",67,80]]});
+    let made = one(&mut b, &mut r, region);
+    assert_eq!(
+        (&made["region"], &made["past_end"]),
+        (&json!("r2"), &json!([2]))
+    );
+    let first = json!({"do":"delete_notes","regions":"r2","choose":{"numbers":[1]}});
+    one(&mut a, &mut r, first);
+    let short = |n: usize| json!({"do":"change_notes","regions":"r2","choose":{"numbers":[n]},"length":"1/4"});
+    one(&mut b, &mut r, short(2));
+    let clip = r.project().clips().max_by_key(|c| c.start).unwrap();
+    let notes = r.project().notes(clip.source);
+    assert_eq!(notes[0].length, moss_model::TICKS_PER_QUARTER);
+    refused(&mut b, &mut r, short(3), &["Read r2 again"]);
+}
+
+/// Four hits, in as many recordings of the same pass.
+fn recordings(count: usize) -> (Rig, Desk, Desk) {
+    let mut r = Rig::new("Anna");
+    let mut samples = vec![0.0f32; 192_000];
+    for at in [360, 30_500, 61_500, 98_600] {
+        for i in 0..1200 {
+            samples[at + i] = (i as f32 * 0.3).sin() * (-(i as f32) / 200.).exp() * 0.8;
+        }
+    }
+    let path = r.folder().join("Hits.wav");
+    moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32).unwrap();
+    for _ in 0..count {
+        r.import_audio(&path, None, 0).unwrap();
+    }
+    r.until("the hits", |s| {
+        let file = |c: &Clip| s.project().recording(c.source).unwrap().file;
+        let p = s.project();
+        p.clips().count() == count && p.clips().all(|c| s.analysis(file(c)).is_some())
+    });
+    let mut a = Desk::new("Kit");
+    a.look(&r, &Pointing::default());
+    let b = Desk::with_shared("Kit", a.shared());
+    (r, a, b)
+}
+
+fn flex(d: &mut Desk, r: &mut Rig, region: &str) -> Value {
+    read(d, r, json!({"kind":"flex","region":region}))["hits"].take()
+}
+
+#[test]
+fn a_new_marker_does_not_renumber_the_next_hit() {
+    for count in [1, 2] {
+        let (mut r, mut a, mut b) = recordings(count);
+        if count == 2 {
+            let kit = json!({"do":"add_group","name":"Kit","tracks":["t1","t2"],
+                "settings":{"quantize_locked":true}});
+            one(&mut a, &mut r, kit);
+        }
+        let last = format!("r{count}");
+        let hits = flex(&mut a, &mut r, &last);
+        // Nobody has told it any numbers, so they count from the beginning.
+        let answer = send(
+            &mut b,
+            &mut r,
+            json!([
+                {"do":"flex_marker","region":"r1","frame":18000},
+                {"do":"flex_marker","region":last,"hit":2}
+            ]),
+        )
+        .unwrap();
+        assert_eq!(answer["done"][1]["frame"], hits[1]["frame"], "{count}");
+        // Neither does it for somebody who has read them, on each microphone.
+        let answer = one(
+            &mut a,
+            &mut r,
+            json!({"do":"flex_marker","region":last,"hit":3}),
+        );
+        assert_eq!(answer["frame"], hits[2]["frame"], "{count}");
+        assert_eq!(answer["hit"], 3);
+        assert_eq!(answer["held"], json!([2, 4]));
+        let answer = one(
+            &mut a,
+            &mut r,
+            json!({"do":"flex_marker","region":last,"hit":4}),
+        );
+        assert_eq!(answer["frame"], hits[3]["frame"], "{count}");
+    }
+}
+
+#[test]
+fn a_second_slice_says_that_the_first_one_was_there() {
+    let (mut r, mut a, mut b) = recordings(1);
+    let slice = json!({"do":"slice_at_hits","regions":"r1"});
+    one(&mut a, &mut r, slice.clone());
+    refused(&mut b, &mut r, slice, &["no further hits", "Read r1 again"]);
+}
+
+#[test]
+fn takes_and_comps_keep_their_numbers() {
+    let (mut r, mut a, mut b) = recordings(1);
+    let pack = json!([
+        {"do":"copy_regions","regions":"r1","to":"1","times":2,"every":"1 beat"},
+        {"do":"pack_takes","regions":"all","as":"voice"},
+        {"do":"comp","region":"voice","new":true},
+        {"do":"comp","region":"voice","new":true}
+    ]);
+    let region = send(&mut a, &mut r, pack).unwrap()["done"][1]["region"].clone();
+    read(&mut b, &mut r, json!({"kind":"takes","region":region}));
+    let clip = r.project().clips().next().unwrap().clone();
+    let folder = r.project().takes_of(&clip).unwrap().clone();
+    let plays = |s: &Session| s.project().clip(clip.id).unwrap().chosen.unwrap().choice;
+    let choose = |kind: &str, n: usize| json!({"do":"choose_take","region":region,kind:n});
+    let remove = |kind: &str| json!({"do":"edit_take","region":region,kind:1,"delete":true});
+    send(&mut a, &mut r, json!([remove("take"), remove("comp")])).unwrap();
+
+    one(&mut b, &mut r, choose("take", 2));
+    assert_eq!(plays(&r), Choice::Take(folder.takes[1].id));
+    one(&mut b, &mut r, choose("comp", 2));
+    assert_eq!(plays(&r), Choice::Comp(folder.comps[1].id));
+    for kind in ["take", "comp"] {
+        refused(
+            &mut b,
+            &mut r,
+            choose(kind, 1),
+            &["was deleted by Kit, for Anna"],
+        );
+    }
+    let part = json!({"do":"comp","region":region,"parts":[["1.2","1.3",2]]});
+    assert_eq!(one(&mut b, &mut r, part)["comp"], 2);
+    let parts = r
+        .project()
+        .takes_of(&clip)
+        .unwrap()
+        .parts(plays(&r))
+        .to_vec();
+    assert!(parts.iter().any(|part| part.take == folder.takes[1].id));
+
+    // Another take is recorded, which nobody has told it.
+    let new = moss_model::NewTakes {
+        file: moss_model::FileHash([9; 32]),
+        frames: 96_000,
+        bpm: r.project().bpm(),
+        takes: vec![moss_model::NewTake {
+            start: clip.start,
+            end: clip.start + 4 * moss_model::TICKS_PER_QUARTER,
+            frame: 0.0,
+        }],
+    };
+    r.edit(|e| e.record_takes(clip.track, &new, "Voice"))
+        .unwrap();
+    assert_eq!(r.project().takes_of(&clip).unwrap().takes.len(), 3);
+    one(&mut b, &mut r, choose("take", 3));
+    assert_eq!(plays(&r), Choice::Take(folder.takes[2].id));
+    refused(
+        &mut b,
+        &mut r,
+        choose("take", 4),
+        &["Read the takes of", "again"],
+    );
+    read(&mut b, &mut r, json!({"kind":"takes","region":region}));
+    one(&mut b, &mut r, choose("take", 1));
+    assert_eq!(plays(&r), Choice::Take(folder.takes[1].id));
+}
+
+#[test]
+fn a_split_does_not_renumber_the_pitches_of_another_reader() {
+    let mut r = Rig::new("Anna");
+    let path = r.folder().join("Melody.wav");
+    let samples: Vec<f32> = (0..144_000)
+        .map(|i| {
+            let t = f64::from(i) / 48_000.;
+            let frequency = [220., 330., 262.][t as usize];
+            let edge = t.fract();
+            let level = ((edge - 0.08).min(0.92 - edge) * 80.).clamp(0., 1.);
+            (0.4 * level * (t * frequency * std::f64::consts::TAU).sin()) as f32
+        })
+        .collect();
+    moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32).unwrap();
+    r.import_audio(&path, None, 0).unwrap();
+    r.until("the import", |s| s.project().clips().len() == 1);
+    let mut a = Desk::new("Tune");
+    a.look(&r, &Pointing::default());
+    one(
+        &mut a,
+        &mut r,
+        json!({"do":"set_strip","track":"t1","flex":"pitch"}),
+    );
+    let source = r.project().clips().next().unwrap().source;
+    let file = r.project().recording(source).unwrap().file;
+    r.pitches(file);
+    r.until("the pitches", |s| s.pitches_for(source).is_some());
+    let mut b = Desk::with_shared("Tune", a.shared());
+    let all = json!({"kind":"pitches","region":"r1"});
+    assert_eq!(
+        read(&mut b, &mut r, all.clone())["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+
+    let split =
+        |n: usize, at: &str| json!({"do":"split_pitch_note","region":"r1","number":n,"at":at});
+    // Both by the list as it was before the request.
+    let halves = send(&mut a, &mut r, json!([split(1, "1.2"), split(2, "1.4")])).unwrap();
+    assert_eq!(halves["done"][0]["notes"], json!([1, 2]));
+    let quiet = |n: usize| json!({"do":"set_pitch","region":"r1","numbers":[n],"gain_db":-3});
+    one(&mut b, &mut r, quiet(3));
+    let mut gains = || -> Vec<f64> {
+        let mut c = Desk::with_shared("Reader", b.shared());
+        let rows = read(&mut c, &mut r, all.clone())["items"].take();
+        let gain = |row: &Value| row["gain_db"].as_f64().unwrap();
+        rows.as_array().unwrap().iter().map(gain).collect()
+    };
+    assert_eq!(gains(), [0., 0., 0., 0., -3.]);
+    let join = json!({"do":"join_pitch_notes","region":"r1","numbers":[1,2]});
+    // In between there is a half now, of which it does not know.
+    refused(&mut b, &mut r, join.clone(), &["consecutive"]);
+    read(&mut b, &mut r, all.clone());
+    assert_eq!(one(&mut b, &mut r, join)["number"], 1);
+}
+
+/// What a connection hears with its next answer, as who and what, and how much more.
+fn news(d: &mut Desk, r: &Rig) -> (Vec<(String, String)>, u64) {
+    let Some(others) = d.others(r) else {
+        return Default::default();
+    };
+    let text = |v: &Value| v.as_str().unwrap().to_owned();
+    let rows = others["rows"].as_array().unwrap().iter();
+    let rows = rows.map(|row| (text(&row[0]), text(&row[1]))).collect();
+    (rows, others["more"].as_u64().unwrap())
+}
+
+fn labelled(d: &mut Desk, r: &mut Rig, label: &str, action: Value) -> Value {
+    let request = Request::parse(json!({"label":label,"actions":[action]})).unwrap();
+    match d.perform(r, &Pointing::default(), &request).unwrap() {
+        Outcome::Done(answer) => answer,
+        Outcome::NotYet(why) => panic!("{why}"),
+    }
+}
+
+#[test]
+fn nothing_is_lost_or_told_twice() {
+    let (mut r, a, b) = notes(&["C3", "D3"]);
+    let mut desks = [a, b];
+    let mut waiting = [None, None];
+    let mut state = 7u32;
+    for i in 0..400 {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let [who, what] = [(state >> 16) % 2, (state >> 18) % 5].map(|n| n as usize);
+        let label = format!("Edit {i}");
+        let action = json!({"do":"set_strip","track":"Keys","pan":i % 60 + 1});
+        let mut add = |desk: Option<usize>, by: &str, label: &str| {
+            for (i, list) in waiting.iter_mut().enumerate() {
+                if let Some(list) = list
+                    && desk != Some(i)
+                {
+                    let list: &mut Vec<_> = list;
+                    list.push((by.to_owned(), label.to_owned()));
+                }
+            }
+        };
+        match what {
+            0 | 1 => {
+                labelled(&mut desks[who], &mut r, &label, action);
+                add(Some(who), "Band, for Anna", &label);
+            }
+            2 => {
+                let step = labelled(&mut desks[who], &mut r, &label, action)["step"].as_u64();
+                desks[who].undo(&mut r, step.unwrap()).unwrap();
+                add(Some(who), "Band, for Anna", &label);
+                add(Some(who), "Band, for Anna", &format!("Undo {label}"));
+            }
+            3 => {
+                let track = r.project().strips_in_order()[0].id;
+                r.edit(|e| e.group(&label, |e| e.rename_track(track, &label)))
+                    .unwrap();
+                r.edit(|e| e.rename_track(track, "Keys")).unwrap();
+                add(None, "Anna", &label);
+                add(None, "Anna", &r.history().last().unwrap().label);
+            }
+            _ => {
+                let heard = news(&mut desks[who], &r);
+                let expected = waiting[who].replace(Vec::new()).unwrap_or_default();
+                let more = expected.len().saturating_sub(5);
+                assert_eq!(heard, (expected[more..].to_vec(), more as u64), "{i}");
+                assert!(desks[who].others(&r).is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn news_names_things_as_look_does() {
+    let (mut r, mut a, mut b) = notes(&["C3", "D3"]);
+    assert!(a.others(&r).is_none() && b.others(&r).is_none());
+    let clip = r.project().clips().next().unwrap().id;
+    let source = r.project().clip(clip).unwrap().source;
+    let ids: Vec<_> = r.project().notes(source).iter().map(|n| n.id).collect();
+    r.edit(|e| e.move_notes(source, &ids, 0, 1)).unwrap();
+    let look = b.look(&r, &Pointing::default());
+    let (track, region) = (
+        &look["tracks"][0]["id"],
+        &look["tracks"][0]["regions"][0]["id"],
+    );
+    let others = b.others(&r).unwrap();
+    let touched = others["rows"][0][2].as_array().unwrap();
+    assert!(touched.contains(region), "{others} {region}");
+    assert!(touched.iter().all(|id| [track, region].contains(&id)));
+
+    // Its undo in the window is news as well, and what is gone has still its name.
+    r.edit(|e| e.delete_clips(&[clip])).unwrap();
+    r.undo(UndoScope::Everything).unwrap();
+    r.undo(UndoScope::Everything).unwrap();
+    let others = b.others(&r).unwrap();
+    let labels: Vec<_> = (others["rows"].as_array().unwrap().iter())
+        .map(|row| row[1].as_str().unwrap().starts_with("Undo"))
+        .collect();
+    assert_eq!(labels, [false, true, true]);
+    assert_eq!(others["rows"][0][2], json!([region]));
+    // A long list of things is cut.
+    let names: Vec<_> = (0..10).map(|i| format!("T{i}")).collect();
+    for name in &names {
+        one(
+            &mut a,
+            &mut r,
+            json!({"do":"add_track","kind":"audio","name":name}),
+        );
+    }
+    b.others(&r);
+    let pan = |name| json!({"do":"set_strip","track":name,"pan":5});
+    send(&mut a, &mut r, names.iter().map(pan).collect()).unwrap();
+    let others = b.others(&r).unwrap();
+    assert_eq!(others["rows"][0][2].as_array().unwrap().len(), 8);
+    assert!(a.others(&r).is_some(), "what was done in the window");
+    assert!(a.others(&r).is_none());
+}
+
+#[test]
+fn a_finished_job_is_news_only_for_the_others() {
+    let (mut r, mut a, mut b) = notes(&["C3"]);
+    let path = r.folder().join("Tone.wav");
+    let samples: Vec<f32> = (0..48_000).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+    moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32).unwrap();
+    assert!(a.others(&r).is_none() && b.others(&r).is_none());
+    let import = json!({"do":"import_audio","path":path,"at":"1"});
+    let job = labelled(&mut a, &mut r, "Import", import)["job"]
+        .as_u64()
+        .unwrap();
+    let mut heard = news(&mut a, &r).0;
+    for _ in 0..2000 {
+        r.tick();
+        let state = a.job(&mut r, job).unwrap();
+        heard.extend(news(&mut a, &r).0);
+        if state["finished"] == true {
+            assert!(state["result"]["step"].is_u64(), "{state}");
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(r.project().clips().count(), 2);
+    assert_eq!(heard, []);
+    let (rows, more) = news(&mut b, &r);
+    assert!(!rows.is_empty() && more == 0);
+    assert!(
+        rows.iter().all(|(who, _)| who == "Band, for Anna"),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_step_of_somebody_else_has_their_name() {
+    for name in ["Ben", "Anna"] {
+        let (mut anna, mut a, _) = notes(&["C3", "D3"]);
+        let mut ben = Rig::without_project(name);
+        anna.share().unwrap();
+        anna.until("the invitation", |anna| {
+            anna.sharing().status == SharingStatus::Connected && anna.sharing().unsent == 0
+        });
+        ben.join(&anna.sharing().invite.clone().unwrap());
+        let agree = |anna: &mut Rig, ben: &mut Rig| {
+            for _ in 0..5000 {
+                anna.tick();
+                ben.tick();
+                if anna.sharing().unsent + ben.sharing().unsent == 0
+                    && anna.editor().document() == ben.editor().document()
+                {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            panic!("they do not agree");
+        };
+        agree(&mut anna, &mut ben);
+        assert!(a.others(&anna).is_none());
+        let mut b = Desk::new("Horns");
+        let pan = json!({"do":"set_strip","track":"Keys","pan":20});
+        let step = labelled(&mut b, &mut ben, "Aside", pan)["step"]
+            .as_u64()
+            .unwrap();
+        agree(&mut anna, &mut ben);
+
+        let (rows, _) = news(&mut a, &anna);
+        let page = read(&mut a, &mut anna, json!({"kind":"history","limit":1}));
+        let row = &page["items"][0];
+        let theirs = row["step"].as_str().unwrap();
+        let who = theirs.strip_suffix(&format!(" {step}")).unwrap();
+        match name {
+            "Ben" => assert_eq!(who, "Ben"),
+            _ => assert!(["Anna (1)", "Anna (2)"].contains(&who), "{who}"),
+        }
+        assert_eq!(rows, [(format!("Horns, for {who}"), "Aside".to_owned())]);
+        assert_eq!(
+            (&row["undoable"], &row["person"]),
+            (&json!(false), &json!(who))
+        );
+        let details = read(&mut a, &mut anna, json!({"kind":"history","step":theirs}));
+        assert_eq!(details["tracks"][0]["fields"], json!(["pan"]));
+
+        let before = anna.editor().document().clone();
+        for partly in [false, true] {
+            let undo = Undo::parse(json!({"step":theirs,"partly":partly})).unwrap();
+            let error = a.undo(&mut anna, undo).unwrap_err().text;
+            assert!(error.contains(&format!("belongs to {who}")), "{error}");
+        }
+        let unknown = Undo::parse(json!({"step":"Carl 7"})).unwrap();
+        assert!(
+            a.undo(&mut anna, unknown)
+                .unwrap_err()
+                .text
+                .contains("one of your own")
+        );
+        assert_eq!(anna.editor().document(), &before);
+        // A number of one's own is also right as a text.
+        let own = json!({"do":"set_strip","track":"Keys","volume_db":-3});
+        let own = labelled(&mut a, &mut anna, "Softer", own)["step"]
+            .as_u64()
+            .unwrap();
+        let undo = Undo::parse(json!({"step":own.to_string()})).unwrap();
+        assert_eq!(a.undo(&mut anna, undo).unwrap()["undone"], own);
+    }
+}
+
+#[test]
+fn a_blocked_undo_can_keep_what_somebody_goes_on_with() {
+    let (mut r, mut a, mut b) = notes(&["C3", "D3"]);
+    let copy = json!({"do":"copy_regions","regions":"r1","to":"5","times":3});
+    one(&mut a, &mut r, copy);
+    let up = json!({"do":"transpose","regions":"all","semitones":12});
+    let step = labelled(&mut a, &mut r, "Up", up)["step"].as_u64().unwrap();
+    let third = json!({"do":"change_notes","regions":"r3","choose":{"numbers":[1]},"pitch":"G4"});
+    labelled(&mut b, &mut r, "Third", third);
+
+    let history = |a: &mut Desk, r: &mut Rig| {
+        let page = read(a, r, json!({"kind":"history"}))["items"].take();
+        let rows = page.as_array().unwrap().iter();
+        rows.map(|row| {
+            (
+                row["label"].as_str().unwrap().to_owned(),
+                row["undoable"].clone(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>()
+    };
+    let rows = history(&mut a, &mut r);
+    // That of the other connection is blocked too, as long as that one is open.
+    assert_eq!(
+        (&rows["Up"], &rows["Third"]),
+        (&json!(false), &json!(false))
+    );
+    let before = r.editor().document().clone();
+    let error = a.undo(&mut r, step).unwrap_err().text;
+    assert!(error.contains("Use partly:true for the rest"), "{error}");
+    assert_eq!(r.editor().document(), &before);
+
+    let undo = Undo::parse(json!({"step":step,"partly":true})).unwrap();
+    let answer = a.undo(&mut r, undo).unwrap();
+    assert_eq!(
+        (&answer["undone"], &answer["label"]),
+        (&json!(step), &json!("Up"))
+    );
+    let [left] = &answer["left_out"].as_array().unwrap()[..] else {
+        panic!("{answer}")
+    };
+    assert_eq!(left["ids"], json!(["r3"]));
+    assert!(
+        left["reason"].as_str().unwrap().contains("Band, for Anna"),
+        "{left}"
+    );
+    for (region, expected) in [
+        ("r1", ["C3", "D3"]),
+        ("r2", ["C3", "D3"]),
+        ("r3", ["D4", "G4"]),
+    ] {
+        let mut keys = keys(&mut a, &mut r, region);
+        keys.sort();
+        assert_eq!(keys, expected, "{region}");
+    }
+    // If there is nothing that could be undone, it does not say so.
+    let one_note =
+        json!({"do":"change_notes","regions":"r2","choose":{"numbers":[1]},"velocity":9});
+    let step = labelled(&mut a, &mut r, "Soft", one_note)["step"]
+        .as_u64()
+        .unwrap();
+    let loud = json!({"do":"change_notes","regions":"r2","velocity":99});
+    labelled(&mut b, &mut r, "Loud", loud);
+    let error = a.undo(&mut r, step).unwrap_err().text;
+    assert!(!error.contains("partly"), "{error}");
+    let undo = Undo::parse(json!({"step":step,"partly":true})).unwrap();
+    assert!(a.undo(&mut r, undo).is_err());
+}
+
+#[test]
+fn history_comes_in_short_pages() {
+    let (mut r, mut a, _) = notes(&["C3"]);
+    for i in 0..30 {
+        let pan = json!({"do":"set_strip","track":"Keys","pan":i + 1});
+        labelled(&mut a, &mut r, &format!("Pan {i}"), pan);
+    }
+    let labels = |page: &Value| -> Vec<String> {
+        let rows = page["items"].as_array().unwrap().iter();
+        rows.map(|row| row["label"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let before = r.editor().document().clone();
+    let count = r.history().len();
+    let first = read(&mut a, &mut r, json!({"kind":"history"}));
+    assert_eq!(
+        (labels(&first).len(), &first["skip"], &first["more"]),
+        (20, &json!(20), &json!(count - 20))
+    );
+    assert_eq!(first["items"][0]["undoable"], true);
+    let next = read(
+        &mut a,
+        &mut r,
+        json!({"kind":"history","skip":20,"limit":3}),
+    );
+    assert_eq!(labels(&next), ["Pan 9", "Pan 8", "Pan 7"]);
+    assert_eq!(
+        (&next["skip"], &next["more"]),
+        (&json!(23), &json!(count - 23))
+    );
+    for wrong in [
+        json!({"kind":"history","limit":0}),
+        json!({"kind":"history","limit":101}),
+        json!({"kind":"markers","limit":3}),
+    ] {
+        assert!(a.read(&mut r, &Pointing::default(), wrong).is_err());
+    }
+    assert_eq!(r.editor().document(), &before);
+}
+
+/// The notes are known by their place, which never changes. Whatever two connections do,
+/// a number reaches the note that the connection was told last under it, or nothing.
+#[test]
+fn random_numbers_are_never_guessed() {
+    let mut next = 1u64;
+    let mut below = |n: usize| {
+        // SplitMix64.
+        next = next.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = next;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    };
+    let (mut hit, mut refused) = (0, 0);
+    for _ in 0..12 {
+        let (mut r, a, b) = notes(&["C3", "D3", "E3", "F3"]);
+        let mut desks = [a, b];
+        let mut told = [BTreeMap::new(), BTreeMap::new()];
+        // One of its pages did not go with the others.
+        let mut is_torn = [false; 2];
+        // The first one has made the region, and was not told any numbers by that.
+        for round in 0..60 {
+            let who = below(2);
+            let desk = &mut desks[who];
+            let places = |r: &Rig| -> Vec<(i64, u8)> {
+                let clip = r.project().clips().next().unwrap();
+                let notes = r.project().notes(clip.source);
+                notes.iter().map(|n| (n.start, n.velocity)).collect()
+            };
+            let before = places(&r);
+            let has_moved = told[who].iter().any(|(n, start): (&usize, &i64)| {
+                before.get(n - 1).is_none_or(|note| note.0 != *start)
+            });
+            match below(6) {
+                0 => {
+                    let skip = below(3);
+                    desk.read_region(&r, "r1", skip).unwrap();
+                    let rows = before
+                        .iter()
+                        .enumerate()
+                        .skip(skip)
+                        .map(|(i, n)| (i + 1, n.0));
+                    is_torn[who] |= has_moved;
+                    if skip == 0 {
+                        told[who].clear();
+                        is_torn[who] = false;
+                    }
+                    told[who].extend(rows);
+                }
+                1 => {
+                    // Anywhere, so that all that follow move.
+                    let at = format!("1.{}.{}.{}", below(4) + 1, below(4) + 1, round + 2);
+                    let add = json!({"do":"add_notes","region":"r1","notes":[[at,"1/64",60,80]]});
+                    one(desk, &mut r, add);
+                }
+                what => {
+                    let n = below(before.len() + 2) + 1;
+                    let action = match what {
+                        2 if before.len() > 2 => delete(n),
+                        _ => json!({"do":"change_notes","regions":"r1",
+                            "choose":{"numbers":[n]},"velocity":before[0].1 % 100 + 10}),
+                    };
+                    let answer = send(desk, &mut r, json!([action]));
+                    let after = places(&r);
+                    let touched: Vec<_> = (before.iter())
+                        .filter(|note| !after.contains(note))
+                        .map(|note| note.0)
+                        .collect();
+                    let meant = told[who].get(&n).copied();
+                    if answer.is_err() {
+                        assert!(touched.is_empty());
+                        // Only if it is gone, or if something has moved since.
+                        let there = |start| before.iter().any(|note| note.0 == start);
+                        assert!(
+                            meant.is_some_and(|start| !there(start))
+                                || n > before.len()
+                                || has_moved
+                                || is_torn[who],
+                            "note {n} was there: {answer:?}"
+                        );
+                        refused += 1;
+                        continue;
+                    }
+                    let meant = meant.unwrap_or_else(|| before[n - 1].0);
+                    assert!(touched.iter().all(|start| *start == meant), "round {round}");
+                    told[who].insert(n, meant);
+                    hit += 1;
+                }
+            }
+        }
+    }
+    assert!(hit > 100 && refused > 50, "{hit} {refused}");
+}

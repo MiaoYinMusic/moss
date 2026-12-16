@@ -1,9 +1,9 @@
 //! Flex Pitch uses file frames for identity and heard time for the handles.
 use super::{Act, Action, action};
-use crate::names::{List, Row};
 use crate::{
     Problem,
     names::Thing,
+    numbers::List,
     stage::Stage,
     words::{Length, Pitch, Position, check, length, pitch, position},
 };
@@ -119,6 +119,8 @@ struct Selection {
     clip: Clip,
     all: Vec<PitchNote>,
     notes: Vec<PitchNote>,
+    /// In `all`.
+    places: Vec<usize>,
 }
 fn choose(s: &mut Stage, region: &str, numbers: Option<&[usize]>) -> Result<Selection, Problem> {
     let clip = s.region(region)?;
@@ -132,31 +134,21 @@ fn choose(s: &mut Stage, region: &str, numbers: Option<&[usize]>) -> Result<Sele
         return Err(error);
     };
     let all = visible(s.project(), &clip, pitches)?;
-    if all.is_empty() && numbers.is_none() {
+    if all.is_empty() {
         return Err(Problem::new(
             "Choose a recording with a clear single-note melody.",
         ));
     }
     let mut notes = vec![];
+    let mut places: Vec<_> = (0..all.len()).collect();
     if let Some(numbers) = numbers {
-        let rows: Vec<_> = all
-            .iter()
-            .map(|n| Row::Frame(clip.source, n.from))
-            .collect();
-        for i in
-            s.names
-                .resolve_numbers(s.editor, &clip, List::Pitch, numbers.iter().copied(), &rows)?
-        {
-            if notes
-                .last()
-                .is_some_and(|n: &PitchNote| n.from >= all[i].from)
-            {
-                return Err(Problem::new(
-                    "Read pitches again and give increasing note numbers starting at 1.",
-                ));
-            }
-            notes.push(all[i]);
+        if numbers.first() == Some(&0) || !numbers.is_sorted_by(|a, b| a < b) {
+            return Err(Problem::new(
+                "Read pitches again and give increasing note numbers starting at 1.",
+            ));
         }
+        places = s.numbered(&clip, List::Pitch, numbers.iter().copied())?;
+        notes.extend(places.iter().map(|&i| all[i]));
         if notes.is_empty() {
             return Err(Problem::new(
                 "Choose at least one number from read pitches.",
@@ -165,7 +157,12 @@ fn choose(s: &mut Stage, region: &str, numbers: Option<&[usize]>) -> Result<Sele
     } else {
         notes.clone_from(&all);
     }
-    Ok(Selection { clip, all, notes })
+    Ok(Selection {
+        clip,
+        all,
+        notes,
+        places,
+    })
 }
 
 fn scale(name: &str) -> Result<PitchScale, Problem> {
@@ -373,19 +370,8 @@ impl Act for Split {
         let heard = c.frame_of_tick(recording(s.project(), c, &self.region)?, at as f64);
         let frame = s.project().flex(c.source).frame_at(heard).round() as u64;
         s.editor.split_pitch_note(c.id, q.notes[0], frame)?;
-        let n = q.all.partition_point(|n| n.from < q.notes[0].from) + 1;
-        s.names.show(
-            s.editor,
-            c,
-            List::Pitch,
-            false,
-            [
-                (n, Row::Frame(c.source, q.notes[0].from)),
-                (n + 1, Row::Frame(c.source, frame)),
-            ]
-            .into_iter(),
-        );
-        Ok(json!({"notes":[n,n+1]}))
+        let halves = s.tell(c.id, List::Pitch, &[q.places[0], q.places[0] + 1])?;
+        Ok(json!({"notes":halves}))
     }
 }
 
@@ -401,21 +387,14 @@ struct Join {
 impl Act for Join {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let q = choose(s, &self.region, Some(&self.numbers))?;
-        let start = q.all.partition_point(|n| n.from < q.notes[0].from);
-        if !q.all[start..].starts_with(&q.notes) {
+        if q.places.windows(2).any(|w| w[1] != w[0] + 1) {
             return Err(Problem::new(
                 "Choose consecutive numbers from read pitches.",
             ));
         }
         s.editor.join_pitch_notes(q.clip.id, &q.notes)?;
-        s.names.show(
-            s.editor,
-            &q.clip,
-            List::Pitch,
-            false,
-            std::iter::once((start + 1, Row::Frame(q.clip.source, q.notes[0].from))),
-        );
-        Ok(json!({"number":start+1}))
+        let joined = s.tell(q.clip.id, List::Pitch, &q.places[..1])?;
+        Ok(json!({"number":joined.first()}))
     }
 }
 

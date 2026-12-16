@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::Problem;
 use crate::names::{Names, Thing};
+use crate::numbers::{List, Row, Told};
 use crate::words::{Position, length, pitch, position};
 
 /// Entries of one list.
@@ -25,7 +26,12 @@ const SHOWN: usize = 50;
 /// Two notes a semitone apart are noticed as a clash from here on.
 const EIGHTH: Ticks = TICKS_PER_QUARTER / 2;
 
-pub(super) fn read(s: &Session, names: &mut Names, q: &super::Query) -> Result<Value, Problem> {
+pub(super) fn read(
+    s: &Session,
+    names: &mut Names,
+    q: &super::Query,
+    told: &mut Told,
+) -> Result<Value, Problem> {
     let p = s.project();
     let tick = |at: &Option<Position>, other| at.as_ref().map_or(Ok(other), |at| at.read(p.bars()));
     let from = tick(&q.from, 0)?;
@@ -37,6 +43,7 @@ pub(super) fn read(s: &Session, names: &mut Names, q: &super::Query) -> Result<V
         s,
         p,
         names,
+        told,
         range: from..to,
         answer: json!({}),
         remarks: Vec::new(),
@@ -54,6 +61,7 @@ struct Report<'a> {
     s: &'a Session,
     p: &'a Project,
     names: &'a mut Names,
+    told: &'a mut Told,
     range: Range<Ticks>,
     answer: Value,
     remarks: Vec<String>,
@@ -74,6 +82,17 @@ impl<'a> Report<'a> {
 
     fn region(&mut self, id: ClipId) -> String {
         self.names.of(Thing::Region(id))
+    }
+
+    /// The number of a note in `read region`. A note that begins in front of its region
+    /// has none.
+    fn number(&mut self, v: &Voice) -> Option<usize> {
+        let shown = v.clip.source_start..v.clip.source_end;
+        let first = (self.p.notes(v.clip.source)).partition_point(|n| n.start < shown.start);
+        let number = (shown.contains(&v.note.start)).then(|| v.index - first + 1)?;
+        let row = Row::Id(v.note.id.into());
+        self.told.some(v.clip.id, List::Note, [(number, row)]);
+        Some(number)
     }
 
     fn touches(&self, c: &Clip) -> bool {
@@ -323,18 +342,6 @@ impl<'a> Report<'a> {
         self.semitones(clashes(tones, &self.range), &drums.join(", "));
     }
 
-    fn number(&mut self, v: &Voice) -> Option<usize> {
-        let n = number(self.p, v)?;
-        self.names.show(
-            self.s.editor(),
-            v.clip,
-            super::List::Note,
-            false,
-            std::iter::once((n, super::Row::Id(v.note.id.into()))),
-        );
-        Some(n)
-    }
-
     fn cut_notes(&mut self, found: Vec<(Ticks, (Voice, usize))>) {
         let columns = ["at", "pitch", "region", "note", "lost", "times"];
         self.list("cut_notes", &columns, found, |r, from, (v, times)| {
@@ -578,14 +585,6 @@ impl Voice<'_> {
     fn source(&self) -> SourceId {
         self.clip.source
     }
-}
-
-/// The number of a note in `read region`. A note that begins in front of its
-/// region has none.
-fn number(p: &Project, v: &Voice) -> Option<usize> {
-    let shown = v.clip.source_start..v.clip.source_end;
-    let first = (p.notes(v.clip.source)).partition_point(|n| n.start < shown.start);
-    shown.contains(&v.note.start).then(|| v.index - first + 1)
 }
 
 /// Once through a region, and where beat zero of its source lies.

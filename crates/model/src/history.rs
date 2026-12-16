@@ -12,6 +12,11 @@ use crate::{
     Value,
 };
 
+mod news;
+mod part;
+
+pub use part::LeftOut;
+
 #[derive(Clone, Copy)]
 enum UndoBy {
     Keyboard,
@@ -19,7 +24,7 @@ enum UndoBy {
     Agent(u64),
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct History {
     /// In the order in which they arrived here.
     pub steps: Vec<Step>,
@@ -31,7 +36,6 @@ pub(crate) struct History {
     redo: Vec<ChangeId>,
 }
 
-#[derive(Clone)]
 pub(crate) struct Step {
     pub change: Change,
     /// What each of its writes replaced, if it is one of mine.
@@ -247,6 +251,24 @@ impl History {
         let mut steps: Vec<_> = self.steps.iter().collect();
         steps.sort_by_key(|step| step.number.unwrap_or(u64::MAX));
         steps
+    }
+
+    fn undone(&self) -> HashSet<ChangeId> {
+        // A redo can arrive before its undo. Resolve both in the same order
+        // as the entries in the history window.
+        let mut undone = HashSet::new();
+        for step in self.in_order() {
+            match &step.change.kind {
+                ChangeKind::Undo(ids) => undone.extend(ids.iter().copied()),
+                ChangeKind::Redo(undo) => {
+                    for id in self.undone_by(*undo) {
+                        undone.remove(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        undone
     }
 }
 
@@ -515,17 +537,7 @@ impl Editor {
         check: impl FnOnce(&Project) -> Result<(), EditError>,
     ) -> Result<(), EditError> {
         self.set_agent(Some(agent));
-        let by = UndoBy::Agent(task);
-        let mut result = self.undo_selected(ids, by, check);
-        if let Err(EditError::UndoBlocked { label, what, .. }) = &mut result {
-            let mut ids = ids.to_vec();
-            ids.sort_unstable_by(|a, b| b.cmp(a));
-            if let Ok((keep, _)) = self.partial_plan(&ids, label, by)
-                && self.has_remaining(&ids, &keep)
-            {
-                what.push_str(" Use partly:true for the rest.");
-            }
-        }
+        let result = self.undo_selected(ids, UndoBy::Agent(task), check);
         self.set_agent(None);
         result
     }
@@ -551,6 +563,12 @@ impl Editor {
         by: UndoBy,
         check: impl FnOnce(&Project) -> Result<(), EditError>,
     ) -> Result<(), EditError> {
+        let (ids, label) = self.selected(ids, by)?;
+        self.undo_steps(&ids, &label, by, &HashSet::new(), check)
+    }
+
+    /// The steps, newest first, and the label of their undo.
+    fn selected(&self, ids: &[ChangeId], by: UndoBy) -> Result<(Vec<ChangeId>, String), EditError> {
         let mine = |id: &ChangeId| self.can_undo(*id, by);
         if ids.is_empty() || !ids.iter().all(mine) {
             return Err(EditError::Impossible(
@@ -560,8 +578,7 @@ impl Editor {
         let mut ids = ids.to_vec();
         ids.sort_unstable_by(|a, b| b.cmp(a));
         let label = self.history.step(ids[0]).map(|s| s.change.label.clone());
-        let label = format!("Undo {}", label.unwrap_or_default());
-        self.undo_steps(&ids, &label, by, &HashSet::new(), check)
+        Ok((ids, format!("Undo {}", label.unwrap_or_default())))
     }
 
     /// Does again what was undone last, exactly. Returns its label.
@@ -604,7 +621,7 @@ impl Editor {
         }
     }
 
-    /// `ids` are sorted, newest first.
+    /// `ids` are sorted, newest first. What they wrote to the objects in `keep` stays.
     fn undo_steps(
         &mut self,
         ids: &[ChangeId],
@@ -618,7 +635,7 @@ impl Editor {
                 editor.check_untouched(*id, by, false, keep)?;
             }
             let before = match (by, ids.last()) {
-                (UndoBy::Agent(_), Some(first)) => Some((editor.project.clone(), *first)),
+                (UndoBy::Agent(_), Some(first)) => Some((editor.keep_project(), *first)),
                 _ => None,
             };
             for id in ids {
@@ -626,7 +643,7 @@ impl Editor {
                     continue;
                 };
                 let mut born = step.born();
-                born.retain(|o| !keep.contains(o));
+                born.retain(|object| !keep.contains(object));
                 let step = editor.history.last_application(step);
                 let redone = step.change.id != *id;
                 let mut earlier = editor.history.earlier_values(step);
@@ -777,42 +794,23 @@ impl Editor {
     /// What steps after `first` wrote, without what is undone and what may go with it.
     fn later_writes(&self, first: ChangeId, by: UndoBy) -> LaterWrites {
         let mut later = LaterWrites::default();
-        let history = self.history();
-        // A partial undo consumes the step, but only its restored objects
-        // stop protecting the music against an even earlier undo.
-        let mut restored = HashMap::new();
-        for h in &history {
-            if let ChangeKind::Undo(ids) = &h.kind
-                && h.id > first
-                && h.author.agent.is_some()
-                && let Some(step) = self.history.step(h.id)
-            {
-                let objects: HashSet<_> = step.change.writes.iter().map(|w| w.object).collect();
-                let objects = std::rc::Rc::new(objects);
-                for id in ids {
-                    restored.insert(*id, objects.clone());
-                }
-            }
-        }
-        for h in history {
-            if matches!(h.kind, ChangeKind::Undo(_) | ChangeKind::Redo(_))
-                || !self.later_work(h.id, first, by)
+        let undone = self.history.undone();
+        for step in self.history.in_order() {
+            let id = step.change.id;
+            if matches!(step.change.kind, ChangeKind::Undo(_) | ChangeKind::Redo(_))
+                || !self.later_work(id, first, by)
             {
                 continue;
             }
-            let step = self.history.step(h.id);
-            for w in step.iter().flat_map(|step| &step.change.writes) {
-                if h.is_undone
-                    && restored
-                        .get(&h.id)
-                        .is_none_or(|objects| objects.contains(&w.object))
-                {
+            let is_undone = undone.contains(&id);
+            for w in &step.change.writes {
+                if is_undone && !self.still_stands(id, w) {
                     continue;
                 }
-                later.objects.insert(w.object, h.id);
+                later.objects.insert(w.object, id);
                 match self.birth(w.object) {
                     Some(Birth::Track(_) | Birth::Slot(_)) => {
-                        later.links.insert((w.object, w.field), h.id);
+                        later.links.insert((w.object, w.field), id);
                     }
                     Some(Birth::Clip) if matches!(w.field, Field::BIRTH | Field::SOURCE) => {
                         later.placed.insert(ClipId(w.object));
@@ -820,38 +818,53 @@ impl Editor {
                     // The level, including a ride, belongs to the bus that
                     // was receiving this send when the level was written.
                     Some(Birth::Send { .. }) => {
-                        later.links.insert((w.object, Field::SEND_TO), h.id);
+                        later.links.insert((w.object, Field::SEND_TO), id);
                     }
                     Some(Birth::Control { source, kind, .. }) => {
-                        later.lanes.insert((*source, *kind), h.id);
+                        later.lanes.insert((*source, *kind), id);
                     }
                     Some(Birth::FlexMarker { source, .. }) => {
-                        later.hits.insert(*source, h.id);
+                        later.hits.insert(*source, id);
                     }
                     Some(Birth::PitchNote { source, .. }) => {
-                        later.shaped.insert(source.0, h.id);
+                        later.shaped.insert(source.0, id);
                     }
                     Some(Birth::CompPart { comp, .. }) => {
                         if let Some(folder) = folder_of(comp.0, &self.document) {
-                            later.shaped.insert(folder.0, h.id);
+                            later.shaped.insert(folder.0, id);
                         }
                     }
                     Some(Birth::Point { of, .. }) => {
                         if let Automated::Level(send) = of {
-                            later.links.insert((send.0, Field::SEND_TO), h.id);
+                            later.links.insert((send.0, Field::SEND_TO), id);
                         }
-                        later.curves.insert(*of, h.id);
+                        later.curves.insert(*of, id);
                     }
                     _ if w.object == ObjectId::PROJECT
                         && matches!(w.field, Field::BPM | Field::BEND) =>
                     {
-                        later.curves.insert(Automated::Tempo, h.id);
+                        later.curves.insert(Automated::Tempo, id);
                     }
                     _ => {}
                 }
             }
         }
         later
+    }
+
+    /// Whether this is what is left of a step that was undone in part.
+    fn still_stands(&self, id: ChangeId, w: &crate::change::Write) -> bool {
+        // The identity of a pitch row stays after any undo.
+        if matches!(w.value, Value::Birth(Birth::PitchNote { .. })) {
+            return false;
+        }
+        // What it made and deleted itself is gone either way.
+        let is_there = |r: &Record| match w.field {
+            Field::DELETED => self.creator(w.object) != Some(id),
+            _ => !r.is_deleted(),
+        };
+        self.document.record(w.object).is_some_and(is_there)
+            && (self.document.entry(w.object, w.field)).is_some_and(|entry| entry.origin == id)
     }
 
     /// The rule for the undo of an agent: what later steps wrote is still there and sounds
@@ -1110,7 +1123,7 @@ impl Editor {
         };
 
         let mut born = step.born();
-        born.retain(|o| !keep.contains(o));
+        born.retain(|object| !keep.contains(object));
         let mut hides_regions = false;
         // Whoever has moved one half of a split clip did not mean the whole.
         let has_new_clips = born.iter().any(|o| self.birth(*o) == Some(&Birth::Clip));
@@ -1354,6 +1367,12 @@ impl Editor {
                 // Each person's steps are counted separately.
                 (Some(_), Some(author)) if author.person != self.me => {
                     format!("{what}. Only they can undo that.")
+                }
+                // It was undone in part, and nobody can undo the rest of it.
+                (Some(_), Some(Author { agent: Some(a), .. }))
+                    if who.is_some_and(|who| self.history.undone().contains(&who)) =>
+                {
+                    format!("{what}. Step {} was undone except for this.", a.task)
                 }
                 (Some(_), Some(Author { agent: Some(a), .. })) => {
                     format!("{what}. Undo step {} first.", a.task)
@@ -1643,22 +1662,8 @@ impl Editor {
 
     /// All changes, the oldest first.
     pub fn history(&self) -> Vec<HistoryEntry> {
-        // A redo can arrive before its undo. Resolve both in the same order
-        // as the entries in the history window.
-        let steps = self.history.in_order();
-        let mut undone = HashSet::new();
-        for step in &steps {
-            match &step.change.kind {
-                ChangeKind::Undo(ids) => undone.extend(ids.iter().copied()),
-                ChangeKind::Redo(undo) => {
-                    for id in self.history.undone_by(*undo) {
-                        undone.remove(id);
-                    }
-                }
-                _ => {}
-            }
-        }
-        steps
+        let undone = self.history.undone();
+        (self.history.in_order())
             .into_iter()
             .map(|step| HistoryEntry {
                 id: step.change.id,
@@ -1768,481 +1773,6 @@ impl Editor {
             }
             Ok(())
         })
-    }
-}
-
-impl Editor {
-    /// Local arrival order includes work received late, even if its server number is old.
-    pub fn history_len(&self) -> usize {
-        self.history.steps.len()
-    }
-
-    pub fn changes_since(&self, start: usize) -> impl DoubleEndedIterator<Item = &Change> {
-        self.history
-            .steps
-            .get(start..)
-            .unwrap_or_default()
-            .iter()
-            .map(|s| &s.change)
-    }
-
-    /// Attribute a missing row only if it was actually deleted.
-    pub fn deleted_by(&self, object: ObjectId) -> Option<&Author> {
-        let entry = self.document.entry(object, Field::DELETED)?;
-        if entry.value != Value::Flag(true) {
-            return None;
-        }
-        Some(&self.history.step(entry.stamp)?.change.author)
-    }
-
-    /// For live notifications, use today's placements. history_writes also reconstructs
-    /// the song at the time of an edit, which would cost a replay for every reply.
-    pub fn touched_music(&self, id: ChangeId) -> Vec<HistoryObject> {
-        let Some(step) = self.history.step(id) else {
-            return vec![];
-        };
-        self.music_objects(step.change.writes.iter().map(|w| w.object))
-    }
-
-    fn music_objects(&self, objects: impl IntoIterator<Item = ObjectId>) -> Vec<HistoryObject> {
-        use HistoryObject as H;
-        let mut rows = BTreeSet::new();
-        let mut sources = HashSet::new();
-        for object in objects {
-            let track = match self.birth(object) {
-                Some(Birth::Track(_)) => Some(TrackId(object)),
-                Some(Birth::Clip) => {
-                    rows.insert(H::Region(ClipId(object)));
-                    None
-                }
-                Some(Birth::Slot(_)) => match self.document.value(object, Field::STRIP) {
-                    Value::Strip(t, _) => Some(*t),
-                    _ => None,
-                },
-                Some(Birth::Send { track, .. } | Birth::Membership { track, .. }) => Some(*track),
-                Some(Birth::Zone(slot)) => self.project.slot(*slot).map(|s| s.track),
-                Some(Birth::Point { of, .. }) => self.project.track_of(*of),
-                Some(
-                    Birth::Note { source, .. }
-                    | Birth::Control { source, .. }
-                    | Birth::PitchNote { source, .. }
-                    | Birth::FlexMarker { source, .. },
-                ) => {
-                    sources.insert(source.0);
-                    None
-                }
-                Some(Birth::CompPart { comp, .. }) => {
-                    sources.extend(folder_of(comp.0, &self.document).map(|f| f.0));
-                    None
-                }
-                Some(Birth::Take { folder } | Birth::Comp { folder }) => {
-                    sources.insert(folder.0);
-                    None
-                }
-                Some(Birth::Midi { .. } | Birth::Recording(_) | Birth::TakeFolder { .. }) => {
-                    sources.insert(object);
-                    None
-                }
-                _ => None,
-            };
-            rows.extend(track.map(H::Track));
-        }
-        if !sources.is_empty() {
-            for c in self.project.clips() {
-                if sources.contains(&c.source.0)
-                    || c.chosen.is_some_and(|t| sources.contains(&t.folder.0))
-                {
-                    rows.insert(H::Region(c.id));
-                }
-            }
-        }
-        rows.into_iter().collect()
-    }
-
-    /// One scratch editor per history page. Nothing is written to the open project,
-    /// including its clock, redo stack, outgoing changes or dirty flags.
-    pub fn agent_undo_probe(
-        &self,
-        allow: impl Fn(&Project) -> bool,
-    ) -> impl FnMut(&[ChangeId], crate::Agent) -> bool {
-        let person = crate::Person {
-            id: self.me,
-            name: String::new(),
-            colour: None,
-        };
-        let now = self
-            .history
-            .steps
-            .iter()
-            .map(|s| s.change.id.unix_ms())
-            .max()
-            .unwrap_or(0);
-        let mut copy = Editor::with_session(person, 1, crate::Clock::fixed(now.saturating_add(1)));
-        copy.history = self.history.clone();
-        copy.document = self.document.clone();
-        copy.project = self.project.clone();
-        move |ids, agent| {
-            let by = UndoBy::Agent(agent.task);
-            copy.set_agent(Some(agent));
-            let mut ok = false;
-            let _ = copy.undo_selected(ids, by, |project| {
-                ok = allow(project);
-                Err(EditError::NothingToUndo)
-            });
-            ok
-        }
-    }
-}
-
-// Keep writes to the same object together. Sources connect a region to its notes,
-// its aliases and both halves of a split, even if a later edit replaced the source.
-#[derive(Default)]
-struct UndoGroups {
-    links: BTreeMap<ObjectId, Vec<ObjectId>>,
-    written: BTreeSet<ObjectId>,
-}
-
-impl UndoGroups {
-    fn link(&mut self, a: ObjectId, b: ObjectId) {
-        self.links.entry(a).or_default().push(b);
-        self.links.entry(b).or_default().push(a);
-    }
-
-    fn parts(mut self) -> Vec<Vec<ObjectId>> {
-        let mut parts = vec![];
-        while let Some(first) = self.written.pop_first() {
-            let mut part = vec![first];
-            let mut todo = vec![first];
-            while let Some(id) = todo.pop() {
-                for next in self.links.remove(&id).unwrap_or_default() {
-                    if self.written.remove(&next) {
-                        part.push(next);
-                    }
-                    if self.links.contains_key(&next) {
-                        todo.push(next);
-                    }
-                }
-            }
-            parts.push(part);
-        }
-        parts
-    }
-}
-
-type LeftOut = Vec<(HistoryObject, String)>;
-
-impl Editor {
-    fn undo_groups(&self, ids: &[ChangeId]) -> UndoGroups {
-        let mut groups = UndoGroups::default();
-        let mut curves = BTreeMap::new();
-        let mut born = HashSet::new();
-        let mut flex = HashSet::new();
-        for id in ids {
-            if let Some(step) = self.history.step(*id) {
-                born.extend(step.born());
-                for w in &step.change.writes {
-                    groups.written.insert(w.object);
-                    if w.field == Field::FLEX {
-                        flex.insert(w.object);
-                    }
-                }
-            }
-        }
-        for &obj in &groups.written.clone() {
-            match self.birth(obj) {
-                Some(
-                    Birth::Note { source, .. }
-                    | Birth::Control { source, .. }
-                    | Birth::FlexMarker { source, .. }
-                    | Birth::PitchNote { source, .. },
-                ) => groups.link(obj, source.0),
-                Some(Birth::Clip | Birth::Take { .. }) => {
-                    if let Some(record) = self.document.record(obj) {
-                        for field in [Field::SOURCE, Field::TAKE] {
-                            if let Some(other) = record.object(field) {
-                                groups.link(obj, other);
-                            }
-                        }
-                    }
-                    if let Some(Birth::Take { folder }) = self.birth(obj) {
-                        groups.link(obj, folder.0);
-                    }
-                }
-                Some(Birth::Comp { folder }) => groups.link(obj, folder.0),
-                Some(Birth::CompPart { comp, take, .. }) => {
-                    groups.link(obj, comp.0);
-                    if let Some(t) = take {
-                        groups.link(obj, t.0);
-                    }
-                }
-                Some(Birth::Slot(_)) => {
-                    if let Value::Strip(t, _) = self.document.value(obj, Field::STRIP)
-                        && born.contains(&t.0)
-                    {
-                        groups.link(obj, t.0);
-                    }
-                }
-                Some(Birth::Zone(slot)) if born.contains(&slot.0) => groups.link(obj, slot.0),
-                Some(Birth::Send { track, to }) => {
-                    for t in [track, to] {
-                        if born.contains(&t.0) {
-                            groups.link(obj, t.0);
-                        }
-                    }
-                }
-                Some(Birth::Membership { group, track }) => {
-                    groups.link(obj, *group);
-                    if born.contains(&track.0) {
-                        groups.link(obj, track.0);
-                    }
-                }
-                Some(Birth::Point { of, .. }) => {
-                    let first = *curves.entry(*of).or_insert(obj);
-                    groups.link(obj, first);
-                    let target = match of {
-                        Automated::Level(s) => s.0,
-                        Automated::Knob(s, _) | Automated::Parameter(s, _) => s.0,
-                        Automated::Volume(t) | Automated::Pan(t) | Automated::Mute(t) => t.0,
-                        Automated::Tempo => ObjectId::PROJECT,
-                    };
-                    if born.contains(&target) || *of == Automated::Tempo {
-                        groups.link(obj, target);
-                    }
-                }
-                _ => {}
-            }
-        }
-        for step in ids.iter().filter_map(|&id| self.history.step(id)) {
-            for (w, before) in step.change.writes.iter().zip(&step.before) {
-                for value in std::iter::once(&w.value).chain(before.iter().map(|e| &e.value)) {
-                    match value {
-                        Value::Object(other)
-                            if matches!(w.field, Field::SOURCE | Field::TAKE)
-                                || born.contains(other) =>
-                        {
-                            groups.link(w.object, *other);
-                            if let Some(f) = folder_of(*other, &self.document) {
-                                groups.link(w.object, f.0);
-                            }
-                        }
-                        Value::Placement(p) if born.contains(&p.track.0) => {
-                            groups.link(w.object, p.track.0)
-                        }
-                        Value::Strip(t, _) if born.contains(&t.0) => groups.link(w.object, t.0),
-                        _ => {}
-                    }
-                }
-            }
-        }
-        self.link_passes(&mut groups, &flex);
-        // An alias can have become independent or a pass unlocked since the
-        // edit. Recover their original links for a blocked structural edit.
-        if groups
-            .links
-            .keys()
-            .any(|&id| matches!(self.birth(id), Some(Birth::Recording(_) | Birth::Clip)))
-            && let Some(last) = ids
-                .iter()
-                .filter_map(|id| self.history.places.get(id))
-                .max()
-        {
-            let person = crate::Person {
-                id: self.me,
-                name: String::new(),
-                colour: None,
-            };
-            let mut original = Editor::with_session(person, 1, crate::Clock::fixed(0));
-            original.document = Document::default();
-            for step in &self.history.steps[..=*last] {
-                original.document.merge(&step.change);
-            }
-            original.project = Project::of(&original.document);
-            for c in original.project.clips() {
-                if groups.written.contains(&c.id.0) {
-                    groups.link(c.id.0, c.source.0);
-                    if let Some(take) = c.chosen {
-                        groups.link(c.id.0, take.folder.0);
-                    }
-                }
-            }
-            original.link_passes(&mut groups, &flex);
-            // A join replaces its input regions with a new source. Never bring
-            // back just one of the inputs beneath the joined performance.
-            let deleted: Vec<_> = groups
-                .written
-                .iter()
-                .copied()
-                .filter(|&id| {
-                    original.birth(id) == Some(&Birth::Clip)
-                        && original.document.record(id).is_some_and(Record::is_deleted)
-                })
-                .collect();
-            for &id in &deleted {
-                let Value::Placement(at) = original.document.value(id, Field::PLACEMENT) else {
-                    continue;
-                };
-                for new in original
-                    .project
-                    .clips_on(at.track)
-                    .filter(|c| born.contains(&c.id.0))
-                {
-                    if let Some(Birth::Midi {
-                        copied_from: Some(_),
-                        ..
-                    }) = original.birth(new.source.0)
-                        && born.contains(&new.source.0)
-                    {
-                        groups.link(id, new.id.0);
-                    }
-                }
-            }
-        }
-        groups
-    }
-
-    fn link_passes(&self, groups: &mut UndoGroups, flex: &HashSet<ObjectId>) {
-        let mut seen = HashSet::new();
-        for c in self.project.clips().filter(|c| c.kind == TrackKind::Audio) {
-            if !groups.links.contains_key(&c.source.0) && !groups.written.contains(&c.source.0) {
-                continue;
-            }
-            if flex.contains(&c.track.0) {
-                groups.link(c.source.0, c.track.0);
-            }
-            if seen.insert(c.id) {
-                match self.quantize_partners(c.id) {
-                    Ok(partners) => {
-                        for id in partners {
-                            seen.insert(id);
-                            if let Some(other) = self.project.clip(id) {
-                                groups.link(c.source.0, other.source.0);
-                            }
-                        }
-                    }
-                    Err(_) => {
-                        // When the pass no longer lines up, err on the side of keeping it.
-                        for t in self
-                            .project
-                            .linked_tracks(c.track, Field::GROUP_QUANTIZE_LOCKED)
-                        {
-                            for other in self.project.clips_on(t) {
-                                groups.link(c.source.0, other.source.0);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// Try the complete remainder after every choice. Successful trials deliberately
-    /// withdraw the draft. Only the final, checked combination enters the history.
-    fn partial_plan(
-        &mut self,
-        ids: &[ChangeId],
-        label: &str,
-        by: UndoBy,
-    ) -> Result<(HashSet<ObjectId>, LeftOut), EditError> {
-        let groups = self.undo_groups(ids);
-        let mut keep: HashSet<_> = groups.written.iter().copied().collect();
-        let parts = groups.parts();
-        if parts.len() < 2 {
-            return Ok((keep, Vec::new()));
-        }
-        let mut left = vec![];
-        let (first, second) = parts.split_at(parts.len() / 2);
-        let mut todo = vec![second, first];
-        while let Some(batch) = todo.pop() {
-            for obj in batch.iter().flatten() {
-                keep.remove(obj);
-            }
-            let mut passed = false;
-            let trial = self.undo_steps(ids, label, by, &keep, |_| {
-                passed = true;
-                Err(EditError::NothingToUndo)
-            });
-            if passed {
-                continue;
-            }
-            let Err(reason @ EditError::UndoBlocked { .. }) = trial else {
-                trial?;
-                continue;
-            };
-            keep.extend(batch.iter().flatten().copied());
-            if batch.len() > 1 {
-                let (a, b) = batch.split_at(batch.len() / 2);
-                todo.extend([b, a]);
-            } else {
-                let mut affected = self.music_objects(batch[0].iter().copied());
-                if affected.is_empty() {
-                    for &id in &batch[0] {
-                        let obj = match self.birth(id) {
-                            Some(Birth::Marker { .. }) => {
-                                HistoryObject::Marker(crate::MarkerId(id))
-                            }
-                            Some(Birth::SongSection { .. }) => {
-                                HistoryObject::Section(crate::SongSectionId(id))
-                            }
-                            Some(Birth::Group) => HistoryObject::Group(id),
-                            Some(Birth::Slot(_)) => HistoryObject::Slot(SlotId(id)),
-                            Some(Birth::Zone(_)) => HistoryObject::Zone(crate::ZoneId(id)),
-                            Some(Birth::Send { .. }) => HistoryObject::Send(SendId(id)),
-                            Some(Birth::Point {
-                                of: Automated::Tempo,
-                                ..
-                            }) => HistoryObject::Tempo(Some(crate::PointId(id))),
-                            _ => continue,
-                        };
-                        affected.push(obj);
-                    }
-                    if affected.is_empty() {
-                        affected.push(HistoryObject::Project);
-                    }
-                }
-                left.extend(affected.into_iter().map(|o| (o, reason.to_string())));
-            }
-        }
-        Ok((keep, left))
-    }
-
-    /// Like undo_agent_changes_checked, leaving dependent groups intact when asked.
-    pub fn undo_agent_partly(
-        &mut self,
-        ids: &[ChangeId],
-        agent: crate::Agent,
-        task: u64,
-        check: impl Fn(&Project) -> Result<(), EditError>,
-    ) -> Result<LeftOut, EditError> {
-        self.set_agent(Some(agent));
-        let by = UndoBy::Agent(task);
-        let attempt = self.undo_selected(ids, by, &check);
-        let result = match attempt {
-            Err(error @ EditError::UndoBlocked { .. }) => {
-                let mut ids = ids.to_vec();
-                ids.sort_unstable_by(|a, b| b.cmp(a));
-                let label = format!(
-                    "Undo {}",
-                    self.history.step(ids[0]).map_or("", |s| &s.change.label)
-                );
-                self.partial_plan(&ids, &label, by)
-                    .and_then(|(keep, left)| {
-                        if !self.has_remaining(&ids, &keep) {
-                            return Err(error);
-                        }
-                        self.undo_steps(&ids, &label, by, &keep, check)?;
-                        Ok(left)
-                    })
-            }
-            other => other.map(|_| Vec::new()),
-        };
-        self.set_agent(None);
-        result
-    }
-
-    fn has_remaining(&self, ids: &[ChangeId], keep: &HashSet<ObjectId>) -> bool {
-        ids.iter()
-            .filter_map(|id| self.history.step(*id))
-            .any(|s| s.change.writes.iter().any(|w| !keep.contains(&w.object)))
     }
 }
 
@@ -2595,169 +2125,5 @@ mod tests {
         sync(&mut a, &mut b);
         a.undo(Edits).unwrap();
         assert_eq!(left(&a).to, 48000);
-    }
-
-    #[test]
-    fn random_partial_histories_preserve_whole_regions_and_splits() {
-        use crate::{Agent, NewNote, TICKS_PER_WHOLE as BAR};
-        let mut seed = 0x54b7u32;
-        for _ in 0..24 {
-            let mut e = open(1);
-            let t = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
-            let mut regions = vec![];
-            let note = NewNote {
-                start: 0,
-                length: BAR / 8,
-                key: 60,
-                velocity: 80,
-            };
-            for i in 0..9 {
-                let id = e.add_midi_clip(t, i * BAR, BAR, "Part").unwrap();
-                let src = e.project.clip(id).unwrap().source;
-                let n = e
-                    .add_notes(
-                        src,
-                        &[
-                            note,
-                            NewNote {
-                                start: BAR / 4,
-                                ..note
-                            },
-                        ],
-                    )
-                    .unwrap();
-                regions.push((id, src, n));
-            }
-            let agent = |task| Agent {
-                name: "Band".into(),
-                task,
-            };
-            e.set_agent(Some(agent(1)));
-            let (split, new) = e
-                .group("Arrange", |e| {
-                    for (_, src, notes) in &regions {
-                        e.set_velocity(*src, notes, 95)?;
-                    }
-                    let split = e.split_clips(&[regions[0].0], BAR / 2)?[0];
-                    let new = e.add_midi_clip(t, 10 * BAR, BAR, "Extra")?;
-                    let source = e.project.clip(new).unwrap().source;
-                    e.add_notes(source, &[note])?;
-                    Ok((split, new))
-                })
-                .unwrap();
-            e.set_agent(None);
-            let id = e.history.steps.last().unwrap().change.id;
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            let cut = seed & 1 != 0;
-            let extra = seed & 2 != 0;
-            if cut {
-                e.rename_clips(&[split], "Edited").unwrap();
-            }
-            if extra {
-                e.rename_clips(&[new], "Keep").unwrap();
-            }
-            for (i, (_, source, notes)) in regions.iter().enumerate() {
-                if seed & (4 << i) != 0 {
-                    e.set_velocity(*source, &notes[..1], 105).unwrap();
-                }
-            }
-            let before = e.project.clone();
-            let blocked = |i: usize| seed & (4 << i) != 0 || (i == 0 && cut);
-            let all = (0..9).all(blocked) && extra;
-            let result = e.undo_agent_partly(&[id], agent(2), 1, |_| Ok(()));
-            if all {
-                assert!(result.is_err());
-                assert_eq!(e.project, before);
-                continue;
-            }
-            let left = result.unwrap();
-            for (i, (clip, src, _)) in regions.iter().enumerate() {
-                let notes = e.project.notes(*src);
-                if blocked(i) {
-                    assert_eq!(notes, before.notes(*src));
-                    assert!(left.iter().any(|(o, _)| *o == HistoryObject::Region(*clip)));
-                } else {
-                    assert!(notes.iter().all(|n| n.velocity == 80));
-                }
-            }
-            assert_eq!(e.project.clip(split).is_some(), blocked(0));
-            assert_eq!(
-                e.project.clip(regions[0].0).unwrap().length,
-                if blocked(0) { BAR / 2 } else { BAR }
-            );
-            assert_eq!(e.project.clip(new).is_some(), extra);
-            if extra {
-                assert_eq!(
-                    e.project.notes(e.project.clip(new).unwrap().source).len(),
-                    1
-                );
-            }
-            assert_eq!(e.project, Project::of(e.document()));
-            let mut peer = open(2);
-            sync(&mut e, &mut peer);
-        }
-    }
-
-    #[test]
-    fn partial_undo_keeps_both_microphones_even_after_unlocking() {
-        let mut e = open(1);
-        let tracks = ["Kick", "Room"].map(|n| e.add_track(TrackKind::Audio, n, None).unwrap());
-        let [a, b] = [0, 1].map(|i| {
-            e.add_recording(
-                tracks[i],
-                crate::NewRecording {
-                    file: crate::FileHash([i as u8; 32]),
-                    frames: 96000,
-                    beat_zero: 0,
-                    bpm: None,
-                    follow_tempo: true,
-                },
-                0,
-                0,
-                "",
-            )
-            .unwrap()
-        });
-        let g = e.add_group("Kit", 1, &tracks).unwrap();
-        e.set_group_setting(g, Field::GROUP_QUANTIZE_LOCKED, true)
-            .unwrap();
-        let who = |task| crate::Agent {
-            name: "Band".into(),
-            task,
-        };
-        e.set_agent(Some(who(1)));
-        let other = e
-            .group("Pin", |e| {
-                e.flex(
-                    a,
-                    &[crate::FlexPoint {
-                        frame: 24000,
-                        heard_at: 25000,
-                    }],
-                    "Move",
-                )?;
-                e.add_track(TrackKind::Audio, "Scratch", None)
-            })
-            .unwrap();
-        e.set_agent(None);
-        let id = e.history.steps.last().unwrap().change.id;
-        e.set_group_setting(g, Field::GROUP_QUANTIZE_LOCKED, false)
-            .unwrap();
-        e.flex(
-            b,
-            &[crate::FlexPoint {
-                frame: 24000,
-                heard_at: 26000,
-            }],
-            "Move",
-        )
-        .unwrap();
-        let before = e.project.clone();
-        e.undo_agent_partly(&[id], who(2), 1, |_| Ok(())).unwrap();
-        assert!(e.project.track(other).is_none());
-        for c in [a, b] {
-            let source = before.clip(c).unwrap().source;
-            assert_eq!(e.project.flex(source), before.flex(source));
-        }
     }
 }

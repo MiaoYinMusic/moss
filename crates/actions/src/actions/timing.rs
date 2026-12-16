@@ -482,7 +482,7 @@ fn move_regions(
     let mut seen = BTreeSet::new();
     let mut shared = Vec::new();
     for r in regions {
-        let Some(c) = stage.project().clip(r.clip) else {
+        let Some(c) = &stage.project().clip(r.clip).cloned() else {
             continue;
         };
         if let (Some(q), Some(selected)) = (&choose, &mut selected) {

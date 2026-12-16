@@ -1,0 +1,112 @@
+//! What somebody who works at the same time has to know about a change.
+
+use super::*;
+
+impl Editor {
+    /// How many changes have arrived here. Those of others count from when they came, and
+    /// not from when they were made.
+    pub fn history_len(&self) -> usize {
+        self.history.steps.len()
+    }
+
+    /// What was changed after the first `start` changes had arrived, without what nobody
+    /// did by hand.
+    pub fn changes_since(&self, start: usize) -> impl DoubleEndedIterator<Item = &Change> {
+        let steps = self.history.steps.get(start..).unwrap_or_default();
+        (steps.iter().map(|step| &step.change))
+            .filter(|change| change.kind != ChangeKind::Automatic && !change.is_empty())
+    }
+
+    /// Not by somebody else, and not by the same person on another computer.
+    pub fn is_from_here(&self, change: &Change) -> bool {
+        change.id.session == self.session
+    }
+
+    /// Nobody, if it is still there.
+    pub fn deleted_by(&self, object: ObjectId) -> Option<&Author> {
+        let entry = self.document.entry(object, Field::DELETED)?;
+        let step = self.history.step(entry.stamp)?;
+        (entry.value == Value::Flag(true)).then_some(&step.change.author)
+    }
+
+    /// The tracks, regions and other things that a change wrote to, as they are placed
+    /// now. [`Self::history_writes`] says it as it was then, and goes through the whole
+    /// history for that.
+    pub fn touched_by(&self, change: &Change) -> BTreeSet<HistoryObject> {
+        self.things(change.writes.iter().map(|write| write.object))
+    }
+
+    /// Objects by the track or the region that they are in, or else by themselves.
+    pub(super) fn things(
+        &self,
+        objects: impl IntoIterator<Item = ObjectId>,
+    ) -> BTreeSet<HistoryObject> {
+        use HistoryObject as H;
+        let strip = |slot: ObjectId| match self.document.value(slot, Field::STRIP) {
+            Value::Strip(track, _) => Some(H::Track(*track)),
+            _ => None,
+        };
+        let sender = |send: ObjectId| match self.birth(send) {
+            Some(Birth::Send { track, .. }) => Some(H::Track(*track)),
+            _ => None,
+        };
+        let mut things = BTreeSet::new();
+        // What a region plays.
+        let mut played = HashSet::new();
+        for id in objects {
+            let Some(birth) = self.birth(id) else {
+                things.extend(match id.as_signature() {
+                    Some(tick) => Some(H::Signature(tick)),
+                    None if id == ObjectId::PROJECT => Some(H::Project),
+                    None if id == TrackId::OUTPUT.0 => Some(H::Track(TrackId::OUTPUT)),
+                    None => None,
+                });
+                continue;
+            };
+            things.extend(match birth {
+                Birth::Track(_) => Some(H::Track(TrackId(id))),
+                Birth::Clip => Some(H::Region(ClipId(id))),
+                Birth::Slot(_) => strip(id),
+                Birth::Zone(slot) => strip(slot.0),
+                Birth::Send { .. } => sender(id),
+                Birth::Membership { track, .. } => Some(H::Track(*track)),
+                Birth::Group => Some(H::Group(id)),
+                Birth::Marker { .. } => Some(H::Marker(crate::MarkerId(id))),
+                Birth::SongSection { .. } => Some(H::Section(crate::SongSectionId(id))),
+                Birth::Point { of, .. } => match *of {
+                    Automated::Tempo => Some(H::Tempo(None)),
+                    Automated::Volume(track) | Automated::Pan(track) | Automated::Mute(track) => {
+                        Some(H::Track(track))
+                    }
+                    Automated::Level(send) => sender(send.0),
+                    Automated::Knob(slot, _) | Automated::Parameter(slot, _) => strip(slot.0),
+                },
+                _ => None,
+            });
+            played.extend(self.music_of(id));
+        }
+        if !played.is_empty() {
+            let folder = |clip: &crate::Clip| clip.chosen.map(|chosen| chosen.folder.0);
+            let plays = |clip: &&crate::Clip| {
+                played.contains(&clip.source.0)
+                    || folder(clip).is_some_and(|folder| played.contains(&folder))
+            };
+            things.extend(self.project.clips().filter(plays).map(|c| H::Region(c.id)));
+        }
+        things
+    }
+
+    /// The source or the take folder to which a note, a take and the like belong.
+    pub(super) fn music_of(&self, id: ObjectId) -> Option<ObjectId> {
+        match self.birth(id)? {
+            Birth::Note { source, .. }
+            | Birth::Control { source, .. }
+            | Birth::PitchNote { source, .. }
+            | Birth::FlexMarker { source, .. } => Some(source.0),
+            Birth::Take { folder } | Birth::Comp { folder } => Some(folder.0),
+            Birth::CompPart { comp, .. } => folder_of(comp.0, &self.document).map(|f| f.0),
+            Birth::Midi { .. } | Birth::Recording(_) | Birth::TakeFolder { .. } => Some(id),
+            _ => None,
+        }
+    }
+}

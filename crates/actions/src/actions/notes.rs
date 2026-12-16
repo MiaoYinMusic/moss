@@ -4,6 +4,7 @@ use super::{Act, Action, action};
 use crate::{
     Problem,
     names::Thing,
+    numbers::List,
     stage::{Stage, TrackRef},
     words::{Length, Pitch, Position},
 };
@@ -122,7 +123,7 @@ impl Act for AddRegion {
             .notes(c.source)
             .iter()
             .enumerate()
-            .filter_map(|(i, note)| (note.end() > c.source_end).then_some(i + 1))
+            .filter_map(|(i, note)| (note.end() > c.source_end).then_some(i))
             .collect();
         if !tails.is_empty() {
             // trim_right cannot cut a region shorter than one displayed tick.
@@ -139,17 +140,7 @@ impl Act for AddRegion {
                 .ok_or(moss_model::EditError::NoSuchClip(id))?;
             let end = grown.to_timeline(c.source_end);
             s.editor.trim_right(&[(id, end)])?;
-            let rows = crate::names::notes(s.project(), &c);
-            s.names.show(
-                s.editor,
-                &c,
-                crate::names::List::Note,
-                false,
-                tails
-                    .iter()
-                    .filter_map(|&n| rows.get(n - 1).map(|&row| (n, row))),
-            );
-            answer["past_end"] = json!(tails);
+            answer["past_end"] = json!(s.tell(id, List::Note, &tails)?);
         }
         Ok(answer)
     }

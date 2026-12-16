@@ -20,6 +20,9 @@ use crate::{
 /// need more.
 const MOST_STRETCH: f64 = 4.0;
 
+/// Why [`Editor::slice_clip`] has nothing to do.
+pub const NO_CUT: &str = "Moss has found no hits in this region where it could be cut";
+
 /// How far from its place a hit is that has to stay exactly there.
 const HELD: f64 = f64::NEG_INFINITY;
 
@@ -365,7 +368,8 @@ impl Editor {
         })
     }
 
-    /// Splits a region at these frames of its file. Returns all parts.
+    /// Splits a region at these frames of its file. Returns all parts. Fails with
+    /// [`NO_CUT`] if there are none inside, such as after somebody else has sliced it.
     pub fn slice_clip(&mut self, clip: ClipId, frames: &[i64]) -> Result<Vec<ClipId>, EditError> {
         self.edit(ChangeKind::Edit, "Slice Region", |editor| {
             let clip = editor.find_clip(clip)?;
@@ -409,9 +413,7 @@ impl Editor {
             }
             parts[1..].reverse();
             match parts.len() {
-                1 => Err(EditError::Impossible(
-                    "Moss has found no hits in this region where it could be cut",
-                )),
+                1 => Err(EditError::Impossible(NO_CUT)),
                 _ => Ok(parts),
             }
         })

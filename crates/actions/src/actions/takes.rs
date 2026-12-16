@@ -2,7 +2,8 @@
 use super::{Act, Action, action};
 use crate::{
     Problem,
-    names::{List, Row, Thing},
+    names::Thing,
+    numbers::List,
     stage::{Regions, Stage, TrackRef},
 };
 use moss_model::{Choice, Clip, ClipTarget, TrackKind};
@@ -104,20 +105,8 @@ impl Act for Pack {
             })
             .map_err(|e| Problem::new(format!("{}: {e}", names.join(", "))))?;
         let region = s.made(Thing::Region(folder), self.r#as.as_deref())?;
-        if let Some(c) = s.editor.project().clip(folder)
-            && let Some(f) = s.editor.project().takes_of(c)
-        {
-            s.names.show(
-                s.editor,
-                c,
-                List::Take,
-                true,
-                f.takes
-                    .iter()
-                    .enumerate()
-                    .map(|(i, t)| (i + 1, Row::Id(t.id.into()))),
-            );
-        }
+        let all: Vec<_> = (0..ids.len()).collect();
+        s.tell(folder, List::Take, &all)?;
         Ok(json!({"region":region,"packed":names,"takes":ids.len()}))
     }
 }
@@ -158,40 +147,29 @@ pub(super) fn choice(
     comp: Option<usize>,
 ) -> Result<Choice, Problem> {
     let id = s.name_of(Thing::Region(c.id));
-    let f = s.project().takes_of(c).ok_or_else(|| {
-        Problem::new(format!(
+    if c.chosen.is_none() {
+        return Err(Problem::new(format!(
             "{id}: choose a take folder or use pack_takes first."
-        ))
-    })?;
-    match (take, comp) {
-        (Some(n), None) => {
-            let rows: Vec<_> = f.takes.iter().map(|t| Row::Id(t.id.into())).collect();
-            let i = s
-                .names
-                .resolve_numbers(s.editor, c, List::Take, [n], &rows)?[0];
-            let value = Choice::Take(f.takes[i].id);
-            s.names.show_choice(s.editor, c, List::Take);
-            Some(value)
-        }
-        (None, Some(n)) => {
-            let rows: Vec<_> = f.comps.iter().map(|t| Row::Id(t.id.into())).collect();
-            let i = s
-                .names
-                .resolve_numbers(s.editor, c, List::Comp, [n], &rows)?[0];
-            let value = Choice::Comp(f.comps[i].id);
-            s.names.show_choice(s.editor, c, List::Comp);
-            Some(value)
-        }
-        _ => None,
+        )));
     }
-    .ok_or_else(|| {
-        Problem::new(format!(
-            "{id}: read takes and choose one take or comp number from 1."
-        ))
-    })
+    let (list, n) = match (take, comp) {
+        (Some(n), None) => (List::Take, n),
+        (None, Some(n)) => (List::Comp, n),
+        _ => {
+            return Err(Problem::new(format!(
+                "{id}: read takes and choose one take or comp number from 1."
+            )));
+        }
+    };
+    let place = s.numbered(c, list, [n])?;
+    let chosen = (place.first().zip(s.project().takes_of(c))).and_then(|(&i, f)| match list {
+        List::Comp => f.comps.get(i).map(|comp| Choice::Comp(comp.id)),
+        _ => f.takes.get(i).map(|take| Choice::Take(take.id)),
+    });
+    chosen.ok_or_else(|| Problem::new(format!("{id}: read takes again.")))
 }
 
-/// Rename or delete a take or comp in every copy of this folder. Read takes again after deletion.
+/// Rename or delete a take or comp in every copy of this folder.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Edit {

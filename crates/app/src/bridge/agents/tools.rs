@@ -1,5 +1,5 @@
 use super::Client;
-use moss_actions::{Outcome, Pointing, Position, Problem, Request};
+use moss_actions::{Outcome, Pointing, Position, Problem, Request, Undo};
 use moss_session::{Audition, Session};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -12,23 +12,18 @@ impl Client {
         tool: &str,
         args: &Value,
     ) -> Result<Value, Problem> {
-        self.desk.use_connection(self.id);
         if tool == "job" && args == &json!({}) {
             return Err(self.desk.choose_job());
         }
         super::mcp::check_arguments(tool, args)?;
         match tool {
             "look" => Ok(self.desk.look(s, p)),
-            "read" => self.desk.read_for_tool(s, p, args.clone()),
+            "read" => self.desk.read(s, p, args.clone()),
             "find_actions" => {
                 let words = args["words"].as_str().unwrap_or_default();
                 if words.trim().is_empty() {
-                    return Ok(json!(
-                        moss_actions::all()
-                            .iter()
-                            .map(|a| a.name)
-                            .collect::<Vec<_>>()
-                    ));
+                    let names: Vec<_> = moss_actions::all().iter().map(|a| a.name).collect();
+                    return Ok(json!({"actions":names}));
                 }
                 if words.len() > 256 {
                     return Err(Problem::new("Search with a few words."));
@@ -38,7 +33,7 @@ impl Client {
                 let names = found.iter().filter(|a| named(a.name)).count();
                 found.sort_by_key(|a| !named(a.name));
                 found.truncate(names.max(3));
-                Ok(found
+                let found: Vec<_> = found
                     .into_iter()
                     .map(|a| {
                         let mut example: Value = serde_json::from_str(a.example)
@@ -46,7 +41,8 @@ impl Client {
                         example["do"] = json!(a.name);
                         json!({"name":a.name,"schema":a.schema(),"example":example})
                     })
-                    .collect())
+                    .collect();
+                Ok(json!({"actions":found}))
             }
             "do" | "measure" => {
                 let req: Request = if tool == "measure" {
@@ -76,7 +72,7 @@ impl Client {
                     self.desk
                         .set_microphone_denied(denied.then_some(macos::MICROPHONE_DENIED));
                 }
-                match self.desk.perform_numbered(s, p, &req)? {
+                match self.desk.perform(s, p, &req)? {
                     Outcome::Done(result) => Ok(result),
                     Outcome::NotYet(why) => Err(Problem {
                         text: why,
@@ -85,9 +81,7 @@ impl Client {
                     }),
                 }
             }
-            "undo" => self
-                .desk
-                .undo_answer(s, &args["step"], args["partly"] == true),
+            "undo" => self.desk.undo(s, Undo::parse(args.clone())?),
             "transport" => transport(s, args),
             "job" => {
                 let id = args["job"].as_u64().ok_or_else(|| self.desk.choose_job())?;
@@ -170,7 +164,8 @@ mod tests {
                 json!({"step":seed["step"],"dry_run":true}),
                 "dry_run",
             ),
-            ("undo", json!({"step":"1"}), "step"),
+            ("undo", json!({"step":true}), "step"),
+            ("undo", json!({"step":"Ben 1"}), "steps"),
             ("job", json!({"job":1,"cancell":true}), "cancell"),
             ("job", json!({"job":1,"cancel":"true"}), "cancel"),
             ("find_actions", json!({"word":"rename_song"}), "word"),
@@ -249,7 +244,7 @@ mod tests {
             let found = client
                 .execute(&mut rig, &Pointing::default(), "find_actions", &args)
                 .unwrap();
-            let names = found.as_array().unwrap().iter();
+            let names = found["actions"].as_array().unwrap().iter();
             names
                 .map(|a| a["name"].as_str().unwrap().to_owned())
                 .collect::<Vec<_>>()

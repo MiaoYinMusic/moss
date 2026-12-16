@@ -1,0 +1,64 @@
+//! What everybody else has done since the last answer of a connection.
+
+use moss_model::Change;
+use moss_session::Session;
+use serde_json::{Value, json};
+
+use crate::Desk;
+use crate::look::person;
+use crate::names::Thing;
+
+/// Edits that are described at once, and what is named of each.
+const EDITS: usize = 5;
+const THINGS: usize = 8;
+
+impl Desk {
+    /// For every answer that is really sent, and only once for each, because what it
+    /// tells is not told again. The first one only begins to count.
+    ///
+    /// Texts in it come from other people, so the answer has to say `names_are_data`.
+    pub fn others(&mut self, s: &Session) -> Option<Value> {
+        let editor = s.editor();
+        let start = self.told.replace(editor.history_len())?;
+        let mut others = serde_json::Map::new();
+
+        // Here belongs what happened to this connection's own steps, such as “Your step 12
+        // was taken back because …”, in a field of its own in front of the rows.
+
+        // Two connections of one person are as much two agents as those of two people.
+        let is_own = |change: &Change| {
+            let agent = change.author.agent.as_ref();
+            agent.is_some_and(|agent| self.steps.contains(&agent.task))
+                && editor.is_from_here(change)
+        };
+        let mut news = editor.changes_since(start).rev().filter(|c| !is_own(c));
+        let mut names = self.shared.names.borrow_mut();
+        let mut rows: Vec<_> = (news.by_ref().take(EDITS))
+            .map(|change| {
+                let mut who = person(s, change.author.person);
+                if let Some(agent) = &change.author.agent {
+                    who = format!("{}, for {who}", agent.name);
+                }
+                let things = editor.touched_by(change).into_iter();
+                let things = things.filter_map(|thing| Thing::history_object(thing).1);
+                let things = things.filter(|t| matches!(t, Thing::Track(_) | Thing::Region(_)));
+                let things: Vec<_> = things.take(THINGS).map(|thing| names.of(thing)).collect();
+                json!([short(&who), short(&change.label), things])
+            })
+            .collect();
+        if !rows.is_empty() {
+            rows.reverse();
+            others.insert("rows".into(), rows.into());
+            others.insert("more".into(), news.count().into());
+        }
+        (!others.is_empty()).then(|| others.into())
+    }
+}
+
+/// Labels can come from anybody, at any length.
+fn short(text: &str) -> String {
+    match text.char_indices().nth(160) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
+}
