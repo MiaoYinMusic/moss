@@ -67,7 +67,13 @@ struct Sent {
 }
 
 impl Relay {
-    const RECENT: usize = 16;
+    /// Enough to see past the answers that Wi-Fi holds up.
+    const RECENT: usize = 8;
+    /// In the room, three slow full chunks can already hold up a Play command for
+    /// several seconds on a slower connection.
+    const RECENT_IN_ROOM: usize = 3;
+    /// Keeps the line busy while some answers are late.
+    const MARGIN_US: u64 = 50_000;
 
     fn new(rtt_us: u64) -> Self {
         Self {
@@ -106,14 +112,15 @@ impl Relay {
             }
             self.recent.push_back(alone.min(in_turn).max(1));
         }
-        if let Some(us) = self.short_chunk_us() {
-            let target = 1 + self.rtt_us.div_ceil((us * bytes.max(short) / short).max(1));
+        if let Some(us) = self.short_chunk_us(Self::RECENT) {
+            let full = self.rtt_us + Self::MARGIN_US;
+            let target = 1 + full.div_ceil((us * bytes.max(short) / short).max(1));
             self.window = (self.window + 1).min(target).min(WINDOW);
         }
     }
 
-    fn short_chunk_us(&self) -> Option<u64> {
-        self.recent.iter().min().copied()
+    fn short_chunk_us(&self, recent: usize) -> Option<u64> {
+        self.recent.iter().rev().take(recent).min().copied()
     }
 }
 
@@ -299,10 +306,14 @@ impl Transfers {
         // 64 ms. Drain the previous stride before changing offsets, and do
         // not change it again for a small difference.
         let limit = if self.short { 8_000 } else { 12_000 };
+        let recent = match self.in_room {
+            true => Relay::RECENT_IN_ROOM,
+            false => Relay::RECENT,
+        };
         let short = self
             .relay
             .as_ref()
-            .is_some_and(|relay| relay.short_chunk_us().is_none_or(|us| us >= limit));
+            .is_some_and(|relay| relay.short_chunk_us(recent).is_none_or(|us| us >= limit));
         if self.short != short {
             if self.outstanding() > 0 {
                 return 1;
@@ -739,6 +750,18 @@ mod tests {
     }
 
     #[test]
+    fn answers_that_come_unevenly_do_not_leave_the_line_idle() {
+        for (rtt_us, bytes_per_ms) in [(24_000, 8_000), (193_000, 8_000), (60_000, 3_000)] {
+            let held = |n: usize| (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) % 40_000;
+            let (time, _) = over_a_line(rtt_us, bytes_per_ms, bytes_per_ms * 20_000, held);
+            assert!(
+                time < Duration::from_secs(24),
+                "{rtt_us} µs, {bytes_per_ms}: {time:?}"
+            );
+        }
+    }
+
+    #[test]
     fn only_about_a_round_trip_of_data_is_on_its_way() {
         for (rtt_us, bytes_per_ms) in [
             (24_000, 8_000),
@@ -753,11 +776,31 @@ mod tests {
             } else {
                 files::SHORT_CHUNK
             };
-            let limit = rtt_us * bytes_per_ms / 1_000 + 2 * chunk as u64;
+            let limit = (rtt_us + Relay::MARGIN_US) * bytes_per_ms / 1_000 + 2 * chunk as u64;
             assert!(
                 most <= limit,
                 "{rtt_us} µs, {bytes_per_ms}: {most} > {limit}"
             );
+        }
+    }
+
+    #[test]
+    fn playback_uses_short_chunks_again_when_the_line_slows_down() {
+        for upload in [true, false] {
+            let mut t = Transfers::default();
+            t.enable_short_chunks(100_000);
+            t.set_room(true);
+            let mut now = Instant::now();
+            for us in [4_000, 4_000, 160_000, 160_000, 160_000] {
+                assert_eq!(t.window(), 1);
+                let bytes = t.chunk_size();
+                let relay = t.relay.as_mut().unwrap();
+                relay.sent(now, if upload { bytes } else { 0 });
+                now += Duration::from_micros(100_000 + us * (bytes / files::SHORT_CHUNK) as u64);
+                relay.answered(now, if upload { 0 } else { bytes });
+            }
+            assert_eq!(t.window(), 1);
+            assert_eq!(t.chunk_size(), files::SHORT_CHUNK);
         }
     }
 
@@ -801,6 +844,57 @@ mod tests {
                 if offset == 2 * size + n * CHUNK_SIZE as u64 && bytes.len() == CHUNK_SIZE)
             );
         }
+    }
+
+    #[test]
+    fn a_lost_upload_retries_a_bad_prefix_before_the_next_small_file() {
+        let temp = crate::tests::Temp::new();
+        let mut t = Transfers::default();
+        t.enable_short_chunks(0);
+        let hash = [1; 32];
+        let short = files::SHORT_CHUNK;
+        for (n, len) in [(1, short + 7), (2, 1), (3, 0), (4, 5)] {
+            let path = temp.0.join(n.to_string());
+            fs::write(&path, vec![n; len]).unwrap();
+            t.push(Job {
+                hash: [n; 32],
+                path,
+                upload: true,
+            });
+        }
+        let offer = |t: &mut Transfers, hash, offset| {
+            assert!(matches!(t.request(), Some(Ok(Request::Offer {hash: h, ..})) if h == hash));
+            t.receive(Reply::Resume(hash, offset)).unwrap();
+        };
+        let put = |t: &mut Transfers, at, len| {
+            assert!(
+                matches!(t.request(), Some(Ok(Request::Put {offset, bytes, ..}))
+                if offset == at && bytes.len() == len)
+            );
+        };
+        offer(&mut t, hash, 0);
+        put(&mut t, 0, short);
+        t.reconnect();
+        t.enable_short_chunks(0);
+        offer(&mut t, hash, short as u64);
+        put(&mut t, short as u64, 7);
+        assert!(t.receive(Reply::Available([2; 32])).unwrap().is_none());
+        assert!(t.receive(Reply::BadHash(hash)).unwrap().is_none());
+        offer(&mut t, hash, 0);
+        put(&mut t, 0, short);
+        t.receive(Reply::Resume(hash, short as u64)).unwrap();
+        put(&mut t, short as u64, 7);
+        t.receive(Reply::Uploaded(hash)).unwrap();
+        for (n, len) in [(2, 1), (3, 0), (4, 5)] {
+            let hash = [n; 32];
+            offer(&mut t, hash, 0);
+            put(&mut t, 0, len);
+            assert!(
+                matches!(t.receive(Reply::Uploaded(hash)).unwrap(), Some(Event::Uploaded { hash: h }) if h == hash)
+            );
+        }
+        assert_eq!(t.outstanding(), 0);
+        assert!(t.request().is_none());
     }
 
     #[test]

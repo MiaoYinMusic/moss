@@ -315,3 +315,49 @@ fn locked_microphones_stay_together() {
     }
     assert!(done as u64 > 5 * seeds, "only {done} edits were possible");
 }
+
+#[test]
+fn many_pairs_in_a_row_need_only_a_few_scans_of_the_song() {
+    use crate::project::CLIP_VISITS;
+    let mut e = editor(0);
+    let tracks = [e.audio_track(), e.audio_track()];
+    let group = e.add_group("Drums", 1, &tracks).unwrap();
+    e.set_group_setting(group, Field::GROUP_QUANTIZE_LOCKED, true)
+        .unwrap();
+    let [a, b] = [0, 1].map(|i| {
+        e.add_recording(tracks[i], two_bars(i as u8), 0, 0, "")
+            .unwrap()
+    });
+    let targets: Vec<_> = (1..256)
+        .flat_map(|i| {
+            [a, b]
+                .into_iter()
+                .zip(tracks)
+                .map(move |(clip, track)| ClipTarget {
+                    clip,
+                    track,
+                    start: i * 2 * BAR,
+                })
+        })
+        .collect();
+    let copies = e.copy_clips(&targets, true).unwrap();
+    let moving: Vec<_> = copies
+        .iter()
+        .zip(targets)
+        .map(|(&clip, t)| ClipTarget {
+            clip,
+            start: t.start + BAR,
+            ..t
+        })
+        .collect();
+    CLIP_VISITS.set(0);
+    e.move_clips(&moving).unwrap();
+    let moves = CLIP_VISITS.get();
+    CLIP_VISITS.set(0);
+    assert!(e.out_of_step().is_empty());
+    let checks = CLIP_VISITS.get();
+    assert!(
+        moves < 512 * 20 && checks < 512 * 20,
+        "{moves} move, {checks} check"
+    );
+}

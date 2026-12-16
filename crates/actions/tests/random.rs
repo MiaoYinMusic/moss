@@ -1218,6 +1218,65 @@ fn round(seed: u64) -> Counts {
     p.counts
 }
 
+// These requests need a running plug-in. The parameter snapshots arrive on later ticks.
+fn plugin_requests(seed: u64, counts: &mut Counts) {
+    let mut r = Random(seed);
+    let mut rig = Rig::new("Band");
+    let (_, slot) = rig.add_instrument("Keys");
+    rig.edit(|e| e.hand_over_slot(slot, PersonId::from_raw(123)))
+        .unwrap();
+    let mut desk = Desk::new("Band");
+    desk.look(&rig, &Pointing::default());
+    let mut send = |desk: &mut Desk, rig: &mut Rig, action: Value| {
+        let name = string(&action["do"]).to_owned();
+        let request = Request {
+            label: name.clone(),
+            actions: vec![action],
+            id: None,
+        };
+        let answer = perform(desk, rig, &request).unwrap();
+        counts.requests += 1;
+        *counts.ok.entry(name).or_default() += 1;
+        answer
+    };
+    send(
+        &mut desk,
+        &mut rig,
+        json!({"do":"take_over","slots":["s1"]}),
+    );
+    assert_eq!(rig.editor().slot_locked_by(slot), None);
+    rig.until("first settings", |s| {
+        s.plugin_parameters(slot).is_some() && s.project().slot(slot).unwrap().state.is_some()
+    });
+    let before = rig.project().slot(slot).unwrap().state;
+    let plugin = rig.plugin();
+    let first = rig.plugin_parameters(slot).unwrap()[0].clone();
+    let second = moss_session::ParameterInfo {
+        id: 8,
+        title: "Second".into(),
+        ..first.clone()
+    };
+    plugin.catalog.replace(Some(vec![first, second]));
+    plugin.revision.set(plugin.revision.get() + 1);
+    rig.until("two knobs", |s| {
+        s.plugin_parameters(slot)
+            .is_some_and(|list| list.len() == 2)
+    });
+    plugin.slow.set(r.next(2) == 1);
+    let [a, b] = [(); 2].map(|_| (1 + r.next(255)) as u8);
+    let values = json!({"7": a as f64 / 255., "Second": b as f64 / 255.});
+    let answer = send(
+        &mut desk,
+        &mut rig,
+        json!({"do":"set_parameter","slot":"s1","parameters":values}),
+    );
+    let step = answer["pending_step"].as_u64().unwrap();
+    rig.until("both settings", |s| !s.parameter_edit_pending(slot, step));
+    assert_eq!((plugin.knob(), plugin.other()), (a, b));
+    desk.undo(&mut rig, step).unwrap();
+    assert_eq!(rig.project().slot(slot).unwrap().state, before);
+}
+
 #[test]
 fn random_requests() {
     let n = seeds();
@@ -1228,14 +1287,13 @@ fn random_requests() {
     }
     for seed in 1..=n {
         counts.add(recordings(seed));
+        plugin_requests(seed, &mut counts);
     }
     println!("{} requests, {} refused", counts.requests, counts.failed);
     for action in all() {
         if matches!(
             action.name,
-            "set_parameter"
-                | "take_over"
-                | "slice_region"
+            "slice_region"
                 | "normalize_regions"
                 | "import_audio"
                 | "import_midi"

@@ -463,3 +463,23 @@ fn a_borrowed_instrument_supplies_its_own_lanes_and_invalidates_the_borrower() {
     assert!(a.take_dirty().tracks.contains(&other));
     band.sync_all();
 }
+
+#[test]
+fn a_pickup_of_silence_does_not_shift_the_release_file() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = e.chords(track, BAR, BAR);
+    e.trim_left(&[(clip, 0)]).unwrap();
+    e.trim_right(&[(clip, BAR + BEAT / 2)]).unwrap();
+    let c = e.project().clip(clip).unwrap();
+    assert_eq!(c.source_start, -BAR);
+    // The renderer starts at zero. A negative file start would put beat
+    // zero a bar into a file that is only half a beat long.
+    assert_eq!(wanted(&e), [Some((0, BEAT / 2)), None]);
+    e.trim_right(&[(clip, BEAT)]).unwrap();
+    assert_eq!(
+        wanted(&e),
+        [None],
+        "the entire window precedes the first note"
+    );
+}

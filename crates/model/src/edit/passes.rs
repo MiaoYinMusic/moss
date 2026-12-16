@@ -661,24 +661,48 @@ impl<'a> Microphones<'a> {
             if !group.links(Field::GROUP_QUANTIZE_LOCKED) {
                 continue;
             }
-            let tracks: Vec<_> = self.project.group_members(group.id).collect();
-            let mut clips: Vec<_> = (tracks.iter())
-                .flat_map(|&track| self.project.clips_on(track))
-                .filter(|c| !c.muted)
+            let tracks: HashSet<_> = self.project.group_members(group.id).collect();
+            let mut clips: Vec<_> = self
+                .project
+                .clips()
+                .filter(|c| {
+                    !c.muted
+                        && tracks.contains(&c.track)
+                        && self.project.recording(c.source).is_some()
+                })
                 .collect();
             clips.sort_by_key(|c| (c.start, c.id));
+            // Skip whole stretches in which all earlier recordings have ended.
+            let mut end = 0;
+            let ends: Vec<_> = clips
+                .iter()
+                .map(|c| {
+                    end = end.max(c.repeats_until);
+                    end
+                })
+                .collect();
             let mut known = HashSet::new();
-            for first in clips {
-                if known.contains(&first.id) {
+            let mut queue = std::collections::VecDeque::new();
+            for &first in &clips {
+                if !known.insert(first.id) {
                     continue;
                 }
-                let found = self.together(first, &tracks, |one, other| {
-                    let is_near = || matches!(self.bond(one, other), Some(Ok(())));
-                    !other.muted && (is_near() || self.has_match(one, other))
-                });
-                known.extend(found.iter().map(|(_, c)| c.id));
-                for &(by, other) in found.iter().skip(1) {
-                    rows.extend(self.difference(found[by].1, other));
+                queue.push_back(first);
+                while let Some(one) = queue.pop_front() {
+                    let from = ends.partition_point(|&end| end <= one.start);
+                    let to = clips.partition_point(|c| c.start < one.repeats_until);
+                    for &other in &clips[from..to] {
+                        if other.repeats_until <= one.start || known.contains(&other.id) {
+                            continue;
+                        }
+                        if matches!(self.bond(one, other), Some(Ok(())))
+                            || self.has_match(one, other)
+                        {
+                            known.insert(other.id);
+                            queue.push_back(other);
+                            rows.extend(self.difference(one, other));
+                        }
+                    }
                 }
             }
         }
