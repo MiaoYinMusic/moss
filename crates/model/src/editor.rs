@@ -458,12 +458,9 @@ impl Editor {
         self.edit(ChangeKind::Edit, label, |editor| {
             let result = edits(editor)?;
             if let Some(draft) = &editor.draft {
-                let size = draft.change.to_bytes().len();
-                // Only at the boundary can the byte added by finish tip it over.
-                let extra = size == limit
-                    && draft.change.rest.is_empty()
-                    && editor.rebuilds(&draft.change, &draft.before);
-                if size > limit || extra || draft.size_of_undo() > limit {
+                // `finish` can add a byte.
+                let size = draft.change.to_bytes().len() + 1;
+                if size.max(draft.size_of_undo()) > limit {
                     return Err(EditError::Impossible(
                         "this is too large to share as one change. Do it in several parts",
                     ));
