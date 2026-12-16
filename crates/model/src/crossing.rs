@@ -220,13 +220,17 @@ impl Mix {
     }
 
     fn fits(&self, other: &Self) -> bool {
-        self.prints.is_disjoint(&other.prints)
-            && !self.rides.iter().any(|(of, a)| {
-                other
-                    .rides
-                    .iter()
-                    .any(|(target, b)| of == target && a.start < b.end && b.start < a.end)
-            })
+        self.prints.is_disjoint(&other.prints) && self.same_curve(other).is_none()
+    }
+
+    /// A curve that both have written, and where. Each ride ends with a point beside it,
+    /// so two that only touch would bend each other as well.
+    fn same_curve(&self, other: &Self) -> Option<(Automated, Ticks)> {
+        self.rides.iter().find_map(|(of, a)| {
+            let mut theirs = other.rides.iter().filter(|(target, _)| target == of);
+            let (_, b) = theirs.find(|(_, b)| a.start <= b.end && b.start <= a.end)?;
+            Some((*of, a.start.max(b.start)))
+        })
     }
 
     // The view has already broken the loop. Check both proposed edges
@@ -242,21 +246,37 @@ impl Mix {
 }
 
 impl Editor {
-    fn mix_reason(&self, id: ChangeId, winner: ChangeId) -> &'static str {
+    /// Why a step was taken back if it was for the mix, or else nothing.
+    fn mix_reason(&self, id: ChangeId, winner: ChangeId) -> String {
         let (Some(a), Some(b)) = (self.history.step(id), self.history.step(winner)) else {
-            return "";
+            return String::new();
         };
         let mine = Mix::of(self, &a.change);
         let theirs = Mix::of(self, &b.change);
         if !mine.prints.is_disjoint(&theirs.prints) {
-            "to avoid playing two bounces of the same source"
-        } else if !mine.fits(&theirs) {
-            "because the two writes overlap on the same curve"
+            "to avoid playing two bounces of the same source".into()
+        } else if let Some((of, tick)) = mine.same_curve(&theirs) {
+            let bar = self.project.bars().at(tick).index + 1;
+            let curve = self.describe_curve(of);
+            format!("because both wrote {curve} around bar {bar}")
         } else if mine.feeds_back(&theirs, &self.project) {
-            "to avoid a feedback loop"
+            "to avoid a feedback loop".into()
         } else {
-            ""
+            String::new()
         }
+    }
+
+    fn describe_curve(&self, of: Automated) -> String {
+        let (what, whose) = match of {
+            Automated::Volume(track) => ("the volume", track.0),
+            Automated::Pan(track) => ("the pan", track.0),
+            Automated::Mute(track) => ("the mute", track.0),
+            Automated::Level(send) => ("the level", send.0),
+            Automated::Knob(slot, _) => ("a knob", slot.0),
+            Automated::Parameter(slot, _) => ("a parameter", slot.0),
+            Automated::Tempo => return "the tempo".into(),
+        };
+        format!("{what} of {}", self.describe(whose))
     }
 }
 
@@ -763,12 +783,11 @@ impl Editor {
                 self.edit(kind, &label, |_| Ok(()))?;
                 Outcome::Both
             };
-            let what = if outcome == Outcome::TakenBack {
-                self.mix_reason(id, winner)
-            } else {
-                "because of what has been done on top of yours since"
+            let what = match outcome {
+                Outcome::TakenBack => self.mix_reason(id, winner),
+                _ => "because of what has been done on top of yours since".to_owned(),
             };
-            self.meet(met, id, winner, outcome, what.to_owned());
+            self.meet(met, id, winner, outcome, what);
         }
         Ok(again)
     }
@@ -1678,7 +1697,10 @@ impl Editor {
         let crossed = format!("{who} did “{did}” at the same moment as {mine}.");
         let text = match met.outcome {
             Outcome::TakenBack if !what.is_empty() => {
-                format!("{crossed} Yours was taken back {what}. Check the mix before trying again.")
+                format!(
+                    "{crossed} All of yours was taken back {what}. Check the mix before trying \
+                     again."
+                )
             }
             Outcome::TakenBack => format!(
                 "{crossed} They do not fit together, so yours was taken back. Look at the song \

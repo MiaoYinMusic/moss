@@ -25,6 +25,9 @@ use crate::{Job, JobKind, SAMPLE_RATE, SessionError};
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
+/// -60 dB. What a stem has above it is not cut off where the mix ends.
+const STEM_END: f32 = 1e-3;
+
 pub(super) struct Bouncing {
     pub id: JobId,
     request: Request,
@@ -56,9 +59,7 @@ impl crate::Session {
                 .request
                 .pieces
                 .iter()
-                .filter(|p| {
-                    !(matches!(job.request.purpose, Purpose::Export) && p.tracks.is_empty())
-                })
+                .filter(|p| !job.request.is_reference(p))
                 .all(|p| p.path.as_deref().and_then(Path::parent) == Some(&folder))
         {
             job.folder = Some(Arc::new(PrivateFolder(folder)));
@@ -154,13 +155,11 @@ impl Bouncing {
         for piece in &mut request.pieces {
             piece.prepare_lead(&snapshot.project, request.render, tail);
         }
-        if matches!(request.purpose, Purpose::Export)
-            && let Some((first, rest)) = request.pieces.split_first_mut()
-            && first.tracks.is_empty()
-        {
+        if request.is_reference(&request.pieces[0]) {
             // All stems must start on the same sample, even mid-song.
-            for stem in rest {
-                stem.lead.start = first.lead.start;
+            let start = request.pieces[0].lead.start;
+            for stem in &mut request.pieces {
+                stem.lead.start = start;
             }
         }
         Self {
@@ -214,8 +213,7 @@ impl Bouncing {
         };
         let done = self.written.len();
         let pieces = &self.request.pieces;
-        let reference =
-            matches!(self.request.purpose, Purpose::Export) && pieces[done].tracks.is_empty();
+        let reference = self.is_measuring_the_end();
         let measured = usize::from(self.stem_samples.is_some());
         Job {
             kind: JobKind::Bouncing,
@@ -223,6 +221,11 @@ impl Bouncing {
             fraction: fraction
                 .map(|f| ((done + measured) as f32 + f) / (pieces.len() + measured) as f32),
         }
+    }
+
+    fn is_measuring_the_end(&self) -> bool {
+        let piece = self.request.pieces.get(self.written.len());
+        piece.is_some_and(|piece| self.request.is_reference(piece))
     }
 
     pub fn needs(&self) -> &[Need] {
@@ -240,6 +243,12 @@ impl Bouncing {
     ) -> Option<Result<BounceResult, String>> {
         match self.go_on(core, sounds, sharing) {
             Ok(false) => None,
+            // Another track of the mix is not ready or has failed. It is not in these
+            // files, so each of them then ends with its own tail.
+            Err(_) if self.is_measuring_the_end() => {
+                self.begin_stems(sounds);
+                None
+            }
             Ok(true) => {
                 let text = match self.request.purpose {
                     Purpose::Measure => return Some(Ok(std::mem::take(&mut self.result))),
@@ -284,6 +293,14 @@ impl Bouncing {
                 Some(Err(text))
             }
         }
+    }
+
+    /// Drops the mix in front of the stems, see [`Request::is_reference`].
+    fn begin_stems(&mut self, sounds: &Sounds) {
+        self.request.pieces.remove(0);
+        let first = &self.request.pieces[0];
+        let needs = self.snapshot.needs(sounds, first, self.request.render);
+        self.step = Step::Reading(needs);
     }
 
     fn failure(&self, error: SessionError) -> String {
@@ -347,7 +364,7 @@ impl Bouncing {
                         sharing,
                     }),
                 )?;
-                if matches!(self.request.purpose, Purpose::Export) && piece.tracks.is_empty() {
+                if self.request.is_reference(piece) {
                     remarks.clear();
                 }
                 if measuring {
@@ -417,15 +434,16 @@ impl Bouncing {
                     Purpose::Sample(_, Some(super::SliceAt::Hits), ..)
                 );
                 let mut samples = rendered.samples;
-                if matches!(self.request.purpose, Purpose::Export) && piece.tracks.is_empty() {
+                if self.request.is_reference(piece) {
                     self.stem_samples = Some(samples.len());
-                    self.request.pieces.remove(0);
-                    let first = &self.request.pieces[0];
-                    self.step = Step::Reading(self.snapshot.needs(sounds, first, options));
+                    self.begin_stems(sounds);
                     return Ok(false);
                 }
                 if let Some(length) = self.stem_samples {
-                    samples.resize(length, 0.);
+                    // A muted strip, or a fade on Stereo Out, can end the mix earlier.
+                    let heard = samples.iter().rposition(|s| s.abs() > STEM_END);
+                    let heard = heard.map_or(0, |sample| (sample / 2 + 1) * 2);
+                    samples.resize(length.max(heard), 0.);
                 } else if !options.include_tail {
                     samples.truncate(2 * rendered.tail_start);
                 }

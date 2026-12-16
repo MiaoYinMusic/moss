@@ -1592,17 +1592,23 @@ fn built_ins_can_be_looked_up_before_insertion() {
             assert!(!r["items"].as_array().unwrap().is_empty());
         }
     }
-    for (hint, want) in [
-        ("Low Cut", "Low Cut On"),
-        ("Highpass", "Low Cut On"),
-        ("Low Pass", "High Cut On"),
+    for (effect, hint, want) in [
+        ("EQ", "Low Cut", "Low Cut On"),
+        ("EQ", "Highpass", "Low Cut On"),
+        ("EQ", "Low Pass", "High Cut On"),
+        ("EQ", "High-Pass Frequency", "Low Cut Frequency"),
+        ("EQ", "Lowpass Freq", "High Cut Frequency"),
+        ("Compressor", "Makeup", "Makeup Gain"),
+        ("Limiter", "Gain", "Input Gain"),
+        ("Reverb", "Predelay", "Pre-Delay"),
+        ("Compressor", "Treshold", "Threshold"),
     ] {
         let why = refused(
             &mut d,
             &mut s,
-            json!([{"do":"add_effect","track":"Stereo Out","effect":"EQ","knobs":{(hint):"On"}}]),
+            json!([{"do":"add_effect","track":"Stereo Out","effect":effect,"knobs":{(hint):"On"}}]),
         );
-        assert!(why.contains(want), "{why}");
+        assert!(why.contains(&format!("Try “{want}”")), "{why}");
     }
     run(
         &mut d,
