@@ -547,16 +547,23 @@ impl Editor {
         result
     }
 
-    /// Adds a change of mine that is older than the newest one.
-    pub(crate) fn insert(&mut self, change: Change) -> Result<(), EditError> {
-        if let Some(folder) = &mut self.folder {
-            folder.append(&change, false).map_err(EditError::Disk)?;
-        }
-        self.outgoing.push(change.clone());
+    /// Adds changes of mine that are older than the newest one.
+    pub(crate) fn insert(&mut self, changes: Vec<Change>) -> Result<(), EditError> {
         let mut touched = Vec::new();
-        let rebuild = self.merge(change, &mut touched);
+        let mut rebuild = false;
+        let mut result = Ok(());
+        for change in changes {
+            if let Some(folder) = &mut self.folder
+                && let Err(error) = folder.append(&change, true)
+            {
+                result = Err(EditError::Disk(error));
+                break;
+            }
+            self.outgoing.push(change.clone());
+            rebuild |= self.merge(change, &mut touched);
+        }
         self.show(touched, rebuild);
-        Ok(())
+        result
     }
 
     /// Lets the project show what has been merged.

@@ -77,6 +77,15 @@ impl ObjectId {
         }
     }
 
+    /// Whether both are what [`Self::same_edit`] makes of the same, however often that has
+    /// been undone.
+    pub(crate) fn first_of_same_edit(self) -> Self {
+        Self {
+            number: self.number & !0xfff,
+            ..self
+        }
+    }
+
     pub(crate) fn is_of_same_edit(self) -> bool {
         self.session == Self::SAME_EDITS
     }

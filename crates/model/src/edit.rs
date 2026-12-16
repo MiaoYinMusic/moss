@@ -211,6 +211,13 @@ enum Made {
     Unpacked = 5,
 }
 
+/// What a region that is cut in two at this time of its source has on its right, see
+/// [`ObjectId::first_of_same_edit`].
+pub(crate) fn half_of(region: ObjectId, cut: Ticks) -> ObjectId {
+    let what = [Made::HalfOfRegion as u64, cut as u64];
+    ObjectId::same_edit(&[region], &what, 0)
+}
+
 fn check_kind(track: &Track, kind: TrackKind) -> Result<(), EditError> {
     match (track.kind, kind) {
         (TrackKind::Audio, TrackKind::Instrument) => Err(EditError::WrongKind(

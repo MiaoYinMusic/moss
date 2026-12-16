@@ -425,7 +425,23 @@ fn partners() {
 
 #[test]
 fn a_note_in_a_section_cut_is_heard_or_reported() {
-    Partners::new(73961).run();
+    for seed in [16957, 73961] {
+        eprintln!("seed {seed}");
+        Partners::new(seed).run();
+    }
+}
+
+#[test]
+fn a_cut_is_made_again_in_what_stays_and_not_in_what_goes() {
+    for seed in [109440, 481831] {
+        eprintln!("seed {seed}");
+        Partners::new(seed).run();
+    }
+}
+
+#[test]
+fn a_part_that_two_have_cut_off_stays_where_one_of_them_has_put_it() {
+    Partners::new(905784).run();
 }
 
 #[test]
@@ -441,6 +457,14 @@ fn a_take_back_does_not_cancel_the_next_edit_by_its_own_author() {
 #[test]
 fn a_cut_after_moving_sections_does_not_hide_the_move() {
     for seed in [263044, 312228] {
+        Partners::new(seed).run();
+    }
+}
+
+#[test]
+fn parts_of_a_region_go_along_also_if_the_move_is_taken_back() {
+    for seed in [71111, 81984, 96103, 113569, 253993, 256432, 719334] {
+        eprintln!("seed {seed}");
         Partners::new(seed).run();
     }
 }

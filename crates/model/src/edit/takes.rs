@@ -521,7 +521,7 @@ impl Editor {
         self.put_fallback(clip)
     }
 
-    pub(super) fn put_fallback(&mut self, clip: ClipId) -> Result<(), EditError> {
+    pub(crate) fn put_fallback(&mut self, clip: ClipId) -> Result<(), EditError> {
         // A Moss without take folders plays one recording: the one that is heard
         // for the longest time.
         let region = self.find_clip(clip)?;
@@ -887,6 +887,32 @@ impl Editor {
             }
         }
         Ok(regions)
+    }
+
+    /// A new region that plays a recording, or a part of it, where `clip` would play it.
+    pub(crate) fn show_section(&mut self, clip: &Clip, section: &Section) -> ClipId {
+        let region = ClipId(self.new_id());
+        self.put(region, Field::BIRTH, Birth::Clip);
+        let skipped = [
+            Field::BIRTH,
+            Field::DELETED,
+            Field::LOOP,
+            Field::LAYER_OFFSET,
+            Field::LEFT_FRACTION,
+            Field::RIGHT_FRACTION,
+            Field::PASS_LENGTH,
+        ];
+        self.copy_values(clip.id.0, region.0, &skipped);
+        self.put_section(clip, region, section);
+        let at = clip.edge_at(section.start);
+        let placement = Placement {
+            source_tick: section.start,
+            at,
+            layer: self.layer_at(clip.track, at, &[]),
+            ..clip.placement()
+        };
+        self.put(region, Field::PLACEMENT, placement);
+        region
     }
 
     /// Makes an ordinary region of `to`, which looks like `clip`.

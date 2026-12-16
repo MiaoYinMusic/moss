@@ -1,7 +1,7 @@
 //! A cut, or an edit of notes, that would be gone because somebody else has cut or joined
 //! the same regions at the same moment, is made again on what is there now.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{Met, Outcome, Shape};
 use crate::change::Write;
@@ -9,18 +9,21 @@ use crate::history::Step;
 use crate::value::Birth;
 use crate::{
     Change, ChangeId, Clip, ClipId, Control, EditError, Editor, Field, NewControl, NewNote, Note,
-    ObjectId, SourceId, Ticks, TrackId, Value,
+    ObjectId, SourceId, Ticks, Value,
 };
 
 /// The label of a change that cuts regions in two and does nothing else.
 pub(crate) const SPLIT: &str = "Split Region";
 
-/// Where somebody has cut a region in two.
+/// Where somebody has cut a region in two, in time of its source: the same place of the
+/// music, wherever the region is now.
 pub(super) struct Cut {
-    track: TrackId,
-    source: SourceId,
+    region: ObjectId,
     at: Ticks,
 }
+
+/// Of what each change has cut off from regions: the region that it was a part of.
+pub(super) type Origins = HashMap<ChangeId, HashMap<ObjectId, ObjectId>>;
 
 type Music = (Vec<NewNote>, Vec<NewControl>);
 
@@ -106,8 +109,7 @@ impl Copied {
 }
 
 impl Editor {
-    /// Where somebody has cut regions in two, if this is all that the change did and nobody
-    /// has moved the parts since.
+    /// Where somebody has cut regions in two, if this is all that the change did.
     pub(super) fn cuts_of(&self, id: ChangeId) -> Vec<Cut> {
         let step = self.history.step(id).map(|step| &step.change);
         // An agent has got the ids of the parts, so it has to hear that they are others.
@@ -115,31 +117,88 @@ impl Editor {
         let Some(change) = step.filter(is_cut) else {
             return Vec::new();
         };
-        let cuts = change.made_like_others().map(|part| {
-            let placement = self.document.entry(part, Field::PLACEMENT)?;
-            let part = self.project.clip(ClipId(part))?;
-            (placement.stamp == id).then_some(Cut {
-                track: part.track,
-                source: part.source,
-                at: part.start,
+        let parts = self.cut_by(change, |object, field| self.document.value(object, field));
+        let cuts = parts.into_iter().map(|part| {
+            // It may have been undone.
+            self.project.clip(ClipId(part.region))?;
+            Some(Cut {
+                region: part.of,
+                at: part.cut?,
             })
         });
         cuts.collect::<Option<_>>().unwrap_or_default()
     }
 
+    /// The region that this one was a part of, before anybody has cut it.
+    fn uncut(&self, region: ObjectId, known: &mut Origins) -> ObjectId {
+        let cut_off_from = |region: &ObjectId| {
+            let made = self.document.record(*region)?.created();
+            let parts = known.entry(made).or_insert_with(|| {
+                let value = |object, field| self.document.value(object, field);
+                let step = self.history.step(made).into_iter();
+                let parts = step.flat_map(|step| self.cut_by(&step.change, value));
+                parts.map(|part| (part.region, part.of)).collect()
+            });
+            parts.get(region).copied()
+        };
+        // A damaged project could have a circle.
+        let from = std::iter::successors(Some(region), cut_off_from);
+        from.take(1000).last().unwrap_or(region)
+    }
+
     /// Two people can cut the same region at different places. The later one's cut is made
     /// again in what the other one's has left. Returns whether that was possible.
-    pub(super) fn cut_again(&mut self, cuts: &[Cut]) -> bool {
+    pub(super) fn cut_again(&mut self, cuts: &[Cut], known: &mut Origins) -> bool {
         let result = self.group(SPLIT, |editor| {
-            for &Cut { track, source, at } in cuts {
-                let is_it = |clip: &&Clip| clip.source == source && clip.can_split_at(at);
-                let clip = editor
-                    .project
-                    .clips_on(track)
-                    .find(is_it)
-                    .map(|clip| clip.id);
+            for cut in cuts {
+                let whole = editor.uncut(cut.region, known);
+                let is_there =
+                    |clip: &&Clip| (clip.source_start..=clip.source_end).contains(&cut.at);
+                let is_part = |clip: &&Clip| editor.uncut(clip.id.0, known) == whole;
+                // Somebody else's take-back can still hold on to what is gone with mine.
+                let stays = |clip: &&Clip| {
+                    let birth = editor.document.entry(clip.id.0, Field::BIRTH);
+                    birth.is_some_and(|entry| !editor.is_going(entry))
+                };
+                let clips = editor.project.clips().filter(is_there).filter(stays);
+                let parts: Vec<_> = clips.filter(is_part).collect();
+                // Somebody else has cut it there, too, and gone on with a part.
+                if parts.iter().any(|clip| clip.source_start == cut.at)
+                    && parts.iter().any(|clip| clip.source_end == cut.at)
+                {
+                    continue;
+                }
+                let can_be_cut = |clip: &&&Clip| clip.can_split_at(clip.edge_at(cut.at));
+                // A loop that was cut shows the same place several times.
+                let clip = { parts.iter().filter(can_be_cut) }
+                    .min_by_key(|clip| (clip.id.0 != cut.region, clip.start));
                 let clip = clip.ok_or(EditError::Impossible("it is not there any more"))?;
-                editor.split_clips(&[clip], at)?;
+                // The region itself may still have to go back to what it was. What is cut off
+                // now would not.
+                let late = |field| {
+                    let entry = editor.document.entry(clip.id.0, field)?;
+                    editor.is_going(entry).then_some(())?;
+                    let settled = editor.settled(clip.id.0, field);
+                    Some((field, entry.value.clone(), settled.unwrap_or(Value::Unset)))
+                };
+                let late = [Field::LEFT, Field::RIGHT].into_iter().filter_map(late);
+                let late: Vec<_> = late.collect();
+                let by = editor
+                    .zero_now(clip.id.0)
+                    .map(|now| now - clip.placement().zero());
+                let halves = editor.split_in_source(vec![((*clip).clone(), cut.at)])?;
+                for half in halves {
+                    for (field, old, settled) in &late {
+                        if editor.document.value(half.0, *field) == old {
+                            editor.put(half, *field, settled.clone());
+                        }
+                    }
+                    let placed = editor.document.value(half.0, Field::PLACEMENT);
+                    if let (Value::Placement(placed), Some(by)) = (placed, by) {
+                        let placed = placed.later(by);
+                        editor.put(half, Field::PLACEMENT, placed);
+                    }
+                }
             }
             Ok(())
         });
