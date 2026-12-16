@@ -18,6 +18,8 @@ pub(super) const VELOCITY: (u8, u8) = (1, 127);
 const DELTA: (i16, i16) = (-126, 126);
 const SCALE: (f64, f64) = (0., 12700.);
 const PARTS: (u16, u16) = (2, 500);
+/// Notes of an answer that a musician has to judge.
+const DOUBTFUL: usize = 50;
 pub(super) const ACTIONS: &[Action] = &[
     action::<Split>("split_notes", GROUP, r#"{"regions":"r1","parts":2}"#),
     action::<Join>("join_notes", GROUP, r#"{"regions":"r1"}"#),
@@ -54,6 +56,8 @@ pub(super) const ACTIONS: &[Action] = &[
 /// The events are shared by aliases. Keep their old snapshots until we
 /// know whether the edit actually changed a source or extended a region.
 pub(super) struct Linked {
+    /// Copies of a take folder play the same takes.
+    copies: BTreeSet<ClipId>,
     regions: Vec<(ClipId, Ticks, bool)>,
     sources: std::collections::BTreeMap<moss_model::SourceId, Events>,
 }
@@ -81,7 +85,11 @@ impl Linked {
             .filter(|c| sources.contains_key(&c.source))
             .map(|c| (c.id, c.end(), chosen.contains(&c.id)))
             .collect();
-        Self { regions, sources }
+        Self {
+            copies: BTreeSet::new(),
+            regions,
+            sources,
+        }
     }
 
     pub(super) fn report(self, s: &mut Stage, answer: &mut Value) {
@@ -94,7 +102,7 @@ impl Linked {
             })
             .collect();
         let mut grew = serde_json::Map::new();
-        let mut linked = Vec::new();
+        let mut linked: Vec<_> = self.copies.into_iter().collect();
         for (id, end, chosen) in self.regions {
             let Some(c) = s.project().clip(id) else {
                 continue;
@@ -471,6 +479,7 @@ fn edit(
     let mut outside = Vec::new();
     let mut count = 0;
     let mut sung = BTreeSet::new();
+    let mut copies = BTreeSet::new();
     for c in &chosen.clips {
         if let Edit::Harmony(h) = op
             && c.kind == TrackKind::Audio
@@ -510,9 +519,8 @@ fn edit(
                 let key = (n.cents() + 50).div_euclid(100);
                 let (by, off) = h.interval(key);
                 if off {
-                    outside.push(
-                        json!({"region":id,"number":i+1,"pitch":pitch(key.clamp(0,127) as u8)}),
-                    );
+                    let place = (c.id, List::Pitch(target.1), i);
+                    outside.push((place, key.clamp(0, 127) as u8));
                 }
                 shifts.entry(by).or_insert_with(Vec::new).push(n);
             }
@@ -522,6 +530,9 @@ fn edit(
             for (by, notes) in shifts {
                 s.editor.shift_pitch(target, &notes, by * 100)?;
                 count += notes.len();
+            }
+            if found {
+                copies.extend(super::pitch::copies(s, target));
             }
             continue;
         }
@@ -573,19 +584,6 @@ fn edit(
                 continue;
             }
         }
-        if let Edit::Harmony(h) = op {
-            let id = s.name_of(Thing::Region(c.id));
-            let selected: BTreeSet<_> = picked.iter().map(|n| n.id).collect();
-            let notes = s.project().notes(c.source);
-            let shown = notes
-                .iter()
-                .filter(|n| (c.source_start..c.source_end).contains(&n.start));
-            for (i, n) in shown.enumerate() {
-                if selected.contains(&n.id) && !seen.contains(&n.id) && h.interval(n.key.into()).1 {
-                    outside.push(json!({"region":id,"number":i+1,"pitch":pitch(n.key)}));
-                }
-            }
-        }
         matched.push(c);
         let part = edits.entry(c.source).or_default();
         // A later alias can supply another cut in the same note.
@@ -601,7 +599,9 @@ fn edit(
     }
     // Match aliases against the same notes, even for deletion or a change
     // to the very value the filter tests.
-    let linked = Linked::new(s, matched.iter().map(|c| c.id));
+    let mut linked = Linked::new(s, matched.iter().map(|c| c.id));
+    copies.retain(|id| chosen.clips.iter().all(|c| c.id != *id));
+    linked.copies = copies;
     let (mut added, mut removed) = (0, 0);
     for (source, mut picked) in edits {
         match op.apply(s, source, &mut picked) {
@@ -623,7 +623,7 @@ fn edit(
     let mut answer = json!({"notes":count,"shared_notes_counted_once":shared});
     if let Edit::Harmony(h) = op {
         answer["notes_moved"] = json!(if h.steps == 0 { 0 } else { count });
-        answer["outside_scale"] = json!(outside);
+        h.report(s, &matched, &linked, outside, &mut answer)?;
     }
     if matches!(op, Edit::Split(..) | Edit::Join | Edit::Overlaps) {
         let ids: Vec<_> = matched.iter().map(|c| c.id).collect();
@@ -859,15 +859,78 @@ impl Harmony {
         }
         (to - base, base != key)
     }
+
+    /// What was outside of the scale, and voices that have met on one key.
+    fn report(
+        self,
+        s: &mut Stage,
+        clips: &[&Clip],
+        before: &Linked,
+        mut outside: Vec<((ClipId, List, usize), u8)>,
+        answer: &mut Value,
+    ) -> Result<(), Problem> {
+        let mut unisons = Vec::new();
+        let mut seen = BTreeSet::new();
+        for c in clips {
+            let old = before.sources[&c.source].notes.iter();
+            let old: BTreeMap<_, _> = old.map(|n| (n.id, n.key)).collect();
+            let notes = s.project().notes(c.source);
+            let shown = notes
+                .iter()
+                .filter(|n| (c.source_start..c.source_end).contains(&n.start));
+            let mut sounding = BTreeMap::<u8, (usize, &Note)>::new();
+            for (i, n) in shown.enumerate() {
+                let is_new = seen.insert(n.id);
+                if is_new && n.key != old[&n.id] && self.interval(old[&n.id].into()).1 {
+                    outside.push(((c.id, List::Note, i), old[&n.id]));
+                }
+                let other = sounding.get(&n.key).filter(|(_, m)| m.end() > n.start);
+                if let Some(&(j, m)) = other {
+                    if is_new && old[&m.id] != old[&n.id] {
+                        unisons.push((c.id, [j, i], n.key));
+                    }
+                    if m.end() > n.end() {
+                        continue;
+                    }
+                }
+                sounding.insert(n.key, (i, n));
+            }
+        }
+        let more = [outside.len(), unisons.len()].map(|n| n.saturating_sub(DOUBTFUL));
+        let mut rows = Vec::new();
+        for ((clip, list, place), key) in outside.into_iter().take(DOUBTFUL) {
+            let number = s.tell(clip, list, &[place])?.pop();
+            let region = s.name_of(Thing::Region(clip));
+            rows.push(json!({"region":region,"number":number,"pitch":pitch(key)}));
+        }
+        answer["outside_scale"] = json!(rows);
+        let mut rows = Vec::new();
+        for (clip, places, key) in unisons.into_iter().take(DOUBTFUL) {
+            let numbers = s.tell(clip, List::Note, &places)?;
+            let region = s.name_of(Thing::Region(clip));
+            rows.push(json!({"region":region,"numbers":numbers,"pitch":pitch(key)}));
+        }
+        if !rows.is_empty() {
+            answer["unisons"] = json!(rows);
+        }
+        for (name, more) in ["more_outside_scale", "more_unisons"].into_iter().zip(more) {
+            if more > 0 {
+                answer[name] = json!(more);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Transpose MIDI by semitones, or MIDI and Flex Pitch by steps in a scale.
 /// Two steps in C major take E to G. Accidentals and fine tuning follow the note.
+/// Drums are left out unless you name their region or track.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Transpose {
     regions: Regions,
     choose: Option<Choose>,
+    /// MIDI only. For recordings give steps in the chromatic scale.
     #[schemars(range(min = -127, max = 127))]
     semitones: Option<i16>,
     #[schemars(range(min = -127, max = 127))]
@@ -901,19 +964,42 @@ impl Act for Transpose {
             Edit::Harmony(h) => Some(h),
             _ => None,
         };
-        edit(s, &self.regions, self.choose, op, |_, _, notes| {
+        let chosen = s.regions(&self.regions)?;
+        let is_named = chosen.is_named || self.regions.track().is_some();
+        let p = s.project();
+        let is_drums =
+            |c: &&Clip| c.kind == TrackKind::Instrument && crate::look::is_drums(p, c.sound_from);
+        let drums: BTreeMap<_, _> = (chosen.clips.iter().filter(is_drums))
+            .map(|c| (c.id, (c.source, p.notes(c.source))))
+            .collect();
+        let mut answer = edit(s, &self.regions, self.choose, op, |_, c, notes| {
+            if self.take.is_some() {
+                return Err(Problem::new("take is for recordings. Omit it for MIDI."));
+            }
+            if !is_named && drums.contains_key(&c.id) {
+                return Err(Problem::new(
+                    "Each key here is another drum. Name the region or its track to transpose it.",
+                ));
+            }
             for n in notes {
                 let key = i32::from(n.key);
                 let k = key + interval.map_or(i32::from(by), |h| h.interval(key).0);
                 if !(0..=127).contains(&k) {
                     return Err(Problem::new(
-                        "transpose by fewer semitones to stay within keys 0 to 127",
+                        "transpose by less to stay within keys 0 to 127",
                     ));
                 }
                 n.key = k as u8;
             }
             Ok(())
-        })
+        })?;
+        let p = s.project();
+        let changed = drums.iter().filter(|(_, (id, old))| p.notes(*id) != *old);
+        let changed: Vec<_> = changed.map(|(&id, _)| id).collect();
+        if !changed.is_empty() {
+            answer["changed_drums"] = json!(s.region_names(&changed));
+        }
+        Ok(answer)
     }
 }
 

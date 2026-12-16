@@ -8,8 +8,8 @@ use crate::{
     words::{Length, Pitch, Position, check, length, pitch, position},
 };
 use moss_model::{
-    Choice, Clip, FlexMode, PitchEdit, PitchNote, PitchScale, PitchTarget, Project, Recording,
-    Ticks,
+    Choice, Clip, ClipId, FlexMode, PitchEdit, PitchNote, PitchScale, PitchTarget, Project,
+    Recording, Ticks,
 };
 use moss_session::{FileState, Pitches};
 use schemars::JsonSchema;
@@ -191,6 +191,29 @@ pub(super) fn choose(
     })
 }
 
+/// Other regions that play this take. They are copies of one folder and change with it.
+pub(super) fn copies(s: &Stage, target: PitchTarget) -> Vec<ClipId> {
+    let p = s.project();
+    let folder = p.clip(target.0).and_then(|c| p.takes_of(c));
+    let Some((folder, take)) = folder.zip(target.1) else {
+        return Vec::new();
+    };
+    let plays = |c: &&Clip| {
+        c.id != target.0
+            && c.chosen.is_some_and(|v| v.folder == folder.id)
+            && p.sections(c).iter().any(|part| part.take == Some(take))
+    };
+    p.clips().filter(plays).map(|c| c.id).collect()
+}
+
+fn with_copies(s: &mut Stage, target: PitchTarget, mut answer: Value) -> Value {
+    let copies = copies(s, target);
+    if !copies.is_empty() {
+        answer["linked_regions"] = json!(s.region_names(&copies));
+    }
+    answer
+}
+
 pub(super) fn scale(name: &str) -> Result<PitchScale, Problem> {
     let name = name.trim().to_lowercase();
     if name == "chromatic" {
@@ -235,7 +258,8 @@ impl Act for Correct {
         let q = choose(s, &self.region, self.take, self.numbers.as_deref())?;
         s.editor
             .correct_pitch(q.target, &q.notes, scale, strength)?;
-        Ok(json!({"notes":q.notes.len(),"scale":self.scale,"strength":strength*100.}))
+        let answer = json!({"notes":q.notes.len(),"scale":self.scale,"strength":strength*100.});
+        Ok(with_copies(s, q.target, answer))
     }
 }
 
@@ -300,7 +324,7 @@ impl Act for Set {
         } else {
             s.editor.tune_notes(q.target, &q.notes, edit)?;
         }
-        Ok(json!({"notes":q.notes.len()}))
+        Ok(with_copies(s, q.target, json!({"notes":q.notes.len()})))
     }
 }
 
@@ -404,10 +428,15 @@ impl Act for Split {
         let q = choose(s, &self.region, self.take, Some(&[self.number]))?;
         let c = &q.clip;
         let at = self.at.read(s.bars())?;
-        if !(c.start..c.end()).contains(&at) {
-            return Err(Problem::new("Cut inside the region."));
+        let r = recording(s.project(), c, &self.region)?;
+        let (from, to) = span(s.project(), c, r, q.notes[0]);
+        if at <= from || at >= to {
+            let [from, to] = [from, to].map(|at| position(at, s.bars()));
+            return Err(Problem::new(format!(
+                "Cut inside the note, between {from} and {to}."
+            )));
         }
-        let heard = c.frame_of_tick(recording(s.project(), c, &self.region)?, at as f64);
+        let heard = c.frame_of_tick(r, at as f64);
         let frame = s.project().flex(c.source).frame_at(heard).round() as u64;
         s.editor.split_pitch_note(q.target, q.notes[0], frame)?;
         let halves = s.tell(
@@ -415,7 +444,7 @@ impl Act for Split {
             List::Pitch(q.target.1),
             &[q.places[0], q.places[0] + 1],
         )?;
-        Ok(json!({"notes":halves}))
+        Ok(with_copies(s, q.target, json!({"notes":halves})))
     }
 }
 
@@ -441,7 +470,7 @@ impl Act for Join {
         }
         s.editor.join_pitch_notes(q.target, &q.notes)?;
         let joined = s.tell(q.clip.id, List::Pitch(q.target.1), &q.places[..1])?;
-        Ok(json!({"number":joined.first()}))
+        Ok(with_copies(s, q.target, json!({"number":joined.first()})))
     }
 }
 
@@ -474,7 +503,8 @@ impl Act for Reset {
             .and_then(|id| p.takes_of(c)?.take(id))
             .map_or(c.source, |t| t.source);
         let kept = s.editor.pitch_split_remains(source, &q.notes);
-        Ok(json!({"notes":q.notes.len(),"split_kept":kept}))
+        let answer = json!({"notes":q.notes.len(),"split_kept":kept});
+        Ok(with_copies(s, q.target, answer))
     }
 }
 

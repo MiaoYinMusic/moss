@@ -335,6 +335,12 @@ fn every_action_is_described_and_can_be_found() {
     }
     assert_eq!(find("make it swing")[0].name, "swing");
     assert_eq!(find("bass to kick drum")[0].name, "align");
+    for words in ["harmony", "a third above", "和声", "diatonic steps"] {
+        assert_eq!(find(words)[0].name, "transpose", "{words}");
+    }
+    for words in ["tighten only some hits", "exclude hits"] {
+        assert_eq!(find(words)[0].name, "quantize", "{words}");
+    }
     assert!(find("zzz").is_empty());
 }
 

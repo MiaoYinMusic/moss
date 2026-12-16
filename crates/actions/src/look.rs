@@ -22,6 +22,7 @@ pub(crate) mod check;
 mod history;
 mod turned;
 
+pub(crate) use check::is_drums;
 pub use history::StepNumber;
 pub(crate) use history::{is_step, person};
 
@@ -933,7 +934,7 @@ impl Desk {
         let kind = what["kind"].as_str().unwrap_or_default().to_owned();
         self.query(session, pointing, what).map_err(|mut e| {
             if !kind.is_empty() {
-                e.text = format!("Read {kind}. {}", e.text);
+                e.text = format!("read {kind}: {}", e.text);
             }
             e
         })
@@ -1063,6 +1064,9 @@ impl Desk {
         let mut sections = p.sections(c);
         let comp = matches!(c.chosen.map(|v| v.choice), Some(Choice::Comp(_))) && q.take.is_none();
         if let Some(n) = q.take {
+            if folder.is_none() {
+                return Err(Problem::new(format!("{id} has no takes. Omit take.")));
+            }
             let place = self.numbers.take(p, c, n)?;
             let take = folder
                 .and_then(|f| f.takes.get(place))
@@ -1191,15 +1195,19 @@ impl Desk {
                 if let Some(wanted) = &q.regions {
                     let chosen = self.read_selection(p, pointing, wanted)?;
                     let mut names = self.names();
-                    page(
+                    let defaults = region_defaults()["details"].take();
+                    let mut answer = page(
                         skip,
                         chosen.clips.iter().map(|c| {
                             let mut row = details(s, &mut names, c);
+                            omit_defaults(&mut row, &defaults);
                             row["id"] = json!(names.of(Thing::Region(c.id)));
                             row["at"] = json!(at(c.start));
                             row
                         }),
-                    )
+                    );
+                    answer["defaults"] = defaults;
+                    answer
                 } else {
                     let clip = region(&self.names())?;
                     details(s, &mut self.names(), clip)

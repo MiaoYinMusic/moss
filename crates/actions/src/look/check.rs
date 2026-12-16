@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use moss_model::{
-    Automated, Clip, ClipId, MIN_VOLUME_DB, Note, Project, SAMPLE_RATE, SourceId, Step,
+    Automated, Clip, ClipId, Device, MIN_VOLUME_DB, Note, Project, SAMPLE_RATE, SourceId, Step,
     TICKS_PER_QUARTER, Tap, Ticks, TrackId, TrackKind,
 };
 use moss_session::{FileState, Instrument, RegionSound, Session, SlotStatus};
@@ -444,7 +444,7 @@ impl<'a> Report<'a> {
                 if has_effects {
                     effects.push(self.track(track.id));
                 }
-                let percussion = is_drums(self.s, from);
+                let percussion = is_drums(self.p, from);
                 if percussion {
                     drums.push(self.track(track.id));
                 }
@@ -856,15 +856,18 @@ impl<'a> Part<'a> {
 }
 
 /// Drums have keys and no pitch. For plug-ins only the names can tell.
-fn is_drums(s: &Session, track: TrackId) -> bool {
-    let p = s.project();
+pub(crate) fn is_drums(p: &Project, track: TrackId) -> bool {
     let Some(slot) = p.instrument(track) else {
         return false;
     };
-    match s.instrument(slot.id) {
+    let number = match slot.device {
+        Device::Instrument { number, .. } => Instrument::from_number(number),
+        _ => None,
+    };
+    match number {
         Some(Instrument::Drums) => return true,
         Some(Instrument::Sampler) => {
-            let slices = s.knob(slot.id, SAMPLER_MODE) == Some(SLICE);
+            let slices = Session::knob_in(p, slot.id, SAMPLER_MODE, None) == Some(SLICE);
             let mut zones = p.zones(slot.id).peekable();
             if slices || zones.peek().is_some() && zones.all(|(_, z)| z.keys.0 == z.keys.1) {
                 return true;

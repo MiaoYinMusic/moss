@@ -764,7 +764,9 @@ impl Flexing {
         let mut reachable: Vec<(FlexPoint, f64)> = Vec::new();
         for &hit in hits {
             // A hit does not leave its region. What was right before the end stays.
-            if !(first.heard_at..=last.heard_at - CLOSEST).contains(&hit.0.heard_at) {
+            if hit.1 != HELD
+                && !(first.heard_at..=last.heard_at - CLOSEST).contains(&hit.0.heard_at)
+            {
                 continue;
             }
             match reachable.last_mut() {

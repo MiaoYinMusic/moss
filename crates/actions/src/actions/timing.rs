@@ -520,9 +520,60 @@ fn pick_hits(
         .filter_map(|(i, frame)| {
             let heard = map.heard_at(frame as f64);
             let shown = c.tick_of_frame(rec, heard.round()).round() as Ticks;
-            matches(i, shown).then(|| (frame, c.tick_of_frame(rec, heard)))
+            if !matches(i, shown) {
+                return None;
+            }
+            if markers_rest(p, c) {
+                // The attack is heard where it was recorded.
+                let near = |t: &&i64| t.abs_diff(frame) <= moss_model::SAME_HIT as u64;
+                let attacks = r.transients.iter().filter(near);
+                let frame = *attacks.min_by_key(|t| t.abs_diff(frame))?;
+                return Some((frame, c.tick_of_frame(rec, frame as f64)));
+            }
+            Some((frame, c.tick_of_frame(rec, heard)))
         })
         .collect())
+}
+
+/// With Flex off, a recording keeps its markers and plays as if it had none.
+fn markers_rest(p: &moss_model::Project, c: &moss_model::Clip) -> bool {
+    p.track(c.track).is_some_and(|t| t.flex.is_none())
+}
+
+/// What only the other microphones of a pass hear must also stay, unless it is chosen
+/// there. What is near a hit of this one is the same hit and moves along.
+fn add_partners(
+    stage: &mut Stage,
+    r: &mut moss_model::Retiming,
+    chosen: &mut BTreeSet<(ClipId, i64)>,
+) -> Result<(), Problem> {
+    let Some(c) = stage.project().clip(r.clip).cloned() else {
+        return Ok(());
+    };
+    let p = stage.project();
+    let own = match markers_rest(p, &c) {
+        true => r.transients.clone(),
+        false => super::markers::hits(p, &c, r.transients.iter().copied()),
+    };
+    let mut all: BTreeSet<_> = own.into_iter().collect();
+    for id in stage.partners(c.id)? {
+        let Some(mic) = stage.project().clip(id) else {
+            continue;
+        };
+        for (frame, _) in stage.transients(mic)? {
+            let near = frame - moss_model::SAME_HIT..=frame + moss_model::SAME_HIT;
+            if all.range(near).next().is_some() {
+                continue;
+            }
+            all.insert(frame);
+            r.transients.push(frame);
+            if chosen.contains(&(id, frame)) {
+                chosen.insert((c.id, frame));
+            }
+        }
+    }
+    r.transients.sort_unstable();
+    Ok(())
 }
 
 fn move_regions(
@@ -577,8 +628,14 @@ fn move_regions(
         stage,
         regions.iter().filter(|r| r.mode.is_some()).map(|r| r.clip),
     );
+    let mut regions = regions.to_vec();
+    if choose.is_some() {
+        for r in regions.iter_mut().filter(|r| r.mode.is_some()) {
+            add_partners(stage, r, &mut selected_hits)?;
+        }
+    }
     let (done, controllers) = stage.editor.retime_with(
-        regions,
+        &regions,
         moves,
         label,
         selected.as_ref(),

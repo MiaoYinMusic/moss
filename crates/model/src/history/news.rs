@@ -5,20 +5,16 @@ use super::*;
 impl Editor {
     /// The same change order as history_writes, even for work received out of order.
     /// Only reconstruct projects on an explicit request for historical contents.
+    /// What others did between several of these changes is in both.
     pub fn projects_around(&self, ids: &[ChangeId]) -> Option<(Project, Project)> {
-        let (first, last) = (ids.iter().min()?, ids.iter().max()?);
+        let last = ids.iter().max()?;
+        let until = self.history.steps.iter().map(|step| &step.change);
+        let (own, others): (Vec<_>, Vec<_>) =
+            (until.filter(|c| c.id <= *last)).partition(|c| ids.contains(&c.id));
         let mut at = Document::default();
-        for step in &self.history.steps {
-            if step.change.id < *first {
-                at.merge(&step.change);
-            }
-        }
+        others.into_iter().for_each(|change| at.merge(change));
         let before = Project::of(&at);
-        for step in &self.history.steps {
-            if (*first..=*last).contains(&step.change.id) {
-                at.merge(&step.change);
-            }
-        }
+        own.into_iter().for_each(|change| at.merge(change));
         Some((before, Project::of(&at)))
     }
 

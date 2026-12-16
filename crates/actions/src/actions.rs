@@ -227,7 +227,7 @@ fn related(action: &str) -> &'static str {
         }
         "thin_automation" => "simplify smooth redundant",
         "align" => "tighten lock sync kick bass drum together",
-        "quantize" => "snap grid straighten",
+        "quantize" => "snap grid straighten tighten exclude except",
         "humanize" => "loosen loose natural randomize robotic",
         "swing" => "shuffle jazz",
         "apply_groove" => "borrow pocket feel rhythm",
@@ -246,7 +246,9 @@ fn related(action: &str) -> &'static str {
         "remove_overlaps" => "overlapping note shorten",
         "stretch_midi" => "length ratio region controllers",
         "legato" => "connect gap sustain",
-        "transpose" => "octave higher lower key",
+        "transpose" => {
+            "octave higher lower key harmony harmonize harmonise interval third sixth voice diatonic 和声"
+        }
         "change_speed" => "twice faster slower half double time",
         "write_controller" => "bend sustain pedal modulation wheel",
         "split_regions" => "cut scissors divide",
