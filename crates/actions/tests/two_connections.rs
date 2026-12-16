@@ -94,9 +94,12 @@ fn a_number_means_what_this_connection_was_told() {
 
     // Somebody who comes back has read nothing.
     one(&mut a, &mut r, delete(1));
+    drop(a);
     let mut c = Desk::with_shared("Band", b.shared());
+    refused(&mut c, &mut r, change(1, "B3"), &["read the region again"]);
+    c.read_region(&r, "r1", 0).unwrap();
     one(&mut c, &mut r, change(1, "B3"));
-    assert_eq!(keys(&mut a, &mut r, "r1"), ["B3", "G4", "A4"]);
+    assert_eq!(keys(&mut c, &mut r, "r1"), ["B3", "G4", "A4"]);
 }
 
 #[test]
@@ -314,6 +317,12 @@ fn a_new_marker_does_not_renumber_the_next_hit() {
             json!({"do":"flex_marker","region":last,"hit":4}),
         );
         assert_eq!(answer["frame"], hits[3]["frame"], "{count}");
+        let shared = a.shared();
+        drop(a);
+        let mut next = Desk::with_shared("Kit", shared);
+        let hit = json!({"do":"flex_marker","region":last,"hit":2});
+        refused(&mut next, &mut r, hit, &["read the region again"]);
+        flex(&mut next, &mut r, &last);
     }
 }
 
@@ -390,6 +399,17 @@ fn takes_and_comps_keep_their_numbers() {
     read(&mut b, &mut r, json!({"kind":"takes","region":region}));
     one(&mut b, &mut r, choose("take", 1));
     assert_eq!(plays(&r), Choice::Take(folder.takes[1].id));
+    let shared = b.shared();
+    drop(b);
+    let mut next = Desk::with_shared("Kit", shared);
+    refused(
+        &mut next,
+        &mut r,
+        choose("take", 2),
+        &["read the region again"],
+    );
+    read(&mut next, &mut r, json!({"kind":"takes","region":region}));
+    one(&mut next, &mut r, choose("take", 2));
 }
 
 #[test]

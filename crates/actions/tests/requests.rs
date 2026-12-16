@@ -528,8 +528,23 @@ fn run_every_example_twice_and_restore_the_song() {
         example["do"] = json!(action.name);
         let request = request(json!([example]));
         for _ in 0..2 {
-            // Numbers count anew for a connection that has read nothing.
+            // Read the list used by this example on the new connection.
             d = Desk::with_shared("Band", d.shared());
+            let example = &request.actions[0];
+            if !example["choose"]["numbers"].is_null() {
+                d.read_region(&rig, "r1", 0).unwrap();
+            }
+            if let Some(region) = example["region"].as_str() {
+                let kind = match region {
+                    "r5" => Some("pitches"),
+                    "r4" => Some("takes"),
+                    "r3" if !example["hit"].is_null() => Some("flex"),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    read(&mut d, &mut rig, json!({"kind":kind, "region":region}));
+                }
+            }
             // Put a personal edit just before each request. Command-Z must
             // reach past the agent step to this unrelated group.
             let before = rig.project().clone();

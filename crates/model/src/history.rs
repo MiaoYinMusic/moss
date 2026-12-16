@@ -265,37 +265,42 @@ impl History {
         }
     }
 
-    /// After a redo the other person may have undone their own earlier edit.
-    /// Put back what the redo replaced, keeping the original step for permissions.
-    fn last_application(&self, step: &Step) -> &Step {
+    /// A redo replaces the previous value only for the part it replayed.
+    /// In a list, that value belongs to the oldest edit of the field.
+    fn replacements(&self, step: &Step, undone: &Undone) -> HashMap<(ObjectId, Field), Entry> {
         let id = step.change.id;
-        let original = self.places[&id];
-        self.steps[original + 1..].iter().rev().find(|later| {
-            matches!(later.change.kind, ChangeKind::Redo(undo) if self.undone_by(undo) == [id])
-        }).unwrap_or(&self.steps[original])
-    }
-
-    /// As [`Self::last_application`], for a step that was redone with others. Of those that
-    /// wrote a field, only the oldest one replaced what the redo found there.
-    fn replaced_together(&self, id: ChangeId) -> HashMap<(ObjectId, Field), Entry> {
-        let redo = self.steps[self.places[&id] + 1..].iter().rev();
-        let mut redo = redo.filter_map(|step| match step.change.kind {
-            ChangeKind::Redo(undo) => Some((step, self.undone_by(undo))),
-            _ => None,
-        });
-        let is_for_all = |undone: &[ChangeId]| undone.len() > 1 && undone.contains(&id);
-        let Some((redo, undone)) = redo.find(|(_, undone)| is_for_all(undone)) else {
-            return HashMap::new();
-        };
-        let older = undone.iter().filter(|other| **other < id);
-        let older: HashSet<_> = (older.filter_map(|other| self.step(*other)))
-            .flat_map(|step| step.change.writes.iter().map(|w| (w.object, w.field)))
-            .collect();
-        (redo.change.writes.iter().zip(&redo.before))
-            .map(|(w, before)| ((w.object, w.field), before))
-            .filter(|(key, _)| !older.contains(key))
-            .filter_map(|(key, before)| Some((key, before.clone()?)))
-            .collect()
+        let mut values = self.earlier_values(step);
+        for redo in &self.steps[self.places[&id] + 1..] {
+            let ChangeKind::Redo(undo) = redo.change.kind else {
+                continue;
+            };
+            let ids = self.undone_by(undo);
+            if !ids.contains(&id) {
+                continue;
+            }
+            let older = ids.iter().filter(|other| **other < id);
+            let older: HashSet<_> = (older.filter_map(|other| self.step(*other)))
+                .flat_map(|step| step.change.writes.iter().map(|w| (w.object, w.field)))
+                .collect();
+            let earlier = self.earlier_values(redo);
+            for (write, before) in redo.change.writes.iter().zip(&redo.before) {
+                let key = (write.object, write.field);
+                if older.contains(&key) {
+                    continue;
+                }
+                if let Some(entry) = before
+                    .iter()
+                    .chain(earlier.get(&key))
+                    // The other person may already have taken back an edit
+                    // that arrived between our undo and redo.
+                    .filter(|e| e.origin <= id || !undone.includes(e.origin, key))
+                    .max_by_key(|e| e.stamp)
+                {
+                    values.insert(key, entry.clone());
+                }
+            }
+        }
+        values
     }
 
     /// An earlier write can arrive after ours. This includes shared pitch rows
@@ -360,26 +365,124 @@ impl History {
         steps
     }
 
-    fn undone(&self) -> HashSet<ChangeId> {
-        // A redo can arrive before its undo. Resolve both in the same order
-        // as the entries in the history window.
-        let mut undone = HashSet::new();
+    fn other_delete(&self, id: ChangeId, object: ObjectId, undone: &Undone) -> Option<ChangeId> {
+        self.steps
+            .iter()
+            .rev()
+            .map(|s| &s.change)
+            .find(|change| {
+                change.id != id
+                    && !undone.includes(change.id, (object, Field::DELETED))
+                    && matches!(change.kind, ChangeKind::Edit | ChangeKind::Mixer)
+                    && change
+                        .writes
+                        .iter()
+                        .any(|w| w.object == object && w.deletes())
+            })
+            .map(|c| c.id)
+    }
+
+    /// Deleting a newly created object takes back all its fields at once.
+    fn covered(&self, id: ChangeId, inverse: &Change) -> Mask {
+        let mut keys: Mask = inverse.writes.iter().map(|w| (w.object, w.field)).collect();
+        if let Some(step) = self.step(id) {
+            let mut born = step.born();
+            born.retain(|object| keys.contains(&(*object, Field::DELETED)));
+            keys.extend(
+                step.change
+                    .writes
+                    .iter()
+                    .filter(|w| born.contains(&w.object))
+                    .map(|w| (w.object, w.field)),
+            );
+        }
+        keys
+    }
+
+    fn undone(&self) -> Undone {
+        let mut state = Undone::default();
         for step in self.in_order() {
-            match &step.change.kind {
-                ChangeKind::Undo(ids) => undone.extend(ids.iter().copied()),
-                ChangeKind::Redo(undo) => {
-                    if step.change.author.agent.is_some() {
-                        // It is the number of a step, which can be redone only once.
-                        undone.insert(*undo);
+            let change = &step.change;
+            match &change.kind {
+                ChangeKind::Undo(ids) => {
+                    for &id in ids {
+                        // The inverse writes are the durable record of which objects
+                        // went. A birth is taken back by writing its deletion.
+                        if change.author.agent.is_some()
+                            && change.label.starts_with("Undo Part of ")
+                            && self.step(id).is_some_and(|s| {
+                                change.label.strip_prefix("Undo ") != Some(&s.change.label)
+                            })
+                        {
+                            state
+                                .parts
+                                .entry(id)
+                                .or_default()
+                                .extend(self.covered(id, change));
+                        } else {
+                            state.whole.insert(id);
+                        }
                     }
-                    for id in self.undone_by(*undo) {
-                        undone.remove(id);
+                }
+                ChangeKind::Redo(undo) => {
+                    if change.author.agent.is_some() {
+                        state.whole.insert(*undo);
+                    }
+                    for &id in self.undone_by(*undo) {
+                        let whole = state.whole.remove(&id);
+                        if let Some(parts) = state.parts.get_mut(&id) {
+                            if whole && let Some(original) = self.step(id) {
+                                parts.extend(
+                                    original.change.writes.iter().map(|w| (w.object, w.field)),
+                                );
+                            }
+                            for key in self.covered(id, change) {
+                                parts.remove(&key);
+                            }
+                        }
                     }
                 }
                 _ => {}
             }
         }
-        undone
+        for (&id, parts) in &state.parts {
+            if self.step(id).is_some_and(|s| {
+                s.change
+                    .writes
+                    .iter()
+                    .all(|w| parts.contains(&(w.object, w.field)))
+            }) {
+                state.whole.insert(id);
+            }
+        }
+        for step in &self.steps {
+            if let ChangeKind::Redo(undo) = step.change.kind
+                && self.undone_by(undo).iter().all(|id| {
+                    state.whole.contains(id)
+                        || state
+                            .parts
+                            .get(id)
+                            .is_some_and(|parts| self.covered(*id, &step.change).is_subset(parts))
+                })
+            {
+                state.whole.insert(step.change.id);
+            }
+        }
+        state
+    }
+}
+
+type Mask = HashSet<(ObjectId, Field)>;
+
+#[derive(Default)]
+struct Undone {
+    whole: HashSet<ChangeId>,
+    parts: HashMap<ChangeId, Mask>,
+}
+
+impl Undone {
+    fn includes(&self, id: ChangeId, key: (ObjectId, Field)) -> bool {
+        self.whole.contains(&id) || self.parts.get(&id).is_some_and(|p| p.contains(&key))
     }
 }
 
@@ -474,7 +577,32 @@ fn same_curve(
     later: impl Fn(ObjectId) -> bool,
 ) -> bool {
     if of == Automated::Tempo {
-        return before.tempo_points().eq(after.tempo_points());
+        // A held tempo starts a new span. A ramp depends on both ends.
+        let protected = |p: &Project| {
+            let points: Vec<_> = p.tempo_points().collect();
+            let mut spans = Vec::new();
+            for (i, point) in points.iter().enumerate() {
+                if later(point.id.map_or(ObjectId::PROJECT, |id| id.0)) {
+                    let ramp = i
+                        .checked_sub(1)
+                        .map(|j| points[j])
+                        .filter(|p| p.bend.is_some());
+                    let next = points.get(i + 1);
+                    spans.push((
+                        ramp,
+                        *point,
+                        next.map(|p| p.tick),
+                        next.filter(|_| point.bend.is_some()).copied(),
+                    ));
+                }
+            }
+            spans
+        };
+        let old = protected(before);
+        if old.is_empty() {
+            return before.tempo_points().eq(after.tempo_points());
+        }
+        return old == protected(after);
     }
     if before.track_of(of) != after.track_of(of)
         || before.heard_curve(of).is_some() != after.heard_curve(of).is_some()
@@ -563,6 +691,59 @@ fn connections(p: &Project) -> BTreeMap<(ObjectId, Field), Connection> {
 }
 
 impl Editor {
+    /// If both people undid their deletes before receiving the other's undo,
+    /// each left the other's delete in place. Only the winning writer repairs it.
+    pub(crate) fn restore_shared_deletes(&mut self) -> Result<(), EditError> {
+        let mut undone = None;
+        let mut restore = Vec::new();
+        for step in &self.history.steps {
+            let change = &step.change;
+            let ChangeKind::Undo(ids) = &change.kind else {
+                continue;
+            };
+            if !self.is_from_here(change) || change.takes_back().is_some() {
+                continue;
+            }
+            for w in change.writes.iter().filter(|w| w.deletes()) {
+                if !self
+                    .document
+                    .entry(w.object, Field::DELETED)
+                    .is_some_and(|e| e.stamp == change.id)
+                {
+                    continue;
+                }
+                if w.origin.is_some_and(|id| ids.contains(&id)) {
+                    continue;
+                }
+                if !ids.iter().filter_map(|id| self.history.step(*id)).any(|s| {
+                    s.change
+                        .writes
+                        .iter()
+                        .any(|old| old.object == w.object && old.deletes())
+                }) {
+                    continue;
+                }
+                let state = undone.get_or_insert_with(|| self.history.undone());
+                if self
+                    .history
+                    .other_delete(change.id, w.object, state)
+                    .is_none()
+                {
+                    restore.push(w.object);
+                }
+            }
+        }
+        if !restore.is_empty() {
+            self.edit(ChangeKind::Automatic, "Restore Shared Deletions", |e| {
+                for object in restore {
+                    e.put_from(object, Field::DELETED, Value::Unset, Some(ChangeId::NOBODY));
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
     /// What Cmd-Z would undo now, for the menu.
     pub fn undo_label(&self, scope: UndoScope) -> Option<&str> {
         Some(&self.history.next_undo(scope)?.change.label)
@@ -584,7 +765,7 @@ impl Editor {
             let step = self.history.next_undo(scope);
             let change = &step.ok_or(EditError::NothingToUndo)?.change;
             let (id, label) = (change.id, change.label.clone());
-            self.undo_steps(
+            let notices = self.undo_steps(
                 &[id],
                 &format!("Undo {label}"),
                 UndoBy::Keyboard,
@@ -592,7 +773,10 @@ impl Editor {
                 |_| Ok(()),
             )?;
             if !self.history.undo.contains(&id) {
-                return Ok(label);
+                return Ok(match notices.first() {
+                    Some((_, why)) => format!("{label} — {why}"),
+                    None => label,
+                });
             }
             // Nothing of it was left: somebody went back to before it.
             self.history.undo.retain(|other| *other != id);
@@ -612,6 +796,7 @@ impl Editor {
     /// goes with it; what somebody else has done makes it fail.
     pub fn undo_changes(&mut self, ids: &[ChangeId]) -> Result<(), EditError> {
         self.undo_selected(ids, UndoBy::History, |_| Ok(()))
+            .map(drop)
     }
 
     /// A live parameter edit saves the whole plug-in state. Recover its slot
@@ -638,6 +823,7 @@ impl Editor {
         task: u64,
     ) -> Result<(), EditError> {
         self.undo_agent_changes_checked(ids, agent, &[task], |_| Ok(()))
+            .map(drop)
     }
 
     /// Run the session's restrictions on the settled draft, before saving it.
@@ -647,7 +833,7 @@ impl Editor {
         agent: crate::Agent,
         tasks: &[u64],
         check: impl FnOnce(&Project) -> Result<(), EditError>,
-    ) -> Result<(), EditError> {
+    ) -> Result<LeftOut, EditError> {
         self.set_agent(Some(agent));
         let result = self.undo_selected(ids, UndoBy::Agent(tasks), check);
         self.set_agent(None);
@@ -675,7 +861,7 @@ impl Editor {
         ids: &[ChangeId],
         by: UndoBy,
         check: impl FnOnce(&Project) -> Result<(), EditError>,
-    ) -> Result<(), EditError> {
+    ) -> Result<LeftOut, EditError> {
         let (ids, label) = self.selected(ids, by)?;
         self.undo_steps(&ids, &label, by, &HashSet::new(), check)
     }
@@ -772,20 +958,74 @@ impl Editor {
         ids: &[ChangeId],
         label: &str,
         by: UndoBy,
-        keep: &HashSet<ObjectId>,
+        keep: &Mask,
         check: impl FnOnce(&Project) -> Result<(), EditError>,
-    ) -> Result<(), EditError> {
+    ) -> Result<LeftOut, EditError> {
+        // A redo receipt names the edits that were reactivated. Check the
+        // ownership of the receipt first (selected), then of the original steps.
+        if matches!(by, UndoBy::Agent(_))
+            && let [receipt] = ids
+            && let Some(step) = self.history.step(*receipt)
+            && let ChangeKind::Redo(undo) = step.change.kind
+        {
+            let original = self.history.undone_by(undo).to_vec();
+            let tasks: Vec<_> = original
+                .iter()
+                .filter_map(|id| Some(self.history.step(*id)?.change.author.agent.as_ref()?.task))
+                .collect();
+            let by = UndoBy::Agent(&tasks);
+            let (original, mut label) = self.selected(&original, by)?;
+            let mut skip = keep.clone();
+            for id in &original {
+                let Some(edit) = self.history.step(*id) else {
+                    return Err(EditError::NothingToUndo);
+                };
+                if matches!(edit.change.kind, ChangeKind::Redo(_) | ChangeKind::Undo(_)) {
+                    return Err(EditError::NothingToUndo);
+                }
+                if self.history.undone().parts.contains_key(id) {
+                    let covered = self.history.covered(*id, &step.change);
+                    let all = edit.change.writes.iter().map(|w| (w.object, w.field));
+                    skip.extend(all.filter(|key| !covered.contains(key)));
+                }
+            }
+            if !skip.is_empty() {
+                label = label.replacen("Undo ", "Undo Part of ", 1);
+            }
+            return self.undo_steps(&original, &label, by, &skip, check);
+        }
         let is_undo = |id: &ChangeId| !self.history.undone_by(*id).is_empty();
         if matches!(by, UndoBy::Agent(_)) && ids.iter().any(is_undo) {
             return match ids {
-                [undo] if keep.is_empty() => self.redo_for_agent(*undo, label, by, check),
+                [undo] if keep.is_empty() => self
+                    .redo_for_agent(*undo, label, by, check)
+                    .map(|()| Vec::new()),
                 _ => Err(EditError::Impossible(
                     "Give the step of an undo alone to redo it in full.",
                 )),
             };
         }
-        self.edit(ChangeKind::Undo(ids.to_vec()), label, |editor| {
+        if ids.iter().any(|id| {
+            self.history
+                .step(*id)
+                .is_some_and(|s| matches!(s.change.kind, ChangeKind::Redo(_)))
+        }) {
+            return Err(EditError::Impossible(
+                "Give a redo receipt alone, or list the original steps.",
+            ));
+        }
+        let undone = self.history.undone();
+        let result = self.edit(ChangeKind::Undo(ids.to_vec()), label, |editor| {
+            let mut notices = LeftOut::new();
             for id in ids {
+                let mut skip = keep.clone();
+                if let Some(parts) = undone.parts.get(id) {
+                    skip.extend(parts);
+                }
+                let keep = &skip;
+                if undone.whole.contains(id) {
+                    continue;
+                }
                 // After the newer ones, which can cover what somebody else wrote in between.
                 editor.check_untouched(*id, by, false, keep)?;
                 let before = matches!(by, UndoBy::Agent(_)).then(|| editor.keep_project());
@@ -793,9 +1033,7 @@ impl Editor {
                     continue;
                 };
                 let mut born = step.born();
-                let step = editor.history.last_application(step);
-                let redone = step.change.id != *id;
-                let mut earlier = editor.history.earlier_values(step);
+                let mut earlier = editor.history.replacements(step, &undone);
                 // Somebody else did the same at the same time. What they made stays.
                 let mut made_by_others = HashSet::new();
                 for (write, before) in step.change.writes.iter().zip(&step.before) {
@@ -818,9 +1056,8 @@ impl Editor {
                     .collect();
                 born.retain(|object| {
                     let mut whole = editor.part_of(*object);
-                    !keep.contains(object) && !whole.any(|o| played.contains(&o))
+                    !keep.contains(&(*object, Field::BIRTH)) && !whole.any(|o| played.contains(&o))
                 });
-                earlier.extend(editor.history.replaced_together(*id));
                 // When the folder itself goes away, restore the original recording.
                 // A concurrent take may have been deleted in the meantime.
                 earlier.retain(|(object, field), _| {
@@ -831,10 +1068,12 @@ impl Editor {
                             .and_then(|c| c.chosen)
                             .is_none_or(|c| !born.contains(&c.folder.0))
                 });
+                let mut shared = Vec::new();
+                let mut deleted = Vec::new();
                 let values = (step.change.writes.iter().zip(&step.before))
                     .filter_map(|(write, before)| {
                         let object = write.object;
-                        if keep.contains(&object) {
+                        if keep.contains(&(object, write.field)) {
                             return None;
                         }
                         let is_pitch = matches!(write.value, Value::Birth(Birth::PitchNote { .. }));
@@ -843,8 +1082,14 @@ impl Editor {
                             .into_iter()
                             .chain(earlier.get(&(object, write.field)))
                             .max_by_key(|entry| entry.stamp);
-                        let is_shared = object.is_of_same_edit()
-                            || matches!(write.value, Value::Birth(Birth::Membership { .. }));
+                        let membership =
+                            matches!(write.value, Value::Birth(Birth::Membership { .. }));
+                        // A redo can revive simultaneous group membership after
+                        // its other author has taken their addition back.
+                        let before = before.filter(|e| {
+                            !membership || !undone.includes(e.origin, (object, Field::BIRTH))
+                        });
+                        let is_shared = object.is_of_same_edit() || membership;
                         if write.field == Field::BIRTH
                             && (is_pitch || is_shared && before.is_some())
                         {
@@ -863,6 +1108,35 @@ impl Editor {
                         // If the value is older than this step, somebody has
                         // taken it back already.
                         let now = editor.document.entry(object, write.field)?;
+                        if write.deletes()
+                            && now.value == Value::Flag(true)
+                            && !born.contains(&object)
+                        {
+                            let other = editor.history.other_delete(*id, object, &undone);
+                            if let Some(other) = other {
+                                shared.push((object, other));
+                                // Leave a receipt even for Cmd-Z when their delete already won.
+                                let origin = if now.origin == other {
+                                    ChangeId::NOBODY
+                                } else {
+                                    other
+                                };
+                                return Some(Restored {
+                                    object,
+                                    field: Field::DELETED,
+                                    value: Value::Flag(true),
+                                    origin,
+                                });
+                            }
+                            if now.origin == *id || now.origin == ChangeId::NOBODY {
+                                deleted.push(object);
+                            }
+                            return Some(Restored::new(
+                                object,
+                                Field::DELETED,
+                                before.filter(|e| e.value != Value::Flag(true)),
+                            ));
+                        }
                         // Somebody else had deleted it, too, but it has been brought back
                         // since. To undo a deletion never deletes.
                         let is_gone = |value: &Value| *value == Value::Flag(true);
@@ -872,20 +1146,75 @@ impl Editor {
                         {
                             return None;
                         }
-                        let restored = (redone
-                            || matches!(step.change.kind, ChangeKind::GoBack(_)))
+                        let restored = matches!(step.change.kind, ChangeKind::GoBack(_))
                             && write.origin == Some(now.origin);
-                        ((redone || !born.contains(&object)) && (now.origin >= *id || restored))
+                        (!born.contains(&object) && (now.origin >= *id || restored))
                             .then(|| Restored::new(object, write.field, before))
                     })
                     .collect();
+                for (object, other) in shared {
+                    let why = editor.blocked(Some(other), "has also deleted it".into());
+                    if let EditError::UndoBlocked { who, what, .. } = why {
+                        notices.push((editor.things([object]), format!("{who} {what}")));
+                    }
+                }
                 editor.restore(*id, values, &born)?;
+                editor.restore_places(*id, deleted, &mut notices);
                 if let Some(before) = before {
+                    editor.check_result(*id, keep, by)?;
                     editor.check_later_music(&before, *id, by)?;
+                    if *before == editor.project
+                        && notices.is_empty()
+                        && let Some(step) = editor.history.step(*id)
+                    {
+                        let writes = step
+                            .change
+                            .writes
+                            .iter()
+                            .filter(|w| !keep.contains(&(w.object, w.field)));
+                        let mut objects = Vec::new();
+                        let mut winner = None;
+                        for w in writes {
+                            objects.push(w.object);
+                            if let Some(e) = editor.document.entry(w.object, w.field)
+                                && e.stamp > *id
+                                && !ids.contains(&e.stamp)
+                                && editor.history.contains(e.stamp)
+                            {
+                                winner = Some(e.stamp);
+                            }
+                        }
+                        if !objects.is_empty() {
+                            let reason = match editor
+                                .blocked(winner, "already replaced this edit".into())
+                            {
+                                EditError::UndoBlocked { who, what, .. } if winner.is_some() => {
+                                    format!("{who} {what}")
+                                }
+                                _ => "This part was already absent from the song.".to_owned(),
+                            };
+                            notices.push((editor.things(objects), reason));
+                        }
+                    }
                 }
             }
-            check(&editor.project)
-        })
+            check(&editor.project)?;
+            Ok(notices)
+        });
+        // A dependency inside the selected set cannot be resolved by asking
+        // the user to take the same step back first.
+        match result {
+            Err(EditError::UndoBlocked {
+                blocking: Some(other),
+                ..
+            }) if ids.contains(&other) => Err(EditError::UndoBlocked {
+                label: label.to_owned(),
+                who: "The song".to_owned(),
+                what: "still uses part of this step. Undo the related edits together.".to_owned(),
+                blocking: None,
+            }),
+            result => result,
+        }
     }
 
     /// Writes the values, unless somebody's clip would lose its track or its
@@ -898,14 +1227,26 @@ impl Editor {
     ) -> Result<(), EditError> {
         let visible: Vec<_> = self.project.clips().map(|c| (c.id, c.track)).collect();
         let used = self.takes_in_comps(born);
+        let hiding: HashSet<_> = values
+            .iter()
+            .filter(|v| v.field == Field::DELETED && v.value == Value::Flag(true))
+            .map(|v| v.object)
+            .collect();
         let placed: Vec<_> = (values.iter())
             .filter(|v| matches!(v.field, Field::DELETED | Field::PLACEMENT | Field::SOURCE))
             .map(|value| ClipId(value.object))
             .collect();
+        let sections = values
+            .iter()
+            .any(|v| matches!(self.birth(v.object), Some(Birth::SongSection { .. })))
+            .then(|| self.project.song_sections().to_vec());
         for value in values {
             self.put_from(value.object, value.field, value.value, Some(value.origin));
         }
         self.settle();
+        if let Some(old) = sections {
+            self.follow_restored(id, &old);
+        }
 
         let is_deleted = |clip: ClipId| {
             let record = self.document.record(clip.0);
@@ -991,6 +1332,9 @@ impl Editor {
                     Value::Placement(placement) => placement.track.0,
                     _ => clip.0,
                 };
+                if hiding.contains(&track) {
+                    continue;
+                }
                 let who = self.document.entry(track, Field::DELETED).map(|e| e.origin);
                 return Err(self.blocked(who, what));
             }
@@ -1009,9 +1353,8 @@ impl Editor {
             {
                 continue;
             }
-            let is_undone = undone.contains(&id);
             for w in &step.change.writes {
-                if is_undone && !self.still_stands(id, w) {
+                if undone.includes(id, (w.object, w.field)) {
                     continue;
                 }
                 later.objects.insert(w.object, id);
@@ -1059,21 +1402,6 @@ impl Editor {
         later
     }
 
-    /// Whether this is what is left of a step that was undone in part.
-    fn still_stands(&self, id: ChangeId, w: &crate::change::Write) -> bool {
-        // The identity of a pitch row stays after any undo.
-        if matches!(w.value, Value::Birth(Birth::PitchNote { .. })) {
-            return false;
-        }
-        // What it made and deleted itself is gone either way.
-        let is_there = |r: &Record| match w.field {
-            Field::DELETED => self.creator(w.object) != Some(id),
-            _ => !r.is_deleted(),
-        };
-        self.document.record(w.object).is_some_and(is_there)
-            && (self.document.entry(w.object, w.field)).is_some_and(|entry| entry.origin == id)
-    }
-
     /// The rule for the undo of an agent: what later steps wrote is still there and sounds
     /// as it did `before`. The table protects single fields. But a ramp, a repeat, another
     /// region on top or a bus decides how they sound, so compare the two projects there.
@@ -1083,7 +1411,22 @@ impl Editor {
         first: ChangeId,
         by: UndoBy,
     ) -> Result<(), EditError> {
-        let later = self.later_writes(first, by);
+        let mut later = self.later_writes(first, by);
+        // Restoring a track also reveals the edits that arrived while it
+        // was hidden. Their first audible placement is the intended result.
+        if !self.history.undone_by(first).is_empty() {
+            for c in self
+                .project
+                .clips()
+                .filter(|c| before.track(c.track).is_none())
+            {
+                later.objects.remove(&c.id.0);
+                for n in self.project.notes(c.source).iter() {
+                    later.objects.remove(&n.id.0);
+                }
+                later.lanes.retain(|(source, _), _| *source != c.source);
+            }
+        }
         if later.objects.is_empty() {
             return Ok(());
         }
@@ -1310,7 +1653,7 @@ impl Editor {
         id: ChangeId,
         by: UndoBy,
         redo: bool,
-        keep: &HashSet<ObjectId>,
+        keep: &Mask,
     ) -> Result<(), EditError> {
         let Some(step) = self.history.step(id) else {
             return Ok(());
@@ -1331,7 +1674,7 @@ impl Editor {
         };
 
         let mut born = step.born();
-        born.retain(|object| !keep.contains(object));
+        born.retain(|object| !keep.contains(&(*object, Field::BIRTH)));
         let mut hides_regions = false;
         // Whoever has moved one half of a split clip did not mean the whole.
         let has_new_clips = born.iter().any(|o| self.birth(*o) == Some(&Birth::Clip));
@@ -1339,7 +1682,7 @@ impl Editor {
         let joined = self.joined_into(&step.change, &step.before);
         for (write, before) in step.change.writes.iter().zip(&step.before) {
             let object = write.object;
-            if keep.contains(&object) {
+            if keep.contains(&(object, write.field)) {
                 continue;
             }
             if matches!(write.value, Value::Birth(Birth::PitchNote { .. })) {
@@ -1375,6 +1718,16 @@ impl Editor {
                 // The same holds for the parts of a pitch note.
                 check_all(object)?;
             } else if let Some(entry) = self.document.entry(object, write.field) {
+                if write.deletes()
+                    && entry.value == Value::Flag(true)
+                    && !redo
+                    && !self
+                        .history
+                        .step(entry.origin)
+                        .is_some_and(|s| matches!(s.change.kind, ChangeKind::GoBack(_)))
+                {
+                    continue;
+                }
                 check(object, entry)?;
             }
         }
@@ -1577,15 +1930,14 @@ impl Editor {
             what: match (&self.agent, author) {
                 (None, _) => what,
                 // Each person's steps are counted separately.
-                (Some(_), Some(author)) if author.person != self.me => {
-                    format!("{what}. Only they can undo that.")
-                }
-                // It was undone in part, and nobody can undo the rest of it.
-                (Some(_), Some(Author { agent: Some(a), .. }))
-                    if who.is_some_and(|who| self.history.undone().contains(&who)) =>
-                {
-                    format!("{what}. Step {} was undone except for this.", a.task)
-                }
+                (Some(_), Some(author)) if author.person != self.me => match &author.agent {
+                    Some(agent) => format!(
+                        "{what}. Only they can undo that ({} {}).",
+                        self.person_name(author.person),
+                        agent.task
+                    ),
+                    None => format!("{what}. Only they can undo that."),
+                },
                 (Some(_), Some(Author { agent: Some(a), .. })) => {
                     format!("{what}. Undo step {} first.", a.task)
                 }
@@ -1887,7 +2239,7 @@ impl Editor {
                 author: step.change.author.clone(),
                 kind: step.change.kind.clone(),
                 label: step.change.label.clone(),
-                is_undone: undone.contains(&step.change.id),
+                is_undone: undone.whole.contains(&step.change.id),
                 unix_ms: step.change.id.unix_ms(),
             })
             .collect()

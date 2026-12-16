@@ -962,11 +962,59 @@ fn three_people_mix_the_same_song_offline() {
     }
 }
 
+// Agreement is not enough if both lost the recording. Vary the order of the
+// original deletes, the clocks of the redos and who takes theirs back first.
+fn two_deletes(seed: u64) {
+    let mut s = Session::empty(SplitMix64(seed), 2);
+    let e = &mut s.editors[0];
+    let track = e.audio_track();
+    let clip = e.add_recording(track, two_bars(1), 0, 0, "Loop").unwrap();
+    s.exchange_now();
+    let before = s.editors[0].project().clip(clip).unwrap().clone();
+    let first = (seed % 2) as usize;
+    let redo = seed & 2 != 0;
+    for i in [first, 1 - first] {
+        s.editors[i].delete_clips(&[clip]).unwrap();
+        if redo {
+            s.editors[i].undo(UndoScope::Edits).unwrap();
+            s.exchange_now();
+        }
+    }
+    if redo {
+        s.editors[((seed >> 2) % 2) as usize].set_clock_correction(1000);
+        for e in &mut s.editors {
+            e.redo(UndoScope::Edits).unwrap();
+        }
+    }
+    s.exchange_now();
+    let first = ((seed >> 3) % 2) as usize;
+    for i in [first, 1 - first] {
+        s.editors[i].undo(UndoScope::Edits).unwrap();
+        if seed & 16 == 0 {
+            s.exchange_now();
+        }
+    }
+    s.exchange_now();
+    for e in &mut s.editors {
+        e.settle_crossings().unwrap();
+    }
+    s.exchange_now();
+    for e in &s.editors {
+        assert_eq!(e.project().clip(clip), Some(&before), "seed {seed}");
+    }
+}
+
+#[test]
+fn undo_keeps_a_placement_for_each_live_clip() {
+    Session::new(552213).run();
+}
+
 #[test]
 fn everybody_ends_with_the_same_project() {
     let seeds = std::env::var("MOSS_SEEDS").ok();
     let seeds = seeds.and_then(|text| text.parse().ok()).unwrap_or(150);
     for seed in seed_range(seeds) {
+        two_deletes(seed);
         let result = std::panic::catch_unwind(|| Session::new(seed).run());
         assert!(result.is_ok(), "seed {seed}");
     }

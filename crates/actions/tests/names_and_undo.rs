@@ -1166,7 +1166,8 @@ fn selective_undo_preserves_later_music() {
     let mut refused = 0;
     let mut partly = 0;
     let mut batches = 0;
-    for seed in 1..=seeds {
+    let start = std::env::var("MOSS_SEEDS_FROM").map_or(1, |s| s.parse().unwrap());
+    for seed in start..start + seeds {
         let mut state = seed as u64;
         let mut pick = |n: usize| {
             state ^= state << 13;
@@ -1190,6 +1191,7 @@ fn selective_undo_preserves_later_music() {
         let second = Desk::with_shared("Partner", first.shared());
         let mut desks = [first, second];
         let pan = Automated::Pan(clip.track);
+        let original = s.project().clone();
         let mut log = Vec::new();
         for i in 0..24 {
             let actor = if i < 3 { i } else { pick(3) };
@@ -1274,7 +1276,7 @@ fn selective_undo_preserves_later_music() {
                 log.push((actor, task, (old, s.project().clone())));
             }
         }
-        let mut has_parts = false;
+
         // Several in one history, because each undo is the past of the next one.
         for round in 0..6 {
             let choices: Vec<_> = (0..log.len()).filter(|i| log[*i].1.is_some()).collect();
@@ -1346,9 +1348,21 @@ fn selective_undo_preserves_later_music() {
                     .map(|(.., step)| step.clone())
                     .collect();
                 later_music_is_kept(&later, &before, s.project(), &at);
-                log.remove(index);
-                has_parts = true;
-                continue;
+                let after = s.project().clone();
+                let receipt = last_step(&s);
+                desks[actor].undo(&mut s, receipt).expect(&at);
+                assert_eq!(s.project(), &before, "{at}");
+                desks[actor]
+                    .undo(
+                        &mut s,
+                        Undo::parse(json!({"step":task,"partly":true})).unwrap(),
+                    )
+                    .expect(&at);
+                assert_eq!(s.project(), &after, "{at}");
+                // The log describes whole requests. Its before/after pair would
+                // protect even the parts we just removed. Check the rest by
+                // unwinding to the original song, including the part left out.
+                break;
             }
             assert!(undoable.is_null() || undoable == true, "{at}");
             // To redo it and undo it once more ends in the same place.
@@ -1363,8 +1377,7 @@ fn selective_undo_preserves_later_music() {
             let later: Vec<_> = log[index..].iter().map(|(.., step)| step.clone()).collect();
             later_music_is_kept(&later, &before, s.project(), &at);
         }
-        // The newest first always works, except below a part of a step that was left.
-        let mut is_stuck = false;
+        // The rest, including parts left behind, can now go newest first.
         for (actor, task, _) in log.into_iter().rev() {
             let result = match task {
                 Some(id) => desks[actor].undo(&mut s, id).map(drop),
@@ -1373,13 +1386,30 @@ fn selective_undo_preserves_later_music() {
                     .map(drop)
                     .map_err(Problem::from),
             };
-            if let Err(why) = result {
-                let is_left = why.text.contains("was undone except for this");
-                assert!(
-                    has_parts && (is_left || is_stuck || task.is_none()),
-                    "seed {seed}: {why}"
+            result.unwrap_or_else(|why| panic!("seed {seed}: {why}"));
+        }
+        // Unplayed sources are retained for redo. Compare the song that plays.
+        let now = s.project();
+        assert_eq!(
+            now.strips_in_order(),
+            original.strips_in_order(),
+            "seed {seed}"
+        );
+        assert_eq!(now.tempo(), original.tempo(), "seed {seed}");
+        for t in original.strips_in_order() {
+            let id = t.id;
+            assert!(now.clips_on(id).eq(original.clips_on(id)), "seed {seed}");
+            assert_eq!(now.performance(id), original.performance(id), "seed {seed}");
+            assert_eq!(now.audio_spans(id), original.audio_spans(id), "seed {seed}");
+            assert_eq!(now.slots(id), original.slots(id), "seed {seed}");
+            assert_eq!(now.sends(id), original.sends(id), "seed {seed}");
+            for c in original.clips_on(id) {
+                assert_eq!(now.notes(c.source), original.notes(c.source), "seed {seed}");
+                assert_eq!(
+                    now.controls(c.source),
+                    original.controls(c.source),
+                    "seed {seed}"
                 );
-                is_stuck = true;
             }
         }
     }
@@ -2195,4 +2225,105 @@ fn a_note_outside_the_zone_does_not_need_it() {
         json!([{"do":"add_region","track":"Samples","at":"1","length":"1 bar","notes":[["1","1/8",60,100],["1.3","1/8",48,80]]}]),
     );
     d.undo(&mut s, zone).unwrap();
+}
+
+#[test]
+fn a_region_and_its_deleted_track_redo_together() {
+    let (mut d, mut s) = song();
+    let add = step(
+        &mut d,
+        &mut s,
+        json!([{"do":"add_region","track":"Keys","at":"2","length":"1 bar"}]),
+    );
+    let del = step(
+        &mut d,
+        &mut s,
+        json!([{"do":"delete_track","track":"Keys"}]),
+    );
+    let hidden = s.project().clone();
+    let id = d.undo(&mut s, steps(&[del, add])).unwrap()["step"]
+        .as_u64()
+        .unwrap();
+    let redo = d.undo(&mut s, id).unwrap()["step"].as_u64().unwrap();
+    assert_eq!(s.project(), &hidden);
+    d.undo(&mut s, redo).unwrap();
+    assert_eq!(s.project().clips().len(), 1);
+}
+
+#[test]
+fn a_partly_restored_delete_survives_reopening() {
+    for redo in [false, true] {
+        let (mut d, mut s) = song();
+        let actions = json!([{"do":"add_marker","at":"2","name":"Gone"}]);
+        step(&mut d, &mut s, actions);
+        let both = s.project().clone();
+        let del = step(
+            &mut d,
+            &mut s,
+            json!([{"do":"delete_regions","regions":"r1"},{"do":"delete_marker","marker":"m1"}]),
+        );
+        let track = step(
+            &mut d,
+            &mut s,
+            json!([{"do":"delete_track","track":"Keys"}]),
+        );
+        let answer = d
+            .undo(
+                &mut s,
+                Undo::parse(json!({"step":del,"partly":true})).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(answer["left_out"][0]["ids"], json!(["r1"]));
+        assert_eq!(s.project().markers().len(), 1);
+        drop(d);
+        s.open();
+        let mut d = Desk::new("Band");
+        if redo {
+            d.undo(&mut s, answer["step"].as_u64().unwrap()).unwrap();
+        }
+        d.undo(&mut s, track).unwrap();
+        d.undo(&mut s, del).unwrap();
+        assert_eq!(s.project(), &both);
+    }
+}
+
+#[test]
+fn undo_names_the_step_that_now_has_the_notes() {
+    for how in ["make_independent", "join_regions", "stretch_midi", "alias"] {
+        let (mut d, mut s) = song();
+        step(
+            &mut d,
+            &mut s,
+            json!([{"do":"add_notes","region":"r1","notes":[["1.3","1/8",62,91]]}]),
+        );
+        if how == "alias" || how == "join_regions" {
+            step(
+                &mut d,
+                &mut s,
+                json!([{"do":"copy_regions","regions":"r1","to":"2","alias":how=="alias"}]),
+            );
+        }
+        let del = step(
+            &mut d,
+            &mut s,
+            json!([{"do":"delete_notes","regions":"r1","choose":{"pitch":62}}]),
+        );
+        let action = match how {
+            "join_regions" => json!({"do":how,"regions":["r1","r2"]}),
+            "make_independent" => json!({"do":how,"regions":"r1"}),
+            _ => {
+                json!({"do":"stretch_midi","regions":if how=="alias" {"r2"} else {"r1"},"ratio":2})
+            }
+        };
+        let later = step(&mut d, &mut s, json!([action]));
+        let error = d.undo(&mut s, del).unwrap_err().text;
+        assert!(
+            error.contains(&format!("Undo step {later} first")),
+            "{how}: {error}"
+        );
+        d.undo(&mut s, later).unwrap();
+        d.undo(&mut s, del).unwrap();
+        let source = s.project().clips().next().unwrap().source;
+        assert_eq!(s.project().notes(source).len(), 2);
+    }
 }
