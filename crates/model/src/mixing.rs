@@ -240,18 +240,33 @@ impl Project {
 
     /// Everything needed to run a strip, even when its output isn't heard.
     pub fn upstream(&self, roots: impl IntoIterator<Item = TrackId>) -> BTreeSet<TrackId> {
+        self.inputs(roots, true)
+    }
+
+    /// Strips whose audio goes into the mix, excluding side-chain-only sources.
+    pub fn audio_inputs(&self, roots: impl IntoIterator<Item = TrackId>) -> BTreeSet<TrackId> {
+        self.inputs(roots, false)
+    }
+
+    fn inputs(
+        &self,
+        roots: impl IntoIterator<Item = TrackId>,
+        detectors: bool,
+    ) -> BTreeSet<TrackId> {
         let mut needed = BTreeSet::new();
         let mut pending: Vec<_> = roots.into_iter().collect();
         while let Some(id) = pending.pop() {
             if !needed.insert(id) {
                 continue;
             }
-            pending.extend(
-                self.slots(id)
-                    .iter()
-                    .filter(|s| !s.bypassed)
-                    .filter_map(|s| s.side_chain),
-            );
+            if detectors {
+                pending.extend(
+                    self.slots(id)
+                        .iter()
+                        .filter(|s| !s.bypassed)
+                        .filter_map(|s| s.side_chain),
+                );
+            }
             pending.extend(self.track(id).and_then(|t| t.input).map(|(id, _)| id));
             if self.track(id).is_some_and(|t| !t.kind.has_clips()) {
                 pending.extend(
@@ -747,8 +762,13 @@ impl Project {
     /// Why nothing of a region reaches Stereo Out, and at which strip.
     pub fn silent_path(&self, track: TrackId, time: (Ticks, Ticks)) -> Option<Why> {
         let mut why = None;
-        let heard = arrives(self, track, time, &mut BTreeSet::new(), &mut why);
+        let heard = arrives(self, track, time, false, &mut BTreeSet::new(), &mut why);
         (!heard).then_some(why).flatten()
+    }
+
+    /// An export also needs the sound that drives an effect in the mix.
+    pub fn needed_in_mix(&self, track: TrackId, time: (Ticks, Ticks)) -> bool {
+        arrives(self, track, time, true, &mut BTreeSet::new(), &mut None)
     }
 }
 
@@ -756,6 +776,7 @@ fn arrives(
     p: &Project,
     id: TrackId,
     time: (Ticks, Ticks),
+    detectors: bool,
     seen: &mut BTreeSet<TrackId>,
     why: &mut Option<Why>,
 ) -> bool {
@@ -768,7 +789,7 @@ fn arrives(
     }
     // These take their part of the instrument in front of this strip.
     for (_, bus) in p.output_buses(id) {
-        if arrives(p, bus, time, seen, why) {
+        if arrives(p, bus, time, detectors, seen, why) {
             return true;
         }
     }
@@ -776,6 +797,16 @@ fn arrives(
     if let Some(found) = strips().find_map(|f| Some((f, p.muted_during(f, time)?))) {
         why.get_or_insert(found);
         return false;
+    }
+    // The detector hears the mute, but taps the signal before the fader.
+    if detectors
+        && p.slots.values().any(|slot| {
+            !slot.bypassed
+                && slot.side_chain == Some(id)
+                && arrives(p, slot.track, time, detectors, seen, why)
+        })
+    {
+        return true;
     }
     let down = strips().find(|&f| is_down(p, f, time));
     if let Some(f) = down {
@@ -789,7 +820,7 @@ fn arrives(
             && !stays(p, Automated::Level(send.id), silent, time, MIN_VOLUME_DB)
     });
     for to in (output.filter(|_| down.is_none()).into_iter()).chain(sends.map(|s| s.to)) {
-        if arrives(p, to, time, seen, why) {
+        if arrives(p, to, time, detectors, seen, why) {
             return true;
         }
     }

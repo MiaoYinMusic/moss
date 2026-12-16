@@ -1698,6 +1698,37 @@ fn a_note_gets_into_the_second_join_of_somebody_who_has_joined_the_same() {
     }
 }
 
+/// She has gone on before her Moss could take the half back, and the server does not have
+/// all of that yet.
+#[test]
+fn a_note_behind_a_step_that_is_still_open_is_not_gone_either() {
+    let mut band = Band::new(2);
+    let song = song(&mut band.editors[0]);
+    band.sync_all();
+    band.editors[1].join_clips(&song.clips[..2]).unwrap();
+    band.sync(1);
+    let anna = &mut band.editors[0];
+    let source = anna.project().clip(song.clips[1]).unwrap().source;
+    anna.split_clips(&[song.clips[1]], 6 * BAR).unwrap();
+    band.sync(0);
+    let anna = &mut band.editors[0];
+    anna.add_song_section("Bridge", PART).unwrap();
+    anna.add_notes(source, &[note(BAR + BEAT, BEAT, 99)])
+        .unwrap();
+    let told = anna.settle_crossings().unwrap();
+    assert_eq!(outcomes(&told), [Outcome::TakenBack]);
+
+    let way = Way {
+        order: vec![0, 1],
+        late: 0,
+    };
+    let told = way.settle(&mut band);
+    assert!(told.iter().all(Vec::is_empty), "{told:?}");
+    let notes = band.editors[0].project().performance(song.track).notes;
+    let there = notes.iter().filter(|note| note.key == 99);
+    assert_eq!(there.map(|n| n.start).collect::<Vec<_>>(), [6 * BAR + BEAT]);
+}
+
 /// Anna and Carla have joined the same regions, and Carla's notes are shown. Only the part
 /// that Anna has cut off shows hers, and it has to go because Ben was first.
 #[test]
@@ -2276,6 +2307,75 @@ fn a_region_comes_back_where_a_section_move_at_the_same_moment_has_put_it() {
     }
 }
 
+/// A deleted track takes its regions along without a word in the history. They come back in
+/// their sections like a region that was deleted itself, whenever the sections have moved.
+#[test]
+fn what_comes_back_is_in_its_section_also_with_a_whole_track() {
+    let delete = |e: &mut Editor, song: &Song, is_track: bool| match is_track {
+        true => e.delete_tracks(&[song.track]).unwrap(),
+        false => e.delete_clips(&song.clips).unwrap(),
+    };
+    for is_track in [false, true] {
+        for how in 2..4 {
+            // Both at the same moment, or the sections have moved when the deletion is undone,
+            // or while it is, or the move is undone then.
+            for when in 0..4 {
+                every_way(2, |band, way| {
+                    let song = song(&mut band.editors[0]);
+                    match when {
+                        0 => {
+                            way.part(band);
+                            delete(&mut band.editors[0], &song, is_track);
+                            song.rearrange(&mut band.editors[1], how);
+                            way.settle(band);
+                            band.editors[0].undo(UndoScope::Edits).unwrap();
+                        }
+                        1 => {
+                            delete(&mut band.editors[0], &song, is_track);
+                            way.part(band);
+                            song.rearrange(&mut band.editors[1], how);
+                            way.settle(band);
+                            band.editors[0].undo(UndoScope::Edits).unwrap();
+                        }
+                        2 => {
+                            delete(&mut band.editors[0], &song, is_track);
+                            way.part(band);
+                            song.rearrange(&mut band.editors[1], how);
+                            band.editors[0].undo(UndoScope::Edits).unwrap();
+                        }
+                        _ => {
+                            delete(&mut band.editors[0], &song, is_track);
+                            band.sync_all();
+                            song.rearrange(&mut band.editors[1], how);
+                            way.part(band);
+                            band.editors[0].undo(UndoScope::Edits).unwrap();
+                            band.editors[1].undo(UndoScope::Edits).unwrap();
+                        }
+                    }
+                    let told = way.settle(band);
+                    let e = &band.editors[0];
+                    // Whoever brings it back while the sections move is told where it is.
+                    if when >= 2 && outcomes(&told[0]) == [Outcome::Moved] {
+                        return;
+                    }
+                    let places = song
+                        .clips
+                        .iter()
+                        .zip(&song.sections)
+                        .map(|(clip, section)| {
+                            let sections = e.project().song_sections().iter();
+                            let section = sections.into_iter().find(|s| s.id == *section).unwrap();
+                            e.project().clip(*clip).unwrap().start - section.start
+                        });
+                    let places: Vec<_> = places.collect();
+                    assert_eq!(places, [BAR; 4], "{is_track} {how} {when} {told:?}");
+                    song.assert_in_place(e);
+                });
+            }
+        }
+    }
+}
+
 /// So is whoever undoes a move, and of two moves one is taken back.
 #[test]
 fn a_region_comes_back_in_its_section_after_a_move_that_did_not_stay() {
@@ -2468,6 +2568,107 @@ fn what_was_undone_in_part_is_undone_in_part_again_if_its_redo_is_taken_back() {
         ben.undo_agent_partly(&[step], agent(4), 1, |_| Ok(()))
             .unwrap();
         assert_eq!(volume(ben), before);
+    });
+}
+
+/// Ben has brought back a half that Anna has put together with the rest again.
+#[test]
+fn a_half_does_not_come_back_if_the_cut_is_undone_at_the_same_moment() {
+    for joins in [false, true] {
+        for is_section in [false, true] {
+            every_way(2, |band, way| {
+                let song = song(&mut band.editors[0]);
+                let both = [song.clips[0], song.clips[1]];
+                let joined = band.editors[0].join_clips(&both).unwrap();
+                band.sync_all();
+                let anna = &mut band.editors[0];
+                match is_section {
+                    true => anna.move_song_sections(&song.sections[1..2], None),
+                    false => anna.split_clips(&[joined], 4 * BAR).map(drop),
+                }
+                .unwrap();
+                way.part(band);
+                band.editors[0].undo(UndoScope::Edits).unwrap();
+                let ben = &mut band.editors[1];
+                let clips = ben.project().clips_on(song.track);
+                let clips: Vec<_> = clips.map(|clip| clip.id).collect();
+                let is_new = |id: &&ClipId| **id != joined && !song.clips.contains(id);
+                let half = *clips.iter().find(is_new).unwrap();
+                ben.delete_clips(&[half]).unwrap();
+                ben.undo(UndoScope::Edits).unwrap();
+                if joins {
+                    ben.join_clips(&[joined, half]).unwrap();
+                }
+                let told = way.settle(band);
+                let notes = band.editors[0].project().performance(song.track).notes;
+                let mut keys: Vec<_> = notes.iter().map(|note| note.key).collect();
+                keys.sort_unstable();
+                let once = [60, 60, 61, 61, 62, 62, 63, 63];
+                assert_eq!(keys, once, "{joins} {is_section} {told:?}");
+            });
+        }
+    }
+}
+
+/// Both have joined the same regions, and one of them has to take that back. Then the other
+/// one undoes it.
+#[test]
+fn a_note_in_a_region_that_both_had_joined_is_not_lost_without_a_word() {
+    every_way(2, |band, way| {
+        let song = song(&mut band.editors[0]);
+        way.part(band);
+        for (who, section) in [(0, 2), (1, 3)] {
+            let e = &mut band.editors[who];
+            let section = &song.sections[section..][..1];
+            e.move_song_sections(section, Some(song.sections[0]))
+                .unwrap();
+            e.join_clips(&song.clips[..2]).unwrap();
+        }
+        way.settle(band);
+        let undoes = |e: &Editor| e.undo_label(UndoScope::Edits) == Some("Join Regions");
+        let stays = band.editors.iter().position(undoes).unwrap();
+        let notes = band.editors[0].project().performance(song.track).notes;
+        assert_eq!(notes.len(), 8);
+        let mut clips = band.editors[0].project().clips_on(song.track);
+        let joined = clips.find(|clip| !song.clips.contains(&clip.id));
+        let source = joined.unwrap().source;
+        drop(clips);
+        band.editors[stays].undo(UndoScope::Edits).unwrap();
+        let other = &mut band.editors[1 - stays];
+        other.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+        let told = way.settle(band);
+        let notes = band.editors[0].project().performance(song.track).notes;
+        let is_there = notes.iter().any(|note| note.key == 99);
+        assert!(is_there || !told[1 - stays].is_empty(), "{told:?}");
+    });
+}
+
+/// The same two regions, but Anna has moved the section between them away first. So the new
+/// region is another one. Only one of them stays, and the author of the other one is told.
+#[test]
+fn two_joins_with_other_distances_are_not_the_same() {
+    every_way(2, |band, way| {
+        let song = song(&mut band.editors[0]);
+        way.part(band);
+        let [anna, ben] = &mut band.editors[..] else {
+            unreachable!()
+        };
+        // Anna's is the later one, so it is hers that would be shown.
+        for bar in 60..64 {
+            anna.add_marker(bar * BAR, "Far").unwrap();
+        }
+        let s = &song.sections;
+        anna.move_song_sections(&s[2..3], Some(s[0])).unwrap();
+        let both = [song.clips[1], song.clips[3]];
+        anna.join_clips(&both).unwrap();
+        let joined = ben.join_clips(&both).unwrap();
+        ben.split_clips(&[joined], 12 * BAR).unwrap();
+        let told = way.settle(band);
+        let notes = band.editors[0].project().performance(song.track).notes;
+        let count = |key| notes.iter().filter(|note| note.key == key).count();
+        assert_eq!((count(61), count(63)), (2, 2), "{:?}", way.order);
+        let mut told = told.iter().flatten().map(|it| it.outcome);
+        assert!(told.any(|it| it == Outcome::TakenBack));
     });
 }
 

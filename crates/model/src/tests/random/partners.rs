@@ -289,6 +289,13 @@ impl Partners {
                     let after = self.wrong(who).into_iter();
                     let new = after.filter(|note| !before.contains(note));
                     self.excused.extend(new.map(|(key, _)| key));
+                    // Somebody else's join can play the same note at the same wrong place.
+                    let moved = self.editors[who].project().clips();
+                    let moved: Vec<_> = moved
+                        .filter(|clip| !clips.contains(clip))
+                        .cloned()
+                        .collect();
+                    self.excuse(who, moved.iter());
                 }
             }
             (13, _, Some(clip), _) if clip.kind == TrackKind::Instrument => {
@@ -922,7 +929,7 @@ fn recordings_that_once_were_lost_or_played_twice_are_heard_once() {
 
 #[test]
 fn a_part_follows_also_if_a_third_person_moves_the_region_again() {
-    for seed in [871122, 1494606] {
+    for seed in [871122, 1494606, 20150134] {
         eprintln!("seed {seed}");
         Partners::new(seed).run();
     }
@@ -930,15 +937,20 @@ fn a_part_follows_also_if_a_third_person_moves_the_region_again() {
 
 #[test]
 fn a_note_that_goes_with_a_part_is_kept_or_reported() {
-    for seed in [1181589, 5154191] {
+    for seed in [1181589, 5154191, 20153919, 20224991] {
         eprintln!("seed {seed}");
         Partners::new(seed).run();
     }
 }
 
 #[test]
+fn joins_with_other_distances_do_not_double_the_music() {
+    Partners::new(10034522).run();
+}
+
+#[test]
 fn an_edge_goes_to_the_right_part_of_what_two_have_joined() {
-    for seed in [80692, 1144974] {
+    for seed in [80692, 1144974, 20005108] {
         eprintln!("seed {seed}");
         Partners::new(seed).run();
     }

@@ -16,6 +16,7 @@ use super::Frames;
 use super::again::source_in;
 use crate::change::Write;
 use crate::edit::half_of;
+use crate::history::Step;
 use crate::table::Entry;
 use crate::value::Birth;
 use crate::{
@@ -196,9 +197,13 @@ impl Editor {
                 if self.birth(region) != Some(&Birth::Clip) || is_cut() {
                     continue;
                 }
+                // What was only put back is still the same edit.
+                let origin = write.origin.filter(|_| step.change.is_renewal());
+                let origin = origin.and_then(|id| self.history.step(id));
+                let edit = origin.map_or(&step.change, |step| &step.change);
                 // If a region that I have moved has gone into another one, I am told so.
                 if shape.frames == Frames::Same && is_gone(region)
-                    || write.field == Field::PLACEMENT && self.only_ties(&step.change, write)
+                    || write.field == Field::PLACEMENT && self.only_ties(edit, write)
                 {
                     continue;
                 }
@@ -207,9 +212,9 @@ impl Editor {
                 let entry = entry.or_insert_with(|| Wanted {
                     new: Value::Unset,
                     old: before.unwrap_or(Value::Unset),
-                    by: step.change.id,
+                    by: edit.id,
                 });
-                (entry.new, entry.by) = (write.value.clone(), step.change.id);
+                (entry.new, entry.by) = (write.value.clone(), edit.id);
             }
         }
         wanted
@@ -333,14 +338,14 @@ impl Editor {
     pub(super) fn do_to_parts(&mut self, crossed: &[Crossed]) -> Result<(), EditError> {
         let mut authors = Vec::new();
         for id in crossed.iter().flat_map(|crossed| &crossed.mine) {
-            let author = self.history.step(*id).map(|step| &step.change.author);
+            let author = self.original(*id).map(|step| &step.change.author);
             if let Some(author) = author.filter(|author| !authors.contains(*author)) {
                 authors.push(author.clone());
             }
         }
         for author in authors {
             let is_theirs = |id: &&ChangeId| {
-                let step = self.history.step(**id);
+                let step = self.original(**id);
                 step.is_some_and(|step| step.change.author == author)
             };
             let crossed = crossed.iter().map(|crossed| Crossed {
@@ -350,8 +355,9 @@ impl Editor {
             let crossed = crossed.skip_while(|crossed| crossed.mine.is_empty());
             let crossed: Vec<_> = crossed.collect();
             let mut labels = crossed.iter().flat_map(|crossed| &crossed.mine);
-            let label = labels.next().map_or("", |id| self.label_of(*id));
-            let label = match labels.all(|id| self.label_of(*id) == label) {
+            let label_of = |id| self.original(id).map_or("", |step| &step.change.label);
+            let label = labels.next().map_or("", |id| label_of(*id));
+            let label = match labels.all(|id| label_of(*id) == label) {
                 true => label.to_owned(),
                 false => SEVERAL.to_owned(),
             };
@@ -360,7 +366,6 @@ impl Editor {
                 let mut todo = Todo::default();
                 let mut mine: &[ChangeId] = &[];
                 for crossed in &crossed {
-                    editor.go_on_with_parts(crossed, &mut todo);
                     if mine != crossed.mine {
                         mine = &crossed.mine;
                         todo.wanted = editor.wanted(mine);
@@ -377,43 +382,13 @@ impl Editor {
         Ok(())
     }
 
-    /// Somebody else has made the same part as I have, but later, and what I have done to it
-    /// since was renewed, see [`Self::renew_written_over`]. Somebody can have cut it since
-    /// then, so its parts get that, too.
-    fn go_on_with_parts(&self, crossed: &Crossed, todo: &mut Todo) {
-        let Some(by) = self.history.step(crossed.by) else {
-            return;
-        };
-        let same: HashSet<_> = by.change.made_like_others().collect();
-        if same.is_empty() {
-            return;
-        }
-        let theirs = { by.change.writes.iter() }.map(|w| ((w.object, w.field), &w.value));
-        let theirs: HashMap<_, _> = theirs.collect();
-        let mut made = HashSet::new();
-        let mut since = BTreeMap::new();
-        for step in crossed.mine.iter().filter_map(|id| self.history.step(*id)) {
-            let parts = step.change.made_like_others();
-            let parts: HashSet<_> = parts.filter(|part| same.contains(part)).collect();
-            for write in &step.change.writes {
-                let is_later = made.contains(&write.object) && write.field != Field::DELETED;
-                if is_later && !parts.contains(&write.object) {
-                    let key = (write.object, write.field);
-                    since.insert(key, (write.value.clone(), step.change.id));
-                }
-            }
-            made.extend(parts);
-        }
-        for (key, (new, by)) in since {
-            let entry = self.document.entry(key.0, key.1);
-            let is_renewed = |entry: &Entry| entry.origin == by && entry.stamp > crossed.by;
-            if let Some(old) = theirs.get(&key)
-                && entry.is_some_and(is_renewed)
-            {
-                let old = (*old).clone();
-                todo.given.insert(key, Wanted { new, old, by });
-            }
-        }
+    /// The edit of mine that this step puts back, see [`Self::renew_written_over`], or the
+    /// step itself.
+    fn original(&self, id: ChangeId) -> Option<&Step> {
+        let step = self.history.step(id)?;
+        let mut origins = step.change.writes.iter().filter_map(|w| w.origin);
+        let origin = origins.next().filter(|_| step.change.is_renewal());
+        origin.and_then(|id| self.history.step(id)).or(Some(step))
     }
 
     fn do_to_parts_of(&mut self, by: ChangeId, todo: &mut Todo) -> Result<(), EditError> {

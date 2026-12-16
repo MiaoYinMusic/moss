@@ -1258,6 +1258,19 @@ impl Editor {
                 let is_place = |v: &&Restored| matches!(v.field, Field::PLACEMENT | Field::START);
                 let again = values.iter().filter(is_place).map(|v| (v.object, v.field));
                 let again: Vec<_> = again.filter(|(id, _)| came_back.contains(id)).collect();
+                // A track takes its regions along and brings them back without writing to them.
+                let is_track = |id: &ObjectId| matches!(editor.birth(*id), Some(Birth::Track(_)));
+                let tracks = deleted.iter().map(|(object, _)| *object).filter(is_track);
+                let tracks: HashSet<_> = tracks.collect();
+                if !tracks.is_empty() {
+                    let place = |clip: &ClipId| editor.document.value(clip.0, Field::PLACEMENT);
+                    let is_on_one = |clip: &&ClipId| match place(clip) {
+                        Value::Placement(place) => tracks.contains(&place.track.0),
+                        _ => false,
+                    };
+                    let regions = editor.project.hidden.iter().filter(is_on_one);
+                    deleted.extend(regions.map(|clip| (clip.0, Field::DELETED)));
+                }
                 came_back.extend(deleted.iter().map(|(object, _)| *object));
                 deleted.extend(again);
                 for (object, other) in shared {
@@ -1483,8 +1496,8 @@ impl Editor {
                     Some(Birth::Clip) if matches!(w.field, Field::BIRTH | Field::SOURCE) => {
                         later.placed.insert(ClipId(w.object));
                     }
-                    // The level, including a ride, belongs to the bus that
-                    // was receiving this send when the level was written.
+                    // The level belongs to the bus that was receiving this send when the level
+                    // was written. For a ride see `check_later_music`.
                     Some(Birth::Send { .. }) => {
                         later.links.insert((w.object, Field::SEND_TO), id);
                     }
@@ -1503,9 +1516,6 @@ impl Editor {
                         }
                     }
                     Some(Birth::Point { of, .. }) => {
-                        if let Automated::Level(send) = of {
-                            later.links.insert((send.0, Field::SEND_TO), id);
-                        }
                         later.curves.insert(*of, id);
                     }
                     _ if w.object == ObjectId::PROJECT
@@ -1549,6 +1559,19 @@ impl Editor {
             return Ok(());
         }
         let after = &self.project;
+        // Sections move the curves of a deleted track along. Nobody has heard them since, so
+        // they come back with it, wherever they are now.
+        later.curves.retain(|of, _| {
+            let track = after.track_of(*of);
+            let is_back = |id| before.track(id).is_none() && after.track(id).is_some();
+            !track.is_some_and(is_back) || before.points.get(of) != after.points.get(of)
+        });
+        for (of, who) in &later.curves {
+            if let Automated::Level(send) = of {
+                let link = later.links.entry((send.0, Field::SEND_TO)).or_insert(*who);
+                *link = (*link).max(*who);
+            }
+        }
         self.check_destinations(before, &later, first)?;
         self.check_curves(before, &later)?;
         self.check_chords(before, &later)?;

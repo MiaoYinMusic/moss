@@ -190,39 +190,45 @@ impl Piece {
         }
     }
 
-    pub fn outside_send<'a>(&self, p: &'a Project) -> Option<&'a str> {
-        let [bus] = self.tracks.as_slice() else {
-            return None;
-        };
-        p.descendants(*bus)
-            .flat_map(|id| p.sends(id))
-            .filter(|s| !s.bypassed && s.to != *bus && !p.ancestors(s.to).any(|a| a == *bus))
-            // Nobody has opened a new send yet.
-            .find(|s| {
-                let level = moss_model::Automated::Level(s.id);
-                s.level_db > moss_model::MIN_VOLUME_DB || p.heard_curve(level).is_some()
-            })
-            .and_then(|s| p.track(s.to))
-            .map(|t| t.name.as_str())
+    pub fn outside_route<'a>(&self, p: &'a Project) -> Option<&'a str> {
+        for &bus in &self.tracks {
+            let outside = |to| to != bus && !p.ancestors(to).any(|a| a == bus);
+            for id in p.descendants(bus) {
+                // A send to the stack can coexist with a direct output elsewhere.
+                let output = p.track(id).and_then(|t| t.output);
+                let sends = p.sends(id).iter().filter(|s| {
+                    // Nobody has opened a new send yet.
+                    let level = moss_model::Automated::Level(s.id);
+                    !s.bypassed
+                        && (s.level_db > moss_model::MIN_VOLUME_DB
+                            || p.heard_curve(level).is_some())
+                });
+                let mut routes = output.into_iter().chain(sends.map(|s| s.to));
+                if let Some(to) = routes.find(|&to| outside(to)) {
+                    return p.track(to).map(|t| t.name.as_str());
+                }
+            }
+        }
+        None
     }
 
     fn check_replacement(&self, p: &Project, options: &InPlaceOptions) -> Result<(), SessionError> {
         if options.source == SourceAction::Leave && options.destination != Destination::Replace {
             return Ok(());
         }
-        if let Some(name) = self.outside_send(p) {
+        if let Some(name) = self.outside_route(p) {
             return Err(SessionError::Say(format!(
-                "A subtrack sends to “{name}” outside the stack. Bounce the subtracks separately, export the stack, or leave the sources for a muted print."
+                "A subtrack feeds “{name}” outside the stack. Bounce the subtracks separately, export the stack, or leave the sources for a muted print."
             )));
         }
         for &id in &self.tracks {
             let Some(track) = p.track(id) else { continue };
             if track.kind == moss_model::TrackKind::Bus {
                 let members = p.with_subtracks(&[id]);
-                let inputs = p.upstream([id]);
-                if inputs
-                    .iter()
-                    .any(|&t| !members.contains(&t) && p.reaches(t, id))
+                // A track can steer a compressor in the stack while its own
+                // sound goes elsewhere. The print cannot replace that sound.
+                let inputs = p.audio_inputs([id]);
+                if inputs.iter().any(|t| !members.contains(t))
                     || members
                         .iter()
                         .any(|&t| !inputs.contains(&t) && p.clips_on(t).next().is_some())
@@ -608,12 +614,10 @@ impl Session {
 
 /// Whether a track plays regions, its own or those of tracks that feed it.
 pub fn has_regions(project: &Project, id: TrackId) -> bool {
-    let strips = project.controlled_strips(id);
-    let sources = project.upstream(strips.iter().copied());
-    sources.iter().any(|&source| {
-        project.clips_on(source).next().is_some()
-            && strips.iter().any(|&to| project.reaches(source, to))
-    })
+    project
+        .audio_inputs(project.controlled_strips(id))
+        .into_iter()
+        .any(|source| project.clips_on(source).next().is_some())
 }
 
 impl BounceSource {

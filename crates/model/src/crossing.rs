@@ -32,7 +32,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 pub(crate) use again::SPLIT;
-use again::{COPIED, Copied, Cut, Origins, source_in};
+use again::{COPIED, Copied, Cut, KEEP_EDIT, Origins, source_in};
 use parts::Crossed;
 
 use crate::arrange::SongSection;
@@ -511,6 +511,12 @@ impl Change {
             .filter(|object| object.is_of_same_edit())
     }
 
+    /// Whether it only puts back what somebody else has written over, see
+    /// [`Editor::renew_written_over`].
+    fn is_renewal(&self) -> bool {
+        self.kind == ChangeKind::Automatic && self.label == KEEP_EDIT
+    }
+
     /// Whether the author of this change, which is the step at `place` here, knew the one
     /// that is at `at`.
     pub(crate) fn is_made_after(&self, place: usize, at: usize, older: &Step) -> bool {
@@ -622,7 +628,7 @@ impl Editor {
         self.renew_written_over(count)?;
         let mut copied = self.gone_with_undo(&mut met);
         copied.extend(self.copied_without(count, &met));
-        self.look_at_news(staying, count, copied, &mut met)?;
+        self.look_at_news(staying, count..end, copied, &mut met)?;
         self.tell_of_notes_gone_with_parts(end, &mut met);
         // Only now, or a part of a region in another section would belong to a cut that
         // knows the new order already, and its author would not be told.
@@ -780,10 +786,13 @@ impl Editor {
             });
             heirs.entry(*region).or_default().extend(parts);
         }
-        // What a removed section has taken away would still be in somebody else's half.
+        // What a removed section has taken away would still be in somebody else's half. But
+        // after an undo the region from which it was cut has that again.
         if frames != Frames::Same {
             for (region, heirs) in &mut heirs {
-                heirs.insert(*region);
+                if carriers.is_empty() || !deleted.contains(region) {
+                    heirs.insert(*region);
+                }
             }
         }
         heirs.retain(|_, heirs| !heirs.is_empty());
@@ -1392,15 +1401,20 @@ impl Editor {
 
     // ---- telling -------------------------------------------------------------
 
-    /// Looks at the steps that have come, up to `count`, and at those that were expected
-    /// to go. `copied` are the first edits that have to be made again.
+    /// Looks at the steps that have come before those that are `open`, and at those that were
+    /// expected to go. Behind the `open` ones are the steps that my computer has just made.
+    /// `copied` are the first edits that have to be made again.
     fn look_at_news(
         &mut self,
         staying: Vec<usize>,
-        count: usize,
+        open: Range<usize>,
         copied: Vec<Copied>,
         met: &mut Vec<Met>,
     ) -> Result<(), EditError> {
+        let Range {
+            start: count,
+            end: last,
+        } = open;
         let steps = &self.history.steps;
         let end = steps.len();
         // A gain, rename or mixer change cannot move or hide anything.
@@ -1438,15 +1452,25 @@ impl Editor {
         };
         // The server numbers mine in the order in which I have made them.
         let is_made_here = |place: &usize| self.is_by_me(&steps[*place]);
-        let mine = (self.history.first_unseen(seen)..count)
+        // Those after `count` know these news. But what they stand in can just have gone, or
+        // they were recorded meanwhile. The news are not looked at again then.
+        let mine = (self.history.first_unseen(seen)..last)
             .rev()
             .filter(is_made_here);
         let mine = mine.take_while(|place| steps[*place].number.is_none_or(|n| n > seen));
         let mine = mine.filter(|place| self.is_in_force(&steps[*place].change));
         let mine: Vec<_> = mine.collect();
+        // What I have put back is no edit of its own, but somebody can have cut it meanwhile.
+        let renewed = (self.history.first_unseen(seen)..end).filter(|place| {
+            let change = &steps[*place].change;
+            let is_gone = || self.history.taken_back.contains_key(&change.id);
+            change.is_renewal() && is_made_here(place) && !is_gone()
+        });
+        let renewed: Vec<_> = renewed.collect();
         // On first sync there can be thousands of changes and nothing
         // here for them to have crossed. Keep decisions still need telling.
         if mine.is_empty()
+            && renewed.is_empty()
             && !news
                 .iter()
                 .any(|&place| matches!(steps[place].change.kind, ChangeKind::Kept(_)))
@@ -1470,6 +1494,12 @@ impl Editor {
             found
                 .crossed
                 .sort_by_key(|crossed| editor.history.place(crossed.by));
+            for crossed in &mut found.crossed {
+                let by = editor.history.place(crossed.by);
+                let blind = by.map(|by| editor.blind_to(by, &renewed, |_| true));
+                let blind = blind.into_iter().flatten();
+                crossed.mine.extend(blind.map(|step| step.change.id));
+            }
             // I can have gone on with a region of theirs before this.
             let first = news.first().copied().unwrap_or(count);
             let later = mine.iter().filter(|place| **place > first);
@@ -1788,7 +1818,11 @@ impl Editor {
             });
             again.extend(cuts.map(|(at, _)| start + at));
         }
-        again.retain(|place| *place < told && steps[*place].has_arrived);
+        again.retain(|place| {
+            let step = &steps[*place];
+            let is_gone = self.history.taken_back.contains_key(&step.change.id);
+            *place < told && step.has_arrived && !is_gone
+        });
         again.into_iter().collect()
     }
 
@@ -2098,10 +2132,14 @@ impl Editor {
     /// The sources that regions have shown before this change, each with its region.
     fn left_by(&self, change: &Change) -> Vec<(ObjectId, ObjectId)> {
         let given = change.writes.iter();
-        // Such as a copy of its notes.
-        let given = given.filter(|w| self.gives_other(change, w, &[Field::SOURCE]));
-        let given = given.filter(|w| !self.is_deleted(w.object));
-        let mut given = given.peekable();
+        // Such as a copy of its notes. One that is deleted has its source still, unless the
+        // last join that has made it is undone.
+        let mut given = given
+            .filter(|w| match w.value {
+                Value::Unset => w.field == Field::SOURCE,
+                _ => self.gives_other(change, w, &[Field::SOURCE]) && !self.is_deleted(w.object),
+            })
+            .peekable();
         if given.peek().is_none() {
             return Vec::new();
         }
@@ -2366,7 +2404,17 @@ impl Editor {
             let entry = self.document.entry(write.object, write.field);
             is_place(write.object, write.field) && entry.is_some_and(|entry| entry.is_of(change))
         });
-        let touched: BTreeSet<_> = touched.map(|write| write.object).collect();
+        let mut touched: BTreeSet<_> = touched.map(|write| write.object).collect();
+        // A track that comes back brings its regions without writing to them.
+        let is_track = |id: &ObjectId| matches!(self.birth(*id), Some(Birth::Track(_)));
+        let tracks: Vec<_> = touched.iter().copied().filter(is_track).collect();
+        for track in tracks {
+            touched.extend(
+                self.project
+                    .clips_on(crate::TrackId(track))
+                    .map(|clip| clip.id.0),
+            );
+        }
         let past = self.past();
         let things = touched.into_iter().filter_map(|id| {
             let span = match is_chord(id) {

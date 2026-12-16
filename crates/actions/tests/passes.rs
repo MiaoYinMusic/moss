@@ -379,6 +379,44 @@ fn a_comp_brings_the_markers_of_its_takes_together() {
 }
 
 #[test]
+fn removing_a_copied_section_releases_its_comps_on_all_microphones() {
+    let mut kit = Kit::with_takes();
+    kit.act(json!([
+        {"do":"add_section","name":"Verse","length":"2 bars"},
+        {"do":"comp","region":"r1","parts":[["1","2",1]]},
+        {"do":"copy_sections","sections":["a1"]}
+    ]));
+    let check = |kit: &mut Kit, count: usize| {
+        for region in ["r1", "r2", "r3"] {
+            let rows = kit
+                .0
+                .read(
+                    &mut kit.1,
+                    &Pointing::default(),
+                    json!({"kind":"takes","region":region}),
+                )
+                .unwrap();
+            let items = rows["items"].as_array().unwrap();
+            assert_eq!(
+                items.iter().filter(|row| row.get("comp").is_some()).count(),
+                count,
+                "{rows}"
+            );
+        }
+        assert_eq!(kit.check(), Value::Null);
+    };
+    check(&mut kit, 2);
+    let removed = kit
+        .try_act(json!([{"do":"remove_sections","sections":["a2"]}]))
+        .unwrap();
+    check(&mut kit, 1);
+    kit.0
+        .undo(&mut kit.1, removed["step"].as_u64().unwrap())
+        .unwrap();
+    check(&mut kit, 2);
+}
+
+#[test]
 fn a_take_that_only_one_microphone_has_is_refused() {
     let mut kit = Kit::with_takes();
     kit.act(json!([{"do":"flatten_takes","regions":"r2"}]));

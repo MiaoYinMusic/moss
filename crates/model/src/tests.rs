@@ -6,6 +6,7 @@ mod crossing;
 mod editing;
 mod flex;
 mod folder;
+mod limits;
 mod mixing;
 mod passes;
 mod playing;

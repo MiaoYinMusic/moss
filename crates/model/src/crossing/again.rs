@@ -56,6 +56,9 @@ fn difference<T: Ord + Clone>(
     (times(-1), times(1))
 }
 
+/// The label of a step that puts back what somebody else has written over.
+pub(super) const KEEP_EDIT: &str = "Keep Edit";
+
 /// For the author of edits that are lost, see [`Outcome::Lost`].
 pub(super) const COPIED: &str = "the notes are in another region";
 
@@ -349,9 +352,21 @@ impl Editor {
         if lost.is_empty() {
             return Ok(());
         }
-        self.edit(ChangeKind::Automatic, "Keep Edit", |editor| {
+        self.edit(ChangeKind::Automatic, KEEP_EDIT, |editor| {
+            let objects: BTreeSet<_> = lost.iter().map(|((object, _), _)| *object).collect();
             for ((object, field), entry) in lost {
                 editor.put_from(object, field, entry.value, Some(entry.origin));
+            }
+            for object in objects {
+                let edge = |field| match editor.document.value(object, field) {
+                    Value::Integer(tick) => Some(*tick),
+                    _ => None,
+                };
+                // Somebody can have cut it at the same place. Then nothing is left here.
+                let edges = edge(Field::LEFT).zip(edge(Field::RIGHT));
+                if editor.is_clip(object) && edges.is_some_and(|(left, right)| left >= right) {
+                    editor.put(object, Field::DELETED, true);
+                }
             }
             Ok(())
         })

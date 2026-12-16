@@ -728,23 +728,15 @@ impl Editor {
             }
             for (target, spot) in targets.iter().zip(spots) {
                 let clip = editor.find_clip(target.clip)?;
-                let source = match clip.kind {
-                    // Give both collaborators the same source for their
-                    // first concurrent edits of a copied melody.
-                    TrackKind::Audio
-                        if !alias
-                            && clip.chosen.is_none()
-                            && editor.find_track(target.track)?.flex
-                                == Some(crate::FlexMode::Pitch) =>
-                    {
-                        let copy = editor.copy_of_recording(clip.source)?;
-                        editor.copy_markers(copy, &editor.project.flex(clip.source));
-                        copy
-                    }
-                    TrackKind::Instrument if !alias => {
-                        editor.copy_of_source(clip.source, &mut sources)?
-                    }
-                    _ => clip.source,
+                // Give both collaborators the same source for their first
+                // concurrent edits of a copied melody.
+                let melody = clip.kind == TrackKind::Instrument
+                    || clip.chosen.is_none()
+                        && editor.find_track(target.track)?.flex == Some(crate::FlexMode::Pitch);
+                let source = if !alias && melody {
+                    editor.copy_of_source(clip.source, &mut sources)?
+                } else {
+                    clip.source
                 };
                 let copy = ClipId(editor.new_id());
                 editor.put(copy, Field::BIRTH, Birth::Clip);
@@ -774,7 +766,10 @@ impl Editor {
             return Ok(*copy);
         }
         let SourceKind::Midi { signature, .. } = self.find_source(source)?.kind else {
-            return Err(EditError::Impossible("only notes can be copied"));
+            let copy = self.copy_of_recording(source)?;
+            self.copy_markers(copy, &self.project.flex(source));
+            copies.insert(source, copy);
+            return Ok(copy);
         };
         let copy = SourceId(self.new_id());
         let birth = Birth::Midi {
@@ -1163,12 +1158,13 @@ impl Editor {
             }
             // If somebody else joins the same regions, only one of the sources is shown.
             // The clips are already in timeline order. After moving a
-            // section, joining B to A makes different music than A to B. So does joining
-            // them when somebody has removed a section in between.
+            // section, joining B to A makes different music than A to B, and so do other
+            // distances between them.
             let parents: Vec<_> = clips.iter().map(|clip| clip.id.0).collect();
-            let apart: Ticks = others.iter().map(|clip| clip.start - first.start).sum();
-            let joined = editor.bear_once(Made::Joined, &parents, apart as u64, Birth::Clip);
-            let joined = ClipId(joined);
+            let places = clips.iter().flat_map(|c| [c.start, c.placement().zero()]);
+            let places = places.map(|at| (at - first.start) as u64);
+            let place = places.fold(0, |all: u64, it| all.wrapping_mul(0x0100_0000_01b3) ^ it);
+            let joined = ClipId(editor.bear_once(Made::Joined, &parents, place, Birth::Clip));
             editor.put(joined, Field::SOURCE, Value::Object(source.0));
             let kept = [Field::NAME, Field::COLOUR, Field::MUTED, Field::GAIN];
             for field in kept {
