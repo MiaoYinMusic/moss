@@ -113,6 +113,28 @@ fn mix(
     Ok(())
 }
 
+/// Regions that are locked together play the same moment of the pass at any time, as far
+/// as their files go.
+fn assert_in_phase(e: &Editor, clip: ClipId) {
+    let project = e.project();
+    let of = |id| {
+        let source = project.clip(id).unwrap().source;
+        let frames = project.recording(source).unwrap().frames;
+        (project.flex(source), frames as f64)
+    };
+    for other in e.quantize_partners(clip).unwrap_or_default() {
+        let ((a, long), (b, short)) = (of(clip), of(other));
+        for heard in (0..600_000).step_by(5_000) {
+            let (x, y) = (a.frame_at(heard as f64), b.frame_at(heard as f64));
+            let is_in_both = x.min(y) < long.min(short);
+            assert!(
+                !is_in_both || (x - y).abs() <= 1.0,
+                "{x} and {y} at {heard}"
+            );
+        }
+    }
+}
+
 impl Session {
     fn new(seed: u64) -> Self {
         let mut rng = SplitMix64(seed);
@@ -144,6 +166,30 @@ impl Session {
                 e.add_song_section(name, BAR).unwrap();
             }
             e.add_marker(BAR, "Start").unwrap();
+        }
+        // Others with two microphones that Quantize Locked keeps in phase.
+        if seed % 3 == 1 {
+            let e = &mut session.editors[0];
+            let tracks = [0, 1].map(|microphone| {
+                let track = e.audio_track();
+                let new = NewTakes {
+                    file: hash(42 + microphone),
+                    frames: 600_000 - u64::from(microphone) * 1_000 * (seed % 7),
+                    bpm: e.project().bpm(),
+                    takes: vec![NewTake {
+                        start: 0,
+                        end: 4 * BAR,
+                        frame: 0.0,
+                    }],
+                };
+                e.record_takes(track, &new, "Drums").unwrap();
+                track
+            });
+            let group = e.add_group("Kit", 1, &tracks).unwrap();
+            e.set_group_setting(group, crate::Field::GROUP_QUANTIZE_LOCKED, true)
+                .unwrap();
+        }
+        if seed % 3 < 2 {
             session.send(0);
             for who in 1..count {
                 session.deliver(who, true);
@@ -409,13 +455,17 @@ impl Session {
                 let heard = e.project().flex(source).heard_at(frame as f64) as i64;
                 let point = FlexPoint::new(frame, heard + tick / 100 - 3_000);
                 e.flex(clip, &[point], "Move Flex Marker")?;
+                assert_in_phase(e, clip);
             }
             (45, Some(clip), _, _, Some(source)) => {
                 let map = e.project().flex(source);
                 let frames = map.points().iter().map(|point| point.frame);
                 let frames: Vec<_> = frames.skip(number % 3).step_by(2).collect();
                 match number % 4 {
-                    0 => e.reset_flex(&few)?,
+                    0 => {
+                        e.reset_flex(&few)?;
+                        few.iter().for_each(|&clip| assert_in_phase(e, clip));
+                    }
                     1 => drop(e.slice_clip(clip, &frames)?),
                     _ => e.delete_flex_markers(clip, &frames)?,
                 }

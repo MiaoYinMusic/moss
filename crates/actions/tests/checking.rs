@@ -54,11 +54,14 @@ impl Band {
     }
 }
 
+/// Sorted, because the app builds serde_json with an object that keeps its order.
 fn keys(answer: &Value) -> Vec<&str> {
-    let keys = answer.as_object().unwrap().keys();
-    keys.map(String::as_str)
+    let keys = answer.as_object().unwrap().keys().map(String::as_str);
+    let mut keys: Vec<_> = keys
         .filter(|key| !["range", "names_are_data", "remarks"].contains(key))
-        .collect()
+        .collect();
+    keys.sort_unstable();
+    keys
 }
 
 #[test]
@@ -204,6 +207,11 @@ fn a_key_that_is_struck_while_it_sounds() {
             ["1.3","E3","r1",4,"r1",3,"1/8",3]
         ]})
     );
+    band.act(json!([
+        {"do":"remove_overlaps","regions":"all"},
+        {"do":"join_notes","regions":"all","choose":{"numbers":[3,4]}}
+    ]));
+    assert!(keys(&band.check()).is_empty());
     // Another region on the track plays the same instrument, another track does not.
     // The first note would be cut, but it has already ended there.
     band.act(json!([

@@ -166,7 +166,9 @@ pub(super) fn choice(
 #[serde(deny_unknown_fields)]
 struct Edit {
     region: String,
+    #[schemars(range(min = 1))]
     take: Option<usize>,
+    #[schemars(range(min = 1))]
     comp: Option<usize>,
     /// Empty restores the default name.
     name: Option<String>,
