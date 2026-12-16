@@ -50,13 +50,31 @@ impl Position {
             }
             _ => (text, 0),
         };
+        let too_large = || {
+            Problem::new(format!(
+                "“{}” is too large. The last position is {}.",
+                self.0,
+                position(MAX_TIME, bars)
+            ))
+        };
         let parts = whole.split(['.', ' ']).filter(|part| !part.is_empty());
-        let numbers: Option<Vec<i64>> = parts
-            .map(|part| part.parse().ok().filter(|n| (1..=MAX_TIME).contains(n)))
-            .collect();
-        let numbers = numbers
-            .filter(|n| (1..=4).contains(&n.len()))
-            .ok_or_else(wrong)?;
+        let mut numbers = Vec::new();
+        for part in parts {
+            if !part.bytes().all(|b| b.is_ascii_digit()) || numbers.len() == 4 {
+                return Err(wrong());
+            }
+            let n = part.parse::<i64>().map_err(|_| too_large())?;
+            if n == 0 {
+                return Err(wrong());
+            }
+            if n > MAX_TIME {
+                return Err(too_large());
+            }
+            numbers.push(n);
+        }
+        if numbers.is_empty() {
+            return Err(wrong());
+        }
         let part = |i: usize| numbers.get(i).map_or(0, |n| n - 1);
         let bar = bars.get(part(0));
         let tick = bar.start
@@ -65,10 +83,33 @@ impl Position {
             + part(3) * TICKS_PER_SHOWN_TICK
             + fraction;
         if tick > MAX_TIME {
-            Err(wrong())
-        } else {
-            Ok(tick)
+            return Err(too_large());
         }
+        let beat = bar.signature.beat_length();
+        let within = part(3) * TICKS_PER_SHOWN_TICK + fraction;
+        let reason = if within >= SIXTEENTH {
+            "ticks run from 1 up to but excluding 241".into()
+        } else if part(2) * SIXTEENTH + within >= beat {
+            format!(
+                "a beat in {} lasts {} ticks",
+                bar.signature,
+                beat / TICKS_PER_SHOWN_TICK
+            )
+        } else if tick >= bar.end {
+            let beats = (bar.end - bar.start) as f64 / beat as f64;
+            format!(
+                "bar {} has {beats} beats. For the next bar write {}",
+                bar.index + 1,
+                bar.index + 2
+            )
+        } else {
+            return Ok(tick);
+        };
+        Err(Problem::new(format!(
+            "“{}” is outside its unit because {reason}. For that position write {}.",
+            self.0,
+            position(tick, bars)
+        )))
     }
 }
 
@@ -163,6 +204,13 @@ impl Length {
             }
             Unit::Ticks(ticks) => ticks.saturating_mul(n),
         };
+        if steps(1) > MAX_TIME {
+            return Err(Problem::new(format!(
+                "“{}” is too large. Choose a shorter length. The song ends at most at {}.",
+                self.0,
+                position(MAX_TIME, bars)
+            )));
+        }
         (1..=MAX_TIME)
             .contains(&steps(1))
             .then_some(steps)

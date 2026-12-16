@@ -40,6 +40,7 @@ pub(crate) struct Stage<'a> {
     pub frames: &'a dyn Fn(FileHash) -> Option<u64>,
     pub hits: &'a Hits<'a>,
     /// Named by earlier actions of the same request.
+    pub aliases: &'a BTreeMap<String, usize>,
     pub new: &'a mut BTreeMap<String, Thing>,
     pub ambiguous: &'a mut Vec<TrackId>,
     pub left_out: Vec<serde_json::Value>,
@@ -109,6 +110,11 @@ impl Stage<'_> {
     pub fn find(&self, name: &str) -> Result<Option<Thing>, Problem> {
         if let Some(thing) = self.new.get(name.trim()) {
             return thing.current(self.project(), name).map(Some);
+        }
+        if let Some(i) = self.aliases.get(name.trim()) {
+            return Err(Problem::new(format!(
+                "“{name}” is set by “as” in action {i}. Move that action before its first use."
+            )));
         }
         self.names.resolve(self.project(), name)
     }

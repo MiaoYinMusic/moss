@@ -25,6 +25,7 @@ pub(crate) struct Names {
     counts: BTreeMap<char, usize>,
     by_thing: BTreeMap<Thing, String>,
     by_name: BTreeMap<String, Thing>,
+    conflicts: BTreeMap<Thing, Thing>,
 }
 
 impl Names {
@@ -51,7 +52,37 @@ impl Names {
     }
 
     pub fn find(&self, name: &str) -> Option<Thing> {
-        self.by_name.get(&name.trim().to_ascii_lowercase()).copied()
+        self.by_name.get(name.trim()).copied()
+    }
+
+    // A person can add a namesake between calls. Issue its id before a
+    // request starts, so a refusal can name both even after rollback.
+    pub fn name_conflicts(&mut self, p: &Project) {
+        self.conflicts.clear();
+        let mut register = |thing: Thing, name: &str| {
+            if let Some(&id) = self.by_name.get(name)
+                && id != thing
+                && std::mem::discriminant(&id) == std::mem::discriminant(&thing)
+            {
+                self.of(thing);
+                self.conflicts.insert(id, thing);
+            }
+        };
+        for t in p.strips_in_order() {
+            register(Thing::Track(t.id), &t.name);
+        }
+        for c in p.clips() {
+            register(Thing::Region(c.id), &c.name);
+        }
+        for m in p.markers() {
+            register(Thing::Marker(m.id), &m.name);
+        }
+        for s in p.song_sections() {
+            register(Thing::Section(s.id), &s.name);
+        }
+        for g in p.groups() {
+            register(Thing::Group(g.id), &g.name);
+        }
     }
 
     pub fn resolve(&self, project: &Project, name: &str) -> Result<Option<Thing>, Problem> {
@@ -70,9 +101,18 @@ impl Names {
                 "This name was shortened. Use its short id from look or read.",
             ));
         }
-        self.find(name)
-            .map(|thing| thing.current(project, name))
-            .transpose()
+        let name = name.trim();
+        let Some(id) = self.find(name) else {
+            return Ok(None);
+        };
+        id.current(project, name)?;
+        if let Some(other) = self.conflicts.get(&id) {
+            let other = &self.by_thing[other];
+            return Err(Problem::new(format!(
+                "“{name}” is both an id and the name of {other}. Rename {other} before using {name}."
+            )));
+        }
+        Ok(Some(id))
     }
 }
 

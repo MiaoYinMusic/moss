@@ -180,6 +180,8 @@ pub enum EditError {
         label: String,
         who: String,
         what: String,
+        /// The write to try undoing first, independent of the wording above.
+        blocking: Option<ChangeId>,
     },
     /// The change could not be saved, and was not made.
     Disk(io::Error),
@@ -215,7 +217,9 @@ impl fmt::Display for EditError {
             ),
             Self::NothingToUndo => f.write_str("there is nothing to undo"),
             Self::NothingToRedo => f.write_str("there is nothing to redo"),
-            Self::UndoBlocked { label, who, what } => {
+            Self::UndoBlocked {
+                label, who, what, ..
+            } => {
                 write!(f, "“{label}” is not possible: {who} {what}")
             }
             Self::Disk(error) => write!(
@@ -792,7 +796,8 @@ impl Editor {
         // Even a create-then-delete task needs a durable undo receipt.
         if change.is_empty()
             && change.kind != ChangeKind::Save
-            && !(change.author.agent.is_some() && matches!(change.kind, ChangeKind::Undo(_)))
+            && !(change.author.agent.is_some()
+                && matches!(change.kind, ChangeKind::Undo(_) | ChangeKind::Redo(_)))
         {
             return Ok(());
         }

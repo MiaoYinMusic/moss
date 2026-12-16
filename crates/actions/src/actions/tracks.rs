@@ -204,6 +204,9 @@ impl Act for SetStrip {
             .map(|output| destination(stage, output))
             .transpose()?;
         if let Some(name) = &self.name {
+            if name.trim().is_empty() {
+                return Err(Problem::new("Give a non-empty track name or omit name."));
+            }
             if tracks.contains(&TrackId::OUTPUT) {
                 return Err(Problem::new(
                     "Choose tracks other than Stereo Out to rename.",

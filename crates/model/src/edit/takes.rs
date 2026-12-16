@@ -60,20 +60,36 @@ impl Clip {
                 "a take folder cannot lie in another one; unpack it first",
             ));
         }
-        if self.reverse || self.stretch != base.stretch {
+        if self.reverse {
             return Err(EditError::Impossible(
-                "turn off Reverse and match the Stretch settings before packing takes",
+                "turn off Reverse before packing takes",
             ));
         }
-        if self.gain_db != base.gain_db
-            || self.follow_tempo != base.follow_tempo
-            || self.transpose != base.transpose
-            || self.fine_tune != base.fine_tune
-            || self.looped != Loop::Off
-        {
-            return Err(EditError::Impossible(
-                "match Gain, Follow Tempo, Transpose and Fine Tune, and turn off Loop before packing takes",
-            ));
+        if self.looped != Loop::Off {
+            return Err(EditError::Impossible("turn off Loop before packing takes"));
+        }
+        for (differs, advice) in [
+            (
+                self.stretch != base.stretch,
+                "match Stretch (stretch_percent)",
+            ),
+            (self.gain_db != base.gain_db, "match Gain (gain_db)"),
+            (
+                self.follow_tempo != base.follow_tempo,
+                "match Follow Tempo (follow_tempo)",
+            ),
+            (
+                self.transpose != base.transpose,
+                "match Transpose (transpose)",
+            ),
+            (
+                self.fine_tune != base.fine_tune,
+                "match Fine Tune (fine_tune)",
+            ),
+        ] {
+            if differs {
+                return Err(EditError::Impossible(advice));
+            }
         }
         Ok(())
     }

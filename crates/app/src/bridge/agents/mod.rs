@@ -123,7 +123,8 @@ impl Agents {
         self.server = None;
         self.problem = None;
         self.allowed.clear();
-        for c in self.clients.drain(..) {
+        self.shared.cancel_jobs(s, None);
+        for mut c in self.clients.drain(..) {
             c.close(
                 s,
                 "Agents are off or the project closed. Open the project and check Settings → Agents.",
@@ -143,12 +144,20 @@ impl Agents {
                 }
             }
             self.allowed.insert(name);
-        } else if let Some(c) = self.clients.remove(i) {
-            self.allowed.remove(&c.name);
-            c.close(
-                s,
-                "Access was declined or disconnected. Ask the person before connecting again.",
-            );
+        } else {
+            let name = self.clients[i].name.clone();
+            self.allowed.remove(&name);
+            self.shared.cancel_jobs(s, Some(&name));
+            self.clients.retain_mut(|c| {
+                if c.name != name {
+                    return true;
+                }
+                c.close(
+                    s,
+                    "Access was declined or disconnected. Ask the person before connecting again.",
+                );
+                false
+            });
         }
     }
 
@@ -195,14 +204,7 @@ impl Agents {
             }
         }
         // Drain cancellations and disconnects before choosing one call for this tick.
-        self.clients.retain_mut(|c| {
-            if c.receive(s) {
-                true
-            } else {
-                c.cancel_jobs(s);
-                false
-            }
-        });
+        self.clients.retain_mut(|c| c.receive(s));
         for _ in 0..self.clients.len() {
             let Some(mut c) = self.clients.pop_front() else {
                 break;
@@ -249,6 +251,12 @@ impl Agents {
 
     /// Take our completions before Workspace drains the human's jobs.
     pub fn collect(&mut self, s: &mut Session) {
+        let watched = self
+            .clients
+            .iter()
+            .flat_map(|c| c.jobs.keys().copied())
+            .collect();
+        self.shared.collect(s, &watched);
         for c in &mut self.clients {
             c.jobs.retain(|&id, job| {
                 let Ok(state) = c.desk.job(s, id) else {
@@ -265,7 +273,8 @@ impl Client {
     /// The only way to answer a call, because each answer tells what others have done.
     fn answer(&mut self, s: &Session, key: u64, mut answer: Result<Value, Value>) {
         let (Ok(body) | Err(body)) = &mut answer;
-        if let Some(body) = body.as_object_mut()
+        if self.approved
+            && let Some(body) = body.as_object_mut()
             && let Some(others) = self.desk.others(s)
         {
             body.insert("others".into(), others);
@@ -302,7 +311,7 @@ impl Client {
             self.desk.cancel(s, id);
         }
     }
-    fn close(mut self, s: &mut Session, reason: &str) {
+    fn close(&mut self, s: &mut Session, reason: &str) {
         self.cancel_jobs(s);
         self.peer.reply(Reply::Closed(reason.into()));
     }
@@ -378,13 +387,21 @@ impl Client {
         match self.execute(s, p, &call.tool, &call.args) {
             Ok(result) => {
                 if let Some(id) = result["job"].as_u64()
-                    && call.tool != "job"
                     && result["finished"] != true
+                    && call.args["cancel"] != true
+                    && let std::collections::btree_map::Entry::Vacant(entry) = self.jobs.entry(id)
                 {
-                    self.jobs.entry(id).or_insert(Job {
-                        label,
-                        state: serde_json::json!({"job":id,"finished":false,"progress":null}),
-                    });
+                    let state = if call.tool == "job" {
+                        result.clone()
+                    } else {
+                        serde_json::json!({"job":id,"finished":false,"queued":true})
+                    };
+                    entry.insert(Job { label, state });
+                    // A new connection can be waiting for a job started on the old one.
+                    if call.tool == "job" && call.received.elapsed() < WAIT_FOR_JOB {
+                        self.calls.push_front(call);
+                        return;
+                    }
                     if call.tool == "measure" {
                         // Wait on the same queue as job. Keep the submission for timeout.
                         call.tool = "job".into();
@@ -396,7 +413,7 @@ impl Client {
                 }
                 let answer = match call.measurement {
                     Some(queued) if result["finished"] != true => Ok(queued),
-                    Some(_) if result["error"].is_string() => Err(result),
+                    _ if result["finished"] == true && result["error"].is_string() => Err(result),
                     Some(_) => Ok(result["result"].clone()),
                     None => Ok(result),
                 };
@@ -638,6 +655,107 @@ mod tests {
         assert_eq!(client.calls.pop_back().unwrap().key, 17);
         assert_eq!(client.calls.len(), 15);
         assert!(client.is_ready(&client.calls[0]));
+    }
+
+    #[test]
+    fn errors_before_approval_carry_no_project_news() {
+        let mut rig = crate::bridge::support::Rig::new("Anna");
+        let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
+        other
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut c = Client::new(
+            1,
+            "Band".into(),
+            Peer::start(peer).unwrap(),
+            false,
+            SharedDesks::default(),
+        );
+        let mut reader = std::io::BufReader::new(other);
+        for key in 1..=2 {
+            rig.edit(|e| e.add_track(moss_model::TrackKind::Audio, "Private", None))
+                .unwrap();
+            c.answer(&rig, key, Err(json!({"error":"Wait"})));
+            let bytes = wire::line(&mut reader, wire::MAX).unwrap().unwrap();
+            let Reply::Answer(_, Err(body)) = serde_json::from_slice(&bytes).unwrap() else {
+                panic!("expected an error");
+            };
+            assert_eq!(body, json!({"error":"Wait"}));
+        }
+    }
+
+    #[test]
+    fn declining_access_closes_all_connections_using_that_name() {
+        let mut agents = Agents::default();
+        let mut rig = crate::bridge::support::Rig::new("Anna");
+        for (id, name) in [(1, "Band"), (2, "Band"), (3, "Other")] {
+            let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+            agents.clients.push_back(Client::new(
+                id,
+                name.into(),
+                Peer::start(peer).unwrap(),
+                true,
+                agents.shared.clone(),
+            ));
+            agents.allowed.insert(name.to_owned());
+        }
+        agents.access(&mut rig, 1, false);
+        assert!(!agents.allowed.contains("Band"));
+        assert_eq!(agents.clients.len(), 1);
+        assert_eq!(agents.clients[0].name, "Other");
+    }
+
+    #[test]
+    fn queued_jobs_and_failures_have_distinct_wire_answers() {
+        let mut rig = crate::bridge::support::Rig::new("Anna");
+        let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
+        other
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut c = Client::new(
+            1,
+            "Band".into(),
+            Peer::start(peer).unwrap(),
+            true,
+            SharedDesks::default(),
+        );
+        let mut reader = std::io::BufReader::new(other);
+        let queued = ask(
+            &mut c,
+            &mut reader,
+            &mut rig,
+            "do",
+            json!({"label":"Measure","actions":[{"do":"measure","from":"1","to":"2"}]}),
+        );
+        let id = queued["job"].as_u64().unwrap();
+        let waiting = ask(&mut c, &mut reader, &mut rig, "job", json!({"job":id}));
+        assert_eq!(waiting["queued"], true);
+        assert!(waiting.get("progress").is_none());
+        // On reconnect there is no local job state. The first job call must still wait.
+        c.jobs.clear();
+        c.run(
+            &mut rig,
+            Call {
+                key: 2,
+                tool: "job".into(),
+                args: json!({"job":id}),
+                pointing: None,
+                measurement: None,
+                received: Instant::now(),
+                progress: 1,
+                next: Instant::now(),
+            },
+        );
+        let pending = c.calls.pop_front().expect("keep waiting after reconnect");
+        assert!(!c.is_ready(&pending));
+        c.jobs.get_mut(&id).unwrap().state = json!({"job":id,"finished":true,"error":"Cancelled"});
+        c.run(&mut rig, pending);
+        let bytes = wire::line(&mut reader, wire::MAX).unwrap().unwrap();
+        let Reply::Answer(2, Err(body)) = serde_json::from_slice(&bytes).unwrap() else {
+            panic!("a failed job is a tool error")
+        };
+        assert_eq!(body["error"], "Cancelled");
+        c.cancel_jobs(&mut rig);
     }
 
     #[test]

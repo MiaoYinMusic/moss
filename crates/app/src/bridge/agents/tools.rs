@@ -13,7 +13,7 @@ impl Client {
         args: &Value,
     ) -> Result<Value, Problem> {
         if tool == "job" && args == &json!({}) {
-            return Err(self.desk.choose_job());
+            return Err(self.desk.choose_job(s));
         }
         super::mcp::check_arguments(tool, args)?;
         match tool {
@@ -56,11 +56,6 @@ impl Client {
                 } else {
                     Request::parse(args.clone())?
                 };
-                if self.jobs.len() >= 32 {
-                    return Err(Problem::new(
-                        "Collect completed jobs before starting more work.",
-                    ));
-                }
                 if req
                     .actions
                     .iter()
@@ -84,7 +79,9 @@ impl Client {
             "undo" => self.desk.undo(s, Undo::parse(args.clone())?),
             "transport" => transport(s, args),
             "job" => {
-                let id = args["job"].as_u64().ok_or_else(|| self.desk.choose_job())?;
+                let id = args["job"]
+                    .as_u64()
+                    .ok_or_else(|| self.desk.choose_job(s))?;
                 if let Some(job) = self.jobs.get(&id)
                     && args["cancel"] != true
                 {

@@ -156,8 +156,15 @@ impl Act for Signature {
                 self.at.0
             )));
         }
+        let bar = s.bars().at(at);
+        let length = crate::words::length(at - bar.start, bar.start, s.bars());
         s.editor.set_signature(at, sig)?;
-        Ok(json!({"signature":s.bars().at(at).signature.to_string()}))
+        let mut answer = json!({"signature":s.bars().at(at).signature.to_string()});
+        if at > bar.start && s.bars().at(at).start == at {
+            answer["shortened_bar"] = json!({"bar":bar.index+1,"length":length});
+            answer["later_bars_renumbered"] = json!(true);
+        }
+        Ok(answer)
     }
 }
 

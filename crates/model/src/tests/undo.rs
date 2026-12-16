@@ -772,3 +772,58 @@ fn microphones_stay_in_phase_also_if_their_group_was_unlocked_since() {
     let regions = clips.map(crate::HistoryObject::Region);
     assert!(regions.iter().all(|region| left[0].0.contains(region)));
 }
+
+#[test]
+fn the_move_onto_my_track_is_mine_even_if_the_region_is_bens() {
+    let mut band = Band::new(2);
+    let their_track = band.editors[1]
+        .add_track(TrackKind::Instrument, "Old", None)
+        .unwrap();
+    let clip = band.editors[1].chords(their_track, 0, BAR);
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    let (add, mine) = as_agent(anna, |e| {
+        e.add_track(TrackKind::Instrument, "New", None).unwrap()
+    });
+    anna.set_agent(Some(agent(2)));
+    anna.move_clips(&[to(clip, mine, 0)]).unwrap();
+    anna.set_agent(None);
+    let moved = anna.history().last().unwrap().id;
+    let why = anna.undo_agent_changes(&add, agent(3), 1).unwrap_err();
+    assert!(
+        matches!(why,EditError::UndoBlocked{blocking:Some(id),..} if id==moved),
+        "{why}"
+    );
+    anna.undo_agent_changes(&[moved], agent(4), 2).unwrap();
+    anna.undo_agent_changes(&add, agent(5), 1).unwrap();
+    assert_eq!(anna.project().clip(clip).unwrap().track, their_track);
+}
+
+#[test]
+fn another_persons_notes_keep_the_instrument() {
+    let (mut band, track, clip) = pair();
+    let (ids, _) = as_agent(&mut band.editors[0], |e| {
+        e.add_slot(
+            track,
+            crate::Device::Instrument {
+                number: 0,
+                name: "Synth".into(),
+            },
+            None,
+            None,
+        )
+        .unwrap()
+    });
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let source = ben.project().clip(clip).unwrap().source;
+    ben.add_notes(source, &[note(BEAT, BEAT, 70)]).unwrap();
+    band.sync_all();
+    let error = band.editors[0]
+        .undo_agent_changes(&ids, agent(2), 1)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Ben") && error.to_string().contains("instrument"),
+        "{error}"
+    );
+}

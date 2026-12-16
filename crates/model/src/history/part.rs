@@ -56,7 +56,7 @@ impl Editor {
         check: impl FnOnce(&Project) -> Result<(), EditError>,
     ) -> Result<LeftOut, EditError> {
         self.set_agent(Some(agent));
-        let result = self.undo_partly(ids, UndoBy::Agent(task), check);
+        let result = self.undo_partly(ids, UndoBy::Agent(&[task]), check);
         self.set_agent(None);
         result
     }
@@ -65,7 +65,7 @@ impl Editor {
     /// where almost nothing can go.
     pub fn can_undo_partly(&mut self, ids: &[ChangeId], agent: crate::Agent, task: u64) -> bool {
         self.set_agent(Some(agent));
-        let by = UndoBy::Agent(task);
+        let by = UndoBy::Agent(&[task]);
         let rest = (self.selected(ids, by))
             .and_then(|(ids, label)| self.what_stays(&ids, &label, by, Some(TRIALS)));
         self.set_agent(None);
@@ -116,11 +116,21 @@ impl Editor {
                 _ if can_go && trials.is_some() => return Ok((keep, left)),
                 _ if can_go => {}
                 Err(error) if trials == Some(0) => return Err(error),
-                Err(EditError::UndoBlocked { label, who, what }) => {
+                Err(EditError::UndoBlocked {
+                    label,
+                    who,
+                    what,
+                    blocking,
+                }) => {
                     keep.extend(batch.iter().flatten());
                     if let [part] = batch {
                         left.push((self.things(part.iter().copied()), format!("{who} {what}")));
-                        first.get_or_insert(EditError::UndoBlocked { label, who, what });
+                        first.get_or_insert(EditError::UndoBlocked {
+                            label,
+                            who,
+                            what,
+                            blocking,
+                        });
                     } else {
                         let (one, other) = batch.split_at(batch.len() / 2);
                         batches.extend([other, one]);

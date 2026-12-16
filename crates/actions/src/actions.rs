@@ -212,7 +212,7 @@ fn related(action: &str) -> &'static str {
         "move_effect" => "reorder midi inserts",
         "remove_effect" => "delete midi insert",
         "set_strip" => {
-            "flex pitch no groups alone quieter louder balance left right silence fader rename colour output"
+            "track mute flex pitch no groups alone quieter louder balance left right silence fader rename colour output"
         }
         "group_into_bus" => "submix subgroup together route",
         "add_send" => "aux parallel return",

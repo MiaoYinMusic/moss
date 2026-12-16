@@ -520,7 +520,7 @@ fn incompatible_gain_is_left_out_of_bulk_packing() {
         &mut d,
         &mut r,
         json!({"do":"pack_takes","regions":["r1","r2","r3"]}),
-        &["r3"],
+        &["r3", "gain_db", "r1"],
     );
     let done = perform(&mut d, &mut r, json!([{"do":"pack_takes","regions":"all"}])).unwrap();
     assert_eq!(done[0]["left_out"][0]["region"], "r3");

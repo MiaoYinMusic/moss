@@ -1071,7 +1071,7 @@ fn generate(op: &str, v: &Value, r: &mut Random, p: &Project) -> Value {
         "copy_sections" | "remove_sections" | "clear_sections" => json!({"do":op,"sections":[a]}),
         "wrong" => {
             return json!([{"do":"add_track","kind":"instrument","name":name,"as":"x"},
-            phrase(&json!("x"),"1",r), r.pick(&[
+            json!({"do":"add_region","track":"x","at":"1","length":"1 bar","notes":[["1","1 tick",60,90]]}), r.pick(&[
                 json!({"do":"set_strip","track":"x","pan":101}),
                 json!({"do":"add_region","track":"x","at":"0","length":"1/0"}),
                 json!({"do":"change_notes","regions":"all","velocity":0}),
@@ -1615,7 +1615,14 @@ fn past_the_first_page() {
     let mut s = session(1, &rig);
     let mut player = Player::new(&mut s);
     let notes: Vec<_> = (1..=501)
-        .map(|i| json!([format!("1.1.1.{i}"), "1 tick", 60, 1 + i % 127]))
+        .map(|i| {
+            json!([
+                format!("1.1.{}.{}", 1 + (i - 1) / 240, 1 + (i - 1) % 240),
+                "1 tick",
+                60,
+                1 + i % 127
+            ])
+        })
         .collect();
     let mut actions = vec![
         json!({"do":"add_track","name":"Kit","kind":"instrument","instrument":"Drums","as":"kit"}),

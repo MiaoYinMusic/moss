@@ -297,7 +297,7 @@ impl Act for Align {
             }
         }
         if eligible > 0 && regions.is_empty() {
-            return Err(no_match(stage));
+            return Err(no_match(stage, None));
         }
         let mut played = Vec::new();
         for region in &regions {
@@ -499,7 +499,7 @@ fn move_regions(
         }
     }
     if selected.as_ref().is_some_and(BTreeSet::is_empty) {
-        return Err(no_match(stage));
+        return Err(no_match(stage, choose.as_ref()));
     }
     let before = Linked::new(
         stage,

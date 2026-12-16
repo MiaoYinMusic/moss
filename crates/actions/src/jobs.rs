@@ -1,4 +1,4 @@
-//! Session owns the render queue. Only take results belonging to this desk.
+//! Session owns the render queue. Job numbers belong to one open project.
 use crate::{
     Desk, Problem,
     actions::{Act, Action, action},
@@ -208,6 +208,12 @@ pub(crate) fn check_path(path: &std::path::Path) -> Result<(), Problem> {
         return Err(Problem::new(
             "Give the absolute path to a file outside hidden folders.",
         ));
+    }
+    if !path.exists() {
+        return Err(Problem::new(format!(
+            "file not found at {}. Give the full path of an existing file.",
+            path.display()
+        )));
     }
     Ok(())
 }
@@ -420,6 +426,7 @@ impl Act for Export {
 #[derive(Default)]
 pub(crate) struct Jobs {
     next: u64,
+    owners: BTreeMap<u64, (moss_model::PersonId, String)>,
     microphone_denied: Option<&'static str>,
     finished: std::collections::VecDeque<(u64, Value)>,
     pending: BTreeMap<u64, Pending>,
@@ -634,6 +641,12 @@ impl Jobs {
         names: &mut crate::names::Names,
         report: &mut Value,
     ) -> Result<Option<u64>, Problem> {
+        let owner = (s.editor().me(), by.agent.name.clone());
+        if self.pending.len() >= 32 && !matches!(work, Work::Local(..) | Work::Parameter(..)) {
+            return Err(Problem::new(
+                "Wait for a job to finish before starting another.",
+            ));
+        }
         let step = by.agent.task;
         let mut place = None;
         let targets = match &work {
@@ -698,23 +711,23 @@ impl Jobs {
             }
             Work::Sample(path, slot) => {
                 let job = FileImport::start(s, path, None, 0, false, by);
-                return Ok(self.queue(Pending::Sample(Box::new(job), slot, step)));
+                return Ok(self.queue(owner, Pending::Sample(Box::new(job), slot, step)));
             }
             Work::Import(paths, track, at, midi) => {
                 let job = FileImport::start_many(s, paths, track, at, midi, by);
-                return Ok(self.queue(Pending::Import(Box::new(job), step, track)));
+                return Ok(self.queue(owner, Pending::Import(Box::new(job), step, track)));
             }
             Work::Levels(clip, range) => {
                 let id = s
                     .levels_in(clip, range)
                     .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
-                return Ok(self.queue(Pending::Levels(id, None, prefix)));
+                return Ok(self.queue(owner, Pending::Levels(id, None, prefix)));
             }
             Work::Normalize(ids, target) => {
                 let id = s
                     .normalize_regions_for(&ids, target, Some(by))
                     .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
-                return Ok(self.queue(Pending::Levels(id, Some(step), prefix)));
+                return Ok(self.queue(owner, Pending::Levels(id, Some(step), prefix)));
             }
             Work::Place(src, options) => {
                 place = Some(step);
@@ -758,10 +771,14 @@ impl Jobs {
             }
         }
         .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
-        Ok(self.queue(Pending::Rendering(job, temporary, place, prefix, notes)))
+        Ok(self.queue(
+            owner,
+            Pending::Rendering(job, temporary, place, prefix, notes),
+        ))
     }
-    fn queue(&mut self, pending: Pending) -> Option<u64> {
+    fn queue(&mut self, owner: (moss_model::PersonId, String), pending: Pending) -> Option<u64> {
         self.next += 1;
+        self.owners.insert(self.next, owner);
         self.pending.insert(self.next, pending);
         Some(self.next)
     }
@@ -770,12 +787,20 @@ impl Jobs {
 impl Desk {
     /// Supply the window's decision for live audio. Offline inputs need no permission.
     pub fn set_microphone_denied(&mut self, reason: Option<&'static str>) {
-        self.jobs.microphone_denied = reason;
+        self.shared.jobs.borrow_mut().microphone_denied = reason;
     }
 
     /// For a job number that is missing or unknown.
-    pub fn choose_job(&self) -> Problem {
-        let jobs: Vec<_> = self.jobs.pending.keys().map(u64::to_string).collect();
+    pub fn choose_job(&self, s: &Session) -> Problem {
+        let jobs: Vec<_> = self
+            .shared
+            .jobs
+            .borrow()
+            .pending
+            .keys()
+            .filter(|&&n| self.owns(s, n))
+            .map(u64::to_string)
+            .collect();
         let list = if jobs.is_empty() {
             "none".into()
         } else {
@@ -788,33 +813,98 @@ impl Desk {
 
     /// After Session::tick, poll one job. Keep the last 100 completions, including failures.
     pub fn job(&mut self, s: &mut Session, number: u64) -> Result<Value, Problem> {
-        if let Some((_, answer)) = self.jobs.finished.iter().find(|(id, _)| *id == number) {
-            return Ok(answer.clone());
+        if self.owns(s, number)
+            && let Some(answer) =
+                self.shared
+                    .jobs
+                    .borrow_mut()
+                    .poll(&mut self.shared.names.borrow_mut(), s, number)
+        {
+            return Ok(answer);
         }
-        let Some(pending) = self.jobs.pending.remove(&number) else {
-            return Err(self.choose_job());
-        };
+        Err(self.choose_job(s))
+    }
+
+    fn owns(&self, s: &Session, number: u64) -> bool {
+        self.shared
+            .jobs
+            .borrow()
+            .owners
+            .get(&number)
+            .is_some_and(|(person, name)| *person == s.editor().me() && *name == self.agent)
+    }
+
+    pub fn cancel(&mut self, s: &mut Session, number: u64) -> bool {
+        self.owns(s, number) && self.shared.jobs.borrow_mut().cancel(s, number)
+    }
+}
+
+impl crate::SharedDesks {
+    /// Keep collecting imports and renders even when no client is waiting for them.
+    pub fn collect(&self, s: &mut Session, watched: &BTreeSet<u64>) {
+        let mut jobs = self.jobs.borrow_mut();
+        let pending: Vec<_> = jobs
+            .pending
+            .keys()
+            .copied()
+            .filter(|n| !watched.contains(n))
+            .collect();
+        for n in pending {
+            jobs.poll(&mut self.names.borrow_mut(), s, n);
+        }
+    }
+
+    pub fn cancel_jobs(&self, s: &mut Session, agent: Option<&str>) {
+        let mut jobs = self.jobs.borrow_mut();
+        let pending: Vec<_> = jobs
+            .pending
+            .keys()
+            .copied()
+            .filter(|n| agent.is_none_or(|name| jobs.owners[n].1 == name))
+            .collect();
+        for n in pending {
+            jobs.cancel(s, n);
+        }
+    }
+}
+
+impl Jobs {
+    fn poll(
+        &mut self,
+        names: &mut crate::names::Names,
+        s: &mut Session,
+        number: u64,
+    ) -> Option<Value> {
+        if let Some((_, answer)) = self.finished.iter().find(|(id, _)| *id == number) {
+            return Some(answer.clone());
+        }
+        let pending = self.pending.remove(&number)?;
         let mut answer = self
-            .poll_job(s, number, pending)
+            .poll_job(names, s, number, pending)
             .unwrap_or_else(|e| json!({"job":number,"finished":true,"result":null,"error":e.text}));
         if answer["finished"] == true {
             crate::tidy_reply(&mut answer);
-            if self.jobs.finished.len() == 100 {
-                self.jobs.finished.pop_front();
+            if self.finished.len() == 100
+                && let Some((old, _)) = self.finished.pop_front()
+            {
+                self.owners.remove(&old);
             }
-            self.jobs.finished.push_back((number, answer.clone()));
+            self.finished.push_back((number, answer.clone()));
         }
-        Ok(answer)
+        Some(answer)
     }
 
     fn poll_job(
         &mut self,
+        names: &mut crate::names::Names,
         s: &mut Session,
         number: u64,
         pending: Pending,
     ) -> Result<Value, Problem> {
-        let running =
-            |fraction: Option<f32>| json!({"job":number,"progress":fraction,"finished":false});
+        let running = |fraction: Option<f32>| match fraction {
+            Some(value) => json!({"job":number,"progress":value,"finished":false}),
+            None => json!({"job":number,"queued":true,"finished":false}),
+        };
         let done = |result: Result<Value, String>| {
             json!({
                 "job":number, "finished":true,
@@ -826,14 +916,13 @@ impl Desk {
             Pending::Sample(task, slot, step) => {
                 let Some(result) = task.poll_zone(s, slot) else {
                     let progress = task.progress();
-                    self.jobs
-                        .pending
+                    self.pending
                         .insert(number, Pending::Sample(task, slot, step));
                     return Ok(running(Some(progress)));
                 };
                 let answer = result.map(|id| {
-                    json!({"step":step, "zone":self.names().of(Thing::Zone(id)),
-                           "slot":self.names().of(Thing::Slot(slot))})
+                    json!({"step":step, "zone":names.of(Thing::Zone(id)),
+                           "slot":names.of(Thing::Slot(slot))})
                 });
                 Ok(done(answer.map_err(|e| e.to_string())))
             }
@@ -841,8 +930,7 @@ impl Desk {
                 let mut remarks = Vec::new();
                 let Some(result) = task.poll_with_remarks(s, &mut remarks) else {
                     let progress = task.progress();
-                    self.jobs
-                        .pending
+                    self.pending
                         .insert(number, Pending::Import(task, step, track));
                     return Ok(running(Some(progress)));
                 };
@@ -852,15 +940,15 @@ impl Desk {
                             let tracks = ids
                                 .iter()
                                 .filter_map(|id| s.project().clip(*id))
-                                .map(|c| self.names().of(Thing::Track(c.track)))
+                                .map(|c| names.of(Thing::Track(c.track)))
                                 .collect::<Vec<_>>();
                             let regions = ids
                                 .into_iter()
-                                .map(|id| self.names().of(Thing::Region(id)))
+                                .map(|id| names.of(Thing::Region(id)))
                                 .collect::<Vec<_>>();
                             if let Some(id) = track && s.project().track(id).is_none()
                                 && let (Some(new), Some(region)) = (tracks.first(),regions.first()) {
-                                let old = self.names().of(Thing::Track(id));
+                                let old = names.of(Thing::Track(id));
                                 remarks.push(format!("{old} was deleted during import. Recording {region} is on new track {new}."));
                             }
                             json!({"step":step,"tracks":tracks,"regions":regions,"remarks":remarks})
@@ -870,8 +958,7 @@ impl Desk {
             }
             Pending::Levels(id, step, prefix) => {
                 let Some(result) = s.take_level_job(id) else {
-                    self.jobs
-                        .pending
+                    self.pending
                         .insert(number, Pending::Levels(id, step, prefix));
                     return Ok(running(s.level_progress(id)));
                 };
@@ -885,7 +972,7 @@ impl Desk {
                                 .expect("every completed single-region measurement has a level");
                             let db = |v: f64| v.is_finite().then(|| (v * 10.).round() / 10.);
                             return json!({
-                                "region":self.names().of(Thing::Region(clip)),
+                                "region":names.of(Thing::Region(clip)),
                                 "peak_dbfs":db(level.peak_dbfs),
                                 "true_peak_dbtp":db(level.true_peak_dbtp),
                                 "rms_dbfs":db(20.*level.rms.log10()),
@@ -895,11 +982,11 @@ impl Desk {
                         let gains = levels
                             .gain_db
                             .into_iter()
-                            .map(|(id, db)| (self.names().of(Thing::Region(id)), db))
+                            .map(|(id, db)| (names.of(Thing::Region(id)), db))
                             .collect::<BTreeMap<_, _>>();
-                        let mut names = |ids: Vec<ClipId>| {
+                        let mut region_names = |ids: Vec<ClipId>| {
                             ids.into_iter()
-                                .map(|id| self.names().of(Thing::Region(id)))
+                                .map(|id| names.of(Thing::Region(id)))
                                 .collect::<Vec<_>>()
                         };
                         let changed = s.history().iter().any(|h| {
@@ -908,8 +995,8 @@ impl Desk {
                         });
                         json!({
                             "step":changed.then_some(step),
-                            "gain_db":gains, "limited":names(levels.limited),
-                            "skipped":names(levels.skipped),
+                            "gain_db":gains, "limited":region_names(levels.limited),
+                            "skipped":region_names(levels.skipped),
                             "measured":levels.regions.len()
                         })
                     },
@@ -918,8 +1005,7 @@ impl Desk {
             Pending::Rendering(id, temp, step, prefix, notes) => {
                 if let Some((_, job)) = s.bounce_jobs().find(|(other, _)| *other == id) {
                     let scale = if temp.is_some() { 0.8 } else { 1. };
-                    self.jobs
-                        .pending
+                    self.pending
                         .insert(number, Pending::Rendering(id, temp, step, prefix, notes));
                     return Ok(running(job.fraction.map(|v| v * scale)));
                 }
@@ -936,25 +1022,25 @@ impl Desk {
                     let temp = Temporary(result.files);
                     plan.lead_frames = result.lead_frames;
                     for (track, text) in result.track_remarks {
-                        let name = self.names().of(Thing::Track(track));
+                        let name = names.of(Thing::Track(track));
                         let ids = plan.remarks.entry(text).or_default();
                         if !ids.contains(&name) {
                             ids.push(name);
                         }
                     }
-                    return self.poll_job(s, number, Pending::Analyzing(temp, plan));
+                    return self.poll_job(names, s, number, Pending::Analyzing(temp, plan));
                 }
                 let mut remarks = result.remarks;
-                remarks.extend(notes.finish(s.project(), &mut self.names()));
+                remarks.extend(notes.finish(s.project(), names));
                 let tracks: Vec<_> = result
                     .tracks
                     .iter()
-                    .map(|id| self.names().of(Thing::Track(*id)))
+                    .map(|id| names.of(Thing::Track(*id)))
                     .collect();
                 let regions: Vec<_> = result
                     .regions
                     .iter()
-                    .map(|id| self.names().of(Thing::Region(*id)))
+                    .map(|id| names.of(Thing::Region(*id)))
                     .collect();
                 Ok(done(Ok(json!({
                     "step":step, "tracks":tracks, "regions":regions, "files":result.files,
@@ -966,9 +1052,7 @@ impl Desk {
                 match plan.resolve_hits(|file| s.analysis(file).ok_or_else(|| s.file_state(file))) {
                     Err(e) => return Ok(done(Err(e.text))),
                     Ok(false) => {
-                        self.jobs
-                            .pending
-                            .insert(number, Pending::Analyzing(temp, plan));
+                        self.pending.insert(number, Pending::Analyzing(temp, plan));
                         return Ok(running(Some(0.8)));
                     }
                     Ok(true) => {}
@@ -984,8 +1068,7 @@ impl Desk {
                         let _ = send.send(answer);
                     })
                     .map_err(|e| Problem::new(format!("try measuring again. {e}")))?;
-                self.jobs
-                    .pending
+                self.pending
                     .insert(number, Pending::Reading(progress, receive));
                 Ok(running(Some(0.8)))
             }
@@ -996,19 +1079,16 @@ impl Desk {
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     let fraction = progress.load(Relaxed).min(100) as f32 / 500.;
-                    self.jobs
-                        .pending
-                        .insert(number, Pending::Reading(progress, rx));
+                    self.pending.insert(number, Pending::Reading(progress, rx));
                     Ok(running(Some(0.8 + fraction)))
                 }
             },
         }
     }
-    /// Cancel this desk's job. Poll it once more for the final status.
-    pub fn cancel(&mut self, s: &mut Session, number: u64) -> bool {
-        match self.jobs.pending.get(&number) {
+    fn cancel(&mut self, s: &mut Session, number: u64) -> bool {
+        match self.pending.get(&number) {
             Some(Pending::Import(..) | Pending::Sample(..) | Pending::Analyzing(..)) => {
-                self.jobs.pending.insert(number, Pending::Cancelled);
+                self.pending.insert(number, Pending::Cancelled);
                 true
             }
             Some(Pending::Cancelled) => false,

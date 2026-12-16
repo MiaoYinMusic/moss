@@ -253,6 +253,7 @@ impl Desk {
         skip: usize,
     ) -> Result<Value, Problem> {
         let mut told = Told::default();
+        self.names().name_conflicts(session.project());
         let answer = self.one_region(session, region, skip, false, &mut told)?;
         self.numbers.learn(told);
         Ok(answer)
@@ -880,6 +881,9 @@ impl Desk {
         what: Value,
     ) -> Result<Value, Problem> {
         let q: Query = crate::actions::parse(what, r#"{"kind":"region","region":"r1","skip":0}"#)?;
+        if q.region.is_some() || q.regions.is_some() || q.track.is_some() {
+            self.names().name_conflicts(session.project());
+        }
         if q.hidden && q.kind != "region" {
             return Err(Problem::new(
                 "Use hidden with kind region to see trimmed MIDI events.",

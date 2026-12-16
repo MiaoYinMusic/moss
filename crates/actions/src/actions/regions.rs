@@ -579,7 +579,11 @@ impl Act for Split {
                 Ok(())
             })?;
             if ids.len() == 1 {
-                return Err(Problem::new("choose a split position inside the region"));
+                return Err(Problem::new(format!(
+                    "choose a split position strictly inside the region ({} to {})",
+                    position(c.start, s.bars()),
+                    position(c.end(), s.bars())
+                )));
             }
             ids[1..].reverse();
             Ok(ids)
@@ -618,8 +622,13 @@ impl Act for Join {
                             "unmute {} or leave them out before joining",
                             s.region_names(&muted).join(", ")
                         )
+                    } else if chosen.is_named {
+                        return Err(Problem::new(format!(
+                            "{}: {error}",
+                            s.region_names(&ids).join(", ")
+                        )));
                     } else {
-                        format!("{}: {error}", s.region_names(&ids).join(", "))
+                        error.to_string()
                     };
                     for c in group {
                         s.leave_out(&chosen, c, why.clone())?;
@@ -981,7 +990,9 @@ impl Act for Comp {
             );
             if start >= end || start < c.source_start || end > c.source_end {
                 return Err(Problem::new(format!(
-                    "{id}: choose a range inside the take folder"
+                    "{id}: choose a range inside the take folder ({} to {})",
+                    position(c.start, s.bars()),
+                    position(c.end(), s.bars())
                 )));
             }
             let take = if let Some(n) = n {
