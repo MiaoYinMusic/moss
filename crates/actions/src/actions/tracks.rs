@@ -1,13 +1,13 @@
 //! Tracks and their strips in the mixer.
 
 use crate::words::{check, colour};
-use moss_model::{Automated, Field, FlexMode, TrackId};
+use moss_model::{Automated, Field, FlexMode, SendId, TrackId};
 use moss_model::{ClipTarget, MAX_VOLUME_DB, MIN_VOLUME_DB, Tap, TrackKind};
 use moss_session::{Instrument, Session};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Act, Action, action};
 use crate::Problem;
@@ -106,9 +106,13 @@ struct SetStrip {
     /// In decibels, from -96 (silent) to 6.
     #[schemars(range(min = -96, max = 6))]
     volume_db: Option<f64>,
+    /// Add dB to each named fader instead of setting volume_db.
+    volume_by_db: Option<f64>,
     /// From -100 (left) to 100 (right).
     #[schemars(range(min = -100, max = 100))]
     pan: Option<f64>,
+    /// Add pan points to each strip instead of setting pan.
+    pan_by: Option<f64>,
     mute: Option<bool>,
     name: Option<String>,
     /// #RRGGBB or auto.
@@ -172,17 +176,23 @@ impl Act for AddTrack {
 impl Act for SetStrip {
     fn act(self, stage: &mut Stage) -> Result<Value, Problem> {
         let tracks = stage.targets(self.track, self.tracks)?;
-        let lead = tracks[0];
         let linked = link(self.alone, self.take_along)?;
         let mut moved = BTreeSet::new();
+        let volume = Change::read(
+            self.volume_db,
+            self.volume_by_db,
+            "volume_db",
+            "volume_by_db",
+        )?;
+        let pan = Change::read(self.pan, self.pan_by, "pan", "pan_by")?;
         if self.flex.is_none()
             && self.name.is_none()
             && self.colour.is_none()
             && self.output.is_none()
             && self.shown.is_none()
             && self.automation.is_none()
-            && self.volume_db.is_none()
-            && self.pan.is_none()
+            && volume.is_none()
+            && pan.is_none()
             && self.mute.is_none()
         {
             return Err(Problem::new(
@@ -193,17 +203,17 @@ impl Act for SetStrip {
             .output
             .map(|output| destination(stage, output))
             .transpose()?;
-        if let Some(name) = self.name {
+        if let Some(name) = &self.name {
             if tracks.contains(&TrackId::OUTPUT) {
                 return Err(Problem::new(
                     "Choose tracks other than Stereo Out to rename.",
                 ));
             }
-            Session::rename_tracks_in(stage.editor, &tracks, &name)?;
+            Session::rename_tracks_in(stage.editor, &tracks, name)?;
         }
         if let Some(text) = self.colour {
             let colour = colour(&text)?;
-            for id in strips(stage, &tracks, Field::GROUP_COLOUR, linked) {
+            for id in strips(stage, &tracks, Field::GROUP_COLOUR, linked).into_keys() {
                 if stage
                     .project()
                     .track(id)
@@ -246,8 +256,10 @@ impl Act for SetStrip {
         if let Some(on) = self.automation {
             stage.editor.ignore_automation(&tracks, !on)?;
         }
-        if let Some(volume) = self.volume_db {
-            if !(MIN_VOLUME_DB..=MAX_VOLUME_DB).contains(&volume) {
+        if let Some(change) = volume {
+            if let Change::Set(volume) = change
+                && !(MIN_VOLUME_DB..=MAX_VOLUME_DB).contains(&volume)
+            {
                 return Err(Problem::new(format!(
                     "“volume_db” must be from {MIN_VOLUME_DB} to {MAX_VOLUME_DB}, not {volume}"
                 )));
@@ -257,13 +269,15 @@ impl Act for SetStrip {
                 &tracks,
                 Automated::Volume,
                 Field::GROUP_VOLUME,
-                volume,
+                change,
                 linked,
                 &mut moved,
             )?;
         }
-        if let Some(pan) = self.pan {
-            if !(-100.0..=100.0).contains(&pan) {
+        if let Some(change) = pan {
+            if let Change::Set(pan) = change
+                && !(-100.0..=100.0).contains(&pan)
+            {
                 return Err(Problem::new(format!(
                     "“pan” must be from -100 to 100, not {pan}"
                 )));
@@ -273,7 +287,10 @@ impl Act for SetStrip {
                 &tracks,
                 Automated::Pan,
                 Field::GROUP_PAN,
-                pan / 100.,
+                match change {
+                    Change::Set(v) => Change::Set(v / 100.),
+                    Change::By(v) => Change::By(v / 100.),
+                },
                 linked,
                 &mut moved,
             )?;
@@ -284,23 +301,42 @@ impl Act for SetStrip {
                 &tracks,
                 Automated::Mute,
                 Field::GROUP_MUTE,
-                f64::from(mute),
+                Change::Set(f64::from(mute)),
                 linked,
                 &mut moved,
             )?;
         }
-        let after = stage
-            .project()
-            .track(lead)
-            .ok_or_else(|| Problem::new("choose a current strip"))?;
-        let mut result = json!({"volume_db":after.volume_db,"pan":crate::words::percent(after.pan),"mute":after.muted,"name":after.name});
-        result["track"] = json!(stage.name_of(Thing::Track(lead)));
-        result["tracks"] = json!(stage.track_names(&tracks));
         moved.retain(|id| !tracks.contains(id));
-        result["moved_with"] = moved
-            .into_iter()
-            .map(|id| json!(stage.name_of(Thing::Track(id))))
-            .collect();
+        let named = stage.track_names(&tracks);
+        let others = stage.track_names(&moved.iter().copied().collect::<Vec<_>>());
+        let mut result = json!({"track":named[0],"tracks":named,"moved_with":others});
+        let all: Vec<_> = tracks.iter().chain(&moved).copied().collect();
+        let ids = stage.track_names(&all);
+        let after: Vec<_> = all
+            .iter()
+            .map(|&id| {
+                stage
+                    .project()
+                    .track(id)
+                    .ok_or_else(|| Problem::new("Choose a current strip."))
+            })
+            .collect::<Result<_, _>>()?;
+        let single = ids.len() == 1;
+        if single || volume.is_some() {
+            result["volume_db"] = values(&ids, after.iter().map(|t| json!(t.volume_db)));
+        }
+        if single || pan.is_some() {
+            result["pan"] = values(
+                &ids,
+                after.iter().map(|t| json!(crate::words::percent(t.pan))),
+            );
+        }
+        if single || self.mute.is_some() {
+            result["mute"] = values(&ids, after.iter().map(|t| json!(t.muted)));
+        }
+        if single || self.name.is_some() {
+            result["name"] = json!(after[0].name);
+        }
         Ok(result)
     }
 }
@@ -760,9 +796,23 @@ impl Act for AddSend {
             .map(|db| check(db, MIN_VOLUME_DB, MAX_VOLUME_DB, "level_db"))
             .transpose()?;
         let tap = self.tap.map(Tap::from);
-        let lead = tracks[0];
-        let slot = s.project().sends(lead).len();
-        let (_, added) = Session::add_sends_in(s.editor, &tracks, Some(to), linked)?;
+        let mut targets = tracks.clone();
+        let mut partners = BTreeSet::new();
+        for &track in &tracks {
+            check_send(s, track, to)?;
+            let slot = s.project().sends(track).len();
+            if linked && let Some(&field) = Field::GROUP_SENDS.get(slot) {
+                for id in s.project().linked_tracks(track, field) {
+                    if !tracks.contains(&id)
+                        && partners.insert(id)
+                        && s.project().sends(id).len() == slot
+                    {
+                        targets.push(id);
+                    }
+                }
+            }
+        }
+        let (_, added) = Session::add_sends_in(s.editor, &targets, Some(to), false)?;
         if !added
             .iter()
             .take(tracks.len())
@@ -773,7 +823,6 @@ impl Act for AddSend {
                 "Choose tracks with room for a send that can reach this bus.",
             ));
         }
-        let mut sends = vec![];
         let mut moved = vec![];
         for &(track, id) in &added {
             if let Some(db) = level {
@@ -782,36 +831,54 @@ impl Act for AddSend {
             if let Some(tap) = tap {
                 s.editor.set_send_tap(id, tap)?;
             }
-            sends.push(s.name_of(Thing::Send(id)));
             if !tracks.contains(&track) {
                 moved.push(track);
             }
         }
-        if linked && let Some(&field) = Field::GROUP_SENDS.get(slot) {
-            for track in s.project().linked_tracks(lead, field) {
-                if !added.iter().any(|s| s.0 == track) {
-                    let name = s.name_of(Thing::Track(track));
-                    s.left_out.push(json!({"track":name,"reason":"The linked slot is not the next free send, or it cannot reach this bus."}));
-                }
+        for track in partners {
+            if !added.iter().any(|s| s.0 == track) {
+                let name = s.name_of(Thing::Track(track));
+                let reason = if check_send(s, track, to).is_err() {
+                    "The linked send would cause feedback."
+                } else {
+                    "The linked send slot is unavailable."
+                };
+                s.left_out.push(json!({"track":name,"reason":reason}));
             }
         }
-        let lead = added[0].1;
-        s.made(Thing::Send(lead), self.r#as.as_deref())?;
-        let mut result = send_report(s, lead, &moved)?;
-        result["sends"] = json!(sends);
-        Ok(result)
+        s.made(Thing::Send(added[0].1), self.r#as.as_deref())?;
+        send_report(s, &added.iter().map(|a| a.1).collect::<Vec<_>>(), &moved)
     }
 }
 
-fn send_report(s: &mut Stage, id: moss_model::SendId, moved: &[TrackId]) -> Result<Value, Problem> {
-    let send = *s
-        .project()
-        .send(id)
-        .ok_or_else(|| Problem::new("Read the strip and choose a send."))?;
+fn check_send(s: &Stage, track: TrackId, to: TrackId) -> Result<(), Problem> {
+    if track == to || s.project().would_cycle(track, to) {
+        return Err(Problem::new(
+            "This send would cause feedback. Choose another bus.",
+        ));
+    }
+    Ok(())
+}
+
+fn send_report(s: &mut Stage, ids: &[SendId], moved: &[TrackId]) -> Result<Value, Problem> {
+    let mut names = Vec::new();
+    let mut sends = Vec::new();
+    let mut buses = Vec::new();
+    for &id in ids {
+        let send = *s
+            .project()
+            .send(id)
+            .ok_or_else(|| Problem::new("Read the strip and choose a send."))?;
+        names.push(s.name_of(Thing::Send(id)));
+        buses.push(json!(s.name_of(Thing::Track(send.to))));
+        sends.push(send);
+    }
     Ok(json!({
-        "send":s.name_of(Thing::Send(id)), "to":s.name_of(Thing::Track(send.to)),
-        "level_db":send.level_db,"bypassed":send.bypassed,
-        "tap":match send.tap {Tap::PreFader=>"pre_fader",Tap::PostFader=>"post_fader",Tap::PostPan=>"post_pan"},
+        "send":names[0],"sends":names,
+        "to":common(&names,buses),
+        "level_db":values(&names,sends.iter().map(|b|json!(b.level_db))),
+        "bypassed":common(&names,sends.iter().map(|b|json!(b.bypassed)).collect()),
+        "tap":common(&names,sends.iter().map(|b|json!(match b.tap {Tap::PreFader=>"pre_fader",Tap::PostFader=>"post_fader",Tap::PostPan=>"post_pan"})).collect()),
         "moved_with":s.track_names(moved)
     }))
 }
@@ -820,7 +887,14 @@ fn send_report(s: &mut Stage, id: moss_model::SendId, moved: &[TrackId]) -> Resu
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct SetSend {
-    send: String,
+    send: Option<String>,
+    #[schemars(length(min = 1))]
+    sends: Option<Vec<String>>,
+    /// With send, edit its position on these strips.
+    #[schemars(length(min = 1))]
+    tracks: Option<Vec<TrackRef>>,
+    /// Add dB to each send instead of setting level_db.
+    level_by_db: Option<f64>,
     to: Option<TrackRef>,
     /// -96 to +6 dB.
     #[schemars(range(min = -96, max = 6))]
@@ -833,59 +907,114 @@ struct SetSend {
     #[serde(default)]
     alone: bool,
 }
+fn named_sends(
+    s: &mut Stage,
+    send: Option<String>,
+    sends: Option<Vec<String>>,
+    tracks: Option<Vec<TrackRef>>,
+) -> Result<Vec<SendId>, Problem> {
+    let names = match (send, sends, tracks) {
+        (Some(name), None, None) => vec![name],
+        (None, Some(ids), None) if !ids.is_empty() => ids,
+        (Some(name), None, Some(tracks)) => {
+            let id = s.send(&name)?;
+            let missing = || Problem::new("Choose strips with a send at that position.");
+            let send = s.project().send(id).ok_or_else(missing)?;
+            let pos = s
+                .project()
+                .sends(send.track)
+                .iter()
+                .position(|b| b.id == id)
+                .ok_or_else(missing)?;
+            return s
+                .tracks(&tracks)?
+                .into_iter()
+                .map(|t| {
+                    s.project()
+                        .sends(t)
+                        .get(pos)
+                        .map(|b| b.id)
+                        .ok_or_else(missing)
+                })
+                .collect();
+        }
+        _ => return Err(Problem::new("Give send or a list of sends.")),
+    };
+    let mut seen = BTreeSet::new();
+    names
+        .iter()
+        .map(|name| {
+            let id = s.send(name)?;
+            if !seen.insert(id) {
+                return Err(Problem::new("Choose each send once."));
+            }
+            Ok(id)
+        })
+        .collect()
+}
+
 impl Act for SetSend {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let id = s.send(&self.send)?;
+        let mut ids = named_sends(s, self.send, self.sends, self.tracks)?;
         let linked = link(self.alone, self.take_along)?;
         let to = self.to.map(|t| s.track(&t).map(|t| t.id)).transpose()?;
-        let level = self
-            .level_db
-            .map(|db| check(db, MIN_VOLUME_DB, MAX_VOLUME_DB, "level_db"))
-            .transpose()?;
-        let sends = s.editor.with_groups(linked, &BTreeSet::new(), |e| {
-            let sends = e.linked_sends(id)?;
+        let level = Change::read(self.level_db, self.level_by_db, "level_db", "level_by_db")?;
+        if let Some(db) = self.level_db {
+            check(db, MIN_VOLUME_DB, MAX_VOLUME_DB, "level_db")?;
+        }
+        let tap = self.tap.map(Tap::from);
+        let mut seen: BTreeSet<_> = ids.iter().copied().collect();
+        let mut edits = Vec::new();
+        for &id in &ids {
+            let group = s
+                .editor
+                .with_groups(linked, &BTreeSet::new(), |e| e.linked_sends(id))?;
+            let lead = group[0];
+            for send in group {
+                if send.id == id || seen.insert(send.id) {
+                    edits.push((send, lead));
+                }
+            }
+        }
+        let mut moved = BTreeSet::new();
+        for (send, lead) in edits {
+            let id = send.id;
+            let named = id == lead.id;
             if let Some(to) = to {
-                e.set_send_target(id, to)?;
+                check_send(s, send.track, to)?;
+                s.editor.set_send_target(id, to)?;
             }
-            if let Some(tap) = self.tap {
-                e.set_send_tap(id, tap.into())?;
+            if let Some(tap) = tap {
+                s.editor.set_send_tap(id, tap)?;
             }
-            if let Some(b) = self.bypass {
-                e.bypass_send(id, b)?;
+            if let Some(bypass) = self.bypass {
+                s.editor.bypass_send(id, bypass)?;
             }
-            Ok::<_, moss_model::EditError>(sends)
-        })?;
-        let mut moved = Vec::new();
-        for send in &sends {
-            if let Some(db) = level {
-                let target = Automated::Level(send.id);
+            if let Some(change) = level {
+                let target = Automated::Level(id);
                 if s.project().heard_curve(target).is_some() {
-                    if send.id == id {
-                        return Err(Problem::new(
-                            "This send follows automation. Use write_automation.",
-                        ));
+                    let name = s.name_of(Thing::Send(id));
+                    if named {
+                        return Err(Problem::new(format!(
+                            "{name} follows automation. Use write_automation."
+                        )));
                     }
-                    let name = s.name_of(Thing::Send(send.id));
                     s.left_out
                         .push(json!({"send":name,"reason":"Send level follows automation."}));
                 } else {
-                    let next = Session::linked_value(
-                        Automated::Level(id),
-                        target,
-                        sends[0].level_db,
-                        send.level_db,
-                        db,
-                    );
+                    let of = Automated::Level(lead.id);
+                    let next = change.next(of, lead.level_db, target, send.level_db);
                     if next != send.level_db {
-                        s.editor.set_send_level(send.id, next)?;
+                        s.editor.set_send_level(id, next)?;
                     }
                 }
             }
-            if send.id != id && s.project().send(send.id) != Some(send) {
-                moved.push(send.track);
+            if !named && s.project().send(id) != Some(&send) {
+                moved.insert(send.track);
+                ids.push(id);
             }
         }
-        send_report(s, id, &moved)
+        send_report(s, &ids, &moved.into_iter().collect::<Vec<_>>())
     }
 }
 
@@ -921,10 +1050,75 @@ fn link(alone: bool, take_along: Option<bool>) -> Result<bool, Problem> {
     Ok(!alone && take_along.unwrap_or(true))
 }
 
-fn strips(s: &Stage, tracks: &[TrackId], setting: Field, linked: bool) -> BTreeSet<TrackId> {
-    let mut ids: BTreeSet<_> = tracks.iter().copied().collect();
+fn values(ids: &[String], mut values: impl Iterator<Item = Value>) -> Value {
+    if ids.len() == 1 {
+        values.next().unwrap_or_default()
+    } else {
+        Value::Object(ids.iter().cloned().zip(values).collect())
+    }
+}
+
+/// One value for all if they agree.
+fn common(ids: &[String], all: Vec<Value>) -> Value {
+    let count = if all.iter().all(|v| *v == all[0]) {
+        1
+    } else {
+        ids.len()
+    };
+    values(&ids[..count], all.into_iter())
+}
+
+#[derive(Clone, Copy)]
+enum Change {
+    Set(f64),
+    By(f64),
+}
+
+impl Change {
+    fn read(
+        set: Option<f64>,
+        by: Option<f64>,
+        absolute: &str,
+        relative: &str,
+    ) -> Result<Option<Self>, Problem> {
+        match (set, by) {
+            (Some(_), Some(_)) => Err(Problem::new(format!("Choose {absolute} or {relative}."))),
+            (Some(v), _) => Ok(Some(Self::Set(v))),
+            (_, Some(v)) => Ok(Some(Self::By(v))),
+            _ => Ok(None),
+        }
+    }
+
+    /// Where `target` goes when the named `of` moves, which can be itself.
+    fn next(self, of: Automated, start: f64, target: Automated, initial: f64) -> f64 {
+        let value = match self {
+            Self::Set(value) => value,
+            Self::By(delta) => of.limit(start + delta),
+        };
+        // Set to silence, a fader takes its group along. A nudge that ends
+        // there has gone a way like any other.
+        if matches!(self, Self::By(_)) && target != of && value <= MIN_VOLUME_DB {
+            return target.limit(initial + (value - start));
+        }
+        Session::linked_value(of, target, start, initial, value)
+    }
+}
+
+// Reserve every named strip before following links. For overlapping groups
+// the first named member wins, and a follower never relays a move.
+fn strips(
+    s: &Stage,
+    tracks: &[TrackId],
+    setting: Field,
+    linked: bool,
+) -> BTreeMap<TrackId, TrackId> {
+    let mut ids: BTreeMap<_, _> = tracks.iter().map(|&id| (id, id)).collect();
     if linked {
-        ids.extend(s.project().linked_tracks(tracks[0], setting));
+        for &lead in tracks {
+            for id in s.project().linked_tracks(lead, setting) {
+                ids.entry(id).or_insert(lead);
+            }
+        }
     }
     ids
 }
@@ -934,28 +1128,14 @@ fn faders(
     tracks: &[TrackId],
     control: fn(TrackId) -> Automated,
     setting: Field,
-    value: f64,
+    change: Change,
     linked: bool,
     moved: &mut BTreeSet<TrackId>,
 ) -> Result<(), Problem> {
-    let of = control(tracks[0]);
-    let Some(start) = s.project().fixed_value(of) else {
-        return Err(Problem::new("Choose a current strip."));
-    };
-    if s.project().heard_curve(of).is_some() {
-        return Err(Problem::new(format!(
-            "The {} of this strip follows its automation. Use write_automation, or turn the \
-             automation of the strip off with “automation”: false.",
-            match of {
-                Automated::Volume(_) => "volume",
-                Automated::Pan(_) => "pan",
-                _ => "mute",
-            }
-        )));
-    }
-    for id in strips(s, tracks, setting, linked) {
+    let mut edits = Vec::new();
+    for (id, lead) in strips(s, tracks, setting, linked) {
         let target = control(id);
-        if !tracks.contains(&id)
+        if id != lead
             && matches!(target, Automated::Pan(_))
             && s.project()
                 .track(id)
@@ -964,24 +1144,29 @@ fn faders(
             continue;
         }
         if s.project().heard_curve(target).is_some() {
-            if tracks.contains(&id) {
-                return Err(Problem::new(
-                    "A selected fader follows automation. Use write_automation.",
-                ));
-            }
             let name = s.name_of(Thing::Track(id));
+            if id == lead {
+                return Err(Problem::new(format!(
+                    "{name} follows automation. Use write_automation or set “automation”: false."
+                )));
+            }
             s.left_out
-                .push(json!({"track":name, "reason":"Fader follows automation."}));
+                .push(json!({"track":name,"reason":"Fader follows automation."}));
             continue;
         }
-        let Some(initial) = s.project().fixed_value(target) else {
-            continue;
+        let fixed = |id| {
+            s.project()
+                .fixed_value(control(id))
+                .ok_or_else(|| Problem::new("Choose a current strip."))
         };
-        let next = Session::linked_value(of, target, start, initial, value);
-        if initial == next {
-            continue;
+        let (start, initial) = (fixed(lead)?, fixed(id)?);
+        let next = change.next(control(lead), start, target, initial);
+        if initial != next {
+            edits.push((id, next));
         }
-        match target {
+    }
+    for (id, next) in edits {
+        match control(id) {
             Automated::Pan(_) => s.editor.set_pan(id, next)?,
             Automated::Volume(_) => s.editor.set_volume(id, next)?,
             _ => s.editor.mute_tracks(&[id], next >= 0.5)?,

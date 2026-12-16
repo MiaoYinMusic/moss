@@ -743,13 +743,79 @@ fn legato_accepts_different_edges_when_the_next_note_is_the_same_end() {
 }
 
 #[test]
-fn humanize_reports_the_new_end_even_for_subtick_growth() {
+fn humanize_respects_every_edge_of_aliases_loops_and_splits() {
+    let (mut d, mut r) = keys();
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"add_region","track":"Keys","at":"3","length":"2 bars","notes":[
+                ["3","1/16","C3",90],["3.2","1/4","D3",90],["3.4.4","1/8","D4",90],
+                ["4","1/4","E3",90],["4.3","2 beats","F3",90],["4.4.4","1 beat","G3",90]]},
+            {"do":"copy_regions","regions":"r2","to":"9","alias":true},
+            {"do":"split_regions","regions":"r2","at":["4"]},
+            {"do":"trim_region","region":"r4","to":"5"}
+        ]),
+    )
+    .unwrap();
+    let (alias, at) = (r.project().clips())
+        .find(|c| c.start == 32 * BEAT)
+        .map(|c| (c.id, c.start))
+        .unwrap();
+    r.edit(|e| e.trim_left(&[(alias, at + BEAT)])).unwrap();
+    r.edit(|e| e.trim_right(&[(alias, at + 5 * BEAT)])).unwrap();
+    r.edit(|e| e.loop_clips(&[alias], moss_model::Loop::Until(60 * BEAT)))
+        .unwrap();
+    let source = r.project().clip(alias).unwrap().source;
+    let clips: Vec<_> = r.project().clips().cloned().collect();
+    let windows: Vec<_> = (clips.iter().filter(|c| c.source == source))
+        .map(|c| c.source_start..c.source_end)
+        .collect();
+    assert_eq!(windows.len(), 3);
+    let before = r.project().notes(source);
+    let mut over_the_edge = 0;
+    for seed in 0..100 {
+        perform(
+            &mut d,
+            &mut r,
+            json!([{"do":"humanize","regions":["r2","r3","r4"],"timing_ms":50,"seed":seed}]),
+        )
+        .unwrap();
+        assert!(r.project().clips().eq(&clips), "{seed}");
+        let after = r.project().notes(source);
+        for old in before.iter() {
+            let new = after.iter().find(|n| n.id == old.id).unwrap();
+            let holds = |w: &std::ops::Range<_>, n: &moss_model::Note| w.contains(&(n.end() - 1));
+            for w in windows.iter().filter(|w| w.contains(&old.start)) {
+                assert!(w.contains(&new.start), "{seed}: {old:?} {new:?}");
+                assert!(!holds(w, old) || holds(w, new), "{seed}: {old:?} {new:?}");
+            }
+            // It sounded over the edge already, and is as long as before.
+            if !windows.iter().any(|w| holds(w, old)) {
+                assert_eq!(old.length, new.length);
+                over_the_edge += 1;
+            }
+        }
+        r.edit(|e| e.change_notes(source, &before, "Back")).unwrap();
+    }
+    assert!(over_the_edge > 0);
+}
+
+#[test]
+fn humanize_keeps_even_subtick_moves_inside_the_region() {
     let (mut d, mut r) = keys();
     let a=perform(&mut d,&mut r,json!([
         {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1.4.4.240","1 tick",60,80]]},
         {"do":"humanize","regions":"r2","timing_ms":2,"seed":4,"velocity":0}
     ])).unwrap();
-    assert_eq!(a[1]["grew"]["r2"], "3");
+    assert!(a[1].get("grew").is_none(), "{a}");
+    assert_eq!(
+        d.read_region(&r, "r2", 0).unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]

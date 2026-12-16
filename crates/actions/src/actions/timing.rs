@@ -411,7 +411,7 @@ impl Act for Humanize {
             stage,
             &self.regions,
             self.choose,
-            Moves::Beginnings,
+            Moves::Inside,
             "Humanize",
             &|_, onset| {
                 // From the place itself, so that the notes of a chord stay together and the

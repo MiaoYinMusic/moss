@@ -74,7 +74,7 @@ fn a_clean_song_has_no_lists() {
     let answer = band.check();
     assert_eq!(
         answer,
-        json!({"range":["1","3"],"remarks":["Nothing found."],"names_are_data":true})
+        json!({"range":["1","3"],"remarks":["Nothing found. Clashes under 1/3 beat or 200 ms are omitted."],"names_are_data":true})
     );
 }
 
@@ -238,7 +238,7 @@ fn semitones_are_a_hint() {
         {"do":"add_region","track":"Bass","at":"1","length":"1 bar","notes":[["1.3","2 beats","F1",90]]},
         {"do":"set_region","regions":"r2","loop_until":"5"},
         {"do":"add_region","track":"Lead","at":"1","length":"4 bars","notes":[["2","1/16","C4",90],["3","1/8","C4",90],["4","1 beat","C4",90]]},
-        {"do":"add_region","track":"Beat","at":"1","length":"4 bars","notes":[["1","4 bars","D#3",90]]}
+        {"do":"add_region","track":"Beat","at":"1","length":"4 bars","notes":[["1","4 bars","D#1",90]]}
     ]));
     let answer = band.check();
     assert_eq!(keys(&answer), ["semitones"], "{answer}");
@@ -589,4 +589,62 @@ fn a_large_song_is_checked_at_once() {
         counted += rows.map(|row| row[6].as_u64().unwrap()).sum::<u64>();
     }
     assert_eq!(counted, clashes);
+}
+
+#[test]
+fn missing_pads_count_played_keys_including_loops_but_not_alias_keys() {
+    let mut band = Band::new();
+    band.act(json!([
+        {"do":"add_track","name":"Kit","kind":"instrument","instrument":"Drums"},
+        {"do":"add_region","track":"Kit","at":"1","length":"1 bar","notes":[["1","1/16",[35,36],90],["1.2","1/16",[60,62],90]]},
+        {"do":"set_region","regions":"r1","loop_until":"3"}
+    ]));
+    assert_eq!(
+        band.check()["unmapped_notes"]["rows"],
+        json!([["1.2", "t1", 4, ["C3", "D3"]]])
+    );
+    // What nobody hears at all is told once.
+    for (silence, sound) in [
+        (
+            json!({"do":"set_strip","track":"Kit","mute":true}),
+            json!({"do":"set_strip","track":"Kit","mute":false}),
+        ),
+        (
+            json!({"do":"set_effect","slot":"s1","bypass":true}),
+            json!({"do":"set_effect","slot":"s1","bypass":false}),
+        ),
+    ] {
+        band.act(json!([silence]));
+        assert_eq!(keys(&band.check()), ["not_heard"]);
+        band.act(json!([sound]));
+        assert_eq!(keys(&band.check()), ["unmapped_notes"]);
+    }
+}
+
+#[test]
+fn clashes_must_last_a_third_of_a_beat_and_two_hundred_ms() {
+    let mut band = Band::with(&["Pad"]);
+    band.act(json!([
+        {"do":"write_tempo","changes":[{"at":"1","bpm":120},{"at":"2","bpm":60}]},
+        {"do":"add_region","track":"Pad","at":"1","length":"2 bars","notes":[
+            ["1","0.4 beats",["C3","C#3"],90],["1.2","0.39 beats",["C3","C#3"],90],
+            ["2","0.3 beats",["C3","C#3"],90],["2.2","1/8T",["C3","C#3"],90]
+        ]}
+    ]));
+    let r = band.check();
+    let rows = r["semitones"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{r}");
+    assert_eq!(rows[0][0], "1");
+    assert_eq!(rows[1][0], "2.2");
+}
+
+#[test]
+fn very_short_restrikes_and_cuts_are_ignored() {
+    let mut band = Band::with(&["Pad"]);
+    band.act(json!([
+        {"do":"add_region","track":"Pad","at":"1","length":"1 bar","notes":[
+            ["1","1.05 beats","C3",90],["1.2","1 beat","C3",90],["1.4","1.05 beats","C3",90]
+        ]}
+    ]));
+    assert!(keys(&band.check()).is_empty());
 }

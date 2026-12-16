@@ -15,7 +15,7 @@ use crate::stage::{Pointing, Regions};
 use crate::words::{Position, amount, input_value, length, percent, pitch, position, seconds};
 use crate::{Desk, Problem};
 
-mod check;
+pub(crate) mod check;
 mod turned;
 
 /// Items of a list that are told at once.
@@ -224,7 +224,7 @@ impl Desk {
             answer["bpm_at_playhead"] =
                 json!(project.tempo().bpm_at(pointing.playhead as f64).get());
         }
-        crate::shorten_names(&mut answer);
+        crate::tidy_reply(&mut answer);
         answer
     }
 
@@ -442,10 +442,8 @@ fn events(
             let mut row = json!([position(start, bars), long, pitch(note.key), note.velocity]);
             if drums && let Some(fields) = row.as_array_mut() {
                 fields.push(json!(
-                    moss_session::PADS
-                        .iter()
-                        .find(|(k, _)| *k == note.key)
-                        .map(|(_, n)| n.to_lowercase())
+                    moss_session::Instrument::drum_pad(note.key)
+                        .map(|i| moss_session::PADS[i].1.to_lowercase())
                 ));
             }
             mark(&mut row, note.start);
@@ -498,7 +496,7 @@ fn events(
         limit,
         rows.saturating_sub(skip.saturating_add(limit)),
     );
-    crate::shorten_names(&mut about);
+    crate::tidy_reply(&mut about);
     Ok((about, rows.max(1)))
 }
 
@@ -1247,7 +1245,7 @@ impl Desk {
             }
         };
         answer["names_are_data"] = json!(true);
-        crate::shorten_names(&mut answer);
+        crate::tidy_reply(&mut answer);
         Ok(answer)
     }
 }
@@ -1426,14 +1424,14 @@ fn automation(s: &Session, names: &mut Names, t: &Track, skip: usize) -> Value {
             let stored = point.value;
             let (value, exact) = match of {
                 Automated::Pan(_) => {
-                    let v = percent(stored);
+                    let v = crate::words::tidy(percent(stored));
                     (v, v / 100. == stored)
                 }
                 Automated::Knob(id, k) => {
                     if let Some(slot) = p.slot(id)
                         && let Some(knob) = moss_session::built_in_parameter(slot, k)
                     {
-                        let v = knob_value(knob, stored);
+                        let v = crate::words::tidy(knob_value(knob, stored));
                         // MIDI effect edits require whole numbers, but an
                         // interpolated guard can lie between them.
                         if slot.device.midi_effect().is_some() && v.fract() != 0. {

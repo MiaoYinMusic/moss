@@ -109,7 +109,7 @@ MCP 协议由小助手自己处理，它和 Moss 之间只用一个小的自有�
 
 ### 工具
 
-现在有八个工具，见 [ACTIONS.md 第 6 节](ACTIONS.md)。先用 `look` 和 `read` 看工程、选择和历史，`find_actions` 查参数，`do` 做一组操作，`undo` 撤销自己的一步。`transport` 只控制本机。`measure` 在后台量峰值、RMS、综合响度和五段频谱，用 `job` 查进度、取结果或取消。
+现在有八个工具，见 [ACTIONS.md 第 6 节](ACTIONS.md)。先用 `look` 和 `read` 看工程、选择和历史，`find_actions` 查参数，`do` 做一组操作，`undo` 撤销自己的一步。`transport` 只控制本机。`measure` 在后台量峰值、RMS、综合响度和六段频谱，用 `job` 查进度、取结果或取消。
 
 扩展的 `manual`、`build_extension`、`problems`、`remove_extension` 仍在设计，现有工具不能编译或安装扩展。
 

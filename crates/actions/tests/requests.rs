@@ -1067,7 +1067,7 @@ fn job_cancellation_and_measurement_leave_the_other_callers_answer() {
     let lufs = answer["result"]["loudness_lufs"].as_f64().unwrap();
     assert!((lufs + 20.3).abs() < 0.1, "{answer}");
     assert!(answer["result"]["peak_dbfs"].as_f64().unwrap() > -10.);
-    assert_eq!(answer["result"]["bands_dbfs"].as_array().unwrap().len(), 5);
+    assert_eq!(answer["result"]["bands_dbfs"].as_array().unwrap().len(), 6);
     assert!(rig.take_finished_job(other).unwrap().is_ok());
     let before = rig.editor().document().clone();
     job.actions

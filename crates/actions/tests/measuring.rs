@@ -200,7 +200,7 @@ fn attacks_have_song_seconds_strength_and_spectrum() {
         let r = job(&mut d, &mut s, a);
         let rows = r["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 2, "{r}");
-        assert_eq!(rows[0][6].as_array().unwrap().len(), 5);
+        assert_eq!(rows[0][6].as_array().unwrap().len(), 6);
         assert!((rows[1][7].as_f64().unwrap() - 0.55).abs() < 0.03, "{r}");
         assert!(rows[1][8].is_number());
     }

@@ -473,6 +473,20 @@ fn reconstructed_peak(x: &[f32]) -> f64 {
 }
 
 #[test]
+fn limiter_reserves_room_between_fourfold_peak_samples() {
+    for ceiling in [-1., -6., -12.] {
+        let (mut p, _controls) = create(Effect::Limiter, 48000., &[(1, ceiling)]);
+        let input: Vec<_> = (0..4800)
+            .map(|i| (TAU * i as f64 / 48.).sin() as f32)
+            .collect();
+        let y = render(&mut *p, &input).0;
+        let peak = y[2400..].iter().map(|x| x.abs()).fold(0_f32, f32::max);
+        let margin = ceiling - 20. * f64::from(peak).log10();
+        assert!((margin - 0.724).abs() < 0.02, "{ceiling}: {margin}");
+    }
+}
+
+#[test]
 fn limiter_latency_and_true_peaks() {
     for rate in [44100., 48000., 96000.] {
         let (mut p, c) = create(Effect::Limiter, rate, &[(1, -3.)]);
