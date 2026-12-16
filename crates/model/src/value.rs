@@ -218,6 +218,20 @@ pub struct Placement {
     pub layer: i64,
 }
 
+impl Placement {
+    /// Where the zero of the source lies, as long as the tempo is the same.
+    pub(crate) fn zero(&self) -> Ticks {
+        self.at - self.source_tick
+    }
+
+    pub(crate) fn later(self, by: Ticks) -> Self {
+        Self {
+            at: self.at + by,
+            ..self
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Loop {
     #[default]

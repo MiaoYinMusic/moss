@@ -900,7 +900,7 @@ impl Editor {
     }
 
     /// Ties the clip `to` to the timeline at `source_tick`, where it is now.
-    pub(super) fn pin(&mut self, clip: &Clip, to: ClipId, source_tick: Ticks) {
+    pub(crate) fn pin(&mut self, clip: &Clip, to: ClipId, source_tick: Ticks) {
         let placement = Placement {
             source_tick,
             at: clip.to_timeline(source_tick),
@@ -940,21 +940,28 @@ impl Editor {
     /// Splits those of the regions that lie under `at`, in one step. Returns the
     /// right halves. Both halves show the same source, so no note is changed.
     pub fn split_clips(&mut self, clips: &[ClipId], at: Ticks) -> Result<Vec<ClipId>, EditError> {
+        let clips = self.find_clips(clips)?.into_iter();
+        let clips = clips.filter(|clip| clip.can_split_at(at));
+        let cuts = clips.map(|clip| (clip.to_source(at), clip));
+        self.split_in_source(cuts.map(|(cut, clip)| (clip, cut)).collect())
+    }
+
+    /// The same at a time of the source of each region.
+    pub(crate) fn split_in_source(
+        &mut self,
+        cuts: Vec<(Clip, Ticks)>,
+    ) -> Result<Vec<ClipId>, EditError> {
         self.edit(ChangeKind::Edit, SPLIT, |editor| {
-            let mut halves = Vec::new();
-            for clip in editor.find_clips(clips)? {
-                if clip.can_split_at(at) {
-                    halves.push(editor.cut_in_two(&clip, clip.to_source(at)));
-                }
-            }
-            if halves.is_empty() {
+            if cuts.is_empty() {
                 return Err(EditError::Impossible(
                     "no selected region lies under the playhead",
                 ));
             }
+            let halves = cuts.iter().map(|(clip, cut)| editor.cut_in_two(clip, *cut));
+            let halves: Vec<_> = halves.collect();
             editor.settle();
-            for clip in clips.iter().chain(&halves) {
-                editor.put_fallback(*clip)?;
+            for clip in cuts.iter().map(|(clip, _)| clip.id).chain(halves.clone()) {
+                editor.put_fallback(clip)?;
             }
             Ok(halves)
         })

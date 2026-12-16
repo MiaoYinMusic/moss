@@ -17,18 +17,23 @@
 //!   the time after a restart.
 //! * What can simply be made again on what is there now is made again by the computer of
 //!   its author, see [`again`]: a cut that was taken back, and edits of notes that somebody
-//!   else has put into another region.
+//!   else has put into another region. And what was done to a region that somebody else has
+//!   cut or joined is done to all its parts, see [`parts`].
 //! * Everything else that has crossed stays as it is. If the region or the track of such
 //!   an edit is gone, or if the song has changed under it, its author is told. But a
 //!   recording brings its region back.
 
 mod again;
+mod parts;
 
+use std::cell::{OnceCell, Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 pub(crate) use again::SPLIT;
-use again::{COPIED, Copied, Cut};
+use again::{COPIED, Copied, Cut, Origins, source_in};
+use parts::Crossed;
 
 use crate::arrange::SongSection;
 use crate::change::{MixEdit, Write};
@@ -37,16 +42,9 @@ use crate::history::Step;
 use crate::table::{Entry, Record};
 use crate::value::Birth;
 use crate::{
-    Author, Automated, Change, ChangeId, ChangeKind, ClipId, Document, EditError, Editor, Field,
-    ObjectId, Project, SongSectionId, SourceId, Ticks, Value,
+    Author, Automated, Change, ChangeId, ChangeKind, Clip, ClipId, Document, EditError, Editor,
+    Field, ObjectId, Project, SongSectionId, SourceId, Ticks, Value,
 };
-
-/// What a step of the history says about where something is.
-struct Placing<'a> {
-    place: usize,
-    step: &'a Step,
-    write: &'a Write,
-}
 
 /// Edits of mine that have crossed one of somebody else, and what has become of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +86,11 @@ pub(crate) struct Looked {
     /// Steps of others that their authors' computers are about to take back, and the one
     /// because of which. They must not hide anything.
     going: BTreeMap<usize, usize>,
+    /// Takings back before this step are compared with all that is older.
+    renewed: usize,
+    /// Every change is compared with many others, so this is kept as long as that takes.
+    shapes: RefCell<HashMap<ChangeId, Arc<Shape>>>,
+    past: RefCell<Past>,
 }
 
 /// What a change has done to the sections of the song.
@@ -153,9 +156,15 @@ impl Shape {
         );
         // With two different heirs the same music would play twice. If both have done the
         // same, the heirs are the same, see [`ObjectId::same_edit`].
-        let is_twice = |(region, heirs): (&ObjectId, &HashSet<ObjectId>)| {
-            let others = other.heirs.get(region);
-            others.is_some_and(|others| !heirs.is_subset(others) && !others.is_subset(heirs))
+        let is_twice = || {
+            let (few, many) = match self.heirs.len() < other.heirs.len() {
+                true => (&self.heirs, &other.heirs),
+                false => (&other.heirs, &self.heirs),
+            };
+            few.iter().any(|(region, heirs)| {
+                let others = many.get(region);
+                others.is_some_and(|others| !heirs.is_subset(others) && !others.is_subset(heirs))
+            })
         };
         // Nor does it fit that one draws out a region from which the other cuts a part.
         let draws = |a: &Self, b: &Self| {
@@ -174,7 +183,7 @@ impl Shape {
         frames
             && !is_cut
             && !is_flat
-            && !self.heirs.iter().any(is_twice)
+            && !is_twice()
             && !self.takes.conflicts(&other.takes)
             && !other.takes.conflicts(&self.takes)
             && self.mix.fits(&other.mix)
@@ -300,6 +309,135 @@ impl Editor {
     }
 }
 
+/// What some steps have done, by what they have written to.
+#[derive(Default)]
+struct Work {
+    places: Vec<usize>,
+    writes: HashMap<(ObjectId, Field), Vec<usize>>,
+    /// Also everything that such an object is a part of.
+    objects: HashMap<ObjectId, Vec<usize>>,
+}
+
+/// Where regions and chords have ever been and what they have shown, each with the step that
+/// has written it. So nobody has to look through the whole history for every one of them.
+#[derive(Default)]
+struct Past {
+    count: usize,
+    values: HashMap<(ObjectId, Field), Vec<(usize, Entry)>>,
+}
+
+impl Past {
+    const FIELDS: [Field; 6] = [
+        Field::PLACEMENT,
+        Field::START,
+        Field::LEFT,
+        Field::RIGHT,
+        Field::SOURCE,
+        Field::TAKE,
+    ];
+
+    fn knows(write: &Write) -> bool {
+        Self::FIELDS.contains(&write.field)
+            || matches!(write.value, Value::Birth(Birth::Chord { .. }))
+    }
+
+    /// What somebody sees who knows these steps.
+    fn value(
+        &self,
+        object: ObjectId,
+        field: Field,
+        knows: impl Fn(usize) -> bool,
+    ) -> Option<&Entry> {
+        let written = self.values.get(&(object, field))?.iter();
+        let written = written.filter(|(at, _)| knows(*at)).map(|(_, entry)| entry);
+        written.max_by_key(|entry| entry.stamp)
+    }
+
+    /// Where the zero of the source of a region is for them.
+    fn zero(&self, region: ObjectId, knows: impl Fn(usize) -> bool) -> Option<Ticks> {
+        match self.value(region, Field::PLACEMENT, knows)?.value {
+            Value::Placement(place) => Some(place.zero()),
+            _ => None,
+        }
+    }
+}
+
+/// The sections that somebody saw after each of some steps.
+type Sections = HashMap<usize, Vec<SongSection>>;
+
+/// All that has been written to some values.
+#[derive(Default)]
+struct Written {
+    values: HashMap<(ObjectId, Field), Vec<(ChangeId, Entry)>>,
+    /// Who has made those of the objects that several can make, see
+    /// [`ObjectId::same_edit`].
+    made: HashMap<ObjectId, Vec<ChangeId>>,
+}
+
+impl Written {
+    fn add(&mut self, change: &Change) {
+        for write in &change.writes {
+            if let Some(values) = self.values.get_mut(&(write.object, write.field)) {
+                values.push((change.id, write.entry(change.id)));
+                if write.field == Field::BIRTH && write.object.is_of_same_edit() {
+                    self.made.entry(write.object).or_default().push(change.id);
+                }
+            }
+        }
+    }
+
+    /// What makes the project as it would be without this change: every value that it
+    /// wrote, as it is in what is older.
+    fn without(&self, change: &Change) -> Vec<Write> {
+        let id = change.id;
+        let is_of_it = |other: ChangeId| other == id || other.is_behind(id);
+        let newest = |key: (ObjectId, Field), of_it: bool| {
+            let values = self.values.get(&key).into_iter().flatten();
+            let values = values.filter(|(other, _)| match is_of_it(*other) {
+                true => of_it,
+                false => !of_it && *other < id,
+            });
+            values
+                .max_by_key(|(other, _)| *other)
+                .map(|(_, entry)| entry)
+        };
+        let born = change.writes.iter().filter(|w| w.field == Field::BIRTH);
+        let deleted = born.map(|w| (w.object, Field::DELETED));
+        let written = change.writes.iter().map(|w| (w.object, w.field));
+        let mut known = HashSet::new();
+        let keys = deleted.chain(written).filter(|key| known.insert(*key));
+
+        let mut writes = Vec::new();
+        for (object, field) in keys {
+            let now = newest((object, field), true);
+            let birth = (object, Field::BIRTH);
+            let is_born = newest(birth, true).is_some() && newest(birth, false).is_none();
+            // If somebody else has made it later, only what that one left out counts.
+            let made = self.made.get(&object).into_iter().flatten();
+            let is_hidden = field == Field::BIRTH || made.copied().all(is_of_it);
+            let (value, origin) = match newest((object, field), false) {
+                _ if is_born && field == Field::DELETED => (Value::Flag(true), id),
+                _ if is_born && is_hidden => continue,
+                Some(entry) => (entry.value.clone(), entry.origin),
+                None => (Value::Unset, ChangeId::NOBODY),
+            };
+            let is_so = match now {
+                Some(entry) => (&entry.value, entry.origin) == (&value, origin),
+                None => value == Value::Unset,
+            };
+            if !is_so {
+                writes.push(Write {
+                    object,
+                    field,
+                    value,
+                    origin: Some(origin),
+                });
+            }
+        }
+        writes
+    }
+}
+
 /// What is found when steps of others are compared with mine.
 #[derive(Default)]
 struct Found {
@@ -309,9 +447,25 @@ struct Found {
     around: BTreeMap<ChangeId, ChangeId>,
     /// Steps that have put notes into other regions, as copies.
     copied: Vec<Copied>,
-    /// What must come back, because there is a recording in it.
-    rescued: BTreeSet<ObjectId>,
+    /// Steps that have cut or joined regions, and what I have done without knowing it.
+    crossed: Vec<Crossed>,
+    rescued: Vec<Rescued>,
+    /// Recordings of mine, and the last step that can have hidden a part of them.
+    recorded: BTreeMap<ChangeId, ChangeId>,
+    shown: OnceCell<Shown>,
 }
+
+/// What must come back, because I have recorded something into it.
+struct Rescued {
+    recording: ChangeId,
+    /// The step that has deleted it.
+    by: ChangeId,
+    objects: Vec<ObjectId>,
+    what: String,
+}
+
+/// Sources and take folders, with the parts of them that regions show.
+type Shown = HashMap<ObjectId, Vec<Range<Ticks>>>;
 
 /// Edits of one author that have crossed the same change.
 struct Met {
@@ -449,6 +603,8 @@ impl Editor {
             return Ok(Vec::new());
         }
         let mut met = Vec::new();
+        self.looked.shapes.take();
+        self.looked.past.take();
         let end = self.history.steps.len();
         let staying = self.find_going();
         let cuts = self.take_back_losers(&mut met)?;
@@ -461,24 +617,29 @@ impl Editor {
         {
             self.restore_shared_deletes()?;
         }
-        // Only now are the edges where they belong.
+        // One of mine that may still have to go can hide what would be told.
+        let count = self.first_open().unwrap_or(end);
+        self.renew_written_over(count)?;
+        let mut copied = self.gone_with_undo(&mut met);
+        copied.extend(self.copied_without(count, &met));
+        self.look_at_news(staying, count, copied, &mut met)?;
+        self.tell_of_notes_gone_with_parts(end, &mut met);
+        // Only now, or a part of a region in another section would belong to a cut that
+        // knows the new order already, and its author would not be told.
+        let mut origins = Origins::new();
         for (id, winner, cuts) in cuts {
-            if !self.cut_again(&cuts) {
+            if !self.cut_again(&cuts, &mut origins) {
                 self.meet(&mut met, id, winner, Outcome::TakenBack, String::new());
             }
         }
-        // One of mine that may still have to go can hide what would be told.
-        let open = self.first_open();
-        self.renew_written_over(open.unwrap_or(end))?;
-        let mut copied = self.gone_with_undo(&mut met);
-        copied.extend(self.copied_without(open.unwrap_or(end), &met));
-        self.look_at_news(staying, open.unwrap_or(end), copied, &mut met)?;
-        let end = open.unwrap_or(self.history.steps.len());
+        let end = self.first_open().unwrap_or(self.history.steps.len());
         self.looked = Looked {
             has_news: false,
             told: end.max(self.looked.told),
             judged: end,
             going: std::mem::take(&mut self.looked.going),
+            renewed: self.looked.renewed,
+            ..Looked::default()
         };
         // A notice on its own leaves no edit to mark how far we got.
         if !met.is_empty() {
@@ -490,7 +651,11 @@ impl Editor {
     /// The first step of mine of which it is not known yet whether it stays.
     fn first_open(&self) -> Option<usize> {
         let steps = &self.history.steps;
-        let is_open = |place: &&usize| steps[**place].number.is_none_or(|n| n > self.seen());
+        let is_open = |place: &&usize| {
+            let step = &steps[**place];
+            let is_known = step.number.is_some_and(|n| n <= self.seen());
+            !is_known && !self.history.is_settled(step.change.id)
+        };
         let first = self.history.first_unseen(self.seen());
         let rebuilt = &self.history.rebuilt;
         let start = rebuilt.partition_point(|place| *place < first);
@@ -647,33 +812,54 @@ impl Editor {
     }
 
     /// The same on every computer.
-    fn shape_of(&self, step: &Step) -> Shape {
+    fn shape_of(&self, step: &Step) -> Arc<Shape> {
+        let id = step.change.id;
+        if let Some(shape) = self.looked.shapes.borrow().get(&id) {
+            return shape.clone();
+        }
+        let shape = Arc::new(self.find_shape(step));
+        self.looked.shapes.borrow_mut().insert(id, shape.clone());
+        shape
+    }
+
+    fn find_shape(&self, step: &Step) -> Shape {
         let change = &step.change;
-        let is_edge = |w: &&Write| {
-            matches!(w.field, Field::LEFT | Field::RIGHT)
-                || w.field == Field::TAKE && w.value == Value::Unset
-        };
-        let edges = change.writes.iter().filter(is_edge);
-        let edges: HashSet<_> = edges.map(|w| (w.object, w.field)).collect();
-        let has_before = self.is_by_me(step)
-            || !change.writes.iter().any(Write::deletes)
-                && !edges.iter().any(|(_, field)| *field == Field::TAKE);
-        if has_before || edges.is_empty() {
+        let is_flat = |w: &Write| w.field == Field::TAKE && w.value == Value::Unset;
+        let is_edge = |w: &Write| matches!(w.field, Field::LEFT | Field::RIGHT) || is_flat(w);
+        let is_fixed = |w: &Write| w.deletes() || is_flat(w);
+        let has_before = self.is_by_me(step) || !change.writes.iter().any(is_fixed);
+        if has_before || !change.writes.iter().any(is_edge) {
             return self.shape(change, &step.before);
         }
         // What its author has replaced may be something else than what it replaced here.
+        let past = self.past();
+        let knew = |at| self.knew(change, at);
+        let before = change.writes.iter().map(|w| {
+            let edge = Some(w).filter(|w| is_edge(w))?;
+            past.value(edge.object, edge.field, knew).cloned()
+        });
+        self.shape(change, &before.collect::<Vec<_>>())
+    }
+
+    /// Whether the author of a change knew the step that is here at `at`.
+    fn knew(&self, change: &Change, at: usize) -> bool {
         let place = self.history.place(change.id).unwrap_or_default();
-        let knew = |(at, older): &(usize, &Step)| change.is_made_after(place, *at, older);
-        let mut known = Document::default();
-        for (_, older) in self.history.steps.iter().enumerate().filter(knew) {
-            let writes = older.change.writes.iter();
-            for write in writes.filter(|w| edges.contains(&(w.object, w.field))) {
-                known.write(write.object, write.field, write.entry(older.change.id));
+        change.is_made_after(place, at, &self.history.steps[at])
+    }
+
+    fn past(&self) -> Ref<'_, Past> {
+        let mut past = self.looked.past.borrow_mut();
+        let steps = self.history.steps.iter().enumerate().skip(past.count);
+        for (place, step) in steps {
+            let writes = step.change.writes.iter();
+            for write in writes.filter(|w| Past::knows(w)) {
+                let written = past.values.entry((write.object, write.field)).or_default();
+                written.push((place, write.entry(step.change.id)));
             }
         }
-        let before = change.writes.iter();
-        let before = before.map(|w| known.entry(w.object, w.field).cloned());
-        self.shape(change, &before.collect::<Vec<_>>())
+        past.count = self.history.steps.len();
+        drop(past);
+        self.looked.past.borrow()
     }
 
     fn is_clip(&self, object: ObjectId) -> bool {
@@ -725,10 +911,11 @@ impl Editor {
             })
         };
         let is_recorded = || {
-            let gone = self.gone_with(&step.change);
+            let gone = self.gone_with(&step.change, &OnceCell::new());
             other.change.is_recording() && !self.hits(&other.change, &gone).is_empty()
         };
-        other.change.writes.iter().any(breaks) || shape.melts && is_recorded()
+        let is_broken = !shape.carriers.is_empty() && other.change.writes.iter().any(breaks);
+        is_broken || shape.melts && is_recorded()
     }
 
     // ---- taking back -------------------------------------------------------
@@ -740,7 +927,10 @@ impl Editor {
         // What the authors of these steps had seen at least.
         let seen = |steps: &[Step]| {
             let others = steps.iter().filter(|s| s.has_arrived);
-            others.map(|s| s.change.seen).min().unwrap_or(u64::MAX)
+            others
+                .map(|s| s.change.seen_before(self))
+                .min()
+                .unwrap_or(u64::MAX)
         };
         let news = seen(&steps[self.looked.told.min(steps.len())..]);
         let (mut least, mut end) = (u64::MAX, steps.len());
@@ -768,21 +958,44 @@ impl Editor {
                 losers.push((place, other.change.id));
             }
         }
-        let Some(&(oldest, winner)) = losers.last() else {
+        let Some(&(oldest, _)) = losers.last() else {
             return Vec::new();
         };
         // What I have rearranged since then was made from it, and goes, too.
-        let mut gone: Vec<(ChangeId, ChangeId, Shape)> = Vec::new();
+        let mut gone: Vec<(ChangeId, ChangeId, Arc<Shape>)> = Vec::new();
         let first = history.rebuilt.partition_point(|place| *place < oldest);
         for &place in &history.rebuilt[first..] {
             let change = &steps[place].change;
             let shape = self.shape_of(&steps[place]);
+            if history.is_settled(change.id) {
+                continue;
+            }
             let of = losers.iter().find(|(loser, _)| *loser == place);
-            let is_built = || gone.iter().any(|(.., older)| shape.stands_on(older));
-            if !history.is_settled(change.id) && (of.is_some() || is_built()) {
-                gone.push((change.id, of.map_or(winner, |(_, winner)| *winner), shape));
+            let built = || gone.iter().find(|(.., older)| shape.stands_on(older));
+            let winner = of.map(|(_, winner)| *winner);
+            if let Some(winner) = winner.or_else(|| built().map(|(_, winner, _)| *winner)) {
+                gone.push((change.id, winner, shape));
             }
         }
+        let sections = gone
+            .iter()
+            .filter(|(.., shape)| shape.frames != Frames::Same);
+        let along = sections.filter_map(|(id, winner, _)| {
+            let along = self.moved_along_with(&history.step(*id)?.change);
+            Some(
+                along
+                    .into_iter()
+                    .map(|place| (steps[place].change.id, *winner)),
+            )
+        });
+        let along: Vec<_> = along.flatten().collect();
+        for (id, winner) in along {
+            if !history.is_settled(id) && !gone.iter().any(|(other, ..)| *other == id) {
+                let shape = history.step(id).map(|step| self.shape_of(step));
+                gone.extend(shape.map(|shape| (id, winner, shape)));
+            }
+        }
+        gone.sort_by_key(|(id, ..)| history.place(*id));
         let gone = gone.into_iter().rev();
         gone.map(|(id, winner, _)| (id, winner)).collect()
     }
@@ -794,68 +1007,160 @@ impl Editor {
         met: &mut Vec<Met>,
     ) -> Result<Vec<(ChangeId, ChangeId, Vec<Cut>)>, EditError> {
         let losers = self.losers();
+        let Some(oldest) = losers.last().and_then(|(id, _)| self.history.place(*id)) else {
+            return Ok(Vec::new());
+        };
+        let later = self.work_since(oldest);
         // Try the newest first. Work on it can protect its ancestors,
         // but should not keep an unrelated loser in the song.
-        let mut gone = Vec::new();
-        let mut decisions = Vec::new();
-        for (i, (id, winner)) in losers.iter().copied().enumerate() {
-            let can_go = id.behind(0, self.session()).is_some()
-                && !self.without(&gone, |it| it.has_been_built_on(id, &gone));
-            let cuts = if can_go {
+        let (mut gone, mut going, mut staying) = (Vec::new(), Vec::new(), Vec::new());
+        for (id, winner) in losers {
+            if id.behind(0, self.session()).is_some() && !self.has_been_built_on(id, &gone, &later)
+            {
                 gone.extend(self.history.place(id));
-                // A cut on a moved section is in the wrong place once
-                // the move goes. Only replay cuts against another cut.
-                let older = losers[i..]
-                    .iter()
-                    .filter_map(|(id, _)| self.history.step(*id));
-                let mut shapes = older.map(|step| self.shape_of(step));
-                let own = shapes.next().map(|own| own.heirs).unwrap_or_default();
-                let is_moved = shapes.any(|it| it.moved.iter().any(|id| own.contains_key(id)));
-                let cuts = match self.label_of(winner) {
-                    SPLIT if !is_moved => self.cuts_of(id),
-                    _ => Vec::new(),
-                };
-                Some(cuts)
+                going.push((id, winner, self.cuts_of(id)));
             } else {
-                None
-            };
-            decisions.push((id, winner, cuts));
+                staying.push((id, winner));
+            }
         }
         // The values behind the oldest are a part of what the newer ones put back.
-        let mut again = Vec::new();
-        for (id, winner, cuts) in decisions.into_iter().rev() {
-            let outcome = if let Some(cuts) = cuts {
-                self.take_back(id)?;
-                if !cuts.is_empty() {
-                    again.push((id, winner, cuts));
-                    continue;
-                }
-                Outcome::TakenBack
-            } else {
-                let label = format!("Keep {}", self.label_of(id));
-                let kind = ChangeKind::Kept(vec![id, winner]);
-                self.edit(kind, &label, |_| Ok(()))?;
-                Outcome::Both
-            };
-            let what = match outcome {
-                Outcome::TakenBack => self.mix_reason(id, winner),
-                _ => "because of what has been done on top of yours since".to_owned(),
-            };
-            self.meet(met, id, winner, outcome, what);
+        going.reverse();
+        self.take_back(&going.iter().map(|(id, ..)| *id).collect::<Vec<_>>())?;
+        for (id, winner) in staying.into_iter().rev() {
+            let label = format!("Keep {}", self.label_of(id));
+            let kind = ChangeKind::Kept(vec![id, winner]);
+            self.edit(kind, &label, |_| Ok(()))?;
+            let what = "because of what has been done on top of yours since";
+            self.meet(met, id, winner, Outcome::Both, what.to_owned());
         }
-        Ok(again)
+        for (id, winner, _) in going.iter().filter(|(.., cuts)| cuts.is_empty()) {
+            let why = self.mix_reason(*id, *winner);
+            self.meet(met, *id, *winner, Outcome::TakenBack, why);
+        }
+        going.retain(|(.., cuts)| !cuts.is_empty());
+        Ok(going)
+    }
+
+    /// If several have joined the same regions, the new one shows the notes of one of them, but
+    /// a part that I have cut off can show mine. Now my computer has taken back the cut, in the
+    /// steps from `start` on. Notes that I have written there since can be gone with the part.
+    fn tell_of_notes_gone_with_parts(&self, start: usize, met: &mut Vec<Met>) {
+        let (before, now) = self.history.steps.split_at(start);
+        let mut lost = BTreeMap::new();
+        for id in now.iter().filter_map(|step| step.change.takes_back()) {
+            let (Some(place), Some(cut)) = (self.history.place(id), self.history.step(id)) else {
+                continue;
+            };
+            for write in &cut.change.writes {
+                let Value::Object(source) = write.value else {
+                    continue;
+                };
+                let Some(by) = self.shown_instead_of(source) else {
+                    continue;
+                };
+                let is_in = |w: &Write| self.holder(w.object) == Some(source);
+                let edits = before.iter().skip(place).filter(|step| {
+                    let is_edit = self.is_by_me(step) && !step.change.is_recording();
+                    is_edit && step.change.writes.iter().any(is_in)
+                });
+                let edits = edits.map(|step| step.change.id);
+                let is_silent =
+                    |id: &ChangeId| self.silent_in(*id).is_some_and(|it| !it.is_empty());
+                lost.extend(edits.filter(is_silent).map(|edit| (edit, by)));
+            }
+        }
+        for (edit, by) in lost {
+            self.meet(met, edit, by, Outcome::Lost, COPIED.to_owned());
+        }
+    }
+
+    /// The join of somebody else that shows its own source in the region for which this one
+    /// was made.
+    fn shown_instead_of(&self, source: ObjectId) -> Option<ChangeId> {
+        let made = self.document.record(source)?.created();
+        let join = &self.history.step(made)?.change;
+        let mut regions = join.made_like_others();
+        regions.find_map(|region| {
+            let is_for = source_in(join, region) == Some(SourceId(source));
+            let shown = self.document.entry(region, Field::SOURCE)?;
+            (is_for && shown.value != Value::Object(source)).then_some(shown.origin)
+        })
+    }
+
+    /// What has been done since this step, and is in the song.
+    fn work_since(&self, start: usize) -> Work {
+        let mut work = Work::default();
+        let steps = self.history.steps.iter().enumerate().skip(start + 1);
+        for (place, step) in steps.filter(|(_, step)| self.is_in_force(&step.change)) {
+            work.places.push(place);
+            let mut objects = BTreeSet::new();
+            for write in &step.change.writes {
+                let places = work.writes.entry((write.object, write.field));
+                places.or_default().push(place);
+                objects.insert(write.object);
+            }
+            let objects = objects.iter().flat_map(|object| self.part_of(*object));
+            for object in objects.collect::<BTreeSet<_>>() {
+                work.objects.entry(object).or_default().push(place);
+            }
+        }
+        work
     }
 
     /// Whether a later step of somebody who knew this change would be lost or end up in
     /// another place without it. The steps that are `gone` do not count.
-    fn has_been_built_on(&self, id: ChangeId, gone: &[usize]) -> bool {
+    fn has_been_built_on(&mut self, id: ChangeId, gone: &[usize], work: &Work) -> bool {
         let history = &self.history;
-        let Some(step) = history.step(id) else {
+        let Some((start, step)) = history.place(id).zip(history.step(id)) else {
             return false;
         };
         if step.change.is_recording() {
             return true;
         }
+        let gone_here: HashSet<_> = gone.iter().copied().collect();
+        let is_later = |place: &usize| *place > start && !gone_here.contains(place);
+        let is_mine = |place: &usize| is_later(place) && self.is_by_me(&history.steps[*place]);
+        let shape = self.shape_of(step);
+        let has_seen = |later: &Step| step.number.is_some_and(|n| n <= later.change.seen);
+        // What I have recorded can be in a region that is only there because of this.
+        let is_played = |object: &ObjectId| {
+            let mut mine = work.objects.get(object).into_iter().flatten();
+            mine.any(|place| is_mine(place) && history.steps[*place].change.is_recording())
+        };
+        let has_played = || {
+            let is_there = |w: &&Write| matches!(w.field, Field::BIRTH | Field::DELETED);
+            let mut regions = { step.change.writes.iter().filter(is_there) }
+                .map(|w| w.object)
+                .filter(|object| self.is_clip(*object));
+            regions.any(|region| self.contents(region).iter().any(is_played))
+        };
+        let mut later = work.places.iter().filter(|place| is_later(place));
+        if later.clone().any(|place| {
+            let later = &history.steps[*place];
+            !self.is_by_me(later) && has_seen(later)
+        }) || has_played()
+            || shape.frames != Frames::Same && later.any(is_mine)
+        {
+            return self.without(gone, |it| it.is_built_on(id, gone));
+        }
+        // Nobody else can have used it. What I have done since then is quickly compared.
+        let has_mine = |places: Option<&Vec<usize>>| places.into_iter().flatten().any(is_mine);
+        let mut writes = step.change.writes.iter();
+        let mut rebuilt = history.rebuilt.iter().filter(|place| is_mine(place));
+        writes.any(|w| has_mine(work.writes.get(&(w.object, w.field))))
+            || (step.born().iter()).any(|object| has_mine(work.objects.get(object)))
+            || rebuilt.any(|place| {
+                let later = &history.steps[*place];
+                self.is_in_force(&later.change) && self.shape_of(later).stands_on(&shape)
+            })
+    }
+
+    /// The same, but looks at everything. `self` is as it is without those that are gone.
+    fn is_built_on(&self, id: ChangeId, gone: &[usize]) -> bool {
+        let history = &self.history;
+        let Some(step) = history.step(id) else {
+            return false;
+        };
         let writes = &step.change.writes;
         let written: HashSet<_> = writes.iter().map(|w| (w.object, w.field)).collect();
         let born = step.born();
@@ -881,10 +1186,7 @@ impl Editor {
         let shape = self.shape_of(step);
         let without = match shape.frames {
             Frames::Same => now.to_vec(),
-            _ => self.sections_of(others.clone().flat_map(|(_, step)| {
-                let writes = step.change.writes.iter();
-                writes.map(|write| (step.change.id, write))
-            })),
+            _ => self.sections_of(others.clone().map(|(_, step)| &step.change)),
         };
         let is_built = |later: &Step| {
             let change = &later.change;
@@ -906,122 +1208,99 @@ impl Editor {
         later.any(|(_, step)| is_built(step))
     }
 
-    fn take_back(&mut self, id: ChangeId) -> Result<(), EditError> {
-        let history = &self.history;
-        let before = history.steps.iter().filter(|s| s.change.id.is_behind(id));
-        let behind = id.behind(before.count() as u64, self.session());
-        let (Some(step), Some(behind)) = (history.step(id), behind) else {
-            return Ok(());
-        };
-        // As the history shows it, also in an older Moss: what was undone is done again.
-        let kind = match &step.change.kind {
-            ChangeKind::Undo(_) => ChangeKind::Redo(id),
-            ChangeKind::Redo(undo) => {
-                let mut ids = history.undone_by(*undo).to_vec();
-                ids.push(id);
-                ChangeKind::Undo(ids)
-            }
-            _ => ChangeKind::Undo(vec![id]),
-        };
-        let label = format!("Take Back {}", step.change.label);
-        let mut change = Change::new(behind, step.change.author.clone(), kind, &label);
-        change.writes = self.writes_against(step);
-        change.finish(self.seen());
-        self.insert(change)?;
-        // What I have renewed of it is later than that.
+    /// Takes back changes of mine, the oldest first: what replaces it is a part of what
+    /// replaces the newer ones.
+    fn take_back(&mut self, ids: &[ChangeId]) -> Result<(), EditError> {
+        // What I have renewed of them goes, too. See `renew_written_over`.
         let renewed = self.history.steps.iter().filter(|step| {
-            let mut origins = step.change.writes.iter().map(|write| write.origin);
+            let mut origins = step.change.writes.iter().filter_map(|write| write.origin);
             step.change.kind == ChangeKind::Automatic
                 && self.is_by_me(step)
-                && origins.any(|origin| origin == Some(id))
+                && origins.any(|origin| ids.contains(&origin))
                 && !self.history.taken_back.contains_key(&step.change.id)
         });
-        let renewed: Vec<_> = renewed.map(|step| step.change.id).collect();
-        renewed.into_iter().try_for_each(|id| self.take_back(id))
+        let renewed = renewed.map(|step| step.change.id);
+        let ids: BTreeSet<_> = ids.iter().copied().chain(renewed).collect();
+        let mut written = self.written_by(&ids);
+        let mut changes = Vec::new();
+        for id in &ids {
+            let history = &self.history;
+            let is_again = history.taken_back.contains_key(id);
+            let before = match is_again {
+                true => history
+                    .steps
+                    .iter()
+                    .filter(|s| s.change.id.is_behind(*id))
+                    .count(),
+                false => 0,
+            };
+            let behind = id.behind(before as u64, self.session());
+            let (Some(step), Some(behind)) = (history.step(*id), behind) else {
+                continue;
+            };
+            let writes = written.without(&step.change);
+            if is_again && writes.is_empty() {
+                continue;
+            }
+            // As the history shows it, also in an older Moss: what was undone is done again.
+            let kind = match &step.change.kind {
+                ChangeKind::Undo(_) => ChangeKind::Redo(*id),
+                ChangeKind::Redo(undo) => {
+                    let mut ids = history.undone_by(*undo).to_vec();
+                    ids.push(*id);
+                    ChangeKind::Undo(ids)
+                }
+                _ => ChangeKind::Undo(vec![*id]),
+            };
+            let label = format!("Take Back {}", step.change.label);
+            let mut change = Change::new(behind, step.change.author.clone(), kind, &label);
+            change.writes = writes;
+            change.finish(self.seen());
+            written.add(&change);
+            changes.push(change);
+        }
+        self.insert(changes)
     }
 
-    /// What makes the project as it would be without this change: every value that it
-    /// wrote, as it is in what is older.
-    fn writes_against(&self, step: &Step) -> Vec<Write> {
-        let id = step.change.id;
-        let born = step
-            .change
-            .writes
-            .iter()
-            .filter(|w| w.field == Field::BIRTH);
-        let deleted = born.map(|w| (w.object, Field::DELETED));
-        let written = step.change.writes.iter().map(|w| (w.object, w.field));
-        let mut keys: Vec<_> = deleted.chain(written).collect();
-        let mut known = HashSet::new();
-        keys.retain(|key| known.insert(*key));
-
-        let (mut now, mut without) = (Document::default(), Document::default());
-        let mut made_by_others = HashSet::new();
-        for other in &self.history.steps {
-            let change = &other.change;
-            let is_of_it = change.id == id || change.id.is_behind(id);
-            if !is_of_it {
-                made_by_others.extend(change.made_like_others());
-            }
-            let table = match is_of_it {
-                true => &mut now,
-                false if change.id < id => &mut without,
-                false => continue,
-            };
-            for write in &change.writes {
-                if known.contains(&(write.object, write.field)) {
-                    table.write(write.object, write.field, write.entry(change.id));
+    /// Everything that was ever written to the values that these changes have written.
+    fn written_by(&self, ids: &BTreeSet<ChangeId>) -> Written {
+        let mut written = Written::default();
+        for step in ids.iter().filter_map(|id| self.history.step(*id)) {
+            for write in &step.change.writes {
+                written
+                    .values
+                    .entry((write.object, write.field))
+                    .or_default();
+                if write.field == Field::BIRTH {
+                    let deleted = (write.object, Field::DELETED);
+                    written.values.entry(deleted).or_default();
                 }
             }
         }
-        let mut writes = Vec::new();
-        for (object, field) in keys {
-            let is_born = now.entry(object, Field::BIRTH).is_some()
-                && without.entry(object, Field::BIRTH).is_none();
-            // If somebody else has made it later, only what that one left out counts.
-            let is_hidden = field == Field::BIRTH || !made_by_others.contains(&object);
-            let (value, origin) = match without.entry(object, field) {
-                _ if is_born && field == Field::DELETED => (Value::Flag(true), id),
-                _ if is_born && is_hidden => continue,
-                Some(entry) => (entry.value.clone(), entry.origin),
-                None => (Value::Unset, ChangeId::NOBODY),
-            };
-            let is_so = match now.entry(object, field) {
-                Some(entry) => (&entry.value, entry.origin) == (&value, origin),
-                None => value == Value::Unset,
-            };
-            if !is_so {
-                writes.push(Write {
-                    object,
-                    field,
-                    value,
-                    origin: Some(origin),
-                });
-            }
+        if !ids.is_empty() {
+            (self.history.steps.iter()).for_each(|step| written.add(&step.change));
         }
-        writes
+        written
     }
 
     /// Something older than a change that I have taken back can still come, such as what
     /// takes back another one. Then there are other values to put in its place.
     fn renew_take_backs(&mut self) -> Result<(), EditError> {
-        let mut gone: Vec<_> = self.history.taken_back.keys().copied().collect();
-        // What replaces the older ones is a part of what replaces the newer ones.
-        gone.sort_unstable();
-        for id in gone {
-            let history = &self.history;
-            let place = history.taken_back.get(&id).map_or(0, |place| place + 1);
-            let is_late = |step: &Step| {
-                step.change.id < id || step.change.made_like_others().next().is_some()
-            };
-            let is_stale = history.steps[place..].iter().any(is_late);
-            let step = history
-                .step(id)
-                .filter(|step| is_stale && self.is_by_me(step));
-            if step.is_some_and(|step| !self.writes_against(step).is_empty()) {
-                self.take_back(id)?;
-            }
-        }
+        let history = &self.history;
+        let news = history.steps.iter().enumerate().skip(self.looked.renewed);
+        let oldest = news.clone().map(|(_, step)| step.change.id).min();
+        let is_like_others = |step: &Step| step.change.made_like_others().next().is_some();
+        let made = news.rev().find(|(_, step)| is_like_others(step));
+        let made = made.map(|(place, _)| place);
+        let stale = history.taken_back.iter().filter(|(id, place)| {
+            let is_late = oldest.is_some_and(|oldest| oldest < **id);
+            (is_late || made > Some(**place))
+                && history.step(**id).is_some_and(|step| self.is_by_me(step))
+        });
+        let mut stale: Vec<_> = stale.map(|(id, _)| *id).collect();
+        stale.sort_unstable();
+        self.take_back(&stale)?;
+        self.looked.renewed = self.history.steps.len();
         Ok(())
     }
 
@@ -1032,7 +1311,7 @@ impl Editor {
         let taken_back = met.iter().filter(|met| met.outcome == Outcome::TakenBack);
         let taken_back = taken_back.flat_map(|met| met.changes.iter().map(|id| (*id, met.theirs)));
         let taken_back: Vec<_> = taken_back.collect();
-        let (history, mut all) = (&self.history, Vec::new());
+        let (history, shown, mut all) = (&self.history, OnceCell::new(), Vec::new());
         for (id, theirs) in taken_back {
             let back = history.taken_back.get(&id).map(|at| &history.steps[*at]);
             let (Some(back), Some(place)) = (back, history.place(id)) else {
@@ -1041,7 +1320,10 @@ impl Editor {
             let later = history.steps[place + 1..].iter();
             let later = later.filter(|step| self.is_by_me(step) && self.is_in_force(&step.change));
             let later: Vec<_> = later.collect();
-            let gone = self.gone_with(&back.change);
+            if later.is_empty() {
+                continue;
+            }
+            let gone = self.gone_with(&back.change, &shown);
             let mut copied = self.copied_by(&back.change, &self.shape_of(back), &later);
             for step in later {
                 if self.hits(&step.change, &gone).is_empty() {
@@ -1120,6 +1402,7 @@ impl Editor {
         met: &mut Vec<Met>,
     ) -> Result<(), EditError> {
         let steps = &self.history.steps;
+        let end = steps.len();
         // A gain, rename or mixer change cannot move or hide anything.
         // Older clients do not mark their arrangement edits.
         let news = (self.looked.told.min(count)..count).filter(|place| {
@@ -1132,7 +1415,8 @@ impl Editor {
                         matches!(
                             w.field,
                             Field::DELETED | Field::LEFT | Field::RIGHT | Field::TAKE
-                        ) || matches!(self.birth(w.object), Some(Birth::SongSection { .. }))
+                        ) || self.gives_other(change, w, &[Field::SOURCE, Field::PLACEMENT])
+                            || matches!(self.birth(w.object), Some(Birth::SongSection { .. }))
                     }))
         });
         let news = news.filter(|place| !self.looked.going.contains_key(place));
@@ -1144,8 +1428,8 @@ impl Editor {
         news.extend(revealed);
         news.sort_unstable();
         news.dedup();
-        let seen = news
-            .iter()
+        let again = self.placed_again();
+        let seen = { news.iter().chain(&again) }
             .map(|place| steps[*place].change.seen_before(self))
             .min();
         let Some(seen) = seen else {
@@ -1178,8 +1462,17 @@ impl Editor {
             for place in &news {
                 editor.look_at(*place, &mine, &news, &mut found);
             }
+            let again = again.iter().filter(|place| !news.contains(place));
+            for place in again {
+                let blind = editor.blind_to(*place, &mine, |_| false);
+                found.crossed.extend(editor.crossed_by(*place, &blind));
+            }
+            found
+                .crossed
+                .sort_by_key(|crossed| editor.history.place(crossed.by));
             // I can have gone on with a region of theirs before this.
-            let later = mine.iter().filter(|place| **place > news[0]);
+            let first = news.first().copied().unwrap_or(count);
+            let later = mine.iter().filter(|place| **place > first);
             let later = later.map(|place| &editor.history.steps[*place]);
             for step in later.filter(|step| step.change.writes.iter().any(Write::deletes)) {
                 let shape = editor.shape_of(step);
@@ -1200,7 +1493,10 @@ impl Editor {
             met: mut other,
             mut around,
             copied,
-            rescued,
+            crossed,
+            mut rescued,
+            recorded,
+            ..
         } = found;
         // Who has been told that both stay will look at the song anyway.
         let both = met.iter().filter(|met| met.outcome == Outcome::Both);
@@ -1213,6 +1509,7 @@ impl Editor {
         });
         met.extend(other);
         self.make_again(copied, met);
+        self.do_to_parts(&crossed)?;
         around.retain(|mine, _| {
             let both = met.iter().filter(|met| met.outcome == Outcome::Both);
             let is_told = both.flat_map(|met| &met.changes).any(|id| id == mine);
@@ -1222,23 +1519,150 @@ impl Editor {
         });
         if !around.is_empty() {
             self.as_settled(|editor| {
-                let known = editor.arrangements(around.keys());
+                let then = editor.sections_at(around.keys().copied());
                 for (mine, theirs) in around {
-                    if let Some(what) = editor.moved(mine, &known) {
+                    if let Some(what) = editor.moved(mine, &then) {
                         editor.meet(met, mine, theirs, Outcome::Moved, what);
                     }
                 }
             });
         }
-        if !rescued.is_empty() {
+        // The region can still come back by itself, if what has hidden it has to go.
+        let silent: Vec<_> = match recorded.is_empty() {
+            true => Vec::new(),
+            false => self.as_settled(|editor| {
+                let all = recorded.keys().map(|id| (*id, editor.silent_in(*id)));
+                all.collect()
+            }),
+        };
+        let mut lost = HashSet::new();
+        for (id, mut silent) in silent {
+            if let Some(silent) = &mut silent {
+                let hidden = self.hidden_on_purpose(id, silent, end);
+                silent.retain(|it| !hidden.contains(it));
+            }
+            rescued
+                .retain(|it| it.recording != id || silent.as_ref().is_none_or(|it| !it.is_empty()));
+            lost.extend(silent.into_iter().flatten());
+        }
+        // Several may have gone that show it. One of them is enough.
+        let mut are_back = BTreeSet::new();
+        for it in rescued {
+            let id = it.recording;
+            if are_back.contains(&id) && self.is_heard(id) {
+                continue;
+            }
+            // If a region was only there because of something that was taken back, all else in
+            // it is where it was before. It would play twice. So the recording gets a region of
+            // its own.
+            let has_notes = self.history.step(id).is_some_and(|step| {
+                let is_played = |w: &Write| {
+                    matches!(
+                        w.value,
+                        Value::Birth(Birth::Note { .. } | Birth::Take { .. })
+                    )
+                };
+                step.change.writes.iter().any(is_played)
+            });
+            let mut objects = it.objects;
+            objects.retain(|id| !has_notes || !self.is_clip(*id) || self.is_made(*id));
             self.edit(ChangeKind::Automatic, "Keep Recording", |editor| {
-                for object in rescued {
+                for object in objects {
                     editor.put(object, Field::DELETED, false);
                 }
                 Ok(())
             })?;
+            if are_back.insert(id) {
+                self.meet(met, id, it.by, Outcome::Recovered, it.what);
+            }
+        }
+        if !are_back.is_empty() {
+            let silent = are_back.iter().filter_map(|id| self.silent_in(*id));
+            lost.extend(silent.flatten());
+            let heard: HashSet<_> = self.as_settled(|editor| {
+                let heard = recorded.keys().flat_map(|id| editor.heard_in(*id));
+                heard.collect()
+            });
+            lost.retain(|it| !heard.contains(it));
+        }
+        let takes: Vec<_> = recorded.keys().copied().collect();
+        let takes = self.edit(ChangeKind::Automatic, "Keep Recording", |editor| {
+            Ok(editor.show_recordings(&takes, &lost))
+        })?;
+        for (id, region) in takes {
+            if !are_back.contains(&id) {
+                let what = self.describe(region.0);
+                self.meet(met, id, recorded[&id], Outcome::Recovered, what);
+            }
         }
         Ok(())
+    }
+
+    /// Whether all of a recording is heard, now or as soon as everybody has taken back what
+    /// has to go.
+    fn is_heard(&mut self, recording: ChangeId) -> bool {
+        let is_heard = |editor: &Self| editor.silent_in(recording).is_some_and(|it| it.is_empty());
+        is_heard(self) || self.as_settled(is_heard)
+    }
+
+    /// Whether something was made by a step that is not taken back.
+    fn is_made(&self, object: ObjectId) -> bool {
+        let mut steps = self.history.steps.iter().enumerate();
+        steps.any(|(place, step)| {
+            let is_birth = |w: &Write| (w.object, w.field) == (object, Field::BIRTH);
+            step.change.writes.iter().any(is_birth) && self.stays(place, step)
+        })
+    }
+
+    /// What of these `silent` parts of a recording was hidden by somebody who knew it: by me,
+    /// or by others who had heard it. They have deleted it, or it is a part of a join now. The
+    /// steps from `end` on are what my computer has just done because of others.
+    fn hidden_on_purpose(
+        &mut self,
+        recording: ChangeId,
+        silent: &[ObjectId],
+        end: usize,
+    ) -> HashSet<ObjectId> {
+        let mut hidden = HashSet::new();
+        let Some(start) = self.history.place(recording).filter(|_| !silent.is_empty()) else {
+            return hidden;
+        };
+        let number = self.history.steps[start].number;
+        let steps = self.history.steps.iter().enumerate();
+        let stays: Vec<_> = steps.map(|(place, step)| self.stays(place, step)).collect();
+        // The song grows step by step, to see which one hides them.
+        let document = std::mem::take(&mut self.document);
+        let project = std::mem::take(&mut self.project);
+        let mut are_heard = HashSet::new();
+        for place in (0..stays.len()).filter(|place| stays[*place]) {
+            let step = &self.history.steps[place];
+            self.document.merge(&step.change);
+            let can_hide = |w: &Write| {
+                let is_edge = matches!(w.field, Field::LEFT | Field::RIGHT);
+                w.field == Field::DELETED
+                    || is_edge
+                    || matches!(w.field, Field::SOURCE | Field::TAKE)
+            };
+            if place < start || place > start && !step.change.writes.iter().any(can_hide) {
+                continue;
+            }
+            let is_known = match self.is_by_me(step) {
+                true => place < end,
+                false => number.is_some_and(|number| number <= step.change.seen),
+            };
+            self.project = Project::of(&self.document);
+            let now = self.silent_in(recording).unwrap_or_default();
+            for it in silent {
+                if !now.contains(it) {
+                    are_heard.insert(*it);
+                    hidden.remove(it);
+                } else if are_heard.remove(it) && is_known {
+                    hidden.insert(*it);
+                }
+            }
+        }
+        (self.document, self.project) = (document, project);
+        hidden
     }
 
     /// What `look` sees if these steps had not been made, and not those that will go.
@@ -1251,15 +1675,18 @@ impl Editor {
     /// What `look` sees after everybody has taken back what has to go. Until then, what
     /// takes one change back can still hold values of another one.
     fn as_settled<R>(&mut self, look: impl FnOnce(&Self) -> R) -> R {
-        let going = self.looked.going.clone();
-        let gone: HashSet<_> = self.history.taken_back.keys().copied().collect();
-        let is_there = |place, step: &Step| {
-            let change = &step.change;
-            !going.contains_key(&place)
-                && !gone.contains(&change.id)
-                && change.takes_back().is_none()
-        };
-        self.as_if(!gone.is_empty() || !going.is_empty(), is_there, look)
+        let steps = self.history.steps.iter().enumerate();
+        let stays: Vec<_> = steps.map(|(place, step)| self.stays(place, step)).collect();
+        let has_changed = stays.contains(&false);
+        self.as_if(has_changed, |place, _| stays[place], look)
+    }
+
+    /// Whether this step will be there then.
+    fn stays(&self, place: usize, step: &Step) -> bool {
+        let change = &step.change;
+        !self.looked.going.contains_key(&place)
+            && !self.history.taken_back.contains_key(&change.id)
+            && change.takes_back().is_none()
     }
 
     /// What `look` sees if the project had only these steps.
@@ -1295,6 +1722,76 @@ impl Editor {
         change.is_work() && !self.history.taken_back.contains_key(&change.id)
     }
 
+    /// The steps of mine whose author had not seen this one, the last one first.
+    fn blind_to(&self, place: usize, mine: &[usize], also: impl Fn(&usize) -> bool) -> Vec<&Step> {
+        let steps = &self.history.steps;
+        let seen = steps[place].change.seen_before(self);
+        let blind = mine.iter().filter(|at| **at < place || also(at));
+        let blind = blind.map(|at| &steps[*at]);
+        blind
+            .filter(|step| step.number.is_none_or(|n| n > seen))
+            .collect()
+    }
+
+    /// Whether something that I have done to a region may have to go to its parts too. Also
+    /// if its author has seen all that I have done: it can have cut a part that gets it now.
+    fn crossed_by(&self, place: usize, blind: &[&Step]) -> Option<Crossed> {
+        let step = &self.history.steps[place];
+        let change = &step.change;
+        let moves = |w: &Write| self.gives_other(change, w, &[Field::PLACEMENT]);
+        let is_about_regions =
+            !self.shape_of(step).heirs.is_empty() || change.writes.iter().any(moves);
+        // What was recorded while it came has gone into the parts that it has left.
+        let is_before = |id| self.history.place(id) < Some(place);
+        let mine = blind.iter().map(|step| &step.change);
+        let mine = mine.filter(|mine| !mine.is_recording() || is_before(mine.id));
+        // The oldest first, as they were made.
+        let mine: Vec<_> = mine.rev().map(|mine| mine.id).collect();
+        let by = change.id;
+        is_about_regions.then_some(Crossed { by, mine })
+    }
+
+    /// The steps of others, looked at before, to which something matters that has come since.
+    /// After a taking back, the places that they gave to regions are shown again. Or they have
+    /// cut or joined regions that somebody has moved without knowing it. What was done to a
+    /// whole region may be missing in its parts.
+    fn placed_again(&self) -> Vec<usize> {
+        let steps = &self.history.steps;
+        let told = self.looked.told.min(steps.len());
+        let mut again = BTreeSet::new();
+        for step in &steps[told..] {
+            let taken_back = step.change.takes_back();
+            if taken_back.is_none() && !step.has_arrived {
+                continue;
+            }
+            let places = { step.change.writes.iter() }.filter(|w| w.field == Field::PLACEMENT);
+            let regions: BTreeSet<_> = places.map(|w| w.object).collect();
+            if regions.is_empty() {
+                continue;
+            }
+            let seen = match taken_back {
+                Some(id) => {
+                    again.extend(regions.iter().filter_map(|region| {
+                        let entry = self.document.entry(*region, Field::PLACEMENT)?;
+                        self.history.place(entry.origin)
+                    }));
+                    let taken_back = self.history.step(id);
+                    taken_back.map_or(u64::MAX, |step| step.change.seen)
+                }
+                None => step.change.seen,
+            };
+            let start = self.history.first_unseen(seen).min(told);
+            let later = steps[start..told].iter().enumerate();
+            let cuts = later.filter(|(_, step)| {
+                let heirs = &self.shape_of(step).heirs;
+                regions.iter().any(|region| heirs.contains_key(region))
+            });
+            again.extend(cuts.map(|(at, _)| start + at));
+        }
+        again.retain(|place| *place < told && steps[*place].has_arrived);
+        again.into_iter().collect()
+    }
+
     /// Compares one step of somebody else, which is a part of the `news`, with those of
     /// `mine` that its author had not seen.
     fn look_at(&self, place: usize, mine: &[usize], news: &[usize], found: &mut Found) {
@@ -1328,7 +1825,7 @@ impl Editor {
             return;
         }
         let change = &theirs.change;
-        let mut gone = self.gone_with(change);
+        let mut gone = self.gone_with(change, &found.shown);
         // Between this step and the answer of the server I can have gone on with a region
         // of mine that was taken back then.
         let is_gone = |at: &usize| {
@@ -1339,18 +1836,16 @@ impl Editor {
         // And nothing of others is heard during a recording, so I have played to the song as
         // it was before.
         let is_played = |at: &usize| steps[*at].change.is_recording();
-        let blind = mine
-            .iter()
-            .filter(|at| **at < place || is_gone(at) || is_played(at));
-        let blind = blind.map(|at| &steps[*at]);
-        let seen = change.seen_before(self);
+        let blind = self.blind_to(place, mine, |at| is_gone(at) || is_played(at));
         // If an undo is taken back, an older edit counts again, and its author knew less.
         let is_back = matches!(change.kind, ChangeKind::Redo(_)) && change.takes_back().is_some();
-        let seen_around = if is_back { seen } else { change.seen };
-        let blind = blind.filter(|step| step.number.is_none_or(|n| n > seen));
-
-        let blind: Vec<_> = blind.collect();
+        let seen_around = if is_back {
+            change.seen_before(self)
+        } else {
+            change.seen
+        };
         let shape = self.shape_of(theirs);
+        found.crossed.extend(self.crossed_by(place, &blind));
         // What I make again in the regions of one step can have been copied by the next one.
         let mut copied = self.copied_by(change, &shape, &blind);
         if blind.is_empty() {
@@ -1366,6 +1861,9 @@ impl Editor {
 
         for step in blind {
             let id = step.change.id;
+            if step.change.is_recording() {
+                found.recorded.insert(id, change.id);
+            }
             let is_later = step.number.is_some() && step.number < theirs.number;
             // Nobody takes back what an older Moss has done.
             if is_later
@@ -1398,9 +1896,18 @@ impl Editor {
             } else if let Some(first) = hits.first() {
                 let what = self.describe(*first);
                 let (outcome, what) = match step.change.is_recording() {
+                    _ if !self.is_deleted(*first) => {
+                        let what = format!("{what} has a copy of the notes from before that");
+                        (Outcome::Lost, what)
+                    }
                     true => {
-                        found.rescued.extend(&hits);
-                        (Outcome::Recovered, what)
+                        found.rescued.push(Rescued {
+                            recording: id,
+                            by: change.id,
+                            objects: hits,
+                            what,
+                        });
+                        continue;
                     }
                     false => (Outcome::Lost, format!("{what} was deleted")),
                 };
@@ -1476,15 +1983,20 @@ impl Editor {
             let mut both = [place, reason].into_iter().map(|place| steps[place].number);
             both.all(|number| number.is_some_and(|n| n <= step.change.seen))
         };
-        let mut later = steps[place + 1..]
-            .iter()
-            .filter(|step| step.change.is_work());
+        // During a recording nothing is decided. It is after that.
+        let has_decided = |step: &&Step| step.change.is_work() && !step.change.is_recording();
+        let mut later = steps[place + 1..].iter().filter(has_decided);
         later.any(|step| step.change.id.session == author && has_seen(step))
     }
 
     /// What is no longer there because of this change, each with what would have to come
     /// back for it. With a region go its notes and its takes, if no other shows them.
-    fn gone_with(&self, change: &Change) -> HashMap<ObjectId, Vec<ObjectId>> {
+    /// `shown` is found when it is needed first, for all changes that are looked at here.
+    fn gone_with(
+        &self,
+        change: &Change,
+        shown: &OnceCell<Shown>,
+    ) -> HashMap<ObjectId, Vec<ObjectId>> {
         let mut gone = HashMap::<_, Vec<_>>::new();
         let deleted = change.writes.iter().filter(|w| w.deletes());
         let deleted = deleted.map(|w| w.object).filter(|id| self.is_deleted(*id));
@@ -1510,16 +2022,27 @@ impl Editor {
                 }
             }
         }
-        if hidden.is_empty() {
+        let left = self.left_by(change);
+        if hidden.is_empty() && left.is_empty() {
             return gone;
         }
-        let mut shown = HashMap::<_, Vec<_>>::new();
-        for clip in self.project.clips() {
-            for object in self.contents(clip.id.0) {
-                shown
-                    .entry(object)
-                    .or_default()
-                    .push(clip.source_start..clip.source_end);
+        let shown = shown.get_or_init(|| {
+            let mut shown = Shown::new();
+            let stays = |clip: &&Clip| {
+                let is_one_going = !self.looked.going.is_empty();
+                !is_one_going || self.settled(clip.id.0, Field::SOURCE).is_some()
+            };
+            for clip in self.project.clips().filter(stays) {
+                for object in self.contents(clip.id.0) {
+                    let spans = shown.entry(object).or_default();
+                    spans.push(clip.source_start..clip.source_end);
+                }
+            }
+            shown
+        });
+        for (source, region) in left {
+            if !shown.contains_key(&source) {
+                gone.entry(source).or_default().push(region);
             }
         }
         for (clip, back) in hidden {
@@ -1564,6 +2087,34 @@ impl Editor {
             shows(part) && !others.iter().any(shows)
         });
         music.map(|(id, _)| id).collect()
+    }
+
+    /// Whether a change has given another one of these to something that was there before.
+    fn gives_other(&self, change: &Change, write: &Write, fields: &[Field]) -> bool {
+        let birth = || self.document.entry(write.object, Field::BIRTH);
+        fields.contains(&write.field) && birth().is_some_and(|birth| birth.stamp != change.id)
+    }
+
+    /// The sources that regions have shown before this change, each with its region.
+    fn left_by(&self, change: &Change) -> Vec<(ObjectId, ObjectId)> {
+        let given = change.writes.iter();
+        // Such as a copy of its notes.
+        let given = given.filter(|w| self.gives_other(change, w, &[Field::SOURCE]));
+        let given = given.filter(|w| !self.is_deleted(w.object));
+        let mut given = given.peekable();
+        if given.peek().is_none() {
+            return Vec::new();
+        }
+        let past = self.past();
+        let is_older = |at: usize| self.history.steps[at].change.id < change.id;
+        let left =
+            given.filter_map(
+                |w| match past.value(w.object, Field::SOURCE, is_older)?.value {
+                    Value::Object(source) => Some((source, w.object)),
+                    _ => None,
+                },
+            );
+        left.collect()
     }
 
     /// The source of a region, and its take folder.
@@ -1628,12 +2179,12 @@ impl Editor {
             .filter(|w| w.deletes())
             .map(|w| w.object);
         let deleted = deleted.filter(|region| !own.heirs.contains_key(region));
-        let mut heirs = deleted
+        let heirs = deleted
             .filter_map(|region| other.heirs.get(&region))
             .flatten();
-        heirs
-            .find(|heir| self.project.clip(ClipId(**heir)).is_some())
-            .copied()
+        let heirs = heirs.filter(|heir| self.project.clip(ClipId(**heir)).is_some());
+        // The same one every time.
+        heirs.min().copied()
     }
 
     /// The object, and everything that it is a part of.
@@ -1673,39 +2224,19 @@ impl Editor {
         })
     }
 
-    /// All that the history says about where sections were, and the regions and chords
-    /// that these changes have touched. To look for it once for each change would take seconds in a
-    /// large project.
-    fn arrangements<'a>(&self, changes: impl Iterator<Item = &'a ChangeId>) -> Vec<Placing<'_>> {
-        let changes = changes.filter_map(|id| self.history.step(*id));
-        let writes = changes.flat_map(|step| &step.change.writes);
-        let touched: HashSet<_> = writes.map(|write| write.object).collect();
-        let steps = self.history.steps.iter().enumerate();
-        let all = steps.flat_map(|(place, step)| {
-            let writes = step.change.writes.iter();
-            writes.map(move |write| Placing { place, step, write })
-        });
-        let is_place = |field| matches!(field, Field::PLACEMENT | Field::START | Field::BIRTH);
-        let says = |it: &Placing| {
-            let object = it.write.object;
-            is_place(it.write.field) && touched.contains(&object) || self.is_section(object)
-        };
-        all.filter(says).collect()
-    }
-
     pub(crate) fn is_section(&self, id: ObjectId) -> bool {
         matches!(self.birth(id), Some(Birth::SongSection { .. }))
     }
 
-    /// The sections of the song for somebody who knows only this.
+    /// The sections of the song for somebody who has only these changes.
     pub(crate) fn sections_of<'a>(
         &self,
-        known: impl Iterator<Item = (ChangeId, &'a Write)>,
+        changes: impl Iterator<Item = &'a Change>,
     ) -> Vec<SongSection> {
         let (mut document, mut ids) = (Document::default(), BTreeSet::new());
-        for (id, write) in known {
-            if self.is_section(write.object) {
-                document.write(write.object, write.field, write.entry(id));
+        for change in changes {
+            for write in change.writes.iter().filter(|w| self.is_section(w.object)) {
+                document.write(write.object, write.field, write.entry(change.id));
                 ids.insert(write.object);
             }
         }
@@ -1763,6 +2294,46 @@ impl Editor {
             .collect()
     }
 
+    /// Whether I had heard the step at `at` when I made the one at `place`. What comes during
+    /// a recording is in the project before the recording is, but I have played to the song
+    /// as it was.
+    fn had_heard(&self, place: usize, at: usize) -> bool {
+        let steps = &self.history.steps;
+        let is_news = || at >= self.looked.told && steps[at].has_arrived;
+        at <= place && !(steps[place].change.is_recording() && is_news())
+    }
+
+    /// The sections that the authors of these changes of mine saw.
+    fn sections_at(&self, changes: impl Iterator<Item = ChangeId>) -> Sections {
+        let places = changes.filter_map(|id| self.history.place(id));
+        let is_played = |place: &usize| self.history.steps[*place].change.is_recording();
+        let (played, edited): (BTreeSet<_>, BTreeSet<_>) = places.partition(is_played);
+        let mut seen = Sections::new();
+        for places in [played, edited] {
+            let Some(&last) = places.last() else {
+                continue;
+            };
+            let mut project = Project::default();
+            let mut document = Document::default();
+            for (place, step) in self.history.steps[..=last].iter().enumerate() {
+                let writes = step.change.writes.iter();
+                let writes = writes.filter(|w| self.is_section(w.object));
+                let mut sections = BTreeSet::new();
+                for write in writes.filter(|_| self.had_heard(last, place)) {
+                    document.write(write.object, write.field, write.entry(step.change.id));
+                    sections.insert(write.object);
+                }
+                if !sections.is_empty() {
+                    project.refresh_arrangement(&document, sections);
+                }
+                if places.contains(&place) {
+                    seen.insert(place, project.song_sections().to_vec());
+                }
+            }
+        }
+        seen
+    }
+
     /// Where a chord is heard. Nothing if another one hides it.
     fn chord_span(&self, id: ObjectId) -> Option<Range<Ticks>> {
         let record = self.document.record(id)?;
@@ -1773,14 +2344,10 @@ impl Editor {
 
     /// The regions and chords that this change has put on the timeline, or back on it, or
     /// has drawn out, where they are now, and how far that is from where its author had
-    /// them. `known` is what the author knew.
-    fn lengths_of(
-        &self,
-        change: &Change,
-        known: &[&Placing],
-    ) -> Vec<(ObjectId, Range<Ticks>, Ticks)> {
+    /// them.
+    fn lengths_of(&self, change: &Change, place: usize) -> Vec<(ObjectId, Range<Ticks>, Ticks)> {
         let start = |entry: &Entry| match &entry.value {
-            Value::Placement(placement) => Some(placement.at - placement.source_tick),
+            Value::Placement(placement) => Some(placement.zero()),
             Value::Integer(start) => Some(*start),
             Value::Birth(Birth::Chord { start, .. }) => Some(*start),
             _ => None,
@@ -1800,6 +2367,7 @@ impl Editor {
             is_place(write.object, write.field) && entry.is_some_and(|entry| entry.is_of(change))
         });
         let touched: BTreeSet<_> = touched.map(|write| write.object).collect();
+        let past = self.past();
         let things = touched.into_iter().filter_map(|id| {
             let span = match is_chord(id) {
                 true => {
@@ -1813,14 +2381,11 @@ impl Editor {
                     clip.start..clip.repeats_until.max(clip.end())
                 }
             };
-            let then = places(id).into_iter().find_map(|place| {
-                let is_of_it = |it: &&&Placing| (it.write.object, it.write.field) == (id, place);
-                let placements = known.iter().filter(is_of_it);
-                let placements = placements.map(|it| it.write.entry(it.step.change.id));
-                start(&placements.max_by_key(|entry| entry.stamp)?)
-            })?;
+            let mut then = places(id).into_iter();
+            let then = then
+                .find_map(|field| start(past.value(id, field, |at| self.had_heard(place, at))?))?;
             let mut now = places(id).into_iter();
-            let now = now.find_map(|place| start(self.document.entry(id, place)?))?;
+            let now = now.find_map(|field| start(self.document.entry(id, field)?))?;
             Some((id, span, now - then))
         });
         things.collect()
@@ -1882,15 +2447,12 @@ impl Editor {
 
     /// Says where things are that stand in another part of the song now than when they were
     /// put there.
-    fn moved(&self, id: ChangeId, all: &[Placing]) -> Option<String> {
+    fn moved(&self, id: ChangeId, known: &Sections) -> Option<String> {
         let now = self.project.song_sections();
         let place = self.history.place(id)?;
         let step = &self.history.steps[place];
         let is_played = step.change.is_recording();
-        let is_news = |it: &Placing| it.place >= self.looked.told && it.step.has_arrived;
-        let known = all.iter().take_while(|it| it.place <= place);
-        let known: Vec<_> = known.filter(|it| !(is_played && is_news(it))).collect();
-        let then = self.sections_of(known.iter().map(|it| (it.step.change.id, it.write)));
+        let then = known.get(&place)?;
         let placed = self.placed(&step.change).into_iter();
         let has_length = |id| matches!(self.birth(id), Some(Birth::Clip | Birth::Chord { .. }));
         let placed = placed.filter(|(object, ..)| !has_length(*object));
@@ -1902,12 +2464,15 @@ impl Editor {
         let played = played.into_iter();
         let placed = placed.chain(played.map(|(region, span)| (region, Field::PLACEMENT, span)));
         let placed = placed.map(|(object, field, span)| (object, field, span, 0));
-        let lengths = self.lengths_of(&step.change, &known).into_iter();
+        let lengths = self.lengths_of(&step.change, place).into_iter();
         let lengths = lengths.map(|(object, span, by)| (object, Field::PLACEMENT, span, by));
+        let following = self.following(&step.change);
         let mut moved = placed
             .chain(lengths)
             .filter_map(|(object, field, span, by)| {
-                Some((object, field, first_difference(&then, now, &span, by)?, by))
+                let rest = following.get(&object).map_or(0, |whole| whole - by);
+                let (span, by) = (span.start + rest..span.end + rest, by + rest);
+                Some((object, field, first_difference(then, now, &span, by)?, by))
             });
         let (object, field, tick, by) = moved.next()?;
         let name = |sections, tick| match section_at(sections, tick) {
@@ -1919,7 +2484,7 @@ impl Editor {
             true => format!("what was played into {}", self.describe(object)),
             false => self.describe_field(object, field),
         };
-        let (then, now) = (name(&then, tick - by), name(now, tick));
+        let (then, now) = (name(then, tick - by), name(now, tick));
         let others = match moved.count() {
             0 => String::new(),
             1 => " So it is for one other thing.".to_owned(),
