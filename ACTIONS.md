@@ -74,9 +74,10 @@ struct Quantize {
 | kind | 还要给什么 |
 | --- | --- |
 | `project`、`pointing`、`tempo`、`signatures`、`markers`、`sections`、`history`、`plugins` | 无。`plugins` 的 `items` 只读已安装插件的缓存，`format` 区分 AU 和 VST3。另列 `built_in` 下的乐器 `instruments`、音频效果 `effects` 和 MIDI 效果 `midi_effects` |
+| `check` | 可选 `from` 和 `to`。交出整首歌之前的检查，见下文 |
 | `groups` | 无。给出每组的名称、颜色、成员和所有联动开关 |
 | `strip`、`automation` | `track`，如 `"t1"`。通道条列出组、Flex 模式、MIDI 效果、乐器和音频效果、侧链来源、输出对及对应通道条。Drums 的 `pads` 把鼓名映射到音名 |
-| `knobs`、`parameters`、`presets` | `slot`，如 `"s1"`。Chord 的 `knobs` 另列逐键和弦。AU 和 VST3 参数来自运行中的实例 |
+| `knobs`、`parameters`、`presets` | `slot`，如 `"s1"`。Chord 的 `knobs` 另列逐键和弦。AU 和 VST3 参数来自运行中的实例。`knobs` 也可以给 `track`（这条轨道的全部 MIDI 效果、乐器和音频效果）或 `slots`（编号列表），只列拧过的旋钮，见下文 |
 | `zones` | Sampler 的 `slot`。列出源录音的编号 `recording`、文件名（无原文件名时用片段名或 `recording`）、根音、键域、力度范围、起止与循环时间、交叉渐变、增益、声像、音分、互斥组和倒放 |
 | `pitches` | 开了 Flex Pitch 的录音片段 `region`。分析没完会提示稍等。列出音名、偏差音分、位置、长度、电平和逐音调整，移调前的值 |
 | `region`、`details`、`takes`、`flex` | `region`，如 `"r1"` |
@@ -86,6 +87,20 @@ struct Quantize {
 `look` 和 `read project` 的 `bpm` 是开头的速度。有多处速度时，另给播放头处的 `bpm_at_playhead`。拍号写成 `[小节, 拍号]`。变拍截短了前一小节时另写实际长度，如 `["3","3/4",{"previous_bar_length":"2 beats"}]`。`read signatures` 也这样写。
 
 `read region` 也能用 `regions` 代替 `region`，选法见第 3 节。例如 `{"kind":"region","regions":{"track":"Bass"}}`。`items` 每页最多 100 个片段、共 1500 个事件。`more` 是还没读完的片段数。只要大于零，下次就把答复里的 `skip` 原样传回，接着读。同一片段可能跨页。批量读时，各片段省略的字段和值列在 `defaults`，单读时给全。`shares_notes_with` 列出共用音符的其他片段。单读片段时给全，其他地方只列前四个，余数在 `more_aliases`。
+
+`read check` 一次查完机械的错误，不用再把整首歌读一遍。例如 `{"kind":"check","from":"9","to":"17"}`。它按实际弹出的音来查：算上循环、共用音符的片段和修剪，切开的片段里延续的音不算截断。每张表有 `columns` 和 `rows`，按位置排序（`not_heard` 按轨道），最多 50 行，余数在 `more`。把 `from` 设为最后一行的位置再查一次，就能看到后面的。没有问题的表不出现。
+
+- `empty_regions`、`empty_muted_regions`：没有音符的片段。`controllers` 大于零时里面还有控制器或自动化，不要随手删掉。
+- `overlaps`：同一轨上叠在一起的片段。静音的片段不算。
+- `cut_by_sections`：段落边界切过的片段。弱起的片段也会列出，不一定是错。
+- `not_heard`：有片段却听不到的轨道和原因：静音、全程静音自动化、推子到底、`No Output` 又没有打开的发送、后面的总线静音、没有乐器、乐器旁通、Sampler 没有采样、缺录音、插件缺失或出错。只影响一部分片段时另列片段。独奏写在 `remarks` 里，只影响本机。
+- `cut_notes`：超出片段末尾而被截断的音。`note` 是 `read region` 里的序号，片段左边界之前开始的音没有序号。
+- `struck_again`：同一条轨道上，前一个音还没停就又弹了同一个音高。后一个音会截断前一个。
+- `semitones`：相差半音、小九度或再加几个八度的两个音，同时响至少八分音符。只查听得到的 MIDI 轨道，不含鼓。这只是提示，不一定是错，要听了再决定。
+
+同一个音在循环和共用音符的片段里反复出现时只列第一处，次数在 `times`。`semitones` 算上 MIDI 效果，`cut_notes` 和 `struck_again` 不算，`remarks` 会写出是哪些轨道。延音踏板和音色的余音都不考虑。
+
+`read knobs` 给 `track` 或 `slots` 时，每个效果一项，`knobs` 写成 `{"Threshold":"−30 dB"}`。只列与默认值不同的旋钮。有 `preset` 时，列的是与这个预置不同的旋钮。工程不记载入过哪个预置，`preset` 是旋钮最接近的那一个。有自动化曲线的旋钮只在 `automated` 里列名字。`preset` 和 `knobs` 可以原样交给 `set_effect`，数值按显示的精度取整。AU 和 VST3 最多列 100 个，余数在 `more_knobs`。没有在本机运行时，`unknown` 写明原因。
 
 大工程的 `look` 标有 `compact:true`，片段只保留编号、位置、长度和共用音符的关系，插件和发送可能只给数量。用 `read strip` 和 `read region` 取详情。长列表每页 100 项，单读一个片段时，音符、控制器和起音各自每页 500 个。`skip` 从 0 开始。并列的列表共用一个 `skip`，`more` 是各列表剩余数的最大值。概况没读完用 `read project` 续读，轨道里的片段没读完用该轨的 `read strip` 续读。片段的 `notes` 只统计起点在裁剪范围内的音符，按读出的顺序从 1 编号，控制器另计。修改后重新读编号。
 
@@ -198,7 +213,7 @@ struct Quantize {
 
 `Desk::perform` 返回 `NotYet` 时，等 Session 推进后重发原请求。返回 `Done` 时，`done` 是各项结果，有实际编辑才给撤销编号 `step`。并轨、导入、采样文件导入、切片到 Sampler、归一化、导出和测量各自单独发，拿到 `job` 后，在 `Session::tick` 之后、窗口调用 `take_finished` 之前用 `Desk::job` 查询，或用 `Desk::cancel` 取消。`finished` 为真时读 `result` 或 `error`。最近 100 个完成结果可重复读取。导入、采样、归一化、就地并轨完成时才写入修改，沿用提交时的 agent 和标签。改动的编号在 `result.step`。`slice_region` 完成前若有人改过 Flex 标记、音高、模式、选用的遍或用到的效果器，转换失败，原片段继续发声，请重新转换。新 Sampler 轨用独立的通道条。效果已录进采样。原轨的音量、声像、静音、输出、发送和效果器都不复制，见 `remarks`。
 
-先保存工程再导入音频、测量或导出。导出写入工程内新的 `Export N` 目录。取消后若目录为空就删掉。可测混音或轨道。`Stereo Out` 就是混音，算上本机独奏。测一条轨道时忽略独奏，包含声像，不含发送返回。单测静音或断开输出的轨道时，`remarks` 会说明。测量从指定范围前至少 2 秒开始，遇到延续进来的音符就回到起音，最多回退 60 秒，最早到歌曲开头。只统计指定范围。测量 Folder 时把里面的通道条合成一个声音，算上静音和自动化。后台读临时 WAV 后删除，不显示导出通知。结果里的 `remarks` 列出缺失或过期的声音（包括音符用到但还没收到的采样）和没有运行的效果器。给出峰值、RMS 和五段频谱（分界 120、500、2000、8000 Hz），单位 dBFS，静音用 `null`。`loudness_lufs` 是综合响度，用与片段测量相同的表。太短（不足 400 毫秒）或低于门限时是 `null`。
+先保存工程再导入音频、测量或导出。导出写入工程内新的 `Export N` 目录。取消后若目录为空就删掉。可测混音或轨道。`Stereo Out` 就是混音，算上本机独奏。测一条轨道时忽略独奏，包含声像，不含发送返回。单测静音或断开输出的轨道时，`remarks` 会说明。测量从指定范围前至少 2 秒开始，遇到延续进来的音符就回到起音，最多回退 60 秒，最早到歌曲开头。只统计指定范围。测量 Folder 时把里面的通道条合成一个声音，算上静音和自动化。后台读临时 WAV 后删除，不显示导出通知。结果里的 `remarks` 列出缺失或过期的声音（包括音符用到但还没收到的采样）和没有运行的效果器。给出峰值、RMS 和五段频谱（分界 120、500、2000、8000 Hz），单位 dBFS，静音用 `null`。`true_peak_dbtp` 是采样点之间的真峰值，按 ITU-R BS.1770 附录 2 用四倍过采样计算，单位 dBTP，`tracks` 和 `each` 的表里没有这一列。`loudness_lufs` 是综合响度，用与片段测量相同的表。太短（不足 400 毫秒）或低于门限时是 `null`。
 
 音频片段的 `set_region` 还接受 `transpose`（−24 到 24 半音）、`fine_tune`（−100 到 100 音分）、`fade_in_curve`、`fade_out_curve`（−99 到 99）、`fade_type`（`out`、`crossfade`、`equal_power`、`s_curve`，交叉渐变写在相接的前一段上，长度用 `fade_out_ms`）、`reverse` 和 `stretch_percent`（25 到 400）。`read details` 还区分反转开关和实际播放方向 `reversed`。打开切片或复音 Flex 后，倒放的片段会正放。要倒放，移到没开 Flex 的轨道，或先用 `bounce_in_place` 并轨。
 
@@ -213,11 +228,11 @@ struct Quantize {
 | 工具 | 参数和结果 |
 | --- | --- |
 | `look` | `{}`。概况里 `pointing` 有选中的轨道和片段、钢琴卷帘里音符的片段号和序号、自动化目标和选中点的序号及位置、播放头和循环范围及开关 |
-| `read` | 第 4 节的 `kind` 和目标，例如 `{"kind":"region","region":"r1"}` |
+| `read` | 第 4 节的 `kind` 和目标，例如 `{"kind":"region","region":"r1"}`。检查整首歌用 `{"kind":"check"}` |
 | `find_actions` | 不传参数列出名称。`words` 里写操作名就返回这几个的参数和例子，一次可以写多个。写别的词返回最匹配的三个 |
 | `do` | 第 2 节的 `label`、`actions` 和可选字符串 `id`。需要等待分析时自动重试，客户端给了 `_meta.progressToken` 就报告进度 |
 | `undo` | `{"step":2}` 撤销同一人、同名 agent 做的这一步。重连或重启后也可以，包括插件参数。若原连接还开着，要在原连接撤销，或先关掉它。后来有人在这一步上做了修改，要先撤销后面的步骤。同一条自动化曲线上的范围重叠时也一样。撤销也记在 agent 名下，不动本人的重做列表。本人在历史窗口里的撤销权限不变 |
-| `measure` | 可选 `track` 或 `tracks`、`from`、`to`、`each`，默认整首混音。测轨道时包含片段的增益和渐变。只给录音 `region` 时测整段录音，忽略片段的增益和渐变，返回峰值、RMS 和综合响度，不含频谱。给 MIDI 片段或片段加 `each` 时测所在轨道在片段范围内的声音，见 `remarks`。直接返回结果。超过 25 秒才返回任务号，改用 `job` 查询。`do` 里的 `measure` 仍返回任务号 |
+| `measure` | 可选 `track` 或 `tracks`、`from`、`to`、`each`，默认整首混音。测轨道时包含片段的增益和渐变。只给录音 `region` 时测整段录音，忽略片段的增益和渐变，返回峰值、真峰值、RMS 和综合响度，不含频谱。给 MIDI 片段或片段加 `each` 时测所在轨道在片段范围内的声音，见 `remarks`。直接返回结果。超过 25 秒才返回任务号，改用 `job` 查询。`do` 里的 `measure` 仍返回任务号 |
 | `transport` | `action` 为 `play`（可给 `at`）、`stop`、`seek`（给 `at`）、`cycle`（给 `from` 和 `to`）、`cycle_off`。只在本机操作，录音和一起播放时拒绝 |
 | `job` | `{"job":1}` 等结果，有了马上返回。从助手进程收到请求起等了 25 秒还没有就返回进度，再调用一次接着等。另给 `"cancel":true` 取消。最近 100 个结果可重复取。编号不认识时列出进行中的任务号 |
 

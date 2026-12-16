@@ -37,6 +37,7 @@ pub use sampler::{SampleTarget, SliceAt};
 mod slots;
 mod task;
 mod temporary;
+mod true_peak;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

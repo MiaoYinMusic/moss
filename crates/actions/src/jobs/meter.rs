@@ -77,7 +77,8 @@ impl Meter {
         let levels = self.levels.finish_interval();
         let round = |v: f64| v.is_finite().then(|| (v * 10.).round() / 10.);
         json!({
-            "frames":frames, "peak_dbfs":round(levels.peak_dbfs), "rms_dbfs":db(levels.rms),
+            "frames":frames, "peak_dbfs":round(levels.peak_dbfs),
+            "true_peak_dbtp":round(levels.true_peak_dbtp), "rms_dbfs":db(levels.rms),
             "loudness_lufs": round(levels.loudness_lufs),
             "band_edges_hz":EDGES, "bands_dbfs":std::mem::take(&mut self.bands).map(rms)
         })

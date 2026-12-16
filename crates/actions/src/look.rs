@@ -12,8 +12,11 @@ use serde_json::{Value, json};
 
 use crate::names::{Names, Thing};
 use crate::stage::{Pointing, Regions};
-use crate::words::{amount, input_value, length, percent, pitch, position, seconds};
+use crate::words::{Position, amount, input_value, length, percent, pitch, position, seconds};
 use crate::{Desk, Problem};
+
+mod check;
+mod turned;
 
 /// Items of a list that are told at once.
 const MOST: usize = 100;
@@ -798,8 +801,11 @@ struct Query {
     kind: String,
     track: Option<String>,
     slot: Option<String>,
+    slots: Option<Vec<String>>,
     region: Option<String>,
     regions: Option<Regions>,
+    from: Option<Position>,
+    to: Option<Position>,
     #[serde(default)]
     hidden: bool,
     #[serde(default)]
@@ -835,6 +841,12 @@ impl Desk {
             return Err(Problem::new(
                 "For kind region, give either region or regions, for example regions: all.",
             ));
+        }
+        if q.kind != "check" && (q.from.is_some() || q.to.is_some()) {
+            return Err(Problem::new("Give from and to only for kind check."));
+        }
+        if q.slots.is_some() && !matches!(q.kind.as_str(), "knobs" | "parameters") {
+            return Err(Problem::new("Give slots only for kind knobs."));
         }
         let p = s.project();
         let at = |t| position(t, p.bars());
@@ -967,6 +979,12 @@ impl Desk {
                         .map(|(i, n)| tuning::describe(p, c, r, i, n)),
                 )
             }
+            "check" => check::read(s, &mut self.names(), &q)?,
+            "knobs" | "parameters"
+                if q.slots.is_some() || q.slot.is_none() && q.track.is_some() =>
+            {
+                turned::read(s, &mut self.names(), &q)?
+            }
             "presets" | "zones" | "knobs" | "parameters" => {
                 let Some(Thing::Slot(id)) = self
                     .names()
@@ -1030,7 +1048,7 @@ impl Desk {
             "takes" => takes(s, region(&self.names())?, skip)?,
             _ => {
                 return Err(Problem::new(
-                    "choose groups, pitches, zones, presets, project, pointing, region, details, takes, flex, strip, knobs, parameters, plugins, automation, tempo, signatures, markers, sections or history",
+                    "choose check, groups, pitches, zones, presets, project, pointing, region, details, takes, flex, strip, knobs, parameters, plugins, automation, tempo, signatures, markers, sections or history",
                 ));
             }
         };

@@ -16,9 +16,9 @@ fn too_many() -> Problem {
     )
 }
 
-/// Measure LUFS, peak, RMS and spectrum for a mix or track after pan, including region gain and fades.
+/// Measure LUFS, peak, true peak, RMS and spectrum for a mix or track after pan, including region gain and fades.
 /// An audio region alone excludes gain, fades and spectrum. A MIDI region measures its track over its length.
-/// Send alone. With tracks or each, returns columns and rows (up to 500 total).
+/// Send alone. With tracks or each, returns columns and rows (up to 500 total) without true peak.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Measure {
