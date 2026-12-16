@@ -19,12 +19,18 @@ const TEXT: usize = 1000;
 
 /// Tells whether Moss is offline and how many edits the others do not have, as the Share
 /// window does. Also for errors.
-pub fn with_sharing(s: &Session, mut answer: Value) -> Value {
-    let sharing = s.sharing();
+pub fn with_sharing(s: &Session, answer: Value) -> Value {
+    add_sharing(s.sharing(), || s.editor().unsent().count(), answer)
+}
+
+fn add_sharing(sharing: &SharingState, unsent: impl Fn() -> usize, mut answer: Value) -> Value {
     if offline(sharing) {
         answer["offline"] = json!(true);
         // The window counts this edit at the next tick.
-        answer["unsent"] = json!(s.editor().unsent().count());
+        answer["unsent"] = json!(unsent());
+        if let SharingStatus::Refused(why) = &sharing.status {
+            answer["refused"] = json!(why);
+        }
     } else if sharing.unsent > 0 {
         // A slow line, or a server that takes no more.
         answer["unsent"] = json!(sharing.unsent);
@@ -141,4 +147,21 @@ fn offline_is_about_the_connection_not_the_backlog() {
     }
     state.status = Connected;
     assert!(!offline(&state));
+}
+
+#[cfg(test)]
+#[test]
+fn a_refusal_comes_with_its_reason() {
+    let mut sharing = SharingState {
+        status: SharingStatus::Refused("Update Moss to go on together.".into()),
+        invite: Some("shared".into()),
+        ..Default::default()
+    };
+    let told = |sharing: &SharingState| add_sharing(sharing, || 2, json!({}));
+    let expected = json!({
+        "offline": true, "unsent": 2, "refused": "Update Moss to go on together."
+    });
+    assert_eq!(told(&sharing), expected);
+    sharing.status = SharingStatus::Offline("No network".into());
+    assert_eq!(told(&sharing), json!({ "offline": true, "unsent": 2 }));
 }
