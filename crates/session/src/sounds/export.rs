@@ -125,6 +125,17 @@ pub(super) struct Piece {
 }
 
 impl Piece {
+    fn mix(range: (Ticks, Ticks)) -> Self {
+        Self {
+            lead: Default::default(),
+            name: String::new(),
+            path: None,
+            range,
+            tracks: Vec::new(),
+            clips: BTreeSet::new(),
+        }
+    }
+
     pub fn output_name(&self) -> &str {
         self.path
             .as_ref()
@@ -242,6 +253,28 @@ pub(super) struct Request {
 }
 
 impl Session {
+    /// What all files of a render will lack, with the tracks that lack it: ask before
+    /// the first one is written. No source means the mix, and `place` a bounce in
+    /// place, which takes its range from the selection.
+    pub fn unavailable_for_render(
+        &self,
+        source: Option<&BounceSource>,
+        range: BounceRange,
+        place: Option<&InPlaceOptions>,
+    ) -> Result<Vec<(TrackId, super::UnavailableAudio)>, SessionError> {
+        let pieces = match (source, place) {
+            (None, _) => vec![Piece::mix(self.bounce_range(range)?)],
+            (Some(source), Some(place)) => source.pieces(self.project(), place.files, true)?.0,
+            (Some(source), None) => self.export_pieces(source, range)?.0,
+        };
+        let snapshot =
+            super::bounce_plan::Snapshot::new(&self.core, &self.sounds, source.is_none());
+        let options = place.map(|o| o.render).unwrap_or_default();
+        let found = pieces.iter();
+        let found = found.flat_map(|piece| snapshot.unavailable_in(self, piece, options));
+        Ok(found.collect())
+    }
+
     /// The save panel has already asked before replacing a mix.
     pub fn bounce(
         &mut self,
@@ -330,16 +363,13 @@ impl Session {
             ));
         }
         let piece = Piece {
-            lead: Default::default(),
             name: path
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
             path: Some(path.into()),
-            range,
-            tracks: Vec::new(),
-            clips: BTreeSet::new(),
+            ..Piece::mix(range)
         };
         self.enqueue(Request {
             pieces: vec![piece],
@@ -394,26 +424,9 @@ impl Session {
                 "Choose an existing folder for the audio files.",
             ));
         }
-        let regions = matches!(source, BounceSource::Regions(_));
-        let grouping = if regions {
-            FilesPerBounce::Region
-        } else {
-            FilesPerBounce::Track
-        };
-        let range = self.bounce_range(options.range)?;
-        let (mut pieces, skipped_muted) = source.pieces(self.project(), grouping, false)?;
+        let (mut pieces, skipped_muted) = self.export_pieces(&source, options.range)?;
         let mut used = BTreeSet::new();
         for piece in &mut pieces {
-            if regions {
-                piece.range = (range.0.max(piece.range.0), range.1.min(piece.range.1));
-                if piece.range.0 >= piece.range.1 {
-                    return Err(SessionError::say(
-                        "A selected region lies outside the range. Choose Song or adjust the cycle.",
-                    ));
-                }
-            } else {
-                piece.range = range;
-            }
             let base = safe_name(&piece.name);
             for number in 1.. {
                 let name = if number == 1 {
@@ -438,6 +451,33 @@ impl Session {
             format: options.format,
             purpose,
         })
+    }
+
+    /// Each with its part of the range, and a path that still needs its folder.
+    fn export_pieces(
+        &self,
+        source: &BounceSource,
+        range: BounceRange,
+    ) -> Result<(Vec<Piece>, bool), SessionError> {
+        let range = self.bounce_range(range)?;
+        let (grouping, is_cut) = match source {
+            BounceSource::Regions(_) => (FilesPerBounce::Region, true),
+            BounceSource::Tracks(_) => (FilesPerBounce::Track, false),
+        };
+        let (mut pieces, skipped_muted) = source.pieces(self.project(), grouping, false)?;
+        for piece in &mut pieces {
+            piece.range = match is_cut {
+                true => (range.0.max(piece.range.0), range.1.min(piece.range.1)),
+                false => range,
+            };
+            if piece.range.0 >= piece.range.1 {
+                return Err(SessionError::say(
+                    "A selected region lies outside the range. Choose Song or adjust the cycle.",
+                ));
+            }
+            piece.path = Some(safe_name(&piece.name).into());
+        }
+        Ok((pieces, skipped_muted))
     }
 
     fn bounce_range(&self, range: BounceRange) -> Result<(Ticks, Ticks), SessionError> {

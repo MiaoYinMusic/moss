@@ -11,7 +11,7 @@ use moss_media::{Format, write_wav};
 use moss_model::{NewRecording, Ticks, project_file};
 
 use super::Sounds;
-use super::bounce_plan::Snapshot;
+use super::bounce_plan::{Measured, Snapshot};
 use super::export::{BounceResult, JobId, Normalize, Purpose, Request, file_key};
 use super::in_place;
 use super::offline::{Ensemble, Problem};
@@ -19,6 +19,7 @@ use super::render::silence_nonsense;
 use super::task::Task;
 use super::temporary::TemporaryFile;
 use crate::plan::Need;
+use crate::sharing::Sharing;
 use crate::state::{Core, file_hash};
 use crate::{Job, JobKind, SAMPLE_RATE, SessionError};
 
@@ -216,8 +217,9 @@ impl Bouncing {
         &mut self,
         core: &mut Core,
         sounds: &Sounds,
+        sharing: &Sharing,
     ) -> Option<Result<BounceResult, String>> {
-        match self.go_on(core, sounds) {
+        match self.go_on(core, sounds, sharing) {
             Ok(false) => None,
             Ok(true) => {
                 let text = match self.request.purpose {
@@ -269,7 +271,12 @@ impl Bouncing {
         format!("{text} {error}")
     }
 
-    fn go_on(&mut self, core: &mut Core, sounds: &Sounds) -> Result<bool, SessionError> {
+    fn go_on(
+        &mut self,
+        core: &mut Core,
+        sounds: &Sounds,
+        sharing: &Sharing,
+    ) -> Result<bool, SessionError> {
         let piece = &self.request.pieces[self.written.len()];
         let options = self.request.render;
         self.step = match &mut self.step {
@@ -301,7 +308,11 @@ impl Bouncing {
                     options,
                     &mut remarks,
                     !measuring && self.request.pieces.len() > 1,
-                    measuring.then_some(&mut self.result.track_remarks),
+                    measuring.then_some(Measured {
+                        notes: &mut self.result.track_remarks,
+                        editor: &core.editor,
+                        sharing,
+                    }),
                 );
                 if measuring {
                     let track = piece

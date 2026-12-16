@@ -1173,12 +1173,7 @@ fn sound_before_effects(project: &Project, material: &impl Material, clip: &Clip
             None => RegionSound::NoSound,
         };
     }
-    if plays_here(clip)
-        && (material.plays_live(clip.track)
-            || project
-                .instrument(clip.track)
-                .is_some_and(|s| s.device.has_knobs()))
-    {
+    if needs_no_file(project, material, clip) {
         return RegionSound::UpToDate;
     }
     let mut state = RegionSound::UpToDate;
@@ -1190,6 +1185,35 @@ fn sound_before_effects(project: &Project, material: &impl Material, clip: &Clip
         }
     }
     state
+}
+
+/// Whether its instrument plays its notes here, now or as soon as it has started.
+fn needs_no_file(project: &Project, material: &impl Material, clip: &Clip) -> bool {
+    plays_here(clip)
+        && (material.plays_live(clip.track)
+            || project
+                .instrument(clip.track)
+                .is_some_and(|s| s.device.has_knobs()))
+}
+
+/// What a region of notes waits for in `range`, where no older file stands in.
+pub(crate) fn awaited<'a>(
+    project: &'a Project,
+    material: &impl Material,
+    clip: &Clip,
+    range: &std::ops::Range<Ticks>,
+) -> Vec<&'a Version> {
+    if needs_no_file(project, material, clip) {
+        return Vec::new();
+    }
+    let passes = project.render_passes(clip);
+    // Each stands for those that follow until the next one.
+    let ends = passes.iter().skip(1).copied().chain([Ticks::MAX]);
+    { passes.iter().copied().zip(ends) }
+        .filter(|&(pass, end)| pass < range.end && end > range.start)
+        .filter(|&(pass, _)| pass_sound(project, material, clip, pass) == RegionSound::Loading)
+        .filter_map(|(pass, _)| Some(project.version_at(clip, pass)?.0))
+        .collect()
 }
 
 fn pass_sound(

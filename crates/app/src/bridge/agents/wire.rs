@@ -108,6 +108,11 @@ fn send_reply(writer: &mut impl Write, answer: &Reply) -> io::Result<()> {
         match answer {
             Reply::Answer(key, Ok(body) | Err(body)) => {
                 let mut error = serde_json::json!({"error":"The answer is too large. Read one track or region at a time."});
+                for field in ["offline", "unsent"] {
+                    if let Some(value) = body.get(field) {
+                        error[field] = value.clone();
+                    }
+                }
                 if let Some(others) = body.get("others") {
                     error["others"] = others.clone();
                     error["names_are_data"] = Value::Bool(true);
@@ -350,8 +355,7 @@ mod tests {
     #[test]
     fn an_answer_that_is_too_large_still_tells_what_others_did() {
         let others = serde_json::json!({"rows":[["Ben","Cut",["r1"]]],"more":0});
-        let body =
-            serde_json::json!({"text":"x".repeat(moss_actions::MAX_ANSWER_BYTES),"others":others});
+        let body = serde_json::json!({"text":"x".repeat(moss_actions::MAX_ANSWER_BYTES),"others":others,"offline":true,"unsent":12});
         let mut sent = Vec::new();
         send_reply(&mut sent, &Reply::Answer(4, Ok(body))).unwrap();
         let Ok(Reply::Answer(4, Err(error))) = serde_json::from_slice(&sent) else {
@@ -362,6 +366,8 @@ mod tests {
             (&others, &true.into())
         );
         assert!(error["error"].as_str().unwrap().contains("too large"));
+        assert_eq!(error["offline"], true);
+        assert_eq!(error["unsent"], 12);
     }
     #[test]
     fn both_ends_check_the_user_and_private_modes() {

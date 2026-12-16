@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::look::{StepNumber, is_step, person};
 use crate::names::{Names, Thing};
 use crate::numbers::{Numbering, Numbers};
+use crate::others::with_sharing;
 use crate::stage::{Pointing, Stage};
 use crate::{Problem, actions};
 
@@ -263,7 +264,7 @@ impl Desk {
         request: &Request,
     ) -> Result<Outcome, Problem> {
         if let Some(answer) = self.repeated(session, request)? {
-            return Ok(Outcome::Done(answer));
+            return Ok(Outcome::Done(with_sharing(session, answer)));
         }
         if request.actions.is_empty() || request.actions.len() > MOST_ACTIONS {
             return Err(Problem::new(format!(
@@ -482,7 +483,7 @@ impl Desk {
                     }
                     cache.push_back(saved);
                 }
-                Ok(Outcome::Done(answer))
+                Ok(Outcome::Done(with_sharing(session, answer)))
             }
         }
     }
@@ -602,7 +603,7 @@ impl Desk {
             }
         }
         crate::tidy_reply(&mut answer);
-        Ok(answer)
+        Ok(with_sharing(session, answer))
     }
 
     /// Why an undo was refused, with all steps that have to go first. Undoing one of them

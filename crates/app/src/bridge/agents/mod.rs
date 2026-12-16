@@ -424,11 +424,16 @@ impl Client {
                 call.next = Instant::now() + Duration::from_millis(100);
                 self.calls.push_front(call);
             }
-            Err(e) => self.answer(
-                s,
-                key,
-                Err(serde_json::json!({"error":e.text,"owner":e.owner,"names_are_data":true})),
-            ),
+            Err(e) => {
+                let mut error =
+                    serde_json::json!({"error":e.text,"owner":e.owner,"names_are_data":true});
+                if matches!(call.tool.as_str(), "do" | "undo" | "look")
+                    || (call.tool == "read" && call.args["kind"] == "project")
+                {
+                    error = moss_actions::with_sharing(s, error);
+                }
+                self.answer(s, key, Err(error));
+            }
         }
     }
 }
