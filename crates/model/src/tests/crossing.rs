@@ -2792,7 +2792,8 @@ fn a_later_split_by_an_older_moss_is_reported_to_the_joiner() {
 
 #[test]
 fn overlapping_rides_stand_or_go_as_one_write() {
-    for start in [2, 3, 6] {
+    // Anna writes bars 2 to 4. The point behind her ride is where one at 4 begins.
+    for start in [2, 3, 4, 6] {
         every_way(2, |band, way| {
             let e = &mut band.editors[0];
             let track = e.audio_track();
@@ -2834,6 +2835,10 @@ fn overlapping_rides_stand_or_go_as_one_write() {
                 return;
             }
             assert_eq!(told[1 - winner][0].outcome, Outcome::TakenBack);
+            let text = &told[1 - winner][0].text;
+            let place = format!("the volume of the track “Audio 1” around bar {}", start + 1);
+            assert!(text.contains("All of yours"), "{text}");
+            assert!(text.contains(&place), "{text}");
             for e in &band.editors {
                 for (of, written) in lanes.into_iter().zip(&expected) {
                     assert_eq!(&e.project().points(of).to_vec(), written);
@@ -2841,6 +2846,47 @@ fn overlapping_rides_stand_or_go_as_one_write() {
             }
             band.editors[winner].undo(UndoScope::Edits).unwrap();
             assert!(band.editors[winner].project().points(lanes[0]).is_empty());
+        });
+    }
+}
+
+#[test]
+fn what_is_held_cut_cleared_or_pasted_crosses_a_ride_like_another_one() {
+    type Write = fn(&mut Editor, Automated) -> Result<(), EditError>;
+    let writes: [(Ticks, Write); 4] = [
+        // It is heard up to the next point, which is at bar 7.
+        (6, |e, of| {
+            e.write_automation_holding(of, 3 * BAR..5 * BAR, &[(3 * BAR, -12.)], -7.)
+        }),
+        (3, |e, of| {
+            e.delete_automation_range(of, BAR..4 * BAR, -7.).map(drop)
+        }),
+        (3, |e, of| e.delete_automation(&[of])),
+        (3, |e, of| {
+            e.add_points(of, &[(2 * BAR, -30.), (4 * BAR, -40.)])
+                .map(drop)
+        }),
+    ];
+    for (start, write) in writes {
+        every_way(2, |band, way| {
+            let of = Automated::Volume(band.editors[0].audio_track());
+            let ride = |e: &mut Editor, bars: std::ops::Range<Ticks>, value| {
+                let range = bars.start * BAR..bars.end * BAR;
+                let points = [(range.start, value), (range.end - 1, value + 3.)];
+                e.write_automation(of, range, &points, -7.)
+            };
+            ride(&mut band.editors[0], 1..7, -10.).unwrap();
+            way.part(band);
+            write(&mut band.editors[0], of).unwrap();
+            ride(&mut band.editors[1], start..start + 2, -20.).unwrap();
+            let [first, later] = [way.order[0], way.order[1]];
+            let expected = band.editors[first].project().points(of).to_vec();
+            let told = way.settle(band);
+            assert!(told[first].is_empty(), "{told:?}");
+            assert_eq!(told[later][0].outcome, Outcome::TakenBack);
+            for e in &band.editors {
+                assert_eq!(e.project().points(of).to_vec(), expected);
+            }
         });
     }
 }

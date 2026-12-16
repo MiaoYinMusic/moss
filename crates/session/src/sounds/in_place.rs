@@ -59,12 +59,18 @@ pub(super) fn place(
             .collect();
         let mut below = BTreeMap::new();
         for (piece, file) in pieces.iter().zip(written) {
+            // The regions as well, because somebody else can bounce one of them, or the
+            // stack around this track, at the same moment.
+            let members = before.with_subtracks(&piece.tracks);
+            let clips = piece.clips.iter().filter(|&&id| {
+                let clip = before.clip(id);
+                clip.is_some_and(|clip| members.contains(&clip.track))
+            });
+            for &id in clips {
+                editor.note_bounce_source(id);
+            }
             if placement.tracks {
                 for &id in &piece.tracks {
-                    editor.note_bounce_source(id);
-                }
-            } else {
-                for &id in &piece.clips {
                     editor.note_bounce_source(id);
                 }
             }

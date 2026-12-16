@@ -117,6 +117,70 @@ fn stems_include_the_whole_mix_tail_and_report_muted_strips() {
     );
 }
 
+/// Stacks, sends from inside of them, a side chain, curves and a muted track.
+#[test]
+fn the_stems_of_a_whole_mix_add_up_to_it() {
+    let mut song = Song::new();
+    song.edit(json!([
+        {"do":"add_track","kind":"bus","name":"Room"},
+        {"do":"add_effect","track":"Room","effect":"Reverb"},
+        {"do":"add_track","kind":"bus","name":"Echo"},
+        {"do":"add_effect","track":"Echo","effect":"Delay"},
+        {"do":"add_track","kind":"instrument","instrument":"Drums","name":"Kick"},
+        {"do":"add_region","track":"Kick","at":"1","length":"4 bars","drums":{"kick":"X...x...x...x...X...x...x...x...X...x...x...x...X...x...x...x..."}},
+        {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Hat"},
+        {"do":"add_region","track":"Hat","at":"1","length":"4 bars","notes":[["1.2","1 beat","C6",90],["2.2","1 beat","C6",90],["3.4","1 beat","C6",90]]},
+        {"do":"create_track_stack","tracks":["Kick","Hat"],"kind":"summing","name":"Beat"},
+        {"do":"add_effect","track":"Beat","effect":"Compressor","knobs":{"Threshold":-30,"Ratio":4}},
+        {"do":"add_send","track":"Hat","to":"Room","level_db":-3},
+        {"do":"set_strip","track":"Beat","volume_db":-2,"pan":-20},
+        {"do":"add_send","track":"Beat","to":"Echo","level_db":-10},
+        {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Keys"},
+        {"do":"add_region","track":"Keys","at":"1","length":"4 bars","notes":[["1","2 bars","E4",80],["3","2 bars","G4",80]]},
+        {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Strings"},
+        {"do":"add_region","track":"Strings","at":"1","length":"4 bars","notes":[["1","4 bars","C4",80]]},
+        {"do":"create_track_stack","tracks":["Keys","Strings"],"kind":"folder","name":"Family"},
+        {"do":"set_strip","track":"Family","volume_db":-5},
+        {"do":"add_send","track":"Keys","to":"Room","level_db":0},
+        {"do":"add_send","track":"Strings","to":"Echo","level_db":-6,"tap":"pre_fader"},
+        {"do":"write_automation","target":{"track":"Family","control":"volume"},"from":"2","to":"4","line":[-20,0]},
+        {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Bass"},
+        {"do":"add_region","track":"Bass","at":"1","length":"4 bars","notes":[["1","4 bars","C2",100]]},
+        {"do":"add_effect","track":"Bass","effect":"Compressor","knobs":{"Threshold":-40,"Ratio":8},"as":"c"},
+        {"do":"set_effect","slot":"c","side_chain":"Kick"},
+        {"do":"write_automation","target":{"track":"Pad","control":"pan"},"from":"1","to":"4","line":[-80,80]},
+        {"do":"write_automation","target":{"track":"Pad","control":"mute"},"from":"2.3","to":"3.2","hold":true},
+        {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Ghost"},
+        {"do":"add_region","track":"Ghost","at":"1","length":"4 bars","notes":[["1","4 bars","C5",127]]},
+        {"do":"add_send","track":"Ghost","to":"Room","level_db":0},
+        {"do":"set_strip","track":"Ghost","mute":true}
+    ]))
+    .unwrap();
+    for range in [None, Some(("2.2", "4"))] {
+        let mut request = json!({"do":"export"});
+        if let Some((from, to)) = range {
+            request["from"] = json!(from);
+            request["to"] = json!(to);
+        }
+        let mix = samples(song.render(request.clone()));
+        request["tracks"] = json!(["Beat", "Family", "Bass", "Pad", "Room", "Echo"]);
+        let stems = song.render(request);
+        assert_eq!(stems["remarks"], json!([]));
+        let mut sum = vec![0.; mix.len()];
+        let files = stems["files"].as_array().unwrap();
+        // The folder is heard through its two tracks.
+        assert_eq!(files.len(), 7);
+        for file in files {
+            let stem = samples(json!({"files":[file]}));
+            assert_eq!(stem.len(), mix.len());
+            assert!(stem.iter().any(|s| s.abs() > 0.003), "{file}");
+            sum.iter_mut().zip(stem).for_each(|(sum, s)| *sum += s);
+        }
+        let error = { mix.iter().zip(sum) }.fold(0_f32, |most, (a, b)| most.max((a - b).abs()));
+        assert!(error < 0.0002, "maximum difference {error}");
+    }
+}
+
 #[test]
 fn range_matches_the_same_frames_of_the_song() {
     let mut song = Song::new();

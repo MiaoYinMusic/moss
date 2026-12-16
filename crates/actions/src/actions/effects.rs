@@ -231,16 +231,22 @@ pub(super) fn knob(device: &Device, name: &str) -> Result<&'static Parameter, Pr
     list.iter()
         .find(|p| title(p).eq_ignore_ascii_case(name))
         .ok_or_else(|| {
-            let hint = name.to_ascii_lowercase().replace([' ', '-'], "");
-            let hint = match hint.as_str() {
-                "lowcut" | "highpass" | "hpf" => "Low Cut On",
-                "highcut" | "lowpass" | "lpf" => "High Cut On",
-                _ => name,
-            };
+            let short = |name: &str| name.to_ascii_lowercase().replace([' ', '-', '_'], "");
+            // A high pass is a low cut. Its name alone is nearer to the high cut.
+            let hint = short(name)
+                .replace("highpass", "lowcut")
+                .replace("hpf", "lowcut")
+                .replace("lowpass", "highcut")
+                .replace("lpf", "highcut");
+            let has_it = |p: &&Parameter| short(&title(p)).contains(&hint);
             let nearest = list
                 .iter()
+                .find(has_it)
+                .or_else(|| {
+                    list.iter()
+                        .min_by_key(|p| distance(&hint, &short(&title(p))))
+                })
                 .map(title)
-                .min_by_key(|n| distance(hint, n))
                 .unwrap_or_default();
             Problem::new(format!(
                 "{} has no knob “{name}”. Try “{nearest}” or read knobs.",

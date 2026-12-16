@@ -850,6 +850,78 @@ fn exported_tracks_add_up_even_if_muted_or_sent_to_a_bus() {
     assert_eq!(read(&result.unwrap().files[0]), a);
 }
 
+fn with_tails() -> ExportOptions {
+    let mut options = ExportOptions::default();
+    options.render.include_tail = true;
+    options.render.include_volume_pan = true;
+    options
+}
+
+#[test]
+fn stems_need_only_the_sound_of_their_own_tracks() {
+    let mut anna = Rig::new("Anna");
+    let (voice, _) = sing(&mut anna, 2);
+    add_effect(&mut anna, voice, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    let mine = ["Lead", "Bass"].map(|name| {
+        let track = ben.edit(|e| e.add_track(TrackKind::Instrument, name, None));
+        let track = track.unwrap();
+        ben.insert_instrument(track, moss_session::Instrument::Synth)
+            .unwrap();
+        play_notes(&mut ben, track, 0, &[60, 62, 64, 65]);
+        track
+    });
+    // Nobody here can render what Anna's effect does to her voice.
+    waiting_for_print(&mut ben);
+    let folder = ben.folder().to_owned();
+    let mut export = |tracks: &[TrackId]| {
+        let job = ben.export_tracks(tracks, &folder, with_tails()).unwrap();
+        done(&mut ben);
+        ben.take_finished_job(job).unwrap()
+    };
+    for tracks in [&mine[..], &mine[..1]] {
+        let files = export(tracks).unwrap().files;
+        assert_eq!(files.len(), tracks.len());
+        for file in files {
+            let sound = read(&file);
+            assert!(peak(&sound) > 0.01);
+            assert!(peak(&sound[sound.len() - 960..]) < 1e-3, "it rings out");
+        }
+    }
+    let why = export(&[mine[0], voice]).unwrap_err();
+    assert!(why.contains("“Voice.wav” was not exported"), "{why}");
+}
+
+#[test]
+fn a_stem_rings_out_where_the_mix_is_silent_already() {
+    let mut rig = Rig::new("Anna");
+    let (muted, _) = sing(&mut rig, 1);
+    let (faded, _) = sing(&mut rig, 1);
+    for track in [muted, faded] {
+        rig.insert_effect(track, Effect::Reverb, None).unwrap();
+    }
+    rig.edit(|e| {
+        e.mute_tracks(&[muted], true)?;
+        let end = [(BAR / 2, 0.), (BAR - 1, moss_model::MIN_VOLUME_DB)];
+        let main = Automated::Volume(TrackId::OUTPUT);
+        e.write_automation_holding(main, BAR / 2..BAR, &end, 0.)
+    })
+    .unwrap();
+    assert!(bounce(&mut rig).len() < 2 * 110_000);
+    rig.take_finished();
+    let folder = rig.folder().to_owned();
+    let job = rig.export_tracks(&[muted, faded], &folder, with_tails());
+    done(&mut rig);
+    let result = rig.take_finished_job(job.unwrap()).unwrap().unwrap();
+    assert_eq!(result.absent, [(muted, muted, "muted")]);
+    for file in result.files {
+        let sound = read(&file);
+        assert!(sound.len() > 2 * 150_000);
+        assert!(peak(&sound[sound.len() - 960..]) < 2e-3);
+    }
+}
+
 #[test]
 fn in_place_keeps_the_mix_and_undo_restores_the_sources() {
     use moss_model::{Loop, UndoScope};
@@ -2640,6 +2712,87 @@ fn converting_a_folder_keeps_dry_and_wet_levels() {
         let before = bounce(&mut rig);
         rig.convert_folder_stack(f).unwrap();
         assert_same_sound(&before, &bounce(&mut rig));
+    }
+}
+
+#[test]
+fn a_send_that_nobody_has_opened_does_not_stop_a_stack_bounce() {
+    let mut rig = Rig::new("Anna");
+    let (voice, clip) = sing(&mut rig, 1);
+    let choir = rig
+        .create_track_stack(&[voice], moss_model::StackKind::Summing, "Choir")
+        .unwrap();
+    rig.edit(|e| {
+        let hall = e.add_track(TrackKind::Bus, "Hall", None)?;
+        e.add_send(voice, hall)
+    })
+    .unwrap();
+    let before = bounce(&mut rig);
+    let source = BounceSource::Tracks(vec![choir]);
+    rig.bounce_in_place(source, InPlaceOptions::default())
+        .unwrap();
+    done(&mut rig);
+    assert!(rig.project().clip(clip).unwrap().muted);
+    assert_same_sound(&before, &bounce(&mut rig));
+}
+
+#[test]
+fn two_bounces_of_one_sound_at_the_same_moment_leave_one() {
+    #[derive(Clone, Copy, Debug)]
+    enum What {
+        Region,
+        Track,
+        Stack,
+    }
+    use What::*;
+    for (first, later) in [
+        (Track, Track),
+        (Track, Region),
+        (Region, Track),
+        (Stack, Track),
+        (Region, Stack),
+    ] {
+        let mut anna = Rig::new("Anna");
+        let (voice, clip) = sing(&mut anna, 2);
+        let choir = anna
+            .create_track_stack(&[voice], moss_model::StackKind::Summing, "Choir")
+            .unwrap();
+        let mut ben = share(&mut anna);
+        agree(&mut anna, &mut ben);
+        until([&mut anna, &mut ben], "Ben has the voice", |[_, ben]| {
+            ben.region_sound(clip) == Some(RegionSound::UpToDate)
+        });
+        let before = bounce(&mut anna);
+        let print = |rig: &mut Rig, what| {
+            let source = match what {
+                Region => BounceSource::Regions(vec![clip]),
+                Track => BounceSource::Tracks(vec![voice]),
+                Stack => BounceSource::Tracks(vec![choir]),
+            };
+            rig.bounce_in_place(source, InPlaceOptions::default())
+                .unwrap();
+            done(rig);
+        };
+        // Ben is away, and Anna's print is on the server when he comes back.
+        anna.close();
+        ben.until("the server is gone", |ben| {
+            matches!(ben.sharing().status, SharingStatus::Offline(_))
+        });
+        print(&mut ben, later);
+        ben.close();
+        anna.open();
+        print(&mut anna, first);
+        anna.until("the server has it", |anna| anna.sharing().unsent == 0);
+        ben.open();
+        agree(&mut anna, &mut ben);
+        until([&mut anna, &mut ben], "only one is left", |[a, b]| {
+            have_the_same(a, b) && a.project().clips().filter(|c| !c.muted).count() == 1
+        });
+        assert!(
+            ben.notices().iter().any(|n| n.contains("two bounces")),
+            "{first:?} {later:?}"
+        );
+        assert_same_sound(&before, &bounce(&mut anna));
     }
 }
 

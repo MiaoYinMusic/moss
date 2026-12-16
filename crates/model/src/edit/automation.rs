@@ -5,6 +5,7 @@ use std::ops::Range;
 
 mod regions;
 use super::{finite, title};
+use crate::change::MixEdit;
 use crate::value::Birth;
 use crate::{
     Automated, ChangeId, ChangeKind, Curve, EditError, Editor, Field, MAX_TIME, PersonId, Point,
@@ -101,6 +102,13 @@ impl Editor {
     ) -> Result<Vec<PointId>, EditError> {
         let label = title("Add", points.len(), of.point());
         self.edit(ChangeKind::Edit, &label, |editor| {
+            // A pasted course is like one that was drawn.
+            let ticks = points.iter().map(|(tick, _)| *tick);
+            if let Some((first, last)) = ticks.clone().min().zip(ticks.max())
+                && first < last
+            {
+                editor.note_mix(MixEdit::Ride(of, first..last.saturating_add(1)));
+            }
             if let Some(lane) = editor.check_automated(of)? {
                 return points
                     .iter()
@@ -183,6 +191,7 @@ impl Editor {
                         }
                     }
                 } else {
+                    editor.note_mix(MixEdit::Ride(*of, 0..MAX_TIME));
                     editor.delete_from(*of, |_| true);
                 }
             }
@@ -335,9 +344,7 @@ impl Editor {
                 }
                 *value = of.limit(finite(*value)?);
             }
-            if !new.is_empty() {
-                editor.note_mix(crate::change::MixEdit::Ride(of, range.clone()));
-            }
+            editor.note_mix(MixEdit::Ride(of, range.clone()));
             if let Some(lane) = lane {
                 return lane.write(editor, pass, range, new, fixed, end);
             }
@@ -382,9 +389,12 @@ impl Editor {
                 for p in list.iter().filter(|p| p.tick == after) {
                     editor.put(p.id, Field::DELETED, true);
                 }
-                if let Some(next) = list.iter().find(|p| p.tick > after) {
-                    editor.put_point(of, next.tick - 1, last)?;
+                let next = list.iter().find(|p| p.tick > after).map(|p| p.tick);
+                if let Some(next) = next {
+                    editor.put_point(of, next - 1, last)?;
                 }
+                // The held value counts as written, too.
+                editor.note_mix(MixEdit::Ride(of, after..next.unwrap_or(MAX_TIME)));
             } else {
                 // Even one tick of interpolation can let several samples through
                 // before a silent range ends. Put both sides of a fader jump at

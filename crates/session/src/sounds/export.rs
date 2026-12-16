@@ -181,7 +181,12 @@ impl Piece {
         };
         p.descendants(*bus)
             .flat_map(|id| p.sends(id))
-            .find(|s| !s.bypassed && s.to != *bus && !p.ancestors(s.to).any(|a| a == *bus))
+            .filter(|s| !s.bypassed && s.to != *bus && !p.ancestors(s.to).any(|a| a == *bus))
+            // Nobody has opened a new send yet.
+            .find(|s| {
+                let level = moss_model::Automated::Level(s.id);
+                s.level_db > moss_model::MIN_VOLUME_DB || p.heard_curve(level).is_some()
+            })
             .and_then(|s| p.track(s.to))
             .map(|t| t.name.as_str())
     }
@@ -268,6 +273,13 @@ pub(super) struct Request {
     pub render: RenderOptions,
     pub format: Format,
     pub purpose: Purpose,
+}
+
+impl Request {
+    /// Whether this is the mix in front of the stems, which only tells how long they are.
+    pub fn is_reference(&self, piece: &Piece) -> bool {
+        matches!(self.purpose, Purpose::Export) && piece.tracks.is_empty()
+    }
 }
 
 impl Session {
@@ -463,12 +475,13 @@ impl Session {
             }
         }
         if matches!(source, BounceSource::Tracks(_))
+            && pieces.len() > 1
             && options.render.include_tail
             && options.render.include_volume_pan
             && !options.render.bypass_effects
         {
-            // The decay threshold applies to the sum. Measure it once from
-            // the same snapshot, without publishing an extra file.
+            // The decay threshold applies to the sum. Measure it once from the same
+            // snapshot, without publishing an extra file, see [`Request::is_reference`].
             let mut reference = Piece::mix(pieces[0].range);
             reference.name = "Mix".into();
             pieces.insert(0, reference);
