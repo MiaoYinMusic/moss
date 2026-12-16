@@ -466,7 +466,7 @@ impl Act for Change {
             && self.length.is_none()
         {
             return Err(Problem::new(
-                "give a pitch, start, length or velocity to change",
+                "give a pitch, start, by, length or velocity to change",
             ));
         }
         let pitch = self.pitch.map(|p| p.read()).transpose()?;
@@ -568,7 +568,8 @@ impl Act for Split {
     }
 }
 
-/// Join selected notes of each pitch through their last end, keeping the first velocity.
+/// Join notes of the same pitch into one, from the first start to the last end, keeping the first velocity.
+/// Use choose for a part. Without it each pitch of a region becomes a single note.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Join {
@@ -588,7 +589,7 @@ impl Act for Join {
     }
 }
 
-/// Shorten overlapping notes to the next selected start of the same pitch.
+/// Remove overlaps by shortening each note to the next start of the same pitch.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Overlaps {

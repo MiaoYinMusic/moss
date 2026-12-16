@@ -549,10 +549,8 @@ impl AudioEditor {
             .or_else(|| self.hit_at(region, p))
             .unwrap_or_else(|| map.frame_at(region.heard_at(self.tick(p.x))).round() as i64);
         let pin = there.is_none() && p.y > self.waves().center().y;
-        let hits = pin
-            .then(|| region.hits(map, region.whole()))
-            .into_iter()
-            .flatten();
+        let hits = pin.then(|| map.hit_frames(region.edges, region.hits(map, region.whole())));
+        let hits = hits.into_iter().flatten();
         let (points, [before, after]) = map.hold_marker(region.edges, frame, hits);
         Some(Held {
             clip,

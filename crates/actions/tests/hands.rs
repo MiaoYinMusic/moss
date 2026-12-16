@@ -35,16 +35,20 @@ fn keys() -> (Desk, Rig) {
     ])).unwrap();
     (d, r)
 }
-fn audio() -> (Desk, Rig) {
-    let mut r = Rig::new("Anna");
+fn click_file(r: &Rig, name: &str, hits: &[usize]) -> std::path::PathBuf {
     let mut samples = vec![0.0f32; 192000];
-    for at in [360, 30500, 61500, 98600] {
+    for at in hits {
         for i in 0..1200 {
             samples[at + i] = (i as f32 * 0.3).sin() * (-(i as f32) / 200.).exp() * 0.8;
         }
     }
-    let path = r.folder().join("Hits.wav");
+    let path = r.folder().join(name);
     moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32).unwrap();
+    path
+}
+fn audio() -> (Desk, Rig) {
+    let mut r = Rig::new("Anna");
+    let path = click_file(&r, "Hits.wav", &[360, 30500, 61500, 98600]);
     r.import_audio(&path, None, 0).unwrap();
     r.until("analysis", |s| {
         s.project().clips().any(|c| {
@@ -53,6 +57,32 @@ fn audio() -> (Desk, Rig) {
         })
     });
     let mut d = Desk::new("Agent");
+    d.look(&r, &Pointing::default());
+    (d, r)
+}
+/// Parallel recordings of one pass, as one import of several files.
+fn microphones(hits: &[&[usize]]) -> (Desk, Rig) {
+    let (mut d, mut r) = (Desk::new("Agent"), Rig::new("Anna"));
+    let paths: Vec<_> = (hits.iter().enumerate())
+        .map(|(i, hits)| click_file(&r, &format!("Mic {i}.wav"), hits))
+        .collect();
+    let request = serde_json::from_value(json!({
+        "label":"Import","actions":[{"do":"import_audio","paths":paths,"at":"1"}]
+    }))
+    .unwrap();
+    let Outcome::Done(started) = d.perform(&mut r, &Pointing::default(), &request).unwrap() else {
+        panic!("an import starts at once")
+    };
+    let job = started["job"].as_u64().unwrap();
+    support::until([&mut r], "import", |[r]| {
+        d.job(r, job).unwrap()["finished"] == true
+    });
+    r.until("analysis", |s| {
+        s.project().clips().all(|c| {
+            let file = s.project().recording(c.source).unwrap().file;
+            s.analysis(file).is_some()
+        })
+    });
     d.look(&r, &Pointing::default());
     (d, r)
 }
@@ -508,5 +538,152 @@ fn split_positions_in_different_aliases_reach_the_shared_note_once() {
             .unwrap()
             .len(),
         3
+    );
+}
+
+#[test]
+fn packed_regions_are_listed_by_take_number() {
+    let (mut d, mut r) = audio();
+    // The copy was made later and lies earlier.
+    let a = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"move_regions","regions":"r1","to":"3"},
+            {"do":"set_region","regions":"r1","name":"First"},
+            {"do":"copy_regions","regions":"r1","to":"2"},
+            {"do":"pack_takes","regions":["r2","r1"],"as":"folder"},
+            {"do":"comp","region":"folder","new":true,"parts":[["3","4",1]]}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(a[3]["packed"], json!(["r1", "r2"]));
+    let q = json!({"kind":"takes","region":a[3]["region"]});
+    let takes = d.read(&r, &Pointing::default(), q).unwrap()["items"].clone();
+    assert_eq!(takes[0]["name"], "First");
+    assert_eq!(takes[0]["from"], "3");
+}
+
+#[test]
+fn a_late_microphone_moves_the_hit_of_its_whole_group() {
+    let late = [360, 30600, 61600, 98700];
+    let (mut d, mut r) = microphones(&[&[360, 30500, 61500, 98600], &late]);
+    perform(&mut d,&mut r,json!([
+        {"do":"add_group","name":"Kit","tracks":["t1","t2"],"settings":{"quantize_locked":true}},
+        {"do":"quantize","regions":"r1","grid":"1/8"},
+        {"do":"set_strip","tracks":["t1","t2"],"flex":"polyphonic"}
+    ]))
+    .unwrap();
+    let flex = |d: &mut Desk, r: &Rig, id: &str| {
+        let q = json!({"kind":"flex","region":id});
+        d.read(r, &Pointing::default(), q).unwrap()
+    };
+    let before = r.project().clone();
+    let first = flex(&mut d, &r, "r1")["hits"].clone();
+    assert_eq!(first, flex(&mut d, &r, "r2")["hits"]);
+    let request = serde_json::from_value(json!({
+        "label":"Earlier","actions":[{"do":"flex_marker","region":"r2","hit":2,"by":"-58 ticks"}]
+    }))
+    .unwrap();
+    let Outcome::Done(done) = d.perform(&mut r, &Pointing::default(), &request).unwrap() else {
+        panic!("the analysis is there")
+    };
+    assert_eq!(done["done"][0]["from"], "1.2.3");
+    assert_eq!(done["done"][0]["at"], "1.2.2.183");
+    assert_eq!(done["done"][0]["moved_with"], json!(["r1"]));
+    let moved = flex(&mut d, &r, "r1");
+    assert_eq!(moved["items"], flex(&mut d, &r, "r2")["items"]);
+    assert_eq!(moved["hits"][1]["at"], "1.2.2.183");
+    assert_eq!(moved["hits"][2], first[2]);
+    // Who moves one hit by hand has chosen how the tracks sound.
+    let modes = r.project().tracks_in_order().into_iter().map(|t| t.flex);
+    assert!(modes.eq([Some(moss_model::FlexMode::Polyphonic); 2]));
+    d.undo(&mut r, done["step"].as_u64().unwrap()).unwrap();
+    assert_eq!(r.project(), &before);
+}
+
+#[test]
+fn a_signature_moves_to_the_bar_that_it_then_starts() {
+    for to in ["3", "8", "9"] {
+        let (mut d, mut r) = keys();
+        let a = perform(
+            &mut d,
+            &mut r,
+            json!([
+                {"do":"set_signature","at":"5","signature":"3/4"},
+                {"do":"edit_change","kind":"signature","at":"5","to":to}
+            ]),
+        )
+        .unwrap();
+        assert_eq!(a[1]["to"], to);
+        let read = d
+            .read(&r, &Pointing::default(), json!({"kind":"signatures"}))
+            .unwrap();
+        assert_eq!(read["items"], json!([["1", "4/4"], [to, "3/4"]]));
+    }
+}
+
+#[test]
+fn a_stack_is_no_destination_for_a_move() {
+    let (mut d, mut r) = keys();
+    perform(
+        &mut d,
+        &mut r,
+        json!([{"do":"create_track_stack","tracks":["Keys"],"kind":"folder","name":"Stack"}]),
+    )
+    .unwrap();
+    refused(
+        &mut d,
+        &mut r,
+        json!({"do":"move_regions","regions":"r1","track":"Stack","to":"3"}),
+        &["inside"],
+    );
+    let a = perform(
+        &mut d,
+        &mut r,
+        json!([{"do":"copy_regions","regions":"r1","track":"Stack","to":"3"}]),
+    )
+    .unwrap();
+    assert_eq!(a[0]["tracks"], json!(["t1"]));
+}
+
+#[test]
+fn trimming_spares_the_notes_of_others_and_ignores_their_loops() {
+    let mut ben = Rig::new("Ben");
+    ben.add_instrument("Organ");
+    perform(
+        &mut Desk::new("Agent"),
+        &mut ben,
+        json!([
+            {"do":"add_region","track":"Organ","at":"1","length":"1 bar","notes":[["1","1 beat",60,80]]},
+            {"do":"set_region","regions":"r1","loop_until":"next"}
+        ]),
+    )
+    .unwrap();
+    let changes = ben.edit(|e| Ok(e.take_outgoing())).unwrap();
+    let mut anna = Rig::new("Anna");
+    anna.edit(|e| e.receive((1..).zip(changes))).unwrap();
+    let mut d = Desk::new("Agent");
+    d.look(&anna, &Pointing::default());
+    let a = perform(
+        &mut d,
+        &mut anna,
+        json!([
+            {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Mine"},
+            {"do":"add_region","track":"Mine","at":"5","length":"1 bar"},
+            {"do":"move_regions","regions":"r2","track":"Organ","overlap":"trim"},
+            {"do":"move_regions","regions":"r2","to":"9","overlap":"trim"}
+        ]),
+    )
+    .unwrap();
+    // Only its loop follows the next region.
+    for i in [2, 3] {
+        assert_eq!(a[i]["trimmed"], json!([]));
+    }
+    refused(
+        &mut d,
+        &mut anna,
+        json!({"do":"move_regions","regions":"r2","to":"1.3","overlap":"trim"}),
+        &["r1", "owner", "layer"],
     );
 }

@@ -196,18 +196,28 @@ impl Editor {
         })
     }
 
+    /// The other microphones of a Quantize Locked group get the same markers. Who
+    /// moves one by hand has chosen how the track sounds, so unlike quantizing this
+    /// only switches Flex on where it is off.
     fn put_manual_markers(
         &mut self,
         part: &Flexing,
         points: &[FlexPoint],
     ) -> Result<(), EditError> {
-        let id = part.clip.id;
-        let mut others = self.quantize_partners(id)?;
-        if others.is_empty() || self.gesture.as_ref().is_some_and(|scope| !scope.active) {
-            return self.put_flex(part, points);
+        let others = match &self.gesture {
+            Some(scope) if !scope.active => Vec::new(),
+            _ => self.quantize_partners(part.clip.id)?,
+        };
+        let mode = self.find_track(part.clip.track)?.flex;
+        self.put_flex(part, points)?;
+        for id in others {
+            let other = self.flexing(id)?;
+            self.put_flex(&other, points)?;
+            if let Some(mode) = mode {
+                self.enable_timing(other.clip.track, mode)?;
+            }
         }
-        others.insert(0, id);
-        self.put_flex_together(&others, points)
+        Ok(())
     }
 
     /// Lets regions sound as they were recorded.
@@ -719,11 +729,18 @@ mod tests {
     #[test]
     fn manual_markers_follow_the_locked_pair() {
         let (mut e, [a, b, c]) = kit();
+        let track = |e: &Editor, c| e.project().clip(c).unwrap().track;
+        let (first, second) = (track(&e, a), track(&e, b));
+        e.set_track_flex(first, Some(FlexMode::Polyphonic)).unwrap();
         e.flex(a, &[FlexPoint::new(24000, 30000)], "Move").unwrap();
         assert_eq!(map(&e, a), map(&e, b));
         assert!(map(&e, c).is_empty());
         e.delete_flex_markers(a, &[24000]).unwrap();
         assert_eq!(map(&e, a), map(&e, b));
+        for track in [first, second] {
+            let flex = e.project().track(track).unwrap().flex;
+            assert_eq!(flex, Some(FlexMode::Polyphonic));
+        }
     }
 
     #[test]

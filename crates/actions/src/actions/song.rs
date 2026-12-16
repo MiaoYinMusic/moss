@@ -166,7 +166,7 @@ enum Lane {
 }
 
 /// Move or delete one tempo or time signature change. Give to or delete:true.
-/// Positions use the meter before the edit.
+/// For a signature, to is the bar number that it has after the move.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct EditChange {
@@ -179,7 +179,13 @@ struct EditChange {
 impl Act for EditChange {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let from = self.at.read(s.bars())?;
-        let to = self.to.map(|p| p.read(s.bars())).transpose()?;
+        // As in the window, a signature moves over the bar lines that are there
+        // without it.
+        let mut bars = s.bars().clone();
+        if from > 0 && matches!(self.kind, Lane::Signature) {
+            bars.set(from, None);
+        }
+        let to = self.to.map(|p| p.read(&bars)).transpose()?;
         let kind = match self.kind {
             Lane::Tempo => "tempo",
             Lane::Signature => "signature",

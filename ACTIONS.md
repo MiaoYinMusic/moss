@@ -81,7 +81,7 @@ struct Quantize {
 | `pitches` | 开了 Flex Pitch 的录音片段 `region`。分析没完会提示稍等。列出音名、偏差音分、位置、长度、电平和逐音调整，移调前的值 |
 | `region`、`details`、`takes`、`flex` | `region`，如 `"r1"` |
 
-`read flex` 的 `items` 列出标记和源文件帧号。分析完成后，`hits` 列出第一遍的起音，从 1 编号。两列共用 `skip`，各页最多 100 项，余数分别看 `more` 和 `more_hits`。
+`read flex` 的 `items` 列出标记和源文件帧号。分析完成后，`hits` 列出第一遍的起音，从 1 编号。和量化一样，标记连同它前后 20 毫秒内的起音算一个。两列共用 `skip`，各页最多 100 项，余数分别看 `more` 和 `more_hits`。
 
 `look` 和 `read project` 的 `bpm` 是开头的速度。有多处速度时，另给播放头处的 `bpm_at_playhead`。拍号写成 `[小节, 拍号]`。变拍截短了前一小节时另写实际长度，如 `["3","3/4",{"previous_bar_length":"2 beats"}]`。`read signatures` 也这样写。
 
@@ -162,19 +162,19 @@ struct Quantize {
 
 | 操作 | 用法 |
 | --- | --- |
-| `pack_takes` | 把同轨的录音 `regions` 装进同一个录音文件夹。给 `track` 可先把多轨录音移到这条轨道。返回 `region`、原片段号 `packed` 和遍数 `takes`。可用 `as` |
+| `pack_takes` | 把同轨的录音 `regions` 装进同一个录音文件夹。给 `track` 可先把多轨录音移到这条轨道。遍的序号按片段新建或导入的先后排。返回 `region`、按这个序号排列的原片段号 `packed` 和遍数 `takes`。可用 `as` |
 | `unpack_takes` | 拆开 `regions`。当前播放的内容留在原轨，其余遍静音。给 `new_tracks:true` 把其余遍各放一轨。`regions` 和 `tracks` 一一对应 |
 | `edit_take` | 给 `region` 和 `read takes` 里的 `take` 或 `comp` 序号。用 `name` 改名，空串恢复原名。`delete:true` 删除后要重读序号。共用的文件夹一起改。只有录音的人能删那一遍 |
-| `flex_marker` | 给录音 `region` 和 `read flex` 里的起音号 `hit` 或源文件帧号 `frame`。用 `to` 移到歌曲位置，省略就固定在原处。`delete:true` 删除标记。`held` 列出固定的相邻起音，`moved_with` 列出锁定量化的其他片段 |
+| `flex_marker` | 给录音 `region` 和 `read flex` 里的起音号 `hit` 或源文件帧号 `frame`。用 `to` 移到歌曲位置，或用带正负号的长度 `by` 挪动，都省略就固定在原处。`delete:true` 删除标记。`held` 列出固定的相邻起音，`moved_with` 列出锁定量化的其他片段，它们用同样的标记。已打开的 Flex 模式不变 |
 | `split_notes` | 选 `regions` 和可选的 `choose`。给歌曲位置列表 `at`，或用 `parts` 把每个音等分成 2 到 500 份。共用音符的片段合并切点，同一处只切一次。`added` 是新增音符数 |
 | `join_notes` | 每个片段中，选中的同音高音符合成一个，保留第一个的力度，延到最晚的结尾。`removed` 是减少的音符数 |
 | `remove_overlaps` | 选中的同音高音符有重叠时，把前一个缩短到下一个的起点。同时起音的不动 |
 | `change_notes` | 用带正负号的长度 `by` 一起移动选中的音符，保留间距。不能同时给 `start` |
 | `stretch_midi` | 把 `regions` 里的音符和控制器一起伸缩。给目标长度 `length` 或新旧长度之比 `ratio`。`left:true` 固定右端。`changes` 逐个给出新范围和是否分开了共享内容 |
-| `edit_change` | `kind` 给 `tempo` 或 `signature`，`at` 指定已有变化。给 `to` 移动，或用 `delete:true` 删除。位置按改前的拍号读，按改后的拍号返回。开头只能改值 |
+| `edit_change` | `kind` 给 `tempo` 或 `signature`，`at` 指定已有变化。给 `to` 移动，或用 `delete:true` 删除。拍号的 `to` 按移好以后的小节数，和窗口里拖动一样。开头只能改值 |
 | `set_tempo` | 在渐变里插入速度点时，省略 `bend` 就接着渐变。结果给出位置、速度和弯曲程度 |
-| `move_regions` | `track` 指最上面一行的目标轨，保留行距。默认 `overlap:"layer"` 叠放。`trim` 裁掉下面被盖住的部分，`crossfade` 还给相接的录音加交叉渐变。返回 `tracks`、`at`，裁剪时另列 `trimmed`、`deleted`、`split_off` |
-| `copy_regions` | `track` 和 `overlap` 同移动。要盖住已有片段，给 `to` 指定落点 |
+| `move_regions` | `track` 指最上面一行的目标轨，保留行距。默认 `overlap:"layer"` 叠放。`trim` 裁掉下面被盖住的部分，`crossfade` 还给相接的录音加交叉渐变。别人锁住音符的片段不裁，会报错。返回 `tracks`、`at`，裁剪时另列 `trimmed`、`deleted`、`split_off`。只因后面的片段变了而多循环或少循环的不算 |
+| `copy_regions` | `track` 和 `overlap` 同移动，另外可给这些片段所在的轨道文件夹，复制回原来各轨。要盖住已有片段，给 `to` 指定落点 |
 
 `remove_sections` 按编号去重，同一段只删一次。`write_tempo` 的渐变从起点起每隔一个十六分音符变一次速度。长度不超过一个十六分音符时，直接在终点变速。
 

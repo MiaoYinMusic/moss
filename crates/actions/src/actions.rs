@@ -232,13 +232,18 @@ fn related(action: &str) -> &'static str {
         "swing" => "shuffle jazz",
         "apply_groove" => "borrow pocket feel rhythm",
         "add_notes" => "chord pattern snare hat drum beat",
-        "change_notes" => "velocity softer longer shorter move nudge shift",
+        "change_notes" => {
+            "velocity softer longer shorter move nudge shift earlier later early late"
+        }
         "edit_take" => "delete rename comp",
         "comp" => "clone new take folder",
-        "edit_change" => "move delete tempo signature meter",
-        "split_notes" => "scissors divide equal",
+        "edit_change" => "move delete remove tempo signature meter",
+        "split_notes" => "cut scissors divide equal",
         "join_notes" => "glue merge",
-        "flex_marker" => "place move delete recording hit transient",
+        "flex_marker" => {
+            "place move delete hit recording transient warp earlier later early late nudge"
+        }
+        "remove_overlaps" => "overlapping note shorten",
         "stretch_midi" => "length ratio region controllers",
         "legato" => "connect gap sustain",
         "transpose" => "octave higher lower key",

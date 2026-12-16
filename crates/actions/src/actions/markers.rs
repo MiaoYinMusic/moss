@@ -4,9 +4,9 @@ use crate::{
     Problem,
     names::Thing,
     stage::{Regions, Stage},
-    words::{Position, position},
+    words::{Length, Position, position},
 };
-use moss_model::{Clip, Project, flex_room};
+use moss_model::{Clip, FlexMode, Project, flex_room};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,25 +17,27 @@ pub(super) const ACTIONS: &[Action] = &[action::<Marker>(
     r#"{"region":"r3","hit":2,"to":"1.1.3"}"#,
 )];
 
+/// As for quantizing: a marker and the attacks that it holds are one hit, also if
+/// another microphone of a Quantize Locked group has heard it a little earlier.
 pub(crate) fn hits(p: &Project, c: &Clip, frames: impl Iterator<Item = i64>) -> Vec<i64> {
-    let Some((a, b)) = p.flex_edges(c) else {
-        return vec![];
-    };
-    frames
-        .filter(|&f| (a.frame..b.frame).contains(&f))
-        .collect()
+    let edges = p.flex_edges(c);
+    edges.map_or(vec![], |edges| p.flex(c.source).hit_frames(edges, frames))
 }
 
-/// Place or move a Flex marker while holding neighbouring hits still, or delete one.
-/// Choose hit or source frame from read flex. Only the first pass is editable.
+/// Move one hit of a recording, such as a late snare, while the hits next to it stay.
+/// This places or moves its Flex marker. Choose hit or source frame from read flex.
+/// Only the first pass is editable.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Marker {
     region: String,
     hit: Option<usize>,
     frame: Option<i64>,
-    /// Song position. Omit to pin the current position.
+    /// Song position. Omit to and by to pin the hit where it is.
     to: Option<Position>,
+    /// Move it by a signed length instead, such as "-60 ticks".
+    by: Option<Length>,
+    /// Delete its marker.
     #[serde(default)]
     delete: bool,
 }
@@ -82,21 +84,28 @@ impl Marker {
             Problem::new("Read flex and choose one hit or frame strictly inside this region.")
         })?;
         let hit = frames.iter().position(|&f| f == frame).map(|i| i + 1);
-        let at = |heard| position(c.tick_of_frame(recording, heard).round() as i64, p.bars());
-        let from = at(map.heard_at(frame as f64));
+        let tick = |heard| c.tick_of_frame(recording, heard).round() as i64;
+        let at = |heard| position(tick(heard), p.bars());
+        let now = tick(map.heard_at(frame as f64));
+        let from = position(now, p.bars());
+        let to = match (&self.to, &self.by) {
+            (Some(to), None) => Some(to.read(p.bars())?),
+            (None, Some(by)) => Some(now + super::regions::distance(by, now, p.bars())?),
+            (None, None) => None,
+            _ => return Err(Problem::new("Choose to or by.")),
+        };
         let mut held = vec![];
         if self.delete {
-            if self.to.is_some() || !map.points().iter().any(|m| m.frame == frame) {
+            if to.is_some() || !map.points().iter().any(|m| m.frame == frame) {
                 return Err(Problem::new(
-                    "Read flex and delete an existing marker by frame without giving to.",
+                    "Delete only markers that read flex lists in items, without to or by.",
                 ));
             }
             s.editor.delete_flex_markers(c.id, &[frame])?;
         } else {
             let (mut points, [before, after]) =
                 map.hold_marker(edges, frame, frames.iter().copied());
-            if let Some(to) = self.to {
-                let target = to.read(p.bars())?;
+            if let Some(target) = to {
                 let heard = c.frame_of_tick(recording, target as f64).round() as i64;
                 if !flex_room(frame, before, after)
                     .is_some_and(|(lo, hi)| (lo..=hi).contains(&heard))
@@ -118,14 +127,15 @@ impl Marker {
                     held.push(i + 1);
                 }
             }
-            if let Some(mode) = timing.mode
-                && p.track(c.track).is_some_and(|t| t.flex.is_none())
-            {
-                s.editor.set_track_flex(c.track, Some(mode))?;
+            // Several microphones only stay in phase if they are sliced.
+            let mode = match others.is_empty() {
+                true => timing.mode,
+                false => Some(FlexMode::Slicing),
+            };
+            if p.track(c.track).is_some_and(|t| t.flex.is_none()) {
+                s.editor.set_track_flex(c.track, mode)?;
             }
-            s.editor
-                .flex(c.id, &points, "Set Flex Marker")
-                .map_err(|e| Problem::new(format!("{e}. Move closer to the original hit.")))?;
+            s.editor.flex(c.id, &points, "Set Flex Marker")?;
         }
         let p = s.project();
         let updated = p

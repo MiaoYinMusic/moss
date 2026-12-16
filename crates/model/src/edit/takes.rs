@@ -788,12 +788,22 @@ impl Editor {
         Ok(())
     }
 
+    /// Puts regions in the order that their takes will have: the one in which they
+    /// were made. The passes of an old recording were made as they were played.
+    pub fn sort_as_takes(&self, clips: &mut [ClipId]) {
+        clips.sort_by_key(|id| {
+            let record = self.document.record(id.0);
+            (record.map(crate::table::Record::created), *id)
+        });
+    }
+
     /// Makes one take folder of several regions on a track. It plays what was heard
     /// of them.
     pub fn pack_takes(&mut self, clips: &[ClipId]) -> Result<ClipId, EditError> {
         self.edit(ChangeKind::Edit, "Pack Take Folder", |editor| {
             let clips: BTreeSet<_> = clips.iter().copied().collect();
-            let clips: Vec<_> = clips.into_iter().collect();
+            let mut clips: Vec<_> = clips.into_iter().collect();
+            editor.sort_as_takes(&mut clips);
             let mut clips = editor.find_clips(&clips)?;
             let mut recordings = Vec::new();
             for clip in &clips {
@@ -824,16 +834,8 @@ impl Editor {
             editor.put(folder, Field::BIRTH, birth);
             editor.put_tempo(folder, &base_tempo);
 
-            // The passes of an old recording were made in the order in which they
-            // were played.
-            let mut order: Vec<_> = (0..clips.len()).collect();
-            order.sort_by_key(|i| {
-                let record = editor.document.record(clips[*i].id.0);
-                (record.map(crate::table::Record::created), clips[*i].id)
-            });
             let mut strokes = BTreeMap::new();
-            for i in order {
-                let (clip, recording) = (&clips[i], &recordings[i]);
+            for (clip, recording) in clips.iter().zip(&recordings) {
                 let start = base.source_at(base.start, clip.start as f64);
                 let tempo = if base.follow_tempo {
                     recording.tempo.recording(

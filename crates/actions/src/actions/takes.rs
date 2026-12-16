@@ -26,6 +26,7 @@ pub(super) const ACTIONS: &[Action] = &[
 ];
 
 /// Pack recordings on one track into a take folder. Give track to gather parallel recordings there first.
+/// Take 1 is the region made or imported first. The answer lists packed by take number.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Pack {
@@ -73,6 +74,7 @@ impl Act for Pack {
             }
             ids.push(c.id);
         }
+        s.editor.sort_as_takes(&mut ids);
         let names = s.region_names(&ids);
         if ids.len() < 2 {
             if !chosen.is_named {
@@ -100,12 +102,7 @@ impl Act for Pack {
                 }
                 e.pack_takes(&ids)
             })
-            .map_err(|e| {
-                Problem::new(format!(
-                    "{}: {e}. Choose compatible recordings on one audio track.",
-                    names.join(", ")
-                ))
-            })?;
+            .map_err(|e| Problem::new(format!("{}: {e}", names.join(", "))))?;
         let region = s.made(Thing::Region(folder), self.r#as.as_deref())?;
         Ok(json!({"region":region,"packed":names,"takes":ids.len()}))
     }

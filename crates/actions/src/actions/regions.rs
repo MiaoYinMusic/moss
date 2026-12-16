@@ -1,4 +1,6 @@
 //! Edits in the tracks area.
+use std::collections::{BTreeMap, BTreeSet};
+
 use super::{Act, Action, action};
 use crate::{
     Problem,
@@ -142,6 +144,16 @@ impl Move {
                 ));
             }
         };
+        // Copies can go back to the tracks of a stack, as when pasting.
+        if let Some(t) = &t
+            && !copying
+            && !matches!(t.kind, TrackKind::Audio | TrackKind::Instrument)
+        {
+            let id = s.name_of(Thing::Track(t.id));
+            return Err(Problem::new(format!(
+                "{id} holds no regions. Choose an audio or instrument track, such as one inside it."
+            )));
+        }
         let destinations = if let Some(target) = t {
             let tracks = s.project().tracks_in_order();
             let rows = chosen
@@ -173,7 +185,7 @@ impl Move {
                 s.leave_out(
                     &chosen,
                     c,
-                    "Choose a top track with enough matching rows below it.".into(),
+                    "Choose a track of the same kind, with enough of them below it for the other rows.".into(),
                 )?;
                 continue;
             };
@@ -315,17 +327,17 @@ fn drop_regions(
 ) -> Result<Value, Problem> {
     let mut result = json!({});
     let old = (mode != Overlap::Layer).then(|| s.project().clone());
-    let mut locked = std::collections::BTreeMap::new();
-    if let Some(old) = &old {
-        for c in old
-            .clips()
-            .filter(|c| c.kind == TrackKind::Instrument && !ids.contains(&c.id))
-        {
-            if let Some(owner) = s.editor.notes_locked_by(c.source) {
-                locked.insert(c.id, owner);
-            }
-        }
-    }
+    let dropped: BTreeSet<_> = ids.iter().collect();
+    let tracks: BTreeSet<_> = targets.iter().map(|t| t.track).collect();
+    let under = |c: &&Clip| tracks.contains(&c.track) && !dropped.contains(&c.id);
+    // Asked before the cut, because who owns a deleted region is not known.
+    let locked: BTreeMap<_, _> = old
+        .iter()
+        .flat_map(|old| old.clips())
+        .filter(under)
+        .filter(|c| c.kind == TrackKind::Instrument)
+        .filter_map(|c| Some((c.id, s.editor.notes_locked_by(c.source)?)))
+        .collect();
     if !targets.is_empty() {
         s.editor
             .drag_regions(targets, false, false, mode.mode())
@@ -339,9 +351,14 @@ fn drop_regions(
     if let Some(old) = old {
         let mut trimmed = vec![];
         let mut deleted = vec![];
-        for c in old.clips().filter(|c| !ids.contains(&c.id)) {
-            let new = s.project().clip(c.id);
-            if new == Some(c) {
+        for c in old.clips().filter(under) {
+            let new = s.project().clip(c.id).cloned();
+            // A loop to the next region follows its neighbours without a cut.
+            let is_whole = new.clone().is_some_and(|mut new| {
+                new.repeats_until = c.repeats_until;
+                new == *c
+            });
+            if is_whole {
                 continue;
             }
             if let Some(&owner) = locked.get(&c.id) {
@@ -561,7 +578,7 @@ struct Join {
 impl Act for Join {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let chosen = s.regions(&self.regions)?;
-        let mut groups = std::collections::BTreeMap::new();
+        let mut groups = BTreeMap::new();
         for c in &chosen.clips {
             groups.entry(c.track).or_insert_with(Vec::new).push(c);
         }
