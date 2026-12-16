@@ -1197,7 +1197,7 @@ impl AudioSpan {
 
 impl ControlKind {
     /// A pedal that is pressed at least this far is down.
-    pub const PEDAL_DOWN: f32 = 64.0 / 127.0;
+    pub const PEDAL_DOWN: f32 = 0.5;
 
     /// Whether it would go on sounding after its region if nobody let go. Moss lets
     /// go of it there, so each region begins with it at rest.

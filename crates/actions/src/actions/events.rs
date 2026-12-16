@@ -13,6 +13,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 const GROUP: &str = "Notes";
+pub(super) const VELOCITY: (u8, u8) = (1, 127);
+const DELTA: (i16, i16) = (-126, 126);
+const SCALE: (f64, f64) = (0., 12700.);
 pub(super) const ACTIONS: &[Action] = &[
     action::<Change>(
         "change_notes",
@@ -87,12 +90,16 @@ impl Linked {
             .collect();
         let mut grew = serde_json::Map::new();
         let mut linked = Vec::new();
+        let mut affected = Vec::new();
         for (id, end, chosen) in self.regions {
             let Some(c) = s.project().clip(id) else {
                 continue;
             };
-            if !chosen && changed.contains(&c.source) {
-                linked.push(id);
+            if changed.contains(&c.source) {
+                affected.push(id);
+                if !chosen {
+                    linked.push(id);
+                }
             }
             if c.end() > end {
                 let at = crate::words::position(c.end(), s.bars());
@@ -101,6 +108,9 @@ impl Linked {
         }
         if !grew.is_empty() {
             answer["grew"] = Value::Object(grew);
+        }
+        if !affected.is_empty() {
+            answer["changed_regions"] = json!(s.region_names(&affected));
         }
         if !linked.is_empty() {
             answer["linked_regions"] = json!(s.region_names(&linked));
@@ -118,8 +128,10 @@ pub(super) struct Choose {
     /// Inclusive low and high pitches.
     pitch: Option<[Pitch; 2]>,
     /// Inclusive, from 1 through 127.
+    #[schemars(inner(range(min = VELOCITY.0, max = VELOCITY.1)))]
     velocity: Option<[u8; 2]>,
     /// Visible notes counted from 1 in read order. Name one region.
+    #[schemars(length(min = 1), inner(range(min = 1)))]
     numbers: Option<BTreeSet<usize>>,
 }
 impl Choose {
@@ -146,7 +158,7 @@ impl Choose {
                 "choose.pitch [{lo},{hi}] must start with the lower pitch. Try [{hi},{lo}]."
             )));
         }
-        if min > max || min == 0 || max > 127 {
+        if min > max || min < VELOCITY.0 || max > VELOCITY.1 {
             return Err(Problem::new(format!(
                 "choose.velocity [{min},{max}] must go from low to high within 1 to 127."
             )));
@@ -241,18 +253,26 @@ fn conflict(
     None
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Edges {
+    Independent,
+    Speed,
+    Legato,
+}
+
 fn edit(
     s: &mut Stage,
     regions: &Regions,
     choose: Option<Choose>,
     change_label: Option<&str>,
-    depends_on_edges: bool,
+    edges: Edges,
     change: impl Fn(&Clip, &mut [Note]) -> Result<(), Problem>,
 ) -> Result<Value, Problem> {
-    let chosen = s.regions(regions)?;
+    let mut chosen = s.regions(regions)?;
+    chosen.clips.sort_by_key(Clip::midi_origin);
     let unfiltered = choose.is_none();
     let q = choose.unwrap_or_default();
-    let linked = Linked::new(s, chosen.clips.iter().map(|c| c.id));
+    let mut matched = Vec::new();
     let mut seen = BTreeSet::new();
     let mut count = 0;
     let mut without_match = Vec::new();
@@ -272,19 +292,25 @@ fn edit(
             without_match.push(c.id);
             continue;
         }
-        let before = picked.len();
-        picked.retain(|n| !seen.contains(&n.id));
-        shared += before - picked.len();
-        if picked.is_empty() {
+        matched.push(c.id);
+        if picked.iter().all(|n| seen.contains(&n.id)) {
+            shared += picked.len();
             continue;
         }
-        let original = depends_on_edges.then(|| picked.clone());
+        let original = (edges != Edges::Independent).then(|| picked.clone());
         if let Err(e) = change(c, &mut picked) {
             s.leave_out(&chosen, c, e.text)?;
             continue;
         }
         if let Some(original) = original
-            && let Some(id) = conflict(s, c, &original, &picked, unfiltered, &change)
+            && let Some(id) = conflict(
+                s,
+                c,
+                &original,
+                &picked,
+                unfiltered && edges == Edges::Legato,
+                &change,
+            )
         {
             let other = s.name_of(Thing::Region(id));
             let why = format!(
@@ -304,7 +330,10 @@ fn edit(
             )?;
             continue;
         }
-        seen.extend(picked.iter().map(|n| n.id));
+        // Already edited notes still mark the next chord for legato.
+        let before = picked.len();
+        picked.retain(|n| seen.insert(n.id));
+        shared += before - picked.len();
         count += picked.len();
         edits.push((c.source, picked));
     }
@@ -313,6 +342,7 @@ fn edit(
     }
     // Match aliases against the same notes, even for deletion or a change
     // to the very value the filter tests.
+    let linked = Linked::new(s, matched);
     for (source, picked) in edits {
         if let Some(label) = change_label {
             s.editor.change_notes(source, &picked, label)?;
@@ -338,9 +368,12 @@ struct Change {
     pitch: Option<Pitch>,
     start: Option<Position>,
     length: Option<Length>,
+    #[schemars(range(min = VELOCITY.0, max = VELOCITY.1))]
     velocity: Option<u8>,
     /// Add an integer from -126 to 126, limited per note to 1–127.
+    #[schemars(range(min = DELTA.0, max = DELTA.1))]
     add_velocity: Option<i16>,
+    #[schemars(range(min = SCALE.0, max = SCALE.1))]
     scale_velocity: Option<f64>,
 }
 impl Act for Change {
@@ -368,20 +401,20 @@ impl Act for Change {
         let pitch = self.pitch.map(|p| p.read()).transpose()?;
         let start = self.start.map(|p| p.read(&bars)).transpose()?;
         if let Some(v) = self.velocity {
-            check(v.into(), 1., 127., "velocity")?;
+            check(v.into(), VELOCITY.0.into(), VELOCITY.1.into(), "velocity")?;
         }
         if let Some(v) = self.add_velocity {
-            check(v.into(), -126., 126., "add_velocity")?;
+            check(v.into(), DELTA.0.into(), DELTA.1.into(), "add_velocity")?;
         }
         if let Some(v) = self.scale_velocity {
-            check(v, 0., 12700., "scale_velocity")?;
+            check(v, SCALE.0, SCALE.1, "scale_velocity")?;
         }
         edit(
             s,
             &self.regions,
             self.choose,
             Some("Change Notes"),
-            false,
+            Edges::Independent,
             |c, notes| {
                 for n in notes {
                     if let Some(k) = pitch {
@@ -424,7 +457,14 @@ struct Delete {
 }
 impl Act for Delete {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        edit(s, &self.regions, self.choose, None, false, |_, _| Ok(()))
+        edit(
+            s,
+            &self.regions,
+            self.choose,
+            None,
+            Edges::Independent,
+            |_, _| Ok(()),
+        )
     }
 }
 
@@ -434,6 +474,7 @@ impl Act for Delete {
 struct Transpose {
     regions: Regions,
     choose: Option<Choose>,
+    #[schemars(range(min = -127, max = 127))]
     semitones: i16,
 }
 impl Act for Transpose {
@@ -443,7 +484,7 @@ impl Act for Transpose {
             &self.regions,
             self.choose,
             Some("Transpose Notes"),
-            false,
+            Edges::Independent,
             |_, notes| {
                 for n in notes {
                     let k = i32::from(n.key) + i32::from(self.semitones);
@@ -474,7 +515,7 @@ impl Act for Legato {
             &self.regions,
             self.choose,
             Some("Legato"),
-            true,
+            Edges::Legato,
             |c, notes| {
                 let mut end = c.source_end;
                 for chord in notes.chunk_by_mut(|a, b| a.start == b.start).rev() {
@@ -515,7 +556,7 @@ impl Act for Speed {
             &self.regions,
             self.choose,
             Some("Change Speed"),
-            true,
+            Edges::Speed,
             |c, notes| {
                 for n in notes {
                     n.start = c.source_start + scale(n.start - c.source_start);
@@ -536,7 +577,7 @@ impl Act for Speed {
 #[serde(untagged)]
 enum Controller {
     Name(String),
-    Number(u8),
+    Number(#[schemars(range(max = 127))] u8),
 }
 fn lane(
     s: &Stage,
@@ -587,13 +628,21 @@ fn lane(
 /// Steps hold until the next point. Song positions, end excluded.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend(
+    "if" = {"properties":{"controller":{"enum":["pitch bend","pitch_bend","pitch bend, -1 to 1"]}}},
+    "else" = {"properties":{"points":{"items":{"prefixItems":[{},{"minimum":0}]}}}}
+))]
 struct Write {
     region: String,
     controller: Controller,
     from: Position,
     to: Position,
-    points: Vec<(Position, f64)>,
+    #[schemars(length(min = 1))]
+    points: Vec<(Position, ControllerValue)>,
 }
+#[derive(Deserialize, JsonSchema)]
+struct ControllerValue(#[schemars(range(min = -1., max = 1.))] f64);
+
 impl Act for Write {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let (c, kind, range) = lane(s, &self.region, self.controller, self.from, self.to)?;
@@ -601,7 +650,7 @@ impl Act for Write {
             return Err(Problem::new("give at least one [position, value]"));
         }
         let mut points = Vec::new();
-        for (at, v) in self.points {
+        for (at, ControllerValue(v)) in self.points {
             points.push((c.to_source(at.read(s.bars())?), v));
         }
         let before = Linked::new(s, [c.id]);
@@ -645,16 +694,11 @@ impl Act for Erase {
             let release = lane
                 .clone()
                 .find(|p| range.contains(&p.tick) && !down(p.amount));
-            if let Some(press) = prior.filter(|p| down(p.amount))
+            if prior.is_some_and(|p| down(p.amount))
                 && let Some(up) = release
             {
-                // Keep an existing release at the edge. Otherwise lift the
-                // hidden press where the region begins, as in the piano roll.
-                let tick = if press.tick < c.source_start {
-                    c.source_start
-                } else {
-                    range.start
-                };
+                // An inherited press must still sound up to the requested range.
+                let tick = range.start;
                 if up.tick == tick {
                     ids.retain(|id| *id != up.id);
                 } else {

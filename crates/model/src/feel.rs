@@ -135,6 +135,8 @@ impl SwingGrid {
 }
 
 impl Groove {
+    pub const MAX_BARS: i64 = 16;
+
     /// Reads the groove of what is played, `bars` bars long. Of several onsets at
     /// one step of different bars, the middle one counts, so that a fill does not
     /// spoil it. `None` if nothing is played or the length makes no sense.
@@ -144,7 +146,7 @@ impl Groove {
     }
 
     pub fn on_grid(onsets: &[Onset], time: &Bars, grid: SwingGrid, bars: i64) -> Option<Self> {
-        if !(1..=16).contains(&bars) || onsets.is_empty() {
+        if !(1..=Self::MAX_BARS).contains(&bars) || onsets.is_empty() {
             return None;
         }
         // Give every bar of the pattern the same space. Otherwise a shorter
@@ -205,13 +207,14 @@ impl Groove {
         // The nearest grid line is not always the right one: a very late step can be
         // nearer to the next line.
         let nearest = grid.nearest(time, at);
-        let around = [
-            nearest - grid.step_in(time.at(nearest as Ticks - 1).signature) as f64,
-            nearest,
-            nearest + grid.step_in(time.at(nearest as Ticks).signature) as f64,
-        ];
-        let places = around.map(|line| {
-            let line = grid.nearest(time, line.max(0.0));
+        // The last interval can be shorter than a step, e.g. quarters in 7/8.
+        let tick = nearest as Ticks;
+        let left = time.at((tick - 1).max(0));
+        let right = time.at(tick);
+        let step = grid.step_in(left.signature);
+        let previous = left.start + (tick - left.start - 1).max(0) / step * step;
+        let next = (tick + grid.step_in(right.signature)).min(right.end);
+        let places = [previous as f64, nearest, next as f64].map(|line| {
             let step = self.index(time, line);
             let step = self.steps.get(step).copied().flatten();
             (
@@ -412,6 +415,21 @@ mod tests {
         );
         assert_eq!(groove.place(&bars, 22.0 * BEAT + 90.0), (22.0 * BEAT, None));
         assert!(Groove::of(&[], &bars, SIXTEENTH, 1).is_none());
+    }
+
+    #[test]
+    fn groove_checks_both_sides_of_a_short_last_step() {
+        let mut bars = Bars::default();
+        bars.set(0, TimeSignature::new(7, 8));
+        let edge = 3.5 * BEAT;
+        // An early downbeat can be closer than beat seven and vice versa.
+        for (played, target) in [
+            (edge - 0.125 * BEAT, edge - 0.29 * BEAT),
+            (edge - 0.375 * BEAT, edge - 0.21 * BEAT),
+        ] {
+            let groove = Groove::of(&onsets(&[played]), &bars, TICKS_PER_QUARTER, 1).unwrap();
+            assert_eq!(groove.place(&bars, target), (played, Some(0.5)));
+        }
     }
 
     #[test]

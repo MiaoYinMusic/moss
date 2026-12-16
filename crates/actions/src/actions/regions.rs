@@ -15,6 +15,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 const GROUP: &str = "Regions";
+const COPIES: (u16, u16) = (1, 500);
+const CURVE: (f64, f64) = (-99., 99.);
+const STRETCH: (f64, f64) = (25., 400.);
+const TRANSPOSE: (f64, f64) = (-24., 24.);
+const TUNE: (f64, f64) = (-100., 100.);
 pub(super) const ACTIONS: &[Action] = &[
     action::<Move>("move_regions", GROUP, r#"{"regions":"r1","by":"1 beat"}"#),
     action::<Copy>(
@@ -148,19 +153,21 @@ impl Act for Move {
 }
 
 /// Give to for an exact position. Otherwise append at free multiples of every.
-/// Aliases share notes. Results list starts in the same order as the regions.
+/// Aliases share notes. Each round follows source position, earliest first. Each at corresponds to the returned region at the same index.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Copy {
     regions: Regions,
     to: Option<Position>,
     track: Option<TrackRef>,
+    /// Number of copies per region. Defaults to one.
+    #[schemars(range(min = COPIES.0, max = COPIES.1))]
     times: Option<u16>,
     /// Defaults to the selection span, counting one pass for loops to next.
     every: Option<Length>,
     #[serde(default)]
     alias: bool,
-    /// Short name for the first copy.
+    /// Short name for the first returned copy (earliest source position).
     r#as: Option<String>,
 }
 impl Act for Copy {
@@ -174,7 +181,7 @@ impl Act for Copy {
         }
         .targets(s, true)?;
         let n = self.times.unwrap_or(1);
-        if !(1..=500).contains(&n) {
+        if !(COPIES.0..=COPIES.1).contains(&n) {
             return Err(Problem::new("choose 1 to 500 copies at a time"));
         }
         let span = originals
@@ -309,12 +316,40 @@ impl Act for Delete {
     }
 }
 
+fn cut(
+    s: &mut Stage,
+    regions: &Regions,
+    mut split: impl FnMut(&mut Stage, &Clip) -> Result<Vec<ClipId>, Problem>,
+) -> Result<Value, Problem> {
+    let mut repeats = serde_json::Map::new();
+    let mut result = each(s, regions, |s, c| {
+        let parts = split(s, c)?;
+        if c.looped != Loop::Off
+            && let Some(&last) = parts.last()
+        {
+            repeats.insert(
+                s.name_of(Thing::Region(c.id)),
+                json!(s.name_of(Thing::Region(last))),
+            );
+        }
+        Ok(parts)
+    })?;
+    if !repeats.is_empty() {
+        result["repeats"] = Value::Object(repeats);
+        result["remarks"] = json!([
+            "Only the last part of each loop repeats. To cut every pass, turn looping off and use copy_regions first."
+        ]);
+    }
+    Ok(result)
+}
+
 /// Split inside a region. Both halves share the source. Only the right half loops.
 /// To cut every pass, turn off looping and make copies first.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Split {
     regions: Regions,
+    #[schemars(length(min = 1))]
     at: Vec<Position>,
 }
 impl Act for Split {
@@ -329,7 +364,7 @@ impl Act for Split {
         if cuts.is_empty() {
             return Err(Problem::new("give at least one position inside a region"));
         }
-        each(s, &self.regions, |s, c| {
+        cut(s, &self.regions, |s, c| {
             let mut ids = one(c);
             s.editor.group("Split Region", |e| {
                 for &at in cuts.iter().rev().filter(|&&at| c.can_split_at(at)) {
@@ -430,7 +465,7 @@ enum Fade {
 }
 
 /// Rename, colour, mute, loop or change region gain, fades, crossfade, reverse, stretch and Follow Tempo.
-/// A live instrument cannot follow region gain.
+/// Fades require audio. A live instrument cannot follow region gain.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Set {
@@ -443,12 +478,17 @@ struct Set {
     /// "next" follows later changes on this track. "off" stops looping.
     /// Change stretch_percent and follow_tempo in a separate action first.
     loop_until: Option<String>,
+    #[schemars(range(min = -MAX_CLIP_GAIN_DB, max = MAX_CLIP_GAIN_DB))]
     gain_db: Option<f64>,
+    #[schemars(range(min = 0., max = MAX_FADE_MS))]
     fade_in_ms: Option<f64>,
+    #[schemars(range(min = 0., max = MAX_FADE_MS))]
     fade_out_ms: Option<f64>,
     /// -99 to 99. Zero is straight.
+    #[schemars(range(min = CURVE.0, max = CURVE.1))]
     fade_in_curve: Option<i8>,
     /// -99 to 99. Zero is straight.
+    #[schemars(range(min = CURVE.0, max = CURVE.1))]
     fade_out_curve: Option<i8>,
     /// Crossfade into the next touching region using fade_out_ms.
     fade_type: Option<Fade>,
@@ -456,11 +496,14 @@ struct Set {
     /// plays reversed regions forward. Use bounce_in_place to keep the edits.
     reverse: Option<bool>,
     /// Audio duration, 25 to 400 percent of original.
+    #[schemars(range(min = STRETCH.0, max = STRETCH.1))]
     stretch_percent: Option<f64>,
     follow_tempo: Option<bool>,
     /// Audio transposition in semitones, -24 to 24.
+    #[schemars(range(min = TRANSPOSE.0, max = TRANSPOSE.1))]
     transpose: Option<i32>,
     /// Additional tuning in cents, -100 to 100.
+    #[schemars(range(min = TUNE.0, max = TUNE.1))]
     fine_tune: Option<i32>,
 }
 impl Act for Set {
@@ -489,20 +532,22 @@ impl Act for Set {
             .into_iter()
             .flatten()
         {
-            check(v.into(), -99., 99., "fade curve")?;
+            check(v.into(), CURVE.0, CURVE.1, "fade curve")?;
         }
         if let Some(v) = self.stretch_percent {
-            check(v, 25., 400., "stretch_percent")?;
+            check(v, STRETCH.0, STRETCH.1, "stretch_percent")?;
         }
         if let Some(v) = self.transpose {
-            check(v.into(), -24., 24., "transpose")?;
+            check(v.into(), TRANSPOSE.0, TRANSPOSE.1, "transpose")?;
         }
         if let Some(v) = self.fine_tune {
-            check(v.into(), -100., 100., "fine_tune")?;
+            check(v.into(), TUNE.0, TUNE.1, "fine_tune")?;
         }
         let audio = self.transpose.is_some()
             || self.fine_tune.is_some()
             || self.follow_tempo.is_some()
+            || self.fade_in_ms.is_some()
+            || self.fade_out_ms.is_some()
             || self.fade_type.is_some()
             || self.reverse.is_some()
             || self.stretch_percent.is_some()
@@ -669,7 +714,9 @@ impl Act for Part {
 #[serde(deny_unknown_fields)]
 struct Choose {
     region: String,
+    #[schemars(range(min = 1))]
     take: Option<usize>,
+    #[schemars(range(min = 1))]
     comp: Option<usize>,
 }
 impl Act for Choose {
@@ -696,6 +743,10 @@ fn folder() -> Problem {
 struct Comp {
     region: String,
     /// [from, to, take number] in song time. Null selects silence.
+    #[schemars(
+        length(min = 1),
+        with = "Vec<(Position, Position, Option<std::num::NonZeroUsize>)>"
+    )]
     parts: Vec<(Position, Position, Option<usize>)>,
 }
 impl Act for Comp {
@@ -753,18 +804,19 @@ impl Act for Flatten {
     }
 }
 
-/// Slice recordings at detected hits, keeping the parts on their track.
+/// Slice recordings at detected hits. Only the last slice loops. To slice every pass, turn off looping and make copies first.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Slice {
     regions: Regions,
     /// Minimum hit strength from 0 to 1.
+    #[schemars(range(min = 0., max = 1.))]
     strength: Option<f64>,
 }
 impl Act for Slice {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let min = check(self.strength.unwrap_or(0.), 0., 1., "strength")?;
-        each(s, &self.regions, |s, c| {
+        cut(s, &self.regions, |s, c| {
             if c.kind != TrackKind::Audio {
                 return Err(wrong_kind());
             }
@@ -779,7 +831,7 @@ impl Act for Slice {
     }
 }
 
-/// Reset Flex markers to restore the recorded timing.
+/// Reset Flex markers on these regions and their Quantize Locked microphones.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Reset {
@@ -787,9 +839,23 @@ struct Reset {
 }
 impl Act for Reset {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        each(s, &self.regions, |s, c| {
+        let chosen = s.regions(&self.regions)?;
+        let before = super::timing::FlexChanges::new(
+            s,
+            chosen
+                .clips
+                .iter()
+                .filter(|c| c.kind == TrackKind::Audio)
+                .map(|c| c.id),
+        )?;
+        let mut answer = each(s, &self.regions, |s, c| {
+            if c.kind != TrackKind::Audio {
+                return Err(wrong_kind());
+            }
             s.editor.reset_flex(&[c.id])?;
             Ok(one(c))
-        })
+        })?;
+        before.report(s, &mut answer);
+        Ok(answer)
     }
 }

@@ -315,7 +315,7 @@ impl Editor {
             .clips()
             .filter(|c| c.source == source)
             .collect::<Vec<_>>();
-        windows.sort_by_key(|c| (c.start, c.track, c.id));
+        windows.sort_by_key(|c| (c.midi_origin(), c.track, c.id));
         let quantized = self.changed(source, ids, |note| {
             let clip = windows.iter().find(|c| {
                 region.is_none_or(|id| id == c.id)

@@ -10,7 +10,7 @@ use crate::Problem;
 const SIXTEENTH: Ticks = TICKS_PER_WHOLE / 16;
 
 /// A place in the song as bar.beat.sixteenth.tick, all counted from 1: "17", "17.3" or
-/// "17.3.2.120". A sixteenth has 240 ticks.
+/// "17.3.2.120". A sixteenth has 240 ticks. The tick may have a decimal fraction.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct Position(pub String);
@@ -26,7 +26,7 @@ pub struct Length(pub String);
 #[serde(untagged)]
 pub enum Pitch {
     Name(String),
-    Key(u8),
+    Key(#[schemars(range(max = 127))] u8),
 }
 
 impl Position {
@@ -37,11 +37,20 @@ impl Position {
                 self.0
             ))
         };
-        let parts = self
-            .0
-            .trim()
-            .split(['.', ' '])
-            .filter(|part| !part.is_empty());
+        let text = self.0.trim();
+        let (whole, fraction) = match text.rsplit_once('.') {
+            Some((whole, digits))
+                if whole.split(['.', ' ']).filter(|p| !p.is_empty()).count() == 4 =>
+            {
+                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(wrong());
+                }
+                let part = text[whole.len()..].parse::<f64>().map_err(|_| wrong())?;
+                (whole, (part * TICKS_PER_SHOWN_TICK as f64).round() as Ticks)
+            }
+            _ => (text, 0),
+        };
+        let parts = whole.split(['.', ' ']).filter(|part| !part.is_empty());
         let numbers: Option<Vec<i64>> = parts
             .map(|part| part.parse().ok().filter(|n| (1..=MAX_TIME).contains(n)))
             .collect();
@@ -53,7 +62,8 @@ impl Position {
         let tick = bar.start
             + part(1) * bar.signature.beat_length()
             + part(2) * SIXTEENTH
-            + part(3) * TICKS_PER_SHOWN_TICK;
+            + part(3) * TICKS_PER_SHOWN_TICK
+            + fraction;
         if tick > MAX_TIME {
             Err(wrong())
         } else {
@@ -283,7 +293,7 @@ mod tests {
             "0",
             "1.0",
             "one",
-            "1.2.3.4.5",
+            "1.2.3.4.5.6",
             "-3",
             "99999999999999999999",
         ] {
