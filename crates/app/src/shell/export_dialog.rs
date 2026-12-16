@@ -217,8 +217,7 @@ impl Dialog {
             Choices::load(&w.session().bounce_settings_path())
         } else {
             Choices {
-                tail: !action.regions(),
-                faders: !action.regions(),
+                tail: false,
                 ..Default::default()
             }
         };
@@ -333,12 +332,11 @@ impl Dialog {
                 self.tracks.clone()
             };
             tracks.retain(|&id| {
-                id != TrackId::OUTPUT
-                    && moss_session::has_regions(project, id)
-                    && (self.action != Action::All
-                        || project
-                            .track(id)
-                            .is_some_and(|t| t.output == Some(TrackId::OUTPUT)))
+                // All tracks are the ones with regions of their own, also inside a stack.
+                match self.action {
+                    Action::All => project.clips_on(id).next().is_some(),
+                    _ => id != TrackId::OUTPUT && moss_session::has_regions(project, id),
+                }
             });
             if !tracks.is_empty() {
                 return Ok(BounceSource::Tracks(tracks));
@@ -713,7 +711,6 @@ fn export_all_uses_the_tracks_at_submit(cx: &mut gpui::TestAppContext) {
         .unwrap();
     });
     dialog.update(cx, |d, cx| {
-        assert!(d.choices.tail && d.choices.faders);
         d.start(Some(parts.folder()), cx);
         assert_eq!(d.problem, None);
     });
@@ -776,6 +773,16 @@ fn an_empty_stack_does_not_stop_the_other_tracks(cx: &mut gpui::TestAppContext) 
     let (dialog, cx) =
         cx.add_window_view(|window, cx| Dialog::new(document.clone(), Action::Track, window, cx));
     dialog.update(cx, |d, _| d.tracks = vec![stack, full]);
+    cx.read(|cx| {
+        let source = dialog.read(cx).source(document.read(cx).project());
+        assert!(matches!(source, Ok(BounceSource::Tracks(left)) if left == [full]));
+    });
+    // A track inside a stack gets a file of its own, and the stack none.
+    let band = document.update(cx, |w, cx| {
+        w.edit(cx, |e| e.create_track_stack(&[full], sum, "Band"))
+    });
+    band.unwrap();
+    dialog.update(cx, |d, _| d.action = Action::All);
     cx.read(|cx| {
         let source = dialog.read(cx).source(document.read(cx).project());
         assert!(matches!(source, Ok(BounceSource::Tracks(left)) if left == [full]));

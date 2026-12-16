@@ -1000,7 +1000,6 @@ fn stems_need_only_the_sound_of_their_own_tracks() {
         track
     });
     // Nobody here can render what Anna's effect does to her voice.
-    waiting_for_print(&mut ben);
     let folder = ben.folder().to_owned();
     let mut export = |tracks: &[TrackId]| {
         let job = ben.export_tracks(tracks, &folder, with_tails()).unwrap();
