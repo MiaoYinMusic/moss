@@ -601,10 +601,6 @@ fn typing_a_tempo_changes_the_one_that_was_there(cx: &mut TestAppContext) {
     rig.go_to(6 * BAR);
     rig.edit_tempo();
     rig.edit(|e| e.delete_points(Automated::Tempo, &[id]).unwrap());
-    assert!(rig.shell(|s| matches!(
-        s.entry.as_ref().map(|e| e.subject),
-        Some(Subject::Deleted(_))
-    )));
     rig.enter_text("120.5");
     assert_eq!(rig.tempo(), [(0, first, None)]);
 }
@@ -1217,18 +1213,18 @@ fn a_deleted_chord_cannot_come_back_on_release_or_confirmation(cx: &mut TestAppC
             e.delete_chords(&[e.project().chords()[0].id]).unwrap();
         });
         if dialog {
+            // No letter reaches the key commands. M would mute a track.
             rig.frames();
             let before = rig.project(|p| p.clone());
-            assert!(rig.shell(|s| matches!(
-                s.entry.as_ref().map(|e| e.subject),
-                Some(Subject::Deleted("This chord was deleted."))
-            )));
-            rig.keys("m 7 / a");
-            assert_eq!(rig.typed(), "Cm7/a");
-            assert_eq!(rig.project(|p| p.clone()), before);
-            rig.keys("tab");
+            rig.keys("m 7 / a tab");
             assert_eq!(rig.typed(), "Cm7/a");
             rig.click_widget("dialog-ok");
+            assert_eq!(rig.project(|p| p.clone()), before);
+            let notice = rig.cx.read(|cx| {
+                let banner = rig.document.read(cx).notices.banner();
+                banner.unwrap().text.clone()
+            });
+            assert_eq!(notice, "This chord was deleted.");
         }
         assert!(rig.shell(|s| s.entry.is_none()));
         assert!(rig.timeline(|t| t.gesture.is_none()));
@@ -1236,6 +1232,29 @@ fn a_deleted_chord_cannot_come_back_on_release_or_confirmation(cx: &mut TestAppC
         assert!(rig.chords().is_empty());
         assert_eq!(rig.what_is_selected(), Selected::Nothing);
     }
+}
+
+#[gpui::test]
+fn a_chord_that_an_undo_brings_back_can_be_typed_again(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    rig.edit(|e| {
+        e.add_chord(0, None, Chord::parse("Am").unwrap()).unwrap();
+    });
+    let at = rig.global(Chords, BEAT);
+    rig.double_click(at);
+    rig.frames();
+    rig.cx.simulate_input("D");
+    rig.edit(|e| {
+        e.delete_chords(&[e.project().chords()[0].id]).unwrap();
+    });
+    rig.frames();
+    rig.keys("m");
+    rig.document.update(rig.cx, |w, cx| w.undo(cx));
+    rig.frames();
+    rig.keys("7 enter");
+    assert!(rig.shell(|s| s.entry.is_none()));
+    assert_eq!(rig.chords()[0].2, "Dm7");
 }
 
 #[gpui::test]
@@ -1443,7 +1462,8 @@ fn deleting_the_chord_before_a_proposal_discards_the_proposal(cx: &mut TestAppCo
     rig.frames();
     rig.cx.simulate_input("Am");
     rig.edit(|e| e.delete_chords(&[e.project().chords()[0].id]).unwrap());
-    assert_eq!(rig.typed(), "Am");
+    rig.keys("m");
+    assert_eq!(rig.typed(), "Amm");
     rig.keys("enter");
     assert!(rig.shell(|s| s.entry.is_none()));
     assert!(rig.chords().is_empty());
@@ -1490,7 +1510,7 @@ fn a_key_elsewhere_does_not_cancel_a_new_key(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_deleted_signature_stays_open_and_cannot_be_recreated(cx: &mut TestAppContext) {
+fn a_signature_that_somebody_deletes_stays_deleted(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     rig.keys("g");
     rig.edit(|e| {
@@ -1514,60 +1534,13 @@ fn a_deleted_signature_stays_open_and_cannot_be_recreated(cx: &mut TestAppContex
     rig.double_click(key);
     rig.frames();
     rig.edit(|e| e.set_key(BAR, None, false).unwrap());
-    assert_eq!(rig.typed(), "F");
     rig.enter_text("Am");
-    assert!(rig.project(|p| p.keys().starting_at(BAR).is_none()));
     assert!(rig.shell(|s| s.entry.is_none()));
+    assert!(rig.project(|p| p.keys().starting_at(BAR).is_none()));
     rig.double_click(time);
     rig.frames();
     rig.edit(|e| e.set_signature(BAR, None).unwrap());
-    assert_eq!(rig.typed(), "6/8");
     rig.enter_text("5/4");
+    assert!(rig.shell(|s| s.entry.is_none()));
     assert!(rig.project(|p| p.bars().signature_at(BAR).is_none()));
-    assert!(rig.shell(|s| s.entry.is_none()));
-}
-
-#[gpui::test]
-fn a_deleted_inspector_target_keeps_the_field_and_the_keyboard(cx: &mut TestAppContext) {
-    let mut rig = Rig::new(cx);
-    let at = rig.at(BEAT, 0);
-    rig.click(at);
-    rig.tick();
-    let value = rig.center("Transpose");
-    rig.double_click(value);
-    rig.frames();
-    rig.cx.simulate_input("5");
-    rig.edit(|e| e.delete_clips(&[MIDI]).unwrap());
-    rig.frames();
-    assert_eq!(rig.typed(), "5");
-    let before = rig.project(|p| p.clone());
-    rig.keys("m /");
-    assert_eq!(rig.typed(), "5m/");
-    rig.keys("enter");
-    assert!(rig.shell(|s| s.entry.is_none()));
-    assert_eq!(rig.project(|p| p.clone()), before);
-}
-
-#[gpui::test]
-fn a_deleted_marker_does_not_redirect_a_rename(cx: &mut TestAppContext) {
-    let mut rig = Rig::new(cx);
-    rig.keys("g");
-    rig.edit(|e| {
-        e.add_marker(0, "Verse").unwrap();
-    });
-    let at = rig.global(Marker, BEAT);
-    rig.double_click(at);
-    rig.frames();
-    rig.cx.simulate_input("Li");
-    rig.edit(|e| {
-        let id = e.project().markers()[0].id;
-        e.delete_markers(&[id]).unwrap();
-        e.add_marker(0, "Outro").unwrap();
-    });
-    rig.frames();
-    rig.keys("m");
-    assert_eq!(rig.typed(), "Lim");
-    rig.keys("enter");
-    assert_eq!(rig.named_markers(), [(0, "Outro".into())]);
-    assert!(rig.shell(|s| s.entry.is_none()));
 }

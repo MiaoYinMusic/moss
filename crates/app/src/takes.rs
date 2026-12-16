@@ -389,7 +389,6 @@ impl Timeline {
             Choice::Comp(_) => "Rename Comp",
         };
         let field = ui::Editor::open(
-            "This take or comp was deleted.",
             folder.name_of(choice).to_owned(),
             window,
             cx,
@@ -399,15 +398,7 @@ impl Timeline {
             },
             |this| this.dialog = None,
         );
-        let id = folder.id;
-        self.dialog = Some(Dialog::Rename(
-            title,
-            field,
-            Box::new(move |p| {
-                p.take_folder(id)
-                    .is_some_and(|folder| folder.choices().any(|c| c == choice))
-            }),
-        ));
+        self.dialog = Some(Dialog::Rename(title, field));
     }
 
     pub fn rename_chosen_take(&mut self, window: &mut Window, cx: &mut Context<Self>) {

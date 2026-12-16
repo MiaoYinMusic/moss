@@ -3,6 +3,7 @@
 
 mod audio;
 mod automation;
+mod fields;
 mod globals;
 mod loops;
 mod stacks;

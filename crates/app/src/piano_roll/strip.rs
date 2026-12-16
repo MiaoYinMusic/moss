@@ -277,13 +277,6 @@ impl PianoRoll {
         };
         let ids: BTreeSet<_> = strip.events.iter().map(|c| c.id).collect();
         strip.selected.retain(|id| ids.contains(id));
-        if strip
-            .field
-            .as_ref()
-            .is_some_and(|(event, _)| !ids.contains(&event.id))
-        {
-            strip.field = None;
-        }
     }
 
     pub(super) fn show_in_strip(&mut self, kind: Option<ControlKind>, cx: &mut Context<Self>) {
@@ -935,7 +928,6 @@ impl PianoRoll {
     ) {
         self.strip.selected = [event.id].into();
         let field = ui::Editor::open(
-            "This controller event is no longer available.",
             controllers::text(kind, event.amount),
             window,
             cx,

@@ -63,7 +63,6 @@ impl Panel {
     fn edit(&mut self, p: Parameter, w: &mut Window, cx: &mut Context<Self>) {
         let previous = w.focused(cx);
         let editor = ui::Editor::open(
-            "This plug-in is no longer available.",
             p.text(self.value(p.id)),
             w,
             cx,
@@ -601,6 +600,8 @@ impl Render for Panel {
                 }
             })
             .detach();
+            cx.on_release_in(w, |p, w, cx| p.cancel_edit(w, cx))
+                .detach();
         }
         div()
             .size_full()

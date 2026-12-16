@@ -126,28 +126,20 @@ fn has_chords(project: &Project, start: Ticks) -> bool {
 }
 
 impl Shell {
+    /// The field stays open when somebody deletes what it is about. Otherwise the
+    /// next letters would be key commands.
     pub fn check_entry(&mut self, cx: &mut Context<Self>) {
         let Some(entry) = &mut self.entry else { return };
         let w = self.document.read(cx);
         if w.is_closed() {
             return;
         }
-        let project = w.project();
-        let message = match entry.subject {
-            Subject::Tempo { point } if project.tempo_point(point).is_none() => {
-                "This tempo point was deleted."
-            }
-            _ if entry.music.refresh(project) => return,
-            Subject::Chord { .. } | Subject::After { .. } => "This chord was deleted.",
-            Subject::Key { .. } => "This key signature was deleted.",
-            Subject::Signature { .. } => "This time signature was deleted.",
-            _ => return,
-        };
-        // Never reattach to a replacement at the same position.
-        entry.subject = Subject::Deleted(message);
-        entry.music = Music::None;
-        entry.in_dialog = true;
-        cx.notify();
+        entry.gone = (!entry.music.refresh(w.project())).then_some(match entry.subject {
+            Subject::After { .. } => "The chord before this one was deleted.",
+            Subject::Chord { .. } => "This chord was deleted.",
+            Subject::Key { .. } => "This key signature is no longer here.",
+            _ => "This time signature is no longer here.",
+        });
     }
 
     pub(super) fn update_music(&mut self, cx: &mut Context<Self>) {
@@ -209,7 +201,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.check_entry(cx);
-        let Some(entry) = &self.entry else { return };
+        let Some(entry) = self.entry.as_ref().filter(|e| e.gone.is_none()) else {
+            return;
+        };
         let Music::Chord { span, after, .. } = entry.music else {
             return;
         };

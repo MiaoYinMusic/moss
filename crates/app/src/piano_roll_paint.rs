@@ -384,7 +384,6 @@ impl PianoRoll {
                             // The toolbar normally takes focus on a press.
                             cx.stop_propagation();
                             let editor = ui::Editor::open(
-                                "The region selection changed.",
                                 value.clone(),
                                 w,
                                 cx,

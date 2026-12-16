@@ -727,34 +727,11 @@ pub fn popup<T: PartialEq + 'static>(
 /// Keeps a temporary text field alive until Return, Escape or loss of focus.
 pub struct Editor {
     pub field: gpui::Entity<crate::text_field::TextField>,
-    _owner: gpui::Entity<()>,
     _subscriptions: [gpui::Subscription; 2],
 }
 
 impl Editor {
-    pub fn keep_on_release<T: 'static>(
-        field: &gpui::Entity<crate::text_field::TextField>,
-        previous: &Option<gpui::FocusHandle>,
-        missing: &'static str,
-        window: &mut Window,
-        cx: &mut gpui::Context<T>,
-    ) {
-        let field = field.clone();
-        let previous = previous.clone();
-        cx.on_release_in(window, move |_, window, cx| {
-            if field.focus_handle(cx).is_focused(window)
-                && let Some(Some(shell)) = window.root::<crate::shell::Shell>()
-            {
-                shell.update(cx, |shell, cx| {
-                    shell.keep_field(field, previous, missing, window, cx)
-                });
-            }
-        })
-        .detach();
-    }
-
     pub fn open<T: 'static>(
-        missing: &'static str,
         value: String,
         window: &mut Window,
         cx: &mut gpui::Context<T>,
@@ -767,11 +744,6 @@ impl Editor {
         let field = cx.new(|cx| TextField::with_value(value, cx));
         let focus = field.focus_handle(cx);
         focus.focus(window, cx);
-        // A strip, panel or inspector row can disappear with no blur event.
-        // Only a field that still owns the keyboard needs a new home.
-        let owner = cx.new(|cx| {
-            Self::keep_on_release(&field, &previous, missing, window, cx);
-        });
         let events = cx.subscribe_in(&field, window, move |this, field, event, window, cx| {
             match event {
                 TextFieldEvent::Changed => return,
@@ -802,7 +774,6 @@ impl Editor {
         cx.notify();
         Self {
             field,
-            _owner: owner,
             _subscriptions: [events, blur],
         }
     }

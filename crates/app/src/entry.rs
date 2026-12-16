@@ -17,8 +17,6 @@ use crate::{theme, ui};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Subject {
-    /// Keep the field and its focus until the musician dismisses it.
-    Deleted(&'static str),
     /// The playhead, in bars and beats.
     Position,
     /// The playhead, in minutes and seconds.
@@ -51,6 +49,9 @@ pub struct Entry {
     /// The text that was in the field at first.
     proposed: String,
     music: Music,
+    /// Says so while what this is about is no longer in the song. An undo may
+    /// bring it back.
+    gone: Option<&'static str>,
     previous: gpui::FocusHandle,
     _subscriptions: [Subscription; 2],
 }
@@ -67,7 +68,6 @@ impl Shell {
         let project = self.document.read(cx).project();
         let mut music = Music::None;
         let value = match subject {
-            Subject::Deleted(_) => return,
             Subject::Position => {
                 let division = self.timeline.read(cx).grid.division_length();
                 Position::of(playhead as Ticks, project.bars(), division).to_string()
@@ -98,21 +98,7 @@ impl Shell {
             }
         };
         let previous = window.focused(cx).unwrap_or_else(|| self.focus.clone());
-        let field = cx.new(|cx| TextField::with_value(value, cx));
-        let mut entry = self.begin_entry(subject, field, previous, window, cx);
-        entry.music = music;
-        entry.in_dialog = in_dialog;
-        self.entry = Some(entry);
-    }
-
-    fn begin_entry(
-        &self,
-        subject: Subject,
-        field: Entity<TextField>,
-        previous: gpui::FocusHandle,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entry {
+        let field = cx.new(|cx| TextField::with_value(value.clone(), cx));
         let focus = field.focus_handle(cx);
         focus.focus(window, cx);
         let events = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
@@ -125,33 +111,17 @@ impl Shell {
             this.entry = None;
             cx.notify();
         });
-        cx.notify();
-        Entry {
+        self.entry = Some(Entry {
             subject,
-            in_dialog: true,
-            proposed: field.read(cx).text().to_owned(),
+            in_dialog,
             field,
-            music: Music::None,
+            proposed: value,
+            music,
+            gone: None,
             previous,
             _subscriptions: [events, blur],
-        }
-    }
-
-    /// An inline editor lost its row while it still had the keyboard. Keep
-    /// the very same field, including the selection and any composing text.
-    pub fn keep_field(
-        &mut self,
-        field: Entity<TextField>,
-        previous: Option<gpui::FocusHandle>,
-        message: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.document.read(cx).is_closed() {
-            return;
-        }
-        let previous = previous.unwrap_or_else(|| self.focus.clone());
-        self.entry = Some(self.begin_entry(Subject::Deleted(message), field, previous, window, cx));
+        });
+        cx.notify();
     }
 
     pub fn close_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -164,7 +134,8 @@ impl Shell {
     fn confirm_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.check_entry(cx);
         let Some(entry) = &self.entry else { return };
-        if matches!(entry.subject, Subject::Deleted(_)) {
+        if let Some(gone) = entry.gone {
+            self.document.update(cx, |w, cx| w.complain(gone, cx));
             return self.close_entry(window, cx);
         }
         let field = entry.field.clone();
@@ -205,7 +176,7 @@ impl Shell {
                 return to.is_some();
             }
             Subject::Key { .. } => return self.confirm_key(text, cx),
-            Subject::Deleted(_) | Subject::Chord { .. } | Subject::After { .. } => return false,
+            Subject::Chord { .. } | Subject::After { .. } => return false,
             Subject::Tempo { point } => {
                 parse_tempo(text).map(|bpm| Command::SetTempo { point, bpm })
             }
@@ -223,7 +194,6 @@ impl Shell {
     pub fn render_dialog(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let entry = self.entry.as_ref().filter(|entry| entry.in_dialog)?;
         let (title, hint) = match entry.subject {
-            Subject::Deleted(message) => (message.to_owned(), "OK closes without saving changes."),
             Subject::Signature { start } => {
                 let bar = self.document.read(cx).project().bars().at(start).index + 1;
                 (
@@ -260,6 +230,10 @@ impl Shell {
                 "Go to Position".to_owned(),
                 "Bar, beat, division and tick, or minutes:seconds",
             ),
+        };
+        let (title, hint) = match entry.gone {
+            Some(gone) => (gone.to_owned(), "OK closes this and changes nothing."),
+            None => (title, hint),
         };
         let dialog =
             div()
