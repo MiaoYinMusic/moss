@@ -1606,6 +1606,10 @@ struct SlowPlugins {
 }
 
 impl PluginHost for SlowPlugins {
+    fn installed(&self) -> Vec<moss_model::Device> {
+        self.fakes.installed()
+    }
+
     fn is_installed(&self, plugin: &moss_model::Device) -> bool {
         self.fakes.is_installed(plugin)
     }

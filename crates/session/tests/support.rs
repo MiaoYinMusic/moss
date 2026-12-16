@@ -305,6 +305,10 @@ impl FakePlugins {
 }
 
 impl PluginHost for FakePlugins {
+    fn installed(&self) -> Vec<moss_model::Device> {
+        Vec::new()
+    }
+
     fn is_installed(&self, plugin: &moss_model::Device) -> bool {
         !self
             .removed
