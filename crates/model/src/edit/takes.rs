@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::passes::Partner;
 use super::{Made, check_kind, title};
-use crate::takes::{cover, folder_of};
+use crate::takes::{SEAM_MS, cover, folder_of};
 use crate::value::{Birth, RecordingBirth};
 use crate::{
     Bpm, ChangeId, ChangeKind, Choice, Clip, ClipId, CompId, CompPart, EditError, Editor, Field,
@@ -23,10 +23,6 @@ pub struct NewTakes {
     /// In the order in which they were played: one for each pass of the cycle.
     pub takes: Vec<NewTake>,
 }
-
-/// As long as two takes of a comp are mixed where they meet, see `SEAM_SECONDS` of the
-/// engine.
-const SEAM_MS: f64 = 10.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NewTake {
@@ -641,7 +637,13 @@ impl Editor {
                 return Ok(choice);
             }
             let partners = editor.partners_in_choice(&clip, Some(&before), &parts)?;
-            let comp = editor.put_strokes(&clip, &folder, choice, usable)?;
+            // The others are only told what is new. If this one says more, a comp that
+            // somebody else makes at the same moment covers it differently there.
+            let strokes = match partners.is_empty() {
+                true => usable,
+                false => strokes_between(&before, &parts),
+            };
+            let comp = editor.put_strokes(&clip, &folder, choice, strokes)?;
             let mut made = BTreeMap::from([(folder.id, comp)]);
             let goes_on = matches!(choice, Choice::Comp(_));
             for partner in partners.iter().filter(|p| p.clip.chosen.is_some()) {
@@ -896,14 +898,17 @@ impl Editor {
         self.put(to, Field::SOURCE, Value::Object(section.source.0));
         self.put(to, Field::LEFT, section.start);
         self.put(to, Field::RIGHT, section.end);
-        let placement = Placement {
+        let at = clip.edge_at(section.start);
+        let mut placement = Placement {
             source_tick: section.start,
-            at: clip.edge_at(section.start),
+            at,
             ..clip.placement()
         };
-        self.put(to, Field::PLACEMENT, placement);
         let mut inner = Vec::new();
         if section.start > clip.source_start {
+            let (offset, layer) = self.height_behind(clip, at);
+            self.put(to, Field::LAYER_OFFSET, offset);
+            placement.layer = layer;
             inner.extend([Field::FADE_IN, Field::FADE_IN_CURVE, Field::FADE_IN_BEFORE]);
         }
         if section.end < clip.source_end {
@@ -915,6 +920,7 @@ impl Editor {
                 Field::CROSS_LENGTH,
             ]);
         }
+        self.put(to, Field::PLACEMENT, placement);
         for field in inner {
             self.put(to, field, Value::Unset);
         }
@@ -1109,6 +1115,8 @@ impl Editor {
                     Field::FADE_TYPE,
                     Field::FADE_OUT_CURVE,
                     Field::FADE_OUT_AFTER,
+                    Field::COMP_SEAM,
+                    Field::CROSS_LENGTH,
                 ] {
                     editor.put(
                         base.id,

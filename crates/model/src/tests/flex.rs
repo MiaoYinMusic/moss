@@ -1048,6 +1048,41 @@ fn pitch_releases_never_compete_with_attacks_for_the_grid() {
 }
 
 #[test]
+fn markers_of_an_older_moss_stay_hits_until_a_note_is_moved() {
+    let (mut e, track, clip) = rig();
+    e.set_track_flex(track, Some(FlexMode::Pitch)).unwrap();
+    let attacks = [720, 49_200, 97_440, 145_440];
+    let notes = attacks.map(|f| PitchNote::new(f as u64, f as u64 + 43_200, 6040));
+    e.move_pitch_notes(clip, &notes[1..2], &notes, 960, 960)
+        .unwrap();
+    let source = e.project().clip(clip).unwrap().source;
+    let markers = e.project().events[&source].flex.clone();
+    e.edit(crate::ChangeKind::Edit, "As 0.2.3", |e| {
+        for marker in &markers {
+            e.put(marker.id, crate::Field::PITCH_END, crate::Value::Unset);
+        }
+        Ok(())
+    })
+    .unwrap();
+    let hits = |e: &Editor| {
+        let clip = e.project().clip(clip).unwrap();
+        let map = e.project().flex(clip.source);
+        let edges = e.project().flex_edges(clip).unwrap();
+        (
+            map.hit_frames(edges, std::iter::empty()),
+            map.points().len(),
+        )
+    };
+    let (found, all) = hits(&e);
+    assert_eq!(found.len(), all);
+    let before = e.project().audio_spans(track);
+    e.move_pitch_notes(clip, &notes[3..], &notes, 960, 960)
+        .unwrap();
+    assert_eq!(hits(&e).0, attacks);
+    assert_ne!(e.project().audio_spans(track), before);
+}
+
+#[test]
 fn a_shared_pitch_edge_is_an_attack_and_cloned_releases_stay_releases() {
     let (mut e, track, c) = rig();
     e.set_track_flex(track, Some(FlexMode::Pitch)).unwrap();

@@ -1485,6 +1485,113 @@ fn deleting_a_take_used_by_a_comp_keeps_locked_microphones_together() {
 }
 
 #[test]
+fn the_seam_of_a_flattened_comp_is_a_crossfade_once_somebody_changes_it() {
+    use crate::FadeType::{EqP, Out, X};
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let a = e.record(track, &passes(1, &[(0., 2.); 2]))[0];
+    e.comp(a, &[stroke(0., 1., Some(e.take(a, 0)))]).unwrap();
+    e.flatten_takes(&[a]).unwrap();
+    let plays = |e: &Editor| {
+        let spans = e.project().audio_spans(track);
+        let clips: Vec<_> = spans.iter().map(|s| e.project().clip(s.clip)).collect();
+        let shown = e
+            .project()
+            .crossfade_ms(clips[0].unwrap(), clips[1].unwrap());
+        (spans[0].cross_out, spans[0].seam_after, shown)
+    };
+    assert_eq!(plays(&e), (Out, true, None));
+    e.set_fade_type(&[a], EqP).unwrap();
+    assert_eq!(plays(&e), (EqP, false, Some(10.)));
+    e.set_fade_type(&[a], X).unwrap();
+    assert_eq!(plays(&e), (X, false, Some(10.)));
+    e.undo(UndoScope::Edits).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(plays(&e), (Out, true, None));
+    // An older Moss leaves the mark there when it changes the length.
+    e.edit(crate::ChangeKind::Edit, "As 0.2.3", |e| {
+        e.put(a, crate::Field::FADE_OUT, 500.);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(plays(&e), (X, false, Some(500.)));
+}
+
+/// Everything about the spans of a track that is heard.
+fn sound(e: &Editor, track: TrackId) -> Vec<String> {
+    let fade = |cross, ms: f64, beyond: f64, curve| {
+        let [ms, beyond] = [ms, beyond].map(|ms| (ms * 1000.).round());
+        (ms > 0.).then_some((cross, ms, beyond, curve))
+    };
+    let spans = e.project().audio_spans(track).into_iter();
+    let spans = spans.map(|s| {
+        let place = (s.file.0[0], s.start, s.end, s.first_frame, s.frames);
+        let (before, after) = (s.fade_in_before_ms, s.fade_out_after_ms);
+        let fades = [
+            fade(s.cross_in, s.fade_in_ms, before, s.fade_in_curve),
+            fade(s.cross_out, s.fade_out_ms, after, s.fade_out_curve),
+        ];
+        format!(
+            "{:?}",
+            (place, fades, s.seam_before, s.seam_after, s.gain_db)
+        )
+    });
+    spans.collect()
+}
+
+#[test]
+fn cuts_joins_and_flattening_are_not_heard() {
+    use crate::FadeType::{EqP, Out, X, XS};
+    let seeds = std::env::var("MOSS_SEEDS").ok();
+    for seed in 0..seeds.and_then(|n| n.parse().ok()).unwrap_or(60) {
+        let mut rng = SplitMix64(seed);
+        let mut pick = |n: usize| rng.below(n as u64) as usize;
+        let mut e = editor(0);
+        let track = e.audio_track();
+        for i in 0..3 {
+            let start = 2. * i as f64 - 0.5 * pick(2) as f64;
+            let start = start.max(0.);
+            let end = 2. * i as f64 + 2.;
+            let is_comp = pick(2) == 0;
+            let new = passes(i as u8, &[(start, end); 2][..1 + usize::from(is_comp)]);
+            let clip = e.record(track, &new)[0];
+            if is_comp {
+                let seam = 0.31 + 0.4 * pick(4) as f64;
+                let first = stroke(0., seam, Some(e.take(clip, 0)));
+                e.comp(clip, &[first]).unwrap();
+            }
+            let ms = [0., 10., 300., 1000., 5000.];
+            e.set_fade_length(&[clip], false, ms[pick(5)]).unwrap();
+            e.set_fade_type(&[clip], [Out, X, EqP, XS][pick(4)])
+                .unwrap();
+            e.set_fade_curve(&[clip], false, [0, 42][pick(2)]).unwrap();
+            e.set_clip_gain(&[clip], [0., -6.][pick(2)]).unwrap();
+        }
+        let before = sound(&e, track);
+        for _ in 0..4 {
+            let clips: Vec<_> = e.project().clips_on(track).cloned().collect();
+            let clip = &clips[pick(clips.len())];
+            let near = [BEAT / 16, BEAT, clip.length][pick(3)].min(clip.length);
+            let into = pick(near as usize) as Ticks;
+            let at = match pick(2) {
+                0 => clip.start + into,
+                _ => clip.end() - into,
+            };
+            let what = pick(4);
+            if what == 0 && clip.chosen.is_some() {
+                e.flatten_takes(&[clip.id]).unwrap();
+            } else if clip.can_split_at(at) {
+                let right = e.split_clips(&[clip.id], at).unwrap()[0];
+                if what == 1 {
+                    e.join_clips(&[clip.id, right]).unwrap();
+                }
+            }
+            assert_eq!(sound(&e, track), before, "seed {seed}");
+        }
+    }
+}
+
+#[test]
 fn flatten_keeps_the_seam_at_the_cut_even_inside_a_crossing() {
     let mut e = editor(0);
     let track = e.audio_track();

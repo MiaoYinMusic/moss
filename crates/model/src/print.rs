@@ -1253,6 +1253,15 @@ fn hash_region(hash: &mut Sha256, span: &AudioSpan) -> bool {
         hash.update([cut.kind as u8, cut.curves[0] as u8, cut.curves[1] as u8]);
         hash.update(cut.ms.to_le_bytes());
     }
+    for (ms, handle) in [span.fade_in_ms, span.fade_out_ms]
+        .iter()
+        .zip(span.handles_ms)
+    {
+        if handle < ms / 2. {
+            hash.update(b"handle");
+            hash.update(handle.to_le_bytes());
+        }
+    }
     true
 }
 

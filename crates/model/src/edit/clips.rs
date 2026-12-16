@@ -201,6 +201,19 @@ impl Editor {
         }
     }
 
+    /// The layer offset and the layer of that part. A layer only breaks ties: starting
+    /// anew would bring the part above an uncut recording that already covers it.
+    pub(super) fn height_behind(&self, clip: &Clip, cut: Ticks) -> (Option<Ticks>, i64) {
+        let covered = clip.kind == TrackKind::Audio
+            && self.project.clips_on(clip.track).any(|c| {
+                c.begins_at() < cut && c.repeats_until > cut && c.height() > clip.height()
+            });
+        match covered {
+            true => (Some(cut - clip.begins_at()), clip.layer),
+            false => (None, self.layer_behind(clip, cut)),
+        }
+    }
+
     /// Adds what was played between `start` and `end`, in time of the project.
     /// The region `into` grows to fit unless it loops. Without one, a new
     /// region from bar line to bar line is made. What was played
@@ -960,20 +973,8 @@ impl Editor {
         self.copy_values(clip.id.0, right.0, &skipped);
         self.keep_loop_edge(clip, right, clip.looped);
         let at = clip.edge_at(cut);
-        // A layer only breaks ties. Starting anew would bring this half above
-        // an uncut recording that already covers it.
-        let covered = clip.kind == TrackKind::Audio
-            && self
-                .project
-                .clips_on(clip.track)
-                .any(|c| c.begins_at() < at && c.repeats_until > at && c.height() > clip.height());
-        let offset = covered.then(|| at - clip.begins_at());
+        let (offset, layer) = self.height_behind(clip, at);
         self.put(right, Field::LAYER_OFFSET, offset);
-        let layer = if covered {
-            clip.layer
-        } else {
-            self.layer_behind(clip, at)
-        };
         if clip.reversed {
             self.put(right, Field::LEFT, clip.source_start);
             self.put(right, Field::RIGHT, cut);
@@ -1084,8 +1085,8 @@ impl Editor {
                     Field::FADE_OUT,
                     Field::FADE_OUT_CURVE,
                     Field::FADE_TYPE,
-            Field::COMP_SEAM,
-            Field::CROSS_LENGTH,
+                    Field::COMP_SEAM,
+                    Field::CROSS_LENGTH,
                     Field::FADE_OUT_AFTER,
                 ] {
                     editor.put(first.id, field, written_value(editor, last.id, field));
@@ -1278,8 +1279,12 @@ impl Editor {
         clips: &[ClipId],
         kind: crate::FadeType,
     ) -> Result<(), EditError> {
-        self.change_clips("Change Fade Type", clips, |_| {
-            (Field::FADE_TYPE, (kind as i64).into())
+        self.edit(ChangeKind::Edit, "Change Fade Type", |e| {
+            for clip in e.find_clips(clips)? {
+                e.put(clip.id, Field::FADE_TYPE, kind as i64);
+                e.put(clip.id, Field::COMP_SEAM, Value::Unset);
+            }
+            Ok(())
         })
     }
 
@@ -1343,6 +1348,9 @@ impl Editor {
             e.put(id, Field::FADE_IN_CURVE, i64::from(c.fade_in_curve));
             e.put(id, Field::FADE_OUT_CURVE, i64::from(c.fade_out_curve));
             e.put(id, Field::FADE_TYPE, c.fade_type as i64);
+            e.put(id, Field::COMP_SEAM, c.comp_seam.then_some(true));
+            let crossing = (c.cross_length > 0.).then_some(c.cross_length);
+            e.put(id, Field::CROSS_LENGTH, crossing);
             let reversed = c.reverse
                 && shown.chosen.is_none()
                 && crate::FlexMode::allows_reverse(e.find_track(shown.track)?.flex);

@@ -776,12 +776,11 @@ impl Editor {
             }
         })?;
         let starts: BTreeSet<_> = all.iter().map(|n| n.from as i64).collect();
-        let moved = moved.marking(|f| {
-            if points.binary_search_by_key(&f, |p| p.frame).is_ok() {
-                !starts.contains(&f)
-            } else {
-                map.is_release(f)
-            }
+        // An older Moss did not say which markers are the ends of notes.
+        let ends: BTreeSet<_> = all.iter().map(|n| n.to as i64).collect();
+        let moved = moved.marking(|f| match ends.contains(&f) || starts.contains(&f) {
+            true => !starts.contains(&f),
+            false => map.is_release(f),
         });
         if let Some(crate::Choice::Take(take)) = c.chosen.map(|v| v.choice) {
             self.flex_take(&c, take, &moved)

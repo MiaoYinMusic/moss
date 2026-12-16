@@ -125,7 +125,7 @@ impl<'a> Placed<'a> {
             (first, length - first)
         };
         let pre = if clip.fade_in.crossing() && !clip.fade_in.is_seam {
-            i64::from(clip.fade_in.frames / 2)
+            i64::from((clip.fade_in.frames / 2).saturating_sub(clip.fade_in.hidden))
         } else {
             0
         };
@@ -134,7 +134,9 @@ impl<'a> Placed<'a> {
         let silent_from = if end <= start {
             start
         } else if clip.fade_out.crossing() && !clip.fade_out.is_seam {
-            runs_out.min(end.saturating_add(i64::from(clip.fade_out.frames.div_ceil(2))))
+            let half = i64::from(clip.fade_out.frames.div_ceil(2));
+            let heard = half - i64::from(clip.fade_out.hidden) + fades.cut;
+            runs_out.min(end.saturating_add(heard.clamp(0, half)))
         } else if clip.fade_out.is_cut() {
             runs_out.min(end.saturating_add(fades.at(clip.fade_out)))
         } else {
@@ -154,7 +156,10 @@ impl<'a> Placed<'a> {
 
     /// The first frame at which nothing fades in any more.
     fn faded_in(&self) -> i64 {
-        let from = self.fades_in_until();
+        let mut from = self.fades_in_until();
+        if let Some(begins) = self.crossing_begins() {
+            from = from.max(begins + self.fades.cut);
+        }
         if self.audible_from < 0 {
             from.max(self.fades.jump)
         } else if self.is_cut_at_start() {
@@ -184,6 +189,13 @@ impl<'a> Placed<'a> {
             .saturating_add(i64::from(self.clip.fade_out.beyond))
     }
 
+    /// Where a crossing is cut off that would begin earlier.
+    fn crossing_begins(&self) -> Option<i64> {
+        let fade = self.clip.fade_in;
+        let heard = i64::from(fade.frames / 2) - i64::from(fade.hidden);
+        (fade.hidden > 0).then(|| self.start - heard)
+    }
+
     fn is_cut_at_start(&self) -> bool {
         let cut = if self.clip.reversed {
             self.clip.first_frame < (self.clip.samples.len() / 2) as u64
@@ -207,6 +219,15 @@ impl<'a> Placed<'a> {
                 Fade::default(),
                 true,
             );
+        }
+        if let Some(begins) = self.crossing_begins() {
+            let into = frame - begins + 1;
+            gain *= crossing(into, self.fades.cut + 1, Fade::default(), true);
+        }
+        if fade_out.hidden > 0 {
+            let half = i64::from(fade_out.frames.div_ceil(2));
+            let over = frame - (self.end + half - i64::from(fade_out.hidden)) + 1;
+            gain *= crossing(over.max(0), self.fades.cut + 1, Fade::default(), false);
         }
         if frame < self.fades_in_until() && fade_in.frames > 0 {
             let into = frame - self.start + i64::from(fade_in.beyond);
