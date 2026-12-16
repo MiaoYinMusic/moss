@@ -286,6 +286,48 @@ impl Editor {
         }
     }
 
+    /// A simultaneous join can hide this source until a later cut shows
+    /// part of it. Only the first such cut needs the missing note edits.
+    pub(super) fn revealed_joins(&self, place: usize) -> Vec<usize> {
+        let steps = &self.history.steps;
+        let mut revealed = Vec::new();
+        for write in &steps[place].change.writes {
+            let Value::Object(source) = write.value else {
+                continue;
+            };
+            if write.field != Field::SOURCE
+                || !matches!(self.birth(source), Some(Birth::Midi { .. }))
+            {
+                continue;
+            }
+            let Some(record) = self.document.record(source) else {
+                continue;
+            };
+            let Some(at) = self.history.place(record.created()) else {
+                continue;
+            };
+            if at >= self.looked.told || at >= place || !steps[at].has_arrived {
+                continue;
+            }
+            let join = &steps[at].change;
+            let hidden = join.made_like_others().any(|region| {
+                source_in(join, region) == Some(SourceId(source))
+                    && self.document.value(region, Field::SOURCE) != &write.value
+            });
+            if hidden
+                && !steps[at + 1..place].iter().any(|step| {
+                    step.change
+                        .writes
+                        .iter()
+                        .any(|w| w.field == Field::SOURCE && w.value == write.value)
+                })
+            {
+                revealed.push(at);
+            }
+        }
+        revealed
+    }
+
     /// `mine` are my steps that its author had not seen.
     pub(super) fn copied_by(
         &self,

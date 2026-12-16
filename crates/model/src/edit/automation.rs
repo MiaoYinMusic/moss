@@ -335,6 +335,9 @@ impl Editor {
                 }
                 *value = of.limit(finite(*value)?);
             }
+            if !new.is_empty() {
+                editor.note_mix(crate::change::MixEdit::Ride(of, range.clone()));
+            }
             if let Some(lane) = lane {
                 return lane.write(editor, pass, range, new, fixed, end);
             }

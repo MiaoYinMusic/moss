@@ -146,14 +146,23 @@ impl Lane {
     }
 
     // Range deletion draws guards to preserve the sound outside the cut.
-    // When no old point survives, a flat pair needs no automation at all.
-    fn release(&self, s: &mut Stage, old: &[Point]) -> Result<(), Problem> {
+    // The previous write may already have put both guards there.
+    fn release(
+        &self,
+        s: &mut Stage,
+        old: &[Point],
+        range: std::ops::Range<Ticks>,
+    ) -> Result<(), Problem> {
         let of = self.of;
         let points = s.project().points(of);
         let Some(first) = points.first() else {
             return Ok(());
         };
-        let old: BTreeSet<_> = old.iter().map(|p| p.id).collect();
+        let old: BTreeSet<_> = old
+            .iter()
+            .filter(|p| !s.editor.is_automation_guard(p, &range))
+            .map(|p| p.id)
+            .collect();
         if (points.iter()).any(|p| p.value != first.value || old.contains(&p.id)) {
             return Ok(());
         }
@@ -391,9 +400,11 @@ impl Act for Delete {
         }
         let deleted = if let Some(range) = range {
             let old = s.project().points(of);
-            let deleted = s.editor.delete_automation_range(of, range, lane.fixed)?;
+            let deleted = s
+                .editor
+                .delete_automation_range(of, range.clone(), lane.fixed)?;
             if deleted > 0 {
-                lane.release(s, &old)?;
+                lane.release(s, &old, range)?;
             }
             deleted
         } else {

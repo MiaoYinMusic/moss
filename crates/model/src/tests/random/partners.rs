@@ -651,3 +651,35 @@ fn partners() {
     assert!(crossed * 3 > seeds as usize, "{crossed} of {seeds}");
     assert!(clean * 8 > seeds as usize, "{clean} of {seeds}");
 }
+
+#[test]
+fn a_note_in_a_section_cut_is_heard_or_reported() {
+    Partners::new(73961).run();
+}
+
+#[test]
+fn a_take_back_does_not_cancel_the_next_edit_by_its_own_author() {
+    for seed in [
+        261228, 270527, 281281, 290153, 300364, 310332, 320688, 330341, 340428, 351652,
+    ] {
+        eprintln!("seed {seed}");
+        Partners::new(seed).run();
+    }
+}
+
+#[test]
+fn a_cut_after_moving_sections_does_not_hide_the_move() {
+    for seed in [263044, 312228] {
+        Partners::new(seed).run();
+    }
+}
+
+#[test]
+fn joining_in_opposite_orders_does_not_double_the_music() {
+    Partners::new(202750).run();
+}
+
+#[test]
+fn a_later_cut_shows_the_notes_of_both_joins() {
+    Partners::new(334351).run();
+}

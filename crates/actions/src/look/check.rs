@@ -10,8 +10,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use moss_model::{
-    Automated, Clip, ClipId, Device, MIN_VOLUME_DB, Note, Project, SAMPLE_RATE, SourceId, Step,
-    TICKS_PER_QUARTER, Tap, Ticks, TrackId, TrackKind,
+    Clip, ClipId, Device, Note, Project, SAMPLE_RATE, SourceId, Step, TICKS_PER_QUARTER, Ticks,
+    TrackId, TrackKind,
 };
 use moss_session::{FileState, Instrument, RegionSound, Session, SlotStatus};
 use serde_json::{Value, json};
@@ -305,7 +305,7 @@ impl<'a> Report<'a> {
         // Told by track, in the order of the mixer.
         let mut found = Vec::new();
         let all = (self.range.start, self.range.end);
-        if let Some(why) = shut(self.p, TrackId::OUTPUT, all) {
+        if let Some(why) = self.p.muted_during(TrackId::OUTPUT, all) {
             found.push((-1, (TrackId::OUTPUT, why.into(), vec![])));
         }
         for (i, track) in self.p.strips_in_order().into_iter().enumerate() {
@@ -317,13 +317,12 @@ impl<'a> Report<'a> {
             }
             let mut reasons = BTreeMap::<String, Vec<&Clip>>::new();
             for c in &clips {
-                let path =
-                    silent_path(self.p, c.track, (c.start, c.repeats_until)).map(|(id, why)| {
-                        match id == track.id {
-                            true => why.to_owned(),
-                            false => format!("{}: {why}", self.track(id)),
-                        }
-                    });
+                let path = self.p.silent_path(c.track, (c.start, c.repeats_until)).map(
+                    |(id, why)| match id == track.id {
+                        true => why.to_owned(),
+                        false => format!("{}: {why}", self.track(id)),
+                    },
+                );
                 let why = unavailable
                     .get(&c.id)
                     .cloned()
@@ -607,92 +606,6 @@ fn has_notes(p: &Project, c: &Clip) -> bool {
 }
 
 // ---- what is silent -------------------------------------------------------------
-
-/// Whether a control stays down during all of this time.
-fn stays(p: &Project, of: Automated, fixed: bool, time: (Ticks, Ticks), down: f64) -> bool {
-    let is_down = |v: f64| match of {
-        Automated::Mute(_) => v >= down,
-        _ => v <= down,
-    };
-    let Some(curve) = p.heard_curve(of) else {
-        return fixed;
-    };
-    let (from, to) = time;
-    is_down(curve.at(from as f64))
-        && is_down(curve.at((to - 1) as f64))
-        && (curve.points().iter())
-            .filter(|(t, _)| (from + 1..to).contains(t))
-            .all(|(_, v)| is_down(*v))
-}
-
-/// Why nothing leaves a strip, not even to a pre-fader send.
-fn shut(p: &Project, id: TrackId, time: (Ticks, Ticks)) -> Option<&'static str> {
-    let of = Automated::Mute(id);
-    let muted = p.track(id).is_some_and(|t| t.muted);
-    stays(p, of, muted, time, 0.5).then(|| match p.heard_curve(of) {
-        Some(_) => "muted by automation",
-        None => "muted",
-    })
-}
-
-fn is_down(p: &Project, id: TrackId, time: (Ticks, Ticks)) -> bool {
-    let down = p.track(id).is_some_and(|t| t.volume_db <= MIN_VOLUME_DB);
-    stays(p, Automated::Volume(id), down, time, MIN_VOLUME_DB)
-}
-
-type Why = (TrackId, &'static str);
-
-/// Why nothing of a region reaches Stereo Out, and at which strip.
-pub(crate) fn silent_path(p: &Project, track: TrackId, time: (Ticks, Ticks)) -> Option<Why> {
-    let mut why = None;
-    let heard = arrives(p, track, time, &mut BTreeSet::new(), &mut why);
-    (!heard).then_some(why).flatten()
-}
-
-fn arrives(
-    p: &Project,
-    id: TrackId,
-    time: (Ticks, Ticks),
-    seen: &mut BTreeSet<TrackId>,
-    why: &mut Option<Why>,
-) -> bool {
-    // A muted Stereo Out is told once and not for every track.
-    if id == TrackId::OUTPUT {
-        return true;
-    }
-    if !seen.insert(id) {
-        return false;
-    }
-    // These take their part of the instrument in front of this strip.
-    for (_, bus) in p.output_buses(id) {
-        if arrives(p, bus, time, seen, why) {
-            return true;
-        }
-    }
-    let strips = || std::iter::once(id).chain(p.remote_faders(id));
-    if let Some(found) = strips().find_map(|f| Some((f, shut(p, f, time)?))) {
-        why.get_or_insert(found);
-        return false;
-    }
-    let down = strips().find(|&f| is_down(p, f, time));
-    if let Some(f) = down {
-        why.get_or_insert((f, "fader at −∞"));
-    }
-    let output = p.track(id).and_then(|t| t.output);
-    let sends = p.sends(id).iter().filter(|send| {
-        let silent = send.level_db <= MIN_VOLUME_DB;
-        !send.bypassed
-            && (down.is_none() || send.tap == Tap::PreFader)
-            && !stays(p, Automated::Level(send.id), silent, time, MIN_VOLUME_DB)
-    });
-    for to in (output.filter(|_| down.is_none()).into_iter()).chain(sends.map(|s| s.to)) {
-        if arrives(p, to, time, seen, why) {
-            return true;
-        }
-    }
-    why.get_or_insert((id, "No Output and no open send"));
-    false
-}
 
 /// Why a region makes no sound itself.
 fn no_sound(s: &Session, c: &Clip) -> Option<String> {

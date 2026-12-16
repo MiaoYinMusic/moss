@@ -494,6 +494,14 @@ impl Device {
         )
     }
 
+    /// Compressor and Gate have stable built-in numbers. External effects
+    /// negotiate their inputs only when the instance starts.
+    pub fn accepts_side_chain(&self) -> bool {
+        !self.is_instrument()
+            && (self.plugin().is_some()
+                || self.built_in().is_some_and(|b| matches!(b.effect, 2 | 6)))
+    }
+
     pub fn built_in(&self) -> Option<&BuiltIn> {
         match self {
             Self::BuiltIn(effect) => Some(effect),

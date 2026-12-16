@@ -298,8 +298,15 @@ impl Editor {
         let person = folder.local().person;
         let mut editor = Self::empty(person, random_session(), Clock::system());
         let mut newest = None;
+        let mut here = None;
         for logged in opened.log {
             match logged {
+                Logged::Here(session) => here = Some(session),
+                Logged::Told(id) => {
+                    if let Some(place) = editor.history.place(id) {
+                        editor.looked.told = place + 1;
+                    }
+                }
                 Logged::Change(change) => {
                     newest = Some(change.id);
                     editor.load(change);
@@ -307,10 +314,8 @@ impl Editor {
                 Logged::Number(id, number) => {
                     // What comes from the server is written down together with its number.
                     // Not so in a copy of a project, whose numbers are from another server.
-                    if newest.take() == Some(id)
-                        && let Some(step) = editor.history.steps.last_mut()
-                    {
-                        step.has_arrived = step.change.id == id;
+                    if newest.take() == Some(id) && Some(id.session) != here {
+                        editor.history.arrived(id);
                     }
                     editor.number(id, number);
                 }
@@ -477,10 +482,7 @@ impl Editor {
             return Err(FolderError::Io(path.to_owned(), io::Error::other(error)));
         }
         self.outgoing.clear();
-        for step in &mut self.history.steps {
-            step.number = None;
-            step.has_arrived = false;
-        }
+        self.history.forget_numbers();
         self.seen = 0;
         self.ahead.clear();
         Ok(())
@@ -527,7 +529,7 @@ impl Editor {
             let is_new = !self.history.contains(id);
             if let Some(folder) = &mut self.folder {
                 let written = match is_new {
-                    true => folder.append(&change),
+                    true => folder.append(&change, false),
                     false => Ok(()),
                 };
                 if let Err(error) = written.and_then(|()| folder.append_number(id, number)) {
@@ -537,9 +539,7 @@ impl Editor {
             }
             if is_new {
                 rebuild |= self.merge(change, &mut touched);
-                if let Some(step) = self.history.steps.last_mut() {
-                    step.has_arrived = true;
-                }
+                self.history.arrived(id);
             }
             self.number(id, number);
         }
@@ -550,7 +550,7 @@ impl Editor {
     /// Adds a change of mine that is older than the newest one.
     pub(crate) fn insert(&mut self, change: Change) -> Result<(), EditError> {
         if let Some(folder) = &mut self.folder {
-            folder.append(&change).map_err(EditError::Disk)?;
+            folder.append(&change, false).map_err(EditError::Disk)?;
         }
         self.outgoing.push(change.clone());
         let mut touched = Vec::new();
@@ -666,8 +666,12 @@ impl Editor {
             });
         }
         let start = self.draft.as_ref().map_or(0, |draft| draft.before.len());
+        let marked = self.draft.as_ref().map_or(0, |d| d.change.rest.len());
         let result = edit(self);
         if result.is_err() {
+            if let Some(draft) = &mut self.draft {
+                draft.change.rest.truncate(marked);
+            }
             self.withdraw(start);
             if is_whole {
                 self.draft = None;
@@ -679,6 +683,52 @@ impl Editor {
             self.finish()?;
         }
         result
+    }
+
+    pub(crate) fn note_mix(&mut self, edit: crate::change::MixEdit) {
+        if let Some(draft) = &mut self.draft {
+            draft.change.note_mix(edit);
+        }
+    }
+
+    /// A musician can put a real point at the excluded end of a cut.
+    /// Only an unedited guard of this ride may go with it.
+    pub fn is_automation_guard(
+        &self,
+        point: &crate::Point,
+        range: &std::ops::Range<crate::Ticks>,
+    ) -> bool {
+        if point.tick != range.start - 1 && point.tick != range.end {
+            return false;
+        }
+        let Some(record) = self.document.record(point.id.0) else {
+            return false;
+        };
+        let Some(Birth::Point { of, tick, value }) = record.birth() else {
+            return false;
+        };
+        if *tick != point.tick || *value != point.value {
+            return false;
+        }
+        let id = record.created();
+        let change = self.history.step(id).map(|s| &s.change).or_else(|| {
+            self.draft
+                .as_ref()
+                .map(|d| &d.change)
+                .filter(|c| c.id == id)
+        });
+        change.is_some_and(|c| {
+            c.mix_edits().any(|edit| {
+                matches!(edit, crate::change::MixEdit::Ride(target, span)
+                if target == *of && span == *range)
+            })
+        })
+    }
+
+    /// Inside the placement group, distinguish a repeatable bounce from
+    /// a live recording. Two prints of the same source would play twice.
+    pub fn note_bounce_source(&mut self, source: impl Into<ObjectId>) {
+        self.note_mix(crate::change::MixEdit::Print(source.into()));
     }
 
     /// Writes a value as part of the edit that is being made.
@@ -850,7 +900,7 @@ impl Editor {
         }
 
         if let Some(folder) = &mut self.folder
-            && let Err(error) = folder.append(&change)
+            && let Err(error) = folder.append(&change, true)
         {
             for (write, before) in change.writes.iter().zip(before) {
                 self.document.restore(write.object, write.field, before);

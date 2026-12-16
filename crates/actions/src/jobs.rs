@@ -410,7 +410,8 @@ impl Act for Bounce {
     }
 }
 
-/// Export the mix or individual tracks or regions as WAV files in the project. Send alone.
+/// Export WAV files in the project. Track stems include faders and the mix tail, even with from/to.
+/// Choose strips feeding Stereo Out, including returns. Muted strips export alone. Send alone.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Export {
@@ -637,6 +638,7 @@ fn render(
         ..Default::default()
     };
     options.render.include_volume_pan = true;
+    options.render.include_tail = matches!(src, Some(BounceSource::Tracks(_)));
     match src {
         Some(BounceSource::Tracks(ids)) => s.export_tracks(&ids, path, options),
         Some(BounceSource::Regions(ids)) => s.export_regions(&ids, path, options),
@@ -695,7 +697,7 @@ impl Jobs {
         }
         .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
         if let Work::Export(None, BounceRange::Ticks(from, to), _) = work {
-            let is_silent = |track| crate::look::check::silent_path(s.project(), track, (from, to));
+            let is_silent = |track| s.project().silent_path(track, (from, to));
             missing.retain(|(track, _)| is_silent(*track).is_none());
         }
         // First what no waiting brings.
@@ -1072,6 +1074,13 @@ impl Jobs {
                     return self.poll_job(names, s, number, Pending::Analyzing(temp, plan));
                 }
                 let mut remarks = result.remarks;
+                for (track, blocked, reason) in result.absent {
+                    let strip = names.of(Thing::Track(blocked));
+                    let name = names.of(Thing::Track(track));
+                    remarks.push(format!(
+                        "{name} exported alone. Absent from the mix ({strip}: {reason})."
+                    ));
+                }
                 remarks.extend(notes.finish(s.project(), names));
                 let tracks: Vec<_> = result
                     .tracks

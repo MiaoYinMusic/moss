@@ -1127,8 +1127,7 @@ fn writing_over_a_silent_range_replaces_its_incoming_return() {
         ]),
     )
     .unwrap();
-    let curve = s.project().curve(of).unwrap();
-    assert_eq!(curve.at((6 * BEAT) as f64), 0.);
+    assert!(s.project().curve(of).is_none());
 }
 
 #[test]
@@ -1501,4 +1500,171 @@ fn deleting_all_of_a_curve_releases_every_control() {
     )
     .unwrap();
     assert_eq!(r["done"][1]["points_on_curve"], 0);
+}
+
+#[test]
+fn a_ride_away_from_the_start_can_be_found_and_erased_exactly() {
+    let (mut d, mut s) = setup();
+    let volume = json!({"track":"V","control":"volume"});
+    run(&mut d,&mut s,json!([
+        {"do":"add_track","kind":"audio","name":"V"},
+        {"do":"set_strip","track":"V","volume_db":-7},
+        {"do":"write_automation","target":volume,"from":"2","to":"4","line":[-20,0]},
+        {"do":"write_automation","target":{"track":"V","control":"pan"},"from":"3","to":"4","hold":30}
+    ])).unwrap();
+    for view in [
+        d.look(&s, &Pointing::default()),
+        read(&mut d, &mut s, json!({"kind":"project"})),
+    ] {
+        let strip = &view["tracks"][0];
+        assert_eq!(strip["automated"], json!(["volume", "pan"]));
+        assert!(strip.get("automation").is_none());
+        assert!(view["tracks"][1].get("automated").is_none());
+    }
+    let pages = read(&mut d, &mut s, json!({"kind":"automation"}));
+    let lanes = pages["items"].as_array().unwrap();
+    assert_eq!(lanes.len(), 2);
+    assert_eq!(lanes[0]["track"], "t1");
+    assert_eq!(lanes[0]["control"], "volume");
+    assert_eq!(lanes[0]["points"], 5);
+    assert!(lanes[0]["from"].as_str().unwrap().starts_with("1."));
+    assert_eq!(lanes[0]["to"], "4");
+    let change = json!([{"do":"set_strip","track":"V","volume_db":-3}]);
+    assert!(refused(&mut d, &mut s, change.clone()).contains("delete_automation"));
+    let r = run(
+        &mut d,
+        &mut s,
+        json!([{"do":"delete_automation","target":volume,"from":"2","to":"4"}]),
+    )
+    .unwrap();
+    assert_eq!(r["done"][0]["points_on_curve"], 0);
+    let v = read(&mut d, &mut s, json!({"kind":"strip","track":"V"}));
+    assert_eq!(v["automated"], json!(["pan"]));
+    assert_eq!(v["volume_db"], -7.);
+    run(&mut d, &mut s, change).unwrap();
+    run(
+        &mut d,
+        &mut s,
+        json!([{"do":"set_strip","track":"V","automation":false}]),
+    )
+    .unwrap();
+    let v = read(&mut d, &mut s, json!({"kind":"strip","track":"V"}));
+    assert_eq!(v["automation"], false);
+    assert!(v.get("automated").is_none());
+}
+
+#[test]
+fn the_song_pages_curves_instead_of_points() {
+    let (mut d, mut s) = setup();
+    s.edit(|e| {
+        for i in 0..101 {
+            let id = e.add_track(moss_model::TrackKind::Audio, &i.to_string(), None)?;
+            e.add_points(Automated::Volume(id), &[(0, -6.), (BEAT, -3.)])?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let page = read(&mut d, &mut s, json!({"kind":"automation"}));
+    assert_eq!(page["items"].as_array().unwrap().len(), 100);
+    assert_eq!(page["more"], 1);
+    let last = read(
+        &mut d,
+        &mut s,
+        json!({"kind":"automation","skip":page["skip"]}),
+    );
+    assert_eq!(last["items"].as_array().unwrap().len(), 1);
+    assert_eq!(last["items"][0]["points"], 2);
+}
+
+#[test]
+fn built_ins_can_be_looked_up_before_insertion() {
+    let (mut d, mut s) = setup();
+    let eq = read(&mut d, &mut s, json!({"kind":"knobs","slot":"EQ"}));
+    assert_eq!(eq["items"][0], json!(["Low Cut On", ["Off", "On"], "Off"]));
+    assert_eq!(
+        eq["items"][1],
+        json!(["Low Cut Frequency", [20., 20000.], 30., "Hz"])
+    );
+    assert!(eq.to_string().len() < 1700);
+    for name in ["Synth", "Arpeggiator"] {
+        for kind in ["knobs", "presets"] {
+            let r = read(&mut d, &mut s, json!({"kind":kind,"slot":name}));
+            assert!(!r["items"].as_array().unwrap().is_empty());
+        }
+    }
+    for (hint, want) in [
+        ("Low Cut", "Low Cut On"),
+        ("Highpass", "Low Cut On"),
+        ("Low Pass", "High Cut On"),
+    ] {
+        let why = refused(
+            &mut d,
+            &mut s,
+            json!([{"do":"add_effect","track":"Stereo Out","effect":"EQ","knobs":{(hint):"On"}}]),
+        );
+        assert!(why.contains(want), "{why}");
+    }
+    run(
+        &mut d,
+        &mut s,
+        json!([{"do":"add_effect","track":"Stereo Out","effect":"Limiter"}]),
+    )
+    .unwrap();
+    for name in ["Limiter", "s1"] {
+        let r = read(&mut d, &mut s, json!({"kind":"knobs","slot":name}));
+        assert!(r["ceiling"].as_str().unwrap().contains("dB"));
+    }
+}
+
+#[test]
+fn replacing_an_insert_keeps_or_reports_its_key() {
+    let (mut d, mut s) = setup();
+    run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"audio","name":"Key"},
+            {"do":"add_track","kind":"audio","name":"Pad"},
+            {"do":"add_effect","track":"Pad","effect":"Compressor"},
+            {"do":"set_effect","slot":"s1","side_chain":"Key"},
+            {"do":"replace_effect","slot":"s1","effect":"Gate"}
+        ]),
+    )
+    .unwrap();
+    let r = read(&mut d, &mut s, json!({"kind":"knobs","track":"Pad"}));
+    assert_eq!(r["items"][0]["side_chain"], "t1");
+    let r = run(
+        &mut d,
+        &mut s,
+        json!([{"do":"replace_effect","slot":"s2","effect":"EQ"}]),
+    )
+    .unwrap();
+    assert_eq!(
+        r["done"][0]["lost_side_chains"],
+        json!([{"track":"t2","slot":"s2","from":"t1"}])
+    );
+}
+
+#[test]
+fn deleting_a_stack_lists_all_its_tracks() {
+    for kind in ["folder", "summing"] {
+        let (mut d, mut s) = setup();
+        let r = run(
+            &mut d,
+            &mut s,
+            json!([
+                {"do":"add_track","kind":"audio","name":"A"},
+                {"do":"add_track","kind":"audio","name":"B"},
+                {"do":"create_track_stack","tracks":["A","B"],"name":"F","kind":kind},
+                {"do":"delete_track","track":"F"}
+            ]),
+        )
+        .unwrap();
+        assert_eq!(r["done"][3]["tracks"], json!(["t3", "t1", "t2"]));
+    }
+    assert!(
+        find("delete_track")[0]
+            .about()
+            .contains("flatten_track_stack")
+    );
 }

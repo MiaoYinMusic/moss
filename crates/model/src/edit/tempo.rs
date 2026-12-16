@@ -163,6 +163,10 @@ impl Editor {
             let (Some(first), Some(last)) = (first, last) else {
                 return Ok(Vec::new());
             };
+            editor.note_mix(crate::change::MixEdit::Ride(
+                of,
+                first..last.saturating_add(1),
+            ));
             editor.drop_points(of, |point| (first..=last).contains(&point.tick));
             let mut ids = Vec::new();
             for (tick, bpm, bend) in changes {
