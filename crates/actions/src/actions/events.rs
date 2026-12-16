@@ -90,16 +90,12 @@ impl Linked {
             .collect();
         let mut grew = serde_json::Map::new();
         let mut linked = Vec::new();
-        let mut affected = Vec::new();
         for (id, end, chosen) in self.regions {
             let Some(c) = s.project().clip(id) else {
                 continue;
             };
-            if changed.contains(&c.source) {
-                affected.push(id);
-                if !chosen {
-                    linked.push(id);
-                }
+            if changed.contains(&c.source) && !chosen {
+                linked.push(id);
             }
             if c.end() > end {
                 let at = crate::words::position(c.end(), s.bars());
@@ -108,9 +104,6 @@ impl Linked {
         }
         if !grew.is_empty() {
             answer["grew"] = Value::Object(grew);
-        }
-        if !affected.is_empty() {
-            answer["changed_regions"] = json!(s.region_names(&affected));
         }
         if !linked.is_empty() {
             answer["linked_regions"] = json!(s.region_names(&linked));
@@ -292,8 +285,8 @@ fn edit(
             without_match.push(c.id);
             continue;
         }
-        matched.push(c.id);
         if picked.iter().all(|n| seen.contains(&n.id)) {
+            matched.push(c.id);
             shared += picked.len();
             continue;
         }
@@ -330,6 +323,7 @@ fn edit(
             )?;
             continue;
         }
+        matched.push(c.id);
         // Already edited notes still mark the next chord for legato.
         let before = picked.len();
         picked.retain(|n| seen.insert(n.id));

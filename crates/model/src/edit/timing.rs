@@ -38,18 +38,13 @@ pub struct Retimed {
     pub hits: usize,
     /// Those that would have left their region, or could not pass others.
     pub stayed: usize,
-    /// What other microphones of a Quantize Locked group have recorded. Their
-    /// regions always move in the same way as the first one of them.
-    pub together: Vec<ClipId>,
 }
 
 #[derive(Default)]
 struct Handled<'a> {
     selected: Option<&'a BTreeSet<(ClipId, NoteId)>>,
     controllers_moved: usize,
-    hits: BTreeSet<(crate::SourceId, i64)>,
-    changed: BTreeSet<crate::SourceId>,
-    together: BTreeSet<ClipId>,
+    passes: crate::mixing::Passes,
 }
 
 impl Project {
@@ -153,10 +148,6 @@ impl Clip {
             .iter()
             .filter(|c| c.shows(old) && (!c.muted || c.id == self.id))
             .all(|c| {
-                let tail = (c.repeats_until - c.start) % c.length;
-                if tail > 0 && old < c.source_start + tail && new >= c.source_start + tail {
-                    return false;
-                }
                 c.shows(new)
                     || windows.iter().any(|other| {
                         other.track == c.track
@@ -213,13 +204,16 @@ impl Editor {
                 if clip.kind == TrackKind::Instrument {
                     midi.entry(clip.source).or_insert_with(Vec::new).push(clip);
                 } else {
-                    editor.retime_hits(
-                        region,
-                        &clip,
-                        &|onset| to(&clip, onset),
-                        &mut done,
-                        &mut all,
-                    )?;
+                    let audible = |at: f64| {
+                        let target = to(&clip, Onset { at, strength: 1.0 }).at;
+                        if (target - at).abs() > UNHEARD {
+                            target
+                        } else {
+                            at
+                        }
+                    };
+                    let hits = &region.transients;
+                    editor.move_pass(clip.id, hits, &audible, &mut done.passes, &mut all)?;
                 }
             }
             for clips in midi.values_mut() {
@@ -229,7 +223,7 @@ impl Editor {
             // Copies of a take can share a map but play on different tracks.
             for region in regions {
                 let clip = editor.find_clip(region.clip)?;
-                if done.changed.contains(&clip.source) {
+                if done.passes.changed.contains(&clip.source) {
                     let mode = region.mode.ok_or(EditError::Impossible(
                         "Analyse this recording before moving its hits",
                     ))?;
@@ -349,63 +343,6 @@ impl Editor {
         if !controls.is_empty() {
             done.controllers_moved += controls.len();
             self.change_controls(source, &controls, label)?;
-        }
-        Ok(())
-    }
-
-    fn retime_hits(
-        &mut self,
-        region: &Retiming,
-        clip: &Clip,
-        to: &dyn Fn(Onset) -> Onset,
-        done: &mut Handled,
-        all: &mut Retimed,
-    ) -> Result<(), EditError> {
-        if done.together.contains(&region.clip) {
-            return Ok(());
-        }
-        let mut others = self.active_partners(region.clip)?;
-        others.retain(|id| !done.together.contains(id));
-        let flexing = self.audible_flexing(region.clip)?;
-        let place = |frame, at: f64| {
-            if done.hits.contains(&(clip.source, frame)) {
-                at
-            } else {
-                to(Onset { at, strength: 1.0 }).at
-            }
-        };
-        let audible = |frame, at| {
-            let target = place(frame, at);
-            if (target - at).abs() > UNHEARD {
-                target
-            } else {
-                at
-            }
-        };
-        let before = all.hits;
-        let hits = flexing.targets(&region.transients, &audible);
-        self.move_hits(&flexing, &hits, &others, all)?;
-        let moved = all.hits != before;
-        if moved {
-            self.settle();
-        }
-        // Ordinary copies get their own source. Copies of a take can still
-        // share it, and a split may expose frames we have not seen yet.
-        let source = self.find_clip(region.clip)?.source;
-        if moved {
-            done.changed.insert(source);
-        }
-        done.hits
-            .extend(hits.iter().map(|(p, _)| (source, p.frame)));
-        // In silence there is nothing that the others could follow.
-        if !hits.is_empty() {
-            for other in &others {
-                let source = self.find_clip(*other)?.source;
-                done.hits
-                    .extend(hits.iter().map(|(p, _)| (source, p.frame)));
-            }
-            done.together.insert(region.clip);
-            done.together.extend(others);
         }
         Ok(())
     }

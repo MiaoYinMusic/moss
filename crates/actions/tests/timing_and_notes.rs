@@ -785,23 +785,6 @@ fn shared_chords_still_end_the_previous_legato_note() {
 }
 
 #[test]
-fn quantize_keeps_an_attack_in_a_short_final_pass() {
-    let (mut d, mut r) = keys();
-    let a = perform(
-        &mut d,
-        &mut r,
-        json!([
-            {"do":"change_notes","regions":"r1","start":"1.2.4"},
-            {"do":"set_region","regions":"r1","loop_until":"2.3"},
-            {"do":"quantize","regions":"r1","grid":"1/4"}
-        ]),
-    )
-    .unwrap();
-    assert_eq!(a[2]["could_not_move"], 1);
-    assert_eq!(a[2]["notes_moved"], 0);
-}
-
-#[test]
 fn drum_steps_count_beats_including_rests_in_the_new_meter() {
     let (mut d, mut r) = keys();
     perform(&mut d,&mut r,json!([
@@ -986,8 +969,20 @@ fn linked_includes_the_selected_alias_that_did_not_match() {
         .unwrap();
         assert_eq!(a[1]["without_match"], json!(["r1"]));
         assert_eq!(a[1]["linked_regions"], json!(["r1"]));
-        assert_eq!(a[1]["changed_regions"], json!(["r1", "r2"]));
     }
+}
+
+#[test]
+fn linked_includes_an_alias_that_was_left_out_itself() {
+    let (mut d, mut r) = keys();
+    let a = perform(&mut d,&mut r,json!([
+        {"do":"add_region","track":"Keys","at":"3","length":"2 bars","notes":[["3","1/8",60,80],["4","1/8",120,80]]},
+        {"do":"copy_regions","regions":"r2","to":"5","alias":true},
+        {"do":"trim_region","region":"r3","to":"6"},
+        {"do":"transpose","regions":"all","semitones":12}
+    ])).unwrap();
+    assert_eq!(a[3]["left_out"][0]["region"], "r2", "{a}");
+    assert_eq!(a[3]["linked_regions"], json!(["r2"]), "{a}");
 }
 
 #[test]
@@ -1248,29 +1243,67 @@ fn a_hit_that_would_leave_its_region_is_counted() {
 }
 
 #[test]
-fn incompatible_locked_loops_are_named() {
+fn a_locked_pass_with_different_loops_stays_as_it_is() {
     for edit in [
-        json!({"do":"quantize","regions":"r1","grid":"1/8"}),
-        json!({"do":"swing","regions":"r1","grid":"1/8","amount":60}),
-        json!({"do":"reset_flex","regions":"r1"}),
+        json!({"do":"quantize","grid":"1/8"}),
+        json!({"do":"swing","grid":"1/8","amount":60}),
+        json!({"do":"humanize","timing_ms":10}),
+        json!({"do":"apply_groove","from":"r3","grid":"1/8"}),
+        json!({"do":"align","to":"r3"}),
+        json!({"do":"reset_flex"}),
     ] {
         let (mut d, mut r) = locked_pair();
-        let a = perform(
-            &mut d,
-            &mut r,
-            json!([
-                {"do":"set_region","regions":"r2","loop_until":"5"},edit
-            ]),
-        )
-        .unwrap();
-        assert_eq!(a[1]["left_out"][0]["region"], "r2", "{a}");
-        assert!(
-            a[1]["left_out"][0]["reason"]
-                .as_str()
-                .unwrap()
-                .contains("loop")
-        );
+        perform(&mut d,&mut r,json!([
+            {"do":"quantize","regions":"r1","grid":"1/8","strength":50},
+            {"do":"add_track","kind":"instrument","name":"Keys"},
+            {"do":"add_region","track":"Keys","at":"1","length":"2 bars","notes":[["1.2.3","1/8",60,80]]},
+            {"do":"set_region","regions":"r2","loop_until":"5"}
+        ])).unwrap();
+        for named in [json!("r1"), json!(["r2"])] {
+            let mut one = edit.clone();
+            one["regions"] = named;
+            let words = ["r1", "r2", "loops", "off"];
+            refused(&mut d, &mut r, one, &words);
+        }
+        let maps = |r: &Rig| -> Vec<_> {
+            let clips = r.project().clips();
+            clips.map(|c| r.project().flex(c.source)).collect()
+        };
+        let before = maps(&r);
+        let mut all = edit;
+        all["regions"] = json!("all");
+        let a = match perform(&mut d, &mut r, json!([all])) {
+            Ok(a) => a[0]["left_out"].clone(),
+            Err(e) => panic!("{e}"),
+        };
+        for (i, id) in ["r1", "r2"].into_iter().enumerate() {
+            assert_eq!(a[i]["region"], id, "{a}");
+            let why = a[i]["reason"].as_str().unwrap();
+            assert!(why.contains("r1") && why.contains("r2"), "{why}");
+        }
+        assert_eq!(maps(&r), before);
     }
+}
+
+#[test]
+fn a_locked_pass_moves_together_although_only_one_is_split() {
+    let (mut d, mut r) = locked_pair();
+    let a = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"split_regions","regions":"r1","at":["1.3"]},
+            {"do":"quantize","regions":["r1","r3"],"grid":"1/8"},
+            {"do":"swing","regions":"all","grid":"1/8","amount":60}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(a[1]["moved_with"], json!(["r2"]));
+    assert_eq!(a[2]["moved_with"], json!([]));
+    let clips = r.project().clips();
+    let maps: Vec<_> = clips.map(|c| r.project().flex(c.source)).collect();
+    assert!(maps.len() == 3 && maps[0] == maps[1] && maps[1] == maps[2]);
+    assert!(!maps[0].is_empty());
 }
 
 #[test]

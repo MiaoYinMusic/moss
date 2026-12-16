@@ -179,8 +179,7 @@ impl Act for Quantize {
                 ..onset
             },
         )?;
-        let flex = FlexChanges::new(stage, audio.iter().map(|r| r.clip))?;
-        let mut moved = Vec::new();
+        let flex = FlexChanges::new(stage, audio.iter().map(|r| r.clip));
         let mut hits = 0;
         let mut stayed = 0;
         let mut count = midi.len();
@@ -202,7 +201,6 @@ impl Act for Quantize {
                             hits += done.hits;
                             stayed += done.stayed;
                             count += 1;
-                            moved.extend(done.together);
                         }
                         Err(e) => failed.push((region.clip, e)),
                     }
@@ -220,7 +218,6 @@ impl Act for Quantize {
         report["hits_moved"] = json!(hits);
         report["could_not_move"] =
             json!(report["could_not_move"].as_u64().unwrap_or(0) + stayed as u64);
-        report["moved_with"] = json!(stage.region_names(&moved));
         flex.report(stage, &mut report);
         Ok(report)
     }
@@ -271,7 +268,7 @@ impl Act for Align {
             if !regions.iter().any(|r| r.clip == c.id) {
                 continue;
             }
-            let partners = stage.editor.quantize_partners(c.id)?;
+            let partners = stage.partners(c.id)?;
             if let Some(reference) = references.clips.iter().find(|other| {
                 let p = stage.project();
                 let reactivates = other.kind == moss_model::TrackKind::Audio
@@ -515,17 +512,13 @@ fn move_regions(
     let flex = FlexChanges::new(
         stage,
         regions.iter().filter(|r| r.mode.is_some()).map(|r| r.clip),
-    )?;
+    );
     let (done, controllers) =
         stage
             .editor
             .retime_with(regions, moves, label, selected.as_ref(), to)?;
-    let moved_with: Vec<_> = (done.together.iter())
-        .map(|&clip| stage.name_of(crate::names::Thing::Region(clip)))
-        .collect();
     let mut answer = json!({
         "controllers_moved":controllers,
-        "moved_with": moved_with,
         "shared_or_looped":shared,
         "regions": regions.len(),
         "notes_moved": done.notes,
@@ -550,33 +543,12 @@ pub(super) struct FlexChanges {
 }
 
 impl FlexChanges {
-    pub(super) fn new(
-        s: &mut Stage,
-        ids: impl IntoIterator<Item = ClipId>,
-    ) -> Result<Self, Problem> {
+    pub(super) fn new(s: &mut Stage, ids: impl IntoIterator<Item = ClipId>) -> Self {
         let selected: BTreeSet<_> = ids.into_iter().collect();
         let mut targets = selected.clone();
-        let mut excluded = BTreeMap::new();
         for &id in &selected {
-            for (other, why) in s.editor.locked_recordings(id)? {
-                if let Some(reason) = why {
-                    excluded.insert(other, (id, reason));
-                } else {
-                    targets.insert(other);
-                }
-            }
-        }
-        for (other, (id, why)) in excluded {
-            if !targets.contains(&other)
-                && let Some(c) = s.project().clip(other).cloned()
-            {
-                let first = s.name_of(Thing::Region(id));
-                let group = Chosen {
-                    clips: Vec::new(),
-                    is_named: false,
-                };
-                s.leave_out(&group, &c, format!("Quantize Locked with {first}. {why}"))?;
-            }
+            // A pass that cannot move together is refused where it is edited.
+            targets.extend(s.partners(id).unwrap_or_default());
         }
         let p = s.project();
         let mut off = BTreeSet::new();
@@ -598,12 +570,12 @@ impl FlexChanges {
                 looped.insert(id);
             }
         }
-        Ok(Self {
+        Self {
             off,
             fixed,
             partners,
             looped,
-        })
+        }
     }
 
     pub(super) fn report(self, s: &mut Stage, answer: &mut Value) {
@@ -618,17 +590,15 @@ impl FlexChanges {
             .into_iter()
             .filter(|&id| p.clip(id).is_some_and(|c| c.follow_tempo))
             .collect();
-        if answer["moved_with"].is_null() {
-            let moved: Vec<_> = self
-                .partners
-                .into_iter()
-                .filter_map(|(id, old)| {
-                    let c = p.clip(id)?;
-                    (p.flex(c.source) != old).then_some(id)
-                })
-                .collect();
-            answer["moved_with"] = json!(s.region_names(&moved));
-        }
+        let moved: Vec<_> = self
+            .partners
+            .into_iter()
+            .filter_map(|(id, old)| {
+                let c = p.clip(id)?;
+                (p.flex(c.source) != old).then_some(id)
+            })
+            .collect();
+        answer["moved_with"] = json!(s.region_names(&moved));
         if !enabled.is_empty() {
             answer["flex_enabled"] = json!(s.track_names(&enabled));
         }

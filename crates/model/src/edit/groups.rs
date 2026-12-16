@@ -19,9 +19,7 @@ impl Editor {
         let old = self.gesture.replace(GroupGesture {
             active,
             selection: selection.clone(),
-            done: Default::default(),
-            hits: Default::default(),
-            changed: Default::default(),
+            passes: Default::default(),
         });
         let result = gesture(self);
         self.gesture = old;

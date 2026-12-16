@@ -109,7 +109,7 @@ struct Quantize {
 
 `change_notes` 改力度时三选一。用 `velocity` 统一设值，`scale_velocity` 按百分比缩放，`add_velocity` 加减整数（−126 到 126）。例如 `"add_velocity":-10` 让每个音轻 10，保留原来的力度差，碰到 1 或 127 时逐音截住。
 
-`change_notes`、`delete_notes`、`transpose`、`legato`、`change_speed`、`quantize`、`swing`、`humanize` 的 `choose` 可以只匹配部分片段。没匹配的片段编号列在 `without_match`，全部匹配就省略这个字段。一个音都没选到才报错。点名了录音或别人锁住的片段仍会失败。后三项给了 `choose` 就只能选 MIDI 片段，控制器不动。改音符或控制器时，`changed_regions` 列出内容改变的所有片段。`linked_regions` 单列因共享内容而跟着改变的片段，包括 `without_match` 里的替身。片段自动变长时，`grew` 按编号列出新的结束位置。`legato` 和 `change_speed` 遇到共享音符的片段边缘不同、做法冲突时，先用 `make_independent` 分开。录音时不能改动已有片段里的音符，请先停止录音。
+`change_notes`、`delete_notes`、`transpose`、`legato`、`change_speed`、`quantize`、`swing`、`humanize` 的 `choose` 可以只匹配部分片段。没匹配的片段编号列在 `without_match`，全部匹配就省略这个字段。一个音都没选到才报错。点名了录音或别人锁住的片段仍会失败。后三项给了 `choose` 就只能选 MIDI 片段，控制器不动。改音符或控制器时，`linked_regions` 列出因共享内容而跟着改变的片段，也包括列在 `without_match` 或 `left_out` 里的替身。片段自动变长时，`grew` 按编号列出新的结束位置。`legato` 和 `change_speed` 遇到共享音符的片段边缘不同、做法冲突时，先用 `make_independent` 分开。录音时不能改动已有片段里的音符，请先停止录音。
 
 `write_controller` 和 `delete_controller` 接受控制器编号或读出的名称，如 `pressure`、`controller 74` 和 `pitch bend`。踏板值达到 0.5 就算踩下。删除松开事件时，若之前已踩下，就在删除范围的起点松开。
 
@@ -172,7 +172,7 @@ struct Quantize {
 | `apply_groove` | 读出一条轨道的律动（每一格早多少、晚多少、多重），再套到别的轨道上。多小节的律动按小节分格，拍号变化时也不混在一起 |
 | `humanize` | 给位置或力度加一点随机。`timing_ms` 和 `velocity` 至少一个要大于零。种子相同，结果相同 |
 
-同一个声源在好几处出现时（替身、循环），只改一次。格点按点名或选中的片段算，钢琴卷帘按打开的片段算。选了多个位置时，同一音符按选中范围里最早的起音位置算。控制器和同一遍录音的起音也只动一次。交叠的 Quantize Locked 组里，已经跟过第一条参考轨的麦克风不再跟第二条。用来对齐或提取律动的参考片段按每遍实际播放的时间取起音。音符从裁剪后的左边缘响起也算，跨过拆分处接着响的不算。合成按每段实际选中的遍取起音。Quantize Locked 的编组共用第一条录音的起音，没点名的麦克风也一起动，结果的 `moved_with` 列出它们。`reset_flex` 和移动 Flex Pitch 音符也这样联动。循环、裁剪或速度设置不同而没跟上的片段列在 `left_out`。`shared_or_looped` 也包括循环的录音。
+同一个声源在好几处出现时（替身、循环），只改一次。格点按点名或选中的片段算，钢琴卷帘按打开的片段算。选了多个位置时，同一音符按选中范围里最早的起音位置算。控制器和同一遍录音的起音也只动一次。交叠的 Quantize Locked 组里，已经跟过第一条参考轨的麦克风不再跟第二条。用来对齐或提取律动的参考片段按每遍实际播放的时间取起音。音符从裁剪后的左边缘响起也算，跨过拆分处接着响的不算。合成按每段实际选中的遍取起音。Quantize Locked 的编组共用第一条录音的起音，没点名的麦克风也一起动，结果的 `moved_with` 列出它们。`reset_flex` 和移动 Flex Pitch 音符也这样联动。同一遍录音共用一份标记，裁剪或拆分不同也一起动。位置、循环、拉伸或速度不同、没法一起动时，整遍都不改，点名的报错，批量的列在 `left_out`。先把它们改成一致，或关掉这个组的 `quantize_locked`。`shared_or_looped` 也包括循环的录音。
 
 ### 后台任务
 

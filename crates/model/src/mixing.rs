@@ -140,8 +140,16 @@ pub(crate) struct Groups {
 pub(crate) struct GroupGesture {
     pub active: bool,
     pub selection: BTreeSet<TrackId>,
-    /// While applying a selection, only use the first set of hits per pass.
-    pub done: BTreeSet<crate::ClipId>,
+    pub passes: Passes,
+}
+
+/// What the references among the selected recordings have decided so far, so that
+/// nothing moves twice.
+#[derive(Default)]
+pub(crate) struct Passes {
+    /// The frames that the references of a region have shown. A longer region can still
+    /// decide about the rest.
+    pub decided: BTreeMap<crate::ClipId, Vec<std::ops::RangeInclusive<i64>>>,
     /// A split can expose new frames of a take already heard in another region.
     pub hits: BTreeSet<(crate::SourceId, i64)>,
     /// What has new markers. Other copies of a take must play them as well.

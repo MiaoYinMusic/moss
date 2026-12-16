@@ -847,11 +847,12 @@ impl Act for Reset {
                 .iter()
                 .filter(|c| c.kind == TrackKind::Audio)
                 .map(|c| c.id),
-        )?;
+        );
         let mut answer = each(s, &self.regions, |s, c| {
             if c.kind != TrackKind::Audio {
                 return Err(wrong_kind());
             }
+            s.partners(c.id)?;
             s.editor.reset_flex(&[c.id])?;
             Ok(one(c))
         })?;

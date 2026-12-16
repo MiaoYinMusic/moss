@@ -322,7 +322,8 @@ impl Act for Move {
                 self.numbers[i]
             )));
         }
-        let before = super::timing::FlexChanges::new(s, [c.id])?;
+        s.partners(c.id)?;
+        let before = super::timing::FlexChanges::new(s, [c.id]);
         s.editor
             .move_pitch_notes(c.id, &q.notes, &q.all, left, right)
             .map_err(|e| Problem::new(format!("{region} notes {:?}: {e}", self.numbers)))?;

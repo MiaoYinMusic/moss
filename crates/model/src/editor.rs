@@ -162,6 +162,13 @@ pub enum EditError {
     /// It cannot be done, with the reason and what to do instead.
     Impossible(&'static str),
     LowerFader(String),
+    /// Recordings of one pass that cannot get the same Flex markers.
+    NotTogether {
+        clips: [ClipId; 2],
+        /// Such as the names of their tracks.
+        names: [String; 2],
+        why: &'static str,
+    },
     NothingToUndo,
     NothingToRedo,
     /// Somebody else has built on what would be undone or done again.
@@ -195,6 +202,13 @@ impl fmt::Display for EditError {
             Self::LowerFader(name) => write!(
                 f,
                 "lower the volume of ‘{name}’ before flattening to stay below +6 dB"
+            ),
+            Self::NotTogether {
+                names: [a, b], why, ..
+            } => write!(
+                f,
+                "Quantize Locked moves {a} and {b} together, but {why}. Match them, or switch \
+                 Quantize Locked off in their group"
             ),
             Self::NothingToUndo => f.write_str("there is nothing to undo"),
             Self::NothingToRedo => f.write_str("there is nothing to redo"),
