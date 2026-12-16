@@ -81,11 +81,14 @@ impl Copied {
             matches!(birth, Some(Birth::Note { .. } | Birth::Control { .. }))
         };
         let mut notes = change.writes.iter().filter(is_note);
-        let is_from = |w: &Write| editor.part_of(w.object).any(|id| self.from.contains(&id));
+        // For what was played into one of the old regions, the join is taken back.
+        let from = match change.is_recording() {
+            true => &self.same,
+            false => &self.from,
+        };
+        let is_from = |w: &Write| editor.part_of(w.object).any(|id| from.contains(&id));
         let touches = |w: &Write| self.regions.contains(&w.object);
-        !change.is_recording()
-            && notes.any(is_from)
-            && (self.is_made_by(change) || !change.writes.iter().any(touches))
+        notes.any(is_from) && (self.is_made_by(change) || !change.writes.iter().any(touches))
     }
 
     pub(super) fn add(&mut self, editor: &Editor, id: ChangeId) {
@@ -395,11 +398,22 @@ impl Editor {
         mine: &[&Step],
     ) -> Option<Copied> {
         // If others have joined the same, it can be their source that is shown. But a part
-        // that was cut off before can still show this one.
+        // that was cut off before can still show this one, or has gone into another region.
+        let is_taken_back = |region: ObjectId| {
+            let entry = self.document.entry(region, Field::DELETED);
+            let entry = entry.filter(|entry| entry.value == Value::Flag(true));
+            let step = entry.and_then(|entry| self.history.step(entry.stamp));
+            step.is_some_and(|step| step.change.takes_back().is_some())
+        };
         let is_seen = |region| {
             source_in(change, region).is_none_or(|source| {
-                *self.document.value(region, Field::SOURCE) == Value::Object(source.0)
-                    || self.project.clips().any(|clip| clip.source == source)
+                let source = Value::Object(source.0);
+                let start = self.history.place(change.id).unwrap_or_default();
+                let writes =
+                    { self.history.steps[start..].iter() }.flat_map(|it| &it.change.writes);
+                let mut parts = writes.filter(|w| w.field == Field::SOURCE && w.value == source);
+                *self.document.value(region, Field::SOURCE) == source
+                    || parts.any(|w| w.object != region && !is_taken_back(w.object))
             })
         };
         if !shape.melts || !change.made_like_others().all(is_seen) {
@@ -579,7 +593,7 @@ impl Editor {
 }
 
 /// The source that a change has given to a region.
-fn source_in(change: &Change, region: ObjectId) -> Option<SourceId> {
+pub(super) fn source_in(change: &Change, region: ObjectId) -> Option<SourceId> {
     change.writes.iter().find_map(|write| match write.value {
         Value::Object(id) if (write.object, write.field) == (region, Field::SOURCE) => {
             Some(SourceId(id))

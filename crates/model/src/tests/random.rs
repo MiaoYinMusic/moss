@@ -744,6 +744,19 @@ impl Session {
             // Only what I have made myself may go away, and nobody's work on it.
             if e.project().clip(clip.id).is_none() && !went_back {
                 let record = e.document().record(clip.id.into()).unwrap();
+                // Here the edit that has made its source can come after others that use it.
+                let has_arrived = |id| {
+                    e.document()
+                        .record(id)
+                        .is_some_and(|it| it.birth().is_some())
+                };
+                let is_on_the_way = record.entries().any(|(_, entry)| match entry.value {
+                    crate::Value::Object(id) => !has_arrived(id),
+                    _ => false,
+                });
+                if is_on_the_way {
+                    continue;
+                }
                 assert!(record.is_deleted(), "lost with its track or its source");
                 for (_, entry) in record.entries() {
                     let author = history.iter().find(|h| h.id == entry.origin);

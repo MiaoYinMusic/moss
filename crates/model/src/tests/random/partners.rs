@@ -2,6 +2,8 @@
 //! connections that break. Every note has a key of its own, so it is known which one is
 //! gone, plays twice or stands in the wrong section.
 
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::change::Write;
 use crate::value::Birth;
@@ -22,6 +24,12 @@ struct Partners {
     audio: TrackId,
     /// Files, and the regions that they were recorded into.
     recordings: Vec<(FileHash, ClipId)>,
+    /// Who is recording now, if they do so in this song. What comes meanwhile is only
+    /// looked at afterwards.
+    records: Option<Vec<bool>>,
+    /// Keys of notes that were played into the song, and files that were sung.
+    played: Vec<u8>,
+    sung: Vec<FileHash>,
     told: Vec<Crossing>,
     /// Keys that notes have been added with, and the steps that have added them.
     added: Vec<(u8, ChangeId)>,
@@ -68,6 +76,9 @@ impl Partners {
             home,
             audio,
             recordings: Vec::new(),
+            records: None,
+            played: Vec::new(),
+            sung: Vec::new(),
             told: Vec::new(),
             added: Vec::new(),
             excused: HashSet::new(),
@@ -80,6 +91,68 @@ impl Partners {
             e.set_clock_correction(partners.rng.below(3) as i64 * 20);
         }
         partners
+    }
+
+    fn who_record(seed: u64) -> Self {
+        let mut partners = Self::new(seed);
+        partners.records = Some(vec![false; partners.editors.len()]);
+        partners
+    }
+
+    fn is_recording(&self, who: usize) -> bool {
+        self.records.as_ref().is_some_and(|records| records[who])
+    }
+
+    /// Whether this person starts a recording now, goes on with it or ends it.
+    fn record(&mut self, who: usize) -> bool {
+        let Some(records) = &self.records else {
+            return false;
+        };
+        let was_recording = records[who];
+        if self.below(4) == 0 {
+            if was_recording {
+                self.land(who);
+            }
+            self.records.as_mut().unwrap()[who] = !was_recording;
+            return true;
+        }
+        was_recording
+    }
+
+    /// What was played goes into the regions that are there now.
+    fn land(&mut self, who: usize) {
+        let start = self.below(4 * PARTS) as Ticks * BAR + 2 * BEAT;
+        let number = self.played.len() + self.sung.len();
+        let tracks = self.editors[who].project().tracks_in_order().into_iter();
+        let mut keys = tracks.filter(|track| track.kind == TrackKind::Instrument);
+        let track = keys.next().unwrap().id;
+        let is_sung = self.below(2) == 0;
+        let e = &mut self.editors[who];
+        if is_sung {
+            let file = hash(100 + number as u8);
+            let new = NewTakes {
+                file,
+                frames: 48_000,
+                bpm: e.project().bpm(),
+                takes: vec![NewTake {
+                    start,
+                    end: start + BEAT,
+                    frame: 0.0,
+                }],
+            };
+            e.record_takes(self.audio, &new, "Take").unwrap();
+            self.sung.push(file);
+        } else {
+            let key = 127 - number as u8;
+            let under = e.project().clips_on(track);
+            let under = under.filter(|clip| clip.start <= start && start + BEAT <= clip.end());
+            let into = under.max_by_key(|clip| (clip.start, clip.id));
+            let into = into.map(|clip| clip.id);
+            let notes = [note(start, BEAT / 2, key)];
+            e.record_midi(track, into, start, start + BEAT, &notes, &[])
+                .unwrap();
+            self.played.push(key);
+        }
     }
 
     fn below(&mut self, n: usize) -> usize {
@@ -164,6 +237,9 @@ impl Partners {
             (13, _, Some(clip), _) if clip.kind == TrackKind::Instrument => {
                 let key = OLD_NOTES + self.added.len() as u8;
                 let start = clip.source_start + BEAT * (2 + number as Ticks % 2);
+                if start >= clip.source_end {
+                    return Ok(());
+                }
                 e.add_notes(clip.source, &[note(start, BEAT / 2, key)])?;
                 let step = e.history().last().map(|step| step.id);
                 self.added.extend(step.map(|step| (key, step)));
@@ -203,11 +279,21 @@ impl Partners {
             e.receive(missing.take(if all { usize::MAX } else { some }))
                 .unwrap();
         }
-        self.told.extend(e.settle_crossings().unwrap());
+        if !self.is_recording(who) {
+            let e = &mut self.editors[who];
+            self.told.extend(e.settle_crossings().unwrap());
+        }
     }
 
     /// Until everybody has everything and has nothing more to say.
     fn everybody(&mut self) {
+        for who in 0..self.editors.len() {
+            if self.is_recording(who) {
+                self.connect(who, true);
+                self.land(who);
+                self.records.as_mut().unwrap()[who] = false;
+            }
+        }
         let mut quiet = 0;
         for round in 0.. {
             let before = self.server.len();
@@ -265,7 +351,9 @@ impl Partners {
                 if self.below(6) == 0 {
                     self.is_online[who] = !self.is_online[who];
                 }
-                drop(self.act(who));
+                if !self.record(who) {
+                    drop(self.act(who));
+                }
                 if self.is_online[who] {
                     self.connect(who, false);
                 }
@@ -305,20 +393,33 @@ impl Partners {
 
     fn check_music(&self) {
         self.check_recordings();
+        self.check_played();
         let has = |outcome| self.told.iter().any(|c| c.outcome == outcome);
         // Then somebody has to look at the song, and has been told so.
         if has(Outcome::Both) {
             return;
         }
+        let back = self.back_for_recordings();
         for (key, played) in self.played(0).iter().enumerate() {
             // The border of a section that two have resized can be inside of a note.
             let length: Ticks = played.iter().map(|(_, length)| length).sum();
-            assert!(length <= BEAT, "note {key} plays at {played:?}");
+            let is_once = length <= BEAT || back.contains(&(key as u8));
+            assert!(is_once, "note {key} plays at {played:?}");
             let is_old = key < usize::from(OLD_NOTES);
             assert!(
                 self.deletes || !is_old || !played.is_empty(),
                 "note {key} is lost"
             );
+        }
+        let saved = self.told.iter().filter(|c| c.outcome == Outcome::Recovered);
+        let saved: BTreeSet<_> = saved.flat_map(|c| &c.changes).collect();
+        for key in &self.played {
+            // A region that comes back for a recording brings all its notes with it.
+            if back.contains(key) && !saved.iter().all(|id| self.makes(id, *key)) {
+                continue;
+            }
+            let count = self.played(0)[usize::from(*key)].len();
+            assert!(count < 2, "the played note {key} is there {count} times");
         }
         for (key, step) in &self.added {
             let is_there = !self.played(0)[usize::from(*key)].is_empty();
@@ -336,7 +437,8 @@ impl Partners {
         }
         if !self.resizes && !has(Outcome::Moved) {
             let mut wrong = self.wrong(0);
-            wrong.retain(|(key, at)| !self.excused.contains(key) && !self.has_come_back(*at));
+            let is_excused = |key: &u8| self.excused.contains(key) || back.contains(key);
+            wrong.retain(|(key, at)| !is_excused(key) && !self.has_come_back(*at));
             assert_eq!(wrong, [], "not in their sections");
         }
     }
@@ -373,6 +475,75 @@ impl Partners {
         })
     }
 
+    /// The notes of regions that have come back or were made because somebody was recording
+    /// into them. They can have been cut or joined since.
+    fn back_for_recordings(&self) -> HashSet<u8> {
+        let writes = || self.server.iter().flat_map(|change| &change.writes);
+        let mut spans = Vec::new();
+        let kept = self.server.iter();
+        for change in kept.filter(|change| change.label == "Keep Recording") {
+            for clip in &change.writes {
+                let is_new = clip.value == Value::Birth(Birth::Clip);
+                if !is_new && (clip.field != Field::DELETED || clip.deletes()) {
+                    continue;
+                }
+                let edge = |field, or| {
+                    let mut own = change.writes.iter().filter(|_| is_new);
+                    let edge = own.find(|w| (w.object, w.field) == (clip.object, field));
+                    match edge.map(|w| &w.value) {
+                        Some(Value::Integer(tick)) => *tick,
+                        _ => or,
+                    }
+                };
+                let span = edge(Field::LEFT, Ticks::MIN)..edge(Field::RIGHT, Ticks::MAX);
+                let sources = writes()
+                    .filter(|w| (w.object, w.field) == (clip.object, Field::SOURCE))
+                    .filter_map(|w| match w.value {
+                        Value::Object(source) => Some(source),
+                        _ => None,
+                    });
+                spans.extend(sources.map(|source| (source, span.clone())));
+            }
+        }
+        let keys = writes().filter_map(|w| match &w.value {
+            Value::Birth(Birth::Note {
+                source, start, key, ..
+            }) => {
+                let mut spans = spans.iter();
+                let is_in = spans.any(|(from, span)| *from == source.0 && span.contains(start));
+                is_in.then_some(*key)
+            }
+            _ => None,
+        });
+        keys.collect()
+    }
+
+    /// What was played during edits of the others is always there, if nobody deletes
+    /// anything in this song. Only if two joins both stay, a note can be in the one that is
+    /// not shown. Then both have been told to look at the song.
+    fn check_played(&self) {
+        if self.deletes {
+            return;
+        }
+        let played = self.played(0);
+        let is_told = self.told.iter().any(|told| told.outcome == Outcome::Both);
+        for key in &self.played {
+            let is_excused = is_told || self.is_undone(*key);
+            let is_there = !played[usize::from(*key)].is_empty();
+            assert!(is_there || is_excused, "the played note {key} is gone");
+        }
+        let project = self.editors[0].project();
+        for file in &self.sung {
+            let has = |source| project.recording(source).is_some_and(|it| it.file == *file);
+            let is_there = project.clips().any(|clip| {
+                let takes = project.takes_of(clip);
+                let mut takes = takes.iter().flat_map(|folder| &folder.takes);
+                has(clip.source) || takes.any(|take| has(take.source))
+            });
+            assert!(is_there, "the take {file:?} is gone");
+        }
+    }
+
     /// Only somebody who has seen a recording can have deleted it.
     fn check_recordings(&self) {
         let project = self.editors[0].project();
@@ -399,16 +570,17 @@ impl Partners {
     }
 }
 
-/// `MOSS_PARTNERS` is the number of seeds, and `MOSS_PARTNERS_FROM` the first one.
-#[test]
-fn partners() {
+/// `MOSS_PARTNERS` is the number of seeds, and `MOSS_PARTNERS_FROM` the first one. Returns
+/// how many there were, in how many something was taken back, and how many were checked
+/// completely.
+fn try_songs(song: fn(u64) -> Partners) -> (usize, usize, usize) {
     let seeds = std::env::var("MOSS_PARTNERS").ok();
     let seeds = seeds.and_then(|text| text.parse().ok()).unwrap_or(300);
     let (mut crossed, mut clean) = (0, 0);
     let first = std::env::var("MOSS_PARTNERS_FROM").ok();
     let first = first.and_then(|text| text.parse().ok()).unwrap_or(0);
     for seed in first..first + seeds {
-        let mut partners = Partners::new(seed);
+        let mut partners = song(seed);
         let run = std::panic::AssertUnwindSafe(|| partners.run());
         if std::panic::catch_unwind(run).is_err() {
             partners.tell_story();
@@ -418,9 +590,57 @@ fn partners() {
         crossed += usize::from(told.contains(&Outcome::TakenBack));
         clean += usize::from(!told.contains(&Outcome::Both) && !told.contains(&Outcome::Moved));
     }
+    (seeds as usize, crossed, clean)
+}
+
+#[test]
+fn partners() {
+    let (seeds, crossed, clean) = try_songs(Partners::new);
     // Otherwise this would show nothing.
-    assert!(crossed * 3 > seeds as usize, "{crossed} of {seeds}");
-    assert!(clean * 8 > seeds as usize, "{clean} of {seeds}");
+    assert!(crossed * 3 > seeds, "{crossed} of {seeds}");
+    assert!(clean * 8 > seeds, "{clean} of {seeds}");
+}
+
+#[test]
+fn partners_who_record() {
+    let (seeds, crossed, clean) = try_songs(Partners::who_record);
+    assert!(crossed * 4 > seeds, "{crossed} of {seeds}");
+    assert!(clean * 12 > seeds, "{clean} of {seeds}");
+}
+
+#[test]
+fn recordings_that_once_were_lost_or_played_twice_are_heard_once() {
+    for seed in [
+        1001247, 1005253, 1005593, 1006826, 1014355, 1017341, 1068666, 1094512, 1106385, 1109826,
+        1130876, 1205730, 1216288, 1219037, 1304445, 1437402, 1549538,
+    ] {
+        eprintln!("seed {seed}");
+        Partners::who_record(seed).run();
+    }
+}
+
+#[test]
+fn a_part_follows_also_if_a_third_person_moves_the_region_again() {
+    for seed in [871122, 1494606] {
+        eprintln!("seed {seed}");
+        Partners::new(seed).run();
+    }
+}
+
+#[test]
+fn a_note_that_goes_with_a_part_is_kept_or_reported() {
+    for seed in [1181589, 5154191] {
+        eprintln!("seed {seed}");
+        Partners::new(seed).run();
+    }
+}
+
+#[test]
+fn an_edge_goes_to_the_right_part_of_what_two_have_joined() {
+    for seed in [80692, 1144974] {
+        eprintln!("seed {seed}");
+        Partners::new(seed).run();
+    }
 }
 
 #[test]

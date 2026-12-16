@@ -240,13 +240,28 @@ impl Editor {
                 links.join(Object(write.object), Instead(track));
             }
         }
+        // It can have been moved away first. Then it would go back to where it was before.
+        let mut left = BTreeMap::<_, Vec<_>>::new();
+        for (write, before) in writes() {
+            if let Some(Value::Placement(old)) = before.as_ref().map(|entry| &entry.value) {
+                left.entry(write.object).or_default().push(old.track);
+            }
+        }
         for (write, _) in writes().filter(|(write, _)| is_gone(write)) {
-            let track = match self.document.value(write.object, Field::PLACEMENT) {
-                Value::Placement(placement) => Some(placement.track),
-                _ if matches!(self.birth(write.object), Some(Birth::Track(_))) => None,
+            let mut places = vec![None];
+            match self.document.value(write.object, Field::PLACEMENT) {
+                Value::Placement(placement) => places.push(Some(placement.track)),
+                _ if matches!(self.birth(write.object), Some(Birth::Track(_))) => {}
                 _ => continue,
-            };
-            for place in [None, track] {
+            }
+            places.extend(
+                left.get(&write.object)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .map(Some),
+            );
+            for place in places {
                 if instead.contains(&place) {
                     links.join(Object(write.object), Instead(place));
                 }

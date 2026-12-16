@@ -708,6 +708,32 @@ fn a_part_of_a_step_stays_where_somebody_goes_on() {
     assert!(*anna.project() == before);
 }
 
+/// The old region would play together with the one that has replaced it, also if the agent
+/// had put it somewhere else before deleting it.
+#[test]
+fn what_an_agent_has_replaced_does_not_come_back_under_what_stays() {
+    let mut anna = editor(0);
+    let (track, other) = (anna.synth_track("Kontakt"), anna.synth_track("Serum"));
+    let old = anna.chords(track, 0, BAR);
+    let (ids, (new, spare)) = as_agent(&mut anna, |e| {
+        let target = ClipTarget {
+            clip: old,
+            track: other,
+            start: 8 * BAR,
+        };
+        e.move_clips(&[target]).unwrap();
+        let new = e.chords(track, 0, BAR);
+        e.delete_clips(&[old]).unwrap();
+        (new, e.add_track(TrackKind::Audio, "Spare", None).unwrap())
+    });
+    anna.set_clip_gain(&[new], -3.0).unwrap();
+    let left = undo_partly(&mut anna, &ids).unwrap();
+    assert_eq!(left.len(), 1);
+    assert!(anna.project().track(spare).is_none());
+    assert!(anna.project().clip(new).is_some());
+    assert!(anna.project().clip(old).is_none());
+}
+
 #[test]
 fn an_undone_step_protects_nothing_that_it_made_and_deleted_itself() {
     let mut anna = editor(0);

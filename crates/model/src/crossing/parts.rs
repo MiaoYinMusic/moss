@@ -10,15 +10,17 @@
 //! both have made the same part, whoever has gone on with it decides.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 
 use super::Frames;
+use super::again::source_in;
 use crate::change::Write;
 use crate::edit::half_of;
 use crate::table::Entry;
 use crate::value::Birth;
 use crate::{
-    Change, ChangeId, Clip, ClipId, EditError, Editor, Field, Loop, ObjectId, Placement, Section,
-    TakeId, Ticks, TrackKind, Value,
+    Change, ChangeId, Clip, ClipId, EditError, Editor, Field, Loop, Note, ObjectId, Placement,
+    Section, SourceId, TakeId, Ticks, TrackKind, Value,
 };
 
 /// The label of a step that does to parts what several edits have done to their regions.
@@ -36,6 +38,22 @@ pub(super) struct Part {
     pub of: ObjectId,
     /// Where it was cut off, in time of the source, if nothing else was done to it.
     pub cut: Option<Ticks>,
+}
+
+/// A note or a take of a recording, and where it is in its source or take folder.
+struct Played {
+    id: ObjectId,
+    span: Range<Ticks>,
+    /// Of a take.
+    source: Option<SourceId>,
+}
+
+impl Played {
+    /// Whether one of these regions shows a part of it.
+    fn is_in(&self, clips: &[&Clip]) -> bool {
+        let shows = |c: &&Clip| c.source_start < self.span.end && self.span.start < c.source_end;
+        clips.iter().any(shows)
+    }
 }
 
 /// What I have given to a region, and what was there before.
@@ -160,9 +178,13 @@ impl Editor {
 
     /// What these edits have given to regions, except for what is a part of a cut or a join.
     fn wanted(&self, mine: &[ChangeId]) -> AllWanted {
-        let is_deleted = |region| {
+        let is_gone = |region| {
             let entry = self.document.entry(region, Field::DELETED);
-            entry.is_some_and(|entry| entry.value == Value::Flag(true) && !self.is_going(entry))
+            let entry = entry.filter(|entry| entry.value == Value::Flag(true));
+            let step = entry.and_then(|entry| self.history.step(entry.stamp));
+            // What I have deleted myself can live on in a part that somebody has cut off.
+            entry.is_some_and(|entry| !self.is_going(entry))
+                && !step.is_some_and(|step| self.is_by_me(step))
         };
         let mut wanted = AllWanted::new();
         for step in mine.iter().filter_map(|id| self.history.step(*id)) {
@@ -175,7 +197,7 @@ impl Editor {
                     continue;
                 }
                 // If a region that I have moved has gone into another one, I am told so.
-                if shape.frames == Frames::Same && is_deleted(region)
+                if shape.frames == Frames::Same && is_gone(region)
                     || write.field == Field::PLACEMENT && self.only_ties(&step.change, write)
                 {
                     continue;
@@ -225,6 +247,22 @@ impl Editor {
                 && writes.any(|w| w.field == Field::PLACEMENT && is_made_from_them(w.object))
         });
         along.map(|(place, _)| place).collect()
+    }
+
+    /// Whether my computer has made this step for me, see [`Self::do_to_parts`]: it only moves
+    /// regions, but is called like an edit of the sections.
+    fn is_moved_along(&self, id: ChangeId) -> bool {
+        let Some(step) = self.history.step(id).filter(|step| self.is_by_me(step)) else {
+            return false;
+        };
+        let label = &step.change.label;
+        let is_of_sections = || {
+            let mut mine = self.history.steps.iter().filter(|step| self.is_by_me(step));
+            mine.any(|step| {
+                step.change.label == *label && self.shape_of(step).frames != Frames::Same
+            })
+        };
+        self.shape_of(step).frames == Frames::Same && (label == SEVERAL || is_of_sections())
     }
 
     /// Cutting off the beginning of a recording ties it to the timeline there. That does not
@@ -322,7 +360,7 @@ impl Editor {
                 let mut todo = Todo::default();
                 let mut mine: &[ChangeId] = &[];
                 for crossed in &crossed {
-                    editor.go_on_with_parts(crossed);
+                    editor.go_on_with_parts(crossed, &mut todo);
                     if mine != crossed.mine {
                         mine = &crossed.mine;
                         todo.wanted = editor.wanted(mine);
@@ -341,7 +379,7 @@ impl Editor {
 
     /// Somebody else has made the same part as I have, but later, so it begins there as it was
     /// cut off. What I have done to it since is done again. If it was deleted, I am told.
-    fn go_on_with_parts(&mut self, crossed: &Crossed) {
+    fn go_on_with_parts(&mut self, crossed: &Crossed, todo: &mut Todo) {
         let same = self.history.step(crossed.by).into_iter();
         let same: HashSet<_> = same.flat_map(|by| by.change.made_like_others()).collect();
         if same.is_empty() {
@@ -355,15 +393,19 @@ impl Editor {
             for write in &step.change.writes {
                 let is_later = made.contains(&write.object) && write.field != Field::DELETED;
                 if is_later && !parts.contains(&write.object) {
-                    since.insert((write.object, write.field), write.value.clone());
+                    let key = (write.object, write.field);
+                    since.insert(key, (write.value.clone(), step.change.id));
                 }
             }
             made.extend(parts);
         }
-        for ((part, field), value) in since {
-            let entry = self.document.entry(part, field);
-            if entry.is_some_and(|entry| entry.stamp == crossed.by) {
-                self.put(part, field, value);
+        for (key, (new, by)) in since {
+            let entry = self.document.entry(key.0, key.1);
+            if let Some(entry) = entry.filter(|entry| entry.stamp == crossed.by) {
+                let old = entry.value.clone();
+                self.put(key.0, key.1, new.clone());
+                // Somebody can have cut it since then.
+                todo.given.insert(key, Wanted { new, old, by });
             }
         }
     }
@@ -575,77 +617,164 @@ impl Editor {
     }
 
     /// What I have recorded into regions, and no region shows any more, gets regions of its
-    /// own. Returns these, each with the change that has recorded it.
+    /// own, if it is one of `silent`. Returns these, each with the change that has recorded it.
     pub(super) fn show_recordings(
         &mut self,
-        mine: impl Iterator<Item = ChangeId>,
+        mine: &[ChangeId],
+        silent: &HashSet<ObjectId>,
     ) -> Vec<(ChangeId, ClipId)> {
         let mut shown = Vec::new();
         for id in mine {
-            let Some(step) = self.history.step(id) else {
-                continue;
-            };
-            for (clip, section) in self.hidden_in(&step.change) {
-                shown.push((id, self.show_section(&clip, &section)));
+            for (clip, section) in self.hidden_in(*id, silent) {
+                shown.push((*id, self.show_section(&clip, &section)));
             }
             self.settle();
         }
         shown
     }
 
-    /// The parts of a recording that no region shows, each with one that shows another part of
-    /// the same source or take folder.
-    fn hidden_in(&self, change: &Change) -> Vec<(Clip, Section)> {
-        // Notes one by one, and the takes of a folder.
-        let mut made = BTreeMap::<_, Vec<_>>::new();
+    /// The notes and takes of a recording that no region shows. None if it has no such
+    /// things, but a region of its own or only a pedal.
+    pub(super) fn silent_in(&self, recording: ChangeId) -> Option<Vec<ObjectId>> {
+        let [heard, silent] = self.heard_and_silent(recording);
+        (!heard.is_empty() || !silent.is_empty()).then_some(silent)
+    }
+
+    /// The notes and takes of a recording that a region shows.
+    pub(super) fn heard_in(&self, recording: ChangeId) -> Vec<ObjectId> {
+        let [heard, _] = self.heard_and_silent(recording);
+        heard
+    }
+
+    fn heard_and_silent(&self, recording: ChangeId) -> [Vec<ObjectId>; 2] {
+        let mut all = [Vec::new(), Vec::new()];
+        let step = self.history.step(recording).into_iter();
+        for (from, played) in step.flat_map(|step| self.played_in(&step.change)) {
+            let clips = self.showing(from);
+            for it in played {
+                let is_heard = it.is_in(&clips) || self.is_made_again(it.id, SourceId(from));
+                all[usize::from(!is_heard)].push(it.id);
+            }
+        }
+        all
+    }
+
+    /// Whether this note was put into another source too, see [`Self::make_again`], and is
+    /// heard there: several have joined the same regions, and only the source of one of them
+    /// is shown.
+    fn is_made_again(&self, note: ObjectId, source: SourceId) -> bool {
+        let notes = self.project.notes(source);
+        let Some(note) = notes.iter().find(|it| it.id.0 == note) else {
+            return false;
+        };
+        let steps = || self.history.steps.iter().map(|step| &step.change);
+        let made = steps().flat_map(|change| {
+            let made = change.made_like_others();
+            made.filter(|region| source_in(change, *region) == Some(source))
+        });
+        let made: HashSet<_> = made.collect();
+        let others = steps().flat_map(|change| {
+            let others = change.made_like_others();
+            others.filter_map(|region| source_in(change, region).filter(|_| made.contains(&region)))
+        });
+        let others: HashSet<_> = others.filter(|other| *other != source).collect();
+        let is_same = |it: &Note| {
+            (it.start, it.length, it.key, it.velocity)
+                == (note.start, note.length, note.key, note.velocity)
+        };
+        self.project.clips().any(|clip| {
+            others.contains(&clip.source)
+                && clip.source_start < note.end()
+                && note.start < clip.source_end
+                && self.project.notes(clip.source).iter().any(is_same)
+        })
+    }
+
+    /// The notes and takes that a change has recorded and nobody has deleted, by the source
+    /// or the take folder that they are in.
+    fn played_in(&self, change: &Change) -> BTreeMap<ObjectId, Vec<Played>> {
+        let mut played = BTreeMap::<_, Vec<_>>::new();
+        let mut notes = HashSet::new();
         for write in &change.writes {
             match write.value {
                 Value::Birth(Birth::Take { folder }) if !write.object.is_original_take() => {
                     let take = self.project.take_folder(folder);
                     let take = take.and_then(|folder| folder.take(TakeId(write.object)));
-                    let takes = made.entry(folder.0).or_default();
-                    takes.extend(take.map(|take| (take.start, take.end, Some(take.source))));
+                    played
+                        .entry(folder.0)
+                        .or_default()
+                        .extend(take.map(|take| Played {
+                            id: take.id.0,
+                            span: take.start..take.end,
+                            source: Some(take.source),
+                        }));
                 }
-                Value::Birth(Birth::Note {
-                    source,
-                    start,
-                    length,
-                    ..
-                }) => {
-                    let notes = made.entry(source.0).or_default();
-                    notes.push((start, start + length, None));
+                Value::Birth(Birth::Note { source, .. }) => {
+                    played.entry(source.0).or_default();
+                    notes.insert(write.object);
                 }
                 _ => {}
             }
         }
+        if !notes.is_empty() {
+            for (source, played) in &mut played {
+                let all = self.project.notes(SourceId(*source));
+                let mine = all.iter().filter(|note| notes.contains(&note.id.0));
+                played.extend(mine.map(|note| Played {
+                    id: note.id.0,
+                    span: note.start..note.end(),
+                    source: None,
+                }));
+            }
+        }
+        played
+    }
+
+    /// The regions that show a part of this source or take folder.
+    fn showing(&self, from: ObjectId) -> Vec<&Clip> {
+        let clips = self.project.clips();
+        clips
+            .filter(|clip| self.contents(clip.id.0).contains(&from))
+            .collect()
+    }
+
+    /// The `silent` parts of a recording, each with a region that shows another part of the
+    /// same source or take folder, or has shown it when it was recorded.
+    fn hidden_in(
+        &mut self,
+        recording: ChangeId,
+        silent: &HashSet<ObjectId>,
+    ) -> Vec<(Clip, Section)> {
+        let (Some(start), Some(step)) =
+            (self.history.place(recording), self.history.step(recording))
+        else {
+            return Vec::new();
+        };
         let mut hidden = Vec::new();
-        for (from, made) in made {
-            let shows = |clip: &&Clip| self.contents(clip.id.0).contains(&from);
-            let clips: Vec<_> = self.project.clips().filter(shows).collect();
-            let Some(clip) = clips.iter().min_by_key(|clip| clip.id) else {
+        let all = self.played_in(&step.change);
+        for (from, mut played) in all {
+            let clips = self.showing(from);
+            played.retain(|it| silent.contains(&it.id) && !it.is_in(&clips));
+            // All takes of a cycle lie at the same place. The last one is heard.
+            let Some(last) = played.last() else {
                 continue;
             };
-            let is_hidden = |(start, end, _): &&(Ticks, Ticks, _)| {
-                let shows = |c: &&Clip| c.source_start < *end && *start < c.source_end;
-                !clips.iter().any(shows)
+            let first = |clips: Vec<&Clip>| clips.into_iter().min_by_key(|clip| clip.id).cloned();
+            let clip = first(clips);
+            let then = |editor: &Self| first(editor.showing(from));
+            let clip = clip.or_else(|| self.as_if(true, |at, _| at <= start, then));
+            let Some(clip) = clip else {
+                continue;
             };
-            let parts = made.iter().filter(is_hidden);
-            // All takes of a cycle lie at the same place. The last one is heard.
-            let source = parts
-                .clone()
-                .next_back()
-                .map(|(.., source)| source.unwrap_or(clip.source));
-            let start = parts.clone().map(|(start, ..)| *start).min();
-            let end = parts.map(|(_, end, _)| *end).max();
-            if let (Some(source), Some(start), Some(end)) = (source, start, end) {
-                let section = Section {
-                    start,
-                    end,
-                    source,
-                    take: None,
-                };
-                hidden.push(((*clip).clone(), section));
-            }
+            let start = played.iter().map(|it| it.span.start).min();
+            let end = played.iter().map(|it| it.span.end).max();
+            let section = Section {
+                start: start.unwrap_or(last.span.start),
+                end: end.unwrap_or(last.span.end),
+                source: last.source.unwrap_or(clip.source),
+                take: None,
+            };
+            hidden.push((clip, section));
         }
         hidden
     }
@@ -665,7 +794,12 @@ impl Editor {
             // It was written just now.
             None => true,
         };
-        let is_free = |entry: &Entry| entry.stamp == by || entry.origin == by || is_mine(entry);
+        let is_free = |entry: &Entry| {
+            entry.stamp == by
+                || entry.origin == by
+                || is_mine(entry)
+                || is_part && self.is_moved_along(entry.stamp)
+        };
         let entry = self.document.entry(object, field);
         let is_going = entry.is_some_and(|entry| self.is_going(entry));
         let past = self.past();
