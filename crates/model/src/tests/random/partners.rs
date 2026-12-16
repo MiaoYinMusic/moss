@@ -368,6 +368,45 @@ impl Partners {
         self.told.iter().for_each(|told| eprintln!("{told:?}"));
     }
 
+    // One person deletes a region, the other rearranges the song. The notes have
+    // unique keys. Every one must come home, including those invisible during the move.
+    fn restore_in_section(&mut self, seed: u64) {
+        let part = 1 + self.below(PARTS - 1);
+        let at = part as Ticks * PART;
+        let clip = self.editors[0]
+            .project()
+            .clips()
+            .find(|c| c.start == at)
+            .unwrap()
+            .id;
+        self.editors[0].delete_clips(&[clip]).unwrap();
+        self.everybody();
+        let target = self.home[part];
+        let earlier = self.home[seed as usize % part];
+        match seed % 2 {
+            0 => self.editors[1]
+                .move_song_sections(&[target], Some(earlier))
+                .unwrap(),
+            _ => self.editors[1].remove_song_sections(&[earlier]).unwrap(),
+        }
+        self.everybody();
+        self.editors[0].undo(UndoScope::Edits).unwrap();
+        self.everybody();
+        let start = self.editors[0]
+            .project()
+            .song_sections()
+            .iter()
+            .find(|s| s.id == target)
+            .unwrap()
+            .start;
+        assert_eq!(
+            self.editors[0].project().clip(clip).unwrap().start,
+            start,
+            "seed {seed}"
+        );
+        assert_eq!(self.wrong(0), [], "seed {seed}");
+    }
+
     fn run(&mut self) {
         for _ in 0..4 {
             for _ in 0..10 {
@@ -669,6 +708,7 @@ fn run_many(new: fn(u64) -> Partners) {
     let first = std::env::var("MOSS_PARTNERS_FROM").ok();
     let first = first.and_then(|text| text.parse().ok()).unwrap_or(0);
     for seed in first..first + seeds {
+        new(seed).restore_in_section(seed);
         let mut partners = new(seed);
         let run = std::panic::AssertUnwindSafe(|| partners.run());
         if std::panic::catch_unwind(run).is_err() {

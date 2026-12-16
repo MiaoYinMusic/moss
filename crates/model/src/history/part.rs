@@ -79,12 +79,12 @@ impl Editor {
         check: impl FnOnce(&Project) -> Result<(), EditError>,
     ) -> Result<LeftOut, EditError> {
         let (ids, label) = self.selected(ids, by)?;
-        let (keep, left) = self.what_stays(&ids, &label, by, None)?;
+        let (keep, mut left) = self.what_stays(&ids, &label, by, None)?;
         let label = match left.is_empty() {
             true => label,
             false => label.replacen("Undo ", "Undo Part of ", 1),
         };
-        self.undo_steps(&ids, &label, by, &keep, check)?;
+        left.extend(self.undo_steps(&ids, &label, by, &keep, check)?);
         Ok(left)
     }
 
@@ -96,9 +96,17 @@ impl Editor {
         label: &str,
         by: UndoBy,
         mut trials: Option<usize>,
-    ) -> Result<(HashSet<ObjectId>, LeftOut), EditError> {
-        let parts = self.parts_of(ids);
-        let mut keep: HashSet<ObjectId> = parts.iter().flatten().copied().collect();
+    ) -> Result<(Mask, LeftOut), EditError> {
+        let mut parts = self.parts_of(ids);
+        let undone = self.history.undone();
+        parts.retain(|part| {
+            part.iter()
+                .any(|object| ids.iter().any(|id| !undone.includes(*id, *object)))
+        });
+        if parts.is_empty() {
+            return Err(EditError::NothingToUndo);
+        }
+        let mut keep: Mask = parts.iter().flatten().copied().collect();
         let mut left = LeftOut::new();
         let mut first = None;
         // Most of it can usually go at once. Halve what cannot.
@@ -124,10 +132,7 @@ impl Editor {
                 }) => {
                     keep.extend(batch.iter().flatten());
                     if let [part] = batch {
-                        let steps = ids.iter().filter_map(|id| self.history.step(*id));
-                        let writes = steps.flat_map(|step| &step.change.writes);
-                        let writes = writes.filter(|write| part.contains(&write.object));
-                        let things = self.things(writes.map(|write| (write.object, write.field)));
+                        let things = self.things(part.iter().copied());
                         left.push((things, format!("{who} {what}")));
                         first.get_or_insert(EditError::UndoBlocked {
                             label,
@@ -141,7 +146,7 @@ impl Editor {
                     }
                 }
                 Err(error) => return Err(error),
-                Ok(()) => {}
+                Ok(_) => {}
             }
             trials = trials.map(|left| left.saturating_sub(1));
         }
@@ -153,7 +158,7 @@ impl Editor {
 
     /// The objects that some changes wrote to, by what would be cut in half if only one
     /// of them was undone.
-    fn parts_of(&self, ids: &[ChangeId]) -> Vec<Vec<ObjectId>> {
+    fn parts_of(&self, ids: &[ChangeId]) -> Vec<Vec<(ObjectId, Field)>> {
         use Node::{Curve, Instead, Object, Song};
         let steps: Vec<_> = ids.iter().filter_map(|id| self.history.step(*id)).collect();
         let writes = || (steps.iter()).flat_map(|s| s.change.writes.iter().zip(&s.before));
@@ -172,14 +177,33 @@ impl Editor {
             .map(|write| write.object)
             .chain(born.iter().copied())
             .collect();
+        // Separate new notes can go separately. A split, replacement or change
+        // to the source itself still carries all its notes with it.
+        let mut separate = HashSet::new();
+        let mut together = HashSet::new();
         for &id in &written {
             if let Some(music) = self.music_of(id) {
+                if born.contains(&id) && matches!(self.birth(id), Some(Birth::Note { .. })) {
+                    separate.insert(music);
+                } else {
+                    together.insert(music);
+                }
+            }
+        }
+        for &id in &written {
+            if let Some(music) = self.music_of(id)
+                && (!separate.contains(&music) || together.contains(&music))
+            {
                 links.join(Object(id), Object(music));
             }
             let on = match self.birth(id) {
                 Some(Birth::Zone(slot)) => vec![slot.0],
                 Some(Birth::Send { track, to }) => vec![track.0, to.0],
                 Some(Birth::Membership { group, track }) => vec![*group, track.0],
+                Some(Birth::Point {
+                    of: Automated::Tempo,
+                    ..
+                }) => Vec::new(),
                 Some(Birth::Point { of, .. }) => {
                     links.join(Object(id), Curve(*of));
                     vec![(*of).into()]
@@ -234,14 +258,13 @@ impl Editor {
         }
 
         // A joined region stands for others, and a bounce for what it was made from.
-        let mut instead = BTreeSet::new();
+        let mut instead = BTreeMap::<_, Vec<_>>::new();
         for (write, _) in writes() {
             if let Value::Placement(placement) = write.value
                 && born.contains(&write.object)
             {
                 let track = Some(placement.track).filter(|track| !born.contains(&track.0));
-                instead.insert(track);
-                links.join(Object(write.object), Instead(track));
+                instead.entry(track).or_default().push(write.object);
             }
         }
         for (write, _) in writes().filter(|(write, _)| is_gone(write)) {
@@ -251,7 +274,10 @@ impl Editor {
                 _ => continue,
             };
             for place in [None, track] {
-                if instead.contains(&place) {
+                if let Some(new) = instead.get_mut(&place) {
+                    for id in new.drain(..) {
+                        links.join(Object(id), Instead(place));
+                    }
                     links.join(Object(write.object), Instead(place));
                 }
             }
@@ -319,9 +345,17 @@ impl Editor {
             }
         }
 
-        let mut parts: BTreeMap<Node, Vec<ObjectId>> = BTreeMap::new();
-        for id in written {
-            parts.entry(links.find(Object(id))).or_default().push(id);
+        let mut parts = BTreeMap::<_, Vec<_>>::new();
+        for (w, _) in writes() {
+            let node = links.find(Object(w.object));
+            let independent = matches!(self.birth(w.object), Some(Birth::Track(_)))
+                && !came_or_went.contains(&w.object)
+                && matches!(
+                    w.field,
+                    Field::NAME | Field::VOLUME | Field::PAN | Field::MUTED
+                );
+            let key = (node, independent.then_some(w.field));
+            parts.entry(key).or_default().push((w.object, w.field));
         }
         parts.into_values().collect()
     }

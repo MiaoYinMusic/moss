@@ -99,7 +99,9 @@ impl Target {
                     let who = project.person(owner).map_or("another person", |p| &p.name);
                     return Err(Problem {
                         owner: Some(who.to_owned()),
-                        ..Problem::new("Ask the instrument owner to edit its parameter curves.")
+                        ..Problem::new(format!(
+                            "Ask {who} to edit the instrument’s parameter curves."
+                        ))
                     });
                 }
                 let p = parameter.resolve(s, slot.id)?;
@@ -146,14 +148,23 @@ impl Lane {
     }
 
     // Range deletion draws guards to preserve the sound outside the cut.
-    // When no old point survives, a flat pair needs no automation at all.
-    fn release(&self, s: &mut Stage, old: &[Point]) -> Result<(), Problem> {
+    // The previous write may already have put both guards there.
+    fn release(
+        &self,
+        s: &mut Stage,
+        old: &[Point],
+        range: std::ops::Range<Ticks>,
+    ) -> Result<(), Problem> {
         let of = self.of;
         let points = s.project().points(of);
         let Some(first) = points.first() else {
             return Ok(());
         };
-        let old: BTreeSet<_> = old.iter().map(|p| p.id).collect();
+        let old: BTreeSet<_> = old
+            .iter()
+            .filter(|p| !s.editor.is_automation_guard(p, &range))
+            .map(|p| p.id)
+            .collect();
         if (points.iter()).any(|p| p.value != first.value || old.contains(&p.id)) {
             return Ok(());
         }
@@ -324,6 +335,34 @@ impl Act for Write {
         }
         let total = s.project().points(lane.of).len();
         let mut result = json!({"points_on_curve":total});
+        if let Automated::Parameter(..) = lane.of
+            && let Some(track) = s.project().track_of(lane.of)
+            && s.project()
+                .track(track)
+                .is_some_and(|t| t.kind == TrackKind::Instrument)
+        {
+            let mut covered = a;
+            let mut spans: Vec<_> = s
+                .project()
+                .clips_on(track)
+                .filter(|c| !c.muted && c.pinned.is_none() && c.sound_from == track)
+                .map(|c| (c.start.max(c.start - c.source_start), c.repeats_until))
+                .collect();
+            spans.sort_unstable();
+            for (from, to) in spans {
+                if from > covered {
+                    break;
+                }
+                covered = covered.max(to);
+            }
+            if covered < b {
+                result["remarks"] = json!([format!(
+                    "Automation was written only inside MIDI regions. The first gap starts at {}.",
+                    position(covered, s.bars())
+                )]);
+                return Ok(result);
+            }
+        }
         if let Some(&(_, last)) = points.last()
             && let Some(curve) = s.project().curve(lane.of)
         {
@@ -391,9 +430,11 @@ impl Act for Delete {
         }
         let deleted = if let Some(range) = range {
             let old = s.project().points(of);
-            let deleted = s.editor.delete_automation_range(of, range, lane.fixed)?;
+            let deleted = s
+                .editor
+                .delete_automation_range(of, range.clone(), lane.fixed)?;
             if deleted > 0 {
-                lane.release(s, &old)?;
+                lane.release(s, &old, range)?;
             }
             deleted
         } else {

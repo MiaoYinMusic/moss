@@ -488,13 +488,13 @@ fn plugin_items(
             && s == slot
             && !known.contains(&id)
         {
-            items.push((of, format!("Parameter {id}")));
+            items.push((of, session.parameter_name(slot, id)));
         }
     }
     items
 }
 
-fn title(info: &ParameterInfo) -> String {
+pub(crate) fn title(info: &ParameterInfo) -> String {
     let (group, title) = (&info.group, &info.title);
     match title.is_empty() {
         true => format!("Parameter {}", info.id),
@@ -519,6 +519,13 @@ impl Session {
         movables(self, track)
     }
 
+    fn parameter_name(&self, slot: SlotId, id: u32) -> String {
+        self.editor()
+            .parameter_names(slot)
+            .find(|(k, _)| *k == id)
+            .map_or_else(|| format!("Parameter {id}"), |(_, name)| name.to_owned())
+    }
+
     /// What it is called on its track. `None` for what is not there.
     pub fn name_of(&self, of: Automated) -> Option<String> {
         let (effect, name) = self.names_of(of)?;
@@ -541,7 +548,7 @@ impl Session {
             let plugin = project.slot(slot)?.device.plugin()?;
             let list = self.plugin_parameters(slot);
             let info = (list.as_ref()).and_then(|list| list.iter().find(|info| info.id == id));
-            let name = info.map_or_else(|| format!("Parameter {id}"), title);
+            let name = info.map_or_else(|| self.parameter_name(slot, id), title);
             return Some((Some(format!("{} {}", place + 1, plugin.name)), name));
         }
         self.movables(track).into_iter().find_map(|group| {

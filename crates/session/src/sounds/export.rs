@@ -22,6 +22,8 @@ pub struct BounceResult {
     pub remarks: Vec<String>,
     /// Private meter renders keep these frames to warm the loudness filters.
     pub lead_frames: Vec<usize>,
+    /// Exported alone, with the strip that blocks the sound and why.
+    pub absent: Vec<(TrackId, TrackId, &'static str)>,
     pub track_remarks: Vec<(TrackId, String)>,
 }
 
@@ -173,9 +175,25 @@ impl Piece {
         }
     }
 
+    pub fn outside_send<'a>(&self, p: &'a Project) -> Option<&'a str> {
+        let [bus] = self.tracks.as_slice() else {
+            return None;
+        };
+        p.descendants(*bus)
+            .flat_map(|id| p.sends(id))
+            .find(|s| !s.bypassed && s.to != *bus && !p.ancestors(s.to).any(|a| a == *bus))
+            .and_then(|s| p.track(s.to))
+            .map(|t| t.name.as_str())
+    }
+
     fn check_replacement(&self, p: &Project, options: &InPlaceOptions) -> Result<(), SessionError> {
         if options.source == SourceAction::Leave && options.destination != Destination::Replace {
             return Ok(());
+        }
+        if let Some(name) = self.outside_send(p) {
+            return Err(SessionError::Say(format!(
+                "A subtrack sends to “{name}” outside the stack. Bounce the subtracks separately, export the stack, or leave the sources for a muted print."
+            )));
         }
         for &id in &self.tracks {
             let Some(track) = p.track(id) else { continue };
@@ -443,6 +461,17 @@ impl Session {
                     break;
                 }
             }
+        }
+        if matches!(source, BounceSource::Tracks(_))
+            && options.render.include_tail
+            && options.render.include_volume_pan
+            && !options.render.bypass_effects
+        {
+            // The decay threshold applies to the sum. Measure it once from
+            // the same snapshot, without publishing an extra file.
+            let mut reference = Piece::mix(pieces[0].range);
+            reference.name = "Mix".into();
+            pieces.insert(0, reference);
         }
         self.enqueue(Request {
             pieces,

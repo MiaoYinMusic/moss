@@ -10,8 +10,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use moss_model::{
-    Automated, Clip, ClipId, MIN_VOLUME_DB, Note, Project, SAMPLE_RATE, SourceId, Step,
-    TICKS_PER_QUARTER, Tap, Ticks, TrackId, TrackKind,
+    Clip, ClipId, Device, Note, Project, SAMPLE_RATE, SourceId, Step, TICKS_PER_QUARTER, Ticks,
+    TrackId, TrackKind,
 };
 use moss_session::{FileState, Instrument, RegionSound, Session, SlotStatus};
 use serde_json::{Value, json};
@@ -56,6 +56,38 @@ pub(super) fn read(
     report.unheard_effects();
     report.notes(&silent);
     Ok(report.finish())
+}
+
+/// Use the same rows for a check and for an edit that separates microphones.
+pub(crate) fn microphones(
+    p: &Project,
+    names: &mut Names,
+    found: impl Iterator<Item = moss_model::OutOfStep>,
+) -> Option<Value> {
+    let mut found = found.peekable();
+    found.peek()?;
+    let rows: Vec<_> = found
+        .by_ref()
+        .take(SHOWN)
+        .map(|o| {
+            let what = match o.what {
+                Step::Take => "take",
+                Step::Markers => "markers",
+                Step::FlexMode => "flex",
+                Step::Timing => "timing",
+                Step::Crossfade => "crossfade",
+            };
+            let [a, b] = o.clips.map(|id| names.of(Thing::Region(id)));
+            let ms = o.ms.map(|ms| (ms * 10.).round() / 10.);
+            json!([a, b, what, position(o.at, p.bars()), ms])
+        })
+        .collect();
+    let mut list = json!({"columns":["region", "other", "what", "at", "apart_ms"], "rows":rows});
+    let more = found.count();
+    if more != 0 {
+        list["more"] = json!(more);
+    }
+    Some(list)
 }
 
 /// The answer while it grows, and what every list needs.
@@ -226,18 +258,9 @@ impl<'a> Report<'a> {
     fn out_of_step(&mut self) {
         let found = self.s.editor().out_of_step();
         let found = found.into_iter().filter(|o| self.range.contains(&o.at));
-        let found = found.map(|o| (o.at, o)).collect();
-        let columns = ["region", "other", "what", "at", "apart_ms"];
-        self.list("out_of_step", &columns, found, |r, at, o| {
-            let what = match o.what {
-                Step::Take => "take",
-                Step::Markers => "markers",
-                Step::FlexMode => "flex",
-            };
-            let [a, b] = o.clips.map(|id| r.region(id));
-            let ms = o.ms.map(|ms| (ms * 10.).round() / 10.);
-            json!([a, b, what, r.at(at), ms])
-        });
+        if let Some(rows) = microphones(self.p, self.names, found) {
+            self.answer["out_of_step"] = rows;
+        }
     }
 
     // ---- what is silent -------------------------------------------------------
@@ -305,7 +328,7 @@ impl<'a> Report<'a> {
         // Told by track, in the order of the mixer.
         let mut found = Vec::new();
         let all = (self.range.start, self.range.end);
-        if let Some(why) = shut(self.p, TrackId::OUTPUT, all) {
+        if let Some(why) = self.p.muted_during(TrackId::OUTPUT, all) {
             found.push((-1, (TrackId::OUTPUT, why.into(), vec![])));
         }
         for (i, track) in self.p.strips_in_order().into_iter().enumerate() {
@@ -317,13 +340,12 @@ impl<'a> Report<'a> {
             }
             let mut reasons = BTreeMap::<String, Vec<&Clip>>::new();
             for c in &clips {
-                let path =
-                    silent_path(self.p, c.track, (c.start, c.repeats_until)).map(|(id, why)| {
-                        match id == track.id {
-                            true => why.to_owned(),
-                            false => format!("{}: {why}", self.track(id)),
-                        }
-                    });
+                let path = self.p.silent_path(c.track, (c.start, c.repeats_until)).map(
+                    |(id, why)| match id == track.id {
+                        true => why.to_owned(),
+                        false => format!("{}: {why}", self.track(id)),
+                    },
+                );
                 let why = unavailable
                     .get(&c.id)
                     .cloned()
@@ -444,7 +466,7 @@ impl<'a> Report<'a> {
                 if has_effects {
                     effects.push(self.track(track.id));
                 }
-                let percussion = is_drums(self.s, from);
+                let percussion = is_drums(self.p, from);
                 if percussion {
                     drums.push(self.track(track.id));
                 }
@@ -608,92 +630,6 @@ fn has_notes(p: &Project, c: &Clip) -> bool {
 
 // ---- what is silent -------------------------------------------------------------
 
-/// Whether a control stays down during all of this time.
-fn stays(p: &Project, of: Automated, fixed: bool, time: (Ticks, Ticks), down: f64) -> bool {
-    let is_down = |v: f64| match of {
-        Automated::Mute(_) => v >= down,
-        _ => v <= down,
-    };
-    let Some(curve) = p.heard_curve(of) else {
-        return fixed;
-    };
-    let (from, to) = time;
-    is_down(curve.at(from as f64))
-        && is_down(curve.at((to - 1) as f64))
-        && (curve.points().iter())
-            .filter(|(t, _)| (from + 1..to).contains(t))
-            .all(|(_, v)| is_down(*v))
-}
-
-/// Why nothing leaves a strip, not even to a pre-fader send.
-fn shut(p: &Project, id: TrackId, time: (Ticks, Ticks)) -> Option<&'static str> {
-    let of = Automated::Mute(id);
-    let muted = p.track(id).is_some_and(|t| t.muted);
-    stays(p, of, muted, time, 0.5).then(|| match p.heard_curve(of) {
-        Some(_) => "muted by automation",
-        None => "muted",
-    })
-}
-
-fn is_down(p: &Project, id: TrackId, time: (Ticks, Ticks)) -> bool {
-    let down = p.track(id).is_some_and(|t| t.volume_db <= MIN_VOLUME_DB);
-    stays(p, Automated::Volume(id), down, time, MIN_VOLUME_DB)
-}
-
-type Why = (TrackId, &'static str);
-
-/// Why nothing of a region reaches Stereo Out, and at which strip.
-pub(crate) fn silent_path(p: &Project, track: TrackId, time: (Ticks, Ticks)) -> Option<Why> {
-    let mut why = None;
-    let heard = arrives(p, track, time, &mut BTreeSet::new(), &mut why);
-    (!heard).then_some(why).flatten()
-}
-
-fn arrives(
-    p: &Project,
-    id: TrackId,
-    time: (Ticks, Ticks),
-    seen: &mut BTreeSet<TrackId>,
-    why: &mut Option<Why>,
-) -> bool {
-    // A muted Stereo Out is told once and not for every track.
-    if id == TrackId::OUTPUT {
-        return true;
-    }
-    if !seen.insert(id) {
-        return false;
-    }
-    // These take their part of the instrument in front of this strip.
-    for (_, bus) in p.output_buses(id) {
-        if arrives(p, bus, time, seen, why) {
-            return true;
-        }
-    }
-    let strips = || std::iter::once(id).chain(p.remote_faders(id));
-    if let Some(found) = strips().find_map(|f| Some((f, shut(p, f, time)?))) {
-        why.get_or_insert(found);
-        return false;
-    }
-    let down = strips().find(|&f| is_down(p, f, time));
-    if let Some(f) = down {
-        why.get_or_insert((f, "fader at −∞"));
-    }
-    let output = p.track(id).and_then(|t| t.output);
-    let sends = p.sends(id).iter().filter(|send| {
-        let silent = send.level_db <= MIN_VOLUME_DB;
-        !send.bypassed
-            && (down.is_none() || send.tap == Tap::PreFader)
-            && !stays(p, Automated::Level(send.id), silent, time, MIN_VOLUME_DB)
-    });
-    for to in (output.filter(|_| down.is_none()).into_iter()).chain(sends.map(|s| s.to)) {
-        if arrives(p, to, time, seen, why) {
-            return true;
-        }
-    }
-    why.get_or_insert((id, "No Output and no open send"));
-    false
-}
-
 /// Why a region makes no sound itself.
 fn no_sound(s: &Session, c: &Clip) -> Option<String> {
     let p = s.project();
@@ -711,7 +647,12 @@ fn no_sound(s: &Session, c: &Clip) -> Option<String> {
         return Some("Sampler without samples".into());
     }
     let name = slot.device.name();
-    let has_file = || s.region_sound(c.id) != Some(RegionSound::NoSound);
+    let has_file = || {
+        !matches!(
+            s.region_sound(c.id),
+            Some(RegionSound::NoSound | RegionSound::Loading)
+        )
+    };
     match s.slot_state(slot.id).status {
         SlotStatus::Crashed(why) => Some(format!("{name} failed. {why}")),
         SlotStatus::NotInstalled | SlotStatus::SomebodyElses(_) if !has_file() => {
@@ -856,15 +797,18 @@ impl<'a> Part<'a> {
 }
 
 /// Drums have keys and no pitch. For plug-ins only the names can tell.
-fn is_drums(s: &Session, track: TrackId) -> bool {
-    let p = s.project();
+pub(crate) fn is_drums(p: &Project, track: TrackId) -> bool {
     let Some(slot) = p.instrument(track) else {
         return false;
     };
-    match s.instrument(slot.id) {
+    let number = match slot.device {
+        Device::Instrument { number, .. } => Instrument::from_number(number),
+        _ => None,
+    };
+    match number {
         Some(Instrument::Drums) => return true,
         Some(Instrument::Sampler) => {
-            let slices = s.knob(slot.id, SAMPLER_MODE) == Some(SLICE);
+            let slices = Session::knob_in(p, slot.id, SAMPLER_MODE, None) == Some(SLICE);
             let mut zones = p.zones(slot.id).peekable();
             if slices || zones.peek().is_some() && zones.all(|(_, z)| z.keys.0 == z.keys.1) {
                 return true;

@@ -279,7 +279,8 @@ fn locked_microphones_stay_together() {
     let mut done = 0;
     let first = std::env::var("MOSS_SEED").ok();
     let first = first.and_then(|text| text.parse().ok()).unwrap_or(0);
-    for seed in first..seeds {
+    // A few milliseconds of the next loop used to count as another take.
+    for seed in (first..seeds).chain([447742, 450210, 457518, 458295, 471478]) {
         let mut rng = SplitMix64(seed);
         let mut e = recorded(&mut rng);
         assert_eq!(out_of_step(&e), [], "seed {seed}");
@@ -313,7 +314,53 @@ fn locked_microphones_stay_together() {
             );
         }
     }
-    assert!(done as u64 > 5 * seeds, "only {done} edits were possible");
+    assert!(
+        done as u64 > 5 * (seeds - first),
+        "only {done} edits were possible"
+    );
+}
+
+#[test]
+fn the_check_measures_what_a_partial_undo_left_behind() {
+    let mut e = editor(0);
+    let tracks = [e.audio_track(), e.audio_track()];
+    let group = e.add_group("Kit", 1, &tracks).unwrap();
+    e.set_group_setting(group, Field::GROUP_QUANTIZE_LOCKED, true)
+        .unwrap();
+    let targets = e
+        .group("Record", |e| {
+            let mut targets = Vec::new();
+            for (i, track) in tracks.into_iter().enumerate() {
+                let clip = e.add_recording(track, two_bars(i as u8), 0, 0, "Mic")?;
+                targets.push(ClipTarget {
+                    clip,
+                    track,
+                    start: BEAT,
+                });
+            }
+            Ok(targets)
+        })
+        .unwrap();
+    let agent = |task| crate::Agent {
+        name: "Desk".into(),
+        task,
+    };
+    let start = e.history_len();
+    e.set_agent(Some(agent(1)));
+    e.move_clips(&targets).unwrap();
+    e.set_agent(None);
+    let ids: Vec<_> = e.changes_since(start).map(|change| change.id).collect();
+    e.move_clips(&[ClipTarget {
+        start: BEAT + BEAT / 50,
+        ..targets[0]
+    }])
+    .unwrap();
+    assert!(e.out_of_step().is_empty());
+    e.undo_agent_partly(&ids, agent(2), 1, |_| Ok(())).unwrap();
+    let rows = e.out_of_step();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].what, crate::Step::Timing);
+    assert!((rows[0].ms.unwrap() - 510.).abs() < 0.1);
 }
 
 #[test]

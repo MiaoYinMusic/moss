@@ -606,8 +606,8 @@ fn timing_uses_the_same_note_choice_as_transpose() {
     refused(
         &mut d,
         &mut r,
-        json!({"do":"quantize","regions":"all","grid":"1/8","choose":{}}),
-        &["r1", "choose"],
+        json!({"do":"quantize","regions":"all","grid":"1/8","choose":{"pitch":60}}),
+        &["MIDI", "choose"],
     );
 }
 #[test]
@@ -687,7 +687,7 @@ fn empty_bulk_edit_names_the_owner_without_a_network_session() {
         &mut d,
         &mut anna,
         json!({"do":"transpose","regions":"all","semitones":1}),
-        &["r1", "Ben", "owner"],
+        &["r1", "Ben plays these notes", "take_over"],
     );
 }
 
@@ -1602,7 +1602,12 @@ fn moving_pitch_notes_also_reports_locked_markers() {
     assert_eq!(maps[0], maps[1]);
     let quantize = json!({"do":"quantize","regions":"r1","grid":"1/4"});
     let a = perform(&mut d, &mut r, json!([quantize, quantize])).unwrap();
-    assert_eq!(a[0]["switched_to_slicing"], json!(["t1", "t3"]));
+    assert!(a[0]["switched_to_slicing"].is_null());
+    assert!(
+        r.project()
+            .clips()
+            .all(|c| r.project().track(c.track).unwrap().flex == Some(moss_model::FlexMode::Pitch))
+    );
     assert!(a[1]["switched_to_slicing"].is_null());
 }
 
@@ -1627,4 +1632,140 @@ fn shared_filters_publish_their_midi_limits() {
         assert_eq!(fields["velocity"]["items"]["minimum"], 1, "{choose}");
         assert_eq!(fields["velocity"]["items"]["maximum"], 127, "{choose}");
     }
+}
+
+#[test]
+fn setting_flex_names_only_regions_that_change_direction() {
+    let (mut d, mut r) = audio();
+    let result = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"copy_regions","regions":"r1","to":"3"},
+            {"do":"set_region","regions":"r1","reverse":true},
+            {"do":"set_strip","track":"t1","flex":"slicing"},
+            {"do":"set_strip","track":"t1","flex":"polyphonic"},
+            {"do":"set_strip","track":"t1","flex":"pitch"},
+            {"do":"set_strip","track":"t1","flex":"polyphonic"}
+        ]),
+    )
+    .unwrap();
+    for i in [2, 5] {
+        assert_eq!(result[i]["plays_forward"], json!(["r1"]));
+    }
+    for i in [3, 4] {
+        assert!(result[i]["plays_forward"].is_null());
+    }
+}
+
+#[test]
+fn separate_flex_edits_and_an_ordinary_region_explain_the_refusal() {
+    let (mut d, mut r) = audio();
+    refused(
+        &mut d,
+        &mut r,
+        json!({"do":"flatten_takes","regions":"r1"}),
+        &["pack_takes"],
+    );
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"split_regions","regions":"r1","at":["2"]},
+            {"do":"quantize","regions":"all","grid":"1/8"}
+        ]),
+    )
+    .unwrap();
+    for reset in [false, true] {
+        if reset {
+            perform(&mut d, &mut r, json!([{"do":"reset_flex","regions":"all"}])).unwrap();
+        }
+        refused(
+            &mut d,
+            &mut r,
+            json!({"do":"join_regions","regions":["r1","r2"]}),
+            &["Flex", "Bounce in Place"],
+        );
+    }
+}
+
+#[test]
+fn read_flex_and_numbered_moves_skip_the_ends_of_pitch_notes() {
+    let mut r = Rig::new("Anna");
+    let path = r.folder().join("Verse.wav");
+    let samples: Vec<_> = (0..240000)
+        .map(|i| {
+            let t = (i % 48000) as f64 / 48000.;
+            let amplitude = ((t - 0.02).min(0.93 - t) * 100.).clamp(0., 1.);
+            (0.4 * amplitude
+                * (std::f64::consts::TAU * t * (220. + 20. * (i / 48000) as f64)).sin())
+                as f32
+        })
+        .collect();
+    moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32).unwrap();
+    r.import_audio(&path, None, 0).unwrap();
+    r.until("voice", |r| {
+        r.project().clips().len() == 1 && r.jobs().is_empty()
+    });
+    let mut d = Desk::new("Agent");
+    d.look(&r, &Pointing::default());
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"set_strip","track":"t1","flex":"pitch"},
+            {"do":"duplicate_track","track":"t1","name":"Plain","content":true},
+            {"do":"move_pitch_notes","region":"r1","numbers":[3],"by":"1/32"},
+            {"do":"duplicate_track","track":"t1","name":"Moved","content":true}
+        ]),
+    )
+    .unwrap();
+    let c = r.project().clips().next().unwrap();
+    let notes = r.pitches_for(c.source).unwrap().notes;
+    assert_eq!(notes.len(), 5);
+    let read = d
+        .read(
+            &mut r,
+            &Pointing::default(),
+            json!({"kind":"flex","region":"r1"}),
+        )
+        .unwrap();
+    assert_eq!(read["hits"][2]["frame"], notes[2].from, "{read}");
+    perform(
+        &mut d,
+        &mut r,
+        json!([{"do":"quantize","regions":["r2","r3"],"grid":"1/4"}]),
+    )
+    .unwrap();
+    let at = |name: &str, frame| {
+        let p = r.project();
+        let clip = p
+            .clips()
+            .find(|c| p.track(c.track).unwrap().name == name)
+            .unwrap();
+        p.flex(clip.source).heard_at(frame)
+    };
+    for note in &notes {
+        let start = note.from as f64;
+        let plain = at("Plain", start);
+        let moved = at("Moved", start);
+        // The detector and the pitch analysis can disagree on the attack.
+        assert!(
+            moved <= plain.max(start) + 48.,
+            "{start}: {plain} vs {moved}"
+        );
+    }
+    let move_hit = perform(
+        &mut d,
+        &mut r,
+        json!([{"do":"flex_marker","region":"r1","hit":3,"by":"-20 ms"}]),
+    )
+    .unwrap();
+    assert_eq!(move_hit[0]["frame"], notes[2].from);
+    refused(
+        &mut d,
+        &mut r,
+        json!({"do":"move_pitch_notes","region":"r1","numbers":[3],"by":"1/16"}),
+        &["to", "ms", "markers"],
+    );
 }

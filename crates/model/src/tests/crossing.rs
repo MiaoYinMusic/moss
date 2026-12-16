@@ -369,6 +369,115 @@ fn the_same_cut_through_notes_by_both_makes_one_note() {
 }
 
 #[test]
+fn flatten_and_a_new_choice_leave_one_whole_performance() {
+    for count in [1, 3] {
+        for edit in 0..4 {
+            every_way(2, |band, way| {
+                let e = &mut band.editors[0];
+                let tracks: Vec<_> = (0..count).map(|_| e.audio_track()).collect();
+                if count > 1 {
+                    let group = e.add_group("Vocal", 1, &tracks).unwrap();
+                    e.set_group_setting(group, crate::Field::GROUP_QUANTIZE_LOCKED, true)
+                        .unwrap();
+                }
+                let mut clips = Vec::new();
+                for (i, &track) in tracks.iter().enumerate() {
+                    let new = NewTakes {
+                        file: hash(42 + i as u8),
+                        frames: 576_000,
+                        bpm: e.project().bpm(),
+                        takes: [0., 192_000., 384_000.]
+                            .map(|frame| NewTake {
+                                start: 0,
+                                end: 2 * BAR,
+                                frame,
+                            })
+                            .into(),
+                    };
+                    clips.push(e.record_takes(track, &new, "Voice").unwrap()[0]);
+                }
+                let lead = clips[0];
+                let folder = e
+                    .project()
+                    .takes_of(e.project().clip(lead).unwrap())
+                    .unwrap();
+                let [a, b] = [0, 1].map(|i| folder.takes[i].id);
+                if edit == 2 {
+                    e.new_comp(lead).unwrap();
+                } else if edit == 3 {
+                    e.comp(
+                        lead,
+                        &[Stroke {
+                            start: BAR,
+                            end: 2 * BAR,
+                            take: Some(a),
+                        }],
+                    )
+                    .unwrap();
+                }
+                way.part(band);
+                for (i, e) in band.editors.iter_mut().enumerate() {
+                    e.set_agent(Some(Agent {
+                        name: "Desk".into(),
+                        task: 10 + i as u64,
+                    }));
+                }
+                band.editors[0].flatten_takes(&[clips[count / 2]]).unwrap();
+                let e = &mut band.editors[1];
+                if edit == 0 {
+                    e.choose_take(lead, crate::Choice::Take(a)).unwrap();
+                } else {
+                    e.comp(
+                        lead,
+                        &[
+                            Stroke {
+                                start: 0,
+                                end: BEAT,
+                                take: Some(a),
+                            },
+                            Stroke {
+                                start: BEAT,
+                                end: 2 * BAR,
+                                take: Some(b),
+                            },
+                        ],
+                    )
+                    .unwrap();
+                }
+                for e in &mut band.editors {
+                    e.set_agent(None);
+                }
+                let winner = way.order[0];
+                let expected: Vec<_> = tracks
+                    .iter()
+                    .map(|&t| heard(&band.editors[winner], t))
+                    .collect();
+                let told = way.settle(band);
+                assert!(
+                    told[1 - winner]
+                        .iter()
+                        .any(|m| m.outcome == Outcome::TakenBack
+                            && m.author
+                                .agent
+                                .as_ref()
+                                .is_some_and(|a| a.task == 11 - winner as u64)),
+                    "{told:?}"
+                );
+                for e in &band.editors {
+                    for (i, &t) in tracks.iter().enumerate() {
+                        assert_eq!(heard(e, t), expected[i]);
+                        assert_eq!(
+                            e.project().clip(clips[i]).unwrap().chosen.is_none(),
+                            winner == 0 && i == count / 2
+                        );
+                    }
+                }
+            });
+        }
+    }
+}
+
+#[test]
 fn the_same_flattening_and_unpacking_by_both_is_there_once() {
     for unpacks in [false, true] {
         every_way(2, |band, way| {
@@ -1887,6 +1996,49 @@ fn a_deletion_whose_undo_was_taken_back_is_undone_as_if_for_the_first_time() {
     });
 }
 
+/// The join was undone, and the volume was not, because Ben had gone on with it.
+#[test]
+fn what_was_undone_in_part_is_undone_in_part_again_if_its_redo_is_taken_back() {
+    every_way(2, |band, way| {
+        let song = song(&mut band.editors[0]);
+        band.sync_all();
+        let agent = |task| Agent {
+            name: "Band".to_owned(),
+            task,
+        };
+        let volume = |e: &Editor| e.project().track(song.track).unwrap().volume_db;
+        let ben = &mut band.editors[1];
+        let before = volume(ben);
+        ben.set_agent(Some(agent(1)));
+        let both = |e: &mut Editor| {
+            e.join_clips(&song.clips[..2])?;
+            e.set_volume(song.track, -6.0)
+        };
+        ben.group("Join and Turn Down", both).unwrap();
+        ben.set_agent(None);
+        let step = ben.history().last().unwrap().id;
+        ben.set_volume(song.track, -3.0).unwrap();
+        let left = ben.undo_agent_partly(&[step], agent(2), 1, |_| Ok(()));
+        assert_eq!(left.unwrap().len(), 1);
+        let undo = ben.history().last().unwrap().id;
+
+        way.part(band);
+        band.editors[0].join_clips(&song.clips[1..3]).unwrap();
+        let ben = &mut band.editors[1];
+        ben.undo_agent_changes(&[undo], agent(3), 2).unwrap();
+        let expected = regions(&band.editors[way.order[0]]);
+        way.settle(band);
+        assert_eq!(regions(&band.editors[0]), expected);
+
+        let ben = &mut band.editors[1];
+        ben.undo(UndoScope::Everything).unwrap();
+        assert_eq!(volume(ben), -6.0);
+        ben.undo_agent_partly(&[step], agent(4), 1, |_| Ok(()))
+            .unwrap();
+        assert_eq!(volume(ben), before);
+    });
+}
+
 #[test]
 fn a_region_is_joined_into_one_other_only() {
     every_way(2, |band, way| {
@@ -2343,5 +2495,139 @@ fn a_later_split_by_an_older_moss_is_reported_to_the_joiner() {
         };
         assert_eq!(outcomes(&told), expected);
         assert!(band.editors[who].take_outgoing().is_empty());
+    }
+}
+
+#[test]
+fn overlapping_rides_stand_or_go_as_one_write() {
+    for start in [2, 3, 6] {
+        every_way(2, |band, way| {
+            let e = &mut band.editors[0];
+            let track = e.audio_track();
+            let bus = e.add_track(TrackKind::Bus, "Room", None).unwrap();
+            let send = e.add_send(track, bus).unwrap();
+            let lanes = [Automated::Volume(track), Automated::Level(send)];
+            way.part(band);
+            for (i, e) in band.editors.iter_mut().enumerate() {
+                let a = [2, start][i] * BAR;
+                let b = if i == 0 || start == 2 {
+                    4 * BAR
+                } else {
+                    8 * BAR
+                };
+                e.group("Mix", |e| {
+                    for of in lanes {
+                        e.write_automation(
+                            of,
+                            a..b,
+                            &[(a, [-20., 0.][i]), (b - 1, [-10., -5.][i])],
+                            -7.,
+                        )?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            }
+            let winner = way.order[0];
+            let expected = lanes.map(|of| band.editors[winner].project().points(of).to_vec());
+            let told = way.settle(band);
+            assert!(told[winner].is_empty(), "{told:?}");
+            if start == 6 {
+                assert!(told[1 - winner].is_empty());
+                for of in lanes {
+                    let curve = band.editors[0].project().curve(of).unwrap();
+                    assert_eq!(curve.at((2 * BAR) as f64), -20.);
+                    assert!(curve.at((6 * BAR) as f64).abs() < 1e-9);
+                }
+                return;
+            }
+            assert_eq!(told[1 - winner][0].outcome, Outcome::TakenBack);
+            for e in &band.editors {
+                for (of, written) in lanes.into_iter().zip(&expected) {
+                    assert_eq!(&e.project().points(of).to_vec(), written);
+                }
+            }
+            band.editors[winner].undo(UndoScope::Edits).unwrap();
+            assert!(band.editors[winner].project().points(lanes[0]).is_empty());
+        });
+    }
+}
+
+#[test]
+fn two_tempo_maps_never_interleave() {
+    every_way(2, |band, way| {
+        way.part(band);
+        let point = |bar, bpm| (bar * BAR, crate::Bpm::new(bpm).unwrap(), None);
+        band.editors[0]
+            .write_tempo(&[point(1, 100.), point(5, 140.)])
+            .unwrap();
+        band.editors[1]
+            .write_tempo(&[point(1, 90.), point(3, 80.), point(5, 70.)])
+            .unwrap();
+        let first = way.order[0];
+        let expected = band.editors[first].project().tempo().clone();
+        let told = way.settle(band);
+        assert_eq!(told[1 - first][0].outcome, Outcome::TakenBack);
+        for e in &band.editors {
+            assert_eq!(e.project().tempo(), &expected);
+        }
+        band.editors[first].undo(UndoScope::Edits).unwrap();
+    });
+}
+
+#[test]
+fn one_print_replaces_the_source_even_when_the_agent_named_the_step() {
+    every_way(2, |band, way| {
+        let (track, clip) = region(&mut band.editors[0], 0);
+        way.part(band);
+        for e in &mut band.editors {
+            e.set_agent(Some(Agent {
+                name: "Desk".into(),
+                task: 12,
+            }));
+            e.group("Mix", |e| {
+                e.note_bounce_source(track);
+                let print = e.add_track(TrackKind::Audio, "Print", Some(track))?;
+                e.add_recording(print, two_bars(1), 0, 0, "Print")?;
+                e.mute_clips(&[clip], true)
+            })
+            .unwrap();
+            e.set_agent(None);
+        }
+        let told = way.settle(band);
+        let lost = &told[way.order[1]][0];
+        assert_eq!(lost.outcome, Outcome::TakenBack);
+        assert_eq!(lost.author.agent.as_ref().unwrap().task, 12);
+        for e in &band.editors {
+            assert!(e.project().clip(clip).unwrap().muted);
+            assert_eq!(e.project().clips().filter(|c| !c.muted).count(), 1);
+        }
+    });
+}
+
+#[test]
+fn crossed_routes_report_the_loop_to_the_later_author() {
+    for sends in [false, true] {
+        every_way(2, |band, way| {
+            let e = &mut band.editors[0];
+            let buses = ["P", "Q"].map(|name| e.add_track(TrackKind::Bus, name, None).unwrap());
+            way.part(band);
+            for (i, e) in band.editors.iter_mut().enumerate() {
+                if sends {
+                    e.add_send(buses[i], buses[1 - i]).unwrap();
+                } else {
+                    e.set_output(&[buses[i]], buses[1 - i]).unwrap();
+                }
+            }
+            let told = way.settle(band);
+            let [a, b] = [way.order[0], way.order[1]];
+            assert!(told[a].is_empty(), "{told:?}");
+            assert_eq!(told[b][0].outcome, Outcome::TakenBack);
+            assert!(told[b][0].text.contains("feedback"));
+            for e in &band.editors {
+                assert!(e.project().reaches(buses[a], buses[b]));
+                assert!(!e.project().reaches(buses[b], buses[a]));
+            }
+        });
     }
 }

@@ -385,7 +385,7 @@ impl Editor {
     // ---- moving and copying ----------------------------------------------
 
     /// Moves regions, also to other tracks. Notes take the sound of the new
-    /// track if its instrument is not somebody else's, see [`Self::sound_after`].
+    /// track when it has one, see [`Self::sound_after`].
     pub fn move_clips(&mut self, targets: &[ClipTarget]) -> Result<(), EditError> {
         let label = title("Move", targets.len(), "Region");
         self.edit(ChangeKind::Edit, &label, |editor| {
@@ -452,10 +452,10 @@ impl Editor {
             // Moving the incoming region can break a crossing before the
             // outgoing region is cut. Remember what actually played.
             let crossings = if mode == crate::DragMode::Overlap {
-                BTreeSet::new()
+                BTreeMap::new()
             } else {
                 let tracks = targets.iter().map(|t| t.track);
-                e.project.crossing_owners(tracks, |_| true)
+                e.project.crossing_lengths(tracks, |_| true)
             };
             let ids = if copy {
                 e.copy_clips(targets, alias)?
@@ -481,7 +481,7 @@ impl Editor {
             for round in rounds {
                 let tracks: Vec<_> = e.find_clips(round)?.iter().map(|c| c.track).collect();
                 let crossings =
-                    (e.project).crossing_owners(tracks.into_iter(), |c| !waiting.contains(&c.id));
+                    (e.project).crossing_lengths(tracks.into_iter(), |c| !waiting.contains(&c.id));
                 for id in round {
                     waiting.remove(id);
                 }
@@ -497,7 +497,7 @@ impl Editor {
         ids: &[ClipId],
         waiting: &BTreeSet<ClipId>,
         mode: crate::DragMode,
-        crossings: &BTreeSet<ClipId>,
+        crossings: &BTreeMap<ClipId, f64>,
     ) -> Result<(), EditError> {
         if mode == crate::DragMode::Overlap {
             return Ok(());
@@ -525,7 +525,7 @@ impl Editor {
         moving: &[Clip],
         mut others: Vec<Clip>,
         mode: crate::DragMode,
-        crossings: &BTreeSet<ClipId>,
+        crossings: &BTreeMap<ClipId, f64>,
     ) -> Result<(), EditError> {
         // Only the outer edges of the dropped block can meet another
         // recording. Choose both partners before cutting either edge.
@@ -569,7 +569,7 @@ impl Editor {
             let from = c.start.max(moved.start);
             let to = c.repeats_until.min(moved.repeats_until);
             if from < to {
-                self.uncover(&c, from, to, crossings.contains(&c.id))?;
+                self.uncover(&c, from, to, crossings.contains_key(&c.id))?;
             }
         }
         Ok(())
@@ -619,6 +619,12 @@ impl Editor {
             ..clip.placement_for(reversed)
         };
         self.put(to, Field::PLACEMENT, placement);
+        if clip.pinned.is_some()
+            && sound_from != clip.sound_from
+            && self.project.instrument(sound_from).is_some()
+        {
+            self.put(to, Field::VERSION, Value::Unset);
+        }
         let layer_offset = (layer_offset != 0).then_some(layer_offset);
         self.put(to, Field::LAYER_OFFSET, layer_offset);
         // What lay before the start of the project must not come out now.
@@ -642,12 +648,8 @@ impl Editor {
         Ok(())
     }
 
-    /// Whose instrument plays a region that comes to `track`, as a track. An
-    /// instrument there that is mine, or everybody's, plays it, as in Logic. One of
-    /// somebody else does not take the place of a plug-in that has files already,
-    /// and a track without an instrument does not silence one of somebody else.
-    ///
-    /// An alias keeps an instrument of somebody else, too: its notes are theirs.
+    /// A destination instrument plays the notes whoever made the edit.
+    /// Aliases keep the instrument that locks their shared notes.
     fn sound_after(
         &self,
         clip: &Clip,
@@ -666,7 +668,7 @@ impl Editor {
         {
             return player;
         }
-        if aliases.is_none() && instrument.is_some() && !is_foreign {
+        if aliases.is_none() && instrument.is_some() {
             return track;
         }
         let keeps = match is_foreign {
@@ -720,9 +722,7 @@ impl Editor {
                                 == Some(crate::FlexMode::Pitch) =>
                     {
                         let copy = editor.copy_of_recording(clip.source)?;
-                        for marker in editor.project.flex(clip.source).points() {
-                            editor.put_marker(copy, marker);
-                        }
+                        editor.copy_markers(copy, &editor.project.flex(clip.source));
                         copy
                     }
                     TrackKind::Instrument if !alias => {
@@ -1011,6 +1011,8 @@ impl Editor {
             Field::FADE_OUT,
             Field::FADE_OUT_CURVE,
             Field::FADE_TYPE,
+            Field::COMP_SEAM,
+            Field::CROSS_LENGTH,
             Field::FADE_OUT_AFTER,
         ] {
             self.put(clip.id, field, Value::Unset);
@@ -1082,6 +1084,8 @@ impl Editor {
                     Field::FADE_OUT,
                     Field::FADE_OUT_CURVE,
                     Field::FADE_TYPE,
+            Field::COMP_SEAM,
+            Field::CROSS_LENGTH,
                     Field::FADE_OUT_AFTER,
                 ] {
                     editor.put(first.id, field, written_value(editor, last.id, field));
@@ -1104,7 +1108,12 @@ impl Editor {
                     .iter()
                     .any(|c| (c.source, c.chosen) != (first.source, first.chosen))
                 {
-                    "Choose parts of the same recording or use Bounce in Place."
+                    let file = |c: &Clip| editor.project.recording(c.source).map(|r| r.file);
+                    if others.iter().all(|c| file(c) == file(first)) {
+                        "These parts of the same file now have separate recordings for Flex or pitch edits. Undo those edits before joining, or use Bounce in Place."
+                    } else {
+                        "Choose parts of the same recording or use Bounce in Place."
+                    }
                 } else if others.iter().any(|c| {
                     (c.follow_tempo, c.reverse, c.stretch)
                         != (first.follow_tempo, first.reverse, first.stretch)
@@ -1291,6 +1300,10 @@ impl Editor {
         };
         self.group("Change Fade", |e| {
             for clip in e.find_clips(clips)? {
+                if !incoming {
+                    e.put(clip.id, Field::COMP_SEAM, Value::Unset);
+                    e.put(clip.id, Field::CROSS_LENGTH, Value::Unset);
+                }
                 e.put(clip.id, field, length);
                 e.put(clip.id, offset, Value::Unset);
             }
@@ -1496,6 +1509,8 @@ impl Editor {
             for clip in editor.find_clips(clips)? {
                 editor.put(clip.id, Field::FADE_IN, fade_in);
                 editor.put(clip.id, Field::FADE_OUT, fade_out);
+                editor.put(clip.id, Field::COMP_SEAM, Value::Unset);
+                editor.put(clip.id, Field::CROSS_LENGTH, Value::Unset);
                 editor.put(clip.id, Field::FADE_IN_BEFORE, Value::Unset);
                 editor.put(clip.id, Field::FADE_OUT_AFTER, Value::Unset);
             }

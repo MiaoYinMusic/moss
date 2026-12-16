@@ -27,7 +27,7 @@ pub(crate) enum List {
     Take,
     Comp,
     Hit,
-    Pitch,
+    Pitch(Option<moss_model::TakeId>),
 }
 
 /// What has a number. Hits and Flex Pitch notes are known by their first frame in a file,
@@ -38,7 +38,7 @@ pub(crate) enum Row {
     Frame(FileHash, i64),
 }
 
-type Key = (ClipId, List);
+pub(crate) type Key = (ClipId, List);
 
 /// The visible ones, as `read region` counts them.
 pub(crate) fn notes(p: &Project, c: &Clip) -> Vec<Row> {
@@ -91,6 +91,7 @@ fn holder(now: &[Row], row: Row, known: Option<&Known>, start: &[Row]) -> Option
 pub(crate) struct Told {
     /// In the order of the answer, and whether it is the whole list.
     shown: Vec<(Key, BTreeMap<usize, Row>, bool)>,
+    read: BTreeSet<Key>,
     used: BTreeMap<Key, BTreeMap<usize, Row>>,
     /// Notes that stand for what was in a region before it got its own.
     copies: BTreeMap<(ClipId, Row), Row>,
@@ -99,6 +100,7 @@ pub(crate) struct Told {
 impl Told {
     /// A page of a list. `shown` counts from 0.
     pub fn page(&mut self, clip: ClipId, list: List, all: &[Row], shown: Range<usize>) {
+        self.read.insert((clip, list));
         let end = shown.end.min(all.len());
         let start = shown.start.min(end);
         let rows = (start + 1..).zip(all[start..end].iter().copied());
@@ -131,13 +133,52 @@ struct Known {
 #[derive(Debug, Default)]
 pub(crate) struct Numbers {
     lists: BTreeMap<Key, Known>,
+    previous: BTreeSet<Key>,
     count: usize,
     clock: u64,
 }
 
 impl Numbers {
+    /// Read a take by the same identity an edit would use, including after a deletion.
+    pub fn take(&self, p: &Project, c: &Clip, n: usize) -> Result<usize, Problem> {
+        let rows = takes(p, c);
+        let key = (c.id, List::Take);
+        if self.previous.contains(&key) {
+            return Err(Problem::new(
+                "These numbers belonged to an earlier connection. Please read takes again.",
+            ));
+        }
+        let known = self.lists.get(&key);
+        let place = if let Some(row) = known.and_then(|l| l.rows.get(&n)) {
+            rows.iter().position(|r| r == row)
+        } else if known
+            .is_some_and(|l| l.has_gaps || l.rows.iter().any(|(&i, r)| rows.get(i - 1) != Some(r)))
+        {
+            None
+        } else {
+            n.checked_sub(1).filter(|&i| i < rows.len())
+        };
+        place.ok_or_else(|| {
+            Problem::new("Read takes again and choose a current take number from 1.")
+        })
+    }
+
+    pub fn starting(previous: Option<&BTreeSet<Key>>) -> Self {
+        Self {
+            previous: previous.cloned().unwrap_or_default(),
+            ..Self::default()
+        }
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = Key> + '_ {
+        self.lists.keys().copied()
+    }
+
     /// Only for what was really answered.
     pub fn learn(&mut self, mut told: Told) {
+        for key in &told.read {
+            self.previous.remove(key);
+        }
         let copied: BTreeSet<_> = told.copies.keys().map(|(clip, _)| *clip).collect();
         for clip in copied {
             if let Some(known) = self.lists.get_mut(&(clip, List::Note)) {
@@ -196,6 +237,16 @@ pub(crate) struct Numbering {
 
 impl Stage<'_> {
     fn rows(&self, p: &Project, c: &Clip, list: List) -> Result<Vec<Row>, Problem> {
+        let take;
+        let c = if let List::Pitch(Some(id)) = list {
+            let Some(view) = p.take_clip(c, id) else {
+                return Ok(Vec::new());
+            };
+            take = view;
+            &take
+        } else {
+            c
+        };
         let file = || p.recording(c.source).map(|recording| recording.file);
         Ok(match (list, file()) {
             (List::Note, _) => notes(p, c),
@@ -206,13 +257,13 @@ impl Stage<'_> {
                 let found = found.into_iter().map(|(frame, _)| frame);
                 frames(file, markers::hits(p, c, found))
             }
-            (List::Pitch, Some(file)) => {
+            (List::Pitch(_), Some(file)) => {
                 // Pitches that are still being looked for have no numbers yet.
                 let found = (self.pitches)(p, c.source);
                 let found = found.map(|found| pitch::visible(p, c, found)).transpose()?;
                 frames(file, found.into_iter().flatten().map(|n| n.from as i64))
             }
-            (List::Hit | List::Pitch, None) => Vec::new(),
+            (List::Hit | List::Pitch(_), None) => Vec::new(),
         })
     }
 
@@ -241,7 +292,7 @@ impl Stage<'_> {
             List::Take => ("Take", format!("Read the takes of {id} again.")),
             List::Comp => ("Comp", format!("Read the takes of {id} again.")),
             List::Hit => ("Hit", format!("Read the flex of {id} again.")),
-            List::Pitch => ("Pitch note", format!("Read the pitches of {id} again.")),
+            List::Pitch(_) => ("Pitch note", format!("Read the pitches of {id} again.")),
         };
         let known = self.known.lists.get(&key);
         let start = &self.numbers.start[&key];
@@ -253,6 +304,11 @@ impl Stage<'_> {
         let mut used = BTreeMap::new();
         let mut found = Vec::new();
         for n in numbers {
+            if self.known.previous.contains(&key) {
+                return Err(Problem::new(format!(
+                    "These numbers belonged to an earlier connection. Please read the region again. {again}"
+                )));
+            }
             let row = match known.and_then(|known| known.rows.get(&n)) {
                 Some(row) => *row,
                 None if !stands => {

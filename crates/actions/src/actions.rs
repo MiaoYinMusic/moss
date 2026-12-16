@@ -233,7 +233,7 @@ fn related(action: &str) -> &'static str {
         }
         "thin_automation" => "simplify smooth redundant",
         "align" => "tighten lock sync kick bass drum together",
-        "quantize" => "snap grid straighten",
+        "quantize" => "snap grid straighten tighten exclude except",
         "humanize" => "loosen loose natural randomize robotic",
         "swing" => "shuffle jazz",
         "apply_groove" => "borrow pocket feel rhythm",
@@ -252,7 +252,9 @@ fn related(action: &str) -> &'static str {
         "remove_overlaps" => "overlapping note shorten",
         "stretch_midi" => "length ratio region controllers",
         "legato" => "connect gap sustain",
-        "transpose" => "octave higher lower key",
+        "transpose" => {
+            "octave higher lower key harmony harmonize harmonise interval third sixth voice diatonic 和声"
+        }
         "change_speed" => "twice faster slower half double time",
         "write_controller" => "bend sustain pedal modulation wheel",
         "split_regions" => "cut scissors divide",
@@ -305,6 +307,17 @@ pub(crate) fn run(request: &Value, stage: &mut Stage) -> Result<Value, Problem> 
         };
         return Err(Problem::new(format!("there is no action “{name}”. {hint}")));
     };
+    let before = matches!(
+        name.as_str(),
+        "set_tempo"
+            | "write_tempo"
+            | "edit_change"
+            | "set_region"
+            | "move_regions"
+            | "trim_region"
+            | "split_regions"
+    )
+    .then(|| stage.editor.out_of_step());
     let mut report = check_fields(&input, action.schema(), "", false)
         .and_then(|()| (action.run)(action, input, stage))
         .map_err(|problem| Problem {
@@ -313,6 +326,18 @@ pub(crate) fn run(request: &Value, stage: &mut Stage) -> Result<Value, Problem> 
         })?;
     if !report.is_object() {
         report = serde_json::json!({});
+    }
+    if let Some(before) = before {
+        let new = stage
+            .editor
+            .out_of_step()
+            .into_iter()
+            .filter(|o| !before.contains(o));
+        if let Some(rows) =
+            crate::look::check::microphones(stage.editor.project(), stage.names, new)
+        {
+            report["out_of_step"] = rows;
+        }
     }
     report["do"] = Value::String(name);
     Ok(report)

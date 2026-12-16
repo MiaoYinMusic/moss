@@ -265,6 +265,8 @@ pub struct Clip {
     pub(crate) fixed_pass: bool,
     pub(crate) fade_in_before_ms: f64,
     pub(crate) fade_out_after_ms: f64,
+    pub(crate) comp_seam: bool,
+    pub(crate) cross_length: f64,
     pub(crate) time: crate::tempo::ClipTime,
 }
 
@@ -303,6 +305,17 @@ impl Clip {
     /// The time in the source that is heard at `tick` of the timeline, in the
     /// first pass of a loop.
     pub fn to_source(&self, tick: Ticks) -> Ticks {
+        self.source_between(tick, self.source_start, self.source_end)
+    }
+
+    /// Several source ticks can share a song tick. At a displayed boundary retain
+    /// the original cut, including when the pass has a saved fractional edge.
+    pub fn source_between(&self, tick: Ticks, first: Ticks, last: Ticks) -> Ticks {
+        for edge in [first, last] {
+            if self.to_timeline(edge) == tick {
+                return edge;
+            }
+        }
         if self.reversed {
             return self.source_at(self.start, tick as f64).round() as Ticks;
         }
@@ -340,6 +353,20 @@ impl Clip {
 
     /// The opposite of [`Self::to_source`].
     pub fn to_timeline(&self, source_tick: Ticks) -> Ticks {
+        if source_tick == self.source_start {
+            return if self.reversed {
+                self.end()
+            } else {
+                self.start
+            };
+        }
+        if source_tick == self.source_end {
+            return if self.reversed {
+                self.start
+            } else {
+                self.end()
+            };
+        }
         if self.reversed {
             return self.edge_at(source_tick);
         }

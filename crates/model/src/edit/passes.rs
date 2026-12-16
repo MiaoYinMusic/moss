@@ -81,9 +81,9 @@ impl Apart {
 pub struct OutOfStep {
     pub clips: [ClipId; 2],
     pub what: Step,
-    /// Where it begins, on the timeline.
+    /// Where the affected part begins, or the cut of a crossfade.
     pub at: Ticks,
-    /// How far the same moment lies apart there, if it is the same one.
+    /// Greatest separation in that part, or the difference in fade lengths.
     pub ms: Option<f64>,
 }
 
@@ -93,6 +93,8 @@ pub enum Step {
     Take,
     Markers,
     FlexMode,
+    Timing,
+    Crossfade,
 }
 
 /// One recording, as a region plays it in one pass of its loop between two times.
@@ -119,7 +121,8 @@ struct Meeting {
     ticks: Ticks,
     /// The frames of both files there, and at the end.
     frames: [[f64; 2]; 2],
-    /// Milliseconds of the song for a frame of the first file.
+    /// Milliseconds per frame on the slower clock. When one microphone
+    /// runs out first, measure how long the other takes to catch up.
     ms: f64,
 }
 
@@ -248,11 +251,16 @@ impl<'a> Microphones<'a> {
             return None;
         }
         let frames = [from, to].map(|tick| [a, b].map(|heard| heard.frame_at(tick)));
+        let [x, y] = [0, 1].map(|i| frames[1][i] - frames[0][i]);
+        let distance = x.abs().min(y.abs());
+        if distance == 0. {
+            return None;
+        }
         Some(Meeting {
             from,
             ticks: to - from,
             frames,
-            ms: ms / (frames[1][0] - frames[0][0]),
+            ms: ms / distance.copysign(x),
         })
     }
 
@@ -294,7 +302,7 @@ impl<'a> Microphones<'a> {
     /// What lies at the same place belongs together, whoever recorded or imported it, and
     /// however long its file is. What was recorded together belongs together also after it
     /// was moved. Every pass of a loop counts like a region of its own.
-    fn bond(&self, a: &'a Clip, b: &'a Clip) -> Option<Result<(), Apart>> {
+    fn bond(&self, a: &'a Clip, b: &'a Clip) -> Option<Result<(), (Apart, Ticks, f64)>> {
         let mut found = None;
         for (one, other, meeting) in self.meetings(a, b) {
             if meeting.is_steady() {
@@ -308,20 +316,22 @@ impl<'a> Microphones<'a> {
                 continue;
             }
             let playback = |c: &Clip| (c.stretch, c.follow_tempo, c.reversed);
-            return Some(Err(if playback(a) != playback(b) {
+            let [first, last] = meeting.apart();
+            let ms = if last.abs() > first.abs() {
+                last
+            } else {
+                first
+            };
+            let why = if playback(a) != playback(b) {
                 Apart::Playback
             } else if one.recording.tempo != other.recording.tempo {
                 Apart::Tempo
             } else if one.pass != a.start || other.pass != b.start {
                 Apart::Loops
             } else {
-                let [first, last] = meeting.apart();
-                Apart::Ms(if last.abs() > first.abs() {
-                    last
-                } else {
-                    first
-                })
-            }));
+                Apart::Ms(ms)
+            };
+            return Some(Err((why, meeting.from, ms.abs())));
         }
         found
     }
@@ -376,7 +386,7 @@ impl<'a> Microphones<'a> {
             };
             let why = match bond {
                 None => return false,
-                Some(Err(why)) => why,
+                Some(Err((why, ..))) => why,
                 Some(Ok(())) if is_comp(other) => Apart::Comp,
                 Some(Ok(())) => return true,
             };
@@ -477,7 +487,20 @@ impl<'a> Microphones<'a> {
             return Vec::new();
         }
         let (xs, ys) = (self.takes(a), self.takes(b));
-        let place = |x, y| self.same_place((a, x), (b, y));
+        // Consecutive takes of one cycle share a file. A short loop tail
+        // can line up with the next take, but cannot change which pass was
+        // recorded together, even after one folder was flattened.
+        let cycle = |takes: &[(Option<TakeId>, &Recording)]| {
+            let mut files = HashSet::new();
+            takes.iter().any(|(_, r)| !files.insert(r.file))
+        };
+        let in_cycle = cycle(&xs) || cycle(&ys);
+        let place = |x: &'a Recording, y: &'a Recording| {
+            if in_cycle && x.beat_zero != y.beat_zero && self.recorded(x) == self.recorded(y) {
+                return None;
+            }
+            self.same_place((a, x), (b, y))
+        };
         let places: Vec<Vec<_>> = (xs.iter())
             .map(|(_, x)| ys.iter().map(|(_, y)| place(x, y)).collect())
             .collect();
@@ -575,7 +598,7 @@ impl<'a> Microphones<'a> {
             for other in all.filter(|c| c.track != one.track) {
                 if let Some(name) = self.translated(one, &plan.after, other, keeps).0 {
                     let why = match self.bond(one, other) {
-                        Some(Err(why)) => why,
+                        Some(Err((why, ..))) => why,
                         Some(Ok(())) => Apart::Take(name),
                         None if self.has_match(one, other) => Apart::Take(name),
                         None => continue,
@@ -657,11 +680,17 @@ impl<'a> Microphones<'a> {
 
     fn out_of_step(&self) -> Vec<OutOfStep> {
         let mut rows = Vec::new();
+        let mut checked = HashSet::<TrackId>::new();
         for group in self.project.groups() {
-            if !group.links(Field::GROUP_QUANTIZE_LOCKED) {
+            let lock = Field::GROUP_QUANTIZE_LOCKED;
+            let Some(track) = self.project.group_members(group.id).next() else {
+                continue;
+            };
+            if !group.links(lock) || checked.contains(&track) {
                 continue;
             }
-            let tracks: HashSet<_> = self.project.group_members(group.id).collect();
+            let tracks = self.project.linked_tracks(track, lock);
+            checked.extend(tracks.iter().copied());
             let mut clips: Vec<_> = self
                 .project
                 .clips()
@@ -672,6 +701,9 @@ impl<'a> Microphones<'a> {
                 })
                 .collect();
             clips.sort_by_key(|c| (c.start, c.id));
+            let fades = self
+                .project
+                .crossing_lengths(tracks.iter().copied(), |_| true);
             // Skip whole stretches in which all earlier recordings have ended.
             let mut end = 0;
             let ends: Vec<_> = clips
@@ -682,6 +714,7 @@ impl<'a> Microphones<'a> {
                 })
                 .collect();
             let mut known = HashSet::new();
+            let mut visited = HashSet::new();
             let mut queue = std::collections::VecDeque::new();
             for &first in &clips {
                 if !known.insert(first.id) {
@@ -689,27 +722,77 @@ impl<'a> Microphones<'a> {
                 }
                 queue.push_back(first);
                 while let Some(one) = queue.pop_front() {
+                    visited.insert(one.id);
                     let from = ends.partition_point(|&end| end <= one.start);
                     let to = clips.partition_point(|c| c.start < one.repeats_until);
                     for &other in &clips[from..to] {
-                        if other.repeats_until <= one.start || known.contains(&other.id) {
+                        if other.repeats_until <= one.start || visited.contains(&other.id) {
                             continue;
                         }
-                        if matches!(self.bond(one, other), Some(Ok(())))
-                            || self.has_match(one, other)
-                        {
-                            known.insert(other.id);
+                        let bond = self.bond(one, other);
+                        if bond.is_none() && !self.has_match(one, other) {
+                            continue;
+                        }
+                        let clips = [one.id, other.id];
+                        if let Some(Err((_, at, ms))) = bond {
+                            rows.push(OutOfStep {
+                                clips,
+                                what: Step::Timing,
+                                at,
+                                ms: Some(ms),
+                            });
+                        }
+                        // Two microphones can each be within tolerance of a
+                        // third and still be too far apart from each other.
+                        if known.insert(other.id) {
                             queue.push_back(other);
                             rows.extend(self.difference(one, other));
+                            rows.extend(self.different_crossing(one, other, &fades));
                         }
                     }
                 }
             }
         }
         rows.sort_by_key(|row| (row.at, row.clips));
-        // Two tracks can be together in several groups.
-        rows.dedup();
         rows
+    }
+
+    fn different_crossing(
+        &self,
+        a: &Clip,
+        b: &Clip,
+        fades: &std::collections::BTreeMap<ClipId, f64>,
+    ) -> Option<OutOfStep> {
+        let at = a.repeats_until.min(b.repeats_until);
+        let fade = |c: &Clip| {
+            let ms = fades.get(&c.id).copied()?;
+            let late = self.project.tempo().frames_between(at, c.repeats_until);
+            (late * 1000. / SAMPLE_RATE < ALIGNED_MS).then_some((ms, c.fade_type, c.fade_out_curve))
+        };
+        let (x, y) = (fade(a), fade(b));
+        if x == y {
+            return None;
+        }
+        // The last piece of a split owns the crossing, even when the split
+        // is just a few frames before the cut. Compare that piece instead.
+        for (clip, crossing) in [(a, x), (b, y)] {
+            if crossing.is_none()
+                && clip.repeats_until == at
+                && a.repeats_until != b.repeats_until
+                && self.project.clips_on(clip.track).any(|c| {
+                    c.start == at && c.source == clip.source && c.source_start == clip.source_end
+                })
+            {
+                return None;
+            }
+        }
+        let ms = (x.map_or(0., |f| f.0) - y.map_or(0., |f| f.0)).abs();
+        Some(OutOfStep {
+            clips: [a.id, b.id],
+            what: Step::Crossfade,
+            at,
+            ms: Some(ms),
+        })
     }
 
     /// The first thing that two regions of one performance do not have in common.
@@ -881,7 +964,7 @@ impl Editor {
     }
 
     /// Recordings of one performance on Quantize Locked tracks that do not have the same
-    /// markers, take or Flex mode any more, such as after an edit without the lock.
+    /// timing, markers, take, crossfade or Flex mode, such as after an edit without the lock.
     pub fn out_of_step(&self) -> Vec<OutOfStep> {
         Microphones::new(self).out_of_step()
     }

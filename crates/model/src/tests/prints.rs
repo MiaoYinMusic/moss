@@ -353,15 +353,13 @@ fn an_effect_of_somebody_else_behind_an_instrument_works_on_its_file() {
         .add_notes(source, &[note(0, BEAT, 90)])
         .unwrap();
     band.sync_all();
-    assert_eq!(exact(&band.editors[0], track), [100], "of the old notes");
-    let passage = &band.editors[0].project().passages(track)[0];
-    assert!(matches!(
-        passage.sound,
-        PassageSound::Notes {
-            fit: Fit::Outdated,
-            ..
-        }
-    ));
+    assert!(band.editors[0].project().passages(track).is_empty());
+    assert!(
+        band.editors[1]
+            .project()
+            .print_jobs(band.editors[1].me(), ANYTHING, |_| false, |_, _| false)
+            .is_empty()
+    );
     assert!(jobs(&band.editors[1]).is_empty());
 }
 
@@ -373,7 +371,7 @@ fn an_older_moss_keeps_prints_that_it_does_not_know() {
     let ids: Vec<PrintId> = band.editors[1].project().prints.ids().collect();
     assert_eq!(ids.len(), 1);
     let history = band.editors[1].history();
-    assert_eq!(history.len(), seen + 1);
+    assert_eq!(history.len(), seen);
     // Nobody has done this, so there is nothing to take back.
     band.editors[1].undo(crate::UndoScope::Edits).ok();
     assert_eq!(band.editors[1].project().prints.ids().count(), 1);

@@ -71,9 +71,13 @@ impl From<moss_model::EditError> for Problem {
             moss_model::EditError::Locked { owner_name, .. } => Some(owner_name.clone()),
             _ => None,
         };
+        let mut text = error.to_string();
+        if owner.is_some() {
+            text = text.replace("choose Take Over", "use take_over");
+        }
         Self {
             owner,
-            ..Self::new(error.to_string())
+            ..Self::new(text)
         }
     }
 }

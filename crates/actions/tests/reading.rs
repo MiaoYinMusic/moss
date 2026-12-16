@@ -206,3 +206,153 @@ fn fractions_of_a_tick_can_be_read_and_chosen() {
         assert_eq!(found["items"][0]["at"], first);
     }
 }
+
+#[test]
+fn take_and_comp_edges_round_trip_across_random_clocks() {
+    use moss_model::{FileHash, NewTake, NewTakes, TICKS_PER_QUARTER as BEAT, TrackKind};
+    let mut seed = 923u64;
+    let mut next = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 33) as i64
+    };
+    for i in 0..24 {
+        let mut r = Rig::new("Anna");
+        let mut d = Desk::new("Comp");
+        let start = next() % BEAT + 1;
+        let end = start + BEAT * 8 + next() % BEAT;
+        let middle = start + BEAT + next() % BEAT;
+        let right = end - BEAT - next() % BEAT;
+        let ids = r
+            .edit(|e| {
+                let t = e.add_track(TrackKind::Audio, "Vocal", None)?;
+                let ids = e.record_takes(
+                    t,
+                    &NewTakes {
+                        file: FileHash([19; 32]),
+                        frames: 500000,
+                        bpm: Default::default(),
+                        takes: vec![
+                            NewTake {
+                                start,
+                                end,
+                                frame: 0.,
+                            },
+                            NewTake {
+                                start: middle,
+                                end: right,
+                                frame: 250000.,
+                            },
+                        ],
+                    },
+                    "Pass",
+                )?;
+                e.set_follow_tempo(&ids, false)?;
+                e.set_region_stretch(&ids, 25. + (next() % 32000) as f64 / 100.)?;
+                Ok(ids)
+            })
+            .unwrap();
+        d.look(&r, &Pointing::default());
+        if i % 2 == 0 {
+            run(
+                &mut d,
+                &mut r,
+                json!([{"do":"write_tempo","changes":[{"at":"1","bpm":101.25,"bend":0.4},{"at":"1.4","bpm":76.5}]}]),
+            );
+        }
+        let query = json!({"kind":"takes","region":"r1"});
+        let rows = read(&mut d, &mut r, query.clone())["items"].take();
+        let details = read(&mut d, &mut r, json!({"kind":"details","region":"r1"}));
+        assert_eq!(rows[0]["to"], details["end"]);
+        let c = r.project().clip(ids[0]).unwrap().clone();
+        assert_eq!(c.to_source(c.start), c.source_start);
+        assert_eq!(c.to_source(c.end()), c.source_end);
+        // A genuine overrun of one internal tick is never rounded back in.
+        r.edit(|e| e.add_marker(c.end() + 1, "Outside")).unwrap();
+        let outside = read(&mut d, &mut r, json!({"kind":"markers"}))["items"][0]["at"].take();
+        let bad = Request::parse(json!({"label":"Overrun","actions":[
+            {"do":"comp","region":"r1","parts":[[rows[0]["from"],outside,1]]}
+        ]}))
+        .unwrap();
+        let error = d.perform(&mut r, &Pointing::default(), &bad).unwrap_err();
+        assert!(error.text.contains("outside the region"), "{error}");
+        run(
+            &mut d,
+            &mut r,
+            json!([
+                {"do":"trim_region","region":"r1","from":rows[0]["from"],"to":details["end"]},
+                {"do":"choose_take","region":"r1","take":1},
+                {"do":"comp","region":"r1","new":true,"parts":[[rows[0]["from"],details["end"],1],[rows[1]["from"],rows[1]["to"],2]]}
+            ]),
+        );
+        let before = r.project().sections(r.project().clip(ids[0]).unwrap());
+        let comp = read(&mut d, &mut r, query);
+        let parts = &comp["items"].as_array().unwrap().last().unwrap()["parts"];
+        assert_eq!(parts.as_array().unwrap().len(), 3, "{comp}");
+        run(
+            &mut d,
+            &mut r,
+            json!([{"do":"comp","region":"r1","parts":parts}]),
+        );
+        assert_eq!(
+            before,
+            r.project().sections(r.project().clip(ids[0]).unwrap()),
+            "{comp}"
+        );
+    }
+}
+
+#[test]
+fn details_and_step_notes_advance_by_a_hundred_rows() {
+    let (mut d, mut r) = start();
+    let notes: Vec<_> = (1..=101)
+        .map(|i| json!([format!("1.1.1.{i}"), "1 tick", 60, 82]))
+        .collect();
+    run(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":notes},
+            {"do":"copy_regions","regions":"r1","to":"2","times":100,"every":"1 bar"}
+        ]),
+    );
+    let first = read(
+        &mut d,
+        &mut r,
+        json!({"kind":"details","regions":{"track":"Keys"}}),
+    );
+    assert_eq!(first["items"].as_array().unwrap().len(), 100);
+    assert_eq!(first["more"], 1);
+    let last = read(
+        &mut d,
+        &mut r,
+        json!({"kind":"details","regions":"all","skip":first["skip"]}),
+    );
+    assert_eq!(last["items"][0]["at"], "101");
+    assert_eq!(last["items"][0]["end"], "102");
+    assert_eq!(last["more"], 0);
+    let step = read(&mut d, &mut r, json!({"kind":"history"}))["items"][0]["step"].take();
+    let page = read(
+        &mut d,
+        &mut r,
+        json!({"kind":"history","region":"r1","step":step}),
+    );
+    assert_eq!(page["before"], json!([]));
+    assert_eq!(page["after"].as_array().unwrap().len(), 100);
+    assert_eq!(page["more"], 1);
+    let last = read(
+        &mut d,
+        &mut r,
+        json!({"kind":"history","region":"r1","step":step,"skip":page["skip"]}),
+    );
+    assert_eq!(last["after"], json!([["1.1.1.101", "1 tick", "C3", 82]]));
+    for kind in ["details", "takes", "pitches"] {
+        let err = d
+            .read(
+                &mut r,
+                &Pointing::default(),
+                json!({"kind":kind,"regions":"all","region":"r1"}),
+            )
+            .unwrap_err();
+        assert!(err.text.contains(kind), "{err}");
+    }
+}

@@ -504,3 +504,34 @@ fn pitch_correction_takes_the_key_of_the_song() {
     assert!(answer.get("scale_from").is_none());
     assert_eq!(heard(&mut d, &mut r), "B2");
 }
+
+#[test]
+fn scale_steps_take_the_key_of_the_song() {
+    let (mut d, mut r) = melody();
+    let heard = |d: &mut Desk, r: &mut Rig| {
+        let pitches = read(d, r, json!({"kind":"pitches","region":"r1"}));
+        pitches["items"][0]["pitch"].as_str().unwrap().to_owned()
+    };
+    let third = json!({"do":"transpose","regions":"r1","steps":2});
+    refused(
+        &mut d,
+        &mut r,
+        third.clone(),
+        &["Nobody has set the key", "scale such as C major"],
+    );
+    one(&mut d, &mut r, json!({"do":"set_key","at":"1","key":"Am"}));
+    let given = json!({"do":"correct_pitch","region":"r1","scale":"A minor"});
+    one(&mut d, &mut r, given);
+    assert_eq!(heard(&mut d, &mut r), "A2");
+    let answer = one(&mut d, &mut r, third.clone());
+    assert_eq!(answer["scale"], "A minor");
+    assert_eq!(answer["scale_from"], "key of the song");
+    assert_eq!(heard(&mut d, &mut r), "C3");
+    // Two semitones higher the C is heard as D, and the third above it is F.
+    let actions = json!([{"do":"set_region","regions":"r1","transpose":2}, third]);
+    send(&mut d, &mut r, actions).unwrap();
+    assert_eq!(heard(&mut d, &mut r), "D#3");
+    // One answer cannot speak for two keys.
+    one(&mut d, &mut r, json!({"do":"set_key","at":"1.3","key":"E"}));
+    refused(&mut d, &mut r, third, &["The key changes at 1.3"]);
+}

@@ -119,7 +119,8 @@ struct SetStrip {
     colour: Option<String>,
     /// Bus, Stereo Out or No Output (sends and side chains still work).
     output: Option<TrackRef>,
-    /// Audio only. Use pitch, slicing, polyphonic or off.
+    /// Audio only. Use pitch, slicing, polyphonic or off. Slicing and polyphonic
+    /// suspend Reverse. plays_forward names the affected regions.
     flex: Option<String>,
     /// Include group members according to read groups. Defaults to true.
     take_along: Option<bool>,
@@ -230,6 +231,7 @@ impl Act for SetStrip {
         if let Some(target) = target {
             route(stage, &tracks, target)?;
         }
+        let mut forwards = Vec::new();
         if let Some(mode) = self.flex {
             let mode = match mode.to_ascii_lowercase().as_str() {
                 "pitch" => Some(FlexMode::Pitch),
@@ -255,6 +257,9 @@ impl Act for SetStrip {
                 p.strips_in_order().iter().map(|t| (t.id, t.flex)).collect()
             };
             let before = now(stage.project());
+            if !FlexMode::allows_reverse(mode) {
+                forwards.extend(stage.project().clips().filter(|c| c.reversed).map(|c| c.id));
+            }
             (stage.editor).with_groups(linked, &Default::default(), |e| {
                 Session::set_flex_modes_in(e, &modes)
             })?;
@@ -322,6 +327,10 @@ impl Act for SetStrip {
         let named = stage.track_names(&tracks);
         let others = stage.track_names(&moved.iter().copied().collect::<Vec<_>>());
         let mut result = json!({"track":named[0],"tracks":named,"moved_with":others});
+        forwards.retain(|&id| stage.project().clip(id).is_some_and(|c| !c.reversed));
+        if !forwards.is_empty() {
+            result["plays_forward"] = json!(stage.region_names(&forwards));
+        }
         let all: Vec<_> = tracks.iter().chain(&moved).copied().collect();
         let ids = stage.track_names(&all);
         let after: Vec<_> = all
@@ -353,7 +362,8 @@ impl Act for SetStrip {
     }
 }
 
-/// Delete tracks and their regions. Strips feeding a deleted bus return to their enclosing summing stack
+/// Delete tracks and their regions. Deleting a stack deletes every subtrack too (listed in tracks).
+/// Use flatten_track_stack to keep them. Surviving inputs return to their enclosing summing stack
 /// or Stereo Out. See outputs for rerouting, lost_sends and lost_side_chains for disconnections.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -366,7 +376,13 @@ struct DeleteTrack {
 impl Act for DeleteTrack {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let tracks = s.targets(self.track, self.tracks)?;
-        let mut affected = affected(s, &tracks);
+        let mut names = s.track_names(&tracks);
+        for name in affected(s, &tracks) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let mut affected = names.clone();
         let p = s.project();
         let before: Vec<_> = p
             .strips_in_order()
@@ -412,7 +428,6 @@ impl Act for DeleteTrack {
                 affected.push(s.name_of(Thing::Track(id)));
             }
         }
-        let names = s.track_names(&tracks);
         Ok(
             json!({"deleted":names[0],"tracks":names,"affected":affected,"outputs":outputs,
             "lost_sends":lost_sends,"lost_side_chains":lost_side_chains}),
@@ -543,7 +558,8 @@ impl Act for FlattenStack {
     }
 }
 
-/// Replace a folder by a summing bus and route its children into it.
+/// Replace a folder by a summing bus. With sends, move the folder fader and mute
+/// into the child strips so that their sends keep the same balance.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ConvertStack {
@@ -1159,7 +1175,7 @@ fn faders(
             let name = s.name_of(Thing::Track(id));
             if id == lead {
                 return Err(Problem::new(format!(
-                    "{name} follows automation. Use write_automation or set “automation”: false."
+                    "{name} follows automation. Use write_automation, delete_automation without from/to to free this control, or set “automation”: false for the whole strip."
                 )));
             }
             s.left_out

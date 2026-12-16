@@ -190,8 +190,7 @@ impl Editor {
         let undone = self.history.undone();
         others.retain(|(at, step)| {
             let is_undo = matches!(step.change.kind, ChangeKind::Undo(_) | ChangeKind::Redo(_));
-            let stands = self.is_in_force(&step.change) && !undone.contains(&step.change.id);
-            stands && !is_undo && !self.looked.going.contains_key(at)
+            self.is_in_force(&step.change) && !is_undo && !self.looked.going.contains_key(at)
         });
         let mut work = BTreeMap::<_, (&Value, Option<Entry>)>::new();
         for write in &change.writes {
@@ -202,7 +201,11 @@ impl Editor {
         }
         for (_, step) in &others {
             for write in &step.change.writes {
-                if let Some((_, old)) = work.get_mut(&(write.object, write.field)) {
+                let key = (write.object, write.field);
+                if undone.includes(step.change.id, key) {
+                    continue;
+                }
+                if let Some((_, old)) = work.get_mut(&key) {
                     let entry = write.entry(step.change.id);
                     if old.as_ref().is_none_or(|old| old.stamp < entry.stamp) {
                         *old = Some(entry);

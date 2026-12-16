@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use moss_model::{ChangeKind, HistoryEntry, PersonId};
+use moss_model::{HistoryEntry, PersonId};
 use moss_session::Session;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -53,7 +53,7 @@ pub(crate) fn person(s: &Session, id: PersonId) -> String {
 }
 
 fn is_record(h: &HistoryEntry) -> bool {
-    matches!(h.kind, ChangeKind::Redo(_)) || h.is_take_back()
+    h.is_take_back()
 }
 
 /// After redo, the original step is active again.
@@ -104,7 +104,23 @@ impl Desk {
         // A step can have several entries.
         let mut tried = BTreeMap::new();
         let mut items = Vec::new();
-        for h in history.iter().rev().skip(skip).take(limit) {
+        // One parameter request can save several successive plug-in states.
+        // Keep the last row, but use every entry when undoing the step.
+        let mut seen = std::collections::BTreeSet::new();
+        let visible: Vec<_> = history
+            .iter()
+            .rev()
+            .filter(|h| {
+                let Some(agent) = h.author.agent.as_ref() else {
+                    return true;
+                };
+                is_record(h)
+                    || s.editor().parameter_slot(h.id).is_none()
+                    || seen.insert((h.author.person, agent.task))
+            })
+            .collect();
+        let more = visible.len().saturating_sub(skip.saturating_add(limit));
+        for h in visible.into_iter().skip(skip).take(limit) {
             let mut row = json!({
                 "label": h.label, "person": person(s, h.author.person),
                 "agent": h.author.agent.as_ref().map(|agent| &agent.name),
@@ -129,7 +145,6 @@ impl Desk {
             items.push(row);
         }
         let mut result = json!({"items":items,"parameter_steps":pending});
-        let more = history.len().saturating_sub(skip.saturating_add(limit));
         continuation(&mut result, skip, limit, more);
         result
     }

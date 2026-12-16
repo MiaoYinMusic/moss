@@ -165,7 +165,7 @@ fn notes_play_live_or_from_their_file() {
     let sound =
         |editor: &Editor, material: &Fake| region_sound(editor.project(), material, &clip, None);
     let mut material = Fake::default();
-    assert_eq!(sound(&editor, &material), RegionSound::NoSound);
+    assert_eq!(sound(&editor, &material), RegionSound::Loading);
     let file = publish(&mut editor, track, &clip);
     assert_eq!(sound(&editor, &material), RegionSound::Loading);
     material.add(file, 100 + 3 * FRAMES_PER_BAR);
@@ -213,20 +213,20 @@ fn a_version_is_heard_as_soon_as_it_is_there() {
 }
 
 #[test]
-fn a_new_note_makes_the_file_older() {
+fn a_new_note_silences_an_old_file() {
     let mut editor = editor();
     let (track, clip) = notes(&mut editor);
     let file = publish(&mut editor, track, &clip);
     let material = Fake::default().with_file(file, 100 + 3 * FRAMES_PER_BAR);
     add_note(&mut editor, &clip, 64);
     let sound = region_sound(editor.project(), &material, &clip, None);
-    assert_eq!(sound, RegionSound::Older);
+    assert_eq!(sound, RegionSound::Loading);
     let played = plan(&mut Planner::default(), &editor, &material);
-    assert_eq!(played.tracks[0].clips.len(), 1, "better than silence");
+    assert!(played.tracks[0].clips.is_empty());
 }
 
 #[test]
-fn the_old_file_plays_until_the_new_one_is_here() {
+fn the_old_file_never_plays_while_the_new_one_is_loading() {
     let mut editor = editor();
     let (track, clip) = notes(&mut editor);
     let frames = 100 + 3 * FRAMES_PER_BAR;
@@ -254,22 +254,22 @@ fn the_old_file_plays_until_the_new_one_is_here() {
         let needs = needs.into_iter().map(|need| need.file);
         (file.collect::<Vec<_>>(), needs.collect::<Vec<_>>(), sound)
     };
-    let (loading, older) = (RegionSound::Loading, RegionSound::Older);
+    let loading = RegionSound::Loading;
     assert_eq!(heard(&material, &[]), (vec![], vec![files[2]], loading));
 
     // The project was just opened: the older ones are on the disk.
     material.here.extend([files[0], files[1]]);
-    let both = vec![files[1], files[2]];
+    let latest = vec![files[2]];
     let found = heard(&material, &[files[2]]);
-    assert_eq!(found, (vec![], both.clone(), loading));
+    assert_eq!(found, (vec![], latest.clone(), loading));
     material.add(files[1], frames);
     let found = heard(&material, &[files[1]]);
-    assert_eq!(found, (vec![files[1]], both.clone(), older));
+    assert_eq!(found, (vec![], latest.clone(), loading));
 
     // The new one is on the disk, and still being read.
     material.here.insert(files[2]);
     let found = heard(&material, &[files[2]]);
-    assert_eq!(found, (vec![files[1]], both, older));
+    assert_eq!(found, (vec![], latest, loading));
     material.add(files[2], frames);
     let found = heard(&material, &[files[2]]);
     let new = vec![files[2]];
@@ -316,13 +316,13 @@ fn only_the_files_of_the_passes_in_a_range_are_awaited() {
     assert_eq!(waits(&nothing, 5 * BAR, 8 * BAR), [file(2)]);
     let part = Fake::default().with_file(file(2), FRAMES_PER_BAR);
     assert_eq!(waits(&part, 0, 8 * BAR), [file(1)]);
-    // The whole one stands in for its part.
+    // A whole file cannot supply a cut note's release.
     let whole = Fake::default().with_file(file(1), 100 + 3 * FRAMES_PER_BAR);
-    assert!(waits(&whole, 0, 8 * BAR).is_empty());
+    assert_eq!(waits(&whole, 0, 8 * BAR), [file(2)]);
 }
 
 #[test]
-fn a_copy_plays_what_it_was_copied_from_until_its_own_file_is_here() {
+fn a_copy_waits_for_its_own_notes() {
     let mut editor = editor();
     let (track, clip) = notes(&mut editor);
     let frames = 100 + 3 * FRAMES_PER_BAR;
@@ -338,9 +338,9 @@ fn a_copy_plays_what_it_was_copied_from_until_its_own_file_is_here() {
     publish_as(&mut editor, track, &copy, file(2));
     let material = Fake::default().with_file(original, frames);
     let sound = region_sound(editor.project(), &material, &copy, None);
-    assert_eq!(sound, RegionSound::Older);
+    assert_eq!(sound, RegionSound::Loading);
     let played = plan(&mut Planner::default(), &editor, &material);
-    assert_eq!(played.tracks[0].clips.len(), 2);
+    assert_eq!(played.tracks[0].clips.len(), 1);
 }
 
 #[test]
@@ -963,7 +963,7 @@ fn curves_of_knobs_go_to_where_the_effect_is() {
 }
 
 #[test]
-fn a_partial_multi_output_download_keeps_the_previous_complete_version() {
+fn a_partial_multi_output_download_waits_for_all_current_outputs() {
     let mut e = editor();
     let (track, clip) = notes(&mut e);
     let frames = 100 + 3 * FRAMES_PER_BAR;
@@ -990,7 +990,7 @@ fn a_partial_multi_output_download_keeps_the_previous_complete_version() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(heard(&e, &material), [Some(old), None]);
+    assert_eq!(heard(&e, &material), [None, None]);
     for n in [2, 4] {
         let p = e.project();
         let next = NewVersion {
@@ -1009,12 +1009,7 @@ fn a_partial_multi_output_download_keeps_the_previous_complete_version() {
         e.publish_outputs(next, &tempo, &[(1, file(n + 1))])
             .unwrap();
         material.add(file(n), frames);
-        let previous = if n == 2 {
-            [Some(old), None]
-        } else {
-            [Some(file(2)), Some(file(3))]
-        };
-        assert_eq!(heard(&e, &material), previous);
+        assert_eq!(heard(&e, &material), [None, None]);
         material.add(file(n + 1), frames);
         assert_eq!(heard(&e, &material), [Some(file(n)), Some(file(n + 1))]);
     }
@@ -1022,7 +1017,62 @@ fn a_partial_multi_output_download_keeps_the_previous_complete_version() {
     let mut planner = Planner::default();
     plan(&mut planner, &e, &material);
     let needs = planner.needs(0);
+    assert_eq!(
+        region_sound(e.project(), &material, &clip, None),
+        RegionSound::Older
+    );
     assert_eq!(needs.len(), 2);
     assert_eq!(needs[0].shape.speed, needs[1].shape.speed);
     assert_ne!(needs[0].shape.speed, 1.);
+}
+
+#[test]
+fn a_tempo_change_after_the_music_keeps_the_live_instrument() {
+    let mut e = editor();
+    let (track, clip) = notes(&mut e);
+    let file = publish(&mut e, track, &clip);
+    let mut material = Fake::default().with_file(file, 100 + 3 * FRAMES_PER_BAR);
+    material.live.insert(track);
+    material.here.insert(file);
+    e.add_points(Automated::Tempo, &[(40 * BAR, 121.)]).unwrap();
+    let played = plan(&mut Planner::for_bounce(), &e, &material);
+    assert!(played.tracks[0].clips.is_empty());
+    assert_eq!(played.tracks[0].notes.len(), 1);
+}
+
+#[test]
+fn a_print_of_the_previous_effect_setting_never_plays() {
+    let mut e = editor();
+    let track = recording(&mut e, 0, file(1));
+    let slot = e
+        .add_slot(track, Device::Vst3(support::effect()), None, Some(file(2)))
+        .unwrap();
+    let job = e
+        .project()
+        .print_jobs(e.me(), |_| true, |_| true, |_, _| false)
+        .pop()
+        .unwrap();
+    e.publish_print(&moss_model::NewPrint {
+        job,
+        file: file(3),
+        gain: 1.,
+        bpm: e.project().bpm(),
+        frames: FRAMES_PER_BAR,
+    })
+    .unwrap();
+    let material = Fake::default()
+        .with_file(file(1), FRAMES_PER_BAR)
+        .with_file(file(3), FRAMES_PER_BAR);
+    let heard = |e: &Editor| {
+        let clip = e.project().clips_on(track).next().unwrap();
+        let prints = Prints::new(e.project(), &material, track).unwrap();
+        (
+            prints.have(clip.id),
+            prints.groups.len(),
+            prints.behind[&clip.id].missing.clone(),
+        )
+    };
+    assert_eq!(heard(&e), (true, 1, vec![]));
+    e.set_slot_state(slot, file(4)).unwrap();
+    assert_eq!(heard(&e), (false, 0, vec![slot]));
 }

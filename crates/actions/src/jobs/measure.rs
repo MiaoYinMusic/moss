@@ -102,7 +102,7 @@ impl Act for Measure {
             if id == TrackId::OUTPUT || p.stack_kind(id) == Some(moss_model::StackKind::Folder) {
                 continue;
             }
-            if let Some((blocked, reason)) = crate::look::check::silent_path(p, id, (from, to)) {
+            if let Some((blocked, reason)) = p.silent_path(id, (from, to)) {
                 let strip = s.names.of(Thing::Track(blocked));
                 remarks
                     .entry(format!(

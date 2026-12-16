@@ -30,6 +30,11 @@ pub(super) fn place(
         options.source
     };
     let current = core.editor.project();
+    if action != SourceAction::Leave && pieces.iter().any(|p| p.outside_send(current).is_some()) {
+        return Err(SessionError::say(
+            "A subtrack now sends outside the stack. Check the sends and bounce again.",
+        ));
+    }
     if by.is_some()
         && action != SourceAction::Leave
         && !pieces.iter().all(|p| {
@@ -54,6 +59,15 @@ pub(super) fn place(
             .collect();
         let mut below = BTreeMap::new();
         for (piece, file) in pieces.iter().zip(written) {
+            if placement.tracks {
+                for &id in &piece.tracks {
+                    editor.note_bounce_source(id);
+                }
+            } else {
+                for &id in &piece.clips {
+                    editor.note_bounce_source(id);
+                }
+            }
             let recording = file
                 .recording
                 .take()
@@ -92,6 +106,18 @@ pub(super) fn place(
             if !options.tail_in_region && editor.project().clip(clip).is_some_and(|c| c.end() > end)
             {
                 editor.trim_right(&[(clip, end)])?;
+            }
+            if let Some(name) = piece
+                .outside_send(before)
+                .or_else(|| piece.outside_send(editor.project()))
+            {
+                let name = name.to_owned();
+                // Leave Sources. Mute the region, since a copied mute curve
+                // could open the new strip again.
+                editor.mute_clips(&[clip], true)?;
+                result.remarks.push(format!(
+                    "Muted the print. The sources still feed “{name}” outside the stack."
+                ));
             }
             result.tracks.push(track);
             result.regions.push(clip);
@@ -134,28 +160,6 @@ fn sources_to_change(
     let mut delete_tracks = BTreeSet::new();
     let mut clips = Vec::new();
     let mut keep_tracks = BTreeSet::new();
-    // Report the missing returns even for a silent render or Leave Sources.
-    for piece in pieces {
-        if let [bus] = piece.tracks.as_slice()
-            && before.stack_kind(*bus) == Some(moss_model::StackKind::Summing)
-        {
-            let outside: BTreeSet<_> = before
-                .descendants(*bus)
-                .flat_map(|id| before.sends(id))
-                .filter(|s| {
-                    !s.bypassed && s.to != *bus && !before.ancestors(s.to).any(|p| p == *bus)
-                })
-                .filter_map(|s| before.track(s.to))
-                .map(|t| t.name.as_str())
-                .collect();
-            for name in outside {
-                keep_tracks.insert(*bus);
-                result.remarks.push(format!(
-                    "Kept the sources because the bounce does not include the send to “{name}”."
-                ));
-            }
-        }
-    }
     if action != SourceAction::Leave {
         let mut changed = false;
         for (piece, file) in pieces.iter().zip(written.iter()) {
@@ -171,9 +175,6 @@ fn sources_to_change(
             if let [id] = piece.tracks.as_slice()
                 && before.track(*id).is_some_and(|t| t.kind == TrackKind::Bus)
             {
-                if keep_tracks.contains(id) {
-                    continue;
-                }
                 if !piece.clips.is_disjoint(&snapshot.missing) {
                     continue;
                 }

@@ -31,7 +31,7 @@ pub(crate) use again::SPLIT;
 use again::{COPIED, Copied, Cut};
 
 use crate::arrange::SongSection;
-use crate::change::Write;
+use crate::change::{MixEdit, Write};
 use crate::chord::chord_start;
 use crate::history::Step;
 use crate::table::{Entry, Record};
@@ -93,8 +93,31 @@ enum Frames {
     Rebuilt,
 }
 
+#[derive(Default)]
+struct TakeEdits {
+    flattened: Vec<(ObjectId, Option<ObjectId>)>,
+    chosen: Vec<ObjectId>,
+    painted: Vec<ObjectId>,
+}
+
+impl TakeEdits {
+    // Flatten copies the choice into ordinary regions. The fallback source of
+    // a concurrent choice must never replace the music in those regions.
+    fn conflicts(&self, other: &Self) -> bool {
+        self.flattened.iter().any(|(clip, comp)| {
+            other.chosen.contains(clip) || comp.is_some_and(|id| other.painted.contains(&id))
+        })
+    }
+
+    fn changed(&self) -> bool {
+        !self.flattened.is_empty() || !self.chosen.is_empty() || !self.painted.is_empty()
+    }
+}
+
 /// What another change may not fit together with.
 struct Shape {
+    mix: Mix,
+    takes: TakeEdits,
     frames: Frames,
     /// Regions that went with their sections.
     moved: HashSet<ObjectId>,
@@ -130,7 +153,12 @@ impl Shape {
             })
         };
         let is_cut = draws(self, other) || draws(other, self);
-        frames && !is_cut && !self.heirs.iter().any(is_twice)
+        frames
+            && !is_cut
+            && !self.heirs.iter().any(is_twice)
+            && !self.takes.conflicts(&other.takes)
+            && !other.takes.conflicts(&self.takes)
+            && self.mix.fits(&other.mix)
     }
 
     /// Whether this would be wrong without the older one, which its author knew.
@@ -144,6 +172,91 @@ impl Shape {
         // A new section comes behind the last one, which can be another one then.
         let has_followed_it = self.frames != Frames::Same && older.frames == Frames::Removed;
         has_moved_it || has_used_it || has_followed_it || !older.fits(self)
+    }
+}
+
+// ---- mixing ---------------------------------------------------------------
+
+#[derive(Default)]
+struct Mix {
+    rides: Vec<(Automated, Range<Ticks>)>,
+    prints: HashSet<ObjectId>,
+    routes: Vec<(crate::TrackId, crate::TrackId)>,
+}
+
+impl Mix {
+    fn of(editor: &Editor, change: &Change) -> Self {
+        use crate::TrackId;
+        let mut mix = Self::default();
+        for edit in change.mix_edits() {
+            match edit {
+                MixEdit::Ride(of, span) => mix.rides.push((of, span)),
+                MixEdit::Print(source) => {
+                    mix.prints.insert(source);
+                }
+            }
+        }
+        for w in &change.writes {
+            let route = match (w.field, &w.value) {
+                (Field::OUTPUT, Value::Object(to)) => (TrackId(w.object), TrackId(*to)),
+                (_, Value::Birth(Birth::Send { track, to })) => (*track, *to),
+                (Field::SEND_TO, Value::Object(to)) => {
+                    let Some(Birth::Send { track, .. }) = editor.birth(w.object) else {
+                        continue;
+                    };
+                    (*track, TrackId(*to))
+                }
+                (Field::SIDE_CHAIN, Value::Object(from)) => {
+                    let Some(slot) = editor.project.slot(crate::SlotId(w.object)) else {
+                        continue;
+                    };
+                    (TrackId(*from), slot.track)
+                }
+                _ => continue,
+            };
+            mix.routes.push(route);
+        }
+        mix
+    }
+
+    fn fits(&self, other: &Self) -> bool {
+        self.prints.is_disjoint(&other.prints)
+            && !self.rides.iter().any(|(of, a)| {
+                other
+                    .rides
+                    .iter()
+                    .any(|(target, b)| of == target && a.start < b.end && b.start < a.end)
+            })
+    }
+
+    // The view has already broken the loop. Check both proposed edges
+    // against the remaining paths, whichever edge the view dropped.
+    fn feeds_back(&self, other: &Self, p: &Project) -> bool {
+        self.routes.iter().any(|&(a, b)| {
+            other
+                .routes
+                .iter()
+                .any(|&(c, d)| p.would_cycle(c, b) && p.would_cycle(a, d))
+        })
+    }
+}
+
+impl Editor {
+    fn mix_reason(&self, id: ChangeId, winner: ChangeId) -> &'static str {
+        let (Some(a), Some(b)) = (self.history.step(id), self.history.step(winner)) else {
+            return "";
+        };
+        let mine = Mix::of(self, &a.change);
+        let theirs = Mix::of(self, &b.change);
+        if !mine.prints.is_disjoint(&theirs.prints) {
+            "to avoid playing two bounces of the same source"
+        } else if !mine.fits(&theirs) {
+            "because the two writes overlap on the same curve"
+        } else if mine.feeds_back(&theirs, &self.project) {
+            "to avoid a feedback loop"
+        } else {
+            ""
+        }
     }
 }
 
@@ -193,7 +306,8 @@ impl Change {
     /// the label says so.
     fn is_recording(&self) -> bool {
         let is_audio = |w: &Write| matches!(w.value, Value::Birth(Birth::Recording(_)));
-        self.label == "Record" || self.writes.iter().any(is_audio)
+        (self.label == "Record" || self.writes.iter().any(is_audio))
+            && !self.mix_edits().any(|e| matches!(e, MixEdit::Print(_)))
     }
 
     /// What it made and somebody else can have made as well, see [`ObjectId::same_edit`].
@@ -299,6 +413,12 @@ impl Editor {
         let staying = self.find_going();
         let cuts = self.take_back_losers(&mut met)?;
         self.renew_take_backs()?;
+        if self.history.steps[self.looked.told.min(end)..end]
+            .iter()
+            .any(|s| s.has_arrived && matches!(s.change.kind, ChangeKind::Undo(_)))
+        {
+            self.restore_shared_deletes()?;
+        }
         // Only now are the edges where they belong.
         for (id, winner, cuts) in cuts {
             if !self.cut_again(&cuts) {
@@ -362,6 +482,7 @@ impl Editor {
         let born = change.writes.iter().filter(|w| w.field == Field::BIRTH);
         let born: HashSet<_> = born.map(|w| w.object).collect();
         let mut frames = Frames::Same;
+        let mut takes = TakeEdits::default();
         let (mut made, mut deleted, mut edges) = (HashSet::new(), HashSet::new(), Vec::new());
         let (mut moved, mut has_music, mut has_notes) = (HashSet::new(), false, false);
         for (i, write) in change.writes.iter().enumerate() {
@@ -385,8 +506,21 @@ impl Editor {
                 (Some(Birth::Clip), _) if is_there => drop(made.insert(id)),
                 (Some(Birth::Clip), _) if is_gone => drop(deleted.insert(id)),
                 (Some(Birth::Clip), Field::LEFT | Field::RIGHT | Field::TAKE) if is_old => {
-                    edges.push((write, before.get(i).and_then(Option::as_ref)));
+                    let old = before.get(i).and_then(Option::as_ref);
+                    if write.field == Field::TAKE {
+                        if write.value == Value::Unset {
+                            let choice = old.and_then(|e| match e.value {
+                                Value::Object(id) => Some(id),
+                                _ => None,
+                            });
+                            takes.flattened.push((id, choice));
+                        } else {
+                            takes.chosen.push(id);
+                        }
+                    }
+                    edges.push((write, old));
                 }
+                (Some(Birth::CompPart { comp, .. }), _) => takes.painted.push(comp.0),
                 (Some(Birth::Clip), Field::PLACEMENT) if is_old => drop(moved.insert(id)),
                 (Some(Birth::Midi { .. }), _) => has_notes |= is_there,
                 _ => {}
@@ -438,6 +572,8 @@ impl Editor {
             moved.clear();
         }
         Shape {
+            mix: Mix::of(self, change),
+            takes,
             frames,
             moved,
             heirs,
@@ -459,10 +595,15 @@ impl Editor {
     /// The same on every computer.
     fn shape_of(&self, step: &Step) -> Shape {
         let change = &step.change;
-        let is_edge = |w: &&Write| matches!(w.field, Field::LEFT | Field::RIGHT);
+        let is_edge = |w: &&Write| {
+            matches!(w.field, Field::LEFT | Field::RIGHT)
+                || w.field == Field::TAKE && w.value == Value::Unset
+        };
         let edges = change.writes.iter().filter(is_edge);
         let edges: HashSet<_> = edges.map(|w| (w.object, w.field)).collect();
-        let has_before = self.is_by_me(step) || !change.writes.iter().any(Write::deletes);
+        let has_before = self.is_by_me(step)
+            || !change.writes.iter().any(Write::deletes)
+                && !edges.iter().any(|(_, field)| *field == Field::TAKE);
         if has_before || edges.is_empty() {
             return self.shape(change, &step.before);
         }
@@ -499,7 +640,10 @@ impl Editor {
             return false;
         }
         let shape = self.shape(change, before);
-        shape.frames != Frames::Same || !shape.heirs.is_empty()
+        shape.frames != Frames::Same
+            || !shape.heirs.is_empty()
+            || !shape.mix.routes.is_empty()
+            || shape.takes.changed()
     }
 
     /// Whether `step`, which has a number, has to go because of `other`, which its author
@@ -512,7 +656,8 @@ impl Editor {
                 was_seen && shape.stands_on(&self.shape_of(gone))
             });
         }
-        if !self.shape_of(other).fits(&shape) {
+        let theirs = self.shape_of(other);
+        if !theirs.fits(&shape) || shape.mix.feeds_back(&theirs.mix, &self.project) {
             return other.number.is_some_and(|n| Some(n) < step.number);
         }
         // Any other edit stays, whatever the order. So regions that were joined come apart
@@ -635,7 +780,11 @@ impl Editor {
                 self.edit(kind, &label, |_| Ok(()))?;
                 Outcome::Both
             };
-            let what = "because of what has been done on top of yours since";
+            let what = if outcome == Outcome::TakenBack {
+                self.mix_reason(id, winner)
+            } else {
+                "because of what has been done on top of yours since"
+            };
             self.meet(met, id, winner, outcome, what.to_owned());
         }
         Ok(again)
@@ -1427,7 +1576,10 @@ impl Editor {
     }
 
     /// The sections of the song for somebody who has only these changes.
-    fn sections_of<'a>(&self, changes: impl Iterator<Item = &'a Change>) -> Vec<SongSection> {
+    pub(crate) fn sections_of<'a>(
+        &self,
+        changes: impl Iterator<Item = &'a Change>,
+    ) -> Vec<SongSection> {
         let (mut document, mut ids) = (Document::default(), BTreeSet::new());
         for change in changes {
             for write in &change.writes {
@@ -1659,6 +1811,9 @@ impl Editor {
         let (did, what) = (self.label_of(met.theirs), met.what);
         let crossed = format!("{who} did “{did}” at the same moment as {mine}.");
         let text = match met.outcome {
+            Outcome::TakenBack if !what.is_empty() => {
+                format!("{crossed} Yours was taken back {what}. Check the mix before trying again.")
+            }
             Outcome::TakenBack => format!(
                 "{crossed} They do not fit together, so yours was taken back. Look at the song \
                  as it is now, and repeat what is still missing."

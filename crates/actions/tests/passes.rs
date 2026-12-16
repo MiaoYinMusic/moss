@@ -214,6 +214,9 @@ fn the_passes_of_a_loop_belong_to_the_performance() {
 fn a_loop_that_meets_another_moment_of_the_performance_stays_as_it_is() {
     let mut kit = looped();
     kit.act(json!([{"do":"move_regions","regions":["r4"],"to":"2.2"}]));
+    let rows = kit.check();
+    assert_eq!(rows[0][2], "timing", "{rows}");
+    assert_eq!(rows[0][4], 500.);
     for region in ["r1", "r2", "r4"] {
         let words = ["r1", "r4", "loops", "Quantize Locked"];
         kit.refused(
@@ -455,4 +458,205 @@ fn a_hit_number_follows_the_other_microphone_between_requests() {
     let moved = kit.act(json!([{"do":"flex_marker","region":"r1","hit":2,"by":"5 ticks"}]));
     assert_eq!(moved[0]["frame"], frame);
     assert_eq!(moved[0]["hit"], 2);
+}
+
+#[test]
+fn held_hits_keep_their_frames_on_the_locked_pass_and_undo() {
+    let mut kit = Kit::new([0, 26, 95]);
+    let before = kit.maps();
+    let hits = kit
+        .0
+        .read(
+            &mut kit.1,
+            &Pointing::default(),
+            json!({"kind":"flex","region":"r1"}),
+        )
+        .unwrap();
+    let answer=kit.try_act(json!([{"do":"quantize","regions":"r1","grid":"1/4","strength":80,"choose":{"except":[3,7]}}])).unwrap();
+    assert_eq!(answer["done"][0]["moved_with"].as_array().unwrap().len(), 2);
+    let maps = kit.maps();
+    assert!(maps.iter().all(|m| *m == maps[0]));
+    for i in [2, 6] {
+        let frame = hits["hits"][i]["frame"].as_f64().unwrap();
+        assert_eq!(maps[0].heard_at(frame), frame);
+    }
+    assert_ne!(maps, before);
+    kit.0
+        .undo(&mut kit.1, answer["step"].as_u64().unwrap())
+        .unwrap();
+    assert_eq!(kit.maps(), before);
+}
+
+#[test]
+fn timing_tools_keep_all_locked_voices_in_pitch() {
+    for edit in [
+        json!({"do":"quantize","regions":"r1","grid":"1/8"}),
+        json!({"do":"swing","regions":"r1","grid":"1/4","amount":63}),
+        json!({"do":"humanize","regions":"r1","timing_ms":10,"seed":7}),
+        json!({"do":"apply_groove","regions":"r1","from":"r4","grid":"1/4"}),
+        json!({"do":"align","regions":"r1","to":"r4","within":"1/8"}),
+    ] {
+        let mut kit = Kit::new([0; 3]);
+        kit.act(json!([
+            {"do":"set_strip","track":"t2","flex":"pitch"},
+            {"do":"add_track","kind":"instrument","name":"Keys"},
+            {"do":"add_region","track":"Keys","at":"1","length":"2 bars",
+             "notes":[["1.2.1.60","1/8",60,80],["1.3.1.60","1/8",60,80]]}
+        ]));
+        let answer = kit.act(json!([edit]));
+        assert!(
+            answer[0]["hits_moved"].as_u64().unwrap() > 0,
+            "{edit} {answer}"
+        );
+        assert!(answer[0]["switched_to_slicing"].is_null(), "{edit}");
+        let p = kit.1.project();
+        for c in p.clips().filter(|c| p.recording(c.source).is_some()) {
+            assert_eq!(
+                p.track(c.track).unwrap().flex,
+                Some(moss_model::FlexMode::Pitch),
+                "{edit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn check_and_the_edit_agree_when_locked_recordings_drift() {
+    for (edits, ms) in [
+        (
+            json!([
+                {"do":"set_region","regions":"all","follow_tempo":false},
+                {"do":"split_regions","regions":"r1","at":["2"]},
+                {"do":"set_tempo","at":"1","bpm":100}
+            ]),
+            400.,
+        ),
+        (
+            json!([
+                {"do":"split_regions","regions":"r1","at":["2"]},
+                {"do":"set_region","regions":"all","stretch_percent":90}
+            ]),
+            200.,
+        ),
+        (
+            json!([{"do":"move_regions","regions":"r1","by":"100 ms"}]),
+            100.,
+        ),
+        (
+            json!([{"do":"set_region","regions":"r3","stretch_percent":90}]),
+            400.,
+        ),
+        (
+            json!([
+                {"do":"set_region","regions":"all","follow_tempo":false},
+                {"do":"set_region","regions":"r3","follow_tempo":true},
+                {"do":"set_tempo","at":"1","bpm":100}
+            ]),
+            800.,
+        ),
+    ] {
+        let mut kit = Kit::new([0; 3]);
+        let result = kit.act(edits.clone());
+        let reported = &result.as_array().unwrap().last().unwrap()["out_of_step"]["rows"];
+        let found = kit.check();
+        assert_eq!(reported, &found, "{edits}");
+        assert_eq!(found[0][2], "timing", "{edits} {result}");
+        assert!(
+            (found[0][4].as_f64().unwrap() - ms).abs() < 0.2,
+            "{edits} {found}"
+        );
+        kit.refused(
+            json!({"do":"quantize","regions":"r2","grid":"1/8"}),
+            &["Quantize Locked"],
+        );
+    }
+}
+
+#[test]
+fn a_crossfade_split_is_silent_and_an_edit_of_one_fade_is_reported() {
+    let mut kit = Kit::new([0; 3]);
+    kit.record("Second", [1440; 3], &["3"; 3], Some(["t1", "t2", "t3"]));
+    kit.act(
+        json!([{"do":"move_regions","regions":["r4","r5","r6"],"to":"2","overlap":"crossfade"}]),
+    );
+    let before = kit.sound(0, "4");
+    let answer = kit.act(json!([
+        {"do":"split_regions","regions":"r1","at":["2.2"]},
+        {"do":"split_regions","regions":"r4","at":["2.4"]}
+    ]));
+    let after = kit.sound(0, "4");
+    assert_eq!(before.len(), after.len());
+    assert_eq!(before.iter().zip(after).position(|(a, b)| *a != b), None);
+    assert_eq!(kit.check(), Value::Null);
+    let owner = &answer[0]["regions"][1];
+    let answer = kit.act(json!([{"do":"set_region","regions":owner,"fade_out_ms":500}]));
+    let rows = kit.check();
+    assert_eq!(answer[0]["out_of_step"]["rows"], rows);
+    assert_eq!(rows[0][2], "crossfade", "{rows}");
+    assert_eq!(rows[0][4], 1500.);
+}
+
+#[test]
+fn two_groups_reach_the_far_microphone_and_both_halves_of_the_near_one() {
+    let mut kit = Kit::with_takes();
+    kit.act(json!([
+        {"do":"set_group","group":"g1","tracks":["t1","t2"]},
+        {"do":"add_group","name":"Second","tracks":["t2","t3"],"settings":{"quantize_locked":true}}
+    ]));
+    for edit in [
+        json!({"do":"quantize","regions":"r1","grid":"1/8","strength":70}),
+        json!({"do":"swing","regions":"r3","grid":"1/8","amount":62}),
+        json!({"do":"flex_marker","region":"r1","hit":2,"by":"5 ms"}),
+        json!({"do":"comp","region":"r3","parts":[["1","2",1]]}),
+    ] {
+        let result = kit.act(json!([edit]));
+        assert_eq!(
+            result[0]["moved_with"].as_array().unwrap().len(),
+            2,
+            "{edit} {result}"
+        );
+        assert_eq!(kit.check(), Value::Null, "{edit}");
+    }
+    let halves = kit.act(json!([{"do":"split_regions","regions":"r3","at":["2"]}]));
+    let right = &halves[0]["regions"][1];
+    let choice = kit.act(json!([{"do":"choose_take","region":right,"take":2}]));
+    assert!(takes(&kit).iter().all(|(name, _)| name == "take 2"));
+    assert_eq!(
+        choice[0]["moved_with"].as_array().unwrap().len(),
+        3,
+        "{choice}"
+    );
+    assert_eq!(kit.check(), Value::Null);
+}
+
+#[test]
+fn flattening_a_comp_keeps_every_sample_of_the_transition() {
+    let mut kit = Kit::with_takes();
+    // Cut through the second attack, 750 frames into the beat.
+    kit.act(json!([{"do":"comp","region":"r1","parts":[["1","1.2.1.30",1],["1.2.1.30","3",2]]}]));
+    let before = kit.sound(0, "3");
+    assert!(before[24750..25230].iter().any(|s| s.abs() > 0.1));
+    kit.act(json!([{"do":"flatten_takes","regions":"r1"}]));
+    let after = kit.sound(0, "3");
+    assert_eq!(before.len(), after.len());
+    assert_eq!(before.iter().zip(after).position(|(a, b)| *a != b), None);
+}
+
+#[test]
+fn duplicate_part_keeps_the_middle_of_a_long_crossfade() {
+    let mut kit = Kit::new([0; 3]);
+    kit.record("Second", [1440; 3], &["3"; 3], Some(["t1", "t2", "t3"]));
+    kit.act(json!([
+        {"do":"move_regions","regions":["r4","r5","r6"],"to":"2","overlap":"crossfade"},
+        {"do":"duplicate_part","tracks":["t1"],"from":"2.2","to":"2.4","at":"5"}
+    ]));
+    let s = kit.sound(0, "6");
+    // Leave out the two millisecond de-click at the new edges.
+    let a = &s[120_100..167_900];
+    let b = &s[384_100..431_900];
+    assert!(a.iter().any(|s| s.abs() > 0.1));
+    assert_eq!(
+        a.iter().zip(b).position(|(x, y)| (x - y).abs() > 1e-6),
+        None
+    );
 }

@@ -105,6 +105,20 @@ impl Act for AddRegion {
         if t.kind != TrackKind::Instrument {
             return Err(Problem::new("choose an instrument track for a MIDI region"));
         }
+        if let Some(owner) = s
+            .project()
+            .instrument(t.id)
+            .and_then(|slot| s.editor.slot_locked_by(slot.id))
+        {
+            let name = s.editor.name_of(owner);
+            return Err(Problem {
+                text: format!(
+                    "This instrument belongs to {name}. Add the region on an instrument track of your own, or use take_over if this Mac has the plug-in."
+                ),
+                owner: Some(name),
+                is_early: false,
+            });
+        }
         let start = self.at.read(s.bars())?;
         let length = self.length.read(start, s.project())?;
         let id =

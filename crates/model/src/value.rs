@@ -58,6 +58,8 @@ impl Field {
     pub const INPUT: Self = Self(35);
     pub const INPUT_SLOT: Self = Self(36);
     pub const OUTPUT_NAMES: Self = Self(37);
+    /// Display names for automated plug-in parameters, as id-tab-name lines.
+    pub const PARAMETER_NAMES: Self = Self(38);
 
     // Additional stereo files of a render. Pair zero lives in VersionBirth.
     pub(crate) fn output_file(pair: u8) -> Self {
@@ -129,6 +131,10 @@ impl Field {
     pub const FORMANT: Self = Self(96);
     // A split or joined note exists even with all controls at their defaults.
     pub const PITCH_PART: Self = Self(97);
+    pub const PITCH_END: Self = Self(98);
+    // Keep a plain X fade as the fallback for an older player.
+    pub const COMP_SEAM: Self = Self(99);
+    pub const CROSS_LENGTH: Self = Self(86);
 
     /// Of a mixer group. Each switch is a value of its own.
     pub const GROUP_VOLUME: Self = Self(100);
@@ -492,6 +498,14 @@ impl Device {
             self,
             Self::BuiltIn(_) | Self::MidiFx(_) | Self::Instrument { .. }
         )
+    }
+
+    /// Compressor and Gate have stable built-in numbers. External effects
+    /// negotiate their inputs only when the instance starts.
+    pub fn accepts_side_chain(&self) -> bool {
+        !self.is_instrument()
+            && (self.plugin().is_some()
+                || self.built_in().is_some_and(|b| matches!(b.effect, 2 | 6)))
     }
 
     pub fn built_in(&self) -> Option<&BuiltIn> {

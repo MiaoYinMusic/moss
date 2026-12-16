@@ -168,21 +168,33 @@ fn region(d: &mut Desk, s: &mut Session, p: &Project, c: &moss_model::Clip, id: 
             r["choices"] = pages(d, s, json!({"kind":"takes","region":id}))["items"].take();
         }
         if p.track(c.track).unwrap().flex == Some(moss_model::FlexMode::Pitch) {
-            if c.chosen
-                .is_some_and(|v| matches!(v.choice, moss_model::Choice::Comp(_)))
-            {
-                // A comp can switch files between notes. There is no single pitch lane.
-                let err = d
-                    .read(
-                        s,
-                        &Pointing::default(),
-                        json!({"kind":"pitches","region":id}),
-                    )
-                    .unwrap_err();
-                assert!(err.text.contains("flatten"), "{err}");
+            r["pitches"] = pages(d, s, json!({"kind":"pitches","region":id}))["items"].take();
+            if let Some(folder) = p.takes_of(c) {
+                let mut heard = list(&r["pitches"]).iter();
+                for part in p.sections(c) {
+                    let index = folder
+                        .takes
+                        .iter()
+                        .position(|t| Some(t.id) == part.take)
+                        .unwrap();
+                    let take = pages(d, s, json!({"kind":"pitches","region":id,"take":index+1}));
+                    for row in list(&take["items"]) {
+                        let at = tick(&row["at"], bars);
+                        let end = at + Length(string(&row["length"]).into()).read(at, p).unwrap();
+                        let from = at.max(c.to_timeline(part.start));
+                        let to = end.min(c.to_timeline(part.end));
+                        if from < to {
+                            let played = heard.next().unwrap();
+                            assert_eq!(played["take"], index + 1);
+                            assert_eq!(played["number"], row["number"]);
+                            assert_eq!(played["pitch"], row["pitch"]);
+                            span(&played["at"], &played["length"], from, to - from, p);
+                        }
+                    }
+                }
+                assert_eq!(heard.next(), None);
                 return r;
             }
-            r["pitches"] = pages(d, s, json!({"kind":"pitches","region":id}))["items"].take();
             let recording = p.recording(c.source).unwrap();
             let map = p.flex(c.source);
             let edge = |frame: u64| {
@@ -790,9 +802,20 @@ impl Player {
             }));
             plan(s);
             let first = inspect(&mut self.desk, s);
-            self.desk
+            let edited = s.project().clone();
+            let undo = self
+                .desk
                 .undo(s, number)
                 .unwrap_or_else(|e| panic!("undo {actions}: {e}"));
+            restored(&before, s.project(), &request);
+            let redo = self
+                .desk
+                .undo(s, undo["step"].as_u64().unwrap())
+                .unwrap_or_else(|e| panic!("redo {actions}: {e}"));
+            assert!(s.project() == &edited, "redo {actions}");
+            self.desk
+                .undo(s, redo["step"].as_u64().unwrap())
+                .unwrap_or_else(|e| panic!("undo redo {actions}: {e}"));
             restored(&before, s.project(), &request);
             assert!(
                 s.project() == &Project::of(s.editor().document()),
@@ -1352,10 +1375,10 @@ fn random_requests() {
     let n = seeds();
     assert!(n > 0);
     let mut counts = Counts::default();
-    for seed in 1..=n {
+    for seed in seed_range(n) {
         counts.add(round(seed));
     }
-    for seed in 1..=n {
+    for seed in seed_range(n) {
         counts.add(recordings(seed));
         plugin_requests(seed, &mut counts);
     }
@@ -1444,10 +1467,50 @@ impl Server {
 }
 
 #[test]
+fn the_author_hears_once_about_a_hidden_region() {
+    let rig = Rig::without_project("Undo track");
+    for seed in 1..=4 {
+        let mut r = Random(seed);
+        let mut s = [session(1, &rig), session(2, &rig)];
+        let mut p = [Player::new(&mut s[0]), Player::new(&mut s[1])];
+        let mut server = Server::default();
+        let request = |action| Request {
+            label: "Write".into(),
+            actions: vec![action],
+            id: None,
+        };
+        let track = request(json!({"do":"add_track","kind":"instrument","name":"Lead"}));
+        let made = perform(&mut p[0].desk, &mut s[0], &track).unwrap();
+        server.sync(&mut s, &mut p, &mut r);
+        let undo = p[0]
+            .desk
+            .undo(&mut s[0], made["step"].as_u64().unwrap())
+            .unwrap();
+        let add = request(
+            json!({"do":"add_region","track":"Lead","at":"1","length":"1 bar","name":"Solo","notes":[["1","1 beat",60,90]]}),
+        );
+        let solo = perform(&mut p[1].desk, &mut s[1], &add).unwrap();
+        server.sync(&mut s, &mut p, &mut r);
+        let news = p[1].desk.others(&mut s[1]).unwrap();
+        assert_eq!(news["yours"][0]["step"], solo["step"], "{news}");
+        assert_eq!(news["yours"][0]["outcome"], "not_in_the_song");
+        assert!(p[1].desk.others(&mut s[1]).is_none());
+        p[0].desk
+            .undo(&mut s[0], undo["step"].as_u64().unwrap())
+            .unwrap();
+        server.sync(&mut s, &mut p, &mut r);
+        for person in &s {
+            let c = person.project().clips().next().unwrap();
+            assert_eq!(person.project().notes(c.source)[0].key, 60);
+        }
+    }
+}
+
+#[test]
 fn partners() {
     let rig = Rig::without_project("Partners");
     let mut undone = 0;
-    for seed in 1..=seeds() {
+    for seed in seed_range(seeds()) {
         if std::env::var_os("MOSS_TRACE").is_some() {
             eprintln!("seed {seed}");
         }
@@ -1524,6 +1587,11 @@ fn partners() {
         assert_eq!(s[0].project().markers().len() + 2, n);
     }
     assert!(seeds() < 5 || undone as u64 >= seeds(), "{undone}");
+}
+
+fn seed_range(n: u64) -> std::ops::Range<u64> {
+    let first = std::env::var("MOSS_SEEDS_FROM").map_or(1, |s| s.parse().unwrap());
+    first..first + n
 }
 
 fn seeds() -> u64 {
@@ -1632,6 +1700,42 @@ fn audio_fixture() -> Rig {
     })
     .unwrap();
     s
+}
+
+#[test]
+fn fractional_recording_edges_can_be_sent_back_unchanged() {
+    let mut r = Random(9937);
+    let mut s = audio_fixture();
+    let mut d = Desk::new("Trim");
+    let view = d.look(&s, &Pointing::default());
+    let id = named(&view, "Melody")["regions"][0]["id"].clone();
+    let request = |actions| Request {
+        actions,
+        id: None,
+        label: "Edges".into(),
+    };
+    for _ in 0..12 {
+        let at = format!("1.1.1.{}.0625", 1 + r.next(200));
+        let edit = request(vec![
+            json!({"do":"move_regions","regions":id,"to":at}),
+            json!({"do":"set_region","regions":id,"follow_tempo":false,"stretch_percent":25.+r.next(3000) as f64/10.}),
+            json!({"do":"write_tempo","changes":[{"at":"1","bpm":123.45,"bend":0.6},{"at":"1.2","bpm":91.23}]}),
+        ]);
+        let step = perform(&mut d, &mut s, &edit).unwrap()["step"]
+            .as_u64()
+            .unwrap();
+        let row = read(&mut d, &mut s, &json!({"kind":"region","region":id}), 0);
+        assert_eq!(row["at"], at);
+        let end = &row["details"]["end"];
+        let before = s.project().clone();
+        let trim = request(vec![
+            json!({"do":"trim_region","region":id,"from":at,"to":end}),
+        ]);
+        let answer = perform(&mut d, &mut s, &trim).unwrap();
+        assert_eq!(&answer["done"][0]["to"], end);
+        assert_eq!(&before, s.project());
+        d.undo(&mut s, step).unwrap();
+    }
 }
 
 fn recordings(seed: u64) -> Counts {

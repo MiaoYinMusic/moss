@@ -113,7 +113,7 @@ fn the_whole_song_swings_and_what_belongs_to_somebody_else_is_told() {
     let left = &done["left_out"][0];
     assert_eq!(left["name"], "Theirs");
     assert_eq!(left["owner"], "Ben");
-    assert!(!left["reason"].as_str().unwrap().contains("Ben"));
+    assert!(left["reason"].as_str().unwrap().contains("Ben"));
     let history = anna.history();
     assert_eq!(history.len(), steps + 1);
     let last = history.last().unwrap();
@@ -335,6 +335,12 @@ fn every_action_is_described_and_can_be_found() {
     }
     assert_eq!(find("make it swing")[0].name, "swing");
     assert_eq!(find("bass to kick drum")[0].name, "align");
+    for words in ["harmony", "a third above", "和声", "diatonic steps"] {
+        assert_eq!(find(words)[0].name, "transpose", "{words}");
+    }
+    for words in ["tighten only some hits", "exclude hits"] {
+        assert_eq!(find(words)[0].name, "quantize", "{words}");
+    }
     assert!(find("zzz").is_empty());
 }
 
@@ -529,8 +535,23 @@ fn run_every_example_twice_and_restore_the_song() {
         example["do"] = json!(action.name);
         let request = request(json!([example]));
         for _ in 0..2 {
-            // Numbers count anew for a connection that has read nothing.
+            // Read the list used by this example on the new connection.
             d = Desk::with_shared("Band", d.shared());
+            let example = &request.actions[0];
+            if !example["choose"]["numbers"].is_null() {
+                d.read_region(&rig, "r1", 0).unwrap();
+            }
+            if let Some(region) = example["region"].as_str() {
+                let kind = match region {
+                    "r5" => Some("pitches"),
+                    "r4" => Some("takes"),
+                    "r3" if !example["hit"].is_null() => Some("flex"),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    read(&mut d, &mut rig, json!({"kind":kind, "region":region}));
+                }
+            }
             // Put a personal edit just before each request. Command-Z must
             // reach past the agent step to this unrelated group.
             let before = rig.project().clone();
@@ -3957,8 +3978,52 @@ fn closing_immediately_saves_every_parameter_in_the_request() {
         .unwrap();
     rig.open();
     assert_eq!(steps(&rig), [task, task]);
+    let history = read(&mut desk, &mut rig, json!({"kind":"history"}));
+    let rows = history["items"].as_array().unwrap();
+    assert_eq!(
+        rows.iter().filter(|h| h["step"] == task).count(),
+        1,
+        "{history}"
+    );
     rig.until("the settings are restored", |s| {
         s.slot_state(slot).status == moss_session::SlotStatus::Ready
     });
     assert_eq!((rig.plugin().knob(), rig.plugin().other()), (204, 51));
+}
+
+#[test]
+fn a_pending_parameter_read_and_undo_say_to_try_again() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = rig.add_instrument("Organ");
+    rig.until("catalog", |s| s.plugin_parameters(slot).is_some());
+    let mut desk = Desk::new("Band");
+    desk.look(&rig, &Pointing::default());
+    let value = read(
+        &mut desk,
+        &mut rig,
+        json!({"kind":"parameters","slot":"s1"}),
+    );
+    assert!(value["remarks"].to_string().contains("loading"), "{value}");
+    let step = set_knob(&mut desk, &mut rig, 0.8);
+    assert!(
+        desk.undo(&mut rig, step)
+            .unwrap_err()
+            .text
+            .contains("not finished yet")
+    );
+}
+
+#[test]
+fn automation_reports_the_first_gap_in_a_plugins_regions() {
+    let (mut desk, mut rig) = prepare();
+    let answer = perform(&mut desk, &mut rig, &request(json!([
+        {"do":"add_region","track":"Organ","at":"1","length":"4 bars"},
+        {"do":"write_automation","target":{"slot":"s3","parameter":7},"from":"1","to":"12","line":[0.1,0.9]}
+    ]))).unwrap();
+    let written = &answer["done"][1];
+    assert!(
+        written["remarks"].to_string().contains("gap starts at 5"),
+        "{answer}"
+    );
+    assert!(written.get("returns_to").is_none());
 }

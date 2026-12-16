@@ -860,13 +860,26 @@ impl Editor {
                 .filter(|c| tracks.contains(&c.track) && c.start < to && c.repeats_until > from)
                 .cloned()
                 .collect();
-            let crossings = (editor.project).crossing_owners(tracks.iter().copied(), |_| true);
+            let crossings = (editor.project).crossing_lengths(tracks.iter().copied(), |_| true);
             let mut pieces = Vec::new();
             for c in clips {
                 block.pieces(&c, &mut pieces);
                 for piece in pieces.drain(..) {
                     let id = editor.copy_piece(&c, true, &mut copies)?;
-                    editor.place_piece(&c, id, piece, crossings.contains(&c.id))?;
+                    let length = crossings.get(&c.id);
+                    editor.place_piece(&c, id, piece, length.is_some())?;
+                    if let Some(&ms) = length
+                        && piece.until == c.repeats_until
+                        && piece.until < to
+                    {
+                        let tempo = editor.project.tempo();
+                        let room = tempo
+                            .frames_between(from, piece.until)
+                            .min(tempo.frames_between(piece.until, to));
+                        if room < ms * crate::SAMPLE_RATE / 2000. {
+                            editor.put(id, Field::CROSS_LENGTH, ms);
+                        }
+                    }
                     if c.looped == Loop::UntilNext {
                         let until = piece.until + block.by;
                         let looped = (piece.until > piece.pass + c.length)
@@ -890,7 +903,7 @@ impl Editor {
         let mut loops = Vec::new();
         let mut pieces = Vec::new();
         let clips: Vec<_> = self.project.clips().cloned().collect();
-        let crossings = (self.project).crossing_owners(clips.iter().map(|c| c.track), |_| true);
+        let crossings = (self.project).crossing_lengths(clips.iter().map(|c| c.track), |_| true);
         for clip in clips {
             pieces.clear();
             for b in blocks {
@@ -911,7 +924,7 @@ impl Editor {
                 } else {
                     self.copy_piece(&clip, piece.block.copy, &mut copies)?
                 };
-                self.place_piece(&clip, id, piece, crossings.contains(&clip.id))?;
+                self.place_piece(&clip, id, piece, crossings.contains_key(&clip.id))?;
                 if clip.chosen.is_some() && (piece.from != clip.start || piece.until < clip.end()) {
                     folders.push(id);
                 }

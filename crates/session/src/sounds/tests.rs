@@ -972,3 +972,112 @@ fn opening_never_moves_recordings_through_linked_folders() {
     rig.open();
     assert_eq!(fs::read(&path).unwrap(), b"untouched");
 }
+
+#[test]
+fn after_a_knob_change_the_old_file_cannot_be_measured_exported_or_replace_the_notes() {
+    let mut stage = Stage::new();
+    let other = ben(&mut stage);
+    let (track, slot, source) = stage.add_song("Keys", 1);
+    let clip = stage.rig.project().clips_on(track).next().unwrap().id;
+    stage.rig.render_track(track).unwrap();
+    stage.until("the first file", |s| {
+        s.project().versions_of(source).count() == 1
+    });
+    let old = stage.rig.project().versions_of(source).next().unwrap().file;
+    stage
+        .rig
+        .edit(|e| {
+            e.set_slot_state(slot, FileHash([77; 32]))?;
+            e.hand_over_slot(slot, other)
+        })
+        .unwrap();
+    stage.online.insert(other);
+    stage.rig.plugins.uninstall(&instrument());
+    stage.tick(&[]);
+    assert!(stage.rig.core.store.path(&media_hash(old)).is_some());
+    let folder = stage.rig.folder().to_owned();
+    let options = InPlaceOptions {
+        source: SourceAction::Delete,
+        ..Default::default()
+    };
+    let place = stage
+        .rig
+        .bounce_in_place(BounceSource::Tracks(vec![track]), options)
+        .unwrap();
+    let export = stage
+        .rig
+        .export_tracks(&[track], &folder, Default::default())
+        .unwrap();
+    let meter = stage
+        .rig
+        .render_measurement(&folder, Some(track), BounceRange::Song)
+        .unwrap();
+    stage.until("all three answers", |s| s.bounce_jobs().next().is_none());
+    for job in [place, export] {
+        let why = stage.rig.take_finished_job(job).unwrap().unwrap_err();
+        assert!(why.contains("on its way"), "{why}");
+    }
+    assert!(!folder.join("Keys.wav").exists());
+    assert!(!stage.rig.project().clip(clip).unwrap().muted);
+    let result = stage.rig.take_finished_job(meter).unwrap().unwrap();
+    assert!(
+        result
+            .track_remarks
+            .iter()
+            .any(|(_, text)| text.contains("on its way"))
+    );
+    let measured = moss_media::Sound::load(folder.join("1.wav"), SAMPLE_RATE, |_| true).unwrap();
+    assert_eq!(peak(&measured.samples), 0.);
+}
+
+#[test]
+fn bypass_is_intentional_silence_even_without_the_instrument() {
+    let mut stage = Stage::new();
+    let other = ben(&mut stage);
+    let (track, slot, _) = stage.add_song("Keys", 1);
+    stage
+        .rig
+        .edit(|e| {
+            e.bypass_slot(slot, true)?;
+            e.hand_over_slot(slot, other)
+        })
+        .unwrap();
+    let folder = stage.rig.folder().to_owned();
+    let meter = stage
+        .rig
+        .render_measurement(&folder, Some(track), BounceRange::Song)
+        .unwrap();
+    let export = stage
+        .rig
+        .export_tracks(&[track], &folder, Default::default())
+        .unwrap();
+    stage.until("both answers", |s| s.bounce_jobs().next().is_none());
+    let result = stage.rig.take_finished_job(meter).unwrap().unwrap();
+    assert_eq!(
+        result.track_remarks,
+        [(track, "Instrument bypassed.".to_owned())]
+    );
+    let result = stage.rig.take_finished_job(export).unwrap().unwrap();
+    assert!(!result.remarks.join(" ").contains("missing"));
+}
+
+#[test]
+fn automation_names_survive_without_the_plugin() {
+    let mut stage = Stage::new();
+    let other = ben(&mut stage);
+    let (_, slot, _) = stage.add_song("Keys", 1);
+    let lane = moss_model::Automated::Parameter(slot, 7);
+    stage.rig.edit(|e| e.add_points(lane, &[(1, 0.5)])).unwrap();
+    stage.until("local catalog", |s| s.plugin_parameters(slot).is_some());
+    stage.tick(&[]);
+    stage.rig.core.changed.parameters.clear();
+    assert!(stage.rig.editor().parameter_names(slot).next().is_none());
+    stage.is_shared = true;
+    stage.until("name in the project", |s| {
+        s.editor().parameter_names(slot).next().is_some()
+    });
+    stage.rig.edit(|e| e.hand_over_slot(slot, other)).unwrap();
+    stage.tick(&[]);
+    assert!(stage.rig.plugin_parameters(slot).is_none());
+    assert_eq!(stage.rig.names_of(lane).unwrap().1, "Knob 0");
+}

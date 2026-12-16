@@ -109,6 +109,7 @@ pub struct SharedDesks {
     answered: Rc<RefCell<VecDeque<Rc<Answer>>>>,
     pub(crate) live: Rc<RefCell<BTreeSet<u64>>>,
     parameters: Rc<RefCell<ParameterSteps>>,
+    previous: Rc<RefCell<BTreeMap<String, BTreeSet<crate::numbers::Key>>>>,
 }
 
 /// The place where one agent works on one project. Every connection has its own, so that
@@ -128,6 +129,12 @@ pub struct Desk {
 
 impl Drop for Desk {
     fn drop(&mut self) {
+        self.shared
+            .previous
+            .borrow_mut()
+            .entry(self.agent.clone())
+            .or_default()
+            .extend(self.numbers.keys());
         let mut live = self.shared.live.borrow_mut();
         for step in &self.steps {
             live.remove(step);
@@ -146,12 +153,14 @@ impl Desk {
     }
 
     pub fn with_shared(agent: impl Into<String>, shared: SharedDesks) -> Self {
+        let agent = agent.into();
+        let numbers = Numbers::starting(shared.previous.borrow().get(&agent));
         Self {
-            agent: agent.into(),
+            agent,
             shared,
             answered: VecDeque::new(),
             steps: BTreeSet::new(),
-            numbers: Numbers::default(),
+            numbers,
             told: None,
         }
     }
@@ -683,6 +692,14 @@ impl Desk {
         history: &'a [HistoryEntry],
         step: u64,
     ) -> Result<Vec<&'a HistoryEntry>, Problem> {
+        if let Some((name, slot)) = self.shared.parameters.borrow().get(&step)
+            && name == &self.agent
+            && session.parameter_edit_pending(*slot, step)
+        {
+            return Err(Problem::new(format!(
+                "Step {step} is not finished yet. Try again after read history shows it is finished."
+            )));
+        }
         let wanted = StepNumber::Here(step);
         let mut entries: Vec<_> = (history.iter())
             .filter(|h| is_step(session, h, &wanted))
@@ -811,9 +828,7 @@ impl Desk {
         };
         let result = session.edit(|editor| match partly {
             true => editor.undo_agent_partly(ids, by, step, check),
-            false => {
-                (editor.undo_agent_changes_checked(ids, by, tasks, check)).map(|()| LeftOut::new())
-            }
+            false => editor.undo_agent_changes_checked(ids, by, tasks, check),
         });
         match (result, problem) {
             (Err(_), _) if is_trial && passed => Ok(LeftOut::new()),

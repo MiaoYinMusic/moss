@@ -3,50 +3,7 @@
 //! up to 3 dB and more above the highest sample.
 
 const TAPS: usize = 12;
-/// The interpolating filter of annex 2, for four times the rate. The standard
-/// gives it for 48 kHz, the rate of every project. Each phase is there with its
-/// mirror image, so the direction of the samples does not matter.
-const PHASES: [[f64; TAPS]; 4] = {
-    let outer = [
-        0.0017089843750,
-        0.0109863281250,
-        -0.0196533203125,
-        0.0332031250000,
-        -0.0594482421875,
-        0.1373291015625,
-        0.9721679687500,
-        -0.1022949218750,
-        0.0476074218750,
-        -0.0266113281250,
-        0.0148925781250,
-        -0.0083007812500,
-    ];
-    let inner = [
-        -0.0291748046875,
-        0.0292968750000,
-        -0.0517578125000,
-        0.0891113281250,
-        -0.1665039062500,
-        0.4650878906250,
-        0.7797851562500,
-        -0.2003173828125,
-        0.1015625000000,
-        -0.0582275390625,
-        0.0330810546875,
-        -0.0189208984375,
-    ];
-    [outer, inner, reversed(inner), reversed(outer)]
-};
-
-const fn reversed(of: [f64; TAPS]) -> [f64; TAPS] {
-    let mut to = [0.; TAPS];
-    let mut i = 0;
-    while i < TAPS {
-        to[i] = of[TAPS - 1 - i];
-        i += 1;
-    }
-    to
-}
+use moss_effects::TRUE_PEAK_PHASES as PHASES;
 
 /// The filter makes at most this much of its loudest sample: the largest sum of
 /// the absolute values of one phase.

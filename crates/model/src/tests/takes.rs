@@ -715,12 +715,17 @@ fn fades_go_on_through_the_seams_of_a_comp() {
     e.comp(clip, &[stroke(1.0, 3.0, Some(a))]).unwrap();
     // A bar has two seconds.
     e.set_clip_fades(&[clip], 3_000.0, 5_000.0).unwrap();
-    let fades: Vec<_> = (e.project().audio_spans(track).iter())
-        .map(|s| {
-            let before = (s.fade_in_ms, s.fade_in_before_ms);
-            (before, (s.fade_out_ms, s.fade_out_after_ms))
-        })
-        .collect();
+    let played = |e: &Editor| {
+        (e.project().audio_spans(track).iter())
+            .map(|s| {
+                let before = (s.fade_in_ms, s.fade_in_before_ms);
+                (before, (s.fade_out_ms, s.fade_out_after_ms))
+            })
+            .collect::<Vec<_>>()
+    };
+    let fades = played(&e);
+    e.flatten_takes(&[clip]).unwrap();
+    assert_eq!(played(&e), fades);
     let none = (0.0, 0.0);
     assert_eq!(
         fades,
@@ -755,7 +760,11 @@ fn an_older_moss_plays_what_is_heard_for_the_longest_time() {
 fn recording_never_changes_what_was_not_recorded() {
     let seeds = std::env::var("MOSS_SEEDS").ok();
     let seeds = seeds.and_then(|text| text.parse().ok()).unwrap_or(1_000);
-    for seed in 0..seeds {
+    let first = std::env::var("MOSS_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    for seed in first..seeds {
         let mut rng = SplitMix64(seed);
         let mut e = editor(0);
         let track = e.audio_track();
@@ -1473,4 +1482,39 @@ fn deleting_a_take_used_by_a_comp_keeps_locked_microphones_together() {
     assert_eq!(e.out_of_step(), []);
     e.redo(UndoScope::Edits).unwrap();
     assert_eq!(e.out_of_step(), []);
+}
+
+#[test]
+fn flatten_keeps_the_seam_at_the_cut_even_inside_a_crossing() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let a = e.record(track, &passes(1, &[(0., 2.), (0., 2.)]))[0];
+    let b = e.record(track, &passes(2, &[(2., 4.), (2., 4.)]))[0];
+    e.comp(a, &[stroke(0., 1.875, Some(e.take(a, 0)))]).unwrap();
+    e.comp(b, &[stroke(0., 0.125, Some(e.take(b, 0)))]).unwrap();
+    e.set_fade_length(&[a], false, 1000.).unwrap();
+    e.set_fade_type(&[a], crate::FadeType::EqP).unwrap();
+    let played = |e: &Editor| {
+        e.project()
+            .audio_spans(track)
+            .into_iter()
+            .map(|s| {
+                (
+                    (s.file, s.first_frame, s.frames, s.start, s.end),
+                    (s.seam_before, s.seam_after),
+                    (s.cross_in, s.fade_in_ms, s.fade_in_before_ms),
+                    (s.cross_out, s.fade_out_ms, s.fade_out_after_ms),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = played(&e);
+    assert_eq!(before.len(), 4);
+    assert!(before[0].1.1 && before[1].1.0);
+    e.flatten_takes(&[a, b]).unwrap();
+    assert_eq!(played(&e), before);
+    e.undo(UndoScope::Edits).unwrap();
+    e.split_clips(&[a], 2 * BAR - BEAT / 4).unwrap();
+    e.split_clips(&[b], 2 * BAR + BEAT / 4).unwrap();
+    assert_eq!(played(&e), before);
 }
