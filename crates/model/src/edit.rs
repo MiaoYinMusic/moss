@@ -22,6 +22,7 @@ mod tracks;
 
 pub use automation::AutomationPass;
 pub use clips::{ClipTarget, NewRecording};
+pub use flex::NO_CUT;
 pub use notes::{NewControl, NewNote, QuantizeOptions, passed_controls};
 pub use routing::MAX_SENDS;
 pub use song::NewVersion;

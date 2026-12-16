@@ -3,6 +3,7 @@ use super::{Act, Action, action, timing::FlexChanges};
 use crate::{
     Problem,
     names::Thing,
+    numbers::List,
     stage::{Regions, Stage},
     words::{Length, Position, position},
 };
@@ -65,8 +66,13 @@ impl Marker {
         id: &str,
         timing: moss_model::Retiming,
     ) -> Result<Value, Problem> {
+        let transients = timing.transients;
         let is_alone = s.partners(c.id)?.is_empty();
         let before = FlexChanges::new(s, [c.id]);
+        let place = match self.hit {
+            Some(n) => s.numbered(c, List::Hit, [n])?.pop(),
+            None => None,
+        };
         let p = s.project();
         let recording = p
             .recording(c.source)
@@ -75,9 +81,9 @@ impl Marker {
             .flex_edges(c)
             .ok_or_else(|| Problem::new("Choose a recording."))?;
         let map = p.flex(c.source);
-        let frames = hits(p, c, timing.transients.into_iter());
-        let frame = match (self.hit, self.frame) {
-            (Some(n), None) => frames.get(n.wrapping_sub(1)).copied(),
+        let frames = hits(p, c, transients.iter().copied());
+        let frame = match (place, self.frame) {
+            (Some(i), None) => frames.get(i).copied(),
             (None, Some(f)) => Some(f),
             _ => None,
         }
@@ -85,7 +91,6 @@ impl Marker {
         .ok_or_else(|| {
             Problem::new("Read flex and choose one hit or frame strictly inside this region.")
         })?;
-        let hit = frames.iter().position(|&f| f == frame).map(|i| i + 1);
         let tick = |heard| c.tick_of_frame(recording, heard).round() as i64;
         let at = |heard| position(tick(heard), p.bars());
         let now = tick(map.heard_at(frame as f64));
@@ -125,9 +130,7 @@ impl Marker {
                 }
             }
             for m in [before, after] {
-                if let Ok(i) = frames.binary_search(&m.frame) {
-                    held.push(i + 1);
-                }
+                held.push(m.frame);
             }
             // Several microphones only stay in phase if they are sliced.
             let mode = match is_alone {
@@ -147,6 +150,13 @@ impl Marker {
         let at = p
             .recording(updated.source)
             .map(|r| position(updated.tick_of_frame(r, heard).round() as i64, p.bars()));
+        // Markers also decide what is one hit, so count again.
+        let frames = hits(p, updated, transients.into_iter());
+        let place = |frame| frames.binary_search(&frame).ok();
+        let moved = place(frame);
+        let held: Vec<_> = held.into_iter().filter_map(place).collect();
+        let hit = s.tell(c.id, List::Hit, moved.as_slice())?.pop();
+        let held = s.tell(c.id, List::Hit, &held)?;
         let mut answer = json!({"region":id,"hit":hit,"frame":frame,"from":from,"at":at,"held":held,"deleted":self.delete});
         before.report(s, &mut answer);
         Ok(answer)

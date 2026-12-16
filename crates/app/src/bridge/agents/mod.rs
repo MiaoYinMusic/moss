@@ -262,6 +262,18 @@ impl Agents {
 }
 
 impl Client {
+    /// The only way to answer a call, because each answer tells what others have done.
+    fn answer(&mut self, s: &Session, key: u64, mut answer: Result<Value, Value>) {
+        let (Ok(body) | Err(body)) = &mut answer;
+        if let Some(body) = body.as_object_mut()
+            && let Some(others) = self.desk.others(s)
+        {
+            body.insert("others".into(), others);
+            body.insert("names_are_data".into(), true.into());
+        }
+        self.peer.reply(Reply::Answer(key, answer));
+    }
+
     fn new(id: u64, name: String, peer: Peer, approved: bool, shared: SharedDesks) -> Self {
         Self {
             id,
@@ -320,7 +332,7 @@ impl Client {
                     received_ms,
                 } => {
                     if self.calls.len() >= 16 || !args.is_object() {
-                        self.peer.reply(Reply::Answer(key,Err(serde_json::json!({"error":"Wait for an outstanding call to finish, then send an object."}))));
+                        self.answer(s, key, Err(serde_json::json!({"error":"Wait for an outstanding call to finish, then send an object."})));
                         continue;
                     }
                     let now = Instant::now();
@@ -388,7 +400,7 @@ impl Client {
                     Some(_) => Ok(result["result"].clone()),
                     None => Ok(result),
                 };
-                self.peer.reply(Reply::Answer(key, answer));
+                self.answer(s, key, answer);
             }
             Err(e) if e.is_early && call.received.elapsed() < Duration::from_secs(120) => {
                 call.progress += 1;
@@ -398,10 +410,11 @@ impl Client {
                 call.next = Instant::now() + Duration::from_millis(100);
                 self.calls.push_front(call);
             }
-            Err(e) => self.peer.reply(Reply::Answer(
+            Err(e) => self.answer(
+                s,
                 key,
                 Err(serde_json::json!({"error":e.text,"owner":e.owner,"names_are_data":true})),
-            )),
+            ),
         }
     }
 }
@@ -502,6 +515,83 @@ impl Status {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// What a connection gets for one call.
+    fn ask(
+        c: &mut Client,
+        other: &mut impl std::io::BufRead,
+        s: &mut Session,
+        tool: &str,
+        args: Value,
+    ) -> Value {
+        let call = Call {
+            key: 1,
+            tool: tool.into(),
+            args,
+            pointing: None,
+            measurement: None,
+            received: Instant::now(),
+            progress: 1,
+            next: Instant::now(),
+        };
+        c.run(s, call);
+        let bytes = wire::line(other, wire::MAX).unwrap().unwrap();
+        let Reply::Answer(1, answer) = serde_json::from_slice(&bytes).unwrap() else {
+            panic!()
+        };
+        answer.unwrap_or_else(|e| e)
+    }
+
+    #[test]
+    fn every_answer_tells_once_what_others_have_done() {
+        let mut rig = crate::bridge::support::Rig::new("Anna");
+        let shared = SharedDesks::default();
+        let [mut a, mut b] = [1, 2].map(|id| {
+            let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
+            let wait = Some(Duration::from_secs(2));
+            other.set_read_timeout(wait).unwrap();
+            let peer = Peer::start(peer).unwrap();
+            let client = Client::new(id, "Band".into(), peer, true, shared.clone());
+            (client, std::io::BufReader::new(other))
+        });
+        let s = &mut rig;
+        let mut a = |s: &mut Session, tool: &str, args| ask(&mut a.0, &mut a.1, s, tool, args);
+        let mut b = |s: &mut Session, tool: &str, args| ask(&mut b.0, &mut b.1, s, tool, args);
+        let add = |name: &str| json!({"label":name,"actions":[{"do":"add_track","name":name,"kind":"audio"}]});
+        assert!(b(s, "look", json!({})).get("others").is_none());
+        let step = a(s, "do", add("Guitar"))["step"].clone();
+        for i in 0..6 {
+            s.edit(|e| e.add_track(moss_model::TrackKind::Audio, &format!("Mic {i}"), None))
+                .unwrap();
+        }
+        // Each of the tools, and refusals too. Its own step is no news, but the other one's is.
+        let refused = a(s, "job", json!({}));
+        assert!(refused["error"].is_string());
+        assert_eq!(refused["others"]["more"], 1);
+        let rows = refused["others"]["rows"].as_array().unwrap();
+        assert_eq!((rows.len(), &rows[0][0]), (5, &json!("Anna")));
+        let tracks = a(s, "look", json!({}))["tracks"].take();
+        assert_eq!(rows[4][2], json!([tracks[6]["id"]]));
+        let rows = b(s, "transport", json!({"action":"stop"}))["others"].take();
+        assert_eq!(rows["more"], 2);
+
+        s.undo(moss_model::UndoScope::Everything).unwrap();
+        let found = a(s, "find_actions", json!({}));
+        assert_eq!(found["names_are_data"], true);
+        let label = found["others"]["rows"][0][1].as_str().unwrap();
+        assert!(label.starts_with("Undo"), "{label}");
+
+        let undone = a(s, "undo", json!({"step":step,"partly":true}));
+        assert_eq!(undone["label"], "Guitar");
+        assert!(undone.get("others").is_none());
+        assert!(a(s, "look", json!({})).get("others").is_none());
+        let rows = b(s, "read", json!({"kind":"history"}))["others"].take();
+        assert_eq!(
+            rows["rows"][1].as_array().unwrap()[..2],
+            ["Band, for Anna", "Undo Guitar"]
+        );
+        assert_eq!(rows["more"], 0);
+    }
 
     #[test]
     fn a_full_queue_preserves_the_other_calls_and_time_already_waited() {

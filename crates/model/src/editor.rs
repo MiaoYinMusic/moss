@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::change::Write;
@@ -26,7 +27,7 @@ use crate::{
 pub struct Editor {
     pub(crate) me: PersonId,
     pub(crate) agent: Option<Agent>,
-    session: u64,
+    pub(crate) session: u64,
     next_number: u64,
     clock: Clock,
     pub(crate) document: Document,
@@ -52,6 +53,8 @@ struct Draft {
     /// Most edits, even large rearrangements, write each field just once.
     needs_compaction: bool,
     dirty: Dirty,
+    /// The project before the first write, see [`Editor::keep_project`].
+    original: Option<Arc<Project>>,
 }
 
 impl Draft {
@@ -618,6 +621,7 @@ impl Editor {
                 stale: Vec::new(),
                 needs_compaction: false,
                 dirty: Dirty::default(),
+                original: None,
             });
         }
         let start = self.draft.as_ref().map_or(0, |draft| draft.before.len());
@@ -718,7 +722,20 @@ impl Editor {
         draft.stale.clear();
         // Objects may be gone without a trace, which nothing else ever does. It
         // is rare, so the project is simply computed again.
-        self.project = Project::of(&self.document);
+        self.project = match draft.original.take() {
+            Some(project) if start == 0 => Arc::unwrap_or_clone(project),
+            _ => Project::of(&self.document),
+        };
+    }
+
+    /// Makes it cheap to take back this whole edit, for those that are only tried.
+    /// Nothing may have been written yet.
+    pub(crate) fn keep_project(&mut self) -> Arc<Project> {
+        let project = Arc::new(self.project.clone());
+        if let Some(draft) = &mut self.draft {
+            draft.original = Some(project.clone());
+        }
+        project
     }
 
     fn compact(&mut self, draft: &mut Draft) {

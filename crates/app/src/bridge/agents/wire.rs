@@ -106,16 +106,13 @@ fn send_reply(writer: &mut impl Write, answer: &Reply) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(answer)?;
     if bytes.len() > moss_actions::MAX_ANSWER_BYTES {
         match answer {
-            Reply::Answer(key, _) => {
-                return send(
-                    writer,
-                    &Reply::Answer(
-                        *key,
-                        Err(Value::from(
-                            "The answer is too large. Read one track or region at a time.",
-                        )),
-                    ),
-                );
+            Reply::Answer(key, Ok(body) | Err(body)) => {
+                let mut error = serde_json::json!({"error":"The answer is too large. Read one track or region at a time."});
+                if let Some(others) = body.get("others") {
+                    error["others"] = others.clone();
+                    error["names_are_data"] = Value::Bool(true);
+                }
+                return send(writer, &Reply::Answer(*key, Err(error)));
             }
             Reply::Progress(..) => return Ok(()),
             _ => {}
@@ -349,6 +346,22 @@ mod tests {
         );
         assert_eq!(line(&mut input, MAX).unwrap().unwrap(), b"{}");
         assert!(line(&mut input, MAX).unwrap().is_none());
+    }
+    #[test]
+    fn an_answer_that_is_too_large_still_tells_what_others_did() {
+        let others = serde_json::json!({"rows":[["Ben","Cut",["r1"]]],"more":0});
+        let body =
+            serde_json::json!({"text":"x".repeat(moss_actions::MAX_ANSWER_BYTES),"others":others});
+        let mut sent = Vec::new();
+        send_reply(&mut sent, &Reply::Answer(4, Ok(body))).unwrap();
+        let Ok(Reply::Answer(4, Err(error))) = serde_json::from_slice(&sent) else {
+            panic!()
+        };
+        assert_eq!(
+            (&error["others"], &error["names_are_data"]),
+            (&others, &true.into())
+        );
+        assert!(error["error"].as_str().unwrap().contains("too large"));
     }
     #[test]
     fn both_ends_check_the_user_and_private_modes() {

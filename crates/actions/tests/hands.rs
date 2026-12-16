@@ -105,7 +105,7 @@ fn pack_clone_comp_and_unpack() {
         .unwrap();
         let id = &a[1]["region"];
         let q = json!({"kind":"takes","region":id});
-        let read = d.read(&r, &Pointing::default(), q).unwrap();
+        let read = d.read(&mut r, &Pointing::default(), q).unwrap();
         let items = &read["items"];
         assert_eq!(items[1]["name"], "Soft");
         assert_eq!(items[4]["name"], "First");
@@ -138,7 +138,7 @@ fn pack_clone_comp_and_unpack() {
 fn flex_hit_keeps_neighbours_and_can_be_moved_or_deleted_by_frame() {
     let (mut d, mut r) = audio();
     let q = json!({"kind":"flex","region":"r1"});
-    let hits = d.read(&r, &Pointing::default(), q.clone()).unwrap()["hits"].clone();
+    let hits = d.read(&mut r, &Pointing::default(), q.clone()).unwrap()["hits"].clone();
     let frame = &hits[1]["frame"];
     assert!(frame.is_number(), "{hits}");
     let a = perform(
@@ -148,7 +148,7 @@ fn flex_hit_keeps_neighbours_and_can_be_moved_or_deleted_by_frame() {
     )
     .unwrap();
     assert_eq!(a[0]["frame"], *frame);
-    let moved = d.read(&r, &Pointing::default(), q).unwrap()["hits"].clone();
+    let moved = d.read(&mut r, &Pointing::default(), q).unwrap()["hits"].clone();
     assert_eq!(moved[1]["at"], "1.3");
     for i in [0, 2, 3] {
         assert_eq!(hits[i]["at"], moved[i]["at"]);
@@ -268,7 +268,7 @@ fn milliseconds_move_notes_regions_and_hits_across_a_tempo_change() {
     }
     // The last hit is heard shortly after the change, and then before it.
     let q = json!({"kind":"flex","region":"r1"});
-    let frame = d.read(&r, &Pointing::default(), q).unwrap()["hits"][3]["frame"].clone();
+    let frame = d.read(&mut r, &Pointing::default(), q).unwrap()["hits"][3]["frame"].clone();
     let heard = |r: &Rig| {
         let p = r.project();
         let c = p.clips().find(|c| p.recording(c.source).is_some()).unwrap();
@@ -416,7 +416,7 @@ fn parallel_imports_can_be_gathered_without_collapsing_a_normal_move() {
     assert_eq!(a[2]["takes"], 2);
     let items = d
         .read(
-            &r,
+            &mut r,
             &Pointing::default(),
             json!({"kind":"takes","region":id}),
         )
@@ -489,7 +489,7 @@ fn manual_flex_reports_and_updates_the_other_locked_microphone() {
     assert_eq!(done[3]["moved_with"], json!(["r2"]));
     let read = d
         .read(
-            &r,
+            &mut r,
             &Pointing::default(),
             json!({"kind":"flex","region":"r2"}),
         )
@@ -659,7 +659,7 @@ fn packed_regions_are_listed_by_take_number() {
     .unwrap();
     assert_eq!(a[3]["packed"], json!(["r1", "r2"]));
     let q = json!({"kind":"takes","region":a[3]["region"]});
-    let takes = d.read(&r, &Pointing::default(), q).unwrap()["items"].clone();
+    let takes = d.read(&mut r, &Pointing::default(), q).unwrap()["items"].clone();
     assert_eq!(takes[0]["name"], "First");
     assert_eq!(takes[0]["from"], "3");
 }
@@ -674,13 +674,13 @@ fn a_late_microphone_moves_the_hit_of_its_whole_group() {
         {"do":"set_strip","tracks":["t1","t2"],"flex":"polyphonic"}
     ]))
     .unwrap();
-    let flex = |d: &mut Desk, r: &Rig, id: &str| {
+    let flex = |d: &mut Desk, r: &mut Rig, id: &str| {
         let q = json!({"kind":"flex","region":id});
         d.read(r, &Pointing::default(), q).unwrap()
     };
     let before = r.project().clone();
-    let first = flex(&mut d, &r, "r1")["hits"].clone();
-    assert_eq!(first, flex(&mut d, &r, "r2")["hits"]);
+    let first = flex(&mut d, &mut r, "r1")["hits"].clone();
+    assert_eq!(first, flex(&mut d, &mut r, "r2")["hits"]);
     let request = serde_json::from_value(json!({
         "label":"Earlier","actions":[{"do":"flex_marker","region":"r2","hit":2,"by":"-58 ticks"}]
     }))
@@ -691,8 +691,8 @@ fn a_late_microphone_moves_the_hit_of_its_whole_group() {
     assert_eq!(done["done"][0]["from"], "1.2.3");
     assert_eq!(done["done"][0]["at"], "1.2.2.183");
     assert_eq!(done["done"][0]["moved_with"], json!(["r1"]));
-    let moved = flex(&mut d, &r, "r1");
-    assert_eq!(moved["items"], flex(&mut d, &r, "r2")["items"]);
+    let moved = flex(&mut d, &mut r, "r1");
+    assert_eq!(moved["items"], flex(&mut d, &mut r, "r2")["items"]);
     assert_eq!(moved["hits"][1]["at"], "1.2.2.183");
     assert_eq!(moved["hits"][2], first[2]);
     // Who moves one hit by hand has chosen how the tracks sound.
@@ -717,7 +717,7 @@ fn a_signature_moves_to_the_bar_that_it_then_starts() {
         .unwrap();
         assert_eq!(a[1]["to"], to);
         let read = d
-            .read(&r, &Pointing::default(), json!({"kind":"signatures"}))
+            .read(&mut r, &Pointing::default(), json!({"kind":"signatures"}))
             .unwrap();
         assert_eq!(read["items"], json!([["1", "4/4"], [to, "3/4"]]));
     }

@@ -2,6 +2,7 @@
 //! long time, and get the changes of the others in any order and more than once.
 //! The seeds are fixed. To look for more, set `MOSS_SEEDS` to a number.
 
+mod part;
 mod song;
 
 use std::collections::{BTreeMap, HashSet};
@@ -791,6 +792,16 @@ impl Session {
             .into_iter()
             .map(|index| (index as u64 + 1, self.changes[index].clone()));
         self.editors[who].receive(changes).unwrap();
+    }
+
+    /// Everybody has everything.
+    fn exchange_now(&mut self) {
+        for who in 0..self.editors.len() {
+            self.send(who);
+        }
+        for who in 0..self.editors.len() {
+            self.deliver(who, true);
+        }
     }
 
     fn run(&mut self) {

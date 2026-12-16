@@ -1,6 +1,7 @@
 //! Visible note numbers and MIDI controller steps.
 use super::{Act, Action, action};
 use crate::names::Thing;
+use crate::numbers::List;
 use crate::{
     Problem,
     stage::{Regions, Stage},
@@ -132,7 +133,12 @@ pub(super) struct Choose {
     numbers: Option<BTreeSet<usize>>,
 }
 impl Choose {
-    pub(super) fn pick(&self, s: &Stage, c: &Clip, regions: usize) -> Result<Vec<Note>, Problem> {
+    pub(super) fn pick(
+        &self,
+        s: &mut Stage,
+        c: &Clip,
+        regions: usize,
+    ) -> Result<Vec<Note>, Problem> {
         let from = self.from.as_ref().map_or(Ok(0), |p| p.read(s.bars()))?;
         let to = self
             .to
@@ -164,20 +170,19 @@ impl Choose {
         let shown = notes
             .iter()
             .filter(|n| (c.source_start..c.source_end).contains(&n.start));
-        if let Some(ids) = &self.numbers
-            && (regions != 1
-                || ids.is_empty()
-                || ids.contains(&0)
-                || ids.last().is_some_and(|i| *i > shown.clone().count()))
-        {
-            return Err(Problem::new(
-                "read one region and choose note numbers from 1 through its last visible note",
-            ));
-        }
+        let numbered = match &self.numbers {
+            Some(ids) if regions != 1 || ids.is_empty() || ids.contains(&0) => {
+                return Err(Problem::new(
+                    "read one region and choose note numbers from 1 through its last visible note",
+                ));
+            }
+            Some(ids) => Some(s.numbered(c, List::Note, ids.iter().copied())?),
+            None => None,
+        };
         let picked: Vec<_> = shown
             .enumerate()
             .filter(|(i, n)| {
-                self.numbers.as_ref().is_none_or(|ns| ns.contains(&(i + 1)))
+                numbered.as_ref().is_none_or(|places| places.contains(i))
                     && (from..to).contains(&c.to_timeline(n.start))
                     && (lo..=hi).contains(&n.key)
                     && (min..=max).contains(&n.velocity)

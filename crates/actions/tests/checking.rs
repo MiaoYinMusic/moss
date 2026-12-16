@@ -46,7 +46,7 @@ impl Band {
     }
 
     fn try_read(&mut self, what: Value) -> Result<Value, Problem> {
-        self.desk.read(&self.rig, &Pointing::default(), what)
+        self.desk.read(&mut self.rig, &Pointing::default(), what)
     }
 
     fn check(&mut self) -> Value {

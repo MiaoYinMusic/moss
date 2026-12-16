@@ -5,6 +5,7 @@ use super::{Act, Action, action};
 use crate::{
     Problem,
     names::Thing,
+    numbers::List,
     stage::{Regions, Stage, TrackRef},
     words::{Length, Position, check, colour, position},
 };
@@ -493,6 +494,7 @@ impl Act for Stretch {
                 s.leave_out(&chosen, c, format!("{e}. Try a shorter duration."))?;
                 continue;
             }
+            s.keep_numbers(c);
             let new = s.project().clip(c.id).ok_or(EditError::NoSuchClip(c.id))?;
             changes.push(json!({"from":position(new.start,s.bars()),"to":position(new.end(),s.bars()),"length":crate::words::length(new.length,new.start,s.bars()),"detached":new.source!=c.source}));
             done.push(c.id);
@@ -886,6 +888,7 @@ impl Act for Independent {
                 return Err(Problem::new("choose a MIDI alias"));
             }
             s.editor.make_independent(&[c.id])?;
+            s.keep_numbers(c);
             Ok(one(c))
         })
     }
@@ -964,6 +967,11 @@ impl Act for Comp {
                 "{id}: read takes for the take numbers, or pack_takes first."
             ))
         };
+        if c.chosen.is_none() {
+            return Err(invalid());
+        }
+        let numbers = self.parts.iter().filter_map(|part| part.2);
+        let mut places = s.numbered(&c, List::Take, numbers)?.into_iter();
         let f = s.project().takes_of(&c).ok_or_else(invalid)?;
         let mut parts = vec![];
         for (a, b, n) in self.parts {
@@ -977,7 +985,8 @@ impl Act for Comp {
                 )));
             }
             let take = if let Some(n) = n {
-                let take = f.takes.get(n.wrapping_sub(1)).ok_or_else(invalid)?;
+                let take = places.next().and_then(|i| f.takes.get(i));
+                let take = take.ok_or_else(invalid)?;
                 if start < take.start || end > take.end {
                     let from = position(c.to_timeline(take.start), s.bars());
                     let to = position(c.to_timeline(take.end), s.bars());
@@ -1002,12 +1011,11 @@ impl Act for Comp {
         let choice = s.editor.comp(c.id, &parts)?;
         let current = s.project().clip(c.id).ok_or_else(invalid)?;
         let f = s.project().takes_of(current).ok_or_else(invalid)?;
-        let comp = f
-            .comps
-            .iter()
-            .position(|v| Choice::Comp(v.id) == choice)
-            .map(|i| i + 1);
-        Ok(json!({"region":id,"comp":comp,"plays":f.name_of(choice),"parts":f.parts(choice).len()}))
+        let comp = f.comps.iter().position(|v| Choice::Comp(v.id) == choice);
+        let mut answer =
+            json!({"region":id,"plays":f.name_of(choice),"parts":f.parts(choice).len()});
+        answer["comp"] = json!(s.tell(c.id, List::Comp, comp.as_slice())?.pop());
+        Ok(answer)
     }
 }
 
@@ -1050,7 +1058,19 @@ impl Act for Slice {
                 .filter(|h| h.1 >= min)
                 .map(|h| h.0)
                 .collect();
-            Ok(s.editor.slice_clip(c.id, &hits)?)
+            let parts = s.editor.slice_clip(c.id, &hits);
+            if matches!(parts, Err(EditError::Impossible(why)) if why == moss_model::NO_CUT) {
+                let id = s.name_of(Thing::Region(c.id));
+                let weaker = if min > 0. {
+                    "Try a lower strength or read"
+                } else {
+                    "Read"
+                };
+                return Err(Problem::new(format!(
+                    "there are no further hits to cut at. {weaker} {id} again."
+                )));
+            }
+            Ok(parts?)
         })
     }
 }
