@@ -12,7 +12,7 @@ use moss_model::{NewRecording, Ticks, project_file};
 
 use super::Sounds;
 use super::bounce_plan::{Measured, Snapshot};
-use super::export::{BounceResult, JobId, Normalize, Purpose, Request, file_key};
+use super::export::{BounceResult, JobId, Late, Normalize, Purpose, Request, file_key};
 use super::in_place;
 use super::offline::{Ensemble, Problem};
 use super::render::silence_nonsense;
@@ -141,12 +141,16 @@ pub(super) fn report_interrupted(core: &mut Core) {
 
 impl Bouncing {
     pub fn new(id: JobId, core: &Core, sounds: &Sounds, mut request: Request) -> Self {
-        let snapshot = Snapshot::new(
+        let mut snapshot = Snapshot::new(
             core,
             sounds,
             !matches!(request.purpose, Purpose::Export)
                 && request.pieces.iter().any(|p| p.tracks.is_empty()),
         );
+        // A measurement changes nothing, and has its remarks.
+        if matches!(request.purpose, Purpose::Measure) {
+            snapshot.late = Late::GoOn;
+        }
         // What is left of a sound after ten seconds does not move a meter.
         let tail = match request.purpose {
             Purpose::Measure => 10.,
@@ -193,6 +197,10 @@ impl Bouncing {
     /// Pick up the last requested state even while another export is running.
     pub fn settled(&mut self, core: &Core) {
         self.snapshot.settle(core);
+    }
+
+    pub fn late(&mut self) -> &mut Late {
+        &mut self.snapshot.late
     }
 
     pub fn reserved(&self, path: &Path) -> bool {

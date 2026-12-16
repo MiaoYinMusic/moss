@@ -257,6 +257,8 @@ fn bounce(rig: &mut Rig) -> Vec<f32> {
 
 fn bounce_as(rig: &mut Rig, name: &str, format: Format) -> Vec<f32> {
     let path = rig.folder().join(name);
+    // A bounce that fails must not look like the last one.
+    let _ = std::fs::remove_file(&path);
     rig.bounce(&path, BounceRange::Song, format).unwrap();
     rig.until("the bounce is done", |session| !is_bouncing(session));
     read(&path)
@@ -1048,7 +1050,7 @@ fn a_cut_note_dies_away_for_both() {
 }
 
 #[test]
-fn the_old_sound_stops_until_the_new_one_has_arrived() {
+fn the_old_sound_plays_until_the_new_one_has_arrived() {
     let mut anna = Rig::new("Anna");
     let (track, _) = ready_instrument(&mut anna, "Organ");
     let region = add_region(&mut anna, track, 0, 4 * BAR, "Chords", &[(0, 60)]);
@@ -1063,14 +1065,58 @@ fn the_old_sound_stops_until_the_new_one_has_arrived() {
     until([&mut anna, &mut ben], "the new one is here", |[_, ben]| {
         let sound = ben.region_sound(region).unwrap();
         let (_, fit) = ben.project().version_for(&clip(ben, region)).unwrap();
-        was_on_its_way |= fit == Fit::Exact && sound == RegionSound::Loading;
+        was_on_its_way |= fit == Fit::Exact && sound == RegionSound::Older;
         let is_new = keys(ben, source).len() == 2 && fit == Fit::Exact;
-        let is_heard = matches!(sound, RegionSound::Loading | RegionSound::UpToDate);
+        let is_heard = matches!(sound, RegionSound::Older | RegionSound::UpToDate);
         assert!(is_heard, "{sound:?}");
         is_new && sound == RegionSound::UpToDate
     });
     assert!(was_on_its_way, "the download was too fast");
     hear_the_same(&mut anna, &mut ben);
+}
+
+/// Anna writes a note and quits before her instrument has played it for Ben.
+#[test]
+fn what_anna_did_not_render_is_heard_as_it_was() {
+    let mut anna = Rig::new("Anna");
+    let (track, _) = ready_instrument(&mut anna, "Organ");
+    let region = add_region(&mut anna, track, 0, BAR, "Chords", &[(0, 60)]);
+    let (mut ben, _cable) = share(&mut anna);
+    let before = hear_the_same(&mut anna, &mut ben);
+    let source = clip(&anna, region).source;
+    anna.edit(|e| e.add_notes(source, &[note(2 * BEAT, BEAT, 67)]))
+        .unwrap();
+    agree(&mut anna, &mut ben);
+    anna.close();
+    ben.until("he is alone", is_offline);
+    assert_eq!(ben.region_sound(region), Some(RegionSound::Older));
+    assert_same_sound(&bounce(&mut ben), &before, 1e-5);
+    let said = ben.notices().pop().unwrap();
+    assert!(said.contains("Not with the last edits"), "{said}");
+}
+
+/// The files follow a tempo that Ben chooses while Anna is away.
+#[test]
+fn another_tempo_is_heard_and_bounced_without_anna() {
+    let mut anna = Rig::new("Anna");
+    let (track, _) = ready_instrument(&mut anna, "Organ");
+    let region = add_region(&mut anna, track, 0, BAR, "Chords", &[(0, 60), (2, 64)]);
+    let (mut ben, _cable) = share(&mut anna);
+    hear_the_same(&mut anna, &mut ben);
+    anna.close();
+    ben.until("he is alone", is_offline);
+    ben.edit(|e| e.set_bpm(Bpm::new(100.0).unwrap())).unwrap();
+    ben.until("the file is stretched", |ben| {
+        ben.region_sound(region) == Some(RegionSound::Older) && ben.jobs().is_empty()
+    });
+    // The third beat begins later.
+    let heard = bounce(&mut ben);
+    let at = |seconds: f64| {
+        let from = 2 * (seconds * SAMPLE_RATE) as usize;
+        peak(&heard[from..from + 8_000])
+    };
+    assert!(at(1.25) > 0.02, "{}", at(1.25));
+    assert!(at(1.0) < at(1.25) / 4.0, "{}", at(1.0));
 }
 
 #[test]

@@ -47,7 +47,7 @@ pub(super) fn place(
             "The sources or mix changed. Check the tracks and bounce again.",
         ));
     }
-    let (delete_tracks, clips) = sources_to_change(
+    let (delete_tracks, clips, to_mute) = sources_to_change(
         snapshot, current, pieces, written, placement, action, result,
     );
     crate::session::job_edit(&mut core.editor, by, "Bounce in Place", |editor| {
@@ -138,6 +138,9 @@ pub(super) fn place(
                 SourceAction::Delete => editor.delete_clips(&clips)?,
             }
         }
+        if !to_mute.is_empty() {
+            editor.mute_clips(&to_mute, true)?;
+        }
         // A longer tail or a missing neighbour can expose another repeat.
         for (id, end) in loops {
             if editor
@@ -153,6 +156,8 @@ pub(super) fn place(
     Ok(())
 }
 
+/// The tracks to delete, the regions for `action`, and those that are only muted
+/// although they should be deleted.
 fn sources_to_change(
     snapshot: &Snapshot,
     current: &Project,
@@ -161,10 +166,10 @@ fn sources_to_change(
     placement: &Placement,
     action: SourceAction,
     result: &mut BounceResult,
-) -> (Vec<TrackId>, Vec<ClipId>) {
+) -> (Vec<TrackId>, Vec<ClipId>, Vec<ClipId>) {
     let before = &snapshot.project;
     let mut delete_tracks = BTreeSet::new();
-    let mut clips = Vec::new();
+    let (mut clips, mut to_mute) = (Vec::new(), Vec::new());
     let mut keep_tracks = BTreeSet::new();
     if action != SourceAction::Leave {
         let mut changed = false;
@@ -178,13 +183,20 @@ fn sources_to_change(
                 changed |= piece.tracks.iter().any(|&id| current.track(id).is_some());
                 continue;
             }
+            // Somebody will want to print it again when the last sound is there.
+            let is_older =
+                action == SourceAction::Delete && !piece.clips.is_disjoint(&snapshot.older);
+            let clips = match is_older {
+                true => &mut to_mute,
+                false => &mut clips,
+            };
             if let [id] = piece.tracks.as_slice()
                 && before.track(*id).is_some_and(|t| t.kind == TrackKind::Bus)
             {
                 if !piece.clips.is_disjoint(&snapshot.missing) {
                     continue;
                 }
-                if action == SourceAction::Delete {
+                if action == SourceAction::Delete && !is_older {
                     delete_tracks.insert(*id);
                 } else {
                     // Side-chain sources outside the stack only drove effects.
@@ -197,7 +209,9 @@ fn sources_to_change(
                 }
                 continue;
             }
-            if placement.replaces_tracks() {
+            if is_older {
+                keep_tracks.extend(piece.tracks.iter().copied());
+            } else if placement.replaces_tracks() {
                 for &id in &piece.tracks {
                     if same_strip(before, current, id) {
                         delete_tracks.insert(id);
@@ -221,19 +235,27 @@ fn sources_to_change(
         // One file per region can leave a silent and an audible piece on the
         // same track. Keep the track and replace just the audible regions.
         delete_tracks.retain(|id| !keep_tracks.contains(id));
-        clips.retain(|&id| {
-            current
-                .clip(id)
-                .is_some_and(|c| !delete_tracks.contains(&c.track))
-        });
+        for clips in [&mut clips, &mut to_mute] {
+            clips.retain(|&id| {
+                current
+                    .clip(id)
+                    .is_some_and(|c| !delete_tracks.contains(&c.track))
+            });
+        }
         if changed {
             result
                 .remarks
                 .push("Sources edited during the bounce were left in place.".into());
         }
-        warn_if_uncovered(current, &clips, result);
+        if !to_mute.is_empty() {
+            result.remarks.push(
+                "Muted the sources instead of deleting them, because their last sound is not in the print."
+                    .into(),
+            );
+        }
+        warn_if_uncovered(current, &[clips.as_slice(), &to_mute].concat(), result);
     }
-    (delete_tracks.into_iter().collect(), clips)
+    (delete_tracks.into_iter().collect(), clips, to_mute)
 }
 
 fn warn_if_uncovered(project: &Project, clips: &[ClipId], result: &mut BounceResult) {

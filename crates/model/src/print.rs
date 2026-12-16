@@ -299,11 +299,9 @@ impl Project {
                     (!self.has_one_clock(clip)).then_some(start),
                     self.cut(clip, start),
                 );
-                let found = versions.entry(key).or_insert_with(|| {
-                    self.version_at(clip, start)
-                        .filter(|(_, fit)| fit.is_right())
-                        .map(|(v, fit)| (v.id, fit))
-                });
+                let found = versions
+                    .entry(key)
+                    .or_insert_with(|| self.version_at(clip, start).map(|(v, fit)| (v.id, fit)));
                 let Some((version, fit)) = *found else {
                     continue;
                 };
@@ -965,6 +963,9 @@ impl Project {
                 continue;
             }
             for passage in self.passages(*track) {
+                if !self.is_settled(&passage, &is_online) {
+                    continue;
+                }
                 let mut input = None;
                 for segment in &segments {
                     let Some((recipe, effects)) = self.print_hashes(&passage, segment) else {
@@ -994,6 +995,20 @@ impl Project {
         }
         jobs.sort_by_key(|job| job.passage.start);
         jobs
+    }
+
+    /// Whether nobody is about to replace the file that goes in.
+    fn is_settled(&self, passage: &Passage, is_online: impl Fn(PersonId) -> bool) -> bool {
+        let PassageSound::Notes { fit, .. } = passage.sound else {
+            return true;
+        };
+        let mut clips = passage.clips.iter().filter_map(|clip| self.clip(*clip));
+        fit.is_right()
+            || clips.all(|clip| {
+                let instrument = self.first_segment(clip.sound_from);
+                let owner = instrument.first().and_then(|slot| slot.owner);
+                owner.is_some_and(|owner| !is_online(owner))
+            })
     }
 }
 

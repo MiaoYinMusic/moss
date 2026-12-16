@@ -399,6 +399,8 @@ impl Editor {
             })
     }
 
+    /// For the parameters that move by themselves. One that has a name keeps it: two
+    /// computers whose versions of the plug-in do not agree would change it for ever.
     pub fn set_parameter_names(
         &mut self,
         slot: SlotId,
@@ -406,9 +408,11 @@ impl Editor {
     ) -> Result<(), EditError> {
         let found = self.find_slot(slot)?;
         self.check_slot(&found)?;
+        let known: BTreeMap<_, _> = self.parameter_names(slot).collect();
         let mut lines = String::new();
         for lane in self.project.automated_knobs(slot) {
             if let Automated::Parameter(_, id) = lane
+                && !known.contains_key(&id)
                 && let Some(label) = name(id)
             {
                 let label: String = label
@@ -421,13 +425,11 @@ impl Editor {
                 }
             }
         }
-        if lines.is_empty()
-            || self
-                .document
-                .record(slot.0)
-                .is_some_and(|r| r.text(Field::PARAMETER_NAMES) == lines)
-        {
+        if lines.is_empty() {
             return Ok(());
+        }
+        for (id, label) in known {
+            lines.push_str(&format!("{id}\t{label}\n"));
         }
         self.edit(ChangeKind::Automatic, "Parameter Names", |editor| {
             editor.put(slot, Field::PARAMETER_NAMES, lines.as_str());

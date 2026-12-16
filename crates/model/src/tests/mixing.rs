@@ -1518,3 +1518,40 @@ fn output_bus_belongs_to_the_original_instrument_and_only_one_copy_wins() {
     e.undo(UndoScope::Edits).unwrap();
     assert_eq!(e.project().track(bus).unwrap().input, Some((track, 1)));
 }
+
+/// Two Macs of one person can have different versions of a plug-in.
+#[test]
+fn a_parameter_keeps_the_name_that_it_got_first() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let slot = e.project().instrument(track).unwrap().id;
+    let names = |e: &Editor| {
+        let names = e.parameter_names(slot);
+        names
+            .map(|(id, name)| (id, name.to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let automate = |e: &mut Editor, id| {
+        let lane = Automated::Parameter(slot, id);
+        e.add_points(lane, &[(0, 0.5)]).unwrap();
+    };
+    automate(&mut e, 7);
+    let old = |id| Some(format!("Old\t{id}\n"));
+    e.set_parameter_names(slot, old).unwrap();
+    assert_eq!(names(&e), [(7, "Old7".to_owned())]);
+    let before = e.document().clone();
+    let new = |id| Some(format!("New {id}"));
+    e.set_parameter_names(slot, new).unwrap();
+    assert_eq!(*e.document(), before);
+    automate(&mut e, 3);
+    e.set_parameter_names(slot, new).unwrap();
+    assert_eq!(names(&e), [(3, "New 3".into()), (7, "Old7".into())]);
+    // Nobody has done that.
+    e.undo(UndoScope::Everything).unwrap();
+    assert!(
+        e.project()
+            .heard_curve(Automated::Parameter(slot, 3))
+            .is_none()
+    );
+}

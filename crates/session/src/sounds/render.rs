@@ -26,7 +26,8 @@ use crate::{Job, JobKind, SAMPLE_RATE, SessionError};
 
 /// A track is rendered once nobody has changed it for this long.
 const REST: Duration = Duration::from_secs(1);
-/// The same for effects, whose files can be as long as the song.
+/// The same for effects, whose files are as long as the song. The others hear older ones
+/// meanwhile.
 const REST_OF_EFFECTS: Duration = Duration::from_secs(3);
 
 /// Nobody hears what stays below: -80 dB.
@@ -633,7 +634,8 @@ impl Renders {
         self.missing.keys().copied()
     }
 
-    /// Files still needed as inputs for the effects that run here.
+    /// What has to go through the effects here, and is not here. Perhaps nobody hears
+    /// it: there can be an older print of the whole chain.
     pub fn inputs(&self) -> impl Iterator<Item = FileHash> {
         self.inputs.iter().copied()
     }
@@ -697,12 +699,15 @@ impl Waiting {
     fn brought_up_to_date(mut self, project: &Project) -> Option<Self> {
         match &mut self.job {
             Work::Notes(job) => {
+                // It may lie elsewhere.
+                let start = job.start;
+                let is_it = |it: RenderJob| RenderJob { start, ..it } == *job;
                 let is_heard = project.clips().any(|clip| {
                     clip.source == job.source
                         && clip.sound_from == job.sound_from
                         && clip.pinned.is_none()
                         && (project.render_passes(clip).into_iter())
-                            .any(|pass| project.render_jobs_at(clip, pass).any(|it| it == *job))
+                            .any(|pass| project.render_jobs_at(clip, pass).any(is_it))
                 });
                 is_heard.then_some(self)
             }
@@ -1053,6 +1058,17 @@ mod tests {
             };
             assert_eq!(job.start, (12 - i as Ticks) * BAR);
         }
+        // Their files do not depend on where the regions lie.
+        let clips = rig.project().clips_on(track);
+        let moved = clips.map(|c| moss_model::ClipTarget {
+            clip: c.id,
+            track,
+            start: c.start + BAR,
+        });
+        let moved: Vec<_> = moved.collect();
+        rig.edit(|e| e.move_clips(&moved)).unwrap();
+        let is_current = |render: &Render| render.work.is_current(rig.project());
+        assert!(renders.current.iter().all(is_current));
         rig.edit(|e| e.set_slot_state(slot, FileHash([43; 32])))
             .unwrap();
         assert!(

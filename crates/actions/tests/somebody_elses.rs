@@ -64,7 +64,7 @@ impl Band {
                 let mut clips = rig.project().clips();
                 clips.all(|clip| {
                     let sound = rig.region_sound(clip.id);
-                    sound != Some(moss_session::RegionSound::Loading)
+                    sound != Some(moss_session::RegionSound::NoSound)
                 })
             };
             is_done(anna)
@@ -102,16 +102,42 @@ impl Band {
 
     /// Ben measures everything now.
     fn measure(&mut self) -> Value {
-        let job = self.act(json!([{"do":"measure"}]))["job"].clone();
+        self.job(json!({"do":"measure"}))["result"].clone()
+    }
+
+    /// The end of something that takes a while.
+    fn job(&mut self, action: Value) -> Value {
+        let job = self.act(json!([action]))["job"].clone();
         for _ in 0..4_000 {
             self.ben.tick();
             let job = self.desk.job(&mut self.ben, job.as_u64().unwrap()).unwrap();
             if job["finished"] == true {
-                return job["result"].clone();
+                return job;
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        panic!("it is still measuring");
+        panic!("it is still busy");
+    }
+
+    /// Ben bounces Anna's track and exports the mix. Both fail with these words, unless
+    /// he allows that something is missing.
+    #[track_caller]
+    fn render_only_if_allowed(&mut self, words: &[&str]) {
+        let place = json!({"do":"bounce_in_place","tracks":["Organ"],"original":"delete"});
+        for mut action in [place, json!({"do":"export"})] {
+            let before = self.ben.editor().document().clone();
+            let error = self.job(action.clone())["error"].clone();
+            assert_says(error.as_str().unwrap(), words);
+            assert_says(error.as_str().unwrap(), &["\"without_missing\":true"]);
+            assert!(*self.ben.editor().document() == before);
+            action["without_missing"] = json!(true);
+            let done = self.job(action);
+            let remarks = done["result"]["remarks"].to_string();
+            assert_says(&remarks, &["Bridge"]);
+            let mut clips = self.ben.project().clips();
+            assert!(clips.any(|c| c.name == "Bridge" && !c.muted), "{done}");
+        }
+        self.ben.undo(moss_model::UndoScope::Everything).ok();
     }
 }
 
@@ -190,11 +216,12 @@ fn a_sound_that_is_on_its_way_is_told_apart_from_one_that_never_comes() {
     let new = band.ben.project().clips().find(|c| c.id != region).unwrap();
     assert_eq!(
         band.ben.region_sound(new.id),
-        Some(moss_session::RegionSound::Loading)
+        Some(moss_session::RegionSound::NoSound)
     );
     let words = ["is on its way", "in a few seconds"];
     assert_says(&band.read(json!({"kind":"check"})).to_string(), &words);
     assert_says(&band.measure().to_string(), &words);
+    band.render_only_if_allowed(&words);
 
     band.anna.close();
     let ben = &mut band.ben;
@@ -204,6 +231,7 @@ fn a_sound_that_is_on_its_way_is_told_apart_from_one_that_never_comes() {
     let words = ["comes from Anna", "not connected"];
     assert_says(&band.read(json!({"kind":"check"})).to_string(), &words);
     assert_says(&band.measure().to_string(), &words);
+    band.render_only_if_allowed(&words);
 }
 
 #[test]

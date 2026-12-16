@@ -31,14 +31,10 @@ pub enum Fit {
 }
 
 impl Fit {
-    /// The notes, instrument and settings match, or the user chose this
-    /// version. A tempo-only match follows the song by stretching. Older
-    /// projects can use the current whole source up to a cut edge.
+    /// Whether it is what the region plays now, perhaps without the release of a note
+    /// that is cut. Moss 0.2.3 makes no file with that.
     pub fn is_right(self) -> bool {
-        matches!(
-            self,
-            Self::Exact | Self::Pinned | Self::Uncut | Self::OtherTempo
-        )
+        matches!(self, Self::Exact | Self::Pinned | Self::Uncut)
     }
 }
 
@@ -48,7 +44,8 @@ pub type SourcePart = (Ticks, Ticks);
 /// A source that has to be rendered through the first plug-ins of a track.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderJob {
-    /// The placement that needs this file, for scheduling near the playhead.
+    /// Where it was found, so that what is near the playhead comes first. It can move
+    /// meanwhile.
     pub start: Ticks,
     /// Only this part of the source, see [`Project::cut`].
     pub cut: Option<SourcePart>,
@@ -393,8 +390,9 @@ impl Project {
         self.tempo.constant().is_some() && !self.has_midi_fx(clip.sound_from)
     }
 
-    /// The closest stored version, including history. Check [`Fit::is_right`]
-    /// before playing it or using it as input to another render.
+    /// The version that a region of notes plays when its instrument does not run
+    /// live, and how well it fits. `None` if there is none, so that nothing can
+    /// be heard yet, or if the track has no instrument.
     pub fn version_for(&self, clip: &Clip) -> Option<(&Version, Fit)> {
         self.version_at(clip, clip.start)
     }

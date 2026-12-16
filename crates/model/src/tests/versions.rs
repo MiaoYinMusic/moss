@@ -551,3 +551,34 @@ fn either_person_can_move_and_copy_to_the_other_instrument() {
         assert_eq!(heard(&band.editors[1], id), Some((2, Fit::Exact)));
     }
 }
+
+/// What stays on a track of mine must not be locked by the half that has gone.
+#[test]
+fn half_of_my_region_goes_to_somebody_elses_instrument_with_its_own_notes() {
+    let mut band = Band::new(2);
+    let to = band.editors[0].synth_track("Piano");
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let from = ben.synth_track("Organ");
+    let left = ben.chords(from, 0, 2 * BAR);
+    let right = ben.split_clips(&[left], BAR).unwrap()[0];
+    let right = ben.split_clips(&[right], BAR + BEAT).unwrap()[0];
+    let last = ben.split_clips(&[right], BAR + 2 * BEAT).unwrap()[0];
+    let source = |e: &Editor, clip| e.project().clip(clip).unwrap().source;
+    let there = |e: &Editor, clip| ClipTarget {
+        clip,
+        track: to,
+        start: e.project().clip(clip).unwrap().start,
+    };
+    ben.move_clips(&[there(ben, right), there(ben, last)])
+        .unwrap();
+    assert_ne!(source(ben, right), source(ben, left));
+    assert_eq!(source(ben, right), source(ben, last), "they play on");
+    ben.add_notes(source(ben, left), &[note(0, BEAT, 90)])
+        .unwrap();
+    let piano = source(ben, right);
+    assert!(ben.add_notes(piano, &[note(0, BEAT, 90)]).is_err());
+    ben.undo(UndoScope::Edits).unwrap();
+    ben.undo(UndoScope::Edits).unwrap();
+    assert_eq!(source(ben, right), source(ben, left));
+}

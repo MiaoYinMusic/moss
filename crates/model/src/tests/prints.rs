@@ -353,13 +353,15 @@ fn an_effect_of_somebody_else_behind_an_instrument_works_on_its_file() {
         .add_notes(source, &[note(0, BEAT, 90)])
         .unwrap();
     band.sync_all();
-    assert!(band.editors[0].project().passages(track).is_empty());
-    assert!(
-        band.editors[1]
-            .project()
-            .print_jobs(band.editors[1].me(), ANYTHING, |_| false, |_, _| false)
-            .is_empty()
-    );
+    assert_eq!(exact(&band.editors[0], track), [100], "of the old notes");
+    let passage = &band.editors[0].project().passages(track)[0];
+    assert!(matches!(
+        passage.sound,
+        PassageSound::Notes {
+            fit: Fit::Outdated,
+            ..
+        }
+    ));
     assert!(jobs(&band.editors[1]).is_empty());
 }
 

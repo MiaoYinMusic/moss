@@ -2,13 +2,16 @@
 //! follows the live session while a row of exports waits.
 
 use super::availability::unavailable;
-use super::export::{Piece, RenderOptions};
+use super::export::{Late, Piece, RenderOptions};
 use super::offline::Part;
 use super::{FileState, SlotStatus, Sounds};
-use crate::SAMPLE_RATE;
 use crate::effects::knobs_of;
-use crate::plan::{Material, Need, Planner, RegionSound, Samples, Shape, region_sound};
+use crate::plan::{
+    Behind, Material, Need, Planner, RegionSound, Samples, Shape, needs_no_file, passes_in,
+    region_sound,
+};
 use crate::state::{Core, Mix, key_of};
+use crate::{SAMPLE_RATE, SessionError};
 use moss_engine::{MAX_SLOTS, Plan, PlanTrack, TrackKey};
 use moss_model::{
     Automated, Clip, ClipId, ControlKind, FileHash, Performance, Project, Slot, SlotId, TempoMap,
@@ -148,16 +151,20 @@ fn held_since(music: &Performance, tick: Ticks) -> Ticks {
 }
 
 pub(super) struct Snapshot {
-    me: moss_model::PersonId,
     pub project: Project,
     /// Sources that must survive even a partly audible bounce in place.
     pub missing: BTreeSet<ClipId>,
+    /// They are in it, but not as they sound now.
+    pub older: BTreeSet<ClipId>,
+    pub late: Late,
     mix: Mix,
     live: BTreeSet<TrackId>,
     places: BTreeMap<SlotId, usize>,
     pending: BTreeSet<SlotId>,
     /// Why these do not run here.
     silent: BTreeMap<SlotId, String>,
+    /// Of somebody else, and whether they are connected.
+    theirs: BTreeMap<SlotId, bool>,
     in_hand: BTreeSet<SlotId>,
     settings: BTreeMap<SlotId, FileHash>,
 }
@@ -178,6 +185,7 @@ impl Snapshot {
             .map(|slot| slot.slot)
             .collect();
         let (mut silent, mut in_hand) = (BTreeMap::new(), BTreeSet::new());
+        let mut theirs = BTreeMap::new();
         for track in project.strips_in_order() {
             let mut place = 0;
             for slot in project.slots(track.id) {
@@ -192,6 +200,9 @@ impl Snapshot {
                         | SlotStatus::SomebodyElses(_)
                 ) {
                     silent.insert(slot.id, sounds.why_not_heard(core, slot));
+                    if let Some(owner) = slot.owner.filter(|owner| *owner != core.editor.me()) {
+                        theirs.insert(slot.id, sounds.renders.online().contains(&owner));
+                    }
                     continue;
                 }
                 if slot.device.is_instrument() {
@@ -215,25 +226,35 @@ impl Snapshot {
         }
         Self {
             project,
-            me: core.editor.me(),
             missing: BTreeSet::new(),
+            older: BTreeSet::new(),
+            late: Late::Wait,
             mix: mixer,
             live,
             places,
             pending,
             silent,
+            theirs,
             in_hand,
             settings: BTreeMap::new(),
         }
     }
 
-    fn wait_for(&self, slot: &Slot) -> crate::SessionError {
-        crate::SessionError::Say(self.silent.get(&slot.id).cloned().unwrap_or_else(|| {
-            format!(
-                "The sound of “{}” is on its way. Try again in a few seconds.",
-                slot.device.name()
-            )
-        }))
+    /// Why this has to wait for plug-ins of somebody else, if so.
+    fn wait_for(&self, slots: &[SlotId]) -> Result<(), SessionError> {
+        let is_away = |slot: &&SlotId| self.theirs.get(slot) == Some(&false);
+        let away = slots.iter().find(is_away);
+        let hint = match self.late {
+            Late::Wait if away.is_none() => "",
+            Late::Refuse(hint) => hint,
+            Late::Wait | Late::GoOn => return Ok(()),
+        };
+        let theirs = || slots.iter().find(|slot| self.theirs.contains_key(slot));
+        let Some(slot) = away.or_else(theirs) else {
+            return Ok(());
+        };
+        let why = self.silent.get(slot).map_or("", String::as_str);
+        Err(SessionError::Say(format!("{why} {hint}").trim().into()))
     }
 
     pub fn settle(&mut self, core: &Core) {
@@ -408,7 +429,7 @@ impl Snapshot {
         notes: &mut Vec<String>,
         multiple: bool,
         measured: Option<Measured<'_>>,
-    ) -> Result<(Plan, Vec<Part>, Ticks), crate::SessionError> {
+    ) -> Result<(Plan, Vec<Part>, Ticks), SessionError> {
         let isolated = Mix::default();
         let mix = if piece.tracks.is_empty() {
             &self.mix
@@ -427,14 +448,13 @@ impl Snapshot {
             .iter()
             .zip(planned.iter().map(|(_, planner)| planner));
         let file = multiple.then(|| piece.output_name());
-        let mut missing = BTreeSet::new();
+        let (mut missing, mut older) = (BTreeSet::new(), BTreeSet::new());
         notes.extend(remarks(
-            &self.project,
-            &self.silent,
+            self,
             mix,
             all,
             file,
-            &mut missing,
+            (&mut missing, &mut older),
             measured,
         )?);
         let keys = inputs.iter().find(|input| input.role == Role::Key);
@@ -591,6 +611,7 @@ impl Snapshot {
             end = with_file_tails(&plan.tracks[..own], self.project.tempo(), end);
         }
         self.missing.extend(missing);
+        self.older.extend(older);
         Ok((plan, parts, end))
     }
 }
@@ -724,17 +745,17 @@ impl Input<'_> {
 
 /// What is in the project and will be missing in the bounce.
 fn remarks<'a>(
-    project: &Project,
-    silent: &BTreeMap<SlotId, String>,
+    snapshot: &Snapshot,
     mix: &Mix,
     inputs: impl IntoIterator<Item = (&'a Input<'a>, &'a Planner)>,
     // One of several.
     file: Option<&str>,
-    missing_ids: &mut BTreeSet<ClipId>,
+    (missing_ids, older_ids): (&mut BTreeSet<ClipId>, &mut BTreeSet<ClipId>),
     mut measured: Option<Measured<'_>>,
-) -> Result<Vec<String>, crate::SessionError> {
+) -> Result<Vec<String>, SessionError> {
+    let (project, silent) = (&snapshot.project, &snapshot.silent);
     const NO_INSTRUMENT: &str = "No instrument. Add one to hear the notes.";
-    let (mut missing, mut effects) = (Vec::new(), Vec::new());
+    let (mut missing, mut older, mut effects) = (Vec::new(), Vec::new(), Vec::new());
     for (sounds, planner) in inputs {
         let (start, end) = (sounds.piece.lead.start, sounds.piece.range.1);
         if let Some(measured) = measured.as_mut()
@@ -770,15 +791,16 @@ fn remarks<'a>(
                 continue;
             }
             let behind = planner.behind(clip);
+            let slots = late_slots(sounds, clip, behind);
+            if !slots.is_empty()
+                && (sounds.role != Role::Mix
+                    || project.silent_path(clip.track, (start, end)).is_none())
+            {
+                snapshot.wait_for(&slots)?;
+            }
             let unheard = behind.into_iter().flat_map(|behind| &behind.missing);
             let unheard = unheard.filter_map(|slot| project.slot(*slot));
-            for slot in unheard {
-                missing_ids.insert(clip.id);
-                if slot.owner.is_some_and(|id| id != sounds.snapshot.me) {
-                    return Err(sounds.snapshot.wait_for(slot));
-                }
-                effects.push((slot.track, slot));
-            }
+            effects.extend(unheard.map(|slot| (slot.track, slot)));
             let name = if clip.name.trim().is_empty() {
                 project
                     .track(clip.track)
@@ -793,26 +815,13 @@ fn remarks<'a>(
             } else {
                 unavailable(project, sounds, clip, start..end)
             };
-            if matches!(state, RegionSound::Loading | RegionSound::Older)
-                && clip.kind == TrackKind::Instrument
-                && let Some(slot) = project.instrument(clip.sound_from)
-                && slot.device.plugin().is_some()
-                && (files.is_empty() || state == RegionSound::Older)
-                && slot.owner != Some(sounds.snapshot.me)
-                && (measured.is_none() || state == RegionSound::Older)
-            {
-                return Err(sounds.snapshot.wait_for(slot));
-            }
-            if state == RegionSound::NoSound
-                || (state == RegionSound::Loading && clip.kind == TrackKind::Instrument)
-                || !files.is_empty()
-            {
+            if state == RegionSound::NoSound || !files.is_empty() {
                 if let Some(measured) = measured.as_mut() {
                     if files.is_empty() {
                         let why = match project.instrument(clip.sound_from) {
                             // One that runs here renders what lies on other tracks.
                             Some(slot) => silent.get(&slot.id).cloned().unwrap_or_else(|| {
-                                format!("“{name}” is not heard yet. Its sound is on its way, ask again in a few seconds.")
+                                format!("“{name}” is not heard yet. Its sound is on its way, try again in a few seconds.")
                             }),
                             None if clip.kind == TrackKind::Audio => {
                                 format!("“{name}” has no recording.")
@@ -836,9 +845,26 @@ fn remarks<'a>(
                 }
                 missing_ids.insert(clip.id);
             }
+            if matches!(state, RegionSound::Older | RegionSound::WithoutEffects) {
+                older_ids.insert(clip.id);
+            }
+            if state == RegionSound::Older {
+                if let Some(measured) = measured.as_mut() {
+                    measured.notes.push((
+                        clip.track,
+                        format!("“{name}” was measured as it sounded before the last changes. Measure again when its new sound has arrived."),
+                    ));
+                } else {
+                    older.push(name);
+                }
+            }
         }
         if !sounds.bypass {
-            effects.extend(silent_effects(project, sounds, is_heard));
+            let silent = silent_effects(project, sounds, is_heard);
+            if !silent.is_empty() {
+                older_ids.extend(&sounds.piece.clips);
+            }
+            effects.extend(silent);
         }
     }
     let effects = if let Some(measured) = measured {
@@ -859,6 +885,9 @@ fn remarks<'a>(
         if !missing.is_empty() {
             notes.push(format!("“{file}” is missing audio for {}.", list(missing)));
         }
+        if !older.is_empty() {
+            notes.push(format!("“{file}” uses older audio for {}.", list(older)));
+        }
         if !effects.is_empty() {
             notes.push(format!("“{file}” was rendered without {}.", list(effects)));
         }
@@ -866,12 +895,47 @@ fn remarks<'a>(
     }
     let remarks = [
         (missing, "Not in it, because the sound is missing here"),
+        (
+            older,
+            "Not with the last edits, because their sound has not arrived",
+        ),
         (effects, "Without these effects, which do not run here"),
     ];
     let remarks = remarks.into_iter().filter(|(names, _)| !names.is_empty());
     Ok(remarks
         .map(|(names, text)| format!("{text}: {}.", list(names)))
         .collect())
+}
+
+/// Plug-ins that run elsewhere, and whose sound as it is now is not here.
+fn late_slots(sounds: &Input, clip: &Clip, behind: Option<&Behind>) -> Vec<SlotId> {
+    let (snapshot, project) = (sounds.snapshot, &sounds.snapshot.project);
+    let is_printed = behind.is_some_and(|behind| behind.is_printed);
+    let mut slots = Vec::new();
+    // Nobody prints what the user plays with in an open window here.
+    let is_open = |slot: &Slot| {
+        snapshot.in_hand.contains(&slot.id) && !snapshot.settings.contains_key(&slot.id)
+    };
+    if !project.slots(clip.track).iter().any(is_open) {
+        slots.extend(behind.into_iter().flat_map(|behind| &behind.late).copied());
+    }
+    let is_right = |pass| {
+        project
+            .version_at(clip, pass)
+            .is_some_and(|(version, fit)| {
+                let is_here = |file| sounds.file_state(file) == FileState::Ready;
+                fit.is_right() && (is_printed || version.files().all(is_here))
+            })
+    };
+    if clip.kind == TrackKind::Instrument
+        && !needs_no_file(project, sounds, clip)
+        && !passes_in(project, clip, &sounds.range())
+            .into_iter()
+            .all(is_right)
+    {
+        slots.extend(project.instrument(clip.sound_from).map(|slot| slot.id));
+    }
+    slots
 }
 
 /// Effects that are switched on, and neither run here nor are in the file of their
