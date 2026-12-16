@@ -8,7 +8,7 @@ mod eq;
 mod parameter;
 mod reverb;
 
-pub use dynamics::compressor_curve;
+pub use dynamics::{TRUE_PEAK_PHASES, compressor_curve};
 pub use eq::eq_response;
 pub use parameter::{Effect, Kind, Parameter, Unit};
 

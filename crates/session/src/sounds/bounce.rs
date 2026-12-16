@@ -32,6 +32,7 @@ pub(super) struct Bouncing {
     since: Instant,
     step: Step,
     written: Vec<Written>,
+    stem_samples: Option<usize>,
     result: BounceResult,
     // Dropping a completed or cancelled job removes its reminder.
     reminder: Option<TemporaryFile>,
@@ -55,6 +56,9 @@ impl crate::Session {
                 .request
                 .pieces
                 .iter()
+                .filter(|p| {
+                    !(matches!(job.request.purpose, Purpose::Export) && p.tracks.is_empty())
+                })
                 .all(|p| p.path.as_deref().and_then(Path::parent) == Some(&folder))
         {
             job.folder = Some(Arc::new(PrivateFolder(folder)));
@@ -139,7 +143,8 @@ impl Bouncing {
         let snapshot = Snapshot::new(
             core,
             sounds,
-            request.pieces.iter().any(|p| p.tracks.is_empty()),
+            !matches!(request.purpose, Purpose::Export)
+                && request.pieces.iter().any(|p| p.tracks.is_empty()),
         );
         // What is left of a sound after ten seconds does not move a meter.
         let tail = match request.purpose {
@@ -148,6 +153,15 @@ impl Bouncing {
         };
         for piece in &mut request.pieces {
             piece.prepare_lead(&snapshot.project, request.render, tail);
+        }
+        if matches!(request.purpose, Purpose::Export)
+            && let Some((first, rest)) = request.pieces.split_first_mut()
+            && first.tracks.is_empty()
+        {
+            // All stems must start on the same sample, even mid-song.
+            for stem in rest {
+                stem.lead.start = first.lead.start;
+            }
         }
         Self {
             id,
@@ -158,6 +172,7 @@ impl Bouncing {
             since: Instant::now(),
             step: Step::Settling,
             written: Vec::new(),
+            stem_samples: None,
             result: BounceResult::default(),
         }
     }
@@ -194,15 +209,19 @@ impl Bouncing {
         let fraction = match &self.step {
             Step::Rendering(_, task) => Some(0.95 * task.progress()),
             Step::Writing(_) => Some(0.95),
-            _ if !self.written.is_empty() => Some(0.0),
+            _ if !self.written.is_empty() || self.stem_samples.is_some() => Some(0.0),
             _ => None,
         };
         let done = self.written.len();
         let pieces = &self.request.pieces;
+        let reference =
+            matches!(self.request.purpose, Purpose::Export) && pieces[done].tracks.is_empty();
+        let measured = usize::from(self.stem_samples.is_some());
         Job {
             kind: JobKind::Bouncing,
-            name: pieces[done].name.clone(),
-            fraction: fraction.map(|f| (done as f32 + f) / pieces.len() as f32),
+            name: pieces[done + usize::from(reference)].name.clone(),
+            fraction: fraction
+                .map(|f| ((done + measured) as f32 + f) / (pieces.len() + measured) as f32),
         }
     }
 
@@ -233,7 +252,21 @@ impl Bouncing {
                         } else {
                             format!("{count} audio files")
                         };
-                        format!("Exported {what}. {}", self.result.remarks.join(" "))
+                        let mut remarks = self.result.remarks.clone();
+                        for &(id, blocked, reason) in &self.result.absent {
+                            let name = |id| {
+                                self.snapshot
+                                    .project
+                                    .track(id)
+                                    .map_or("Track", |t| t.name.as_str())
+                            };
+                            remarks.push(format!(
+                                "“{}” exported alone. Absent from the mix ({}: {reason}).",
+                                name(id),
+                                name(blocked)
+                            ));
+                        }
+                        format!("Exported {what}. {}", remarks.join(" "))
                     }
                     Purpose::Sample(..) => {
                         format!("Loaded into Sampler. {}", self.result.remarks.join(" "))
@@ -314,6 +347,9 @@ impl Bouncing {
                         sharing,
                     }),
                 );
+                if matches!(self.request.purpose, Purpose::Export) && piece.tracks.is_empty() {
+                    remarks.clear();
+                }
                 if measuring {
                     let track = piece
                         .tracks
@@ -381,7 +417,16 @@ impl Bouncing {
                     Purpose::Sample(_, Some(super::SliceAt::Hits), ..)
                 );
                 let mut samples = rendered.samples;
-                if !options.include_tail {
+                if matches!(self.request.purpose, Purpose::Export) && piece.tracks.is_empty() {
+                    self.stem_samples = Some(samples.len());
+                    self.request.pieces.remove(0);
+                    let first = &self.request.pieces[0];
+                    self.step = Step::Reading(self.snapshot.needs(sounds, first, options));
+                    return Ok(false);
+                }
+                if let Some(length) = self.stem_samples {
+                    samples.resize(length, 0.);
+                } else if !options.include_tail {
                     samples.truncate(2 * rendered.tail_start);
                 }
                 let folder = self.folder.clone();
@@ -429,6 +474,13 @@ impl Bouncing {
                 let Some(written) = task.poll().transpose()? else {
                     return Ok(false);
                 };
+                if matches!(self.request.purpose, Purpose::Export)
+                    && let [track] = piece.tracks.as_slice()
+                    && let Some((blocked, reason)) =
+                        self.snapshot.project.silent_path(*track, piece.range)
+                {
+                    self.result.absent.push((*track, blocked, reason));
+                }
                 if written.peak == 0.0 && !matches!(self.request.purpose, Purpose::Measure) {
                     self.result.remarks.push(match self.request.purpose {
                         // The mix notice already names the file.

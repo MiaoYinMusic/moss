@@ -819,7 +819,9 @@ fn exported_tracks_add_up_even_if_muted_or_sent_to_a_bus() {
     let mut finished = rig.take_finished().into_iter();
     let (id, result) = finished.next().unwrap();
     assert_eq!(id, job);
-    let paths = result.unwrap().files;
+    let result = result.unwrap();
+    assert_eq!(result.absent, [(keys, keys, "muted")]);
+    let paths = result.files;
     assert_eq!(
         paths,
         [folder.join("Voi-ce 2.wav"), folder.join("Voi-ce 3.wav")]
@@ -2602,7 +2604,39 @@ fn stack_combined_bounce_prints_only_unshared_folder_controls() {
 }
 
 #[test]
-fn stack_bounce_reports_outside_sends_and_keeps_the_sources() {
+fn converting_a_folder_keeps_dry_and_wet_levels() {
+    for (tap, dry) in [
+        (moss_model::Tap::PostPan, true),
+        (moss_model::Tap::PreFader, true),
+        (moss_model::Tap::PostPan, false),
+    ] {
+        let mut rig = Rig::new("Anna");
+        let (a, _) = sing(&mut rig, 1);
+        let f = rig
+            .create_track_stack(&[a], moss_model::StackKind::Folder, "Vox")
+            .unwrap();
+        let room = rig
+            .edit(|e| {
+                let room = e.add_track(TrackKind::Bus, "Room", None)?;
+                let send = e.add_send(a, room)?;
+                e.set_send_tap(send, tap)?;
+                e.set_send_level(send, 0.)?;
+                e.set_volume(f, -8.)?;
+                if !dry {
+                    e.set_output(&[a], None)?;
+                }
+                Ok(room)
+            })
+            .unwrap();
+        rig.insert_effect(room, Effect::Reverb, None).unwrap();
+        let before = bounce(&mut rig);
+        rig.convert_folder_stack(f).unwrap();
+        assert_same_sound(&before, &bounce(&mut rig));
+    }
+}
+
+#[test]
+fn stack_bounce_never_doubles_sources_with_outside_sends() {
     for source in [
         SourceAction::Mute,
         SourceAction::Delete,
@@ -2619,22 +2653,27 @@ fn stack_bounce_reports_outside_sends_and_keeps_the_sources() {
             e.set_send_level(send, 0.)
         })
         .unwrap();
-        rig.bounce_in_place(
+        let before = bounce(&mut rig);
+        rig.take_finished();
+        let job = rig.bounce_in_place(
             BounceSource::Tracks(vec![choir]),
             InPlaceOptions {
                 source,
                 ..Default::default()
             },
-        )
-        .unwrap();
-        done(&mut rig);
-        let result = rig.take_finished().pop().unwrap().1.unwrap();
-        assert!(
-            result.remarks.iter().any(|r| r.contains("Hall")),
-            "{:?}",
-            result.remarks
         );
+        if source == SourceAction::Leave {
+            job.unwrap();
+            done(&mut rig);
+            let result = rig.take_finished().pop().unwrap().1.unwrap();
+            assert!(result.remarks.iter().any(|r| r.contains("Hall")));
+            assert!(rig.project().clip(result.regions[0]).unwrap().muted);
+        } else {
+            assert!(job.unwrap_err().to_string().contains("Hall"));
+            assert_eq!(rig.bounce_jobs().count(), 0);
+        }
         assert!(!rig.project().clip(clip).unwrap().muted);
+        assert_same_sound(&before, &bounce(&mut rig));
     }
 }
 

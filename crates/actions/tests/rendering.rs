@@ -77,6 +77,47 @@ fn samples(result: Value) -> Vec<f32> {
 }
 
 #[test]
+fn stems_include_the_whole_mix_tail_and_report_muted_strips() {
+    let mut song = Song::new();
+    song.edit(json!([
+        {"do":"add_track","kind":"bus","name":"Room"},
+        {"do":"add_send","track":"Pad","to":"Room","level_db":0},
+        {"do":"add_effect","track":"Room","effect":"Reverb"},
+        {"do":"set_strip","track":"Pad","volume_db":-4,"pan":30}
+    ]))
+    .unwrap();
+    for (mut request, bars) in [
+        (json!({"do":"export"}), 4),
+        (json!({"do":"export","from":"2","to":"3"}), 1),
+    ] {
+        let mix = samples(song.render(request.clone()));
+        request["tracks"] = json!(["Pad", "Room"]);
+        let stems = song.render(request);
+        let dry = samples(stems.clone());
+        let wet = samples(json!({"files":[stems["files"][1]]}));
+        assert!(mix.len() > bars * 192000);
+        assert_eq!(dry.len(), mix.len());
+        assert_eq!(wet.len(), mix.len());
+        let error = mix
+            .iter()
+            .zip(dry)
+            .zip(wet)
+            .map(|((&m, d), w)| (m - d - w).abs())
+            .fold(0_f32, f32::max);
+        assert!(error < 0.00004, "maximum difference {error}");
+    }
+    song.edit(json!({"do":"set_strip","track":"Pad","mute":true}))
+        .unwrap();
+    let stem = song.render(json!({"do":"export","tracks":["Pad"]}));
+    assert!(
+        stem["remarks"]
+            .to_string()
+            .contains("Absent from the mix (t1: muted)"),
+        "{stem}"
+    );
+}
+
+#[test]
 fn range_matches_the_same_frames_of_the_song() {
     let mut song = Song::new();
     let full = samples(song.render(json!({"do":"export"})));

@@ -353,7 +353,8 @@ impl Act for SetStrip {
     }
 }
 
-/// Delete tracks and their regions. Strips feeding a deleted bus return to their enclosing summing stack
+/// Delete tracks and their regions. Deleting a stack deletes every subtrack too (listed in tracks).
+/// Use flatten_track_stack to keep them. Surviving inputs return to their enclosing summing stack
 /// or Stereo Out. See outputs for rerouting, lost_sends and lost_side_chains for disconnections.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -366,7 +367,13 @@ struct DeleteTrack {
 impl Act for DeleteTrack {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let tracks = s.targets(self.track, self.tracks)?;
-        let mut affected = affected(s, &tracks);
+        let mut names = s.track_names(&tracks);
+        for name in affected(s, &tracks) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let mut affected = names.clone();
         let p = s.project();
         let before: Vec<_> = p
             .strips_in_order()
@@ -412,7 +419,6 @@ impl Act for DeleteTrack {
                 affected.push(s.name_of(Thing::Track(id)));
             }
         }
-        let names = s.track_names(&tracks);
         Ok(
             json!({"deleted":names[0],"tracks":names,"affected":affected,"outputs":outputs,
             "lost_sends":lost_sends,"lost_side_chains":lost_side_chains}),
@@ -543,7 +549,8 @@ impl Act for FlattenStack {
     }
 }
 
-/// Replace a folder by a summing bus and route its children into it.
+/// Replace a folder by a summing bus. With sends, move the folder fader and mute
+/// into the child strips so that their sends keep the same balance.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ConvertStack {
@@ -1159,7 +1166,7 @@ fn faders(
             let name = s.name_of(Thing::Track(id));
             if id == lead {
                 return Err(Problem::new(format!(
-                    "{name} follows automation. Use write_automation or set “automation”: false."
+                    "{name} follows automation. Use write_automation, delete_automation without from/to to free this control, or set “automation”: false for the whole strip."
                 )));
             }
             s.left_out

@@ -240,6 +240,11 @@ impl Editor {
             if device.plugin().is_some() {
                 editor.put(new, Field::OWNER, Value::Object(editor.me.0));
             }
+            if device.accepts_side_chain()
+                && let Some(from) = old.side_chain
+            {
+                editor.put(new, Field::SIDE_CHAIN, Value::Object(from.0));
+            }
             editor.put(new, Field::BIRTH, Birth::Slot(Box::new(device)));
             editor.put(new, Field::STATE, state);
             editor.put(new, Field::STRIP, Value::Strip(old.track, old.position));

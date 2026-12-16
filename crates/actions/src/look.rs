@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::actions::{
-    effects::{info, param_name, presets, somebody_elses, title},
+    effects::{built_in, info, param_name, presets, somebody_elses, title},
     groups, pitch as tuning,
     sampler::recording_id,
 };
@@ -582,6 +582,20 @@ fn strip(
         "volume_db": track.volume_db,
         "pan": percent(track.pan),
     });
+    if track.ignores_automation {
+        about["automation"] = json!(false);
+    } else {
+        let lanes = project.automated(track.id);
+        if !lanes.is_empty() {
+            about["automated"] = lanes
+                .into_iter()
+                .map(|of| {
+                    let address = target(session, names, "", of);
+                    address.get("control").cloned().unwrap_or(address)
+                })
+                .collect();
+        }
+    }
     if let Some(kind) = project.stack_kind(track.id) {
         about["stack_kind"] = json!(match kind {
             moss_model::StackKind::Folder => "folder",
@@ -1070,11 +1084,22 @@ impl Desk {
                 turned::read(s, &mut self.names(), q)?
             }
             "presets" | "zones" | "knobs" | "parameters" => {
+                if matches!(q.kind.as_str(), "knobs" | "presets")
+                    && let Some(device) = q.slot.as_deref().and_then(|v| built_in(v.trim()))
+                {
+                    return Ok(if q.kind == "presets" {
+                        page(skip, presets(&device).into_iter().map(Value::from))
+                    } else {
+                        defaults(&device, skip)
+                    });
+                }
                 let Some(Thing::Slot(id)) = self
                     .names()
                     .resolve(p, q.slot.as_deref().unwrap_or_default())?
                 else {
-                    return Err(Problem::new("give a current slot such as s1"));
+                    return Err(Problem::new(
+                        "give a current slot such as s1, or a built-in name for knobs or presets",
+                    ));
                 };
                 let slot = p
                     .slot(id)
@@ -1097,6 +1122,25 @@ impl Desk {
                     }
                     _ => knobs(s, id, skip)?,
                 }
+            }
+            "automation" if q.track.is_none() => {
+                let lanes = p
+                    .strips_in_order()
+                    .into_iter()
+                    .flat_map(|t| p.automated(t.id).into_iter().map(move |of| (t.id, of)));
+                page(
+                    skip,
+                    lanes.map(|(id, of)| {
+                        let track = self.names().of(Thing::Track(id));
+                        let points = p.points(of);
+                        let mut row = target(s, &mut self.names(), &track, of);
+                        row["track"] = json!(track);
+                        row["points"] = json!(points.len());
+                        row["from"] = json!(points.first().map(|p| at(p.tick)));
+                        row["to"] = json!(points.last().map(|p| at(p.tick)));
+                        row
+                    }),
+                )
             }
             "automation" => {
                 let track = track(&mut self.names())?;
@@ -1144,7 +1188,6 @@ impl Desk {
 fn mixer(s: &Session, names: &mut Names, t: &Track, skip: usize) -> Value {
     let p = s.project();
     let mut value = strip(s, names, t, skip, &aliases(p));
-    value["automation"] = json!(!t.ignores_automation);
     value["mode"] = json!(format!("{:?}", s.automation_mode(t.id)));
     value["shown"] = json!(t.is_shown);
     value["solo"] = json!(s.track_state(t.id).soloed);
@@ -1209,6 +1252,37 @@ fn mixer(s: &Session, names: &mut Names, t: &Track, skip: usize) -> Value {
     value
 }
 
+fn ceiling(device: &moss_model::Device, result: &mut Value) {
+    if device
+        .built_in()
+        .is_some_and(|b| b.effect == moss_effects::Effect::Limiter.number())
+    {
+        result["ceiling"] = json!(
+            "8× true-peak detection reserves 0.175 dB below Ceiling. Meter peaks can also trigger limiting."
+        );
+    }
+}
+
+fn defaults(device: &moss_model::Device, skip: usize) -> Value {
+    let parameters = moss_session::built_in_parameters(device).unwrap_or_default();
+    let mut result = page(
+        skip,
+        parameters.iter().map(|k| {
+            let spec = info(k);
+            let name = title(k);
+            if spec["choices"].is_array() {
+                json!([name, spec["choices"], k.text(k.default)])
+            } else {
+                let default = (k.default * 1e6).round() / 1e6;
+                json!([name, spec["range"], default, spec["unit"]])
+            }
+        }),
+    );
+    result["columns"] = json!(["name", "range or choices", "default", "unit if numeric"]);
+    ceiling(device, &mut result);
+    result
+}
+
 fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
     if let Some(slot) = s.project().slot(id)
         && let Some(parameters) = moss_session::built_in_parameters(&slot.device)
@@ -1226,6 +1300,7 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
             }),
         );
         result["presets"] = json!(presets(&slot.device));
+        ceiling(&slot.device, &mut result);
         if slot.device.midi_effect() == Some(moss_model::MidiEffect::Chord) {
             result["chords"] = (0..=127)
                 .filter_map(|key| {

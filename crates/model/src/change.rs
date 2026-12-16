@@ -24,7 +24,7 @@ pub struct Change {
     format: u8,
     /// What was appended after 0.2.3, which keeps it and passes it on. The first byte is
     /// [`LOOKED_AFTER`], see [`Change::is_looked_after`].
-    rest: Box<[u8]>,
+    pub(crate) rest: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,6 +98,32 @@ impl fmt::Display for ChangeError {
 impl std::error::Error for ChangeError {}
 
 const LOOKED_AFTER: u8 = 1;
+
+// The guards of a ride lie outside what was written. A print can have any
+// name and looks just like a recording. Keep the intent after the wire
+// record, where 0.2.3 preserves it without having to interpret it.
+#[derive(Serialize, Deserialize)]
+pub(crate) enum MixEdit {
+    Ride(crate::Automated, std::ops::Range<crate::Ticks>),
+    Print(ObjectId),
+}
+
+impl Change {
+    pub(crate) fn note_mix(&mut self, edit: MixEdit) {
+        self.look_after();
+        self.rest = postcard::to_extend(&edit, std::mem::take(&mut self.rest))
+            .expect("MixEdit contains only numbers");
+    }
+
+    pub(crate) fn mix_edits(&self) -> impl Iterator<Item = MixEdit> + '_ {
+        let mut rest = self.rest.strip_prefix(&[LOOKED_AFTER]).unwrap_or_default();
+        std::iter::from_fn(move || {
+            let (edit, tail) = postcard::take_from_bytes(rest).ok()?;
+            rest = tail;
+            Some(edit)
+        })
+    }
+}
 
 const ORIGINAL: u8 = 1;
 const EXTENDED: u8 = 2;
@@ -231,7 +257,7 @@ impl Change {
             seen: 0,
             writes: Vec::new(),
             format: ORIGINAL,
-            rest: Box::default(),
+            rest: Vec::new(),
         }
     }
 
@@ -317,13 +343,15 @@ impl Change {
     }
 
     pub(crate) fn look_after(&mut self) {
-        self.rest = [LOOKED_AFTER].into();
+        if self.rest.is_empty() {
+            self.rest.push(LOOKED_AFTER);
+        }
     }
 
     /// As if an older Moss had made it.
     #[cfg(test)]
     pub(crate) fn forget_looking_after(&mut self) {
-        self.rest = Box::default();
+        self.rest.clear();
     }
 
     /// Whether its author's Moss takes it back if it does not fit together with what

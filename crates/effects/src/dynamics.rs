@@ -268,12 +268,60 @@ impl Dsp for Gate {
     }
 }
 
-// Two stages of 2x interpolation. The first needs a steep transition
+/// The interpolating filter of annex 2, for four times the rate. The standard
+/// gives it for 48 kHz, the rate of every project. Each phase is there with its
+/// mirror image, so the direction of the samples does not matter.
+pub const TRUE_PEAK_PHASES: [[f64; 12]; 4] = {
+    let outer = [
+        0.0017089843750,
+        0.0109863281250,
+        -0.0196533203125,
+        0.0332031250000,
+        -0.0594482421875,
+        0.1373291015625,
+        0.9721679687500,
+        -0.1022949218750,
+        0.0476074218750,
+        -0.0266113281250,
+        0.0148925781250,
+        -0.0083007812500,
+    ];
+    let inner = [
+        -0.0291748046875,
+        0.0292968750000,
+        -0.0517578125000,
+        0.0891113281250,
+        -0.1665039062500,
+        0.4650878906250,
+        0.7797851562500,
+        -0.2003173828125,
+        0.1015625000000,
+        -0.0582275390625,
+        0.0330810546875,
+        -0.0189208984375,
+    ];
+    [outer, inner, reversed(inner), reversed(outer)]
+};
+
+const fn reversed(of: [f64; 12]) -> [f64; 12] {
+    let mut to = [0.; 12];
+    let mut i = 0;
+    while i < 12 {
+        to[i] = of[12 - 1 - i];
+        i += 1;
+    }
+    to
+}
+
+// Three stages of 2x interpolation. The first needs a steep transition
 // close to Nyquist. At 2x the top octave is empty, so the second is short.
 // Only calculate the missing half-samples, folding the symmetric FIR.
-const FIRST: usize = 48;
+const FIRST: usize = 45;
 const SECOND: usize = 6;
-const DETECTION_DELAY: usize = FIRST + SECOND / 2;
+const DETECTION_DELAY: usize = FIRST + SECOND / 2 + SECOND.div_ceil(4);
+// A Nyquist crest can be pi/16 from the nearest 8x observation.
+// cos(pi/16) rounded down to leave room for the finite filters.
+const PEAK_MARGIN: f64 = 0.98; // 0.175 dB
 
 struct Interpolator<const N: usize> {
     taps: [f64; N],
@@ -323,6 +371,7 @@ impl<const N: usize> Interpolator<N> {
 struct TruePeak {
     first: Interpolator<FIRST>,
     second: Interpolator<SECOND>,
+    third: Interpolator<SECOND>,
 }
 
 impl TruePeak {
@@ -330,17 +379,29 @@ impl TruePeak {
         Self {
             first: Interpolator::new(),
             second: Interpolator::new(),
+            third: Interpolator::new(),
         }
     }
     fn detect(&mut self, x: Frame) -> f64 {
         let mut peak = x[0].abs().max(x[1].abs());
         for sample in self.first.push(x) {
-            let [_, y] = self.second.push(sample);
-            peak = peak
-                .max(sample[0].abs())
-                .max(sample[1].abs())
-                .max(y[0].abs())
-                .max(y[1].abs());
+            for quarter in self.second.push(sample) {
+                for y in self.third.push(quarter) {
+                    peak = peak.max(y[0].abs()).max(y[1].abs());
+                }
+            }
+        }
+        // The shorter BS.1770 meter filter has some passband ripple.
+        // Protect its peaks as well, using the same input history.
+        let end = self.first.cursor + FIRST * 2;
+        for phase in TRUE_PEAK_PHASES {
+            let mut y: Frame = [0.; 2];
+            for (sample, tap) in self.first.samples[end - 12..end].iter().zip(phase) {
+                for i in 0..2 {
+                    y[i] += sample[i] * tap;
+                }
+            }
+            peak = peak.max(y[0].abs()).max(y[1].abs());
         }
         peak
     }
@@ -386,6 +447,7 @@ impl Dsp for Limiter {
     fn reset(&mut self) {
         self.detector.first.samples.fill([0.; 2]);
         self.detector.second.samples.fill([0.; 2]);
+        self.detector.third.samples.fill([0.; 2]);
         self.audio.fill([0.; 2]);
         self.gains.fill(1.);
         self.sum = 0.;
@@ -419,11 +481,11 @@ impl Dsp for Limiter {
         self.peaks[0] = self.peaks[0].max(self.detector.detect(input));
         let peak = self.peaks[0].max(self.peaks[1]);
         // Leave room for the maximum of a sinusoid halfway between two
-        // 4x observations. Keep a full lookahead of attenuation on repeats.
+        // 8x observations. Keep a full lookahead of attenuation on repeats.
         // The moving average still contains older, higher ceilings. Aim
         // ahead on a downward glide so it settles before the ceiling does.
         let ahead = self.controls.left.min(self.gains.len() - 1);
-        let safe = (ceiling + self.controls.step[1].min(0.) * ahead as f64) * 0.92;
+        let safe = (ceiling + self.controls.step[1].min(0.) * ahead as f64) * PEAK_MARGIN;
         let required = if peak > safe { safe / peak } else { 1. };
         if required <= self.gain {
             self.gain = required;

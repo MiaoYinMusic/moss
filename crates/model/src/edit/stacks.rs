@@ -147,15 +147,35 @@ impl Editor {
             let old = e.find_track(folder)?.clone();
             let children = e.project.subtracks(folder).to_vec();
             let groups: Vec<_> = e.project.groups_of(folder).map(|g| g.id).collect();
+            // A bus fader has no control over its inputs' sends. In
+            // that case move the remote controls down as in Flatten.
+            let strips = e.project.controlled_strips(folder);
+            let split = strips.iter().any(|&id| !e.project.sends(id).is_empty());
             let bus = e.add_track(TrackKind::Bus, &old.name, None)?;
             e.detach_cut_parent(folder);
-            e.copy_values(folder.0, bus.0, &[Field::BIRTH, Field::STACK]);
-            e.place_in(bus, old.stack);
-            for of in [Automated::Volume, Automated::Mute] {
-                e.copy_points(of(folder), of(bus))?;
+            if split {
+                e.copy_values(
+                    folder.0,
+                    bus.0,
+                    &[Field::BIRTH, Field::STACK, Field::VOLUME, Field::MUTED],
+                );
+                for id in strips {
+                    e.merge_faders(folder, id)?;
+                }
+            } else {
+                e.copy_values(folder.0, bus.0, &[Field::BIRTH, Field::STACK]);
+                for of in [Automated::Volume, Automated::Mute] {
+                    e.copy_points(of(folder), of(bus))?;
+                }
             }
+            e.place_in(bus, old.stack);
             for child in children {
-                e.reparent(child, Some(bus))?;
+                // A send-only return must not acquire a dry output.
+                if split && e.find_track(child)?.output != Some(e.project.home(child)) {
+                    e.place_in(child, Some(bus));
+                } else {
+                    e.reparent(child, Some(bus))?;
+                }
             }
             e.put(folder, Field::DELETED, true);
             e.settle();

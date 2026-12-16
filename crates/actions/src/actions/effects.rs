@@ -82,26 +82,8 @@ impl Catalog {
         }
     }
     fn device(&self, name: &str) -> Result<Device, Problem> {
-        if let Some(e) = Effect::ALL
-            .iter()
-            .find(|e| e.name().eq_ignore_ascii_case(name))
-        {
-            return Ok(Device::BuiltIn(BuiltIn {
-                effect: e.number(),
-                name: e.name().into(),
-            }));
-        }
-        if let Some(i) = (Instrument::ALL.iter()).find(|i| i.name().eq_ignore_ascii_case(name)) {
-            return Ok(Device::Instrument {
-                number: i.number(),
-                name: i.name().into(),
-            });
-        }
-        if let Some(fx) = MidiEffect::ALL
-            .into_iter()
-            .find(|fx| fx.name().eq_ignore_ascii_case(name))
-        {
-            return Ok(Device::MidiFx(fx));
+        if let Some(device) = built_in(name) {
+            return Ok(device);
         }
         let found: Vec<_> = self
             .plugins
@@ -150,6 +132,31 @@ impl Catalog {
             }
         }
     }
+}
+
+pub(crate) fn built_in(name: &str) -> Option<Device> {
+    if let Some(e) = Effect::ALL
+        .iter()
+        .find(|e| e.name().eq_ignore_ascii_case(name))
+    {
+        return Some(Device::BuiltIn(BuiltIn {
+            effect: e.number(),
+            name: e.name().into(),
+        }));
+    }
+    if let Some(i) = (Instrument::ALL.iter()).find(|i| i.name().eq_ignore_ascii_case(name)) {
+        return Some(Device::Instrument {
+            number: i.number(),
+            name: i.name().into(),
+        });
+    }
+    if let Some(fx) = MidiEffect::ALL
+        .into_iter()
+        .find(|fx| fx.name().eq_ignore_ascii_case(name))
+    {
+        return Some(Device::MidiFx(fx));
+    }
+    None
 }
 
 pub(crate) fn title(p: &Parameter) -> String {
@@ -225,10 +232,16 @@ pub(super) fn knob(device: &Device, name: &str) -> Result<&'static Parameter, Pr
     list.iter()
         .find(|p| title(p).eq_ignore_ascii_case(name))
         .ok_or_else(|| {
+            let hint = name.to_ascii_lowercase().replace([' ', '-'], "");
+            let hint = match hint.as_str() {
+                "lowcut" | "highpass" | "hpf" => "Low Cut On",
+                "highcut" | "lowpass" | "lpf" => "High Cut On",
+                _ => name,
+            };
             let nearest = list
                 .iter()
                 .map(title)
-                .min_by_key(|n| distance(name, n))
+                .min_by_key(|n| distance(hint, n))
                 .unwrap_or_default();
             Problem::new(format!(
                 "{} has no knob “{name}”. Try “{nearest}” or read knobs.",
@@ -419,7 +432,7 @@ fn index(
 /// Insert Gain, EQ, Compressor, Gate, Reverb, Delay, Limiter, Synth, Drums, Sampler or an installed plug-in by name (append AU or VST3 in parentheses to distinguish formats).
 /// MIDI effects go before the instrument. Choose Arpeggiator, Chord, Transposer, Velocity, Note Repeater or Randomizer.
 /// An instrument takes the place of the current instrument.
-/// Returns supplied knobs by slot, or all knobs with a preset. Read knobs for defaults.
+/// Returns supplied knobs by slot, or all knobs with a preset. Read knobs with slot set to a built-in name for defaults before inserting.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Add {
@@ -523,15 +536,7 @@ impl Act for Set {
                     .slot(id)
                     .ok_or_else(|| Problem::new("Read strip and choose a current slot."))?
                     .device;
-                if input.is_some()
-                    && device.plugin().is_none()
-                    && !matches!(
-                        device
-                            .built_in()
-                            .and_then(|b| Effect::from_number(b.effect)),
-                        Some(Effect::Compressor | Effect::Gate)
-                    )
-                {
+                if input.is_some() && !device.accepts_side_chain() {
                     return Err(Problem::new(format!(
                         "{} has no side chain. Choose a Compressor, Gate or plug-in.",
                         s.name_of(Thing::Slot(id))
@@ -585,6 +590,7 @@ impl Act for Move {
 }
 
 /// Replace a plug-in in its current position and return its new slot.
+/// Keep its side chain where supported, otherwise report lost_side_chains.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Replace {
@@ -598,12 +604,20 @@ struct Replace {
 }
 impl Act for Replace {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let old = s.slot(&self.slot)?.id;
+        let slot = s.slot(&self.slot)?;
+        let (old, track, chain) = (slot.id, slot.track, slot.side_chain);
         let id = s
             .editor
             .replace_slot(old, s.catalog.device(&self.effect)?, None)?;
         apply(s, id, self.preset.as_deref(), self.knobs.as_ref(), true)?;
-        Ok(json!({"slot":s.made(Thing::Slot(id),self.r#as.as_deref())?}))
+        let mut result = json!({"slot":s.made(Thing::Slot(id),self.r#as.as_deref())?});
+        if let Some(from) = chain
+            && s.project().slot(id).and_then(|s| s.side_chain).is_none()
+        {
+            result["lost_side_chains"] = json!([{"track":s.name_of(Thing::Track(track)),
+                "slot":s.name_of(Thing::Slot(old)), "from":s.name_of(Thing::Track(from))}]);
+        }
+        Ok(result)
     }
 }
 

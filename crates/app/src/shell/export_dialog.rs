@@ -53,9 +53,7 @@ impl Action {
 /// Those of the selected tracks that make a file.
 fn tracks_with_regions(w: &Workspace) -> Vec<TrackId> {
     let mut tracks = w.session().selected_tracks();
-    tracks.retain(|&track| {
-        w.project().clips_on(track).next().is_some() || w.project().stack_kind(track).is_some()
-    });
+    tracks.retain(|&track| moss_session::has_regions(w.project(), track));
     tracks
 }
 
@@ -219,7 +217,8 @@ impl Dialog {
             Choices::load(&w.session().bounce_settings_path())
         } else {
             Choices {
-                tail: false,
+                tail: !action.regions(),
+                faders: !action.regions(),
                 ..Default::default()
             }
         };
@@ -334,10 +333,12 @@ impl Dialog {
                 self.tracks.clone()
             };
             tracks.retain(|&id| {
-                project.clips_on(id).next().is_some()
-                    || self.action != Action::All
-                        && project.stack_kind(id).is_some()
-                        && moss_session::has_regions(project, id)
+                id != TrackId::OUTPUT
+                    && moss_session::has_regions(project, id)
+                    && (self.action != Action::All
+                        || project
+                            .track(id)
+                            .is_some_and(|t| t.output == Some(TrackId::OUTPUT)))
             });
             if !tracks.is_empty() {
                 return Ok(BounceSource::Tracks(tracks));
@@ -712,6 +713,7 @@ fn export_all_uses_the_tracks_at_submit(cx: &mut gpui::TestAppContext) {
         .unwrap();
     });
     dialog.update(cx, |d, cx| {
+        assert!(d.choices.tail && d.choices.faders);
         d.start(Some(parts.folder()), cx);
         assert_eq!(d.problem, None);
     });

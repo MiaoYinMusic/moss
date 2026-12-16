@@ -666,8 +666,12 @@ impl Editor {
             });
         }
         let start = self.draft.as_ref().map_or(0, |draft| draft.before.len());
+        let marked = self.draft.as_ref().map_or(0, |d| d.change.rest.len());
         let result = edit(self);
         if result.is_err() {
+            if let Some(draft) = &mut self.draft {
+                draft.change.rest.truncate(marked);
+            }
             self.withdraw(start);
             if is_whole {
                 self.draft = None;
@@ -679,6 +683,52 @@ impl Editor {
             self.finish()?;
         }
         result
+    }
+
+    pub(crate) fn note_mix(&mut self, edit: crate::change::MixEdit) {
+        if let Some(draft) = &mut self.draft {
+            draft.change.note_mix(edit);
+        }
+    }
+
+    /// A musician can put a real point at the excluded end of a cut.
+    /// Only an unedited guard of this ride may go with it.
+    pub fn is_automation_guard(
+        &self,
+        point: &crate::Point,
+        range: &std::ops::Range<crate::Ticks>,
+    ) -> bool {
+        if point.tick != range.start - 1 && point.tick != range.end {
+            return false;
+        }
+        let Some(record) = self.document.record(point.id.0) else {
+            return false;
+        };
+        let Some(Birth::Point { of, tick, value }) = record.birth() else {
+            return false;
+        };
+        if *tick != point.tick || *value != point.value {
+            return false;
+        }
+        let id = record.created();
+        let change = self.history.step(id).map(|s| &s.change).or_else(|| {
+            self.draft
+                .as_ref()
+                .map(|d| &d.change)
+                .filter(|c| c.id == id)
+        });
+        change.is_some_and(|c| {
+            c.mix_edits().any(|edit| {
+                matches!(edit, crate::change::MixEdit::Ride(target, span)
+                if target == *of && span == *range)
+            })
+        })
+    }
+
+    /// Inside the placement group, distinguish a repeatable bounce from
+    /// a live recording. Two prints of the same source would play twice.
+    pub fn note_bounce_source(&mut self, source: impl Into<ObjectId>) {
+        self.note_mix(crate::change::MixEdit::Print(source.into()));
     }
 
     /// Writes a value as part of the edit that is being made.
