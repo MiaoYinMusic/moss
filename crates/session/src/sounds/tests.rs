@@ -47,6 +47,7 @@ impl Stage {
             needs: &self.needs,
             arrived,
             is_shared: self.is_shared,
+            sharing: &session.sharing,
             online: &self.online,
         };
         let news = session.sounds.tick(&mut session.core, &around);

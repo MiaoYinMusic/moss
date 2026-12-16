@@ -615,6 +615,18 @@ fn a_region_range_measures_only_the_requested_part() {
     )
     .unwrap_err();
     assert!(bad.text.contains("r1"));
+    perform(
+        &mut d,
+        &mut s,
+        json!({"do":"set_region","regions":"r1","loop_until":"3"}),
+    )
+    .unwrap();
+    let again = job(
+        &mut d,
+        &mut s,
+        json!({"do":"measure","region":"r1","from":"2","to":"2.2"}),
+    );
+    assert_eq!(again["peak_dbfs"], first["peak_dbfs"]);
     let (mut d, mut s) = chord();
     let r = job(
         &mut d,

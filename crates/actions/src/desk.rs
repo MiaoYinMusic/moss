@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::look::{StepNumber, is_step, person};
 use crate::names::{Names, Thing};
 use crate::numbers::{Numbering, Numbers};
+use crate::others::with_sharing;
 use crate::stage::{Pointing, Stage};
 use crate::{Problem, actions};
 
@@ -202,10 +203,10 @@ impl Desk {
                     if !state["error"].is_null() {
                         state["retry"] = json!("Use a new id to run this request again.");
                     }
-                    return Ok(Outcome::Done(state));
+                    return Ok(Outcome::Done(with_sharing(session, state)));
                 }
             }
-            return Ok(Outcome::Done(answer));
+            return Ok(Outcome::Done(with_sharing(session, answer)));
         }
         if request.actions.is_empty() || request.actions.len() > MOST_ACTIONS {
             return Err(Problem::new(format!(
@@ -401,7 +402,7 @@ impl Desk {
                     let old = self.answered.len().saturating_sub(REMEMBERED);
                     self.answered.drain(..old);
                 }
-                Ok(Outcome::Done(answer))
+                Ok(Outcome::Done(with_sharing(session, answer)))
             }
         }
     }
@@ -474,7 +475,7 @@ impl Desk {
             }
         }
         crate::tidy_reply(&mut answer);
-        Ok(answer)
+        Ok(with_sharing(session, answer))
     }
 
     /// What is there of a step that this connection may undo, the oldest first.

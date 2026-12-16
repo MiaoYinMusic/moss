@@ -124,15 +124,15 @@ impl Local {
 }
 
 pub(crate) enum Work {
-    Slice(ClipId, moss_session::SliceAt),
+    Slice(ClipId, moss_session::SliceAt, bool),
     Sample(PathBuf, SlotId),
     Import(Vec<PathBuf>, Option<TrackId>, i64, bool),
     Normalize(Vec<ClipId>, GainTarget),
     Levels(ClipId, std::ops::Range<i64>),
     Parameter(SlotId, u32, f64),
     Local(Vec<TrackId>, Local),
-    Place(BounceSource, InPlaceOptions),
-    Export(Option<BounceSource>, BounceRange),
+    Place(BounceSource, InPlaceOptions, bool),
+    Export(Option<BounceSource>, BounceRange, bool),
     Measure(Box<measure::Plan>),
 }
 
@@ -223,6 +223,9 @@ enum Cuts {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Slice {
+    /// Allow a render with missing or downloading audio. Default false.
+    #[serde(default)]
+    without_missing: bool,
     region: String,
     /// Default hits. Use flex to cut at existing Flex markers.
     at: Option<Cuts>,
@@ -240,7 +243,7 @@ impl Act for Slice {
             Cuts::Hits => moss_session::SliceAt::Hits,
             Cuts::Flex => moss_session::SliceAt::Flex,
         };
-        *s.work = Some(Work::Slice(clip.id, at));
+        *s.work = Some(Work::Slice(clip.id, at, self.without_missing));
         Ok(json!({"queued":true}))
     }
 }
@@ -360,6 +363,9 @@ enum Per {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Bounce {
+    /// Allow a render with missing or downloading audio. Default false.
+    #[serde(default)]
+    without_missing: bool,
     tracks: Option<Vec<TrackRef>>,
     regions: Option<Regions>,
     name: Option<String>,
@@ -392,7 +398,7 @@ impl Act for Bounce {
         options.render.include_volume_pan = self.include_volume_pan.unwrap_or(false);
         options.render.include_tail = self.include_tail.unwrap_or(true);
         options.render.bypass_effects = self.bypass_effects.unwrap_or(false);
-        *s.work = Some(Work::Place(src, options));
+        *s.work = Some(Work::Place(src, options, self.without_missing));
         Ok(json!({"queued":true}))
     }
 }
@@ -401,6 +407,9 @@ impl Act for Bounce {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Export {
+    /// Allow a render with missing or downloading audio. Default false.
+    #[serde(default)]
+    without_missing: bool,
     tracks: Option<Vec<TrackRef>>,
     regions: Option<Regions>,
     from: Option<Position>,
@@ -412,6 +421,7 @@ impl Act for Export {
         *s.work = Some(Work::Export(
             source(s, self.tracks, self.regions, Some((a, b)))?,
             BounceRange::Ticks(a, b),
+            self.without_missing,
         ));
         Ok(json!({"queued":true}))
     }
@@ -637,9 +647,9 @@ impl Jobs {
         let step = by.agent.task;
         let mut place = None;
         let targets = match &work {
-            Work::Slice(id, _) | Work::Levels(id, _) => vec![Thing::Region(*id)],
+            Work::Slice(id, ..) | Work::Levels(id, _) => vec![Thing::Region(*id)],
             Work::Normalize(ids, _) => ids.iter().copied().map(Thing::Region).collect(),
-            Work::Place(src, _) | Work::Export(Some(src), _) => match src {
+            Work::Place(src, ..) | Work::Export(Some(src), ..) => match src {
                 BounceSource::Tracks(ids) => ids.iter().copied().map(Thing::Track).collect(),
                 BounceSource::Regions(ids) => ids.iter().copied().map(Thing::Region).collect(),
             },
@@ -657,6 +667,25 @@ impl Jobs {
                 .collect();
             format!("{}{more} — ", ids.join(", "))
         };
+        let missing = match &work {
+            Work::Place(src, options, false) => {
+                s.unavailable_for_render(Some(src), BounceRange::Song, Some(options))
+            }
+            Work::Export(src, range, false) => s.unavailable_for_render(src.as_ref(), *range, None),
+            Work::Slice(id, _, false) => s.unavailable_for_render(
+                Some(&BounceSource::Regions(vec![*id])),
+                BounceRange::Song,
+                None,
+            ),
+            _ => Ok(None),
+        }
+        .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
+        if let Some(audio) = missing {
+            return Err(Problem::new(format!(
+                r#"{prefix}{} To render anyway, set "without_missing":true."#,
+                audio.message()
+            )));
+        }
         let mut temporary = None;
         let mut notes = RenderNotes::default();
         let solo = || {
@@ -692,7 +721,7 @@ impl Jobs {
                     .map_err(|e| Problem::new(e.to_string()))?;
                 return Ok(None);
             }
-            Work::Slice(clip, at) => {
+            Work::Slice(clip, at, _) => {
                 place = Some(step);
                 s.slice_region_for(clip, at, Some(by))
             }
@@ -716,12 +745,12 @@ impl Jobs {
                     .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
                 return Ok(self.queue(Pending::Levels(id, Some(step), prefix)));
             }
-            Work::Place(src, options) => {
+            Work::Place(src, options, _) => {
                 place = Some(step);
                 notes = RenderNotes::bounce(s.project(), &src, &options, names);
                 s.bounce_in_place_for(src, options, Some(by))
             }
-            Work::Export(src, range) => {
+            Work::Export(src, range, _) => {
                 if src.is_none() && solo() {
                     notes.remarks.push(SOLO.into());
                 }
@@ -963,7 +992,9 @@ impl Desk {
                 }))))
             }
             Pending::Analyzing(temp, mut plan) => {
-                match plan.resolve_hits(|file| s.analysis(file).ok_or_else(|| s.file_state(file))) {
+                match plan.resolve_hits(s.editor(), |file| {
+                    s.analysis(file).ok_or_else(|| s.file_state(file))
+                }) {
                     Err(e) => return Ok(done(Err(e.text))),
                     Ok(false) => {
                         self.jobs

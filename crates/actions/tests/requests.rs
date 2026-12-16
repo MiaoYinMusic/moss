@@ -210,6 +210,60 @@ fn a_request_that_comes_twice_is_carried_out_once() {
 }
 
 #[test]
+fn replies_follow_the_connection_even_on_retry() {
+    let mut desk = Desk::new("Codex");
+    let p = Pointing::default();
+    let online = |v: Value| {
+        assert!(
+            v.get("offline").is_none() && v.get("unsent").is_none(),
+            "{v}"
+        )
+    };
+    let offline = |v: Value, count: usize| {
+        assert_eq!(v["offline"], true, "{v}");
+        assert_eq!(v["unsent"], count, "{v}");
+    };
+    online(desk.look(&Rig::new("Private"), &p));
+    let (mut anna, mut ben) = together();
+    let mut add = request(json!([{"do":"add_track","kind":"audio","name":"Voice"}]));
+    add.id = Some("voice".into());
+    online(perform(&mut desk, &mut ben, &add).unwrap());
+    ben.tick();
+    online(desk.look(&ben, &p));
+    agree(&mut anna, &mut ben);
+    anna.close();
+    ben.until("connection lost", |s| {
+        matches!(s.sharing().status, SharingStatus::Offline(_))
+    });
+    offline(perform(&mut desk, &mut ben, &add).unwrap(), 0);
+    add.id = Some("bass".into());
+    add.actions[0]["name"] = json!("Bass");
+    let answer = perform(&mut desk, &mut ben, &add).unwrap();
+    offline(answer.clone(), 1);
+    offline(
+        desk.undo(&mut ben, answer["step"].as_u64().unwrap())
+            .unwrap(),
+        2,
+    );
+    ben.tick();
+    assert_eq!(ben.sharing().unsent, 2);
+    offline(desk.look(&ben, &p), 2);
+    offline(
+        desk.read(&mut ben, &p, json!({"kind":"project"})).unwrap(),
+        2,
+    );
+    add.id = Some("keys".into());
+    add.actions[0]["name"] = json!("Keys");
+    offline(perform(&mut desk, &mut ben, &add).unwrap(), 3);
+    anna.open();
+    agree(&mut anna, &mut ben);
+    online(perform(&mut desk, &mut ben, &add).unwrap());
+    online(desk.look(&ben, &p));
+    online(desk.read(&mut ben, &p, json!({"kind":"project"})).unwrap());
+    assert_eq!(anna.project().tracks_in_order().len(), 2);
+}
+
+#[test]
 fn problems_tell_what_to_do() {
     let mut anna = Rig::new("Anna");
     let mut desk = Desk::new("Claude");
@@ -1470,8 +1524,11 @@ fn missing_recording(rig: &mut Rig) {
     })
     .unwrap();
     rig.tick();
-    rig.until("missing recording", |s| {
-        s.file_state(file) == moss_session::FileState::Missing
+    rig.until("recording checked", |s| {
+        matches!(
+            s.file_state(file),
+            moss_session::FileState::Missing | moss_session::FileState::Downloading(_)
+        )
     });
 }
 
@@ -1506,21 +1563,27 @@ fn missing_audio_is_skipped_or_refused_immediately() {
     );
 }
 
-#[test]
-fn measurement_reports_missing_sound_without_export_notice() {
-    let mut rig = Rig::new("Anna");
-    missing_recording(&mut rig);
-    let mut desk = Desk::new("Claude");
-    for track in [Value::Null, json!("Missing")] {
-        let answer = perform(
-            &mut desk,
-            &mut rig,
-            &request(json!([{"do":"measure","track":track,"from":"1","to":"1.2"}])),
-        )
-        .unwrap();
-        let job = finish(&mut desk, &mut rig, answer["job"].as_u64().unwrap());
-        assert!(
-            job["result"]["remarks"].to_string().contains("missing"),
+fn check_measurements(rig: &mut Rig, desk: &mut Desk, expected: &str) {
+    for mut action in [
+        json!({"track":"Missing"}),
+        json!({}),
+        json!({"region":"r1"}),
+    ] {
+        let region = action["region"].is_string();
+        action["do"] = json!("measure");
+        action["to"] = json!("1.2");
+        let answer = perform(desk, rig, &request(json!([action]))).unwrap();
+        let job = finish(desk, rig, answer["job"].as_u64().unwrap());
+        let why = if region {
+            &job["error"]
+        } else {
+            &job["result"]["remarks"]
+        }
+        .to_string();
+        assert!(why.contains("Lost") && why.contains(expected), "{job}");
+        assert_eq!(
+            why.contains("Wait"),
+            expected.contains("downloading"),
             "{job}"
         );
         assert!(
@@ -1529,6 +1592,152 @@ fn measurement_reports_missing_sound_without_export_notice() {
                 .any(|n| n.contains("Bounced") || n.contains("Exported"))
         );
     }
+}
+
+#[test]
+fn measurement_reports_missing_sound_without_export_notice() {
+    let mut rig = Rig::new("Anna");
+    missing_recording(&mut rig);
+    let mut desk = Desk::new("Claude");
+    desk.look(&rig, &Pointing::default());
+    check_measurements(&mut rig, &mut desk, "missing");
+    let hits = request(json!([{"do":"measure","track":"Missing","each":"hit"}]));
+    let error = perform(&mut desk, &mut rig, &hits).unwrap_err();
+    assert!(
+        error.text.contains("Lost") && error.text.contains("missing"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_recording_waiting_for_upload_is_downloading_until_the_sender_leaves() {
+    let (mut anna, mut ben) = together();
+    missing_recording(&mut anna);
+    let file = moss_model::FileHash([73; 32]);
+    until(
+        [&mut anna, &mut ben],
+        "Ben is waiting for the recording",
+        |[_, b]| matches!(b.file_state(file), moss_session::FileState::Downloading(_)),
+    );
+    let mut desk = Desk::new("Claude");
+    let p = Pointing::default();
+    desk.look(&ben, &p);
+    let check = desk.read(&mut ben, &p, json!({"kind":"check"})).unwrap();
+    assert_eq!(check["not_heard"]["rows"][0][1], "recording downloading");
+    assert_eq!(check["unavailable_audio"]["rows"][0][4], "downloading");
+    assert_eq!(check["unavailable_audio"]["rows"][0][5], 0);
+    let details = desk
+        .read(&mut ben, &p, json!({"kind":"details","region":"r1"}))
+        .unwrap();
+    assert_eq!(details["sound"], "Loading");
+    assert_eq!(details["percent"], 0);
+    let error = perform(&mut desk, &mut ben, &request(json!([{"do":"export"}]))).unwrap_err();
+    assert!(
+        error.text.contains("Lost") && error.text.contains("downloading (0%)"),
+        "{error}"
+    );
+    check_measurements(&mut ben, &mut desk, "downloading (0%)");
+    anna.close();
+    ben.until("the recording is missing", |s| {
+        s.file_state(file) == moss_session::FileState::Missing
+    });
+    check_measurements(&mut ben, &mut desk, "missing");
+}
+
+#[test]
+fn renders_check_every_file_before_writing_and_allow_an_explicit_omission() {
+    let mut rig = Rig::new("Anna");
+    let id = import_clicks(&mut rig);
+    let mut desk = Desk::new("Claude");
+    desk.look(&rig, &Pointing::default());
+    missing_recording(&mut rig);
+    desk.look(&rig, &Pointing::default());
+    let original = rig.project().clone();
+    for action in [
+        json!({"do":"export"}),
+        json!({"do":"export","tracks":["Clicks","Missing"]}),
+        json!({"do":"export","regions":["r1","r2"]}),
+        json!({"do":"bounce_in_place","tracks":["Clicks","Missing"],"files":"track","original":"delete"}),
+        json!({"do":"slice_region","region":"r2"}),
+    ] {
+        let error = perform(&mut desk, &mut rig, &request(json!([action]))).unwrap_err();
+        assert!(
+            error.text.contains("Lost") && error.text.contains(r#""without_missing":true"#),
+            "{error}"
+        );
+        assert!(!rig.song().join("Export 1").exists());
+        assert_eq!(rig.bounce_jobs().count(), 0);
+        assert_eq!(rig.project(), &original);
+    }
+    for action in [
+        json!({"do":"export","from":"2","to":"3"}),
+        json!({"do":"export","tracks":["Clicks"]}),
+        json!({"do":"export","without_missing":true}),
+    ] {
+        let queued = perform(&mut desk, &mut rig, &request(json!([action]))).unwrap();
+        let job = finish(&mut desk, &mut rig, queued["job"].as_u64().unwrap());
+        assert!(job["result"]["files"][0].is_string(), "{job}");
+        if action["without_missing"] == true {
+            assert!(
+                job["result"]["remarks"].to_string().contains("Lost"),
+                "{job}"
+            );
+        }
+    }
+    assert!(rig.project().clip(id).is_some());
+}
+
+#[test]
+fn only_triggered_samples_in_range_are_required() {
+    let mut rig = Rig::new("Anna");
+    let mut desk = Desk::new("Claude");
+    perform(&mut desk, &mut rig, &request(json!([
+        {"do":"add_track","kind":"instrument","instrument":"Sampler","name":"Kit"},
+        {"do":"add_region","track":"Kit","at":"1","length":"1 bar","notes":[["1","1/8","C3",90],["1.3","1/8","D3",90]]}
+    ]))).unwrap();
+    let file = moss_model::FileHash([76; 32]);
+    rig.edit(|e| {
+        let track = e.project().clips().next().unwrap().track;
+        let slot = e.project().instrument(track).unwrap().id;
+        let mut zone = moss_model::Zone::new(file, 48000);
+        zone.keys = (62, 62);
+        e.add_named_zone(slot, zone, "Snare.wav")
+    })
+    .unwrap();
+    rig.tick();
+    rig.until("missing sample", |s| {
+        s.file_state(file) == moss_session::FileState::Missing
+    });
+    let read = |d: &mut Desk, s: &mut Rig, to: &str| {
+        d.read(s, &Pointing::default(), json!({"kind":"check","to":to}))
+            .unwrap()
+    };
+    assert!(read(&mut desk, &mut rig, "1.3")["unavailable_audio"].is_null());
+    let all = read(&mut desk, &mut rig, "2");
+    let row = &all["unavailable_audio"]["rows"][0];
+    assert_eq!(row[2], "Snare.wav", "{all}");
+    assert_eq!(row[3], "sample");
+    assert_eq!(row[6], json!(["r1"]));
+    let error = perform(&mut desk, &mut rig, &request(json!([{"do":"export"}]))).unwrap_err();
+    assert!(error.text.contains("Snare.wav"), "{error}");
+    let answer = perform(
+        &mut desk,
+        &mut rig,
+        &request(json!([{"do":"measure","track":"Kit"}])),
+    )
+    .unwrap();
+    let job = finish(&mut desk, &mut rig, answer["job"].as_u64().unwrap());
+    assert!(
+        job["result"]["remarks"].to_string().contains("Snare.wav"),
+        "{job}"
+    );
+    let answer = perform(
+        &mut desk,
+        &mut rig,
+        &request(json!([{"do":"export","to":"1.3"}])),
+    )
+    .unwrap();
+    assert!(answer["job"].is_number());
 }
 
 #[test]

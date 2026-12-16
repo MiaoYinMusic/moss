@@ -957,6 +957,16 @@ impl Live {
 struct Refusals(HashMap<&'static str, (Instant, u64)>);
 
 impl Refusals {
+    fn unknown_preface(&mut self, preface: &[u8; 6]) -> Reply {
+        // TLS clients ask for /.well-known/moss first. A non-HTTP reply tells
+        // them to use the ordinary greeting and cache that there is no direct link.
+        if preface == b"GET /." {
+            return Reply::Refused("Direct connections are unavailable.".into());
+        }
+        self.report("--------", wire::VERSION_ERROR);
+        Reply::Refused(wire::VERSION_ERROR.into())
+    }
+
     fn report(&mut self, prefix: &str, reason: &'static str) {
         if let Some(skipped) = self.record(Instant::now(), reason) {
             report(format!(
@@ -1015,7 +1025,12 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
     let mut preface = [0; 6];
     wire::read_exact(socket.as_ref(), &mut preface, deadline)?;
     if &preface != wire::PREFACE {
-        refuse("--------", wire::VERSION_ERROR)?;
+        let reply = projects
+            .refusals
+            .lock()
+            .expect("refusals")
+            .unknown_preface(&preface);
+        wire::write(socket.as_ref(), &reply)?;
         if &preface == b"MOSS\0\x01" {
             // A v1 peer has already sent Hello. Drain that one frame so
             // closing with unread bytes cannot reset the refusal on Linux.
@@ -1764,6 +1779,18 @@ mod tests {
         let result = projects.get(&greeting, || Err(io::ErrorKind::ConnectionAborted.into()));
         assert!(result.is_err());
         assert!(!temp.0.join(hex(&greeting.project)).join("key").exists());
+    }
+
+    #[test]
+    fn direct_discovery_does_not_log_a_version_refusal() {
+        let mut refusals = Refusals::default();
+        let request = moss_direct::request(None, "127.0.0.1");
+        let reply = refusals.unknown_preface(request.first_chunk().unwrap());
+        assert!(matches!(reply, Reply::Refused(why) if why.contains("Direct")));
+        assert!(refusals.0.is_empty());
+        let reply = refusals.unknown_preface(b"MOSS\0\x03");
+        assert!(matches!(reply, Reply::Refused(why) if why == wire::VERSION_ERROR));
+        assert!(refusals.0.contains_key(wire::VERSION_ERROR));
     }
 
     #[test]

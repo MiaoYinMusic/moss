@@ -191,7 +191,7 @@ impl Act for Measure {
             table,
             remarks,
         };
-        plan.resolve_hits(s.hits)?;
+        plan.resolve_hits(s.editor, s.hits)?;
         *s.work = Some(Work::Measure(Box::new(plan)));
         Ok(json!({"queued":true}))
     }
@@ -210,6 +210,7 @@ struct Hits {
 impl Plan {
     pub(super) fn resolve_hits(
         &mut self,
+        editor: &moss_model::Editor,
         analysis: impl Fn(FileHash) -> Result<Arc<Analysis>, FileState>,
     ) -> Result<bool, Problem> {
         let Some(request) = &self.hits else {
@@ -220,11 +221,19 @@ impl Plan {
             let found = match analysis(span.file) {
                 Ok(found) => found,
                 Err(FileState::Ready | FileState::Loading(_)) => return Ok(false),
-                Err(_) => {
-                    return Err(Problem::new(format!(
-                        "Check the recording on {} and wait for the file to arrive before measuring hits.",
-                        self.names[0]
-                    )));
+                Err(state) => {
+                    let name = editor
+                        .recording_file_name(span.source)
+                        .or_else(|| editor.project().clip(span.clip).map(|c| c.name.as_str()))
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or(&self.names[0]);
+                    let audio = moss_session::UnavailableAudio {
+                        file: span.file,
+                        name: name.into(),
+                        sample: false,
+                        state,
+                    };
+                    return Err(Problem::new(audio.message()));
                 }
             };
             request.collect(span, &found, &mut hits)?;

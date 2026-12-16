@@ -1,7 +1,7 @@
 //! What everybody else has done since the last answer of a connection.
 
 use moss_model::Change;
-use moss_session::Session;
+use moss_session::{Session, SharingState, SharingStatus};
 use serde_json::{Value, json};
 
 use crate::Desk;
@@ -11,6 +11,26 @@ use crate::names::Thing;
 /// Edits that are described at once, and what is named of each.
 const EDITS: usize = 5;
 const THINGS: usize = 8;
+
+/// Add the same connection notice to errors as to successful edits and surveys.
+pub fn with_sharing(s: &Session, mut answer: Value) -> Value {
+    let sharing = s.sharing();
+    if offline(sharing) {
+        // The Share window catches up at the next tick. Include this edit now.
+        answer["offline"] = json!(true);
+        answer["unsent"] = json!(sharing.unsent.max(s.editor().unsent().count()));
+    }
+    answer
+}
+
+fn offline(sharing: &SharingState) -> bool {
+    match sharing.status {
+        SharingStatus::NotShared | SharingStatus::Connected => false,
+        SharingStatus::Offline(_) => true,
+        // The first attempt to share can be pending or refused before a project exists.
+        SharingStatus::Connecting | SharingStatus::Refused(_) => sharing.invite.is_some(),
+    }
+}
 
 impl Desk {
     /// For every answer that is really sent, and only once for each, because what it
@@ -61,4 +81,23 @@ fn short(text: &str) -> String {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_owned(),
     }
+}
+
+#[test]
+fn offline_is_about_the_connection_not_the_backlog() {
+    use SharingStatus::*;
+    let mut state = SharingState {
+        unsent: 12,
+        ..Default::default()
+    };
+    assert!(!offline(&state));
+    state.status = Connecting;
+    assert!(!offline(&state));
+    state.invite = Some("shared".into());
+    for status in [Connecting, Refused("key".into()), Offline("away".into())] {
+        state.status = status;
+        assert!(offline(&state));
+    }
+    state.status = Connected;
+    assert!(!offline(&state));
 }

@@ -125,6 +125,17 @@ pub(super) struct Piece {
 }
 
 impl Piece {
+    fn mix(range: (Ticks, Ticks)) -> Self {
+        Self {
+            lead: Default::default(),
+            name: String::new(),
+            path: None,
+            range,
+            tracks: Vec::new(),
+            clips: BTreeSet::new(),
+        }
+    }
+
     pub fn output_name(&self) -> &str {
         self.path
             .as_ref()
@@ -242,6 +253,34 @@ pub(super) struct Request {
 }
 
 impl Session {
+    /// Check all outputs before creating a destination, including later stems.
+    /// No source means the mix. In-place jobs take their range from the selection.
+    pub fn unavailable_for_render(
+        &self,
+        source: Option<&BounceSource>,
+        range: BounceRange,
+        place: Option<&InPlaceOptions>,
+    ) -> Result<Option<super::UnavailableAudio>, SessionError> {
+        let range = self.bounce_range(range)?;
+        let snapshot =
+            super::bounce_plan::Snapshot::new(&self.core, &self.sounds, source.is_none());
+        let options = place.map(|o| o.render).unwrap_or_default();
+        let Some(source) = source else {
+            return Ok(snapshot.unavailable_in(self, &Piece::mix(range), options));
+        };
+        let grouping = place.map_or_else(|| source.grouping(), |o| o.files);
+        let (mut pieces, _) = source.pieces(self.project(), grouping, place.is_some())?;
+        for piece in &mut pieces {
+            if place.is_none() {
+                piece.range = range;
+            }
+            if let Some(issue) = snapshot.unavailable_in(self, piece, options) {
+                return Ok(Some(issue));
+            }
+        }
+        Ok(None)
+    }
+
     /// The save panel has already asked before replacing a mix.
     pub fn bounce(
         &mut self,
@@ -330,16 +369,13 @@ impl Session {
             ));
         }
         let piece = Piece {
-            lead: Default::default(),
             name: path
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
             path: Some(path.into()),
-            range,
-            tracks: Vec::new(),
-            clips: BTreeSet::new(),
+            ..Piece::mix(range)
         };
         self.enqueue(Request {
             pieces: vec![piece],
@@ -395,11 +431,7 @@ impl Session {
             ));
         }
         let regions = matches!(source, BounceSource::Regions(_));
-        let grouping = if regions {
-            FilesPerBounce::Region
-        } else {
-            FilesPerBounce::Track
-        };
+        let grouping = source.grouping();
         let range = self.bounce_range(options.range)?;
         let (mut pieces, skipped_muted) = source.pieces(self.project(), grouping, false)?;
         let mut used = BTreeSet::new();
@@ -513,6 +545,13 @@ pub fn has_regions(project: &Project, id: TrackId) -> bool {
 }
 
 impl BounceSource {
+    fn grouping(&self) -> FilesPerBounce {
+        match self {
+            Self::Regions(_) => FilesPerBounce::Region,
+            Self::Tracks(_) => FilesPerBounce::Track,
+        }
+    }
+
     fn pieces(
         &self,
         project: &Project,
