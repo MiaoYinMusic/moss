@@ -244,18 +244,17 @@ impl<'a> Report<'a> {
 
     /// List files separately because a missing layer need not silence a whole instrument.
     fn unavailable_audio(&mut self) -> BTreeMap<ClipId, String> {
-        let mut recordings = BTreeMap::new();
+        let mut silent = BTreeMap::new();
         let mut files = BTreeMap::new();
         for c in self.p.clips().filter(|c| self.touches(c)) {
             for audio in self.s.unavailable_audio(c, self.range.clone()) {
-                if !audio.sample {
-                    let why = match audio.state {
-                        FileState::Downloading(_) => "recording downloading",
-                        FileState::Loading(_) => "recording loading",
-                        FileState::Damaged => "recording damaged",
-                        _ => "recording missing here",
+                if audio.kind != "sample" {
+                    let here = match audio.state {
+                        FileState::Missing => " here",
+                        _ => "",
                     };
-                    recordings.insert(c.id, why.to_owned());
+                    let why = format!("{} {}{here}", audio.kind, audio.state_name());
+                    silent.insert(c.id, why);
                 }
                 let (_, regions) = files
                     .entry((c.track, audio.file))
@@ -284,26 +283,19 @@ impl<'a> Report<'a> {
             &columns,
             files,
             |r, _, (track, audio, regions)| {
-                let state = match audio.state {
-                    FileState::Downloading(_) => "downloading",
-                    FileState::Loading(_) => "loading",
-                    FileState::Damaged => "damaged",
-                    _ => "missing",
-                };
-                let kind = if audio.sample { "sample" } else { "recording" };
                 let ids: Vec<_> = regions.iter().map(|&(_, id)| r.region(id)).collect();
                 json!([
                     r.track(track),
                     super::recording_id(audio.file),
                     audio.name,
-                    kind,
-                    state,
+                    audio.kind,
+                    audio.state_name(),
                     audio.percent(),
                     ids
                 ])
             },
         );
-        recordings
+        silent
     }
 
     /// Tracks with regions that nobody hears, and why. Returns those regions.

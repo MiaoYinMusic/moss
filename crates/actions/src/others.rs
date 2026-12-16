@@ -12,13 +12,17 @@ use crate::names::Thing;
 const EDITS: usize = 5;
 const THINGS: usize = 8;
 
-/// Add the same connection notice to errors as to successful edits and surveys.
+/// Tells whether Moss is offline and how many edits the others do not have, as the Share
+/// window does. Also for errors.
 pub fn with_sharing(s: &Session, mut answer: Value) -> Value {
     let sharing = s.sharing();
     if offline(sharing) {
-        // The Share window catches up at the next tick. Include this edit now.
         answer["offline"] = json!(true);
-        answer["unsent"] = json!(sharing.unsent.max(s.editor().unsent().count()));
+        // The window counts this edit at the next tick.
+        answer["unsent"] = json!(s.editor().unsent().count());
+    } else if sharing.unsent > 0 {
+        // A slow line, or a server that takes no more.
+        answer["unsent"] = json!(sharing.unsent);
     }
     answer
 }

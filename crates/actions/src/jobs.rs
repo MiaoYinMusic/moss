@@ -668,7 +668,7 @@ impl Jobs {
                 .collect();
             format!("{}{more} — ", ids.join(", "))
         };
-        let missing = match &work {
+        let mut missing = match &work {
             Work::Place(src, options, false) => {
                 s.unavailable_for_render(Some(src), BounceRange::Song, Some(options))
             }
@@ -678,12 +678,23 @@ impl Jobs {
                 BounceRange::Song,
                 None,
             ),
-            _ => Ok(None),
+            _ => Ok(Vec::new()),
         }
         .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
-        if let Some(audio) = missing {
+        if let Work::Export(None, BounceRange::Ticks(from, to), _) = work {
+            let is_silent = |track| crate::look::check::silent_path(s.project(), track, (from, to));
+            missing.retain(|(track, _)| is_silent(*track).is_none());
+        }
+        // First what no waiting brings.
+        missing.sort_by_key(|(_, audio)| audio.percent().is_some());
+        if let Some((_, audio)) = missing.first() {
+            let files: BTreeSet<_> = missing.iter().map(|(_, audio)| audio.file).collect();
+            let more = match files.len() {
+                1 => String::new(),
+                all => format!(" {all} files are not here, see read check."),
+            };
             return Err(Problem::new(format!(
-                r#"{prefix}{} To render anyway, set "without_missing":true."#,
+                r#"{prefix}{}{more} To render anyway, set "without_missing":true."#,
                 audio.message()
             )));
         }

@@ -108,9 +108,10 @@ fn send_reply(writer: &mut impl Write, answer: &Reply) -> io::Result<()> {
         match answer {
             Reply::Answer(key, Ok(body) | Err(body)) => {
                 let mut error = serde_json::json!({"error":"The answer is too large. Read one track or region at a time."});
-                if body["offline"] == true {
-                    error["offline"] = true.into();
-                    error["unsent"] = body["unsent"].clone();
+                for field in ["offline", "unsent"] {
+                    if let Some(value) = body.get(field) {
+                        error[field] = value.clone();
+                    }
                 }
                 if let Some(others) = body.get("others") {
                     error["others"] = others.clone();

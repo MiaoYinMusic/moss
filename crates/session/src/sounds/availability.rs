@@ -1,11 +1,13 @@
-//! Files needed by a particular part of a region, before a render or while listening.
+//! Files that a region needs and that are not here: before a render, and for whoever
+//! asks why something is silent.
+
 use std::collections::BTreeMap;
 use std::ops::Range;
 
 use moss_model::{Clip, Editor, FileHash, Project, Ticks, TrackKind, ZoneId};
 
 use super::{FileState, Sounds};
-use crate::plan::{Material, RegionSound};
+use crate::plan::{Material, awaited};
 use crate::sharing::Sharing;
 use crate::{Instrument, Session};
 
@@ -13,11 +15,46 @@ use crate::{Instrument, Session};
 pub struct UnavailableAudio {
     pub file: FileHash,
     pub name: String,
-    pub sample: bool,
+    /// “recording”, “sample”, or “plug-in sound” for what the owner of a plug-in has
+    /// rendered.
+    pub kind: &'static str,
     pub state: FileState,
 }
 
 impl UnavailableAudio {
+    /// With the name that the musician knows. `zone` is that of a sample.
+    pub fn new(
+        editor: &Editor,
+        clip: &Clip,
+        file: FileHash,
+        zone: Option<ZoneId>,
+        state: FileState,
+    ) -> Self {
+        let p = editor.project();
+        let take = p.takes_of(clip).and_then(|folder| {
+            let mut takes = folder.takes.iter();
+            takes.find(|t| p.recording(t.source).is_some_and(|r| r.file == file))
+        });
+        let name = zone
+            .and_then(|id| editor.zone_name(id))
+            .or_else(|| editor.recording_file_name(take.map_or(clip.source, |t| t.source)))
+            .or_else(|| take.map(|t| t.name.as_str()))
+            .or_else(|| (!clip.name.trim().is_empty()).then_some(clip.name.as_str()))
+            .or_else(|| p.track(clip.track).map(|t| t.name.as_str()))
+            .unwrap_or("Untitled");
+        let kind = match (zone, clip.kind) {
+            (Some(_), _) => "sample",
+            (None, TrackKind::Instrument) => "plug-in sound",
+            (None, _) => "recording",
+        };
+        Self {
+            file,
+            name: name.to_owned(),
+            kind,
+            state,
+        }
+    }
+
     pub fn percent(&self) -> Option<u8> {
         match self.state {
             FileState::Downloading(f) | FileState::Loading(f) => Some((100. * f).round() as u8),
@@ -25,24 +62,33 @@ impl UnavailableAudio {
         }
     }
 
-    pub fn message(&self) -> String {
-        let kind = if self.sample { "Sample" } else { "Recording" };
-        let what = format!("{kind} “{}”", self.name);
+    pub fn state_name(&self) -> &'static str {
         match self.state {
-            FileState::Downloading(_) | FileState::Loading(_) => {
-                let verb = if matches!(self.state, FileState::Downloading(_)) {
-                    "downloading"
-                } else {
-                    "loading"
-                };
-                format!(
-                    "{what} is {verb} ({}%). Wait for it and try again.",
-                    self.percent().unwrap_or_default()
-                )
-            }
-            FileState::Damaged => format!("{what} is damaged. Restore it from a good copy."),
+            FileState::Downloading(_) => "downloading",
+            FileState::Loading(_) => "loading",
+            FileState::Damaged => "damaged",
+            FileState::Missing => "missing",
+            FileState::Ready => "ready",
+        }
+    }
+
+    /// What is wrong, and what to do about it.
+    pub fn message(&self) -> String {
+        let (first, rest) = self.kind.split_at(1);
+        let what = format!("{}{rest} “{}”", first.to_uppercase(), self.name);
+        let state = self.state_name();
+        match self.state {
+            // Nobody knows whether those who are online have it.
+            FileState::Downloading(0.) => format!(
+                "{what} is {state} (0%). Wait and try again. If it stays at 0%, ask somebody who has the file to come online."
+            ),
+            FileState::Downloading(_) | FileState::Loading(_) => format!(
+                "{what} is {state} ({}%). Wait and try again.",
+                self.percent().unwrap_or_default()
+            ),
+            FileState::Damaged => format!("{what} is {state}. Restore it from a good copy."),
             FileState::Missing => format!(
-                "{what} is missing. Nobody online can send it now. Ask someone with the file to reconnect."
+                "{what} is {state} here, and nobody online can send it now. Ask somebody who has the file to come online together with this Mac, or put the file back."
             ),
             FileState::Ready => {
                 format!("{what} could not be played. Check the region and try again.")
@@ -52,19 +98,15 @@ impl UnavailableAudio {
 }
 
 impl Session {
-    /// Unavailable recordings and triggered samples in song time.
+    /// What is silent in a part of the song because its file is not here.
     pub fn unavailable_audio(&self, clip: &Clip, range: Range<Ticks>) -> Vec<UnavailableAudio> {
         if self.planner.behind(clip).is_some_and(|b| b.is_printed) {
             return Vec::new();
         }
-        let p = self.project();
-        let loading = clip.kind == TrackKind::Instrument
-            && self.region_sound(clip.id) == Some(RegionSound::Loading);
-        unavailable(p, &self.sounds, clip, range, loading)
+        unavailable(self.project(), &self.sounds, clip, range)
             .into_iter()
             .map(|(file, zone)| {
-                self.sounds
-                    .describe(&self.sharing, self.editor(), clip, file, zone)
+                (self.sounds).describe(&self.sharing, self.editor(), clip, file, zone)
             })
             .collect()
     }
@@ -86,39 +128,17 @@ impl Sounds {
         file: FileHash,
         zone: Option<ZoneId>,
     ) -> UnavailableAudio {
-        let p = editor.project();
-        let take = p.takes_of(clip).and_then(|folder| {
-            folder
-                .takes
-                .iter()
-                .find(|t| p.recording(t.source).is_some_and(|r| r.file == file))
-        });
-        let source = take.map_or(clip.source, |t| t.source);
-        let name = zone
-            .and_then(|id| editor.zone_name(id))
-            .or_else(|| editor.recording_file_name(source))
-            .or_else(|| take.map(|t| t.name.as_str()))
-            .or_else(|| (!clip.name.trim().is_empty()).then_some(clip.name.as_str()))
-            .or_else(|| editor.project().track(clip.track).map(|t| t.name.as_str()))
-            .unwrap_or("Untitled");
-        let state = self.with_progress(sharing, file);
-        UnavailableAudio {
-            file,
-            name: name.to_owned(),
-            sample: zone.is_some(),
-            state,
-        }
+        UnavailableAudio::new(editor, clip, file, zone, self.with_progress(sharing, file))
     }
 }
 
-/// A print already includes its samples. For a live Sampler count only layers
-/// triggered by the performance after MIDI effects.
+/// For a region without a print, which already has its samples in it. Of a Sampler
+/// that plays here, only the zones that its notes strike count, after MIDI effects.
 pub(super) fn unavailable(
     p: &Project,
     sounds: &impl Material,
     clip: &Clip,
     range: Range<Ticks>,
-    loading: bool,
 ) -> BTreeMap<FileHash, Option<ZoneId>> {
     let mut files = BTreeMap::new();
     if clip.start >= range.end || clip.repeats_until <= range.start {
@@ -126,35 +146,24 @@ pub(super) fn unavailable(
     }
     let absent = |file| match sounds.file_state(file) {
         FileState::Ready => false,
-        // A local file evicted from memory can be loaded by the bounce.
+        // Not in memory, and a render reads it from the disk.
         FileState::Missing => !sounds.is_here(file),
         _ => true,
     };
     if clip.kind == TrackKind::Audio {
         if clip.chosen.is_none() {
-            if let Some(r) = p.recording(clip.source).filter(|r| absent(r.file)) {
-                files.insert(r.file, None);
-            }
+            let recording = p.recording(clip.source).map(|r| r.file);
+            files.extend(recording.filter(|&f| absent(f)).map(|f| (f, None)));
         } else {
-            for span in p.region_spans(clip) {
-                if span.start < range.end && span.end > range.start && absent(span.file) {
-                    files.insert(span.file, None);
-                }
-            }
+            let spans = p.region_spans(clip).into_iter();
+            let spans = spans.filter(|s| s.start < range.end && s.end > range.start);
+            files.extend(spans.filter(|s| absent(s.file)).map(|s| (s.file, None)));
         }
         return files;
     }
-    if loading {
-        let mut passes = p.render_passes(clip).into_iter().peekable();
-        while let Some(pass) = passes.next() {
-            if pass >= range.end || passes.peek().is_some_and(|&next| next <= range.start) {
-                continue;
-            }
-            if let Some((version, _)) = p.version_at(clip, pass) {
-                files.extend(version.files().filter(|&f| absent(f)).map(|f| (f, None)));
-            }
-        }
-    }
+    let awaited = awaited(p, sounds, clip, &range).into_iter();
+    let awaited = awaited.flat_map(|version| version.files());
+    files.extend(awaited.filter(|&f| absent(f)).map(|f| (f, None)));
     let Some(slot) = p.instrument(clip.track) else {
         return files;
     };
@@ -188,22 +197,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn progress_is_a_percentage_only_while_waiting() {
-        let mut audio = UnavailableAudio {
-            name: "Voice".into(),
-            file: FileHash([0; 32]),
-            sample: false,
-            state: FileState::Downloading(0.375),
+    fn only_what_is_on_its_way_is_worth_waiting_for() {
+        let says = |state| {
+            let audio = UnavailableAudio {
+                name: "Voice".into(),
+                file: FileHash([0; 32]),
+                kind: "plug-in sound",
+                state,
+            };
+            (audio.percent(), audio.message())
         };
-        assert_eq!(audio.percent(), Some(38));
-        assert!(
-            audio
-                .message()
-                .contains("“Voice” is downloading (38%). Wait")
-        );
-        audio.state = FileState::Missing;
-        assert_eq!(audio.percent(), None);
-        assert!(audio.message().contains("“Voice” is missing"));
-        assert!(!audio.message().contains("Wait"));
+        let (percent, text) = says(FileState::Downloading(0.375));
+        assert_eq!(percent, Some(38));
+        assert!(text.contains("Plug-in sound “Voice” is downloading (38%). Wait"));
+        assert!(!text.contains("ask somebody"));
+        // Perhaps nobody who is online has it.
+        let (percent, text) = says(FileState::Downloading(0.));
+        assert_eq!(percent, Some(0));
+        assert!(text.contains("Wait") && text.contains("ask somebody"));
+        let (percent, text) = says(FileState::Missing);
+        assert_eq!(percent, None);
+        assert!(text.contains("“Voice” is missing") && !text.contains("Wait"));
     }
 }

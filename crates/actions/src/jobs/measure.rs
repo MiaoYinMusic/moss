@@ -2,7 +2,7 @@
 use super::{Act, BounceRange, Position, Problem, Stage, Thing, TrackRef, Work, range};
 use crate::words::{Length, position};
 use moss_model::{AudioSpan, Bars, FileHash, TempoMap, TrackId, TrackKind};
-use moss_session::{Analysis, FileState, SAMPLE_RATE};
+use moss_session::{Analysis, FileState, SAMPLE_RATE, UnavailableAudio};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -222,17 +222,11 @@ impl Plan {
                 Ok(found) => found,
                 Err(FileState::Ready | FileState::Loading(_)) => return Ok(false),
                 Err(state) => {
-                    let name = editor
-                        .recording_file_name(span.source)
-                        .or_else(|| editor.project().clip(span.clip).map(|c| c.name.as_str()))
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or(&self.names[0]);
-                    let audio = moss_session::UnavailableAudio {
-                        file: span.file,
-                        name: name.into(),
-                        sample: false,
-                        state,
-                    };
+                    let clip = editor
+                        .project()
+                        .clip(span.clip)
+                        .ok_or_else(|| Problem::new("The region has changed. Measure it again."))?;
+                    let audio = UnavailableAudio::new(editor, clip, span.file, None, state);
                     return Err(Problem::new(audio.message()));
                 }
             };

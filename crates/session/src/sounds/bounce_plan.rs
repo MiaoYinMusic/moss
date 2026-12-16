@@ -1,6 +1,7 @@
 //! The plug-in lineup and project belong to the request. Only file loading
 //! follows the live session while a row of exports waits.
 
+use super::availability::unavailable;
 use super::export::{Piece, RenderOptions};
 use super::offline::Part;
 use super::{FileState, SlotStatus, Sounds};
@@ -314,30 +315,59 @@ impl Snapshot {
         inputs
     }
 
+    /// What the file of a piece will lack, with the track that lacks it.
     pub(super) fn unavailable_in(
         &self,
         session: &crate::Session,
         piece: &Piece,
         options: RenderOptions,
-    ) -> Option<crate::UnavailableAudio> {
+    ) -> Vec<(TrackId, crate::UnavailableAudio)> {
         let (from, to) = piece.range;
+        let mut found = Vec::new();
         for input in self.inputs(&session.sounds, piece, options) {
-            for clip in self.project.clips().filter(|c| {
-                !c.muted
-                    && c.start < to
-                    && c.repeats_until > from
-                    && input.includes_clip(c.id)
-                    && input.hears(&self.mix, c.track)
-            }) {
-                for issue in session.unavailable_audio(clip, from..to) {
-                    // A local read can finish while the job waits for its files.
-                    if !matches!(issue.state, FileState::Loading(_)) || !input.is_here(issue.file) {
-                        return Some(issue);
+            // Not what lies under another region.
+            let mut played = BTreeMap::new();
+            let files_of = |track| -> BTreeSet<_> {
+                let spans = input.audio_spans(&self.project, track).into_iter();
+                let spans = spans.filter(|s| s.start < to && s.end > from);
+                spans.map(|s| s.file).collect()
+            };
+            // A chosen track is rendered even if it is muted, but not what feeds a bus.
+            let hears = |track| {
+                input.hears(&self.mix, track)
+                    && (piece.tracks.contains(&track) || !input.is_muted(track))
+            };
+            for clip in self
+                .project
+                .clips()
+                .filter(|c| !c.muted && input.includes_clip(c.id) && hears(c.track))
+            {
+                if session.planner.behind(clip).is_some_and(|b| b.is_printed) {
+                    continue;
+                }
+                for (file, zone) in unavailable(&self.project, &input, clip, from..to) {
+                    let mut plays = |track| {
+                        let files = played.entry(track).or_insert_with(|| files_of(track));
+                        files.contains(&file)
+                    };
+                    if clip.kind == TrackKind::Audio && !plays(clip.track) {
+                        continue;
+                    }
+                    let audio = (session.sounds).describe(
+                        &session.sharing,
+                        session.editor(),
+                        clip,
+                        file,
+                        zone,
+                    );
+                    // The job waits for what is being read from the disk.
+                    if !matches!(audio.state, FileState::Loading(_)) || !input.is_here(file) {
+                        found.push((clip.track, audio));
                     }
                 }
             }
         }
-        None
+        found
     }
 
     pub fn needs(&self, sounds: &Sounds, piece: &Piece, options: RenderOptions) -> Vec<Need> {
@@ -666,12 +696,15 @@ pub(super) struct Measured<'a> {
 
 impl Input<'_> {
     fn hears(&self, mix: &Mix, track: TrackId) -> bool {
-        let project = &self.snapshot.project;
         self.includes_track(track)
-            && (!self.keep_mutes
-                || project.track(track).is_some_and(|t| !t.muted)
-                || project.heard_curve(Automated::Mute(track)).is_some())
+            && (!self.keep_mutes || !self.is_muted(track))
             && !mix.solo.can_skip(track)
+    }
+
+    fn is_muted(&self, track: TrackId) -> bool {
+        let project = &self.snapshot.project;
+        project.track(track).is_none_or(|t| t.muted)
+            && project.heard_curve(Automated::Mute(track)).is_none()
     }
 }
 
@@ -725,23 +758,19 @@ fn remarks<'a>(
             let files = if is_printed {
                 BTreeMap::new()
             } else {
-                super::availability::unavailable(
-                    project,
-                    sounds,
-                    clip,
-                    start..end,
-                    state == RegionSound::Loading,
-                )
+                unavailable(project, sounds, clip, start..end)
             };
             if state == RegionSound::NoSound || !files.is_empty() {
                 if let Some(measured) = measured.as_mut() {
                     if files.is_empty() {
-                        let instrument = project.instrument(clip.sound_from);
-                        let why = match instrument.map(|slot| silent.get(&slot.id)) {
-                            Some(Some(why)) => why.clone(),
-                            Some(None) => format!(
-                                "No render for “{name}” yet. Ask the instrument owner to come online."
-                            ),
+                        let why = match project.instrument(clip.sound_from) {
+                            // One that runs here renders what lies on other tracks.
+                            Some(slot) => silent.get(&slot.id).cloned().unwrap_or_else(|| {
+                                format!("“{name}” is not heard yet. Its sound is on its way, ask again in a few seconds.")
+                            }),
+                            None if clip.kind == TrackKind::Audio => {
+                                format!("“{name}” has no recording.")
+                            }
                             None => NO_INSTRUMENT.to_owned(),
                         };
                         measured.notes.push((clip.track, why));

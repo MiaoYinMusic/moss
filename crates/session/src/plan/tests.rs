@@ -248,6 +248,9 @@ fn the_old_file_plays_until_the_new_one_is_here() {
         let mut needs = planner.needs(0);
         needs.sort_by_key(|need| need.file);
         let sound = region_sound(editor.project(), material, &clip, None);
+        let waits = |from, to| awaited(editor.project(), material, &clip, &(from..to)).len();
+        assert_eq!(waits(0, 2 * BAR) == 1, sound == RegionSound::Loading);
+        assert_eq!(waits(0, BAR), 0, "before the region");
         let needs = needs.into_iter().map(|need| need.file);
         (file.collect::<Vec<_>>(), needs.collect::<Vec<_>>(), sound)
     };
@@ -271,6 +274,51 @@ fn the_old_file_plays_until_the_new_one_is_here() {
     let found = heard(&material, &[files[2]]);
     let new = vec![files[2]];
     assert_eq!(found, (new.clone(), new, RegionSound::UpToDate));
+}
+
+/// The last pass of a loop stops in the middle of a note, and has its own file.
+#[test]
+fn only_the_files_of_the_passes_in_a_range_are_awaited() {
+    let mut editor = editor();
+    let (track, clip) = notes(&mut editor);
+    let until = Loop::Until(5 * BAR + BAR / 2);
+    editor.loop_clips(&[clip.id], until).unwrap();
+    add_note(&mut editor, &clip, 64);
+    let clip = editor.project().clip(clip.id).unwrap().clone();
+    assert_eq!(editor.project().render_passes(&clip), [BAR, 5 * BAR]);
+    publish(&mut editor, track, &clip);
+    let job = editor.project().render_jobs_at(&clip, 5 * BAR).next();
+    let job = job.unwrap();
+    let part = NewVersion {
+        is_cut: true,
+        source: job.source,
+        slots: job.slots,
+        recipe: job.recipe,
+        file: file(2),
+        gain: 1.0,
+        bpm: editor.project().bpm(),
+        beat_zero: 0,
+        frames: FRAMES_PER_BAR,
+        length: job.length,
+    };
+    editor.publish_version(part).unwrap();
+    let waits = |material: &Fake, from, to| -> Vec<_> {
+        let versions = awaited(editor.project(), material, &clip, &(from..to));
+        versions.iter().map(|version| version.file).collect()
+    };
+    let nothing = Fake::default();
+    assert_eq!(waits(&nothing, 0, 8 * BAR), [file(1), file(2)]);
+    assert_eq!(
+        waits(&nothing, 4 * BAR, 5 * BAR),
+        [file(1)],
+        "the second pass"
+    );
+    assert_eq!(waits(&nothing, 5 * BAR, 8 * BAR), [file(2)]);
+    let part = Fake::default().with_file(file(2), FRAMES_PER_BAR);
+    assert_eq!(waits(&part, 0, 8 * BAR), [file(1)]);
+    // The whole one stands in for its part.
+    let whole = Fake::default().with_file(file(1), 100 + 3 * FRAMES_PER_BAR);
+    assert!(waits(&whole, 0, 8 * BAR).is_empty());
 }
 
 #[test]

@@ -347,7 +347,11 @@ impl Files {
                         .push((*hash, analyse(&sound, None, self.requests.contains(hash))));
                     Content::Ready(sound)
                 }
-                Ok(None) => Content::Missing,
+                Ok(None) => {
+                    // Somebody has deleted it since the folder was read.
+                    self.here.remove(hash);
+                    Content::Missing
+                }
                 Err(error) => {
                     let name = name_of(core.editor.project(), *hash);
                     core.notice(format!("“{name}” is silent. {error}"));

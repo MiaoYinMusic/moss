@@ -228,9 +228,16 @@ fn replies_follow_the_connection_even_on_retry() {
     let mut add = request(json!([{"do":"add_track","kind":"audio","name":"Voice"}]));
     add.id = Some("voice".into());
     online(perform(&mut desk, &mut ben, &add).unwrap());
+    // The window shows an edit on its way, too.
     ben.tick();
-    online(desk.look(&ben, &p));
+    assert_eq!(ben.sharing().unsent, 1);
+    let answer = desk.look(&ben, &p);
+    assert_eq!(
+        (&answer["unsent"], answer.get("offline")),
+        (&json!(1), None)
+    );
     agree(&mut anna, &mut ben);
+    online(desk.look(&ben, &p));
     anna.close();
     ben.until("connection lost", |s| {
         matches!(s.sharing().status, SharingStatus::Offline(_))
@@ -1691,6 +1698,97 @@ fn renders_check_every_file_before_writing_and_allow_an_explicit_omission() {
         }
     }
     assert!(rig.project().clip(id).is_some());
+}
+
+/// A region without its recording does not stop a file in which nobody would hear it.
+#[test]
+fn an_export_needs_only_what_is_heard_in_it() {
+    let mut rig = Rig::new("Anna");
+    let mut desk = Desk::new("Claude");
+    import_clicks(&mut rig);
+    missing_recording(&mut rig);
+    desk.look(&rig, &Pointing::default());
+    let mut act = |actions: Value| perform(&mut desk, &mut rig, &request(actions));
+    let export = || json!([{"do":"export"}]);
+    let is_missing = |answer: Result<Value, Problem>| {
+        let error = answer.unwrap_err();
+        assert!(error.text.contains("“Lost” is missing"), "{error}");
+    };
+    is_missing(act(export()));
+
+    act(json!([{"do":"add_track","kind":"bus","name":"Room"}])).unwrap();
+    for (silent, heard) in [
+        (
+            json!({"do":"set_strip","track":"Missing","output":"No Output"}),
+            json!({"do":"set_strip","track":"Missing","output":"Room"}),
+        ),
+        (
+            json!({"do":"set_strip","track":"Room","mute":true}),
+            json!({"do":"set_strip","track":"Room","mute":false}),
+        ),
+        (
+            json!({"do":"set_strip","track":"Missing","volume_db":-96}),
+            json!({"do":"set_strip","track":"Missing","volume_db":0}),
+        ),
+    ] {
+        act(json!([silent])).unwrap();
+        act(export()).unwrap();
+        is_missing(act(json!([{"do":"export","tracks":["Missing"]}])));
+        act(json!([heard])).unwrap();
+        is_missing(act(export()));
+    }
+    // The stem of a bus has no more in it than the mix.
+    let stem = || json!([{"do":"export","tracks":["Room"]}]);
+    is_missing(act(stem()));
+    act(json!([
+        {"do":"set_strip","track":"Clicks","output":"Room"},
+        {"do":"set_strip","track":"Missing","mute":true},
+    ]))
+    .unwrap();
+    act(stem()).unwrap();
+    is_missing(act(json!([{"do":"export","tracks":["Missing"]}])));
+    act(json!([{"do":"set_strip","track":"Missing","mute":false}])).unwrap();
+
+    // What is keyed by a track needs its sound only where it plays.
+    act(json!([
+        {"do":"move_regions","regions":["r2"],"to":"9"},
+        {"do":"add_effect","track":"Clicks","effect":"Compressor","as":"comp"},
+        {"do":"set_effect","slot":"comp","side_chain":"Missing"},
+    ]))
+    .unwrap();
+    act(json!([{"do":"export","regions":["r1"]}])).unwrap();
+    act(json!([{"do":"move_regions","regions":["r2"],"to":"1"}])).unwrap();
+    is_missing(act(json!([{"do":"export","regions":["r1"]}])));
+    act(json!([{"do":"set_effect","slot":"s1","side_chain":null}])).unwrap();
+
+    // Under another region it is only heard alone.
+    act(json!([{"do":"copy_regions","regions":["r1"],"to":"1","track":"Missing"}])).unwrap();
+    act(export()).unwrap();
+    is_missing(act(json!([{"do":"export","regions":["r2"]}])));
+}
+
+#[test]
+fn a_recording_deleted_while_moss_runs_is_told() {
+    let mut rig = Rig::new("Anna");
+    let id = import_clicks(&mut rig);
+    let source = rig.project().clip(id).unwrap().source;
+    let file = rig.project().recording(source).unwrap().file;
+    rig.close();
+    rig.open();
+    let media = rig.editor().folder().unwrap().files();
+    for entry in std::fs::read_dir(media).unwrap() {
+        std::fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    rig.tick();
+    rig.until("Moss has looked for it", |s| {
+        s.file_state(file) == moss_session::FileState::Missing
+    });
+    let mut desk = Desk::new("Claude");
+    let check = json!({"kind":"check"});
+    let check = desk.read(&mut rig, &Pointing::default(), check).unwrap();
+    assert_eq!(check["not_heard"]["rows"][0][1], "recording missing here");
+    let error = perform(&mut desk, &mut rig, &request(json!([{"do":"export"}]))).unwrap_err();
+    assert!(error.text.contains("is missing here"), "{error}");
 }
 
 #[test]
