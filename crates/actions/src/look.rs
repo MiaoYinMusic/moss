@@ -1639,7 +1639,10 @@ fn mixer(s: &Session, names: &mut Names, t: &Track, skip: usize) -> Value {
     value
 }
 
-fn ceiling(device: &moss_model::Device, result: &mut Value) {
+fn knob_notes(device: &moss_model::Device, result: &mut Value) {
+    if device.midi_effect() == Some(moss_model::MidiEffect::Chord) {
+        result["voice_off"] = json!("25 st turns a voice off.");
+    }
     if device
         .built_in()
         .is_some_and(|b| b.effect == moss_effects::Effect::Limiter.number())
@@ -1666,7 +1669,7 @@ fn defaults(device: &moss_model::Device, skip: usize) -> Value {
         }),
     );
     result["columns"] = json!(["name", "range or choices", "default", "unit if numeric"]);
-    ceiling(device, &mut result);
+    knob_notes(device, &mut result);
     result
 }
 
@@ -1687,7 +1690,7 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
             }),
         );
         result["presets"] = json!(presets(&slot.device));
-        ceiling(&slot.device, &mut result);
+        knob_notes(&slot.device, &mut result);
         if slot.device.midi_effect() == Some(moss_model::MidiEffect::Chord) {
             result["chords"] = (0..=127)
                 .filter_map(|key| {
@@ -1810,28 +1813,30 @@ fn automation(s: &Session, names: &mut Names, t: &Track, skip: usize) -> Value {
             let (value, exact) = match of {
                 Automated::Pan(_) => {
                     let v = crate::words::tidy(percent(stored));
-                    (v, v / 100. == stored)
+                    (json!(v), v / 100. == stored)
                 }
                 Automated::Knob(id, k) => {
                     if let Some(slot) = p.slot(id)
                         && let Some(knob) = moss_session::built_in_parameter(slot, k)
                     {
                         let v = crate::words::tidy(knob_value(knob, stored));
-                        // MIDI effect edits require whole numbers, but an
-                        // interpolated guard can lie between them.
-                        if slot.device.midi_effect().is_some() && v.fract() != 0. {
-                            (knob.from_unit(stored), false)
+                        if knob.has_numeric_choices() {
+                            (json!(knob.text(v)), knob.to_unit(v) == stored)
+                        } else if slot.device.midi_effect().is_some() && v.fract() != 0. {
+                            // MIDI effect edits require whole numbers, but an
+                            // interpolated guard can lie between them.
+                            (json!(knob.from_unit(stored)), false)
                         } else {
-                            (v, knob.to_unit(v) == stored)
+                            (json!(v), knob.to_unit(v) == stored)
                         }
                     } else {
-                        (stored, false)
+                        (json!(stored), false)
                     }
                 }
                 Automated::Parameter(..) if t.kind == TrackKind::Instrument => {
-                    (amount(stored as f32), true)
+                    (json!(amount(stored as f32)), true)
                 }
-                _ => (stored, true),
+                _ => (json!(stored), true),
             };
             let mut item = json!({
                "target":target, "at":position(point.tick,p.bars()),

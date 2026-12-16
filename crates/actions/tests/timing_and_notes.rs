@@ -645,6 +645,12 @@ fn note_errors_show_the_row_and_bad_field() {
     refused(
         &mut d,
         &mut r,
+        json!({"do":"add_region","track":"Keys","at":"3","length":"1 bar","notes":[["1","1/8",60,80]]}),
+        &["inside the region", "relative:true"],
+    );
+    refused(
+        &mut d,
+        &mut r,
         json!({"do":"add_notes","region":"r1","notes":[["1","1/8",60,80],["1.3","1/8",64,"loud"]]}),
         &["note 2", "1.3", "loud", "velocity"],
     );
@@ -874,6 +880,77 @@ fn shared_chords_still_end_the_previous_legato_note() {
 }
 
 #[test]
+fn general_midi_drum_names_write_their_percussion_keys() {
+    let (mut d, mut r) = keys();
+    let names = [
+        "Acoustic Bass Drum",
+        "Bass Drum 1",
+        "Side Stick",
+        "Acoustic Snare",
+        "Hand Clap",
+        "Electric Snare",
+        "Low Floor Tom",
+        "Closed Hi-Hat",
+        "High Floor Tom",
+        "Pedal Hi-Hat",
+        "Low Tom",
+        "Open Hi-Hat",
+        "Low-Mid Tom",
+        "Hi-Mid Tom",
+        "Crash Cymbal 1",
+        "High Tom",
+        "Ride Cymbal 1",
+        "Chinese Cymbal",
+        "Ride Bell",
+        "Tambourine",
+        "Splash Cymbal",
+        "Cowbell",
+        "Crash Cymbal 2",
+        "Vibraslap",
+        "Ride Cymbal 2",
+        "Hi Bongo",
+        "Low Bongo",
+        "Mute Hi Conga",
+        "Open Hi Conga",
+        "Low Conga",
+        "High Timbale",
+        "Low Timbale",
+        "High Agogo",
+        "Low Agogo",
+        "Cabasa",
+        "Maracas",
+        "Short Whistle",
+        "Long Whistle",
+        "Short Guiro",
+        "Long Guiro",
+        "Claves",
+        "Hi Wood Block",
+        "Low Wood Block",
+        "Mute Cuica",
+        "Open Cuica",
+        "Mute Triangle",
+        "Open Triangle",
+    ];
+    let drums = names
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| (name, json!(format!("{}x", ".".repeat(i)))))
+        .collect::<Value>();
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"add_region","track":"Keys","at":"2","length":"3 bars","drums":drums}
+        ]),
+    )
+    .unwrap();
+    let p = r.project();
+    let c = p.clips().find(|c| c.start == 4 * BEAT).unwrap();
+    let keys: Vec<_> = p.notes(c.source).iter().map(|n| n.key).collect();
+    assert_eq!(keys, (35..=81).collect::<Vec<_>>());
+}
+
+#[test]
 fn drum_steps_count_beats_including_rests_in_the_new_meter() {
     let (mut d, mut r) = keys();
     perform(&mut d,&mut r,json!([
@@ -956,6 +1033,28 @@ fn changing_speed_ignores_notes_only_the_other_alias_shows() {
     let e = d.read_region(&r, "r2", 0).unwrap()["events"].clone();
     assert_eq!(e[0][0], "3.2");
     assert_eq!(e[1][0], "3.4");
+}
+
+#[test]
+fn region_gain_is_stored_but_ignored_by_live_instruments() {
+    let (mut d, mut r) = keys();
+    let answer = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"add_track","kind":"instrument","name":"Empty"},
+            {"do":"add_region","track":"Empty","at":"1","length":"1 bar"},
+            {"do":"set_region","regions":"all","gain_db":-6},
+            {"do":"set_region","regions":"r1","name":"Soft"}
+        ]),
+    )
+    .unwrap();
+    let warning = &answer[2]["gain_not_heard"];
+    assert_eq!(warning["regions"], json!(["r1"]));
+    let why = warning["why"].as_str().unwrap();
+    assert!(why.contains("set_strip volume_db") && why.contains("change_notes velocity"));
+    assert!(r.project().clips().all(|c| c.gain_db == -6.));
+    assert!(answer[3].get("gain_not_heard").is_none());
 }
 
 #[test]

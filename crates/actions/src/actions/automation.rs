@@ -134,6 +134,16 @@ impl Target {
 }
 impl Lane {
     fn plain(&self, s: &Stage, value: f64) -> Value {
+        if let Some((_, knob)) = &self.knob
+            && knob.has_numeric_choices()
+        {
+            let plain = knob.from_unit(value);
+            return if knob.to_unit(plain) == value {
+                json!(knob.text(plain))
+            } else {
+                json!({"raw":value})
+            };
+        }
         match self.of {
             Automated::Pan(_) => json!(percent(value)),
             Automated::Mute(_) => json!(value >= 0.5),

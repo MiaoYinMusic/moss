@@ -119,6 +119,7 @@ struct Align {
 
 /// Give some regions the groove of others: how early or late, and for notes how loud, it
 /// is at every step of the bar.
+/// As in quantize, each beginning goes to the nearest step first, so choose a grid as fine as the notes.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ApplyGroove {

@@ -498,9 +498,9 @@ fn pitch_correction_takes_the_key_of_the_song() {
     send(&mut d, &mut r, actions).unwrap();
     assert_eq!(heard(&mut d, &mut r), "A#2");
     // A scale that is given counts more.
-    let given = json!({"do":"correct_pitch","region":"r1","scale":"A minor"});
+    let given = json!({"do":"correct_pitch","region":"r1","scale":"Am"});
     let answer = one(&mut d, &mut r, given);
-    assert_eq!(answer["scale"], "A minor");
+    assert_eq!(answer["scale"], "Am");
     assert!(answer.get("scale_from").is_none());
     assert_eq!(heard(&mut d, &mut r), "B2");
 }
@@ -508,6 +508,12 @@ fn pitch_correction_takes_the_key_of_the_song() {
 #[test]
 fn scale_steps_take_the_key_of_the_song() {
     let (mut d, mut r) = melody();
+    refused(
+        &mut d,
+        &mut r,
+        json!({"do":"transpose","regions":"r1","semitones":2}),
+        &["set_region", "transpose"],
+    );
     let heard = |d: &mut Desk, r: &mut Rig| {
         let pitches = read(d, r, json!({"kind":"pitches","region":"r1"}));
         pitches["items"][0]["pitch"].as_str().unwrap().to_owned()
@@ -534,4 +540,12 @@ fn scale_steps_take_the_key_of_the_song() {
     // One answer cannot speak for two keys.
     one(&mut d, &mut r, json!({"do":"set_key","at":"1.3","key":"E"}));
     refused(&mut d, &mut r, third, &["The key changes at 1.3"]);
+    for scale in ["Bb", "F#m"] {
+        let answer = one(
+            &mut d,
+            &mut r,
+            json!({"do":"transpose","regions":"r1","steps":1,"scale":scale}),
+        );
+        assert_eq!(answer["notes_moved"], 1);
+    }
 }

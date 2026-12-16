@@ -755,6 +755,7 @@ fn remarks<'a>(
 ) -> Result<Vec<String>, SessionError> {
     let (project, silent) = (&snapshot.project, &snapshot.silent);
     const NO_INSTRUMENT: &str = "No instrument. Add one to hear the notes.";
+    let mut no_instrument = Vec::new();
     let (mut missing, mut older, mut effects) = (Vec::new(), Vec::new(), Vec::new());
     for (sounds, planner) in inputs {
         let (start, end) = (sounds.piece.lead.start, sounds.piece.range.1);
@@ -801,10 +802,11 @@ fn remarks<'a>(
             let unheard = behind.into_iter().flat_map(|behind| &behind.missing);
             let unheard = unheard.filter_map(|slot| project.slot(*slot));
             effects.extend(unheard.map(|slot| (slot.track, slot)));
+            let track = project
+                .track(clip.track)
+                .map_or("Untitled", |t| t.name.as_str());
             let name = if clip.name.trim().is_empty() {
-                project
-                    .track(clip.track)
-                    .map_or("Untitled", |t| t.name.as_str())
+                track
             } else {
                 &clip.name
             };
@@ -840,6 +842,11 @@ fn remarks<'a>(
                         );
                         measured.notes.push((clip.track, audio.message()));
                     }
+                } else if files.is_empty()
+                    && clip.kind == TrackKind::Instrument
+                    && project.instrument(clip.sound_from).is_none()
+                {
+                    no_instrument.push(track);
                 } else {
                     missing.push(name);
                 }
@@ -880,8 +887,11 @@ fn remarks<'a>(
             .map(|(_, slot)| slot.device.name())
             .collect()
     };
+    let mut notes = Vec::new();
+    if !no_instrument.is_empty() {
+        notes.push(format!("{}: {NO_INSTRUMENT}", list(no_instrument)));
+    }
     if let Some(file) = file {
-        let mut notes = Vec::new();
         if !missing.is_empty() {
             notes.push(format!("“{file}” is missing audio for {}.", list(missing)));
         }
@@ -902,9 +912,8 @@ fn remarks<'a>(
         (effects, "Without these effects, which do not run here"),
     ];
     let remarks = remarks.into_iter().filter(|(names, _)| !names.is_empty());
-    Ok(remarks
-        .map(|(names, text)| format!("{text}: {}.", list(names)))
-        .collect())
+    notes.extend(remarks.map(|(names, text)| format!("{text}: {}.", list(names))));
+    Ok(notes)
 }
 
 /// Plug-ins that run elsewhere, and whose sound as it is now is not here.

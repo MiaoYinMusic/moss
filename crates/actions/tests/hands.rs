@@ -121,13 +121,17 @@ fn pack_clone_comp_and_unpack() {
             &mut d,
             &mut r,
             json!([
+                {"do":"edit_take","region":id,"comp":1,"delete":true},
+                {"do":"edit_take","region":id,"take":1,"delete":true},
                 {"do":"edit_take","region":id,"comp":3,"delete":true},
-                {"do":"edit_take","region":id,"take":2,"delete":true},
                 {"do":"unpack_takes","regions":id,"new_tracks":new_tracks}
             ]),
         )
         .unwrap();
-        assert_eq!(a[2]["regions"].as_array().unwrap().len(), 2);
+        assert!(a[0].get("changed_comps").is_none());
+        // The two copies keep the numbers the agent read before deleting comp 1.
+        assert_eq!(a[1]["changed_comps"], json!([2, 3]));
+        assert_eq!(a[3]["regions"].as_array().unwrap().len(), 2);
         assert_eq!(
             r.project().tracks_in_order().len(),
             if new_tracks { 2 } else { 1 }

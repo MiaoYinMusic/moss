@@ -84,7 +84,7 @@ struct Quantize {
 | `groups` | 无。给出每组的名称、颜色、成员和所有联动开关 |
 | `automation` | 不给 `track` 时按曲线分页，每项有通道条 `track`、控件（`control`、`send` 或插槽和旋钮、参数）、点数 `points`、首尾位置 `from` 和 `to`。给了 `track` 就逐点列出。速度另读 `tempo` |
 | `strip` | `track`，如 `"t1"`。通道条列出组、Flex 模式、MIDI 效果、乐器和音频效果、侧链来源、输出对及对应通道条。Drums 的 `pads` 把鼓名映射到音名 |
-| `knobs`、`parameters`、`presets` | `slot`，如 `"s1"`。`knobs` 和 `presets` 也可在插入前给自带效果器或乐器名，例如 `{"kind":"knobs","slot":"EQ"}`。每行依次是旋钮名、范围或选项、默认值、数值的单位。Limiter 另有 `ceiling` 说明真峰值余量。Chord 的 `knobs` 另列逐键和弦。AU 和 VST3 参数来自运行中的实例。`knobs` 也可以给 `track`（这条轨道的全部 MIDI 效果、乐器和音频效果）或 `slots`（编号列表），只列拧过的旋钮，见下文 |
+| `knobs`、`parameters`、`presets` | `slot`，如 `"s1"`。`knobs` 和 `presets` 也可在插入前给自带效果器或乐器名，例如 `{"kind":"knobs","slot":"EQ"}`。每行依次是旋钮名、范围或选项、默认值、数值的单位。Limiter 另有 `ceiling` 说明真峰值余量。Chord 的 `voice_off` 说明 `25 st` 关闭该声部，已插入的 Chord 另列逐键和弦。AU 和 VST3 参数来自运行中的实例。`knobs` 也可以给 `track`（这条轨道的全部 MIDI 效果、乐器和音频效果）或 `slots`（编号列表），只列拧过的旋钮，见下文 |
 | `zones` | Sampler 的 `slot`。列出源录音的编号 `recording`、文件名（无原文件名时用片段名或 `recording`）、根音、键域、力度范围、起止与循环时间、交叉渐变、增益、声像、音分、互斥组和倒放 |
 | `pitches` | 开了 Flex Pitch 的录音片段 `region`。分析没完会提示稍等。列出音名、偏差音分、位置、长度、电平和逐音调整，片段移调前的值。给 `take` 只看那一遍，不切换播放。合成省略 `take` 按听到的顺序列，位置和长度截在合成的切口。每行的 `take` 和该遍里的 `number` 可一起用来改音 |
 | `region`、`details`、`takes`、`flex` | `region`，如 `"r1"`。`details` 也能用和 `region` 一样的 `regions`，每页最多 100 个片段，按 `more` 和 `skip` 续读，省略的字段同样列在 `defaults` |
@@ -135,7 +135,7 @@ struct Quantize {
 
 `add_region` 按给定的 `length` 建立 MIDI 片段。音符可以长过片段，保留全长，播放到右边缘就截住。这时固定右边缘，片段至少要有 1 tick。结果的 `past_end` 按 `read region` 的顺序列出越过末尾的音符编号，从 1 开始。没有这样的音符就省略该字段，片段仍可随以后追加的音符变长。`add_notes` 向已有的片段追加。
 
-音符位置默认用歌曲位置。`relative:true` 把片段开头记作 `1`。按歌曲的小节线数小节，保留片段开头离小节线的时间差，再按目标小节的拍号数拍。用 `bars` 表示长度、复制间隔或鼓的 `step` 时，整小节按沿途实际的小节线数，余下的小数按到达的小节折算。`move_regions` 的 `"by":"-1 bar"` 往前数一小节，保留离小节线的距离。例如从第 1 小节起，拍号从第 2 小节改为 3/4，`1.5 bars` 就是第一小节加一拍半。鼓的 `step` 用拍时，每格按当时的拍号算。`repeat_bars` 从第一小节算起，重复后不能超过片段。音符都从第一小节起音，起音和片段起点在小节内的偏移都须放得进较短的小节，放不下时可把片段移到小节线上再重复。下例把第一小节重复到四小节，鼓默认每格十六分音符，`X` 是重音。
+音符位置默认用歌曲位置。`relative:true` 把片段开头记作 `1`。按歌曲的小节线数小节，保留片段开头离小节线的时间差，再按目标小节的拍号数拍。用 `bars` 表示长度、复制间隔或鼓的 `step` 时，整小节按沿途实际的小节线数，余下的小数按到达的小节折算。`move_regions` 的 `"by":"-1 bar"` 往前数一小节，保留离小节线的距离。例如从第 1 小节起，拍号从第 2 小节改为 3/4，`1.5 bars` 就是第一小节加一拍半。`drums` 可用鼓垫名或 General MIDI 鼓名。内置 Drums 只接受能发声的键，`Low Tom` 用它的鼓垫键 41，其他乐器用 General MIDI 的 45。鼓的 `step` 用拍时，每格按当时的拍号算。`repeat_bars` 从第一小节算起，重复后不能超过片段。音符都从第一小节起音，起音和片段起点在小节内的偏移都须放得进较短的小节，放不下时可把片段移到小节线上再重复。下例把第一小节重复到四小节，鼓默认每格十六分音符，`X` 是重音。
 
 ```json
 {"do":"add_notes","region":"r1","relative":true,"repeat_bars":4,
@@ -147,10 +147,11 @@ struct Quantize {
 
 `split_notes`、`join_notes`、`remove_overlaps`、`change_notes`、`delete_notes`、`transpose`、`legato`、`change_speed`、`quantize`、`swing`、`align`、`apply_groove`、`humanize` 的 `choose` 可以只匹配部分片段。没匹配的片段编号列在 `without_match`，全部匹配就省略这个字段。一个音都没选到才报错。点名了别人锁住的片段仍会失败。`choose` 的 `pitch` 可以是一个音高，也可以是最低和最高两个。用 `numbers` 只选这些编号，`except` 排除这些编号，都只给一个片段。改音符或控制器时，`linked_regions` 列出因共享内容而跟着改变的片段，也包括列在 `without_match` 或 `left_out` 里的替身。片段自动变长时，`grew` 按编号列出新的结束位置。一起选中的替身按共享的音符算一次，`split_notes` 用上每个替身里的切点。`legato` 和 `change_speed` 遇到共享音符的片段边缘不同、做法冲突时，先用 `make_independent` 分开。录音时不能改动已有片段里的音符，请先停止录音。
 
-`transpose` 给 `semitones` 按半音移 MIDI 音符。也能给 `steps` 和 `scale`，按音阶级数移 MIDI 或 Flex Pitch 音符。如 `{"do":"transpose","regions":"r5","steps":2,"scale":"C major"}` 把 E 移到 G，F 移到 A，F♯ 还是比 F 高半音，移到 A♯。音阶同 `correct_pitch`。保留颤音和偏离最近琴键的音分。`notes_moved` 是移动的音符数，`outside_scale` 列出原先在音阶外的音，`unisons` 列出原来不同、现在同时落在一个键上的两个音。各最多 50 行，其余的数目写在 `more_outside_scale` 和 `more_unisons`。鼓的每个键是另一件鼓，用 `all` 或只给范围时跳过，列在 `left_out`。点名片段或轨道才会移，移过的列在 `changed_drums`。`take` 只用于录音。
+`transpose` 给 `semitones` 按半音移 MIDI 音符。整段录音移调用 `set_region` 的 `transpose`。也能给 `steps` 和 `scale`，按音阶级数移 MIDI 或 Flex Pitch 音符。如 `{"do":"transpose","regions":"r5","steps":2,"scale":"C major"}` 把 E 移到 G，F 移到 A，F♯ 还是比 F 高半音，移到 A♯。音阶同 `correct_pitch`，两者也接受 `set_key` 的写法，如 `Am`、`Bb`、`F#m`。保留颤音和偏离最近琴键的音分。`notes_moved` 是移动的音符数，`outside_scale` 列出原先在音阶外的音，`unisons` 列出原来不同、现在同时落在一个键上的两个音。各最多 50 行，其余的数目写在 `more_outside_scale` 和 `more_unisons`。鼓的每个键是另一件鼓，用 `all` 或只给范围时跳过，列在 `left_out`。点名片段或轨道才会移，移过的列在 `changed_drums`。`take` 只用于录音。
 
 `write_controller` 和 `delete_controller` 接受控制器编号或读出的名称，如 `pressure`、`controller 74` 和 `pitch bend`。`write_controller` 的点要在 `to` 之前。若在 `to` 补写了原值，结果的 `restored` 给出这个值。弯音、压力、调制轮和踏板没有原值时回到 0，其他控制器没有原值就不补。踏板值达到 0.5 就算踩下。删除松开事件时，若之前已踩下，就在删除范围的起点松开。
 
+- `set_region` 的 `gain_db` 会存进 MIDI 片段。乐器实时演奏时听不到这项增益，答复的 `gain_not_heard.regions` 列出这些片段。可用 `set_strip` 的 `volume_db` 调整整轨音量，或用 `change_notes` 的 `velocity` 改音符力度。
 - `set_region` 的 `loop_until` 可以给位置、`"next"` 或 `"off"`。给位置时只在执行当时检查同轨的下一个起点。只有 `"next"` 会跟随以后的改动。给定位置超过下一个起点时，结果的 `loop_until` 按片段编号列出提前停下的位置。没有空间时，点名的报错，批量的列在 `left_out`。若要改变时长，先用一次 `set_region` 设置 `stretch_percent` 或 `follow_tempo`，再用一次设置循环。MIDI 片段一开循环就固定每遍的长度，关掉仍保留。改音符和控制器不改变每遍的长度，用 `trim_region` 改边缘。
 - `copy_regions` 给了 `to` 就从那里复制。省略时从原片段后面找，每隔 `every` 看一次，整组在各自目标轨道上都有空位才放下。可以反复发，也可用 `times` 连续复制（1–500，默认 1）。默认间隔是整组选区的跨度，循环到下一片段的只算一遍。每轮按原片段起点从早到晚排列。`at` 和返回的 `regions` 一一对应，`as` 指第一份。
 - `join_regions` 不能混合静音和发声的片段。`duplicate_part` 保留拆开的两半之间的联系。截取录音时，普通渐变只保留范围内原有的部分。复制交叉渐变时尽量框住整个渐变。只框住接缝和两边的一部分，框内的混合比例不变，两条录音都不会伸出复制范围，0.2.3 按留下的长度缩短渐变。只框一侧、不含接缝时，不会带上另一条录音。渐变只用于录音。只改一端的渐变不会改变另一端。
@@ -159,7 +160,7 @@ struct Quantize {
 - `comp` 选的遍必须覆盖指定的整段。`new:true` 先把当前听到的内容另存为新合成，再按 `parts` 改。省略 `parts` 就只另存。返回片段号和合成序号。循环的合成有空白或分成几段时，先关掉循环再用 `flatten_takes`。拼合后仍从接缝开始过渡 10 毫秒，0.2.3 按居中的交叉渐变播放。拼合与选遍或改合成撞在一起时，先到服务器的整步留下，后到的整步收回，作者在 `yours` 里收到 `taken_back`，接着在同一个合成上改的几步也一起收回。拼合拆开的一半与合并两半撞在一起时也一样。`moved_with` 也包括点名的轨道上跟着变的其他片段。
 - `split_regions` 或 `slice_at_hits` 切开循环片段后，只有最后一段继续循环。结果的 `repeats` 按原编号列出继续循环的片段编号。要把每一遍都切开，先关循环，用 `copy_regions` 做出各遍，再拆分。
 
-`write_automation` 用 `points`、`line` 或 `hold`，音量和发送用 dB，声像从 −100 到 100。自带效果器、MIDI 效果和乐器的旋钮都用各自的单位。用 `read knobs` 读名称、范围和单位，`add_effect`、`set_effect` 的 `knobs` 和曲线用同一个名字（例如 Drums 的 `Kick Level`），AU 和 VST3 用 0 到 1。按控件行程连直线，曲线要多给几个点。个别位置无法用旋钮读数或声像百分比写回，复制时用该点的 `exact` 代替 `value`。同一位置的两个值表示跳变。静音从该点起用 4 毫秒淡出，音量到 −96 dB 就无声。写在 `to` 的点落在它前面 1/16 tick。到 `to` 默认回到原曲线，`keep_last:true` 则保持末值，直到后面已有的下一个点。若到 `to` 时的值不同于末值，答复的 `returns_to` 给出 `at` 和 `value`。按范围删除保留范围外的曲线，不含 `to`。若只剩这次删除或原来写这一段时补的边界点且值相同，推子或旋钮改用该固定值，释放曲线。`delete_automation` 返回剩余点数 `points_on_curve`。`thin_automation` 的 `tolerance` 是全程的百分比（0 到 100）。
+`write_automation` 用 `points`、`line` 或 `hold`，音量和发送用 dB，声像从 −100 到 100。自带效果器、MIDI 效果和乐器的旋钮都用各自的单位。用 `read knobs` 读名称、范围和单位，`add_effect`、`set_effect` 的 `knobs` 和曲线用同一个名字（例如 Drums 的 `Kick Level`），AU 和 VST3 用 0 到 1。选项全是数字时，旋钮和自动化都只收文字，如 Octave B 的 `"+1"` 或 Unison 的 `"2"`。`read knobs` 的 `value` 和 `fixed` 是从 0 起的序号，写回时用选项文字。`read automation` 和 `returns_to` 的 `value` 可直接写回。按控件行程连直线，曲线要多给几个点。个别位置无法用旋钮读数或声像百分比写回，复制时用该点的 `exact` 代替 `value`。同一位置的两个值表示跳变。静音从该点起用 4 毫秒淡出，音量到 −96 dB 就无声。写在 `to` 的点落在它前面 1/16 tick。到 `to` 默认回到原曲线，`keep_last:true` 则保持末值，直到后面已有的下一个点。若到 `to` 时的值不同于末值，答复的 `returns_to` 给出 `at` 和 `value`。按范围删除保留范围外的曲线，不含 `to`。若只剩这次删除或原来写这一段时补的边界点且值相同，推子或旋钮改用该固定值，释放曲线。`delete_automation` 返回剩余点数 `points_on_curve`。`thin_automation` 的 `tolerance` 是全程的百分比（0 到 100）。
 
 乐器轨上的 AU 和 VST3 参数曲线随片段存储，归乐器主人。循环的各遍共用曲线。要写入或按范围删除，先关循环，用 `copy_regions` 做出独立的各遍。被锁的点原样保留，`left_out` 列出片段和主人。
 
@@ -230,7 +231,7 @@ struct Quantize {
 | --- | --- |
 | `pack_takes` | 把同轨的录音 `regions` 装进同一个录音文件夹。给 `track` 可先把多轨录音移到这条轨道。遍的序号按片段新建或导入的先后排。返回 `region`、按这个序号排列的原片段号 `packed` 和遍数 `takes`。可用 `as` |
 | `unpack_takes` | 拆开 `regions`。当前播放的内容留在原轨，其余遍静音。给 `new_tracks:true` 把其余遍各放一轨。片段用各自那一遍的名字。`regions` 和 `tracks` 一一对应 |
-| `edit_take` | 给 `region` 和 `read takes` 里的 `take` 或 `comp` 序号。用 `name` 改名，空串恢复原名。`delete:true` 删除后要重读序号。共用的文件夹一起改。只有录音的人能删那一遍 |
+| `edit_take` | 给 `region` 和 `read takes` 里的 `take` 或 `comp` 序号。用 `name` 改名，空串恢复原名。`delete:true` 删除一遍时，`changed_comps` 列出用过这一遍的合成编号。删除后要重读序号。共用的文件夹一起改。只有录音的人能删那一遍 |
 | `flex_marker` | 给录音 `region` 和 `read flex` 里的起音号 `hit` 或源文件帧号 `frame`。用 `to` 移到歌曲位置，或用带正负号的长度 `by` 挪动，都省略就固定在原处。`delete:true` 删除标记。`held` 列出固定的相邻起音，`moved_with` 列出锁定量化的其他片段，它们用同样的标记。已打开的 Flex 模式不变 |
 | `split_notes` | 选 `regions` 和可选的 `choose`。给歌曲位置列表 `at`，或用 `parts` 把每个音等分成 2 到 500 份。共用音符的片段合并切点，同一处只切一次。`added` 是新增音符数 |
 | `join_notes` | 每个片段中，选中的同音高音符合成一个，保留第一个的力度，延到最晚的结尾。`removed` 是减少的音符数 |
@@ -255,7 +256,7 @@ struct Quantize {
 | `quantize` | 和窗口共用格点和力度计算。`swing` 选每两格中第二格的位置（1–99%），`strength` 决定靠多少（0–100%），`range` 用显示 tick。加 `min_ms:15` 只动离格线至少 15 毫秒的音，按沿途速度算，到摇摆后的格线量距离，再应用力度。锁定量化时 `moved_with` 列出联动的录音片段 |
 | `swing` | 不对齐，只把时间本身弯一下：每两格的中点从 50% 挪到指定的百分比。原来松一点紧一点的感觉还在 |
 | `align` | 向另一条轨道的起音靠拢，比如贝斯跟着底鼓。参考片段即使在选区内也不动。其他片段与它共享音符时先用 `make_independent` 分开。没有对应的起音在两处匹配之间按比例移动。两头按原来的片段边缘算 |
-| `apply_groove` | 读出一条轨道的律动（每一格早多少、晚多少、多重），再套到别的轨道上。多小节的律动按小节分格，拍号变化时也不混在一起 |
+| `apply_groove` | 读出一条轨道的律动（每一格早多少、晚多少、多重），再套到别的轨道上。和 `quantize` 一样，先把每个起音移到最近的一格，格子要细到能分开最密的音符。多小节的律动按小节分格，拍号变化时也不混在一起 |
 | `humanize` | 给位置或力度加一点随机。`timing_ms` 和 `velocity` 至少一个要大于零。种子相同，结果相同。音符移到片段边缘就停，末尾必要时缩短，片段不会变长。原来就超出边缘的音长度不变 |
 
 同一个声源在好几处出现时（替身、循环），只改一次。格点按点名或选中的片段算，钢琴卷帘按打开的片段算。选了多个位置时，同一音符按选中范围里最早的起音位置算。控制器和同一遍录音的起音也只动一次。交叠的 Quantize Locked 组连成一组，沿着共用的麦克风一直找到最后一支，都跟第一条参考轨。用来对齐或提取律动的参考片段按每遍实际播放的时间取起音。音符从裁剪后的左边缘响起也算，跨过拆分处接着响的不算。合成按每段实际选中的遍取起音。Quantize Locked 的编组共用第一条录音的起音，没点名的麦克风也一起动，结果的 `moved_with` 列出它们。`reset_flex` 和移动 Flex Pitch 音符也这样联动。锁定的轨道上同时发声、相差不到 50 毫秒的片段算同一遍，按文件的帧共用一份标记，所以麦克风之间的时间差保持不变。文件长短、裁剪、拆分不同也一起动，循环的每一圈都算。一起录的被挪开 50 毫秒以上，或拉伸、速度不同、两个循环错开，没法一起动时，整遍都不改，点名的报错并写出差多少，批量的列在 `left_out`。先把它们改成一致，或关掉这个组的 `quantize_locked`。`set_strip` 的 `flex` 也对锁定的轨道一起设置。`flex_marker` 移动一下时，只起固定作用的相邻标记若在 20 毫秒以内就让开。`shared_or_looped` 也包括循环的录音。
@@ -266,7 +267,7 @@ struct Quantize {
 
 `export`（包括分轨导出）、`bounce_in_place` 和 `slice_region` 先检查成品里听得到的声音。还在下载、缺失或损坏时，报出一个文件名和其余的数目，整批都不写。别人的插件或音符刚改过、这里还没有新的声音时也不写，说明谁的声音在路上，或者谁不在线。静音的、被别的片段盖住的不算，导出混音时进不了 Stereo Out 的轨道也不算。确定要略过这些声音时，在动作里加 `"without_missing":true`：有旧声音的用旧的，写进 `remarks`，这时 `original:"delete"` 只静音原片段，不删。窗口里的并轨照旧，允许缺声音并在完成后提醒，只是新声音在路上时先拒绝一次。测轨道和混音时看 `remarks`，单测录音片段时看 `error`。还在下载的会报进度，等传完再测。缺失的要请有文件的人上线或找回原件。
 
-`export` 的 `tracks` 给了几轨时，各文件跟混音一样长，给了 `from` 和 `to` 也算上尾音。混音结束后还响着的轨道（如静音的）更长。只给一轨时以它自己的尾音为止。要把它们加回混音，选直接进 Stereo Out 的通道条，包括混响、延迟的返回，别再加送进总线的原轨。Stereo Out 自己的处理不在分轨里。点名静音的轨道会单独导出，`remarks` 说明它没进混音。
+`export` 的 `tracks` 给了几轨时，各文件跟混音一样长，给了 `from` 和 `to` 也算上尾音。混音结束后还响着的轨道（如静音的）更长。只给一轨时以它自己的尾音为止。要把它们加回混音，选直接进 Stereo Out 的通道条，包括混响、延迟的返回，别再加送进总线的原轨。Stereo Out 自己的处理不在分轨里。点名静音的轨道会单独导出，`remarks` 说明它没进混音。因没插乐器而听不到的轨道另列一行，写明轨道名。
 
 先保存工程再导入音频、测量或导出。导出写入工程内新的 `Export N` 目录。取消后若目录为空就删掉。点名的轨道没有可导出的片段，或点名的片段在范围外，整次不做。成批选片段时，范围外的列在 `left_out`。就地并轨要静音或删除原片段时，总线有组外输入请改用导出。子轨有组外发送时请分别并轨，或用 `original:"leave"` 保留原声，新片段静音。推子前有发送时，请按轨并轨，保留推子和声像。
 

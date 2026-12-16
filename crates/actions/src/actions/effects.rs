@@ -1,5 +1,5 @@
 //! Names and units are shared by knob edits, automation and the inspector.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::{Act, Action, action};
@@ -53,6 +53,7 @@ pub(crate) struct Catalog {
     playhead: f64,
     held: BTreeMap<Automated, f64>,
     pub plugins: Vec<Device>,
+    pub live_instruments: BTreeSet<SlotId>,
     pub values: BTreeMap<(SlotId, u32), f64>,
     pub parameters: BTreeMap<SlotId, Rc<[ParameterInfo]>>,
 }
@@ -77,6 +78,7 @@ impl Catalog {
             playhead: session.playhead().max(0.),
             held: session.held_knobs().collect(),
             plugins: session.installed_plugins(),
+            live_instruments: BTreeSet::new(),
             parameters,
             values,
         }
@@ -255,6 +257,14 @@ pub(super) fn knob(device: &Device, name: &str) -> Result<&'static Parameter, Pr
         })
 }
 pub(super) fn plain(device: &Device, p: &Parameter, value: &Value) -> Result<f64, Problem> {
+    if value.is_number() && p.has_numeric_choices() {
+        let example = p.parse("1").unwrap_or(p.default);
+        return Err(Problem::new(format!(
+            "{}: give the choice as text, such as \"{}\".",
+            title(p),
+            p.text(example)
+        )));
+    }
     let midi = device.midi_effect().is_some();
     let parsed = value
         .as_f64()

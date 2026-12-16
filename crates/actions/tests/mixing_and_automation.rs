@@ -223,6 +223,56 @@ fn knob_values_report_the_setting_and_the_curve() {
     assert!((k["heard"].as_f64().unwrap() + 12.).abs() < 1e-6);
 }
 #[test]
+fn numeric_choices_use_labels_for_edits_and_automation() {
+    let (mut d, mut s) = setup();
+    run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"instrument","name":"Keys","instrument":"Synth"}
+        ]),
+    )
+    .unwrap();
+    let set = |name: &str, v: Value| json!({"do":"set_effect","slot":"s1","knobs":{name:v}});
+    let write = |name: &str, v: Value| json!({"do":"write_automation","target":{"slot":"s1","knob":name},"from":"1","to":"2","hold":v});
+    for (name, input, label) in [
+        ("Octave B", "-1", "−1"),
+        ("Octave B", "−1", "−1"),
+        ("Octave B", "1", "+1"),
+        ("Octave B", "+1", "+1"),
+        ("Unison", "+1", "1"),
+        ("Unison", "1", "1"),
+    ] {
+        let r = run(&mut d, &mut s, json!([set(name, json!(input))])).unwrap();
+        assert_eq!(r["done"][0]["knobs"]["s1"][name]["text"], label);
+    }
+    for (name, invalid, example) in [("Octave B", "3", "+1"), ("Unison", "0", "1")] {
+        refused(&mut d, &mut s, json!([set(name, json!(invalid))]));
+        for action in [set(name, json!(1)), write(name, json!(1))] {
+            let why = refused(&mut d, &mut s, json!([action]));
+            assert!(
+                why.contains(&format!("give the choice as text, such as \"{example}\"")),
+                "{why}"
+            );
+        }
+    }
+    let r = run(&mut d, &mut s, json!([write("Octave B", json!("-1"))])).unwrap();
+    let back = &r["done"][0]["returns_to"]["value"];
+    assert_eq!(back, "+1");
+    let points = read(&mut d, &mut s, json!({"kind":"automation","track":"Keys"}));
+    let first = &points["items"][0]["value"];
+    assert_eq!(first, "−1");
+    run(
+        &mut d,
+        &mut s,
+        json!([
+            write("Octave B", back.clone()),
+            write("Octave B", first.clone())
+        ]),
+    )
+    .unwrap();
+}
+#[test]
 fn each_knob_has_one_spelling_per_request() {
     let (mut d, mut s) = setup();
     let why = refused(

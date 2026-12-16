@@ -1064,6 +1064,39 @@ fn the_file_from_before_a_knob_change_is_not_printed_while_the_new_one_is_on_its
 }
 
 #[test]
+fn exports_name_the_track_without_an_instrument() {
+    let mut stage = Stage::new();
+    let (track, clip) = stage
+        .rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            Ok((track, e.add_midi_clip(track, 0, BAR, "Verse")?))
+        })
+        .unwrap();
+    stage.add_note(stage.rig.project().clip(clip).unwrap().source, 60);
+    let folder = stage.rig.folder().to_owned();
+    let mix = stage
+        .rig
+        .bounce(&folder.join("Song.wav"), BounceRange::Song, Format::Float32)
+        .unwrap();
+    let export = stage
+        .rig
+        .export_tracks(&[track], &folder, Default::default())
+        .unwrap();
+    stage.until("both exports", |s| s.bounce_jobs().next().is_none());
+    for job in [mix, export] {
+        let result = stage.rig.take_finished_job(job).unwrap().unwrap();
+        assert!(
+            result
+                .remarks
+                .iter()
+                .any(|line| line == "“Keys”: No instrument. Add one to hear the notes.")
+        );
+        assert!(!result.remarks.join(" ").contains("missing"));
+    }
+}
+
+#[test]
 fn bypass_is_intentional_silence_even_without_the_instrument() {
     let mut stage = Stage::new();
     let other = ben(&mut stage);

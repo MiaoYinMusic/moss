@@ -122,6 +122,7 @@ fn catalog_and_knob_laws() {
         Some(3.)
     );
     assert_eq!(Effect::Delay.parameter(1).unwrap().parse("1/8 t"), Some(9.));
+    assert_eq!(Effect::Delay.parameter(1).unwrap().parse("1/8T"), Some(9.));
 }
 
 #[test]

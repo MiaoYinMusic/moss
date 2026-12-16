@@ -308,7 +308,7 @@ impl Desk {
         let mut reports = Vec::with_capacity(request.actions.len());
         let mut answer_bytes = 0;
         let mut problem = None;
-        let catalog = if request.actions.iter().any(|a| {
+        let mut catalog = if request.actions.iter().any(|a| {
             matches!(
                 a.get("do").and_then(Value::as_str),
                 Some(
@@ -328,6 +328,26 @@ impl Desk {
         } else {
             Default::default()
         };
+        if request
+            .actions
+            .iter()
+            .any(|a| a["do"] == "set_region" && a["gain_db"].is_number())
+        {
+            use moss_session::SlotStatus;
+            let project = session.project();
+            catalog.live_instruments = project
+                .tracks_in_order()
+                .into_iter()
+                .filter_map(|t| project.instrument(t.id))
+                .filter(|i| {
+                    matches!(
+                        session.slot_state(i.id).status,
+                        SlotStatus::Ready | SlotStatus::Late
+                    )
+                })
+                .map(|i| i.id)
+                .collect();
+        }
         let mut work = None;
         let mut request_pitch = None;
         let mut numbers = Numbering::default();
@@ -367,9 +387,10 @@ impl Desk {
                     match actions::run(action, &mut stage) {
                         Ok(mut report) => {
                             if stage.work.is_some() && request.actions.len() != 1 {
-                                problem = Some(Problem::new(
-                                    "send a render, local setting or live parameter change alone",
-                                ));
+                                problem = Some(Problem::new(format!(
+                                    "action {}: {}: send this action alone",
+                                    number + 1, action["do"].as_str().unwrap_or_default()
+                                )));
                                 return Err(EditError::Impossible("separate the requests"));
                             }
                             if !stage.left_out.is_empty() {
