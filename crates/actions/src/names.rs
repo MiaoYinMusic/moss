@@ -16,10 +16,6 @@ pub(crate) enum Thing {
     Send(SendId),
     Marker(MarkerId),
     Section(SongSectionId),
-    Curve(moss_model::Automated),
-    Controller(ClipId, moss_model::ControlKind),
-    Tempo(Option<moss_model::PointId>),
-    Signature(moss_model::Ticks),
 }
 
 /// They are given out when something is first mentioned, and stay as long as the
@@ -45,9 +41,6 @@ impl Names {
             Thing::Send(_) => 'b',
             Thing::Marker(_) => 'm',
             Thing::Section(_) => 'a',
-            Thing::Curve(_) | Thing::Controller(..) => 'c',
-            Thing::Tempo(_) => 'p',
-            Thing::Signature(_) => 'i',
         };
         let count = self.counts.entry(letter).or_default();
         *count += 1;
@@ -84,6 +77,8 @@ impl Names {
 }
 
 impl Thing {
+    /// The list in a history answer, and the id. Curves, tempo and signatures have none,
+    /// because requests name them by their target and position.
     pub(crate) fn history_object(
         object: moss_model::HistoryObject,
     ) -> (&'static str, Option<Self>) {
@@ -98,10 +93,9 @@ impl Thing {
             H::Section(id) => ("sections", Some(Thing::Section(id))),
             H::Zone(id) => ("zones", Some(Thing::Zone(id))),
             H::Group(id) => ("groups", Some(Thing::Group(id))),
-            H::Curve(of) => ("curves", Some(Thing::Curve(of))),
-            H::Controller(id, k) => ("curves", Some(Thing::Controller(id, k))),
-            H::Tempo(id) => ("tempo", Some(Thing::Tempo(id))),
-            H::Signature(t) => ("signatures", Some(Thing::Signature(t))),
+            H::Curve(_) | H::Controller(..) => ("curves", None),
+            H::Tempo(_) => ("tempo", None),
+            H::Signature(_) => ("signatures", None),
         }
     }
 
@@ -120,12 +114,6 @@ impl Thing {
             Self::Marker(id) => project.markers().iter().any(|m| m.id == id),
             Self::Section(id) => project.song_sections().iter().any(|s| s.id == id),
             Self::Send(id) => project.send(id).is_some(),
-            Self::Curve(of) => project.curve(of).is_some(),
-            Self::Controller(id, kind) => project
-                .clip(id)
-                .is_some_and(|c| project.controls(c.source).iter().any(|v| v.kind == kind)),
-            Self::Tempo(id) => project.tempo_point(id).is_some(),
-            Self::Signature(at) => project.bars().signature_at(at).is_some(),
         };
         present.then_some(self).ok_or_else(|| {
             Problem::new(format!(

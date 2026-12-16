@@ -458,12 +458,11 @@ impl Desk {
                     .take(6)
                     .map(|t| names.of(t))
                     .collect();
-                if !short.is_empty() {
-                    return Err(Problem::new(format!(
-                        "Step {step} ({}) — {error}",
-                        short.join(", ")
-                    )));
-                }
+                let short = match short.is_empty() {
+                    true => String::new(),
+                    false => format!(" ({})", short.join(", ")),
+                };
+                return Err(Problem::new(format!("Step {step}{short} — {error}")));
             }
             return Err(error.into());
         }

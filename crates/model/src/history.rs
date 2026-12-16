@@ -4,10 +4,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::editor::{EditError, Editor};
 use crate::table::{Entry, Record};
+use crate::takes::folder_of;
 use crate::value::Birth;
 use crate::{
-    Author, Automated, Change, ChangeId, ChangeKind, ClipId, CompId, Document, Field, ObjectId,
-    PersonId, Project, SendId, SlotId, SourceId, Take, TakeFolderId, TrackId, Value,
+    Author, Automated, Change, ChangeId, ChangeKind, ClipId, CompId, ControlKind, Document, Field,
+    ObjectId, PersonId, Project, SendId, SlotId, SourceId, Take, TakeFolderId, TrackId, TrackKind,
+    Value,
 };
 
 #[derive(Clone, Copy)]
@@ -288,6 +290,33 @@ impl Restored {
     }
 }
 
+/// What steps after an undone one wrote, each with the newest of them.
+#[derive(Default)]
+struct LaterWrites {
+    objects: BTreeMap<ObjectId, ChangeId>,
+    /// New regions, with all the music in them.
+    placed: BTreeSet<ClipId>,
+    curves: BTreeMap<Automated, ChangeId>,
+    lanes: BTreeMap<(SourceId, ControlKind), ChangeId>,
+    /// Recordings with new flex markers.
+    hits: BTreeMap<SourceId, ChangeId>,
+    /// Recordings with pitch edits, and take folders with new comps.
+    shaped: BTreeMap<ObjectId, ChangeId>,
+    /// Fields of tracks and slots, and where sends go.
+    links: BTreeMap<(ObjectId, Field), ChangeId>,
+}
+
+/// A recording that keeps its seconds has another length in another tempo. Nobody has
+/// edited it for that.
+fn same_region(a: &crate::Clip, b: &crate::Clip) -> bool {
+    if a.time.song == b.time.song {
+        return a == b;
+    }
+    let mut a = a.clone();
+    a.repeats_until = b.repeats_until;
+    a.is_same_but_for_tempo(b)
+}
+
 fn note_passes(
     clip: &crate::Clip,
     note: &crate::Note,
@@ -554,7 +583,7 @@ impl Editor {
                     editor.check_untouched(*id, by, true)?;
                 }
                 let first = undone.first().copied().unwrap_or(undo);
-                editor.restore(first, values, &HashSet::new(), by)
+                editor.restore(first, values, &HashSet::new())
             })?;
             if !self.history.redo.contains(&undo) {
                 return Ok(label);
@@ -575,7 +604,10 @@ impl Editor {
             for id in ids {
                 editor.check_untouched(*id, by, false)?;
             }
-            let before = matches!(by, UndoBy::Agent(_)).then(|| editor.project.clone());
+            let before = match (by, ids.last()) {
+                (UndoBy::Agent(_), Some(first)) => Some((editor.project.clone(), *first)),
+                _ => None,
+            };
             for id in ids {
                 let Some(step) = editor.history.step(*id) else {
                     continue;
@@ -627,10 +659,10 @@ impl Editor {
                             .then(|| Restored::new(object, write.field, before))
                     })
                     .collect();
-                editor.restore(*id, values, &born, by)?;
+                editor.restore(*id, values, &born)?;
             }
-            if let Some(before) = before {
-                editor.check_later_music(&before, ids, by)?;
+            if let Some((before, first)) = before {
+                editor.check_later_music(&before, first, by)?;
             }
             check(&editor.project)
         })
@@ -643,19 +675,7 @@ impl Editor {
         id: ChangeId,
         values: Vec<Restored>,
         born: &HashSet<ObjectId>,
-        by: UndoBy,
     ) -> Result<(), EditError> {
-        let changed: HashSet<_> = values
-            .iter()
-            .filter(|_| !matches!(by, UndoBy::Agent(_)))
-            .map(|v| ClipId(v.object))
-            .collect();
-        let midi: Vec<_> = changed
-            .into_iter()
-            .filter_map(|clip| self.project.clip(clip))
-            .filter(|c| c.kind == crate::TrackKind::Instrument)
-            .cloned()
-            .collect();
         let visible: Vec<_> = self.project.clips().map(|c| (c.id, c.track)).collect();
         let used = self.takes_in_comps(born);
         let placed: Vec<_> = (values.iter())
@@ -666,10 +686,6 @@ impl Editor {
             self.put_from(value.object, value.field, value.value, Some(value.origin));
         }
         self.settle();
-
-        for clip in midi {
-            self.check_events(&clip, id, by)?;
-        }
 
         let is_deleted = |clip: ClipId| {
             let record = self.document.record(clip.0);
@@ -741,33 +757,9 @@ impl Editor {
         Ok(())
     }
 
-    // The table protects individual fields. The project also gives them a
-    // context: a passage, a curve or a route. Compare that context only after
-    // all writes have settled, including changes made indirectly by aliases.
-    fn check_later_music(
-        &self,
-        before: &Project,
-        ids: &[ChangeId],
-        by: UndoBy,
-    ) -> Result<(), EditError> {
-        let Some(&first) = ids.last() else {
-            return Ok(());
-        };
-        // Most undos are newest first, with no later writes to check.
-        if self
-            .history
-            .steps
-            .last()
-            .is_some_and(|s| s.change.id == first)
-            && self.history.steps.iter().all(|s| s.change.id <= first)
-        {
-            return Ok(());
-        }
-        let mut later = BTreeMap::new();
-        let mut placed = BTreeSet::new();
-        let mut routes = BTreeMap::new();
-        let mut lanes = BTreeMap::new();
-        let mut curves = BTreeMap::new();
+    /// What steps after `first` wrote, without what is undone and what may go with it.
+    fn later_writes(&self, first: ChangeId, by: UndoBy) -> LaterWrites {
+        let mut later = LaterWrites::default();
         for h in self.history() {
             if h.is_undone
                 || matches!(h.kind, ChangeKind::Undo(_) | ChangeKind::Redo(_))
@@ -775,103 +767,117 @@ impl Editor {
             {
                 continue;
             }
-            let Some(step) = self.history.step(h.id) else {
-                continue;
-            };
-            for w in &step.change.writes {
-                later.insert(w.object, h.id);
-                if matches!(self.birth(w.object), Some(Birth::Track(_) | Birth::Slot(_)))
-                    && matches!(
-                        w.field,
-                        Field::BIRTH
-                            | Field::DELETED
-                            | Field::OUTPUT
-                            | Field::INPUT
-                            | Field::SIDE_CHAIN
-                            | Field::STACK
-                            | Field::STRIP
-                    )
-                {
-                    routes.insert((w.object, w.field), h.id);
-                }
+            let step = self.history.step(h.id);
+            for w in step.iter().flat_map(|step| &step.change.writes) {
+                later.objects.insert(w.object, h.id);
                 match self.birth(w.object) {
+                    Some(Birth::Track(_) | Birth::Slot(_)) => {
+                        later.links.insert((w.object, w.field), h.id);
+                    }
                     Some(Birth::Clip) if matches!(w.field, Field::BIRTH | Field::SOURCE) => {
-                        placed.insert(ClipId(w.object));
+                        later.placed.insert(ClipId(w.object));
                     }
                     // The level, including a ride, belongs to the bus that
                     // was receiving this send when the level was written.
                     Some(Birth::Send { .. }) => {
-                        routes.insert((w.object, Field::SEND_TO), h.id);
+                        later.links.insert((w.object, Field::SEND_TO), h.id);
                     }
                     Some(Birth::Control { source, kind, .. }) => {
-                        lanes.insert((*source, *kind), h.id);
+                        later.lanes.insert((*source, *kind), h.id);
+                    }
+                    Some(Birth::FlexMarker { source, .. }) => {
+                        later.hits.insert(*source, h.id);
+                    }
+                    Some(Birth::PitchNote { source, .. }) => {
+                        later.shaped.insert(source.0, h.id);
+                    }
+                    Some(Birth::CompPart { comp, .. }) => {
+                        if let Some(folder) = folder_of(comp.0, &self.document) {
+                            later.shaped.insert(folder.0, h.id);
+                        }
                     }
                     Some(Birth::Point { of, .. }) => {
                         if let Automated::Level(send) = of {
-                            routes.insert((send.0, Field::SEND_TO), h.id);
+                            later.links.insert((send.0, Field::SEND_TO), h.id);
                         }
-                        curves.insert(*of, h.id);
+                        later.curves.insert(*of, h.id);
                     }
                     _ if w.object == ObjectId::PROJECT
                         && matches!(w.field, Field::BPM | Field::BEND) =>
                     {
-                        curves.insert(Automated::Tempo, h.id);
+                        later.curves.insert(Automated::Tempo, h.id);
                     }
                     _ => {}
                 }
             }
         }
-        if later.is_empty() {
+        later
+    }
+
+    /// The rule for the undo of an agent: what later steps wrote is still there and sounds
+    /// as it did `before`. The table protects single fields. But a ramp, a repeat, another
+    /// region on top or a bus decides how they sound, so compare the two projects there.
+    fn check_later_music(
+        &self,
+        before: &Project,
+        first: ChangeId,
+        by: UndoBy,
+    ) -> Result<(), EditError> {
+        let later = self.later_writes(first, by);
+        if later.objects.is_empty() {
             return Ok(());
         }
         let after = &self.project;
-        for (of, who) in curves {
-            if !same_curve(before, after, of, |point| later.contains_key(&point)) {
-                return Err(self.blocked(
-                    Some(who),
-                    format!(
-                        "has edited the {} curve",
-                        if of == Automated::Tempo {
-                            "tempo"
-                        } else {
-                            "automation"
-                        }
-                    ),
-                ));
-            }
-        }
-        for ((source, kind), who) in lanes {
-            let old = before.controls(source);
-            let new = after.controls(source);
-            let in_lane = |c: &&crate::Control| c.kind == kind;
-            if old.iter().filter(in_lane).ne(new.iter().filter(in_lane))
-                || before
-                    .clips()
-                    .filter(|c| c.source == source)
-                    .ne(after.clips().filter(|c| c.source == source))
-            {
-                return Err(self.blocked(Some(who), "has edited the controller lane".into()));
-            }
-        }
+        self.check_curves(before, &later)?;
         // An undo can restore an alias as well as remove one. A new
         // occurrence of a later note changes the music in either direction.
-        self.check_placements(before, after, &later, &placed)?;
-        self.check_placements(after, before, &later, &placed)?;
-        self.check_routes(before, &routes)
+        self.check_regions(before, after, &later)?;
+        self.check_regions(after, before, &later)?;
+        self.check_recordings(before, &later)?;
+        self.check_routes(before, &later.links)
     }
 
-    fn check_placements(
+    fn check_curves(&self, before: &Project, later: &LaterWrites) -> Result<(), EditError> {
+        let after = &self.project;
+        for (of, who) in &later.curves {
+            if !same_curve(before, after, *of, |point| {
+                later.objects.contains_key(&point)
+            }) {
+                let curve = match of {
+                    Automated::Tempo => "tempo",
+                    _ => "automation",
+                };
+                return Err(self.blocked(Some(*who), format!("has edited the {curve} curve")));
+            }
+        }
+        for (&(source, kind), who) in &later.lanes {
+            let lane = |p: &Project| {
+                let events = p.controls(source);
+                let events = events.iter().filter(|c| c.kind == kind).copied();
+                // A plug-in is addressed by its place among those of the same kind.
+                let clips = p.clips().filter(|c| c.source == source);
+                let clips = clips.map(|c| (c.clone(), p.resolve_parameter(c.track, kind)));
+                (events.collect::<Vec<_>>(), clips.collect::<Vec<_>>())
+            };
+            if lane(before) != lane(after) {
+                return Err(self.blocked(Some(*who), "has edited the controller lane".into()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Regions of `before` that later steps wrote, and later notes in any region.
+    fn check_regions(
         &self,
         before: &Project,
         after: &Project,
-        later: &BTreeMap<ObjectId, ChangeId>,
-        placed: &BTreeSet<ClipId>,
+        later: &LaterWrites,
     ) -> Result<(), EditError> {
         for clip in before.clips() {
             let now = after.clip(clip.id);
             let old_notes = before.notes(clip.source);
             let notes = after.notes(clip.source);
-            let changed = now != Some(clip);
+            let changed = !now.is_some_and(|now| same_region(clip, now));
             let events =
                 old_notes != notes || before.controls(clip.source) != after.controls(clip.source);
             if !changed && !events {
@@ -885,34 +891,67 @@ impl Editor {
             };
             // A new alias includes the music it places. A trim of an
             // existing region only writes its edge, not every note inside.
-            if (changed || placed.contains(&clip.id))
-                && let Some(&who) = later.get(&clip.id.0)
+            if (changed || later.placed.contains(&clip.id))
+                && let Some(&who) = later.objects.get(&clip.id.0)
             {
                 return Err(conflict(who));
             }
-            let lookup = if old_notes != notes {
-                Some(notes.iter().map(|n| (n.id, n)).collect::<HashMap<_, _>>())
-            } else {
-                None
+            let lookup: HashMap<_, _> = match old_notes != notes {
+                true => notes.iter().map(|n| (n.id, n)).collect(),
+                false => HashMap::new(),
             };
             for note in old_notes.iter() {
-                let Some(&who) = later.get(&note.id.0) else {
+                let Some(&who) = later.objects.get(&note.id.0) else {
                     continue;
                 };
-                let Some(c) = now else {
-                    return Err(conflict(who));
-                };
-                if c.source != clip.source
-                    || c.track != clip.track
-                    || c.sound_from != clip.sound_from
-                    || c.muted != clip.muted
-                    || lookup
-                        .as_ref()
-                        .is_some_and(|map| map.get(&note.id).copied() != Some(note))
-                    || changed && note_passes(clip, note).ne(note_passes(c, note))
-                {
+                let same_note = old_notes == notes || lookup.get(&note.id) == Some(&note);
+                let same_place = !changed
+                    || now.is_some_and(|c| {
+                        (c.source, c.track, c.sound_from, c.muted)
+                            == (clip.source, clip.track, clip.sound_from, clip.muted)
+                            && note_passes(clip, note).eq(note_passes(c, note))
+                    });
+                if !same_note || !same_place {
                     return Err(conflict(who));
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Recordings that later steps placed, or whose hits, pitch or comp they edited: every
+    /// repeat must be heard as before, and no other region may lie on top.
+    fn check_recordings(&self, before: &Project, later: &LaterWrites) -> Result<(), EditError> {
+        let after = &self.project;
+        // In another tempo a recording covers other beats. That is meant, and it
+        // stays where it was put. Only hits leave the beats they were moved to.
+        let retimed = before.tempo != after.tempo;
+        let who = |p: &Project, c: &crate::Clip| {
+            let sources: Vec<_> = p.sections(c).iter().map(|s| s.source).collect();
+            let hits = sources.iter().filter_map(|s| later.hits.get(s)).max();
+            if retimed {
+                return hits.filter(|_| !c.follow_tempo);
+            }
+            let folder = c.chosen.map(|chosen| chosen.folder.0);
+            let music = sources.iter().map(|s| s.0).chain(folder);
+            let shaped = music.filter_map(|id| later.shaped.get(&id)).max();
+            hits.max(shaped).max(later.objects.get(&c.id.0))
+        };
+        let mut tracks = BTreeSet::new();
+        for p in [before, after] {
+            let clips = p.clips().filter(|c| c.kind == TrackKind::Audio);
+            tracks.extend(clips.filter(|c| who(p, c).is_some()).map(|c| c.track));
+        }
+        for track in tracks {
+            let heard = |p: &Project| p.heard_spans(track, |c| who(p, c).is_some());
+            let (old, new) = (heard(before), heard(after));
+            let same = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+            if let Some(span) = old.get(same).or(new.get(same)) {
+                let who = [before, after]
+                    .into_iter()
+                    .find_map(|p| who(p, p.clip(span.clip)?));
+                let what = format!("has edited {}", self.describe(span.clip.0));
+                return Err(self.blocked(who.copied(), what));
             }
         }
         Ok(())
@@ -929,6 +968,19 @@ impl Editor {
             link.wanted
                 .and_then(|id| later.get(&(id.0, Field::DELETED)))
         };
+        let connected = later
+            .iter()
+            .filter(|((_, field), _)| {
+                matches!(
+                    *field,
+                    Field::OUTPUT
+                        | Field::INPUT
+                        | Field::SIDE_CHAIN
+                        | Field::SEND_TO
+                        | Field::STACK
+                )
+            })
+            .map(|(_, who)| who);
         let keys = old.keys().chain(new.keys()).collect::<BTreeSet<_>>();
         for key in keys {
             let (a, b) = (old.get(key), new.get(key));
@@ -938,65 +990,23 @@ impl Editor {
             // A later deletion also writes the fallback heard on the
             // surviving strip. Compare the chosen and resolved ends.
             let unavailable = |c: &&Connection| c.actual != c.wanted;
+            // Its end is there, so a later connection would close a circle.
+            let circular = |c: &&Connection| {
+                unavailable(c) && c.wanted.is_some_and(|to| self.project.track(to).is_some())
+            };
             let blocked = a
                 .filter(unavailable)
                 .and_then(deleted)
                 .or_else(|| b.filter(unavailable).and_then(deleted))
                 .or_else(|| later.get(key))
                 .or_else(|| later.get(&(key.0, Field::BIRTH)))
-                .or_else(|| b.filter(unavailable).and_then(|_| later.values().max()));
+                .or_else(|| b.filter(circular).and_then(|_| connected.clone().max()));
             if let Some(&who) = blocked {
                 return Err(self.blocked(
                     Some(who),
                     format!("has changed the routing of {}", self.describe(key.0)),
                 ));
             }
-        }
-        Ok(())
-    }
-
-    // Notes and controllers are stored on a source, not on the region.
-    // Restoring a region can change their audible span without writing them.
-    fn check_events(&self, old: &crate::Clip, id: ChangeId, by: UndoBy) -> Result<(), EditError> {
-        let now = self.project.clip(old.id);
-        if now == Some(old) {
-            return Ok(());
-        }
-        let check = |object: ObjectId, start, end| {
-            let span = |c: &crate::Clip| {
-                (c.source == old.source && (c.source_start..c.source_end).contains(&start)).then(
-                    || {
-                        (
-                            c.track,
-                            c.to_timeline(start),
-                            c.to_timeline(c.source_end.min(end)),
-                        )
-                    },
-                )
-            };
-            if span(old).is_some()
-                && span(old) != now.and_then(span)
-                && let Some(origin) = self
-                    .document
-                    .record(object)
-                    .into_iter()
-                    .flat_map(Record::entries)
-                    .map(|(_, e)| e.origin)
-                    .filter(|&origin| self.later_work(origin, id, by))
-                    .max()
-            {
-                return Err(self.blocked(
-                    Some(origin),
-                    format!("has edited events in {}", self.describe(old.id.0)),
-                ));
-            }
-            Ok(())
-        };
-        for n in self.project.notes(old.source).iter() {
-            check(n.id.0, n.start, n.end())?;
-        }
-        for c in self.project.controls(old.source).iter() {
-            check(c.id.0, c.tick, c.tick)?;
         }
         Ok(())
     }
@@ -1191,17 +1201,6 @@ impl Editor {
                     })?;
                 }
                 Some(Birth::Slot(_)) => {
-                    for bus in self.project.tracks.values() {
-                        if let Some((since, _, slot, _)) = bus.wanted_input
-                            && slot.0 == object
-                            && theirs(since)
-                        {
-                            return Err(self.blocked(
-                                Some(since),
-                                format!("uses this instrument on {}", self.describe(bus.id.0)),
-                            ));
-                        }
-                    }
                     for (zone, _) in self.project.zones(SlotId(object)) {
                         check_all(zone.0)?;
                     }
@@ -1399,6 +1398,9 @@ impl Editor {
                 let bus = self.project.track(*to).map_or("a bus", |bus| &bus.name);
                 return format!("the send to “{bus}”");
             }
+            Some(Birth::Point { of, .. }) if *of == Automated::Tempo => {
+                return "the tempo".to_owned();
+            }
             Some(Birth::Point { .. }) => return "the automation".to_owned(),
             Some(Birth::Version(_)) => "the version",
             Some(Birth::Print(_)) => "the render",
@@ -1435,8 +1437,10 @@ impl Editor {
         let mut at = Document::default();
         for step in self.history.steps.iter().filter(|s| s.change.id <= *last) {
             for w in &step.change.writes {
-                if matches!(w.field, Field::SOURCE | Field::PLACEMENT | Field::DELETED)
-                    || w.field == Field::START && fields.contains_key(&w.object)
+                if matches!(
+                    w.field,
+                    Field::SOURCE | Field::TAKE | Field::PLACEMENT | Field::DELETED
+                ) || w.field == Field::START && fields.contains_key(&w.object)
                 {
                     at.write(
                         w.object,
@@ -1450,17 +1454,31 @@ impl Editor {
                 }
             }
         }
-        let mut aliases = BTreeMap::<SourceId, Vec<_>>::new();
+        // The regions that show a source or a take folder.
+        let mut aliases = BTreeMap::<ObjectId, Vec<_>>::new();
         for (id, r) in at.objects() {
-            if let Some(source) = r.object(Field::SOURCE)
-                && let Value::Placement(p) = r.raw(Field::PLACEMENT)
-                && (!r.is_deleted() || fields.contains_key(&id))
-                && !at.record(p.track.0).is_some_and(Record::is_deleted)
+            let Value::Placement(p) = r.raw(Field::PLACEMENT) else {
+                continue;
+            };
+            if r.is_deleted() && !fields.contains_key(&id)
+                || at.record(p.track.0).is_some_and(Record::is_deleted)
             {
-                aliases
-                    .entry(SourceId(source))
-                    .or_default()
-                    .push((ClipId(id), p.at - p.source_tick));
+                continue;
+            }
+            let take = r.object(Field::TAKE);
+            let folder = take.and_then(|take| folder_of(take, &self.document));
+            let takes = folder.and_then(|folder| self.project.members.get(&folder));
+            let takes = takes.into_iter().flat_map(|members| &members.takes);
+            let mut shown: Vec<_> = takes
+                .filter_map(|take| at.record(take.0)?.object(Field::SOURCE))
+                .chain(folder.map(|folder| folder.0))
+                .collect();
+            if folder.is_none() {
+                shown.extend(r.object(Field::SOURCE));
+            }
+            for object in shown {
+                let regions = aliases.entry(object).or_default();
+                regions.push((ClipId(id), p.at - p.source_tick));
             }
         }
         for (id, mut written) in fields {
@@ -1494,7 +1512,7 @@ impl Editor {
                     tick: t,
                     ..
                 }) => {
-                    for &(clip, offset) in aliases.get(source).into_iter().flatten() {
+                    for &(clip, offset) in aliases.get(&source.0).into_iter().flatten() {
                         let lane = changes.entry(H::Controller(clip, *kind)).or_default();
                         lane.include(tick(*t) + offset);
                         lane.fields.extend(&written);
@@ -1506,11 +1524,16 @@ impl Editor {
                     | Birth::FlexMarker { source, .. }
                     | Birth::PitchNote { source, .. },
                 ) => {
-                    for &(clip, _) in aliases.get(source).into_iter().flatten() {
+                    for &(clip, _) in aliases.get(&source.0).into_iter().flatten() {
                         let region = changes.entry(H::Region(clip)).or_default();
-                        if matches!(self.birth(id), Some(Birth::Note { .. })) {
-                            let added = written.contains(&Field::BIRTH);
-                            let removed = written.contains(&Field::DELETED);
+                        let added = written.contains(&Field::BIRTH);
+                        let removed = written.contains(&Field::DELETED);
+                        if !matches!(self.birth(id), Some(Birth::Note { .. })) {
+                            // A marker or a pitch edit that came or went.
+                            if added || removed {
+                                region.fields.insert(Field::FLEX);
+                            }
+                        } else {
                             match (added, removed) {
                                 (true, false) => region.added += 1,
                                 (false, true) => region.removed += 1,
@@ -1523,6 +1546,21 @@ impl Editor {
                                 .iter()
                                 .filter(|&&f| !matches!(f, Field::BIRTH | Field::DELETED)),
                         );
+                    }
+                    continue;
+                }
+                Some(
+                    birth @ (Birth::Take { .. } | Birth::Comp { .. } | Birth::CompPart { .. }),
+                ) => {
+                    let part_of = match birth {
+                        Birth::CompPart { comp, .. } => comp.0,
+                        _ => id,
+                    };
+                    let folder = folder_of(part_of, &self.document);
+                    let regions = folder.and_then(|folder| aliases.get(&folder.0));
+                    for &(clip, _) in regions.into_iter().flatten() {
+                        let region = changes.entry(H::Region(clip)).or_default();
+                        region.fields.insert(Field::TAKE);
                     }
                     continue;
                 }

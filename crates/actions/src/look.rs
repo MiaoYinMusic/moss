@@ -827,9 +827,11 @@ impl Desk {
                 answer["more"][kind] = json!(*count - skip - MOST);
                 continue;
             }
-            let id = thing.map_or_else(|| "project".to_owned(), |t| names.of(t));
             let mut fields: Vec<_> = writes.fields.into_iter().map(field_name).collect();
-            let mut row = json!({"id":id});
+            let mut row = json!({});
+            if let Some(thing) = thing {
+                row["id"] = json!(names.of(thing));
+            }
             match object {
                 H::Region(_) => {
                     if writes.added + writes.changed + writes.removed > 0 {
