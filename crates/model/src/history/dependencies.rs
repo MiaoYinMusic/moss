@@ -290,8 +290,20 @@ impl Editor {
         // What each step has deleted: one can have a whole curve.
         let mut deletions = HashMap::<usize, HashSet<ObjectId>>::new();
         for (object, record) in self.document.objects() {
-            let entry = record.entry(Field::DELETED);
-            let Some(entry) = entry.filter(|_| !record.is_deleted()) else {
+            if record.is_deleted() {
+                continue;
+            }
+            // A region can have come back on its own or with its track.
+            let own = record.entry(Field::DELETED).map(|e| (object, e));
+            let track = match record.raw(Field::PLACEMENT) {
+                Value::Placement(p) => self
+                    .document
+                    .entry(p.track.0, Field::DELETED)
+                    .map(|e| (p.track.0, e)),
+                _ => None,
+            };
+            let Some((hidden, entry)) = own.into_iter().chain(track).max_by_key(|(_, e)| e.stamp)
+            else {
                 continue;
             };
             let Some((_, field)) = self.place_of(object, Field::DELETED) else {
@@ -317,7 +329,7 @@ impl Editor {
                     let deletes = writes.iter().filter(|w| w.deletes());
                     deletes.map(|w| w.object).collect()
                 });
-                *place < at && deletes.contains(&object)
+                *place < at && deletes.contains(&hidden)
             });
             back.extend(deleted.map(|place| (object, field, place)));
         }

@@ -30,9 +30,9 @@ pub(super) fn place(
         options.source
     };
     let current = core.editor.project();
-    if action != SourceAction::Leave && pieces.iter().any(|p| p.outside_send(current).is_some()) {
+    if action != SourceAction::Leave && pieces.iter().any(|p| p.outside_route(current).is_some()) {
         return Err(SessionError::say(
-            "A subtrack now sends outside the stack. Check the sends and bounce again.",
+            "A subtrack now feeds a destination outside the stack. Check the routing and bounce again.",
         ));
     }
     if by.is_some()
@@ -114,8 +114,8 @@ pub(super) fn place(
                 editor.trim_right(&[(clip, end)])?;
             }
             if let Some(name) = piece
-                .outside_send(before)
-                .or_else(|| piece.outside_send(editor.project()))
+                .outside_route(before)
+                .or_else(|| piece.outside_route(editor.project()))
             {
                 let name = name.to_owned();
                 // Leave Sources. Mute the region, since a copied mute curve

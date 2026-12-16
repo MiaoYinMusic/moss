@@ -698,8 +698,7 @@ impl Jobs {
         }
         .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
         if let Work::Export(None, BounceRange::Ticks(from, to), _) = work {
-            let is_silent = |track| s.project().silent_path(track, (from, to));
-            missing.retain(|(track, _)| is_silent(*track).is_none());
+            missing.retain(|(track, _)| s.project().needed_in_mix(*track, (from, to)));
         }
         let late = match &work {
             Work::Place(_, _, true) | Work::Export(_, _, true) | Work::Slice(_, _, true) => {

@@ -728,23 +728,15 @@ impl Editor {
             }
             for (target, spot) in targets.iter().zip(spots) {
                 let clip = editor.find_clip(target.clip)?;
-                let source = match clip.kind {
-                    // Give both collaborators the same source for their
-                    // first concurrent edits of a copied melody.
-                    TrackKind::Audio
-                        if !alias
-                            && clip.chosen.is_none()
-                            && editor.find_track(target.track)?.flex
-                                == Some(crate::FlexMode::Pitch) =>
-                    {
-                        let copy = editor.copy_of_recording(clip.source)?;
-                        editor.copy_markers(copy, &editor.project.flex(clip.source));
-                        copy
-                    }
-                    TrackKind::Instrument if !alias => {
-                        editor.copy_of_source(clip.source, &mut sources)?
-                    }
-                    _ => clip.source,
+                // Give both collaborators the same source for their first
+                // concurrent edits of a copied melody.
+                let melody = clip.kind == TrackKind::Instrument
+                    || clip.chosen.is_none()
+                        && editor.find_track(target.track)?.flex == Some(crate::FlexMode::Pitch);
+                let source = if !alias && melody {
+                    editor.copy_of_source(clip.source, &mut sources)?
+                } else {
+                    clip.source
                 };
                 let copy = ClipId(editor.new_id());
                 editor.put(copy, Field::BIRTH, Birth::Clip);
@@ -774,7 +766,10 @@ impl Editor {
             return Ok(*copy);
         }
         let SourceKind::Midi { signature, .. } = self.find_source(source)?.kind else {
-            return Err(EditError::Impossible("only notes can be copied"));
+            let copy = self.copy_of_recording(source)?;
+            self.copy_markers(copy, &self.project.flex(source));
+            copies.insert(source, copy);
+            return Ok(copy);
         };
         let copy = SourceId(self.new_id());
         let birth = Birth::Midi {

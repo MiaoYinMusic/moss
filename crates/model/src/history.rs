@@ -672,6 +672,16 @@ fn same_curve(
         }
         return old == protected(after);
     }
+    // Section edits move document points even while their track is deleted.
+    // Revealing that same curve with its track preserves those edits.
+    if let Some(track) = after.track_of(of)
+        && before.track(track).is_none()
+        && after.track(track).is_some()
+        && before.points.contains_key(&of)
+        && before.points.get(&of) == after.points.get(&of)
+    {
+        return true;
+    }
     if before.track_of(of) != after.track_of(of)
         || before.heard_curve(of).is_some() != after.heard_curve(of).is_some()
     {
@@ -1258,6 +1268,18 @@ impl Editor {
                 let is_place = |v: &&Restored| matches!(v.field, Field::PLACEMENT | Field::START);
                 let again = values.iter().filter(is_place).map(|v| (v.object, v.field));
                 let again: Vec<_> = again.filter(|(id, _)| came_back.contains(id)).collect();
+                // Deleting a track hides its regions without writing to them.
+                // They missed the same arrangement edits as deleted regions.
+                if !editor.project.hidden.is_empty() && !deleted.is_empty() {
+                    let back: HashSet<_> = deleted.iter().map(|(object, _)| *object).collect();
+                    for clip in &editor.project.hidden {
+                        if let Value::Placement(p) = editor.document.value(clip.0, Field::PLACEMENT)
+                            && back.contains(&p.track.0)
+                        {
+                            deleted.push((clip.0, Field::DELETED));
+                        }
+                    }
+                }
                 came_back.extend(deleted.iter().map(|(object, _)| *object));
                 deleted.extend(again);
                 for (object, other) in shared {
@@ -1458,7 +1480,7 @@ impl Editor {
     }
 
     /// What steps after `first` wrote, without what is undone and what may go with it.
-    fn later_writes(&self, first: ChangeId, by: UndoBy) -> LaterWrites {
+    fn later_writes(&self, before: &Project, first: ChangeId, by: UndoBy) -> LaterWrites {
         let mut later = LaterWrites::default();
         let undone = self.history.undone();
         for step in self.history.in_order() {
@@ -1503,7 +1525,14 @@ impl Editor {
                         }
                     }
                     Some(Birth::Point { of, .. }) => {
-                        if let Automated::Level(send) = of {
+                        // Moving a curve on a hidden track had no live route
+                        // to protect. The points themselves still matter.
+                        if let Automated::Level(send) = of
+                            && before
+                                .track_of(*of)
+                                .and_then(|id| before.track(id))
+                                .is_some()
+                        {
                             later.links.insert((send.0, Field::SEND_TO), id);
                         }
                         later.curves.insert(*of, id);
@@ -1529,7 +1558,7 @@ impl Editor {
         first: ChangeId,
         by: UndoBy,
     ) -> Result<(), EditError> {
-        let mut later = self.later_writes(first, by);
+        let mut later = self.later_writes(before, first, by);
         // Restoring a track also reveals the edits that arrived while it
         // was hidden. Their first audible placement is the intended result.
         if !self.history.undone_by(first).is_empty() {
