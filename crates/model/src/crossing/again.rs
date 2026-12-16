@@ -1,15 +1,16 @@
 //! A cut, or an edit of notes, that would be gone because somebody else has cut or joined
 //! the same regions at the same moment, is made again on what is there now.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::{Met, Outcome, Shape};
 use crate::change::Write;
 use crate::history::Step;
+use crate::table::Entry;
 use crate::value::Birth;
 use crate::{
-    Change, ChangeId, Clip, ClipId, Control, EditError, Editor, Field, NewControl, NewNote, Note,
-    ObjectId, SourceId, Ticks, TrackId, Value,
+    Change, ChangeId, ChangeKind, Clip, ClipId, Control, EditError, Editor, Field, NewControl,
+    NewNote, Note, ObjectId, SourceId, Ticks, TrackId, Value,
 };
 
 /// The label of a change that cuts regions in two and does nothing else.
@@ -58,6 +59,11 @@ pub(super) const COPIED: &str = "the notes are in another region";
 /// Where a change of somebody else has got the notes from that it has put into new sources.
 pub(super) struct Copied {
     pub by: ChangeId,
+    /// What has made the copies. It is another change if `by` is an undo or a redo.
+    join: ChangeId,
+    /// A join goes if somebody has recorded into what it deletes. An undo that only shows the
+    /// copies of another join stays, so what was played goes along with the other notes.
+    has_recordings: bool,
     /// Edits of mine that are missing in the copies, those of each author together.
     missing: Vec<Vec<ChangeId>>,
     regions: HashSet<ObjectId>,
@@ -80,7 +86,7 @@ impl Copied {
         let mut notes = change.writes.iter().filter(is_note);
         let is_from = |w: &Write| editor.part_of(w.object).any(|id| self.from.contains(&id));
         let touches = |w: &Write| self.regions.contains(&w.object);
-        !change.is_recording()
+        (self.has_recordings || !change.is_recording())
             && notes.any(is_from)
             && (self.is_made_by(change) || !change.writes.iter().any(touches))
     }
@@ -95,6 +101,19 @@ impl Copied {
             Some(ids) => ids.push(id),
             None => self.missing.push(vec![id]),
         }
+    }
+
+    /// `other` is about the same copies.
+    pub(super) fn extend(&mut self, editor: &Editor, other: Self) {
+        for id in other.missing.into_iter().flatten() {
+            if !self.missing.iter().flatten().any(|known| *known == id) {
+                self.add(editor, id);
+            }
+        }
+    }
+
+    pub(super) fn is_of_same(&self, other: &Self) -> bool {
+        self.join == other.join
     }
 
     /// Whether another change has made one of the same regions.
@@ -146,13 +165,132 @@ impl Editor {
         result.is_ok()
     }
 
+    /// Somebody else can have made the same cut or join as this change, and can have gone on
+    /// with it. If this one is the later one, it has written over that what was there at
+    /// first. Returns what has to be there.
+    pub(super) fn written_over_by(&self, place: usize) -> Vec<((ObjectId, Field), Entry)> {
+        let steps = &self.history.steps;
+        let change = &steps[place].change;
+        let made: HashSet<_> = change.made_like_others().collect();
+        if made.is_empty() || !self.is_in_force(change) {
+            return Vec::new();
+        }
+        let is_same = |step: &Step| {
+            let mut objects = step.change.made_like_others();
+            objects.any(|object| made.contains(&object))
+        };
+        let (same, mut others): (Vec<_>, Vec<_>) = steps
+            .iter()
+            .enumerate()
+            .partition(|(_, step)| is_same(step));
+        if same.len() < 2 {
+            return Vec::new();
+        }
+        // Without what is undone, or will be, nothing that undoes it counts either.
+        let undone = self.history.undone();
+        others.retain(|(at, step)| {
+            let is_undo = matches!(step.change.kind, ChangeKind::Undo(_) | ChangeKind::Redo(_));
+            let stands = self.is_in_force(&step.change) && !undone.contains(&step.change.id);
+            stands && !is_undo && !self.looked.going.contains_key(at)
+        });
+        let mut work = BTreeMap::<_, (&Value, Option<Entry>)>::new();
+        for write in &change.writes {
+            let entry = self.document.entry(write.object, write.field);
+            if entry.is_some_and(|entry| entry.is_of(change)) {
+                work.insert((write.object, write.field), (&write.value, None));
+            }
+        }
+        for (_, step) in &others {
+            for write in &step.change.writes {
+                if let Some((_, old)) = work.get_mut(&(write.object, write.field)) {
+                    let entry = write.entry(step.change.id);
+                    if old.as_ref().is_none_or(|old| old.stamp < entry.stamp) {
+                        *old = Some(entry);
+                    }
+                }
+            }
+        }
+        let has_gone_on = |entry: &Entry| {
+            let (at, by) = (
+                self.history.place(entry.origin),
+                self.history.place(entry.stamp),
+            );
+            let (Some(at), Some(by)) = (at, by) else {
+                return false;
+            };
+            let step = &steps[at];
+            let mut same = same.iter().filter(|(one, _)| *one != place);
+            !is_same(step)
+                && same.any(|(one, older)| step.change.is_made_after(at, *one, older))
+                && !change.is_made_after(place, by, &steps[by])
+        };
+        // Unless somebody knew both, and has cut or moved the region as it was then.
+        let is_accepted = |object: ObjectId, entry: &Entry| {
+            let Some(by) = self.history.place(entry.stamp) else {
+                return false;
+            };
+            others.iter().any(|(at, step)| {
+                let knew = |other: usize| step.change.is_made_after(*at, other, &steps[other]);
+                let is_place =
+                    |field| matches!(field, Field::LEFT | Field::RIGHT | Field::PLACEMENT);
+                let mut writes = step.change.writes.iter();
+                knew(place) && knew(by) && writes.any(|w| w.object == object && is_place(w.field))
+            })
+        };
+        let work = work.into_iter().filter_map(|(key, (value, entry))| {
+            let entry = entry.filter(|entry| entry.value != *value && has_gone_on(entry))?;
+            (!is_accepted(key.0, &entry)).then_some((key, entry))
+        });
+        work.collect()
+    }
+
+    /// Puts back what I have done if one of the steps up to `count` has written over it, see
+    /// [`Self::written_over_by`]. It is still the same edit of mine. Nobody else does that,
+    /// because I could undo the edit at that moment.
+    pub(super) fn renew_written_over(&mut self, count: usize) -> Result<(), EditError> {
+        let steps = &self.history.steps;
+        let is_mine = |step: &Step| self.is_by_me(step);
+        let news = steps[self.looked.told.min(count)..count].iter();
+        let news = news.filter(|step| step.has_arrived);
+        // An undo can have put back what the other one had written.
+        let writers = news.flat_map(|step| {
+            let origins = step.change.writes.iter().filter_map(|write| write.origin);
+            origins.chain([step.change.id])
+        });
+        let writers: BTreeSet<_> = writers.collect();
+        let mut lost = Vec::new();
+        for place in writers.into_iter().filter_map(|id| self.history.place(id)) {
+            let change = &steps[place].change;
+            let start = self.history.first_unseen(change.seen).min(place);
+            if steps[place].has_arrived
+                && change.made_like_others().next().is_some()
+                && steps[start..place].iter().any(is_mine)
+            {
+                let work = self.written_over_by(place).into_iter();
+                lost.extend(work.filter(|(_, entry)| {
+                    let step = self.history.step(entry.stamp);
+                    step.is_some_and(is_mine)
+                }));
+            }
+        }
+        if lost.is_empty() {
+            return Ok(());
+        }
+        self.edit(ChangeKind::Automatic, "Keep Edit", |editor| {
+            for ((object, field), entry) in lost {
+                editor.put_from(object, field, entry.value, Some(entry.origin));
+            }
+            Ok(())
+        })
+    }
+
     /// Makes edits of notes again in the copies that others have made of these notes. The old
     /// notes stay as they are: if a join is undone, the edits are there.
     pub(super) fn make_again(&mut self, mut copied: Vec<Copied>, met: &mut Vec<Met>) {
         for i in 0..copied.len() {
-            let by = copied[i].by;
+            let Copied { by, join, .. } = copied[i];
             for mine in std::mem::take(&mut copied[i].missing) {
-                let outcome = match self.edit_copies(&mine, by) {
+                let outcome = match self.edit_copies(&mine, join) {
                     Some(Ok(id)) => {
                         // The same person can have gone on with the region.
                         let mut is_there = self.is_shown(id, &copied[i].same);
@@ -328,31 +466,63 @@ impl Editor {
         revealed
     }
 
-    /// `mine` are my steps that its author had not seen.
-    pub(super) fn copied_by(
+    /// `mine` are my steps that its author had not seen. An undo or a redo can show a region
+    /// again that was joined before. This is as if it had been joined now.
+    pub(super) fn copied_by(&self, change: &Change, shape: &Shape, mine: &[&Step]) -> Vec<Copied> {
+        use ChangeKind::{GoBack, Redo, Undo};
+        if !matches!(change.kind, Undo(_) | Redo(_) | GoBack(_)) {
+            let join = shape.melts.then_some(change);
+            let copied = join.and_then(|join| self.copied_from(change, join, shape, mine));
+            return copied.into_iter().collect();
+        }
+        let shows =
+            |w: &&Write| w.field == Field::SOURCE || w.field == Field::DELETED && !w.deletes();
+        let regions = change.writes.iter().filter(shows).map(|w| w.object);
+        let regions: BTreeSet<_> = regions.filter(|id| id.is_of_same_edit()).collect();
+        let joins = regions.into_iter().filter_map(|region| {
+            let source = self.project.clip(ClipId(region))?.source;
+            let join = self
+                .history
+                .step(self.document.record(source.0)?.created())?;
+            (source_in(&join.change, region) == Some(source)).then_some(join.change.id)
+        });
+        let joins: BTreeSet<_> = joins.collect();
+        let joins = joins.into_iter().filter_map(|id| self.history.step(id));
+        let copied = joins.filter_map(|join| {
+            let mut copied = self.copied_from(change, &join.change, &self.shape_of(join), mine)?;
+            copied.has_recordings = !shape.melts;
+            Some(copied)
+        });
+        copied.collect()
+    }
+
+    fn copied_from(
         &self,
-        change: &Change,
+        by: &Change,
+        join: &Change,
         shape: &Shape,
         mine: &[&Step],
     ) -> Option<Copied> {
         // If others have joined the same, it can be their source that is shown. But a part
         // that was cut off before can still show this one.
         let is_seen = |region| {
-            source_in(change, region).is_none_or(|source| {
+            source_in(join, region).is_none_or(|source| {
                 *self.document.value(region, Field::SOURCE) == Value::Object(source.0)
                     || self.project.clips().any(|clip| clip.source == source)
             })
         };
-        if !shape.melts || !change.made_like_others().all(is_seen) {
+        if !join.made_like_others().all(is_seen) {
             return None;
         }
         let mut copied = Copied {
-            by: change.id,
+            by: by.id,
+            join: join.id,
+            has_recordings: false,
             missing: Vec::new(),
             regions: HashSet::new(),
             from: HashSet::new(),
             same: HashSet::new(),
-            into: change.made_like_others().collect(),
+            into: join.made_like_others().collect(),
         };
         // What I have deleted as well is meant to be gone.
         let mine = mine.iter().map(|step| &step.change);
@@ -445,7 +615,9 @@ impl Editor {
                 .any(is_born)
                 .then(|| (other.clone(), source))
         });
-        others.collect()
+        // Undo and redo name a source again. And what is edited in this one is there.
+        let mut known = HashSet::from([copies.source]);
+        others.filter(|(_, source)| known.insert(*source)).collect()
     }
 
     fn music_in(&self, source: SourceId) -> Music {
@@ -474,7 +646,7 @@ impl Editor {
         let controls = |music: &Music| music.1.iter().map(key).collect::<Vec<_>>().into_iter();
         let (gone_controls, new_controls) =
             difference(controls(&copies.old), controls(&copies.new));
-        let count = gone.len() + new.len() + gone_controls.len() + new_controls.len();
+        let mut count = gone.len() + new.len() + gone_controls.len() + new_controls.len();
         if count == 0 {
             return Ok(0);
         }
@@ -502,8 +674,16 @@ impl Editor {
             let at = there.iter().position(is_it).ok_or(CHANGED)?;
             self.put(there.swap_remove(at).id, Field::DELETED, true);
         }
+        // It can have got there before, if several have joined the same.
+        let key = |start, length, key, velocity| (start, length, key, velocity);
+        let known = there.iter();
+        let known = known.map(|n| key(n.start, n.length, n.key, n.velocity));
+        let mut known: HashSet<_> = known.collect();
         for note in &new {
-            self.put_note(source, note)?;
+            match known.insert(key(note.start, note.length, note.key, note.velocity)) {
+                true => drop(self.put_note(source, note)?),
+                false => count -= 1,
+            }
         }
         let mut there = self.project.controls(source).to_vec();
         for old in gone_controls {

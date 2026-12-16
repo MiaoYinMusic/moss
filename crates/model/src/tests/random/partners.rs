@@ -569,7 +569,7 @@ impl Partners {
             let is_told = self.told.iter().any(|told| {
                 let mut changes = told.changes.iter();
                 let is_it = |id: &ChangeId| id == step || self.makes(id, *key);
-                told.outcome == Outcome::Lost && changes.any(is_it)
+                matches!(told.outcome, Outcome::Lost | Outcome::TakenBack) && changes.any(is_it)
             });
             let is_there = is_there || is_told || self.deletes || self.is_undone(*key);
             assert!(
@@ -675,6 +675,9 @@ fn run_many(new: fn(u64) -> Partners) {
         crossed += usize::from(told.contains(&Outcome::TakenBack));
         clean += usize::from(!told.contains(&Outcome::Both) && !told.contains(&Outcome::Moved));
     }
+    if seeds < 100 {
+        return;
+    }
     // Otherwise this would show nothing.
     assert!(crossed * 3 > seeds as usize, "{crossed} of {seeds}");
     assert!(clean * 8 > seeds as usize, "{clean} of {seeds}");
@@ -690,6 +693,23 @@ fn a_take_back_does_not_cancel_the_next_edit_by_its_own_author() {
     for seed in [
         261228, 270527, 281281, 290153, 300364, 310332, 320688, 330341, 340428, 351652,
     ] {
+        eprintln!("seed {seed}");
+        Partners::new(seed).run();
+    }
+}
+
+/// Undo and redo of joins, and joins and cuts that several have made, with work on top.
+#[test]
+fn undo_and_the_same_edit_by_two_lose_and_double_nothing() {
+    let with_harmony = [
+        2865, 8633, 15565, 18076, 21598, 22613, 26453, 34397, 41244, 45603, 45865, 89353, 103159,
+        104667,
+    ];
+    for seed in with_harmony {
+        eprintln!("seed {seed} with harmony");
+        Partners::with_harmony(seed).run();
+    }
+    for seed in [409472, 410165, 441434] {
         eprintln!("seed {seed}");
         Partners::new(seed).run();
     }

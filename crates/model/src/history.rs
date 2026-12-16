@@ -268,12 +268,14 @@ impl History {
     }
 
     /// After a redo the other person may have undone their own earlier edit.
-    /// Put back what the redo replaced, keeping the original step for permissions.
+    /// Put back what the redo replaced, keeping the original step for permissions. If an undo
+    /// was taken back, it is as if there had been none.
     fn last_application(&self, step: &Step) -> &Step {
         let id = step.change.id;
         let original = self.places[&id];
         self.steps[original + 1..].iter().rev().find(|later| {
-            matches!(later.change.kind, ChangeKind::Redo(undo) if self.undone_by(undo) == [id])
+            later.change.takes_back().is_none()
+                && matches!(later.change.kind, ChangeKind::Redo(undo) if self.undone_by(undo) == [id])
         }).unwrap_or(&self.steps[original])
     }
 
@@ -282,7 +284,9 @@ impl History {
     fn replaced_together(&self, id: ChangeId) -> HashMap<(ObjectId, Field), Entry> {
         let redo = self.steps[self.places[&id] + 1..].iter().rev();
         let mut redo = redo.filter_map(|step| match step.change.kind {
-            ChangeKind::Redo(undo) => Some((step, self.undone_by(undo))),
+            ChangeKind::Redo(undo) if step.change.takes_back().is_none() => {
+                Some((step, self.undone_by(undo)))
+            }
             _ => None,
         });
         let is_for_all = |undone: &[ChangeId]| undone.len() > 1 && undone.contains(&id);
@@ -362,7 +366,7 @@ impl History {
         steps
     }
 
-    fn undone(&self) -> HashSet<ChangeId> {
+    pub(crate) fn undone(&self) -> HashSet<ChangeId> {
         // A redo can arrive before its undo. Resolve both in the same order
         // as the entries in the history window.
         let mut undone = HashSet::new();
@@ -1317,12 +1321,13 @@ impl Editor {
     }
 
     fn later_work(&self, origin: ChangeId, id: ChangeId, by: UndoBy) -> bool {
-        origin > id
-            && !self.can_undo(origin, by)
-            && !self
-                .history
-                .step(origin)
-                .is_some_and(|s| s.change.kind == ChangeKind::Automatic)
+        origin > id && self.is_work_of_others(origin, by)
+    }
+
+    fn is_work_of_others(&self, origin: ChangeId, by: UndoBy) -> bool {
+        let step = self.history.step(origin);
+        !self.can_undo(origin, by)
+            && !step.is_some_and(|step| step.change.kind == ChangeKind::Automatic)
     }
 
     /// Fails if somebody else has changed later what step `id` wrote, or
@@ -1339,17 +1344,32 @@ impl Editor {
         };
         let is_mine = |origin| self.can_undo(origin, by);
         let theirs = |origin| self.later_work(origin, id, by);
-        let check = |object: ObjectId, field: Field, entry: &Entry| {
-            if !theirs(entry.origin) {
+        let fail_if = |is_it: bool, object: ObjectId, field: Field, entry: &Entry| {
+            if !is_it {
                 return Ok(());
             }
             let what = format!("has changed {} since", self.describe_field(object, field));
             Err(self.blocked(Some(entry.origin), what))
         };
+        let check =
+            |object, field, entry: &Entry| fail_if(theirs(entry.origin), object, field, entry);
+        // To redo a join gives back what it had copied then. What has come since is not in it,
+        // even if it is older.
+        let is_redo = redo || !self.history.undone_by(id).is_empty();
+        let place = |id| self.history.place(id);
+        let has_come =
+            |origin| is_redo && place(origin) > place(id) && self.is_work_of_others(origin, by);
         let check_all = |object: ObjectId| {
             let record = self.document.record(object);
+            let is_music = matches!(
+                self.birth(object),
+                Some(Birth::Clip | Birth::Note { .. } | Birth::Control { .. })
+            );
             let mut entries = record.into_iter().flat_map(Record::entries);
-            entries.try_for_each(|(field, entry)| check(object, field, entry))
+            entries.try_for_each(|(field, entry)| {
+                let is_later = theirs(entry.origin) || is_music && has_come(entry.origin);
+                fail_if(is_later, object, field, entry)
+            })
         };
 
         let mut born = step.born();

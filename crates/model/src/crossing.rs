@@ -299,7 +299,9 @@ impl Editor {
         }
         // One of mine that may still have to go can hide what would be told.
         let open = self.first_open();
-        self.look_at_news(staying, open.unwrap_or(end), &mut met)?;
+        self.renew_written_over(open.unwrap_or(end))?;
+        let copied = self.gone_with_undo(&mut met);
+        self.look_at_news(staying, open.unwrap_or(end), copied, &mut met)?;
         let end = open.unwrap_or(self.history.steps.len());
         // A notice on its own leaves no edit to mark how far we got.
         if !met.is_empty()
@@ -664,9 +666,10 @@ impl Editor {
         let is_built = |later: &Step| {
             let change = &later.change;
             let knew = self.is_by_me(later) || step.number.is_some_and(|n| n <= change.seen);
-            let by_others = !self.is_by_me(later);
+            // My other edits in there are made again if they can be, see `gone_with_undo`.
+            let stays = !self.is_by_me(later) || change.is_recording();
             let touches = |w: &Write| {
-                let is_lost = |id| born.contains(&id) || by_others && hidden.contains(&id);
+                let is_lost = |id| born.contains(&id) || stays && hidden.contains(&id);
                 written.contains(&(w.object, w.field)) || self.part_of(w.object).any(is_lost)
             };
             let moves = |(.., span): &(_, _, _)| first_difference(now, &without, span, 0).is_some();
@@ -701,7 +704,17 @@ impl Editor {
         let mut change = Change::new(behind, step.change.author.clone(), kind, &label);
         change.writes = self.writes_against(step);
         change.finish(self.seen());
-        self.insert(change)
+        self.insert(change)?;
+        // What I have renewed of it is later than that.
+        let renewed = self.history.steps.iter().filter(|step| {
+            let mut origins = step.change.writes.iter().map(|write| write.origin);
+            step.change.kind == ChangeKind::Automatic
+                && self.is_by_me(step)
+                && origins.any(|origin| origin == Some(id))
+                && !self.history.taken_back.contains_key(&step.change.id)
+        });
+        let renewed: Vec<_> = renewed.map(|step| step.change.id).collect();
+        renewed.into_iter().try_for_each(|id| self.take_back(id))
     }
 
     /// What makes the project as it would be without this change: every value that it
@@ -789,14 +802,58 @@ impl Editor {
         Ok(())
     }
 
+    /// If an undo of mine was taken back, the regions that it had brought back are gone, with
+    /// what I have done in them since. If they are joined again, this can go along, see
+    /// [`Self::make_again`].
+    fn gone_with_undo(&self, met: &mut Vec<Met>) -> Vec<Copied> {
+        let taken_back = met.iter().filter(|met| met.outcome == Outcome::TakenBack);
+        let taken_back = taken_back.flat_map(|met| met.changes.iter().map(|id| (*id, met.theirs)));
+        let taken_back: Vec<_> = taken_back.collect();
+        let (history, mut all) = (&self.history, Vec::new());
+        for (id, theirs) in taken_back {
+            let back = history.taken_back.get(&id).map(|at| &history.steps[*at]);
+            let (Some(back), Some(place)) = (back, history.place(id)) else {
+                continue;
+            };
+            let later = history.steps[place + 1..].iter();
+            let later = later.filter(|step| self.is_by_me(step) && self.is_in_force(&step.change));
+            let later: Vec<_> = later.collect();
+            let gone = self.gone_with(&back.change);
+            let mut copied = self.copied_by(&back.change, &self.shape_of(back), &later);
+            for step in later {
+                if self.hits(&step.change, &gone).is_empty() {
+                    continue;
+                }
+                match (copied.iter_mut()).find(|it| it.has_edits_of(self, &step.change)) {
+                    Some(copied) => copied.add(self, step.change.id),
+                    None => {
+                        self.meet(
+                            met,
+                            step.change.id,
+                            theirs,
+                            Outcome::TakenBack,
+                            String::new(),
+                        );
+                    }
+                }
+            }
+            for mut copied in copied {
+                copied.by = theirs;
+                all.push(copied);
+            }
+        }
+        all
+    }
+
     // ---- telling -------------------------------------------------------------
 
     /// Looks at the steps that have come, up to `count`, and at those that were expected
-    /// to go.
+    /// to go. `copied` are the first edits that have to be made again.
     fn look_at_news(
         &mut self,
         staying: Vec<usize>,
         count: usize,
+        copied: Vec<Copied>,
         met: &mut Vec<Met>,
     ) -> Result<(), EditError> {
         let steps = &self.history.steps;
@@ -828,7 +885,10 @@ impl Editor {
             .iter()
             .map(|place| steps[*place].change.seen_before(self))
             .min();
-        let Some(seen) = seen else { return Ok(()) };
+        let Some(seen) = seen else {
+            self.make_again(copied, met);
+            return Ok(());
+        };
         // The server numbers mine in the order in which I have made them.
         let is_made_here = |place: &usize| self.is_by_me(&steps[*place]);
         let mine = (self.history.first_unseen(seen)..count)
@@ -844,9 +904,13 @@ impl Editor {
                 .iter()
                 .any(|&place| matches!(steps[place].change.kind, ChangeKind::Kept(_)))
         {
+            self.make_again(copied, met);
             return Ok(());
         }
-        let mut found = Found::default();
+        let mut found = Found {
+            copied,
+            ..Found::default()
+        };
         self.without(&[], |editor| {
             for place in &news {
                 editor.look_at(*place, &mine, &news, &mut found);
@@ -860,9 +924,14 @@ impl Editor {
                     .copied
                     .extend(editor.copied_by(&step.change, &shape, &[]));
             }
-            found
-                .copied
-                .sort_by_key(|copied| editor.history.place(copied.by));
+            let mut all = std::mem::take(&mut found.copied);
+            all.sort_by_key(|copied| editor.history.place(copied.by));
+            for copied in all {
+                match found.copied.iter_mut().find(|it| it.is_of_same(&copied)) {
+                    Some(same) => same.extend(editor, copied),
+                    None => found.copied.push(copied),
+                }
+            }
         });
         let Found {
             met: mut other,
@@ -883,7 +952,10 @@ impl Editor {
         self.make_again(copied, met);
         around.retain(|mine, _| {
             let both = met.iter().filter(|met| met.outcome == Outcome::Both);
-            !both.flat_map(|met| &met.changes).any(|id| id == mine)
+            let is_told = both.flat_map(|met| &met.changes).any(|id| id == mine);
+            // The others are about to put it where it belongs.
+            let place = self.history.place(*mine);
+            !is_told && place.is_none_or(|place| self.written_over_by(place).is_empty())
         });
         if !around.is_empty() {
             self.as_settled(|editor| {
@@ -1034,10 +1106,8 @@ impl Editor {
                 self.meet(met, id, change.id, Outcome::Both, what);
                 continue;
             }
-            let copied = copied
-                .as_mut()
-                .filter(|it| it.has_edits_of(self, &step.change));
-            if let Some(copied) = copied {
+            let mut copied = copied.iter_mut();
+            if let Some(copied) = copied.find(|it| it.has_edits_of(self, &step.change)) {
                 match is_seen {
                     true => self.meet(met, id, change.id, Outcome::Lost, COPIED.to_owned()),
                     false => copied.add(self, id),
@@ -1073,7 +1143,9 @@ impl Editor {
                 }
             }
         }
-        found.copied.extend(copied.filter(|_| !is_seen));
+        if !is_seen {
+            found.copied.extend(copied);
+        }
     }
 
     /// Returns those that have been expected to go, and stay.
