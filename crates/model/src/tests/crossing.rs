@@ -1707,3 +1707,326 @@ fn a_recording_outlives_the_deletion_of_its_track_or_region() {
         });
     }
 }
+
+#[test]
+fn two_computers_of_one_person_respect_server_order() {
+    every_way(2, |band, way| {
+        band.editors[1] = Editor::with_session(person(0), 101 << 40, Clock::fixed(1_000_000));
+        let song = song(&mut band.editors[0]);
+        way.part(band);
+        song.rearrange(&mut band.editors[0], 2);
+        song.rearrange(&mut band.editors[1], 3);
+        let expected = regions(&band.editors[way.order[0]]);
+        let told = way.settle(band);
+        assert_eq!(regions(&band.editors[0]), expected);
+        assert!(told[way.order[0]].is_empty());
+        assert_eq!(outcomes(&told[way.order[1]]), [Outcome::TakenBack]);
+        assert_eq!(taken_back(&band.editors[0]), 1);
+    });
+}
+
+#[test]
+fn a_second_computer_does_not_take_back_the_first_computers_edit() {
+    let mut band = Band::new(3);
+    band.editors[2] = Editor::with_session(person(0), 102 << 40, Clock::fixed(1_000_000));
+    let song = song(&mut band.editors[0]);
+    band.sync_all();
+    song.rearrange(&mut band.editors[1], 2);
+    song.rearrange(&mut band.editors[0], 3);
+    // The second computer gets both without the decision of the first.
+    band.sync(1);
+    band.sync(0);
+    let second = &mut band.editors[2];
+    let missing = (1..)
+        .zip(band.server.iter().cloned())
+        .skip(second.seen() as usize);
+    let mut missing: Vec<_> = missing.collect();
+    missing.reverse();
+    second.receive(missing).unwrap();
+    assert!(second.settle_crossings().unwrap().is_empty());
+    assert!(second.take_outgoing().is_empty());
+}
+
+#[test]
+fn a_take_in_an_existing_midi_region_survives_track_deletion() {
+    every_way(2, |band, way| {
+        let song = song(&mut band.editors[0]);
+        way.part(band);
+        band.editors[0].delete_tracks(&[song.track]).unwrap();
+        let ben = &mut band.editors[1];
+        ben.record_midi(
+            song.track,
+            Some(song.clips[0]),
+            BAR,
+            2 * BAR,
+            &[note(BAR, BEAT, 99)],
+            &[],
+        )
+        .unwrap();
+        let before = heard(ben, song.track);
+        let told = way.settle(band);
+        assert_eq!(outcomes(&told[1]), [Outcome::Recovered]);
+        assert_eq!(heard(&band.editors[0], song.track), before);
+    });
+}
+
+#[test]
+fn a_lost_edit_is_not_reported_again_on_reopening() {
+    let scratch = Scratch::new("lost-notice");
+    let path = scratch.project();
+    let mut band = Band::new(2);
+    band.editors[1] = Editor::create(&path, person(1)).unwrap();
+    let song = song(&mut band.editors[0]);
+    band.sync_all();
+    band.editors[0].delete_clips(&song.clips[..1]).unwrap();
+    band.editors[1]
+        .set_clip_gain(&song.clips[..1], -3.0)
+        .unwrap();
+    band.editors[1].add_marker(20 * BAR, "End").unwrap();
+    let way = Way {
+        order: vec![1, 0],
+        late: 0,
+    };
+    let told = way.settle(&mut band);
+    assert_eq!(outcomes(&told[1]), [Outcome::Lost]);
+    band.editors[1] = editor(1);
+    let mut ben = Editor::open(&path, person(1)).unwrap().0;
+    assert!(ben.settle_crossings().unwrap().is_empty());
+}
+
+#[test]
+fn a_later_unrelated_section_move_does_not_depend_on_a_cut() {
+    let mut band = Band::new(2);
+    let song = song(&mut band.editors[0]);
+    let track = song.track;
+    let far = band.editors[0]
+        .add_midi_clip(track, 40 * BAR, 4 * BAR, "Far")
+        .unwrap();
+    band.sync_all();
+    band.editors[0].split_clips(&[far], 41 * BAR).unwrap();
+    band.editors[1].split_clips(&[far], 42 * BAR).unwrap();
+    song.rearrange(&mut band.editors[1], 2);
+    let expected = band.editors[1].project().song_sections().to_vec();
+    let way = Way {
+        order: vec![0, 1],
+        late: 0,
+    };
+    let told = way.settle(&mut band);
+    assert_eq!(band.editors[0].project().song_sections(), expected);
+    assert!(told.iter().all(Vec::is_empty), "{told:?}");
+    assert_eq!(regions(&band.editors[0]).len(), 7);
+}
+
+#[test]
+fn an_immediately_acknowledged_edit_is_still_local_after_a_restart() {
+    let scratch = Scratch::new("local-ack");
+    let path = scratch.project();
+    let mut band = Band::new(2);
+    band.editors[1] = Editor::create(&path, person(1)).unwrap();
+    let song = song(&mut band.editors[0]);
+    band.sync_all();
+    band.editors[0].delete_clips(&song.clips[..1]).unwrap();
+    band.editors[1]
+        .set_clip_gain(&song.clips[..1], -3.0)
+        .unwrap();
+    band.sync(0);
+    let ben = &mut band.editors[1];
+    let id = ben.take_outgoing().pop().unwrap().id;
+    ben.acknowledged(id, band.server.len() as u64 + 1).unwrap();
+    band.editors[1] = editor(1);
+    let mut ben = Editor::open(&path, person(1)).unwrap().0;
+    ben.receive([(band.server.len() as u64, band.server.pop().unwrap())])
+        .unwrap();
+    assert_eq!(outcomes(&ben.settle_crossings().unwrap()), [Outcome::Lost]);
+}
+
+#[test]
+fn a_cut_is_made_again_even_if_a_section_move_also_loses() {
+    let mut band = Band::new(2);
+    let song = song(&mut band.editors[0]);
+    let far = band.editors[0]
+        .add_midi_clip(song.track, 40 * BAR, 4 * BAR, "Far")
+        .unwrap();
+    band.sync_all();
+    for (i, e) in band.editors.iter_mut().enumerate() {
+        song.rearrange(e, 2 + i);
+        e.split_clips(&[far], (41 + i as Ticks) * BAR).unwrap();
+    }
+    let way = Way {
+        order: vec![0, 1],
+        late: 0,
+    };
+    let told = way.settle(&mut band);
+    assert_eq!(regions(&band.editors[0]).len(), 7);
+    assert_eq!(outcomes(&told[1]), [Outcome::TakenBack]);
+    assert_eq!(told[1][0].changes.len(), 1);
+}
+
+#[test]
+fn receiving_a_batch_of_deletions_without_local_edits_does_not_scan_the_song_per_edit() {
+    use crate::project::CLIP_VISITS;
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let track = anna.audio_track();
+    let mut clips = Vec::new();
+    for i in 0..100 {
+        clips.push(
+            anna.add_recording(track, two_bars(1), i * 2 * BAR, 0, "Take")
+                .unwrap(),
+        );
+    }
+    band.sync_all();
+    band.editors[1].settle_crossings().unwrap();
+    for clip in &clips[..50] {
+        band.editors[0].delete_clips(&[*clip]).unwrap();
+    }
+    band.sync_all();
+    CLIP_VISITS.set(0);
+    assert!(band.editors[1].settle_crossings().unwrap().is_empty());
+    assert!(CLIP_VISITS.get() <= 100, "{} visits", CLIP_VISITS.get());
+}
+
+#[test]
+fn building_on_one_of_two_cuts_does_not_keep_the_other_conflict() {
+    let mut band = Band::new(2);
+    let song = song(&mut band.editors[0]);
+    band.sync_all();
+    for (i, e) in band.editors.iter_mut().enumerate() {
+        let by = (i as Ticks + 1) * BEAT;
+        e.split_clips(&song.clips[..1], BAR + by).unwrap();
+        let later = e.split_clips(&song.clips[1..2], 5 * BAR + by).unwrap();
+        if i == 1 {
+            e.set_clip_gain(&later, -3.0).unwrap();
+        }
+    }
+    let way = Way {
+        order: vec![0, 1],
+        late: 0,
+    };
+    let told = way.settle(&mut band);
+    assert_eq!(told[1][0].outcome, Outcome::Both);
+    assert_eq!(told[1].len(), 1, "{told:?}");
+    assert_eq!(taken_back(&band.editors[1]), 1);
+    assert_eq!(
+        &regions(&band.editors[0])[..3],
+        &[
+            (BAR, BAR + BEAT),
+            (BAR + BEAT, BAR + 2 * BEAT),
+            (BAR + 2 * BEAT, 3 * BAR)
+        ]
+    );
+}
+
+#[test]
+#[ignore = "measures a large shared project on demand"]
+fn crossing_timings() {
+    use std::time::Instant;
+
+    let scratch = Scratch::new("crossing-timing");
+    let path = scratch.project();
+    let mut anna = Editor::create(&path, person(0)).unwrap();
+    let track = anna.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let mut clips = Vec::new();
+    for i in 0..1000 {
+        clips.push(anna.add_midi_clip(track, i * BAR, BAR, "Keys").unwrap());
+    }
+    while anna.history_len() < 50000 {
+        let pan = if anna.history_len().is_multiple_of(2) {
+            0.5
+        } else {
+            -0.5
+        };
+        anna.set_pan(track, pan).unwrap();
+    }
+    let mut ben = editor(1);
+    let changes = anna.take_outgoing();
+    for (n, change) in (1..).zip(&changes) {
+        anna.acknowledged(change.id, n).unwrap();
+    }
+    ben.receive((1..).zip(changes)).unwrap();
+    drop(anna);
+    let start = Instant::now();
+    let mut anna = Editor::open(&path, person(0)).unwrap().0;
+    let opened = start.elapsed();
+    anna.settle_crossings().unwrap();
+    let settled = start.elapsed() - opened;
+    let mut number = anna.seen();
+    let mut send = |anna: &mut Editor, ben: &mut Editor| {
+        let changes = ben.take_outgoing();
+        let start = Instant::now();
+        anna.receive(changes.into_iter().map(|c| {
+            number += 1;
+            (number, c)
+        }))
+        .unwrap();
+        let received = start.elapsed();
+        assert!(anna.settle_crossings().unwrap().is_empty());
+        (received, start.elapsed() - received)
+    };
+    ben.split_clips(&clips[..1], BEAT).unwrap();
+    let cut = send(&mut anna, &mut ben);
+    for i in 0..200 {
+        anna.set_pan(track, if i % 2 == 0 { -0.75 } else { 0.75 })
+            .unwrap();
+    }
+    for clip in &clips[1..501] {
+        ben.set_clip_gain(&[*clip], -3.).unwrap();
+    }
+    let offline = send(&mut anna, &mut ben);
+    eprintln!(
+        "Open {opened:?}, settle {settled:?}, one cut (receive, settle) {cut:?}, 200 vs 500 {offline:?}"
+    );
+}
+
+#[test]
+fn an_agents_take_back_is_its_own_change() {
+    let mut band = Band::new(2);
+    let song = song(&mut band.editors[0]);
+    band.sync_all();
+    song.rearrange(&mut band.editors[0], 2);
+    let ben = &mut band.editors[1];
+    ben.set_agent(Some(Agent {
+        name: "Band".into(),
+        task: 42,
+    }));
+    song.rearrange(ben, 1);
+    ben.set_agent(None);
+    let way = Way {
+        order: vec![0, 1],
+        late: 0,
+    };
+    let told = way.settle(&mut band);
+    assert_eq!(outcomes(&told[1]), [Outcome::TakenBack]);
+    let back = band
+        .server
+        .iter()
+        .find(|c| c.takes_back().is_some())
+        .unwrap();
+    assert!(band.editors[1].is_from_here(back));
+    assert!(!band.editors[0].is_from_here(back));
+}
+
+#[test]
+fn a_later_split_by_an_older_moss_is_reported_to_the_joiner() {
+    let mut band = Band::new(3);
+    let song = song(&mut band.editors[0]);
+    band.sync_all();
+    band.editors[0].join_clips(&song.clips[..2]).unwrap();
+    band.editors[1]
+        .split_clips(&song.clips[..1], 2 * BAR)
+        .unwrap();
+    band.sync(0);
+    band.sync(1);
+    band.server.last_mut().unwrap().forget_looking_after();
+    for who in [0, 2] {
+        band.sync(who);
+        let told = band.editors[who].settle_crossings().unwrap();
+        let expected = if who == 0 {
+            vec![Outcome::Both]
+        } else {
+            vec![]
+        };
+        assert_eq!(outcomes(&told), expected);
+        assert!(band.editors[who].take_outgoing().is_empty());
+    }
+}

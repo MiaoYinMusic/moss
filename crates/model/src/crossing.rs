@@ -38,7 +38,7 @@ use crate::table::{Entry, Record};
 use crate::value::Birth;
 use crate::{
     Author, Automated, Change, ChangeId, ChangeKind, ClipId, Document, EditError, Editor, Field,
-    ObjectId, Project, SongSectionId, Ticks, Value,
+    ObjectId, Project, SongSectionId, SourceId, Ticks, Value,
 };
 
 /// Edits of mine that have crossed one of somebody else, and what has become of them.
@@ -135,7 +135,10 @@ impl Shape {
 
     /// Whether this would be wrong without the older one, which its author knew.
     fn stands_on(&self, older: &Self) -> bool {
-        let has_moved_it = self.frames > Frames::Appended && !older.heirs.is_empty();
+        let has_moved_it = self
+            .moved
+            .iter()
+            .any(|region| older.heirs.contains_key(region));
         let mut made = older.heirs.values().flatten().chain(&older.moved);
         let has_used_it = made.any(|region| self.heirs.contains_key(region));
         // A new section comes behind the last one, which can be another one then.
@@ -203,8 +206,22 @@ impl Change {
     /// Whether the author of this change, which is the step at `place` here, knew the one
     /// that is at `at`.
     fn is_made_after(&self, place: usize, at: usize, older: &Step) -> bool {
-        let is_same = older.change.author.person == self.author.person && at < place;
+        let is_same = older.change.writing_session() == self.writing_session() && at < place;
         is_same || older.number.is_some_and(|number| number <= self.seen)
+    }
+
+    /// A take-back borrows the time of the original edit and a nearby
+    /// session number. It still belongs to the original session.
+    pub(crate) fn writing_session(&self) -> u64 {
+        self.takes_back().unwrap_or(self.id).session
+    }
+
+    /// A take-back can hide work its author has already received. Look
+    /// back to the edit that made the disappearing region.
+    fn seen_before(&self, editor: &Editor) -> u64 {
+        self.takes_back()
+            .and_then(|id| editor.history.step(id))
+            .map_or(self.seen, |step| step.change.seen)
     }
 
     /// Whether somebody has done it, and may miss it.
@@ -284,6 +301,17 @@ impl Editor {
         let open = self.first_open();
         self.look_at_news(staying, open.unwrap_or(end), &mut met)?;
         let end = open.unwrap_or(self.history.steps.len());
+        // A notice on its own leaves no edit to mark how far we got.
+        if !met.is_empty()
+            && end > self.looked.told
+            && let Some(last) = self.history.steps.get(end - 1)
+            && last.has_arrived
+        {
+            let through = last.change.id;
+            if let Some(folder) = self.folder_mut() {
+                folder.told(through).map_err(EditError::Disk)?;
+            }
+        }
         self.looked = Looked {
             has_news: false,
             told: end.max(self.looked.told),
@@ -297,7 +325,10 @@ impl Editor {
     fn first_open(&self) -> Option<usize> {
         let steps = &self.history.steps;
         let is_open = |place: &&usize| steps[**place].number.is_none_or(|n| n > self.seen());
-        self.history.rebuilt.iter().find(is_open).copied()
+        let first = self.history.first_unseen(self.seen());
+        let rebuilt = &self.history.rebuilt;
+        let start = rebuilt.partition_point(|place| *place < first);
+        rebuilt[start..].iter().find(is_open).copied()
     }
 
     /// After a project was opened: what came last, when it was closed or crashed, has
@@ -309,7 +340,10 @@ impl Editor {
             .iter()
             .rposition(|step| self.is_by_me(step));
         let told = mine.map_or(0, |place| place + 1);
-        self.looked.told = told.min(self.first_open().unwrap_or(told));
+        self.looked.told = self
+            .looked
+            .told
+            .max(told.min(self.first_open().unwrap_or(told)));
     }
 
     /// `before` is what the writes of the change replaced, see [`Step::before`].
@@ -515,9 +549,7 @@ impl Editor {
             if number <= least || history.is_settled(step.change.id) {
                 continue;
             }
-            let has_crossed = |other: &&Step| {
-                other.has_arrived && !self.is_by_me(other) && other.change.seen < number
-            };
+            let has_crossed = |other: &&Step| other.has_arrived && other.change.seen < number;
             let mut later = steps[place + 1..].iter().filter(has_crossed);
             if let Some(other) = later.find(|other| self.loses(step, other)) {
                 losers.push((place, other.change.id));
@@ -549,46 +581,47 @@ impl Editor {
         met: &mut Vec<Met>,
     ) -> Result<Vec<(ChangeId, ChangeId, Vec<Cut>)>, EditError> {
         let losers = self.losers();
-        // As with Undo, the newest goes first. If it has to stay, it stands on the others.
-        let places = losers.iter().filter_map(|(id, _)| self.history.place(*id));
-        let places: Vec<_> = places.collect();
-        let mut gone = 0;
-        while let Some((id, _)) = losers.get(gone)
-            && id.behind(0, self.session()).is_some()
-            && !self.without(&places[..gone], |it| {
-                it.has_been_built_on(*id, &places[..gone])
-            })
-        {
-            gone += 1;
-        }
-        let cuts: Vec<_> = losers.iter().map(|(id, _)| self.cuts_of(*id)).collect();
-        if gone == losers.len() && !cuts.iter().any(Vec::is_empty) {
-            for (id, _) in losers.iter().rev() {
-                self.take_back(*id)?;
-            }
-            let cuts = losers.into_iter().zip(cuts).rev();
-            return Ok(cuts
-                .map(|((id, winner), cuts)| (id, winner, cuts))
-                .collect());
+        // Try the newest first. Work on it can protect its ancestors,
+        // but should not keep an unrelated loser in the song.
+        let mut gone = Vec::new();
+        let mut decisions = Vec::new();
+        for (id, winner) in losers {
+            let can_go = id.behind(0, self.session()).is_some()
+                && !self.without(&gone, |it| it.has_been_built_on(id, &gone));
+            let cuts = if can_go {
+                gone.extend(self.history.place(id));
+                // A cut on a moved section is in the wrong place once
+                // the move goes. Only replay cuts against another cut.
+                let cuts = match self.label_of(winner) {
+                    SPLIT => self.cuts_of(id),
+                    _ => Vec::new(),
+                };
+                Some(cuts)
+            } else {
+                None
+            };
+            decisions.push((id, winner, cuts));
         }
         // The values behind the oldest are a part of what the newer ones put back.
-        for (i, (id, winner)) in losers.into_iter().enumerate().rev() {
-            let outcome = match i < gone {
-                true => {
-                    self.take_back(id)?;
-                    Outcome::TakenBack
+        let mut again = Vec::new();
+        for (id, winner, cuts) in decisions.into_iter().rev() {
+            let outcome = if let Some(cuts) = cuts {
+                self.take_back(id)?;
+                if !cuts.is_empty() {
+                    again.push((id, winner, cuts));
+                    continue;
                 }
-                false => {
-                    let label = format!("Keep {}", self.label_of(id));
-                    let kind = ChangeKind::Kept(vec![id, winner]);
-                    self.edit(kind, &label, |_| Ok(()))?;
-                    Outcome::Both
-                }
+                Outcome::TakenBack
+            } else {
+                let label = format!("Keep {}", self.label_of(id));
+                let kind = ChangeKind::Kept(vec![id, winner]);
+                self.edit(kind, &label, |_| Ok(()))?;
+                Outcome::Both
             };
             let what = "because of what has been done on top of yours since";
             self.meet(met, id, winner, outcome, what.to_owned());
         }
-        Ok(Vec::new())
+        Ok(again)
     }
 
     /// Whether a later step of somebody who knew this change would be lost or end up in
@@ -767,23 +800,52 @@ impl Editor {
         met: &mut Vec<Met>,
     ) -> Result<(), EditError> {
         let steps = &self.history.steps;
-        let news = (self.looked.told.min(count)..count)
-            .filter(|place| steps[*place].has_arrived && !self.is_by_me(&steps[*place]));
+        // A gain, rename or mixer change cannot move or hide anything.
+        // Older clients do not mark their arrangement edits.
+        let news = (self.looked.told.min(count)..count).filter(|place| {
+            let step = &steps[*place];
+            let change = &step.change;
+            step.has_arrived
+                && (change.is_looked_after()
+                    || matches!(change.kind, ChangeKind::Kept(_))
+                    || change.writes.iter().any(|w| {
+                        matches!(
+                            w.field,
+                            Field::DELETED | Field::LEFT | Field::RIGHT | Field::TAKE
+                        ) || matches!(self.birth(w.object), Some(Birth::SongSection { .. }))
+                    }))
+        });
         let news = news.filter(|place| !self.looked.going.contains_key(place));
         let mut news: Vec<_> = news.chain(staying).collect();
+        let revealed: Vec<_> = news
+            .iter()
+            .flat_map(|&at| self.revealed_joins(at))
+            .collect();
+        news.extend(revealed);
         news.sort_unstable();
         news.dedup();
-        let seen = news.iter().map(|place| steps[*place].change.seen).min();
+        let seen = news
+            .iter()
+            .map(|place| steps[*place].change.seen_before(self))
+            .min();
         let Some(seen) = seen else { return Ok(()) };
         // The server numbers mine in the order in which I have made them.
-        let is_made_here = |place: &usize| {
-            // If I work on two computers, only one of them may make it again.
-            self.is_by_me(&steps[*place]) && !steps[*place].has_arrived
-        };
-        let mine = (0..count).rev().filter(is_made_here);
+        let is_made_here = |place: &usize| self.is_by_me(&steps[*place]);
+        let mine = (self.history.first_unseen(seen)..count)
+            .rev()
+            .filter(is_made_here);
         let mine = mine.take_while(|place| steps[*place].number.is_none_or(|n| n > seen));
         let mine = mine.filter(|place| self.is_in_force(&steps[*place].change));
         let mine: Vec<_> = mine.collect();
+        // On first sync there can be thousands of changes and nothing
+        // here for them to have crossed. Keep decisions still need telling.
+        if mine.is_empty()
+            && !news
+                .iter()
+                .any(|&place| matches!(steps[place].change.kind, ChangeKind::Kept(_)))
+        {
+            return Ok(());
+        }
         let mut found = Found::default();
         self.without(&[], |editor| {
             for place in &news {
@@ -890,7 +952,7 @@ impl Editor {
 
     /// Also if an agent did it.
     fn is_by_me(&self, step: &Step) -> bool {
-        step.change.author.person == self.me
+        step.change.author.person == self.me && !step.has_arrived
     }
 
     fn is_in_force(&self, change: &Change) -> bool {
@@ -940,7 +1002,8 @@ impl Editor {
         };
         let blind = mine.iter().filter(|at| **at < place || is_gone(at));
         let blind = blind.map(|at| &steps[*at]);
-        let blind = blind.filter(|step| step.number.is_none_or(|n| n > change.seen));
+        let seen = change.seen_before(self);
+        let blind = blind.filter(|step| step.number.is_none_or(|n| n > seen));
 
         let blind: Vec<_> = blind.collect();
         let shape = self.shape_of(theirs);
@@ -1003,12 +1066,11 @@ impl Editor {
                     }
                 };
                 self.meet(met, id, change.id, outcome, what);
-            } else if shape.frames != Frames::Same
-                && let Some(what) = self.replaced_signature(&step.change, change)
-            {
-                self.meet(met, id, change.id, Outcome::Lost, what);
-            } else if shape.frames != Frames::Same {
-                found.around.insert(id, change.id);
+            } else if shape.frames != Frames::Same && step.number.is_none_or(|n| n > change.seen) {
+                match self.replaced_signature(&step.change, change) {
+                    Some(what) => self.meet(met, id, change.id, Outcome::Lost, what),
+                    None => drop(found.around.insert(id, change.id)),
+                }
             }
         }
         found.copied.extend(copied.filter(|_| !is_seen));
@@ -1035,7 +1097,7 @@ impl Editor {
             let shape = self.shape_of(step);
             let has_gone = |(older, _): &(&usize, &usize)| {
                 let older = &steps[**older];
-                older.change.author.person == step.change.author.person
+                older.change.id.session == step.change.id.session
                     && shape.stands_on(&self.shape_of(older))
             };
             let older = going.range(..place).find(has_gone);
@@ -1051,12 +1113,16 @@ impl Editor {
 
     /// Because of which step the computer of its author is about to take this one back.
     fn will_go(&self, step: &Step) -> Option<usize> {
-        self.history.steps.iter().position(|other| {
-            other.change.author.person != step.change.author.person
-                && other.number.is_none_or(|n| n > step.change.seen)
-                && step.number.is_none_or(|n| n > other.change.seen)
-                && self.loses(step, other)
-        })
+        let start = self.history.first_unseen(step.change.seen);
+        let mut candidates = self.history.steps.iter().enumerate().skip(start);
+        candidates
+            .find(|(_, other)| {
+                other.change.writing_session() != step.change.writing_session()
+                    && other.number.is_none_or(|n| n > step.change.seen)
+                    && step.number.is_none_or(|n| n > other.change.seen)
+                    && self.loses(step, other)
+            })
+            .map(|(place, _)| place)
     }
 
     /// Whether the author of a step has worked on after the server had told them its order
@@ -1064,7 +1130,7 @@ impl Editor {
     /// because the other one was still there.
     fn has_gone_on(&self, place: usize, reason: usize) -> bool {
         let steps = &self.history.steps;
-        let author = steps[place].change.author.person;
+        let author = steps[place].change.id.session;
         let has_seen = |step: &Step| {
             let mut both = [place, reason].into_iter().map(|place| steps[place].number);
             both.all(|number| number.is_some_and(|n| n <= step.change.seen))
@@ -1072,7 +1138,7 @@ impl Editor {
         let mut later = steps[place + 1..]
             .iter()
             .filter(|step| step.change.is_work());
-        later.any(|step| step.change.author.person == author && has_seen(step))
+        later.any(|step| step.change.id.session == author && has_seen(step))
     }
 
     /// What is no longer there because of this change, each with what would have to come
@@ -1084,20 +1150,64 @@ impl Editor {
         for id in deleted {
             gone.entry(id).or_default().push(id);
         }
-        let clips: Vec<_> = gone
+        let mut hidden: Vec<_> = gone
             .keys()
-            .copied()
-            .filter(|id| self.is_clip(*id))
+            .filter(|id| self.is_clip(**id))
+            .map(|id| (*id, *id))
             .collect();
-        if clips.is_empty() {
+        // Recording into an existing MIDI region can write only its notes.
+        // They need the track back just as a new region would.
+        if gone
+            .keys()
+            .any(|id| matches!(self.birth(*id), Some(Birth::Track(_))))
+        {
+            for clip in &self.project.hidden {
+                if let Value::Placement(place) = self.document.value(clip.0, Field::PLACEMENT)
+                    && gone.contains_key(&place.track.0)
+                {
+                    hidden.push((clip.0, place.track.0));
+                }
+            }
+        }
+        if hidden.is_empty() {
             return gone;
         }
-        let shown = self.project.clips();
-        let shown: HashSet<_> = shown.flat_map(|clip| self.contents(clip.id.0)).collect();
-        for clip in clips {
+        let mut shown = HashMap::<_, Vec<_>>::new();
+        for clip in self.project.clips() {
+            for object in self.contents(clip.id.0) {
+                shown
+                    .entry(object)
+                    .or_default()
+                    .push(clip.source_start..clip.source_end);
+            }
+        }
+        for (clip, back) in hidden {
             for object in self.contents(clip) {
-                if !shown.contains(&object) {
-                    gone.entry(object).or_default().push(clip);
+                let Some(spans) = shown.get(&object) else {
+                    gone.entry(object).or_default().push(back);
+                    continue;
+                };
+                // The other half of a split shows the same source, but can
+                // end before the first note that was added to this half.
+                if !matches!(self.birth(object), Some(Birth::Midi { .. })) {
+                    continue;
+                }
+                let Some(region) = self.document.record(clip) else {
+                    continue;
+                };
+                let left = region.integer(Field::LEFT).unwrap_or(0);
+                let right = region.integer(Field::RIGHT).unwrap_or(Ticks::MAX);
+                let mut missing = |id, start, end| {
+                    let visible = |span: &Range<Ticks>| start < span.end && span.start < end;
+                    if start < right && left < end && !spans.iter().any(visible) {
+                        gone.entry(id).or_default().push(back);
+                    }
+                };
+                for note in self.project.notes(SourceId(object)).iter() {
+                    missing(note.id.0, note.start, note.end());
+                }
+                for event in self.project.controls(SourceId(object)).iter() {
+                    missing(event.id.0, event.tick, event.tick.saturating_add(1));
                 }
             }
         }

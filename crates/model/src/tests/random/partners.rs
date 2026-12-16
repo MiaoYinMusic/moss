@@ -58,10 +58,21 @@ struct Partners {
     /// Whether music may be deleted, and borders of sections moved.
     deletes: bool,
     resizes: bool,
+    /// Whether the song has keys and chords, and whether they undo anything. Without this
+    /// a seed does what it has always done.
+    harmony: bool,
 }
 
 impl Partners {
     fn new(seed: u64) -> Self {
+        Self::make(seed, false)
+    }
+
+    fn with_harmony(seed: u64) -> Self {
+        Self::make(seed, true)
+    }
+
+    fn make(seed: u64, harmony: bool) -> Self {
         let mut rng = SplitMix64(seed);
         let count = 2 + rng.below(2) as usize;
         // Somebody else has made the song, so that nobody here can undo that.
@@ -75,10 +86,12 @@ impl Partners {
             home.push(e.add_song_section(&format!("Part {part}"), PART).unwrap());
             // Two regions that meet, so that they can be joined, or one over both halves.
             let start = part as Ticks * PART;
-            e.set_key(start, Some(signature(part)), false).unwrap();
-            for i in 0..2 {
-                let at = start + i as Ticks * 2 * BAR;
-                e.add_chord(at, Some(BAR), old_chord(part * 2 + i)).unwrap();
+            if harmony {
+                e.set_key(start, Some(signature(part)), false).unwrap();
+                for i in 0..2 {
+                    let at = start + i as Ticks * 2 * BAR;
+                    e.add_chord(at, Some(BAR), old_chord(part * 2 + i)).unwrap();
+                }
             }
             let clips = [(0, 2 * BAR), (2 * BAR, 2 * BAR)];
             for (i, (from, length)) in clips.into_iter().enumerate() {
@@ -107,6 +120,7 @@ impl Partners {
             excused: HashSet::new(),
             deletes: seed.is_multiple_of(2),
             resizes: seed.is_multiple_of(5),
+            harmony,
         };
         partners.everybody();
         // Some clocks are ahead.
@@ -142,15 +156,18 @@ impl Partners {
         );
         let number = self.below(1_000);
         let audio = self.audio;
-        let chord = self.pick(&chords);
-        let start = self.pick(&starts).unwrap_or(0);
-        if number % 19 < 3 {
+        let (mut kinds, mut chord, mut start) = (15, None, 0);
+        if self.harmony {
+            (kinds, chord) = (19, self.pick(&chords));
+            start = self.pick(&starts).unwrap_or(0);
+        }
+        if number % kinds < 3 {
             // Takes everything with it that stands in the section.
             let wrong = self.wrong(who).into_iter();
             self.excused.extend(wrong.map(|(key, _)| key));
         }
         let e = &mut self.editors[who];
-        match (number % 19, section, clip, pair) {
+        match (number % kinds, section, clip, pair) {
             (0 | 1, Some(section), ..) => e.move_song_sections(&[section], before)?,
             (2, Some(section), ..) if self.deletes && sections.len() > 2 => {
                 e.remove_song_sections(&[section])?;
@@ -191,6 +208,7 @@ impl Partners {
                 if e.undo_label(UndoScope::Edits) != Some("Record") {
                     let before = self.wrong(who);
                     let e = &mut self.editors[who];
+                    // Without harmony this number is always a multiple of 3.
                     match number % 3 {
                         0 => drop(e.redo(UndoScope::Edits)?),
                         _ => drop(e.undo(UndoScope::Edits)?),
@@ -442,7 +460,7 @@ impl Partners {
         let keys = self.editors[who].project().keys();
         for section in sections {
             let part = self.home.iter().position(|id| *id == section.id);
-            if let Some(part) = part
+            if let Some(part) = part.filter(|_| self.harmony)
                 && keys.chosen_at(section.start) != Some(signature(part))
             {
                 wrong.push((SIGNATURES + part as u8, section.start));
@@ -476,6 +494,7 @@ impl Partners {
             );
             assert!(
                 self.deletes
+                    || !self.harmony
                     || !heard.is_empty()
                     || self.hidden.iter().any(|id| self.is_old_chord(i, *id))
                     || self.is_covered(|id| self.is_old_chord(i, id)),
@@ -628,16 +647,25 @@ impl Partners {
     }
 }
 
-/// `MOSS_PARTNERS` is the number of seeds, and `MOSS_PARTNERS_FROM` the first one.
 #[test]
 fn partners() {
+    run_many(Partners::new);
+}
+
+#[test]
+fn partners_with_harmony() {
+    run_many(Partners::with_harmony);
+}
+
+/// `MOSS_PARTNERS` is the number of seeds, and `MOSS_PARTNERS_FROM` the first one.
+fn run_many(new: fn(u64) -> Partners) {
     let seeds = std::env::var("MOSS_PARTNERS").ok();
     let seeds = seeds.and_then(|text| text.parse().ok()).unwrap_or(300);
     let (mut crossed, mut clean) = (0, 0);
     let first = std::env::var("MOSS_PARTNERS_FROM").ok();
     let first = first.and_then(|text| text.parse().ok()).unwrap_or(0);
     for seed in first..first + seeds {
-        let mut partners = Partners::new(seed);
+        let mut partners = new(seed);
         let run = std::panic::AssertUnwindSafe(|| partners.run());
         if std::panic::catch_unwind(run).is_err() {
             partners.tell_story();
@@ -650,4 +678,36 @@ fn partners() {
     // Otherwise this would show nothing.
     assert!(crossed * 3 > seeds as usize, "{crossed} of {seeds}");
     assert!(clean * 8 > seeds as usize, "{clean} of {seeds}");
+}
+
+#[test]
+fn a_note_in_a_section_cut_is_heard_or_reported() {
+    Partners::new(73961).run();
+}
+
+#[test]
+fn a_take_back_does_not_cancel_the_next_edit_by_its_own_author() {
+    for seed in [
+        261228, 270527, 281281, 290153, 300364, 310332, 320688, 330341, 340428, 351652,
+    ] {
+        eprintln!("seed {seed}");
+        Partners::new(seed).run();
+    }
+}
+
+#[test]
+fn a_cut_after_moving_sections_does_not_hide_the_move() {
+    for seed in [263044, 312228] {
+        Partners::new(seed).run();
+    }
+}
+
+#[test]
+fn joining_in_opposite_orders_does_not_double_the_music() {
+    Partners::new(202750).run();
+}
+
+#[test]
+fn a_later_cut_shows_the_notes_of_both_joins() {
+    Partners::new(334351).run();
 }

@@ -31,6 +31,8 @@ pub(crate) struct History {
     /// In the order in which they arrived here.
     pub steps: Vec<Step>,
     places: HashMap<ChangeId, usize>,
+    /// Highest server number through each step, up to the first gap.
+    numbered: Vec<u64>,
     /// What I have done and not undone. This and `redo` follow from the steps, so
     /// they are still there when the project is opened again.
     undo: Vec<ChangeId>,
@@ -146,7 +148,30 @@ impl History {
 
     pub fn set_number(&mut self, id: ChangeId, number: u64) {
         if let Some(place) = self.places.get(&id) {
+            if self.steps[*place].number == Some(number) {
+                return;
+            }
             self.steps[*place].number = Some(number);
+            self.numbered.truncate(*place);
+            let mut high = self.numbered.last().copied().unwrap_or(0);
+            for step in &self.steps[self.numbered.len()..] {
+                let Some(n) = step.number else { break };
+                high = high.max(n);
+                self.numbered.push(high);
+            }
+        }
+    }
+
+    /// The first change that someone who has seen this much might not know.
+    pub fn first_unseen(&self, seen: u64) -> usize {
+        self.numbered.partition_point(|n| *n <= seen)
+    }
+
+    pub fn forget_numbers(&mut self) {
+        self.numbered.clear();
+        for step in &mut self.steps {
+            step.number = None;
+            step.has_arrived = false;
         }
     }
 
@@ -158,6 +183,18 @@ impl History {
     /// with another one.
     pub fn is_settled(&self, id: ChangeId) -> bool {
         self.taken_back.contains_key(&id) || self.kept.contains(&id)
+    }
+
+    /// A second computer of mine has the same undo rights, but only the
+    /// computer that sent the change may take it back.
+    pub fn arrived(&mut self, id: ChangeId) {
+        let place = self.steps.len().saturating_sub(1);
+        if let Some(step) = self.steps.last_mut().filter(|s| s.change.id == id) {
+            step.has_arrived = true;
+            if self.rebuilt.last() == Some(&place) {
+                self.rebuilt.pop();
+            }
+        }
     }
 
     pub fn push(&mut self, step: Step, me: PersonId) {
@@ -921,6 +958,19 @@ impl Editor {
                         .map(|e| e.origin),
                     what,
                 ));
+            }
+        }
+        // A punch-in keeps the previous recording as a take, even when no
+        // region plays it directly any more.
+        for take in self.project.members.values().flat_map(|m| &m.takes) {
+            if let Some(record) = self.document.record(take.0)
+                && !record.is_deleted()
+                && let Some(entry) = record.entry(Field::SOURCE)
+                && let Value::Object(source) = entry.value
+                && born.contains(&source)
+            {
+                let what = format!("uses its recording in {}", self.describe(take.0));
+                return Err(self.blocked(Some(entry.origin), what));
             }
         }
         // Their track is deleted, but it may come back.

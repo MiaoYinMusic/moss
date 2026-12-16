@@ -1142,8 +1142,9 @@ impl Editor {
                 editor.put_control(source, control)?;
             }
             // If somebody else joins the same regions, only one of the sources is shown.
-            let mut parents: Vec<_> = clips.iter().map(|clip| clip.id.0).collect();
-            parents.sort_unstable();
+            // The clips are already in timeline order. After moving a
+            // section, joining B to A makes different music than A to B.
+            let parents: Vec<_> = clips.iter().map(|clip| clip.id.0).collect();
             let joined = ClipId(editor.bear_once(Made::Joined, &parents, 0, Birth::Clip));
             editor.put(joined, Field::SOURCE, Value::Object(source.0));
             let kept = [Field::NAME, Field::COLOUR, Field::MUTED, Field::GAIN];
