@@ -364,6 +364,41 @@ fn the_check_measures_what_a_partial_undo_left_behind() {
 }
 
 #[test]
+fn a_late_microphone_is_told_once_and_one_without_the_lock_stays_out() {
+    let mut e = editor(0);
+    let tracks: Vec<_> = (0..20).map(|_| e.audio_track()).collect();
+    // A chain of locked groups, and one at its end that is not locked.
+    for (i, pair) in tracks.windows(2).enumerate() {
+        let group = e.add_group("Kit", 1, pair).unwrap();
+        let setting = Field::GROUP_QUANTIZE_LOCKED;
+        e.set_group_setting(group, setting, i < 18).unwrap();
+    }
+    let [first, second] = [0, 2 * BAR].map(|start| {
+        e.group("Record", |e| {
+            (tracks.iter().enumerate())
+                .map(|(i, &track)| e.add_recording(track, two_bars(i as u8), start, 0, "Mic"))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap()
+    });
+    assert_eq!(e.out_of_step(), []);
+    let late = |i: usize, start| ClipTarget {
+        clip: if start == 0 { first[i] } else { second[i] },
+        track: tracks[i],
+        start: start + BEAT / 5,
+    };
+    e.move_clips(&[late(3, 0), late(3, 2 * BAR), late(7, 2 * BAR), late(19, 0)])
+        .unwrap();
+    let rows = e.out_of_step();
+    let found: Vec<_> = rows.iter().map(|r| (r.what, r.clips, r.ms)).collect();
+    let row = |clips| (crate::Step::Timing, clips, Some(100.));
+    assert_eq!(
+        found,
+        [row([first[0], first[3]]), row([second[0], second[3]])]
+    );
+}
+
+#[test]
 fn many_pairs_in_a_row_need_only_a_few_scans_of_the_song() {
     use crate::project::CLIP_VISITS;
     let mut e = editor(0);

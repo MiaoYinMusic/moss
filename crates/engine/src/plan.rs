@@ -284,6 +284,9 @@ pub struct Fade {
     pub curve: i8,
     /// A crossing uses the same interval and shape at both ends.
     pub cross: moss_model::FadeType,
+    /// How much of a crossing at its outer end is not heard, because the other side does
+    /// not reach that far.
+    pub hidden: u32,
 }
 
 impl Fade {

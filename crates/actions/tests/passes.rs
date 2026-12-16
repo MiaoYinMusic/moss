@@ -659,4 +659,7 @@ fn duplicate_part_keeps_the_middle_of_a_long_crossfade() {
         a.iter().zip(b).position(|(x, y)| (x - y).abs() > 1e-6),
         None
     );
+    // The rest of both recordings is not part of the copy.
+    let around = s[..384_000].iter().skip(288_100).chain(&s[432_100..]);
+    assert_eq!(around.filter(|s| **s != 0.).count(), 0);
 }

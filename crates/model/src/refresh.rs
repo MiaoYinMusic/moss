@@ -745,6 +745,13 @@ impl Project {
             ms.clamp(0.0, MAX_FADE_MS)
         };
         let gain = record.number(Field::GAIN).unwrap_or(0.0);
+        let fade_out_ms = fade(Field::FADE_OUT);
+        let fade_type = match record.integer(Field::FADE_TYPE) {
+            Some(1) => crate::FadeType::X,
+            Some(2) => crate::FadeType::EqP,
+            Some(3) => crate::FadeType::XS,
+            _ => crate::FadeType::Out,
+        };
         Some(Clip {
             id,
             track: placement.track,
@@ -782,14 +789,9 @@ impl Project {
                 .integer(Field::FADE_OUT_CURVE)
                 .unwrap_or(0)
                 .clamp(-99, 99) as i8,
-            fade_type: match record.integer(Field::FADE_TYPE) {
-                Some(1) => crate::FadeType::X,
-                Some(2) => crate::FadeType::EqP,
-                Some(3) => crate::FadeType::XS,
-                _ => crate::FadeType::Out,
-            },
+            fade_type,
             fade_in_ms: fade(Field::FADE_IN),
-            fade_out_ms: fade(Field::FADE_OUT),
+            fade_out_ms,
             follow_tempo,
             pinned,
             layer: placement.layer,
@@ -800,8 +802,10 @@ impl Project {
                 .clamp(0, MAX_TIME),
             fade_in_before_ms: fade(Field::FADE_IN_BEFORE),
             fade_out_after_ms: fade(Field::FADE_OUT_AFTER),
-            comp_seam: record.flag(Field::COMP_SEAM),
-            cross_length: fade(Field::CROSS_LENGTH),
+            // An older Moss only knows the fade, and can have changed it since.
+            comp_seam: record.flag(Field::COMP_SEAM)
+                && (fade_type, fade_out_ms) == (crate::FadeType::X, crate::takes::SEAM_MS),
+            cross_length: fade(Field::CROSS_LENGTH).min(fade_out_ms),
             time,
         })
     }

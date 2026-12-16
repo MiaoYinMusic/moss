@@ -104,6 +104,7 @@ enum Frames {
 struct TakeEdits {
     flattened: Vec<(ObjectId, Option<ObjectId>)>,
     chosen: Vec<ObjectId>,
+    made: Vec<ObjectId>,
     painted: Vec<ObjectId>,
 }
 
@@ -114,6 +115,10 @@ impl TakeEdits {
         self.flattened.iter().any(|(clip, comp)| {
             other.chosen.contains(clip) || comp.is_some_and(|id| other.painted.contains(&id))
         })
+    }
+
+    fn paints_on(&self, older: &Self) -> bool {
+        self.painted.iter().any(|comp| older.made.contains(comp))
     }
 
     fn changed(&self) -> bool {
@@ -160,8 +165,15 @@ impl Shape {
             })
         };
         let is_cut = draws(self, other) || draws(other, self);
+        // Nor that it draws out one that plays a single take now.
+        let is_flat = |a: &Self, b: &Self| {
+            let mut flat = b.takes.flattened.iter();
+            flat.any(|(clip, _)| a.carriers.iter().any(|w| w.object == *clip))
+        };
+        let is_flat = is_flat(self, other) || is_flat(other, self);
         frames
             && !is_cut
+            && !is_flat
             && !self.heirs.iter().any(is_twice)
             && !self.takes.conflicts(&other.takes)
             && !other.takes.conflicts(&self.takes)
@@ -178,7 +190,8 @@ impl Shape {
         let has_used_it = made.any(|region| self.heirs.contains_key(region));
         // A new section comes behind the last one, which can be another one then.
         let has_followed_it = self.frames != Frames::Same && older.frames == Frames::Removed;
-        has_moved_it || has_used_it || has_followed_it || !older.fits(self)
+        let has_painted_on_it = self.takes.paints_on(&older.takes);
+        has_moved_it || has_used_it || has_followed_it || has_painted_on_it || !older.fits(self)
     }
 }
 
@@ -560,6 +573,7 @@ impl Editor {
                     }
                     edges.push((write, old));
                 }
+                (Some(Birth::Comp { .. }), Field::BIRTH) => takes.made.push(id),
                 (Some(Birth::CompPart { comp, .. }), _) => takes.painted.push(comp.0),
                 (Some(Birth::Clip), Field::PLACEMENT) if is_old => drop(moved.insert(id)),
                 (Some(Birth::Midi { .. }), _) => has_notes |= is_there,

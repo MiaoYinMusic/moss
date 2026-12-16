@@ -165,6 +165,14 @@ pub(super) struct Partner {
     pub after: Vec<CompPart>,
 }
 
+/// Follows the chain of regions from this one to its end.
+fn last_of(chain: &HashMap<ClipId, ClipId>, mut id: ClipId) -> ClipId {
+    while let Some(&next) = chain.get(&id) {
+        id = next;
+    }
+    id
+}
+
 fn is_comp(clip: &Clip) -> bool {
     matches!(clip.chosen.map(|c| c.choice), Some(Choice::Comp(_)))
 }
@@ -716,6 +724,9 @@ impl<'a> Microphones<'a> {
             let mut known = HashSet::new();
             let mut visited = HashSet::new();
             let mut queue = std::collections::VecDeque::new();
+            let mut apart = Vec::new();
+            // Leads from a region to another one that it is in step with.
+            let mut steady = HashMap::new();
             for &first in &clips {
                 if !known.insert(first.id) {
                     continue;
@@ -734,13 +745,20 @@ impl<'a> Microphones<'a> {
                             continue;
                         }
                         let clips = [one.id, other.id];
-                        if let Some(Err((_, at, ms))) = bond {
-                            rows.push(OutOfStep {
+                        match bond {
+                            Some(Err((_, at, ms))) => apart.push(OutOfStep {
                                 clips,
                                 what: Step::Timing,
                                 at,
                                 ms: Some(ms),
-                            });
+                            }),
+                            Some(Ok(())) => {
+                                let [one, other] = clips.map(|id| last_of(&steady, id));
+                                if one != other {
+                                    steady.insert(other, one);
+                                }
+                            }
+                            None => {}
                         }
                         // Two microphones can each be within tolerance of a
                         // third and still be too far apart from each other.
@@ -752,6 +770,15 @@ impl<'a> Microphones<'a> {
                     }
                 }
             }
+            // One late microphone is late against all others. Tell it once.
+            apart.sort_by_key(|row| (row.at, row.clips));
+            let mut told = HashSet::new();
+            apart.retain(|row| {
+                let mut ends = row.clips.map(|id| last_of(&steady, id));
+                ends.sort_unstable();
+                ends[0] == ends[1] || told.insert(ends)
+            });
+            rows.extend(apart);
         }
         rows.sort_by_key(|row| (row.at, row.clips));
         rows
@@ -770,7 +797,11 @@ impl<'a> Microphones<'a> {
             (late * 1000. / SAMPLE_RATE < ALIGNED_MS).then_some((ms, c.fade_type, c.fade_out_curve))
         };
         let (x, y) = (fade(a), fade(b));
-        if x == y {
+        let is_same = match (x, y) {
+            (Some(x), Some(y)) => (x.1, x.2) == (y.1, y.2) && (x.0 - y.0).abs() < ALIGNED_MS,
+            _ => x == y,
+        };
+        if is_same {
             return None;
         }
         // The last piece of a split owns the crossing, even when the split

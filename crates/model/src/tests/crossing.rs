@@ -375,7 +375,7 @@ fn the_same_cut_through_notes_by_both_makes_one_note() {
 #[test]
 fn flatten_and_a_new_choice_leave_one_whole_performance() {
     for count in [1, 3] {
-        for edit in 0..4 {
+        for edit in 0..5 {
             every_way(2, |band, way| {
                 let e = &mut band.editors[0];
                 let tracks: Vec<_> = (0..count).map(|_| e.audio_track()).collect();
@@ -448,6 +448,15 @@ fn flatten_and_a_new_choice_leave_one_whole_performance() {
                     )
                     .unwrap();
                 }
+                if edit == 4 {
+                    // It stands on the first one, and goes with it.
+                    let part = Stroke {
+                        start: BAR,
+                        end: 2 * BAR,
+                        take: Some(a),
+                    };
+                    e.comp(lead, &[part]).unwrap();
+                }
                 for e in &mut band.editors {
                     e.set_agent(None);
                 }
@@ -479,6 +488,99 @@ fn flatten_and_a_new_choice_leave_one_whole_performance() {
             });
         }
     }
+}
+
+/// Three locked microphones with three takes each. Returns the regions.
+fn microphones(e: &mut Editor) -> Vec<ClipId> {
+    let tracks: Vec<_> = (0..3).map(|_| e.audio_track()).collect();
+    let group = e.add_group("Vocal", 1, &tracks).unwrap();
+    e.set_group_setting(group, crate::Field::GROUP_QUANTIZE_LOCKED, true)
+        .unwrap();
+    let mut clips = Vec::new();
+    for (i, &track) in tracks.iter().enumerate() {
+        let takes = [0., 192_000., 384_000.].map(|frame| NewTake {
+            start: 0,
+            end: 2 * BAR,
+            frame,
+        });
+        let new = NewTakes {
+            file: hash(42 + i as u8),
+            frames: 576_000,
+            bpm: e.project().bpm(),
+            takes: takes.into(),
+        };
+        clips.push(e.record_takes(track, &new, "Voice").unwrap()[0]);
+    }
+    clips
+}
+
+/// The parts of the comp that a region plays, by the number of the take.
+fn comp_of(e: &Editor, clip: ClipId) -> Vec<(Ticks, Ticks, usize)> {
+    let clip = e.project().clip(clip).unwrap();
+    let folder = e.project().takes_of(clip).unwrap();
+    let number = |id| folder.takes.iter().position(|take| take.id == id).unwrap();
+    let parts = folder.parts(clip.chosen.unwrap().choice).into_iter();
+    parts.map(|p| (p.start, p.end, number(p.take))).collect()
+}
+
+#[test]
+fn two_comps_at_once_are_the_same_on_all_locked_microphones() {
+    every_way(2, |band, way| {
+        let clips = microphones(&mut band.editors[0]);
+        let stroke = |e: &Editor, clip: ClipId, start, end, take: usize| {
+            let clip = e.project().clip(clip).unwrap();
+            let take = e.project().takes_of(clip).unwrap().takes[take].id;
+            [Stroke {
+                start,
+                end,
+                take: Some(take),
+            }]
+        };
+        let e = &mut band.editors[0];
+        e.comp(clips[0], &stroke(e, clips[0], BAR, 2 * BAR, 0))
+            .unwrap();
+        way.part(band);
+        // The second half of each stroke changes nothing for its author.
+        let e = &mut band.editors[0];
+        e.comp(clips[0], &stroke(e, clips[0], BEAT, 6 * BEAT, 0))
+            .unwrap();
+        let e = &mut band.editors[1];
+        e.comp(clips[1], &stroke(e, clips[1], 2 * BEAT, 6 * BEAT, 1))
+            .unwrap();
+        way.settle(band);
+        for e in &band.editors {
+            let first = comp_of(e, clips[0]);
+            assert!(first.iter().any(|part| part.2 == 1), "{first:?}");
+            assert_eq!(comp_of(e, clips[1]), first);
+            assert_eq!(comp_of(e, clips[2]), first);
+        }
+    });
+}
+
+#[test]
+fn a_join_and_flattening_one_half_do_not_mix() {
+    every_way(2, |band, way| {
+        let clips = microphones(&mut band.editors[0]);
+        let e = &mut band.editors[0];
+        let track = e.project().clip(clips[0]).unwrap().track;
+        let folder = e.project().takes_of(e.project().clip(clips[0]).unwrap());
+        let take = Some(folder.unwrap().takes[0].id);
+        let part = Stroke {
+            start: BAR,
+            end: 2 * BAR,
+            take,
+        };
+        e.comp(clips[0], &[part]).unwrap();
+        let right = e.split_clips(&clips[..1], BEAT).unwrap()[0];
+        let before = heard(e, track);
+        way.part(band);
+        band.editors[0].join_clips(&[clips[0], right]).unwrap();
+        band.editors[1].flatten_takes(&clips[..1]).unwrap();
+        way.settle(band);
+        for e in &band.editors {
+            assert_eq!(heard(e, track), before);
+        }
+    });
 }
 
 #[test]

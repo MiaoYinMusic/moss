@@ -17,6 +17,10 @@ use crate::{
     TakeFolderId, TakeId, Ticks,
 };
 
+/// As long as two takes of a comp are mixed where they meet, see `SEAM_SECONDS` of the
+/// engine.
+pub(crate) const SEAM_MS: f64 = 10.;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TakeFolder {
     pub id: TakeFolderId,

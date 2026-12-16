@@ -893,20 +893,20 @@ pub(crate) fn audio_clip(
         clip.frame_in_pass(recording, pass, span.start as f64)
     };
     let fade = |frames: u32, beyond, is_seam, curve, cross, incoming| {
-        let beyond = fade_frames(beyond)
-            + if cross == moss_model::FadeType::Out {
-                0
-            } else if incoming {
-                frames / 2
-            } else {
-                frames.div_ceil(2)
-            };
+        let half = if cross == moss_model::FadeType::Out {
+            0
+        } else if incoming {
+            frames / 2
+        } else {
+            frames.div_ceil(2)
+        };
         Fade {
             frames,
-            beyond,
+            beyond: fade_frames(beyond) + half,
             is_seam,
             curve,
             cross,
+            hidden: half - half.min(span.handle_frames(incoming)),
         }
     };
     Some(PlanClip {

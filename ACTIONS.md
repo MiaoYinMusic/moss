@@ -101,7 +101,7 @@ struct Quantize {
 
 - `empty_regions`、`empty_muted_regions`：没有音符的片段。`controllers` 大于零时里面还有控制器或自动化，不要随手删掉。
 - `overlaps`：同一轨上叠在一起的片段。静音的片段不算。录音把听得到的那一个写在前面，和实际播放用同一条规则。
-- `out_of_step`：Quantize Locked 的轨道上，同一遍录音不再一致的两个片段。`what` 是 `take`（选的遍不同）、`markers`（Flex 标记不同）、`flex`（Flex 模式不同）、`timing`（位置、拉伸、循环或跟随速度不同，按量化时的容差判断）或 `crossfade`（交叉渐变不同）。`at` 是出问题的那一截的开头或交叉渐变的接缝。`apart_ms` 是相差的毫秒数，越走越远时取这一截里最大的差，交叉渐变比长度，只有类型或曲线不同时是 0。`set_tempo`、`write_tempo`、`edit_change`、`move_regions`、`trim_region`、`split_regions` 和 `set_region`（包括 `stretch_percent`）也在自己的答复里列出新出现或距离变了的行。
+- `out_of_step`：Quantize Locked 的轨道上，同一遍录音不再一致的两个片段。`what` 是 `take`（选的遍不同）、`markers`（Flex 标记不同）、`flex`（Flex 模式不同）、`timing`（位置、拉伸、循环或跟随速度不同，按量化时的容差判断）或 `crossfade`（交叉渐变不同）。`at` 是出问题的那一截的开头或交叉渐变的接缝。`apart_ms` 是相差的毫秒数，越走越远时取这一截里最大的差，交叉渐变比长度，只有类型或曲线不同时是 0。长度只差不到 50 毫秒、类型和曲线又相同时不列。一支话筒和其余几支都错开时，每处只列一行，对的是其余里的一支。`set_tempo`、`write_tempo`、`edit_change`、`move_regions`、`trim_region`、`split_regions` 和 `set_region`（包括 `stretch_percent`）也在自己的答复里列出新出现或距离变了的行。
 - `cut_by_sections`：段落边界切过的片段。弱起的片段也会列出，不一定是错。
 - `unavailable_audio`：范围内还没到或读不出的声音。同一轨上的同一份文件只列一行，给出轨道、录音编号、名字、种类、状态、已到的百分数（不详时为 `null`）和用到它的片段编号。种类有 `recording`、`sample`（只算实际触发的采样区）和 `plug-in sound`（别人的插件渲染好的声音，有旧版本顶着时不列）。`downloading` 表示还在传，`loading` 表示正从本机读取，`missing` 表示眼下没人能传，`damaged` 表示文件损坏。
 - `not_heard`：有片段却听不到的轨道和原因：静音、全程静音自动化、推子到底、`No Output` 又没有打开的发送、后面的总线静音、没有乐器、乐器旁通、Sampler 没有采样、录音还在下载或缺失、插件缺失或出错。只影响一部分片段时另列片段。独奏写在 `remarks` 里，只影响本机。
@@ -153,10 +153,10 @@ struct Quantize {
 
 - `set_region` 的 `loop_until` 可以给位置、`"next"` 或 `"off"`。给位置时只在执行当时检查同轨的下一个起点。只有 `"next"` 会跟随以后的改动。给定位置超过下一个起点时，结果的 `loop_until` 按片段编号列出提前停下的位置。没有空间时，点名的报错，批量的列在 `left_out`。若要改变时长，先用一次 `set_region` 设置 `stretch_percent` 或 `follow_tempo`，再用一次设置循环。MIDI 片段一开循环就固定每遍的长度，关掉仍保留。改音符和控制器不改变每遍的长度，用 `trim_region` 改边缘。
 - `copy_regions` 给了 `to` 就从那里复制。省略时从原片段后面找，每隔 `every` 看一次，整组在各自目标轨道上都有空位才放下。可以反复发，也可用 `times` 连续复制（1–500，默认 1）。默认间隔是整组选区的跨度，循环到下一片段的只算一遍。每轮按原片段起点从早到晚排列。`at` 和返回的 `regions` 一一对应，`as` 指第一份。
-- `join_regions` 不能混合静音和发声的片段。`duplicate_part` 保留拆开的两半之间的联系。截取录音时，普通渐变只保留范围内原有的部分。复制交叉渐变时尽量框住整个渐变。只框住接缝和两边的一部分，框内的混合比例不变，但另一边的声音可能伸出复制范围。只框一侧、不含接缝时，不会带上另一条录音。渐变只用于录音。只改一端的渐变不会改变另一端。
+- `join_regions` 不能混合静音和发声的片段。`duplicate_part` 保留拆开的两半之间的联系。截取录音时，普通渐变只保留范围内原有的部分。复制交叉渐变时尽量框住整个渐变。只框住接缝和两边的一部分，框内的混合比例不变，两条录音都不会伸出复制范围，0.2.3 按留下的长度缩短渐变。只框一侧、不含接缝时，不会带上另一条录音。渐变只用于录音。只改一端的渐变不会改变另一端。
 - `read takes` 只列片段露出的部分，可以原样写回 `comp`。完全没露出的遍标 `hidden:true`，序号不变。
 - `choose_take` 和 `comp` 对 Quantize Locked 的同一遍录音一起生效，跟着换的片段列在 `moved_with`。有一支麦克风没有一起录的那一遍时，都不改并报错。
-- `comp` 选的遍必须覆盖指定的整段。`new:true` 先把当前听到的内容另存为新合成，再按 `parts` 改。省略 `parts` 就只另存。返回片段号和合成序号。循环的合成有空白或分成几段时，先关掉循环再用 `flatten_takes`。拼合后仍从接缝开始过渡 10 毫秒，0.2.3 按居中的交叉渐变播放。拼合与选遍或改合成撞在一起时，先到服务器的整步留下，后到的整步收回，作者在 `yours` 里收到 `taken_back`。`moved_with` 也包括点名的轨道上跟着变的其他片段。
+- `comp` 选的遍必须覆盖指定的整段。`new:true` 先把当前听到的内容另存为新合成，再按 `parts` 改。省略 `parts` 就只另存。返回片段号和合成序号。循环的合成有空白或分成几段时，先关掉循环再用 `flatten_takes`。拼合后仍从接缝开始过渡 10 毫秒，0.2.3 按居中的交叉渐变播放。拼合与选遍或改合成撞在一起时，先到服务器的整步留下，后到的整步收回，作者在 `yours` 里收到 `taken_back`，接着在同一个合成上改的几步也一起收回。拼合拆开的一半与合并两半撞在一起时也一样。`moved_with` 也包括点名的轨道上跟着变的其他片段。
 - `split_regions` 或 `slice_at_hits` 切开循环片段后，只有最后一段继续循环。结果的 `repeats` 按原编号列出继续循环的片段编号。要把每一遍都切开，先关循环，用 `copy_regions` 做出各遍，再拆分。
 
 `write_automation` 用 `points`、`line` 或 `hold`，音量和发送用 dB，声像从 −100 到 100。自带效果器、MIDI 效果和乐器的旋钮都用各自的单位。用 `read knobs` 读名称、范围和单位，`add_effect`、`set_effect` 的 `knobs` 和曲线用同一个名字（例如 Drums 的 `Kick Level`），AU 和 VST3 用 0 到 1。按控件行程连直线，曲线要多给几个点。个别位置无法用旋钮读数或声像百分比写回，复制时用该点的 `exact` 代替 `value`。同一位置的两个值表示跳变。静音从该点起用 4 毫秒淡出，音量到 −96 dB 就无声。写在 `to` 的点落在它前面 1/16 tick。到 `to` 默认回到原曲线，`keep_last:true` 则保持末值，直到后面已有的下一个点。若到 `to` 时的值不同于末值，答复的 `returns_to` 给出 `at` 和 `value`。按范围删除保留范围外的曲线，不含 `to`。若只剩这次删除或原来写这一段时补的边界点且值相同，推子或旋钮改用该固定值，释放曲线。`delete_automation` 返回剩余点数 `points_on_curve`。`thin_automation` 的 `tolerance` 是全程的百分比（0 到 100）。
