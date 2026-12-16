@@ -55,9 +55,9 @@ pub use bars::{Bar, Bars, Beat};
 pub use change::{Agent, Author, Change, ChangeError, ChangeKind};
 pub use curve::{Curve, Motion, fader_decibels, fader_position, gain_of, thinned};
 pub use edit::{
-    AutomationPass, ClipTarget, MAX_SENDS, Moves, NewControl, NewNote, NewRecording, NewTake,
-    NewTakes, NewVersion, PITCH_VERSION, PitchEdit, PitchNote, PitchScale, QuantizeOptions,
-    Retimed, Retiming, Stroke, passed_controls,
+    Apart, AutomationPass, ClipTarget, MAX_SENDS, Moves, NewControl, NewNote, NewRecording,
+    NewTake, NewTakes, NewVersion, OutOfStep, PITCH_VERSION, PitchEdit, PitchNote, PitchScale,
+    QuantizeOptions, Retimed, Retiming, Step, Stroke, passed_controls,
 };
 pub use editor::{Clock, EditError, Editor};
 pub use feel::{Anchors, Groove, GrooveStep, Onset, SwingGrid};

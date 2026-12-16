@@ -1267,7 +1267,7 @@ fn a_hit_that_would_leave_its_region_is_counted() {
 }
 
 #[test]
-fn a_locked_pass_with_different_loops_stays_as_it_is() {
+fn a_locked_pass_with_loops_of_different_length_stays_as_it_is() {
     for edit in [
         json!({"do":"quantize","grid":"1/8"}),
         json!({"do":"swing","grid":"1/8","amount":60}),
@@ -1281,12 +1281,13 @@ fn a_locked_pass_with_different_loops_stays_as_it_is() {
             {"do":"quantize","regions":"r1","grid":"1/8","strength":50},
             {"do":"add_track","kind":"instrument","name":"Keys"},
             {"do":"add_region","track":"Keys","at":"1","length":"2 bars","notes":[["1.2.3","1/8",60,80]]},
-            {"do":"set_region","regions":"r2","loop_until":"5"}
+            {"do":"trim_region","region":"r1","to":"2.4"},
+            {"do":"set_region","regions":["r1","r2"],"loop_until":"5"}
         ])).unwrap();
         for named in [json!("r1"), json!(["r2"])] {
             let mut one = edit.clone();
             one["regions"] = named;
-            let words = ["r1", "r2", "loops", "off"];
+            let words = ["r1", "r2", "loops"];
             refused(&mut d, &mut r, one, &words);
         }
         let maps = |r: &Rig| -> Vec<_> {
@@ -1349,14 +1350,18 @@ fn a_flex_marker_moves_the_whole_locked_pass_or_nothing() {
     assert!(maps.len() == 3 && maps[0] == maps[1] && maps[1] == maps[2]);
     assert!(!maps[0].is_empty());
 
-    let edit = json!([{"do":"set_region","regions":"r2","loop_until":"5"}]);
+    // Where it repeats after the others have ended, nothing can drift.
+    let moves = |by: &str| json!({"do":"flex_marker","region":"r3","hit":1,"by":by});
+    let looped = json!({"do":"set_region","regions":"r2","loop_until":"5"});
+    let a = perform(&mut d, &mut r, json!([looped, moves("10 ticks")])).unwrap();
+    assert_eq!(a[1]["moved_with"], json!(["r1", "r2"]));
+
+    // Two loops of different length run apart.
+    let edit = json!([{"do":"set_region","regions":"r3","loop_until":"5"}]);
     perform(&mut d, &mut r, edit).unwrap();
-    for edit in [json!({"by":"10 ticks"}), json!({"delete":true})] {
-        let mut action = edit;
-        action["do"] = json!("flex_marker");
-        action["region"] = json!("r3");
-        action["hit"] = json!(1);
-        refused(&mut d, &mut r, action, &["r3", "r2", "loops", "off"]);
+    let deletes = json!({"do":"flex_marker","region":"r3","hit":1,"delete":true});
+    for edit in [moves("10 ticks"), deletes] {
+        refused(&mut d, &mut r, edit, &["r3", "r2", "loops"]);
     }
 }
 

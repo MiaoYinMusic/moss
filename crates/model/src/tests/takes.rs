@@ -439,6 +439,121 @@ fn undo_does_not_take_away_a_take_that_somebody_uses() {
 }
 
 #[test]
+fn a_comp_that_a_copy_brought_goes_with_the_copy() {
+    let start = || {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let other = e.audio_track();
+        let clip = e.record(track, &passes(1, &[(0.0, 4.0), (0.0, 4.0)]))[0];
+        let a = e.take(clip, 0);
+        e.comp(clip, &[stroke(1.0, 3.0, Some(a))]).unwrap();
+        let original = e.takes(clip);
+        let target = ClipTarget {
+            clip,
+            track: other,
+            start: 8 * BAR,
+        };
+        let copy = e.copy_clips(&[target], false).unwrap()[0];
+        assert_eq!(e.takes(copy).comps.len(), 2);
+        (e, clip, copy, original)
+    };
+    type Edit = fn(&mut Editor, ClipId);
+    let ways: [Edit; 5] = [
+        |e, copy| drop(e.flatten_takes(&[copy]).unwrap()),
+        |e, copy| drop(e.unpack_takes(copy, false).unwrap()),
+        |e, copy| e.delete_clips(&[copy]).unwrap(),
+        |e, copy| {
+            // Both halves play it.
+            let right = e.split_clips(&[copy], 10 * BAR).unwrap()[0];
+            e.flatten_takes(&[copy]).unwrap();
+            assert!(e.plays(right).starts_with("Comp"));
+            e.flatten_takes(&[right]).unwrap();
+        },
+        |e, copy| {
+            // Nobody plays it any more.
+            e.comp(copy, &[stroke(0.0, 1.0, Some(e.take(copy, 0)))])
+                .unwrap();
+            e.choose_take(copy, Choice::Take(e.take(copy, 1))).unwrap();
+            assert_eq!(e.takes(copy).comps.len(), 2, "it can still be chosen");
+            e.flatten_takes(&[copy]).unwrap();
+        },
+    ];
+    for (i, way) in ways.into_iter().enumerate() {
+        let (mut e, clip, copy, original) = start();
+        way(&mut e, copy);
+        assert_eq!(e.takes(clip), original, "way {i}");
+    }
+    // Undo brings it back, and a name is a reason to keep it.
+    let (mut e, clip, copy, _) = start();
+    e.flatten_takes(&[copy]).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.plays(copy), "Comp B");
+    let own = e.takes(copy).comps[1].id;
+    e.rename_take(Choice::Comp(own), "Best").unwrap();
+    e.flatten_takes(&[copy]).unwrap();
+    assert_eq!(e.takes(clip).comps[1].name, "Best");
+    // What lies on a deleted track can come back, if somebody else has moved it away.
+    let (mut e, clip, copy, _) = start();
+    let other = e.project().clip(copy).unwrap().track;
+    e.delete_tracks(&[other]).unwrap();
+    assert_eq!(e.takes(clip).comps.len(), 2);
+    // Its own comp can be chosen again, whoever else goes.
+    let (mut e, clip, copy, _) = start();
+    e.choose_take(copy, Choice::Take(e.take(copy, 0))).unwrap();
+    e.flatten_takes(&[clip]).unwrap();
+    assert_eq!(e.takes(copy).comps.len(), 2);
+    // The copy keeps what it plays when the original goes.
+    let (mut e, clip, copy, _) = start();
+    e.delete_clips(&[clip]).unwrap();
+    assert_eq!(e.plays(copy), "Comp B");
+}
+
+#[test]
+fn the_parts_of_a_comp_are_named_after_their_takes_and_keep_the_crossfades() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.record(track, &passes(1, &[(0.0, 4.0), (0.0, 4.0), (0.0, 4.0)]))[0];
+    let [a, b] = [0, 1].map(|i| e.take(clip, i));
+    e.rename_take(Choice::Take(b), "Soft").unwrap();
+    e.comp(
+        clip,
+        &[
+            stroke(1.0, 2.0, Some(a)),
+            stroke(2.0, 2.5, Some(b)),
+            stroke(3.5, 3.75, None),
+        ],
+    )
+    .unwrap();
+    e.set_clip_fades(&[clip], 100.0, 200.0).unwrap();
+    let names = |e: &Editor, ids: &[ClipId]| -> Vec<_> {
+        let clip = |id: &ClipId| e.project().clip(*id).unwrap().clone();
+        ids.iter().map(|id| clip(id).name).collect()
+    };
+    let parts = e.flatten_takes(&[clip]).unwrap();
+    assert_eq!(
+        names(&e, &parts),
+        ["Take 3", "Take 1", "Soft", "Take 3", "Take 3"]
+    );
+    let fades: Vec<_> = (parts.iter())
+        .map(|id| e.project().clip(*id).unwrap())
+        .map(|c| (c.fade_in_ms, c.fade_out_ms, c.fade_type))
+        .collect();
+    let cross = (0.0, 10.0, crate::FadeType::X);
+    let end = (0.0, 200.0, crate::FadeType::Out);
+    let begin = (100.0, cross.1, cross.2);
+    assert_eq!(
+        fades,
+        [begin, cross, cross, (0.0, 0.0, crate::FadeType::Out), end]
+    );
+    e.undo(UndoScope::Edits).unwrap();
+    let parts = e.unpack_takes(clip, false).unwrap();
+    let all = [
+        "Take 3", "Take 1", "Soft", "Take 3", "Take 3", "Take 3", "Soft", "Take 1",
+    ];
+    assert_eq!(names(&e, &parts), all);
+}
+
+#[test]
 fn flattening_and_unpacking_change_nothing_that_is_heard() {
     let mut e = editor(0);
     let track = e.audio_track();
@@ -450,8 +565,10 @@ fn flattening_and_unpacking_change_nothing_that_is_heard() {
     assert_eq!(heard.len(), 4);
     let sound = |e: &Editor| {
         let spans = e.project().audio_spans(track).into_iter();
-        let spans = spans.map(|s| (s.start, s.end, s.first_frame, s.fade_in_ms, s.fade_out_ms));
-        spans.collect::<Vec<_>>()
+        let spans: Vec<_> = spans.collect();
+        let fades = (spans[0].fade_in_ms, spans.last().unwrap().fade_out_ms);
+        let places = spans.iter().map(|s| (s.start, s.end, s.first_frame));
+        (places.collect::<Vec<_>>(), fades)
     };
     let before = sound(&e);
     assert_eq!(e.flatten_takes(&[clip]).unwrap().len(), 4);

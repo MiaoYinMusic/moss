@@ -180,6 +180,7 @@ impl Act for Edit {
         let c = s.region(&self.region)?;
         let id = s.name_of(Thing::Region(c.id));
         let target = choice(s, &c, self.take, self.comp)?;
+        let before = super::regions::Played::new(s);
         let edit = match (&self.name, self.delete) {
             (Some(name), false) => s.editor.rename_take(target, name),
             (None, true) => s.editor.delete_take(target),
@@ -197,6 +198,11 @@ impl Act for Edit {
         } else {
             s.project().takes_of(&c).map(|f| f.name_of(target))
         };
-        Ok(json!({"region":id,"take":self.take,"comp":self.comp,"deleted":self.delete,"name":name}))
+        let mut answer = json!({"region":id,"take":self.take,"comp":self.comp,"deleted":self.delete,"name":name});
+        let moved = before.moved_with(s, &c);
+        if !moved.is_empty() {
+            answer["moved_with"] = json!(moved);
+        }
+        Ok(answer)
     }
 }

@@ -1,8 +1,5 @@
 //! Flex Time: moving what is heard inside of a recording.
 
-use std::cell::LazyCell;
-use std::collections::HashMap;
-
 use super::clips::SHORTEST;
 use super::title;
 use crate::flex::CLOSEST;
@@ -11,9 +8,8 @@ use crate::table::Record;
 use crate::takes::folder_of;
 use crate::value::Birth;
 use crate::{
-    ChangeId, ChangeKind, Choice, Clip, ClipId, EditError, Editor, Field, FileHash, FlexId,
-    FlexMap, FlexMode, FlexPoint, QuantizeOptions, Recording, SourceId, Ticks, TrackId, TrackKind,
-    Value,
+    ChangeKind, Choice, Clip, ClipId, EditError, Editor, Field, FlexId, FlexMap, FlexMode,
+    FlexPoint, QuantizeOptions, Recording, SourceId, TakeId, Ticks, TrackId, TrackKind, Value,
 };
 
 /// Quantizing stretches sound at most this much, and leaves out hits that would
@@ -42,20 +38,22 @@ impl FlexMap {
     ) -> (Vec<FlexPoint>, [FlexPoint; 2]) {
         let point = |f: i64| FlexPoint::new(f, self.heard_at(f as f64).round() as i64);
         let (first, last) = edges;
-        let mut before = self
-            .points()
-            .iter()
-            .rev()
+        let stays = |p: &&FlexPoint| !p.gives_way_to(frame);
+        let mut markers = self.points().iter().filter(stays);
+        let mut before = (markers.clone().rev())
             .find(|p| first.frame < p.frame && p.frame < frame)
             .copied()
             .unwrap_or(first);
-        let mut after = self
-            .points()
-            .iter()
+        let mut after = markers
             .find(|p| frame < p.frame && p.frame < last.frame)
             .copied()
             .unwrap_or(last);
         let limits = [before, after];
+        let gives_way = |hit: &i64| {
+            let marker = self.points().binary_search_by_key(hit, |p| p.frame);
+            marker.is_ok_and(|i| self.points()[i].gives_way_to(frame))
+        };
+        let hits = hits.filter(|hit| !gives_way(hit));
         for hit in hits {
             if before.frame < hit && hit < frame {
                 before = point(hit);
@@ -80,32 +78,59 @@ impl FlexMap {
 
 impl Editor {
     /// How audio on this track is stretched between flex markers. `None`
-    /// switches Flex off: the markers stay and are not heard.
+    /// switches Flex off: the markers stay and are not heard. Microphones that are
+    /// Quantize Locked only stay together in the same mode.
     pub fn set_track_flex(
         &mut self,
         track: TrackId,
         mode: Option<FlexMode>,
     ) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, "Change Flex Mode", |editor| {
-            let now = editor.find_track(track)?;
-            super::check_kind(now, TrackKind::Audio)?;
-            // Switched off, it is written as a negative number.
-            let before = || Some(-now.flex.or(now.flex_before)?.number());
-            let number = mode.map(FlexMode::number).or_else(before);
-            if FlexMode::allows_reverse(now.flex) != FlexMode::allows_reverse(mode) {
-                let anchors: Vec<_> = editor
-                    .project
-                    .clips_on(track)
-                    .filter(|c| c.reverse && c.chosen.is_none())
-                    .map(|c| (c.id, c.placement_for(FlexMode::allows_reverse(mode))))
-                    .collect();
-                for (id, placement) in anchors {
-                    editor.put(id, Field::PLACEMENT, placement);
+            super::check_kind(editor.find_track(track)?, TrackKind::Audio)?;
+            for id in editor.locked_tracks(track) {
+                if editor.find_track(id)?.kind != TrackKind::Audio {
+                    continue;
                 }
+                if id != track && !FlexMode::allows_reverse(mode) {
+                    editor.check_locked_reverse(id)?;
+                }
+                editor.put_flex_mode(id, mode)?;
             }
-            editor.put(track, Field::FLEX, number);
             Ok(())
         })
+    }
+
+    /// Nobody expects that regions on another track turn round.
+    fn check_locked_reverse(&self, track: TrackId) -> Result<(), EditError> {
+        if FlexMode::allows_reverse(self.find_track(track)?.flex)
+            && self.project.check_timing(track).is_err()
+        {
+            return Err(EditError::Impossible(
+                "Quantize Locked moves all tracks of this group. Turn off Reverse on each of \
+                 them first.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn put_flex_mode(&mut self, track: TrackId, mode: Option<FlexMode>) -> Result<(), EditError> {
+        let now = self.find_track(track)?;
+        // Switched off, it is written as a negative number.
+        let before = || Some(-now.flex.or(now.flex_before)?.number());
+        let number = mode.map(FlexMode::number).or_else(before);
+        if FlexMode::allows_reverse(now.flex) != FlexMode::allows_reverse(mode) {
+            let anchors: Vec<_> = self
+                .project
+                .clips_on(track)
+                .filter(|c| c.reverse && c.chosen.is_none())
+                .map(|c| (c.id, c.placement_for(FlexMode::allows_reverse(mode))))
+                .collect();
+            for (id, placement) in anchors {
+                self.put(id, Field::PLACEMENT, placement);
+            }
+        }
+        self.put(track, Field::FLEX, number);
+        Ok(())
     }
 
     /// Quantize the recording and make the result audible in the same edit.
@@ -242,79 +267,6 @@ impl Editor {
             return Ok(Vec::new());
         }
         self.quantize_partners(id)
-    }
-
-    /// The other regions of the recording pass of this one, on its track and those that
-    /// are Quantize Locked with it, as far as they hang together on the timeline. They
-    /// all get the same markers. Fails if one of them would not sound together with the
-    /// others then.
-    ///
-    /// What lies at the same place belongs to a pass, whoever recorded or imported it,
-    /// and however long its file is. What was recorded together belongs to it also after
-    /// it was moved.
-    pub fn quantize_partners(&self, id: ClipId) -> Result<Vec<ClipId>, EditError> {
-        let clip = self.find_clip(id)?;
-        let project = self.project();
-        if self.document.record(clip.source.0).is_none() {
-            return Err(EditError::NoSuchSource(clip.source));
-        }
-        let Some(recording) = project.recording(clip.source) else {
-            return Ok(Vec::new());
-        };
-        let first = (&clip, recording);
-        let mut rest: Vec<_> = project
-            .linked_tracks(clip.track, Field::GROUP_QUANTIZE_LOCKED)
-            .into_iter()
-            .flat_map(|track| project.clips_on(track))
-            .filter(|c| c.id != id)
-            .filter_map(|c| Some((c, project.recording(c.source)?)))
-            .collect();
-        // One pass creates its sources in the same change. A region that became
-        // different from its copies has a source of its own since then, so look
-        // for the oldest one with the same file, also if nothing plays it now.
-        let created = LazyCell::new(|| {
-            let mut all: HashMap<FileHash, ChangeId> = HashMap::new();
-            for (_, record) in self.document.objects() {
-                if let Some(Birth::Recording(birth)) = record.birth() {
-                    let first = all.entry(birth.file).or_insert(record.created());
-                    *first = record.created().min(*first);
-                }
-            }
-            all
-        });
-        let is_one_pass = |a: Audio, b: Audio| {
-            let Some([start, end]) = heard_together(a, b) else {
-                return false;
-            };
-            // Copies of other parts of a pass can meet where one track was cut later.
-            let is_same_moment = || {
-                start[0].min(end[0]) < start[1].max(end[1])
-                    && start[1].min(end[1]) < start[0].max(end[0])
-            };
-            !is_apart(start)
-                || !is_apart(end)
-                || (is_same_moment() && created.get(&a.1.file) == created.get(&b.1.file))
-        };
-        let mut found = vec![first];
-        let mut next = 0;
-        while let Some(&one) = found.get(next) {
-            for other in rest.extract_if(.., |other| is_one_pass(one, *other)) {
-                if let Some(why) = difference(one, other) {
-                    let name = |c: &Clip| {
-                        let track = project.track(c.track);
-                        track.map_or(String::new(), |t| format!("‘{}’", t.name))
-                    };
-                    return Err(EditError::NotTogether {
-                        clips: [one.0.id, other.0.id],
-                        names: [name(one.0), name(other.0)],
-                        why,
-                    });
-                }
-                found.push(other);
-            }
-            next += 1;
-        }
-        Ok(found[1..].iter().map(|(c, _)| c.id).collect())
     }
 
     /// Moves hits towards the nearest multiple of `grid` on the timeline, counted
@@ -464,26 +416,76 @@ impl Editor {
             maps.push((id, fit(points, length, &map, frames)));
             follows &= self.project.flex(clip.source).is_empty()
                 && !clip.follow_tempo
-                && clip.time.song.from(clip.start, clip.end())
-                    == clip.time.source.from(clip.source_start, clip.source_end);
+                && clip.is_at_its_tempo();
         }
         for (id, points) in maps {
             // Regions can share a take.
             self.settle();
             let clip = self.find_clip(id)?;
             if points != self.project.flex(clip.source).points() {
-                let source = self.unique_recording(&clip)?;
-                if source == clip.source {
-                    self.change_markers(source, &points);
-                } else {
-                    for point in &points {
-                        self.put_marker(source, point);
-                    }
-                }
+                self.put_markers(&clip, &points)?;
             }
             if follows {
                 self.put(id, Field::PLACEMENT, clip.placement());
                 self.put(id, Field::FOLLOW_TEMPO, true);
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives these recordings the markers of the first of them that has any. A recording is
+    /// a region, or a take of its folder. Returns the regions of those that have changed.
+    pub(super) fn share_markers_of(
+        &mut self,
+        members: &[(ClipId, Option<TakeId>)],
+    ) -> Result<Vec<ClipId>, EditError> {
+        let mut recordings = Vec::new();
+        for &(id, take) in members {
+            let mut clip = self.find_clip(id)?;
+            if let (Some(chosen), Some(take)) = (&mut clip.chosen, take) {
+                let folder = self.project.take_folder(chosen.folder);
+                let Some(take) = folder.and_then(|folder| folder.take(take)) else {
+                    continue;
+                };
+                chosen.choice = Choice::Take(take.id);
+                clip.source = take.source;
+            }
+            let frames = self.project.recording(clip.source).map_or(0, |r| r.frames);
+            recordings.push((clip, frames.min(i64::MAX as u64) as i64));
+        }
+        let maps = recordings.iter();
+        let mut maps = maps.map(|(clip, frames)| (self.project.flex(clip.source), *frames));
+        let Some((lead, length)) = maps.find(|(map, _)| !map.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        drop(maps);
+        let mut changed = Vec::new();
+        for (clip, frames) in recordings {
+            let own = self.project.flex(clip.source);
+            let points = fit(lead.points(), length, &own, frames);
+            if points == own.points() {
+                continue;
+            }
+            self.put_markers(&clip, &points)?;
+            if !clip.follow_tempo && clip.is_at_its_tempo() {
+                self.put(clip.id, Field::PLACEMENT, clip.placement());
+                self.put(clip.id, Field::FOLLOW_TEMPO, true);
+            }
+            self.settle();
+            self.put_fallback(clip.id)?;
+            self.settle();
+            changed.push(clip.id);
+        }
+        Ok(changed)
+    }
+
+    fn put_markers(&mut self, clip: &Clip, points: &[FlexPoint]) -> Result<(), EditError> {
+        let source = self.unique_recording(clip)?;
+        if source == clip.source {
+            self.change_markers(source, points);
+        } else {
+            for point in points {
+                self.put_marker(source, point);
             }
         }
         Ok(())
@@ -613,15 +615,10 @@ impl Editor {
 
     fn slice_together(&mut self, pass: &[ClipId]) -> Result<(), EditError> {
         for &id in pass {
+            self.check_locked_reverse(self.find_clip(id)?.track)?;
+        }
+        for &id in pass {
             let track = self.find_clip(id)?.track;
-            if FlexMode::allows_reverse(self.find_track(track)?.flex)
-                && self.project.check_timing(track).is_err()
-            {
-                return Err(EditError::Impossible(
-                    "Quantize Locked moves all tracks of this group. Turn off Reverse on each of \
-                     them first.",
-                ));
-            }
             self.set_track_flex(track, Some(FlexMode::Slicing))?;
         }
         Ok(())
@@ -657,41 +654,12 @@ fn fit(points: &[FlexPoint], length: i64, own: &FlexMap, frames: i64) -> Vec<Fle
     new
 }
 
-type Audio<'a> = (&'a Clip, &'a Recording);
-
-/// The frames that two regions on different tracks play where they begin and where they
-/// end to sound at the same time.
-fn heard_together((a, r): Audio, (b, s): Audio) -> Option<[[f64; 2]; 2]> {
-    let (start, end) = (a.start.max(b.start), a.end().min(b.end()));
-    let frames = |tick| [(a, r), (b, s)].map(|(c, r)| c.frame_of_tick(r, tick as f64));
-    (a.track != b.track && start < end).then(|| [start, end].map(frames))
-}
-
-/// A trim of a recording that does not follow the tempo is rounded.
-fn is_apart([a, b]: [f64; 2]) -> bool {
-    (a - b).abs() > CLOSEST as f64
-}
-
-/// Why the same markers would not keep two such regions together.
-fn difference(one: Audio, other: Audio) -> Option<&'static str> {
-    let ((a, r), (b, s)) = (one, other);
-    if heard_together(one, other)?.into_iter().any(is_apart) {
-        let playback = |c: &Clip| (c.stretch, c.follow_tempo, c.reversed);
-        return Some(if playback(a) != playback(b) {
-            "they are stretched, reversed or follow the tempo differently"
-        } else if r.tempo != s.tempo {
-            "their recorded tempos differ"
-        } else {
-            "one has been moved against the other"
-        });
+impl Clip {
+    /// Whether it makes no difference yet if it follows the tempo.
+    fn is_at_its_tempo(&self) -> bool {
+        self.time.song.from(self.start, self.end())
+            == self.time.source.from(self.source_start, self.source_end)
     }
-    let repeats = |c: &Clip| c.repeats_until > c.end();
-    if (repeats(a) || repeats(b))
-        && (a.start, a.length, a.repeats_until) != (b.start, b.length, b.repeats_until)
-    {
-        return Some("their loops differ in length or end");
-    }
-    None
 }
 
 /// A comp has parts of several.
@@ -810,7 +778,9 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Clock, Loop, Moves, Onset, Person, PersonId, Retiming, TICKS_PER_QUARTER as BEAT};
+    use crate::{
+        Clock, FileHash, Loop, Moves, Onset, Person, PersonId, Retiming, TICKS_PER_QUARTER as BEAT,
+    };
 
     fn kit() -> (Editor, [ClipId; 3]) {
         let person = Person {
@@ -900,23 +870,28 @@ mod tests {
 
     #[test]
     fn a_pass_that_cannot_share_its_markers_stays_as_it_is() {
-        let edits: [fn(&mut Editor, ClipId); 4] = [
-            |e, y| e.loop_clips(&[y], Loop::Until(8 * BEAT)).unwrap(),
-            |e, y| place(e, y, 100),
-            |e, y| {
+        let edits: [fn(&mut Editor, ClipId, ClipId); 5] = [
+            |e, x, y| {
+                e.trim_right(&[(x, 3 * BEAT)]).unwrap();
+                e.loop_clips(&[x, y], Loop::Until(8 * BEAT)).unwrap();
+            },
+            |e, _, y| place(e, y, BEAT / 8),
+            |e, _, y| place(e, y, BEAT),
+            |e, _, y| {
                 e.set_follow_tempo(&[y], false).unwrap();
                 e.set_bpm(crate::Bpm::new(119.).unwrap()).unwrap();
             },
-            |e, y| e.set_region_stretch(&[y], 150.).unwrap(),
+            |e, _, y| e.set_region_stretch(&[y], 150.).unwrap(),
         ];
-        for (edit, reason) in edits
-            .into_iter()
-            .zip(["loops", "moved", "tempo", "stretched"])
+        for (edit, reason) in
+            edits
+                .into_iter()
+                .zip(["loops", "62 ms", "500 ms", "tempo", "stretched"])
         {
             let (mut e, [x, y, _]) = kit();
             let marker = FlexPoint::new(22000, 23000);
             e.flex(x, &[marker], "Move").unwrap();
-            edit(&mut e, y);
+            edit(&mut e, x, y);
             let before = e.project().clone();
             let region = Retiming {
                 clip: x,

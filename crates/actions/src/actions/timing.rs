@@ -297,7 +297,7 @@ impl Act for Align {
             }
         }
         if eligible > 0 && regions.is_empty() {
-            return Err(no_match(stage));
+            return Err(no_match(stage, &[]));
         }
         let mut played = Vec::new();
         for region in &regions {
@@ -499,7 +499,7 @@ fn move_regions(
         }
     }
     if selected.as_ref().is_some_and(BTreeSet::is_empty) {
-        return Err(no_match(stage));
+        return Err(no_match(stage, &without_match));
     }
     let before = Linked::new(
         stage,
@@ -556,8 +556,11 @@ impl FlexChanges {
         let mut looped = BTreeSet::new();
         for id in targets {
             let Some(c) = p.clip(id) else { continue };
-            if let Some(track) = p.track(c.track) {
-                modes.insert(c.track, track.flex);
+            // Locked tracks have one mode, also those that have no region here.
+            for id in p.linked_tracks(c.track, moss_model::Field::GROUP_QUANTIZE_LOCKED) {
+                if let Some(track) = p.track(id) {
+                    modes.insert(id, track.flex);
+                }
             }
             if !c.follow_tempo {
                 fixed.insert(id);
@@ -637,8 +640,7 @@ fn reference_onsets(stage: &mut Stage, chosen: &Chosen) -> Result<Vec<Onset>, Pr
         };
         // Playback strikes a note again that a trim has cut, and does so in every
         // pass. Over a split it rings on.
-        let cut: Vec<_> = (stage.project().notes(clip.source).iter())
-            .filter(|n| n.start < clip.source_start && clip.source_start < n.end())
+        let cut: Vec<_> = (stage.project().notes_held_into(clip).iter())
             .map(|n| f64::from(n.velocity) / 127.)
             .collect();
         let rings_on = stage.project().clips_on(clip.track).any(|left| {

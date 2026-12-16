@@ -115,6 +115,14 @@ impl FlexPoint {
     pub(crate) fn follows(&self, before: &Self) -> bool {
         self.frame > before.frame && self.heard_at.saturating_sub(before.heard_at) >= CLOSEST
     }
+
+    /// A marker that only keeps a hit where it was recorded does not stand in the way of
+    /// one that moves the same hit, as another microphone has heard it.
+    pub(crate) fn gives_way_to(&self, frame: i64) -> bool {
+        self.frame == self.heard_at
+            && self.frame != frame
+            && self.frame.abs_diff(frame) <= SAME_HIT as u64
+    }
 }
 
 impl FlexMap {
@@ -146,6 +154,8 @@ impl FlexMap {
         let moves =
             |point: &&FlexPoint| self.heard_at(point.frame as f64).round() as i64 != point.heard_at;
         let moved: Vec<_> = points.iter().filter(moves).map(|p| p.frame).collect();
+        let is_inside = |p: &FlexPoint| first.frame < p.frame && p.frame < last.frame;
+        all.retain(|p| !is_inside(p) || !moved.iter().any(|&frame| p.gives_way_to(frame)));
         for point in points {
             match all.binary_search_by_key(&point.frame, |p| p.frame) {
                 Ok(index) => all[index] = *point,

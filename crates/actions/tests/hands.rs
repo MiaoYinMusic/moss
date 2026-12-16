@@ -787,3 +787,206 @@ fn trimming_spares_the_notes_of_others_and_ignores_their_loops() {
         &["r1", "owner", "layer"],
     );
 }
+
+/// Copies that overlap each other, in one request and one after the other.
+#[test]
+fn every_copy_meets_the_one_before_it() {
+    for overlap in ["trim", "crossfade"] {
+        for audio_region in [true, false] {
+            let heard = |at_once: bool| {
+                let (mut d, mut r) = if audio_region { audio() } else { keys() };
+                let ask = |to: &str, times| {
+                    json!({"do":"copy_regions","regions":"r1","to":to,"every":"3 beats",
+                        "times":times,"overlap":overlap})
+                };
+                if !audio_region {
+                    let longer = json!([{"do":"trim_region","region":"r1","to":"3"}]);
+                    perform(&mut d, &mut r, longer).unwrap();
+                }
+                let request = match at_once {
+                    true => json!([ask("3", 3)]),
+                    false => json!([ask("3", 1), ask("3.4", 1), ask("4.3", 1)]),
+                };
+                let answer = perform(&mut d, &mut r, request).unwrap();
+                let mut clips: Vec<_> = r.project().clips().cloned().collect();
+                clips.sort_by_key(|c| (c.start, c.id));
+                let clips: Vec<_> = (clips.iter())
+                    .map(|c| (c.start, c.end(), c.source_start, c.fade_out_ms, c.fade_type))
+                    .collect();
+                (answer, clips)
+            };
+            let (answer, together) = heard(true);
+            assert_eq!(together, heard(false).1, "{overlap} {answer}");
+            assert!(
+                together.windows(2).all(|c| c[0].1 <= c[1].0),
+                "{together:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_crossfade_answers_the_place_that_was_asked_for() {
+    let (mut d, mut r) = audio();
+    let request = json!([
+        {"do":"copy_regions","regions":"r1","to":"2.3","overlap":"crossfade"},
+        {"do":"move_regions","regions":"r2","to":"2","overlap":"crossfade"}
+    ]);
+    let a = perform(&mut d, &mut r, request).unwrap();
+    // They meet in the middle of the overlap, so both are shorter now.
+    assert_eq!(
+        (&a[0]["at"], &a[0]["trimmed"]),
+        (&json!(["2.3"]), &json!(["r1", "r2"]))
+    );
+    // Moved further to the left, only the first one loses more.
+    assert_eq!(
+        (&a[1]["at"], &a[1]["trimmed"]),
+        (&json!(["2"]), &json!(["r1", "r2"]))
+    );
+    assert_eq!(a[1]["regions"], json!(["r2"]));
+}
+
+#[test]
+fn check_names_the_recording_that_is_heard_in_an_overlap() {
+    let (mut d, mut r) = audio();
+    let track = r.project().clips().next().unwrap().track;
+    let mut overlaps = |r: &Rig| {
+        let check = d.read(r, &Pointing::default(), json!({"kind":"check"}));
+        check.unwrap()["overlaps"]["rows"].clone()
+    };
+    let mut other = Desk::new("Other");
+    other.look(&r, &Pointing::default());
+    let request = json!([
+        {"do":"copy_regions","regions":"r1","to":"1.2"},
+        {"do":"move_regions","regions":"r1","to":"5"},
+        {"do":"move_regions","regions":"r1","to":"1","overlap":"trim"},
+        {"do":"trim_region","region":"r2","from":"1.2"}
+    ]);
+    perform(&mut other, &mut r, request).unwrap();
+    let heard = |r: &Rig| -> Vec<_> {
+        let spans = r.project().audio_spans(track);
+        spans.iter().map(|s| (s.start, s.end)).collect()
+    };
+    assert_eq!(heard(&r), [(0, BEAT), (BEAT, 9 * BEAT)]);
+    assert_eq!(overlaps(&r), json!([["r2", "r1", "1.2", "3"]]));
+    // From the same start, the one that was put there last is heard, not the newer one.
+    let request = json!([
+        {"do":"move_regions","regions":"r2","to":"1"},
+        {"do":"move_regions","regions":"r1","to":"5"},
+        {"do":"move_regions","regions":"r1","to":"1"}
+    ]);
+    perform(&mut other, &mut r, request).unwrap();
+    assert_eq!(overlaps(&r), json!([["r1", "r2", "1", "3"]]));
+}
+
+#[test]
+fn a_note_that_is_held_into_a_region_is_listed_there() {
+    let (mut d, mut r) = keys();
+    let a = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Pad"},
+            {"do":"add_region","track":"Pad","at":"1","length":"4 bars",
+                "notes":[["1.1.3","3 bars","C3",96],["1.3","1/4","E3",80],["4","1/4","G3",70]]},
+            {"do":"split_regions","regions":"r2","at":["2","3"]}
+        ]),
+    )
+    .unwrap();
+    let [middle, last] = [0, 1].map(|i| a[2]["regions"][i + 1].clone());
+    let mut read = |r: &Rig, id: &Value| {
+        let query = json!({"kind":"region","region":id});
+        d.read(r, &Pointing::default(), query).unwrap()
+    };
+    let held = json!([["1.1.3", "12 beats", "C3", 96]]);
+    let shown = read(&r, &middle);
+    assert_eq!((&shown["notes"], &shown["events"]), (&json!(0), &json!([])));
+    assert_eq!(shown["rings_in"], held);
+    assert_eq!(read(&r, &last)["rings_in"], held);
+    assert!(read(&r, &json!("r2")).get("rings_in").is_none());
+
+    // The error says where the note can be changed, and by its numbers it can.
+    let louder = |regions: &Value, choose: Value| json!({"do":"change_notes","regions":regions,"choose":choose,"velocity":100});
+    let name = middle.as_str().unwrap();
+    for edit in [
+        louder(&middle, json!({})),
+        json!({"do":"quantize","regions":middle,"choose":{"pitch":"C3"},"grid":"1/8"}),
+    ] {
+        refused(
+            &mut d,
+            &mut r,
+            edit,
+            &["no notes match", name, "r2", "1.1.3"],
+        );
+    }
+    perform(
+        &mut d,
+        &mut r,
+        json!([louder(&json!("r2"), json!({"pitch":"C3"}))]),
+    )
+    .unwrap();
+
+    // Without the region that shows the beginning, the left edge has to go there.
+    perform(
+        &mut d,
+        &mut r,
+        json!([{"do":"delete_regions","regions":"r2"}]),
+    )
+    .unwrap();
+    let words = [name, "trim_region", "1.1.3"];
+    refused(&mut d, &mut r, louder(&middle, json!({})), &words);
+    let trim = json!({"do":"trim_region","region":middle,"from":"1.1.3"});
+    perform(
+        &mut d,
+        &mut r,
+        json!([trim, louder(&middle, json!({"pitch":"C3"}))]),
+    )
+    .unwrap();
+}
+
+#[test]
+fn what_read_takes_lists_can_be_written_back() {
+    let (mut d, mut r) = audio();
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"copy_regions","regions":"r1","to":"1"},
+            {"do":"pack_takes","regions":["r1","r2"],"as":"folder"},
+            {"do":"comp","region":"folder","parts":[["1","1.3",1],["1.3","2.2",2],["2.2","3",1]]},
+            {"do":"trim_region","region":"folder","from":"1.2","to":"2"}
+        ]),
+    )
+    .unwrap();
+    let id = {
+        let clip = r.project().clips().next().unwrap();
+        assert_eq!(clip.start, BEAT);
+        d.look(&r, &Pointing::default())["tracks"][0]["regions"][0]["id"].clone()
+    };
+    let takes = |d: &mut Desk, r: &Rig| {
+        let query = json!({"kind":"takes","region":id});
+        d.read(r, &Pointing::default(), query).unwrap()["items"].clone()
+    };
+    let rows = takes(&mut d, &r);
+    assert_eq!(
+        (&rows[0]["from"], &rows[0]["to"]),
+        (&json!("1.2"), &json!("2"))
+    );
+    let parts = rows[2]["parts"].clone();
+    assert_eq!(parts, json!([["1.2", "1.3", 1], ["1.3", "2", 2]]));
+    let mut edit = json!({"do":"comp","region":id,"parts":parts,"new":true});
+    perform(&mut d, &mut r, json!([edit])).unwrap();
+    assert_eq!(takes(&mut d, &r)[3]["parts"], parts);
+
+    edit["parts"] = json!([["1.2", "1.3", 1], ["1.3", "2.2", 2]]);
+    refused(&mut d, &mut r, edit, &["part 2", "1.3", "2.2", "1.2 to 2"]);
+
+    // A take that is not seen at all keeps its number.
+    let edit = json!([
+        {"do":"trim_region","region":id,"to":"3"},
+        {"do":"copy_regions","regions":id,"to":"9","as":"other"},
+        {"do":"flatten_takes","regions":"other"}
+    ]);
+    perform(&mut d, &mut r, edit).unwrap();
+    assert_eq!(takes(&mut d, &r).as_array().unwrap().len(), 4);
+}

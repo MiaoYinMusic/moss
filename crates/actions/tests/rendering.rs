@@ -381,3 +381,225 @@ fn a_slice_does_not_start_late() {
     assert!(play(0) > 0.1);
     assert!(play(5 * BEAT) < 0.01);
 }
+
+/// What is rendered against [`moss_model::Clip::height`], which the window and `read
+/// check` ask too. Each file has a level of its own that grows a little from frame to
+/// frame, so every sample says which region is heard, and which part of it.
+#[test]
+fn overlapping_recordings_sound_in_the_order_of_their_height() {
+    const LEVEL: f64 = 0.08;
+    const SLOPE: f64 = 2e-7;
+    let seeds = std::env::var("MOSS_SEEDS").map_or(4, |s| s.parse().unwrap());
+    let mut compared = 0;
+    for seed in 0..seeds {
+        let mut song = Song(Desk::new("Band"), Rig::new("Anna"));
+        let mut rng = moss_model::demo::SplitMix64(seed);
+        let mut pick = |n: usize| rng.below(n as u64) as usize;
+        for file in 0..3 {
+            let level = |i| (LEVEL * f64::from(file + 1) + f64::from(i) * SLOPE) as f32;
+            let samples: Vec<_> = (0..144_000).map(level).collect();
+            let path = song.1.folder().join(format!("Level {file}.wav"));
+            moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32)
+                .unwrap();
+            let track = song.1.project().clips().next().map(|c| c.track);
+            song.1
+                .import_audio(&path, track, i64::from(file) * 2 * BEAT)
+                .unwrap();
+            song.1.until("import", |s| {
+                s.project().clips().len() == file as usize + 1 && s.jobs().is_empty()
+            });
+        }
+        let track = song.1.project().clips().next().unwrap().track;
+        for _ in 0..14 {
+            let view = song.0.look(&song.1, &Pointing::default());
+            let regions = view["tracks"][0]["regions"].as_array().unwrap();
+            let region = regions[pick(regions.len())]["id"].clone();
+            let mut at = |from: usize| {
+                let sixteenth = from + pick(36);
+                let (bar, rest) = (sixteenth / 16 + 1, sixteenth % 16);
+                format!("{bar}.{}.{}", rest / 4 + 1, rest % 4 + 1)
+            };
+            let (first, second) = (at(0), at(12));
+            let overlap = ["layer", "trim", "crossfade"][pick(3)];
+            let edit = match pick(8) {
+                0 => json!({"do":"trim_region","region":region,"from":first}),
+                1 => json!({"do":"trim_region","region":region,"to":second}),
+                2 => json!({"do":"split_regions","regions":"all","at":[second]}),
+                3 | 4 => json!({"do":"move_regions","regions":region,"to":first,
+                    "overlap":overlap}),
+                5 => json!({"do":"copy_regions","regions":region,"to":first,"times":2,
+                    "every":"3 beats","overlap":overlap}),
+                6 => json!({"do":"set_region","regions":region,"loop_until":second}),
+                _ => json!({"do":"set_region","regions":region,
+                    "fade_in_ms":pick(2) * 60,"fade_out_ms":pick(2) * 40}),
+            };
+            // Some places are impossible, such as a trim to nothing.
+            let _ = song.edit(edit);
+        }
+        let heard = samples(song.render(json!({"do":"export","from":"1","to":"6"})));
+        let p = song.1.project();
+        let clips: Vec<_> = p.clips_on(track).collect();
+        let per_tick = 24_000. / BEAT as f64;
+        // Both channels have the same.
+        for (i, frame) in heard.as_chunks::<2>().0.iter().enumerate().step_by(997) {
+            let tick = i as f64 / per_tick;
+            let near = |edge: moss_model::Ticks, ms: f64| {
+                (edge as f64 - tick).abs() * per_tick < (ms + 12.) * 48.
+            };
+            // Every pass of a loop fades, and any edge does a little.
+            let is_fading = clips.iter().any(|c| {
+                c.passes()
+                    .any(|(from, to)| near(from, c.fade_in_ms) || near(to, c.fade_out_ms))
+            });
+            if is_fading {
+                continue;
+            }
+            let at = tick as i64;
+            let under = clips
+                .iter()
+                .filter(|c| c.start <= at && at < c.repeats_until);
+            let wanted = under.max_by_key(|c| c.height()).map_or(0., |c| {
+                let recording = p.recording(c.source).unwrap();
+                let pass = c.passes().find(|(from, to)| (*from..*to).contains(&at));
+                let frame = c.frame_in_pass(recording, pass.unwrap().0, tick);
+                let name = &p.clip(c.id).unwrap().name;
+                let file = name.trim_start_matches("Level ")[..1]
+                    .parse::<f64>()
+                    .unwrap();
+                LEVEL * (file + 1.) + frame * SLOPE
+            });
+            let found = f64::from(frame[0]);
+            assert!(
+                (found - wanted).abs() < 3. * SLOPE,
+                "seed {seed}, frame {i}: {found} instead of {wanted}"
+            );
+            compared += usize::from(wanted > 0.);
+        }
+        // The same stack on another track, and after it was moved or copied as a whole.
+        let sounds_like_it = |song: &mut Song, from: &str, to: &str| {
+            let other = samples(song.render(json!({"do":"export","from":from,"to":to})));
+            let differs = heard
+                .iter()
+                .zip(&other)
+                .position(|(a, b)| (a - b).abs() > 1e-6);
+            assert_eq!(differs, None, "seed {seed}, from {from}");
+        };
+        let first = json!({"do":"set_strip","track":"t1","mute":true});
+        let double = json!({"do":"duplicate_track","track":"t1","content":true});
+        let doubled = song.edit(double).unwrap();
+        song.edit(first).unwrap();
+        sounds_like_it(&mut song, "1", "6");
+        let all = json!({"track":doubled["done"][0]["track"]});
+        song.edit(json!({"do":"move_regions","regions":all,"by":"8 bars"}))
+            .unwrap();
+        sounds_like_it(&mut song, "9", "14");
+        song.edit(json!({"do":"copy_regions","regions":all,"every":"8 bars"}))
+            .unwrap();
+        sounds_like_it(&mut song, "17", "22");
+    }
+    assert!(compared > 100 * seeds as usize, "only {compared}");
+}
+
+/// As somebody found it: the loud one was put on top of a quiet copy again.
+#[test]
+fn a_stack_of_recordings_keeps_its_order_when_all_of_it_goes_somewhere() {
+    let mut song = Song(Desk::new("Band"), Rig::new("Anna"));
+    let path = song.1.folder().join("Loop.wav");
+    let samples_of_it = vec![0.5_f32; 96_000];
+    let format = moss_session::Format::Float32;
+    moss_media::write_wav(&path, &samples_of_it, 48000., 1, format).unwrap();
+    song.1.import_audio(&path, None, 0).unwrap();
+    song.1.until("import", |s| {
+        s.project().clips().len() == 1 && s.jobs().is_empty()
+    });
+    song.0.look(&song.1, &Pointing::default());
+    song.edit(json!([
+        {"do":"copy_regions","regions":"r1","to":"1"},
+        {"do":"set_region","regions":"r2","gain_db":-20},
+        {"do":"move_regions","regions":"r1","to":"3"},
+        {"do":"move_regions","regions":"r1","to":"1"}
+    ]))
+    .unwrap();
+    let mut loud = |from: &str, to: &str, edit: Value| {
+        song.edit(edit).unwrap();
+        let heard = samples(song.render(json!({"do":"export","from":from,"to":to})));
+        assert!((heard[48_000] - 0.5).abs() < 1e-4, "{}", heard[48_000]);
+    };
+    let both = json!(["r1", "r2"]);
+    let swapped = json!(["r2", "r1"]);
+    loud(
+        "1",
+        "2",
+        json!({"do":"set_strip","track":"t1","volume_db":0}),
+    );
+    loud(
+        "5",
+        "6",
+        json!({"do":"copy_regions","regions":both,"to":"5"}),
+    );
+    loud(
+        "7",
+        "8",
+        json!({"do":"copy_regions","regions":swapped,"to":"7"}),
+    );
+    let part = json!({"do":"duplicate_part","tracks":["t1"],"from":"1","to":"2","at":"9"});
+    loud("9", "10", part);
+    loud(
+        "3",
+        "4",
+        json!({"do":"move_regions","regions":swapped,"to":"3"}),
+    );
+    loud(
+        "3",
+        "4",
+        json!([
+            {"do":"duplicate_track","track":"t1","content":true},
+            {"do":"set_strip","track":"t1","mute":true}
+        ]),
+    );
+}
+
+/// Two takes of different loudness: the seam of the comp is a short slope between them, and
+/// the regions that come out of it meet in one as long.
+#[test]
+fn a_flattened_comp_keeps_its_crossfades() {
+    let mut song = Song(Desk::new("Band"), Rig::new("Anna"));
+    for (i, level) in [0.2_f32, 0.6].into_iter().enumerate() {
+        let path = song.1.folder().join(format!("Take {i}.wav"));
+        let format = moss_session::Format::Float32;
+        moss_media::write_wav(&path, &vec![level; 96_000], 48000., 1, format).unwrap();
+        let track = song.1.project().clips().next().map(|c| c.track);
+        song.1.import_audio(&path, track, 0).unwrap();
+        song.1.until("import", |s| {
+            s.project().clips().len() == i + 1 && s.jobs().is_empty()
+        });
+    }
+    song.0.look(&song.1, &Pointing::default());
+    song.edit(json!([
+        {"do":"pack_takes","regions":["r1","r2"],"as":"folder"},
+        {"do":"comp","region":"folder","parts":[["1","1.3",1],["1.3","2",2]]}
+    ]))
+    .unwrap();
+    let slope = |song: &mut Song| {
+        let heard = samples(song.render(json!({"do":"export","from":"1","to":"2"})));
+        let left: Vec<_> = heard
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|frame| frame[0])
+            .collect();
+        assert!((left[40_000] - 0.2).abs() < 1e-4 && (left[56_000] - 0.6).abs() < 1e-4);
+        let middle = &left[40_000..56_000];
+        assert!(middle.windows(2).all(|pair| pair[0] <= pair[1] + 1e-6));
+        middle
+            .iter()
+            .filter(|s| (0.201..0.599).contains(*s))
+            .count()
+    };
+    let before = slope(&mut song);
+    assert!((470..=480).contains(&before), "{before}");
+    let region = song.1.project().clips().next().unwrap().id;
+    let flat = song.1.edit(|e| e.flatten_takes(&[region])).unwrap();
+    assert_eq!(flat.len(), 2);
+    assert!(slope(&mut song).abs_diff(before) <= 2);
+}

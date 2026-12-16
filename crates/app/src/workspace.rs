@@ -974,6 +974,8 @@ impl Workspace {
         })
     }
 
+    /// The regions there, the lowest first. So of recordings the one that is heard is
+    /// painted last.
     pub fn between(
         &self,
         track: TrackId,
@@ -983,10 +985,13 @@ impl Workspace {
         let lane = self.lanes.get(&track).map_or(&[][..], Vec::as_slice);
         let first = lane.partition_point(|e| e.through <= from);
         let last = lane.partition_point(|e| e.start < to);
-        lane[first.min(last)..last]
+        let mut clips: Vec<_> = lane[first.min(last)..last]
             .iter()
-            .filter(move |e| e.end > from)
+            .filter(|e| e.end > from)
             .filter_map(|e| self.project().clip(e.id))
+            .collect();
+        clips.sort_by_key(|c| c.height());
+        clips.into_iter()
     }
 }
 
@@ -1035,5 +1040,42 @@ fn a_click_does_not_relay_through_a_shared_group_member(cx: &mut gpui::TestAppCo
         assert_eq!(w.toggled(c), [a]);
         w.session_mut().set_groups_active(false);
         assert_eq!(w.toggled(a), [b, c]);
+    });
+}
+
+/// Who is painted last and found by a click is who is heard.
+#[gpui::test]
+fn the_window_stacks_recordings_as_they_sound(cx: &mut gpui::TestAppContext) {
+    use crate::bridge::support::Rig;
+    use gpui::AppContext;
+    use moss_model::{ClipTarget, FileHash, NewRecording};
+    let rig = Rig::without_project("stack");
+    let mut e = Editor::in_memory(rig.profile.me().clone());
+    let track = e.add_track(TrackKind::Audio, "Voice", None).unwrap();
+    let [a, b] = [1, 2].map(|file| {
+        let recording = NewRecording {
+            file: FileHash([file; 32]),
+            frames: 96_000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        };
+        e.add_recording(track, recording, 0, 0, "").unwrap()
+    });
+    // The older one is put on top.
+    let at = |start| {
+        [ClipTarget {
+            clip: a,
+            track,
+            start,
+        }]
+    };
+    e.move_clips(&at(100_000)).unwrap();
+    e.move_clips(&at(0)).unwrap();
+    assert_eq!(e.project().audio_spans(track)[0].clip, a);
+    let doc = cx.new(|_| Workspace::new(Session::with_editor(e, rig.setup()).unwrap()));
+    doc.update(cx, |w, _| {
+        let found: Vec<_> = w.between(track, 10, 11).map(|c| c.id).collect();
+        assert_eq!(found, [b, a]);
     });
 }

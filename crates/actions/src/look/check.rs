@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use moss_model::{
-    Automated, Clip, ClipId, MIN_VOLUME_DB, Note, Project, SourceId, TICKS_PER_QUARTER,
+    Automated, Clip, ClipId, MIN_VOLUME_DB, Note, Project, SourceId, Step, TICKS_PER_QUARTER,
     TICKS_PER_SHOWN_TICK, Tap, Ticks, TrackId, TrackKind,
 };
 use moss_session::{FileState, Instrument, RegionSound, Session, SlotStatus};
@@ -44,6 +44,7 @@ pub(super) fn read(s: &Session, names: &mut Names, q: &super::Query) -> Result<V
     report.empty_regions();
     report.overlaps();
     report.cut_by_sections();
+    report.out_of_step();
     let silent = report.not_heard();
     report.notes(&silent);
     Ok(report.finish())
@@ -137,7 +138,8 @@ impl<'a> Report<'a> {
         }
     }
 
-    /// Regions that lie over each other on a track. A muted one disturbs nobody.
+    /// Regions that lie over each other on a track. Of recordings the upper one is
+    /// heard. A muted one disturbs nobody.
     fn overlaps(&mut self) {
         let mut clips: Vec<_> = self.p.clips().filter(|c| !c.muted).collect();
         clips.sort_by_key(|c| (c.track, c.start, c.id));
@@ -148,7 +150,11 @@ impl<'a> Report<'a> {
             for o in &open {
                 let end = o.repeats_until.min(c.repeats_until);
                 if c.start < self.range.end && end > self.range.start {
-                    found.push((c.start, (c.id, o.id, end)));
+                    let pair = match c.height() > o.height() {
+                        true => (c.id, o.id, end),
+                        false => (o.id, c.id, end),
+                    };
+                    found.push((c.start, pair));
                 }
             }
             open.push(c);
@@ -184,6 +190,25 @@ impl<'a> Report<'a> {
         let columns = ["at", "section", "region"];
         self.list("cut_by_sections", &columns, found, |r, edge, (a, c)| {
             json!([r.at(edge), r.names.of(Thing::Section(a)), r.region(c)])
+        });
+    }
+
+    /// Microphones of one performance that Quantize Locked should keep together, but
+    /// that were edited without it.
+    fn out_of_step(&mut self) {
+        let found = self.s.editor().out_of_step();
+        let found = found.into_iter().filter(|o| self.range.contains(&o.at));
+        let found = found.map(|o| (o.at, o)).collect();
+        let columns = ["region", "other", "what", "at", "apart_ms"];
+        self.list("out_of_step", &columns, found, |r, at, o| {
+            let what = match o.what {
+                Step::Take => "take",
+                Step::Markers => "markers",
+                Step::FlexMode => "flex",
+            };
+            let [a, b] = o.clips.map(|id| r.region(id));
+            let ms = o.ms.map(|ms| (ms * 10.).round() / 10.);
+            json!([a, b, what, r.at(at), ms])
         });
     }
 
