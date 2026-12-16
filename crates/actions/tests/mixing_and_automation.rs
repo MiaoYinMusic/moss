@@ -423,6 +423,29 @@ fn vocal() -> (Desk, Rig) {
     .unwrap();
     (d, s)
 }
+
+#[test]
+fn copied_halves_on_a_pitch_track_can_still_join() {
+    let (mut d, mut s) = melody();
+    let original = s.project().clips().next().unwrap().clone();
+    run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"set_strip","track":"Melody","flex":"pitch"},
+            {"do":"split_regions","regions":"r1","at":["2"]},
+            {"do":"copy_regions","regions":["r1","r2"],"to":"5"},
+            {"do":"join_regions","regions":["r3","r4"]}
+        ]),
+    )
+    .unwrap();
+    let joined = s.project().clips().max_by_key(|c| c.start).unwrap();
+    assert_eq!(joined.start, 16 * BEAT);
+    assert_eq!(joined.length, original.length);
+    assert_ne!(joined.source, original.source);
+    assert_eq!(s.project().clips().len(), 3);
+}
+
 #[test]
 fn a_bar_back_uses_the_preceding_meter() {
     let (mut d, mut s) = vocal();

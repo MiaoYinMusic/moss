@@ -214,6 +214,39 @@ fn a_bus_with_external_inputs_cannot_replace_them() {
 }
 
 #[test]
+fn a_stack_cannot_replace_a_child_that_only_keys_an_effect_or_sends_a_copy() {
+    let mut song = Song::new();
+    song.edit(json!([
+        {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Bass"},
+        {"do":"add_region","track":"Bass","at":"1","length":"1 bar","notes":[["1","1 bar","C2",90]]},
+        {"do":"create_track_stack","tracks":["Pad","Bass"],"name":"Sum","kind":"summing"},
+        {"do":"set_output","track":"Pad","to":"No Output"},
+        {"do":"add_effect","track":"Bass","effect":"Compressor"},
+        {"do":"set_effect","slot":"s3","side_chain":"Pad"}
+    ])).unwrap();
+    let refused = |song: &mut Song, why: &str| {
+        for original in ["mute", "delete"] {
+            song.refuse(
+                json!({"do":"bounce_in_place","tracks":["Sum"],"original":original}),
+                why,
+            );
+        }
+    };
+    refused(&mut song, "does not play exactly");
+    song.edit(json!([
+        {"do":"set_output","track":"Pad","to":"Stereo Out"},
+        {"do":"add_send","track":"Pad","to":"Sum","level_db":-12}
+    ]))
+    .unwrap();
+    refused(&mut song, "Stereo Out");
+    let print = song.render(json!({"do":"bounce_in_place","tracks":["Sum"],"original":"leave"}));
+    assert!(
+        print["remarks"].to_string().contains("Muted the print"),
+        "{print}"
+    );
+}
+
+#[test]
 fn printing_a_fader_cannot_preserve_an_earlier_tap() {
     let mut song = Song::new();
     song.edit(json!([

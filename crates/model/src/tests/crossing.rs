@@ -2307,6 +2307,75 @@ fn a_region_comes_back_where_a_section_move_at_the_same_moment_has_put_it() {
     }
 }
 
+/// A deleted track takes its regions along without a word in the history. They come back in
+/// their sections like a region that was deleted itself, whenever the sections have moved.
+#[test]
+fn what_comes_back_is_in_its_section_also_with_a_whole_track() {
+    let delete = |e: &mut Editor, song: &Song, is_track: bool| match is_track {
+        true => e.delete_tracks(&[song.track]).unwrap(),
+        false => e.delete_clips(&song.clips).unwrap(),
+    };
+    for is_track in [false, true] {
+        for how in 2..4 {
+            // Both at the same moment, or the sections have moved when the deletion is undone,
+            // or while it is, or the move is undone then.
+            for when in 0..4 {
+                every_way(2, |band, way| {
+                    let song = song(&mut band.editors[0]);
+                    match when {
+                        0 => {
+                            way.part(band);
+                            delete(&mut band.editors[0], &song, is_track);
+                            song.rearrange(&mut band.editors[1], how);
+                            way.settle(band);
+                            band.editors[0].undo(UndoScope::Edits).unwrap();
+                        }
+                        1 => {
+                            delete(&mut band.editors[0], &song, is_track);
+                            way.part(band);
+                            song.rearrange(&mut band.editors[1], how);
+                            way.settle(band);
+                            band.editors[0].undo(UndoScope::Edits).unwrap();
+                        }
+                        2 => {
+                            delete(&mut band.editors[0], &song, is_track);
+                            way.part(band);
+                            song.rearrange(&mut band.editors[1], how);
+                            band.editors[0].undo(UndoScope::Edits).unwrap();
+                        }
+                        _ => {
+                            delete(&mut band.editors[0], &song, is_track);
+                            band.sync_all();
+                            song.rearrange(&mut band.editors[1], how);
+                            way.part(band);
+                            band.editors[0].undo(UndoScope::Edits).unwrap();
+                            band.editors[1].undo(UndoScope::Edits).unwrap();
+                        }
+                    }
+                    let told = way.settle(band);
+                    let e = &band.editors[0];
+                    // Whoever brings it back while the sections move is told where it is.
+                    if when >= 2 && outcomes(&told[0]) == [Outcome::Moved] {
+                        return;
+                    }
+                    let places = song
+                        .clips
+                        .iter()
+                        .zip(&song.sections)
+                        .map(|(clip, section)| {
+                            let sections = e.project().song_sections().iter();
+                            let section = sections.into_iter().find(|s| s.id == *section).unwrap();
+                            e.project().clip(*clip).unwrap().start - section.start
+                        });
+                    let places: Vec<_> = places.collect();
+                    assert_eq!(places, [BAR; 4], "{is_track} {how} {when} {told:?}");
+                    song.assert_in_place(e);
+                });
+            }
+        }
+    }
+}
+
 /// So is whoever undoes a move, and of two moves one is taken back.
 #[test]
 fn a_region_comes_back_in_its_section_after_a_move_that_did_not_stay() {

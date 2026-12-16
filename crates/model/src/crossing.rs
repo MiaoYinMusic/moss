@@ -2404,7 +2404,17 @@ impl Editor {
             let entry = self.document.entry(write.object, write.field);
             is_place(write.object, write.field) && entry.is_some_and(|entry| entry.is_of(change))
         });
-        let touched: BTreeSet<_> = touched.map(|write| write.object).collect();
+        let mut touched: BTreeSet<_> = touched.map(|write| write.object).collect();
+        // A track that comes back brings its regions without writing to them.
+        let is_track = |id: &ObjectId| matches!(self.birth(*id), Some(Birth::Track(_)));
+        let tracks: Vec<_> = touched.iter().copied().filter(is_track).collect();
+        for track in tracks {
+            touched.extend(
+                self.project
+                    .clips_on(crate::TrackId(track))
+                    .map(|clip| clip.id.0),
+            );
+        }
         let past = self.past();
         let things = touched.into_iter().filter_map(|id| {
             let span = match is_chord(id) {

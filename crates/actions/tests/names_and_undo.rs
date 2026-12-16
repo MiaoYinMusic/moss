@@ -1721,6 +1721,68 @@ fn undo_zone_protects_its_new_notes() {
 }
 
 #[test]
+fn a_restored_track_follows_its_section_with_loops_and_automation() {
+    let (mut d, mut s) = song();
+    step(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_section","name":"Verse","length":"2 bars"},
+            {"do":"add_section","name":"Bridge","length":"3 bars"},
+            {"do":"set_region","regions":"r1","loop_until":"3"},
+            {"do":"add_track","kind":"bus","name":"Room"},
+            {"do":"add_send","track":"Keys","to":"Room","level_db":-6},
+            {"do":"write_automation","target":{"send":"b1"},"from":"1.2","to":"2","hold":-12},
+            {"do":"write_automation","target":{"track":"Keys","control":"pan"},"from":"1.2","to":"2","hold":25}
+        ]),
+    );
+    let deleted = step(
+        &mut d,
+        &mut s,
+        json!([{"do":"delete_track","track":"Keys"}]),
+    );
+    let moved = step(
+        &mut d,
+        &mut s,
+        json!([{"do":"move_sections","sections":["a2"],"before":"a1"}]),
+    );
+    let check = |d: &mut Desk, s: &mut Rig, start: &str, end: &str, note: &str| {
+        let region = d
+            .read(
+                s,
+                &Pointing::default(),
+                json!({"kind":"region","region":"r1"}),
+            )
+            .unwrap();
+        assert_eq!(region["at"], start);
+        assert_eq!(region["loops_until"], end);
+        assert_eq!(region["events"][0][0], note);
+        let automation = d
+            .read(
+                s,
+                &Pointing::default(),
+                json!({"kind":"automation","track":"Keys"}),
+            )
+            .unwrap();
+        let points = automation["items"].as_array().unwrap();
+        for value in [25.0, -12.0] {
+            assert!(
+                points
+                    .iter()
+                    .any(|p| p["at"] == note && p["value"] == value),
+                "{automation}"
+            );
+        }
+    };
+    d.undo(&mut s, deleted).unwrap();
+    check(&mut d, &mut s, "4", "6", "4.2");
+    let back = d.undo(&mut s, moved).unwrap();
+    check(&mut d, &mut s, "1", "3", "1.2");
+    d.undo(&mut s, back["step"].as_u64().unwrap()).unwrap();
+    check(&mut d, &mut s, "4", "6", "4.2");
+}
+
+#[test]
 fn undo_arrangement_protects_later_additions() {
     for action in [
         json!({"do":"add_region","track":"Keys","at":"2","length":"1 bar"}),

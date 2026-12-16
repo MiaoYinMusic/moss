@@ -1824,7 +1824,16 @@ fn an_export_needs_only_what_is_heard_in_it() {
     act(json!([{"do":"export","regions":["r1"]}])).unwrap();
     act(json!([{"do":"move_regions","regions":["r2"],"to":"1"}])).unwrap();
     is_missing(act(json!([{"do":"export","regions":["r1"]}])));
+    // A side chain still steers the mix with its own output disconnected.
+    act(json!([{"do":"set_output","track":"Missing","to":"No Output"}])).unwrap();
+    is_missing(act(json!([{"do":"export","tracks":["Clicks"]}])));
+    is_missing(act(export()));
+    act(json!([{"do":"set_strip","track":"Clicks","mute":true}])).unwrap();
+    act(export()).unwrap();
+    act(json!([{"do":"set_strip","track":"Clicks","mute":false}])).unwrap();
     act(json!([{"do":"set_effect","slot":"s1","side_chain":null}])).unwrap();
+    act(export()).unwrap();
+    act(json!([{"do":"set_output","track":"Missing","to":"Room"}])).unwrap();
 
     // Under another region it is only heard alone.
     act(json!([{"do":"copy_regions","regions":["r1"],"to":"1","track":"Missing"}])).unwrap();

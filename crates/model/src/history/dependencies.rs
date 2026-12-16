@@ -290,8 +290,20 @@ impl Editor {
         // What each step has deleted: one can have a whole curve.
         let mut deletions = HashMap::<usize, HashSet<ObjectId>>::new();
         for (object, record) in self.document.objects() {
-            let entry = record.entry(Field::DELETED);
-            let Some(entry) = entry.filter(|_| !record.is_deleted()) else {
+            if record.is_deleted() {
+                continue;
+            }
+            // A region comes back by itself or with its track.
+            let track = match record.raw(Field::PLACEMENT) {
+                Value::Placement(place) => Some(place.track.0),
+                _ => None,
+            };
+            let deleted = [Some(object), track].into_iter().flatten();
+            let deleted = deleted.filter_map(|of| {
+                let entry = self.document.entry(of, Field::DELETED)?;
+                Some((of, entry))
+            });
+            let Some((deleted, entry)) = deleted.max_by_key(|(_, entry)| entry.stamp) else {
                 continue;
             };
             let Some((_, field)) = self.place_of(object, Field::DELETED) else {
@@ -311,15 +323,15 @@ impl Editor {
             }
             let edits = self.history.undone_by(entry.stamp).iter();
             let mut places = edits.filter_map(|id| self.history.place(*id));
-            let deleted = places.find(|place| {
+            let place = places.find(|place| {
                 let deletes = deletions.entry(*place).or_insert_with(|| {
                     let writes = &self.history.steps[*place].change.writes;
                     let deletes = writes.iter().filter(|w| w.deletes());
                     deletes.map(|w| w.object).collect()
                 });
-                *place < at && deletes.contains(&object)
+                *place < at && deletes.contains(&deleted)
             });
-            back.extend(deleted.map(|place| (object, field, place)));
+            back.extend(place.map(|place| (object, field, place)));
         }
         let mut gone: HashSet<_> = gone.iter().copied().collect();
         let deleted = back

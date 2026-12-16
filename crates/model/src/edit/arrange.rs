@@ -900,6 +900,7 @@ impl Editor {
     fn arrange_regions(&mut self, blocks: &[Block]) -> Result<(), EditError> {
         let mut copies = Copies::default();
         let mut folders = Vec::new();
+        let mut removed_folders = Vec::new();
         let mut loops = Vec::new();
         let mut pieces = Vec::new();
         let clips: Vec<_> = self.project.clips().cloned().collect();
@@ -937,8 +938,12 @@ impl Editor {
             }
             if original.is_none() {
                 self.put(clip.id, Field::DELETED, true);
+                if clip.chosen.is_some() {
+                    removed_folders.push(clip);
+                }
             }
         }
+        self.drop_copied_comps(&removed_folders);
         if !loops.is_empty() || !folders.is_empty() {
             self.settle();
             for id in folders {

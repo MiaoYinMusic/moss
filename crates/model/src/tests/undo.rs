@@ -1790,3 +1790,62 @@ fn timings_in_a_long_history() {
     band.sync_all();
     assert_eq!(band.editors[0].project().clips().len(), clips.len());
 }
+
+#[test]
+#[ignore = "measures a long history on demand"]
+fn timings_of_tracks_that_come_back() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let names = ["A", "B", "C", "D"];
+    let sections = names.map(|name| e.add_song_section(name, 32 * BAR).unwrap());
+    let (mut tracks, mut clips) = (Vec::new(), Vec::new());
+    for _ in 0..32 {
+        let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+        tracks.push(track);
+        for i in 0..63 {
+            clips.push(e.chords(track, 4 * i * BAR, 4 * BAR));
+        }
+    }
+    let (send, _) = e.add_send_to_new_bus(tracks[0], "Room").unwrap();
+    let points: Vec<_> = (0..20_000).map(|i| (i * 300, -(i % 24) as f64)).collect();
+    e.add_points(Automated::Level(send), &points).unwrap();
+    let mut rng = SplitMix64(5);
+    while e.history_len() < 50_000 {
+        let clip = clips[rng.below(clips.len() as u64) as usize];
+        let name = e.history_len().to_string();
+        e.rename_clips(&[clip], &name).unwrap();
+    }
+    for is_agent in [false, true] {
+        let places = |e: &Editor| -> Vec<_> {
+            let clips = clips
+                .iter()
+                .map(|clip| e.project().clip(*clip).unwrap().start);
+            clips.collect()
+        };
+        let before = places(&band.editors[0]);
+        let anna = &mut band.editors[0];
+        let (deleted, ()) = as_agent(anna, |e| e.delete_tracks(&tracks).unwrap());
+        band.sync_all();
+        let ben = &mut band.editors[1];
+        ben.move_song_sections(&[sections[2]], Some(sections[0]))
+            .unwrap();
+        band.sync_all();
+        for who in [0, 1] {
+            let e = &mut band.editors[who];
+            let start = std::time::Instant::now();
+            match (who, is_agent) {
+                (0, false) => drop(e.undo_changes(&deleted).unwrap()),
+                (0, true) => e.undo_agent_changes(&deleted, agent(2), 1).unwrap(),
+                _ => drop(e.undo(UndoScope::Edits).unwrap()),
+            }
+            let time = start.elapsed();
+            println!(
+                "{} {is_agent} {time:.1?}",
+                ["the tracks", "the section"][who]
+            );
+            assert!(time < std::time::Duration::from_secs(1), "{time:?}");
+            band.sync_all();
+        }
+        assert_eq!(places(&band.editors[0]), before);
+    }
+}

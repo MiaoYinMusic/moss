@@ -793,8 +793,7 @@ fn remarks<'a>(
             let behind = planner.behind(clip);
             let slots = late_slots(sounds, clip, behind);
             if !slots.is_empty()
-                && (sounds.role != Role::Mix
-                    || project.silent_path(clip.track, (start, end)).is_none())
+                && (sounds.role != Role::Mix || project.needed_in_mix(clip.track, (start, end)))
             {
                 snapshot.wait_for(&slots)?;
             }
