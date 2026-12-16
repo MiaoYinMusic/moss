@@ -181,7 +181,7 @@ impl Editor {
         label: &str,
         to: &dyn Fn(Onset) -> Onset,
     ) -> Result<Retimed, EditError> {
-        self.retime_with(regions, moves, label, None, &|_, onset| to(onset))
+        self.retime_with(regions, moves, label, None, None, &|_, onset| to(onset))
             .map(|(done, _)| done)
     }
 
@@ -193,6 +193,7 @@ impl Editor {
         moves: Moves,
         label: &str,
         selected: Option<&BTreeSet<(ClipId, NoteId)>>,
+        hits: Option<&BTreeSet<(ClipId, i64)>>,
         to: &dyn Fn(&Clip, Onset) -> Onset,
     ) -> Result<(Retimed, usize), EditError> {
         self.edit(ChangeKind::Edit, label, |editor| {
@@ -207,13 +208,19 @@ impl Editor {
                 if clip.kind == TrackKind::Instrument {
                     midi.entry(clip.source).or_insert_with(Vec::new).push(clip);
                 } else {
-                    let audible = |at: f64| {
+                    let audible = |frame, at: f64| {
+                        if hits.is_some_and(|set| !set.contains(&(clip.id, frame))) {
+                            return None;
+                        }
                         let target = to(&clip, Onset { at, strength: 1.0 }).at;
-                        if (target - at).abs() > UNHEARD {
+                        if hits.is_some() && target == at {
+                            return None;
+                        }
+                        Some(if (target - at).abs() > UNHEARD {
                             target
                         } else {
                             at
-                        }
+                        })
                     };
                     let hits = &region.transients;
                     editor.move_pass(clip.id, hits, &audible, &mut done.passes, &mut all)?;

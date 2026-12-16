@@ -392,8 +392,7 @@ fn takes_and_comps_keep_their_numbers() {
     assert_eq!(plays(&r), Choice::Take(folder.takes[1].id));
 }
 
-#[test]
-fn a_split_does_not_renumber_the_pitches_of_another_reader() {
+fn melody() -> (Rig, Desk, Desk) {
     let mut r = Rig::new("Anna");
     let path = r.folder().join("Melody.wav");
     let samples: Vec<f32> = (0..144_000)
@@ -419,7 +418,13 @@ fn a_split_does_not_renumber_the_pitches_of_another_reader() {
     let file = r.project().recording(source).unwrap().file;
     r.pitches(file);
     r.until("the pitches", |s| s.pitches_for(source).is_some());
-    let mut b = Desk::with_shared("Tune", a.shared());
+    let b = Desk::with_shared("Tune", a.shared());
+    (r, a, b)
+}
+
+#[test]
+fn a_split_does_not_renumber_the_pitches_of_another_reader() {
+    let (mut r, mut a, mut b) = melody();
     let all = json!({"kind":"pitches","region":"r1"});
     assert_eq!(
         read(&mut b, &mut r, all.clone())["items"]
@@ -872,4 +877,267 @@ fn random_numbers_are_never_guessed() {
         }
     }
     assert!(hit > 100 && refused > 50, "{hit} {refused}");
+}
+
+#[test]
+fn harmony_and_undo_can_be_checked_after_another_edit() {
+    let (mut r, mut a, mut b) = notes(&["E3", "F3", "F#3", "B3"]);
+    let before = read(&mut a, &mut r, json!({"kind":"region","region":"r1"}))["events"].take();
+    let answer=send(&mut a,&mut r,json!([{"do":"transpose","regions":"r1","steps":2,"scale":"C major","choose":{"except":[4]}}])).unwrap();
+    assert_eq!(answer["done"][0]["notes_moved"], 3);
+    assert_eq!(
+        answer["done"][0]["outside_scale"],
+        json!([{"region":"r1","number":3,"pitch":"F#3"}])
+    );
+    assert_eq!(keys(&mut b, &mut r, "r1"), ["G3", "A3", "A#3", "B3"]);
+    let after = read(&mut a, &mut r, json!({"kind":"region","region":"r1"}))["events"].take();
+    let undo = a.undo(&mut r, answer["step"].as_u64().unwrap()).unwrap();
+    one(&mut b, &mut r, delete(2));
+    for (step, old, new) in [
+        (&answer["step"], &before, &after),
+        (&undo["step"], &after, &before),
+    ] {
+        let page = read(
+            &mut b,
+            &mut r,
+            json!({"kind":"history","step":step,"region":"r1"}),
+        );
+        assert_eq!(&page["before"], old);
+        assert_eq!(&page["after"], new);
+    }
+    refused(
+        &mut a,
+        &mut r,
+        json!({"do":"transpose","regions":"r1","steps":1,"semitones":2,"scale":"C major"}),
+        &["semitones", "steps"],
+    );
+    one(
+        &mut a,
+        &mut r,
+        json!({"do":"transpose","regions":"r1","steps":-2,"scale":"A minor"}),
+    );
+    assert_eq!(keys(&mut a, &mut r, "r1"), ["C3", "D#3", "G3"]);
+}
+
+#[test]
+fn a_take_keeps_its_own_numbers_and_pitch_while_a_comp_plays() {
+    let (mut r, mut a, mut b) = melody();
+    let packed = send(
+        &mut a,
+        &mut r,
+        json!([
+            {"do":"copy_regions","regions":"r1","to":"1"},
+            {"do":"pack_takes","regions":"all","as":"vocal"},
+            {"do":"choose_take","region":"vocal","take":1},
+            {"do":"comp","region":"vocal","parts":[["1.3","2",2]]}
+        ]),
+    )
+    .unwrap();
+    let region = &packed["done"][1]["region"];
+    let comp = json!({"kind":"pitches","region":region});
+    let take = |k| json!({"kind":"pitches","region":region,"take":k});
+    let original = read(&mut b, &mut r, comp.clone());
+    assert_eq!(
+        original["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["take"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [1, 2, 1]
+    );
+    let first = read(&mut a, &mut r, take(1));
+    let second = read(&mut a, &mut r, take(2));
+    let change=send(&mut b,&mut r,json!([
+        {"do":"set_pitch","region":region,"take":2,"numbers":[2],"vibrato":72,"shift_cents":13},
+        {"do":"transpose","regions":region,"take":2,"steps":2,"scale":"C major","choose":{"numbers":[2]}}
+    ])).unwrap();
+    let heard = read(&mut a, &mut r, comp.clone());
+    assert_eq!(heard["items"][1]["vibrato"], 72);
+    assert_eq!(heard["items"][1]["shift_cents"], 313);
+    assert_eq!(read(&mut a, &mut r, take(1)), first);
+    b.undo(&mut r, change["step"].as_u64().unwrap()).unwrap();
+    assert_eq!(read(&mut a, &mut r, take(2)), second);
+    assert_eq!(read(&mut a, &mut r, comp.clone()), original);
+    let edit = send(
+        &mut b,
+        &mut r,
+        json!([
+            {"do":"correct_pitch","region":region,"take":1,"scale":"A minor"},
+            {"do":"split_pitch_note","region":region,"take":1,"number":1,"at":"1.2"},
+            {"do":"move_pitch_notes","region":region,"take":2,"numbers":[2],"by":"10 ticks"},
+            {"do":"notes_from_audio","region":region,"take":2,"numbers":[1]}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(
+        read(&mut a, &mut r, take(1))["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_ne!(
+        read(&mut a, &mut r, comp)["items"][2]["at"],
+        original["items"][1]["at"]
+    );
+    b.undo(&mut r, edit["step"].as_u64().unwrap()).unwrap();
+    refused(
+        &mut a,
+        &mut r,
+        json!({"do":"set_pitch","region":region,"take":9,"numbers":[1],"gain_db":-4}),
+        &["Take 9"],
+    );
+    send(
+        &mut a,
+        &mut r,
+        json!([
+            {"do":"choose_take","region":region,"take":2},
+            {"do":"set_pitch","region":region,"numbers":[3],"gain_db":-4}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(read(&mut b, &mut r, take(2))["items"][2]["gain_db"], -4.);
+}
+
+#[test]
+fn timing_filters_hold_unselected_attacks() {
+    for mut edit in [
+        json!({"do":"quantize","grid":"1/8","strength":80}),
+        json!({"do":"swing","grid":"1/8","amount":60}),
+        json!({"do":"humanize","timing_ms":20,"seed":7}),
+        json!({"do":"align","to":"r2","within":"1 beat"}),
+        json!({"do":"apply_groove","from":"r2","grid":"1/8"}),
+    ] {
+        let (mut r, mut a, mut b) = recordings(1);
+        send(&mut a,&mut r,json!([
+            {"do":"add_track","kind":"instrument","name":"Keys"},
+            {"do":"add_region","track":"Keys","at":"1","length":"2 bars","notes":[["1.2.3.40","1/8",60,80]]}
+        ])).unwrap();
+        let before = flex(&mut b, &mut r, "r1");
+        edit["regions"] = json!("r1");
+        edit["choose"] =
+            json!({"numbers":[1,2,3],"from":before[1]["at"],"to":before[3]["at"],"except":[3]});
+        let answer = send(&mut b, &mut r, json!([edit])).unwrap();
+        if edit["do"] == "align" {
+            assert_eq!(answer["done"][0]["of"], 1);
+        }
+        let after = flex(&mut a, &mut r, "r1");
+        assert_ne!(before[1]["at"], after[1]["at"], "{edit} {answer}");
+        for i in [0, 2, 3] {
+            assert_eq!(before[i], after[i], "{edit}");
+        }
+        b.undo(&mut r, answer["step"].as_u64().unwrap()).unwrap();
+        assert_eq!(flex(&mut b, &mut r, "r1"), before);
+    }
+}
+
+#[test]
+fn the_millisecond_threshold_precedes_strength_for_audio_and_midi() {
+    let (mut r, mut a, mut b) = recordings(1);
+    let hits = flex(&mut b, &mut r, "r1");
+    send(&mut a,&mut r,json!([
+        {"do":"add_track","kind":"instrument","name":"Keys"},
+        {"do":"add_region","track":"Keys","at":"1","length":"2 bars","notes":[["1.1.1.11","1/8",60,80],["1.2.1.33","1/8",62,80],["1.3.1.33","1/8",64,80]]}
+    ])).unwrap();
+    let q = json!({"do":"quantize","grid":"1/4","regions":"all","min_ms":15,"strength":50});
+    let report = one(&mut b, &mut r, q);
+    let after = flex(&mut a, &mut r, "r1");
+    assert_eq!(after[0], hits[0]);
+    assert_ne!(after[1]["at"], hits[1]["at"]);
+    assert_eq!(report["notes_moved"], 2);
+    let notes = read(&mut a, &mut r, json!({"kind":"region","region":"r2"}));
+    assert_eq!(notes["events"][0][0], "1.1.1.11");
+    assert_eq!(notes["events"][1][0], "1.2.1.17");
+    refused(
+        &mut b,
+        &mut r,
+        json!({"do":"quantize","grid":"1/4","regions":"all","min_ms":-1}),
+        &["min_ms"],
+    );
+}
+
+#[test]
+fn a_partners_take_can_be_tuned_but_only_they_can_delete_it() {
+    use moss_model::{FlexMode, NewTake, NewTakes, TICKS_PER_QUARTER as BEAT, TrackKind};
+    let (mut anna, mut a, _) = melody();
+    // Both computers have this recording. Ben's two passes occupy different
+    // frames of the file, so reusing the first pass's numbers would fail.
+    let source = anna.project().clips().next().unwrap().source;
+    let file = anna.project().recording(source).unwrap().file;
+    let mut ben = Rig::new("Ben");
+    ben.edit(|e| {
+        let track = e.add_track(TrackKind::Audio, "Ben's voice", None)?;
+        e.record_takes(
+            track,
+            &NewTakes {
+                file,
+                frames: 144000,
+                bpm: Default::default(),
+                takes: vec![
+                    NewTake {
+                        start: 0,
+                        end: 2 * BEAT,
+                        frame: 0.,
+                    },
+                    NewTake {
+                        start: 0,
+                        end: 2 * BEAT,
+                        frame: 48000.,
+                    },
+                ],
+            },
+            "Verse",
+        )?;
+        e.set_track_flex(track, Some(FlexMode::Pitch))
+    })
+    .unwrap();
+    let mut b = Desk::new("Tune");
+    b.look(&ben, &Pointing::default());
+    let step=send(&mut b,&mut ben,json!([
+        {"do":"choose_take","region":"r1","take":1},
+        {"do":"add_track","kind":"instrument","name":"Ben's keys"},
+        {"do":"add_region","track":"Ben's keys","at":"1","length":"1 bar","notes":[["1","1 beat",60,83]]}
+    ])).unwrap()["step"].as_u64().unwrap();
+    let changes = ben.edit(|e| Ok(e.take_outgoing())).unwrap();
+    anna.edit(|e| e.receive((1..).zip(changes))).unwrap();
+    a.look(&anna, &Pointing::default());
+    let mut id = |track: &str| {
+        read(
+            &mut a,
+            &mut anna,
+            json!({"kind":"details","regions":{"track":track}}),
+        )["items"][0]["id"]
+            .take()
+    };
+    let voice = id("Ben's voice");
+    let keys = id("Ben's keys");
+    let history = read(
+        &mut a,
+        &mut anna,
+        json!({"kind":"history","step":format!("Ben {step}"),"region":keys}),
+    );
+    assert_eq!(history["after"], json!([["1", "1 beat", "C3", 83]]));
+    let query = json!({"kind":"pitches","region":voice});
+    let before = read(&mut a, &mut anna, query.clone());
+    let edit = send(
+        &mut a,
+        &mut anna,
+        json!([
+            {"do":"choose_take","region":voice,"take":2},
+            {"do":"set_pitch","region":voice,"numbers":[1],"gain_db":-2}
+        ]),
+    )
+    .unwrap();
+    let after = read(&mut a, &mut anna, query.clone());
+    assert_eq!(after["items"][0]["gain_db"], -2.);
+    assert_ne!(after["items"][0]["pitch"], before["items"][0]["pitch"]);
+    a.undo(&mut anna, edit["step"].as_u64().unwrap()).unwrap();
+    assert_eq!(read(&mut a, &mut anna, query), before);
+    refused(
+        &mut a,
+        &mut anna,
+        json!({"do":"edit_take","region":voice,"take":2,"delete":true}),
+        &["Ben"],
+    );
 }

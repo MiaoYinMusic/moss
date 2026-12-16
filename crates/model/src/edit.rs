@@ -11,7 +11,7 @@ mod midifx;
 mod notes;
 mod passes;
 mod pitch;
-pub use pitch::{PITCH_VERSION, PitchEdit, PitchNote, PitchScale};
+pub use pitch::{PITCH_VERSION, PitchEdit, PitchNote, PitchScale, PitchTarget};
 mod routing;
 pub(crate) mod slots;
 mod song;

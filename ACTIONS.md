@@ -83,10 +83,10 @@ struct Quantize {
 | `strip`、`automation` | `track`，如 `"t1"`。通道条列出组、Flex 模式、MIDI 效果、乐器和音频效果、侧链来源、输出对及对应通道条。Drums 的 `pads` 把鼓名映射到音名 |
 | `knobs`、`parameters`、`presets` | `slot`，如 `"s1"`。Chord 的 `knobs` 另列逐键和弦。AU 和 VST3 参数来自运行中的实例。`knobs` 也可以给 `track`（这条轨道的全部 MIDI 效果、乐器和音频效果）或 `slots`（编号列表），只列拧过的旋钮，见下文 |
 | `zones` | Sampler 的 `slot`。列出源录音的编号 `recording`、文件名（无原文件名时用片段名或 `recording`）、根音、键域、力度范围、起止与循环时间、交叉渐变、增益、声像、音分、互斥组和倒放 |
-| `pitches` | 开了 Flex Pitch 的录音片段 `region`。分析没完会提示稍等。列出音名、偏差音分、位置、长度、电平和逐音调整，移调前的值 |
-| `region`、`details`、`takes`、`flex` | `region`，如 `"r1"` |
+| `pitches` | 开了 Flex Pitch 的录音片段 `region`。分析没完会提示稍等。列出音名、偏差音分、位置、长度、电平和逐音调整，片段移调前的值。给 `take` 只看那一遍，不切换播放。合成省略 `take` 按听到的顺序列，位置和长度截在合成的切口。每行的 `take` 和该遍里的 `number` 可一起用来改音 |
+| `region`、`details`、`takes`、`flex` | `region`，如 `"r1"`。`details` 也能用和 `region` 一样的 `regions`，每页最多 100 个片段，按 `more` 和 `skip` 续读 |
 
-`read history` 默认 20 行，可给 `limit`（1 到 100）和 `skip`。`undoable` 就是现在用 `undo` 撤销整步会不会成功，是真的试过的。每页最多试 50 毫秒左右，来不及试的没有这个字段。agent 的撤销也有步骤编号。重做后原步骤重新生效。人在窗口里的编辑没有步骤编号。给 `{"kind":"history","step":12}` 可查当前用户的第 12 步写了什么。别人的步骤带名字，如 `"Ben 12"`，同名会加序号，照抄就能查。按类列出短编号和 `fields`。片段另列音符增改删数，曲线列出写入点的起止位置。曲线用 `target` 指明，速度点和拍号用 `at`，没有编号。每类最多 100 项，各类共用 `skip`。
+`read history` 默认 20 行，可给 `limit`（1 到 100）和 `skip`。`undoable` 就是现在用 `undo` 撤销整步会不会成功，是真的试过的。每页最多试 50 毫秒左右，来不及试的没有这个字段。agent 的撤销也有步骤编号。重做后原步骤重新生效。人在窗口里的编辑没有步骤编号。给 `{"kind":"history","step":12}` 可查当前用户的第 12 步写了什么。别人的步骤带名字，如 `"Ben 12"`，同名会加序号，照抄就能查。按类列出短编号和 `fields`。片段另列音符增改删数，曲线列出写入点的起止位置。曲线用 `target` 指明，速度点和拍号用 `at`，没有编号。每类最多 100 项，各类共用 `skip`。加上 `region`，如 `{"kind":"history","step":12,"region":"r1"}`，单看这一步前后片段里的 MIDI 音符。`before`、`after` 各列当时可见的起点、长度、音高、力度，顺序同 `read region`，各 100 行，共用 `skip`。以后改过或撤销了仍能查。
 
 `read flex` 的 `items` 列出标记和源文件帧号。分析完成后，`hits` 列出第一遍的起音，从 1 编号。和量化一样，标记连同它前后 20 毫秒内的起音算一个。两列共用 `skip`，各页最多 100 项，余数分别看 `more` 和 `more_hits`。
 
@@ -140,7 +140,9 @@ struct Quantize {
 
 `change_notes` 改力度时三选一。用 `velocity` 统一设值，`scale_velocity` 按百分比缩放，`add_velocity` 加减整数（−126 到 126）。例如 `"add_velocity":-10` 让每个音轻 10，保留原来的力度差，碰到 1 或 127 时逐音截住。
 
-`split_notes`、`join_notes`、`remove_overlaps`、`change_notes`、`delete_notes`、`transpose`、`legato`、`change_speed`、`quantize`、`swing`、`humanize` 的 `choose` 可以只匹配部分片段。没匹配的片段编号列在 `without_match`，全部匹配就省略这个字段。一个音都没选到才报错。点名了录音或别人锁住的片段仍会失败。`choose` 的 `pitch` 可以是一个音高，也可以是最低和最高两个。后三项给了 `choose` 就只能选 MIDI 片段，控制器不动。改音符或控制器时，`linked_regions` 列出因共享内容而跟着改变的片段，也包括列在 `without_match` 或 `left_out` 里的替身。片段自动变长时，`grew` 按编号列出新的结束位置。一起选中的替身按共享的音符算一次，`split_notes` 用上每个替身里的切点。`legato` 和 `change_speed` 遇到共享音符的片段边缘不同、做法冲突时，先用 `make_independent` 分开。录音时不能改动已有片段里的音符，请先停止录音。
+`split_notes`、`join_notes`、`remove_overlaps`、`change_notes`、`delete_notes`、`transpose`、`legato`、`change_speed`、`quantize`、`swing`、`align`、`apply_groove`、`humanize` 的 `choose` 可以只匹配部分片段。没匹配的片段编号列在 `without_match`，全部匹配就省略这个字段。一个音都没选到才报错。点名了别人锁住的片段仍会失败。`choose` 的 `pitch` 可以是一个音高，也可以是最低和最高两个。用 `numbers` 只选这些编号，`except` 排除这些编号，都只给一个片段。改音符或控制器时，`linked_regions` 列出因共享内容而跟着改变的片段，也包括列在 `without_match` 或 `left_out` 里的替身。片段自动变长时，`grew` 按编号列出新的结束位置。一起选中的替身按共享的音符算一次，`split_notes` 用上每个替身里的切点。`legato` 和 `change_speed` 遇到共享音符的片段边缘不同、做法冲突时，先用 `make_independent` 分开。录音时不能改动已有片段里的音符，请先停止录音。
+
+`transpose` 给 `semitones` 按半音移 MIDI 音符。也能给 `steps` 和 `scale`，按音阶级数移 MIDI 或 Flex Pitch 音符。如 `{"do":"transpose","regions":"r5","steps":2,"scale":"C major"}` 把 E 移到 G，F 移到 A，F♯ 还是比 F 高半音，移到 A♯。音阶同 `correct_pitch`。保留颤音和偏离最近琴键的音分。`notes_moved` 是移动的音符数，`outside_scale` 列出原先在音阶外的音。
 
 `write_controller` 和 `delete_controller` 接受控制器编号或读出的名称，如 `pressure`、`controller 74` 和 `pitch bend`。`write_controller` 的点要在 `to` 之前。若在 `to` 补写了原值，结果的 `restored` 给出这个值。弯音、压力、调制轮和踏板没有原值时回到 0，其他控制器没有原值就不补。踏板值达到 0.5 就算踩下。删除松开事件时，若之前已踩下，就在删除范围的起点松开。
 
@@ -199,7 +201,7 @@ struct Quantize {
 | MIDI 效果 | 用同一组效果操作，位置从 1 单独计数。例：`{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/16","Swing":"60%"}}`。`set_midi_chord` 给 Chord 的 `slot`、输入音名 `key` 和至多六个音名 `notes`。`apply_midi_effects` 写入指定的 `regions`，并旁通该轨上的 MIDI 效果。静音和发声的片段分开处理。重叠片段的音符各归原片段，跨拆分处的长音仍是一个音。琶音器一起处理和弦 |
 | Sampler | `add_zone` 给 `slot`，再给 `region` 或从 `zones`、`details` 读出的 `recording`（整份源录音），或单独发带 `path` 的文件导入任务。`set_zone` 给 `zone` 和要改的字段，时间以秒计，`loop_seconds:null` 取消循环。播放头处听到的是 Slice 模式时，移动共享边缘也会裁剪相邻采样区。`map_zones` 从 `first` 起逐键排列。`slice_region` 给 `region`，按起音切片并写出对应的 MIDI 音符。循环最后一遍只播一部分时，在结束处也切一刀 |
 | 混音组 | `add_group`、`set_group` 的 `tracks` 给完整成员列表，`settings` 只给要改的开关。`set_strip` 默认 `take_along:true`，`moved_with` 是一起改变的其他通道。给 `alone:true` 或 `take_along:false` 单改。窗口的选中状态和本地组总开关不影响操作 |
-| Flex Pitch | `set_strip` 给 `flex:"pitch"`。`correct_pitch` 给 `region`、`scale:"A minor"` 和百分数 `strength`。`set_pitch` 给 `numbers`，可改 `pitch` 或 `shift_cents`、`drift_in`、`drift_out`、`vibrato`、`gain_db`、`formant`。`move_pitch_notes` 给 `by` 或单音的 `at`、`length`。编号从 1 起。往前移小节与 `move_regions` 一样算。移动前先露出被裁掉的音符边缘。拆分、合并后重读序号。要撤掉拆分，`reset_pitch` 选中两半。拆分还在时返回 `split_kept:true`。`notes_from_audio` 可给已有乐器轨 `track`，省略则新建 |
+| Flex Pitch | `set_strip` 给 `flex:"pitch"`。各项操作都能加 `take` 改指定的一遍。合成正在播放时要给遍号，所有用到这一遍的片段都听到修改。`correct_pitch` 给 `region`、`scale:"A minor"` 和百分数 `strength`。`set_pitch` 给 `numbers`，可改 `pitch` 或 `shift_cents`、`drift_in`、`drift_out`、`vibrato`、`gain_db`、`formant`。`move_pitch_notes` 给 `by` 或单音的 `at`、`length`。编号从 1 起。往前移小节与 `move_regions` 一样算。移动前先露出被裁掉的音符边缘。拆分、合并后重读序号。要撤掉拆分，`reset_pitch` 选中两半。拆分还在时返回 `split_kept:true`。`notes_from_audio` 可给已有乐器轨 `track`，省略则新建 |
 
 | 操作 | 用法 |
 | --- | --- |
@@ -221,11 +223,13 @@ struct Quantize {
 
 ### 时间这一组
 
+下面五项都接受 `choose`，只改起音在 `from` 起、`to` 之前的音，控制器不动。录音的编号按 `read flex` 的 `hit`，没选的起音固定在原位。如 `{"do":"quantize","regions":"r1","grid":"1/16","strength":80,"choose":{"except":[3,7,12]}}` 保留第 3、7、12 下，其余靠近格线 80%。`pitch` 和 `velocity` 只能筛 MIDI 音符。
+
 音符和录音里的起音用同一套办法：先得到一串“起音”，算出每一个该去哪里，再一起挪。音符改开头，录音放 flex 标记，音高不变。起音没动就不写标记，也不打开 Flex 或跟随速度。`flex_enabled` 列出新打开 Flex 的轨道，`follow_tempo_enabled` 列出新打开跟随速度的片段。锁定量化的多支话筒一律用 Slicing，从别的模式换过来的轨道列在 `switched_to_slicing`，这时听不到 Flex Pitch 的音高调整。`hits_moved` 包括标记之间随之移动的起音。轨道上有倒放的片段时跳过，避免改变播放方向。文件没到或损坏也跳过，点名时立即报错。只有加载或分析中才等待。锁定量化的同一遍录音中，任一话筒的文件缺失，整组都不动。用 `"1 beat"` 作格子时跟着拍号变。音符和控制器不能挪进静音的部分或越出可播放的边缘。移不动的计入 `could_not_move`，移动的控制器数记在 `controllers_moved`。
 
 | 操作 | 做什么 |
 | --- | --- |
-| `quantize` | 和窗口共用格点和力度计算。`swing` 选每两格中第二格的位置（1–99%），`strength` 决定靠多少（0–100%），`range` 用显示 tick。锁定量化时 `moved_with` 列出联动的录音片段 |
+| `quantize` | 和窗口共用格点和力度计算。`swing` 选每两格中第二格的位置（1–99%），`strength` 决定靠多少（0–100%），`range` 用显示 tick。加 `min_ms:15` 只动离格线至少 15 毫秒的音，按沿途速度算，到摇摆后的格线量距离，再应用力度。锁定量化时 `moved_with` 列出联动的录音片段 |
 | `swing` | 不对齐，只把时间本身弯一下：每两格的中点从 50% 挪到指定的百分比。原来松一点紧一点的感觉还在 |
 | `align` | 向另一条轨道的起音靠拢，比如贝斯跟着底鼓。参考片段即使在选区内也不动。其他片段与它共享音符时先用 `make_independent` 分开。没有对应的起音在两处匹配之间按比例移动。两头按原来的片段边缘算 |
 | `apply_groove` | 读出一条轨道的律动（每一格早多少、晚多少、多重），再套到别的轨道上。多小节的律动按小节分格，拍号变化时也不混在一起 |

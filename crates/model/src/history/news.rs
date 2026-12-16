@@ -3,6 +3,25 @@
 use super::*;
 
 impl Editor {
+    /// The same change order as history_writes, even for work received out of order.
+    /// Only reconstruct projects on an explicit request for historical contents.
+    pub fn projects_around(&self, ids: &[ChangeId]) -> Option<(Project, Project)> {
+        let (first, last) = (ids.iter().min()?, ids.iter().max()?);
+        let mut at = Document::default();
+        for step in &self.history.steps {
+            if step.change.id < *first {
+                at.merge(&step.change);
+            }
+        }
+        let before = Project::of(&at);
+        for step in &self.history.steps {
+            if (*first..=*last).contains(&step.change.id) {
+                at.merge(&step.change);
+            }
+        }
+        Some((before, Project::of(&at)))
+    }
+
     /// How many changes have arrived here. Those of others count from when they came, and
     /// not from when they were made.
     pub fn history_len(&self) -> usize {

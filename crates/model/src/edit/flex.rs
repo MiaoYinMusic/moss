@@ -31,6 +31,25 @@ pub(super) struct Flexing {
 }
 
 impl FlexMap {
+    fn moved(
+        &self,
+        edges: (FlexPoint, FlexPoint),
+        points: &[FlexPoint],
+    ) -> Result<Self, EditError> {
+        let (first, last) = edges;
+        for point in points {
+            if !(first.frame..=last.frame).contains(&point.frame)
+                || !(first.heard_at..=last.heard_at).contains(&point.heard_at)
+            {
+                return Err(EditError::OutOfRange(
+                    "a flex marker must lie inside of its region",
+                ));
+            }
+        }
+        self.with(edges, points)
+            .ok_or(EditError::OutOfRange("flex markers cannot pass each other"))
+    }
+
     /// Pin the nearest hits between this marker and its neighbours. With
     /// no hits, the next existing marker or region edge limits the drag.
     pub fn hold_marker(
@@ -204,18 +223,7 @@ impl Editor {
     ) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, label, |editor| {
             let flexing = editor.flexing(clip)?;
-            let (first, last) = flexing.edges;
-            for point in points {
-                if !(first.frame..=last.frame).contains(&point.frame)
-                    || !(first.heard_at..=last.heard_at).contains(&point.heard_at)
-                {
-                    return Err(EditError::OutOfRange(
-                        "a flex marker must lie inside of its region",
-                    ));
-                }
-            }
-            let new = flexing.map.with(flexing.edges, points);
-            let new = new.ok_or(EditError::OutOfRange("flex markers cannot pass each other"))?;
+            let new = flexing.map.moved(flexing.edges, points)?;
             editor.edit_markers(clip, new.points())
         })
     }
@@ -265,6 +273,37 @@ impl Editor {
         Ok(())
     }
 
+    /// The other microphones may also be playing comps. Resolve the same
+    /// performance on each, without writing any playback choices.
+    pub(super) fn flex_take(
+        &mut self,
+        c: &Clip,
+        take: TakeId,
+        points: &[FlexPoint],
+    ) -> Result<(), EditError> {
+        self.group("Move Pitch Notes", |e| {
+            let original = e.find_clip(c.id)?;
+            let folder = e
+                .project
+                .takes_of(&original)
+                .ok_or(EditError::Impossible("choose a take folder"))?;
+            let parts = folder.parts(Choice::Take(take));
+            let partners = e.partners_in_choice(&original, None, &parts)?;
+            let mut pass = vec![(c.id, Some(take))];
+            for partner in partners {
+                if let Some((_, other)) = partner.takes.iter().find(|(id, _)| *id == take) {
+                    pass.push((partner.clip.id, *other));
+                }
+            }
+            let edges = e
+                .project
+                .flex_edges(c)
+                .ok_or(EditError::WrongKind("choose audio"))?;
+            let new = e.project.flex(c.source).moved(edges, points)?;
+            e.put_pass(&pass, new.points())
+        })
+    }
+
     fn active_partners(&self, id: ClipId) -> Result<Vec<ClipId>, EditError> {
         if self.gesture.as_ref().is_some_and(|g| !g.active) {
             return Ok(Vec::new());
@@ -304,7 +343,7 @@ impl Editor {
                 return editor.flexing(clip).map(|_| done);
             }
             let bars = editor.project.bars().clone();
-            let to_the_grid = |at| options.place(lines, &bars, at);
+            let to_the_grid = |_, at| Some(options.place(lines, &bars, at));
             let scope = editor.gesture.as_mut();
             let mut passes = scope.map_or_else(Default::default, |s| std::mem::take(&mut s.passes));
             let found = editor.move_pass(clip, transients, &to_the_grid, &mut passes, &mut done);
@@ -402,28 +441,43 @@ impl Editor {
     /// frames of the file. Moving the hits of each microphone by itself would change the
     /// delay between them.
     fn put_flex(&mut self, pass: &[ClipId], points: &[FlexPoint]) -> Result<(), EditError> {
+        let members: Vec<_> = pass.iter().map(|&id| (id, None)).collect();
+        self.put_pass(&members, points)
+    }
+
+    fn put_pass(
+        &mut self,
+        pass: &[(ClipId, Option<TakeId>)],
+        points: &[FlexPoint],
+    ) -> Result<(), EditError> {
         // Who puts hits on the grid wants them to stay there.
         let mut follows = !points.is_empty();
         let mut length = None;
         let mut maps = Vec::new();
-        for &id in pass {
-            let Flexing {
-                clip,
-                recording: Recording { frames, .. },
-                map,
-                ..
-            } = self.audible_flexing(id)?;
+        for &(id, take) in pass {
+            let clip = self.member(id, take)?;
+            check_one_recording(&clip)?;
+            let frames = self
+                .project
+                .recording(clip.source)
+                .ok_or(EditError::WrongKind("choose audio"))?
+                .frames;
+            let map = if self.find_track(clip.track)?.flex.is_some() {
+                self.project.flex(clip.source)
+            } else {
+                FlexMap::default()
+            };
             let frames = frames.min(i64::MAX as u64) as i64;
             let length = *length.get_or_insert(frames);
-            maps.push((id, fit(points, length, &map, frames)));
+            maps.push((id, take, fit(points, length, &map, frames)));
             follows &= self.project.flex(clip.source).is_empty()
                 && !clip.follow_tempo
                 && clip.is_at_its_tempo();
         }
-        for (id, points) in maps {
+        for (id, take, points) in maps {
             // Regions can share a take.
             self.settle();
-            let clip = self.find_clip(id)?;
+            let clip = self.member(id, take)?;
             if points != self.project.flex(clip.source).points() {
                 self.put_markers(&clip, &points)?;
             }
@@ -435,6 +489,22 @@ impl Editor {
         Ok(())
     }
 
+    fn member(&self, id: ClipId, take: Option<TakeId>) -> Result<Clip, EditError> {
+        let mut clip = self.find_clip(id)?;
+        if let Some(id) = take {
+            let take = self
+                .project
+                .takes_of(&clip)
+                .and_then(|f| f.take(id))
+                .ok_or(EditError::Impossible("choose a current take"))?;
+            if let Some(chosen) = &mut clip.chosen {
+                chosen.choice = Choice::Take(id);
+            }
+            clip.source = take.source;
+        }
+        Ok(clip)
+    }
+
     /// Gives these recordings the markers of the first of them that has any. A recording is
     /// a region, or a take of its folder. Returns the regions of those that have changed.
     pub(super) fn share_markers_of(
@@ -443,15 +513,7 @@ impl Editor {
     ) -> Result<Vec<ClipId>, EditError> {
         let mut recordings = Vec::new();
         for &(id, take) in members {
-            let mut clip = self.find_clip(id)?;
-            if let (Some(chosen), Some(take)) = (&mut clip.chosen, take) {
-                let folder = self.project.take_folder(chosen.folder);
-                let Some(take) = folder.and_then(|folder| folder.take(take)) else {
-                    continue;
-                };
-                chosen.choice = Choice::Take(take.id);
-                clip.source = take.source;
-            }
+            let clip = self.member(id, take)?;
             let frames = self.project.recording(clip.source).map_or(0, |r| r.frames);
             recordings.push((clip, frames.min(i64::MAX as u64) as i64));
         }
@@ -542,7 +604,7 @@ impl Editor {
         &mut self,
         id: ClipId,
         transients: &[i64],
-        to: &dyn Fn(f64) -> f64,
+        to: &dyn Fn(i64, f64) -> Option<f64>,
         passes: &mut Passes,
         done: &mut crate::Retimed,
     ) -> Result<bool, EditError> {
@@ -562,11 +624,19 @@ impl Editor {
             .collect::<Vec<_>>();
         let target = |frame| {
             let tick = f.tick_of(frame);
-            let is_free = is_free(&frame);
-            let wanted = if is_free { to(tick) } else { tick };
-            let heard_at = f.clip.frame_of_tick(&f.recording, wanted).round() as i64;
-            let distance = if is_free { (wanted - tick).abs() } else { HELD };
-            (FlexPoint::new(frame, heard_at), distance)
+            // Omitting a hit would stretch it between its neighbours. A held
+            // point wins even if a selected hit wants exactly the same place.
+            if is_free(&frame)
+                && let Some(wanted) = to(frame, tick)
+            {
+                let heard_at = f.clip.frame_of_tick(&f.recording, wanted).round() as i64;
+                (FlexPoint::new(frame, heard_at), (wanted - tick).abs())
+            } else {
+                (
+                    FlexPoint::new(frame, f.map.heard_at(frame as f64).round() as i64),
+                    HELD,
+                )
+            }
         };
         let frames = f.map.hit_frames(f.edges, free.iter().copied());
         let hits: Vec<_> = frames.into_iter().map(target).collect();
@@ -580,6 +650,11 @@ impl Editor {
         let (mut moved, mut arrived) = (0, false);
         for (hit, distance) in &hits {
             if new.heard_at(hit.frame as f64).round() as i64 != heard(hit) {
+                if *distance == HELD {
+                    return Err(EditError::Impossible(
+                        "Choose hits further apart so unselected hits stay in place.",
+                    ));
+                }
                 moved += 1;
             }
             if *distance > 0. && hit.heard_at != heard(hit) {
@@ -767,8 +842,12 @@ impl Editor {
         });
         if is_shared {
             let source = self.copy_of_recording(clip.source)?;
-            for owner in take.into_iter().chain([clip.id.0]) {
-                self.put(owner, Field::SOURCE, Value::Object(source.0));
+            if let Some(take) = take {
+                self.put(take, Field::SOURCE, Value::Object(source.0));
+                self.settle();
+                self.put_fallback(clip.id)?;
+            } else {
+                self.put(clip.id, Field::SOURCE, Value::Object(source.0));
             }
             Ok(source)
         } else {

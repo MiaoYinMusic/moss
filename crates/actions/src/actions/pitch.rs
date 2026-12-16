@@ -7,7 +7,10 @@ use crate::{
     stage::Stage,
     words::{Length, Pitch, Position, check, length, pitch, position},
 };
-use moss_model::{Clip, FlexMode, PitchEdit, PitchNote, PitchScale, Project, Recording, Ticks};
+use moss_model::{
+    Choice, Clip, FlexMode, PitchEdit, PitchNote, PitchScale, PitchTarget, Project, Recording,
+    Ticks,
+};
 use moss_session::{FileState, Pitches};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -65,7 +68,7 @@ pub(crate) fn recording<'a>(
         Some(moss_model::Choice::Comp(_))
     ) {
         return Err(Problem::new(
-            "Choose a single take or flatten the comp first.",
+            "Give take from read takes to edit a comp, or choose a single take first.",
         ));
     }
     p.recording(c.source)
@@ -96,7 +99,7 @@ pub(crate) fn visible(
     Ok(pitches.notes)
 }
 
-fn span(p: &Project, c: &Clip, r: &Recording, n: PitchNote) -> (Ticks, Ticks) {
+pub(crate) fn span(p: &Project, c: &Clip, r: &Recording, n: PitchNote) -> (Ticks, Ticks) {
     let map = p.flex(c.source);
     let tick = |frame| {
         (c.tick_of_frame(r, map.heard_at(frame as f64)).round() as Ticks).clamp(c.start, c.end())
@@ -105,8 +108,7 @@ fn span(p: &Project, c: &Clip, r: &Recording, n: PitchNote) -> (Ticks, Ticks) {
     (a.min(b), a.max(b))
 }
 
-pub(crate) fn describe(p: &Project, c: &Clip, r: &Recording, i: usize, n: PitchNote) -> Value {
-    let (a, b) = span(p, c, r, n);
+pub(crate) fn describe(p: &Project, (a, b): (Ticks, Ticks), i: usize, n: PitchNote) -> Value {
     let key = ((n.cents() + 50).div_euclid(100)).clamp(0, 127);
     let db = |v| f64::from(v) / 10.;
     json!({"number":i+1,"pitch":pitch(key as u8),"cents":n.cents()-100*key,
@@ -115,15 +117,38 @@ pub(crate) fn describe(p: &Project, c: &Clip, r: &Recording, i: usize, n: PitchN
         "vibrato":n.vibrato,"gain_db":db(n.gain),"formant":n.formant})
 }
 
-struct Selection {
-    clip: Clip,
-    all: Vec<PitchNote>,
+pub(super) struct Selection {
+    pub target: PitchTarget,
+    pub clip: Clip,
+    pub all: Vec<PitchNote>,
     notes: Vec<PitchNote>,
     /// In `all`.
     places: Vec<usize>,
 }
-fn choose(s: &mut Stage, region: &str, numbers: Option<&[usize]>) -> Result<Selection, Problem> {
+pub(super) fn choose(
+    s: &mut Stage,
+    region: &str,
+    take: Option<usize>,
+    numbers: Option<&[usize]>,
+) -> Result<Selection, Problem> {
     let clip = s.region(region)?;
+    let choice = if take.is_some() {
+        Some(super::takes::choice(s, &clip, take, None)?)
+    } else {
+        clip.chosen.map(|v| v.choice)
+    };
+    let take = match choice {
+        Some(Choice::Take(id)) => Some(id),
+        _ => None,
+    };
+    let target = PitchTarget(clip.id, take);
+    let clip = if let Some(id) = take {
+        s.project()
+            .take_clip(&clip, id)
+            .ok_or_else(|| Problem::new("Choose a visible take or extend the region."))?
+    } else {
+        clip
+    };
     let id = s.name_of(Thing::Region(clip.id));
     let file = recording(s.project(), &clip, &id)?.file;
     let Some(pitches) = (s.pitches)(s.project(), clip.source) else {
@@ -147,7 +172,7 @@ fn choose(s: &mut Stage, region: &str, numbers: Option<&[usize]>) -> Result<Sele
                 "Read pitches again and give increasing note numbers starting at 1.",
             ));
         }
-        places = s.numbered(&clip, List::Pitch, numbers.iter().copied())?;
+        places = s.numbered(&clip, List::Pitch(take), numbers.iter().copied())?;
         notes.extend(places.iter().map(|&i| all[i]));
         if notes.is_empty() {
             return Err(Problem::new(
@@ -158,6 +183,7 @@ fn choose(s: &mut Stage, region: &str, numbers: Option<&[usize]>) -> Result<Sele
         notes.clone_from(&all);
     }
     Ok(Selection {
+        target,
         clip,
         all,
         notes,
@@ -165,7 +191,7 @@ fn choose(s: &mut Stage, region: &str, numbers: Option<&[usize]>) -> Result<Sele
     })
 }
 
-fn scale(name: &str) -> Result<PitchScale, Problem> {
+pub(super) fn scale(name: &str) -> Result<PitchScale, Problem> {
     let name = name.trim().to_lowercase();
     if name == "chromatic" {
         return Ok(PitchScale::CHROMATIC);
@@ -189,6 +215,9 @@ fn scale(name: &str) -> Result<PitchScale, Problem> {
 #[serde(deny_unknown_fields)]
 struct Correct {
     region: String,
+    /// Take number from read takes. Leaves the playing choice unchanged.
+    #[schemars(range(min = 1))]
+    take: Option<usize>,
     /// Increasing numbers from read pitches, or omit for all visible notes.
     #[schemars(with = "Option<Vec<NonZeroUsize>>")]
     #[schemars(length(min = 1))]
@@ -203,9 +232,9 @@ impl Act for Correct {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let scale = scale(&self.scale)?;
         let strength = check(self.strength.unwrap_or(100.), 0., 100., "strength")? / 100.;
-        let q = choose(s, &self.region, self.numbers.as_deref())?;
+        let q = choose(s, &self.region, self.take, self.numbers.as_deref())?;
         s.editor
-            .correct_pitch(q.clip.id, &q.notes, scale, strength)?;
+            .correct_pitch(q.target, &q.notes, scale, strength)?;
         Ok(json!({"notes":q.notes.len(),"scale":self.scale,"strength":strength*100.}))
     }
 }
@@ -215,6 +244,9 @@ impl Act for Correct {
 #[serde(deny_unknown_fields)]
 struct Set {
     region: String,
+    /// Take number from read takes. Leaves the playing choice unchanged.
+    #[schemars(range(min = 1))]
+    take: Option<usize>,
     /// Increasing note numbers from read pitches.
     #[schemars(with = "Vec<NonZeroUsize>")]
     #[schemars(length(min = 1))]
@@ -259,14 +291,14 @@ impl Act for Set {
                 "Give a pitch, shift_cents, drift_in, drift_out, vibrato, gain_db or formant.",
             ));
         }
-        let q = choose(s, &self.region, Some(&self.numbers))?;
+        let q = choose(s, &self.region, self.take, Some(&self.numbers))?;
         if let Some(key) = key {
             for &note in &q.notes {
                 edit.shift = Some(i32::from(key) * 100 - note.heard);
-                s.editor.tune_notes(q.clip.id, &[note], edit)?;
+                s.editor.tune_notes(q.target, &[note], edit)?;
             }
         } else {
-            s.editor.tune_notes(q.clip.id, &q.notes, edit)?;
+            s.editor.tune_notes(q.target, &q.notes, edit)?;
         }
         Ok(json!({"notes":q.notes.len()}))
     }
@@ -278,6 +310,9 @@ impl Act for Set {
 #[serde(deny_unknown_fields)]
 struct Move {
     region: String,
+    /// Take number from read takes. Leaves the playing choice unchanged.
+    #[schemars(range(min = 1))]
+    take: Option<usize>,
     /// Increasing note numbers from read pitches.
     #[schemars(with = "Vec<NonZeroUsize>")]
     #[schemars(length(min = 1))]
@@ -289,7 +324,7 @@ struct Move {
 }
 impl Act for Move {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let q = choose(s, &self.region, Some(&self.numbers))?;
+        let q = choose(s, &self.region, self.take, Some(&self.numbers))?;
         let c = &q.clip;
         let r = recording(s.project(), c, &self.region)?;
         let (a, b) = span(s.project(), c, r, q.notes[0]);
@@ -308,7 +343,7 @@ impl Act for Move {
                 "Move within the region. Stretch one note at a time.",
             ));
         }
-        let frame = |t| c.frame_of_tick(r, t as f64).round() as i64;
+        let frame = |t| super::markers::frame_at(c, r, t);
         let left = frame(start) - frame(a);
         let right = if let Some(l) = self.length {
             let end = start + l.read(start, s.project())?;
@@ -339,10 +374,12 @@ impl Act for Move {
                 self.numbers[i]
             )));
         }
-        s.partners(c.id)?;
-        let before = super::timing::FlexChanges::new(s, [c.id]);
+        if q.target.1.is_none() {
+            s.partners(c.id)?;
+        }
+        let before = super::timing::FlexChanges::pitch(s, c);
         s.editor
-            .move_pitch_notes(c.id, &q.notes, &q.all, left, right)
+            .move_pitch_notes(q.target, &q.notes, &q.all, left, right)
             .map_err(|e| Problem::new(format!("{region} notes {:?}: {e}", self.numbers)))?;
         let mut answer = json!({"notes":if left==0 && right==0 {0} else {q.notes.len()}});
         before.report(s, &mut answer);
@@ -355,13 +392,16 @@ impl Act for Move {
 #[serde(deny_unknown_fields)]
 struct Split {
     region: String,
+    /// Take number from read takes. Leaves the playing choice unchanged.
+    #[schemars(range(min = 1))]
+    take: Option<usize>,
     #[schemars(with = "NonZeroUsize")]
     number: usize,
     at: Position,
 }
 impl Act for Split {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let q = choose(s, &self.region, Some(&[self.number]))?;
+        let q = choose(s, &self.region, self.take, Some(&[self.number]))?;
         let c = &q.clip;
         let at = self.at.read(s.bars())?;
         if !(c.start..c.end()).contains(&at) {
@@ -369,8 +409,12 @@ impl Act for Split {
         }
         let heard = c.frame_of_tick(recording(s.project(), c, &self.region)?, at as f64);
         let frame = s.project().flex(c.source).frame_at(heard).round() as u64;
-        s.editor.split_pitch_note(c.id, q.notes[0], frame)?;
-        let halves = s.tell(c.id, List::Pitch, &[q.places[0], q.places[0] + 1])?;
+        s.editor.split_pitch_note(q.target, q.notes[0], frame)?;
+        let halves = s.tell(
+            c.id,
+            List::Pitch(q.target.1),
+            &[q.places[0], q.places[0] + 1],
+        )?;
         Ok(json!({"notes":halves}))
     }
 }
@@ -380,20 +424,23 @@ impl Act for Split {
 #[serde(deny_unknown_fields)]
 struct Join {
     region: String,
+    /// Take number from read takes. Leaves the playing choice unchanged.
+    #[schemars(range(min = 1))]
+    take: Option<usize>,
     #[schemars(with = "Vec<NonZeroUsize>")]
     #[schemars(length(min = 2))]
     numbers: Vec<usize>,
 }
 impl Act for Join {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let q = choose(s, &self.region, Some(&self.numbers))?;
+        let q = choose(s, &self.region, self.take, Some(&self.numbers))?;
         if q.places.windows(2).any(|w| w[1] != w[0] + 1) {
             return Err(Problem::new(
                 "Choose consecutive numbers from read pitches.",
             ));
         }
-        s.editor.join_pitch_notes(q.clip.id, &q.notes)?;
-        let joined = s.tell(q.clip.id, List::Pitch, &q.places[..1])?;
+        s.editor.join_pitch_notes(q.target, &q.notes)?;
+        let joined = s.tell(q.clip.id, List::Pitch(q.target.1), &q.places[..1])?;
         Ok(json!({"number":joined.first()}))
     }
 }
@@ -404,6 +451,9 @@ impl Act for Join {
 #[serde(deny_unknown_fields)]
 struct Reset {
     region: String,
+    /// Take number from read takes. Leaves the playing choice unchanged.
+    #[schemars(range(min = 1))]
+    take: Option<usize>,
     /// Increasing numbers from read pitches. Omit for all visible notes.
     #[schemars(with = "Option<Vec<NonZeroUsize>>")]
     #[schemars(length(min = 1))]
@@ -411,14 +461,18 @@ struct Reset {
 }
 impl Act for Reset {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let q = choose(s, &self.region, self.numbers.as_deref())?;
-        s.editor.reset_pitch(q.clip.id, &q.notes)?;
+        let q = choose(s, &self.region, self.take, self.numbers.as_deref())?;
+        s.editor.reset_pitch(q.target, &q.notes)?;
         // A saved half still divides the original analysis at its edge.
-        let source = s
-            .project()
+        let p = s.project();
+        let c = p
             .clip(q.clip.id)
-            .ok_or_else(|| Problem::new("Read pitches again."))?
-            .source;
+            .ok_or_else(|| Problem::new("Read pitches again."))?;
+        let source = q
+            .target
+            .1
+            .and_then(|id| p.takes_of(c)?.take(id))
+            .map_or(c.source, |t| t.source);
         let kept = s.editor.pitch_split_remains(source, &q.notes);
         Ok(json!({"notes":q.notes.len(),"split_kept":kept}))
     }
@@ -429,6 +483,9 @@ impl Act for Reset {
 #[serde(deny_unknown_fields)]
 struct Midi {
     region: String,
+    /// Take number from read takes. Leaves the playing choice unchanged.
+    #[schemars(range(min = 1))]
+    take: Option<usize>,
     /// Increasing numbers from read pitches. Omit for all visible notes.
     #[schemars(with = "Option<Vec<NonZeroUsize>>")]
     #[schemars(length(min = 1))]
@@ -439,9 +496,9 @@ struct Midi {
 }
 impl Act for Midi {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let q = choose(s, &self.region, self.numbers.as_deref())?;
+        let q = choose(s, &self.region, self.take, self.numbers.as_deref())?;
         let track = self.track.map(|t| s.track(&t).map(|t| t.id)).transpose()?;
-        let id = s.editor.notes_from_audio(q.clip.id, &q.notes, track)?;
+        let id = s.editor.notes_from_audio(q.target, &q.notes, track)?;
         let track = s
             .project()
             .clip(id)

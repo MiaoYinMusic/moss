@@ -456,3 +456,30 @@ fn a_hit_number_follows_the_other_microphone_between_requests() {
     assert_eq!(moved[0]["frame"], frame);
     assert_eq!(moved[0]["hit"], 2);
 }
+
+#[test]
+fn held_hits_keep_their_frames_on_the_locked_pass_and_undo() {
+    let mut kit = Kit::new([0, 26, 95]);
+    let before = kit.maps();
+    let hits = kit
+        .0
+        .read(
+            &mut kit.1,
+            &Pointing::default(),
+            json!({"kind":"flex","region":"r1"}),
+        )
+        .unwrap();
+    let answer=kit.try_act(json!([{"do":"quantize","regions":"r1","grid":"1/4","strength":80,"choose":{"except":[3,7]}}])).unwrap();
+    assert_eq!(answer["done"][0]["moved_with"].as_array().unwrap().len(), 2);
+    let maps = kit.maps();
+    assert!(maps.iter().all(|m| *m == maps[0]));
+    for i in [2, 6] {
+        let frame = hits["hits"][i]["frame"].as_f64().unwrap();
+        assert_eq!(maps[0].heard_at(frame), frame);
+    }
+    assert_ne!(maps, before);
+    kit.0
+        .undo(&mut kit.1, answer["step"].as_u64().unwrap())
+        .unwrap();
+    assert_eq!(kit.maps(), before);
+}

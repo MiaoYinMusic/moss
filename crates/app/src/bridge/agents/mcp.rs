@@ -45,8 +45,8 @@ fn tool_list() -> Value {
     };
     json!({"tools":[
         tool("look","Survey tracks, short IDs, BPM, selection, playhead and cycle in bars.",json!({}),json!({}),&[]),
-        tool("read",r#"Inspect one thing in pages. While more is positive pass the returned skip. To check a song use kind check (optional from, to) instead of reading every region again: empty, overlapping or cut regions, cut notes, keys struck twice, semitone clashes, silent tracks and unavailable recordings or samples. Kind region takes region (500 rows per list, hidden:true includes trimmed MIDI) or regions (all, selected, an ID list or a track/range, up to 1500 events). A range goes by region edges including loops and muted regions, not by ringing tails. Region also for details, takes, flex and pitches (set_strip flex pitch first), track for strip and automation, slot for knobs, parameters, presets or zones. Knobs with track or slots gives only the turned knobs of several effects. Numbers of notes, hits, takes, comps and pitches keep the meaning of your last read, also after edits. History gives limit rows (20), with step what that step changed, also of others (Ben 96). Positions in bars."#,json!({"kind":"region","region":"r1","skip":0}),
-            json!({"kind":{"type":"string","enum":["check","project","pointing","tempo","signatures","markers","sections","history","plugins","strip","automation","knobs","parameters","region","details","takes","flex","pitches","groups","zones","presets"]},"region":string,"regions":{"anyOf":[string,{"type":"array","items":string},{"type":"object","properties":{"track":string,"from":string,"to":string},"additionalProperties":false}]},"slot":string,"slots":{"type":"array","items":string,"minItems":1},"track":string,"from":string,"to":string,"hidden":{"type":"boolean"},"step":{"anyOf":[number,string]},"limit":{"type":"integer","minimum":1,"maximum":100},"skip":{"type":"integer","minimum":0}}),&["kind"]),
+        tool("read",r#"While more > 0 pass skip. Kind check (optional from, to) finds empty, overlapping or cut regions, cut notes, keys struck twice, semitone clashes, silent tracks and unavailable recordings or samples. Kind region takes region (500 rows per list, hidden:true includes trimmed MIDI) or regions (all, selected, an ID list or a track/range, up to 1500 events). A range goes by region edges including loops and muted regions, not by ringing tails. Details accepts either. Give region for takes, flex and pitches (optional take, set_strip flex pitch first), track for strip and automation, slot for knobs, parameters, presets or zones. Knobs with track or slots gives only the turned knobs of several effects. Numbers of notes, hits, takes, comps and pitches keep the meaning of your last read, also after edits. Read history with step lists everything it changed, including others’ steps (Ben 96). Add region for notes before and after."#,json!({"kind":"region","region":"r1","skip":0}),
+            json!({"kind":{"type":"string","enum":["check","project","pointing","tempo","signatures","markers","sections","history","plugins","strip","automation","knobs","parameters","region","details","takes","flex","pitches","groups","zones","presets"]},"region":string,"regions":{"anyOf":[string,{"type":"array","items":string},{"type":"object","properties":{"track":string,"from":string,"to":string},"additionalProperties":false}]},"slot":string,"slots":{"type":"array","items":string,"minItems":1},"track":string,"from":string,"to":string,"hidden":{"type":"boolean"},"take":number,"step":{"anyOf":[number,string]},"limit":{"type":"integer","minimum":1,"maximum":100},"skip":{"type":"integer","minimum":0}}),&["kind"]),
         tool("find_actions",r#"List names with no words. Give up to 30 names of actions for all of their schemas and examples, or other words for the best matches."#,json!({"words":"swing add_track set_strip"}),json!({"words":string}),&[]),
         tool("do",r#"Edit in order as one undo step. Use as for later references and a fresh id per request. Retry with the same label and actions. Send jobs alone."#,json!({"label":"Set tempo","actions":[{"do":"set_tempo","at":"1","bpm":112}]}),
             json!({"label":string,"id":string,"actions":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"object","properties":{"do":string},"required":["do"],"additionalProperties":true}}}),&["label","actions"]),
@@ -386,6 +386,19 @@ mod tests {
     fn rpc(id: u64, method: &str, params: Value) -> Value {
         json!({"id":id,"jsonrpc":"2.0","method":method,"params":params})
     }
+    #[test]
+    fn read_explains_how_to_check_an_edit() {
+        let read = &tools()["tools"][1];
+        assert_eq!(read["name"], "read");
+        assert_eq!(read["inputSchema"]["properties"]["take"]["minimum"], 1);
+        assert!(
+            read["description"]
+                .as_str()
+                .unwrap()
+                .contains("history with step lists everything")
+        );
+    }
+
     #[test]
     fn march_batch_answers_each_request() {
         let dir = TempFolder::new("batch");

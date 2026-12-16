@@ -1040,19 +1040,33 @@ impl Act for Comp {
         let numbers = self.parts.iter().filter_map(|part| part.2);
         let mut places = s.numbered(&c, List::Take, numbers)?.into_iter();
         let f = s.project().takes_of(&c).ok_or_else(invalid)?;
+        // Adjacent strokes must use the same original cut. A compressed
+        // recording may have several source ticks at that song position.
+        let mut cuts = BTreeMap::new();
+        for edge in f
+            .takes
+            .iter()
+            .flat_map(|t| [t.start, t.end])
+            .chain(
+                s.project()
+                    .sections(&c)
+                    .iter()
+                    .flat_map(|part| [part.start, part.end]),
+            )
+            .chain([c.source_start, c.source_end])
+        {
+            cuts.insert(c.to_timeline(edge), edge);
+        }
         let mut parts = vec![];
         for (i, (a, b, n)) in self.parts.into_iter().enumerate() {
-            let (start, end) = (
-                c.to_source(a.read(s.bars())?),
-                c.to_source(b.read(s.bars())?),
-            );
+            let (from, to) = (a.read(s.bars())?, b.read(s.bars())?);
             let part = format!("part {} from {} to {}", i + 1, a.0, b.0);
-            if start >= end {
+            if from >= to {
                 return Err(Problem::new(format!(
                     "{id}: {part} must end after it begins."
                 )));
             }
-            if start < c.source_start || end > c.source_end {
+            if from < c.start || to > c.end() {
                 let shown = [c.start, c.end()].map(|at| position(at, s.bars()));
                 return Err(Problem::new(format!(
                     "{id}: {part} is outside the region, which shows {}. Shorten the part, or pull the edge out with trim_region.",
@@ -1062,19 +1076,37 @@ impl Act for Comp {
             let take = if let Some(n) = n {
                 let take = places.next().and_then(|i| f.takes.get(i));
                 let take = take.ok_or_else(invalid)?;
-                if start < take.start || end > take.end {
-                    let from = position(c.to_timeline(take.start), s.bars());
-                    let to = position(c.to_timeline(take.end), s.bars());
+                if from < c.to_timeline(take.start) || to > c.to_timeline(take.end) {
+                    let from = position(c.to_timeline(take.start.max(c.source_start)), s.bars());
+                    let to = position(c.to_timeline(take.end.min(c.source_end)), s.bars());
                     let id = s.name_of(Thing::Region(c.id));
                     return Err(Problem::new(format!(
                         "{id}: {part} is too long, as take {n} covers {from} to {to}. Shorten the part or choose another take."
                     )));
                 }
-                Some(take.id)
+                Some(take)
             } else {
                 None
             };
-            parts.push(Stroke { start, end, take });
+            let (first, last) = take.map_or((c.source_start, c.source_end), |t| {
+                (t.start.max(c.source_start), t.end.min(c.source_end))
+            });
+            let [start, end] = [from, to].map(|t| {
+                cuts.get(&t)
+                    .copied()
+                    .filter(|v| (first..=last).contains(v))
+                    .unwrap_or_else(|| c.source_between(t, first, last))
+            });
+            if start >= end {
+                return Err(Problem::new(format!(
+                    "{id}: {part} is too short. Choose a longer part."
+                )));
+            }
+            parts.push(Stroke {
+                start,
+                end,
+                take: take.map(|t| t.id),
+            });
         }
         let before = Played::new(s);
         if self.new {

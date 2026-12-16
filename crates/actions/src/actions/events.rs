@@ -136,28 +136,31 @@ pub(super) struct Choose {
     /// Inclusive, from 1 through 127.
     #[schemars(inner(range(min = VELOCITY.0, max = VELOCITY.1)))]
     velocity: Option<[u8; 2]>,
-    /// Visible notes counted from 1 in read order. Name one region.
+    /// Visible note or hit numbers from read region or read flex. Name one region.
     #[schemars(length(min = 1), inner(range(min = 1)))]
     numbers: Option<BTreeSet<usize>>,
+    /// Leave out these note or hit numbers. Name one region.
+    #[schemars(length(min = 1), inner(range(min = 1)))]
+    except: Option<BTreeSet<usize>>,
 }
 impl Choose {
-    pub(super) fn pick(
+    pub(super) fn matching(
         &self,
         s: &mut Stage,
         c: &Clip,
         regions: usize,
-    ) -> Result<Vec<Note>, Problem> {
+        list: List,
+    ) -> Result<impl Fn(usize, Ticks) -> bool + use<>, Problem> {
+        if list != List::Note && (self.pitch.is_some() || self.velocity.is_some()) {
+            return Err(Problem::new(
+                "Use choose.pitch and velocity only for MIDI. Choose recording hits by number or time.",
+            ));
+        }
         let from = self.from.as_ref().map_or(Ok(0), |p| p.read(s.bars()))?;
         let to = self
             .to
             .as_ref()
             .map_or(Ok(Ticks::MAX), |p| p.read(s.bars()))?;
-        let (lo, hi) = match &self.pitch {
-            Some(Keys::One(key)) => (key.read()?, key.read()?),
-            Some(Keys::Range([a, b])) => (a.read()?, b.read()?),
-            None => (0, 127),
-        };
-        let [min, max] = self.velocity.unwrap_or([1, 127]);
         if from >= to {
             let from = self.from.as_ref().map_or("1", |p| &p.0);
             let to = self.to.as_ref().map_or("end", |p| &p.0);
@@ -165,6 +168,42 @@ impl Choose {
                 "choose.from ({from}) must precede choose.to ({to}). Give an increasing range."
             )));
         }
+        let mut places = |ids: &BTreeSet<usize>| {
+            if regions != 1 || ids.is_empty() || ids.contains(&0) {
+                return Err(Problem::new(
+                    "Read one region and choose note numbers or hit numbers from 1 through its last visible entry.",
+                ));
+            }
+            s.numbered(c, list, ids.iter().copied())
+                .map(|v| v.into_iter().collect::<BTreeSet<_>>())
+        };
+        let include = self.numbers.as_ref().map(&mut places).transpose()?;
+        let except = self
+            .except
+            .as_ref()
+            .map(places)
+            .transpose()?
+            .unwrap_or_default();
+        Ok(move |i, t| {
+            (from..to).contains(&t)
+                && include.as_ref().is_none_or(|v| v.contains(&i))
+                && !except.contains(&i)
+        })
+    }
+
+    pub(super) fn pick(
+        &self,
+        s: &mut Stage,
+        c: &Clip,
+        regions: usize,
+    ) -> Result<Vec<Note>, Problem> {
+        let matches = self.matching(s, c, regions, List::Note)?;
+        let (lo, hi) = match &self.pitch {
+            Some(Keys::One(key)) => (key.read()?, key.read()?),
+            Some(Keys::Range([a, b])) => (a.read()?, b.read()?),
+            None => (0, 127),
+        };
+        let [min, max] = self.velocity.unwrap_or([1, 127]);
         if lo > hi {
             return Err(Problem::new(format!(
                 "choose.pitch [{lo},{hi}] must start with the lower pitch. Try [{hi},{lo}]."
@@ -179,20 +218,10 @@ impl Choose {
         let shown = notes
             .iter()
             .filter(|n| (c.source_start..c.source_end).contains(&n.start));
-        let numbered = match &self.numbers {
-            Some(ids) if regions != 1 || ids.is_empty() || ids.contains(&0) => {
-                return Err(Problem::new(
-                    "read one region and choose note numbers from 1 through its last visible note",
-                ));
-            }
-            Some(ids) => Some(s.numbered(c, List::Note, ids.iter().copied())?),
-            None => None,
-        };
         let picked: Vec<_> = shown
             .enumerate()
             .filter(|(i, n)| {
-                numbered.as_ref().is_none_or(|places| places.contains(i))
-                    && (from..to).contains(&c.to_timeline(n.start))
+                matches(*i, c.to_timeline(n.start))
                     && (lo..=hi).contains(&n.key)
                     && (min..=max).contains(&n.velocity)
             })
@@ -214,6 +243,9 @@ pub(super) fn no_match(s: &mut Stage, regions: &[ClipId], choose: Option<&Choose
             }
             if q.from.is_some() || q.to.is_some() {
                 filters.push("from/to");
+            }
+            if q.except.is_some() {
+                filters.push("except");
             }
             if q.numbers.is_some() {
                 filters.push("numbers");
@@ -340,6 +372,7 @@ enum Edges {
 }
 
 enum Edit<'a> {
+    Harmony(Harmony),
     Change(&'a str, Edges),
     Delete,
     /// At song positions or into equal parts.
@@ -369,6 +402,7 @@ impl Edit<'_> {
         let ids = |notes: &[Note]| notes.iter().map(|n| n.id).collect::<Vec<_>>();
         let mut notes = picked.notes.concat();
         match self {
+            Edit::Harmony(_) => s.editor.change_notes(source, &notes, "Transpose Notes")?,
             Edit::Change(label, _) => s.editor.change_notes(source, &notes, label)?,
             Edit::Overlaps => {
                 notes.sort_by_key(|n| n.start);
@@ -434,7 +468,63 @@ fn edit(
     let mut without_match = Vec::new();
     let mut edits = BTreeMap::<_, Picked>::new();
     let mut shared = 0;
+    let mut outside = Vec::new();
+    let mut count = 0;
+    let mut sung = BTreeSet::new();
     for c in &chosen.clips {
+        if let Edit::Harmony(h) = op
+            && c.kind == TrackKind::Audio
+        {
+            let id = s.name_of(Thing::Region(c.id));
+            let selection = match super::pitch::choose(s, &id, h.take, None) {
+                Ok(v) => v,
+                Err(e) if e.is_early => return Err(e),
+                Err(e) => {
+                    s.leave_out(&chosen, c, e.text)?;
+                    continue;
+                }
+            };
+            let target = selection.target;
+            let matches = q.matching(
+                s,
+                &selection.clip,
+                chosen.clips.len(),
+                List::Pitch(target.1),
+            )?;
+            let p = s.project();
+            let clip = &selection.clip;
+            let r = super::pitch::recording(p, clip, &id)?;
+            let mut shifts = BTreeMap::new();
+            let mut found = false;
+            for (i, n) in selection.all.into_iter().enumerate() {
+                if !matches(i, super::pitch::span(p, clip, r, n).0) {
+                    continue;
+                }
+                found = true;
+                if let Some(take) = target.1
+                    && !sung.insert((take, n.from))
+                {
+                    shared += 1;
+                    continue;
+                }
+                let key = (n.cents() + 50).div_euclid(100);
+                let (by, off) = h.interval(key);
+                if off {
+                    outside.push(
+                        json!({"region":id,"number":i+1,"pitch":pitch(key.clamp(0,127) as u8)}),
+                    );
+                }
+                shifts.entry(by).or_insert_with(Vec::new).push(n);
+            }
+            if !found {
+                without_match.push(c.id);
+            }
+            for (by, notes) in shifts {
+                s.editor.shift_pitch(target, &notes, by * 100)?;
+                count += notes.len();
+            }
+            continue;
+        }
         if c.kind != TrackKind::Instrument {
             s.leave_out(&chosen, c, "choose a MIDI region for notes".into())?;
             continue;
@@ -483,6 +573,19 @@ fn edit(
                 continue;
             }
         }
+        if let Edit::Harmony(h) = op {
+            let id = s.name_of(Thing::Region(c.id));
+            let selected: BTreeSet<_> = picked.iter().map(|n| n.id).collect();
+            let notes = s.project().notes(c.source);
+            let shown = notes
+                .iter()
+                .filter(|n| (c.source_start..c.source_end).contains(&n.start));
+            for (i, n) in shown.enumerate() {
+                if selected.contains(&n.id) && !seen.contains(&n.id) && h.interval(n.key.into()).1 {
+                    outside.push(json!({"region":id,"number":i+1,"pitch":pitch(n.key)}));
+                }
+            }
+        }
         matched.push(c);
         let part = edits.entry(c.source).or_default();
         // A later alias can supply another cut in the same note.
@@ -499,7 +602,7 @@ fn edit(
     // Match aliases against the same notes, even for deletion or a change
     // to the very value the filter tests.
     let linked = Linked::new(s, matched.iter().map(|c| c.id));
-    let (mut count, mut added, mut removed) = (0, 0, 0);
+    let (mut added, mut removed) = (0, 0);
     for (source, mut picked) in edits {
         match op.apply(s, source, &mut picked) {
             Ok((new, gone)) => {
@@ -518,6 +621,10 @@ fn edit(
         return Err(no_match(s, &without_match, Some(&q)));
     }
     let mut answer = json!({"notes":count,"shared_notes_counted_once":shared});
+    if let Edit::Harmony(h) = op {
+        answer["notes_moved"] = json!(if h.steps == 0 { 0 } else { count });
+        answer["outside_scale"] = json!(outside);
+    }
     if matches!(op, Edit::Split(..) | Edit::Join | Edit::Overlaps) {
         let ids: Vec<_> = matched.iter().map(|c| c.id).collect();
         answer["regions"] = json!(s.region_names(&ids));
@@ -725,35 +832,88 @@ impl Act for Delete {
     }
 }
 
-/// Transpose notes up or down by a number of semitones. An octave is 12.
+#[derive(Clone, Copy)]
+struct Harmony {
+    scale: moss_model::PitchScale,
+    steps: i16,
+    take: Option<usize>,
+}
+
+impl Harmony {
+    /// Step from the scale tone below, keeping any accidental.
+    fn interval(self, key: i32) -> (i32, bool) {
+        let in_scale = |k: i32| {
+            self.scale.intervals & (1 << (k - i32::from(self.scale.root)).rem_euclid(12)) != 0
+        };
+        let mut base = key;
+        while !in_scale(base) {
+            base -= 1;
+        }
+        let mut to = base;
+        let direction = i32::from(self.steps.signum());
+        for _ in 0..self.steps.unsigned_abs() {
+            to += direction;
+            while !in_scale(to) {
+                to += direction;
+            }
+        }
+        (to - base, base != key)
+    }
+}
+
+/// Transpose MIDI by semitones, or MIDI and Flex Pitch by steps in a scale.
+/// Two steps in C major take E to G. Accidentals and fine tuning follow the note.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Transpose {
     regions: Regions,
     choose: Option<Choose>,
     #[schemars(range(min = -127, max = 127))]
-    semitones: i16,
+    semitones: Option<i16>,
+    #[schemars(range(min = -127, max = 127))]
+    steps: Option<i16>,
+    /// Same scales as correct_pitch, e.g. C major.
+    scale: Option<String>,
+    #[schemars(range(min = 1))]
+    take: Option<usize>,
 }
 impl Act for Transpose {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        edit(
-            s,
-            &self.regions,
-            self.choose,
-            Edit::Change("Transpose Notes", Edges::Independent),
-            |_, _, notes| {
-                for n in notes {
-                    let k = i32::from(n.key) + i32::from(self.semitones);
-                    if !(0..=127).contains(&k) {
-                        return Err(Problem::new(
-                            "transpose by fewer semitones to stay within keys 0 to 127",
-                        ));
-                    }
-                    n.key = k as u8;
+        let (op, by) = match (self.semitones, self.steps, self.scale) {
+            (Some(n), None, None) if self.take.is_none() => {
+                (Edit::Change("Transpose Notes", Edges::Independent), n)
+            }
+            (None, Some(steps), Some(scale)) if (-127..=127).contains(&steps) => (
+                Edit::Harmony(Harmony {
+                    steps,
+                    scale: super::pitch::scale(&scale)?,
+                    take: self.take,
+                }),
+                0,
+            ),
+            _ => {
+                return Err(Problem::new(
+                    "Give semitones, or steps from -127 to 127 with a scale such as C major.",
+                ));
+            }
+        };
+        let interval = match op {
+            Edit::Harmony(h) => Some(h),
+            _ => None,
+        };
+        edit(s, &self.regions, self.choose, op, |_, _, notes| {
+            for n in notes {
+                let key = i32::from(n.key);
+                let k = key + interval.map_or(i32::from(by), |h| h.interval(key).0);
+                if !(0..=127).contains(&k) {
+                    return Err(Problem::new(
+                        "transpose by fewer semitones to stay within keys 0 to 127",
+                    ));
                 }
-                Ok(())
-            },
-        )
+                n.key = k as u8;
+            }
+            Ok(())
+        })
     }
 }
 
