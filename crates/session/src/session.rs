@@ -10,7 +10,7 @@ use moss_engine::{Engine, EngineOptions, Meters, OutputInfo, Plan};
 use moss_media::Store;
 use moss_model::{
     ClipId, Crossing, Device, Dirty, EditError, Editor, Field, FileHash, HistoryEntry,
-    InputChannels, Project, SlotId, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind, UndoScope,
+    InputChannels, Outcome, Project, SlotId, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind, UndoScope,
 };
 
 use crate::automation::Automation;
@@ -67,8 +67,8 @@ pub struct Session {
     is_closed: bool,
 }
 
-/// Kept for agents that have not asked yet.
-const MOST_CROSSINGS: usize = 100;
+/// How many edits of one agent that others have crossed the window tells one by one.
+const SHOWN_CROSSINGS: usize = 3;
 
 /// Kept with a job until its one edit is ready to commit.
 #[derive(Clone)]
@@ -121,34 +121,57 @@ impl Session {
     }
 
     /// What these agents should know about their edits that crossed one of somebody else,
-    /// such as that one was taken back. Each is returned once.
-    pub fn take_crossings(&mut self, is_for: impl Fn(&moss_model::Agent) -> bool) -> Vec<Crossing> {
-        let is_for = |crossing: &mut Crossing| crossing.author.agent.as_ref().is_some_and(&is_for);
-        self.crossings.extract_if(.., is_for).collect()
+    /// such as that one was taken back, the oldest first. Each is returned once, and at
+    /// most `count` at a time. The second value says how many are left.
+    pub fn take_crossings(
+        &mut self,
+        count: usize,
+        is_for: impl Fn(&moss_model::Agent) -> bool,
+    ) -> (Vec<Crossing>, usize) {
+        let is_for = |crossing: &Crossing| crossing.author.agent.as_ref().is_some_and(&is_for);
+        let crossings = self.crossings.extract_if(.., |crossing| is_for(crossing));
+        let taken = crossings.take(count).collect();
+        let left = self.crossings.iter().filter(|it| is_for(it)).count();
+        (taken, left)
     }
 
     /// Takes back what does not fit together with what others did at the same time. Tells
     /// the person in the window, and keeps it for the agent that has done it.
     fn settle_crossings(&mut self) {
-        // Nothing that is recorded over may move. And not in the middle of a gesture, but
-        // the editor sees to that.
-        if self.core.transport.recording {
+        // Nothing that is recorded over may move, and the recording itself is compared with
+        // what has come meanwhile. And not in the middle of a gesture, but the editor sees
+        // to that.
+        if self.core.transport.recording || self.recording.is_finishing() {
             return;
         }
         match self.core.editor.settle_crossings() {
             Ok(crossings) => {
+                // An agent can have made hundreds of steps without a connection.
+                let mut of_agents = BTreeMap::<String, usize>::new();
                 for crossing in crossings {
                     let Some(agent) = &crossing.author.agent else {
                         self.core.notice(crossing.text);
                         continue;
                     };
-                    self.core
-                        .notice(format!("Told {}: {}", agent.name, crossing.text));
+                    // That notes have other ids is of no interest to a person.
+                    if crossing.outcome != Outcome::MadeAgain {
+                        let count = of_agents.entry(agent.name.clone()).or_default();
+                        *count += 1;
+                        if *count <= SHOWN_CROSSINGS {
+                            let text = format!("For {}: {}", agent.name, crossing.text);
+                            self.core.notice(text);
+                        }
+                    }
                     self.crossings.push(crossing);
                 }
-                // Perhaps none of them asks any more.
-                let old = self.crossings.len().saturating_sub(MOST_CROSSINGS);
-                self.crossings.drain(..old);
+                for (name, count) in of_agents {
+                    if count > SHOWN_CROSSINGS {
+                        self.core.notice(format!(
+                            "For {name}: This has happened to {count} of its edits in all. \
+                             {name} gets the whole list when it goes on."
+                        ));
+                    }
+                }
             }
             Err(error) => self.core.notice(format!(
                 "Somebody else has edited the song at the same moment as you, and Moss could \

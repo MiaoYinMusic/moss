@@ -32,10 +32,11 @@ impl Editor {
             return false;
         };
         let born = step.born();
-        let writes = step.change.writes.iter().filter(|w| {
-            let is_section = matches!(self.birth(w.object), Some(Birth::SongSection { .. }));
-            is_section && !born.contains(&w.object)
-        });
+        let writes = step
+            .change
+            .writes
+            .iter()
+            .filter(|w| self.is_section(w.object) && !born.contains(&w.object));
         let fields: HashSet<_> = writes.map(|w| w.field).collect();
         if fields.contains(&Field::ORDER) || fields.contains(&Field::DELETED) {
             return true;
@@ -195,9 +196,8 @@ impl Editor {
         let Some(step) = self.history.step(id) else {
             return;
         };
-        let section = |o| matches!(self.birth(o), Some(Birth::SongSection { .. }));
         let writes = &step.change.writes;
-        if writes.iter().any(|w| section(w.object)) {
+        if writes.iter().any(|w| self.is_section(w.object)) {
             return;
         }
         if deleted.is_empty() || !matches!(step.change.kind, ChangeKind::Edit) {
@@ -205,16 +205,16 @@ impl Editor {
         }
         let at = self.history.places[&id];
         let rearranged = self.history.steps[at + 1..].iter().any(|later| {
-            later
-                .change
-                .writes
-                .iter()
-                .any(|w| section(w.object) && matches!(w.field, Field::ORDER | Field::DELETED))
+            later.change.writes.iter().any(|w| {
+                self.is_section(w.object) && matches!(w.field, Field::ORDER | Field::DELETED)
+            })
         });
         if !rearranged {
             return;
         }
-        let old = self.sections_of(self.history.steps[..at].iter().map(|s| &s.change));
+        let known = self.history.steps[..at].iter();
+        let writes = known.flat_map(|s| s.change.writes.iter().map(|w| (s.change.id, w)));
+        let old = self.sections_of(writes);
         // A copy can itself have been taken back earlier in this very
         // undo. Moving a border alone does not move what it encloses.
         let new = self.project.song_sections();

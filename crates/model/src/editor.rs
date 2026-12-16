@@ -306,12 +306,14 @@ impl Editor {
         let mut editor = Self::empty(person, random_session(), Clock::system());
         let mut newest = None;
         let mut here = None;
+        let mut told_at = 0;
         for logged in opened.log {
             match logged {
                 Logged::Here(session) => here = Some(session),
                 Logged::Told(id) => {
                     if let Some(place) = editor.history.place(id) {
                         editor.looked.told = place + 1;
+                        told_at = editor.history.steps.len();
                     }
                 }
                 Logged::Change(change) => {
@@ -328,7 +330,7 @@ impl Editor {
                 }
             }
         }
-        editor.look_again();
+        editor.look_again(told_at);
         editor.project = Project::of(&editor.document);
         editor.folder = Some(folder);
         if editor.project.person(person).is_none() {
@@ -918,6 +920,7 @@ impl Editor {
         self.dirty.add(dirty);
         self.outgoing.push(change.clone());
         self.history.push(Step::new(change, before), self.me);
+        self.keep_news();
         Ok(())
     }
 }

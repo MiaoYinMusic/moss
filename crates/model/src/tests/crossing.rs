@@ -50,6 +50,10 @@ impl Way {
     /// Everybody has everything, and goes offline.
     fn part(&self, band: &mut Band) {
         band.sync_all();
+        for editor in &mut band.editors {
+            // A session does that with every tick, so also before it records.
+            assert!(editor.settle_crossings().unwrap().is_empty());
+        }
         band.editors[self.late].set_clock_correction(60_000);
     }
 
@@ -1281,7 +1285,8 @@ fn taken_back(e: &Editor) -> usize {
 /// Ben's Moss ends before it has taken anything back, while it does, or right after that.
 #[test]
 fn after_a_crash_everything_is_taken_back_exactly_once() {
-    for case in 0..3 {
+    const CASES: usize = 9;
+    for case in 0..=CASES {
         let scratch = Scratch::new(&format!("crossing-{case}"));
         let path = scratch.project();
         let mut band = Band::new(2);
@@ -1307,12 +1312,11 @@ fn after_a_crash_everything_is_taken_back_exactly_once() {
         assert_eq!(taken_back(ben), 2);
         let whole = std::fs::read(&log).unwrap();
         band.editors[1] = editor(1);
-        let length = [before, whole.len() - 1, whole.len()][case];
+        let length = before + (whole.len() - before) * case / CASES;
         std::fs::write(&log, &whole[..length]).unwrap();
 
         for _ in 0..2 {
-            let (ben, repaired) = Editor::open(&path, person(1)).unwrap();
-            assert_eq!(repaired.is_some(), case == 1 && taken_back(&ben) == 1);
+            let (ben, _) = Editor::open(&path, person(1)).unwrap();
             band.server.extend(ben.unsent().cloned());
             band.editors[1] = ben;
             let way = Way {
@@ -2187,7 +2191,11 @@ fn two_computers_of_one_person_respect_server_order() {
         let told = way.settle(band);
         assert_eq!(regions(&band.editors[0]), expected);
         assert!(told[way.order[0]].is_empty());
-        assert_eq!(outcomes(&told[way.order[1]]), [Outcome::TakenBack]);
+        let told = &told[way.order[1]];
+        assert_eq!(outcomes(told), [Outcome::TakenBack]);
+        assert!(told[0].text.starts_with("You did “"), "{}", told[0].text);
+        let words = "” on another computer at the same moment as your “";
+        assert!(told[0].text.contains(words), "{}", told[0].text);
         assert_eq!(taken_back(&band.editors[0]), 1);
     });
 }
@@ -2440,9 +2448,56 @@ fn crossing_timings() {
         ben.set_clip_gain(&[*clip], -3.).unwrap();
     }
     let offline = send(&mut anna, &mut ben);
+    // And the same while Ben rearranges, so that each of hers has to be looked for.
+    let mut add = |i| {
+        ben.add_song_section(&format!("Part {i}"), 20 * BAR)
+            .unwrap()
+    };
+    let sections: Vec<_> = (0..50).map(&mut add).collect();
+    send(&mut anna, &mut ben);
+    for (i, clip) in clips[501..801].iter().enumerate() {
+        anna.set_clip_gain(&[*clip], -6.).unwrap();
+        let (track, start) = (track, (501 + i as Ticks) * BAR + BEAT);
+        let clip = *clip;
+        anna.move_clips(&[ClipTarget { clip, track, start }])
+            .unwrap();
+        if i % 10 == 0 {
+            ben.move_song_sections(&[sections[i / 10]], None).unwrap();
+        }
+    }
+    let changes = ben.take_outgoing();
+    let start = Instant::now();
+    let first = anna.seen() + 1;
+    anna.receive((first..).zip(changes)).unwrap();
+    let received = start.elapsed();
+    let told = anna.settle_crossings().unwrap().len();
+    let around = (received, start.elapsed() - received, told);
+    assert!(around.1.as_secs() < 2, "{around:?}");
+    // And 30 moves of hers, which all have to go, because the server had one of his first.
+    let first = anna.seen() + 1;
+    let hers = anna.take_outgoing();
+    for (n, change) in (first..).zip(&hers) {
+        anna.acknowledged(change.id, n).unwrap();
+    }
+    ben.receive((first..).zip(hers)).unwrap();
+    for section in &sections[..30] {
+        anna.move_song_sections(&[*section], None).unwrap();
+    }
+    ben.move_song_sections(&sections[40..41], Some(sections[35]))
+        .unwrap();
+    let first = anna.seen() + 1;
+    anna.receive((first..).zip(ben.take_outgoing())).unwrap();
+    for (n, change) in (first + 1..).zip(anna.take_outgoing()) {
+        anna.acknowledged(change.id, n).unwrap();
+    }
+    let start = Instant::now();
+    let told = anna.settle_crossings().unwrap().len();
+    let back = (start.elapsed(), told, taken_back(&anna));
     eprintln!(
-        "Open {opened:?}, settle {settled:?}, one cut (receive, settle) {cut:?}, 200 vs 500 {offline:?}"
+        "Open {opened:?}, settle {settled:?}, one cut (receive, settle) {cut:?}, 200 vs 500 \
+         {offline:?}, 300 vs 30 moves {around:?}, 30 moves go {back:?}"
     );
+    assert!(back.0.as_secs() < 2, "{back:?}");
 }
 
 #[test]

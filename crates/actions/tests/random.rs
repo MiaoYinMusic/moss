@@ -724,7 +724,7 @@ fn plan(s: &mut Session) {
     // Two who edit at the same moment are told what has become of it.
     let is_shared = s.project().people().count() > 1;
     let mut notices = changes.notices.iter();
-    let is_expected = notices.all(|text| is_shared && text.starts_with("Told Band: Band, for "));
+    let is_expected = notices.all(|text| is_shared && text.starts_with("For Band: "));
     assert!(is_expected, "{:?}", changes.notices);
     assert!(
         s.project() == &Project::of(s.editor().document()),

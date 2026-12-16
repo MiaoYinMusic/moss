@@ -3905,6 +3905,115 @@ fn an_agent_hears_once_that_its_step_was_taken_back() {
     assert!(yours(&mut desk, &mut b).is_empty());
 }
 
+/// Anna's agent moves a section, while two agents of Ben work on the same song.
+#[test]
+fn three_agents_at_the_same_moment_hear_of_their_own_steps_only() {
+    let (mut a, mut b) = together();
+    a.edit(|e| e.add_track(moss_model::TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    for name in ["Intro", "Verse", "Chorus"] {
+        a.edit(|e| e.add_song_section(name, 16 * BEAT)).unwrap();
+    }
+    agree(&mut a, &mut b);
+    let mut of_anna = Desk::new("Band");
+    let mut first = Desk::new("Band");
+    let mut second = Desk::with_shared("Band", first.shared());
+    of_anna.others(&mut a);
+    first.others(&mut b);
+    second.others(&mut b);
+
+    let chorus_first = json!([{"do":"move_sections","sections":["Chorus"],"before":"Intro"}]);
+    perform(&mut of_anna, &mut a, &request(chorus_first)).unwrap();
+    a.until("the server has Anna's", |a| a.sharing().unsent == 0);
+    let remove = request(json!([{"do":"remove_sections","sections":["Verse"]}]));
+    let removed = perform(&mut first, &mut b, &remove).unwrap()["step"].clone();
+    let add = request(
+        json!([{"do":"add_region","track":"Keys","at":"1","length":"1 bar",
+        "notes":[["1","1 beat","C3",80]]}]),
+    );
+    let added = perform(&mut second, &mut b, &add).unwrap()["step"].clone();
+    agree(&mut a, &mut b);
+    assert_eq!(b.project().song_sections().len(), 3);
+
+    assert!(yours(&mut of_anna, &mut a).is_empty());
+    for (desk, step, outcome) in [
+        (&mut first, removed, "taken_back"),
+        (&mut second, added, "other_place"),
+    ] {
+        let told = yours(desk, &mut b);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0]["step"], step);
+        assert_eq!(told[0]["outcome"], outcome);
+        let text = told[0]["text"].as_str().unwrap();
+        assert!(text.starts_with("Band, for Anna, did “"), "{text}");
+        assert!(yours(desk, &mut b).is_empty());
+    }
+    let shown: Vec<_> = b
+        .notices()
+        .into_iter()
+        .filter(|n| n.starts_with("For Band: "))
+        .collect();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert!(!a.notices().iter().any(|n| n.contains("at the same moment")));
+}
+
+/// Ben's agent has gone on without a connection, in a region that Anna has deleted.
+#[test]
+fn an_agent_hears_of_each_of_many_steps() {
+    const STEPS: usize = 130;
+    let (mut a, mut b) = together();
+    let mut desk = Desk::new("Band");
+    let song = request(json!([
+        {"do":"add_track","kind":"instrument","name":"J"},
+        {"do":"add_region","track":"J","at":"1","length":"2 bars"},
+    ]));
+    perform(&mut desk, &mut b, &song).unwrap();
+    let region = desk.look(&b, &Pointing::default())["tracks"][0]["regions"][0]["id"].clone();
+    agree(&mut a, &mut b);
+    desk.others(&mut b);
+    let clip = a.project().clips().next().unwrap().id;
+    a.edit(|e| e.delete_clips(&[clip])).unwrap();
+    a.until("the server has Anna's", |a| a.sharing().unsent == 0);
+    let mut steps = std::collections::BTreeSet::new();
+    for i in 0..STEPS {
+        let add = request(json!([{"do":"add_notes","region":region,
+            "notes":[[format!("1.{}", i % 4 + 1),"1/16",60 + i % 12,80]]}]));
+        steps.insert(
+            perform(&mut desk, &mut b, &add).unwrap()["step"]
+                .as_u64()
+                .unwrap(),
+        );
+    }
+    agree(&mut a, &mut b);
+
+    let mut left = STEPS;
+    while left > 0 {
+        let others = desk.others(&mut b).unwrap();
+        let told = others["yours"].as_array().unwrap();
+        for it in told {
+            assert_eq!(it["outcome"], "not_in_the_song");
+            assert!(steps.remove(&it["step"].as_u64().unwrap()), "{it} twice");
+        }
+        assert!(others.to_string().len() < 16 * 1024);
+        left -= told.len();
+        assert_eq!(others["yours_more"].as_u64().unwrap_or(0), left as u64);
+    }
+    assert!(steps.is_empty());
+    assert!(yours(&mut desk, &mut b).is_empty());
+    // The person does not have to read all that.
+    let shown: Vec<_> = b
+        .notices()
+        .into_iter()
+        .filter(|n| n.starts_with("For Band: "))
+        .collect();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert!(
+        shown[1].contains(&format!("{STEPS} of its edits")),
+        "{}",
+        shown[1]
+    );
+}
+
 /// Anna's agent joins the regions of a track, and Ben's puts a note into one of them, with
 /// all the time that the sea between them takes.
 #[test]

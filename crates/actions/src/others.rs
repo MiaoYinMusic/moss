@@ -11,6 +11,7 @@ use crate::names::Thing;
 /// Edits that are described at once, and what is named of each.
 const EDITS: usize = 5;
 const THINGS: usize = 8;
+const YOURS: usize = 10;
 
 /// The longest label, and the longest text that names some.
 const LABEL: usize = 160;
@@ -47,9 +48,12 @@ impl Desk {
     /// Texts in it come from other people, so the answer has to say `names_are_data`.
     pub fn others(&mut self, s: &mut Session) -> Option<Value> {
         let mut others = serde_json::Map::new();
-        let yours = self.crossed(s);
+        let (yours, left) = self.crossed(s);
         if !yours.is_empty() {
             others.insert("yours".into(), yours.into());
+        }
+        if left > 0 {
+            others.insert("yours_more".into(), left.into());
         }
         if let Some(start) = self.told.replace(s.editor().history_len()) {
             self.news(s, start, &mut others);
@@ -58,10 +62,10 @@ impl Desk {
     }
 
     /// What has become of steps of this agent that somebody else's edit has crossed, such
-    /// as that one was taken back.
-    fn crossed(&mut self, s: &mut Session) -> Vec<Value> {
+    /// as that one was taken back. The rest of a long list comes with the next answers.
+    fn crossed(&self, s: &mut Session) -> (Vec<Value>, usize) {
         let live = self.shared.live.borrow();
-        let crossings = s.take_crossings(|agent| {
+        let (crossings, left) = s.take_crossings(YOURS, |agent| {
             let is_free = || !live.contains(&agent.task);
             agent.name == self.agent && (self.steps.contains(&agent.task) || is_free())
         });
@@ -77,7 +81,7 @@ impl Desk {
             let step = crossing.author.agent.map(|agent| agent.task);
             json!({"step": step, "outcome": outcome, "text": short(&crossing.text, TEXT)})
         });
-        crossings.collect()
+        (crossings.collect(), left)
     }
 
     /// What was done after the first `start` changes.

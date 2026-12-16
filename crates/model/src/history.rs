@@ -1251,7 +1251,7 @@ impl Editor {
             .collect();
         let sections = values
             .iter()
-            .any(|v| matches!(self.birth(v.object), Some(Birth::SongSection { .. })))
+            .any(|v| self.is_section(v.object))
             .then(|| self.project.song_sections().to_vec());
         for value in values {
             self.put_from(value.object, value.field, value.value, Some(value.origin));

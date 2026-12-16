@@ -328,7 +328,7 @@ impl Editor {
         }
 
         // Sections are moved with all that is in them, which also moves what comes after.
-        let is_section = |id: &ObjectId| matches!(self.birth(*id), Some(Birth::SongSection { .. }));
+        let is_section = |id: &ObjectId| self.is_section(*id);
         let was_there = |id: &ObjectId| {
             let birth = self.birth(*id);
             let is_placed = matches!(
