@@ -380,15 +380,17 @@ fn index(
 /// Insert Gain, EQ, Compressor, Gate, Reverb, Delay, Limiter, Synth, Drums, Sampler or an installed plug-in by name (append AU or VST3 in parentheses to distinguish formats).
 /// MIDI effects go before the instrument. Choose Arpeggiator, Chord, Transposer, Velocity, Note Repeater or Randomizer.
 /// An instrument takes the place of the current instrument.
-/// Returns knob settings by slot and knob name, with heard values for automated knobs.
+/// Returns supplied knobs by slot, or all knobs with a preset. Read knobs for defaults.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Add {
     /// Give one track or a list of tracks.
     track: Option<TrackRef>,
+    #[schemars(length(min = 1))]
     tracks: Option<Vec<TrackRef>>,
     effect: String,
     /// Count from 1 separately for MIDI and audio effects. Omit to append.
+    #[schemars(range(min = 1))]
     position: Option<usize>,
     /// Name from read presets. Load before turning knobs.
     preset: Option<String>,
@@ -428,12 +430,13 @@ impl Act for Add {
 
 /// Bypass a plug-in or turn built-in knobs by name. Include the group, e.g. Band 3 Gain.
 /// Numbers use plain units. MIDI effects use whole numbers. Null resets one knob.
-/// Returns knobs by slot and name with fixed settings and, under automation, heard values.
+/// Returns supplied knobs by slot, or all knobs with a preset. Automated knobs also report heard.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Set {
     /// Give one slot or a list of distinct slots. All must accept the settings.
     slot: Option<String>,
+    #[schemars(length(min = 1))]
     slots: Option<Vec<String>>,
     bypass: Option<bool>,
     /// Track or bus feeding the detector of a Compressor, Gate or plug-in. Null disconnects it.
@@ -515,6 +518,7 @@ struct Move {
     slot: String,
     track: Option<TrackRef>,
     /// Count from 1 in the MIDI or audio rack, excluding the moving effect.
+    #[schemars(range(min = 1))]
     position: usize,
 }
 impl Act for Move {
@@ -573,7 +577,10 @@ struct Remove {
 impl Act for Remove {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let id = s.slot(&self.slot)?.id;
-        s.editor.remove_slot(id)?;
+        let name = s.name_of(Thing::Slot(id));
+        s.editor
+            .remove_slot(id)
+            .map_err(|e| Problem::new(format!("{name}: {e}")))?;
         Ok(json!({"removed":s.name_of(Thing::Slot(id))}))
     }
 }
@@ -615,6 +622,7 @@ impl Param {
 struct SetParameter {
     slot: String,
     parameter: Param,
+    #[schemars(range(min = 0, max = 1))]
     value: f64,
 }
 impl Act for SetParameter {
@@ -646,6 +654,7 @@ pub(crate) fn presets(device: &Device) -> Vec<&'static str> {
 struct Chord {
     slot: String,
     key: crate::words::Pitch,
+    #[schemars(length(max = 6))]
     notes: Vec<crate::words::Pitch>,
 }
 impl Act for Chord {

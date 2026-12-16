@@ -5,7 +5,7 @@ use crate::{
     jobs::{Work, check_path},
     names::Thing,
     stage::Stage,
-    words::{Pitch, check, pitch},
+    words::{Pitch, check, pitch, seconds},
 };
 use moss_model::{Device, Zone, ZoneId};
 use moss_session::{Instrument, SAMPLE_RATE, Session};
@@ -33,6 +33,8 @@ struct Add {
     slot: String,
     /// Audio region ID. Uses its full original file without effects or trims.
     region: Option<String>,
+    /// Recording hash from read zones or read details. Uses the whole project recording.
+    recording: Option<String>,
     /// Absolute audio file path given by the person. Send alone and poll job for the zone.
     path: Option<PathBuf>,
     /// For a project recording only. Use this name in set_zone in the same request.
@@ -46,31 +48,70 @@ impl Act for Add {
             return Err(Problem::new("Choose a Sampler slot from read strip."));
         }
         let slot = slot.id;
-        match (self.region, self.path) {
-            (Some(region), None) => {
+        let target = s.name_of(Thing::Slot(slot));
+        let (zone, name) = match (self.region, self.recording, self.path) {
+            (Some(region), None, None) => {
                 let c = s.region(&region)?;
-                let r = s
-                    .project()
-                    .recording(c.source)
-                    .ok_or_else(|| Problem::new("Choose an audio recording."))?;
-                let zone = Zone::new(r.file, r.frames);
-                let name = s
-                    .editor
-                    .recording_file_name(c.source)
-                    .unwrap_or(&c.name)
-                    .to_owned();
-                let id = s.editor.add_named_zone(slot, zone, &name)?;
-                Ok(json!({"zone":s.made(Thing::Zone(id),self.r#as.as_deref())?}))
+                let id = s.name_of(Thing::Region(c.id));
+                let r = s.project().recording(c.source).ok_or_else(|| {
+                    Problem::new(format!("{id}: choose an audio recording for {target}."))
+                })?;
+                let name = s.editor.recording_file_name(c.source).unwrap_or(&c.name);
+                (Zone::new(r.file, r.frames), name.to_owned())
             }
-            (None, Some(path)) if self.r#as.is_none() => {
+            (None, Some(hash), None) => recording(s, &target, &hash)?,
+            (None, None, Some(path)) if self.r#as.is_none() => {
                 check_path(&path)?;
                 *s.work = Some(Work::Sample(path, slot));
-                Ok(json!({"queued":true}))
+                return Ok(json!({"queued":true}));
             }
-            _ => Err(Problem::new("Give region, or path alone without an alias.")),
-        }
+            _ => {
+                return Err(Problem::new(format!(
+                    "{target}: give region, recording, or path alone without an alias."
+                )));
+            }
+        };
+        let id = s.editor.add_named_zone(slot, zone, &name)?;
+        Ok(json!({"zone":s.made(Thing::Zone(id),self.r#as.as_deref())?}))
     }
 }
+
+fn recording(s: &Stage, target: &str, hash: &str) -> Result<(Zone, String), Problem> {
+    let unknown = || {
+        Problem::new(format!(
+            "{target}: choose a project recording from read zones or give an audio region."
+        ))
+    };
+    let file = hash.parse().map_err(|_| unknown())?;
+    let p = s.project();
+    for c in p.clips() {
+        if let Some(r) = p.recording(c.source)
+            && r.file == file
+        {
+            let name = s.editor.recording_file_name(c.source).unwrap_or(&c.name);
+            return Ok((Zone::new(file, r.frames), name.to_owned()));
+        }
+    }
+    // A sample imported directly may never have had a region. Only
+    // accept hashes attached to samples in the current project.
+    let (id, _) = p
+        .strips_in_order()
+        .into_iter()
+        .filter_map(|t| p.instrument(t.id))
+        .flat_map(|slot| p.zones(slot.id))
+        .find(|(_, z)| z.file == file)
+        .ok_or_else(unknown)?;
+    let frames = (s.frames)(file).ok_or_else(|| {
+        Problem::new(format!(
+            "{target}: wait for the sample to load or choose another recording from read zones."
+        ))
+    })?;
+    Ok((
+        Zone::new(file, frames),
+        s.editor.zone_name(id).unwrap_or_default().to_owned(),
+    ))
+}
+
 fn zone(s: &Stage, name: &str) -> Result<ZoneId, Problem> {
     match s.find(name)? {
         Some(Thing::Zone(id)) => Ok(id),
@@ -87,19 +128,27 @@ struct Set {
     /// Inclusive low and high keys.
     keys: Option<[Pitch; 2]>,
     /// Inclusive low and high velocities, 1 to 127.
+    #[schemars(inner(range(min = 1, max = 127)))]
     velocities: Option<[u8; 2]>,
+    #[schemars(range(min = 0))]
     start_seconds: Option<f64>,
+    #[schemars(range(min = 0))]
     end_seconds: Option<f64>,
     /// Sustain loop [start,end] in file seconds. Null removes the loop and crossfade.
     #[serde(default, deserialize_with = "super::nullable")]
+    #[schemars(inner(range(min = 0)))]
     loop_seconds: Option<Option<[f64; 2]>>,
     /// At most half the loop.
+    #[schemars(range(min = 0))]
     crossfade_seconds: Option<f64>,
     /// -96 to 24 dB.
+    #[schemars(range(min = -96, max = 24))]
     gain_db: Option<f64>,
     /// -100 to 100.
+    #[schemars(range(min = -100, max = 100))]
     pan: Option<f64>,
     /// Fine tuning from -1200 to 1200 cents.
+    #[schemars(range(min = -1200, max = 1200))]
     cents: Option<f64>,
     reverse: Option<bool>,
     /// Choke group. Zero is independent.
@@ -193,7 +242,7 @@ impl Act for Set {
         let slicing = super::effects::heard(s, slot, 2040) == Some(2.);
         Session::change_zone_in(s.editor, id, z, slicing)?;
         Ok(
-            json!({"zone":s.name_of(Thing::Zone(id)),"root":pitch(z.root),"start_seconds":z.start as f64/SAMPLE_RATE,"end_seconds":z.end as f64/SAMPLE_RATE}),
+            json!({"zone":s.name_of(Thing::Zone(id)),"root":pitch(z.root),"start_seconds":seconds(z.start,z.end),"end_seconds":seconds(z.end,z.end)}),
         )
     }
 }

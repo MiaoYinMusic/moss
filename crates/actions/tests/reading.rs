@@ -1,0 +1,164 @@
+#[path = "../../session/tests/support.rs"]
+mod support;
+use moss_actions::{Desk, Outcome, Pointing, Request};
+use moss_model::Automated;
+use serde_json::{Value, json};
+use support::Rig;
+
+fn run(d: &mut Desk, s: &mut Rig, actions: Value) {
+    // Exercise number parsing as well as the in-memory JSON representation.
+    let request: Request =
+        serde_json::from_str(&json!({"label":"Copy","actions":actions}).to_string()).unwrap();
+    let Outcome::Done(_) = d.perform(s, &Pointing::default(), &request).unwrap() else {
+        panic!("unexpected background work")
+    };
+}
+fn read(d: &mut Desk, s: &Rig, q: Value) -> Value {
+    d.read(s, &Pointing::default(), q).unwrap()
+}
+fn start() -> (Desk, Rig) {
+    let (mut d, mut s) = (Desk::new("Reader"), Rig::new("Anna"));
+    run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"instrument","name":"Keys"},
+            {"do":"add_track","kind":"bus","name":"Room"},
+            {"do":"add_effect","track":"Keys","effect":"EQ"}
+        ]),
+    );
+    (d, s)
+}
+
+// Compare actual stored values and ticks, independently of display formatting and new IDs.
+fn contents(s: &Rig) -> Value {
+    let p = s.project();
+    let clip = p.clips().next().unwrap();
+    let track = p.track(clip.track).unwrap();
+    let slot = &p.slots(track.id)[0];
+    let curves: Vec<_> = p
+        .automated(track.id)
+        .into_iter()
+        .map(|of| {
+            p.points(of)
+                .iter()
+                .map(|pt| (pt.tick, pt.value))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    json!({
+        "tempo":p.tempo_points().map(|t|(t.tick,t.bpm.get(),t.bend)).collect::<Vec<_>>(),
+        "track":[track.volume_db,track.pan,p.sends(track.id)[0].level_db],
+        "knobs":slot.knobs,"curves":curves,
+        "region":[clip.start,clip.length],
+        "notes":p.notes(clip.source).iter().map(|n|(n.start,n.length,n.key,n.velocity)).collect::<Vec<_>>(),
+        "cc":p.controls(clip.source).iter().map(|c|(c.tick,c.amount)).collect::<Vec<_>>()
+    })
+}
+
+#[test]
+fn random_projects_survive_reading_and_writing_again() {
+    let mut seed = 5783u64;
+    let mut number = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for i in 0..24 {
+        let (mut d, mut s) = start();
+        let pan = if i == 0 {
+            7.777
+        } else {
+            number() * 200. - 100.
+        };
+        run(
+            &mut d,
+            &mut s,
+            json!([
+                {"do":"write_tempo","changes":[{"at":"1","bpm":123.456,"bend":number()},{"at":"2","bpm":90.+number()}]},
+                {"do":"set_strip","track":"Keys","volume_db":-6.-number(),"pan":pan},
+                {"do":"add_send","track":"Keys","to":"Room","level_db":-9.-number()},
+                {"do":"set_effect","slot":"s1","knobs":{"Low Cut Q":0.5+number()}},
+                {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1.2","1/8T",60+i,80]]},
+                {"do":"write_controller","region":"r1","controller":"pedal","from":"1","to":"2","points":[["1",0.499],["1.2",number()],["1.3",0.004]]},
+                {"do":"write_automation","target":{"track":"Keys","control":"volume"},"from":"1","to":"2","line":[-6.051,-number()],"keep_last":true},
+                {"do":"write_automation","target":{"track":"Keys","control":"pan"},"from":"1","to":"2","points":[["1",pan],["2",number()]],"keep_last":true},
+                {"do":"write_automation","target":{"slot":"s1","knob":"Low Cut Slope"},"from":"1","to":"2","line":[0,2],"keep_last":true},
+                {"do":"write_automation","target":{"slot":"s1","knob":"Low Cut Slope"},"from":"1.2","to":"1.3","hold":1},
+                {"do":"write_automation","target":{"slot":"s1","knob":"Output Gain"},"from":"1","to":"2","line":[0.00045,-number()],"keep_last":true},
+                {"do":"write_automation","target":{"slot":"s1","knob":"Low Cut Q"},"from":"1","to":"2","line":[0.707,0.2+number()],"keep_last":true}
+            ]),
+        );
+        let tempo = read(&mut d, &s, json!({"kind":"tempo"}));
+        let strip = read(&mut d, &s, json!({"kind":"strip","track":"Keys"}));
+        let knobs = read(&mut d, &s, json!({"kind":"knobs","slot":"s1"}));
+        let q = knobs["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["name"] == "Low Cut Q")
+            .unwrap();
+        let region = read(&mut d, &s, json!({"kind":"region","region":"r1"}));
+        let cc = region["controller_events"].as_array().unwrap();
+        let points: Vec<_> = cc.iter().map(|v| json!([v[0], v[2]])).collect();
+        let curves = read(&mut d, &s, json!({"kind":"automation","track":"Keys"}));
+        let (mut copy, mut other) = start();
+        copy.look(&other, &Pointing::default());
+        let mut actions = vec![
+            json!({"do":"write_tempo","changes":tempo["items"]}),
+            json!({"do":"set_strip","track":"Keys","volume_db":strip["volume_db"],"pan":strip["pan"]}),
+            json!({"do":"add_send","track":"Keys","to":"Room","level_db":strip["sends"][0]["level_db"]}),
+            json!({"do":"set_effect","slot":"s1","knobs":{"Low Cut Q":q["fixed"]}}),
+            json!({"do":"add_region","track":"Keys","at":region["at"],"length":region["length"],"notes":region["events"]}),
+            json!({"do":"write_controller","region":"r1","controller":cc[0][1],"from":"1","to":"2","points":points}),
+        ];
+        for lane in curves["items"]
+            .as_array()
+            .unwrap()
+            .chunk_by(|a, b| a["target"] == b["target"])
+        {
+            let points: Vec<_> = lane
+                .iter()
+                .map(|v| json!([v["at"], v.get("exact").unwrap_or(&v["value"])]))
+                .collect();
+            actions.push(json!({"do":"write_automation","target":lane[0]["target"],"from":"1","to":"2","keep_last":true,"points":points}));
+        }
+        run(&mut copy, &mut other, Value::Array(actions));
+        assert_eq!(contents(&s), contents(&other), "project {i}");
+    }
+}
+
+#[test]
+fn endpoint_positions_and_small_controller_values_are_exact() {
+    let (mut d, mut s) = start();
+    run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_region","track":"Keys","at":"1","length":"1 bar"},
+            {"do":"write_controller","region":"r1","controller":"pitch bend","from":"1","to":"2","points":[["1",0.004],["1.2",0.5]]},
+            {"do":"write_automation","target":{"track":"Keys","control":"pan"},"from":"1","to":"2","line":[0,100],"keep_last":true}
+        ]),
+    );
+    let events = read(&mut d, &s, json!({"kind":"region","region":"r1"}));
+    assert_eq!(events["controller_events"][0][2], 0.004);
+    assert_eq!(events["controller_events"][1][2], 0.5);
+    let end =
+        read(&mut d, &s, json!({"kind":"automation","track":"Keys"}))["items"][1]["at"].clone();
+    run(
+        &mut d,
+        &mut s,
+        json!([{"do":"set_tempo","at":end,"bpm":120}]),
+    );
+    assert_eq!(
+        s.project().points(Automated::Tempo)[0].tick,
+        moss_model::TICKS_PER_WHOLE - 1
+    );
+}
+
+#[test]
+fn parsing_json_numbers_keeps_the_last_digit() {
+    for i in 1..1000 {
+        let n = i as f64 / 1001.;
+        assert_eq!(serde_json::from_str::<f64>(&n.to_string()).unwrap(), n);
+    }
+}

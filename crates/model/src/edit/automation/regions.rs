@@ -358,9 +358,11 @@ impl Window {
         if self.last > self.first {
             let all = curve.points();
             let first = all.partition_point(|p| p.0 <= self.first);
-            let last = all.partition_point(|p| p.0 < self.last);
+            let last = all.partition_point(|p| p.0 <= self.last);
             points.extend(all[first..last].iter().map(|p| (p.0 - self.zero, p.1)));
-            points.push(sample(self.last));
+            if points.last().is_none_or(|p| p.0 != self.last - self.zero) {
+                points.push(sample(self.last));
+            }
         }
         // A source stores one value per tick when writing controls.
         // Put the incoming side of a jump on the tick just before it.

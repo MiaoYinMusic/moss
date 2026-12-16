@@ -101,10 +101,13 @@ enum Kind {
 struct SetStrip {
     /// Give one track or a list of tracks.
     track: Option<TrackRef>,
+    #[schemars(length(min = 1))]
     tracks: Option<Vec<TrackRef>>,
     /// In decibels, from -96 (silent) to 6.
+    #[schemars(range(min = -96, max = 6))]
     volume_db: Option<f64>,
     /// From -100 (left) to 100 (right).
+    #[schemars(range(min = -100, max = 100))]
     pan: Option<f64>,
     mute: Option<bool>,
     name: Option<String>,
@@ -121,7 +124,7 @@ struct SetStrip {
     alone: bool,
     /// Show a bus or Stereo Out in the tracks area.
     shown: Option<bool>,
-    /// Turn automation on or off for everyone.
+    /// Enable or disable automation on the named strips. Collaborators share this setting.
     automation: Option<bool>,
 }
 
@@ -290,7 +293,7 @@ impl Act for SetStrip {
             .project()
             .track(lead)
             .ok_or_else(|| Problem::new("choose a current strip"))?;
-        let mut result = json!({"volume_db":after.volume_db,"pan":after.pan*100.,"mute":after.muted,"name":after.name});
+        let mut result = json!({"volume_db":after.volume_db,"pan":crate::words::percent(after.pan),"mute":after.muted,"name":after.name});
         result["track"] = json!(stage.name_of(Thing::Track(lead)));
         result["tracks"] = json!(stage.track_names(&tracks));
         moved.retain(|id| !tracks.contains(id));
@@ -309,6 +312,7 @@ impl Act for SetStrip {
 struct DeleteTrack {
     /// Give one track or a list of tracks.
     track: Option<TrackRef>,
+    #[schemars(length(min = 1))]
     tracks: Option<Vec<TrackRef>>,
 }
 impl Act for DeleteTrack {
@@ -342,6 +346,7 @@ impl Act for DeleteTrack {
 struct DuplicateTrack {
     /// Give one track or a list of tracks.
     track: Option<TrackRef>,
+    #[schemars(length(min = 1))]
     tracks: Option<Vec<TrackRef>>,
     /// Also copy the regions independently.
     #[serde(default)]
@@ -421,6 +426,7 @@ enum Stack {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct CreateStack {
+    #[schemars(length(min = 1))]
     tracks: Vec<TrackRef>,
     kind: Stack,
     name: Option<String>,
@@ -502,6 +508,7 @@ fn destination(s: &mut Stage, to: TrackRef) -> Result<Option<TrackId>, Problem> 
 #[serde(deny_unknown_fields)]
 struct SetOutput {
     track: Option<TrackRef>,
+    #[schemars(length(min = 1))]
     tracks: Option<Vec<TrackRef>>,
     to: TrackRef,
 }
@@ -519,6 +526,7 @@ impl Act for SetOutput {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Solo {
+    #[schemars(length(min = 1))]
     tracks: Option<Vec<TrackRef>>,
     on: bool,
     /// Ignore solo links in mix groups.
@@ -557,6 +565,7 @@ impl Act for Solo {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arm {
+    #[schemars(length(min = 1))]
     tracks: Vec<TrackRef>,
     on: bool,
     take_along: Option<bool>,
@@ -594,8 +603,10 @@ impl Act for Arm {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Inputs {
+    #[schemars(length(min = 1))]
     tracks: Vec<TrackRef>,
     /// First input channel, counting from 1.
+    #[schemars(range(min = 1, max = 65535))]
     first: u16,
     /// Assign consecutive pairs instead of single channels.
     #[serde(default)]
@@ -634,6 +645,7 @@ struct MoveTracks {
     /// Parent folder or bus. Null moves to the top level.
     #[serde(default, deserialize_with = "super::nullable")]
     stack: Option<Option<TrackRef>>,
+    #[schemars(length(min = 1))]
     tracks: Vec<TrackRef>,
     before: Option<TrackRef>,
 }
@@ -655,6 +667,7 @@ impl Act for MoveTracks {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Group {
+    #[schemars(length(min = 1))]
     tracks: Vec<TrackRef>,
     name: String,
     r#as: Option<String>,
@@ -690,9 +703,11 @@ impl From<Where> for Tap {
 struct AddSend {
     /// Give one track or a list of tracks.
     track: Option<TrackRef>,
+    #[schemars(length(min = 1))]
     tracks: Option<Vec<TrackRef>>,
     to: TrackRef,
     /// -96 to +6 dB.
+    #[schemars(range(min = -96, max = 6))]
     level_db: Option<f64>,
     tap: Option<Where>,
     /// Alias for the first send.
@@ -776,6 +791,7 @@ struct SetSend {
     send: String,
     to: Option<TrackRef>,
     /// -96 to +6 dB.
+    #[schemars(range(min = -96, max = 6))]
     level_db: Option<f64>,
     tap: Option<Where>,
     bypass: Option<bool>,
@@ -949,6 +965,7 @@ fn faders(
 struct Output {
     track: TrackRef,
     /// Count pairs from 1. Pair 1 stays on the instrument.
+    #[schemars(range(min = 2, max = 16))]
     pair: Option<u8>,
     /// Connect every free pair instead of one.
     #[serde(default)]
@@ -1001,6 +1018,7 @@ impl Act for Output {
 struct RemoveOutput {
     track: TrackRef,
     /// Pair number from read strip, starting at 2.
+    #[schemars(range(min = 2, max = 16))]
     pair: Option<u8>,
     #[serde(default)]
     all: bool,

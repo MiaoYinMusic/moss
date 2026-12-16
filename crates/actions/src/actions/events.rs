@@ -584,7 +584,8 @@ fn lane(
     Ok((c, kind, range))
 }
 /// Draw pitch bend (-1 to 1), pressure, pedal, modulation or a MIDI CC (0 to 1). Use a number or the label from read region.
-/// Steps hold until the next point. Song positions, end excluded.
+/// Steps hold until the next point. Put them before to. If Moss inserts a return at to, restored gives its value.
+/// The previous value resumes, or zero for bend, pressure, modulation and pedals with no previous value.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Write {
@@ -605,6 +606,8 @@ impl Act for Write {
             points.push((c.to_source(at.read(s.bars())?), v));
         }
         let before = Linked::new(s, [c.id]);
+        let at_end = |event: &moss_model::Control| event.kind == kind && event.tick == range.end;
+        let had_end = s.project().controls(c.source).iter().any(at_end);
         s.editor
             .draw_controls(c.source, kind, range.clone(), &points)?;
         let kept = s
@@ -614,6 +617,9 @@ impl Act for Write {
             .filter(|p| p.kind == kind && range.contains(&p.tick))
             .count();
         let mut answer = json!({"points":kept});
+        if !had_end && let Some(event) = s.project().controls(c.source).iter().find(|c| at_end(c)) {
+            answer["restored"] = json!(crate::words::amount(event.amount));
+        }
         before.report(s, &mut answer);
         Ok(answer)
     }

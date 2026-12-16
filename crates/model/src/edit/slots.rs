@@ -6,6 +6,8 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
+type RegionParameter = (crate::SourceId, crate::Control, SlotId, u32);
+
 impl Editor {
     /// Audio inserts behind the optional instrument.
     pub const MAX_AUDIO_EFFECTS: usize = 8;
@@ -59,10 +61,10 @@ impl Editor {
         index: Option<usize>,
         device: &Device,
     ) -> Result<(), EditError> {
-        let Some(class) = device.class() else {
+        if device.class().is_none() {
             self.order_effect(slot, track, index, device.midi_effect().is_some());
             return Ok(());
-        };
+        }
         let from = self.project.slot(slot).map(|old| old.track);
         let crossing = from.is_some_and(|old| old != track);
         let destination = self.find_track(track)?.kind;
@@ -76,16 +78,29 @@ impl Editor {
             return Err(stranded);
         }
 
+        let tracks = from.into_iter().chain([track]).collect::<BTreeSet<_>>();
+        let events = self.region_parameters(tracks);
+        if crossing && events.iter().any(|(_, _, id, _)| *id == slot) {
+            return Err(stranded);
+        }
+        self.order_effect(slot, track, index, false);
+        self.restore_parameters(events)
+    }
+
+    fn region_parameters(&self, tracks: impl IntoIterator<Item = TrackId>) -> Vec<RegionParameter> {
         // Regions address the nth instance of a class. Resolve before changing
         // the order, including events hidden by a trim or a muted placement.
         let mut events = Vec::new();
-        for t in from.into_iter().chain([track]).collect::<BTreeSet<_>>() {
-            if self.find_track(t)?.kind != TrackKind::Instrument
+        for t in tracks {
+            if self
+                .project
+                .track(t)
+                .is_none_or(|t| t.kind != TrackKind::Instrument)
                 || !self
                     .project
                     .slots(t)
                     .iter()
-                    .any(|s| s.device.class() == Some(class))
+                    .any(|s| s.device.class().is_some())
             {
                 continue;
             }
@@ -98,26 +113,23 @@ impl Editor {
             for source in sources {
                 for c in self.project.controls(source).iter() {
                     if let Some((id, p)) = self.project.resolve_parameter(t, c.kind) {
-                        if crossing && id == slot {
-                            return Err(stranded);
-                        }
                         events.push((source, *c, id, p));
                     }
                 }
             }
         }
-        self.order_effect(slot, track, index, false);
+        events
+    }
+
+    fn restore_parameters(&mut self, events: Vec<RegionParameter>) -> Result<(), EditError> {
         if events.is_empty() {
             return Ok(());
         }
         self.settle();
         let mut checked = BTreeSet::new();
         for (source, c, id, p) in events {
-            let kind = self
-                .project
-                .parameter_kind(id, p)
-                .ok_or(EditError::NoSuchSlot(id))?;
-            if kind == c.kind {
+            let kind = self.project.parameter_kind(id, p);
+            if kind == Some(c.kind) {
                 continue;
             }
             if checked.insert(source) {
@@ -132,11 +144,14 @@ impl Editor {
                     > 1
                 {
                     return Err(EditError::Impossible(
-                        "make aliases on other instruments independent before reordering these plug-ins",
+                        "make aliases on other instruments independent before changing these plug-ins",
                     ));
                 }
             }
             self.put(c.id, Field::DELETED, true);
+            // A removed instance has no destination. Do not leave its
+            // events for the next instance to inherit.
+            let Some(kind) = kind else { continue };
             self.put_control(
                 source,
                 &crate::NewControl {
@@ -203,6 +218,12 @@ impl Editor {
                     "an instrument and an effect cannot take each other's place",
                 ));
             }
+            // Replacing an insert can renumber both its old class and its new one.
+            let events = if !device.is_instrument() && device.class() != old.device.class() {
+                editor.region_parameters([old.track])
+            } else {
+                Vec::new()
+            };
             editor.put(slot, Field::DELETED, true);
             let new = SlotId(editor.new_id());
             if device.plugin().is_some() {
@@ -211,6 +232,7 @@ impl Editor {
             editor.put(new, Field::BIRTH, Birth::Slot(Box::new(device)));
             editor.put(new, Field::STATE, state);
             editor.put(new, Field::STRIP, Value::Strip(old.track, old.position));
+            editor.restore_parameters(events)?;
             Ok(new)
         })
     }
@@ -312,8 +334,14 @@ impl Editor {
         let label = format!("Remove {}", old.device.name());
         self.edit(ChangeKind::Plugin, &label, |editor| {
             editor.check_slot_removal(&old)?;
+            let tracks = old
+                .device
+                .class()
+                .filter(|_| !old.device.is_instrument())
+                .map(|_| old.track);
+            let events = editor.region_parameters(tracks);
             editor.put(slot, Field::DELETED, true);
-            Ok(())
+            editor.restore_parameters(events)
         })
     }
 
@@ -455,8 +483,7 @@ mod tests {
             is_instrument: false,
         })
     }
-    #[test]
-    fn reordering_twins_preserves_each_instances_curve() {
+    fn twins() -> (Editor, TrackId, SlotId, SlotId) {
         let mut e = editor();
         let t = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
         e.add_midi_clip(t, 0, 100, "").unwrap();
@@ -464,11 +491,40 @@ mod tests {
         let lane = |s| Automated::Parameter(s, 7);
         e.add_points(lane(a), &[(1, 0.25)]).unwrap();
         e.add_points(lane(b), &[(1, 0.75)]).unwrap();
+        (e, t, a, b)
+    }
+
+    #[test]
+    fn reordering_twins_preserves_each_instances_curve() {
+        let (mut e, t, a, b) = twins();
+        let lane = |s| Automated::Parameter(s, 7);
         e.move_slot(a, t, 1).unwrap();
         assert_eq!(e.project().slots(t)[0].id, b);
         assert_eq!(e.project().curve(lane(a)).unwrap().at(1.), 0.25);
         assert_eq!(e.project().curve(lane(b)).unwrap().at(1.), 0.75);
     }
+    #[test]
+    fn removing_the_first_twin_keeps_the_second_curve() {
+        let (mut e, t, a, b) = twins();
+        let lane = |s| Automated::Parameter(s, 7);
+        e.remove_slot(a).unwrap();
+        assert_eq!(e.project().curve(lane(b)).unwrap().at(1.), 0.75);
+        let next = e.add_slot(t, echo(), None, None).unwrap();
+        assert!(e.project().curve(lane(next)).is_none());
+    }
+
+    #[test]
+    fn replacing_the_first_twin_preserves_the_other_curve() {
+        let (mut e, _, a, b) = twins();
+        let lane = |s| Automated::Parameter(s, 7);
+        let Device::AudioUnit(mut other) = echo() else {
+            unreachable!()
+        };
+        other.class_id = [3; 16];
+        e.replace_slot(a, Device::AudioUnit(other), None).unwrap();
+        assert_eq!(e.project().curve(lane(b)).unwrap().at(1.), 0.75);
+    }
+
     #[test]
     fn a_move_cannot_orphan_parameter_points() {
         let mut e = editor();

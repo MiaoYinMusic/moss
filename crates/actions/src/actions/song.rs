@@ -68,8 +68,10 @@ impl Act for Rename {
 struct Tempo {
     at: Position,
     /// Quarter notes per minute, 20 to 400.
+    #[schemars(range(min = 20, max = 400))]
     bpm: f64,
     /// Ramp towards the next point. Zero is linear. Range -1 to 1.
+    #[schemars(range(min = -1, max = 1))]
     bend: Option<f64>,
 }
 impl Act for Tempo {
@@ -85,6 +87,7 @@ impl Act for Tempo {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Map {
+    #[schemars(length(min = 1))]
     changes: Vec<Tempo>,
 }
 impl Act for Map {
@@ -297,6 +300,7 @@ impl Act for Split {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Move {
+    #[schemars(length(min = 1))]
     sections: Vec<String>,
     before: Option<String>,
 }
@@ -312,6 +316,7 @@ impl Act for Move {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Copy {
+    #[schemars(length(min = 1))]
     sections: Vec<String>,
     before: Option<String>,
 }
@@ -329,6 +334,7 @@ impl Act for Copy {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Clear {
+    #[schemars(length(min = 1))]
     sections: Vec<String>,
 }
 impl Act for Clear {
@@ -342,6 +348,7 @@ impl Act for Clear {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Remove {
+    #[schemars(length(min = 1))]
     sections: Vec<String>,
 }
 impl Act for Remove {

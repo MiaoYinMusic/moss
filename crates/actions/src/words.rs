@@ -10,7 +10,7 @@ use crate::Problem;
 const SIXTEENTH: Ticks = TICKS_PER_WHOLE / 16;
 
 /// A place in the song as bar.beat.sixteenth.tick, all counted from 1: "17", "17.3" or
-/// "17.3.2.120". A sixteenth has 240 ticks.
+/// "17.3.2.120". A sixteenth has 240 ticks. A suffix like +15/16 adds a fraction of a tick.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct Position(pub String);
@@ -26,7 +26,7 @@ pub struct Length(pub String);
 #[serde(untagged)]
 pub enum Pitch {
     Name(String),
-    Key(u8),
+    Key(#[schemars(range(max = 127))] u8),
 }
 
 impl Position {
@@ -37,11 +37,18 @@ impl Position {
                 self.0
             ))
         };
-        let parts = self
-            .0
-            .trim()
-            .split(['.', ' '])
-            .filter(|part| !part.is_empty());
+        let (whole, fraction) = match self.0.trim().split_once('+') {
+            Some((whole, suffix)) => {
+                let n = suffix
+                    .strip_suffix("/16")
+                    .and_then(|n| n.parse::<Ticks>().ok())
+                    .filter(|n| (1..TICKS_PER_SHOWN_TICK).contains(n))
+                    .ok_or_else(wrong)?;
+                (whole, n)
+            }
+            None => (self.0.trim(), 0),
+        };
+        let parts = whole.split(['.', ' ']).filter(|part| !part.is_empty());
         let numbers: Option<Vec<i64>> = parts
             .map(|part| part.parse().ok().filter(|n| (1..=MAX_TIME).contains(n)))
             .collect();
@@ -53,7 +60,8 @@ impl Position {
         let tick = bar.start
             + part(1) * bar.signature.beat_length()
             + part(2) * SIXTEENTH
-            + part(3) * TICKS_PER_SHOWN_TICK;
+            + part(3) * TICKS_PER_SHOWN_TICK
+            + fraction;
         if tick > MAX_TIME {
             Err(wrong())
         } else {
@@ -195,7 +203,11 @@ pub fn position(tick: Ticks, bars: &Bars) -> String {
         .iter()
         .map(|part| (part + 1).to_string())
         .collect();
-    parts.join(".")
+    let whole = parts.join(".");
+    match in_beat % TICKS_PER_SHOWN_TICK {
+        0 => whole,
+        rest => format!("{whole}+{rest}/{TICKS_PER_SHOWN_TICK}"),
+    }
 }
 
 /// As [`Length`] reads it.
@@ -242,6 +254,52 @@ pub fn colour(text: &str) -> Result<Option<u32>, Problem> {
         return Ok(u32::from_str_radix(hex, 16).ok());
     }
     Err(Problem::new("write a colour as #RRGGBB or auto"))
+}
+
+/// JSON stores numbers as f64. Widening a controller directly would print
+/// extra digits that never appeared in the f32 setting.
+pub(crate) fn amount(value: f32) -> f64 {
+    value.to_string().parse().unwrap_or(f64::from(value))
+}
+
+/// Unit conversions can add a digit or two. Choose the shortest decimal
+/// that the writer maps back to this setting.
+pub(crate) fn input_value(plain: f64, matches: impl Fn(f64) -> bool) -> f64 {
+    if plain.fract() == 0. && matches(plain) {
+        return plain;
+    }
+    // Seventeen significant digits distinguish all finite f64 values.
+    for digits in 0..=16 {
+        if let Ok(v) = format!("{plain:.digits$e}").parse::<f64>()
+            && matches(v)
+        {
+            return v;
+        }
+    }
+    plain
+}
+
+pub(crate) fn percent(value: f64) -> f64 {
+    let p = value * 100.;
+    input_value(p, |v| v / 100. == value)
+}
+
+pub(crate) fn seconds(frames: u64, end: u64) -> f64 {
+    let exact = frames as f64 / moss_model::SAMPLE_RATE;
+    // At 48 kHz five decimal places already resolve half a frame.
+    // The last frame must also pass the file length check before rounding.
+    for scale in [1., 10., 100., 1000., 10000., 100000.] {
+        let scaled = exact * scale;
+        let value = if frames == end {
+            scaled.floor()
+        } else {
+            scaled.round()
+        } / scale;
+        if (value * moss_model::SAMPLE_RATE).round() as u64 == frames {
+            return value;
+        }
+    }
+    exact
 }
 
 pub fn check(value: f64, low: f64, high: f64, name: &str) -> Result<f64, Problem> {

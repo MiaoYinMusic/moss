@@ -44,11 +44,20 @@ pub(super) const ACTIONS: &[Action] = &[
     action::<Midi>("notes_from_audio", GROUP, r#"{"region":"r5"}"#),
 ];
 
-pub(crate) fn recording<'a>(p: &'a Project, c: &Clip) -> Result<&'a Recording, Problem> {
+pub(crate) fn recording<'a>(
+    p: &'a Project,
+    c: &Clip,
+    region: &str,
+) -> Result<&'a Recording, Problem> {
+    if c.kind == moss_model::TrackKind::Instrument {
+        return Err(Problem::new(format!(
+            "{region} is MIDI. Use change_notes or transpose, or choose an audio recording for Flex Pitch."
+        )));
+    }
     if p.track(c.track).and_then(|t| t.flex) != Some(FlexMode::Pitch) {
-        return Err(Problem::new(
-            "Use set_strip with flex set to pitch on the recording's track first.",
-        ));
+        return Err(Problem::new(format!(
+            "{region}: Use set_strip with flex set to pitch on the recording's track first."
+        )));
     }
     if matches!(
         c.chosen.map(|x| x.choice),
@@ -112,7 +121,8 @@ struct Selection {
 }
 fn choose(s: &mut Stage, region: &str, numbers: Option<&[usize]>) -> Result<Selection, Problem> {
     let clip = s.region(region)?;
-    let file = recording(s.project(), &clip)?.file;
+    let id = s.name_of(Thing::Region(clip.id));
+    let file = recording(s.project(), &clip, &id)?.file;
     let Some(pitches) = (s.pitches)(s.project(), clip.source) else {
         let error = waiting((s.hits)(file).err().unwrap_or(FileState::Ready));
         if error.is_early {
@@ -175,10 +185,12 @@ struct Correct {
     region: String,
     /// Increasing numbers from read pitches, or omit for all visible notes.
     #[schemars(with = "Option<Vec<NonZeroUsize>>")]
+    #[schemars(length(min = 1))]
     numbers: Option<Vec<usize>>,
     /// Chromatic, A minor, D major, Bb minor, etc.
     scale: String,
     /// Percent towards the nearest note of the scale. Defaults to 100.
+    #[schemars(range(min = 0, max = 100))]
     strength: Option<f64>,
 }
 impl Act for Correct {
@@ -199,17 +211,24 @@ struct Set {
     region: String,
     /// Increasing note numbers from read pitches.
     #[schemars(with = "Vec<NonZeroUsize>")]
+    #[schemars(length(min = 1))]
     numbers: Vec<usize>,
     /// Absolute target pitch, e.g. F#3. Omit when giving shift_cents.
     pitch: Option<Pitch>,
     /// Absolute shift from the recording, -2400 to 2400 cents.
+    #[schemars(range(min = -2400, max = 2400))]
     shift_cents: Option<i32>,
+    #[schemars(range(min = -1200, max = 1200))]
     drift_in: Option<i32>,
+    #[schemars(range(min = -1200, max = 1200))]
     drift_out: Option<i32>,
     /// Percent, 0 to 400. Original is 100.
+    #[schemars(range(min = 0, max = 400))]
     vibrato: Option<i32>,
     /// -60 to 12 dB in tenths.
+    #[schemars(range(min = -60, max = 12))]
     gain_db: Option<f64>,
+    #[schemars(range(min = -1200, max = 1200))]
     formant: Option<i32>,
 }
 impl Act for Set {
@@ -255,6 +274,7 @@ struct Move {
     region: String,
     /// Increasing note numbers from read pitches.
     #[schemars(with = "Vec<NonZeroUsize>")]
+    #[schemars(length(min = 1))]
     numbers: Vec<usize>,
     /// Signed length such as "-12 ticks". Omit when giving at.
     by: Option<Length>,
@@ -265,7 +285,7 @@ impl Act for Move {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let q = choose(s, &self.region, Some(&self.numbers))?;
         let c = &q.clip;
-        let r = recording(s.project(), c)?;
+        let r = recording(s.project(), c, &self.region)?;
         let (a, b) = span(s.project(), c, r, q.notes[0]);
         let start = match (self.by, self.at) {
             (Some(l), None) => match l.0.strip_prefix('-') {
@@ -346,7 +366,7 @@ impl Act for Split {
         if !(c.start..c.end()).contains(&at) {
             return Err(Problem::new("Cut inside the region."));
         }
-        let heard = c.frame_of_tick(recording(s.project(), c)?, at as f64);
+        let heard = c.frame_of_tick(recording(s.project(), c, &self.region)?, at as f64);
         let frame = s.project().flex(c.source).frame_at(heard).round() as u64;
         s.editor.split_pitch_note(c.id, q.notes[0], frame)?;
         Ok(json!({"notes":[self.number,self.number+1]}))
@@ -359,6 +379,7 @@ impl Act for Split {
 struct Join {
     region: String,
     #[schemars(with = "Vec<NonZeroUsize>")]
+    #[schemars(length(min = 2))]
     numbers: Vec<usize>,
 }
 impl Act for Join {
@@ -382,6 +403,7 @@ struct Reset {
     region: String,
     /// Increasing numbers from read pitches. Omit for all visible notes.
     #[schemars(with = "Option<Vec<NonZeroUsize>>")]
+    #[schemars(length(min = 1))]
     numbers: Option<Vec<usize>>,
 }
 impl Act for Reset {
@@ -406,6 +428,7 @@ struct Midi {
     region: String,
     /// Increasing numbers from read pitches. Omit for all visible notes.
     #[schemars(with = "Option<Vec<NonZeroUsize>>")]
+    #[schemars(length(min = 1))]
     numbers: Option<Vec<usize>>,
     /// Existing instrument track. Omit for a new Synth track.
     track: Option<crate::stage::TrackRef>,

@@ -372,8 +372,25 @@ impl Editor {
                 if let Some(next) = list.iter().find(|p| p.tick > after) {
                     editor.put_point(of, next.tick - 1, last)?;
                 }
-            } else if !is_there(after) && (new.is_empty() || has_later || differs(right, last)) {
-                editor.put_point(of, after, right)?;
+            } else {
+                // Even one tick of interpolation can let several samples through
+                // before a silent range ends. Put both sides of a fader jump at
+                // the boundary. Only the outgoing side belongs to the next range.
+                let fader = matches!(end, End::Return) && of.motion() == crate::Motion::Fader;
+                let jump = fader && new.last().is_some_and(|p| p.0 == after - 1) && last != right;
+                let boundary = list.iter().filter(|p| p.tick == after);
+                if jump || fader && boundary.clone().count() > 1 {
+                    for point in boundary {
+                        editor.put(point.id, Field::DELETED, true);
+                    }
+                    if jump {
+                        editor.put_point(of, after, last)?;
+                    }
+                    editor.put_point(of, after, right)?;
+                } else if !is_there(after) && (new.is_empty() || has_later || differs(right, last))
+                {
+                    editor.put_point(of, after, right)?;
+                }
             }
             for (tick, value) in new {
                 editor.put_point(of, tick, value)?;

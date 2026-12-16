@@ -126,6 +126,15 @@ impl Target {
 }
 impl Lane {
     fn value(&self, v: &Value) -> Result<f64, Problem> {
+        if v.as_object().is_some_and(|o| o.len() == 1)
+            && let Some(raw) = v["raw"].as_f64()
+        {
+            match self.of {
+                Automated::Knob(..) => return check(raw, 0., 1., "knob travel"),
+                Automated::Pan(_) => return check(raw, -1., 1., "pan position"),
+                _ => {}
+            }
+        }
         if let Some((e, p)) = &self.knob {
             return Ok(p.to_unit(effects::plain(e, p, v)?));
         }
@@ -183,19 +192,22 @@ fn check_repeats(s: &mut Stage, of: Automated, a: Ticks, b: Ticks) -> Result<(),
 }
 
 /// Ride a fader, pan, mute, send or effect over part of the song. Choose one shape.
-/// Return to the old curve unless keep_last is true. Mute always moves in steps.
+/// Segments are straight in control travel. Use extra points for a curve. Mute steps fade over 4 ms after the point.
+/// Return to the old curve unless keep_last is true. A volume of -96 dB is silent immediately.
 /// For region parameters, turn loops into independent copies first.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Write {
     target: Target,
     from: Position,
-    /// End of the write. Return here unless keep_last is true.
+    /// End excluded. A point at to lands 1/16 of a tick earlier. At a jump here the return replaces the second value unless keep_last is true.
     to: Position,
     /// Hold the final value until the next later point, or through the rest of the song.
     #[serde(default)]
     keep_last: bool,
     /// [song position, value] pairs in order. Two values at one position make a jump.
+    /// To copy read automation, use exact instead of value when present (raw knob travel 0 to 1 or pan -1 to 1).
+    #[schemars(length(min = 1))]
     points: Option<Vec<(Position, Value)>>,
     /// [first value, last value] in the units of the target.
     line: Option<[Value; 2]>,
@@ -326,6 +338,7 @@ impl Act for Delete {
 struct Thin {
     target: Target,
     /// Maximum difference from 0 to 100 percent of full travel.
+    #[schemars(range(min = 0, max = 100))]
     tolerance: f64,
 }
 impl Act for Thin {

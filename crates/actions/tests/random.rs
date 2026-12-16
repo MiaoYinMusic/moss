@@ -9,9 +9,7 @@ mod support;
 mod words;
 
 use moss_actions::{Desk, Outcome, Pointing, Problem, Request, all};
-use moss_model::{
-    Bars, Clock, Editor, Person, PersonId, Project, TICKS_PER_SHOWN_TICK as UNIT, Ticks, TrackKind,
-};
+use moss_model::{Bars, Clock, Editor, Person, PersonId, Project, Ticks, TrackKind};
 use moss_session::Session;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -68,15 +66,9 @@ fn tick(v: &Value, bars: &Bars) -> Ticks {
     Position(string(v).into()).read(bars).unwrap()
 }
 
-// A displayed tick is 1/960 quarter. Check the last displayed tick reached,
-// even for humanized events and the internal tick just before an automation edge.
-fn shown(t: Ticks) -> Ticks {
-    t / UNIT * UNIT
-}
-
 fn span(at: &Value, length: &Value, start: Ticks, duration: Ticks, bars: &Bars) {
     let t = tick(at, bars);
-    assert_eq!(t, shown(start), "{at}");
+    assert_eq!(t, start, "{at}");
     let n = Length(string(length).into()).read(t, bars).unwrap();
     assert_eq!(n, duration, "{at} for {length}, raw {start} + {duration}");
 }
@@ -153,10 +145,10 @@ fn region(d: &mut Desk, s: &Session, c: &moss_model::Clip, id: &Value) -> Value 
     assert_eq!(r["name"], c.name);
     assert!(c.start >= 0 && c.length > 0 && c.repeats_until >= c.end());
     span(&r["at"], &r["length"], c.start, c.length, bars);
-    assert_eq!(tick(&details["end"], bars), shown(c.end()));
+    assert_eq!(tick(&details["end"], bars), c.end());
     assert_eq!(r["loops_until"].is_string(), c.repeats_until > c.end());
     if c.repeats_until > c.end() {
-        assert_eq!(tick(&r["loops_until"], bars), shown(c.repeats_until));
+        assert_eq!(tick(&r["loops_until"], bars), c.repeats_until);
     }
     if c.kind == TrackKind::Audio {
         r["flex"] = pages(d, s, json!({"kind":"flex","region":id}))["items"].take();
@@ -207,7 +199,7 @@ fn region(d: &mut Desk, s: &Session, c: &moss_model::Clip, id: &Value) -> Value 
     {
         assert_eq!(
             tick(&controls.next().unwrap()[0], bars),
-            shown(c.to_timeline(cc.tick))
+            c.to_timeline(cc.tick)
         );
     }
     assert_eq!(controls.next(), None);
@@ -250,16 +242,16 @@ fn inspect(d: &mut Desk, s: &Session) -> Value {
     assert_eq!(list(&view["groups"]).len(), p.groups().count());
     assert_eq!(list(&view["tempo"]).len(), p.tempo_points().count());
     for (row, point) in list(&view["tempo"]).iter().zip(p.tempo_points()) {
-        assert_eq!(tick(&row["at"], bars), shown(point.tick));
+        assert_eq!(tick(&row["at"], bars), point.tick);
     }
     assert_eq!(list(&view["signatures"]).len(), bars.signatures().count());
     for (row, (t, sig)) in list(&view["signatures"]).iter().zip(bars.signatures()) {
-        assert_eq!(tick(&row[0], bars), shown(t));
+        assert_eq!(tick(&row[0], bars), t);
         assert_eq!(row[1], sig.to_string());
     }
     assert_eq!(list(&view["markers"]).len(), p.markers().len());
     for (row, m) in list(&view["markers"]).iter().zip(p.markers()) {
-        assert_eq!(tick(&row["at"], bars), shown(m.tick));
+        assert_eq!(tick(&row["at"], bars), m.tick);
         assert_eq!(row["name"], m.name);
     }
     let mut end = 0;
@@ -290,27 +282,30 @@ fn inspect_strip(d: &mut Desk, s: &Session, t: &moss_model::Track, id: &Value) -
     let mut strip = pages(d, s, json!({"kind":"strip","track":id}));
     assert_eq!(strip["id"], *id);
     assert_eq!(strip["name"], t.name);
-    assert_eq!(strip["volume_db"], (t.volume_db * 100.).round() / 100.);
+    assert_eq!(strip["volume_db"], t.volume_db);
     if t.kind != TrackKind::Folder {
-        assert_eq!(strip["pan"], (t.pan * 100. * 100.).round() / 100.)
+        assert_eq!(strip["pan"].as_f64().unwrap() / 100., t.pan)
     }
     let points = pages(d, s, json!({"kind":"automation","track":id}));
     let mut items = list(&points["items"]).iter();
     for lane in p.automated(t.id) {
         for pt in p.points(lane).iter() {
             let item = items.next().unwrap();
-            assert_eq!(tick(&item["at"], bars), shown(pt.tick));
+            assert_eq!(tick(&item["at"], bars), pt.tick);
             assert!(item["target"].is_object());
-            let value = match lane {
-                moss_model::Automated::Pan(_) => pt.value * 100.,
+            let value = item["value"].as_f64().unwrap();
+            let raw = item["exact"]["raw"].as_f64();
+            match lane {
+                moss_model::Automated::Pan(_) => assert_eq!(raw.unwrap_or(value / 100.), pt.value),
                 moss_model::Automated::Knob(slot, k) => {
-                    moss_session::built_in_parameter(p.slot(slot).unwrap(), k)
-                        .unwrap()
-                        .from_unit(pt.value)
+                    let knob = moss_session::built_in_parameter(p.slot(slot).unwrap(), k).unwrap();
+                    assert_eq!(raw.unwrap_or_else(|| knob.to_unit(value)), pt.value);
+                    if raw.is_some() {
+                        assert_eq!(value, knob.from_unit(pt.value));
+                    }
                 }
-                _ => pt.value,
-            };
-            assert_eq!(item["value"], (value * 100.).round() / 100.);
+                _ => assert_eq!(value, pt.value),
+            }
         }
     }
     assert_eq!(items.next(), None);
@@ -511,7 +506,6 @@ fn check_values(bars: &Bars, before: &Value, after: &Value, a: &Value, result: &
             same(&c["pitches"][0], &["gain_db", "shift_cents"]);
         }
         "write_automation" => {
-            // The guard point one internal tick earlier can print at the same position.
             let first = tracks(after)
                 .iter()
                 .flat_map(|t| list(&t["points"]))
@@ -527,7 +521,7 @@ fn check_values(bars: &Bars, before: &Value, after: &Value, a: &Value, result: &
                     .or_else(|| a["points"][0][1].as_f64())
                     .unwrap()
             };
-            assert_eq!(first["value"], (expected * 100.).round() / 100., "{a}");
+            assert_eq!(first["value"], expected, "{a}");
         }
         "set_effect" => {
             let slot = tracks(after)

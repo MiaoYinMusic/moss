@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::names::{Names, Thing};
 use crate::stage::{Pointing, Regions};
-use crate::words::{length, pitch, position};
+use crate::words::{amount, input_value, length, percent, pitch, position, seconds};
 use crate::{Desk, Problem};
 
 /// Items of a list that are told at once.
@@ -119,7 +119,7 @@ impl Desk {
             .map(|track| strip(session, names, track, 0, &aliases))
             .collect();
         let compact = compact_tracks(&mut tracks);
-        let signatures = signatures(bars);
+        let signatures = page(skip, signatures(bars));
         let cycle = pointing.cycle.map(|(from, to)| [place(from), place(to)]);
         let mut selected = Vec::new();
         let mut numbers = Vec::new();
@@ -193,11 +193,9 @@ impl Desk {
             "markers":project.markers().len(),
             "sections":project.song_sections().len(),
             "bpm": project.bpm().get(),
-            "time_signatures": signatures.take(MOST)
-                .collect::<Value>(),
+            "time_signatures": signatures["items"],
             "ends_at": place(project.end()),
             "tracks": tracks,
-            "more":more,
             "pointing": {
                 "regions": pointing.regions.iter().map(|id| of(Thing::Region(*id))).collect::<Value>(),
                 "tracks": pointing.tracks.iter().map(|id| of(Thing::Track(*id))).collect::<Value>(),
@@ -210,10 +208,14 @@ impl Desk {
                 "cycle": cycle,
             },
         });
+        let meters = signatures["more"].as_u64().unwrap_or_default() as usize;
+        if meters > 0 {
+            answer["more_signatures"] = json!(meters);
+        }
+        continuation(&mut answer, skip, MOST, more.max(meters));
         if project.tempo_points().nth(1).is_some() {
-            answer["bpm_at_playhead"] = json!(rounded(
-                project.tempo().bpm_at(pointing.playhead as f64).get()
-            ));
+            answer["bpm_at_playhead"] =
+                json!(project.tempo().bpm_at(pointing.playhead as f64).get());
         }
         crate::shorten_names(&mut answer);
         answer
@@ -227,10 +229,20 @@ impl Desk {
         region: &str,
         skip: usize,
     ) -> Result<Value, Problem> {
+        self.one_region(session, region, skip, false)
+    }
+
+    fn one_region(
+        &mut self,
+        session: &Session,
+        region: &str,
+        skip: usize,
+        hidden: bool,
+    ) -> Result<Value, Problem> {
         let p = session.project();
         let mut names = self.names();
         let clip = read_clip(p, &names, region)?;
-        let (about, _) = events(session, &mut names, clip, &aliases(p), skip, EVENTS, false)?;
+        let (about, _) = events(session, &mut names, clip, &aliases(p), skip, None, hidden)?;
         Ok(about)
     }
 
@@ -240,6 +252,7 @@ impl Desk {
         pointing: &Pointing,
         wanted: &Regions,
         skip: usize,
+        hidden: bool,
     ) -> Result<Value, Problem> {
         let p = s.project();
         let track = wanted
@@ -253,15 +266,24 @@ impl Desk {
         let aliases = aliases(p);
         let mut items = Vec::new();
         let mut left_out = Vec::new();
+        let mut defaults = region_defaults();
         let mut budget = 1500;
         let mut more = chosen.clips.len();
         let mut offset = skip;
         let mut next = skip;
         for clip in &chosen.clips {
-            if budget < 2 || items.len() + left_out.len() >= MOST {
+            if budget < 3 || items.len() + left_out.len() >= MOST {
                 break;
             }
-            let (row, total) = match events(s, &mut names, clip, &aliases, offset, budget, true) {
+            let (mut row, total) = match events(
+                s,
+                &mut names,
+                clip,
+                &aliases,
+                offset,
+                Some(budget),
+                hidden,
+            ) {
                 Ok(page) => page,
                 Err(e) if chosen.is_named || e.is_early => return Err(e),
                 Err(e) => {
@@ -282,11 +304,16 @@ impl Desk {
             }
             let count = |key: &str| row[key].as_array().map_or(0, Vec::len);
             let (notes, controls) = (count("events"), count("controller_events"));
-            budget -= notes + controls;
-            // Count notes and controllers side by side. Even an empty region
-            // consumes a row so that its page can always be continued.
-            let rows = notes.max(controls).max(1);
+            let linked = count("shares_notes_with");
+            budget -= notes + controls + linked;
+            // Even an empty region consumes a row so we can continue a page.
+            let rows = notes.max(controls).max(linked).max(1);
             next += rows;
+            if items.is_empty() {
+                defaults["events_are"] = row["events_are"].clone();
+            }
+            omit_defaults(&mut row["details"], &defaults["details"]);
+            omit_defaults(&mut row, &defaults);
             items.push(row);
             if offset + rows < total {
                 break;
@@ -295,7 +322,27 @@ impl Desk {
             offset = 0;
         }
         *self.names() = names;
-        Ok(json!({"items":items,"more":more,"skip":next,"left_out":left_out}))
+        Ok(json!({"items":items,"more":more,"skip":next,"left_out":left_out,"defaults":defaults}))
+    }
+}
+
+fn region_defaults() -> Value {
+    json!({
+        "controllers":0,
+        "controller_events":[],"first_note_number":1,"more":0,"more_controllers":0,
+        "details":{
+            "gain_db":0.,"fade_in_ms":0.,"fade_out_ms":0.,"fade_in_curve":0,"fade_out_curve":0,
+            "fade_type":"out","reverse":false,"reversed":false,"stretch_percent":100.,
+            "transpose":0,"fine_tune":0,"follow_tempo":false,"loop_until":"off",
+            "missing_effects":[],"trim_left":"0 ticks","trim_right":"0 ticks",
+            "hidden_left":{"notes":0,"controllers":0},"hidden_right":{"notes":0,"controllers":0}
+        }
+    })
+}
+
+fn omit_defaults(row: &mut Value, defaults: &Value) {
+    if let Some(fields) = row.as_object_mut() {
+        fields.retain(|key, value| key != "names_are_data" && defaults.get(key) != Some(value));
     }
 }
 
@@ -320,34 +367,70 @@ fn events(
     clip: &Clip,
     aliases: &Aliases,
     skip: usize,
-    limit: usize,
-    both: bool,
+    budget: Option<usize>,
+    hidden: bool,
 ) -> Result<(Value, usize), Problem> {
     let project = session.project();
     let bars = project.bars();
-    let mut about = region(session, names, clip, aliases);
+    let mut about = region(session, names, clip);
     let shown = clip.source_start..clip.source_end;
 
-    let (events, left, rows) = if clip.kind == TrackKind::Instrument {
+    let mut limit = budget.unwrap_or(EVENTS);
+    let (events, rows) = if clip.kind == TrackKind::Instrument {
         let drums = project
             .instrument(clip.sound_from)
             .is_some_and(|i| session.instrument(i.id) == Some(moss_session::Instrument::Drums));
         let at = |tick| clip.to_timeline(tick);
-        let notes = project.notes(clip.source);
-        let notes = notes.iter().filter(|note| shown.contains(&note.start));
-        let total = notes.clone().count();
-        let count = project
-            .controls(clip.source)
-            .iter()
-            .filter(|c| shown.contains(&c.tick))
-            .count();
-        // A single region pages both lists at the same offset.
-        let limit = if both && skip < total.min(count) {
-            limit / 2
-        } else {
-            limit
+        let mark = |row: &mut Value, tick| {
+            if !shown.contains(&tick)
+                && let Some(fields) = row.as_array_mut()
+            {
+                // The hidden part can reach before the song starts.
+                fields.push(
+                    json!({"hidden":if tick < shown.start {"left"} else {"right"},
+                    "source_ticks":tick as f64 / moss_model::TICKS_PER_SHOWN_TICK as f64}),
+                );
+            }
         };
-        let notes = notes.skip(skip).take(limit).map(|note| {
+        let notes = project.notes(clip.source);
+        let controls = project.controls(clip.source);
+        let note_range = notes.partition_point(|n| n.start < shown.start)
+            ..notes.partition_point(|n| n.start < shown.end);
+        let control_range = controls.partition_point(|c| c.tick < shown.start)
+            ..controls.partition_point(|c| c.tick < shown.end);
+        about["controllers"] = json!(control_range.len());
+        let before = if hidden { note_range.start } else { 0 };
+        let notes = if hidden {
+            &notes[..]
+        } else {
+            &notes[note_range]
+        };
+        let controls = if hidden {
+            &controls[..]
+        } else {
+            &controls[control_range]
+        };
+        let (total, count) = (notes.len(), controls.len());
+        // All three lists advance by the same number of rows.
+        let linked = aliases
+            .get(&clip.source)
+            .map_or(0, |ids| ids.len().saturating_sub(1));
+        if budget.is_some() {
+            let lists = [total, count, linked]
+                .into_iter()
+                .filter(|&n| n > skip)
+                .count();
+            limit /= lists.max(1);
+        }
+        shared_notes(&mut about, names, clip, aliases, skip, limit);
+        let initial = project.controllers_before(clip);
+        if !initial.is_empty() {
+            about["initial_controllers"] = initial
+                .into_iter()
+                .map(|(k, v)| (controller(k), json!(amount(v))))
+                .collect();
+        }
+        let notes = notes.iter().skip(skip).take(limit).map(|note| {
             let start = at(note.start);
             let long = length(note.length, start, bars);
             let mut row = json!([position(start, bars), long, pitch(note.key), note.velocity]);
@@ -359,33 +442,27 @@ fn events(
                         .map(|(_, n)| n.to_lowercase())
                 ));
             }
+            mark(&mut row, note.start);
             row
         });
         let notes: Value = notes.collect();
-        let controls = project.controls(clip.source);
-        let controls = controls
-            .iter()
-            .filter(|c| shown.contains(&c.tick))
-            .map(|control| {
-                json!([
-                    position(at(control.tick), bars),
-                    controller(control.kind),
-                    rounded(f64::from(control.amount))
-                ])
-            });
-        about["controllers"] = json!(count);
+        let controls = controls.iter().map(|control| {
+            let mut row = json!([
+                position(at(control.tick), bars),
+                controller(control.kind),
+                amount(control.amount)
+            ]);
+            mark(&mut row, control.tick);
+            row
+        });
         about["controller_events"] = controls.skip(skip).take(limit).collect();
         about["more_controllers"] = json!(count.saturating_sub(skip.saturating_add(limit)));
-        about["first_note_number"] = json!(skip.saturating_add(1));
+        about["first_note_number"] = json!(skip.saturating_sub(before).saturating_add(1));
         about["events_are"] = json!(["position", "length", "pitch", "velocity"]);
         if drums {
             about["events_are"] = json!(["position", "length", "pitch", "velocity", "pad"]);
         }
-        (
-            notes,
-            total.saturating_sub(skip.saturating_add(limit)),
-            total.max(count),
-        )
+        (notes, total.max(count).max(linked))
     } else {
         about["events_are"] = json!(["position", "how clear, from 0 to 1"]);
         let hits = |file| {
@@ -398,18 +475,22 @@ fn events(
             ..e
         })?;
         let rows = onsets.len();
-        let more = onsets.len().saturating_sub(skip.saturating_add(limit));
         let events = onsets
             .into_iter()
             .skip(skip)
             .take(limit)
-            .map(|hit| json!([position(hit.at.round() as i64, bars), rounded(hit.strength)]));
-        (events.collect(), more, rows)
+            .map(|hit| json!([position(hit.at.round() as i64, bars), hit.strength]));
+        (events.collect(), rows)
     };
     about["details"] = details(session, names, clip);
     about["names_are_data"] = json!(true);
     about["events"] = events;
-    about["more"] = json!(left);
+    continuation(
+        &mut about,
+        skip,
+        limit,
+        rows.saturating_sub(skip.saturating_add(limit)),
+    );
     crate::shorten_names(&mut about);
     Ok((about, rows.max(1)))
 }
@@ -434,8 +515,8 @@ fn strip(
             TrackKind::Output => "main output",
         },
         "colour":track.colour.map(|rgb|format!("#{rgb:06X}")),
-        "volume_db": rounded(track.volume_db),
-        "pan": rounded(track.pan * 100.0),
+        "volume_db": track.volume_db,
+        "pan": percent(track.pan),
     });
     if let Some(kind) = project.stack_kind(track.id) {
         about["stack_kind"] = json!(match kind {
@@ -467,7 +548,7 @@ fn strip(
             }
             db += value;
         }
-        about["effective_volume_db"] = json!(rounded(db));
+        about["effective_volume_db"] = json!(db);
     }
     if track.muted {
         about["muted"] = json!(true);
@@ -532,7 +613,7 @@ fn strip(
             json!({
                 "id": names.of(Thing::Send(send.id)),
                 "to": names.of(Thing::Track(send.to)),
-                "level_db": rounded(send.level_db),
+                "level_db": send.level_db,
                 "tap":match send.tap{Tap::PreFader=>"pre_fader",Tap::PostFader=>"post_fader",Tap::PostPan=>"post_pan"},
                 "bypassed":send.bypassed,
             })
@@ -544,21 +625,48 @@ fn strip(
     let mut clips: Vec<&Clip> = project.clips_on(track.id).collect();
     clips.sort_by_key(|clip| (clip.start, clip.id));
     let more = clips.len().saturating_sub(skip.saturating_add(MOST));
-    if more > 0 {
-        about["more"] = json!(more);
-    }
+    continuation(&mut about, skip, MOST, more.max(more_slots));
     if !clips.is_empty() {
         about["regions"] = clips
             .into_iter()
             .skip(skip)
             .take(MOST)
-            .map(|clip| region(session, names, clip, aliases))
+            .map(|clip| {
+                let mut row = region(session, names, clip);
+                shared_notes(&mut row, names, clip, aliases, 0, 4);
+                row
+            })
             .collect();
     }
     about
 }
 
-fn region(session: &Session, names: &mut Names, clip: &Clip, aliases: &Aliases) -> Value {
+fn shared_notes(
+    row: &mut Value,
+    names: &mut Names,
+    clip: &Clip,
+    aliases: &Aliases,
+    skip: usize,
+    limit: usize,
+) {
+    if let Some(ids) = aliases.get(&clip.source)
+        && ids.len() > 1
+    {
+        row["shares_notes_with"] = ids
+            .iter()
+            .filter(|&&id| id != clip.id)
+            .skip(skip)
+            .take(limit)
+            .map(|&id| json!(names.of(Thing::Region(id))))
+            .collect();
+        let more = (ids.len() - 1).saturating_sub(skip.saturating_add(limit));
+        if more > 0 {
+            row["more_aliases"] = json!(more);
+        }
+    }
+}
+
+fn region(session: &Session, names: &mut Names, clip: &Clip) -> Value {
     let project = session.project();
     let bars = project.bars();
     let mut about = json!({
@@ -577,23 +685,9 @@ fn region(session: &Session, names: &mut Names, clip: &Clip, aliases: &Aliases) 
         about["colour"] = json!(format!("#{rgb:06X}"));
     }
     if clip.gain_db != 0.0 {
-        about["gain_db"] = json!(rounded(clip.gain_db));
+        about["gain_db"] = json!(clip.gain_db);
     }
     if clip.kind == TrackKind::Instrument {
-        if let Some(ids) = aliases.get(&clip.source)
-            && ids.len() > 1
-        {
-            const SHOWN: usize = 4;
-            about["shares_notes_with"] = ids
-                .iter()
-                .filter(|&&id| id != clip.id)
-                .take(SHOWN)
-                .map(|&id| json!(names.of(Thing::Region(id))))
-                .collect();
-            if ids.len() > SHOWN + 1 {
-                about["more_aliases"] = json!(ids.len() - 1 - SHOWN);
-            }
-        }
         let notes = project.notes(clip.source);
         let first = notes.partition_point(|n| n.start < clip.source_start);
         let end = notes.partition_point(|n| n.start < clip.source_end);
@@ -625,8 +719,11 @@ fn controller(kind: ControlKind) -> String {
     }
 }
 
-fn rounded(value: f64) -> f64 {
-    (value * 100.0).round() / 100.0
+fn continuation(answer: &mut Value, skip: usize, limit: usize, more: usize) {
+    answer["more"] = json!(more);
+    if more > 0 {
+        answer["skip"] = json!(skip.saturating_add(limit));
+    }
 }
 
 fn details(session: &Session, names: &mut Names, c: &Clip) -> Value {
@@ -640,18 +737,35 @@ fn details(session: &Session, names: &mut Names, c: &Clip) -> Value {
         "track":names.of(Thing::Track(c.track)),
         "sound_from":names.of(Thing::Track(c.sound_from)),
         "end":position(c.end(),p.bars()),
-        "gain_db":rounded(c.gain_db),
-        "fade_in_ms":rounded(c.fade_in_ms),
-        "fade_out_ms":rounded(c.fade_out_ms),
+        "gain_db":c.gain_db,
+        "fade_in_ms":c.fade_in_ms,
+        "fade_out_ms":c.fade_out_ms,
         "fade_in_curve":c.fade_in_curve,"fade_out_curve":c.fade_out_curve,
         "fade_type": match c.fade_type {moss_model::FadeType::Out=>"out",moss_model::FadeType::X=>"crossfade",moss_model::FadeType::EqP=>"equal_power",moss_model::FadeType::XS=>"s_curve"},
-        "reverse":c.reverse,"reversed":c.reversed,"stretch_percent":rounded(c.stretch*100.),
+        "reverse":c.reverse,"reversed":c.reversed,"stretch_percent":percent(c.stretch),
         "transpose":c.transpose,"fine_tune":c.fine_tune,
         "follow_tempo":c.follow_tempo,
         "loop_until":loop_until,
         "sound":session.region_sound(c.id).map(|sound|format!("{sound:?}")),
         "missing_effects":session.missing_effects(c.id).iter().map(|id|names.of(Thing::Slot(*id))).collect::<Vec<_>>(),
     });
+    if let Some(r) = p.recording(c.source) {
+        details["recording"] = json!(r.file.to_string());
+    }
+    if c.kind == TrackKind::Instrument {
+        let notes = p.notes(c.source);
+        let controls = p.controls(c.source);
+        let before = |tick| {
+            (
+                notes.partition_point(|n| n.start < tick),
+                controls.partition_point(|cc| cc.tick < tick),
+            )
+        };
+        let (a, b) = before(c.source_start);
+        let (x, y) = before(c.source_end);
+        details["hidden_left"] = json!({"notes":a,"controllers":b});
+        details["hidden_right"] = json!({"notes":notes.len()-x,"controllers":controls.len()-y});
+    }
     if let Some((first, last)) = p.limits(c) {
         details["trim_left"] = json!(length(c.source_start - first, c.start, p.bars()));
         details["trim_right"] = json!(length(last - c.source_end, c.end(), p.bars()));
@@ -678,6 +792,8 @@ struct Query {
     region: Option<String>,
     regions: Option<Regions>,
     #[serde(default)]
+    hidden: bool,
+    #[serde(default)]
     skip: usize,
 }
 
@@ -686,7 +802,9 @@ fn page(skip: usize, items: impl IntoIterator<Item = Value>) -> Value {
     let items: Vec<_> = iter.by_ref().take(MOST).collect();
     let (min, max) = iter.size_hint();
     let more = if max == Some(min) { min } else { iter.count() };
-    json!({"items":items,"more":more})
+    let mut result = json!({"items":items});
+    continuation(&mut result, skip, MOST, more);
+    result
 }
 
 impl Desk {
@@ -699,6 +817,11 @@ impl Desk {
         what: Value,
     ) -> Result<Value, Problem> {
         let q: Query = crate::actions::parse(what, r#"{"kind":"region","region":"r1","skip":0}"#)?;
+        if q.hidden && q.kind != "region" {
+            return Err(Problem::new(
+                "Use hidden with kind region to see trimmed MIDI events.",
+            ));
+        }
         if q.regions.is_some() && (q.kind != "region" || q.region.is_some()) {
             return Err(Problem::new(
                 "For kind region, give either region or regions, for example regions: all.",
@@ -726,8 +849,10 @@ impl Desk {
             "project" => self.overview(s, pointing, skip),
             "pointing" => self.look(s, pointing)["pointing"].take(),
             "region" => match &q.regions {
-                Some(wanted) => self.read_regions(s, pointing, wanted, skip)?,
-                None => self.read_region(s, q.region.as_deref().unwrap_or_default(), skip)?,
+                Some(wanted) => self.read_regions(s, pointing, wanted, skip, q.hidden)?,
+                None => {
+                    self.one_region(s, q.region.as_deref().unwrap_or_default(), skip, q.hidden)?
+                }
             },
             "details" => {
                 let clip = region(&self.names())?;
@@ -735,9 +860,8 @@ impl Desk {
             }
             "tempo" => page(
                 skip,
-                p.tempo_points().map(
-                    |t| json!({"at": at(t.tick), "bpm": rounded(t.bpm.get()), "bend": t.bend}),
-                ),
+                p.tempo_points()
+                    .map(|t| json!({"at": at(t.tick), "bpm": t.bpm.get(), "bend": t.bend})),
             ),
             "signatures" => page(skip, signatures(p.bars())),
             "markers" => page(
@@ -821,7 +945,7 @@ impl Desk {
             ),
             "pitches" => {
                 let c = region(&self.names())?;
-                let r = tuning::recording(p, c)?;
+                let r = tuning::recording(p, c, &self.names().of(Thing::Region(c.id)))?;
                 let pitches = s
                     .pitches_for(c.source)
                     .ok_or_else(|| tuning::waiting(s.file_state(r.file)))?;
@@ -850,14 +974,14 @@ impl Desk {
                         if s.instrument(id) != Some(moss_session::Instrument::Sampler) {
                             return Err(Problem::new("Choose a Sampler slot."));
                         }
-                        let seconds = |f: u64| f as f64 / moss_model::SAMPLE_RATE;
                         page(skip,p.zones(id).map(|(id,z)|json!({
                             "id":self.names().of(Thing::Zone(id)),
+                            "recording":z.file.to_string(),
                             "file":s.editor().zone_name(id).map(str::to_owned).unwrap_or_else(||z.file.to_string()),
                             "root":pitch(z.root),"keys":[pitch(z.keys.0),pitch(z.keys.1)],"velocities":z.velocities,
-                            "start_seconds":seconds(z.start),"end_seconds":seconds(z.end),
-                            "loop_seconds":z.sustain.map(|(a,b)|[seconds(a),seconds(b)]),"crossfade_seconds":seconds(z.crossfade),
-                            "gain_db":z.gain_db,"pan":z.pan*100.,"cents":z.cents,"choke":z.choke,"reverse":z.reverse
+                            "start_seconds":seconds(z.start,z.end),"end_seconds":seconds(z.end,z.end),
+                            "loop_seconds":z.sustain.map(|(a,b)|[seconds(a,z.end),seconds(b,z.end)]),"crossfade_seconds":seconds(z.crossfade,z.end),
+                            "gain_db":z.gain_db,"pan":percent(z.pan),"cents":z.cents,"choke":z.choke,"reverse":z.reverse
                         })))
                     }
                     _ => knobs(s, id, skip)?,
@@ -909,8 +1033,8 @@ fn mixer(s: &Session, names: &mut Names, t: &Track, skip: usize) -> Value {
         value["input"] = json!({"first":input.first+1,"stereo":input.stereo});
     }
     value["heard"] = json!({
-        "volume_db": s.value_of(Automated::Volume(t.id)).map(rounded),
-        "pan": s.value_of(Automated::Pan(t.id)).map(|p|rounded(p*100.)),
+        "volume_db": s.value_of(Automated::Volume(t.id)),
+        "pan": s.value_of(Automated::Pan(t.id)).map(percent),
         "mute": s.value_of(Automated::Mute(t.id)).map(|v|v>=0.5)
     });
     value["flex"] = json!(
@@ -972,8 +1096,8 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
                 let v = s.knob(id, k.id).unwrap_or(k.default);
                 let mut item = info(k);
                 item["name"] = json!(title(k));
-                item["value"] = json!(rounded(v));
-                item["fixed"] = json!(rounded(slot.knobs.get(&k.id).copied().unwrap_or(k.default)));
+                item["value"] = json!(v);
+                item["fixed"] = json!(slot.knobs.get(&k.id).copied().unwrap_or(k.default));
                 item["text"] = json!(k.text(v));
                 item
             }),
@@ -996,21 +1120,18 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
         .plugin_parameters(id)
         .ok_or_else(|| Problem::new("read the catalog when this plug-in is running here"))?;
     // Ask the live instance only for visible values.
-    let items = list
-        .iter()
-        .skip(skip)
-        .take(MOST)
-        .map(|k| {
+    Ok(page(
+        skip,
+        list.iter().map(|k| {
             let value = s.value_of(Automated::Parameter(id, k.id));
             json!({
-               "id":k.id, "name":param_name(k), "value":value.map(rounded),
+               "id":k.id, "name":param_name(k), "value":value,
                "unit":"normalized", "range":[0,1], "display_unit": k.units,
                "text":value.and_then(|v|s.parameter_text(id,k.id,v)),
                "read_only":k.is_read_only, "automatable":k.can_automate
             })
-        })
-        .collect::<Value>();
-    Ok(json!({"items":items,"more":list.len().saturating_sub(skip.saturating_add(MOST))}))
+        }),
+    ))
 }
 
 fn target(s: &Session, names: &mut Names, track: &str, of: Automated) -> Value {
@@ -1032,6 +1153,29 @@ fn target(s: &Session, names: &mut Names, track: &str, of: Automated) -> Value {
     }
 }
 
+fn knob_value(p: &moss_effects::Parameter, unit: f64) -> f64 {
+    let plain = p.from_unit(unit);
+    let value = input_value(plain, |v| p.clamp(v) == v && p.to_unit(v) == unit);
+    if p.to_unit(value) == unit {
+        return value;
+    }
+    // Logarithms and exponentials can round in opposite directions.
+    // Search the monotone control for a plain value that encodes exactly.
+    let (mut low, mut high) = (p.from_unit(0.), p.from_unit(1.));
+    while low < high {
+        let mid = low.midpoint(high);
+        if mid == low || mid == high {
+            break;
+        }
+        match p.to_unit(mid).total_cmp(&unit) {
+            std::cmp::Ordering::Less => low = mid,
+            std::cmp::Ordering::Greater => high = mid,
+            std::cmp::Ordering::Equal => return p.clamp(mid),
+        }
+    }
+    plain
+}
+
 fn automation(s: &Session, names: &mut Names, t: &Track, skip: usize) -> Value {
     let mut items = vec![];
     let mut total = 0;
@@ -1045,22 +1189,54 @@ fn automation(s: &Session, names: &mut Names, t: &Track, skip: usize) -> Value {
             .skip(skip.saturating_sub(total))
             .take(MOST - items.len())
         {
-            let value = match of {
-                Automated::Pan(_) => point.value * 100.,
-                Automated::Knob(id, k) => p
-                    .slot(id)
-                    .and_then(|slot| moss_session::built_in_parameter(slot, k))
-                    .map_or(point.value, |p| p.from_unit(point.value)),
-                _ => point.value,
+            let stored = point.value;
+            let (value, exact) = match of {
+                Automated::Pan(_) => {
+                    let v = percent(stored);
+                    (v, v / 100. == stored)
+                }
+                Automated::Knob(id, k) => {
+                    if let Some(slot) = p.slot(id)
+                        && let Some(knob) = moss_session::built_in_parameter(slot, k)
+                    {
+                        let v = knob_value(knob, stored);
+                        // MIDI effect edits require whole numbers, but an
+                        // interpolated guard can lie between them.
+                        if slot.device.midi_effect().is_some() && v.fract() != 0. {
+                            (knob.from_unit(stored), false)
+                        } else {
+                            (v, knob.to_unit(v) == stored)
+                        }
+                    } else {
+                        (stored, false)
+                    }
+                }
+                Automated::Parameter(..) if t.kind == TrackKind::Instrument => {
+                    (amount(stored as f32), true)
+                }
+                _ => (stored, true),
             };
-            items.push(json!({
+            let mut item = json!({
                "target":target, "at":position(point.tick,p.bars()),
-               "value":rounded(value), "text":s.text_of(of,point.value)
-            }));
+               "value":value, "text":s.text_of(of,stored)
+            });
+            // A guard between choices can be at a position that no
+            // plain knob setting can express.
+            if !exact {
+                item["exact"] = json!({"raw":stored});
+            }
+            items.push(item);
         }
         total += points.len();
     }
-    json!({"items":items,"more":total.saturating_sub(skip.saturating_add(MOST))})
+    let mut result = json!({"items":items});
+    continuation(
+        &mut result,
+        skip,
+        MOST,
+        total.saturating_sub(skip.saturating_add(MOST)),
+    );
+    result
 }
 
 fn takes(s: &Session, c: &Clip, skip: usize) -> Result<Value, Problem> {

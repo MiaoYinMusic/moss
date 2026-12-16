@@ -676,3 +676,442 @@ fn audio_insert_automation_is_independent_of_recording_loops() {
     let c = s.project().curve(Automated::Parameter(slot, 7)).unwrap();
     assert_eq!(c.at((16 * BEAT) as f64), 1.);
 }
+
+#[test]
+fn region_parameter_jump_at_the_excluded_end() {
+    let (mut d, mut s) = keys();
+    run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_region","track":"Keys","at":"1","length":"1 bar"},
+            {"do":"write_automation","target":{"slot":"s1","parameter":7},"from":"1","to":"2",
+             "points":[["1",0],["2",0],["2",1]],"keep_last":true}
+        ]),
+    )
+    .unwrap();
+    let p = s.project();
+    let track = p.clips().next().unwrap().track;
+    let curve = p
+        .curve(Automated::Parameter(p.instrument(track).unwrap().id, 7))
+        .unwrap();
+    assert_eq!(curve.at((4 * BEAT - 2) as f64), 0.);
+    assert_eq!(curve.at((4 * BEAT - 1) as f64), 1.);
+}
+
+#[test]
+fn thin_keeps_a_small_bend_but_removes_collinear_pan() {
+    let (mut d, mut s) = setup();
+    let target = json!({"track":"Stereo Out","control":"pan"});
+    for (mid, removed) in [(10., 1), (10.000000001, 0)] {
+        let r = run(
+            &mut d,
+            &mut s,
+            json!([
+                {"do":"write_automation","target":target,"from":"1","to":"2","keep_last":true,
+                 "points":[["1",0],["1.2",mid],["1.3",20]]},
+                {"do":"thin_automation","target":target,"tolerance":0}
+            ]),
+        )
+        .unwrap();
+        assert_eq!(r["done"][1]["removed"], removed);
+    }
+}
+
+#[test]
+fn a_controller_reports_only_an_inserted_return() {
+    let (mut d, mut s) = setup();
+    let r = run(&mut d,&mut s,json!([
+        {"do":"add_track","kind":"instrument","name":"Keys"},
+        {"do":"add_region","track":"Keys","at":"1","length":"1 bar"},
+        {"do":"write_controller","region":"r1","controller":"pedal","from":"1","to":"1.3","points":[["1",1]]},
+        {"do":"write_controller","region":"r1","controller":"pedal","from":"1","to":"1.3","points":[["1",0.9]]},
+        {"do":"write_controller","region":"r1","controller":74,"from":"1","to":"2","points":[["1",0.499]]},
+        {"do":"write_controller","region":"r1","controller":74,"from":"1.2","to":"1.3","points":[["1.2",1]]}
+    ])).unwrap();
+    assert_eq!(r["done"][2]["restored"], 0.);
+    assert!(r["done"][3].get("restored").is_none());
+    assert!(r["done"][4].get("restored").is_none());
+    assert_eq!(r["done"][5]["restored"], 0.499);
+}
+
+#[test]
+fn midi_pitch_errors_have_a_usable_next_step() {
+    let (mut d, mut s) = setup();
+    run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"instrument","name":"Keys"},
+            {"do":"add_region","track":"Keys","at":"1","length":"1 bar"}
+        ]),
+    )
+    .unwrap();
+    for reason in [
+        refused(&mut d, &mut s, json!([{"do":"reset_pitch","region":"r1"}])),
+        d.read(
+            &s,
+            &Pointing::default(),
+            json!({"kind":"pitches","region":"r1"}),
+        )
+        .unwrap_err()
+        .text,
+    ] {
+        assert!(
+            reason.contains("r1") && reason.contains("MIDI") && reason.contains("change_notes"),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn sampler_can_reuse_the_recording_even_without_the_region() {
+    let (mut d, mut s) = sampler();
+    let z = read(&mut d, &s, json!({"kind":"zones","slot":"s1"}));
+    let file = z["items"][0]["recording"].as_str().unwrap();
+    let p = s.project();
+    assert_eq!(
+        file,
+        p.recording(p.clips().next().unwrap().source)
+            .unwrap()
+            .file
+            .to_string()
+    );
+    run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"delete_regions","regions":"r1"},
+            {"do":"add_zone","slot":"s1","recording":file}
+        ]),
+    )
+    .unwrap();
+    let z = read(&mut d, &s, json!({"kind":"zones","slot":"s1"}));
+    assert_eq!(z["items"][2]["recording"], file);
+    assert_eq!(z["items"][2]["end_seconds"], 6.);
+    let msg = refused(
+        &mut d,
+        &mut s,
+        json!([{"do":"add_zone","slot":"s1","recording":"unknown"}]),
+    );
+    assert!(msg.contains("s1") && msg.contains("zones"), "{msg}");
+}
+
+#[test]
+fn mixer_schema_limits() {
+    for (action, field, min, max) in [
+        ("set_track_inputs", "first", 1., Some(65535.)),
+        ("add_effect", "position", 1., None),
+        ("move_effect", "position", 1., None),
+        ("add_output_bus", "pair", 2., None),
+        ("set_strip", "volume_db", -96., Some(6.)),
+        ("set_strip", "pan", -100., Some(100.)),
+        ("add_send", "level_db", -96., Some(6.)),
+        ("set_send", "level_db", -96., Some(6.)),
+        ("set_parameter", "value", 0., Some(1.)),
+        ("thin_automation", "tolerance", 0., Some(100.)),
+        ("set_tempo", "bpm", 20., Some(400.)),
+        ("set_tempo", "bend", -1., Some(1.)),
+        ("set_zone", "cents", -1200., Some(1200.)),
+        ("correct_pitch", "strength", 0., Some(100.)),
+        ("set_pitch", "gain_db", -60., Some(12.)),
+    ] {
+        let prop = &find(action)[0].schema()["properties"][field];
+        assert_eq!(prop["minimum"].as_f64(), Some(min), "{action} {prop}");
+        if let Some(max) = max {
+            assert_eq!(prop["maximum"].as_f64(), Some(max), "{action} {prop}");
+        }
+    }
+}
+
+#[test]
+fn mixer_descriptions_explain_the_scope_and_shape() {
+    let strip = &find("set_strip")[0].schema()["properties"]["automation"]["description"];
+    assert!(strip.as_str().unwrap().contains("strip"));
+    let write = find("write_automation")[0].about();
+    assert!(write.contains("straight") && write.contains("points") && write.contains("curve"));
+    for effect in ["add_effect", "set_effect"] {
+        let text = find(effect)[0].about();
+        assert!(text.contains("preset") && text.contains("knobs"), "{text}");
+    }
+}
+
+#[test]
+fn a_mute_has_only_a_short_fade_and_silent_volume_has_none() {
+    let (mut d, mut s) = setup();
+    run(&mut d,&mut s,json!([
+        {"do":"set_tempo","at":"1","bpm":120},
+        {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Tone"},
+        {"do":"add_region","track":"Tone","at":"1","length":"3 bars","notes":[["1.4","2 beats","C3",110],["2.4","2 beats","C3",110]]},
+        {"do":"write_automation","target":{"track":"Stereo Out","control":"mute"},"from":"2","to":"2.2","hold":"on"},
+        {"do":"write_automation","target":{"track":"Stereo Out","control":"volume"},"from":"3","to":"3.2","hold":-96}
+    ])).unwrap();
+    for (from, to, silent) in [
+        ("2", "2.1.1.8", false),
+        ("2.1.1.8", "2.1.1.9", false),
+        ("2.1.1.9", "2.2", true),
+        ("3", "3.1.4.240", true),
+        ("3.1.4.240", "3.2", true),
+    ] {
+        let job = run(
+            &mut d,
+            &mut s,
+            json!([{"do":"measure","from":from,"to":to}]),
+        )
+        .unwrap()["job"]
+            .as_u64()
+            .unwrap();
+        let mut result = Value::Null;
+        for _ in 0..2000 {
+            s.tick();
+            result = d.job(&mut s, job).unwrap();
+            if result["finished"] == true {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(result["result"].get("peak_dbfs").is_some(), "{result}");
+        assert_eq!(
+            result["result"]["peak_dbfs"].is_null(),
+            silent,
+            "{from} to {to} {result}"
+        );
+    }
+    assert!(find("write_automation")[0].about().contains("4 ms"));
+}
+
+#[test]
+fn follow_more_for_a_controller_only_region_and_lists() {
+    let (mut d, mut s) = setup();
+    let points: Vec<_> = (1..=1501)
+        .map(|n| json!([format!("1.1.1.{n}"), n % 2]))
+        .collect();
+    let changes: Vec<_> = (1..=101)
+        .map(|n| json!({"at":n.to_string(),"bpm":n+70}))
+        .collect();
+    run(&mut d,&mut s,json!([
+        {"do":"add_track","kind":"instrument","name":"Keys"},
+        {"do":"add_region","track":"Keys","at":"1","length":"1 bar"},
+        {"do":"write_controller","region":"r1","controller":"modulation","from":"1","to":"2","points":points},
+        {"do":"write_tempo","changes":changes}
+    ])).unwrap();
+    for (mut q, key, count) in [
+        (
+            json!({"kind":"region","region":"r1"}),
+            "controller_events",
+            1501,
+        ),
+        (json!({"kind":"tempo"}), "items", 101),
+    ] {
+        let mut rows = vec![];
+        loop {
+            let answer = read(&mut d, &s, q.clone());
+            rows.extend_from_slice(answer[key].as_array().unwrap());
+            if answer["more"] == 0 {
+                break;
+            }
+            assert_eq!(answer["skip"], rows.len());
+            q["skip"] = answer["skip"].clone();
+        }
+        assert_eq!(rows.len(), count);
+        assert!(rows.windows(2).all(|pair| pair[0] != pair[1]));
+    }
+}
+
+#[test]
+fn compact_region_rows_can_be_expanded_back_to_single_reads() {
+    let (mut d, mut s) = setup();
+    run(&mut d,&mut s,json!([
+        {"do":"add_track","kind":"instrument","name":"Keys"},
+        {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1","1 beat",60,80]]},
+        {"do":"add_region","track":"Keys","at":"2","length":"1 bar"},
+        {"do":"trim_region","region":"r2","from":"2.2"}
+    ])).unwrap();
+    let answer = read(&mut d, &s, json!({"kind":"region","regions":"all"}));
+    let defaults = &answer["defaults"];
+    assert_eq!(defaults["details"]["gain_db"], 0.);
+    assert_eq!(defaults["controller_events"], json!([]));
+    for row in answer["items"].as_array().unwrap() {
+        assert!(row.get("names_are_data").is_none());
+        assert!(row.get("events_are").is_none());
+        assert!(row["details"].get("gain_db").is_none());
+        let single = read(&mut d, &s, json!({"kind":"region","region":row["id"]}));
+        let mut expanded = defaults.clone();
+        expanded
+            .as_object_mut()
+            .unwrap()
+            .extend(row.as_object().unwrap().clone());
+        let mut details = defaults["details"].clone();
+        details
+            .as_object_mut()
+            .unwrap()
+            .extend(row["details"].as_object().unwrap().clone());
+        expanded["details"] = details;
+        expanded["names_are_data"] = json!(true);
+        assert_eq!(expanded, single);
+    }
+}
+
+#[test]
+fn a_song_of_short_regions_pages_without_repeating_defaults() {
+    let (mut d, mut s) = setup();
+    run(&mut d,&mut s,json!([
+        {"do":"add_track","kind":"instrument","name":"Keys"},
+        {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1","1 beat",60,80]]},
+        {"do":"copy_regions","regions":"r1","times":259}
+    ])).unwrap();
+    let mut request = json!({"kind":"region","regions":"all"});
+    let mut bytes = 0;
+    let mut seen = std::collections::BTreeSet::new();
+    loop {
+        let page = read(&mut d, &s, request.clone());
+        bytes += page.to_string().len();
+        for row in page["items"].as_array().unwrap() {
+            assert!(seen.insert(row["id"].as_str().unwrap().to_owned()));
+            assert_eq!(row["events"][0][0], row["at"]);
+        }
+        assert_eq!(page["more"], 260 - seen.len());
+        if page["more"] == 0 {
+            break;
+        }
+        request["skip"] = page["skip"].clone();
+    }
+    assert_eq!(seen.len(), 260);
+    assert!(bytes < 140_000, "{bytes} bytes");
+}
+
+#[test]
+fn hidden_events_and_inherited_controllers_are_separate_from_note_numbers() {
+    let (mut d, mut s) = setup();
+    run(&mut d,&mut s,json!([
+        {"do":"add_track","kind":"instrument","name":"Keys"},
+        {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1","1 beat",60,80],["1.2","1 beat",64,80],["1.4","1 beat",67,80]]},
+        {"do":"write_controller","region":"r1","controller":"pitch bend","from":"1","to":"2","points":[["1",0.004],["1.4",0]]},
+        {"do":"write_controller","region":"r1","controller":"pedal","from":"1","to":"2","points":[["1",1]]},
+        {"do":"trim_region","region":"r1","from":"1.2","to":"1.4"}
+    ])).unwrap();
+    let details = read(&mut d, &s, json!({"kind":"details","region":"r1"}));
+    assert_eq!(details["hidden_left"], json!({"notes":1,"controllers":2}));
+    assert_eq!(details["hidden_right"], json!({"notes":1,"controllers":1}));
+    let r = read(&mut d, &s, json!({"kind":"region","region":"r1"}));
+    assert_eq!(r["events"].as_array().unwrap().len(), 1);
+    assert_eq!(r["controllers"], 0);
+    assert_eq!(r["initial_controllers"]["pitch bend, -1 to 1"], 0.004);
+    assert_eq!(r["initial_controllers"]["sustain pedal"], 1.);
+    let all = read(
+        &mut d,
+        &s,
+        json!({"kind":"region","region":"r1","hidden":true}),
+    );
+    assert_eq!(all["notes"], 1);
+    assert_eq!(all["events"][0][4]["hidden"], "left");
+    assert_eq!(all["events"][1], r["events"][0]);
+    assert_eq!(all["events"][2][4]["hidden"], "right");
+    assert_eq!(all["controller_events"][2][3]["hidden"], "right");
+}
+
+#[test]
+fn overview_pages_signatures_and_strip_pages_regions() {
+    let (mut d, mut s) = setup();
+    let mut actions = vec![
+        json!({"do":"add_track","kind":"instrument","name":"Keys"}),
+        json!({"do":"add_region","track":"Keys","at":"1","length":"1 bar"}),
+        json!({"do":"copy_regions","regions":"r1","times":101,"alias":true}),
+    ];
+    actions.extend((2..=102).map(|n|json!({"do":"set_signature","at":n.to_string(),"signature":if n%2==0 {"3/4"} else {"4/4"}})));
+    run(&mut d, &mut s, Value::Array(actions)).unwrap();
+    let first = d.look(&s, &Pointing::default());
+    assert_eq!(first["more"], 2);
+    let next = read(&mut d, &s, json!({"kind":"project","skip":first["skip"]}));
+    assert_eq!(next["time_signatures"].as_array().unwrap().len(), 2);
+    assert_eq!(next["more"], 0);
+    let track = &first["tracks"][0];
+    assert_eq!(track["more"], 2);
+    let rest = read(
+        &mut d,
+        &s,
+        json!({"kind":"strip","track":track["id"],"skip":track["skip"]}),
+    );
+    assert_eq!(rest["regions"].as_array().unwrap().len(), 2);
+    assert_eq!(rest["more"], 0);
+    let single = read(&mut d, &s, json!({"kind":"region","region":"r1"}));
+    assert_eq!(single["shares_notes_with"].as_array().unwrap().len(), 101);
+}
+
+#[test]
+fn schema_limits_on_list_entries() {
+    let zone = &find("set_zone")[0].schema()["properties"];
+    let v = &zone["velocities"]["items"];
+    assert_eq!(v["minimum"].as_f64(), Some(1.), "{zone}");
+    assert_eq!(v["maximum"].as_f64(), Some(127.));
+    assert_eq!(zone["loop_seconds"]["items"]["minimum"].as_f64(), Some(0.));
+    for (action, name, min) in [
+        ("set_strip", "tracks", 1),
+        ("set_effect", "slots", 1),
+        ("join_pitch_notes", "numbers", 2),
+    ] {
+        let property = &find(action)[0].schema()["properties"][name];
+        assert_eq!(property["minItems"], min, "{action} {property}");
+    }
+}
+
+#[test]
+fn zone_times_and_pan_are_short_and_write_the_same_frames() {
+    let (mut d, mut s) = melody();
+    run(&mut d,&mut s,json!([
+        {"do":"add_track","kind":"instrument","name":"Samples","instrument":"Sampler"},
+        {"do":"add_zone","slot":"s1","region":"r1"},
+        {"do":"set_zone","zone":"z1","pan":7.777,"gain_db":-8.23456789,"cents":12.3456,"start_seconds":0.00015,
+          "loop_seconds":[0.20002,0.50002],"crossfade_seconds":0.00002}
+    ])).unwrap();
+    let v = read(&mut d, &s, json!({"kind":"zones","slot":"s1"}));
+    let z = &v["items"][0];
+    assert_eq!(z["pan"], 7.777);
+    assert_eq!(z["start_seconds"], 0.00015);
+    assert_eq!(z["crossfade_seconds"], 0.00002);
+    run(&mut d,&mut s,json!([
+        {"do":"add_zone","slot":"s1","recording":z["recording"]},
+        {"do":"set_zone","zone":"z2","pan":z["pan"],"gain_db":z["gain_db"],"cents":z["cents"],"start_seconds":z["start_seconds"],
+          "end_seconds":z["end_seconds"],"loop_seconds":z["loop_seconds"],"crossfade_seconds":z["crossfade_seconds"]}
+    ])).unwrap();
+    let p = s.project();
+    let slot = p
+        .strips_in_order()
+        .into_iter()
+        .find_map(|t| p.instrument(t.id))
+        .unwrap()
+        .id;
+    let zones: Vec<_> = p.zones(slot).map(|(_, z)| z).collect();
+    assert_eq!(zones[0], zones[1]);
+}
+
+#[test]
+fn writing_over_a_silent_range_replaces_its_incoming_return() {
+    let (mut d, mut s) = setup();
+    let target = json!({"track":"Stereo Out","control":"volume"});
+    let of = Automated::Volume(TrackId::OUTPUT);
+    for value in [-96., -18., -96.] {
+        run(
+            &mut d,
+            &mut s,
+            json!([
+                {"do":"write_automation","target":target,"from":"2","to":"3","hold":value}
+            ]),
+        )
+        .unwrap();
+        let curve = s.project().curve(of).unwrap();
+        let end = (8 * BEAT) as f64;
+        assert_eq!(curve.at(end - 0.25), value);
+        assert_eq!(curve.at(end), 0.);
+    }
+    run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"delete_automation","target":target,"from":"2","to":"3"}
+        ]),
+    )
+    .unwrap();
+    let curve = s.project().curve(of).unwrap();
+    assert_eq!(curve.at((6 * BEAT) as f64), 0.);
+}
