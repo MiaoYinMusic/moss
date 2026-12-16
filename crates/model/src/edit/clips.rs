@@ -398,7 +398,7 @@ impl Editor {
                 clip.is_some_and(|c| (c.track, c.start) != (target.track, target.start))
             });
             let spots = editor.spots(&targets, true)?;
-            let mut taken = Vec::new();
+            let (mut taken, mut given) = (Vec::new(), Vec::new());
             for (target, spot) in targets.iter().zip(spots) {
                 let clip = editor.find_clip(target.clip)?;
                 let sound = match target.track == clip.track {
@@ -407,34 +407,37 @@ impl Editor {
                 };
                 if sound != clip.sound_from
                     && clip.kind == TrackKind::Instrument
-                    && editor
-                        .project
-                        .instrument(sound)
-                        .is_some_and(|slot| !editor.is_foreign(slot))
+                    && let Some(slot) = editor.project.instrument(sound)
                 {
-                    taken.push(clip.id);
+                    match editor.is_foreign(slot) {
+                        true => given.push(clip.id),
+                        false => taken.push(clip.id),
+                    }
                 }
                 editor.place(&clip, clip.id, target, sound, spot)?;
             }
-            editor.take_notes(&taken)
+            editor.part_notes(&taken, true)?;
+            editor.part_notes(&given, false)
         })
     }
 
-    /// Even an alias from an empty track can share notes with somebody else's
-    /// instrument. Check all the placements after the move, once for the whole block.
-    fn take_notes(&mut self, clips: &[ClipId]) -> Result<(), EditError> {
+    /// Whoever plays notes decides about them. So a region that another instrument
+    /// plays now gets notes of its own if somebody else plays the same ones elsewhere,
+    /// or, without `from_others`, if I do. Even an alias from an empty track can share
+    /// them. Check all the placements after the move, once for the whole block.
+    fn part_notes(&mut self, clips: &[ClipId], from_others: bool) -> Result<(), EditError> {
         if clips.is_empty() {
             return Ok(());
         }
         self.settle();
-        let locked: BTreeSet<_> = self
+        let played: BTreeSet<_> = self
             .project
             .clips()
-            .filter(|c| self.plays_for_others(c.sound_from))
+            .filter(|c| self.plays_for_others(c.sound_from) == from_others)
             .map(|c| c.source)
             .collect();
         let shared: Vec<_> = { self.find_clips(clips)?.into_iter() }
-            .filter(|clip| locked.contains(&clip.source))
+            .filter(|clip| played.contains(&clip.source))
             .collect();
         self.detach(&shared)
     }

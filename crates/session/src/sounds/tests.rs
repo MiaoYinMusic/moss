@@ -974,7 +974,7 @@ fn opening_never_moves_recordings_through_linked_folders() {
 }
 
 #[test]
-fn after_a_knob_change_the_old_file_cannot_be_measured_exported_or_replace_the_notes() {
+fn the_file_from_before_a_knob_change_is_not_printed_while_the_new_one_is_on_its_way() {
     let mut stage = Stage::new();
     let other = ben(&mut stage);
     let (track, slot, source) = stage.add_song("Keys", 1);
@@ -1020,14 +1020,47 @@ fn after_a_knob_change_the_old_file_cannot_be_measured_exported_or_replace_the_n
     assert!(!folder.join("Keys.wav").exists());
     assert!(!stage.rig.project().clip(clip).unwrap().muted);
     let result = stage.rig.take_finished_job(meter).unwrap().unwrap();
+    let remarks = result.track_remarks.iter();
+    let remarks: Vec<_> = remarks.map(|(_, text)| text.as_str()).collect();
     assert!(
-        result
-            .track_remarks
-            .iter()
-            .any(|(_, text)| text.contains("on its way"))
+        remarks.concat().contains("before the last changes"),
+        "{remarks:?}"
     );
-    let measured = moss_media::Sound::load(folder.join("1.wav"), SAMPLE_RATE, |_| true).unwrap();
-    assert_eq!(peak(&measured.samples), 0.);
+
+    // Who insists gets what is heard. The notes stay, and do not play twice.
+    let options = InPlaceOptions {
+        source: SourceAction::Delete,
+        destination: Destination::Replace,
+        ..Default::default()
+    };
+    let place = stage
+        .rig
+        .bounce_in_place(BounceSource::Tracks(vec![track]), options)
+        .unwrap();
+    stage.rig.set_late(place, Late::GoOn);
+    stage.until("the bounce", |s| s.bounce_jobs().next().is_none());
+    let result = stage.rig.take_finished_job(place).unwrap().unwrap();
+    assert!(result.remarks.concat().contains("Not with the last edits"));
+    assert!(stage.rig.project().clip(clip).unwrap().muted);
+
+    // An agent is told how to insist, also while nobody is there to send it.
+    let away = (
+        stage.rig.edit(|e| e.mute_clips(&[clip], false)),
+        stage.online.clear(),
+    );
+    away.0.unwrap();
+    stage.tick(&[]);
+    let place = stage
+        .rig
+        .bounce_in_place(BounceSource::Regions(vec![clip]), Default::default())
+        .unwrap();
+    stage.rig.set_late(place, Late::Refuse("Do it anyway."));
+    stage.until("the bounce", |s| s.bounce_jobs().next().is_none());
+    let why = stage.rig.take_finished_job(place).unwrap().unwrap_err();
+    assert!(
+        why.ends_with("Ben, who is not connected. Do it anyway."),
+        "{why}"
+    );
 }
 
 #[test]

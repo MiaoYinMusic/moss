@@ -6,8 +6,8 @@ use std::ops::Range;
 
 use moss_engine::{Fade, Plan, PlanAutomation, PlanClip, PlanParameter, PlanTrack};
 use moss_model::{
-    AudioSpan, Automated, Bars, ClipId, Curve, Fit, Passage, PassageSound, PrintJob, Printed,
-    Project, SAMPLE_RATE, Segment, SlotId, Ticks, TrackId, TrackKind,
+    AudioSpan, Automated, Bars, ClipId, Curve, FileHash, Fit, Passage, PassageSound, PrintJob,
+    Printed, Project, SAMPLE_RATE, Segment, SlotId, Ticks, TrackId, TrackKind,
 };
 
 use super::{
@@ -21,6 +21,8 @@ pub(crate) struct Behind {
     pub state: RegionSound,
     /// Effects that are not heard.
     pub missing: Vec<SlotId>,
+    /// Those whose sound is not in it as it is now.
+    pub late: Vec<SlotId>,
     /// Whether it plays a file that has the sound of effects.
     pub is_printed: bool,
 }
@@ -38,6 +40,8 @@ struct Choice {
     /// The slots whose sound is in the files, and the files. `None`: what goes into the
     /// first effect.
     print: Option<(Vec<SlotId>, Vec<Printed>)>,
+    /// Whether `print` is made from what goes in now, with the settings of now.
+    is_exact: bool,
     /// Of `print`, or of what is missing in it.
     state: RegionSound,
 }
@@ -68,64 +72,51 @@ impl Prints {
             project.passages_of(track, |clip| material.includes_clip(clip.id))
         };
         let passages = passages.into_iter().map(|passage| {
-            let approximate = matches!(
-                passage.sound,
-                PassageSound::Notes {
-                    fit: Fit::OtherTempo | Fit::Uncut,
-                    ..
-                }
-            );
-            let mut choice = if is_live && (is_in_hand || approximate) {
-                Choice::nothing()
-            } else {
-                Choice::new(project, material, &passage, &segments, &mut needs)
+            let fit = match passage.sound {
+                PassageSound::Notes { fit, .. } => fit,
+                PassageSound::Live { .. } | PassageSound::Audio(_) => Fit::Exact,
             };
-            if approximate && choice.state == RegionSound::UpToDate {
+            let mut choice = match is_live && (is_in_hand || !fit.is_right()) {
+                // The file would be of older notes or settings.
+                true => Choice::nothing(),
+                false => Choice::new(project, material, &passage, &segments, &mut needs),
+            };
+            if !matches!(fit, Fit::Exact | Fit::Pinned) && choice.state == RegionSound::UpToDate {
                 choice.state = RegionSound::Older;
             }
             (passage, choice)
         });
         let mut passages: Vec<_> = passages.collect();
+        if passages.iter().any(|(passage, _)| !is_audio(passage)) {
+            all_or_none(&mut passages);
+        }
+
         let own = segments.iter().flat_map(|it| &it.through[it.before..]);
         let is_silent = |slot: &SlotId| material.place_of(*slot).is_none();
         let silent: Vec<_> = own.copied().filter(is_silent).collect();
         let mut groups: BTreeMap<Vec<SlotId>, Vec<PlanClip>> = BTreeMap::new();
-        // An unrendered pass has no passage. An earlier print must not
-        // hide that gap, or play on top of the live instrument.
-        let incomplete: BTreeSet<_> = project
-            .clips_on(track)
-            .filter(|clip| {
-                clip.kind == TrackKind::Instrument
-                    && !clip.muted
-                    && material.includes_clip(clip.id)
-                    && !project
-                        .instrument(clip.sound_from)
-                        .is_some_and(|s| s.device.has_knobs())
-                    && super::passes_in(project, clip, &material.range()).any(|pass| {
-                        project
-                            .version_at(clip, pass)
-                            .is_none_or(|(_, fit)| !fit.is_right())
-                    })
-            })
-            .map(|c| c.id)
-            .collect();
-        if passages.iter().any(|(passage, _)| !is_audio(passage)) {
-            all_or_none(&mut passages, incomplete.clone());
-        }
+        // Notes without any file have no passage.
+        let notes = project.clips_on(track).filter(|clip| {
+            clip.kind == TrackKind::Instrument
+                && !clip.muted
+                && project.version_for(clip).is_none()
+                && !project
+                    .instrument(track)
+                    .is_some_and(|s| s.device.has_knobs())
+        });
         let nothing = Behind {
             state: RegionSound::WithoutEffects,
             missing: silent.clone(),
+            late: silent.clone(),
             is_printed: false,
         };
-        let mut behind: HashMap<_, _> = incomplete
-            .into_iter()
-            .map(|id| (id, nothing.clone()))
-            .collect();
+        let mut behind: HashMap<_, _> = notes.map(|clip| (clip.id, nothing.clone())).collect();
         for (passage, choice) in &passages {
             for clip in &passage.clips {
                 let all = behind.entry(*clip).or_insert_with(|| Behind {
                     state: choice.state,
                     missing: Vec::new(),
+                    late: Vec::new(),
                     is_printed: true,
                 });
                 all.is_printed &= choice.print.is_some();
@@ -135,9 +126,15 @@ impl Prints {
                 let print = choice.print.as_ref();
                 let heard = print.map_or(&[][..], |(through, _)| through);
                 let missing = silent.iter().filter(|slot| !heard.contains(slot));
-                all.missing.extend(missing);
-                all.missing.sort_unstable();
-                all.missing.dedup();
+                all.missing.extend(missing.clone());
+                match choice.is_exact {
+                    true => all.late.extend(missing),
+                    false => all.late.extend(&silent),
+                }
+                for slots in [&mut all.missing, &mut all.late] {
+                    slots.sort_unstable();
+                    slots.dedup();
+                }
             }
             if let Some((through, parts)) = &choice.print {
                 let through = in_files.iter().chain(through).copied().collect();
@@ -180,6 +177,7 @@ impl Choice {
     fn nothing() -> Self {
         Self {
             print: None,
+            is_exact: false,
             state: RegionSound::WithoutEffects,
         }
     }
@@ -197,6 +195,7 @@ impl Choice {
         let missing = segments.iter().enumerate().rev();
         let mut missing = missing.filter(|(_, segment)| !runs(segment, material));
         let last = missing.clone().next().map(|(index, _)| index);
+        let mut is_coming = false;
         let found = missing.find_map(|(index, segment)| {
             if (segment.through.iter()).any(|slot| material.is_in_hand(*slot)) {
                 return None;
@@ -205,19 +204,37 @@ impl Choice {
             if let Some(print) = project.exact_print(passage, segment) {
                 let placed = project.placed(passage, print);
                 needs.push(need_for(&placed));
+                is_coming = true;
                 if is_loaded(print.file) {
                     let state = match is_complete {
                         true => RegionSound::UpToDate,
                         false => RegionSound::WithoutEffects,
                     };
-                    return Some((segment, vec![placed], state));
+                    return Some((segment, vec![placed], true, state));
                 }
             }
-            None
+            let must_fit = |slot| material.place_of(slot).is_some();
+            let older = |is_there: &dyn Fn(FileHash) -> bool| {
+                project.older_print(passage, segment, must_fit, is_there)
+            };
+            let parts = older(&is_loaded)
+                .or_else(|| older(&|file| material.is_here(file)))
+                // The next setting can be here before the print of the last one. That
+                // is still better than nothing, until there is a newer one.
+                .or_else(|| older(&|_| !is_coming))?;
+            needs.extend(parts.iter().map(need_for));
+            is_coming = true;
+            let state = match is_complete {
+                true => RegionSound::Older,
+                false => RegionSound::WithoutEffects,
+            };
+            let is_ready = parts.iter().all(|part| is_loaded(part.file));
+            is_ready.then_some((segment, parts, false, state))
         });
         match found {
-            Some((segment, parts, state)) => Self {
+            Some((segment, parts, is_exact, state)) => Self {
                 print: Some((segment.through.clone(), parts)),
+                is_exact,
                 state,
             },
             None => Self::nothing(),
@@ -245,7 +262,8 @@ fn badness(state: RegionSound) -> u8 {
 
 /// An instrument plays a region in all of its passes or not at all, and so do the
 /// regions that go on in each other.
-fn all_or_none(passages: &mut [(Passage, Choice)], mut open: BTreeSet<ClipId>) {
+fn all_or_none(passages: &mut [(Passage, Choice)]) {
+    let mut open = BTreeSet::new();
     loop {
         let before = open.len();
         for (passage, choice) in passages.iter_mut() {

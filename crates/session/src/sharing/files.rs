@@ -586,13 +586,9 @@ pub(super) fn files_of(project: &Project) -> Vec<FileHash> {
             continue;
         }
         for pass in project.render_passes(clip) {
-            let version = project
-                .version_at(clip, pass)
-                .filter(|(_, fit)| fit.is_right());
+            let version = project.version_at(clip, pass);
             files.extend(version.iter().flat_map(|(version, _)| version.files()));
-            let whole = project
-                .whole_version(clip, pass)
-                .filter(|(_, fit)| fit.is_right());
+            let whole = project.whole_version(clip, pass);
             hidden.extend(whole.iter().flat_map(|(version, _)| version.files()));
         }
     }

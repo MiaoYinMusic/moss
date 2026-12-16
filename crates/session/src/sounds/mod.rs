@@ -99,6 +99,8 @@ pub(crate) struct Sounds {
     last_touched: Option<(SlotId, u32)>,
     renders: Renders,
     bouncing: std::collections::VecDeque<Bouncing>,
+    /// The last bounce did not want to go on without a sound, see [`Late::Wait`].
+    was_refused: bool,
     next_job: u64,
     measurements: levels::Measurements,
     finished: Vec<(JobId, Result<BounceResult, String>)>,
@@ -199,6 +201,7 @@ impl Sounds {
                     }
                 }
                 core.changed.jobs = true;
+                self.was_refused |= *bouncing.late() == Late::Wait && result.is_err();
                 self.finished.push((bouncing.id, result));
             } else {
                 self.bouncing.push_front(bouncing);
@@ -271,7 +274,7 @@ impl Sounds {
         }
         match self.renders.online().contains(&owner) {
             true => format!(
-                "“{name}” is not heard yet. Its sound is on its way, ask again in a few seconds."
+                "“{name}” is not heard yet. Its sound is on its way, try again in a few seconds."
             ),
             false => format!(
                 "“{name}” is not heard here. Its sound comes from {}, who is not connected.",
@@ -329,8 +332,12 @@ impl Sounds {
         self.slots.hurry();
         self.next_job += 1;
         let id = JobId(self.next_job);
-        self.bouncing
-            .push_back(Bouncing::new(id, core, self, request));
+        let mut bouncing = Bouncing::new(id, core, self, request);
+        // The owner can be there without the plug-in, so asking again has to work.
+        if std::mem::take(&mut self.was_refused) {
+            *bouncing.late() = Late::GoOn;
+        }
+        self.bouncing.push_back(bouncing);
         Ok(id)
     }
 

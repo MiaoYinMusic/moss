@@ -44,6 +44,21 @@ pub struct RenderOptions {
     pub normalize: Normalize,
 }
 
+/// What a render does where the sound of somebody else's plug-in is not here as it is
+/// now. Without it there is an older one, or none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Late {
+    /// Refuses once if it can arrive within seconds. The next bounce goes on with what
+    /// is heard, and so does this one while the owner is away. They say so and delete
+    /// nothing.
+    #[default]
+    Wait,
+    /// Refuses, and adds how to go on.
+    Refuse(&'static str),
+    /// Goes on in any case.
+    GoOn,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ExportOptions {
     pub range: BounceRange,
@@ -291,6 +306,13 @@ impl Session {
         let found = pieces.iter();
         let found = found.flat_map(|piece| snapshot.unavailable_in(self, piece, options));
         Ok(found.collect())
+    }
+
+    /// For a render that was just started. The others have the default.
+    pub fn set_late(&mut self, id: JobId, late: Late) {
+        if let Some(job) = self.sounds.bouncing.iter_mut().find(|job| job.id == id) {
+            *job.late() = late;
+        }
     }
 
     /// The save panel has already asked before replacing a mix.

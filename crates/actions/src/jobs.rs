@@ -9,7 +9,7 @@ use crate::{
 use moss_model::{ClipId, SlotId, TrackId, TrackKind};
 use moss_session::{AgentEdit, FileImport, GainMethod, GainProcess, GainTarget};
 use moss_session::{
-    BounceRange, BounceSource, ExportOptions, FilesPerBounce, Format, InPlaceOptions, JobId,
+    BounceRange, BounceSource, ExportOptions, FilesPerBounce, Format, InPlaceOptions, JobId, Late,
     Session, SourceAction,
 };
 use schemars::JsonSchema;
@@ -230,7 +230,7 @@ enum Cuts {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Slice {
-    /// Allow a render with missing or downloading audio. Default false.
+    /// Allow missing, downloading or outdated audio. Default false.
     #[serde(default)]
     without_missing: bool,
     region: String,
@@ -370,7 +370,7 @@ enum Per {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Bounce {
-    /// Allow a render with missing or downloading audio. Default false.
+    /// Allow missing, downloading or outdated audio. Default false.
     #[serde(default)]
     without_missing: bool,
     tracks: Option<Vec<TrackRef>>,
@@ -415,7 +415,7 @@ impl Act for Bounce {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Export {
-    /// Allow a render with missing or downloading audio. Default false.
+    /// Allow missing, downloading or outdated audio. Default false.
     #[serde(default)]
     without_missing: bool,
     tracks: Option<Vec<TrackRef>>,
@@ -459,6 +459,7 @@ enum Pending {
     Reading(Arc<AtomicUsize>, mpsc::Receiver<Result<Value, String>>),
 }
 const SOLO: &str = "The mix follows local solo.";
+const ANYWAY: &str = r#"To render anyway, set "without_missing":true."#;
 
 #[derive(Default)]
 struct RenderNotes {
@@ -700,6 +701,13 @@ impl Jobs {
             let is_silent = |track| s.project().silent_path(track, (from, to));
             missing.retain(|(track, _)| is_silent(*track).is_none());
         }
+        let late = match &work {
+            Work::Place(_, _, true) | Work::Export(_, _, true) | Work::Slice(_, _, true) => {
+                Some(Late::GoOn)
+            }
+            Work::Place(..) | Work::Export(..) | Work::Slice(..) => Some(Late::Refuse(ANYWAY)),
+            _ => None,
+        };
         // First what no waiting brings.
         missing.sort_by_key(|(_, audio)| audio.percent().is_some());
         if let Some((_, audio)) = missing.first() {
@@ -709,7 +717,7 @@ impl Jobs {
                 all => format!(" {all} files are not here, see read check."),
             };
             return Err(Problem::new(format!(
-                r#"{prefix}{}{more} To render anyway, set "without_missing":true."#,
+                "{prefix}{}{more} {ANYWAY}",
                 audio.message()
             )));
         }
@@ -819,6 +827,9 @@ impl Jobs {
             }
         }
         .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
+        if let Some(late) = late {
+            s.set_late(job, late);
+        }
         Ok(self.queue(
             owner,
             Pending::Rendering(job, temporary, place, prefix, notes),

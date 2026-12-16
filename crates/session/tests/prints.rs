@@ -13,8 +13,8 @@ use moss_model::{
 };
 use moss_session::{
     BounceRange, BounceSource, Destination, Effect, ExportOptions, FileState, FilesPerBounce,
-    Format, InPlaceOptions, JobKind, Normalize, RegionSound, Session, SharingStatus, SlotStatus,
-    SourceAction,
+    Format, InPlaceOptions, JobKind, Late, Normalize, RegionSound, Session, SharingStatus,
+    SlotStatus, SourceAction,
 };
 use support::{Rig, difference, effect, instrument, peak, until};
 
@@ -161,29 +161,38 @@ fn is_complete(session: &Session) -> bool {
 }
 
 fn bounce(rig: &mut Rig) -> Vec<f32> {
+    bounce_with(rig, None)
+}
+
+/// While the sound of somebody else is on its way: the bounce is refused, unless the
+/// user wants to have what is heard now.
+#[track_caller]
+fn bounce_early(rig: &mut Rig) -> Vec<f32> {
+    let path = rig.folder().join("Early.wav");
+    let job = rig.bounce(&path, BounceRange::Song, Format::Float32);
+    rig.until("the bounce was refused", |s| {
+        s.bounce_jobs().next().is_none()
+    });
+    let why = rig.take_finished_job(job.unwrap()).unwrap().unwrap_err();
+    assert!(why.contains("on its way"), "{why}");
+    assert!(!path.exists());
+    bounce_with(rig, Some(Late::GoOn))
+}
+
+fn bounce_with(rig: &mut Rig, late: Option<Late>) -> Vec<f32> {
     let path = rig.folder().join("Bounce.wav");
-    rig.bounce(&path, BounceRange::Song, Format::Float32)
+    // A bounce that fails must not look like the last one.
+    let _ = std::fs::remove_file(&path);
+    let job = rig
+        .bounce(&path, BounceRange::Song, Format::Float32)
         .unwrap();
+    if let Some(late) = late {
+        rig.set_late(job, late);
+    }
     rig.until("the bounce is done", |session| {
         !(session.jobs().iter()).any(|job| job.kind == JobKind::Bouncing)
     });
     read(&path)
-}
-
-fn waiting_for_print(rig: &mut Rig) {
-    let path = rig.folder().join("Pending.wav");
-    let job = rig
-        .bounce(&path, BounceRange::Song, Format::Float32)
-        .unwrap();
-    rig.until("the bounce was refused", |s| {
-        s.bounce_jobs().next().is_none()
-    });
-    let why = rig.take_finished_job(job).unwrap().unwrap_err();
-    assert!(
-        why.contains("on its way") || why.contains("not connected"),
-        "{why}"
-    );
-    assert!(!path.exists());
 }
 
 fn read(path: &Path) -> Vec<f32> {
@@ -310,7 +319,9 @@ fn both_hear_the_effects_of_the_other_on_audio() {
         Some(RegionSound::UpToDate),
         "she has it"
     );
-    waiting_for_print(&mut ben);
+    assert_loud(&bounce_early(&mut ben), 0, 8, 0.4);
+    let said = ben.notices().pop().unwrap();
+    assert!(said.contains("Without these effects"), "{said}");
 
     let sound = hear_the_same(&mut anna, &mut ben);
     assert_loud(&sound, 0, 8, 0.4 * left(128));
@@ -340,7 +351,7 @@ fn both_hear_the_effects_of_the_other_on_audio() {
 }
 
 #[test]
-fn a_region_that_is_cut_waits_for_the_new_print() {
+fn a_region_that_is_cut_plays_the_old_print_until_the_new_one_is_there() {
     let mut anna = Rig::new("Anna");
     let (track, clip) = sing(&mut anna, 2);
     let slot = add_effect(&mut anna, track, effect(), 128);
@@ -362,9 +373,10 @@ fn a_region_that_is_cut_waits_for_the_new_print() {
     let clips = in_order(ben.project(), track);
     assert_eq!(clips.len(), 2);
     for clip in &clips {
-        assert_eq!(ben.region_sound(*clip), Some(RegionSound::WithoutEffects));
+        assert_eq!(ben.region_sound(*clip), Some(RegionSound::Older));
     }
-    // Check the adjusted level after the new print arrives.
+    // The old one has all of it. Only how loud it was before the effect is not
+    // certain.
     let quieter = 10f32.powf(-6.0 / 20.0);
     let expected: Vec<_> = (whole.iter().enumerate())
         .map(|(i, sample)| match i / 2 {
@@ -381,20 +393,20 @@ fn a_region_that_is_cut_waits_for_the_new_print() {
         sound
     };
     let expected = without_edges(expected);
-    waiting_for_print(&mut ben);
+    assert_same_sound(&without_edges(bounce_early(&mut ben)), &expected);
+    let said = ben.notices().pop().unwrap();
+    assert!(said.contains("Not with the last edits"), "{said}");
 
     agree(&mut anna, &mut ben);
     let sound = hear_the_same(&mut anna, &mut ben);
     assert_same_sound(&without_edges(sound), &expected);
 
-    // Another setting also invalidates the old file.
+    // Another setting is heard as it was until it is printed.
     turn(&mut anna, slot, 200);
     agree(&mut anna, &mut ben);
-    until(
-        [&mut anna, &mut ben],
-        "he waits for the new one",
-        |[_, ben]| ben.region_sound(clips[0]) == Some(RegionSound::WithoutEffects),
-    );
+    until([&mut anna, &mut ben], "he hears the old one", |[_, ben]| {
+        ben.region_sound(clips[0]) == Some(RegionSound::Older)
+    });
     let sound = hear_the_same(&mut anna, &mut ben);
     assert_loud(&sound, 1, 4, 0.4 * left(200));
 }
@@ -429,7 +441,10 @@ fn what_is_printed_is_heard_without_its_owner() {
     ben.tick();
     assert_eq!(ben.region_sound(other), Some(RegionSound::WithoutEffects));
     assert!(ben.project().clips_on(its_own).next().is_none());
-    waiting_for_print(&mut ben);
+    ben.until("he is alone", |ben| {
+        ben.sharing().status != SharingStatus::Connected
+    });
+    assert_loud(&bounce(&mut ben), 32, 40, 0.4);
 }
 
 #[test]
@@ -457,7 +472,7 @@ fn effects_of_another_person_behind_my_instrument() {
     anna.tick();
     assert_eq!(anna.region_sound(clip), Some(RegionSound::WithoutEffects));
     assert_eq!(anna.missing_effects(clip), [slot]);
-    waiting_for_print(&mut anna);
+    assert_same_sound(&bounce(&mut anna), &dry);
     anna.close_plugin_window(organ);
     anna.until("his effect is back", |anna| {
         anna.region_sound(clip) == Some(RegionSound::UpToDate)
@@ -472,7 +487,7 @@ fn effects_of_another_person_behind_my_instrument() {
         anna.region_sound(clips[1]),
         Some(RegionSound::WithoutEffects)
     );
-    waiting_for_print(&mut anna);
+    assert!(loudness(&bounce_early(&mut anna), 8, 9) > 0.05);
     agree(&mut anna, &mut ben);
     hear_the_same(&mut anna, &mut ben);
 }
@@ -623,13 +638,124 @@ fn who_has_the_effect_prints_for_an_owner_who_is_away() {
     ben.edit(|editor| editor.set_clip_gain(&[clip], -6.0))
         .unwrap();
     ben.tick();
-    assert_eq!(ben.region_sound(clip), Some(RegionSound::WithoutEffects));
+    assert_eq!(ben.region_sound(clip), Some(RegionSound::Older));
     ben.until("he has printed it", |ben| {
         ben.region_sound(clip) == Some(RegionSound::UpToDate)
     });
     let quieter = 10f32.powf(-6.0 / 20.0);
     let expected: Vec<_> = sound.iter().map(|sample| sample * quieter).collect();
     assert_same_sound(&bounce(&mut ben), &expected);
+}
+
+/// Anna turns a knob and quits before the print, perhaps for days.
+#[test]
+fn an_absent_owner_stops_neither_the_music_nor_a_bounce() {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 1);
+    let slot = add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    let before = hear_the_same(&mut anna, &mut ben);
+    turn(&mut anna, slot, 200);
+    agree(&mut anna, &mut ben);
+    anna.close();
+    ben.until("he is alone", |ben| {
+        ben.sharing().status != SharingStatus::Connected
+    });
+    assert_eq!(ben.region_sound(clip), Some(RegionSound::Older));
+    assert_same_sound(&bounce(&mut ben), &before);
+    let said = ben.notices().pop().unwrap();
+    assert!(said.contains("Not with the last edits"), "{said}");
+
+    // Neither does what Ben does to the region.
+    ben.edit(|e| e.move_clips(&[to(clip, track, BEAT)]))
+        .unwrap();
+    ben.tick();
+    assert_eq!(ben.region_sound(clip), Some(RegionSound::Older));
+    assert_loud(&bounce(&mut ben), 2, 4, 0.4 * left(128));
+
+    // But the region outlives a print with a sound that is not the last one, and it
+    // does not play twice.
+    let options = InPlaceOptions {
+        source: SourceAction::Delete,
+        ..Default::default()
+    };
+    ben.bounce_in_place(BounceSource::Tracks(vec![track]), options)
+        .unwrap();
+    done(&mut ben);
+    let (_, result) = ben.take_finished().pop().unwrap();
+    let said = result.unwrap().remarks.join(" ");
+    assert!(said.contains("Not with the last edits"), "{said}");
+    assert!(said.contains("Muted the sources instead"), "{said}");
+    assert!(ben.project().clip(clip).unwrap().muted);
+    assert_loud(&bounce(&mut ben), 2, 4, 0.4 * left(128));
+}
+
+/// Anna is there, but the Mac that she works at today does not have her plug-in.
+#[test]
+fn an_owner_who_cannot_print_does_not_stop_a_bounce_for_ever() {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 1);
+    add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    hear_the_same(&mut anna, &mut ben);
+    anna.close();
+    anna.plugins.uninstall(&effect());
+    anna.open();
+    ben.edit(|e| e.set_clip_gain(&[clip], -6.)).unwrap();
+    until(
+        [&mut anna, &mut ben],
+        "both have the edit",
+        |[anna, ben]| {
+            anna.editor().document() == ben.editor().document()
+                && ben.people().iter().all(|p| p.is_online)
+        },
+    );
+    for _ in 0..2 {
+        let path = ben.folder().join("Song.wav");
+        let job = ben.bounce(&path, BounceRange::Song, Format::Float32);
+        done(&mut ben);
+        let why = ben.take_finished_job(job.unwrap()).unwrap().unwrap_err();
+        assert!(why.contains("try again"), "{why}");
+        // The volume of a region needs no new print.
+        let level = 0.4 * 10f32.powf(-6. / 20.) * left(128);
+        assert_loud(&bounce(&mut ben), 0, 4, level);
+        let said = ben.notices().pop().unwrap();
+        assert!(said.contains("Not with the last edits"), "{said}");
+    }
+}
+
+/// Its effect runs on Anna's Mac only, and Ben prints what he hears.
+#[test]
+fn a_stack_outlives_a_print_without_its_effect() {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 1);
+    let stack = anna
+        .create_track_stack(&[track], moss_model::StackKind::Summing, "Pair")
+        .unwrap();
+    add_effect(&mut anna, stack, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    until([&mut anna, &mut ben], "the recording", |[_, ben]| {
+        ben.files_on_their_way() == 0 && is_complete(ben)
+    });
+    let options = InPlaceOptions {
+        source: SourceAction::Delete,
+        ..Default::default()
+    };
+    ben.bounce_in_place(BounceSource::Tracks(vec![stack]), options)
+        .unwrap();
+    done(&mut ben);
+    let said = ben.take_finished().pop().unwrap().1.unwrap().remarks;
+    let said = said.concat();
+    assert!(said.contains("Without these effects"), "{said}");
+    assert!(said.contains("Muted the sources instead"), "{said}");
+    assert!(ben.project().track(stack).is_some());
+    assert!(ben.project().clip(clip).unwrap().muted);
+    assert_loud(&bounce(&mut ben), 0, 4, 0.4);
+    agree(&mut anna, &mut ben);
+    assert_loud(&bounce(&mut anna), 0, 4, 0.4);
 }
 
 #[test]
@@ -647,7 +773,8 @@ fn an_edit_goes_through_effects_that_take_turns() {
     let chain = left(128) * left(64) * left(32);
     assert_loud(&sound, 0, 4, 0.4 * chain);
 
-    // Hers, his and hers again have to be printed one after the other.
+    // Hers, his and hers again have to be printed one after the other. Both have the
+    // old print of all three until then.
     anna.edit(|editor| editor.set_clip_gain(&[clip], -6.0))
         .unwrap();
     agree(&mut anna, &mut ben);
@@ -656,7 +783,7 @@ fn an_edit_goes_through_effects_that_take_turns() {
 }
 
 #[test]
-fn a_print_that_arrives_after_the_next_setting_is_ignored() {
+fn a_print_that_arrives_after_the_next_setting_is_heard_until_there_is_a_newer_one() {
     let mut anna = Rig::new("Anna");
     let (track, clip) = sing(&mut anna, 1);
     let slot = add_effect(&mut anna, track, effect(), 128);
@@ -676,10 +803,10 @@ fn a_print_that_arrives_after_the_next_setting_is_ignored() {
         anna.sharing().unsent == 0
     });
     // Nothing happens at her end from here on, so there is no newer print.
-    ben.until("he waits for the new one", |ben| {
-        ben.region_sound(clip) == Some(RegionSound::WithoutEffects)
+    ben.until("he hears the old one", |ben| {
+        ben.region_sound(clip) == Some(RegionSound::Older)
     });
-    waiting_for_print(&mut ben);
+    assert_loud(&bounce_early(&mut ben), 0, 2, 0.4 * left(128));
 }
 
 #[test]
@@ -1599,7 +1726,7 @@ fn a_later_slot_edit_still_protects_the_region() {
 
 /// The instrument gets a new file then, which the effect has not heard yet.
 #[test]
-fn effects_wait_for_the_cut_instrument_file() {
+fn an_effect_is_heard_while_a_region_that_was_cut_is_rendered_again() {
     let mut anna = Rig::new("Anna");
     let mut ben = share(&mut anna);
     let (track, _) = anna.add_instrument("Organ");
@@ -1617,6 +1744,10 @@ fn effects_wait_for_the_cut_instrument_file() {
     let whole = hear_the_same(&mut anna, &mut ben);
     anna.edit(|e| e.trim_right(&[(clip, 3 * BEAT)])).unwrap();
     until([&mut anna, &mut ben], "it is rendered", |[a, b]| {
+        for rig in [&*a, &*b] {
+            let sound = rig.region_sound(clip);
+            assert_ne!(sound, Some(RegionSound::WithoutEffects));
+        }
         have_the_same(a, b) && is_complete(a) && is_complete(b)
     });
     let version = ben.project().version_for(ben.project().clip(clip).unwrap());
@@ -1685,7 +1816,7 @@ fn sampler_is_shared_even_when_the_next_effect_is_owned() {
     let fx = add_effect(&mut anna, track, effect(), 128);
     agree(&mut anna, &mut ben);
     assert_eq!(ben.missing_effects(clip), [fx]);
-    waiting_for_print(&mut ben);
+    assert!(dry == bounce_early(&mut ben));
     let wet = hear_the_same(&mut anna, &mut ben);
     assert!(difference(&wet, &dry) > 0.01);
     ben.edit(|e| {
@@ -2379,7 +2510,7 @@ fn midi_fx_are_in_annas_instrument_version_and_locked_like_the_notes() {
         .unwrap();
     agree(&mut anna, &mut ben);
     assert_ne!(recipe(&ben), original);
-    assert_eq!(ben.region_sound(clip), Some(RegionSound::Loading));
+    assert_eq!(ben.region_sound(clip), Some(RegionSound::Older));
     let fast = hear_the_same(&mut anna, &mut ben);
     // Changing the last gate also changes the length of the rendered tail.
     let common = wet.len().min(fast.len());
