@@ -871,14 +871,6 @@ impl Session {
         std::mem::take(&mut self.sounds.finished)
     }
 
-    /// Read a rendered stereo file in chunks on a worker thread.
-    pub fn read_render(
-        path: &Path,
-        consume: impl FnMut(&[f32], f64) -> bool,
-    ) -> Result<(), String> {
-        moss_media::read_chunks(path, crate::SAMPLE_RATE, consume).map_err(|e| e.to_string())
-    }
-
     /// Read just this answer, leaving other callers’ results in the queue.
     pub fn take_finished_job(&mut self, id: JobId) -> Option<Result<BounceResult, String>> {
         let index = self

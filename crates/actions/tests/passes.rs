@@ -138,7 +138,7 @@ impl Kit {
             answer["finished"] == true
         });
         let mut left = Vec::new();
-        moss_session::Session::read_render(std::path::Path::new(&file.unwrap()), |samples, _| {
+        moss_media::read_chunks(file.unwrap(), moss_session::SAMPLE_RATE, |samples, _| {
             left.extend(
                 samples
                     .chunks(2)

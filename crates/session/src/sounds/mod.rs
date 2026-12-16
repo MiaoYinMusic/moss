@@ -19,6 +19,7 @@ mod api;
 mod availability;
 pub use availability::UnavailableAudio;
 mod bounce;
+pub(crate) use bounce::remove_old_measurements;
 mod bounce_plan;
 mod export;
 mod files;

@@ -1151,3 +1151,50 @@ fn automation_names_survive_without_the_plugin() {
     assert!(stage.rig.plugin_parameters(slot).is_none());
     assert_eq!(stage.rig.names_of(lane).unwrap().1, "Knob 0");
 }
+
+#[test]
+fn a_measurement_stops_at_its_first_error_and_when_it_is_cancelled() {
+    let mut stage = Stage::new();
+    let tracks = ["Keys", "Pad"].map(|name| stage.add_song(name, 1).0);
+    let (send, heard) = std::sync::mpsc::channel();
+    let sender = send.clone();
+    let job = stage
+        .rig
+        .render_measurements(&tracks, BounceRange::Song, move |_, _| {
+            let send = sender.clone();
+            Ok(Some(move |audio: &[f32], _, _: &dyn Fn(f32) -> bool| {
+                send.send(audio.len()).unwrap();
+                Err("No.".into())
+            }))
+        })
+        .unwrap();
+    stage.until("the error", |s| s.bounce_jobs().next().is_none());
+    let why = stage.rig.take_finished_job(job).unwrap().unwrap_err();
+    assert_eq!(why, "“Keys” was not measured. No.");
+    assert_eq!(heard.try_iter().count(), 1);
+    let notices = &stage.rig.core.changed.notices;
+    assert!(notices.is_empty(), "{notices:?}");
+
+    // The next one is not affected. It goes on until it is told to stop.
+    let job = stage
+        .rig
+        .render_measurements(&tracks, BounceRange::Song, move |_, _| {
+            let send = send.clone();
+            Ok(Some(move |_: &[f32], _, go_on: &dyn Fn(f32) -> bool| {
+                send.send(0).unwrap();
+                while go_on(0.5) {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                send.send(1).unwrap();
+                Err("Cancelled".into())
+            }))
+        })
+        .unwrap();
+    stage.until("the first strip", |_| heard.try_recv().is_ok());
+    assert!(stage.rig.cancel(job));
+    assert_eq!(heard.recv_timeout(LIMIT), Ok(1));
+    stage.tick(&[]);
+    assert!(stage.rig.bounce_jobs().next().is_none());
+    assert!(stage.rig.take_finished_job(job).unwrap().is_err());
+    assert!(heard.recv_timeout(LIMIT).is_err(), "no other strip starts");
+}

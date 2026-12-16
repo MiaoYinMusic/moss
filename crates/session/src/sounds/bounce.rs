@@ -140,6 +140,29 @@ pub(super) fn report_interrupted(core: &mut Core) {
     }
 }
 
+/// Up to version 0.2.3 a measurement went through files, in a folder with the number of
+/// the process. A crash has left them there. Only for who has the lock of the project.
+pub(crate) fn remove_old_measurements(project: &Path) {
+    let files_in = |folder: &Path| fs::read_dir(folder).into_iter().flatten().flatten();
+    for folder in files_in(project) {
+        let name = folder.file_name();
+        let number = name.to_str().and_then(|n| n.strip_prefix("moss-measure-"));
+        let is_ours = number.is_some_and(|n| n.split(' ').all(|n| n.parse::<u32>().is_ok()));
+        // Neither of the two follows a link.
+        if !is_ours || !folder.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        for file in files_in(&folder.path()) {
+            let path = file.path();
+            if path.extension().is_some_and(|e| e == "wav" || e == "part") {
+                let _ = fs::remove_file(path);
+            }
+        }
+        // Stays if there is anything else in it.
+        let _ = fs::remove_dir(folder.path());
+    }
+}
+
 impl Bouncing {
     pub fn new(id: JobId, core: &Core, sounds: &Sounds, mut request: Request) -> Self {
         let mut snapshot = Snapshot::new(
@@ -301,7 +324,10 @@ impl Bouncing {
             }
             Err(error) => {
                 let text = self.failure(error);
-                core.notice(&text);
+                // Nothing has failed for the user. Whoever measures gets the reason.
+                if !matches!(self.request.purpose, Purpose::Measure(_)) {
+                    core.notice(&text);
+                }
                 Some(Err(text))
             }
         }
@@ -318,6 +344,9 @@ impl Bouncing {
     fn failure(&self, error: SessionError) -> String {
         let export = matches!(self.request.purpose, Purpose::Export);
         let mut text = match self.request.pieces.get(self.done) {
+            Some(piece) if matches!(self.request.purpose, Purpose::Measure(_)) => {
+                return format!("“{}” was not measured. {error}", piece.name);
+            }
             Some(piece) if export => format!("“{}” was not exported.", piece.output_name()),
             Some(piece) => format!("“{}” was not bounced.", piece.name),
             None if export => "The export could not be finished.".into(),
