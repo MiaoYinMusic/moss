@@ -632,7 +632,7 @@ impl Act for SetParameter {
         *s.work = Some(crate::jobs::Work::Parameter(
             id,
             p,
-            check(self.value, 0., 1., "parameter")?,
+            check(self.value, 0., 1., "value")?,
         ));
         Ok(json!({"slot":s.name_of(Thing::Slot(id)),"parameter":p,"requested":self.value}))
     }

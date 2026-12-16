@@ -55,6 +55,21 @@ impl Names {
     }
 
     pub fn resolve(&self, project: &Project, name: &str) -> Result<Option<Thing>, Problem> {
+        if let Some(prefix) = name.trim().strip_suffix('…')
+            && prefix.chars().count() == 199
+            && project
+                .strips_in_order()
+                .into_iter()
+                .map(|t| &t.name)
+                .chain(project.markers().iter().map(|m| &m.name))
+                .chain(project.song_sections().iter().map(|s| &s.name))
+                .chain(project.clips().map(|c| &c.name))
+                .any(|full| full.starts_with(prefix) && full.chars().nth(200).is_some())
+        {
+            return Err(Problem::new(
+                "This name was shortened. Use its short id from look or read.",
+            ));
+        }
         self.find(name)
             .map(|thing| thing.current(project, name))
             .transpose()
@@ -62,13 +77,40 @@ impl Names {
 }
 
 impl Thing {
+    /// The list in a history answer, and the id. Curves, tempo and signatures have none,
+    /// because requests name them by their target and position.
+    pub(crate) fn history_object(
+        object: moss_model::HistoryObject,
+    ) -> (&'static str, Option<Self>) {
+        use moss_model::HistoryObject as H;
+        match object {
+            H::Project => ("project", None),
+            H::Track(id) => ("tracks", Some(Thing::Track(id))),
+            H::Region(id) => ("regions", Some(Thing::Region(id))),
+            H::Slot(id) => ("effects", Some(Thing::Slot(id))),
+            H::Send(id) => ("sends", Some(Thing::Send(id))),
+            H::Marker(id) => ("markers", Some(Thing::Marker(id))),
+            H::Section(id) => ("sections", Some(Thing::Section(id))),
+            H::Zone(id) => ("zones", Some(Thing::Zone(id))),
+            H::Group(id) => ("groups", Some(Thing::Group(id))),
+            H::Curve(_) | H::Controller(..) => ("curves", None),
+            H::Tempo(_) => ("tempo", None),
+            H::Signature(_) => ("signatures", None),
+        }
+    }
+
     pub fn current(self, project: &Project, name: &str) -> Result<Self, Problem> {
+        let live_slot = |id| {
+            project
+                .slot(id)
+                .is_some_and(|s| project.track(s.track).is_some())
+        };
         let present = match self {
             Self::Group(id) => project.group(id).is_some(),
-            Self::Zone(id) => project.zone(id).is_some(),
+            Self::Zone(id) => project.zone(id).is_some_and(|(slot, _)| live_slot(slot)),
             Self::Track(id) => project.track(id).is_some(),
             Self::Region(id) => project.clip(id).is_some(),
-            Self::Slot(id) => project.slot(id).is_some(),
+            Self::Slot(id) => live_slot(id),
             Self::Marker(id) => project.markers().iter().any(|m| m.id == id),
             Self::Section(id) => project.song_sections().iter().any(|s| s.id == id),
             Self::Send(id) => project.send(id).is_some(),

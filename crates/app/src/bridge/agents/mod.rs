@@ -276,6 +276,7 @@ impl Client {
     }
     fn is_ready(&self, call: &Call) -> bool {
         let waits = call.tool == "job"
+            && mcp::check_arguments("job", &call.args).is_ok()
             && call.args["cancel"] != true
             && call.received.elapsed() < WAIT_FOR_JOB
             && call.args["job"]
@@ -366,6 +367,7 @@ impl Client {
             Ok(result) => {
                 if let Some(id) = result["job"].as_u64()
                     && call.tool != "job"
+                    && result["finished"] != true
                 {
                     self.jobs.entry(id).or_insert(Job {
                         label,
@@ -575,6 +577,7 @@ mod tests {
         let now = Duration::ZERO;
         client.jobs.insert(1, state(false));
         assert!(!client.is_ready(&call("job", json!({"job":1}), now)));
+        assert!(client.is_ready(&call("job", json!({"job":1,"cancel":"true"}), now)));
         assert!(client.is_ready(&call("look", json!({}), now)));
         assert!(client.is_ready(&call("job", json!({"job":1,"cancel":true}), now)));
         assert!(client.is_ready(&call("job", json!({"job":1}), WAIT_FOR_JOB)));

@@ -772,7 +772,11 @@ impl Editor {
             dirty,
             ..
         } = draft;
-        if change.is_empty() && change.kind != ChangeKind::Save {
+        // Even a create-then-delete task needs a durable undo receipt.
+        if change.is_empty()
+            && change.kind != ChangeKind::Save
+            && !(change.author.agent.is_some() && matches!(change.kind, ChangeKind::Undo(_)))
+        {
             return Ok(());
         }
         change.finish(self.seen);

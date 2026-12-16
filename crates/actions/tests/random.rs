@@ -1189,6 +1189,7 @@ impl Server {
 #[test]
 fn partners() {
     let rig = Rig::without_project("Partners");
+    let mut undone = 0;
     for seed in 1..=seeds() {
         if std::env::var_os("MOSS_TRACE").is_some() {
             eprintln!("seed {seed}");
@@ -1221,11 +1222,19 @@ fn partners() {
             "pan",
             "wrong",
         ];
-        for j in 0..20 {
+        let mut made = [vec![], vec![]];
+        for j in 0..30 {
             let i = if j < 2 { j } else { r.next(2) };
-            let op = *r.pick(&ops);
-            let actions = generate(op, &p[i].view, &mut r, s[i].project().bars());
-            p[i].send(&mut s[i], actions);
+            if j < 20 {
+                let op = *r.pick(&ops);
+                let actions = generate(op, &p[i].view, &mut r, s[i].project().bars());
+                made[i].extend(p[i].send(&mut s[i], actions));
+            } else if !made[i].is_empty() {
+                // Both take back what the other may be working on.
+                let step = *r.pick(&made[i]);
+                undone += usize::from(p[i].desk.undo(&mut s[i], step).is_ok());
+                plan(&mut s[i]);
+            }
             if r.next(3) != 0 {
                 server.accept(&mut s, &mut r, false)
             }
@@ -1251,6 +1260,7 @@ fn partners() {
         server.sync(&mut s, &mut p, &mut r);
         assert_eq!(s[0].project().markers().len() + 2, n);
     }
+    assert!(seeds() < 5 || undone as u64 >= seeds(), "{undone}");
 }
 
 fn seeds() -> u64 {

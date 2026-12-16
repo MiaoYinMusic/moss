@@ -57,9 +57,9 @@ pub(crate) enum Regions {
     Named(Vec<String>),
     Where {
         track: Option<TrackRef>,
-        /// Regions that sound at this position or later.
+        /// Region ends after this position, including loops. Muted regions count, ringing tails do not.
         from: Option<Position>,
-        /// Regions that begin before this position.
+        /// Region starts before this position, even if muted.
         to: Option<Position>,
     },
 }
@@ -196,9 +196,18 @@ impl Stage<'_> {
             .track()
             .map(|t| self.track(t).map(|v| v.id))
             .transpose()?;
-        wanted.choose(self.project(), self.pointing, track, |name| {
+        let chosen = wanted.choose(self.project(), self.pointing, track, |name| {
             self.region(name)
-        })
+        })?;
+        if chosen.clips.is_empty() {
+            return Err(Problem::new(match wanted {
+                Regions::Word(word) if word == "selected" => {
+                    "nothing is selected. Ask the person to select regions, or name them"
+                }
+                _ => "there are no such regions. Choose regions from look",
+            }));
+        }
+        Ok(chosen)
     }
 
     /// The regions that get the same markers as this recording, or which two of its pass
@@ -520,14 +529,6 @@ impl Regions {
         clips.sort_by_key(|clip| (clip.start, clip.track, clip.id));
         let mut seen = BTreeSet::new();
         clips.retain(|clip| seen.insert(clip.id));
-        if clips.is_empty() {
-            return Err(Problem::new(match self {
-                Regions::Word(word) if word == "selected" => {
-                    "nothing is selected. Ask the person to select regions, or name them"
-                }
-                _ => "there are no such regions",
-            }));
-        }
         Ok(Chosen { clips, is_named })
     }
 }

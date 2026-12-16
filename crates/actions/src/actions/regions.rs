@@ -747,14 +747,21 @@ impl Act for Set {
         if let Some(db) = self.gain_db {
             check(db, -MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB, "gain_db")?;
         }
-        for v in [self.fade_in_ms, self.fade_out_ms].into_iter().flatten() {
-            check(v, 0., MAX_FADE_MS, "fade in ms")?;
+        for (field, value) in [
+            ("fade_in_ms", self.fade_in_ms),
+            ("fade_out_ms", self.fade_out_ms),
+        ] {
+            if let Some(v) = value {
+                check(v, 0., MAX_FADE_MS, field)?;
+            }
         }
-        for v in [self.fade_in_curve, self.fade_out_curve]
-            .into_iter()
-            .flatten()
-        {
-            check(v.into(), CURVE.0, CURVE.1, "fade curve")?;
+        for (field, value) in [
+            ("fade_in_curve", self.fade_in_curve),
+            ("fade_out_curve", self.fade_out_curve),
+        ] {
+            if let Some(v) = value {
+                check(v.into(), CURVE.0, CURVE.1, field)?;
+            }
         }
         if let Some(v) = self.stretch_percent {
             check(v, STRETCH.0, STRETCH.1, "stretch_percent")?;

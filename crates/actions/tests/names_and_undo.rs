@@ -2,8 +2,12 @@
 mod support;
 
 use moss_actions::{Desk, Outcome, Pointing, Problem, Request};
-use moss_model::TICKS_PER_WHOLE;
+use moss_model::{
+    Automated, Bpm, Clip, FileHash, FlexPoint, NewNote, NewRecording, NewTake, NewTakes, Note,
+    Project, TICKS_PER_WHOLE, TrackId, TrackKind, UndoScope,
+};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use support::Rig;
 
 fn send(d: &mut Desk, s: &mut Rig, actions: Value) -> Result<Value, Problem> {
@@ -439,7 +443,17 @@ fn long_names_are_short_only_in_answers() {
         &answer["done"][0],
         &d.look(&s, &Pointing::default())["tracks"][0],
     ] {
-        assert_eq!(v["name"].as_str().unwrap().chars().count(), 200);
+        let name = v["name"].as_str().unwrap();
+        assert_eq!(name.chars().count(), 200);
+        assert!(name.ends_with('…'));
+        let err = d
+            .read(
+                &s,
+                &Pointing::default(),
+                json!({"kind":"strip","track":name}),
+            )
+            .unwrap_err();
+        assert!(err.text.contains("id"));
     }
 }
 
@@ -516,4 +530,936 @@ fn parameter_history_survives_reopening() {
     assert_eq!(history["parameter_steps"][0]["step"], id);
     s.until("running again", |s| s.plugin_parameters(slot).is_some());
     next.undo(&mut s, id).unwrap();
+}
+
+#[test]
+fn later_writes_keep_their_holds_ramps_and_loop_passes() {
+    let mut missed = Vec::new();
+    for (a, b) in [
+        (
+            json!({"do":"write_automation","target":{"track":"Keys","control":"mute"},"from":"1","to":"1.2","hold":true,"keep_last":true}),
+            json!({"do":"write_automation","target":{"track":"Keys","control":"mute"},"from":"1.3","to":"1.4","hold":false}),
+        ),
+        (
+            json!({"do":"write_controller","region":"r1","controller":"pitch bend","from":"1","to":"2","points":[["1",1]]}),
+            json!({"do":"write_controller","region":"r1","controller":"pitch bend","from":"1.1.2","to":"1.2","points":[["1.1.2",0]]}),
+        ),
+        (
+            json!({"do":"change_notes","regions":"r1","length":"6 beats"}),
+            json!({"do":"write_controller","region":"r1","controller":"pitch bend","from":"2","to":"2.2","points":[["2",1]]}),
+        ),
+        (
+            json!({"do":"write_tempo","changes":[{"at":"1","bpm":90,"bend":0},{"at":"5","bpm":150}]}),
+            json!({"do":"set_tempo","at":"3","bpm":110,"bend":0}),
+        ),
+        (
+            json!({"do":"set_region","regions":"r1","loop_until":"5"}),
+            json!({"do":"add_notes","region":"r1","notes":[["1.4","1/8",67,90]]}),
+        ),
+    ] {
+        let (mut d, mut s) = song();
+        let early = step(&mut d, &mut s, json!([a]));
+        let later = step(&mut d, &mut s, json!([b]));
+        let before = s.editor().document().clone();
+        match d.undo(&mut s, early) {
+            Ok(()) => missed.push(a),
+            Err(e) => {
+                assert!(e.text.contains(&format!("step {later}")), "{e}");
+                assert_eq!(s.editor().document(), &before);
+                d.undo(&mut s, later).unwrap();
+                d.undo(&mut s, early).unwrap();
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn old_connections_need_live_destinations() {
+    for (connect, switch) in [
+        (
+            json!({"do":"add_send","track":"Keys","to":"Room","level_db":0}),
+            json!({"do":"set_send","send":"b1","to":"Hall"}),
+        ),
+        (
+            json!({"do":"set_output","track":"Keys","to":"Room"}),
+            json!({"do":"set_output","track":"Keys","to":"Hall"}),
+        ),
+        (
+            json!({"do":"set_effect","slot":"s1","side_chain":"Room"}),
+            json!({"do":"set_effect","slot":"s1","side_chain":"Hall"}),
+        ),
+    ] {
+        let (mut d, mut s) = song();
+        step(
+            &mut d,
+            &mut s,
+            json!([{"do":"add_track","kind":"bus","name":"Room"},{"do":"add_track","kind":"bus","name":"Hall"},{"do":"add_effect","track":"Keys","effect":"Compressor"},connect]),
+        );
+        let a = step(&mut d, &mut s, json!([switch]));
+        let b = step(
+            &mut d,
+            &mut s,
+            json!([{"do":"delete_track","track":"Room"}]),
+        );
+        blocked(&mut d, &mut s, a, b);
+    }
+}
+
+#[test]
+fn recording_also_protects_notes_from_undo() {
+    let (mut d, mut s) = song();
+    let id = step(
+        &mut d,
+        &mut s,
+        json!([{"do":"transpose","regions":"r1","semitones":12}]),
+    );
+    let (other, _) = s.add_instrument("Other");
+    s.arm_track(other, true);
+    s.record().unwrap();
+    let before = s.editor().document().clone();
+    let result = d.undo(&mut s, id);
+    s.cancel_recording();
+    let e = result.unwrap_err();
+    assert!(
+        e.text.contains("Stop recording") && e.text.contains("r1"),
+        "{e}"
+    );
+    assert_eq!(s.editor().document(), &before);
+    d.undo(&mut s, id).unwrap();
+}
+
+#[test]
+fn slots_go_away_with_their_track() {
+    let (mut d, mut s) = song();
+    step(
+        &mut d,
+        &mut s,
+        json!([{"do":"add_effect","track":"Keys","effect":"Synth"}]),
+    );
+    let id = step(
+        &mut d,
+        &mut s,
+        json!([{"do":"delete_track","track":"Keys"}]),
+    );
+    let remove = json!([{"do":"remove_effect","slot":"s1"}]);
+    let e = send(&mut d, &mut s, remove.clone()).unwrap_err();
+    assert!(e.text.contains("s1") && e.text.contains("deleted"));
+    d.undo(&mut s, id).unwrap();
+    step(&mut d, &mut s, remove);
+}
+
+#[test]
+fn deletion_reports_every_lost_route() {
+    let (mut d, mut s) = song();
+    let a=send(&mut d,&mut s,json!([{"do":"add_track","kind":"bus","name":"Room"},{"do":"add_track","kind":"audio","name":"Bass"},{"do":"add_effect","track":"Bass","effect":"Compressor"},{"do":"set_effect","slot":"s1","side_chain":"Room"},{"do":"add_send","track":"Keys","to":"Room","level_db":0}])).unwrap();
+    let id = &a["done"][0]["track"];
+    let v = send(
+        &mut d,
+        &mut s,
+        json!([{"do":"delete_track","track":"Room"}]),
+    )
+    .unwrap();
+    let report = &v["done"][0];
+    assert_eq!(
+        report["lost_sends"],
+        json!([{"track":"t1","send":"b1","to":id}])
+    );
+    assert_eq!(
+        report["lost_side_chains"],
+        json!([{"track":a["done"][1]["track"],"slot":"s1","from":id}])
+    );
+    assert!(
+        report["affected"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("t1"))
+    );
+}
+
+#[test]
+fn undo_is_final_even_for_a_net_zero_edit() {
+    for ops in [
+        json!([{"do":"add_marker","at":"1","name":"Cue","as":"cue"},{"do":"delete_marker","marker":"cue"}]),
+        json!([{"do":"set_strip","track":"Keys","pan":50}]),
+    ] {
+        let (mut d, mut s) = song();
+        let id = step(&mut d, &mut s, ops);
+        d.undo(&mut s, id).unwrap();
+        let h = d
+            .read(&s, &Pointing::default(), json!({"kind":"history"}))
+            .unwrap();
+        assert_eq!(h["items"][1]["step"], id, "{h}");
+        assert_eq!(h["items"][1]["undone"], true);
+        assert!(d.undo(&mut s, id).unwrap_err().text.contains("already"));
+    }
+}
+
+#[test]
+fn repeat_job_gives_the_terminal_answer() {
+    for cancel in [true, false] {
+        let (mut d, mut s) = song();
+        let req = Request::parse(
+            json!({"id":"once","label":"Level","actions":[{"do":"measure","from":"1","to":"2"}]}),
+        )
+        .unwrap();
+        let p = Pointing::default();
+        let Outcome::Done(first) = d.perform(&mut s, &p, &req).unwrap() else {
+            panic!()
+        };
+        let job = first["job"].as_u64().unwrap();
+        if cancel {
+            assert!(d.cancel(&mut s, job));
+        }
+        support::until([&mut s], "finished", |[s]| {
+            d.job(s, job).unwrap()["finished"] == true
+        });
+        let done = d.job(&mut s, job).unwrap();
+        let Outcome::Done(replay) = d.perform(&mut s, &p, &req).unwrap() else {
+            panic!()
+        };
+        assert_eq!(replay["finished"], true, "{replay}");
+        assert_eq!(replay["job"], job);
+        assert_eq!(replay["result"], done["result"]);
+        assert_eq!(replay["error"], done["error"]);
+        assert_ne!(replay["done"][0]["queued"], true);
+        if cancel {
+            assert!(replay.to_string().contains("new id"));
+        }
+    }
+}
+
+#[test]
+fn read_empty_ranges_but_require_a_target_for_edits() {
+    let (mut d, mut s) = song();
+    step(
+        &mut d,
+        &mut s,
+        json!([{"do":"add_track","kind":"audio","name":"Empty"}]),
+    );
+    for regions in [json!({"track":"Empty"}), json!({"from":"2","to":"3"})] {
+        let page = d
+            .read(
+                &s,
+                &Pointing::default(),
+                json!({"kind":"region","regions":regions}),
+            )
+            .unwrap();
+        assert_eq!(page["items"], json!([]));
+        assert_eq!(page["more"], 0);
+        assert!(
+            send(
+                &mut d,
+                &mut s,
+                json!([{"do":"delete_regions","regions":regions}])
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn swing_names_the_bad_field() {
+    let (mut d, mut s) = song();
+    for field in ["now", "amount"] {
+        let mut a = json!({"do":"swing","regions":"r1","grid":"1/8","amount":55});
+        a[field] = json!(76);
+        let err = send(&mut d, &mut s, json!([a])).unwrap_err();
+        assert!(err.text.contains(field), "{err}");
+    }
+}
+
+#[test]
+fn step_details_follow_the_original_writes() {
+    let (mut d, mut s) = song();
+    let id = step(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"set_strip","track":"Keys","pan":25},
+            {"do":"change_notes","regions":"r1","velocity":70},
+            {"do":"add_notes","region":"r1","notes":[["1.3","1/8",64,90]]},
+            {"do":"write_automation","target":{"track":"Keys","control":"pan"},"from":"1","to":"2","hold":50},
+            {"do":"add_effect","track":"Keys","effect":"EQ"},
+            {"do":"set_tempo","at":"1","bpm":92},
+            {"do":"set_signature","at":"3","signature":"3/4"},
+            {"do":"add_marker","at":"1","name":"Cue"},
+            {"do":"add_section","name":"Intro","length":"1 bar"}
+        ]),
+    );
+    let query = json!({"kind":"history","step":id});
+    let v = d.read(&s, &Pointing::default(), query.clone()).unwrap();
+    assert_eq!(v["tracks"][0]["id"], "t1");
+    assert_eq!(v["tracks"][0]["fields"], json!(["pan"]));
+    assert_eq!(v["regions"][0]["id"], "r1");
+    assert_eq!(
+        v["regions"][0]["notes"],
+        json!({"added":1,"changed":1,"removed":0})
+    );
+    assert_eq!(v["curves"][0]["from"], "1");
+    assert_eq!(v["curves"][0]["to"], "2");
+    assert_eq!(v["curves"][0]["target"]["track"], "t1");
+    for k in ["effects", "markers", "sections"] {
+        assert!(v[k][0]["id"].is_string(), "{v}");
+    }
+    assert_eq!(v["tempo"], json!([{"at":"1","fields":["bpm"]}]));
+    assert_eq!(v["signatures"][0]["at"], "3");
+    // Without ids of their own they cannot take the name of a track.
+    for name in ["C1", "P1", "I1"] {
+        let add = json!({"do":"add_track","kind":"instrument","name":name});
+        step(&mut d, &mut s, json!([add]));
+        let strip = json!({"do":"set_strip","track":name,"pan":10});
+        step(&mut d, &mut s, json!([strip]));
+    }
+    d.undo(&mut s, id).unwrap();
+    assert_eq!(
+        d.read(&s, &Pointing::default(), query).unwrap()["regions"],
+        v["regions"]
+    );
+}
+
+#[test]
+fn range_errors_name_the_supplied_setting() {
+    let (mut d, mut s) = song();
+    for field in [
+        "fade_in_ms",
+        "fade_out_ms",
+        "fade_in_curve",
+        "fade_out_curve",
+    ] {
+        let mut a = json!({"do":"set_region","regions":"r1"});
+        a[field] = json!(-101);
+        let err = send(&mut d, &mut s, json!([a])).unwrap_err();
+        assert!(err.text.contains(field), "{err}");
+    }
+    for field in ["hold", "line", "points"] {
+        let mut a = json!({"do":"write_automation","target":{"track":"Keys","control":"pan"},"from":"1","to":"2"});
+        a[field] = match field {
+            "hold" => json!(110),
+            "line" => json!([0, 110]),
+            _ => json!([["1", 110]]),
+        };
+        let e = send(&mut d, &mut s, json!([a])).unwrap_err();
+        assert!(e.text.contains(field), "{e}");
+    }
+}
+#[test]
+fn selector_help_explains_edges() {
+    let schema = moss_actions::find("delete_regions")[0].schema().to_string();
+    assert!(
+        schema.contains("loops") && schema.contains("muted"),
+        "{schema}"
+    );
+}
+
+/// Two recordings of two bars on Vox, r2 at bar 1 and r3 at bar 5. r3 follows the tempo.
+fn add_voices(d: &mut Desk, s: &mut Rig) -> TrackId {
+    step(
+        d,
+        s,
+        json!([{"do":"add_track","kind":"audio","name":"Vox"}]),
+    );
+    let vox = s.project().tracks_in_order().last().unwrap().id;
+    for i in 0..2 {
+        let recording = NewRecording {
+            file: FileHash([i; 32]),
+            frames: 192_000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: i == 1,
+        };
+        let at = i64::from(i) * 4 * TICKS_PER_WHOLE;
+        s.edit(|e| e.add_recording(vox, recording, at, 0, "Take"))
+            .unwrap();
+    }
+    d.look(s, &Pointing::default());
+    vox
+}
+
+#[test]
+fn a_later_recording_stays_on_top() {
+    for away in [
+        json!({"do":"move_regions","regions":"r3","to":"20"}),
+        json!({"do":"delete_regions","regions":"r3"}),
+        json!({"do":"trim_region","region":"r3","from":"6"}),
+        json!({"do":"set_region","regions":"r3","mute":true}),
+    ] {
+        let (mut d, mut s) = song();
+        add_voices(&mut d, &mut s);
+        let away = step(&mut d, &mut s, json!([away]));
+        let here = json!([{"do":"move_regions","regions":"r2","to":"4"}]);
+        let here = step(&mut d, &mut s, here);
+        blocked(&mut d, &mut s, away, here);
+    }
+}
+
+#[test]
+fn later_hits_are_heard_in_every_repeat_and_on_their_beats() {
+    for early in [
+        json!({"do":"set_region","regions":"r2","loop_until":"5"}),
+        json!({"do":"set_strip","track":"Vox","flex":"slicing"}),
+        json!({"do":"set_tempo","at":"1","bpm":100}),
+    ] {
+        let (mut d, mut s) = song();
+        let vox = add_voices(&mut d, &mut s);
+        let flex = json!([{"do":"set_strip","track":"Vox","flex":"polyphonic"}]);
+        step(&mut d, &mut s, flex);
+        let early = step(&mut d, &mut s, json!([early]));
+        let clip = s.project().clips_on(vox).next().unwrap().id;
+        let hit = FlexPoint {
+            frame: 20_000,
+            heard_at: 22_000,
+        };
+        s.edit(|e| e.flex(clip, &[hit], "Move Hit")).unwrap();
+        let before = s.editor().document().clone();
+        let e = d.undo(&mut s, early).unwrap_err();
+        assert!(e.text.contains("Undo that change first"), "{e}");
+        assert_eq!(s.editor().document(), &before);
+        s.undo(UndoScope::Edits).unwrap();
+        d.undo(&mut s, early).unwrap();
+    }
+}
+
+#[test]
+fn a_later_comp_is_heard_in_every_repeat_and_told_by_its_step() {
+    let (mut d, mut s) = song();
+    let pass = |frame| NewTake {
+        start: 0,
+        end: TICKS_PER_WHOLE,
+        frame,
+    };
+    let takes = NewTakes {
+        file: FileHash([1; 32]),
+        frames: 192_000,
+        bpm: Bpm::default(),
+        takes: vec![pass(0.), pass(96_000.)],
+    };
+    s.edit(|e| {
+        let vox = e.add_track(TrackKind::Audio, "Vox", None)?;
+        e.record_takes(vox, &takes, "Vocal")
+    })
+    .unwrap();
+    d.look(&s, &Pointing::default());
+    let comp = json!([{"do":"comp","region":"r2","parts":[["1","1.2",1],["1.2","2",2]]}]);
+    let comp = step(&mut d, &mut s, comp);
+    let looped = json!([{"do":"set_region","regions":"r2","loop_until":"5"}]);
+    let looped = step(&mut d, &mut s, looped);
+    let edit = json!([{"do":"comp","region":"r2","parts":[["1","1.3",2]]}]);
+    let edit = step(&mut d, &mut s, edit);
+    for step in [comp, edit] {
+        let what = json!({"kind":"history","step":step});
+        let v = d.read(&s, &Pointing::default(), what).unwrap();
+        assert_eq!(v["regions"][0]["id"], "r2", "{v}");
+        assert_eq!(v["regions"][0]["fields"], json!(["take"]));
+    }
+    // The edit only writes the comp, not the region that repeats it.
+    blocked(&mut d, &mut s, looped, edit);
+}
+
+#[test]
+fn a_tempo_can_go_back_under_recordings_that_were_moved_since() {
+    let (mut d, mut s) = song();
+    add_voices(&mut d, &mut s);
+    let tempo = step(
+        &mut d,
+        &mut s,
+        json!([{"do":"set_tempo","at":"1","bpm":100}]),
+    );
+    step(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"set_region","regions":["r2","r3"],"gain_db":-3},
+            {"do":"move_regions","regions":["r2","r3"],"by":"2 bars"}
+        ]),
+    );
+    d.undo(&mut s, tempo).unwrap();
+    let starts: Vec<_> = s.project().clips().map(|c| c.start).collect();
+    assert!(starts.contains(&(2 * TICKS_PER_WHOLE)) && starts.contains(&(6 * TICKS_PER_WHOLE)));
+}
+
+#[test]
+fn a_dead_send_comes_back_with_its_track() {
+    let (mut d, mut s) = song();
+    step(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"bus","name":"Hall"},
+            {"do":"add_send","track":"Keys","to":"Hall","level_db":-6},
+            {"do":"delete_track","track":"Hall"}
+        ]),
+    );
+    let keys = step(
+        &mut d,
+        &mut s,
+        json!([{"do":"delete_track","track":"Keys"}]),
+    );
+    step(
+        &mut d,
+        &mut s,
+        json!([{"do":"add_track","kind":"audio","name":"Guitar"}]),
+    );
+    d.undo(&mut s, keys).unwrap();
+}
+
+#[test]
+fn a_later_parameter_curve_stays_with_its_plug_in() {
+    let mut s = Rig::new("Anna");
+    let (keys, _) = s.add_instrument("Keys");
+    for _ in 0..2 {
+        s.insert_plugin(keys, support::effect(), None).unwrap();
+    }
+    s.until("running", |s| {
+        let slots = s.project().slots(keys);
+        slots
+            .iter()
+            .all(|slot| s.plugin_parameters(slot.id).is_some())
+    });
+    let mut d = Desk::new("Band");
+    d.look(&s, &Pointing::default());
+    step(
+        &mut d,
+        &mut s,
+        json!([{"do":"add_region","track":"Keys","at":"1","length":"2 bars","notes":[["1","1/4",60,90]]}]),
+    );
+    let remove = json!([{"do":"remove_effect","slot":"s2"}]);
+    let remove = step(&mut d, &mut s, remove);
+    let curve = step(
+        &mut d,
+        &mut s,
+        json!([{"do":"write_automation","target":{"slot":"s3","parameter":7},"from":"1","to":"2","hold":0.6}]),
+    );
+    blocked(&mut d, &mut s, remove, curve);
+}
+
+/// What one step wrote, seen only as the difference between two projects: whatever sounds
+/// different after it, and where. `before` and `after` a later undo must agree on that.
+fn later_music_is_kept(steps: &[(Project, Project)], before: &Project, after: &Project, at: &str) {
+    let pan = Automated::Pan(before.tracks_in_order()[0].id);
+    let pan_at = |p: &Project, t: f64| match p.curve(pan) {
+        Some(curve) => curve.at(t),
+        None => p.fixed_value(pan).unwrap(),
+    };
+    // Expand the repeats by hand, including notes cut by either edge.
+    let heard = |p: &Project, is_asked: &dyn Fn(&Clip, &Note) -> bool| {
+        let mut events = Vec::new();
+        for c in p.clips().filter(|c| c.kind == TrackKind::Instrument) {
+            let mut start = c.start;
+            while start < c.repeats_until {
+                let end = (start + c.length).min(c.repeats_until);
+                let zero = start - c.source_start;
+                for n in p.notes(c.source).iter().filter(|n| is_asked(c, n)) {
+                    let (a, b) = (start.max(zero + n.start), end.min(zero + n.end()));
+                    if a < b {
+                        events.push((c.id, a, b, n.key, n.velocity, c.muted));
+                    }
+                }
+                start += c.length;
+            }
+        }
+        events.sort();
+        events
+    };
+    let controls = |p: &Project, c: &Clip| p.clip(c.id).map(|c| p.performance_of([c]).controls);
+    let sound = |p: &Project, c: &Clip| p.heard_spans(c.track, |other| other.id == c.id);
+    // The settings of a recording, without what follows from the tempo or from neighbours.
+    let settings = |c: &Clip| {
+        let edges = (c.source_start, c.source_end);
+        (c.start, c.track, edges, c.gain_db, c.muted, c.looped)
+    };
+    for (old, new) in steps {
+        let mut notes = BTreeSet::new();
+        for c in new.clips() {
+            let is_new = old.clip(c.id).is_none();
+            let now = before.clip(c.id);
+            if c.kind == TrackKind::Audio {
+                let is_bent = old.flex(c.source) != new.flex(c.source);
+                let is_set = old.clip(c.id).map(settings) != Some(settings(c));
+                if is_set && now.is_some() {
+                    let place = |p: &Project| p.clip(c.id).map(settings);
+                    assert_eq!(place(before), place(after), "recording, {at}");
+                }
+                // In another tempo it covers other beats, and its hits have moved.
+                let same_tempo = before.tempo() == after.tempo();
+                if let Some(now) = now
+                    && (is_set && same_tempo || is_bent && (same_tempo || !c.follow_tempo))
+                {
+                    assert_eq!(sound(before, now), sound(after, now), "recording, {at}");
+                }
+                continue;
+            }
+            let previous = old.notes(c.source);
+            let written = new.notes(c.source);
+            notes.extend(
+                written
+                    .iter()
+                    .filter(|n| !previous.contains(n))
+                    .map(|n| n.id),
+            );
+            if is_new && now.is_some() {
+                // A copy writes all that it shows.
+                assert_eq!(now, after.clip(c.id), "{at}");
+                let all = |p| heard(p, &|other, _| other.id == c.id);
+                assert_eq!(all(before), all(after), "copy, {at}");
+            }
+            let is_bent = old.controls(c.source) != new.controls(c.source);
+            let shown =
+                |other: &&Clip| other.id == c.id && is_new || other.source == c.source && is_bent;
+            for c in before.clips().filter(shown) {
+                assert_eq!(controls(before, c), controls(after, c), "controls, {at}");
+            }
+        }
+        let same = |p| heard(p, &|_, n| notes.contains(&n.id));
+        assert_eq!(same(before), same(after), "notes, {at}");
+        // Sample each ramp and the holds beyond the last point.
+        for j in 0..=96 {
+            let t = (TICKS_PER_WHOLE * j / 16) as f64;
+            if old.curve(pan) != new.curve(pan) && pan_at(old, t) != pan_at(new, t) {
+                assert_eq!(pan_at(before, t), pan_at(after, t), "pan at {t}, {at}");
+            }
+            let bpm = |p: &Project| p.tempo().bpm_at(t);
+            if bpm(old) != bpm(new) {
+                assert_eq!(bpm(before), bpm(after), "tempo at {t}, {at}");
+            }
+        }
+        for t in new.strips_in_order() {
+            let output = |p: &Project| p.track(t.id).map(|t| t.output);
+            if output(old) != output(new) {
+                assert_eq!(output(before), output(after), "output, {at}");
+            }
+            for send in new.sends(t.id) {
+                if old.send(send.id) != Some(send) {
+                    assert_eq!(before.send(send.id), after.send(send.id), "send, {at}");
+                }
+            }
+            for slot in new.slots(t.id) {
+                let chain = |p: &Project| p.slot(slot.id).and_then(|s| s.side_chain);
+                if chain(old) != chain(new) {
+                    assert_eq!(chain(before), chain(after), "side chain, {at}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn selective_undo_preserves_later_music() {
+    let bar = TICKS_PER_WHOLE;
+    let seeds = std::env::var("MOSS_SEEDS").map_or(12, |n| n.parse().unwrap());
+    let mut undone = 0;
+    let mut refused = 0;
+    for seed in 1..=seeds {
+        let mut state = seed as u64;
+        let mut pick = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as usize % n
+        };
+        let (mut first, mut s) = song();
+        step(
+            &mut first,
+            &mut s,
+            json!([
+                {"do":"add_track","kind":"bus","name":"Room"},
+                {"do":"add_track","kind":"bus","name":"Hall"},
+                {"do":"add_send","track":"Keys","to":"Room","level_db":-6},
+                {"do":"add_effect","track":"Keys","effect":"Compressor"}
+            ]),
+        );
+        let clip = s.project().clips().next().unwrap().clone();
+        let vox = add_voices(&mut first, &mut s);
+        let second = Desk::with_shared("Partner", first.shared());
+        let mut desks = [first, second];
+        let pan = Automated::Pan(clip.track);
+        let mut log = Vec::new();
+        for i in 0..24 {
+            let actor = if i < 3 { i } else { pick(3) };
+            let old = s.project().clone();
+            let count = s.history().len();
+            let bus = ["Room", "Hall"][pick(2)];
+            let voice = ["r2", "r3", "r5"][pick(3)];
+            let at = 1 + pick(4);
+            let to = (1 + pick(6)).to_string();
+            let key = 65 + i as u8;
+            let mut task = None;
+            if actor == 2 {
+                let op = pick(7);
+                let note = NewNote {
+                    start: bar / 4,
+                    length: bar / 8,
+                    key,
+                    velocity: 93,
+                };
+                let recording = s.project().clips_on(vox).next().map(|c| c.id);
+                let _ = s.edit(|e| match (op, recording) {
+                    (0, _) => e.add_notes(clip.source, &[note]).map(drop),
+                    (1, _) => e.add_points(pan, &[(at as i64 * bar, 0.41)]).map(drop),
+                    (2, _) => e.set_tempo_at(at as i64 * bar, Bpm::new(113.).unwrap()),
+                    (3, _) => e.trim_right(&[(clip.id, bar / 2)]),
+                    (4 | 5, Some(id)) => {
+                        let hit = FlexPoint {
+                            frame: 20_000,
+                            heard_at: 20_000 + 100 * i as i64,
+                        };
+                        e.flex(id, &[hit], "Move Hit")
+                    }
+                    _ => e.set_pan(clip.track, 0.2),
+                });
+            } else {
+                let keep = pick(2) == 0;
+                let a = match pick(27) {
+                    0 => json!({"do":"trim_region","region":"r1","to":"1.4"}),
+                    1 => json!({"do":"add_notes","region":"r1","notes":[["1.3","1/8",key,90]]}),
+                    2 => json!({"do":"change_notes","regions":"r1","length":"6 beats"}),
+                    3 => json!({"do":"set_region","regions":"r1","loop_until":"5"}),
+                    4 => {
+                        json!({"do":"copy_regions","regions":"r1","alias":keep,"to":(at+4).to_string()})
+                    }
+                    5 => json!({"do":"delete_regions","regions":"r4"}),
+                    6 => {
+                        json!({"do":"write_controller","controller":"pitch bend","region":"r1","from":"1.2","to":"1.4","points":[["1.2",0.5]]})
+                    }
+                    7 => {
+                        json!({"do":"write_automation","target":{"track":"Keys","control":"pan"},"from":at.to_string(),"to":(at+1).to_string(),"line":[5,key],"keep_last":keep})
+                    }
+                    8 => json!({"do":"set_tempo","at":at.to_string(),"bpm":100+i,"bend":0}),
+                    9 => json!({"do":"set_send","send":"b1","to":bus}),
+                    10 => json!({"do":"set_output","track":"Keys","to":bus}),
+                    11 => json!({"do":"delete_track","track":bus}),
+                    12 => json!({"do":"set_effect","slot":"s1","side_chain":bus}),
+                    13 => json!({"do":"add_send","track":"Keys","to":bus,"level_db":-12}),
+                    14 => json!({"do":"delete_controller","region":"r1","controller":"pitch bend"}),
+                    15 => json!({"do":"move_regions","regions":"r4","by":"1 bar"}),
+                    16 => json!({"do":"change_notes","regions":"r1","velocity":key}),
+                    17 | 18 => json!({"do":"move_regions","regions":voice,"to":to}),
+                    19 => json!({"do":"set_region","regions":voice,"loop_until":"9"}),
+                    20 => json!({"do":"set_region","regions":voice,"gain_db":-(i as i32)}),
+                    21 => json!({"do":"set_region","regions":voice,"mute":keep}),
+                    22 => json!({"do":"copy_regions","regions":voice,"to":to}),
+                    23 => json!({"do":"trim_region","region":voice,"to":to}),
+                    24 => json!({"do":"delete_regions","regions":voice}),
+                    25 => json!({"do":"split_regions","regions":voice,"at":[to]}),
+                    _ => {
+                        json!({"do":"set_strip","track":"Vox","flex":if keep {"slicing"} else {"off"}})
+                    }
+                };
+                if let Ok(v) = send(&mut desks[actor], &mut s, json!([a])) {
+                    task = v["step"].as_u64();
+                }
+            }
+            if s.history().len() > count {
+                log.push((actor, task, (old, s.project().clone())));
+            }
+        }
+        // Several in one history, because each undo is the past of the next one.
+        for round in 0..6 {
+            let choices: Vec<_> = (0..log.len()).filter(|i| log[*i].1.is_some()).collect();
+            let Some(&index) = choices.get(pick(choices.len().max(1))) else {
+                break;
+            };
+            let (actor, task, _) = log[index];
+            let before = s.project().clone();
+            let document = s.editor().document().clone();
+            let at = format!("seed {seed}, undo {round}");
+            if desks[actor].undo(&mut s, task.unwrap()).is_err() {
+                assert_eq!(s.editor().document(), &document, "{at}");
+                refused += usize::from(index + 1 < log.len());
+                continue;
+            }
+            undone += usize::from(index + 1 < log.len());
+            log.remove(index);
+            let later: Vec<_> = log[index..].iter().map(|(.., step)| step.clone()).collect();
+            later_music_is_kept(&later, &before, s.project(), &at);
+        }
+        // The newest first always works.
+        for (actor, task, _) in log.into_iter().rev() {
+            match task {
+                Some(id) => desks[actor]
+                    .undo(&mut s, id)
+                    .unwrap_or_else(|e| panic!("seed {seed}, step {id}: {e}")),
+                None => drop(s.undo(UndoScope::Everything).unwrap()),
+            }
+        }
+    }
+    // Neither everything nor nothing.
+    println!("{undone} undone, {refused} refused");
+    assert!(seeds < 12 || undone > seeds && refused > seeds);
+}
+
+#[test]
+fn undo_records_are_not_editable_steps() {
+    let (mut d, mut s) = song();
+    let id = step(
+        &mut d,
+        &mut s,
+        json!([{"do":"set_strip","track":"Keys","pan":50}]),
+    );
+    d.undo(&mut s, id).unwrap();
+    let h = d
+        .read(&s, &Pointing::default(), json!({"kind":"history"}))
+        .unwrap();
+    assert!(h["items"][0]["step"].is_null());
+    assert_eq!(h["items"][0]["undoable"], false);
+    assert_eq!(h["items"][1]["undoable"], false);
+    assert_eq!(h["items"][1]["step"], id);
+    assert!(d.undo(&mut s, id).unwrap_err().text.contains("already"));
+}
+
+#[test]
+fn parameter_range_names_value() {
+    let mut s = Rig::new("Anna");
+    let (_, slot) = s.add_instrument("Keys");
+    s.until("running", |s| s.plugin_parameters(slot).is_some());
+    let mut d = Desk::new("Band");
+    d.look(&s, &Pointing::default());
+    let e = send(
+        &mut d,
+        &mut s,
+        json!([{"do":"set_parameter","slot":"s1","parameter":7,"value":2}]),
+    )
+    .unwrap_err();
+    assert!(e.text.contains("value"), "{e}");
+}
+
+#[test]
+fn step_pages_count_each_note_once_per_original_alias() {
+    let (mut d, mut s) = song();
+    step(
+        &mut d,
+        &mut s,
+        json!([{"do":"copy_regions","regions":"r1","to":"3","alias":true}]),
+    );
+    let id = step(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"delete_notes","regions":"r1"},
+            {"do":"write_controller","region":"r1","controller":"pitch bend","from":"1","to":"1.3","points":[["1",0.7]]}
+        ]),
+    );
+    step(
+        &mut d,
+        &mut s,
+        json!([{"do":"copy_regions","regions":"r1","to":"5","alias":true}]),
+    );
+    let p = Pointing::default();
+    let v = d.read(&s, &p, json!({"kind":"history","step":id})).unwrap();
+    assert_eq!(v["regions"].as_array().unwrap().len(), 2);
+    for i in 0..2 {
+        assert_eq!(v["regions"][i]["notes"]["removed"], 1);
+    }
+    assert_eq!(v["curves"][1]["from"], "3");
+    let markers: Vec<_> = (1..=101)
+        .map(|i| json!({"do":"add_marker","name":"Cue","at":i.to_string()}))
+        .collect();
+    let id = step(&mut d, &mut s, json!(markers));
+    let first = d.read(&s, &p, json!({"kind":"history","step":id})).unwrap();
+    assert_eq!(first["markers"].as_array().unwrap().len(), 100);
+    assert_eq!(first["more"], 1);
+    let next = d
+        .read(
+            &s,
+            &p,
+            json!({"kind":"history","step":id,"skip":first["skip"]}),
+        )
+        .unwrap();
+    assert_eq!(next["markers"].as_array().unwrap().len(), 1);
+    assert_eq!(next["more"], 0);
+    assert!(
+        d.read(&s, &p, json!({"kind":"history","step":8000}))
+            .is_err()
+    );
+}
+
+#[test]
+fn later_bus_deletion_keeps_the_fallback_it_wrote() {
+    let (mut d, mut s) = song();
+    step(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"bus","name":"A"},
+            {"do":"add_track","kind":"bus","name":"B"},
+            {"do":"set_output","track":"Keys","to":"A"}
+        ]),
+    );
+    let routed = step(
+        &mut d,
+        &mut s,
+        json!([{"do":"set_output","track":"Keys","to":"B"}]),
+    );
+    let deleted = step(&mut d, &mut s, json!([{"do":"delete_track","track":"B"}]));
+    let before = s.editor().document().clone();
+    let e = d.undo(&mut s, routed).unwrap_err();
+    assert!(
+        e.text.contains("t1") && e.text.contains(&format!("step {deleted}")),
+        "{e}"
+    );
+    assert_eq!(s.editor().document(), &before);
+}
+
+#[test]
+fn restoring_an_alias_cannot_add_repeats_of_a_later_note() {
+    let (mut d, mut s) = song();
+    step(
+        &mut d,
+        &mut s,
+        json!([{"do":"copy_regions","regions":"r1","to":"3","alias":true}]),
+    );
+    let deleted = step(
+        &mut d,
+        &mut s,
+        json!([{"do":"delete_regions","regions":"r2"}]),
+    );
+    let note = step(
+        &mut d,
+        &mut s,
+        json!([{"do":"add_notes","region":"r1","notes":[["1.3","1/8",67,80]]}]),
+    );
+    blocked(&mut d, &mut s, deleted, note);
+}
+
+#[test]
+fn a_complete_name_can_itself_end_in_an_ellipsis() {
+    let (mut d, mut s) = song();
+    let name = format!("{}…", "音".repeat(199));
+    step(
+        &mut d,
+        &mut s,
+        json!([{"do":"set_strip","track":"Keys","name":name}]),
+    );
+    d.read(
+        &s,
+        &Pointing::default(),
+        json!({"kind":"strip","track":name}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_later_send_level_still_goes_to_the_same_bus() {
+    for edit in [
+        json!({"do":"set_send","send":"b1","level_db":-9}),
+        json!({"do":"write_automation","target":{"send":"b1"},"from":"1","to":"2","hold":"-6 dB"}),
+    ] {
+        let (mut d, mut s) = song();
+        step(
+            &mut d,
+            &mut s,
+            json!([
+                {"do":"add_track","kind":"bus","name":"Room"},
+                {"do":"add_track","kind":"bus","name":"Hall"},
+                {"do":"add_send","track":"Keys","to":"Room","level_db":0}
+            ]),
+        );
+        let route = step(
+            &mut d,
+            &mut s,
+            json!([{"do":"set_send","send":"b1","to":"Hall"}]),
+        );
+        let level = step(&mut d, &mut s, json!([edit]));
+        blocked(&mut d, &mut s, route, level);
+    }
 }

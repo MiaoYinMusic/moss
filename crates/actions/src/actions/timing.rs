@@ -664,10 +664,10 @@ fn step(stage: &Stage, length: &Length) -> Result<Ticks, Problem> {
 fn swing_grid(
     stage: &Stage,
     step: &Length,
-    name: &str,
+    field: &str,
     swing: Option<f64>,
 ) -> Result<SwingGrid, Problem> {
-    let swing = within(name, swing, 50.0, SWING.0, SWING.1)? / 100.0;
+    let swing = within(field, swing, 50.0, SWING.0, SWING.1)? / 100.0;
     let grid = SwingGrid::new(self::step(stage, step)?, swing)
         .ok_or_else(|| Problem::new("there is no such grid"))?;
     meter_grid(step, grid)

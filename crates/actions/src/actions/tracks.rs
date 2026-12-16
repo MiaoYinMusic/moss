@@ -306,7 +306,7 @@ impl Act for SetStrip {
 }
 
 /// Delete tracks and their regions. Strips feeding a deleted bus return to their enclosing summing stack
-/// or Stereo Out. The outputs map gives each rerouted strip and its new destination.
+/// or Stereo Out. See outputs for rerouting, lost_sends and lost_side_chains for disconnections.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct DeleteTrack {
@@ -318,25 +318,57 @@ struct DeleteTrack {
 impl Act for DeleteTrack {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let tracks = s.targets(self.track, self.tracks)?;
-        let affected = affected(s, &tracks);
-        let before: Vec<_> = s
-            .project()
+        let mut affected = affected(s, &tracks);
+        let p = s.project();
+        let before: Vec<_> = p
             .strips_in_order()
-            .iter()
-            .map(|t| (t.id, t.output))
+            .into_iter()
+            .map(|t| {
+                let sends = p.sends(t.id).to_vec();
+                let chains = p
+                    .slots(t.id)
+                    .iter()
+                    .filter_map(|slot| Some((slot.id, slot.side_chain?)))
+                    .collect::<Vec<_>>();
+                (t.id, t.output, sends, chains)
+            })
             .collect();
         s.editor.delete_tracks(&tracks)?;
         let mut outputs = json!({});
-        for (id, old) in before {
-            if let Some(t) = s.project().track(id)
-                && t.output != old
-            {
-                let output = t.output.map(|to| s.name_of(Thing::Track(to)));
-                outputs[s.name_of(Thing::Track(id))] = json!(output);
+        let mut lost_sends = Vec::new();
+        let mut lost_side_chains = Vec::new();
+        for (id, old, sends, chains) in before {
+            let Some(output) = s.project().track(id).map(|t| t.output) else {
+                continue;
+            };
+            let lost = lost_sends.len() + lost_side_chains.len();
+            if output != old {
+                let to = output.map(|to| s.name_of(Thing::Track(to)));
+                outputs[s.name_of(Thing::Track(id))] = json!(to);
+            }
+            for send in sends {
+                if s.project().send(send.id).is_none() {
+                    lost_sends.push(json!({"track":s.name_of(Thing::Track(id)),"send":s.name_of(Thing::Send(send.id)),"to":s.name_of(Thing::Track(send.to))}));
+                }
+            }
+            for (slot, from) in chains {
+                if s.project()
+                    .slot(slot)
+                    .and_then(|slot| slot.side_chain)
+                    .is_none()
+                {
+                    lost_side_chains.push(json!({"track":s.name_of(Thing::Track(id)),"slot":s.name_of(Thing::Slot(slot)),"from":s.name_of(Thing::Track(from))}));
+                }
+            }
+            if output != old || lost != lost_sends.len() + lost_side_chains.len() {
+                affected.push(s.name_of(Thing::Track(id)));
             }
         }
         let names = s.track_names(&tracks);
-        Ok(json!({"deleted":names[0],"tracks":names,"affected":affected,"outputs":outputs}))
+        Ok(
+            json!({"deleted":names[0],"tracks":names,"affected":affected,"outputs":outputs,
+            "lost_sends":lost_sends,"lost_side_chains":lost_side_chains}),
+        )
     }
 }
 

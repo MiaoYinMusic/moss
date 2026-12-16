@@ -222,6 +222,12 @@ impl Act for Write {
             return Err(Problem::new("choose an end after the start"));
         }
         check_repeats(s, lane.of, a, b)?;
+        let read = |field: &str, v: &Value| {
+            lane.value(v).map_err(|e| Problem {
+                text: format!("{field}: {}", e.text),
+                ..e
+            })
+        };
         let points = match (self.points, self.line, self.hold) {
             (Some(list), None, None) if !list.is_empty() => {
                 let mut points: Vec<(Ticks, f64)> = Vec::new();
@@ -235,7 +241,7 @@ impl Act for Write {
                             "Give points in time order inside the range, at most two at one position.",
                         ));
                     }
-                    points.push((t, lane.value(&v)?));
+                    points.push((t, read("points", &v)?));
                 }
                 // At the excluded end the second value is the return to
                 // the old curve. Keep the incoming value on the last tick.
@@ -250,10 +256,10 @@ impl Act for Write {
                 points
             }
             (None, Some([first, last]), None) => {
-                vec![(a, lane.value(&first)?), (b - 1, lane.value(&last)?)]
+                vec![(a, read("line", &first)?), (b - 1, read("line", &last)?)]
             }
             (None, None, Some(value)) => {
-                vec![(a, lane.value(&value)?), (b - 1, lane.value(&value)?)]
+                vec![(a, read("hold", &value)?), (b - 1, read("hold", &value)?)]
             }
             _ => return Err(Problem::new("give points, line or hold, just one")),
         };
