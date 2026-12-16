@@ -63,7 +63,14 @@ impl std::error::Error for Problem {}
 
 impl From<moss_model::EditError> for Problem {
     fn from(error: moss_model::EditError) -> Self {
-        Self::new(error.to_string())
+        let owner = match &error {
+            moss_model::EditError::Locked { owner_name, .. } => Some(owner_name.clone()),
+            _ => None,
+        };
+        Self {
+            owner,
+            ..Self::new(error.to_string())
+        }
     }
 }
 

@@ -180,6 +180,8 @@ pub(crate) struct Renderer {
     automation_from: f64,
     looping: Option<(Ticks, Ticks)>,
     continuous_samples: i64,
+    /// See [`with_lead_in`](Self::with_lead_in).
+    leads_in: bool,
 
     /// What the playhead is told. The beginning of a new run is filled in when its
     /// first block is published.
@@ -282,6 +284,7 @@ impl Renderer {
             automation_from: 0.0,
             looping: None,
             continuous_samples: 0,
+            leads_in: false,
             run: Run::default(),
             run_is_new: true,
             due_at: None,
@@ -303,6 +306,14 @@ impl Renderer {
     /// For a file, which can hold levels that the sound card would cut off.
     pub fn without_limiter(mut self) -> Self {
         self.limit = false;
+        self
+    }
+
+    /// Until it plays, plugins are told that it does, and hear nothing. Some let
+    /// their filters and oscillators settle only then: a first note that comes
+    /// together with the start would have a thump of its own.
+    pub fn with_lead_in(mut self) -> Self {
+        self.leads_in = true;
         self
     }
 
@@ -977,15 +988,21 @@ impl Renderer {
 
     /// What plugins are told about the block.
     fn transport(&self) -> Transport {
+        let leads_in = self.leads_in && self.state == State::Stopped;
         let position = match self.state {
             // They are not meant to play yet, and some cannot count below zero.
             State::CountIn(start) => start as f64,
+            // For the same reason it goes on from the start, and then jumps back.
+            _ if leads_in => {
+                let frame = self.frame + self.continuous_samples.max(0) as u64;
+                self.stretch.tick_at(frame)
+            }
             _ => self.position(),
         };
         // The bar that begins within the first frame counts already, as it does
         // for notes and clicks. After a loop, the position can be that early.
         let per_frame = self.stretch.per_frame(position);
-        let first = if self.stretch.tempo.constant().is_some() {
+        let first = if leads_in || self.stretch.tempo.constant().is_some() {
             position + per_frame * (1.0 - FRAME_EPSILON)
         } else {
             self.first_tick()
@@ -994,7 +1011,7 @@ impl Renderer {
         let position = position.max(bar.start as f64);
         let beats = |ticks: f64| ticks / TICKS_PER_QUARTER as f64;
         Transport {
-            playing: self.state == State::Playing,
+            playing: leads_in || self.state == State::Playing,
             bpm: self.stretch.tempo.bpm_at(first).get(),
             position_beats: beats(position),
             time_signature: (bar.signature.beats(), bar.signature.unit()),

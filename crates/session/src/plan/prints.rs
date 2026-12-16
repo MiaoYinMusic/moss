@@ -68,16 +68,16 @@ impl Prints {
             project.passages_of(track, |clip| material.includes_clip(clip.id))
         };
         let passages = passages.into_iter().map(|passage| {
-            let is_right = match passage.sound {
-                PassageSound::Notes { fit, .. } => matches!(fit, Fit::Exact | Fit::Pinned),
-                PassageSound::Live { .. } | PassageSound::Audio(_) => true,
+            let fit = match passage.sound {
+                PassageSound::Notes { fit, .. } => fit,
+                PassageSound::Live { .. } | PassageSound::Audio(_) => Fit::Exact,
             };
-            let mut choice = match is_live && (is_in_hand || !is_right) {
+            let mut choice = match is_live && (is_in_hand || !fit.is_right()) {
                 // The file would be of older notes or settings.
                 true => Choice::nothing(),
                 false => Choice::new(project, material, &passage, &segments, &mut needs),
             };
-            if !is_right && choice.state == RegionSound::UpToDate {
+            if !matches!(fit, Fit::Exact | Fit::Pinned) && choice.state == RegionSound::UpToDate {
                 choice.state = RegionSound::Older;
             }
             (passage, choice)
@@ -565,6 +565,7 @@ fn window_of(project: &Project, passage: &Passage) -> Option<FileWindow> {
         version,
         zero,
         gain_db,
+        rings,
         ..
     } = passage.sound
     else {
@@ -572,7 +573,7 @@ fn window_of(project: &Project, passage: &Passage) -> Option<FileWindow> {
     };
     let version = project.version(version)?;
     let place = (passage.start, passage.end);
-    let mut window = FileWindow::new(project, version, zero, place, gain_db);
+    let mut window = FileWindow::new(project, version, zero, place, gain_db, rings);
     if let Some((_, pair)) = project.track(passage.track)?.input {
         window.need.file = *version.outputs.get(&pair)?;
     }

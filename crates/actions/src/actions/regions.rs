@@ -381,12 +381,36 @@ fn drop_regions(
         .collect();
     result["tracks"] = json!(s.track_names(&tracks));
     result["regions"] = json!(s.region_names(ids));
+    let others = played_by_others(s, ids);
+    if !others.is_empty() {
+        result["played_by"] = json!(others);
+        result["sound"] = json!(
+            "The computer of owner plays these notes and sends the sound. To edit them or play \
+             them yourself, copy the regions to an instrument track of your own."
+        );
+    }
     result["at"] = json!(
         ids.iter()
             .filter_map(|&id| s.project().clip(id).map(|c| position(c.start, s.bars())))
             .collect::<Vec<_>>()
     );
     Ok(result)
+}
+
+/// Who plays these regions, where that is an instrument of somebody else.
+fn played_by_others(s: &Stage, ids: &[ClipId]) -> Vec<Value> {
+    let clips = ids.iter().filter_map(|id| s.project().clip(*id));
+    let slots: BTreeSet<_> = clips
+        .filter(|clip| clip.kind == TrackKind::Instrument)
+        .filter_map(|clip| Some(s.project().instrument(clip.sound_from)?.id))
+        .collect();
+    { slots.into_iter() }
+        .filter_map(|id| {
+            let owner = s.editor.name_of(s.editor.slot_locked_by(id)?);
+            let name = s.project().slot(id)?.device.name();
+            Some(json!({"instrument":name,"owner":owner}))
+        })
+        .collect()
 }
 
 fn copy_end(c: &Clip) -> Ticks {

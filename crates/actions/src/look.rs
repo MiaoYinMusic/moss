@@ -1,8 +1,10 @@
 //! What a person sees in the window, for those who cannot see. Short, because agents
 //! pay for every word.
 
+use std::collections::BTreeMap;
+
 use crate::actions::{
-    effects::{info, param_name, presets, title},
+    effects::{info, param_name, presets, somebody_elses, title},
     groups, pitch as tuning,
     sampler::recording_id,
 };
@@ -569,6 +571,7 @@ fn strip(
             "id":names.of(Thing::Slot(slot.id)),"name":slot.device.name(),"position":i+1,"bypassed":slot.bypassed
         })).collect();
     }
+    let unheard: BTreeMap<_, _> = session.unheard_effects(track.id).into_iter().collect();
     let slots: Vec<Value> = project
         .slots(track.id)
         .iter()
@@ -599,6 +602,9 @@ fn strip(
             }
             if slot.bypassed {
                 about["bypassed"] = json!(true);
+            }
+            if let Some(why) = unheard.get(&slot.id) {
+                about["not_heard"] = json!(why);
             }
             about
         })
@@ -1117,10 +1123,11 @@ impl Desk {
                     }),
                 );
                 result["parameter_steps"]=parameters.iter().rev().skip(skip).take(MOST).map(|(&task,&slot)| {
-                    if saved.contains(&task) {
-                        json!({"pending_step":task,"finished":true,"step":task})
-                    } else if s.parameter_edit_pending(slot, task) {
+                    // Of several parameters, the first ones can be there already.
+                    if s.parameter_edit_pending(slot, task) {
                         json!({"pending_step":task,"finished":false})
+                    } else if saved.contains(&task) {
+                        json!({"pending_step":task,"finished":true,"step":task})
                     } else {
                         json!({"pending_step":task,"finished":true,"step":null,"reason":"No separate agent state was saved. Check the plug-in and history before retrying."})
                     }
@@ -1347,6 +1354,9 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
                 .collect();
         }
         return Ok(result);
+    }
+    if let Some(problem) = somebody_elses(s.editor(), id) {
+        return Err(problem);
     }
     let list = s
         .plugin_parameters(id)

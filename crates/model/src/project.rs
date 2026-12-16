@@ -760,6 +760,13 @@ impl Project {
         first.filter(|slot| slot.device.is_instrument())
     }
 
+    /// Whether the notes of this track sound through a plug-in that belongs to one
+    /// person, who makes files of them for the others.
+    pub(crate) fn has_rendered_instrument(&self, track: TrackId) -> bool {
+        self.instrument(track)
+            .is_some_and(|slot| slot.device.plugin().is_some())
+    }
+
     pub fn clip(&self, id: ClipId) -> Option<&Clip> {
         self.clips.get(&id)
     }
@@ -808,6 +815,12 @@ impl Project {
         let ids = self.versions.by_source.get(&source);
         let ids = ids.map_or(&[][..], Vec::as_slice).iter();
         ids.filter_map(|id| self.versions.get(*id))
+    }
+
+    /// Whether something was rendered through this plug-in.
+    pub fn was_rendered_through(&self, slot: SlotId) -> bool {
+        let mut versions = self.versions.all.values();
+        versions.any(|(_, version)| version.slots.contains(&slot)) || self.prints.has_used(slot)
     }
 
     pub fn person(&self, id: PersonId) -> Option<&Person> {

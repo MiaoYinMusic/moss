@@ -98,6 +98,7 @@ struct Quantize {
 - `overlaps`：同一轨上叠在一起的片段。静音的片段不算。
 - `cut_by_sections`：段落边界切过的片段。弱起的片段也会列出，不一定是错。
 - `not_heard`：有片段却听不到的轨道和原因：静音、全程静音自动化、推子到底、`No Output` 又没有打开的发送、后面的总线静音、没有乐器、乐器旁通、Sampler 没有采样、缺录音、插件缺失或出错。只影响一部分片段时另列片段。独奏写在 `remarks` 里，只影响本机。
+- `effects_not_heard`：本机听不到的效果器和原因。`read strip` 在这个插件的 `not_heard` 里写同一句。
 - `unmapped_notes`：自带 Drums 没有对应鼓垫或 Sampler 没有匹配音高和力度的采样区。按轨列出第一次的位置、次数和音名，算上循环和 MIDI 效果。已列在 `not_heard` 里的片段不算。
 - `cut_notes`：超出片段末尾而被截断的音。`note` 是 `read region` 里的序号，片段左边界之前开始的音没有序号。
 - `struck_again`：同一条轨道上，前一个音还没停就又弹了同一个音高。后一个音会截断前一个。同一片段里的用 `remove_overlaps` 修，同时起音的选出来用 `join_notes` 合并。
@@ -105,7 +106,7 @@ struct Quantize {
 
 `cut_notes`、`cut_by_sections` 和 `struck_again` 忽略短于 1/64 音符的越界或重叠。同一个音在循环和共用音符的片段里反复出现时只列第一处，次数在 `times`。`semitones` 算上 MIDI 效果，`cut_notes` 和 `struck_again` 不算，`remarks` 会写出是哪些轨道。延音踏板和音色的余音都不考虑。
 
-`read knobs` 给 `track` 或 `slots` 时，每个效果一项，有侧链时用 `side_chain` 列出来源。`knobs` 写成 `{"Threshold":"−30 dB"}`。只列与默认值不同的旋钮。有 `preset` 时，列的是与这个预置不同的旋钮。工程不记载入过哪个预置，`preset` 是旋钮最接近的那一个。有自动化曲线的旋钮只在 `automated` 里列名字。`preset` 和 `knobs` 可以原样交给 `set_effect`，数值按显示的精度取整。AU 和 VST3 最多列 100 个，余数在 `more_knobs`。没有在本机运行时，`unknown` 写明原因。
+`read knobs` 给 `track` 或 `slots` 时，每个效果一项，有侧链时用 `side_chain` 列出来源。`knobs` 写成 `{"Threshold":"−30 dB"}`。只列与默认值不同的旋钮。有 `preset` 时，列的是与这个预置不同的旋钮。工程不记载入过哪个预置，`preset` 是旋钮最接近的那一个。有自动化曲线的旋钮只在 `automated` 里列名字。`preset` 和 `knobs` 可以原样交给 `set_effect`，数值按显示的精度取整。AU 和 VST3 最多列 100 个，余数在 `more_knobs`。没有在本机运行时，`unknown` 写明原因，`owner` 是主人。
 
 大工程的 `look` 标有 `compact:true`，片段只保留编号、位置、长度和共用音符的关系，插件和发送可能只给数量。用 `read strip` 和 `read region` 取详情。长列表每页 100 项，单读一个片段时，音符、控制器和起音各自每页 500 个。`skip` 从 0 开始。并列的列表共用一个 `skip`，`more` 是各列表剩余数的最大值。概况没读完用 `read project` 续读，轨道里的片段没读完用该轨的 `read strip` 续读。片段的 `notes` 只统计起点在裁剪范围内的音符，按读出的顺序从 1 编号，控制器另计。修改后重新读编号。
 
@@ -147,9 +148,17 @@ struct Quantize {
 
 乐器轨上的 AU 和 VST3 参数曲线随片段存储，归乐器主人。循环的各遍共用曲线。要写入或按范围删除，先关循环，用 `copy_regions` 做出独立的各遍。被锁的点原样保留，`left_out` 列出片段和主人。
 
+### 别人的插件
+
+读、检查和测量都分清两种情况。声音还在路上时写“on its way”，过几秒再读。不会来的写“missing here”，例如总线和 Stereo Out 上别人的插件。主人没有连线时写明声音要等谁。
+
+改不了别人的插件和它弹的音符时，`owner` 是主人，原因里写能做什么：调推子、写通道条的自动化、加自己的效果器、请主人改，或者用 `copy_regions` 把片段复制到自己的乐器轨道，改那一份。`move_regions` 和 `copy_regions` 之后仍由别人的乐器弹时，`played_by` 列出乐器和主人。
+
+本机装了这个插件，可以用 `take_over` 接管，和窗口里的 Take Over 一样，单独发。必须在一起的几个插件一起换主人，主人从此不能改，先和主人说好。历史里是一步，可以撤销。
+
 ### 插件的参数和撤销
 
-`set_parameter` 单独发。插件把所有旋钮存成一整份设置，不能把其中一个旋钮单独撤销。因此同一插槽一次只接受一个请求。有人刚拧过旋钮时，先立即把那份设置写进本人的历史。前一份还在保存时，`Desk::perform` 返回 `NotYet`，等下一次 tick 后重试原请求。窗口关闭也要保存，不能把前一个人的改动算给下一个人。
+`set_parameter` 单独发。用 `parameter` 和 `value` 改一个，或用 `parameters` 一次改同一插件的最多 32 个，例如 `{"slot":"s3","parameters":{"Cutoff":0.7,"Resonance":0.2}}`，键是名字或编号。有一个不对就一个都不改。它们挨个发给插件，在历史里各占一行，步骤号相同，一次撤销。名字拼错时列出最接近的三个。插件把所有旋钮存成一整份设置，不能把其中一个旋钮单独撤销。因此同一插槽一次只接受一个请求。有人刚拧过旋钮时，先立即把那份设置写进本人的历史。前一份还在保存时，`Desk::perform` 返回 `NotYet`，等下一次 tick 后重试原请求。窗口关闭也要保存，不能把前一个人的改动算给下一个人。
 
 接受请求时返回 `pending_step`。每次实际改动各占一行，不合并。发值时就排好这次的状态快照，回信晚也不按收到时的计数器猜作者。用 `read history` 的 `parameter_steps` 查同一人、同名 agent 的请求，重新打开工程后只能查到已写进历史的步骤，按新到旧分页。找到对应的 `pending_step`，等 `finished:true` 后看 `step`。成功时两者相同。插件拒绝、退出或没有写入单独的设置时，`step` 为 `null`，有原因提示。如果在插件真正取快照前又有人拧了旋钮，两次读到同一份合并的设置，Moss 把它留给本人，不能让 agent 撤销。此时也返回 `step:null`，先检查历史和旋钮再决定是否重试。后面又改过同一插槽时，要先撤销后面的修改。agent 不能替人撤销。
 
@@ -254,13 +263,13 @@ struct Quantize {
 3. 每个操作至少有一个测试，用的是 JSON，不是 Rust 结构；`find_actions` 给的例子都真的能跑。
 4. `scripts/drive-agent.py` 通过 `moss mcp` 在共享的空工程编出十六小节，包含侧链、琶音、分组、采样切片和音高校正，调到 −16 LUFS ±1。两份工程并轨后逐样本比较。
 
-## 8. 当前操作清单（101 项）
+## 8. 当前操作清单（102 项）
 
 | 类别 | 操作 |
 | --- | --- |
 | 轨道与发送 | `add_track`、`set_strip`、`set_output`、`set_track_inputs`、`arm_tracks`、`solo_tracks`、`delete_track`、`duplicate_track`、`move_tracks`、`create_track_stack`、`flatten_track_stack`、`convert_folder_stack`、`group_into_bus`、`add_send`、`set_send`、`remove_send`、`add_output_bus`、`remove_output_bus` |
 | 混音组 | `add_group`、`set_group`、`remove_group` |
-| 效果器 | `add_effect`、`set_effect`、`move_effect`、`replace_effect`、`remove_effect`、`set_parameter`、`set_midi_chord`、`apply_midi_effects` |
+| 效果器 | `add_effect`、`set_effect`、`move_effect`、`replace_effect`、`remove_effect`、`set_parameter`、`take_over`、`set_midi_chord`、`apply_midi_effects` |
 | Sampler | `add_zone`、`set_zone`、`map_zones`、`remove_zone`、`slice_region` |
 | Flex Pitch | `correct_pitch`、`set_pitch`、`move_pitch_notes`、`split_pitch_note`、`join_pitch_notes`、`reset_pitch`、`notes_from_audio` |
 | 自动化 | `write_automation`、`delete_automation`、`thin_automation` |

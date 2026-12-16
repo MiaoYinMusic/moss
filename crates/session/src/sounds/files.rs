@@ -1018,7 +1018,7 @@ fn method(mode: FlexMode) -> Method {
 fn name_of(project: &Project, file: FileHash) -> String {
     let plays = |clip: &&moss_model::Clip| match clip.kind {
         TrackKind::Instrument => {
-            (project.versions_of(clip.source)).any(|v| v.files().any(|f| f == file))
+            (project.versions_played_by(clip)).any(|v| v.files().any(|f| f == file))
         }
         _ => project.files_of(clip).contains(&file),
     };

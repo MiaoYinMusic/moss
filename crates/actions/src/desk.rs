@@ -326,7 +326,7 @@ impl Desk {
             (None, Ok(())) => {
                 let mut answer = json!({"done":reports,"names_are_data":true});
                 if let Some(work) = work {
-                    let parameter = if let crate::jobs::Work::Parameter(slot, ..) = work {
+                    let parameter = if let crate::jobs::Work::Parameters(slot, _) = work {
                         if !session
                             .prepare_parameter_edit(slot)
                             .map_err(|e| Problem::new(e.to_string()))?
@@ -351,11 +351,10 @@ impl Desk {
                             .insert(step, (self.agent.clone(), slot));
                         // A live plug-in can refuse. Only a confirmed state appears in history.
                         answer["pending_step"] = json!(step);
+                    } else if is_in_history(session, step) {
+                        answer["step"] = json!(step);
                     }
-                } else if session.editor().unsent().any(|entry| {
-                    entry.author.person == session.editor().me()
-                        && entry.author.agent.as_ref().is_some_and(|a| a.task == step)
-                }) {
+                } else if is_in_history(session, step) {
                     answer["step"] = json!(step);
                 }
                 if answer.get("step").is_some()
@@ -469,6 +468,14 @@ impl Desk {
 
         Ok(())
     }
+}
+
+/// Whether this request has changed the project.
+fn is_in_history(session: &Session, step: u64) -> bool {
+    session.editor().unsent().any(|entry| {
+        entry.author.person == session.editor().me()
+            && entry.author.agent.as_ref().is_some_and(|a| a.task == step)
+    })
 }
 
 fn check_alias(names: &Names, alias: &str, i: usize) -> Result<(), Problem> {

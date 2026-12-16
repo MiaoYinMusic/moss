@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::edit::slots::FIRST_STATE;
 use crate::editor::{EditError, Editor};
 use crate::table::{Entry, Record};
 use crate::takes::folder_of;
@@ -1591,7 +1592,8 @@ impl Editor {
         changes
     }
 
-    /// All changes, the oldest first.
+    /// All changes, the oldest first, except what plug-ins have started with: that is
+    /// a part of adding them, and only known later.
     pub fn history(&self) -> Vec<HistoryEntry> {
         // A redo can arrive before its undo. Resolve both in the same order
         // as the entries in the history window.
@@ -1610,6 +1612,7 @@ impl Editor {
         }
         steps
             .into_iter()
+            .filter(|step| !is_first_state(&step.change))
             .map(|step| HistoryEntry {
                 id: step.change.id,
                 author: step.change.author.clone(),
@@ -1665,6 +1668,21 @@ impl Editor {
         for step in &steps[..=last] {
             past.merge(&step.change);
         }
+        // Otherwise a plug-in that was there already could sound like another one.
+        for step in &steps[last + 1..] {
+            for write in &step.change.writes {
+                if is_first_state(&step.change)
+                    && past.value(write.object, write.field) == &Value::Unset
+                {
+                    let entry = Entry {
+                        value: write.value.clone(),
+                        stamp: step.change.id,
+                        origin: step.change.id,
+                    };
+                    past.write(write.object, write.field, entry);
+                }
+            }
+        }
         let mut values = Vec::new();
         for (object, record) in self.document.objects() {
             // Only the project itself, the main output and time signatures are never
@@ -1719,6 +1737,11 @@ impl Editor {
             Ok(())
         })
     }
+}
+
+/// See [`Editor::set_first_state`].
+fn is_first_state(change: &Change) -> bool {
+    change.kind == ChangeKind::Automatic && change.label == FIRST_STATE
 }
 
 #[cfg(test)]
@@ -1867,6 +1890,67 @@ mod tests {
             sync(&mut a, &mut b);
             assert_eq!(b.project().instrument(track).unwrap().output_names, names);
         }
+    }
+
+    #[test]
+    fn what_a_plug_in_has_started_with_is_no_step_of_its_own() {
+        let hash = |byte| crate::FileHash([byte; 32]);
+        let device = || {
+            crate::Device::Vst3(crate::Plugin {
+                class_id: [5; 16],
+                name: "Repro-5".into(),
+                vendor: "u-he".into(),
+                version: "1".into(),
+                is_instrument: true,
+            })
+        };
+        let (mut a, mut b) = (open(1), open(2));
+        let track = a.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let slot = a.add_slot(track, device(), None, None).unwrap();
+        let inserted = a.history().last().unwrap().id;
+        // Both are made before anybody knows how the original sounds.
+        let copy = a.duplicate_track(track, |_| true).unwrap();
+        let copied = a.project().instrument(copy).unwrap().id;
+        assert_eq!(a.unset_original(copied), Some(slot));
+        let steps = a.history().len();
+        a.set_first_state(copied, hash(1)).unwrap();
+        let state = |e: &Editor, slot| e.project().slot(slot).unwrap().state;
+        assert_eq!([slot, copied].map(|s| state(&a, s)), [Some(hash(1)); 2]);
+        assert_eq!(a.unset_original(copied), None);
+        assert_eq!(a.history().len(), steps);
+        // There is only one first state.
+        a.set_first_state(slot, hash(7)).unwrap();
+        assert_eq!(state(&a, slot), Some(hash(1)));
+        sync(&mut a, &mut b);
+        assert_eq!(state(&b, copied), Some(hash(1)));
+        // It is not his.
+        b.set_first_state(slot, hash(8)).unwrap();
+        assert_eq!(state(&b, slot), Some(hash(1)));
+
+        a.set_slot_state(slot, hash(2)).unwrap();
+        assert_eq!(
+            a.undo(UndoScope::Everything).unwrap(),
+            "Change Repro-5",
+            "not the copy"
+        );
+        assert_eq!(state(&a, slot), Some(hash(1)));
+        // Back to before it was known, but the plug-in was there already.
+        a.redo(UndoScope::Everything).unwrap();
+        a.go_back_to(inserted).unwrap();
+        assert_eq!(state(&a, slot), Some(hash(1)));
+        assert!(a.project().slot(copied).is_none());
+        a.undo(UndoScope::Everything).unwrap();
+        a.undo(UndoScope::Everything).unwrap();
+        a.undo(UndoScope::Everything).unwrap();
+
+        // Undone before the plug-in could answer.
+        a.undo(UndoScope::Everything).unwrap();
+        assert!(a.project().slot(slot).is_none());
+        let document = a.document().clone();
+        a.set_first_state(slot, hash(3)).unwrap();
+        assert!(a.document() == &document);
+        a.redo(UndoScope::Everything).unwrap();
+        assert_eq!(state(&a, slot), Some(hash(1)));
     }
 
     #[test]

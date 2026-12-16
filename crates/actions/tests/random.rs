@@ -1213,6 +1213,7 @@ fn random_requests() {
         if matches!(
             action.name,
             "set_parameter"
+                | "take_over"
                 | "slice_region"
                 | "normalize_regions"
                 | "import_audio"

@@ -25,6 +25,9 @@ pub(super) struct Keeper {
     known: Option<Vec<u8>>,
     /// The project has settings for this plugin. Otherwise it is as it starts.
     has_settings: bool,
+    /// The project has to know how it has started, because some plugins start with
+    /// another sound every time.
+    first: First,
     /// Its window was open since the last time. Plugins also report changes by
     /// themselves, for example some time after they were loaded. If these became
     /// edits, opening a project would change it, and make all renders old.
@@ -39,6 +42,13 @@ pub(super) struct Keeper {
     /// the time.
     is_restless: bool,
     has_complained: bool,
+}
+
+enum First {
+    /// The project has settings already, or cannot have these.
+    Done,
+    Open,
+    Writing(Task<FileHash>),
 }
 
 enum Step {
@@ -64,6 +74,11 @@ impl Keeper {
             schedule: Schedule::new(plugin.changes(), now),
             known: None,
             has_settings,
+            first: if has_settings {
+                First::Done
+            } else {
+                First::Open
+            },
             was_open: false,
             step: Step::First(plugin.save_state()),
             author: None,
@@ -80,7 +95,9 @@ impl Keeper {
     pub fn ready(&self, plugin: &dyn LoadedPlugin) -> bool {
         // First only establishes a comparison baseline. A confirmed edit
         // supplies its own baseline, and undo can discard the old one.
+        // Where that has to be what the plug-in started with, it comes first.
         matches!(self.step, Step::Idle | Step::First(_))
+            && !self.waits_for_first()
             && self.author.is_none()
             && self.schedule.saved == plugin.changes()
     }
@@ -104,6 +121,36 @@ impl Keeper {
         self.author.take()
     }
 
+    /// Whether the project does not have the first settings yet, and can get them.
+    pub fn waits_for_first(&self) -> bool {
+        !matches!(self.first, First::Done)
+    }
+
+    /// Whether the user is about to replace them.
+    pub fn is_changed_by_hand(&self) -> bool {
+        self.was_open && self.schedule.is_unsaved()
+    }
+
+    /// Returns the settings that the plugin has started with, once they are in the
+    /// store. Call it as long as the project has none.
+    pub fn first(&mut self, store: &Store) -> Option<FileHash> {
+        if let Some(bytes) = &self.known
+            && matches!(self.first, First::Open)
+        {
+            let (store, content) = (store.clone(), bytes.clone());
+            let put = move |_: &_| Ok(file_hash(store.put_bytes(&content, "state")?));
+            self.first = First::Writing(Task::start(put));
+        }
+        let First::Writing(file) = &self.first else {
+            return None;
+        };
+        let file = file.poll()?;
+        self.first = First::Done;
+        self.has_settings |= file.is_ok();
+        // Who cannot write says so when there is something to lose.
+        file.ok()
+    }
+
     /// Returns new settings once they are in the store, or why that has failed.
     pub fn tick(
         &mut self,
@@ -119,10 +166,19 @@ impl Keeper {
                     if self.hurry.is_none() && !self.schedule.is_due(now) {
                         return None;
                     }
+                    // Undo goes back to these, so they have to be there before.
+                    if let First::Writing(_) = self.first {
+                        return None;
+                    }
                     self.step = self.ask(plugin, None);
                 }
                 Step::First(mut reply) => match answer(&mut reply) {
-                    Some(settings) => self.known = settings.ok(),
+                    Some(settings) => {
+                        self.known = settings.ok();
+                        if self.known.is_none() {
+                            self.first = First::Done;
+                        }
+                    }
                     None => {
                         self.step = Step::First(reply);
                         return None;
@@ -162,6 +218,7 @@ impl Keeper {
                         self.is_restless = false;
                         self.finish(plugin, bytes, changes);
                         self.has_settings = true;
+                        self.first = First::Done;
                         return Some(Ok(file));
                     }
                     Some(Err(error)) => {
@@ -272,6 +329,9 @@ impl Keeper {
 
     /// The settings have to go into another store than the one it has begun with.
     pub fn store_changed(&mut self) {
+        if let First::Writing(_) = self.first {
+            self.first = First::Open;
+        }
         // They still count as not saved, so it asks for them again.
         if let Step::Writing { bytes, changes, .. } = &mut self.step {
             // The live state can already contain the next person's turn.

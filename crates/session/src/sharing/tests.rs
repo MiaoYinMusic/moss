@@ -110,9 +110,11 @@ fn shutdown_sends_the_last_plugin_settings_with_the_edit() {
     let (_, slot) = rig.add_instrument("Keys");
     rig.until("instrument shared", |s| {
         s.slot_state(slot).status == crate::SlotStatus::Ready
+            && s.project().slot(slot).unwrap().state.is_some()
             && s.sharing().unsent == 0
             && s.sharing().uploads == Some(0)
     });
+    let first = rig.project().slot(slot).unwrap().state;
     let invite = rig.sharing().invite.clone().unwrap();
     rig.plugin().turn_knob(42);
     rig.close();
@@ -122,7 +124,7 @@ fn shutdown_sends_the_last_plugin_settings_with_the_edit() {
     guest.until("settings edit", |s| {
         s.project()
             .slot(slot)
-            .is_some_and(|slot| slot.state.is_some())
+            .is_some_and(|slot| slot.state.is_some() && slot.state != first)
     });
     let hash = guest.project().slot(slot).unwrap().state.unwrap();
     let project = fs::read_dir(rig.folder().join("relay"))

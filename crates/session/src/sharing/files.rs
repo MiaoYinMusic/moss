@@ -576,22 +576,23 @@ pub(super) fn files_of(project: &Project) -> Vec<FileHash> {
     }
     let mut clips: Vec<_> = project.clips().collect();
     clips.sort_by_key(|clip| clip.start);
-    files.extend(clips.into_iter().flat_map(|clip| {
+    // Nobody hears the rest of a region that is cut, until somebody drags its edge.
+    let mut hidden = Vec::new();
+    for clip in clips {
         // Takes that nobody has chosen too: somebody may want to hear them.
         let recordings = project.files_of(clip);
-        let renders = project
-            .render_passes(clip)
-            .filter_map(|pass| {
-                project
-                    .version_at(clip, pass)
-                    .map(|(version, ..)| version.files())
-            })
-            .flatten();
-        match recordings.is_empty() {
-            true => renders.collect(),
-            false => recordings,
+        if !recordings.is_empty() {
+            files.extend(recordings);
+            continue;
         }
-    }));
+        for pass in project.render_passes(clip) {
+            let version = project.version_at(clip, pass);
+            files.extend(version.iter().flat_map(|(version, _)| version.files()));
+            let whole = project.whole_version(clip, pass);
+            hidden.extend(whole.iter().flat_map(|(version, _)| version.files()));
+        }
+    }
+    files.extend(hidden);
     let mut known = HashSet::new();
     files.retain(|file| known.insert(*file));
     files
@@ -602,7 +603,7 @@ fn name_of(editor: &Editor, file: FileHash) -> Option<String> {
     let project = editor.project();
     let clip = project.clips().find(|clip| {
         project.files_of(clip).contains(&file)
-            || (project.versions_of(clip.source)).any(|version| version.files().any(|f| f == file))
+            || (project.versions_played_by(clip)).any(|it| it.files().any(|f| f == file))
     });
     let slot = || {
         let tracks = project.strips_in_order().into_iter();
