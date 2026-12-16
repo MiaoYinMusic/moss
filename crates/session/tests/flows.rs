@@ -19,8 +19,8 @@ use moss_engine::AudioProcessor;
 use moss_media::Sound;
 use moss_midi::Message;
 use moss_model::{
-    Automated, Bpm, Clip, ClipId, ClipTarget, EditError, FileHash, Fit, Loop, NewNote, Plugin,
-    SlotId, SourceId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind, UndoScope,
+    Agent, Automated, Bpm, Clip, ClipId, ClipTarget, EditError, FileHash, Fit, Loop, NewNote,
+    Plugin, SlotId, SourceId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind, UndoScope,
 };
 use moss_session::{
     AudioConfig, BounceRange, FileState, Format, Instrument, JobKind, LiveEvent, LoadedPlugin,
@@ -2212,4 +2212,40 @@ fn region_parameters_reach_the_same_frame_live_in_a_bounce_and_for_ben() {
     assert!(peak(&anna.play_for(Duration::from_millis(250))) < 1e-6);
     anna.seek(2 * BEAT);
     assert!(peak(&anna.play_for(Duration::from_millis(250))) > 0.04);
+}
+
+/// Cmd-Z does what it can, and the window says what is not as it was.
+#[test]
+fn the_window_says_why_an_undo_leaves_something_out() {
+    let mut rig = Rig::new("Anna");
+    let delete = |rig: &mut Rig| {
+        let start = rig.history().len();
+        rig.edit(|e| {
+            let section = e.add_song_section("Verse", BAR)?;
+            let marker = e.add_marker(BEAT, "Drop")?;
+            e.delete_markers(&[marker])?;
+            // Her Cmd-Z does not undo what an agent has done.
+            e.set_agent(Some(Agent {
+                name: "Band".to_owned(),
+                task: 1,
+            }));
+            e.remove_song_sections(&[section])?;
+            e.set_agent(None);
+            Ok(())
+        })
+        .unwrap();
+        rig.history()[start + 2].id
+    };
+    let is_told = |rig: &mut Rig, start: &str| {
+        rig.tick();
+        let mut notices = rig.notices().into_iter();
+        notices.any(|it| it.starts_with(start) && it.contains("Band, for You removed its section"))
+    };
+    delete(&mut rig);
+    let label = rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(label, "Delete Marker");
+    assert!(is_told(&mut rig, "Undo Delete Marker: Restored"));
+    let id = delete(&mut rig);
+    rig.undo_changes(&[id]).unwrap();
+    assert!(is_told(&mut rig, "Restored"));
 }

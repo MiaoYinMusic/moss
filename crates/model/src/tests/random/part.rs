@@ -120,6 +120,7 @@ fn round(seed: u64) -> Outcome {
     // A raw replay has no placement writes for objects that were absent
     // during rearrangement. Predict their position from the surviving section.
     let replay = Project::of(&without);
+    let mut unpredicted = Vec::new();
     // Dragging a section border only changes the frame. The music stays put.
     if !initial
         .song_sections()
@@ -141,9 +142,11 @@ fn round(seed: u64) -> Outcome {
                 continue;
             };
             let tick = match record.birth() {
-                Some(Birth::Marker { tick, .. } | Birth::Point { tick, .. }) => {
-                    record.integer(Field::START).unwrap_or(*tick)
-                }
+                Some(
+                    Birth::Marker { tick, .. }
+                    | Birth::Point { tick, .. }
+                    | Birth::Chord { start: tick, .. },
+                ) => record.integer(Field::START).unwrap_or(*tick),
                 Some(Birth::Clip) => {
                     let Some(clip) = initial.clip(ClipId(object)) else {
                         continue;
@@ -167,6 +170,8 @@ fn round(seed: u64) -> Outcome {
                 new.iter().map(|s| s.length).sum::<Ticks>()
                     - old.iter().map(|s| s.length).sum::<Ticks>()
             } else {
+                // A copy pushes the tail, and a new section at the end does not.
+                unpredicted.push(object);
                 continue;
             };
             if delta == 0 {
@@ -228,6 +233,13 @@ fn round(seed: u64) -> Outcome {
     check(e);
     assert_eq!(e.history_len(), len + 1);
     let after = e.document();
+    for object in unpredicted {
+        for field in [Field::PLACEMENT, Field::START, Field::LOOP] {
+            if let Some(entry) = after.entry(object, field) {
+                without.write(object, field, entry.clone());
+            }
+        }
+    }
 
     // What others wrote later is untouched.
     for step in e.history.steps[start..len].iter() {
@@ -276,18 +288,14 @@ fn round(seed: u64) -> Outcome {
         assert!(is(&before) || is(&without), "{id:?} is neither old nor new");
     }
     // Where there is always a chord there is no hole, and no other chord comes there.
-    let mut other = editor(1);
-    let steps = e.history.steps[..len].iter().map(|step| &step.change);
-    let kept = steps.filter(|change| !ids.contains(&change.id)).cloned();
-    other.receive((1..).zip(kept)).unwrap();
-    let songs = [&project, other.project(), e.project()];
+    let goes = Project::of(&without);
+    let songs = [&project, &goes, e.project()];
     for at in songs.iter().flat_map(|p| p.chords()).map(|c| c.start) {
         let [stays, goes, now] = songs.map(|p| p.chord_at(at).map(|c| c.id));
-        assert!(now.is_some() || stays.is_none() || goes.is_none(), "a hole");
-        assert!(
-            now.is_none() || now == stays || now == goes,
-            "another chord"
-        );
+        let is_hole = now.is_none() && stays.is_some() && goes.is_some();
+        assert!(!is_hole, "a hole at seed {seed}");
+        let is_known = now.is_none() || now == stays || now == goes;
+        assert!(is_known, "another chord at seed {seed}");
     }
     for pass in passes {
         let [stays, goes] = [&before, &without].map(|d| pass.iter().all(|of| has(d, of)));
@@ -332,7 +340,10 @@ fn round(seed: u64) -> Outcome {
             }
         }
     }
-    assert!(came.is_disjoint(&back), "a region is there twice");
+    assert!(
+        came.is_disjoint(&back),
+        "a region is there twice at seed {seed}"
+    );
     if left.is_empty() {
         for (id, _) in before.objects() {
             assert_eq!(

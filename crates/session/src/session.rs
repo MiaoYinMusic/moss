@@ -514,7 +514,19 @@ impl Session {
         if self.recording.undo(&mut self.core) {
             return Ok("Record".into());
         }
-        self.core.editor.undo(scope)
+        let (label, reasons) = self.core.editor.undo_with_reasons(scope)?;
+        for why in reasons {
+            self.core.notice(format!("Undo {label}: {why}"));
+        }
+        Ok(label)
+    }
+
+    /// Undoes single changes from the history window.
+    pub fn undo_changes(&mut self, ids: &[moss_model::ChangeId]) -> Result<(), EditError> {
+        for why in self.core.editor.undo_changes(ids)? {
+            self.core.notice(why);
+        }
+        Ok(())
     }
 
     pub fn redo(&mut self, scope: UndoScope) -> Result<String, EditError> {

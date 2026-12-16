@@ -407,7 +407,9 @@ impl Editor {
         self.renew_take_backs()?;
         if self.history.steps[self.looked.told.min(end)..end]
             .iter()
-            .any(|s| s.has_arrived && matches!(s.change.kind, ChangeKind::Undo(_)))
+            .any(|s| {
+                s.has_arrived && matches!(s.change.kind, ChangeKind::Undo(_) | ChangeKind::Redo(_))
+            })
         {
             self.restore_shared_deletes()?;
         }
@@ -615,7 +617,7 @@ impl Editor {
         self.birth(object) == Some(&Birth::Clip)
     }
 
-    fn is_deleted(&self, object: ObjectId) -> bool {
+    pub(crate) fn is_deleted(&self, object: ObjectId) -> bool {
         self.document.record(object).is_some_and(Record::is_deleted)
     }
 
@@ -1375,11 +1377,36 @@ impl Editor {
     fn hits(&self, change: &Change, gone: &HashMap<ObjectId, Vec<ObjectId>>) -> Vec<ObjectId> {
         let writes = self.writes_meant(change).filter(|w| !w.deletes());
         let objects = writes.flat_map(|w| self.part_of(w.object));
+        let objects = objects.chain(self.led_into(change));
         let hits = objects.filter_map(|object| gone.get(&object));
         let mut hits: Vec<_> = hits.flatten().copied().collect();
         hits.sort_unstable();
         hits.dedup();
         hits
+    }
+
+    /// The buses that a change has sent something into, and the tracks that it has made a
+    /// side chain of. Not for what it has made itself: a copy is there without its sends.
+    fn led_into(&self, change: &Change) -> Vec<ObjectId> {
+        let ways = change
+            .writes
+            .iter()
+            .filter_map(|w| match (w.field, &w.value) {
+                (Field::OUTPUT | Field::SEND_TO | Field::SIDE_CHAIN, Value::Object(to)) => {
+                    Some((w.object, *to))
+                }
+                (_, Value::Birth(Birth::Send { track, to })) => Some((track.0, to.0)),
+                _ => None,
+            });
+        let ways: Vec<_> = ways.collect();
+        if ways.is_empty() {
+            return Vec::new();
+        }
+        let births = change.writes.iter().filter(|w| w.field == Field::BIRTH);
+        let born: HashSet<_> = births.map(|w| w.object).collect();
+        let is_new = |from| self.part_of(from).any(|object| born.contains(&object));
+        let ways = ways.into_iter().filter(|(from, _)| !is_new(*from));
+        ways.map(|(_, to)| to).collect()
     }
 
     /// All that a change has written, without the edges of chords on which it has put others.
