@@ -10,16 +10,19 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use moss_media::{Store, write_wav};
+use moss_midi::Message;
 use moss_model::demo::SplitMix64;
 use moss_model::{
-    Bpm, Choice, Control, ControlKind, FileHash, NewControl, NewNote, NewRecording, NewTake,
-    NewTakes, Section, Stroke, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
+    Bpm, Choice, Clip, ClipId, Control, ControlKind, FileHash, NewControl, NewNote, NewRecording,
+    NewTake, NewTakes, Section, SongSectionId, Stroke, TICKS_PER_QUARTER, TrackId, TrackKind,
+    UndoScope,
 };
 use moss_session::{
-    FileState, Format, JobKind, PersonState, RegionSound, Session, SharingStatus, SlotStatus,
+    FileState, Format, JobKind, MidiEvent, PersonState, Preferences, RegionSound, Session,
+    SharingStatus, SlotStatus,
 };
 use moss_sync::Invite;
-use support::{Rig, TempFolder, difference, instrument, peak, until};
+use support::{Rig, TICK, TempFolder, difference, instrument, peak, until};
 
 const BAR: i64 = 4 * TICKS_PER_QUARTER;
 
@@ -350,15 +353,19 @@ fn of_two_arrangements_at_the_same_moment_one_is_taken_back() {
     assert!(
         b.notices()
             .iter()
-            .any(|n| is_told(n) && n.starts_with("Told Codex: "))
+            .any(|n| is_told(n) && n.starts_with("For Codex: "))
     );
     assert!(!a.notices().iter().any(is_told));
-    assert!(b.take_crossings(|agent| agent.name == "Other").is_empty());
-    let told = b.take_crossings(|agent| agent.name == "Codex");
-    assert_eq!(told.len(), 1);
+    assert!(
+        b.take_crossings(9, |agent| agent.name == "Other")
+            .0
+            .is_empty()
+    );
+    let (told, left) = b.take_crossings(9, |agent| agent.name == "Codex");
+    assert_eq!((told.len(), left), (1, 0));
     assert_eq!(told[0].author.agent, Some(by.agent));
     assert_eq!(told[0].outcome, moss_model::Outcome::TakenBack);
-    assert!(b.take_crossings(|_| true).is_empty());
+    assert!(b.take_crossings(9, |_| true).0.is_empty());
 
     // Also if Ben was offline, and Moss was closed before the server had his.
     a.close();
@@ -381,6 +388,181 @@ fn of_two_arrangements_at_the_same_moment_one_is_taken_back() {
         assert_eq!((taken_back(&a), taken_back(&b)), (2, 2));
         b.open();
         agree(&mut a, &mut b);
+    }
+}
+
+/// A song of four sections with a region in each.
+fn arranged(rig: &mut Rig) -> (Vec<SongSectionId>, Vec<ClipId>) {
+    rig.edit(|editor| {
+        let track = editor.add_track(TrackKind::Instrument, "Keys", None)?;
+        let parts = ["Intro", "Verse", "Chorus", "Outro"].iter().enumerate();
+        let parts = parts.map(|(i, name)| {
+            let clip = editor.add_midi_clip(track, i as i64 * 4 * BAR, 4 * BAR, name)?;
+            Ok((editor.add_song_section(name, 4 * BAR)?, clip))
+        });
+        parts.collect()
+    })
+    .unwrap()
+}
+
+/// What somebody is told about edits of the others at the same moment.
+fn crossed(rig: &Rig) -> Vec<String> {
+    let notices = rig.notices().into_iter();
+    notices
+        .filter(|text| text.contains("at the same moment as your"))
+        .collect()
+}
+
+/// Anna's server goes away before anybody hears that Ben's edit was taken back, and Ben
+/// quits before it comes back.
+#[test]
+fn a_take_back_that_nobody_has_got_is_sent_after_quitting() {
+    let (mut a, mut b) = together();
+    let (sections, _) = arranged(&mut a);
+    agree(&mut a, &mut b);
+    a.close();
+    b.until("Ben notices", is_offline);
+    b.edit(|editor| editor.remove_song_sections(&[sections[1]]))
+        .unwrap();
+    b.close();
+    a.open();
+    a.edit(|editor| editor.move_song_sections(&[sections[3]], Some(sections[0])))
+        .unwrap();
+    a.until("the server has Anna's", |a| {
+        is_connected(a) && a.sharing().unsent == 0
+    });
+    b.open();
+    b.until("his is taken back", |b| {
+        b.history().iter().any(|entry| entry.is_take_back())
+    });
+    let count = |rig: &Rig| {
+        let history = rig.history();
+        let take_backs = history.iter().filter(|entry| entry.is_take_back());
+        (take_backs.count(), crossed(rig).len())
+    };
+    assert_eq!((count(&a), count(&b)), ((0, 0), (1, 1)));
+    a.close();
+    b.open();
+    for _ in 0..20 {
+        b.tick();
+    }
+    assert_eq!(count(&b), (1, 1));
+    a.open();
+    agree(&mut a, &mut b);
+    assert_eq!((count(&a), count(&b)), ((1, 0), (1, 1)));
+    assert_eq!(a.project().song_sections().len(), 4);
+    b.open();
+    agree(&mut a, &mut b);
+    assert_eq!((count(&a), count(&b)), ((1, 0), (1, 1)));
+}
+
+/// Ben sings from bar 9, or plays on a track of his own, or into the region that is
+/// there. Anna moves that part of the song to the front meanwhile, and deletes a region in
+/// which he has just written. He hears of it when he has stopped, or after quitting.
+#[test]
+fn what_others_do_during_a_recording_is_told_after_it() {
+    for (what, quits) in [
+        ("the region “Voice", false),
+        ("the region “Voice", true),
+        ("the region “Drums”", false),
+        ("the region “Drums”", true),
+        ("what was played into the region “Verse”", false),
+        ("what was played into the region “Verse”", true),
+    ] {
+        let (mut a, mut b) = together();
+        let (sections, clips) = arranged(&mut a);
+        agree(&mut a, &mut b);
+        let Clip { track, source, .. } = *b.project().clip(clips[0]).unwrap();
+        let mut microphone = None;
+        if what.contains("Voice") {
+            let track = add_track(&mut b, "Voice");
+            b.set_software_monitoring(false);
+            microphone = Some(b.use_offline_input(1));
+            b.arm_track(track, true);
+        } else if what.contains("Drums") {
+            let (track, _) = b.add_instrument("Drums");
+            b.select_track(Some(track));
+        } else {
+            b.insert_plugin(track, instrument(), None).unwrap();
+            b.select_track(Some(track));
+        }
+        let note = NewNote {
+            start: 0,
+            length: 480,
+            key: 60,
+            velocity: 90,
+        };
+        b.edit(|editor| editor.add_notes(source, &[note])).unwrap();
+        let preferences = Preferences {
+            count_in_bars: 0,
+            ..Preferences::default()
+        };
+        b.set_preferences(preferences).unwrap();
+        b.seek(8 * BAR);
+        b.record().unwrap();
+        a.edit(|editor| {
+            editor.delete_clips(&clips[..1])?;
+            editor.move_song_sections(&[sections[2]], Some(sections[0]))
+        })
+        .unwrap();
+        until([&mut b, &mut a], "Ben has it", |[b, _]| {
+            b.project().song_sections()[0].id == sections[2]
+        });
+        for i in 0..160 {
+            let (key, velocity) = (72, 100);
+            let message = match i {
+                40 => Some(Message::NoteOn { key, velocity }),
+                120 => Some(Message::NoteOff { key, velocity }),
+                _ => None,
+            };
+            let host_time = b.host_time();
+            if let (Some(message), None) = (message, &microphone) {
+                b.keyboards.inject(MidiEvent {
+                    source: 1,
+                    host_time,
+                    channel: 0,
+                    message,
+                });
+            }
+            b.tick();
+            let heard = b.let_pass(TICK);
+            if let Some(microphone) = &mut microphone {
+                microphone.feed(&vec![0.25; heard.len() / 2], host_time);
+            }
+        }
+        assert!(b.transport().recording);
+        assert_eq!(crossed(&b), [""; 0]);
+        if quits {
+            b.open();
+        } else {
+            b.stop();
+            let start = Instant::now();
+            while b.has_pending_recording() {
+                assert!(start.elapsed() < Duration::from_secs(10), "it is written");
+                let host_time = b.host_time();
+                let heard = b.let_pass(TICK);
+                if let Some(microphone) = &mut microphone {
+                    microphone.feed(&vec![0.25; heard.len() / 2], host_time);
+                }
+                b.tick();
+            }
+        }
+        agree(&mut a, &mut b);
+        for _ in 0..2 {
+            let told = crossed(&b);
+            assert_eq!(told.len(), 2, "{what} {quits} {told:?}");
+            let (moved, lost) = match told[0].contains("was deleted") {
+                true => (&told[1], &told[0]),
+                false => (&told[0], &told[1]),
+            };
+            assert!(lost.contains("the region “Intro” was deleted"), "{lost}");
+            assert!(moved.contains(what), "{moved}");
+            let place = "is at bar 9, which was in “Chorus” and is in “Verse” now";
+            assert!(moved.contains(place), "{moved}");
+            assert_eq!(crossed(&a), [""; 0]);
+            b.open();
+            agree(&mut a, &mut b);
+        }
     }
 }
 
