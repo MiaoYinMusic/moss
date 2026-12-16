@@ -2471,6 +2471,35 @@ fn what_was_undone_in_part_is_undone_in_part_again_if_its_redo_is_taken_back() {
     });
 }
 
+/// The same two regions, but Anna has moved the section between them away first. So the new
+/// region is another one. Only one of them stays, and the author of the other one is told.
+#[test]
+fn two_joins_with_other_distances_are_not_the_same() {
+    every_way(2, |band, way| {
+        let song = song(&mut band.editors[0]);
+        way.part(band);
+        let [anna, ben] = &mut band.editors[..] else {
+            unreachable!()
+        };
+        // Anna's is the later one, so it is hers that would be shown.
+        for bar in 60..64 {
+            anna.add_marker(bar * BAR, "Far").unwrap();
+        }
+        let s = &song.sections;
+        anna.move_song_sections(&s[2..3], Some(s[0])).unwrap();
+        let both = [song.clips[1], song.clips[3]];
+        anna.join_clips(&both).unwrap();
+        let joined = ben.join_clips(&both).unwrap();
+        ben.split_clips(&[joined], 12 * BAR).unwrap();
+        let told = way.settle(band);
+        let notes = band.editors[0].project().performance(song.track).notes;
+        let count = |key| notes.iter().filter(|note| note.key == key).count();
+        assert_eq!((count(61), count(63)), (2, 2), "{:?}", way.order);
+        let mut told = told.iter().flatten().map(|it| it.outcome);
+        assert!(told.any(|it| it == Outcome::TakenBack));
+    });
+}
+
 #[test]
 fn a_region_is_joined_into_one_other_only() {
     every_way(2, |band, way| {

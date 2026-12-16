@@ -289,6 +289,13 @@ impl Partners {
                     let after = self.wrong(who).into_iter();
                     let new = after.filter(|note| !before.contains(note));
                     self.excused.extend(new.map(|(key, _)| key));
+                    // Somebody else's join can play the same note at the same wrong place.
+                    let moved = self.editors[who].project().clips();
+                    let moved: Vec<_> = moved
+                        .filter(|clip| !clips.contains(clip))
+                        .cloned()
+                        .collect();
+                    self.excuse(who, moved.iter());
                 }
             }
             (13, _, Some(clip), _) if clip.kind == TrackKind::Instrument => {
@@ -934,6 +941,11 @@ fn a_note_that_goes_with_a_part_is_kept_or_reported() {
         eprintln!("seed {seed}");
         Partners::new(seed).run();
     }
+}
+
+#[test]
+fn joins_with_other_distances_do_not_double_the_music() {
+    Partners::new(10034522).run();
 }
 
 #[test]
