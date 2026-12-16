@@ -232,12 +232,13 @@ fn many_paths_are_one_edit_or_none() {
     let b = clicks(&s, "A.wav");
     let missing = s.folder().join("missing.wav");
     let before = s.editor().document().clone();
-    let n = start(
+    let why = perform(
         &mut d,
         &mut s,
         json!({"do":"import_audio","paths":[a,missing],"at":"2"}),
-    );
-    assert!(finish(&mut d, &mut s, n)["error"].is_string());
+    )
+    .unwrap_err();
+    assert!(why.text.contains("file not found") && why.text.contains("missing.wav"));
     assert_eq!(&before, s.editor().document());
     let r = job(
         &mut d,
@@ -615,6 +616,18 @@ fn a_region_range_measures_only_the_requested_part() {
     )
     .unwrap_err();
     assert!(bad.text.contains("r1"));
+    perform(
+        &mut d,
+        &mut s,
+        json!({"do":"set_region","regions":"r1","loop_until":"3"}),
+    )
+    .unwrap();
+    let again = job(
+        &mut d,
+        &mut s,
+        json!({"do":"measure","region":"r1","from":"2","to":"2.2"}),
+    );
+    assert_eq!(again["peak_dbfs"], first["peak_dbfs"]);
     let (mut d, mut s) = chord();
     let r = job(
         &mut d,
@@ -734,4 +747,31 @@ fn a_clipped_attack_is_named_and_the_lead_in_is_not_counted() {
         r["remarks"].to_string().contains("60") && r["remarks"].to_string().contains("t1"),
         "{r}"
     );
+}
+
+#[test]
+fn unattended_import_finishes_once_and_is_replayable_after_reconnect() {
+    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+    let shared = d.shared();
+    let path = clicks(&s, "Bridge.wav");
+    let request=Request::parse(json!({"id":"import","label":"Import","actions":[{"do":"import_audio","path":path,"at":"1"}]})).unwrap();
+    let p = Pointing::default();
+    let Outcome::Done(start) = d.perform(&mut s, &p, &request).unwrap() else {
+        panic!("expected a job")
+    };
+    drop(d);
+    support::until([&mut s], "import with no connection", |[s]| {
+        shared.collect(s);
+        s.project().clips().len() == 1
+    });
+    let mut next = Desk::with_shared("Band", shared);
+    let Outcome::Done(replay) = next.perform(&mut s, &p, &request).unwrap() else {
+        panic!("expected the result")
+    };
+    assert_eq!(replay["job"], start["job"]);
+    assert_eq!(replay["finished"], true);
+    assert_eq!(replay["result"]["regions"], json!(["r1"]));
+    next.undo(&mut s, replay["result"]["step"].as_u64().unwrap())
+        .unwrap();
+    assert_eq!(s.project().clips().len(), 0);
 }

@@ -880,8 +880,13 @@ fn a_mute_has_only_a_short_fade_and_silent_volume_has_none() {
 #[test]
 fn follow_more_for_a_controller_only_region_and_lists() {
     let (mut d, mut s) = setup();
-    let points: Vec<_> = (1..=1501)
-        .map(|n| json!([format!("1.1.1.{n}"), n % 2]))
+    let points: Vec<_> = (0..1501)
+        .map(|n| {
+            json!([
+                format!("1.{}.{}.{}", 1 + n / 960, 1 + n / 240 % 4, 1 + n % 240),
+                (n + 1) % 2
+            ])
+        })
         .collect();
     let changes: Vec<_> = (1..=101)
         .map(|n| json!({"at":n.to_string(),"bpm":n+70}))

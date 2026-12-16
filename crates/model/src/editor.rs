@@ -184,6 +184,8 @@ pub enum EditError {
         label: String,
         who: String,
         what: String,
+        /// The write to try undoing first, independent of the wording above.
+        blocking: Option<ChangeId>,
     },
     /// The change could not be saved, and was not made.
     Disk(io::Error),
@@ -215,7 +217,9 @@ impl fmt::Display for EditError {
             } => f.write_str(&why.say([a, b])),
             Self::NothingToUndo => f.write_str("there is nothing to undo"),
             Self::NothingToRedo => f.write_str("there is nothing to redo"),
-            Self::UndoBlocked { label, who, what } => {
+            Self::UndoBlocked {
+                label, who, what, ..
+            } => {
                 write!(f, "“{label}” is not possible: {who} {what}")
             }
             Self::Disk(error) => write!(
@@ -769,11 +773,13 @@ impl Editor {
         };
     }
 
-    /// Makes it cheap to take back this whole edit, for those that are only tried.
-    /// Nothing may have been written yet.
+    /// The project as it is now. Before the first write, this also makes it cheap to take
+    /// back the whole edit, for those that are only tried.
     pub(crate) fn keep_project(&mut self) -> Arc<Project> {
         let project = Arc::new(self.project.clone());
-        if let Some(draft) = &mut self.draft {
+        if let Some(draft) = &mut self.draft
+            && draft.before.is_empty()
+        {
             draft.original = Some(project.clone());
         }
         project
@@ -833,7 +839,8 @@ impl Editor {
         // Even a create-then-delete task needs a durable undo receipt.
         if change.is_empty()
             && !matches!(change.kind, ChangeKind::Save | ChangeKind::Kept(_))
-            && !(change.author.agent.is_some() && matches!(change.kind, ChangeKind::Undo(_)))
+            && !(change.author.agent.is_some()
+                && matches!(change.kind, ChangeKind::Undo(_) | ChangeKind::Redo(_)))
         {
             return Ok(());
         }

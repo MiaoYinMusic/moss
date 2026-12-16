@@ -2,7 +2,7 @@
 use super::{Act, BounceRange, Position, Problem, Stage, Thing, TrackRef, Work, range};
 use crate::words::{Length, position};
 use moss_model::{AudioSpan, Bars, FileHash, TempoMap, TrackId, TrackKind};
-use moss_session::{Analysis, FileState, SAMPLE_RATE};
+use moss_session::{Analysis, FileState, SAMPLE_RATE, UnavailableAudio};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -191,7 +191,7 @@ impl Act for Measure {
             table,
             remarks,
         };
-        plan.resolve_hits(s.hits)?;
+        plan.resolve_hits(s.editor, s.hits)?;
         *s.work = Some(Work::Measure(Box::new(plan)));
         Ok(json!({"queued":true}))
     }
@@ -210,6 +210,7 @@ struct Hits {
 impl Plan {
     pub(super) fn resolve_hits(
         &mut self,
+        editor: &moss_model::Editor,
         analysis: impl Fn(FileHash) -> Result<Arc<Analysis>, FileState>,
     ) -> Result<bool, Problem> {
         let Some(request) = &self.hits else {
@@ -220,11 +221,13 @@ impl Plan {
             let found = match analysis(span.file) {
                 Ok(found) => found,
                 Err(FileState::Ready | FileState::Loading(_)) => return Ok(false),
-                Err(_) => {
-                    return Err(Problem::new(format!(
-                        "Check the recording on {} and wait for the file to arrive before measuring hits.",
-                        self.names[0]
-                    )));
+                Err(state) => {
+                    let clip = editor
+                        .project()
+                        .clip(span.clip)
+                        .ok_or_else(|| Problem::new("The region has changed. Measure it again."))?;
+                    let audio = UnavailableAudio::new(editor, clip, span.file, None, state);
+                    return Err(Problem::new(audio.message()));
                 }
             };
             request.collect(span, &found, &mut hits)?;

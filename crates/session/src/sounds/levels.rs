@@ -2,6 +2,7 @@
 //! A worker reads those immutable buffers while playback and edits continue.
 
 use super::{JobId, Sounds, task::Task, true_peak::TruePeak};
+use crate::sharing::Sharing;
 use crate::{
     Job, JobKind, Session, SessionError,
     plan::{Need, audio_clip, need_of},
@@ -150,7 +151,10 @@ impl Session {
         if clips.is_empty() || clips.iter().any(|c| c.kind != TrackKind::Audio) {
             return Err(SessionError::say("Select audio regions to measure."));
         }
-        let spans: Vec<_> = clips.iter().flat_map(|c| p.region_spans(c)).collect();
+        let spans: Vec<_> = clips
+            .iter()
+            .flat_map(|c| spans_in(p, c, range.as_ref()))
+            .collect();
         let tempo = p.tempo().clone();
         let needs = spans.iter().map(|s| need_of(p, s)).collect();
         self.sounds.next_job += 1;
@@ -168,6 +172,16 @@ impl Session {
         });
         Ok(id)
     }
+}
+
+fn spans_in<'a>(
+    p: &moss_model::Project,
+    clip: &Clip,
+    range: Option<&'a Range<Ticks>>,
+) -> impl Iterator<Item = AudioSpan> + use<'a> {
+    p.region_spans(clip)
+        .into_iter()
+        .filter(move |s| range.is_none_or(|r| s.start < r.end && s.end > r.start))
 }
 
 impl Measurements {
@@ -192,11 +206,11 @@ impl Measurements {
 }
 
 impl Sounds {
-    pub(super) fn tick_levels(&mut self, core: &mut Core) {
+    pub(super) fn tick_levels(&mut self, core: &mut Core, sharing: &Sharing) {
         let Some(mut r) = self.measurements.queue.pop_front() else {
             return;
         };
-        let result = match r.tick(core, self) {
+        let result = match r.tick(core, self, sharing) {
             Ok(None) => {
                 self.measurements.queue.push_front(r);
                 return;
@@ -228,6 +242,7 @@ impl Request {
         &mut self,
         core: &mut Core,
         sounds: &Sounds,
+        sharing: &Sharing,
     ) -> Result<Option<LevelResult>, SessionError> {
         if let Some(task) = &self.task {
             let Some(result) = task.poll() else {
@@ -248,8 +263,13 @@ impl Request {
         let mut groups = BTreeMap::<_, Vec<_>>::new();
         for (span, need) in self.spans.iter().zip(&self.needs) {
             let clip = audio_clip(p, sounds, span, need).ok_or_else(|| {
-                SessionError::say(
-                    "Audio is missing. Wait for the recording to download and try again.",
+                let Some(c) = p.clip(span.clip) else {
+                    return SessionError::say("The region has changed. Measure it again.");
+                };
+                SessionError::Say(
+                    sounds
+                        .describe(sharing, &core.editor, c, span.file, None)
+                        .message(),
                 )
             })?;
             groups.entry(span.clip).or_default().push(clip);
@@ -290,7 +310,7 @@ impl Request {
             if c.track != old.track
                 || c.gain_db != old.gain_db
                 || c.repeats_until != old.repeats_until
-                || p.region_spans(c).iter().any(|s| spans.next() != Some(s))
+                || spans_in(p, c, self.range.as_ref()).any(|s| spans.next() != Some(&s))
             {
                 return Err(SessionError::say("The region changed. Measure it again."));
             }

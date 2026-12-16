@@ -122,9 +122,18 @@ impl Catalog {
             .collect();
         match found.as_slice() {
             [device] => Ok((*device).clone()),
-            [] => Err(Problem::new(
-                "choose a built-in name from add_effect or the name of an installed plug-in from read plugins",
-            )),
+            [] => {
+                let built_in = Effect::ALL
+                    .iter()
+                    .map(|e| e.name())
+                    .chain(Instrument::ALL.iter().map(|i| i.name()))
+                    .chain(MidiEffect::ALL.into_iter().map(|fx| fx.name()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Err(Problem::new(format!(
+                    "Unknown effect “{name}”. Choose a built-in ({built_in}) or an installed plug-in from read plugins."
+                )))
+            }
             _ => {
                 let choices = found
                     .iter()
@@ -677,7 +686,13 @@ struct SetParameter {
 }
 impl Act for SetParameter {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let id = s.slot(&self.slot)?.id;
+        let slot = s.slot(&self.slot)?;
+        if slot.device.plugin().is_none() {
+            return Err(Problem::new(
+                "For a built-in, use set_effect with knobs. Read knobs for names and ranges.",
+            ));
+        }
+        let id = slot.id;
         let slot = s.name_of(Thing::Slot(id));
         let wanted: Vec<_> = match (self.parameter, self.value, self.parameters) {
             (Some(parameter), Some(value), None) => {

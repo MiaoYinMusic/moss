@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::Problem;
-use crate::names::{Names, Thing};
+use crate::names::{Names, Thing, names_in};
 use crate::numbers::{Numbering, Numbers};
 use crate::words::Position;
 
@@ -39,6 +39,8 @@ pub(crate) struct Stage<'a> {
     pub request_pitch: &'a mut Option<FileHash>,
     pub frames: &'a dyn Fn(FileHash) -> Option<u64>,
     pub hits: &'a Hits<'a>,
+    /// The action that sets each “as” name of the request, counted from 1.
+    pub aliases: &'a BTreeMap<String, usize>,
     /// Named by earlier actions of the same request.
     pub new: &'a mut BTreeMap<String, Thing>,
     pub ambiguous: &'a mut Vec<TrackId>,
@@ -110,7 +112,17 @@ impl Stage<'_> {
         if let Some(thing) = self.new.get(name.trim()) {
             return thing.current(self.project(), name).map(Some);
         }
-        self.names.resolve(self.project(), name)
+        let found = self.names.resolve(self.project(), name)?;
+        // It can also be the name of something that is there.
+        if found.is_none()
+            && let Some(i) = self.aliases.get(name.trim())
+            && !names_in(self.project()).any(|other| other.eq_ignore_ascii_case(name.trim()))
+        {
+            return Err(Problem::new(format!(
+                "“{name}” is set by “as” in action {i}. Move that action before its first use."
+            )));
+        }
+        Ok(found)
     }
 
     pub fn track(&mut self, wanted: &TrackRef) -> Result<Track, Problem> {

@@ -53,10 +53,10 @@ pub(crate) fn person(s: &Session, id: PersonId) -> String {
 }
 
 fn is_record(h: &HistoryEntry) -> bool {
-    matches!(h.kind, ChangeKind::Undo(_) | ChangeKind::Redo(_))
+    matches!(h.kind, ChangeKind::Redo(_)) || h.is_take_back()
 }
 
-/// An undo has no step of its own, because nothing can be done with it.
+/// After redo, the original step is active again.
 fn step_of(s: &Session, h: &HistoryEntry) -> Option<StepNumber> {
     let agent = h.author.agent.as_ref().filter(|_| !is_record(h))?;
     Some(match h.author.person == s.editor().me() {

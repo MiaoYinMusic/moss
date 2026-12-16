@@ -701,7 +701,7 @@ fn join_and_pack_refuse_different_region_pitches() {
                 e.join_clips(&ids)
             };
             assert!(
-                matches!(result,Err(EditError::Impossible(message)) if message.contains("Transpose") && message.contains("Fine Tune")),
+                matches!(result,Err(EditError::Impossible(message)) if message.contains(if fine {"Fine Tune"} else {"Transpose"})),
                 "{pack} {fine} {result:?}"
             );
             assert!(e.project().clip(right).is_some());

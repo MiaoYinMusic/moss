@@ -453,12 +453,36 @@ fn recordings_that_are_not_here() {
         e.add_recording(track, lost, 4 * BEAT, 0, "Lost")
     });
     edit.unwrap();
+    band.rig.until("checking the disk", |s| {
+        matches!(s.file_state(file), moss_session::FileState::Loading(_))
+    });
+    let reading = band.check();
+    let row = &reading["unavailable_audio"]["rows"][0];
+    let details = band
+        .try_read(json!({"kind":"details","region":row[6][0]}))
+        .unwrap();
+    assert_eq!(details["sound"], "Loading");
+    assert_eq!(details["percent"], 0);
+    assert_eq!(row[5], details["percent"]);
     band.rig.until("missing recording", |s| {
         s.file_state(file) == moss_session::FileState::Missing
     });
     let answer = band.check();
     let row = &answer["not_heard"]["rows"][0];
     assert_eq!(row[1], "recording missing here", "{answer}");
+    let files = &answer["unavailable_audio"]["rows"];
+    assert_eq!(files.as_array().unwrap().len(), 1);
+    assert_eq!(files[0][2], "Lost");
+    assert_eq!(files[0][4], "missing");
+    assert!(files[0][5].is_null());
+    assert_eq!(files[0][6], row[2]);
+    let details = band
+        .try_read(json!({"kind":"details","region":row[2][0]}))
+        .unwrap();
+    assert!(details.get("percent").is_none());
+    assert_eq!(details["recording"], files[0][1]);
+    let early = band.try_read(json!({"kind":"check","to":"2"})).unwrap();
+    assert!(early.get("unavailable_audio").is_none());
     assert_eq!(row[2].as_array().unwrap().len(), 1, "{answer}");
 }
 

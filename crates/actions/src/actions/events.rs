@@ -202,11 +202,31 @@ impl Choose {
     }
 }
 
-pub(super) fn no_match(s: &mut Stage, regions: &[ClipId]) -> Problem {
+pub(super) fn no_match(s: &mut Stage, regions: &[ClipId], choose: Option<&Choose>) -> Problem {
     if s.left_out.is_empty() {
-        let mut text = "no notes match. Widen the range".to_owned();
+        let mut filters = Vec::new();
+        if let Some(q) = choose {
+            if q.velocity.is_some() {
+                filters.push("velocity");
+            }
+            if q.pitch.is_some() {
+                filters.push("pitch");
+            }
+            if q.from.is_some() || q.to.is_some() {
+                filters.push("from/to");
+            }
+            if q.numbers.is_some() {
+                filters.push("numbers");
+            }
+        }
+        let mut text = if filters.is_empty() {
+            "no notes match. Choose a region with visible notes or add notes first.".into()
+        } else {
+            let filters = filters.join(", ");
+            format!("no notes match. Remove or adjust the {filters} filter in choose.")
+        };
         if let Some(held) = regions.iter().find_map(|&id| held_into(s, id)) {
-            text = format!("{text}. {held}");
+            text = format!("{text} {held}");
         }
         return Problem::new(text);
     }
@@ -495,7 +515,7 @@ fn edit(
         }
     }
     if count == 0 {
-        return Err(no_match(s, &without_match));
+        return Err(no_match(s, &without_match, Some(&q)));
     }
     let mut answer = json!({"notes":count,"shared_notes_counted_once":shared});
     if matches!(op, Edit::Split(..) | Edit::Join | Edit::Overlaps) {
@@ -843,9 +863,11 @@ fn lane(
     let (a, b) = (a.read(s.bars())?, b.read(s.bars())?);
     if a >= b || a < c.start || b > c.end() {
         return Err(Problem::new(format!(
-            "{region}: from {} must precede to {} and both must lie inside the region.",
+            "{region}: from {} must precede to {} and both must lie inside the region ({} to {}).",
             crate::words::position(a, s.bars()),
-            crate::words::position(b, s.bars())
+            crate::words::position(b, s.bars()),
+            crate::words::position(c.start, s.bars()),
+            crate::words::position(c.end(), s.bars())
         )));
     }
     let range = c.to_source(a)..c.to_source(b);

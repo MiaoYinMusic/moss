@@ -220,7 +220,11 @@ impl Session {
         let sounds = &self.sounds;
         gesture(
             &mut self.core.editor,
-            &|file| sounds.analysis(file).ok_or_else(|| sounds.file_state(file)),
+            &|file| {
+                sounds
+                    .analysis(file)
+                    .ok_or_else(|| sounds.with_progress(&self.sharing, file))
+            },
             &|p, source| {
                 sounds
                     .files
@@ -238,10 +242,7 @@ impl Session {
     }
 
     pub fn file_state(&self, file: FileHash) -> FileState {
-        match self.sounds.file_state(file) {
-            FileState::Missing => (self.sharing.progress(file)).unwrap_or_default(),
-            state => state,
-        }
+        self.sounds.with_progress(&self.sharing, file)
     }
 
     /// How a region is heard here, for a mark on it. It reads all notes of the

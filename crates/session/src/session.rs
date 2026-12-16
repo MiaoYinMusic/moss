@@ -1435,6 +1435,7 @@ impl Session {
             needs: &self.needs.0,
             arrived: &arrived,
             is_shared: self.sharing.is_shared(),
+            sharing: &self.sharing,
             online: &online,
         };
         let news = self.sounds.tick(core, &around);

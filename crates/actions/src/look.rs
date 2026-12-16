@@ -241,7 +241,7 @@ impl Desk {
                 json!(project.tempo().bpm_at(pointing.playhead as f64).get());
         }
         crate::tidy_reply(&mut answer);
-        answer
+        crate::others::with_sharing(session, answer)
     }
 
     /// What is in one region: notes and controllers, or the hits of a recording, from
@@ -253,6 +253,7 @@ impl Desk {
         skip: usize,
     ) -> Result<Value, Problem> {
         let mut told = Told::default();
+        self.names().name_conflicts(session.project());
         let answer = self.one_region(session, region, skip, false, &mut told)?;
         self.numbers.learn(told);
         Ok(answer)
@@ -821,6 +822,18 @@ fn details(session: &Session, names: &mut Names, c: &Clip) -> Value {
         "sound":session.region_sound(c.id).map(|sound|format!("{sound:?}")),
         "missing_effects":session.missing_effects(c.id).iter().map(|id|names.of(Thing::Slot(*id))).collect::<Vec<_>>(),
     });
+    let files = session.unavailable_audio(c, c.start..c.repeats_until);
+    if let [file] = files.as_slice() {
+        if let Some(percent) = file.percent() {
+            details["percent"] = json!(percent);
+        }
+    } else if files.iter().any(|f| f.percent().is_some()) {
+        details["percent_by_recording"] = files
+            .iter()
+            .filter_map(|f| Some((recording_id(f.file), json!(f.percent()?))))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+    }
     if let Some(r) = p.recording(c.source) {
         details["recording"] = json!(recording_id(r.file));
     }
@@ -899,6 +912,9 @@ impl Desk {
         what: Value,
     ) -> Result<Value, Problem> {
         let q: Query = crate::actions::parse(what, r#"{"kind":"region","region":"r1","skip":0}"#)?;
+        if q.region.is_some() || q.regions.is_some() || q.track.is_some() {
+            self.names().name_conflicts(session.project());
+        }
         if q.hidden && q.kind != "region" {
             return Err(Problem::new(
                 "Use hidden with kind region to see trimmed MIDI events.",

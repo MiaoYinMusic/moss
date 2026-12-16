@@ -16,6 +16,8 @@
 //! * `import.rs`: audio files, from anywhere into the project.
 
 mod api;
+mod availability;
+pub use availability::UnavailableAudio;
 mod bounce;
 mod bounce_plan;
 mod export;
@@ -75,6 +77,7 @@ pub(crate) struct Surroundings<'a> {
     pub arrived: &'a [FileHash],
     /// Render for the others only if there are others.
     pub is_shared: bool,
+    pub sharing: &'a crate::sharing::Sharing,
     /// Who is there now, without me.
     pub online: &'a BTreeSet<PersonId>,
 }
@@ -186,7 +189,7 @@ impl Sounds {
             }
         }
         if let Some(mut bouncing) = self.bouncing.pop_front() {
-            if let Some(result) = bouncing.tick(core, self) {
+            if let Some(result) = bouncing.tick(core, self, around.sharing) {
                 if let Ok(result) = &result {
                     for &hash in &result.recordings {
                         self.files.add_to_store(hash);
@@ -198,7 +201,7 @@ impl Sounds {
                 self.bouncing.push_front(bouncing);
             }
         }
-        self.tick_levels(core);
+        self.tick_levels(core, around.sharing);
         self.tell_jobs(core);
         News { files, tracks }
     }

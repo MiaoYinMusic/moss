@@ -247,7 +247,9 @@ impl Session {
 fn explained(error: EditError) {
     assert!(!matches!(error, EditError::Disk(_)), "{error}");
     match &error {
-        EditError::UndoBlocked { label, who, what } => {
+        EditError::UndoBlocked {
+            label, who, what, ..
+        } => {
             for detail in [label, who, what] {
                 assert!(!detail.trim().is_empty(), "{error:?}");
             }

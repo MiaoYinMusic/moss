@@ -53,7 +53,14 @@ impl Act for Pack {
         let mut base = None;
         for c in &chosen.clips {
             if let Err(e) = c.check_take_settings(base.unwrap_or(c)) {
-                s.leave_out(&chosen, c, e.to_string())?;
+                let why = match base {
+                    Some(other) => format!(
+                        "{e}. The first recording is {}.",
+                        s.name_of(Thing::Region(other.id))
+                    ),
+                    None => e.to_string(),
+                };
+                s.leave_out(&chosen, c, why)?;
                 continue;
             }
             let first = base.get_or_insert(c);

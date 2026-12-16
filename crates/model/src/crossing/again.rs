@@ -201,22 +201,6 @@ impl Editor {
         })
     }
 
-    /// Whether a change is only about notes and controller events in sources that no region
-    /// shows any more.
-    pub(crate) fn is_silent(&self, id: ChangeId) -> bool {
-        let step = self.history.step(id);
-        let mut objects = step
-            .iter()
-            .flat_map(|step| &step.change.writes)
-            .map(|w| w.object);
-        objects.all(|object| match self.birth(object) {
-            Some(Birth::Note { source, .. } | Birth::Control { source, .. }) => {
-                self.project.clips().all(|clip| clip.source != *source)
-            }
-            _ => false,
-        })
-    }
-
     /// `join` has put copies of notes into a new region while I have edited the notes. Makes
     /// the edits again there, in one step. `mine` are all the edits of one author that this
     /// is about. Returns nothing if they do not change what is heard.

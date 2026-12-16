@@ -1,6 +1,7 @@
 //! The plug-in lineup and project belong to the request. Only file loading
 //! follows the live session while a row of exports waits.
 
+use super::availability::unavailable;
 use super::export::{Piece, RenderOptions};
 use super::offline::Part;
 use super::{FileState, SlotStatus, Sounds};
@@ -314,6 +315,61 @@ impl Snapshot {
         inputs
     }
 
+    /// What the file of a piece will lack, with the track that lacks it.
+    pub(super) fn unavailable_in(
+        &self,
+        session: &crate::Session,
+        piece: &Piece,
+        options: RenderOptions,
+    ) -> Vec<(TrackId, crate::UnavailableAudio)> {
+        let (from, to) = piece.range;
+        let mut found = Vec::new();
+        for input in self.inputs(&session.sounds, piece, options) {
+            // Not what lies under another region.
+            let mut played = BTreeMap::new();
+            let files_of = |track| -> BTreeSet<_> {
+                let spans = input.audio_spans(&self.project, track).into_iter();
+                let spans = spans.filter(|s| s.start < to && s.end > from);
+                spans.map(|s| s.file).collect()
+            };
+            // A chosen track is rendered even if it is muted, but not what feeds a bus.
+            let hears = |track| {
+                input.hears(&self.mix, track)
+                    && (piece.tracks.contains(&track) || !input.is_muted(track))
+            };
+            for clip in self
+                .project
+                .clips()
+                .filter(|c| !c.muted && input.includes_clip(c.id) && hears(c.track))
+            {
+                if session.planner.behind(clip).is_some_and(|b| b.is_printed) {
+                    continue;
+                }
+                for (file, zone) in unavailable(&self.project, &input, clip, from..to) {
+                    let mut plays = |track| {
+                        let files = played.entry(track).or_insert_with(|| files_of(track));
+                        files.contains(&file)
+                    };
+                    if clip.kind == TrackKind::Audio && !plays(clip.track) {
+                        continue;
+                    }
+                    let audio = (session.sounds).describe(
+                        &session.sharing,
+                        session.editor(),
+                        clip,
+                        file,
+                        zone,
+                    );
+                    // The job waits for what is being read from the disk.
+                    if !matches!(audio.state, FileState::Loading(_)) || !input.is_here(file) {
+                        found.push((clip.track, audio));
+                    }
+                }
+            }
+        }
+        found
+    }
+
     pub fn needs(&self, sounds: &Sounds, piece: &Piece, options: RenderOptions) -> Vec<Need> {
         let (start, end) = (piece.lead.start, piece.range.1);
         let isolated = Mix::default();
@@ -340,7 +396,7 @@ impl Snapshot {
         options: RenderOptions,
         notes: &mut Vec<String>,
         multiple: bool,
-        measured: Option<&mut Vec<(TrackId, String)>>,
+        measured: Option<Measured<'_>>,
     ) -> (Plan, Vec<Part>, Ticks) {
         let isolated = Mix::default();
         let mix = if piece.tracks.is_empty() {
@@ -632,37 +688,24 @@ impl Material for Input<'_> {
     }
 }
 
-/// A print already includes its samples. Otherwise only the zones actually
-/// triggered in the requested range matter, including overlapping layers.
-fn missing_samples(project: &Project, sounds: &Input, clip: &Clip) -> bool {
-    let Some(slot) = project.instrument(clip.track) else {
-        return false;
-    };
-    if slot.bypassed
-        || clip.pinned.is_some()
-        || clip.sound_from != clip.track
-        || crate::effects::instrument_of(&slot.device) != Some(crate::Instrument::Sampler)
-    {
-        return false;
+pub(super) struct Measured<'a> {
+    pub notes: &'a mut Vec<(TrackId, String)>,
+    pub editor: &'a moss_model::Editor,
+    pub sharing: &'a crate::sharing::Sharing,
+}
+
+impl Input<'_> {
+    fn hears(&self, mix: &Mix, track: TrackId) -> bool {
+        self.includes_track(track)
+            && (!self.keep_mutes || !self.is_muted(track))
+            && !mix.solo.can_skip(track)
     }
-    let mut missing = project
-        .zones(slot.id)
-        .filter(|(_, z)| sounds.file_state(z.file) != FileState::Ready)
-        .peekable();
-    if missing.peek().is_none() {
-        return false;
+
+    fn is_muted(&self, track: TrackId) -> bool {
+        let project = &self.snapshot.project;
+        project.track(track).is_none_or(|t| t.muted)
+            && project.heard_curve(Automated::Mute(track)).is_none()
     }
-    let (start, end) = (sounds.piece.lead.start, sounds.piece.range.1);
-    let mut played = project.performance_of([clip]);
-    project.process_midi(clip.track, &mut played, [clip]);
-    missing.any(|(_, z)| {
-        played.notes.iter().any(|n| {
-            n.start < end
-                && n.end > start
-                && (z.keys.0..=z.keys.1).contains(&n.key)
-                && (z.velocities.0..=z.velocities.1).contains(&n.velocity)
-        })
-    })
 }
 
 /// What is in the project and will be missing in the bounce.
@@ -674,7 +717,7 @@ fn remarks<'a>(
     // One of several.
     file: Option<&str>,
     missing_ids: &mut BTreeSet<ClipId>,
-    mut measured: Option<&mut Vec<(TrackId, String)>>,
+    mut measured: Option<Measured<'_>>,
 ) -> Vec<String> {
     const NO_INSTRUMENT: &str = "No instrument. Add one to hear the notes.";
     let (mut missing, mut older, mut effects) = (Vec::new(), Vec::new(), Vec::new());
@@ -688,15 +731,9 @@ fn remarks<'a>(
                 .is_some_and(|t| t.kind == moss_model::TrackKind::Instrument)
             && project.instrument(*id).is_none()
         {
-            measured.push((*id, NO_INSTRUMENT.into()));
+            measured.notes.push((*id, NO_INSTRUMENT.into()));
         }
-        let is_heard = |track: TrackId| {
-            let has_curve = project.heard_curve(Automated::Mute(track)).is_some();
-            let is_muted = project.track(track).is_none_or(|track| track.muted);
-            sounds.includes_track(track)
-                && (!sounds.keep_mutes || !is_muted || has_curve)
-                && !mix.solo.can_skip(track)
-        };
+        let is_heard = |track| sounds.hears(mix, track);
         let is_heard_in_it = |clip: &&Clip| {
             sounds.includes_clip(clip.id)
                 && is_heard(clip.track)
@@ -718,18 +755,36 @@ fn remarks<'a>(
             };
             let state = region_sound(project, sounds, clip, behind);
             let is_printed = behind.is_some_and(|behind| behind.is_printed);
-            if matches!(state, RegionSound::NoSound | RegionSound::Loading)
-                || (!is_printed && missing_samples(project, sounds, clip))
-            {
+            let files = if is_printed {
+                BTreeMap::new()
+            } else {
+                unavailable(project, sounds, clip, start..end)
+            };
+            if state == RegionSound::NoSound || !files.is_empty() {
                 if let Some(measured) = measured.as_mut() {
-                    let is_midi = clip.kind == moss_model::TrackKind::Instrument;
-                    let instrument = project.instrument(clip.sound_from);
-                    let why = match instrument.and_then(|slot| silent.get(&slot.id)) {
-                        Some(why) if is_midi => why,
-                        _ if is_midi && instrument.is_none() => NO_INSTRUMENT,
-                        _ => "Audio is missing. Check the recordings and samples.",
-                    };
-                    measured.push((clip.track, why.into()));
+                    if files.is_empty() {
+                        let why = match project.instrument(clip.sound_from) {
+                            // One that runs here renders what lies on other tracks.
+                            Some(slot) => silent.get(&slot.id).cloned().unwrap_or_else(|| {
+                                format!("“{name}” is not heard yet. Its sound is on its way, ask again in a few seconds.")
+                            }),
+                            None if clip.kind == TrackKind::Audio => {
+                                format!("“{name}” has no recording.")
+                            }
+                            None => NO_INSTRUMENT.to_owned(),
+                        };
+                        measured.notes.push((clip.track, why));
+                    }
+                    for (file, zone) in files {
+                        let audio = sounds.sounds.describe(
+                            measured.sharing,
+                            measured.editor,
+                            clip,
+                            file,
+                            zone,
+                        );
+                        measured.notes.push((clip.track, audio.message()));
+                    }
                 } else {
                     missing.push(name);
                 }
@@ -737,7 +792,7 @@ fn remarks<'a>(
             }
             if state == RegionSound::Older {
                 if let Some(measured) = measured.as_mut() {
-                    measured.push((
+                    measured.notes.push((
                         clip.track,
                         "Using older audio until the latest recording arrives.".into(),
                     ));
@@ -755,7 +810,7 @@ fn remarks<'a>(
             let name = slot.device.name();
             let why = silent.get(&slot.id).cloned();
             let why = why.unwrap_or_else(|| format!("“{name}” is unavailable and was skipped."));
-            measured.push((track, why));
+            measured.notes.push((track, why));
         }
         Vec::new()
     } else {

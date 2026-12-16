@@ -609,7 +609,11 @@ impl Act for Split {
                 Ok(())
             })?;
             if ids.len() == 1 {
-                return Err(Problem::new("choose a split position inside the region"));
+                return Err(Problem::new(format!(
+                    "choose a split position strictly inside the region ({} to {})",
+                    position(c.start, s.bars()),
+                    position(c.end(), s.bars())
+                )));
             }
             ids[1..].reverse();
             Ok(ids)
@@ -648,8 +652,13 @@ impl Act for Join {
                             "unmute {} or leave them out before joining",
                             s.region_names(&muted).join(", ")
                         )
+                    } else if chosen.is_named {
+                        return Err(Problem::new(format!(
+                            "{}: {error}",
+                            s.region_names(&ids).join(", ")
+                        )));
                     } else {
-                        format!("{}: {error}", s.region_names(&ids).join(", "))
+                        error.to_string()
                     };
                     for c in group {
                         s.leave_out(&chosen, c, why.clone())?;

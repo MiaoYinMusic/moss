@@ -242,9 +242,66 @@ impl<'a> Report<'a> {
 
     // ---- what is silent -------------------------------------------------------
 
+    /// List files separately because a missing layer need not silence a whole instrument.
+    fn unavailable_audio(&mut self) -> BTreeMap<ClipId, String> {
+        let mut silent = BTreeMap::new();
+        let mut files = BTreeMap::new();
+        for c in self.p.clips().filter(|c| self.touches(c)) {
+            for audio in self.s.unavailable_audio(c, self.range.clone()) {
+                if audio.kind != "sample" {
+                    let here = match audio.state {
+                        FileState::Missing => " here",
+                        _ => "",
+                    };
+                    let why = format!("{} {}{here}", audio.kind, audio.state_name());
+                    silent.insert(c.id, why);
+                }
+                let (_, regions) = files
+                    .entry((c.track, audio.file))
+                    .or_insert_with(|| (audio, Vec::new()));
+                regions.push((c.start, c.id));
+            }
+        }
+        let files = files
+            .into_iter()
+            .map(|((track, _), (audio, mut regions))| {
+                regions.sort();
+                (regions[0].0, (track, audio, regions))
+            })
+            .collect();
+        let columns = [
+            "track",
+            "recording",
+            "name",
+            "kind",
+            "state",
+            "percent",
+            "regions",
+        ];
+        self.list(
+            "unavailable_audio",
+            &columns,
+            files,
+            |r, _, (track, audio, regions)| {
+                let ids: Vec<_> = regions.iter().map(|&(_, id)| r.region(id)).collect();
+                json!([
+                    r.track(track),
+                    super::recording_id(audio.file),
+                    audio.name,
+                    audio.kind,
+                    audio.state_name(),
+                    audio.percent(),
+                    ids
+                ])
+            },
+        );
+        silent
+    }
+
     /// Tracks with regions that nobody hears, and why. Returns those regions.
     fn not_heard(&mut self) -> BTreeSet<ClipId> {
         let mut silent = BTreeSet::new();
+        let unavailable = self.unavailable_audio();
         // Told by track, in the order of the mixer.
         let mut found = Vec::new();
         let all = (self.range.start, self.range.end);
@@ -267,7 +324,11 @@ impl<'a> Report<'a> {
                             false => format!("{}: {why}", self.track(id)),
                         }
                     });
-                for why in path.into_iter().chain(no_sound(self.s, c)) {
+                let why = unavailable
+                    .get(&c.id)
+                    .cloned()
+                    .or_else(|| no_sound(self.s, c));
+                for why in path.into_iter().chain(why) {
                     silent.insert(c.id);
                     reasons.entry(why).or_default().push(c);
                 }
@@ -637,18 +698,8 @@ fn arrives(
 fn no_sound(s: &Session, c: &Clip) -> Option<String> {
     let p = s.project();
     // A chosen file plays whatever has become of the instrument.
-    if c.pinned.is_some() {
+    if c.pinned.is_some() || c.kind == TrackKind::Audio {
         return None;
-    }
-    if c.kind == TrackKind::Audio {
-        let mut once = c.clone();
-        once.repeats_until = c.repeats_until.min(c.end());
-        let state = |span: &moss_model::AudioSpan| match s.file_state(span.file) {
-            FileState::Missing => Some("recording missing here".to_owned()),
-            FileState::Damaged => Some("recording damaged".to_owned()),
-            _ => None,
-        };
-        return p.region_spans(&once).iter().find_map(state);
     }
     let Some(slot) = p.instrument(c.sound_from) else {
         return Some("no instrument".into());
