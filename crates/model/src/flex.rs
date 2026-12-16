@@ -323,8 +323,9 @@ impl FlexMap {
         frames
     }
 
-    pub(crate) fn heard_with(points: &[FlexPoint], frame: i64) -> f64 {
-        along(points, frame as f64, |p| (p.frame, p.heard_at))
+    /// `points` must grow in both values.
+    pub(crate) fn of(points: &[FlexPoint]) -> Self {
+        Self(points.into(), None)
     }
 
     pub fn changes_tempo(&self) -> bool {

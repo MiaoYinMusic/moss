@@ -2089,7 +2089,8 @@ mod group_tests {
         assert!(s.grouped_regions(x).contains(&y));
         s.edit(|e| e.set_group_setting(g, Field::GROUP_QUANTIZE_LOCKED, true))
             .unwrap();
-        assert_eq!(s.editor().quantize_partners(x).unwrap(), [y]);
+        // Whatever lies at the same place on a locked track goes along.
+        assert_eq!(s.editor().quantize_partners(x).unwrap(), [y, later]);
         let grid = TICKS_PER_QUARTER / 4;
         s.edit(|e| {
             e.group("Quantize", |e| {
@@ -2101,7 +2102,7 @@ mod group_tests {
         let map = |id| s.project().flex(s.project().clip(id).unwrap().source);
         let reference = map(x);
         assert_eq!(reference, map(y));
-        assert!(map(later).is_empty());
+        assert_eq!(reference, map(later));
         assert_eq!(reference.heard_at(5780.), 6000.);
         // Run the same warp used by the worker, with an actual nine-frame
         // offset. Independently snapping the two impulses would erase it.

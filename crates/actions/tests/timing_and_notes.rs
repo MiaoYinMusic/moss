@@ -1338,6 +1338,82 @@ fn a_flex_marker_moves_the_whole_locked_pass_or_nothing() {
 }
 
 #[test]
+fn imported_stems_of_different_length_stay_in_phase() {
+    let mut r = Rig::new("Anna");
+    let lengths = [192_000, 150_000, 115_000];
+    for (stem, length) in lengths.into_iter().enumerate() {
+        let mut samples = vec![0.0f32; length];
+        for at in [360, 30_500, 61_500, 98_600, 141_000, 170_500] {
+            // Every microphone hears the hit a little later.
+            let at = at + stem * 40;
+            for (i, sample) in samples.iter_mut().skip(at).take(1200).enumerate() {
+                *sample = (i as f32 * 0.3).sin() * (-(i as f32) / 200.).exp() * 0.8;
+            }
+        }
+        let path = r.folder().join(format!("Stem {stem}.wav"));
+        moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32).unwrap();
+        r.import_audio(&path, None, 0).unwrap();
+        r.until("import", |s| {
+            s.project().clips().len() == stem + 1 && s.jobs().is_empty()
+        });
+    }
+    let mut d = Desk::new("Agent");
+    d.look(&r, &Pointing::default());
+    perform(&mut d,&mut r,json!([
+        {"do":"add_group","name":"Drums","tracks":["Stem 0","Stem 1","Stem 2"],"settings":{"quantize_locked":true}},
+        {"do":"add_track","kind":"instrument","name":"Keys"},
+        {"do":"add_region","track":"Keys","at":"1","length":"2 bars","notes":[["1.2.2.81","1/8",60,80],["1.3.2","1/8",60,80]]}
+    ])).unwrap();
+    let in_phase = |r: &Rig, edit: &Value| {
+        let maps: Vec<_> = lengths
+            .iter()
+            .map(|&length| {
+                let p = r.project();
+                let frames = |c: &moss_model::Clip| Some(p.recording(c.source)?.frames);
+                let clip = p.clips().find(|c| frames(c) == Some(length as u64));
+                p.flex(clip.unwrap().source)
+            })
+            .collect();
+        for (shorter, &length) in lengths.iter().enumerate().skip(1) {
+            let length = length as f64;
+            for heard in (0..lengths[shorter]).step_by(1000) {
+                let [a, b] = [0, shorter].map(|i| maps[i].frame_at(heard as f64));
+                assert!((a - b).abs() <= 1. || a.min(b) >= length, "{edit} {heard}");
+            }
+        }
+    };
+    for edit in [
+        json!({"do":"quantize","grid":"1/8"}),
+        json!({"do":"swing","grid":"1/8","amount":60}),
+        json!({"do":"align","to":"r4","within":"1/8"}),
+    ] {
+        for regions in [json!("r1"), json!("r3"), json!(["r3", "r2", "r1"])] {
+            let mut edit = edit.clone();
+            edit["regions"] = regions.clone();
+            let a = perform(&mut d, &mut r, json!([edit])).unwrap();
+            assert!(a[0]["hits_moved"].as_u64().unwrap() > 0, "{a}");
+            let named = regions.as_array().map_or(1, Vec::len);
+            assert_eq!(
+                a[0]["moved_with"].as_array().unwrap().len(),
+                3 - named,
+                "{edit} {a}"
+            );
+            in_phase(&r, &edit);
+            let a = perform(&mut d, &mut r, json!([{"do":"reset_flex","regions":"r2"}])).unwrap();
+            assert_eq!(a[0]["moved_with"], json!(["r1", "r3"]));
+            let mut clips = r.project().clips();
+            assert!(clips.all(|c| r.project().flex(c.source).is_empty()));
+        }
+    }
+    for (region, others) in [("r1", ["r2", "r3"]), ("r3", ["r1", "r2"])] {
+        let edit = json!({"do":"flex_marker","region":region,"hit":2,"by":"-20 ticks"});
+        let a = perform(&mut d, &mut r, json!([edit])).unwrap();
+        assert_eq!(a[0]["moved_with"], json!(others));
+        in_phase(&r, &edit);
+    }
+}
+
+#[test]
 fn excluded_hits_make_no_edit() {
     let (mut d, mut r) = audio();
     let before = r.project().clone();
