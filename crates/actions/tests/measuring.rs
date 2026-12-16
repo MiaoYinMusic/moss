@@ -749,7 +749,7 @@ fn unattended_import_finishes_once_and_is_replayable_after_reconnect() {
     };
     drop(d);
     support::until([&mut s], "import with no connection", |[s]| {
-        shared.collect(s, &Default::default());
+        shared.collect(s);
         s.project().clips().len() == 1
     });
     let mut next = Desk::with_shared("Band", shared);

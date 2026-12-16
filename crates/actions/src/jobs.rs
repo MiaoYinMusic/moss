@@ -846,15 +846,10 @@ impl Desk {
 }
 
 impl crate::SharedDesks {
-    /// Keep collecting imports and renders even when no client is waiting for them.
-    pub fn collect(&self, s: &mut Session, watched: &BTreeSet<u64>) {
+    /// After every Session::tick, so that jobs go on when nobody asks for them.
+    pub fn collect(&self, s: &mut Session) {
         let mut jobs = self.jobs.borrow_mut();
-        let pending: Vec<_> = jobs
-            .pending
-            .keys()
-            .copied()
-            .filter(|n| !watched.contains(n))
-            .collect();
+        let pending: Vec<_> = jobs.pending.keys().copied().collect();
         for n in pending {
             jobs.poll(&mut self.names.borrow_mut(), s, n);
         }

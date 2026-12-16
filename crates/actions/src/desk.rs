@@ -3,8 +3,9 @@
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use moss_model::{Agent, ChangeId, EditError, HistoryEntry, LeftOut, Project};
+use moss_model::{Agent, ChangeId, ChangeKind, EditError, HistoryEntry, LeftOut, Project};
 use moss_session::Session;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -22,6 +23,10 @@ const MOST_ACTIONS: usize = 500;
 const REMEMBERED: usize = 100;
 /// What an undo in part names of what it left.
 const LEFT_OUT: usize = 100;
+/// Steps that a refused undo names, and how long it looks for them. The window waits
+/// meanwhile, and with 60,000 notes each try takes a good part of a second.
+const IN_THE_WAY: usize = 30;
+const SEARCH: Duration = Duration::from_millis(250);
 
 /// Several actions that are one step in the history.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq)]
@@ -188,6 +193,68 @@ impl Desk {
         self.answered.push_back(answer);
     }
 
+    /// The answer to a request that came before, maybe on another connection. Nothing is
+    /// carried out again, and the answer says so: a new conversation of the same agent can
+    /// use the same id and words for “selected” and mean something else.
+    fn repeated(
+        &mut self,
+        session: &mut Session,
+        request: &Request,
+    ) -> Result<Option<Value>, Problem> {
+        if request.id.is_none() {
+            return Ok(None);
+        }
+        let person = session.editor().me();
+        let mut here = self.answered.iter().filter(|a| a.person == person);
+        let saved = match here.find(|a| a.request.id == request.id).cloned() {
+            Some(saved) if saved.request != *request => {
+                return Err(Problem::new(
+                    "This id was used for another request. Choose a new id.",
+                ));
+            }
+            Some(saved) => saved,
+            None => {
+                let is_same = |a: &&Rc<Answer>| {
+                    a.person == person && a.agent == self.agent && a.request == *request
+                };
+                let shared = self
+                    .shared
+                    .answered
+                    .borrow()
+                    .iter()
+                    .rev()
+                    .find(is_same)
+                    .cloned();
+                let Some(saved) = shared else {
+                    return Ok(None);
+                };
+                self.remember(saved.clone());
+                saved
+            }
+        };
+        let task = saved.task;
+        let is_undone = |h: &HistoryEntry| {
+            let agent = h.author.agent.as_ref();
+            h.is_undone && h.author.person == person && agent.is_some_and(|a| a.task == task)
+        };
+        if session.history().iter().any(is_undone) {
+            return Err(Problem::new(format!(
+                "Step {task} was undone. Use a new id to do it again."
+            )));
+        }
+        let mut answer = saved.value.clone();
+        if let Some(job) = answer["job"].as_u64() {
+            let state = self.job(session, job)?;
+            if state["finished"] == true {
+                answer = state;
+                answer["names_are_data"] = json!(true);
+            }
+        }
+        answer["repeated"] =
+            json!("This id was carried out before and not again. Use a new id to do it again.");
+        Ok(Some(answer))
+    }
+
     /// Carries out all actions of a request, or none.
     pub fn perform(
         &mut self,
@@ -195,54 +262,7 @@ impl Desk {
         pointing: &Pointing,
         request: &Request,
     ) -> Result<Outcome, Problem> {
-        let person = session.editor().me();
-        if request.id.is_some()
-            && let Some(saved) = self
-                .answered
-                .iter()
-                .find(|a| a.person == person && a.request.id == request.id)
-                .cloned()
-                .or_else(|| {
-                    self.shared
-                        .answered
-                        .borrow()
-                        .iter()
-                        .rev()
-                        .find(|a| {
-                            a.person == person && a.agent == self.agent && a.request == *request
-                        })
-                        .cloned()
-                })
-        {
-            if saved.request != *request {
-                return Err(Problem::new(
-                    "This id was used for another request. Choose a new id.",
-                ));
-            }
-            let task = saved.task;
-            if session.history().iter().any(|h| {
-                h.is_undone
-                    && h.author.person == session.editor().me()
-                    && h.author.agent.as_ref().is_some_and(|a| a.task == task)
-            }) {
-                return Err(Problem::new(format!(
-                    "Step {task} was undone. Use a new id to do it again."
-                )));
-            }
-            let answer = saved.value.clone();
-            if !self.answered.iter().any(|a| Rc::ptr_eq(a, &saved)) {
-                self.remember(saved);
-            }
-            if let Some(job) = answer["job"].as_u64() {
-                let mut state = self.job(session, job)?;
-                if state["finished"] == true {
-                    state["names_are_data"] = json!(true);
-                    if !state["error"].is_null() {
-                        state["retry"] = json!("Use a new id to run this request again.");
-                    }
-                    return Ok(Outcome::Done(state));
-                }
-            }
+        if let Some(answer) = self.repeated(session, request)? {
             return Ok(Outcome::Done(answer));
         }
         if request.actions.is_empty() || request.actions.len() > MOST_ACTIONS {
@@ -449,7 +469,7 @@ impl Desk {
                 self.numbers.learn(numbers.told);
                 if request.id.is_some() {
                     let saved = Rc::new(Answer {
-                        person,
+                        person: session.editor().me(),
                         agent: self.agent.clone(),
                         request: request.clone(),
                         value: answer.clone(),
@@ -492,9 +512,7 @@ impl Desk {
         };
         let history = session.history();
         let mut tasks = Vec::new();
-        let mut ids = Vec::new();
-        let mut label = None;
-        let mut redo = false;
+        let mut entries = Vec::new();
         for step in &wanted {
             let Some(number) = step.own().filter(|step| *step > 0) else {
                 let foreign = history.iter().find(|h| is_step(session, h, step));
@@ -514,21 +532,21 @@ impl Desk {
             if tasks.contains(&number) {
                 return Err(Problem::new(format!("Give step {number} only once.")));
             }
-            let entries = self.active_step(session, &history, number)?;
-            redo |= entries
-                .iter()
-                .any(|h| matches!(h.kind, moss_model::ChangeKind::Undo(_)));
-            if redo && (partly || wanted.len() != 1) {
-                return Err(Problem::new(
-                    "Give the step of an undo alone to redo it in full.",
-                ));
-            }
+            entries.extend(self.active_step(session, &history, number)?);
             tasks.push(number);
-            ids.extend(entries.iter().map(|h| h.id));
-            label = entries.last().map(|h| h.label.clone());
+        }
+        let redo = entries
+            .iter()
+            .any(|h| matches!(h.kind, ChangeKind::Undo(_)));
+        if redo && (partly || tasks.len() > 1) {
+            return Err(Problem::new(
+                "Give the step of an undo alone to redo it in full.",
+            ));
         }
         tasks.sort_unstable_by(|a, b| b.cmp(a));
-        self.save_settings(session, &ids)?;
+        let ids: Vec<_> = entries.iter().map(|h| h.id).collect();
+        let label = entries.last().map(|h| &h.label);
+        self.save_settings(session, &entries)?;
         let by = session.agent_edit(&self.agent, "Undo").agent;
         let receipt = by.task;
         let left = match self.take_back(session, &ids, by, &tasks, partly, false) {
@@ -587,8 +605,9 @@ impl Desk {
         Ok(answer)
     }
 
-    // Try each enlarged batch on the same document. Undoing one write may
-    // expose another one, including an edit the agent cannot take back.
+    /// Why an undo was refused, with all steps that have to go first. Undoing one of them
+    /// can show the next one, or an edit that the agent cannot take back. So it tries again
+    /// with each that it finds.
     fn dependencies(
         &mut self,
         session: &mut Session,
@@ -597,6 +616,8 @@ impl Desk {
         ids: &[ChangeId],
         failure: (Problem, Option<ChangeId>),
     ) -> Problem {
+        let start = Instant::now();
+        let mut is_all = true;
         let (mut problem, mut blocking) = failure;
         let mut reason = problem.clone();
         let mut all = tasks.to_vec();
@@ -624,6 +645,10 @@ impl Desk {
                 Err(why) => return why,
             };
             needed.insert(step);
+            if start.elapsed() > SEARCH {
+                is_all = false;
+                break;
+            }
             all.push(step);
             ids.extend(entries.iter().map(|h| h.id));
             match self.take_back(session, &ids, self.trial_of(step), &all, false, true) {
@@ -634,18 +659,18 @@ impl Desk {
         if needed.len() > 1
             && let Some((reason, _)) = problem.text.rsplit_once(". Undo step ")
         {
-            let shown = needed
-                .iter()
-                .rev()
-                .take(30)
-                .map(u64::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
-            let more = match needed.len().saturating_sub(30) {
+            let shown = needed.iter().rev().take(IN_THE_WAY).map(u64::to_string);
+            let shown = shown.collect::<Vec<_>>().join(", ");
+            let more = match needed.len().saturating_sub(IN_THE_WAY) {
                 0 => String::new(),
                 n => format!(" and {n} more"),
             };
             problem.text = format!("{reason}. Undo steps {shown}{more} first.");
+        }
+        if !is_all {
+            problem
+                .text
+                .push_str(" Older steps can be in the way, too.");
         }
         problem
     }
@@ -689,10 +714,17 @@ impl Desk {
 
     /// The state of a plug-in that runs here has to be in the history before it can be
     /// taken back.
-    fn save_settings(&self, session: &mut Session, ids: &[ChangeId]) -> Result<(), Problem> {
-        let slots = ids
-            .iter()
-            .filter_map(|id| session.editor().parameter_slot(*id));
+    fn save_settings(
+        &self,
+        session: &mut Session,
+        entries: &[&HistoryEntry],
+    ) -> Result<(), Problem> {
+        // A redo replaces the same settings as the undo did.
+        let ids = entries.iter().flat_map(|h| match &h.kind {
+            ChangeKind::Undo(undone) => undone.as_slice(),
+            _ => std::slice::from_ref(&h.id),
+        });
+        let slots = ids.filter_map(|id| session.editor().parameter_slot(*id));
         for slot in slots.collect::<Vec<_>>() {
             if session.plugin_parameters(slot).is_some()
                 && !session
@@ -719,7 +751,7 @@ impl Desk {
         };
         let ids: Vec<_> = entries.iter().map(|h| h.id).collect();
         let by = self.trial_of(step);
-        self.save_settings(session, &ids).is_ok()
+        self.save_settings(session, &entries).is_ok()
             && (self.take_back(session, &ids, by, &[step], false, true)).is_ok()
     }
 
@@ -797,10 +829,11 @@ impl Desk {
                     true => String::new(),
                     false => format!(" ({})", short.join(", ")),
                 };
-                Err((
-                    Problem::new(format!("Step {step}{short} — {error}")),
-                    blocking,
-                ))
+                let which = match tasks.len() {
+                    1 => format!("Step {step}"),
+                    n => format!("{n} steps"),
+                };
+                Err((Problem::new(format!("{which}{short} — {error}")), blocking))
             }
             (result, _) => result.map_err(|e| (e.into(), None)),
         }

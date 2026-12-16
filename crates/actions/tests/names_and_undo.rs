@@ -1148,6 +1148,16 @@ fn later_music_is_kept(steps: &[(Project, Project)], before: &Project, after: &P
     }
 }
 
+fn steps(list: &[u64]) -> Undo {
+    Undo::parse(json!({"steps":list})).unwrap()
+}
+
+/// Of any agent, also if it was an undo.
+fn last_step(s: &Rig) -> u64 {
+    let mut newest = s.history().into_iter().rev();
+    newest.find_map(|h| Some(h.author.agent?.task)).unwrap()
+}
+
 #[test]
 fn selective_undo_preserves_later_music() {
     let bar = TICKS_PER_WHOLE;
@@ -1155,6 +1165,7 @@ fn selective_undo_preserves_later_music() {
     let mut undone = 0;
     let mut refused = 0;
     let mut partly = 0;
+    let mut batches = 0;
     for seed in 1..=seeds {
         let mut state = seed as u64;
         let mut pick = |n: usize| {
@@ -1272,9 +1283,31 @@ fn selective_undo_preserves_later_music() {
             };
             let (actor, task, _) = log[index];
             let before = s.project().clone();
-            let document = s.editor().document().clone();
             let at = format!("seed {seed}, undo {round}");
             let task = task.unwrap();
+            // Two at once are the same as one after the other, the newer one first.
+            let mut both: Vec<_> = log.iter().filter(|it| it.0 == actor).collect();
+            both.retain(|it| it.1.is_some_and(|other| other != task));
+            if let Some(other) = both.get(pick(both.len().max(1))).and_then(|it| it.1)
+                && desks[actor].undo(&mut s, steps(&[task, other])).is_ok()
+            {
+                let after = s.project().clone();
+                let receipt = last_step(&s);
+                desks[actor].undo(&mut s, receipt).expect(&at);
+                assert!(s.project() == &before, "{at}");
+                let mut receipts = Vec::new();
+                for step in [task.max(other), task.min(other)] {
+                    desks[actor].undo(&mut s, step).expect(&at);
+                    receipts.push(last_step(&s));
+                }
+                assert!(s.project() == &after, "{at}");
+                for receipt in receipts.into_iter().rev() {
+                    desks[actor].undo(&mut s, receipt).expect(&at);
+                }
+                assert!(s.project() == &before, "{at}");
+                batches += 1;
+            }
+            let document = s.editor().document().clone();
             let history = json!({"kind":"history","limit":100});
             let history = desks[actor]
                 .read(&mut s, &Pointing::default(), history)
@@ -1318,6 +1351,13 @@ fn selective_undo_preserves_later_music() {
                 continue;
             }
             assert!(undoable.is_null() || undoable == true, "{at}");
+            // To redo it and undo it once more ends in the same place.
+            let after = s.project().clone();
+            let receipt = last_step(&s);
+            desks[actor].undo(&mut s, receipt).expect(&at);
+            assert!(s.project() == &before, "{at}");
+            desks[actor].undo(&mut s, task).expect(&at);
+            assert!(s.project() == &after, "{at}");
             undone += usize::from(index + 1 < log.len());
             log.remove(index);
             let later: Vec<_> = log[index..].iter().map(|(.., step)| step.clone()).collect();
@@ -1344,7 +1384,9 @@ fn selective_undo_preserves_later_music() {
         }
     }
     // Neither everything nor nothing.
-    println!("{undone} undone, {refused} refused, {partly} of them undone in part");
+    println!(
+        "{undone} undone, {refused} refused, {partly} of them undone in part, {batches} pairs"
+    );
     assert!(seeds < 12 || undone > seeds && refused > seeds);
 }
 
@@ -1543,18 +1585,29 @@ fn reconnect_replays_content_but_can_reuse_an_id_for_a_new_request() {
     let first = d.perform(&mut s, &p, &req(1)).unwrap();
     let shared = d.shared();
     drop(d);
+    let before = s.editor().document().clone();
+    let again = |d: &mut Desk, s: &mut Rig| {
+        let Outcome::Done(mut answer) = d.perform(s, &p, &req(1)).unwrap() else {
+            panic!("it was done before")
+        };
+        // Nobody may take it for something that was done now.
+        let note = answer.as_object_mut().unwrap().remove("repeated").unwrap();
+        assert!(note.as_str().unwrap().contains("new id"));
+        assert_eq!(Outcome::Done(answer), first);
+    };
     let mut next = Desk::with_shared("Band", shared.clone());
-    assert_eq!(next.perform(&mut s, &p, &req(1)).unwrap(), first);
+    again(&mut next, &mut s);
     assert!(next.perform(&mut s, &p, &req(2)).is_err());
+    assert_eq!(s.editor().document(), &before);
     let mut other = Desk::with_shared("Band", shared.clone());
     assert_ne!(other.perform(&mut s, &p, &req(2)).unwrap(), first);
     assert!(other.perform(&mut s, &p, &req(1)).is_err());
-    assert_eq!(
-        Desk::with_shared("Band", shared)
-            .perform(&mut s, &p, &req(1))
-            .unwrap(),
-        first
-    );
+    again(&mut Desk::with_shared("Band", shared.clone()), &mut s);
+    // The same words of another agent are its own request.
+    let steps = s.history().len();
+    let mut partner = Desk::with_shared("Partner", shared);
+    assert_ne!(partner.perform(&mut s, &p, &req(1)).unwrap(), first);
+    assert_eq!(s.history().len(), steps + 1);
 }
 
 #[test]
@@ -1662,7 +1715,68 @@ fn undo_arrangement_protects_later_additions() {
 }
 
 #[test]
+fn a_new_frame_around_the_same_music_can_go() {
+    let region = |at: &str| json!({"do":"add_region","track":"Keys","at":at,"length":"1 bar"});
+    let section =
+        |name: &str, length: &str| json!({"do":"add_section","name":name,"length":length});
+    for (frame, can_go) in [
+        (json!([section("Outro", "2 bars"), region("9")]), true),
+        (
+            json!([{"do":"set_section","section":"a1","length":"3 bars"}]),
+            true,
+        ),
+        (
+            json!([{"do":"split_section","section":"a2","at":"4"}]),
+            true,
+        ),
+        (json!([{"do":"clear_sections","sections":["a1"]}]), true),
+        (json!([{"do":"copy_sections","sections":["a2"]}]), true),
+        (
+            json!([{"do":"copy_sections","sections":["a1"],"before":"a2"}]),
+            false,
+        ),
+        (
+            json!([{"do":"move_sections","sections":["a2"],"before":"a1"}]),
+            false,
+        ),
+        (json!([{"do":"remove_sections","sections":["a2"]}]), false),
+    ] {
+        let (mut d, mut s) = song();
+        step(
+            &mut d,
+            &mut s,
+            json!([section("Intro", "2 bars"), section("Verse", "4 bars")]),
+        );
+        let framed = step(&mut d, &mut s, frame.clone());
+        let later = step(&mut d, &mut s, json!([region("3"), region("5")]));
+        if can_go {
+            let undone = d.undo(&mut s, framed);
+            assert!(undone.is_ok(), "{frame}: {undone:?}");
+            let starts = s.project().clips().map(|c| c.start / TICKS_PER_WHOLE);
+            assert_eq!(starts.collect::<Vec<_>>(), [0, 2, 4], "{frame}");
+        } else {
+            blocked(&mut d, &mut s, framed, later);
+        }
+    }
+    // But a later section would lie over other music.
+    let (mut d, mut s) = song();
+    let first = step(&mut d, &mut s, json!([section("Intro", "2 bars")]));
+    let second = step(&mut d, &mut s, json!([section("Verse", "4 bars")]));
+    blocked(&mut d, &mut s, first, second);
+}
+
+#[test]
 fn undo_reports_retained_edge() {
+    // It was as long before, with no later note.
+    let (mut d, mut s) = song();
+    let long = json!([{"do":"add_notes","region":"r1","notes":[["1.4","3 beats",60,90]]}]);
+    step(&mut d, &mut s, long);
+    let before = s.project().clone();
+    let trim = json!([{"do":"trim_region","region":"r1","to":"4"}]);
+    let trim = step(&mut d, &mut s, trim);
+    assert!(d.undo(&mut s, trim).unwrap().get("kept").is_none());
+    assert_eq!(s.project(), &before);
+
     let (mut d, mut s) = song();
     let trim = step(
         &mut d,
@@ -1687,9 +1801,9 @@ fn undo_reports_retained_edge() {
 #[test]
 fn undo_lists_dependencies_then_takes_them_back_together() {
     let (mut d, mut s) = song();
-    let mut steps = vec![];
+    let mut list = vec![];
     for pan in 1..=4 {
-        steps.push(step(
+        list.push(step(
             &mut d,
             &mut s,
             json!([{"do":"set_strip","track":"Keys","pan":pan}]),
@@ -1697,21 +1811,89 @@ fn undo_lists_dependencies_then_takes_them_back_together() {
     }
     let before = s.project().clone();
     let h = s.history().len();
-    let err = d.undo(&mut s, steps[0]).unwrap_err();
+    let err = d.undo(&mut s, list[0]).unwrap_err();
     assert!(
         err.text
-            .contains(&format!("{}, {}, {}", steps[3], steps[2], steps[1])),
+            .contains(&format!("{}, {}, {}", list[3], list[2], list[1])),
         "{err}"
     );
-    let wrong = Undo::parse(json!({"steps":[steps[3],steps[0]]})).unwrap();
-    assert!(d.undo(&mut s, wrong).is_err());
-    assert_eq!(&before, s.project());
-    let list = Undo::parse(json!({"steps":steps})).unwrap();
-    let answer = d.undo(&mut s, list).unwrap();
+    for wrong in [&[list[3], list[0]][..], &[list[3], list[3]], &[]] {
+        assert!(d.undo(&mut s, steps(wrong)).is_err());
+        assert_eq!(&before, s.project());
+    }
+    // In any order.
+    list.swap(1, 2);
+    let answer = d.undo(&mut s, steps(&list)).unwrap();
     assert_eq!(s.history().len(), h + 1);
     assert_ne!(&before, s.project());
     d.undo(&mut s, answer["step"].as_u64().unwrap()).unwrap();
     assert_eq!(&before, s.project());
+}
+
+#[test]
+fn several_steps_come_back_without_what_ben_has_taken_back_since() {
+    let (mut d, mut s) = song();
+    let keys = s.project().tracks_in_order()[0].id;
+    let mut ben = moss_model::Editor::in_memory(moss_model::Person {
+        id: moss_model::PersonId::generate(),
+        name: "Ben".into(),
+        colour: None,
+    });
+    let mut number = 0;
+    let mut sync = |s: &mut Rig, ben: &mut moss_model::Editor| {
+        let mut changes: Vec<_> = s.editor().unsent().cloned().collect();
+        changes.extend(ben.take_outgoing());
+        let numbered = changes.into_iter().map(|change| {
+            number += 1;
+            (number, change)
+        });
+        let changes: Vec<_> = numbered.collect();
+        ben.receive(changes.clone()).unwrap();
+        s.edit(|e| e.receive(changes)).unwrap();
+        s.project().track(keys).unwrap().pan
+    };
+    sync(&mut s, &mut ben);
+    ben.set_pan(keys, 0.2).unwrap();
+    sync(&mut s, &mut ben);
+    let pan = |v| json!([{"do":"set_strip","track":"Keys","pan":v}]);
+    let first = step(&mut d, &mut s, pan(40));
+    let second = step(&mut d, &mut s, pan(50));
+    let undo = d.undo(&mut s, steps(&[first, second])).unwrap()["step"].as_u64();
+    assert_eq!(sync(&mut s, &mut ben), 0.2);
+    ben.undo(UndoScope::Everything).unwrap();
+    assert_eq!(sync(&mut s, &mut ben), 0.);
+    for both in [true, false] {
+        let again = if both { undo.unwrap() } else { last_step(&s) };
+        d.undo(&mut s, again).unwrap();
+        assert_eq!(sync(&mut s, &mut ben), 0.5);
+        if both {
+            d.undo(&mut s, steps(&[second, first])).unwrap();
+        } else {
+            d.undo(&mut s, second).unwrap();
+            assert_eq!(sync(&mut s, &mut ben), 0.4);
+            d.undo(&mut s, first).unwrap();
+        }
+        assert_eq!(sync(&mut s, &mut ben), 0.);
+    }
+}
+
+#[test]
+fn an_as_name_can_be_the_name_of_something_that_is_there() {
+    let (mut d, mut s) = song();
+    let copy = json!([{"do":"duplicate_track","track":"Keys","as":"Keys"}]);
+    send(&mut d, &mut s, copy).unwrap();
+    let (mut d, mut s) = song();
+    step(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"set_strip","track":"keys","name":"Piano","pan":20},
+            {"do":"add_track","kind":"audio","name":"Guide","as":"keys"},
+            {"do":"set_strip","track":"keys","pan":10}
+        ]),
+    );
+    let pans = s.project().tracks_in_order().into_iter().map(|t| t.pan);
+    assert_eq!(pans.collect::<Vec<_>>(), [0.2, 0.1]);
 }
 
 #[test]
@@ -1852,8 +2034,7 @@ fn undo_lists_thirty_and_finds_an_intervening_human_edit() {
     let why = d.undo(&mut s, first).unwrap_err().text;
     assert!(why.contains("Anna") && !why.contains("Undo step"), "{why}");
     later.extend([first, last]);
-    let batch = Undo::parse(json!({"steps":later})).unwrap();
-    assert!(d.undo(&mut s, batch).is_err());
+    assert!(d.undo(&mut s, steps(&later)).is_err());
     assert_eq!(s.editor().document(), &before);
 }
 

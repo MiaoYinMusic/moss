@@ -88,13 +88,8 @@ impl Names {
     pub fn resolve(&self, project: &Project, name: &str) -> Result<Option<Thing>, Problem> {
         if let Some(prefix) = name.trim().strip_suffix('…')
             && prefix.chars().count() == 199
-            && project
-                .strips_in_order()
-                .into_iter()
-                .map(|t| &t.name)
-                .chain(project.markers().iter().map(|m| &m.name))
-                .chain(project.song_sections().iter().map(|s| &s.name))
-                .chain(project.clips().map(|c| &c.name))
+            && names_in(project)
+                .chain(project.clips().map(|c| c.name.as_str()))
                 .any(|full| full.starts_with(prefix) && full.chars().nth(200).is_some())
         {
             return Err(Problem::new(
@@ -114,6 +109,15 @@ impl Names {
         }
         Ok(Some(id))
     }
+}
+
+/// What things are called that can be given by their name.
+pub(crate) fn names_in(project: &Project) -> impl Iterator<Item = &str> {
+    let tracks = project.strips_in_order().into_iter();
+    (tracks.map(|t| t.name.as_str()))
+        .chain(project.markers().iter().map(|m| m.name.as_str()))
+        .chain(project.song_sections().iter().map(|s| s.name.as_str()))
+        .chain(project.groups().map(|g| g.name.as_str()))
 }
 
 impl Thing {

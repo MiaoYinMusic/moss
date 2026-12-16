@@ -251,12 +251,7 @@ impl Agents {
 
     /// Take our completions before Workspace drains the human's jobs.
     pub fn collect(&mut self, s: &mut Session) {
-        let watched = self
-            .clients
-            .iter()
-            .flat_map(|c| c.jobs.keys().copied())
-            .collect();
-        self.shared.collect(s, &watched);
+        self.shared.collect(s);
         for c in &mut self.clients {
             c.jobs.retain(|&id, job| {
                 let Ok(state) = c.desk.job(s, id) else {
@@ -391,10 +386,12 @@ impl Client {
                     && call.args["cancel"] != true
                     && let std::collections::btree_map::Entry::Vacant(entry) = self.jobs.entry(id)
                 {
-                    let state = if call.tool == "job" {
-                        result.clone()
-                    } else {
-                        serde_json::json!({"job":id,"finished":false,"queued":true})
+                    let (label, state) = match call.tool.as_str() {
+                        "job" => ("Working in Moss".into(), result.clone()),
+                        _ => (
+                            label,
+                            serde_json::json!({"job":id,"finished":false,"queued":true}),
+                        ),
                     };
                     entry.insert(Job { label, state });
                     // A new connection can be waiting for a job started on the old one.

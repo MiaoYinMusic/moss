@@ -201,7 +201,12 @@ fn a_request_that_comes_twice_is_carried_out_once() {
     let mut add = request(json!([{ "do": "add_track", "kind": "audio", "name": "Voice" }]));
     add.id = Some("17".into());
     let first = perform(&mut desk, &mut anna, &add).unwrap();
-    assert_eq!(perform(&mut desk, &mut anna, &add).unwrap(), first);
+    let again = perform(&mut desk, &mut anna, &add).unwrap();
+    assert_eq!(
+        (&again["done"], &again["step"]),
+        (&first["done"], &first["step"])
+    );
+    assert!(again["repeated"].is_string() && first["repeated"].is_null());
     assert_eq!(anna.project().tracks_in_order().len(), 1);
     // A person can have several agents, and Moss can be opened again.
     add.id = None;
@@ -2591,6 +2596,30 @@ fn a_manual_turn_is_saved_before_the_agent_even_with_a_late_reply_or_close() {
         agree(&mut anna, &mut ben);
         assert!(ben.project().slot(slot).unwrap().state.is_some());
     }
+}
+
+#[test]
+fn a_manual_turn_is_saved_before_the_agent_redoes_its_own() {
+    let (mut desk, mut anna, _ben, slot) = organ();
+    let plugin = anna.plugin();
+    let step = set_knob(&mut desk, &mut anna, 0.8);
+    anna.until("the agent's own step", |s| steps(s) == [step]);
+    let undo = desk.undo(&mut anna, step).unwrap()["step"]
+        .as_u64()
+        .unwrap();
+    anna.until("Anna's settings restored", |_| plugin.knob() == 0);
+    anna.open_plugin_window(slot).unwrap();
+    anna.until("plug-in window", |_| plugin.is_open());
+    plugin.turn_other(100);
+    // The settings are one value, so a redo would take this turn away.
+    let why = desk.undo(&mut anna, undo).unwrap_err();
+    assert!(why.text.contains("Wait"), "{why}");
+    anna.until("the turn is saved", |s| {
+        s.history().last().unwrap().author.agent.is_none()
+    });
+    let why = desk.undo(&mut anna, undo).unwrap_err();
+    assert!(why.text.contains("Anna has changed"), "{why}");
+    assert_eq!(plugin.other(), 100);
 }
 
 /// The organ has a second knob then, and one that the plug-in refuses.

@@ -827,3 +827,38 @@ fn another_persons_notes_keep_the_instrument() {
         "{error}"
     );
 }
+
+#[test]
+fn the_instrument_of_a_region_can_be_on_another_track() {
+    let (mut band, track, clip) = pair();
+    let organ = crate::Device::Vst3(crate::Plugin {
+        class_id: [5; 16],
+        name: "Organ".into(),
+        vendor: String::new(),
+        version: "1".into(),
+        is_instrument: true,
+    });
+    band.editors[0].add_slot(track, organ, None, None).unwrap();
+    band.sync_all();
+    // Anna's plug-in goes on playing it there.
+    let ben = &mut band.editors[1];
+    let other = ben.add_track(TrackKind::Instrument, "Ben", None).unwrap();
+    ben.move_clips(&[to(clip, other, 0)]).unwrap();
+    band.sync_all();
+    let (ids, _) = as_agent(&mut band.editors[0], |e| {
+        let synth = crate::Device::Instrument {
+            number: 0,
+            name: "Synth".into(),
+        };
+        e.add_slot(other, synth, None, None).unwrap()
+    });
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let region = ben.project().clip(clip).unwrap().clone();
+    assert_eq!((region.track, region.sound_from), (other, track));
+    let anna = &mut band.editors[0];
+    anna.add_notes(region.source, &[note(BEAT, BEAT, 70)])
+        .unwrap();
+    // They are not heard through the synth.
+    anna.undo_agent_changes(&ids, agent(2), 1).unwrap();
+}

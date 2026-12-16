@@ -731,11 +731,13 @@ impl Editor {
         };
     }
 
-    /// Makes it cheap to take back this whole edit, for those that are only tried.
-    /// Nothing may have been written yet.
+    /// The project as it is now. Before the first write, this also makes it cheap to take
+    /// back the whole edit, for those that are only tried.
     pub(crate) fn keep_project(&mut self) -> Arc<Project> {
         let project = Arc::new(self.project.clone());
-        if let Some(draft) = &mut self.draft {
+        if let Some(draft) = &mut self.draft
+            && draft.before.is_empty()
+        {
             draft.original = Some(project.clone());
         }
         project

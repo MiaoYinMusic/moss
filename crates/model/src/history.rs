@@ -186,6 +186,29 @@ impl History {
         }).unwrap_or(&self.steps[original])
     }
 
+    /// As [`Self::last_application`], for a step that was redone with others. Of those that
+    /// wrote a field, only the oldest one replaced what the redo found there.
+    fn replaced_together(&self, id: ChangeId) -> HashMap<(ObjectId, Field), Entry> {
+        let redo = self.steps[self.places[&id] + 1..].iter().rev();
+        let mut redo = redo.filter_map(|step| match step.change.kind {
+            ChangeKind::Redo(undo) => Some((step, self.undone_by(undo))),
+            _ => None,
+        });
+        let is_for_all = |undone: &[ChangeId]| undone.len() > 1 && undone.contains(&id);
+        let Some((redo, undone)) = redo.find(|(_, undone)| is_for_all(undone)) else {
+            return HashMap::new();
+        };
+        let older = undone.iter().filter(|other| **other < id);
+        let older: HashSet<_> = (older.filter_map(|other| self.step(*other)))
+            .flat_map(|step| step.change.writes.iter().map(|w| (w.object, w.field)))
+            .collect();
+        (redo.change.writes.iter().zip(&redo.before))
+            .map(|(w, before)| ((w.object, w.field), before))
+            .filter(|(key, _)| !older.contains(key))
+            .filter_map(|(key, before)| Some((key, before.clone()?)))
+            .collect()
+    }
+
     /// An earlier write can arrive after ours. This includes shared pitch rows
     /// and memberships, even when an undo restored their birth.
     fn earlier_values(&self, step: &Step) -> HashMap<(ObjectId, Field), Entry> {
@@ -264,6 +287,7 @@ impl History {
                 ChangeKind::Undo(ids) => undone.extend(ids.iter().copied()),
                 ChangeKind::Redo(undo) => {
                     if step.change.author.agent.is_some() {
+                        // It is the number of a step, which can be redone only once.
                         undone.insert(*undo);
                     }
                     for id in self.undone_by(*undo) {
@@ -640,6 +664,25 @@ impl Editor {
         values
     }
 
+    /// An agent redoes by undoing its undo, so the same must be true as for any undo.
+    fn redo_for_agent(
+        &mut self,
+        undo: ChangeId,
+        label: &str,
+        by: UndoBy,
+        check: impl FnOnce(&Project) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
+        let step = self.history.step(undo).ok_or(EditError::NothingToRedo)?;
+        let values = self.redo_values(step);
+        self.edit(ChangeKind::Redo(undo), label, |editor| {
+            editor.check_untouched(undo, by, false, &HashSet::new())?;
+            let before = editor.keep_project();
+            editor.restore(undo, values, &HashSet::new())?;
+            editor.check_later_music(&before, undo, by)?;
+            check(&editor.project)
+        })
+    }
+
     /// `ids` are sorted, newest first. What they wrote to the objects in `keep` stays.
     fn undo_steps(
         &mut self,
@@ -649,36 +692,20 @@ impl Editor {
         keep: &HashSet<ObjectId>,
         check: impl FnOnce(&Project) -> Result<(), EditError>,
     ) -> Result<(), EditError> {
-        let redo = matches!(by, UndoBy::Agent(_))
-            && ids.iter().any(|id| !self.history.undone_by(*id).is_empty());
-        if redo && (ids.len() != 1 || !keep.is_empty()) {
-            return Err(EditError::Impossible(
-                "Give the step of an undo alone to redo it in full.",
-            ));
-        }
-        if redo {
-            let id = ids[0];
-            let step = self.history.step(id).ok_or(EditError::NothingToRedo)?;
-            let values = self.redo_values(step);
-            return self.edit(ChangeKind::Redo(id), label, |editor| {
-                editor.check_untouched(id, by, false, keep)?;
-                let before = editor.keep_project();
-                editor.restore(id, values, &HashSet::new())?;
-                editor.check_later_music(&before, id, by)?;
-                check(&editor.project)
-            });
+        let is_undo = |id: &ChangeId| !self.history.undone_by(*id).is_empty();
+        if matches!(by, UndoBy::Agent(_)) && ids.iter().any(is_undo) {
+            return match ids {
+                [undo] if keep.is_empty() => self.redo_for_agent(*undo, label, by, check),
+                _ => Err(EditError::Impossible(
+                    "Give the step of an undo alone to redo it in full.",
+                )),
+            };
         }
         self.edit(ChangeKind::Undo(ids.to_vec()), label, |editor| {
             for id in ids {
-                // In a batch, a later edit can cover a third person's intervening write.
+                // After the newer ones, which can cover what somebody else wrote in between.
                 editor.check_untouched(*id, by, false, keep)?;
-                let before = matches!(by, UndoBy::Agent(_)).then(|| {
-                    if id == &ids[0] {
-                        editor.keep_project()
-                    } else {
-                        std::sync::Arc::new(editor.project.clone())
-                    }
-                });
+                let before = matches!(by, UndoBy::Agent(_)).then(|| editor.keep_project());
                 let Some(step) = editor.history.step(*id) else {
                     continue;
                 };
@@ -687,6 +714,7 @@ impl Editor {
                 let step = editor.history.last_application(step);
                 let redone = step.change.id != *id;
                 let mut earlier = editor.history.earlier_values(step);
+                earlier.extend(editor.history.replaced_together(*id));
                 // When the folder itself goes away, restore the original recording.
                 // A concurrent take may have been deleted in the meantime.
                 earlier.retain(|(object, field), _| {
@@ -929,7 +957,7 @@ impl Editor {
             return Ok(());
         }
         let after = &self.project;
-        self.check_destinations(before, &later)?;
+        self.check_destinations(before, &later, first)?;
         self.check_curves(before, &later)?;
         // An undo can restore an alias as well as remove one. A new
         // occurrence of a later note changes the music in either direction.
