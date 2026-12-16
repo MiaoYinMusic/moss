@@ -4,13 +4,15 @@ use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use moss_model::{EditError, HistoryEntry};
+use moss_model::{Agent, ChangeId, EditError, HistoryEntry, LeftOut, Project};
 use moss_session::Session;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::look::{StepNumber, is_step, person};
 use crate::names::{Names, Thing};
+use crate::numbers::{Numbering, Numbers};
 use crate::stage::{Pointing, Stage};
 use crate::{Problem, actions};
 
@@ -18,6 +20,8 @@ use crate::{Problem, actions};
 const MOST_ACTIONS: usize = 500;
 /// Answers that are kept for a request that comes a second time.
 const REMEMBERED: usize = 100;
+/// What an undo in part names of what it left.
+const LEFT_OUT: usize = 100;
 
 /// Several actions that are one step in the history.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq)]
@@ -52,25 +56,55 @@ pub enum Outcome {
     NotYet(String),
 }
 
+/// Which step to take back. A number stands for a whole step.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Undo {
+    pub step: StepNumber,
+    /// Keep what later work depends on.
+    #[serde(default)]
+    pub partly: bool,
+}
+
+impl Undo {
+    pub fn parse(input: Value) -> Result<Self, Problem> {
+        actions::parse(input, r#"{"step":2}"#)
+    }
+}
+
+impl From<u64> for Undo {
+    fn from(step: u64) -> Self {
+        Self {
+            step: StepNumber::Here(step),
+            partly: false,
+        }
+    }
+}
+
 type ParameterSteps = BTreeMap<u64, (String, moss_model::SlotId)>;
 
 /// One open project. All its connections share short ids and know which
 /// steps still belong to an open connection.
 #[derive(Clone, Default)]
 pub struct SharedDesks {
-    names: Rc<RefCell<Names>>,
-    live: Rc<RefCell<BTreeSet<u64>>>,
+    pub(crate) names: Rc<RefCell<Names>>,
+    pub(crate) live: Rc<RefCell<BTreeSet<u64>>>,
     parameters: Rc<RefCell<ParameterSteps>>,
 }
 
-/// The place where one agent works on one project.
+/// The place where one agent works on one project. Every connection has its own, so that
+/// what it was told is never mixed up with what another one was told.
 pub struct Desk {
-    agent: String,
-    shared: SharedDesks,
+    pub(crate) agent: String,
+    pub(crate) shared: SharedDesks,
     pub(crate) jobs: crate::jobs::Jobs,
     answered: Vec<(Request, Value, u64)>,
     // Released on disconnect, including jobs that finished after the last call.
-    steps: BTreeSet<u64>,
+    pub(crate) steps: BTreeSet<u64>,
+    /// What “note 3” means to it.
+    pub(crate) numbers: Numbers,
+    /// How much of the history it has heard of, see [`Self::others`].
+    pub(crate) told: Option<usize>,
 }
 
 impl Drop for Desk {
@@ -99,6 +133,8 @@ impl Desk {
             jobs: Default::default(),
             answered: Vec::new(),
             steps: BTreeSet::new(),
+            numbers: Numbers::default(),
+            told: None,
         }
     }
 
@@ -131,20 +167,6 @@ impl Desk {
             }
         }
         steps
-    }
-
-    pub(crate) fn owns_step(&self, s: &Session, h: &HistoryEntry) -> bool {
-        !h.is_undone
-            && h.author.person == s.editor().me()
-            && !matches!(
-                h.kind,
-                moss_model::ChangeKind::Undo(_) | moss_model::ChangeKind::Redo(_)
-            )
-            && h.author.agent.as_ref().is_some_and(|a| {
-                a.name == self.agent
-                    && (self.steps.contains(&a.task)
-                        || !self.shared.live.borrow().contains(&a.task))
-            })
     }
 
     /// Carries out all actions of a request, or none.
@@ -234,6 +256,7 @@ impl Desk {
         };
         let mut work = None;
         let mut request_pitch = None;
+        let mut numbers = Numbering::default();
         // Check the draft, including indirect changes such as quantizing.
         let protected = session
             .check_note_edit()
@@ -241,6 +264,9 @@ impl Desk {
             .map(|why| (why, session.project().clone()));
         let result = session.edit_with_analysis(|editor, hits, pitches, frames| {
             editor.set_agent(Some(by.agent.clone()));
+            if request.actions.len() > 1 {
+                numbers.before = Some(editor.project().clone());
+            }
             let done = editor.group_within(moss_session::MAX_CHANGE, &request.label, |editor| {
                 for (number, action) in request.actions.iter().enumerate() {
                     let mut stage = Stage {
@@ -248,6 +274,8 @@ impl Desk {
                         work: &mut work,
                         editor,
                         names: &mut names,
+                        known: &self.numbers,
+                        numbers: &mut numbers,
                         pointing,
                         hits,
                         pitches,
@@ -268,11 +296,12 @@ impl Desk {
                             if !stage.left_out.is_empty() {
                                 report["left_out"] = json!(stage.left_out);
                             }
-                            crate::shorten_names(&mut report);
-                            // Leave room for the envelope. A repeated operation on
+                            crate::tidy_reply(&mut report);
+                            // Leave room for the envelope and for what others did,
+                            // see [`Self::others`]. A repeated operation on
                             // many objects can exceed the wire even with short names.
                             answer_bytes+=report.to_string().len()+1;
-                            if answer_bytes>crate::MAX_ANSWER_BYTES-4096 {
+                            if answer_bytes>crate::MAX_ANSWER_BYTES-16*1024 {
                                 return Err(EditError::Impossible("the answer is too large. Send fewer actions or choose fewer regions"));
                             }
                             reports.push(report);
@@ -326,7 +355,7 @@ impl Desk {
             (None, Ok(())) => {
                 let mut answer = json!({"done":reports,"names_are_data":true});
                 if let Some(work) = work {
-                    let parameter = if let crate::jobs::Work::Parameter(slot, ..) = work {
+                    let parameter = if let crate::jobs::Work::Parameters(slot, _) = work {
                         if !session
                             .prepare_parameter_edit(slot)
                             .map_err(|e| Problem::new(e.to_string()))?
@@ -351,11 +380,10 @@ impl Desk {
                             .insert(step, (self.agent.clone(), slot));
                         // A live plug-in can refuse. Only a confirmed state appears in history.
                         answer["pending_step"] = json!(step);
+                    } else if is_in_history(session, step) {
+                        answer["step"] = json!(step);
                     }
-                } else if session.editor().unsent().any(|entry| {
-                    entry.author.person == session.editor().me()
-                        && entry.author.agent.as_ref().is_some_and(|a| a.task == step)
-                }) {
+                } else if is_in_history(session, step) {
                     answer["step"] = json!(step);
                 }
                 if answer.get("step").is_some()
@@ -366,6 +394,7 @@ impl Desk {
                     self.steps.insert(step);
                 }
                 *self.names() = names;
+                self.numbers.learn(numbers.told);
                 if request.id.is_some() {
                     self.answered.push((request.clone(), answer.clone(), step));
                     let old = self.answered.len().saturating_sub(REMEMBERED);
@@ -376,55 +405,101 @@ impl Desk {
         }
     }
 
-    /// What has become of steps of this agent that somebody else's edit has crossed, such as
-    /// that one was taken back. Each is returned once.
-    pub fn take_crossings(&mut self, session: &mut Session) -> Vec<Value> {
-        let live = self.shared.live.borrow();
-        let crossings = session.take_crossings(|agent| {
-            let is_free = || !live.contains(&agent.task);
-            agent.name == self.agent && (self.steps.contains(&agent.task) || is_free())
-        });
-        let crossings = crossings.into_iter().map(|crossing| {
-            let outcome = match crossing.outcome {
-                moss_model::Outcome::TakenBack => "taken_back",
-                moss_model::Outcome::Both => "both_stay",
-                moss_model::Outcome::Lost => "not_in_the_song",
-                moss_model::Outcome::Recovered => "recording_brought_back",
-                moss_model::Outcome::Moved => "other_place",
-                moss_model::Outcome::MadeAgain => "made_again",
-            };
-            let step = crossing.author.agent.map(|agent| agent.task);
-            json!({"step": step, "outcome": outcome, "text": crossing.text})
-        });
-        crossings.collect()
+    /// Takes back one request by this agent for the current person. Fails if somebody
+    /// else has built on it. With `partly` it keeps what they have built on, and the
+    /// answer names that in `left_out`.
+    pub fn undo(
+        &mut self,
+        session: &mut Session,
+        wanted: impl Into<Undo>,
+    ) -> Result<Value, Problem> {
+        let Undo { step, partly } = wanted.into();
+        let history = session.history();
+        let Some(number) = step.own().filter(|step| *step > 0) else {
+            let foreign = history.iter().find(|h| is_step(session, h, &step));
+            return Err(
+                match foreign.zip(foreign.and_then(|h| h.author.agent.as_ref())) {
+                    Some((h, agent)) => Problem::new(format!(
+                        "Step {} belongs to {}. Only they can undo that.",
+                        agent.task,
+                        person(session, h.author.person)
+                    )),
+                    None => Problem::new(
+                        r#"Give the number of one of your own steps from read history, for example {"step":2}."#,
+                    ),
+                },
+            );
+        };
+        let entries = self.active_step(session, &history, number)?;
+        let ids: Vec<_> = entries.iter().map(|h| h.id).collect();
+        let label = entries.last().map(|h| h.label.clone());
+        self.save_settings(session, &ids)?;
+        let by = session.agent_edit(&self.agent, "Undo").agent;
+        // Its own undo is nothing new for it.
+        self.steps.insert(by.task);
+        let left = match self.take_back(session, &ids, by, number, partly, false) {
+            Ok(left) => left,
+            Err(mut problem) => {
+                if !partly && self.can_undo_partly(session, &ids, number) {
+                    problem
+                        .text
+                        .push_str(" Use partly:true for the rest of this step.");
+                }
+                return Err(problem);
+            }
+        };
+        let mut answer = json!({"undone":number,"label":label,"names_are_data":true});
+        if !left.is_empty() {
+            let mut names = self.names();
+            let rows = left.iter().take(LEFT_OUT).map(|(objects, why)| {
+                let objects = objects.iter().map(|&object| Thing::history_object(object));
+                let mut kinds = BTreeSet::new();
+                let mut ids = Vec::new();
+                for (kind, thing) in objects {
+                    match thing {
+                        Some(thing) => ids.push(names.of(thing)),
+                        None => drop(kinds.insert(kind)),
+                    }
+                }
+                let mut row = json!({"ids":ids,"reason":why});
+                if ids.is_empty() {
+                    row["what"] = json!(kinds);
+                }
+                row
+            });
+            answer["left_out"] = rows.collect();
+            if left.len() > LEFT_OUT {
+                answer["more_left_out"] = json!(left.len() - LEFT_OUT);
+            }
+        }
+        crate::tidy_reply(&mut answer);
+        Ok(answer)
     }
 
-    /// Takes back one request by this agent for the current person. Fails if somebody
-    /// else has built on it.
-    pub fn undo(&mut self, session: &mut Session, step: u64) -> Result<(), Problem> {
-        let me = session.editor().me();
-        let history = session.history();
-        let is_it = |entry: &&HistoryEntry| {
-            let agent = entry.author.agent.as_ref();
-            entry.author.person == me
-                && !matches!(
-                    entry.kind,
-                    moss_model::ChangeKind::Undo(_) | moss_model::ChangeKind::Redo(_)
-                )
-                && agent.is_some_and(|agent| agent.task == step && agent.name == self.agent)
-        };
-        let matches: Vec<_> = history.iter().filter(is_it).collect();
-        if !matches.is_empty() && matches.iter().all(|h| h.is_undone) {
+    /// What is there of a step that this connection may undo, the oldest first.
+    fn active_step<'a>(
+        &self,
+        session: &Session,
+        history: &'a [HistoryEntry],
+        step: u64,
+    ) -> Result<Vec<&'a HistoryEntry>, Problem> {
+        let wanted = StepNumber::Here(step);
+        let mut entries: Vec<_> = (history.iter())
+            .filter(|h| is_step(session, h, &wanted))
+            .filter(|h| {
+                h.author
+                    .agent
+                    .as_ref()
+                    .is_some_and(|a| a.name == self.agent)
+            })
+            .collect();
+        if !entries.is_empty() && entries.iter().all(|h| h.is_undone) {
             return Err(Problem::new(format!(
                 "Step {step} was already undone. Read history and choose an active step."
             )));
         }
-        let ids: Vec<_> = matches
-            .into_iter()
-            .filter(|h| !h.is_undone)
-            .map(|h| h.id)
-            .collect();
-        if ids.is_empty() {
+        entries.retain(|h| !h.is_undone);
+        if entries.is_empty() {
             return Err(Problem::new(format!(
                 "Cannot undo step {step}. Read history and choose an active step by {} for the current person.",
                 self.agent
@@ -435,11 +510,16 @@ impl Desk {
                 "Step {step} belongs to another connection that is still open. Undo it there or close that connection first."
             )));
         }
-        for slot in ids
+        Ok(entries)
+    }
+
+    /// The state of a plug-in that runs here has to be in the history before it can be
+    /// taken back.
+    fn save_settings(&self, session: &mut Session, ids: &[ChangeId]) -> Result<(), Problem> {
+        let slots = ids
             .iter()
-            .filter_map(|id| session.editor().parameter_slot(*id))
-            .collect::<Vec<_>>()
-        {
+            .filter_map(|id| session.editor().parameter_slot(*id));
+        for slot in slots.collect::<Vec<_>>() {
             if session.plugin_parameters(slot).is_some()
                 && !session
                     .prepare_parameter_edit(slot)
@@ -450,48 +530,108 @@ impl Desk {
                 ));
             }
         }
-        let by = session.agent_edit(&self.agent, "Undo");
+        Ok(())
+    }
+
+    /// What [`Self::undo`] would answer, without doing it.
+    pub(crate) fn can_undo(
+        &mut self,
+        session: &mut Session,
+        history: &[HistoryEntry],
+        step: u64,
+    ) -> bool {
+        let Ok(entries) = self.active_step(session, history, step) else {
+            return false;
+        };
+        let ids: Vec<_> = entries.iter().map(|h| h.id).collect();
+        let by = self.trial_of(step);
+        self.save_settings(session, &ids).is_ok()
+            && (self.take_back(session, &ids, by, step, false, true)).is_ok()
+    }
+
+    fn can_undo_partly(&self, session: &mut Session, ids: &[ChangeId], step: u64) -> bool {
+        let by = self.trial_of(step);
+        let mut can = false;
+        // During a recording the notes of some regions have to stay as they are.
+        session.check_note_edit().is_ok()
+            && session
+                .edit(|editor| {
+                    can = editor.can_undo_partly(ids, by, step);
+                    Err::<(), _>(EditError::NothingToUndo)
+                })
+                .is_err()
+            && can
+    }
+
+    /// Who tries to undo a step. It is never written down, so it needs no number.
+    fn trial_of(&self, step: u64) -> Agent {
+        Agent {
+            name: self.agent.clone(),
+            task: step,
+        }
+    }
+
+    /// Nothing changes if it is only a trial, or if it fails.
+    fn take_back(
+        &mut self,
+        session: &mut Session,
+        ids: &[ChangeId],
+        by: Agent,
+        step: u64,
+        partly: bool,
+        is_trial: bool,
+    ) -> Result<LeftOut, Problem> {
         let protected = session
             .check_note_edit()
             .err()
             .map(|why| (why, session.project().clone()));
         let mut problem = None;
-        let result = session.edit(|editor| {
-            editor.undo_agent_changes_checked(&ids, by.agent, step, |after| {
-                if let Some((why, before)) = &protected
-                    && let Some(clip) = changed_notes(before, after)
-                {
-                    let id = self.names().of(Thing::Region(clip));
-                    problem = Some(Problem::new(format!("{id} — {why}")));
-                    return Err(EditError::Impossible(why));
-                }
-                Ok(())
-            })
-        });
-        if let Err(error) = result {
-            if let Some(problem) = problem {
-                return Err(problem);
+        let mut passed = false;
+        let check = |after: &Project| {
+            if let Some((why, before)) = &protected
+                && let Some(clip) = changed_notes(before, after)
+            {
+                let id = self.names().of(Thing::Region(clip));
+                problem = Some(Problem::new(format!("{id} — {why}")));
+                return Err(EditError::Impossible(why));
             }
-            if matches!(error, EditError::UndoBlocked { .. }) {
+            passed = true;
+            match is_trial {
+                true => Err(EditError::NothingToUndo),
+                false => Ok(()),
+            }
+        };
+        let result = session.edit(|editor| match partly {
+            true => editor.undo_agent_partly(ids, by, step, check),
+            false => {
+                (editor.undo_agent_changes_checked(ids, by, step, check)).map(|()| LeftOut::new())
+            }
+        });
+        match (result, problem) {
+            (Err(_), _) if is_trial && passed => Ok(LeftOut::new()),
+            (Err(_), Some(problem)) => Err(problem),
+            (Err(error @ EditError::UndoBlocked { .. }), None) => {
+                let objects = session.editor().history_writes(ids);
+                let things = objects.keys().filter_map(|&o| Thing::history_object(o).1);
                 let mut names = self.names();
-                let objects = session.editor().history_writes(&ids);
-                let short: Vec<_> = objects
-                    .keys()
-                    .filter_map(|&o| Thing::history_object(o).1)
-                    .take(6)
-                    .map(|t| names.of(t))
-                    .collect();
+                let short: Vec<_> = things.take(6).map(|thing| names.of(thing)).collect();
                 let short = match short.is_empty() {
                     true => String::new(),
                     false => format!(" ({})", short.join(", ")),
                 };
-                return Err(Problem::new(format!("Step {step}{short} — {error}")));
+                Err(Problem::new(format!("Step {step}{short} — {error}")))
             }
-            return Err(error.into());
+            (result, _) => Ok(result?),
         }
-
-        Ok(())
     }
+}
+
+/// Whether this request has changed the project.
+fn is_in_history(session: &Session, step: u64) -> bool {
+    session.editor().unsent().any(|entry| {
+        entry.author.person == session.editor().me()
+            && entry.author.agent.as_ref().is_some_and(|a| a.task == step)
+    })
 }
 
 fn check_alias(names: &Names, alias: &str, i: usize) -> Result<(), Problem> {

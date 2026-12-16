@@ -216,6 +216,20 @@ fn a_split_that_both_made_goes_when_both_have_undone_it() {
     });
 }
 
+/// Nobody else has made the notes that were put into the half later.
+#[test]
+fn an_edit_of_a_half_is_undone_with_all_that_it_has_made() {
+    let mut e = editor(0);
+    let (_, clip) = region(&mut e, 0);
+    let half = e.split_clips(&[clip], BAR).unwrap()[0];
+    e.make_independent(&[half]).unwrap();
+    let source = e.project().clip(half).unwrap().source;
+    assert!(!e.project().notes(source).is_empty());
+    e.undo(UndoScope::Edits).unwrap();
+    assert_ne!(e.project().clip(half).unwrap().source, source);
+    assert!(e.project().notes(source).is_empty());
+}
+
 #[test]
 fn an_undone_split_and_the_same_split_lose_no_music() {
     every_way(2, |band, way| {

@@ -27,6 +27,9 @@ pub struct Retiming {
 pub enum Moves {
     /// Nothing. It keeps its length, and pedals and wheels stay where they are.
     Beginnings,
+    /// Beginnings, but only inside of their regions. A note that would now pass the
+    /// end of one is shortened, and one that already did keeps its length.
+    Inside,
     /// Everything: ends of notes, pedals and wheels.
     Time,
 }
@@ -273,9 +276,22 @@ impl Editor {
                 continue;
             };
             let strength = f64::from(note.velocity) / 127.;
-            let (start, velocity) = place(c, note.start, strength);
+            let (mut start, velocity) = place(c, note.start, strength);
             let length = match moves {
                 Moves::Beginnings => note.length,
+                Moves::Inside => {
+                    let mut end = MAX_TIME;
+                    for window in &windows {
+                        if window.shows(note.start) {
+                            start = start.clamp(window.source_start, window.source_end - 1);
+                        }
+                        // Also where only its tail lies, behind a split.
+                        if window.shows(note.end() - 1) {
+                            end = end.min(window.source_end);
+                        }
+                    }
+                    note.length.min((end - start).max(1))
+                }
                 Moves::Time => (place(c, note.end(), strength).0 - start).max(1),
             };
             let mut new = Note {

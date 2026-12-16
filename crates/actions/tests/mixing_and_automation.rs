@@ -17,7 +17,7 @@ fn run(d: &mut Desk, s: &mut Rig, actions: Value) -> Result<Value, Problem> {
     }
     panic!("analysis stalled")
 }
-fn read(d: &mut Desk, s: &Rig, q: Value) -> Value {
+fn read(d: &mut Desk, s: &mut Rig, q: Value) -> Value {
     d.read(s, &Pointing::default(), q).unwrap()
 }
 fn refused(d: &mut Desk, s: &mut Rig, actions: Value) -> String {
@@ -204,7 +204,7 @@ fn midi_effects_keep_muted_and_audible_music_apart() {
         {"do":"apply_midi_effects","regions":"all"}
     ])).unwrap();
     for (region, key) in [("r1", "C4"), ("r2", "D4")] {
-        let r = read(&mut d, &s, json!({"kind":"region","region":region}));
+        let r = read(&mut d, &mut s, json!({"kind":"region","region":region}));
         assert_eq!(r["events"][0][2], key, "{r}");
     }
 }
@@ -427,14 +427,14 @@ fn vocal() -> (Desk, Rig) {
 fn a_bar_back_uses_the_preceding_meter() {
     let (mut d, mut s) = vocal();
     let q = json!({"kind":"pitches","region":"r1"});
-    let before = read(&mut d, &s, q.clone());
+    let before = read(&mut d, &mut s, q.clone());
     run(
         &mut d,
         &mut s,
         json!([{"do":"move_pitch_notes","region":"r1","numbers":[1],"by":"-1 bar"}]),
     )
     .unwrap();
-    let after = read(&mut d, &s, q);
+    let after = read(&mut d, &mut s, q);
     let at = before["items"][0]["at"].as_str().unwrap();
     assert_eq!(
         after["items"][0]["at"],
@@ -488,7 +488,7 @@ fn sampler_uses_the_mode_that_is_heard() {
         {"do":"write_automation","target":{"slot":"s1","knob":"Mode"},"from":"1","to":"2","hold":"Classic"},
         {"do":"set_zone","zone":"z1","end_seconds":0.75}
     ])).unwrap();
-    let zones = read(&mut d, &s, json!({"kind":"zones","slot":"s1"}));
+    let zones = read(&mut d, &mut s, json!({"kind":"zones","slot":"s1"}));
     assert_eq!(zones["items"][1]["start_seconds"], 1., "{zones}");
 }
 #[test]
@@ -605,7 +605,7 @@ fn moving_a_plugin_keeps_its_instance_and_refuses_a_change_of_storage() {
         {"do":"write_automation","target":{"slot":"s1","parameter":7},"from":"1","to":"2","hold":1}
     ])).unwrap();
     let q = json!({"kind":"automation","track":"Keys"});
-    let before = read(&mut d, &s, q.clone());
+    let before = read(&mut d, &mut s, q.clone());
     assert_eq!(before["items"][0]["target"]["slot"], "s1");
     let r = run(
         &mut d,
@@ -613,7 +613,7 @@ fn moving_a_plugin_keeps_its_instance_and_refuses_a_change_of_storage() {
         json!([{"do":"move_effect","slot":"s1","position":2}]),
     )
     .unwrap();
-    assert_eq!(read(&mut d, &s, q.clone()), before);
+    assert_eq!(read(&mut d, &mut s, q.clone()), before);
     let why = refused(
         &mut d,
         &mut s,
@@ -626,7 +626,7 @@ fn moving_a_plugin_keeps_its_instance_and_refuses_a_change_of_storage() {
         "{why}"
     );
     d.undo(&mut s, r["step"].as_u64().unwrap()).unwrap();
-    assert_eq!(read(&mut d, &s, q), before);
+    assert_eq!(read(&mut d, &mut s, q), before);
     assert_eq!(s.project().slots(a)[0].id, first);
 }
 
@@ -650,7 +650,7 @@ fn moving_a_trimmed_pitch_note_cannot_stretch_it_instead() {
 #[test]
 fn reasserting_a_pitch_start_leaves_no_markers_or_history() {
     let (mut d, mut s) = vocal();
-    let notes = read(&mut d, &s, json!({"kind":"pitches","region":"r1"}));
+    let notes = read(&mut d, &mut s, json!({"kind":"pitches","region":"r1"}));
     let before = s.editor().document().clone();
     let r = run(
         &mut d,
@@ -750,7 +750,7 @@ fn midi_pitch_errors_have_a_usable_next_step() {
     for reason in [
         refused(&mut d, &mut s, json!([{"do":"reset_pitch","region":"r1"}])),
         d.read(
-            &s,
+            &mut s,
             &Pointing::default(),
             json!({"kind":"pitches","region":"r1"}),
         )
@@ -767,12 +767,12 @@ fn midi_pitch_errors_have_a_usable_next_step() {
 #[test]
 fn sampler_can_reuse_the_recording_even_without_the_region() {
     let (mut d, mut s) = sampler();
-    let z = read(&mut d, &s, json!({"kind":"zones","slot":"s1"}));
+    let z = read(&mut d, &mut s, json!({"kind":"zones","slot":"s1"}));
     let file = z["items"][0]["recording"].as_str().unwrap();
     let p = s.project();
     let hash = p.recording(p.clips().next().unwrap().source).unwrap().file;
     assert!(file.len() == 12 && hash.to_string().starts_with(file));
-    let details = read(&mut d, &s, json!({"kind":"details","region":"r1"}));
+    let details = read(&mut d, &mut s, json!({"kind":"details","region":"r1"}));
     assert_eq!(details["recording"], file);
     run(
         &mut d,
@@ -783,7 +783,7 @@ fn sampler_can_reuse_the_recording_even_without_the_region() {
         ]),
     )
     .unwrap();
-    let z = read(&mut d, &s, json!({"kind":"zones","slot":"s1"}));
+    let z = read(&mut d, &mut s, json!({"kind":"zones","slot":"s1"}));
     assert_eq!(z["items"][2]["recording"], file);
     assert_eq!(z["items"][2]["end_seconds"], 6.);
     let msg = refused(
@@ -902,7 +902,7 @@ fn follow_more_for_a_controller_only_region_and_lists() {
     ] {
         let mut rows = vec![];
         loop {
-            let answer = read(&mut d, &s, q.clone());
+            let answer = read(&mut d, &mut s, q.clone());
             rows.extend_from_slice(answer[key].as_array().unwrap());
             if answer["more"] == 0 {
                 break;
@@ -924,7 +924,7 @@ fn compact_region_rows_can_be_expanded_back_to_single_reads() {
         {"do":"add_region","track":"Keys","at":"2","length":"1 bar"},
         {"do":"trim_region","region":"r2","from":"2.2"}
     ])).unwrap();
-    let answer = read(&mut d, &s, json!({"kind":"region","regions":"all"}));
+    let answer = read(&mut d, &mut s, json!({"kind":"region","regions":"all"}));
     let defaults = &answer["defaults"];
     assert_eq!(defaults["details"]["gain_db"], 0.);
     assert_eq!(defaults["controller_events"], json!([]));
@@ -934,7 +934,7 @@ fn compact_region_rows_can_be_expanded_back_to_single_reads() {
         for usual in ["gain_db", "sound", "render_owner"] {
             assert!(row["details"].get(usual).is_none(), "{row}");
         }
-        let single = read(&mut d, &s, json!({"kind":"region","region":row["id"]}));
+        let single = read(&mut d, &mut s, json!({"kind":"region","region":row["id"]}));
         let mut expanded = defaults.clone();
         expanded
             .as_object_mut()
@@ -964,7 +964,7 @@ fn a_song_of_short_regions_pages_without_repeating_defaults() {
         let (mut bytes, mut pages) = (0, 0);
         let mut seen = std::collections::BTreeSet::new();
         loop {
-            let page = read(&mut d, &s, request.clone());
+            let page = read(&mut d, &mut s, request.clone());
             bytes += page.to_string().len();
             pages += 1;
             for row in page["items"].as_array().unwrap() {
@@ -996,17 +996,17 @@ fn hidden_events_and_inherited_controllers_are_separate_from_note_numbers() {
         {"do":"write_controller","region":"r1","controller":"pedal","from":"1","to":"2","points":[["1",1]]},
         {"do":"trim_region","region":"r1","from":"1.2","to":"1.4"}
     ])).unwrap();
-    let details = read(&mut d, &s, json!({"kind":"details","region":"r1"}));
+    let details = read(&mut d, &mut s, json!({"kind":"details","region":"r1"}));
     assert_eq!(details["hidden_left"], json!({"notes":1,"controllers":2}));
     assert_eq!(details["hidden_right"], json!({"notes":1,"controllers":1}));
-    let r = read(&mut d, &s, json!({"kind":"region","region":"r1"}));
+    let r = read(&mut d, &mut s, json!({"kind":"region","region":"r1"}));
     assert_eq!(r["events"].as_array().unwrap().len(), 1);
     assert_eq!(r["controllers"], 0);
     assert_eq!(r["initial_controllers"]["pitch bend, -1 to 1"], 0.004);
     assert_eq!(r["initial_controllers"]["sustain pedal"], 1.);
     let all = read(
         &mut d,
-        &s,
+        &mut s,
         json!({"kind":"region","region":"r1","hidden":true}),
     );
     assert_eq!(all["notes"], 1);
@@ -1028,19 +1028,23 @@ fn overview_pages_signatures_and_strip_pages_regions() {
     run(&mut d, &mut s, Value::Array(actions)).unwrap();
     let first = d.look(&s, &Pointing::default());
     assert_eq!(first["more"], 2);
-    let next = read(&mut d, &s, json!({"kind":"project","skip":first["skip"]}));
+    let next = read(
+        &mut d,
+        &mut s,
+        json!({"kind":"project","skip":first["skip"]}),
+    );
     assert_eq!(next["time_signatures"].as_array().unwrap().len(), 2);
     assert_eq!(next["more"], 0);
     let track = &first["tracks"][0];
     assert_eq!(track["more"], 2);
     let rest = read(
         &mut d,
-        &s,
+        &mut s,
         json!({"kind":"strip","track":track["id"],"skip":track["skip"]}),
     );
     assert_eq!(rest["regions"].as_array().unwrap().len(), 2);
     assert_eq!(rest["more"], 0);
-    let single = read(&mut d, &s, json!({"kind":"region","region":"r1"}));
+    let single = read(&mut d, &mut s, json!({"kind":"region","region":"r1"}));
     assert_eq!(single["shares_notes_with"].as_array().unwrap().len(), 101);
 }
 
@@ -1070,7 +1074,7 @@ fn zone_times_and_pan_are_short_and_write_the_same_frames() {
         {"do":"set_zone","zone":"z1","pan":7.777,"gain_db":-8.23456789,"cents":12.3456,"start_seconds":0.00015,
           "loop_seconds":[0.20002,0.50002],"crossfade_seconds":0.00002}
     ])).unwrap();
-    let v = read(&mut d, &s, json!({"kind":"zones","slot":"s1"}));
+    let v = read(&mut d, &mut s, json!({"kind":"zones","slot":"s1"}));
     let z = &v["items"][0];
     assert_eq!(z["pan"], 7.777);
     assert_eq!(z["start_seconds"], 0.00015);
@@ -1153,4 +1157,343 @@ fn a_silent_range_stays_silent_before_the_next_ride() {
         assert_eq!(there.map(|p| p.value).collect::<Vec<_>>(), [-20., -10.]);
         rides.reverse();
     }
+}
+
+#[test]
+fn named_strips_set_values_and_each_group_has_its_own_leader() {
+    let (mut d, mut s) = setup();
+    let r = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"audio","name":"A"},
+            {"do":"add_track","kind":"audio","name":"B"},
+            {"do":"add_track","kind":"audio","name":"C"},
+            {"do":"add_track","kind":"audio","name":"D"},
+            {"do":"add_track","kind":"audio","name":"E"},
+            {"do":"add_track","kind":"bus","name":"Room"},
+            {"do":"set_strip","track":"A","volume_db":-20,"pan":-30},
+            {"do":"set_strip","track":"B","volume_db":-2,"pan":50},
+            {"do":"set_strip","track":"C","volume_db":-14},
+            {"do":"add_group","name":"First","tracks":["A","B","C"],"settings":{"pan":true}},
+            {"do":"add_group","name":"Second","tracks":["D","E"],"settings":{"pan":true}},
+            {"do":"set_strip","tracks":["A","B","D"],"volume_db":-10,"pan":0},
+            {"do":"set_output","tracks":["A","B"],"to":"Room"}
+        ]),
+    )
+    .unwrap();
+    let a = &r["done"][11];
+    assert_eq!(
+        read(&mut d, &mut s, json!({"kind":"strip","track":"B"}))["volume_db"],
+        -10.
+    );
+    assert_eq!(
+        a["volume_db"],
+        json!({"t1":-10.,"t2":-10.,"t3":-4.,"t4":-10.,"t5":-10.})
+    );
+    assert_eq!(a["pan"], json!({"t1":0.,"t2":0.,"t3":30.,"t4":0.,"t5":0.}));
+    assert_eq!(a["moved_with"], json!(["t3", "t5"]));
+    assert_eq!(r["done"][12]["to"], "t6");
+    let r = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"set_strip","tracks":["C","B"],"volume_by_db":12,"pan_by":85,"alone":true}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(r["done"][0]["volume_db"], json!({"t3":6.,"t2":2.}));
+    assert_eq!(r["done"][0]["pan"], json!({"t3":100.,"t2":85.}));
+    for a in [
+        json!({"do":"set_strip","track":"A","pan":0,"pan_by":1}),
+        json!({"do":"set_strip","track":"A","volume_db":0,"volume_by_db":1}),
+    ] {
+        refused(&mut d, &mut s, json!([a]));
+    }
+}
+
+#[test]
+fn named_sends_can_be_set_or_nudged_once() {
+    let (mut d, mut s) = setup();
+    let r = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"audio","name":"A"},
+            {"do":"add_track","kind":"audio","name":"B"},
+            {"do":"add_track","kind":"audio","name":"C"},
+            {"do":"add_track","kind":"bus","name":"Room"},
+            {"do":"add_send","track":"A","to":"Room","level_db":-20},
+            {"do":"add_send","tracks":["B","C"],"to":"Room","level_db":-12},
+            {"do":"add_group","name":"Kit","tracks":["A","B","C"],"settings":{"send_1":true}},
+            {"do":"set_send","sends":["b1","b2"],"level_db":-10},
+            {"do":"set_send","sends":["b1","b3"],"level_by_db":10}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(r["done"][5]["level_db"], json!({"b2":-12.,"b3":-12.}));
+    assert_eq!(
+        r["done"][7]["level_db"],
+        json!({"b1":-10.,"b2":-10.,"b3":-2.})
+    );
+    assert_eq!(r["done"][8]["level_db"], json!({"b1":0.,"b2":0.,"b3":6.}));
+    refused(
+        &mut d,
+        &mut s,
+        json!([{"do":"set_send","send":"b1","level_db":1,"level_by_db":1}]),
+    );
+    let why = refused(
+        &mut d,
+        &mut s,
+        json!([{"do":"add_send","track":"Room","to":"Room"}]),
+    );
+    assert!(why.contains("feedback"), "{why}");
+}
+
+#[test]
+fn automation_reports_the_return_and_releases_the_last_fader() {
+    let (mut d, mut s) = setup();
+    let t = json!({"track":"Stereo Out","control":"volume"});
+    let r = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"write_automation","target":t,"from":"1","to":"2","line":[0,-96]},
+            {"do":"delete_automation","target":t,"from":"1","to":"3"},
+            {"do":"write_automation","target":t,"from":"1","to":"2","hold":-12,"keep_last":true},
+            {"do":"delete_automation","target":t,"from":"1","to":"2"}
+        ]),
+    )
+    .unwrap();
+    let rows = &r["done"];
+    assert_eq!(rows[0]["returns_to"], json!({"at":"2","value":0.}));
+    assert_eq!(rows[1]["points_on_curve"], 0);
+    assert!(rows[2].get("returns_to").is_none());
+    assert_eq!(rows[3]["points_on_curve"], 0);
+    assert_eq!(
+        s.project().fixed_value(Automated::Volume(TrackId::OUTPUT)),
+        Some(-12.)
+    );
+    run(
+        &mut d,
+        &mut s,
+        json!([{"do":"set_strip","track":"Stereo Out","volume_db":-4}]),
+    )
+    .unwrap();
+}
+
+#[test]
+fn built_in_automation_and_side_chain_are_discoverable() {
+    let (mut d, mut s) = setup();
+    run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"audio","name":"Key"},
+            {"do":"add_track","kind":"audio","name":"Bass"},
+            {"do":"add_effect","track":"Bass","effect":"Compressor"},
+            {"do":"set_effect","slot":"s1","side_chain":"Key"}
+        ]),
+    )
+    .unwrap();
+    for q in [
+        json!({"kind":"knobs","track":"Bass"}),
+        json!({"kind":"knobs","slots":["s1"]}),
+    ] {
+        assert_eq!(read(&mut d, &mut s, q)["items"][0]["side_chain"], "t1");
+    }
+    let why = refused(
+        &mut d,
+        &mut s,
+        json!([{"do":"write_automation","target":{"slot":"s1","parameter":"Threshold"},"from":"1","to":"2","hold":-12}]),
+    );
+    assert!(why.contains("knob"), "{why}");
+}
+
+#[test]
+fn checking_uses_the_current_sampler_map() {
+    let (mut d, mut s) = sampler();
+    run(&mut d,&mut s,json!([
+        {"do":"add_region","track":"Sampler","at":"1","length":"1 bar","notes":[["1","1 beat",["C3","D3"],80],["1.2","1 beat","D3",80]]}
+    ])).unwrap();
+    let track = read(&mut d, &mut s, json!({"kind":"strip","track":"Sampler"}))["id"].clone();
+    let check = json!({"kind":"check"});
+    let r = read(&mut d, &mut s, check.clone());
+    assert_eq!(
+        r["unmapped_notes"]["rows"][0],
+        json!(["1", track, 2, ["D3"]]),
+        "{r}"
+    );
+    run(
+        &mut d,
+        &mut s,
+        json!([{"do":"map_zones","slot":"s1","first":"D3"}]),
+    )
+    .unwrap();
+    assert_eq!(
+        read(&mut d, &mut s, check)["unmapped_notes"]["rows"][0],
+        json!(["1", track, 1, ["C3"]])
+    );
+}
+
+#[test]
+fn strip_replies_hide_floating_point_noise() {
+    let (mut d, mut s) = setup();
+    let r = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"set_strip","track":"Stereo Out","pan":70,"volume_db":-0.0},
+            {"do":"set_strip","track":"Stereo Out","pan_by":20}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(r["done"][1]["pan"], 90.);
+    assert_eq!(r["done"][0]["volume_db"].to_string(), "0.0");
+    assert_eq!(
+        read(&mut d, &mut s, json!({"kind":"strip","track":"Stereo Out"}))["pan"],
+        90.
+    );
+}
+
+#[test]
+fn deleting_a_range_keeps_a_musicians_point_at_the_excluded_end() {
+    let (mut d, mut s) = setup();
+    let of = Automated::Pan(TrackId::OUTPUT);
+    s.edit(|e| e.add_points(of, &[(0, 0.5), (4 * BEAT, 0.5)]).map(drop))
+        .unwrap();
+    let target = json!({"track":"Stereo Out","control":"pan"});
+    let r = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"delete_automation","target":target,"from":"1","to":"2"},
+            {"do":"delete_automation","target":target}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(r["done"][0]["points_on_curve"], 1);
+    assert_eq!(r["done"][1]["points_on_curve"], 0);
+}
+
+#[test]
+fn sends_by_position_are_absolute_and_an_open_send_rejects_feedback() {
+    let (mut d, mut s) = setup();
+    let r = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"bus","name":"A"},
+            {"do":"add_track","kind":"bus","name":"B"},
+            {"do":"add_track","kind":"bus","name":"C"},
+            {"do":"add_send","track":"A","to":"C","level_db":-9},
+            {"do":"add_send","track":"B","to":"C","level_db":-15},
+            {"do":"set_send","send":"b1","tracks":["B","A"],"level_db":-6},
+            {"do":"set_send","send":"b1","to":"B"}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(r["done"][5]["level_db"], json!({"b1":-6.,"b2":-6.}));
+    let why = refused(
+        &mut d,
+        &mut s,
+        json!([{"do":"set_send","send":"b2","to":"A"}]),
+    );
+    assert!(why.contains("feedback"), "{why}");
+}
+
+#[test]
+fn silence_is_no_distance_for_a_group() {
+    let (mut d, mut s) = setup();
+    let r = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"audio","name":"A"},
+            {"do":"add_track","kind":"audio","name":"B"},
+            {"do":"add_track","kind":"bus","name":"Room"},
+            {"do":"set_strip","track":"A","volume_db":-10},
+            {"do":"add_send","track":"A","to":"Room"},
+            {"do":"add_send","track":"B","to":"Room","level_db":-20},
+            {"do":"add_group","name":"Kit","tracks":["A","B"],"settings":{"send_1":true}},
+            {"do":"set_strip","track":"A","volume_db":-96},
+            {"do":"set_strip","track":"B","volume_db":-20,"alone":true},
+            {"do":"set_strip","track":"A","volume_db":-12},
+            {"do":"set_send","send":"b1","level_db":-12},
+            {"do":"set_strip","track":"A","volume_db":-90,"alone":true},
+            {"do":"set_strip","track":"A","volume_by_db":-10}
+        ]),
+    )
+    .unwrap();
+    let rows = &r["done"];
+    assert_eq!(rows[7]["volume_db"], json!({"t1":-96.,"t2":-96.}));
+    // B would be at +6 dB if the way were counted from silence.
+    assert_eq!(rows[9]["volume_db"], -12.);
+    assert_eq!(rows[9]["moved_with"], json!([]));
+    assert_eq!(rows[10]["level_db"], -12.);
+    // A nudge into the end takes the others only as far as it went.
+    assert_eq!(rows[12]["volume_db"], json!({"t1":-96.,"t2":-26.}));
+}
+
+#[test]
+fn deleting_all_of_a_curve_releases_every_control() {
+    let (mut d, mut s) = setup();
+    run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"instrument","instrument":"Synth","name":"A"},
+            {"do":"add_track","kind":"bus","name":"Room"},
+            {"do":"add_send","track":"A","to":"Room","level_db":-20},
+            {"do":"add_effect","track":"A","effect":"Compressor"}
+        ]),
+    )
+    .unwrap();
+    for (target, value, shown) in [
+        (
+            json!({"track":"A","control":"pan"}),
+            json!(40),
+            r#""pan":40.0"#,
+        ),
+        (
+            json!({"track":"A","control":"mute"}),
+            json!(true),
+            r#""muted":true"#,
+        ),
+        (json!({"send":"b1"}), json!(-7), r#""level_db":-7.0"#),
+        (
+            json!({"slot":"s2","knob":"Threshold"}),
+            json!(-31),
+            "−31 dB",
+        ),
+    ] {
+        run(&mut d, &mut s, json!([{"do":"write_automation","target":target,"from":"1","to":"2","hold":value,"keep_last":true}])).unwrap();
+        let before = s.project().clone();
+        let delete = json!([{"do":"delete_automation","target":target,"from":"1","to":"3"}]);
+        let r = run(&mut d, &mut s, delete).unwrap();
+        assert_eq!(r["done"][0]["points_on_curve"], 0);
+        let strip = read(&mut d, &mut s, json!({"kind":"strip","track":"A"})).to_string();
+        let knobs = read(&mut d, &mut s, json!({"kind":"knobs","track":"A"})).to_string();
+        assert!((strip + &knobs).contains(shown), "{shown}");
+        d.undo(&mut s, r["step"].as_u64().unwrap()).unwrap();
+        assert_eq!(s.project(), &before);
+        run(
+            &mut d,
+            &mut s,
+            json!([{"do":"delete_automation","target":target}]),
+        )
+        .unwrap();
+    }
+    // The return at the end of the same range is drawn again by the deletion.
+    let target = json!({"track":"A","control":"volume"});
+    let r = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"write_automation","target":target,"from":"1","to":"2","line":[-3,-96]},
+            {"do":"delete_automation","target":target,"from":"1","to":"2"}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(r["done"][1]["points_on_curve"], 0);
 }

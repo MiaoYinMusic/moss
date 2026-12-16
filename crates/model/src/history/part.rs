@@ -1,0 +1,317 @@
+//! Undoing that part of an agent's step on which nobody has built.
+
+use super::*;
+
+/// How often [`Editor::can_undo_partly`] tries at most. Each can take some milliseconds in
+/// a long song, while the window waits.
+const TRIALS: usize = 64;
+
+/// What stays of a step that is undone in part, and why.
+pub type LeftOut = Vec<(BTreeSet<HistoryObject>, String)>;
+
+/// What is undone together, or stays together.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Node {
+    Object(ObjectId),
+    Curve(Automated),
+    /// What has gone from a track, or from any track if it is none, and what came there
+    /// instead.
+    Instead(Option<TrackId>),
+    /// The whole song, if its sections were moved with all that is in them.
+    Song,
+}
+
+/// Each points to another one in the same group, up to one that stands for all.
+#[derive(Default)]
+struct Links(BTreeMap<Node, Node>);
+
+impl Links {
+    fn find(&mut self, mut node: Node) -> Node {
+        while let Some(&next) = self.0.get(&node) {
+            // Half the way for the next one that asks.
+            if let Some(&after) = self.0.get(&next) {
+                self.0.insert(node, after);
+            }
+            node = next;
+        }
+        node
+    }
+
+    fn join(&mut self, a: Node, b: Node) {
+        let (a, b) = (self.find(a), self.find(b));
+        if a != b {
+            self.0.insert(a, b);
+        }
+    }
+}
+
+impl Editor {
+    /// As [`Self::undo_agent_changes_checked`], but keeps what that would fail for, and
+    /// all that belongs together with it. Fails if nothing else is left.
+    pub fn undo_agent_partly(
+        &mut self,
+        ids: &[ChangeId],
+        agent: crate::Agent,
+        task: u64,
+        check: impl FnOnce(&Project) -> Result<(), EditError>,
+    ) -> Result<LeftOut, EditError> {
+        self.set_agent(Some(agent));
+        let result = self.undo_partly(ids, UndoBy::Agent(task), check);
+        self.set_agent(None);
+        result
+    }
+
+    /// Whether [`Self::undo_agent_partly`] finds anything that it can undo. Gives up early
+    /// where almost nothing can go.
+    pub fn can_undo_partly(&mut self, ids: &[ChangeId], agent: crate::Agent, task: u64) -> bool {
+        self.set_agent(Some(agent));
+        let by = UndoBy::Agent(task);
+        let rest = (self.selected(ids, by))
+            .and_then(|(ids, label)| self.what_stays(&ids, &label, by, Some(TRIALS)));
+        self.set_agent(None);
+        rest.is_ok()
+    }
+
+    fn undo_partly(
+        &mut self,
+        ids: &[ChangeId],
+        by: UndoBy,
+        check: impl FnOnce(&Project) -> Result<(), EditError>,
+    ) -> Result<LeftOut, EditError> {
+        let (ids, label) = self.selected(ids, by)?;
+        let (keep, left) = self.what_stays(&ids, &label, by, None)?;
+        let label = match left.is_empty() {
+            true => label,
+            false => label.replacen("Undo ", "Undo Part of ", 1),
+        };
+        self.undo_steps(&ids, &label, by, &keep, check)?;
+        Ok(left)
+    }
+
+    /// Finds out by trying. Fails if nothing can go. If there are only so many `trials`,
+    /// the first part that can go is enough.
+    fn what_stays(
+        &mut self,
+        ids: &[ChangeId],
+        label: &str,
+        by: UndoBy,
+        mut trials: Option<usize>,
+    ) -> Result<(HashSet<ObjectId>, LeftOut), EditError> {
+        let parts = self.parts_of(ids);
+        let mut keep: HashSet<ObjectId> = parts.iter().flatten().copied().collect();
+        let mut left = LeftOut::new();
+        let mut first = None;
+        // Most of it can usually go at once. Halve what cannot.
+        let mut batches = vec![&parts[..]];
+        while let Some(batch) = batches.pop() {
+            for object in batch.iter().flatten() {
+                keep.remove(object);
+            }
+            let mut can_go = false;
+            let tried = self.undo_steps(ids, label, by, &keep, |_| {
+                can_go = true;
+                Err(EditError::NothingToUndo)
+            });
+            match tried {
+                _ if can_go && trials.is_some() => return Ok((keep, left)),
+                _ if can_go => {}
+                Err(error) if trials == Some(0) => return Err(error),
+                Err(EditError::UndoBlocked { label, who, what }) => {
+                    keep.extend(batch.iter().flatten());
+                    if let [part] = batch {
+                        left.push((self.things(part.iter().copied()), format!("{who} {what}")));
+                        first.get_or_insert(EditError::UndoBlocked { label, who, what });
+                    } else {
+                        let (one, other) = batch.split_at(batch.len() / 2);
+                        batches.extend([other, one]);
+                    }
+                }
+                Err(error) => return Err(error),
+                Ok(()) => {}
+            }
+            trials = trials.map(|left| left.saturating_sub(1));
+        }
+        match first {
+            Some(error) if left.len() == parts.len() => Err(error),
+            _ => Ok((keep, left)),
+        }
+    }
+
+    /// The objects that some changes wrote to, by what would be cut in half if only one
+    /// of them was undone.
+    fn parts_of(&self, ids: &[ChangeId]) -> Vec<Vec<ObjectId>> {
+        use Node::{Curve, Instead, Object, Song};
+        let steps: Vec<_> = ids.iter().filter_map(|id| self.history.step(*id)).collect();
+        let writes = || (steps.iter()).flat_map(|s| s.change.writes.iter().zip(&s.before));
+        let written: BTreeSet<_> = writes().map(|(write, _)| write.object).collect();
+        let born: HashSet<_> = steps.iter().flat_map(|step| step.born()).collect();
+        let is_gone = |w: &crate::change::Write| {
+            let way = matches!(w.field, Field::DELETED | Field::MUTED);
+            way && w.value == Value::Flag(true) && !born.contains(&w.object)
+        };
+        let mut links = Links::default();
+
+        // What belongs to a source, a take folder or a curve. Whatever came or went in
+        // the step takes along what hangs on it.
+        let came_or_went: HashSet<_> = (writes().map(|(write, _)| write))
+            .filter(|write| write.field == Field::DELETED)
+            .map(|write| write.object)
+            .chain(born.iter().copied())
+            .collect();
+        for &id in &written {
+            if let Some(music) = self.music_of(id) {
+                links.join(Object(id), Object(music));
+            }
+            let on = match self.birth(id) {
+                Some(Birth::Zone(slot)) => vec![slot.0],
+                Some(Birth::Send { track, to }) => vec![track.0, to.0],
+                Some(Birth::Membership { group, track }) => vec![*group, track.0],
+                Some(Birth::Point { of, .. }) => {
+                    links.join(Object(id), Curve(*of));
+                    vec![(*of).into()]
+                }
+                _ => Vec::new(),
+            };
+            // The tempo at the start of the song is a value of the project.
+            let on = on.into_iter();
+            for other in on.filter(|o| came_or_went.contains(o) || *o == ObjectId::PROJECT) {
+                links.join(Object(id), Object(other));
+            }
+        }
+        for (write, before) in writes() {
+            for value in std::iter::once(&write.value).chain(before.iter().map(|e| &e.value)) {
+                let other = match value {
+                    Value::Object(other) => *other,
+                    Value::Placement(placement) => placement.track.0,
+                    Value::Strip(track, _) => track.0,
+                    _ => continue,
+                };
+                if came_or_went.contains(&other) {
+                    links.join(Object(write.object), Object(other));
+                }
+            }
+        }
+
+        // Both halves of a split play one source, also if one of them got its own since.
+        // A flattened folder becomes regions that play its takes.
+        let all = self.history.steps.iter().flat_map(|s| &s.change.writes);
+        for write in all.filter(|w| matches!(w.field, Field::SOURCE | Field::TAKE)) {
+            let Value::Object(other) = write.value else {
+                continue;
+            };
+            if !written.contains(&write.object) {
+                continue;
+            }
+            links.join(Object(write.object), Object(other));
+            if let Some(folder) = folder_of(other, &self.document) {
+                links.join(Object(write.object), Object(folder.0));
+                let takes = self
+                    .project
+                    .members
+                    .get(&folder)
+                    .map(|members| &members.takes);
+                for take in takes.into_iter().flatten() {
+                    let record = self.document.record(take.0);
+                    if let Some(source) = record.and_then(|r| r.object(Field::SOURCE)) {
+                        links.join(Object(folder.0), Object(source));
+                    }
+                }
+            }
+        }
+
+        // A joined region stands for others, and a bounce for what it was made from.
+        let mut instead = BTreeSet::new();
+        for (write, _) in writes() {
+            if let Value::Placement(placement) = write.value
+                && born.contains(&write.object)
+            {
+                let track = Some(placement.track).filter(|track| !born.contains(&track.0));
+                instead.insert(track);
+                links.join(Object(write.object), Instead(track));
+            }
+        }
+        for (write, _) in writes().filter(|(write, _)| is_gone(write)) {
+            let track = match self.document.value(write.object, Field::PLACEMENT) {
+                Value::Placement(placement) => Some(placement.track),
+                _ if matches!(self.birth(write.object), Some(Birth::Track(_))) => None,
+                _ => continue,
+            };
+            for place in [None, track] {
+                if instead.contains(&place) {
+                    links.join(Object(write.object), Instead(place));
+                }
+            }
+        }
+
+        // Markers are only heard on a track with Flex. MIDI effects that were written into
+        // the notes are switched off.
+        let mut players: BTreeMap<TrackId, ObjectId> = BTreeMap::new();
+        for (write, _) in writes() {
+            let id = write.object;
+            let track = match self.birth(id) {
+                Some(Birth::Track(_)) if write.field == Field::FLEX => TrackId(id),
+                Some(Birth::Slot(device)) if device.midi_effect().is_some() => {
+                    match self.document.value(id, Field::STRIP) {
+                        Value::Strip(track, _) => *track,
+                        _ => continue,
+                    }
+                }
+                _ => continue,
+            };
+            links.join(Object(id), Object(*players.entry(track).or_insert(id)));
+        }
+        for clip in self.project.clips() {
+            if let Some(&player) = players.get(&clip.sound_from) {
+                links.join(Object(clip.source.0), Object(player));
+            }
+        }
+        self.join_passes(&written, &mut links);
+
+        // Sections are moved with all that is in them, which also moves what comes after.
+        let is_section = |id: &ObjectId| matches!(self.birth(*id), Some(Birth::SongSection { .. }));
+        let was_there = |id: &ObjectId| {
+            let birth = self.birth(*id);
+            let is_placed = matches!(
+                birth,
+                Some(Birth::Clip | Birth::Point { .. } | Birth::Marker { .. })
+            );
+            (is_placed || is_section(id)) && !born.contains(id)
+        };
+        if written.iter().any(is_section) && written.iter().any(was_there) {
+            for &id in &written {
+                links.join(Object(id), Song);
+            }
+        }
+
+        let mut parts: BTreeMap<Node, Vec<ObjectId>> = BTreeMap::new();
+        for id in written {
+            parts.entry(links.find(Object(id))).or_default().push(id);
+        }
+        parts.into_values().collect()
+    }
+
+    /// The recordings of one pass got the same markers. Their group can have been
+    /// unlocked since, but they still lie one above the other.
+    fn join_passes(&self, written: &BTreeSet<ObjectId>, links: &mut Links) {
+        let mut frames: HashMap<SourceId, BTreeSet<i64>> = HashMap::new();
+        for id in written {
+            if let Some(Birth::FlexMarker { source, frame, .. }) = self.birth(*id) {
+                frames.entry(*source).or_default().insert(*frame);
+            }
+        }
+        let clips = self
+            .project
+            .clips()
+            .filter(|c| frames.contains_key(&c.source));
+        let mut clips: Vec<_> = clips.collect();
+        clips.sort_by_key(|clip| clip.start);
+        for (i, a) in clips.iter().enumerate() {
+            let same_time = clips[i + 1..].iter().take_while(|b| b.start < a.end());
+            for b in same_time.filter(|b| b.track != a.track) {
+                if !frames[&a.source].is_disjoint(&frames[&b.source]) {
+                    links.join(Node::Object(a.source.0), Node::Object(b.source.0));
+                }
+            }
+        }
+    }
+}

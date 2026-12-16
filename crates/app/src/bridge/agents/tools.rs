@@ -1,8 +1,11 @@
 use super::Client;
-use moss_actions::{Outcome, Pointing, Position, Problem, Request};
+use moss_actions::{Outcome, Pointing, Position, Problem, Request, Undo};
 use moss_session::{Audition, Session};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+/// Every schema is several hundred words long.
+const NAMES: usize = 30;
 
 impl Client {
     pub(super) fn execute(
@@ -22,22 +25,22 @@ impl Client {
             "find_actions" => {
                 let words = args["words"].as_str().unwrap_or_default();
                 if words.trim().is_empty() {
-                    return Ok(json!(
-                        moss_actions::all()
-                            .iter()
-                            .map(|a| a.name)
-                            .collect::<Vec<_>>()
-                    ));
+                    let names: Vec<_> = moss_actions::all().iter().map(|a| a.name).collect();
+                    return Ok(json!({"actions":names}));
                 }
-                if words.len() > 256 {
-                    return Err(Problem::new("Search with a few words."));
+                let separate = || words.split([' ', ',', '\n']).filter(|w| !w.is_empty());
+                let count = separate().count();
+                if count > NAMES || words.len() > NAMES * 64 {
+                    return Err(Problem::new(format!(
+                        "Give at most {NAMES} action names at a time, not {count}, or search with a few words."
+                    )));
                 }
                 let mut found = moss_actions::find(words);
-                let named = |name| words.split([' ', ',']).any(|word| word == name);
+                let named = |name| separate().any(|word| word == name);
                 let names = found.iter().filter(|a| named(a.name)).count();
                 found.sort_by_key(|a| !named(a.name));
                 found.truncate(names.max(3));
-                Ok(found
+                let found: Vec<_> = found
                     .into_iter()
                     .map(|a| {
                         let mut example: Value = serde_json::from_str(a.example)
@@ -45,7 +48,8 @@ impl Client {
                         example["do"] = json!(a.name);
                         json!({"name":a.name,"schema":a.schema(),"example":example})
                     })
-                    .collect())
+                    .collect();
+                Ok(json!({"actions":found}))
             }
             "do" | "measure" => {
                 let req: Request = if tool == "measure" {
@@ -84,15 +88,7 @@ impl Client {
                     }),
                 }
             }
-            "undo" => {
-                let step = args["step"].as_u64().filter(|n| *n > 0).ok_or_else(|| {
-                    Problem::new(
-                        r#"Give a positive step number from read history, for example {"step":2}."#,
-                    )
-                })?;
-                self.desk.undo(s, step)?;
-                Ok(json!({"undone":step}))
-            }
+            "undo" => self.desk.undo(s, Undo::parse(args.clone())?),
             "transport" => transport(s, args),
             "job" => {
                 let id = args["job"].as_u64().ok_or_else(|| self.desk.choose_job())?;
@@ -175,7 +171,8 @@ mod tests {
                 json!({"step":seed["step"],"dry_run":true}),
                 "dry_run",
             ),
-            ("undo", json!({"step":"1"}), "step"),
+            ("undo", json!({"step":true}), "step"),
+            ("undo", json!({"step":"Ben 1"}), "steps"),
             ("job", json!({"job":1,"cancell":true}), "cancell"),
             ("job", json!({"job":1,"cancel":"true"}), "cancel"),
             ("find_actions", json!({"word":"rename_song"}), "word"),
@@ -254,7 +251,7 @@ mod tests {
             let found = client
                 .execute(&mut rig, &Pointing::default(), "find_actions", &args)
                 .unwrap();
-            let names = found.as_array().unwrap().iter();
+            let names = found["actions"].as_array().unwrap().iter();
             names
                 .map(|a| a["name"].as_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
@@ -267,5 +264,10 @@ mod tests {
         );
         assert_eq!(find("set_group")[0], "set_group");
         assert_eq!(find("swing the drums").len(), 3);
+        let names: Vec<_> = moss_actions::all().iter().map(|a| a.name).collect();
+        assert_eq!(find(&names[..30].join(" ")).len(), 30);
+        let args = json!({"words": names[..31].join(", ")});
+        let error = client.execute(&mut rig, &Pointing::default(), "find_actions", &args);
+        assert!(error.unwrap_err().text.contains("30"));
     }
 }

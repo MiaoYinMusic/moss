@@ -1,0 +1,97 @@
+//! What everybody else has done since the last answer of a connection.
+
+use moss_model::{Change, Outcome};
+use moss_session::Session;
+use serde_json::{Value, json};
+
+use crate::Desk;
+use crate::look::person;
+use crate::names::Thing;
+
+/// Edits that are described at once, and what is named of each.
+const EDITS: usize = 5;
+const THINGS: usize = 8;
+
+/// The longest label, and the longest text that names some.
+const LABEL: usize = 160;
+const TEXT: usize = 1000;
+
+impl Desk {
+    /// For every answer that is really sent, and only once for each, because what it
+    /// tells is not told again. The first one only begins to count.
+    ///
+    /// Texts in it come from other people, so the answer has to say `names_are_data`.
+    pub fn others(&mut self, s: &mut Session) -> Option<Value> {
+        let mut others = serde_json::Map::new();
+        let yours = self.crossed(s);
+        if !yours.is_empty() {
+            others.insert("yours".into(), yours.into());
+        }
+        if let Some(start) = self.told.replace(s.editor().history_len()) {
+            self.news(s, start, &mut others);
+        }
+        (!others.is_empty()).then(|| others.into())
+    }
+
+    /// What has become of steps of this agent that somebody else's edit has crossed, such
+    /// as that one was taken back.
+    fn crossed(&mut self, s: &mut Session) -> Vec<Value> {
+        let live = self.shared.live.borrow();
+        let crossings = s.take_crossings(|agent| {
+            let is_free = || !live.contains(&agent.task);
+            agent.name == self.agent && (self.steps.contains(&agent.task) || is_free())
+        });
+        let crossings = crossings.into_iter().map(|crossing| {
+            let outcome = match crossing.outcome {
+                Outcome::TakenBack => "taken_back",
+                Outcome::Both => "both_stay",
+                Outcome::Lost => "not_in_the_song",
+                Outcome::Recovered => "recording_brought_back",
+                Outcome::Moved => "other_place",
+                Outcome::MadeAgain => "made_again",
+            };
+            let step = crossing.author.agent.map(|agent| agent.task);
+            json!({"step": step, "outcome": outcome, "text": short(&crossing.text, TEXT)})
+        });
+        crossings.collect()
+    }
+
+    /// What was done after the first `start` changes.
+    fn news(&self, s: &Session, start: usize, others: &mut serde_json::Map<String, Value>) {
+        let editor = s.editor();
+        // Two connections of one person are as much two agents as those of two people.
+        let is_own = |change: &Change| {
+            let agent = change.author.agent.as_ref();
+            agent.is_some_and(|agent| self.steps.contains(&agent.task))
+                && editor.is_from_here(change)
+        };
+        let mut news = editor.changes_since(start).rev().filter(|c| !is_own(c));
+        let mut names = self.shared.names.borrow_mut();
+        let mut rows: Vec<_> = (news.by_ref().take(EDITS))
+            .map(|change| {
+                let mut who = person(s, change.author.person);
+                if let Some(agent) = &change.author.agent {
+                    who = format!("{}, for {who}", agent.name);
+                }
+                let things = editor.touched_by(change).into_iter();
+                let things = things.filter_map(|thing| Thing::history_object(thing).1);
+                let things = things.filter(|t| matches!(t, Thing::Track(_) | Thing::Region(_)));
+                let things: Vec<_> = things.take(THINGS).map(|thing| names.of(thing)).collect();
+                json!([short(&who, LABEL), short(&change.label, LABEL), things])
+            })
+            .collect();
+        if !rows.is_empty() {
+            rows.reverse();
+            others.insert("rows".into(), rows.into());
+            others.insert("more".into(), news.count().into());
+        }
+    }
+}
+
+/// Labels can come from anybody, at any length.
+fn short(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
+}

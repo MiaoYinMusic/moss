@@ -8,7 +8,7 @@ use moss_session::{Instrument, Session, SlotStatus};
 use serde_json::{Map, Value, json};
 
 use crate::Problem;
-use crate::actions::effects::{param_name, presets, title};
+use crate::actions::effects::{param_name, presets, somebody_elses, title};
 use crate::names::{Names, Thing};
 
 /// Turned knobs of one plug-in. Some hundred of them are a sound that a person has
@@ -49,6 +49,9 @@ pub(super) fn read(s: &Session, names: &mut Names, q: &super::Query) -> Result<V
 
 fn one(s: &Session, names: &mut Names, slot: &Slot) -> Result<Value, Problem> {
     let mut item = json!({"slot":names.of(Thing::Slot(slot.id)), "name":slot.device.name()});
+    if let Some(id) = slot.side_chain {
+        item["side_chain"] = json!(names.of(Thing::Track(id)));
+    }
     if slot.bypassed {
         item["bypassed"] = json!(true);
     }
@@ -89,6 +92,10 @@ fn one(s: &Session, names: &mut Names, slot: &Slot) -> Result<Value, Problem> {
         }
     } else {
         let is_here = match s.slot_state(slot.id).status {
+            _ if let Some(problem) = somebody_elses(s.editor(), slot.id) => {
+                item["owner"] = json!(problem.owner);
+                Some(problem.text)
+            }
             SlotStatus::Ready | SlotStatus::Late => None,
             SlotStatus::Loading => Some("It is starting. Read it again in a moment.".into()),
             SlotStatus::Crashed(why) => Some(why),

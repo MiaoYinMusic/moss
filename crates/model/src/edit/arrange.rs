@@ -787,7 +787,7 @@ impl Editor {
                 .filter(|c| tracks.contains(&c.track) && c.start < to && c.repeats_until > from)
                 .cloned()
                 .collect();
-            let crossings = editor.project.crossing_owners(tracks.iter().copied());
+            let crossings = (editor.project).crossing_owners(tracks.iter().copied(), |_| true);
             let mut pieces = Vec::new();
             for c in clips {
                 block.pieces(&c, &mut pieces);
@@ -817,7 +817,7 @@ impl Editor {
         let mut loops = Vec::new();
         let mut pieces = Vec::new();
         let clips: Vec<_> = self.project.clips().cloned().collect();
-        let crossings = self.project.crossing_owners(clips.iter().map(|c| c.track));
+        let crossings = (self.project).crossing_owners(clips.iter().map(|c| c.track), |_| true);
         for clip in clips {
             pieces.clear();
             for b in blocks {
@@ -918,6 +918,7 @@ impl Editor {
         if id == c.id && block.by == 0 && from == c.start && until == c.repeats_until {
             return Ok(());
         }
+        let is_cut = c.kind == TrackKind::Audio && c.start < block.from;
         let one_pass = pass + c.length;
         let sound_end = c.time.edge(pass, c.source_start, c.source_end);
         let end = one_pass.min(until);
@@ -939,10 +940,16 @@ impl Editor {
         }
         self.keep_loop_edge(c, id, c.looped);
         let anchor = self.cut_piece(c, id, piece, sound_end, crossed);
-        if id != c.id || block.by != 0 || pass != c.start || (from != pass && !c.reversed) {
+        let layer = match is_cut {
+            true => self.layer_behind(c, block.from),
+            false => c.layer,
+        };
+        let stays = id == c.id && block.by == 0 && pass == c.start && layer == c.layer;
+        if !stays || (from != pass && !c.reversed) {
             let placement = Placement {
                 at: from + block.by,
                 source_tick: anchor,
+                layer,
                 ..c.placement()
             };
             self.put(id, Field::PLACEMENT, placement);
@@ -953,13 +960,10 @@ impl Editor {
             let looped = (until > end).then_some(Value::Loop(Loop::Until(until + block.by)));
             self.put(id, Field::LOOP, looped);
         }
-        if from != c.start && c.kind == TrackKind::Audio {
-            // Two overlapping recordings may now start on the same tick.
-            self.put(
-                id,
-                Field::LAYER_OFFSET,
-                c.layer_offset.saturating_add(from - c.start),
-            );
+        if is_cut {
+            // The repeats behind a partial pass must not come out of the stack.
+            let offset = (from > block.from).then(|| Value::from(from - block.from));
+            self.put(id, Field::LAYER_OFFSET, offset);
         }
         Ok(())
     }

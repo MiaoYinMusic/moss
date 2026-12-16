@@ -155,13 +155,13 @@ def story():
              if t["kind"] != "main output"]
     if empty:
         edit("Clear the empty demo tracks", *empty)
-    actions = tool("find_actions")
+    actions = tool("find_actions")["actions"]
     assert "swing" in actions and "slice_region" in actions and "correct_pitch" in actions
     for action, field in [("set_effect", "side_chain"), ("set_zone", "loop_seconds"),
                           ("set_group", "settings"), ("set_pitch", "shift_cents")]:
-        found = tool("find_actions", words=action)[0]
+        found = tool("find_actions", words=action)["actions"][0]
         assert found["name"] == action and field in found["schema"]["properties"], found
-    assert tool("find_actions", words="align")[0]["name"] == "align"
+    assert tool("find_actions", words="align")["actions"][0]["name"] == "align"
 
     # Two generated recordings. The first has eight attacks per bar.
     path = Path(source) / "Pulse.wav"

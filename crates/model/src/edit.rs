@@ -9,10 +9,11 @@ mod clips;
 mod flex;
 mod midifx;
 mod notes;
+mod passes;
 mod pitch;
 pub use pitch::{PITCH_VERSION, PitchEdit, PitchNote, PitchScale};
 mod routing;
-mod slots;
+pub(crate) mod slots;
 mod song;
 mod stacks;
 mod takes;
@@ -22,7 +23,9 @@ mod tracks;
 
 pub use automation::AutomationPass;
 pub use clips::{ClipTarget, NewRecording};
+pub use flex::NO_CUT;
 pub use notes::{NewControl, NewNote, QuantizeOptions, passed_controls};
+pub use passes::{Apart, OutOfStep, Step};
 pub use routing::MAX_SENDS;
 pub use song::NewVersion;
 pub use takes::{NewTake, NewTakes, Stroke};
@@ -103,7 +106,8 @@ impl Editor {
         self.locked(
             slot,
             format!("“{}”, which plays these notes,", slot.device.name()),
-            "use an instrument track of your own, or choose Take Over if you have the plug-in",
+            "copy the region to an instrument track of your own, or choose Take Over if you \
+             have the plug-in",
         )
     }
 

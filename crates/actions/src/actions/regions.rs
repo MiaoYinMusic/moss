@@ -5,12 +5,13 @@ use super::{Act, Action, action};
 use crate::{
     Problem,
     names::Thing,
+    numbers::List,
     stage::{Regions, Stage, TrackRef},
     words::{Length, Position, check, colour, position},
 };
 use moss_model::{
-    Choice, Clip, ClipId, ClipTarget, EditError, Loop, MAX_CLIP_GAIN_DB, MAX_FADE_MS, Stroke,
-    Ticks, TrackKind,
+    Choice, Clip, ClipId, ClipTarget, DragMode, EditError, Editor, Loop, MAX_CLIP_GAIN_DB,
+    MAX_FADE_MS, Stroke, Ticks, TrackKind,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -97,11 +98,11 @@ enum Overlap {
     Crossfade,
 }
 impl Overlap {
-    fn mode(self) -> moss_model::DragMode {
+    fn mode(self) -> DragMode {
         match self {
-            Self::Layer => moss_model::DragMode::Overlap,
-            Self::Trim => moss_model::DragMode::NoOverlap,
-            Self::Crossfade => moss_model::DragMode::XFade,
+            Self::Layer => DragMode::Overlap,
+            Self::Trim => DragMode::NoOverlap,
+            Self::Crossfade => DragMode::XFade,
         }
     }
 }
@@ -194,10 +195,12 @@ impl Move {
 }
 impl Act for Move {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let overlap = self.overlap;
+        let mode = self.overlap.mode();
         let (_, targets) = self.targets(s, false)?;
-        let ids: Vec<_> = targets.iter().map(|t| t.clip).collect();
-        drop_regions(s, &ids, overlap, &targets)
+        drop_regions(s, &targets, mode, |e| match targets.is_empty() {
+            true => Ok(()),
+            false => e.drag_regions(&targets, false, false, mode).map(drop),
+        })
     }
 }
 
@@ -254,7 +257,7 @@ impl Act for Copy {
             None => span.saturating_mul(i),
         };
         let mut copies = Vec::new();
-        let mut drops = Vec::new();
+        let mut rounds = Vec::new();
         let mut multiple = 0;
         let mut minimum = span;
         for _ in 0..n {
@@ -289,61 +292,66 @@ impl Act for Copy {
                     s.region_names(&originals).join(", ")
                 ))
             })?;
-            if self.overlap != Overlap::Layer {
-                for (mut target, &clip) in targets.into_iter().zip(&ids) {
-                    target.clip = clip;
-                    drops.push(target);
-                }
+            for (target, &clip) in targets.iter_mut().zip(&ids) {
+                target.clip = clip;
             }
-            copies.extend(ids);
+            copies.extend(targets);
+            rounds.push(ids);
             multiple += 1;
             minimum = distance(multiple);
         }
         if let Some(first) = copies.first() {
-            s.made(Thing::Region(*first), self.r#as.as_deref())?;
+            s.made(Thing::Region(first.clip), self.r#as.as_deref())?;
         }
-        drop_regions(s, &copies, self.overlap, &drops)
+        // Make all repeats before cutting anything. A copy can cover its own
+        // original, and later repeats still need the whole performance.
+        let mode = self.overlap.mode();
+        drop_regions(s, &copies, mode, |e| e.drop_rounds(&rounds, mode))
     }
 }
 
-// Make all repeats before cutting anything. A copy can cover its own
-// original, and later repeats still need the whole performance.
+/// Puts regions down and says what gave way, also of these themselves. `targets` are
+/// the places that were asked for. A crossfade meets in the middle of an overlap.
 fn drop_regions(
     s: &mut Stage,
-    ids: &[ClipId],
-    mode: Overlap,
     targets: &[ClipTarget],
+    mode: DragMode,
+    put: impl FnOnce(&mut Editor) -> Result<(), EditError>,
 ) -> Result<Value, Problem> {
     let mut result = json!({});
-    let old = (mode != Overlap::Layer).then(|| s.project().clone());
+    let old = (mode != DragMode::Overlap).then(|| s.project().clone());
+    let ids: Vec<_> = targets.iter().map(|t| t.clip).collect();
     let dropped: BTreeSet<_> = ids.iter().collect();
     let tracks: BTreeSet<_> = targets.iter().map(|t| t.track).collect();
-    let under = |c: &&Clip| tracks.contains(&c.track) && !dropped.contains(&c.id);
+    let is_under = |c: &Clip| tracks.contains(&c.track) && !dropped.contains(&c.id);
     // Asked before the cut, because who owns a deleted region is not known.
     let locked: BTreeMap<_, _> = old
         .iter()
         .flat_map(|old| old.clips())
-        .filter(under)
-        .filter(|c| c.kind == TrackKind::Instrument)
+        .filter(|c| c.kind == TrackKind::Instrument && is_under(c))
         .filter_map(|c| Some((c.id, s.editor.notes_locked_by(c.source)?)))
         .collect();
-    if !targets.is_empty() {
-        s.editor
-            .drag_regions(targets, false, false, mode.mode())
-            .map_err(|e| {
-                Problem::new(format!(
-                    "{}: {e}. Choose a free position or overlap layer.",
-                    s.region_names(ids).join(", ")
-                ))
-            })?;
-    }
+    put(s.editor).map_err(|e| {
+        Problem::new(format!(
+            "{}: {e}. Choose a free position or overlap layer.",
+            s.region_names(&ids).join(", ")
+        ))
+    })?;
     if let Some(old) = old {
         let mut trimmed = vec![];
         let mut deleted = vec![];
-        for c in old.clips().filter(under) {
+        for c in old
+            .clips()
+            .filter(|c| is_under(c) || dropped.contains(&c.id))
+        {
             let new = s.project().clip(c.id).cloned();
-            // A loop to the next region follows its neighbours without a cut.
             let is_whole = new.clone().is_some_and(|mut new| {
+                if dropped.contains(&c.id) {
+                    // It has moved, and may fade.
+                    let shown = |c: &Clip| (c.source_start, c.source_end);
+                    return shown(&new) == shown(c);
+                }
+                // A loop to the next region follows its neighbours without a cut.
                 new.repeats_until = c.repeats_until;
                 new == *c
             });
@@ -375,18 +383,41 @@ fn drop_regions(
         result["deleted"] = json!(s.region_names(&deleted));
         result["split_off"] = json!(s.region_names(&split));
     }
-    let tracks: Vec<_> = ids
-        .iter()
-        .filter_map(|&id| s.project().clip(id).map(|c| c.track))
+    // A later copy can have covered all of an earlier one.
+    let left: Vec<_> = (targets.iter())
+        .filter(|t| s.project().clip(t.clip).is_some())
         .collect();
+    let tracks: Vec<_> = left.iter().map(|t| t.track).collect();
+    let ids: Vec<_> = left.iter().map(|t| t.clip).collect();
     result["tracks"] = json!(s.track_names(&tracks));
-    result["regions"] = json!(s.region_names(ids));
-    result["at"] = json!(
-        ids.iter()
-            .filter_map(|&id| s.project().clip(id).map(|c| position(c.start, s.bars())))
-            .collect::<Vec<_>>()
-    );
+    result["regions"] = json!(s.region_names(&ids));
+    let others = played_by_others(s, &ids);
+    if !others.is_empty() {
+        result["played_by"] = json!(others);
+        result["sound"] = json!(
+            "The computer of owner plays these notes and sends the sound. To edit them or play \
+             them yourself, copy the regions to an instrument track of your own."
+        );
+    }
+    let at = left.iter().map(|t| position(t.start, s.bars()));
+    result["at"] = json!(at.collect::<Vec<_>>());
     Ok(result)
+}
+
+/// Who plays these regions, where that is an instrument of somebody else.
+fn played_by_others(s: &Stage, ids: &[ClipId]) -> Vec<Value> {
+    let clips = ids.iter().filter_map(|id| s.project().clip(*id));
+    let slots: BTreeSet<_> = clips
+        .filter(|clip| clip.kind == TrackKind::Instrument)
+        .filter_map(|clip| Some(s.project().instrument(clip.sound_from)?.id))
+        .collect();
+    { slots.into_iter() }
+        .filter_map(|id| {
+            let owner = s.editor.name_of(s.editor.slot_locked_by(id)?);
+            let name = s.project().slot(id)?.device.name();
+            Some(json!({"instrument":name,"owner":owner}))
+        })
+        .collect()
 }
 
 fn copy_end(c: &Clip) -> Ticks {
@@ -493,6 +524,7 @@ impl Act for Stretch {
                 s.leave_out(&chosen, c, format!("{e}. Try a shorter duration."))?;
                 continue;
             }
+            s.keep_numbers(c);
             let new = s.project().clip(c.id).ok_or(EditError::NoSuchClip(c.id))?;
             changes.push(json!({"from":position(new.start,s.bars()),"to":position(new.end(),s.bars()),"length":crate::words::length(new.length,new.start,s.bars()),"detached":new.source!=c.source}));
             done.push(c.id);
@@ -886,6 +918,7 @@ impl Act for Independent {
                 return Err(Problem::new("choose a MIDI alias"));
             }
             s.editor.make_independent(&[c.id])?;
+            s.keep_numbers(c);
             Ok(one(c))
         })
     }
@@ -921,6 +954,7 @@ impl Act for Part {
 }
 
 /// Choose a whole take or comp by number from read takes. Both count from 1.
+/// Quantize Locked microphones that recorded it together go along.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Choose {
@@ -934,15 +968,42 @@ impl Act for Choose {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let c = s.region(&self.region)?;
         let choice = super::takes::choice(s, &c, self.take, self.comp)?;
-        s.editor.choose_take(c.id, choice)?;
-        Ok(json!({"take":self.take,"comp":self.comp}))
+        let before = Played::new(s);
+        let chosen = s.editor.choose_take(c.id, choice);
+        chosen.map_err(|e| s.name_regions(e))?;
+        Ok(json!({"take":self.take,"comp":self.comp,"moved_with":before.moved_with(s, &c)}))
     }
 }
+
+/// What every take folder plays, to tell which ones go along with an edit.
+pub(super) struct Played(BTreeMap<ClipId, Vec<moss_model::Section>>);
+
+impl Played {
+    pub(super) fn new(s: &Stage) -> Self {
+        let p = s.project();
+        let folders = p.clips().filter(|c| c.chosen.is_some());
+        Self(folders.map(|c| (c.id, p.sections(c))).collect())
+    }
+
+    /// Those on other tracks than the one that was edited.
+    pub(super) fn moved_with(self, s: &mut Stage, edited: &Clip) -> Vec<String> {
+        let Self(now) = Self::new(s);
+        let p = s.project();
+        let is_other = |id: &ClipId| p.clip(*id).is_some_and(|c| c.track != edited.track);
+        let moved = now
+            .into_iter()
+            .filter(|(id, now)| self.0.get(id) != Some(now));
+        let moved: Vec<_> = moved.map(|(id, _)| id).filter(is_other).collect();
+        s.region_names(&moved)
+    }
+}
+
 fn folder() -> Problem {
     Problem::new("read a take folder and choose a take or comp number from 1")
 }
 
 /// Comp a performance from parts of takes. Later choices cover earlier ones.
+/// Quantize Locked microphones that recorded it together get the same parts.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Comp {
@@ -964,26 +1025,40 @@ impl Act for Comp {
                 "{id}: read takes for the take numbers, or pack_takes first."
             ))
         };
+        if c.chosen.is_none() {
+            return Err(invalid());
+        }
+        let numbers = self.parts.iter().filter_map(|part| part.2);
+        let mut places = s.numbered(&c, List::Take, numbers)?.into_iter();
         let f = s.project().takes_of(&c).ok_or_else(invalid)?;
         let mut parts = vec![];
-        for (a, b, n) in self.parts {
+        for (i, (a, b, n)) in self.parts.into_iter().enumerate() {
             let (start, end) = (
                 c.to_source(a.read(s.bars())?),
                 c.to_source(b.read(s.bars())?),
             );
-            if start >= end || start < c.source_start || end > c.source_end {
+            let part = format!("part {} from {} to {}", i + 1, a.0, b.0);
+            if start >= end {
                 return Err(Problem::new(format!(
-                    "{id}: choose a range inside the take folder"
+                    "{id}: {part} must end after it begins."
+                )));
+            }
+            if start < c.source_start || end > c.source_end {
+                let shown = [c.start, c.end()].map(|at| position(at, s.bars()));
+                return Err(Problem::new(format!(
+                    "{id}: {part} is outside the region, which shows {}. Shorten the part, or pull the edge out with trim_region.",
+                    shown.join(" to ")
                 )));
             }
             let take = if let Some(n) = n {
-                let take = f.takes.get(n.wrapping_sub(1)).ok_or_else(invalid)?;
+                let take = places.next().and_then(|i| f.takes.get(i));
+                let take = take.ok_or_else(invalid)?;
                 if start < take.start || end > take.end {
                     let from = position(c.to_timeline(take.start), s.bars());
                     let to = position(c.to_timeline(take.end), s.bars());
                     let id = s.name_of(Thing::Region(c.id));
                     return Err(Problem::new(format!(
-                        "{id}: take {n} covers {from} to {to}. Shorten the part or choose another take."
+                        "{id}: {part} is too long, as take {n} covers {from} to {to}. Shorten the part or choose another take."
                     )));
                 }
                 Some(take.id)
@@ -992,22 +1067,24 @@ impl Act for Comp {
             };
             parts.push(Stroke { start, end, take });
         }
+        let before = Played::new(s);
         if self.new {
-            s.editor.new_comp(c.id)?;
+            let made = s.editor.new_comp(c.id);
+            made.map_err(|e| s.name_regions(e))?;
         } else if parts.is_empty() {
             return Err(Problem::new(format!(
                 "{id}: give at least one part or new:true."
             )));
         }
-        let choice = s.editor.comp(c.id, &parts)?;
+        let comped = s.editor.comp(c.id, &parts);
+        let choice = comped.map_err(|e| s.name_regions(e))?;
+        let moved = before.moved_with(s, &c);
         let current = s.project().clip(c.id).ok_or_else(invalid)?;
         let f = s.project().takes_of(current).ok_or_else(invalid)?;
-        let comp = f
-            .comps
-            .iter()
-            .position(|v| Choice::Comp(v.id) == choice)
-            .map(|i| i + 1);
-        Ok(json!({"region":id,"comp":comp,"plays":f.name_of(choice),"parts":f.parts(choice).len()}))
+        let comp = f.comps.iter().position(|v| Choice::Comp(v.id) == choice);
+        let mut answer = json!({"region":id,"plays":f.name_of(choice),"parts":f.parts(choice).len(),"moved_with":moved});
+        answer["comp"] = json!(s.tell(c.id, List::Comp, comp.as_slice())?.pop());
+        Ok(answer)
     }
 }
 
@@ -1050,7 +1127,19 @@ impl Act for Slice {
                 .filter(|h| h.1 >= min)
                 .map(|h| h.0)
                 .collect();
-            Ok(s.editor.slice_clip(c.id, &hits)?)
+            let parts = s.editor.slice_clip(c.id, &hits);
+            if matches!(parts, Err(EditError::Impossible(why)) if why == moss_model::NO_CUT) {
+                let id = s.name_of(Thing::Region(c.id));
+                let weaker = if min > 0. {
+                    "Try a lower strength or read"
+                } else {
+                    "Read"
+                };
+                return Err(Problem::new(format!(
+                    "there are no further hits to cut at. {weaker} {id} again."
+                )));
+            }
+            Ok(parts?)
         })
     }
 }

@@ -1,10 +1,11 @@
 //! Visible note numbers and MIDI controller steps.
 use super::{Act, Action, action};
 use crate::names::Thing;
+use crate::numbers::List;
 use crate::{
     Problem,
     stage::{Regions, Stage},
-    words::{Length, Pitch, Position, check},
+    words::{Length, Pitch, Position, check, pitch, position},
 };
 use moss_model::{Clip, ClipId, ControlKind, Note, SourceId, Ticks, TrackKind};
 use schemars::JsonSchema;
@@ -115,6 +116,14 @@ impl Linked {
     }
 }
 
+/// One key, or the inclusive low and high ones.
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum Keys {
+    One(Pitch),
+    Range([Pitch; 2]),
+}
+
 /// Match note starts in song time. All filters apply together.
 #[derive(Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
@@ -122,8 +131,8 @@ pub(super) struct Choose {
     from: Option<Position>,
     /// Exclusive.
     to: Option<Position>,
-    /// Inclusive low and high pitches.
-    pitch: Option<[Pitch; 2]>,
+    /// One pitch, or the inclusive low and high ones.
+    pitch: Option<Keys>,
     /// Inclusive, from 1 through 127.
     #[schemars(inner(range(min = VELOCITY.0, max = VELOCITY.1)))]
     velocity: Option<[u8; 2]>,
@@ -132,14 +141,20 @@ pub(super) struct Choose {
     numbers: Option<BTreeSet<usize>>,
 }
 impl Choose {
-    pub(super) fn pick(&self, s: &Stage, c: &Clip, regions: usize) -> Result<Vec<Note>, Problem> {
+    pub(super) fn pick(
+        &self,
+        s: &mut Stage,
+        c: &Clip,
+        regions: usize,
+    ) -> Result<Vec<Note>, Problem> {
         let from = self.from.as_ref().map_or(Ok(0), |p| p.read(s.bars()))?;
         let to = self
             .to
             .as_ref()
             .map_or(Ok(Ticks::MAX), |p| p.read(s.bars()))?;
         let (lo, hi) = match &self.pitch {
-            Some([a, b]) => (a.read()?, b.read()?),
+            Some(Keys::One(key)) => (key.read()?, key.read()?),
+            Some(Keys::Range([a, b])) => (a.read()?, b.read()?),
             None => (0, 127),
         };
         let [min, max] = self.velocity.unwrap_or([1, 127]);
@@ -164,20 +179,19 @@ impl Choose {
         let shown = notes
             .iter()
             .filter(|n| (c.source_start..c.source_end).contains(&n.start));
-        if let Some(ids) = &self.numbers
-            && (regions != 1
-                || ids.is_empty()
-                || ids.contains(&0)
-                || ids.last().is_some_and(|i| *i > shown.clone().count()))
-        {
-            return Err(Problem::new(
-                "read one region and choose note numbers from 1 through its last visible note",
-            ));
-        }
+        let numbered = match &self.numbers {
+            Some(ids) if regions != 1 || ids.is_empty() || ids.contains(&0) => {
+                return Err(Problem::new(
+                    "read one region and choose note numbers from 1 through its last visible note",
+                ));
+            }
+            Some(ids) => Some(s.numbered(c, List::Note, ids.iter().copied())?),
+            None => None,
+        };
         let picked: Vec<_> = shown
             .enumerate()
             .filter(|(i, n)| {
-                self.numbers.as_ref().is_none_or(|ns| ns.contains(&(i + 1)))
+                numbered.as_ref().is_none_or(|places| places.contains(i))
                     && (from..to).contains(&c.to_timeline(n.start))
                     && (lo..=hi).contains(&n.key)
                     && (min..=max).contains(&n.velocity)
@@ -188,9 +202,13 @@ impl Choose {
     }
 }
 
-pub(super) fn no_match(s: &Stage) -> Problem {
+pub(super) fn no_match(s: &mut Stage, regions: &[ClipId]) -> Problem {
     if s.left_out.is_empty() {
-        return Problem::new("no notes match. Widen the range");
+        let mut text = "no notes match. Widen the range".to_owned();
+        if let Some(held) = regions.iter().find_map(|&id| held_into(s, id)) {
+            text = format!("{text}. {held}");
+        }
+        return Problem::new(text);
     }
     let mut reasons: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for row in &s.left_out {
@@ -207,6 +225,48 @@ pub(super) fn no_match(s: &Stage) -> Problem {
         .map(|(reason, ids)| format!("{}: {reason}.", ids.join(", ")))
         .collect();
     Problem::new(reasons.join(" "))
+}
+
+/// What sounds in a region without beginning there belongs to the region that shows its
+/// beginning.
+fn held_into(s: &mut Stage, region: ClipId) -> Option<String> {
+    let p = s.project();
+    let clip = p.clip(region)?.clone();
+    let held = p.notes_held_into(&clip);
+    let shows = |c: &&Clip, n: &Note| {
+        let window = c.source_start..c.source_end;
+        c.source == clip.source
+            && c.midi_origin() == clip.midi_origin()
+            && window.contains(&n.start)
+    };
+    let owner = held.iter().find_map(|note| {
+        let owner = p.clips_on(clip.track).find(|c| shows(c, note))?;
+        Some((*note, owner.id))
+    });
+    let (note, owner) = match owner {
+        Some((note, owner)) => (note, Some(owner)),
+        None => (*held.first()?, None),
+    };
+    let start = clip.to_timeline(note.start);
+    let name = s.name_of(Thing::Region(region));
+    let begins = match (owner, start < 0) {
+        (Some(owner), _) => {
+            let owner = s.name_of(Thing::Region(owner));
+            format!(
+                "at {} in {owner}. Change it there",
+                position(start, s.bars())
+            )
+        }
+        (None, false) => format!(
+            "at {}, where no region shows it. Pull the left edge out to there with trim_region",
+            position(start, s.bars())
+        ),
+        (None, true) => "before the song. Move the region to the right, then pull its left \
+                         edge out with trim_region"
+            .into(),
+    };
+    let key = pitch(note.key);
+    Some(format!("{name} also plays {key}, which begins {begins}"))
 }
 
 /// Compare only notes that both windows show. An unfiltered legato can
@@ -435,7 +495,7 @@ fn edit(
         }
     }
     if count == 0 {
-        return Err(no_match(s));
+        return Err(no_match(s, &without_match));
     }
     let mut answer = json!({"notes":count,"shared_notes_counted_once":shared});
     if matches!(op, Edit::Split(..) | Edit::Join | Edit::Overlaps) {

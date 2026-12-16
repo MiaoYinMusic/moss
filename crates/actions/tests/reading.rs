@@ -13,7 +13,7 @@ fn run(d: &mut Desk, s: &mut Rig, actions: Value) {
         panic!("unexpected background work")
     };
 }
-fn read(d: &mut Desk, s: &Rig, q: Value) -> Value {
+fn read(d: &mut Desk, s: &mut Rig, q: Value) -> Value {
     d.read(s, &Pointing::default(), q).unwrap()
 }
 fn start() -> (Desk, Rig) {
@@ -88,19 +88,19 @@ fn random_projects_survive_reading_and_writing_again() {
                 {"do":"write_automation","target":{"slot":"s1","knob":"Low Cut Q"},"from":"1","to":"2","line":[0.707,0.2+number()],"keep_last":true}
             ]),
         );
-        let tempo = read(&mut d, &s, json!({"kind":"tempo"}));
-        let strip = read(&mut d, &s, json!({"kind":"strip","track":"Keys"}));
-        let knobs = read(&mut d, &s, json!({"kind":"knobs","slot":"s1"}));
+        let tempo = read(&mut d, &mut s, json!({"kind":"tempo"}));
+        let strip = read(&mut d, &mut s, json!({"kind":"strip","track":"Keys"}));
+        let knobs = read(&mut d, &mut s, json!({"kind":"knobs","slot":"s1"}));
         let q = knobs["items"]
             .as_array()
             .unwrap()
             .iter()
             .find(|k| k["name"] == "Low Cut Q")
             .unwrap();
-        let region = read(&mut d, &s, json!({"kind":"region","region":"r1"}));
+        let region = read(&mut d, &mut s, json!({"kind":"region","region":"r1"}));
         let cc = region["controller_events"].as_array().unwrap();
         let points: Vec<_> = cc.iter().map(|v| json!([v[0], v[2]])).collect();
-        let curves = read(&mut d, &s, json!({"kind":"automation","track":"Keys"}));
+        let curves = read(&mut d, &mut s, json!({"kind":"automation","track":"Keys"}));
         let (mut copy, mut other) = start();
         copy.look(&other, &Pointing::default());
         let mut actions = vec![
@@ -139,11 +139,11 @@ fn endpoint_positions_and_small_controller_values_are_exact() {
             {"do":"write_automation","target":{"track":"Keys","control":"pan"},"from":"1","to":"2","line":[0,100],"keep_last":true}
         ]),
     );
-    let events = read(&mut d, &s, json!({"kind":"region","region":"r1"}));
+    let events = read(&mut d, &mut s, json!({"kind":"region","region":"r1"}));
     assert_eq!(events["controller_events"][0][2], 0.004);
     assert_eq!(events["controller_events"][1][2], 0.5);
     let end =
-        read(&mut d, &s, json!({"kind":"automation","track":"Keys"}))["items"][1]["at"].clone();
+        read(&mut d, &mut s, json!({"kind":"automation","track":"Keys"}))["items"][1]["at"].clone();
     run(
         &mut d,
         &mut s,
@@ -178,7 +178,7 @@ fn fractions_of_a_tick_can_be_read_and_chosen() {
             {"do":"humanize","regions":"r1","timing_ms":10,"seed":7}
         ]),
     );
-    let region = read(&mut d, &s, json!({"kind":"region","region":"r1"}));
+    let region = read(&mut d, &mut s, json!({"kind":"region","region":"r1"}));
     let events = region["events"].as_array().unwrap();
     let split = events[4][0].clone();
     assert_eq!(split.as_str().unwrap().split('.').count(), 5, "{split}");
@@ -190,7 +190,7 @@ fn fractions_of_a_tick_can_be_read_and_chosen() {
             json!([{"do":"change_notes","regions":"r1","choose":{"from":pair[0][0],"to":pair[1][0]},"velocity":100+i}]),
         );
     }
-    let region = read(&mut d, &s, json!({"kind":"region","region":"r1"}));
+    let region = read(&mut d, &mut s, json!({"kind":"region","region":"r1"}));
     let loud = region["events"].as_array().unwrap().iter();
     let loud: Vec<_> = loud.map(|e| e[3].as_u64().unwrap()).collect();
     assert_eq!(loud, [100, 101, 102, 103, 104, 105, 106, 80]);
@@ -201,7 +201,7 @@ fn fractions_of_a_tick_can_be_read_and_chosen() {
     );
     for (edge, first) in [("from", split.clone()), ("to", json!("1"))] {
         let q = json!({"kind":"region","regions":{(edge):split}});
-        let found = read(&mut d, &s, q);
+        let found = read(&mut d, &mut s, q);
         assert_eq!(found["items"].as_array().unwrap().len(), 1, "{found}");
         assert_eq!(found["items"][0]["at"], first);
     }

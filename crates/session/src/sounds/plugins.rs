@@ -30,9 +30,7 @@ pub(crate) fn answer<T>(reply: &mut Reply<T>) -> Option<Result<T, PluginError>> 
 /// wait.
 pub trait PluginHost {
     /// The cached scan only. Do not load a plug-in to answer this.
-    fn installed(&self) -> Vec<Device> {
-        Vec::new()
-    }
+    fn installed(&self) -> Vec<Device>;
 
     /// Whether this computer has the plugin. May change while the search for
     /// plugins goes on.

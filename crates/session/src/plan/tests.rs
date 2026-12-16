@@ -120,6 +120,7 @@ fn publish(editor: &mut Editor, track: TrackId, clip: &Clip) -> FileHash {
 fn publish_as(editor: &mut Editor, track: TrackId, clip: &Clip, file: FileHash) -> FileHash {
     let project = editor.project();
     let version = NewVersion {
+        is_cut: false,
         source: clip.source,
         slots: (project.first_segment(track).iter())
             .map(|slot| slot.id)
@@ -945,6 +946,7 @@ fn a_partial_multi_output_download_keeps_the_previous_complete_version() {
     for n in [2, 4] {
         let p = e.project();
         let next = NewVersion {
+            is_cut: false,
             source: clip.source,
             slots: vec![slot],
             recipe: p.recipe(clip.source, track).unwrap(),

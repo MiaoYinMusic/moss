@@ -1,5 +1,7 @@
 use super::*;
-use crate::{Agent, Bpm, ChangeKind, ClipTarget, EditError, MidiEffect, UndoScope, Zone};
+use crate::{
+    Agent, Automated, Bpm, ChangeKind, ClipTarget, EditError, MidiEffect, UndoScope, Zone,
+};
 
 fn to(clip: ClipId, track: TrackId, start: Ticks) -> ClipTarget {
     ClipTarget { clip, track, start }
@@ -628,4 +630,178 @@ fn undoing_a_deletion_never_deletes() {
     band.sync_all();
     assert!(band.editors[0].project().clip(clip).is_some());
     assert_eq!(band.editors[0].project().clip(clip).unwrap().gain_db, -3.0);
+}
+
+/// Does something as the agent, and returns the changes and what it answers.
+fn as_agent<R>(
+    e: &mut Editor,
+    gesture: impl FnOnce(&mut Editor) -> R,
+) -> (Vec<crate::ChangeId>, R) {
+    let start = e.history_len();
+    e.set_agent(Some(agent(1)));
+    let result = gesture(e);
+    e.set_agent(None);
+    let ids = e.changes_since(start).map(|change| change.id).collect();
+    (ids, result)
+}
+
+fn agent(task: u64) -> Agent {
+    Agent {
+        task,
+        name: "Helper".to_owned(),
+    }
+}
+
+fn undo_partly(e: &mut Editor, ids: &[crate::ChangeId]) -> Result<crate::LeftOut, EditError> {
+    let result = e.undo_agent_partly(ids, agent(2), 1, |_| Ok(()));
+    check(e);
+    result
+}
+
+#[test]
+fn a_part_of_a_step_stays_where_somebody_goes_on() {
+    let mut anna = editor(0);
+    let track = anna.synth_track("Kontakt");
+    let clips: [_; 9] = std::array::from_fn(|i| anna.chords(track, i as Ticks * BAR, BAR));
+    let keys = |e: &Editor, clip| -> Vec<u8> {
+        let source = e.project().clip(clip).unwrap().source;
+        e.project().notes(source).iter().map(|n| n.key).collect()
+    };
+    let (ids, ()) = as_agent(&mut anna, |e| {
+        let up = |e: &mut Editor| {
+            clips.iter().try_for_each(|clip| {
+                let source = e.project().clip(*clip).unwrap().source;
+                let notes = e.project().notes(source);
+                let ids: Vec<_> = notes.iter().map(|note| note.id).collect();
+                e.move_notes(source, &ids, 0, 12)
+            })
+        };
+        e.group("Up", up).unwrap();
+    });
+    let source = anna.project().clip(clips[4]).unwrap().source;
+    let first = anna.project().notes(source)[0].id;
+    anna.move_notes(source, &[first], 0, 1).unwrap();
+
+    let before = anna.project().clone();
+    assert!(matches!(
+        anna.undo_agent_changes(&ids, agent(2), 1),
+        Err(EditError::UndoBlocked { .. })
+    ));
+    assert_eq!(*anna.project(), before);
+    let left = undo_partly(&mut anna, &ids).unwrap();
+    let [(things, why)] = &left[..] else {
+        panic!("{left:?}")
+    };
+    assert_eq!(*things, [crate::HistoryObject::Region(clips[4])].into());
+    assert!(why.starts_with("Anna has changed the notes"), "{why}");
+    for (i, clip) in clips.into_iter().enumerate() {
+        let expected: &[u8] = match i {
+            4 => &[73, 73, 74, 75],
+            _ => &[60, 61, 62, 63],
+        };
+        assert_eq!(keys(&anna, clip), expected, "region {i}");
+    }
+    assert_eq!(anna.history().last().unwrap().label, "Undo Part of Up");
+    // There is nothing more to take away.
+    let before = anna.project().clone();
+    assert_eq!(undo_partly(&mut anna, &ids).unwrap(), left);
+    assert!(*anna.project() == before);
+}
+
+#[test]
+fn an_undone_step_protects_nothing_that_it_made_and_deleted_itself() {
+    let mut anna = editor(0);
+    let pan = Automated::Pan(anna.synth_track("Kontakt"));
+    let (first, _) = as_agent(&mut anna, |e| {
+        e.add_points(pan, &[(0, 0.1), (BAR, 0.2)]).unwrap()
+    });
+    let (second, _) = as_agent(&mut anna, |e| {
+        e.group("Twice", |e| {
+            let points = e.add_points(pan, &[(BAR / 2, 0.9)])?;
+            e.delete_points(pan, &points)
+        })
+        .unwrap()
+    });
+    anna.undo_agent_changes(&second, agent(2), 1).unwrap();
+    anna.undo_agent_changes(&first, agent(2), 1).unwrap();
+    assert!(anna.project().points(pan).is_empty());
+}
+
+#[test]
+fn printed_notes_stay_with_the_effect_that_was_switched_off() {
+    let mut anna = editor(0);
+    let track = anna.synth_track("Kontakt");
+    let clip = anna.chords(track, 0, BAR);
+    let slot = anna
+        .insert_midi_effect(track, MidiEffect::Arpeggiator, None)
+        .unwrap();
+    let (ids, new) = as_agent(&mut anna, |e| {
+        e.group("Print", |e| {
+            e.apply_midi_effects(&[clip])?;
+            e.add_track(TrackKind::Audio, "Room", None)
+        })
+        .unwrap()
+    });
+    let project = anna.project();
+    let is_on = |e: &Editor| e.project().slot(slot).is_some_and(|slot| !slot.bypassed);
+    assert!(!is_on(&anna));
+    let source = project.clip(clip).unwrap().source;
+    let last = project.notes(source).last().unwrap().id;
+    anna.move_notes(source, &[last], 0, 1).unwrap();
+    let notes = anna.project().notes(source);
+
+    let left = undo_partly(&mut anna, &ids).unwrap();
+    assert!(anna.project().track(new).is_none());
+    assert_eq!(anna.project().notes(source), notes);
+    assert!(!is_on(&anna), "the arpeggio would be played again");
+    assert_eq!(left.len(), 1);
+}
+
+#[test]
+fn moved_sections_go_back_with_all_that_is_in_them_or_not_at_all() {
+    let mut anna = editor(0);
+    let track = anna.synth_track("Kontakt");
+    let [a, b] = ["Verse", "Chorus"].map(|name| anna.add_song_section(name, BAR).unwrap());
+    let clips = [0, BAR].map(|start| anna.chords(track, start, BAR));
+    let (ids, ()) = as_agent(&mut anna, |e| e.move_song_sections(&[b], Some(a)).unwrap());
+    assert_eq!(anna.span(clips[1]).0, 0);
+    anna.move_clips(&[to(clips[0], track, 3 * BAR)]).unwrap();
+    let before = anna.project().clone();
+    assert!(undo_partly(&mut anna, &ids).is_err());
+    assert_eq!(*anna.project(), before);
+}
+
+#[test]
+fn microphones_stay_in_phase_also_if_their_group_was_unlocked_since() {
+    let mut anna = editor(0);
+    let tracks = [0, 1].map(|_| anna.audio_track());
+    let clips = [0, 1].map(|i| {
+        let new = two_bars(i);
+        (anna.add_recording(tracks[usize::from(i)], new, 0, 0, "Kit")).unwrap()
+    });
+    let group = anna.add_group("Kit", 1, &tracks).unwrap();
+    let locked = crate::Field::GROUP_QUANTIZE_LOCKED;
+    anna.set_group_setting(group, locked, true).unwrap();
+    let pin = |heard_at| crate::FlexPoint {
+        frame: 24_000,
+        heard_at,
+    };
+    let (ids, new) = as_agent(&mut anna, |e| {
+        e.group("Pin", |e| {
+            e.flex(clips[0], &[pin(25_000)], "Move")?;
+            e.add_track(TrackKind::Audio, "Room", None)
+        })
+        .unwrap()
+    });
+    anna.set_group_setting(group, locked, false).unwrap();
+    anna.flex(clips[1], &[pin(26_000)], "Move").unwrap();
+    let before = anna.project().clone();
+    let left = undo_partly(&mut anna, &ids).unwrap();
+    assert!(anna.project().track(new).is_none());
+    for clip in clips {
+        let source = before.clip(clip).unwrap().source;
+        assert_eq!(anna.project().flex(source), before.flex(source));
+    }
+    let regions = clips.map(crate::HistoryObject::Region);
+    assert!(regions.iter().all(|region| left[0].0.contains(region)));
 }

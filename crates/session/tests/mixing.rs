@@ -524,19 +524,22 @@ fn together() -> (Rig, Rig, TrackId) {
 
 /// Waits until both have the same project and all files.
 fn agree(a: &mut Rig, b: &mut Rig) {
-    until([a, b], "both have the same project", |[a, b]| {
-        let is_done = |rig: &Rig| {
-            rig.sharing().status == SharingStatus::Connected
-                && rig.sharing().unsent == 0
-                && rig.jobs().is_empty()
-                && rig.files_on_their_way() == 0
-        };
+    let is_done = |rig: &Rig| {
+        rig.sharing().status == SharingStatus::Connected
+            && rig.sharing().unsent == 0
+            && rig.jobs().is_empty()
+            && rig.files_on_their_way() == 0
+    };
+    let same = |[a, b]: &mut [&mut Rig; 2]| {
         is_done(a) && is_done(b) && a.editor().document() == b.editor().document()
-    });
+    };
+    until([a, b], "both have the same project", same);
     for _ in 0..5 {
         a.tick();
         b.tick();
     }
+    // A new plug-in can have told meanwhile how it has started.
+    until([a, b], "both have the same project", same);
     assert_eq!(a.project(), b.project());
 }
 

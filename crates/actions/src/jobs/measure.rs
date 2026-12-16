@@ -97,23 +97,16 @@ impl Act for Measure {
             return Err(too_many());
         }
         let names = s.track_names(&tracks);
-        let p = s.project();
+        let p = s.editor.project();
         for (&id, name) in tracks.iter().zip(&names) {
             if id == TrackId::OUTPUT || p.stack_kind(id) == Some(moss_model::StackKind::Folder) {
                 continue;
             }
-            let muted = p.track(id).is_some_and(|t| t.muted)
-                && p.heard_curve(moss_model::Automated::Mute(id)).is_none();
-            let disconnected = !p.reaches(id, TrackId::OUTPUT);
-            if muted || disconnected {
-                let reason = if muted {
-                    "muted"
-                } else {
-                    "disconnected from Stereo Out"
-                };
+            if let Some((blocked, reason)) = crate::look::check::silent_path(p, id, (from, to)) {
+                let strip = s.names.of(Thing::Track(blocked));
                 remarks
                     .entry(format!(
-                        "Measured alone. Absent from the mix because {reason}."
+                        "Measured alone. Absent from the mix ({strip}: {reason})."
                     ))
                     .or_default()
                     .push(name.clone());

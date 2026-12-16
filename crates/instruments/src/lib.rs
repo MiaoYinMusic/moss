@@ -360,7 +360,7 @@ impl Player {
                 match self.kind {
                     Instrument::Synth => self.trigger(key, velocity, 0, 0),
                     Instrument::Drums => {
-                        if let Some(i) = drums::pad(key) {
+                        if let Some(i) = Instrument::drum_pad(key) {
                             self.trigger(key, velocity, i, u8::from((4..=6).contains(&i)))
                         }
                     }

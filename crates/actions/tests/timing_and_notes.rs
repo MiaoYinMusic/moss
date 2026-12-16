@@ -743,13 +743,79 @@ fn legato_accepts_different_edges_when_the_next_note_is_the_same_end() {
 }
 
 #[test]
-fn humanize_reports_the_new_end_even_for_subtick_growth() {
+fn humanize_respects_every_edge_of_aliases_loops_and_splits() {
+    let (mut d, mut r) = keys();
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"add_region","track":"Keys","at":"3","length":"2 bars","notes":[
+                ["3","1/16","C3",90],["3.2","1/4","D3",90],["3.4.4","1/8","D4",90],
+                ["4","1/4","E3",90],["4.3","2 beats","F3",90],["4.4.4","1 beat","G3",90]]},
+            {"do":"copy_regions","regions":"r2","to":"9","alias":true},
+            {"do":"split_regions","regions":"r2","at":["4"]},
+            {"do":"trim_region","region":"r4","to":"5"}
+        ]),
+    )
+    .unwrap();
+    let (alias, at) = (r.project().clips())
+        .find(|c| c.start == 32 * BEAT)
+        .map(|c| (c.id, c.start))
+        .unwrap();
+    r.edit(|e| e.trim_left(&[(alias, at + BEAT)])).unwrap();
+    r.edit(|e| e.trim_right(&[(alias, at + 5 * BEAT)])).unwrap();
+    r.edit(|e| e.loop_clips(&[alias], moss_model::Loop::Until(60 * BEAT)))
+        .unwrap();
+    let source = r.project().clip(alias).unwrap().source;
+    let clips: Vec<_> = r.project().clips().cloned().collect();
+    let windows: Vec<_> = (clips.iter().filter(|c| c.source == source))
+        .map(|c| c.source_start..c.source_end)
+        .collect();
+    assert_eq!(windows.len(), 3);
+    let before = r.project().notes(source);
+    let mut over_the_edge = 0;
+    for seed in 0..100 {
+        perform(
+            &mut d,
+            &mut r,
+            json!([{"do":"humanize","regions":["r2","r3","r4"],"timing_ms":50,"seed":seed}]),
+        )
+        .unwrap();
+        assert!(r.project().clips().eq(&clips), "{seed}");
+        let after = r.project().notes(source);
+        for old in before.iter() {
+            let new = after.iter().find(|n| n.id == old.id).unwrap();
+            let holds = |w: &std::ops::Range<_>, n: &moss_model::Note| w.contains(&(n.end() - 1));
+            for w in windows.iter().filter(|w| w.contains(&old.start)) {
+                assert!(w.contains(&new.start), "{seed}: {old:?} {new:?}");
+                assert!(!holds(w, old) || holds(w, new), "{seed}: {old:?} {new:?}");
+            }
+            // It sounded over the edge already, and is as long as before.
+            if !windows.iter().any(|w| holds(w, old)) {
+                assert_eq!(old.length, new.length);
+                over_the_edge += 1;
+            }
+        }
+        r.edit(|e| e.change_notes(source, &before, "Back")).unwrap();
+    }
+    assert!(over_the_edge > 0);
+}
+
+#[test]
+fn humanize_keeps_even_subtick_moves_inside_the_region() {
     let (mut d, mut r) = keys();
     let a=perform(&mut d,&mut r,json!([
         {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1.4.4.240","1 tick",60,80]]},
         {"do":"humanize","regions":"r2","timing_ms":2,"seed":4,"velocity":0}
     ])).unwrap();
-    assert_eq!(a[1]["grew"]["r2"], "3");
+    assert!(a[1].get("grew").is_none(), "{a}");
+    assert_eq!(
+        d.read_region(&r, "r2", 0).unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -1267,7 +1333,7 @@ fn a_hit_that_would_leave_its_region_is_counted() {
 }
 
 #[test]
-fn a_locked_pass_with_different_loops_stays_as_it_is() {
+fn a_locked_pass_with_loops_of_different_length_stays_as_it_is() {
     for edit in [
         json!({"do":"quantize","grid":"1/8"}),
         json!({"do":"swing","grid":"1/8","amount":60}),
@@ -1281,12 +1347,13 @@ fn a_locked_pass_with_different_loops_stays_as_it_is() {
             {"do":"quantize","regions":"r1","grid":"1/8","strength":50},
             {"do":"add_track","kind":"instrument","name":"Keys"},
             {"do":"add_region","track":"Keys","at":"1","length":"2 bars","notes":[["1.2.3","1/8",60,80]]},
-            {"do":"set_region","regions":"r2","loop_until":"5"}
+            {"do":"trim_region","region":"r1","to":"2.4"},
+            {"do":"set_region","regions":["r1","r2"],"loop_until":"5"}
         ])).unwrap();
         for named in [json!("r1"), json!(["r2"])] {
             let mut one = edit.clone();
             one["regions"] = named;
-            let words = ["r1", "r2", "loops", "off"];
+            let words = ["r1", "r2", "loops"];
             refused(&mut d, &mut r, one, &words);
         }
         let maps = |r: &Rig| -> Vec<_> {
@@ -1349,14 +1416,18 @@ fn a_flex_marker_moves_the_whole_locked_pass_or_nothing() {
     assert!(maps.len() == 3 && maps[0] == maps[1] && maps[1] == maps[2]);
     assert!(!maps[0].is_empty());
 
-    let edit = json!([{"do":"set_region","regions":"r2","loop_until":"5"}]);
+    // Where it repeats after the others have ended, nothing can drift.
+    let moves = |by: &str| json!({"do":"flex_marker","region":"r3","hit":1,"by":by});
+    let looped = json!({"do":"set_region","regions":"r2","loop_until":"5"});
+    let a = perform(&mut d, &mut r, json!([looped, moves("10 ticks")])).unwrap();
+    assert_eq!(a[1]["moved_with"], json!(["r1", "r2"]));
+
+    // Two loops of different length run apart.
+    let edit = json!([{"do":"set_region","regions":"r3","loop_until":"5"}]);
     perform(&mut d, &mut r, edit).unwrap();
-    for edit in [json!({"by":"10 ticks"}), json!({"delete":true})] {
-        let mut action = edit;
-        action["do"] = json!("flex_marker");
-        action["region"] = json!("r3");
-        action["hit"] = json!(1);
-        refused(&mut d, &mut r, action, &["r3", "r2", "loops", "off"]);
+    let deletes = json!({"do":"flex_marker","region":"r3","hit":1,"delete":true});
+    for edit in [moves("10 ticks"), deletes] {
+        refused(&mut d, &mut r, edit, &["r3", "r2", "loops"]);
     }
 }
 

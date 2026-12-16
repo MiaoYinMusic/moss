@@ -96,7 +96,9 @@ pub fn render_offline(
     }
     let live = LiveReader::new(Arc::new(LiveQueue::default()));
     let mut job = Job {
-        renderer: Renderer::new(sample_rate, plan, inbox, garbage_in, live).without_limiter(),
+        renderer: Renderer::new(sample_rate, plan, inbox, garbage_in, live)
+            .without_limiter()
+            .with_lead_in(),
         playhead: Playhead::default(),
         samples: Vec::with_capacity(2 * (length + sample_rate as usize)),
         sample_rate,
@@ -157,7 +159,7 @@ struct Job {
 }
 
 impl Job {
-    /// Lets the processors run for so long while the transport stands still.
+    /// Lets the processors run for so long without any notes.
     fn lead_in(&mut self, time: Duration) {
         let began = Instant::now();
         let frames = (time.as_secs_f64() * self.sample_rate).ceil() as usize;
@@ -421,6 +423,63 @@ mod tests {
         assert!(expected.samples.iter().any(|sample| *sample != 0.0));
         assert!(rendered.samples == expected.samples);
         assert_eq!(rendered.tail_start, expected.tail_start);
+    }
+
+    /// Repro-1 has a thump in the first note that comes soon after the transport has
+    /// started, so a region would sound different at the start of a file.
+    #[test]
+    fn the_transport_moves_before_the_first_note() {
+        struct Cold {
+            warm: usize,
+            heard: Arc<std::sync::Mutex<Vec<Transport>>>,
+        }
+        impl AudioProcessor for Cold {
+            fn lead_in(&self) -> Duration {
+                Duration::from_millis(50)
+            }
+
+            fn process(
+                &mut self,
+                transport: &Transport,
+                notes: &[NoteEvent],
+                _: Instant,
+                left: &mut [f32],
+                _: &mut [f32],
+            ) {
+                self.heard.lock().unwrap().push(*transport);
+                if !notes.is_empty() && self.warm < 2_000 {
+                    left.fill(1.0);
+                }
+                self.warm += if transport.playing { left.len() } else { 0 };
+            }
+        }
+
+        for start in [0, 2 * BEAT] {
+            let heard = Arc::default();
+            let cold = Cold {
+                warm: 0,
+                heard: Arc::clone(&heard),
+            };
+            let mut song = song();
+            song.tracks.remove(0);
+            song.tracks[0].notes = PlanNote::sorted([PlanNote {
+                start,
+                end: start + BEAT,
+                key: 60,
+                velocity: 1.0,
+            }]);
+            let range = start..start + BEAT;
+            let processors: Vec<(_, _, Box<dyn AudioProcessor>)> = vec![(2, 0, Box::new(cold))];
+            let rendered = render_offline(&song, processors, range, RATE, go_on);
+            assert!(rendered.samples.iter().all(|sample| *sample == 0.0));
+            let heard = heard.lock().unwrap();
+            assert!(heard.iter().take(5).all(|transport| transport.playing));
+            // It moves on from the start, and then comes back.
+            let first = (start as f64 / BEAT as f64 * beat(RATE)) as i64;
+            let at: Vec<_> = heard.iter().map(|t| t.position_samples - first).collect();
+            assert_eq!(at[..5], [0, 512, 1024, 1536, 2048]);
+            assert_eq!(at[5..7], [0, 512]);
+        }
     }
 
     #[test]

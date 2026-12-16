@@ -7,13 +7,14 @@ use crate::{
     Problem,
     names::Thing,
     stage::{Stage, TrackRef},
-    words::{Position, check},
+    words::{Position, check, percent, position},
 };
 use moss_effects::Parameter;
-use moss_model::{Automated, MAX_VOLUME_DB, MIN_VOLUME_DB, Ticks, TrackKind};
+use moss_model::{Automated, MAX_VOLUME_DB, MIN_VOLUME_DB, Point, Ticks, TrackKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 const GROUP: &str = "Automation";
 pub(super) const ACTIONS: &[Action] = &[
@@ -82,6 +83,11 @@ impl Target {
             }
             Target::Parameter { slot, parameter } => {
                 let slot = s.slot(&slot)?;
+                if slot.device.has_knobs() {
+                    return Err(Problem::new(
+                        "Use knob for a built-in effect or instrument. See read knobs.",
+                    ));
+                }
                 let project = s.project();
                 if project
                     .track(slot.track)
@@ -125,6 +131,52 @@ impl Target {
     }
 }
 impl Lane {
+    fn plain(&self, s: &Stage, value: f64) -> Value {
+        match self.of {
+            Automated::Pan(_) => json!(percent(value)),
+            Automated::Mute(_) => json!(value >= 0.5),
+            Automated::Knob(slot, id) => json!(moss_session::Session::knob_in(
+                s.project(),
+                slot,
+                id,
+                Some(value)
+            )),
+            _ => json!(value),
+        }
+    }
+
+    // Range deletion draws guards to preserve the sound outside the cut.
+    // When no old point survives, a flat pair needs no automation at all.
+    fn release(&self, s: &mut Stage, old: &[Point]) -> Result<(), Problem> {
+        let of = self.of;
+        let points = s.project().points(of);
+        let Some(first) = points.first() else {
+            return Ok(());
+        };
+        let old: BTreeSet<_> = old.iter().map(|p| p.id).collect();
+        if (points.iter()).any(|p| p.value != first.value || old.contains(&p.id)) {
+            return Ok(());
+        }
+        let value = first.value;
+        let is_heard = s.project().heard_curve(of).is_some();
+        match of {
+            // An external plug-in owns its value, which is not always known here.
+            Automated::Parameter(..) | Automated::Tempo => return Ok(()),
+            _ if !is_heard || value == self.fixed => {}
+            Automated::Pan(id) => s.editor.set_pan(id, value)?,
+            Automated::Volume(id) => s.editor.set_volume(id, value)?,
+            Automated::Mute(id) => s.editor.mute_tracks(&[id], value >= 0.5)?,
+            Automated::Level(id) => s.editor.set_send_level(id, value)?,
+            Automated::Knob(slot, id) => {
+                let plain = moss_session::Session::knob_in(s.project(), slot, id, Some(value));
+                s.editor.turn_knobs(slot, &[(id, plain)])?;
+            }
+        }
+        let ids = points.iter().map(|p| p.id).collect::<Vec<_>>();
+        s.editor.delete_points(of, &ids)?;
+        Ok(())
+    }
+
     fn value(&self, v: &Value) -> Result<f64, Problem> {
         if v.as_object().is_some_and(|o| o.len() == 1)
             && let Some(raw) = v["raw"].as_f64()
@@ -271,7 +323,17 @@ impl Act for Write {
                 .write_automation(lane.of, a..b, &points, lane.fixed)?;
         }
         let total = s.project().points(lane.of).len();
-        Ok(json!({"points_on_curve":total}))
+        let mut result = json!({"points_on_curve":total});
+        if let Some(&(_, last)) = points.last()
+            && let Some(curve) = s.project().curve(lane.of)
+        {
+            let at_end = curve.at(b as f64);
+            if (at_end - last).abs() > 1e-12 {
+                result["returns_to"] =
+                    json!({"at":position(b,s.bars()),"value":lane.plain(s,at_end)});
+            }
+        }
+        Ok(result)
     }
 }
 
@@ -328,13 +390,18 @@ impl Act for Delete {
             }
         }
         let deleted = if let Some(range) = range {
-            s.editor.delete_automation_range(of, range, lane.fixed)?
+            let old = s.project().points(of);
+            let deleted = s.editor.delete_automation_range(of, range, lane.fixed)?;
+            if deleted > 0 {
+                lane.release(s, &old)?;
+            }
+            deleted
         } else {
             let old = s.project().points(of).len();
             s.editor.delete_automation(&[of])?;
             old.saturating_sub(s.project().points(of).len())
         };
-        Ok(json!({"deleted":deleted}))
+        Ok(json!({"deleted":deleted,"points_on_curve":s.project().points(of).len()}))
     }
 }
 

@@ -6,6 +6,7 @@ mod editing;
 mod flex;
 mod folder;
 mod mixing;
+mod passes;
 mod playing;
 mod prints;
 mod random;
@@ -107,6 +108,7 @@ impl Editor {
         let recipe = project.recipe_for(clip)?;
         let slots = project.first_segment(clip.sound_from);
         let version = NewVersion {
+            is_cut: false,
             source: clip.source,
             slots: slots.iter().map(|slot| slot.id).collect(),
             recipe,

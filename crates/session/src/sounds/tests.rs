@@ -112,6 +112,10 @@ fn is_ready(session: &Session, slot: SlotId) -> bool {
     session.slot_state(slot).status == SlotStatus::Ready
 }
 
+fn state(session: &Session, slot: SlotId) -> Option<FileHash> {
+    session.project().slot(slot)?.state
+}
+
 fn ben(stage: &mut Stage) -> PersonId {
     let ben = Rig::without_project("Ben").profile.me().clone();
     (stage.rig.edit(|editor| editor.introduce(&ben))).unwrap();
@@ -156,7 +160,12 @@ fn what_is_shared_is_rendered_after_a_rest() {
 fn the_newest_edit_is_rendered_first() {
     let mut stage = Stage::new();
     stage.is_shared = true;
-    let sources = ["A", "B", "C"].map(|name| stage.add_song(name, 1).2);
+    let songs = ["A", "B", "C"].map(|name| stage.add_song(name, 1));
+    let sources = songs.map(|song| song.2);
+    // That is no edit, but it changes the tracks.
+    stage.until("it is known how they have started", |session| {
+        (songs.iter()).all(|song| state(session, song.1).is_some())
+    });
     // One file would be enough for equal ones.
     for (source, key) in sources.iter().zip(70..) {
         stage.add_note(*source, key);
@@ -180,6 +189,54 @@ fn the_newest_edit_is_rendered_first() {
         order.extend(new);
     }
     assert_eq!(order, [1, 0, 2]);
+}
+
+/// Opening a project must not change it, and its files are right as they are.
+#[test]
+fn an_older_project_gets_the_first_settings_when_it_changes() {
+    older_project(|stage, source, _| stage.add_note(source, 64));
+    // Who turns a knob comes back to what it was.
+    older_project(|stage, _, slot| {
+        assert!(!stage.rig.prepare_parameter_edit(slot).unwrap());
+        stage.until("it is known", |session| state(session, slot).is_some());
+        assert!(stage.rig.prepare_parameter_edit(slot).unwrap());
+    });
+}
+
+fn older_project(change: impl Fn(&mut Stage, SourceId, SlotId)) {
+    let mut stage = Stage::new();
+    stage.rig.plugins.starts_at_random.set(true);
+    let (_, slot, source) = stage.add_song("Keys", 1);
+    let project = stage.rig.project();
+    let job = project.render_job(project.clips().next().unwrap()).unwrap();
+    let version = moss_model::NewVersion {
+        is_cut: false,
+        source,
+        slots: job.slots,
+        recipe: job.recipe,
+        file: FileHash([7; 32]),
+        gain: 1.0,
+        bpm: moss_model::Bpm::default(),
+        beat_zero: 0,
+        frames: 1,
+        length: job.length,
+    };
+    let published = stage.rig.edit(|editor| editor.publish_version(version));
+    published.unwrap();
+    stage.is_shared = true;
+    stage.until("it is ready", |session| is_ready(session, slot));
+    stage.rest(1_500);
+    assert_eq!(state(&stage.rig, slot), None);
+    assert_eq!(stage.versions(source), 1);
+
+    change(&mut stage, source, slot);
+    stage.until("it is rendered", |session| {
+        session.project().versions_of(source).count() == 2
+    });
+    assert!(state(&stage.rig, slot).is_some());
+    let project = stage.rig.project();
+    let version = project.version_for(project.clips().next().unwrap());
+    assert_eq!(version.unwrap().1, moss_model::Fit::Exact);
 }
 
 #[test]
@@ -535,6 +592,10 @@ impl Moody {
 }
 
 impl PluginHost for MoodyHost {
+    fn installed(&self) -> Vec<moss_model::Device> {
+        self.fakes.installed()
+    }
+
     fn is_installed(&self, plugin: &moss_model::Device) -> bool {
         self.fakes.is_installed(plugin)
     }
@@ -662,6 +723,8 @@ fn a_restless_plugin_is_rendered_and_bounced_all_the_same() {
     let (_, slot, source) = stage.add_song("Keys", 1);
     host.mood.is_restless.set(true);
     stage.until("it is ready", |session| is_ready(session, slot));
+    stage.until("it has started", |session| state(session, slot).is_some());
+    let started = state(&stage.rig, slot);
     let path = stage.rig.folder().join("Song.wav");
     (stage.rig)
         .bounce(&path, BounceRange::Song, Format::Pcm24)
@@ -674,7 +737,7 @@ fn a_restless_plugin_is_rendered_and_bounced_all_the_same() {
     stage.until("it is rendered", |session| {
         session.project().versions_of(source).count() == 1
     });
-    assert_eq!(stage.rig.project().slot(slot).unwrap().state, None);
+    assert_eq!(state(&stage.rig, slot), started);
 }
 
 #[test]
@@ -682,20 +745,18 @@ fn settings_that_are_never_the_same_are_saved_if_the_user_was_there() {
     let (host, mut stage) = moody();
     let (_, slot, _) = stage.add_song("Keys", 1);
     host.mood.is_forgetful.set(true);
-    stage.until("it is ready", |session| is_ready(session, slot));
+    stage.until("it has started", |session| state(session, slot).is_some());
+    let started = state(&stage.rig, slot);
     let plugin = host.fakes.running().remove(0);
-    let state = |stage: &Stage| stage.rig.project().slot(slot).unwrap().state;
     // As many plugins do some time after they were loaded.
     plugin.turn_knob(0);
     stage.rest(1_300);
-    assert_eq!(state(&stage), None);
+    assert_eq!(state(&stage.rig, slot), started);
     stage.rig.open_plugin_window(slot).unwrap();
     stage.tick(&[]);
     plugin.turn_knob(9);
-    stage.until("it is saved", |session| {
-        session.project().slot(slot).unwrap().state.is_some()
-    });
-    let saved = state(&stage).unwrap();
+    stage.until("it is saved", |session| state(session, slot) != started);
+    let saved = state(&stage.rig, slot).unwrap();
     let path = stage.rig.core.store.path(&media_hash(saved)).unwrap();
     assert_eq!(std::fs::read(path).unwrap()[..3], [1, 9, 1]);
 }

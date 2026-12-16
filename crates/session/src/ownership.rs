@@ -4,13 +4,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use moss_model::{PersonId, Project, Slot, SlotId, TrackId};
 
+use crate::session::job_edit;
 use crate::state::Core;
-use crate::{Session, SessionError};
+use crate::{AgentEdit, Session, SessionError};
 
 impl Session {
     /// Makes plug-ins of other people mine, in one step, with what has to change
     /// hands together with them. All of it must be installed here.
     pub fn take_over_plugins(&mut self, wanted: &[SlotId]) -> Result<(), SessionError> {
+        self.take_over_plugins_for(wanted, None)
+    }
+
+    pub fn take_over_plugins_for(
+        &mut self,
+        wanted: &[SlotId],
+        by: Option<AgentEdit>,
+    ) -> Result<(), SessionError> {
         let (project, editor) = (self.project(), self.editor());
         let is_installed = |slot: &Slot| {
             let plugin = slot.device.plugin();
@@ -52,7 +61,13 @@ impl Session {
                 }
             }
         }
-        Ok(self.core.editor.take_over_slots(&slots)?)
+        let editor = &mut self.core.editor;
+        let Some(by) = by else {
+            return Ok(editor.take_over_slots(&slots)?);
+        };
+        Ok(job_edit(editor, Some(&by), &by.label, |editor| {
+            editor.take_over_slots(&slots)
+        })?)
     }
 }
 

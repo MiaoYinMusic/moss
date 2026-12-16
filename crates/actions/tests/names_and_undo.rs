@@ -1,7 +1,7 @@
 #[path = "../../session/tests/support.rs"]
 mod support;
 
-use moss_actions::{Desk, Outcome, Pointing, Problem, Request};
+use moss_actions::{Desk, Outcome, Pointing, Problem, Request, StepNumber, Undo};
 use moss_model::{
     Automated, Bpm, Clip, FileHash, FlexPoint, NewNote, NewRecording, NewTake, NewTakes, Note,
     Project, TICKS_PER_WHOLE, TrackId, TrackKind, UndoScope,
@@ -17,6 +17,11 @@ fn send(d: &mut Desk, s: &mut Rig, actions: Value) -> Result<Value, Problem> {
         Outcome::Done(v) => Ok(v),
         Outcome::NotYet(why) => panic!("{why}"),
     }
+}
+
+/// The plug-in runs, and the project knows how it has started.
+fn runs(s: &moss_session::Session, slot: moss_model::SlotId) -> bool {
+    s.plugin_parameters(slot).is_some() && s.project().slot(slot).unwrap().state.is_some()
 }
 
 fn step(d: &mut Desk, s: &mut Rig, actions: Value) -> u64 {
@@ -156,7 +161,7 @@ fn reconnect_keeps_short_ids_and_only_live_connections_own_steps() {
     next.undo(&mut s, add).unwrap();
     assert!(
         next.read(
-            &s,
+            &mut s,
             &Pointing::default(),
             json!({"kind":"strip","track":"t2"})
         )
@@ -192,7 +197,7 @@ fn restart_keeps_undo_and_step_numbers() {
 fn reconnect_checks_unsaved_knob_changes() {
     let mut s = Rig::new("Anna");
     let (_, slot) = s.add_instrument("Organ");
-    s.until("running", |s| s.plugin_parameters(slot).is_some());
+    s.until("running", |s| runs(s, slot));
     let mut d = Desk::new("Band");
     d.look(&s, &Pointing::default());
     let id = send(
@@ -319,7 +324,7 @@ fn fields_and_examples() {
         (json!({}), "kind"),
         (json!({"kind":"history","skip":-1}), "skip"),
     ] {
-        let err = d.read(&s, &Pointing::default(), query).unwrap_err();
+        let err = d.read(&mut s, &Pointing::default(), query).unwrap_err();
         assert!(
             err.text.contains(field) && err.text.contains("example") && !err.text.contains("usize"),
             "{err}"
@@ -342,14 +347,14 @@ fn short_bar_and_playhead_tempo() {
     let expected = json!(["3","3/4",{"previous_bar_length":"2 beats"}]);
     for v in [
         d.look(&s, &p),
-        d.read(&s, &p, json!({"kind":"project"})).unwrap(),
+        d.read(&mut s, &p, json!({"kind":"project"})).unwrap(),
     ] {
         assert_eq!(v["bpm"], 120.);
         assert_eq!(v["bpm_at_playhead"], 60.);
         assert_eq!(v["time_signatures"][1], expected);
     }
     assert_eq!(
-        d.read(&s, &p, json!({"kind":"signatures"})).unwrap()["items"][1],
+        d.read(&mut s, &p, json!({"kind":"signatures"})).unwrap()["items"][1],
         expected
     );
 }
@@ -397,7 +402,7 @@ fn many_regions_page_without_skipping_notes() {
         loop {
             let page = d
                 .read(
-                    &s,
+                    &mut s,
                     &p,
                     json!({"kind":"region","regions":regions,"skip":skip}),
                 )
@@ -420,7 +425,7 @@ fn many_regions_page_without_skipping_notes() {
     }
     assert!(
         d.read(
-            &s,
+            &mut s,
             &p,
             json!({"kind":"region","regions":"all","region":"r1"})
         )
@@ -448,7 +453,7 @@ fn long_names_are_short_only_in_answers() {
         assert!(name.ends_with('…'));
         let err = d
             .read(
-                &s,
+                &mut s,
                 &Pointing::default(),
                 json!({"kind":"strip","track":name}),
             )
@@ -505,7 +510,7 @@ fn disjoint_passes_and_unchanged_notes_can_stay() {
 fn parameter_history_survives_reopening() {
     let mut s = Rig::new("Anna");
     let (_, slot) = s.add_instrument("Organ");
-    s.until("running", |s| s.plugin_parameters(slot).is_some());
+    s.until("running", |s| runs(s, slot));
     let mut d = Desk::new("Band");
     d.look(&s, &Pointing::default());
     let id = send(
@@ -525,7 +530,7 @@ fn parameter_history_survives_reopening() {
     s.open();
     let mut next = Desk::new("Band");
     let history = next
-        .read(&s, &Pointing::default(), json!({"kind":"history"}))
+        .read(&mut s, &Pointing::default(), json!({"kind":"history"}))
         .unwrap();
     assert_eq!(history["parameter_steps"][0]["step"], id);
     s.until("running again", |s| s.plugin_parameters(slot).is_some());
@@ -562,7 +567,7 @@ fn later_writes_keep_their_holds_ramps_and_loop_passes() {
         let later = step(&mut d, &mut s, json!([b]));
         let before = s.editor().document().clone();
         match d.undo(&mut s, early) {
-            Ok(()) => missed.push(a),
+            Ok(_) => missed.push(a),
             Err(e) => {
                 assert!(e.text.contains(&format!("step {later}")), "{e}");
                 assert_eq!(s.editor().document(), &before);
@@ -687,7 +692,7 @@ fn undo_is_final_even_for_a_net_zero_edit() {
         let id = step(&mut d, &mut s, ops);
         d.undo(&mut s, id).unwrap();
         let h = d
-            .read(&s, &Pointing::default(), json!({"kind":"history"}))
+            .read(&mut s, &Pointing::default(), json!({"kind":"history"}))
             .unwrap();
         assert_eq!(h["items"][1]["step"], id, "{h}");
         assert_eq!(h["items"][1]["undone"], true);
@@ -740,7 +745,7 @@ fn read_empty_ranges_but_require_a_target_for_edits() {
     for regions in [json!({"track":"Empty"}), json!({"from":"2","to":"3"})] {
         let page = d
             .read(
-                &s,
+                &mut s,
                 &Pointing::default(),
                 json!({"kind":"region","regions":regions}),
             )
@@ -788,7 +793,7 @@ fn step_details_follow_the_original_writes() {
         ]),
     );
     let query = json!({"kind":"history","step":id});
-    let v = d.read(&s, &Pointing::default(), query.clone()).unwrap();
+    let v = d.read(&mut s, &Pointing::default(), query.clone()).unwrap();
     assert_eq!(v["tracks"][0]["id"], "t1");
     assert_eq!(v["tracks"][0]["fields"], json!(["pan"]));
     assert_eq!(v["regions"][0]["id"], "r1");
@@ -813,7 +818,7 @@ fn step_details_follow_the_original_writes() {
     }
     d.undo(&mut s, id).unwrap();
     assert_eq!(
-        d.read(&s, &Pointing::default(), query).unwrap()["regions"],
+        d.read(&mut s, &Pointing::default(), query).unwrap()["regions"],
         v["regions"]
     );
 }
@@ -948,7 +953,7 @@ fn a_later_comp_is_heard_in_every_repeat_and_told_by_its_step() {
     let edit = step(&mut d, &mut s, edit);
     for step in [comp, edit] {
         let what = json!({"kind":"history","step":step});
-        let v = d.read(&s, &Pointing::default(), what).unwrap();
+        let v = d.read(&mut s, &Pointing::default(), what).unwrap();
         assert_eq!(v["regions"][0]["id"], "r2", "{v}");
         assert_eq!(v["regions"][0]["fields"], json!(["take"]));
     }
@@ -1149,6 +1154,7 @@ fn selective_undo_preserves_later_music() {
     let seeds = std::env::var("MOSS_SEEDS").map_or(12, |n| n.parse().unwrap());
     let mut undone = 0;
     let mut refused = 0;
+    let mut partly = 0;
     for seed in 1..=seeds {
         let mut state = seed as u64;
         let mut pick = |n: usize| {
@@ -1178,10 +1184,7 @@ fn selective_undo_preserves_later_music() {
             let actor = if i < 3 { i } else { pick(3) };
             let old = s.project().clone();
             let count = s.history().len();
-            let bus = ["Room", "Hall"][pick(2)];
-            let voice = ["r2", "r3", "r5"][pick(3)];
             let at = 1 + pick(4);
-            let to = (1 + pick(6)).to_string();
             let key = 65 + i as u8;
             let mut task = None;
             if actor == 2 {
@@ -1208,8 +1211,14 @@ fn selective_undo_preserves_later_music() {
                     _ => e.set_pan(clip.track, 0.2),
                 });
             } else {
-                let keep = pick(2) == 0;
-                let a = match pick(27) {
+                let mut actions = Vec::new();
+                for _ in 0..1 + pick(3) {
+                    let keep = pick(2) == 0;
+                    let bus = ["Room", "Hall"][pick(2)];
+                    let voice = ["r2", "r3", "r5"][pick(3)];
+                    let at = 1 + pick(4);
+                    let to = (1 + pick(6)).to_string();
+                    actions.push(match pick(27) {
                     0 => json!({"do":"trim_region","region":"r1","to":"1.4"}),
                     1 => json!({"do":"add_notes","region":"r1","notes":[["1.3","1/8",key,90]]}),
                     2 => json!({"do":"change_notes","regions":"r1","length":"6 beats"}),
@@ -1244,8 +1253,9 @@ fn selective_undo_preserves_later_music() {
                     _ => {
                         json!({"do":"set_strip","track":"Vox","flex":if keep {"slicing"} else {"off"}})
                     }
-                };
-                if let Ok(v) = send(&mut desks[actor], &mut s, json!([a])) {
+                });
+                }
+                if let Ok(v) = send(&mut desks[actor], &mut s, json!(actions)) {
                     task = v["step"].as_u64();
                 }
             }
@@ -1253,6 +1263,7 @@ fn selective_undo_preserves_later_music() {
                 log.push((actor, task, (old, s.project().clone())));
             }
         }
+        let mut has_parts = false;
         // Several in one history, because each undo is the past of the next one.
         for round in 0..6 {
             let choices: Vec<_> = (0..log.len()).filter(|i| log[*i].1.is_some()).collect();
@@ -1263,28 +1274,76 @@ fn selective_undo_preserves_later_music() {
             let before = s.project().clone();
             let document = s.editor().document().clone();
             let at = format!("seed {seed}, undo {round}");
-            if desks[actor].undo(&mut s, task.unwrap()).is_err() {
+            let task = task.unwrap();
+            let history = json!({"kind":"history","limit":100});
+            let history = desks[actor]
+                .read(&mut s, &Pointing::default(), history)
+                .unwrap();
+            assert_eq!(s.editor().document(), &document, "{at}");
+            let row = history["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["step"] == task);
+            let undoable = row.unwrap()["undoable"].clone();
+            if let Err(why) = desks[actor].undo(&mut s, task) {
+                assert!(undoable.is_null() || undoable == false, "{at}: {why}");
                 assert_eq!(s.editor().document(), &document, "{at}");
                 refused += usize::from(index + 1 < log.len());
+                let part = Undo {
+                    step: StepNumber::Here(task),
+                    partly: true,
+                };
+                let answer = desks[actor].undo(&mut s, part);
+                assert_eq!(
+                    why.text.contains("partly:true"),
+                    answer.is_ok(),
+                    "{at}: {why}"
+                );
+                let Ok(answer) = answer else {
+                    assert_eq!(s.editor().document(), &document, "{at}");
+                    continue;
+                };
+                partly += 1;
+                assert!(!answer["left_out"].as_array().unwrap().is_empty(), "{at}");
+                assert!(s.project() == &Project::of(s.editor().document()), "{at}");
+                let later: Vec<_> = log[index + 1..]
+                    .iter()
+                    .map(|(.., step)| step.clone())
+                    .collect();
+                later_music_is_kept(&later, &before, s.project(), &at);
+                log.remove(index);
+                has_parts = true;
                 continue;
             }
+            assert!(undoable.is_null() || undoable == true, "{at}");
             undone += usize::from(index + 1 < log.len());
             log.remove(index);
             let later: Vec<_> = log[index..].iter().map(|(.., step)| step.clone()).collect();
             later_music_is_kept(&later, &before, s.project(), &at);
         }
-        // The newest first always works.
+        // The newest first always works, except below a part of a step that was left.
+        let mut is_stuck = false;
         for (actor, task, _) in log.into_iter().rev() {
-            match task {
-                Some(id) => desks[actor]
-                    .undo(&mut s, id)
-                    .unwrap_or_else(|e| panic!("seed {seed}, step {id}: {e}")),
-                None => drop(s.undo(UndoScope::Everything).unwrap()),
+            let result = match task {
+                Some(id) => desks[actor].undo(&mut s, id).map(drop),
+                None => s
+                    .undo(UndoScope::Everything)
+                    .map(drop)
+                    .map_err(Problem::from),
+            };
+            if let Err(why) = result {
+                let is_left = why.text.contains("was undone except for this");
+                assert!(
+                    has_parts && (is_left || is_stuck || task.is_none()),
+                    "seed {seed}: {why}"
+                );
+                is_stuck = true;
             }
         }
     }
     // Neither everything nor nothing.
-    println!("{undone} undone, {refused} refused");
+    println!("{undone} undone, {refused} refused, {partly} of them undone in part");
     assert!(seeds < 12 || undone > seeds && refused > seeds);
 }
 
@@ -1298,7 +1357,7 @@ fn undo_records_are_not_editable_steps() {
     );
     d.undo(&mut s, id).unwrap();
     let h = d
-        .read(&s, &Pointing::default(), json!({"kind":"history"}))
+        .read(&mut s, &Pointing::default(), json!({"kind":"history"}))
         .unwrap();
     assert!(h["items"][0]["step"].is_null());
     assert_eq!(h["items"][0]["undoable"], false);
@@ -1311,7 +1370,7 @@ fn undo_records_are_not_editable_steps() {
 fn parameter_range_names_value() {
     let mut s = Rig::new("Anna");
     let (_, slot) = s.add_instrument("Keys");
-    s.until("running", |s| s.plugin_parameters(slot).is_some());
+    s.until("running", |s| runs(s, slot));
     let mut d = Desk::new("Band");
     d.look(&s, &Pointing::default());
     let e = send(
@@ -1345,7 +1404,9 @@ fn step_pages_count_each_note_once_per_original_alias() {
         json!([{"do":"copy_regions","regions":"r1","to":"5","alias":true}]),
     );
     let p = Pointing::default();
-    let v = d.read(&s, &p, json!({"kind":"history","step":id})).unwrap();
+    let v = d
+        .read(&mut s, &p, json!({"kind":"history","step":id}))
+        .unwrap();
     assert_eq!(v["regions"].as_array().unwrap().len(), 2);
     for i in 0..2 {
         assert_eq!(v["regions"][i]["notes"]["removed"], 1);
@@ -1355,12 +1416,14 @@ fn step_pages_count_each_note_once_per_original_alias() {
         .map(|i| json!({"do":"add_marker","name":"Cue","at":i.to_string()}))
         .collect();
     let id = step(&mut d, &mut s, json!(markers));
-    let first = d.read(&s, &p, json!({"kind":"history","step":id})).unwrap();
+    let first = d
+        .read(&mut s, &p, json!({"kind":"history","step":id}))
+        .unwrap();
     assert_eq!(first["markers"].as_array().unwrap().len(), 100);
     assert_eq!(first["more"], 1);
     let next = d
         .read(
-            &s,
+            &mut s,
             &p,
             json!({"kind":"history","step":id,"skip":first["skip"]}),
         )
@@ -1368,7 +1431,7 @@ fn step_pages_count_each_note_once_per_original_alias() {
     assert_eq!(next["markers"].as_array().unwrap().len(), 1);
     assert_eq!(next["more"], 0);
     assert!(
-        d.read(&s, &p, json!({"kind":"history","step":8000}))
+        d.read(&mut s, &p, json!({"kind":"history","step":8000}))
             .is_err()
     );
 }
@@ -1431,7 +1494,7 @@ fn a_complete_name_can_itself_end_in_an_ellipsis() {
         json!([{"do":"set_strip","track":"Keys","name":name}]),
     );
     d.read(
-        &s,
+        &mut s,
         &Pointing::default(),
         json!({"kind":"strip","track":name}),
     )

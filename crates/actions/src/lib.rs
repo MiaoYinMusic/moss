@@ -13,13 +13,16 @@ mod desk;
 mod jobs;
 mod look;
 mod names;
+mod numbers;
+mod others;
 mod stage;
 mod words;
 
 use std::fmt;
 
 pub use actions::{Action, all, check_tool_arguments, find};
-pub use desk::{Desk, Outcome, Request, SharedDesks};
+pub use desk::{Desk, Outcome, Request, SharedDesks, Undo};
+pub use look::StepNumber;
 pub use stage::Pointing;
 pub use words::Position;
 
@@ -63,18 +66,33 @@ impl std::error::Error for Problem {}
 
 impl From<moss_model::EditError> for Problem {
     fn from(error: moss_model::EditError) -> Self {
-        Self::new(error.to_string())
+        let owner = match &error {
+            moss_model::EditError::Locked { owner_name, .. } => Some(owner_name.clone()),
+            _ => None,
+        };
+        Self {
+            owner,
+            ..Self::new(error.to_string())
+        }
     }
 }
 
 // A long name can occur hundreds of times in the same answer. Keep the
 // full name in the song and use the id to distinguish identical prefixes.
-fn shorten_names(value: &mut serde_json::Value) {
+fn tidy_reply(value: &mut serde_json::Value) {
     use serde_json::Value;
     match value {
-        Value::Array(rows) => rows.iter_mut().for_each(shorten_names),
+        Value::Number(n) if n.is_f64() => {
+            if let Some(v) = n.as_f64() {
+                *value = Value::from(words::tidy(v));
+            }
+        }
+        Value::Array(rows) => rows.iter_mut().for_each(tidy_reply),
         Value::Object(fields) => {
             for (key, v) in fields {
+                if key == "exact" {
+                    continue;
+                }
                 if let Value::String(s) = v
                     && matches!(
                         key.as_str(),
@@ -95,7 +113,7 @@ fn shorten_names(value: &mut serde_json::Value) {
                     s.pop();
                     s.push('…');
                 } else {
-                    shorten_names(v);
+                    tidy_reply(v);
                 }
             }
         }

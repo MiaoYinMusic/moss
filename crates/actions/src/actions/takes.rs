@@ -3,6 +3,7 @@ use super::{Act, Action, action};
 use crate::{
     Problem,
     names::Thing,
+    numbers::List,
     stage::{Regions, Stage, TrackRef},
 };
 use moss_model::{Choice, Clip, ClipTarget, TrackKind};
@@ -104,6 +105,8 @@ impl Act for Pack {
             })
             .map_err(|e| Problem::new(format!("{}: {e}", names.join(", "))))?;
         let region = s.made(Thing::Region(folder), self.r#as.as_deref())?;
+        let all: Vec<_> = (0..ids.len()).collect();
+        s.tell(folder, List::Take, &all)?;
         Ok(json!({"region":region,"packed":names,"takes":ids.len()}))
     }
 }
@@ -144,24 +147,29 @@ pub(super) fn choice(
     comp: Option<usize>,
 ) -> Result<Choice, Problem> {
     let id = s.name_of(Thing::Region(c.id));
-    let f = s.project().takes_of(c).ok_or_else(|| {
-        Problem::new(format!(
+    if c.chosen.is_none() {
+        return Err(Problem::new(format!(
             "{id}: choose a take folder or use pack_takes first."
-        ))
-    })?;
-    match (take, comp) {
-        (Some(n), None) => f.takes.get(n.wrapping_sub(1)).map(|t| Choice::Take(t.id)),
-        (None, Some(n)) => f.comps.get(n.wrapping_sub(1)).map(|t| Choice::Comp(t.id)),
-        _ => None,
+        )));
     }
-    .ok_or_else(|| {
-        Problem::new(format!(
-            "{id}: read takes and choose one take or comp number from 1."
-        ))
-    })
+    let (list, n) = match (take, comp) {
+        (Some(n), None) => (List::Take, n),
+        (None, Some(n)) => (List::Comp, n),
+        _ => {
+            return Err(Problem::new(format!(
+                "{id}: read takes and choose one take or comp number from 1."
+            )));
+        }
+    };
+    let place = s.numbered(c, list, [n])?;
+    let chosen = (place.first().zip(s.project().takes_of(c))).and_then(|(&i, f)| match list {
+        List::Comp => f.comps.get(i).map(|comp| Choice::Comp(comp.id)),
+        _ => f.takes.get(i).map(|take| Choice::Take(take.id)),
+    });
+    chosen.ok_or_else(|| Problem::new(format!("{id}: read takes again.")))
 }
 
-/// Rename or delete a take or comp in every copy of this folder. Read takes again after deletion.
+/// Rename or delete a take or comp in every copy of this folder.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Edit {
@@ -180,6 +188,7 @@ impl Act for Edit {
         let c = s.region(&self.region)?;
         let id = s.name_of(Thing::Region(c.id));
         let target = choice(s, &c, self.take, self.comp)?;
+        let before = super::regions::Played::new(s);
         let edit = match (&self.name, self.delete) {
             (Some(name), false) => s.editor.rename_take(target, name),
             (None, true) => s.editor.delete_take(target),
@@ -197,6 +206,11 @@ impl Act for Edit {
         } else {
             s.project().takes_of(&c).map(|f| f.name_of(target))
         };
-        Ok(json!({"region":id,"take":self.take,"comp":self.comp,"deleted":self.delete,"name":name}))
+        let mut answer = json!({"region":id,"take":self.take,"comp":self.comp,"deleted":self.delete,"name":name});
+        let moved = before.moved_with(s, &c);
+        if !moved.is_empty() {
+            answer["moved_with"] = json!(moved);
+        }
+        Ok(answer)
     }
 }

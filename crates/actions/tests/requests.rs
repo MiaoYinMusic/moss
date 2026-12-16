@@ -317,7 +317,9 @@ fn prepare() -> (Desk, Rig) {
     .unwrap();
     let (_, slot) = rig.add_instrument("Organ");
     rig.until("catalog and hits", |s| {
-        s.plugin_parameters(slot).is_some() && s.analysis(file).is_some()
+        s.plugin_parameters(slot).is_some()
+            && s.analysis(file).is_some()
+            && s.project().slot(slot).unwrap().state.is_some()
     });
     desk.look(&rig, &Pointing::default());
     (desk, rig)
@@ -367,7 +369,7 @@ fn agents_read_nested_levels_and_move_back_to_the_root() {
     .unwrap();
     let organ = d
         .read(
-            &rig,
+            &mut rig,
             &Pointing::default(),
             json!({"kind":"strip","track":"Organ"}),
         )
@@ -437,6 +439,8 @@ fn run_every_example_twice_and_restore_the_song() {
     let _input = rig.use_offline_input(4);
     let mut actions = all().iter().collect::<Vec<_>>();
     actions.sort_by_key(|action| action.name == "set_parameter");
+    // It needs another person, see somebody_elses.rs.
+    actions.retain(|action| action.name != "take_over");
     for action in actions {
         // The live parameter belongs to a running instance. Keep its later state
         // save out of the history of the following examples.
@@ -458,6 +462,8 @@ fn run_every_example_twice_and_restore_the_song() {
         example["do"] = json!(action.name);
         let request = request(json!([example]));
         for _ in 0..2 {
+            // Numbers count anew for a connection that has read nothing.
+            d = Desk::with_shared("Band", d.shared());
             // Put a personal edit just before each request. Command-Z must
             // reach past the agent step to this unrelated group.
             let before = rig.project().clone();
@@ -522,7 +528,7 @@ fn run_every_example_twice_and_restore_the_song() {
                         .strips_in_order()
                         .into_iter()
                         .filter_map(|t| s.project().instrument(t.id))
-                        .all(|i| i.state.is_none())
+                        .all(|i| i.state == before.slot(i.id).unwrap().state)
                 });
             }
             if rig.project().group(personal).is_some() {
@@ -615,6 +621,7 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "move_effect" => ("position", json!(0)),
             "remove_effect" => ("slot", json!("s999")),
             "set_parameter" => ("value", json!(5)),
+            "take_over" => ("slots", json!(["s3"])),
             "write_automation" => ("line", json!([0, "25 dB"])),
             "delete_automation" => ("from", json!("1")),
             "thin_automation" => ("tolerance", json!(105)),
@@ -645,6 +652,7 @@ fn everyday_phrases_find_an_action_in_the_first_three() {
         ("separate instrument outputs", "add_output_bus"),
         ("side chain compressor", "set_effect"),
         ("insert an arpeggiator", "add_effect"),
+        ("take over a plug-in of somebody else", "take_over"),
         ("assign chord to a key", "set_midi_chord"),
         ("bake the arpeggio", "apply_midi_effects"),
         ("spread samples over keys", "map_zones"),
@@ -703,7 +711,7 @@ fn chord_drums_repeat_read_and_edit_by_number() {
     assert_eq!(written["done"][1]["notes"], 10);
     let read = d
         .read(
-            &rig,
+            &mut rig,
             &Pointing::default(),
             json!({"kind":"region","region":"r1"}),
         )
@@ -966,7 +974,7 @@ fn mix_and_song_round_trip_in_the_units_of_the_request() {
     ]);
     let result = perform(&mut d, &mut rig, &request(actions)).unwrap();
     let delay = &result["done"][3]["slot"];
-    let mut read = |q| d.read(&rig, &Pointing::default(), q).unwrap();
+    let mut read = |q| d.read(&mut rig, &Pointing::default(), q).unwrap();
     let strip = read(json!({"kind":"strip","track":"Keys"}));
     assert_eq!(strip["colour"], "#123456");
     assert_eq!(strip["sends"][0]["tap"], "pre_fader");
@@ -1067,7 +1075,7 @@ fn job_cancellation_and_measurement_leave_the_other_callers_answer() {
     let lufs = answer["result"]["loudness_lufs"].as_f64().unwrap();
     assert!((lufs + 20.3).abs() < 0.1, "{answer}");
     assert!(answer["result"]["peak_dbfs"].as_f64().unwrap() > -10.);
-    assert_eq!(answer["result"]["bands_dbfs"].as_array().unwrap().len(), 5);
+    assert_eq!(answer["result"]["bands_dbfs"].as_array().unwrap().len(), 6);
     assert!(rig.take_finished_job(other).unwrap().is_ok());
     let before = rig.editor().document().clone();
     job.actions
@@ -1087,12 +1095,12 @@ fn reading_installed_plugins_does_not_start_them_and_undo_is_per_agent() {
     let (mut desk, mut rig) = prepare();
     let loads = rig.plugins.loads.get();
     let list = desk
-        .read(&rig, &Pointing::default(), json!({"kind":"plugins"}))
+        .read(&mut rig, &Pointing::default(), json!({"kind":"plugins"}))
         .unwrap();
     assert_eq!(list["items"][0]["name"], "Fake Organ");
     let parameters = desk
         .read(
-            &rig,
+            &mut rig,
             &Pointing::default(),
             json!({"kind":"parameters","slot":"s3"}),
         )
@@ -1117,7 +1125,7 @@ fn reading_installed_plugins_does_not_start_them_and_undo_is_per_agent() {
     let slot = &answer["done"][0]["slot"];
     let strip = desk
         .read(
-            &rig,
+            &mut rig,
             &Pointing::default(),
             json!({"kind":"strip","track":"Bass"}),
         )
@@ -1167,7 +1175,7 @@ fn audio_settings_round_trip_and_undo_as_one() {
     let answer = perform(&mut d, &mut s, &req).unwrap();
     let details = d
         .read(
-            &s,
+            &mut s,
             &Pointing::default(),
             json!({"kind":"details","region":"r3"}),
         )
@@ -1423,7 +1431,7 @@ fn instrument_knobs_and_curves_use_their_units() {
         ]))).unwrap();
         let knobs = desk
             .read(
-                &rig,
+                &mut rig,
                 &Pointing::default(),
                 json!({"kind":"knobs","slot":"s1"}),
             )
@@ -1438,7 +1446,7 @@ fn instrument_knobs_and_curves_use_their_units() {
         assert_eq!(k["fixed"], -6.);
         let curves = desk
             .read(
-                &rig,
+                &mut rig,
                 &Pointing::default(),
                 json!({"kind":"automation","track":"Band"}),
             )
@@ -1498,7 +1506,7 @@ fn missing_audio_is_skipped_or_refused_immediately() {
     assert!(!error.is_early && error.text.contains("r1"));
     assert!(
         !desk
-            .read(&rig, &p, json!({"kind":"region","region":"r1"}))
+            .read(&mut rig, &p, json!({"kind":"region","region":"r1"}))
             .unwrap_err()
             .is_early
     );
@@ -1730,7 +1738,7 @@ fn manual_notes_survive_agent_undo_but_history_can_remove_the_region() {
     assert!(rig.history().last().unwrap().author.agent.is_none());
 }
 
-fn read(d: &mut Desk, s: &Rig, what: Value) -> Value {
+fn read(d: &mut Desk, s: &mut Rig, what: Value) -> Value {
     d.read(s, &Pointing::default(), what).unwrap()
 }
 
@@ -1779,7 +1787,11 @@ fn dense_song_fits_in_thirty_kilobytes() {
     let bytes = project.to_string().len();
     eprintln!("40 instruments, 300 regions: {bytes} bytes");
     assert!(bytes < 30000);
-    let strip = read(&mut d, &rig, json!({"kind":"strip","track":"Instrument 0"}));
+    let strip = read(
+        &mut d,
+        &mut rig,
+        json!({"kind":"strip","track":"Instrument 0"}),
+    );
     assert_eq!(strip["midi_effects"].as_array().unwrap().len(), 5);
     assert_eq!(strip["plug_ins"].as_array().unwrap().len(), 4);
 }
@@ -1815,17 +1827,17 @@ fn linked_faders_ignore_local_switch_and_selection() {
     )
     .unwrap();
     assert_eq!(result["done"][0]["moved_with"], json!(["t2"]));
-    let b = read(&mut d, &rig, json!({"kind":"strip","track":"B"}));
+    let b = read(&mut d, &mut rig, json!({"kind":"strip","track":"B"}));
     assert_eq!(b["volume_db"], -7.);
     assert_eq!(b["pan"], 100.);
     assert_eq!(b["muted"], true);
     assert_eq!(b["colour"], "#112233");
     assert_eq!(b["groups"], json!(["g1"]));
     assert_eq!(
-        read(&mut d, &rig, json!({"kind":"strip","track":"C"}))["volume_db"],
+        read(&mut d, &mut rig, json!({"kind":"strip","track":"C"}))["volume_db"],
         0.
     );
-    let g = read(&mut d, &rig, json!({"kind":"groups"}));
+    let g = read(&mut d, &mut rig, json!({"kind":"groups"}));
     assert_eq!(g["items"][0]["settings"]["pan"], true);
 }
 
@@ -1869,7 +1881,7 @@ fn all_drum_pad_names_play_the_keys_in_read_strip() {
         ])),
     )
     .unwrap();
-    let kit = read(&mut d, &rig, json!({"kind":"strip","track":"Kit"}));
+    let kit = read(&mut d, &mut rig, json!({"kind":"strip","track":"Kit"}));
     assert!(
         perform(
             &mut d,
@@ -1880,7 +1892,7 @@ fn all_drum_pad_names_play_the_keys_in_read_strip() {
         )
         .is_err()
     );
-    let part = read(&mut d, &rig, json!({"kind":"region","region":"r1"}));
+    let part = read(&mut d, &mut rig, json!({"kind":"region","region":"r1"}));
     for (i, (_, name)) in moss_session::PADS.into_iter().enumerate() {
         let name = name.to_lowercase();
         assert_eq!(part["events"][i][4], name);
@@ -1909,11 +1921,11 @@ fn sampler_file_job_belongs_to_its_agent_and_trims_in_seconds() {
     personal_undo(&mut rig, personal);
     let zones = json!({"kind":"zones","slot":"s5"});
     assert_eq!(
-        read(&mut d, &rig, zones.clone())["items"][0]["file"],
+        read(&mut d, &mut rig, zones.clone())["items"][0]["file"],
         "Clicks.wav"
     );
     let trim=perform(&mut d,&mut rig,&request(json!([{"do":"set_zone","zone":"z2","start_seconds":0.25,"end_seconds":2.5,"loop_seconds":[0.5,1.5],"crossfade_seconds":0.125,"reverse":true,"pan":-50,"cents":32}]))).unwrap();
-    let after = read(&mut d, &rig, zones.clone());
+    let after = read(&mut d, &mut rig, zones.clone());
     let z = after["items"]
         .as_array()
         .unwrap()
@@ -1936,11 +1948,14 @@ fn sampler_file_job_belongs_to_its_agent_and_trims_in_seconds() {
         )
         .is_err()
     );
-    assert_eq!(read(&mut d, &rig, zones.clone()), after);
+    assert_eq!(read(&mut d, &mut rig, zones.clone()), after);
     d.undo(&mut rig, trim["step"].as_u64().unwrap()).unwrap();
     d.undo(&mut rig, step).unwrap();
     assert_eq!(
-        read(&mut d, &rig, zones)["items"].as_array().unwrap().len(),
+        read(&mut d, &mut rig, zones)["items"]
+            .as_array()
+            .unwrap()
+            .len(),
         1
     );
 }
@@ -1958,14 +1973,14 @@ fn detector_disconnect_and_instrument_pairs_are_readable() {
         ])),
     )
     .unwrap();
-    let organ = read(&mut d, &rig, json!({"kind":"strip","track":"Organ"}));
+    let organ = read(&mut d, &mut rig, json!({"kind":"strip","track":"Organ"}));
     assert_eq!(organ["output"], "No Output");
     let pairs = &organ["output_pairs"];
     assert_eq!(pairs[2]["name"], "Close");
     assert!(pairs[2]["track"].is_string());
     let strip = json!({"kind":"strip","track":"Bass"});
     assert_eq!(
-        read(&mut d, &rig, strip.clone())["plug_ins"][0]["side_chain"],
+        read(&mut d, &mut rig, strip.clone())["plug_ins"][0]["side_chain"],
         organ["id"]
     );
     assert!(
@@ -1980,7 +1995,7 @@ fn detector_disconnect_and_instrument_pairs_are_readable() {
         .is_err()
     );
     assert_eq!(
-        read(&mut d, &rig, strip.clone())["plug_ins"][0]["side_chain"],
+        read(&mut d, &mut rig, strip.clone())["plug_ins"][0]["side_chain"],
         organ["id"]
     );
     perform(
@@ -1992,9 +2007,9 @@ fn detector_disconnect_and_instrument_pairs_are_readable() {
         ])),
     )
     .unwrap();
-    assert!(read(&mut d, &rig, strip)["plug_ins"][0]["side_chain"].is_null());
+    assert!(read(&mut d, &mut rig, strip)["plug_ins"][0]["side_chain"].is_null());
     assert!(
-        read(&mut d, &rig, json!({"kind":"strip","track":"Organ"}))["output_pairs"][2]["track"]
+        read(&mut d, &mut rig, json!({"kind":"strip","track":"Organ"}))["output_pairs"][2]["track"]
             .is_null()
     );
 }
@@ -2003,7 +2018,7 @@ fn detector_disconnect_and_instrument_pairs_are_readable() {
 fn pitch_changes_are_readable_and_become_midi_on_an_existing_track() {
     let (mut d, mut rig) = examples();
     let pitches = json!({"kind":"pitches","region":"r5"});
-    let initial = read(&mut d, &rig, pitches.clone());
+    let initial = read(&mut d, &mut rig, pitches.clone());
     assert_eq!(initial["items"].as_array().unwrap().len(), 2);
     assert!(initial["items"][0]["level_db"].is_number());
     assert!(initial["items"][0]["at"].is_string());
@@ -2013,7 +2028,7 @@ fn pitch_changes_are_readable_and_become_midi_on_an_existing_track() {
         {"do":"notes_from_audio","region":"r5","numbers":[1],"track":"Bass"},
         {"do":"set_region","regions":"r5","transpose":3,"fine_tune":12}
     ]))).unwrap();
-    let notes = read(&mut d, &rig, pitches.clone());
+    let notes = read(&mut d, &mut rig, pitches.clone());
     let n = &notes["items"][0];
     assert_eq!(n["pitch"], "D3");
     assert_eq!(n["cents"], 0);
@@ -2023,18 +2038,18 @@ fn pitch_changes_are_readable_and_become_midi_on_an_existing_track() {
     assert_eq!(n["gain_db"], -2.5);
     assert_eq!(n["formant"], 22);
     assert_ne!(n["length"], initial["items"][0]["length"]);
-    let details = read(&mut d, &rig, json!({"kind":"details","region":"r5"}));
+    let details = read(&mut d, &mut rig, json!({"kind":"details","region":"r5"}));
     assert_eq!(details["transpose"], 3);
     assert_eq!(details["fine_tune"], 12);
     let midi = read(
         &mut d,
-        &rig,
+        &mut rig,
         json!({"kind":"region","region":changes["done"][2]["region"]}),
     );
     assert_eq!(midi["events"][0][2], "D3");
     assert_eq!(midi["details"]["track"], "t1");
     d.undo(&mut rig, changes["step"].as_u64().unwrap()).unwrap();
-    assert_eq!(read(&mut d, &rig, pitches), initial);
+    assert_eq!(read(&mut d, &mut rig, pitches), initial);
 }
 
 #[test]
@@ -2166,19 +2181,19 @@ fn midi_inserts_use_the_same_names_for_curves_chords_and_notes() {
         {"do":"write_automation","target":{"slot":"arp","knob":"Length"},"from":"1","to":"2","line":["40%","75%"]}
     ]))).unwrap();
     let keys = json!({"kind":"strip","track":"Keys"});
-    let strip = read(&mut d, &rig, keys.clone());
+    let strip = read(&mut d, &mut rig, keys.clone());
     let chord = &strip["midi_effects"][0]["id"];
     let arp = &strip["midi_effects"][1]["id"];
-    let voices = read(&mut d, &rig, json!({"kind":"knobs","slot":chord}));
+    let voices = read(&mut d, &mut rig, json!({"kind":"knobs","slot":chord}));
     assert_eq!(voices["chords"]["A2"], json!(["A2", "C3", "E3"]));
-    let presets = read(&mut d, &rig, json!({"kind":"presets","slot":arp}));
+    let presets = read(&mut d, &mut rig, json!({"kind":"presets","slot":arp}));
     assert!(
         presets["items"]
             .as_array()
             .unwrap()
             .contains(&json!("Shuffle"))
     );
-    let knobs = read(&mut d, &rig, json!({"kind":"knobs","slot":arp}));
+    let knobs = read(&mut d, &mut rig, json!({"kind":"knobs","slot":arp}));
     let knob = |name: &str| {
         knobs["items"]
             .as_array()
@@ -2190,7 +2205,11 @@ fn midi_inserts_use_the_same_names_for_curves_chords_and_notes() {
     assert_eq!(knob("Swing")["fixed"], 62.);
     assert_eq!(knob("Rate")["text"], "1/16");
     assert_eq!(knob("Octaves")["fixed"], 2.);
-    let curve = read(&mut d, &rig, json!({"kind":"automation","track":"Keys"}));
+    let curve = read(
+        &mut d,
+        &mut rig,
+        json!({"kind":"automation","track":"Keys"}),
+    );
     assert_eq!(curve["items"][0]["target"]["knob"], "Length");
     assert_eq!(curve["items"][0]["value"], 40.);
     perform(
@@ -2208,7 +2227,7 @@ fn midi_inserts_use_the_same_names_for_curves_chords_and_notes() {
         .collect::<Vec<_>>();
     notes.sort_unstable();
     assert_eq!(notes, ["A2", "C3", "E3"]);
-    let strip = read(&mut d, &rig, keys);
+    let strip = read(&mut d, &mut rig, keys);
     assert!(
         strip["midi_effects"]
             .as_array()
@@ -2267,7 +2286,7 @@ fn every_builtin_instrument_and_midi_knob_is_addressable_by_its_display_name() {
         .unwrap();
         let slot = &result["done"][0]["slot"];
         let query = json!({"kind":"knobs","slot":slot});
-        let initial = read(&mut desk, &rig, query.clone());
+        let initial = read(&mut desk, &mut rig, query.clone());
         let mut values = serde_json::Map::new();
         for knob in initial["items"].as_array().unwrap() {
             let key = knob["name"].as_str().unwrap();
@@ -2289,7 +2308,7 @@ fn every_builtin_instrument_and_midi_knob_is_addressable_by_its_display_name() {
             ])),
         )
         .unwrap();
-        let updated = read(&mut desk, &rig, query);
+        let updated = read(&mut desk, &mut rig, query);
         for knob in updated["items"].as_array().unwrap() {
             assert_eq!(
                 knob["fixed"].as_f64(),
@@ -2574,6 +2593,90 @@ fn a_manual_turn_is_saved_before_the_agent_even_with_a_late_reply_or_close() {
     }
 }
 
+/// The organ has a second knob then, and one that the plug-in refuses.
+fn two_knobs(rig: &mut Rig, slot: moss_model::SlotId) {
+    let plugin = rig.plugin();
+    let first = rig.plugin_parameters(slot).unwrap()[0].clone();
+    let knob = |id, title: &str| moss_session::ParameterInfo {
+        id,
+        title: title.into(),
+        ..first.clone()
+    };
+    let list = vec![knob(7, "Cutoff"), knob(8, "Resonance"), knob(9, "Drive")];
+    plugin.catalog.replace(Some(list));
+    plugin.revision.set(plugin.revision.get() + 1);
+    rig.until("both knobs", |s| {
+        s.plugin_parameters(slot)
+            .is_some_and(|list| list.len() == 3)
+    });
+}
+
+#[test]
+fn several_parameters_are_one_request_that_is_undone_together() {
+    for slow in [false, true] {
+        let (mut desk, mut anna, mut ben, slot) = organ();
+        two_knobs(&mut anna, slot);
+        let plugin = anna.plugin();
+        plugin.slow.set(slow);
+        let state = |rig: &Rig| rig.project().slot(slot).unwrap().state;
+        anna.until("how it has started", |s| {
+            s.project().slot(slot).unwrap().state.is_some()
+        });
+        let before = state(&anna);
+        // A number is an id where no knob is called so.
+        let values = json!({"cutoff":0.8,"8":0.2});
+        let set = request(json!([{"do":"set_parameter","slot":"s1","parameters":values}]));
+        let step = perform(&mut desk, &mut anna, &set).unwrap()["pending_step"]
+            .as_u64()
+            .unwrap();
+        let says = |desk: &mut Desk, rig: &mut Rig| {
+            read(desk, rig, json!({"kind":"history"}))["parameter_steps"][0]["finished"].clone()
+        };
+        assert_eq!(says(&mut desk, &mut anna), false);
+        assert!(desk.undo(&mut anna, step).is_err(), "it is not done yet");
+        anna.until("both are in the project", |s| {
+            !s.parameter_edit_pending(slot, step)
+        });
+        assert_eq!(says(&mut desk, &mut anna), true);
+        assert_eq!((plugin.knob(), plugin.other()), (204, 51));
+        assert!(steps(&anna).iter().all(|it| *it == step));
+        agree(&mut anna, &mut ben);
+        assert_eq!(state(&ben), state(&anna));
+        desk.undo(&mut anna, step).unwrap();
+        assert_eq!(state(&anna), before);
+        anna.until("the knobs are back", |_| {
+            (plugin.knob(), plugin.other()) == (0, 0)
+        });
+    }
+}
+
+#[test]
+fn a_parameter_that_does_not_exist_is_answered_with_the_nearest_names() {
+    let (mut desk, mut anna, _ben, slot) = organ();
+    two_knobs(&mut anna, slot);
+    let before = anna.editor().document().clone();
+    let mut refused = |action: Value| {
+        let why = perform(&mut desk, &mut anna, &request(json!([action]))).unwrap_err();
+        why.text
+    };
+    let set = |values: Value| json!({"do":"set_parameter","slot":"s1","parameters":values});
+    let why = refused(set(json!({"Cutof":0.5})));
+    assert!(why.contains("Try “Cutoff”"), "{why}");
+    assert!(
+        why.contains("“Resonance”") && why.contains("“Drive”"),
+        "{why}"
+    );
+    let single = json!({"do":"set_parameter","slot":"s1","parameter":"Resonanse","value":0.5});
+    assert!(refused(single).contains("Try “Resonance”"));
+    // Nothing is turned if one of them is wrong.
+    refused(set(json!({"Cutoff":0.5,"Resonance":1.5})));
+    refused(set(json!({"Cutoff":0.5,"7":0.6})));
+    refused(set(json!({})));
+    refused(json!({"do":"set_parameter","slot":"s1","parameter":7}));
+    assert!(*anna.editor().document() == before);
+    assert!(anna.plugin().sets.borrow().is_empty());
+}
+
 #[test]
 fn each_pending_step_appears_and_undo_restores_exactly_one_value() {
     let (mut desk, mut anna, mut ben, _) = organ();
@@ -2588,7 +2691,7 @@ fn each_pending_step_appears_and_undo_restores_exactly_one_value() {
     anna.until("three confirmations", |s| steps(s).len() >= 3);
     agree(&mut anna, &mut ben);
     assert_eq!(steps(&ben), pending);
-    let history = read(&mut desk, &anna, json!({"kind":"history"}));
+    let history = read(&mut desk, &mut anna, json!({"kind":"history"}));
     for (i, step) in pending.iter().rev().enumerate() {
         assert_eq!(
             history["parameter_steps"][i],
@@ -2608,17 +2711,17 @@ fn a_late_refusal_answers_the_pending_step() {
     let plugin = anna.plugin();
     plugin.delay_set.set(true);
     let step = set_knob(&mut desk, &mut anna, 0.8);
-    let status = |desk: &mut Desk, rig: &Rig| {
+    let status = |desk: &mut Desk, rig: &mut Rig| {
         read(desk, rig, json!({"kind":"history"}))["parameter_steps"][0].clone()
     };
     assert_eq!(
-        status(&mut desk, &anna),
+        status(&mut desk, &mut anna),
         json!({"pending_step":step,"finished":false})
     );
     plugin.refuse.set(true);
     plugin.delay_set.set(false);
     anna.tick();
-    let answer = status(&mut desk, &anna);
+    let answer = status(&mut desk, &mut anna);
     assert_eq!(answer["pending_step"], step);
     assert_eq!(answer["finished"], true);
     assert!(answer["step"].is_null() && answer["reason"].is_string());
@@ -2637,7 +2740,7 @@ fn an_inseparable_snapshot_never_gives_the_agent_undo_of_a_manual_turn() {
     plugin.turn_other(100);
     anna.until("the combined state is safe", |s| s.history().len() > before);
     agree(&mut anna, &mut ben);
-    let answer = read(&mut desk, &anna, json!({"kind":"history"}));
+    let answer = read(&mut desk, &mut anna, json!({"kind":"history"}));
     let status = &answer["parameter_steps"][0];
     assert_eq!(status["pending_step"], step);
     assert_eq!(status["finished"], true);
@@ -3154,8 +3257,8 @@ fn read_counts_only_visible_notes() {
 #[test]
 fn plugins_list_built_ins_separately() {
     let mut d = Desk::new("Arranger");
-    let rig = Rig::new("Anna");
-    let list = read(&mut d, &rig, json!({"kind":"plugins"}));
+    let mut rig = Rig::new("Anna");
+    let list = read(&mut d, &mut rig, json!({"kind":"plugins"}));
     for (kind, name) in [
         ("instruments", "Synth"),
         ("effects", "Reverb"),
@@ -3351,6 +3454,12 @@ fn an_overhang_cannot_silently_round_up_a_fraction_of_a_tick() {
     assert_eq!(rig.project().clips().len(), 0);
 }
 
+/// What an agent hears about its own steps with the next answer.
+fn yours(desk: &mut Desk, session: &mut moss_session::Session) -> Vec<Value> {
+    let others = desk.others(session).unwrap_or_default();
+    others["yours"].as_array().cloned().unwrap_or_default()
+}
+
 /// Anna and an agent rearrange the same song at the same moment, and the server gets
 /// Anna's first.
 #[test]
@@ -3369,15 +3478,12 @@ fn an_agent_hears_once_that_its_step_was_taken_back() {
     a.until("the server has Anna's", |a| a.sharing().unsent == 0);
     let remove = request(json!([{"do": "remove_sections", "sections": ["Verse"]}]));
     let step = perform(&mut desk, &mut b, &remove).unwrap()["step"].clone();
-    assert!(desk.take_crossings(&mut b).is_empty());
+    assert!(yours(&mut desk, &mut b).is_empty());
     agree(&mut a, &mut b);
 
     assert_eq!(b.project().song_sections().len(), 3);
-    assert!(
-        other.take_crossings(&mut b).is_empty(),
-        "it was not its step"
-    );
-    let told = desk.take_crossings(&mut b);
+    assert!(yours(&mut other, &mut b).is_empty(), "it was not its step");
+    let told = yours(&mut desk, &mut b);
     assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(
         (&told[0]["step"], &told[0]["outcome"]),
@@ -3388,11 +3494,68 @@ fn an_agent_hears_once_that_its_step_was_taken_back() {
         text.starts_with("Anna did “Move Section” at the same moment"),
         "{text}"
     );
-    assert!(desk.take_crossings(&mut b).is_empty());
+    assert!(yours(&mut desk, &mut b).is_empty());
 
     // It can be done again, now that the agent knows where the sections are.
     perform(&mut desk, &mut b, &remove).unwrap();
     agree(&mut a, &mut b);
     assert_eq!(a.project().song_sections().len(), 2);
-    assert!(desk.take_crossings(&mut b).is_empty());
+    assert!(yours(&mut desk, &mut b).is_empty());
+}
+
+/// Anna's agent joins the regions of a track, and Ben's puts a note into one of them, with
+/// all the time that the sea between them takes.
+#[test]
+fn a_note_is_in_the_region_that_somebody_else_has_joined_meanwhile() {
+    for anna_is_first in [true, false] {
+        let (mut a, mut b) = together();
+        let [mut of_anna, mut of_ben] = [(); 2].map(|()| Desk::new("Band"));
+        let song = request(json!([
+            {"do":"add_track","kind":"instrument","name":"J"},
+            {"do":"add_region","track":"J","at":"1","length":"2 bars","notes":[["1","1 beat","C3",80]]},
+            {"do":"add_region","track":"J","at":"3","length":"2 bars","notes":[["3","1 beat","D3",80]]},
+        ]));
+        let made = perform(&mut of_anna, &mut a, &song).unwrap();
+        assert!(made["step"].is_u64());
+        agree(&mut a, &mut b);
+        of_ben.others(&mut b);
+
+        let region = of_ben.look(&b, &Pointing::default())["tracks"][0]["regions"][1]["id"].clone();
+        let join = request(json!([{"do":"join_regions","regions":{"track":"J"}}]));
+        let add = request(json!([
+            {"do":"add_notes","region":region,"notes":[["4.3","1 beat","G3",70]]}
+        ]));
+        let mut step = json!(null);
+        for anna_is_next in [anna_is_first, !anna_is_first] {
+            if anna_is_next {
+                perform(&mut of_anna, &mut a, &join).unwrap();
+                a.until("the server has Anna's", |a| a.sharing().unsent == 0);
+            } else {
+                step = perform(&mut of_ben, &mut b, &add).unwrap()["step"].clone();
+                b.until("the server has Ben's", |b| b.sharing().unsent == 0);
+            }
+        }
+        agree(&mut a, &mut b);
+        let notes = |rig: &Rig| -> Vec<_> {
+            let clips: Vec<_> = rig.project().clips().collect();
+            assert_eq!(clips.len(), 1);
+            let notes = rig.project().notes(clips[0].source);
+            notes
+                .iter()
+                .map(|note| (note.start / BEAT, note.key))
+                .collect()
+        };
+        assert_eq!(notes(&a), [(0, 60), (8, 62), (14, 67)]);
+
+        assert!(yours(&mut of_anna, &mut a).is_empty());
+        let told = yours(&mut of_ben, &mut b);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0]["step"], step);
+        assert_eq!(told[0]["outcome"], "made_again");
+
+        // The step is still one, also for its undo.
+        of_ben.undo(&mut b, step.as_u64().unwrap()).unwrap();
+        agree(&mut a, &mut b);
+        assert_eq!(notes(&a), [(0, 60), (8, 62)]);
+    }
 }

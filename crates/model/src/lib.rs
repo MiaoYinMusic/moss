@@ -57,15 +57,15 @@ pub use change::{Agent, Author, Change, ChangeError, ChangeKind};
 pub use crossing::{Crossing, Outcome};
 pub use curve::{Curve, Motion, fader_decibels, fader_position, gain_of, thinned};
 pub use edit::{
-    AutomationPass, ClipTarget, MAX_SENDS, Moves, NewControl, NewNote, NewRecording, NewTake,
-    NewTakes, NewVersion, PITCH_VERSION, PitchEdit, PitchNote, PitchScale, QuantizeOptions,
-    Retimed, Retiming, Stroke, passed_controls,
+    Apart, AutomationPass, ClipTarget, MAX_SENDS, Moves, NO_CUT, NewControl, NewNote, NewRecording,
+    NewTake, NewTakes, NewVersion, OutOfStep, PITCH_VERSION, PitchEdit, PitchNote, PitchScale,
+    QuantizeOptions, Retimed, Retiming, Step, Stroke, passed_controls,
 };
 pub use editor::{Clock, EditError, Editor};
 pub use feel::{Anchors, Groove, GrooveStep, Onset, SwingGrid};
-pub use flex::{FlexMap, FlexMode, FlexPoint, RegionPitch, flex_room};
+pub use flex::{FlexMap, FlexMode, FlexPoint, RegionPitch, SAME_HIT, flex_room};
 pub use folder::{FolderError, InputChannels, Local, ProjectFolder};
-pub use history::{HistoryEntry, HistoryObject, HistoryWrites, UndoScope};
+pub use history::{HistoryEntry, HistoryObject, HistoryWrites, LeftOut, UndoScope};
 pub use id::{
     ChangeId, ClipId, CompId, ControlId, FileHash, FlexId, MarkerId, NoteId, ObjectId,
     ParseHashError, PersonId, PointId, PrintId, SendId, SlotId, SongSectionId, SourceId,

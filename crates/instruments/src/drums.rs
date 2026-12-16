@@ -1,17 +1,20 @@
 use super::{Frame, PADS, Voice, balance, db, octaves, sine};
 
-pub(super) fn pad(key: u8) -> Option<usize> {
-    let key = match key {
-        35 => 36,
-        43 => 41,
-        47 => 45,
-        48 => 50,
-        57 => 49,
-        53 | 59 => 51,
-        70 => 82,
-        _ => key,
-    };
-    PADS.iter().position(|p| p.0 == key)
+impl super::Instrument {
+    /// Index in PADS, including the alternate MIDI keys accepted by Drums.
+    pub fn drum_pad(key: u8) -> Option<usize> {
+        let key = match key {
+            35 => 36,
+            43 => 41,
+            47 => 45,
+            48 => 50,
+            57 => 49,
+            53 | 59 => 51,
+            70 => 82,
+            _ => key,
+        };
+        PADS.iter().position(|p| p.0 == key)
+    }
 }
 
 // Fundamental, seconds to -60 dB, body, noise, stick.

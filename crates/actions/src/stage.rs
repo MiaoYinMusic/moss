@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use crate::Problem;
 use crate::names::{Names, Thing};
+use crate::numbers::{Numbering, Numbers};
 use crate::words::Position;
 
 /// What the person points at in the window, so that they can say “this”.
@@ -31,6 +32,8 @@ pub(crate) struct Stage<'a> {
     pub work: &'a mut Option<crate::jobs::Work>,
     pub editor: &'a mut Editor,
     pub names: &'a mut Names,
+    pub known: &'a Numbers,
+    pub numbers: &'a mut Numbering,
     pub pointing: &'a Pointing,
     pub pitches: &'a dyn Fn(&Project, moss_model::SourceId) -> Option<moss_session::Pitches>,
     pub request_pitch: &'a mut Option<FileHash>,
@@ -213,13 +216,19 @@ impl Stage<'_> {
     /// The regions that get the same markers as this recording, or which two of its pass
     /// cannot.
     pub fn partners(&mut self, id: ClipId) -> Result<Vec<ClipId>, Problem> {
-        Ok(match self.editor.quantize_partners(id) {
-            Err(moss_model::EditError::NotTogether { clips, why, .. }) => {
+        let partners = self.editor.quantize_partners(id);
+        partners.map_err(|e| self.name_regions(e).into())
+    }
+
+    /// The window says the names of tracks, but agents need the regions.
+    pub fn name_regions(&mut self, error: moss_model::EditError) -> moss_model::EditError {
+        match error {
+            moss_model::EditError::NotTogether { clips, why, .. } => {
                 let names = clips.map(|id| self.name_of(Thing::Region(id)));
-                Err(moss_model::EditError::NotTogether { clips, names, why })
+                moss_model::EditError::NotTogether { clips, names, why }
             }
-            others => others,
-        }?)
+            other => other,
+        }
     }
 
     /// A region is left out of many for this reason, or the request fails.
@@ -237,7 +246,9 @@ impl Stage<'_> {
         self.omit(
             chosen,
             clip,
-            "Ask the owner to edit these notes.",
+            "An instrument of owner plays these notes. Ask owner, or copy the region to an \
+             instrument track of your own with copy_regions and edit the copy. If this Mac has \
+             the instrument, use take_over first.",
             Some(who),
         )
     }
@@ -385,7 +396,11 @@ fn analysis(hits: &Hits, file: FileHash) -> Result<Arc<Analysis>, Problem> {
     })
 }
 
-fn transients(project: &Project, hits: &Hits, clip: &Clip) -> Result<Vec<(i64, f64)>, Problem> {
+pub(crate) fn transients(
+    project: &Project,
+    hits: &Hits,
+    clip: &Clip,
+) -> Result<Vec<(i64, f64)>, Problem> {
     let recording = project
         .recording(clip.source)
         .ok_or_else(|| Problem::new("Choose a recording."))?;

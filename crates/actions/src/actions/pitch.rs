@@ -3,6 +3,7 @@ use super::{Act, Action, action};
 use crate::{
     Problem,
     names::Thing,
+    numbers::List,
     stage::Stage,
     words::{Length, Pitch, Position, check, length, pitch, position},
 };
@@ -118,6 +119,8 @@ struct Selection {
     clip: Clip,
     all: Vec<PitchNote>,
     notes: Vec<PitchNote>,
+    /// In `all`.
+    places: Vec<usize>,
 }
 fn choose(s: &mut Stage, region: &str, numbers: Option<&[usize]>) -> Result<Selection, Problem> {
     let clip = s.region(region)?;
@@ -137,17 +140,15 @@ fn choose(s: &mut Stage, region: &str, numbers: Option<&[usize]>) -> Result<Sele
         ));
     }
     let mut notes = vec![];
+    let mut places: Vec<_> = (0..all.len()).collect();
     if let Some(numbers) = numbers {
-        let mut last = 0;
-        for &i in numbers {
-            if i <= last || i > all.len() {
-                return Err(Problem::new(
-                    "Read pitches again and give increasing note numbers starting at 1.",
-                ));
-            }
-            last = i;
-            notes.push(all[i - 1]);
+        if numbers.first() == Some(&0) || !numbers.is_sorted_by(|a, b| a < b) {
+            return Err(Problem::new(
+                "Read pitches again and give increasing note numbers starting at 1.",
+            ));
         }
+        places = s.numbered(&clip, List::Pitch, numbers.iter().copied())?;
+        notes.extend(places.iter().map(|&i| all[i]));
         if notes.is_empty() {
             return Err(Problem::new(
                 "Choose at least one number from read pitches.",
@@ -156,7 +157,12 @@ fn choose(s: &mut Stage, region: &str, numbers: Option<&[usize]>) -> Result<Sele
     } else {
         notes.clone_from(&all);
     }
-    Ok(Selection { clip, all, notes })
+    Ok(Selection {
+        clip,
+        all,
+        notes,
+        places,
+    })
 }
 
 fn scale(name: &str) -> Result<PitchScale, Problem> {
@@ -364,7 +370,8 @@ impl Act for Split {
         let heard = c.frame_of_tick(recording(s.project(), c, &self.region)?, at as f64);
         let frame = s.project().flex(c.source).frame_at(heard).round() as u64;
         s.editor.split_pitch_note(c.id, q.notes[0], frame)?;
-        Ok(json!({"notes":[self.number,self.number+1]}))
+        let halves = s.tell(c.id, List::Pitch, &[q.places[0], q.places[0] + 1])?;
+        Ok(json!({"notes":halves}))
     }
 }
 
@@ -380,13 +387,14 @@ struct Join {
 impl Act for Join {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let q = choose(s, &self.region, Some(&self.numbers))?;
-        if self.numbers.windows(2).any(|w| w[1] != w[0] + 1) {
+        if q.places.windows(2).any(|w| w[1] != w[0] + 1) {
             return Err(Problem::new(
                 "Choose consecutive numbers from read pitches.",
             ));
         }
         s.editor.join_pitch_notes(q.clip.id, &q.notes)?;
-        Ok(json!({"number":self.numbers[0]}))
+        let joined = s.tell(q.clip.id, List::Pitch, &q.places[..1])?;
+        Ok(json!({"number":joined.first()}))
     }
 }
 

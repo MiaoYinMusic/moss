@@ -13,7 +13,7 @@ pub(crate) const CLOSEST: i64 = SAMPLE_RATE as i64 / 1000;
 
 /// A hit this close to a marker is the one that the marker holds. In another
 /// microphone it is a little earlier or later. Slicing keeps that distance.
-const SAME_HIT: i64 = 20 * CLOSEST;
+pub const SAME_HIT: i64 = 20 * CLOSEST;
 
 /// How the sound between the markers is made to fit. A setting of the track.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -115,6 +115,14 @@ impl FlexPoint {
     pub(crate) fn follows(&self, before: &Self) -> bool {
         self.frame > before.frame && self.heard_at.saturating_sub(before.heard_at) >= CLOSEST
     }
+
+    /// A marker that only keeps a hit where it was recorded does not stand in the way of
+    /// one that moves the same hit, as another microphone has heard it.
+    pub(crate) fn gives_way_to(&self, frame: i64) -> bool {
+        self.frame == self.heard_at
+            && self.frame != frame
+            && self.frame.abs_diff(frame) <= SAME_HIT as u64
+    }
 }
 
 impl FlexMap {
@@ -146,6 +154,8 @@ impl FlexMap {
         let moves =
             |point: &&FlexPoint| self.heard_at(point.frame as f64).round() as i64 != point.heard_at;
         let moved: Vec<_> = points.iter().filter(moves).map(|p| p.frame).collect();
+        let is_inside = |p: &FlexPoint| first.frame < p.frame && p.frame < last.frame;
+        all.retain(|p| !is_inside(p) || !moved.iter().any(|&frame| p.gives_way_to(frame)));
         for point in points {
             match all.binary_search_by_key(&point.frame, |p| p.frame) {
                 Ok(index) => all[index] = *point,

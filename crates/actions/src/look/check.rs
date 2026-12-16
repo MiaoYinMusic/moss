@@ -10,22 +10,28 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use moss_model::{
-    Automated, Clip, ClipId, MIN_VOLUME_DB, Note, Project, SourceId, TICKS_PER_QUARTER,
-    TICKS_PER_SHOWN_TICK, Tap, Ticks, TrackId, TrackKind,
+    Automated, Clip, ClipId, MIN_VOLUME_DB, Note, Project, SAMPLE_RATE, SourceId, Step,
+    TICKS_PER_QUARTER, Tap, Ticks, TrackId, TrackKind,
 };
 use moss_session::{FileState, Instrument, RegionSound, Session, SlotStatus};
 use serde_json::{Value, json};
 
 use crate::Problem;
 use crate::names::{Names, Thing};
+use crate::numbers::{List, Row, Told};
 use crate::words::{Position, length, pitch, position};
 
 /// Entries of one list.
 const SHOWN: usize = 50;
-/// Two notes a semitone apart are noticed as a clash from here on.
-const EIGHTH: Ticks = TICKS_PER_QUARTER / 2;
+/// Leave room for small timing differences at a cut or repeated key.
+const SIXTY_FOURTH: Ticks = TICKS_PER_QUARTER / 16;
 
-pub(super) fn read(s: &Session, names: &mut Names, q: &super::Query) -> Result<Value, Problem> {
+pub(super) fn read(
+    s: &Session,
+    names: &mut Names,
+    q: &super::Query,
+    told: &mut Told,
+) -> Result<Value, Problem> {
     let p = s.project();
     let tick = |at: &Option<Position>, other| at.as_ref().map_or(Ok(other), |at| at.read(p.bars()));
     let from = tick(&q.from, 0)?;
@@ -37,6 +43,7 @@ pub(super) fn read(s: &Session, names: &mut Names, q: &super::Query) -> Result<V
         s,
         p,
         names,
+        told,
         range: from..to,
         answer: json!({}),
         remarks: Vec::new(),
@@ -44,7 +51,9 @@ pub(super) fn read(s: &Session, names: &mut Names, q: &super::Query) -> Result<V
     report.empty_regions();
     report.overlaps();
     report.cut_by_sections();
+    report.out_of_step();
     let silent = report.not_heard();
+    report.unheard_effects();
     report.notes(&silent);
     Ok(report.finish())
 }
@@ -54,6 +63,7 @@ struct Report<'a> {
     s: &'a Session,
     p: &'a Project,
     names: &'a mut Names,
+    told: &'a mut Told,
     range: Range<Ticks>,
     answer: Value,
     remarks: Vec<String>,
@@ -74,6 +84,17 @@ impl<'a> Report<'a> {
 
     fn region(&mut self, id: ClipId) -> String {
         self.names.of(Thing::Region(id))
+    }
+
+    /// The number of a note in `read region`. A note that begins in front of its region
+    /// has none.
+    fn number(&mut self, v: &Voice) -> Option<usize> {
+        let shown = v.clip.source_start..v.clip.source_end;
+        let first = (self.p.notes(v.clip.source)).partition_point(|n| n.start < shown.start);
+        let number = (shown.contains(&v.note.start)).then(|| v.index - first + 1)?;
+        let row = Row::Id(v.note.id.into());
+        self.told.some(v.clip.id, List::Note, [(number, row)]);
+        Some(number)
     }
 
     fn touches(&self, c: &Clip) -> bool {
@@ -104,12 +125,19 @@ impl<'a> Report<'a> {
     }
 
     fn finish(mut self) -> Value {
-        let is_empty = self
+        let rows: usize = self
             .answer
             .as_object()
-            .is_some_and(|lists| lists.is_empty());
-        if is_empty && self.remarks.is_empty() {
-            self.remarks.push("Nothing found.".into());
+            .into_iter()
+            .flat_map(|o| o.values())
+            .filter_map(|list| list["rows"].as_array())
+            .map(Vec::len)
+            .sum();
+        if rows <= 5 {
+            let nothing = if rows == 0 { "Nothing found. " } else { "" };
+            self.remarks.push(format!(
+                "{nothing}Clashes under 1/3 beat or 200 ms are omitted."
+            ));
         }
         self.answer["range"] = json!([self.at(self.range.start), self.at(self.range.end)]);
         if !self.remarks.is_empty() {
@@ -137,7 +165,8 @@ impl<'a> Report<'a> {
         }
     }
 
-    /// Regions that lie over each other on a track. A muted one disturbs nobody.
+    /// Regions that lie over each other on a track. Of recordings the upper one is
+    /// heard. A muted one disturbs nobody.
     fn overlaps(&mut self) {
         let mut clips: Vec<_> = self.p.clips().filter(|c| !c.muted).collect();
         clips.sort_by_key(|c| (c.track, c.start, c.id));
@@ -148,7 +177,11 @@ impl<'a> Report<'a> {
             for o in &open {
                 let end = o.repeats_until.min(c.repeats_until);
                 if c.start < self.range.end && end > self.range.start {
-                    found.push((c.start, (c.id, o.id, end)));
+                    let pair = match c.height() > o.height() {
+                        true => (c.id, o.id, end),
+                        false => (o.id, c.id, end),
+                    };
+                    found.push((c.start, pair));
                 }
             }
             open.push(c);
@@ -173,10 +206,11 @@ impl<'a> Report<'a> {
                 }
                 // A loop may begin again there.
                 let cut = self.p.clips().filter(|c| {
+                    let offset = (edge - c.start).rem_euclid(c.length.max(1));
                     !c.muted
                         && c.start < edge
-                        && c.repeats_until > edge
-                        && (edge - c.start) % c.length.max(1) != 0
+                        && c.repeats_until - edge >= SIXTY_FOURTH
+                        && offset.min(c.length - offset) >= SIXTY_FOURTH
                 });
                 found.extend(cut.map(|c| (edge, (section.id, c.id))));
             }
@@ -184,6 +218,25 @@ impl<'a> Report<'a> {
         let columns = ["at", "section", "region"];
         self.list("cut_by_sections", &columns, found, |r, edge, (a, c)| {
             json!([r.at(edge), r.names.of(Thing::Section(a)), r.region(c)])
+        });
+    }
+
+    /// Microphones of one performance that Quantize Locked should keep together, but
+    /// that were edited without it.
+    fn out_of_step(&mut self) {
+        let found = self.s.editor().out_of_step();
+        let found = found.into_iter().filter(|o| self.range.contains(&o.at));
+        let found = found.map(|o| (o.at, o)).collect();
+        let columns = ["region", "other", "what", "at", "apart_ms"];
+        self.list("out_of_step", &columns, found, |r, at, o| {
+            let what = match o.what {
+                Step::Take => "take",
+                Step::Markers => "markers",
+                Step::FlexMode => "flex",
+            };
+            let [a, b] = o.clips.map(|id| r.region(id));
+            let ms = o.ms.map(|ms| (ms * 10.).round() / 10.);
+            json!([a, b, what, r.at(at), ms])
         });
     }
 
@@ -207,10 +260,13 @@ impl<'a> Report<'a> {
             }
             let mut reasons = BTreeMap::<String, Vec<&Clip>>::new();
             for c in &clips {
-                let path = silent_path(self.p, c).map(|(id, why)| match id == track.id {
-                    true => why.to_owned(),
-                    false => format!("{}: {why}", self.track(id)),
-                });
+                let path =
+                    silent_path(self.p, c.track, (c.start, c.repeats_until)).map(|(id, why)| {
+                        match id == track.id {
+                            true => why.to_owned(),
+                            false => format!("{}: {why}", self.track(id)),
+                        }
+                    });
                 for why in path.into_iter().chain(no_sound(self.s, c)) {
                     silent.insert(c.id);
                     reasons.entry(why).or_default().push(c);
@@ -240,6 +296,26 @@ impl<'a> Report<'a> {
         silent
     }
 
+    /// What plays without some of its effects.
+    fn unheard_effects(&mut self) {
+        let mut found = Vec::new();
+        for (i, track) in self.p.strips_in_order().into_iter().enumerate() {
+            let mut clips = self.p.clips_on(track.id);
+            if track.kind.has_clips() && !clips.any(|c| !c.muted && self.touches(c)) {
+                continue;
+            }
+            let effects = self.s.unheard_effects(track.id).into_iter();
+            found.extend(effects.map(|(slot, why)| (i as Ticks, (track.id, slot, why))));
+        }
+        let columns = ["track", "effect", "why"];
+        self.list(
+            "effects_not_heard",
+            &columns,
+            found,
+            |r, _, (track, slot, why)| json!([r.track(track), r.names.of(Thing::Slot(slot)), why]),
+        );
+    }
+
     /// One remark, because a solo silences nearly every track.
     fn solo(&mut self) {
         let state = |id| self.s.track_state(id);
@@ -264,12 +340,30 @@ impl<'a> Report<'a> {
 
     // ---- notes ----------------------------------------------------------------
 
+    /// Ask only about instruments whose key mapping is known to Moss.
+    fn mapping(&self, from: TrackId) -> Option<impl Fn(u8, u8) -> bool + '_> {
+        let id = self.p.instrument(from)?.id;
+        let instrument = self.s.instrument(id)?;
+        if instrument == Instrument::Synth {
+            return None;
+        }
+        Some(move |key, velocity| match instrument {
+            Instrument::Drums => Instrument::drum_pad(key).is_some(),
+            Instrument::Sampler => self.p.zones(id).any(|(_, z)| {
+                (z.keys.0..=z.keys.1).contains(&key)
+                    && (z.velocities.0..=z.velocities.1).contains(&velocity)
+            }),
+            Instrument::Synth => true,
+        })
+    }
+
     fn notes(&mut self, silent: &BTreeSet<ClipId>) {
         let mut cut = Vec::new();
         let mut struck = Vec::new();
         let mut tones = Vec::new();
         let mut drums = Vec::new();
         let mut effects = Vec::new();
+        let mut missing = Vec::new();
         for track in self.p.strips_in_order() {
             let mut parts = BTreeMap::<_, Vec<&Clip>>::new();
             for c in self.p.clips_on(track.id) {
@@ -283,22 +377,45 @@ impl<'a> Report<'a> {
                     let key = (a.source(), a.index, b.source(), b.index);
                     struck.push((when, key, (a, b, overlap)));
                 });
-                let lost = part.voices.iter().filter(|v| v.cut >= TICKS_PER_SHOWN_TICK);
+                let lost = part.voices.iter().filter(|v| v.cut >= SIXTY_FOURTH);
                 cut.extend(lost.map(|v| (v.from, (v.source(), v.index, v.cut), *v)));
                 let has_effects = self.p.has_midi_fx(from);
                 if has_effects {
                     effects.push(self.track(track.id));
                 }
-                if is_drums(self.s, from) {
+                let percussion = is_drums(self.s, from);
+                if percussion {
                     drums.push(self.track(track.id));
-                } else if has_effects {
-                    let played = self.p.performance_from(track.id, from).notes;
-                    tones.extend(played.iter().filter_map(|n| {
-                        let (c, offset) = part.place(n.start)?;
-                        let origin = (c, offset, n.key);
-                        Some(Tone::new(track.id, n.start..n.end, origin))
-                    }));
-                } else {
+                }
+                let mapped = self.mapping(from);
+                if has_effects || mapped.is_some() {
+                    let mut keys = BTreeSet::new();
+                    let mut first = None;
+                    let mut count = 0;
+                    for n in self.p.performance_from(track.id, from).notes {
+                        let Some((c, offset)) = part.place(n.start) else {
+                            continue;
+                        };
+                        if c.pinned.is_none()
+                            && mapped
+                                .as_ref()
+                                .is_some_and(|plays| !plays(n.key, n.velocity))
+                        {
+                            if self.range.contains(&n.start) && !silent.contains(&c.id) {
+                                first.get_or_insert(n.start);
+                                keys.insert(n.key);
+                                count += 1;
+                            }
+                            continue;
+                        }
+                        if !percussion {
+                            tones.push(Tone::new(track.id, n.start..n.end, (c, offset, n.key)));
+                        }
+                    }
+                    if let Some(at) = first {
+                        missing.push((at, (track.id, count, keys)));
+                    }
+                } else if !percussion {
                     tones.extend((part.voices.iter()).map(|v| {
                         let origin = (v.clip, v.note.start, v.note.key);
                         Tone::new(track.id, v.from..v.to, origin)
@@ -306,6 +423,19 @@ impl<'a> Report<'a> {
                 }
             }
         }
+        self.list(
+            "unmapped_notes",
+            &["first", "track", "count", "keys"],
+            missing,
+            |r, at, (track, count, keys)| {
+                json!([
+                    r.at(at),
+                    r.track(track),
+                    count,
+                    keys.into_iter().map(pitch).collect::<Vec<_>>()
+                ])
+            },
+        );
         // A track can play more than one instrument.
         effects.dedup();
         drums.dedup();
@@ -320,13 +450,13 @@ impl<'a> Report<'a> {
         self.cut_notes(once(cut));
         self.struck_again(once(struck));
         tones.retain(|t| !silent.contains(&t.clip));
-        self.semitones(clashes(tones, &self.range), &drums.join(", "));
+        self.semitones(clashes(self.p, tones, &self.range), &drums.join(", "));
     }
 
     fn cut_notes(&mut self, found: Vec<(Ticks, (Voice, usize))>) {
         let columns = ["at", "pitch", "region", "note", "lost", "times"];
         self.list("cut_notes", &columns, found, |r, from, (v, times)| {
-            let (region, note) = (r.region(v.clip.id), number(r.p, &v));
+            let (region, note) = (r.region(v.clip.id), r.number(&v));
             let lost = r.long(v.cut, v.to);
             json!([r.at(from), pitch(v.note.key), region, note, lost, times])
         });
@@ -349,9 +479,9 @@ impl<'a> Report<'a> {
                 r.at(when),
                 pitch(a.note.key),
                 r.region(a.clip.id),
-                number(r.p, &a),
+                r.number(&a),
                 r.region(b.clip.id),
-                number(r.p, &b),
+                r.number(&b),
                 r.long(overlap, when),
                 times
             ])
@@ -452,10 +582,9 @@ fn is_down(p: &Project, id: TrackId, time: (Ticks, Ticks)) -> bool {
 type Why = (TrackId, &'static str);
 
 /// Why nothing of a region reaches Stereo Out, and at which strip.
-fn silent_path(p: &Project, c: &Clip) -> Option<Why> {
+pub(crate) fn silent_path(p: &Project, track: TrackId, time: (Ticks, Ticks)) -> Option<Why> {
     let mut why = None;
-    let time = (c.start, c.repeats_until);
-    let heard = arrives(p, c.track, time, &mut BTreeSet::new(), &mut why);
+    let heard = arrives(p, track, time, &mut BTreeSet::new(), &mut why);
     (!heard).then_some(why).flatten()
 }
 
@@ -534,12 +663,9 @@ fn no_sound(s: &Session, c: &Clip) -> Option<String> {
     let has_file = || s.region_sound(c.id) != Some(RegionSound::NoSound);
     match s.slot_state(slot.id).status {
         SlotStatus::Crashed(why) => Some(format!("{name} failed. {why}")),
-        SlotStatus::NotInstalled if !has_file() => {
-            Some(format!("{name} is not installed on this Mac"))
+        SlotStatus::NotInstalled | SlotStatus::SomebodyElses(_) if !has_file() => {
+            s.why_not_heard(slot.id)
         }
-        SlotStatus::SomebodyElses(owner) if !has_file() => Some(format!(
-            "{name} runs only at {owner}, and no render has arrived"
-        )),
         _ => None,
     }
 }
@@ -566,14 +692,6 @@ impl Voice<'_> {
     fn source(&self) -> SourceId {
         self.clip.source
     }
-}
-
-/// The number of a note in `read region`. A note that begins in front of its
-/// region has none.
-fn number(p: &Project, v: &Voice) -> Option<usize> {
-    let shown = v.clip.source_start..v.clip.source_end;
-    let first = (p.notes(v.clip.source)).partition_point(|n| n.start < shown.start);
-    shown.contains(&v.note.start).then(|| v.index - first + 1)
 }
 
 /// Once through a region, and where beat zero of its source lies.
@@ -669,7 +787,7 @@ impl<'a> Part<'a> {
             {
                 let before = &mut self.voices[j];
                 let overlap = before.to.min(v.to) - v.from;
-                if overlap >= TICKS_PER_SHOWN_TICK {
+                if overlap >= SIXTY_FOURTH {
                     tell(v.from, *before, v, overlap);
                 }
                 before.to = v.from;
@@ -755,7 +873,7 @@ struct Clash {
 /// Notes that sound together a semitone apart, or that and some octaves. The sweep
 /// keeps the notes that sound by their key, so each note meets only the few that
 /// can clash with it.
-fn clashes(mut tones: Vec<Tone>, range: &Range<Ticks>) -> Vec<(Ticks, Clash)> {
+fn clashes(p: &Project, mut tones: Vec<Tone>, range: &Range<Ticks>) -> Vec<(Ticks, Clash)> {
     tones.sort_by_key(|t| (t.from, t.track, t.key));
     let mut sounding: [Vec<&Tone>; 128] = std::array::from_fn(|_| Vec::new());
     let mut found = Vec::<(Ticks, Clash)>::new();
@@ -768,7 +886,10 @@ fn clashes(mut tones: Vec<Tone>, range: &Range<Ticks>) -> Vec<(Ticks, Clash)> {
                 others.retain(|o| o.to > t.from);
                 for o in others {
                     let both = o.to.min(t.to) - t.from;
-                    if both < EIGHTH || !range.contains(&t.from) {
+                    if !range.contains(&t.from)
+                        || 3 * both < p.bars().at(t.from).signature.beat_length()
+                        || p.tempo().frames_between(t.from, t.from + both) < 0.2 * SAMPLE_RATE
+                    {
                         continue;
                     }
                     // A held note against a figure, and a figure in a loop against

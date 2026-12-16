@@ -19,13 +19,13 @@ use moss_engine::AudioProcessor;
 use moss_media::Sound;
 use moss_midi::Message;
 use moss_model::{
-    Automated, Bpm, Clip, ClipId, ClipTarget, EditError, Fit, Loop, NewNote, Plugin, SlotId,
-    SourceId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind, UndoScope,
+    Automated, Bpm, Clip, ClipId, ClipTarget, EditError, FileHash, Fit, Loop, NewNote, Plugin,
+    SlotId, SourceId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind, UndoScope,
 };
 use moss_session::{
-    AudioConfig, BounceRange, FileState, Format, JobKind, LiveEvent, LoadedPlugin, MidiEvent,
-    OfflineInput, PersonState, PluginHost, Preferences, RegionSound, Reply, SAMPLE_RATE, Session,
-    SessionError, SharingStatus, SlotStatus,
+    AudioConfig, BounceRange, FileState, Format, Instrument, JobKind, LiveEvent, LoadedPlugin,
+    MidiEvent, OfflineInput, PersonState, PluginHost, Preferences, RegionSound, Reply, SAMPLE_RATE,
+    Session, SessionError, SharingStatus, SlotStatus,
 };
 use moss_sync::Invite;
 use support::{FakePlugins, Rig, TICK, difference, effect, instrument, peak, until};
@@ -210,10 +210,16 @@ fn is_ready(session: &Session, slot: SlotId) -> bool {
     session.slot_state(slot).status == SlotStatus::Ready
 }
 
+fn state(session: &Session, slot: SlotId) -> Option<FileHash> {
+    session.project().slot(slot)?.state
+}
+
 /// An instrument track that can be played.
 fn ready_instrument(rig: &mut Rig, name: &str) -> (TrackId, SlotId) {
     let (track, slot) = rig.add_instrument(name);
-    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    rig.until("the instrument is ready", |session| {
+        is_ready(session, slot) && state(session, slot).is_some()
+    });
     (track, slot)
 }
 
@@ -439,13 +445,17 @@ fn agree(a: &mut Rig, b: &mut Rig) {
 /// what they hear.
 #[track_caller]
 fn hear_the_same(a: &mut Rig, b: &mut Rig) -> Vec<f32> {
+    // The files have 24 bits, and the gain of a track is at most 6 dB.
+    hear_nearly_the_same(a, b, 1e-5)
+}
+
+fn hear_nearly_the_same(a: &mut Rig, b: &mut Rig, tolerance: f32) -> Vec<f32> {
     until([a, b], "both hear everything", |rigs| {
         have_the_same(rigs) && rigs.iter().all(|rig| is_complete(rig))
     });
     assert_eq!(a.project(), b.project());
     let (first, second) = (bounce(a), bounce(b));
-    // The files have 24 bits, and the gain of a track is at most 6 dB.
-    assert_same_sound(&first, &second, 1e-5);
+    assert_same_sound(&first, &second, tolerance);
     assert!(peak(&first) > 0.02, "it is not silent");
     first
 }
@@ -483,12 +493,18 @@ fn one_person_makes_a_song() {
     let [first, second] = &anna.plugins.running()[..] else {
         panic!("two plugins");
     };
+    anna.until("it is known how they have started", |session| {
+        [organ, gain]
+            .iter()
+            .all(|slot| state(session, *slot).is_some())
+    });
+    let started = [organ, gain].map(|slot| state(&anna, slot));
     first.turn_knob(120);
     second.turn_knob(40);
     anna.close_plugin_window(organ);
     anna.until("the settings are saved", |session| {
-        let has_state = |slot| session.project().slot(slot).unwrap().state.is_some();
-        has_state(organ) && has_state(gain)
+        let now = [organ, gain].map(|slot| state(session, slot));
+        now.iter().zip(&started).all(|(now, old)| now != old)
     });
 
     // Two bars at the keyboard, after a bar that is counted in.
@@ -871,6 +887,164 @@ fn one_region_after_the_other_is_rendered_without_a_pause() {
     // Only the first one waits until nobody has changed anything for a second.
     assert!(pauses[4] < Duration::from_millis(500), "{pauses:?}");
     hear_the_same(&mut anna, &mut ben);
+}
+
+#[test]
+fn a_plugin_that_starts_at_random_sounds_the_same_for_both() {
+    let mut anna = Rig::new("Anna");
+    let (mut ben, _cable) = share(&mut anna);
+    anna.plugins.starts_at_random.set(true);
+    let (track, slot) = anna.add_instrument("Organ");
+    add_region(&mut anna, track, 0, BAR, "Verse", &[(0, 69), (2, 60)]);
+    let copy = anna.edit(|e| e.duplicate_track(track, |_| true)).unwrap();
+    let copied = anna.project().instrument(copy).unwrap().id;
+    let first = hear_the_same(&mut anna, &mut ben);
+    assert!(state(&ben, slot).is_some());
+    assert_eq!(state(&ben, slot), state(&ben, copied));
+    assert_eq!(
+        ben.project()
+            .versions_of(only_clip(&ben, track).source)
+            .count(),
+        1
+    );
+    assert_same_sound(&hear_the_same(&mut anna, &mut ben), &first, 1e-5);
+}
+
+/// Nobody but Anna can play it, so she has to notice, whoever has put it there.
+#[test]
+fn what_comes_from_a_built_in_instrument_to_a_plugin_is_rendered() {
+    let mut anna = Rig::new("Anna");
+    let (organ, _) = ready_instrument(&mut anna, "Organ");
+    let keys = (anna.edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))).unwrap();
+    anna.insert_instrument(keys, Instrument::Synth).unwrap();
+    let region = add_region(&mut anna, keys, 0, BAR, "Verse", &[(0, 60)]);
+    let (mut ben, _cable) = share(&mut anna);
+    let to = |clip, track, start| ClipTarget { clip, track, start };
+    let copy = ben.edit(|e| e.copy_clips(&[to(region, organ, 0)], false));
+    let copy = copy.unwrap()[0];
+    let copied = hear_the_same(&mut anna, &mut ben);
+    assert_eq!(
+        ben.project().versions_of(clip(&ben, copy).source).count(),
+        1
+    );
+    ben.edit(|e| e.delete_clips(&[copy])).unwrap();
+    ben.edit(|e| e.move_clips(&[to(region, organ, 0)])).unwrap();
+    assert_eq!(clip(&ben, region).sound_from, organ);
+    let moved = hear_the_same(&mut anna, &mut ben);
+    assert!(
+        difference(&copied, &moved) > 0.01,
+        "the synth is silent now"
+    );
+    // Also when she comes back later.
+    let late = ben.edit(|e| e.copy_clips(&[to(region, organ, 2 * BAR)], false));
+    let source = clip(&ben, late.unwrap()[0]).source;
+    let note = ben.project().notes(source)[0].id;
+    assert!(ben.edit(|e| e.move_notes(source, &[note], 0, 3)).is_err());
+    anna.open();
+    hear_the_same(&mut anna, &mut ben);
+}
+
+/// Logic plays what stands on a track with the instrument of this track.
+#[test]
+fn what_comes_to_an_instrument_of_mine_is_played_by_it() {
+    let mut anna = Rig::new("Anna");
+    let (organ, _) = ready_instrument(&mut anna, "Organ");
+    let region = add_region(&mut anna, organ, 0, BAR, "Verse", &[(0, 60)]);
+    let (mut ben, _cable) = share(&mut anna);
+    let keys = (ben.edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))).unwrap();
+    let synth = ben.insert_instrument(keys, Instrument::Synth).unwrap();
+    let to = |clip, start| ClipTarget {
+        clip,
+        track: keys,
+        start,
+    };
+    let copy = ben.edit(|e| e.copy_clips(&[to(region, BAR)], false));
+    let copy = clip(&ben, copy.unwrap()[0]);
+    ben.edit(|e| e.move_clips(&[to(region, 0)])).unwrap();
+    let before = hear_the_same(&mut anna, &mut ben);
+    // His knobs and his notes count.
+    let source = clip(&ben, region).source;
+    for source in [source, copy.source] {
+        let note = ben.project().notes(source)[0].id;
+        ben.edit(|e| e.move_notes(source, &[note], 0, 12)).unwrap();
+    }
+    let higher = hear_the_same(&mut anna, &mut ben);
+    assert!(difference(&before, &higher) > 0.01);
+    ben.edit(|e| e.bypass_slot(synth, true)).unwrap();
+    until([&mut anna, &mut ben], "both know it", |rigs| {
+        have_the_same(rigs)
+    });
+    assert_eq!(peak(&bounce(&mut ben)), 0.0);
+}
+
+/// A note that is cut has a release, for both.
+#[test]
+fn a_cut_note_dies_away_for_both() {
+    let mut anna = Rig::new("Anna");
+    let (organ, _) = ready_instrument(&mut anna, "Organ");
+    let (mut ben, cable) = share(&mut anna);
+    let held = |rig: &mut Rig, start, key| {
+        rig.edit(|editor| {
+            let clip = editor.add_midi_clip(organ, start, BAR, "Pad")?;
+            let source = editor.project().clip(clip).unwrap().source;
+            editor.add_notes(source, &[note(0, 3 * BEAT, key)])?;
+            Ok(clip)
+        })
+        .unwrap()
+    };
+    // A file ends where a release is below -90 dB.
+    let both = |anna: &mut Rig, ben: &mut Rig| hear_nearly_the_same(anna, ben, 4e-5);
+    let trimmed = held(&mut anna, 0, 60);
+    let whole = both(&mut anna, &mut ben);
+    anna.edit(|e| e.trim_right(&[(trimmed, BEAT)])).unwrap();
+    let cut = both(&mut anna, &mut ben);
+    let after = |sound: &[f32], beat: usize| {
+        let from = 2 * 24_000 * beat;
+        peak(&sound[from + 500..from + 2_000])
+    };
+    assert!(after(&cut, 1) > 0.01, "the release is there");
+    assert!(after(&cut, 1) < after(&whole, 1));
+
+    // Split and delete; a loop that ends inside a pass; the rest of a split.
+    let split = held(&mut anna, 2 * BAR, 62);
+    let right = anna
+        .edit(|e| e.split_clips(&[split], 2 * BAR + BEAT))
+        .unwrap()[0];
+    let joined = both(&mut anna, &mut ben);
+    let bar = 2 * 96_000;
+    assert_same_sound(
+        &joined[2 * bar..2 * bar + bar / 2],
+        &{
+            // Nothing is cut where the halves meet.
+            anna.undo(UndoScope::Edits).unwrap();
+            let joined = both(&mut anna, &mut ben);
+            anna.redo(UndoScope::Edits).unwrap();
+            joined[2 * bar..2 * bar + bar / 2].to_vec()
+        },
+        1e-5,
+    );
+    anna.edit(|e| e.delete_clips(&[split])).unwrap();
+    both(&mut anna, &mut ben);
+    anna.edit(|e| e.delete_clips(&[right])).unwrap();
+    let looped = held(&mut anna, 2 * BAR, 64);
+    let end = Loop::Until(3 * BAR + BEAT);
+    anna.edit(|e| e.loop_clips(&[looped], end)).unwrap();
+    both(&mut anna, &mut ben);
+
+    // Ben has the rest as well, and can drag the edge out while Anna is away.
+    let source = clip(&anna, trimmed).source;
+    anna.edit(|e| e.add_notes(source, &[note(2 * BEAT, BEAT, 72)]))
+        .unwrap();
+    until([&mut anna, &mut ben], "the rest is here", |[_, ben]| {
+        let clip = clip(ben, trimmed);
+        let whole = ben.project().whole_version(&clip, clip.start);
+        keys(ben, source).len() == 2
+            && whole.is_some_and(|(_, fit)| fit == Fit::Exact)
+            && ben.files_on_their_way() == 0
+    });
+    cable.cut();
+    ben.edit(|e| e.trim_right(&[(trimmed, BAR)])).unwrap();
+    ben.until("it is loaded", is_complete);
 }
 
 #[test]
@@ -1606,6 +1780,10 @@ struct SlowPlugins {
 }
 
 impl PluginHost for SlowPlugins {
+    fn installed(&self) -> Vec<moss_model::Device> {
+        self.fakes.installed()
+    }
+
     fn is_installed(&self, plugin: &moss_model::Device) -> bool {
         self.fakes.is_installed(plugin)
     }
