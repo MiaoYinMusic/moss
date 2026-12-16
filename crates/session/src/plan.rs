@@ -31,8 +31,9 @@ use crate::state::{Mix, key_of};
 /// What the sounds of a project are made of. [`Sounds`](crate::sounds::Sounds) has
 /// it.
 pub(crate) trait Material {
-    fn is_selection(&self) -> bool {
-        false
+    /// What the instrument of a track plays for these regions of it.
+    fn performance(&self, project: &Project, clips: &[&Clip]) -> Performance {
+        project.performance_of(clips.iter().copied())
     }
     fn includes_track(&self, _: TrackId) -> bool {
         true
@@ -497,6 +498,9 @@ impl Mix {
         }
         PlanTrack {
             key,
+            is_one_shot: project
+                .instrument(id)
+                .is_some_and(crate::effects::is_one_shot),
             side_chains,
             remotes: project
                 .remote_faders(id)
@@ -703,11 +707,7 @@ impl Planned {
             if project.has_midi_fx(track) {
                 ends = Project::midi_ends(clips.iter().copied()).into();
             }
-            if material.is_selection() {
-                project.performance_alone(&clips)
-            } else {
-                project.performance_of(clips)
-            }
+            material.performance(project, &clips)
         } else {
             Performance::default()
         };

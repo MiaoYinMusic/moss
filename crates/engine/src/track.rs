@@ -669,6 +669,7 @@ impl Track {
                 self.performance.prepare(
                     automation.track,
                     facts.controls_used,
+                    &automation.state.notes_by_key,
                     window,
                     live,
                     scratch,

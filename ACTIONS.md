@@ -163,7 +163,7 @@ struct Quantize {
 
 `set_strip` 的 `automation` 只开关点名通道条的自动化，双方共用这个设置。`name` 给多条轨道同一个名字，之后用短编号区分。`set_output` 的 `to` 和 `set_strip` 的 `output` 意思相同。推子、声像、颜色、静音和发送看第一条通道条的组。发送按位置联动，和去哪个总线无关。`add_send` 给点名的每条通道条加一个发送，额外联动的只补同一位置的下一个空槽。`set_send` 按相同的 dB 差移动电平，也能一起改总线、取样位置、旁通。`remove_send` 一起移除。默认 `take_along:true`，给 `alone:true` 或 `take_along:false` 可以忽略组。`moved_with` 列出实际跟着动的其他轨道，自动化接管的电平在 `left_out` 中说明。
 
-`set_track_inputs` 和 `arm_tracks` 分别单独发，只改这台 Mac 的设置，没有共享历史或撤销编号。两者都给 `tracks`。`set_track_inputs` 的 `first` 从 1 起，按轨道顺序连续分配，`stereo:true` 时每轨两个声道。`arm_tracks` 给 `on`，同样可以关闭联动。抢同一输入时，按给出的顺序，每个输入都优先给先点名的轨道。保存输入失败时，输入和启用状态都不变。macOS 已拒绝麦克风权限时，不能启用实机音频输入。结果和 `read strip` 可查实际录音启用状态和音频输入，`moved_with` 也说明哪条轨道被取消启用。不开始录音。
+`set_track_inputs` 和 `arm_tracks` 分别单独发，只改这台 Mac 的设置，没有共享历史或撤销编号。两者都给 `tracks`。`set_track_inputs` 的 `first` 从 1 起，按轨道顺序连续分配，`stereo:true` 时每轨两个声道。`arm_tracks` 给 `on`，同样可以关闭联动。抢同一输入时，按给出的顺序，每个输入都优先给先点名的轨道。保存输入失败时，输入和启用状态都不变。macOS 已拒绝麦克风权限时，若会启用实机音频输入，整次请求都不做。组和轨道文件夹带上的轨道也算。结果和 `read strip` 可查实际录音启用状态和音频输入，`moved_with` 也说明哪条轨道被取消启用。不开始录音。
 
 `solo_tracks` 也单独发，只改本机。给 `tracks` 和 `on`，默认跟组联动，`alone:true` 单改。只给 `on:false` 清除全部独奏。`tracks` 和 `moved_with` 分别列出点名和联动中实际改变的轨道及其 `soloed` 状态。
 
@@ -172,8 +172,8 @@ struct Quantize {
 | 乐器 | `add_track` 给 `kind:"instrument"` 和 `instrument`，已有轨道用 `add_effect`。自带乐器可选 Synth、Drums、Sampler。给 `preset` 先载入，再按 `knobs` 调整。Drums 的 `add_notes.drums` 用鼓名；读出的音符第五项也是鼓名 |
 | 轨道文件夹 | `create_track_stack` 给 `tracks`、`kind`（`folder` 或 `summing`）和可选的 `name`。`flatten_track_stack`、`convert_folder_stack` 给主轨 `track`。`move_tracks` 可给 `stack`，`null` 移到最外层。`read` 工程返回 `stack`，主轨另有 `stack_kind`、`subtracks`，受遥控的通道条有 `effective_volume_db`。复制或删除主轨包括所有子轨 |
 | 效果与路由 | `add_effect` 的 `effect` 可给厂商和格式，如 `"Acme Echo (AU)"`。同名会列出选项。`set_effect` 给 `slot` 或 `slots`。`add_effect` 和 `set_effect` 的结果 `knobs` 只列出给定的旋钮，给了 `preset` 则列出全部。按插槽编号和旋钮名给出设定值 `fixed` 和显示文字 `text`。有自动化或正在拧动时，另给实际值 `heard`。同一旋钮只写一次。移动效果器时，目标要有空位。同轨换序或移除效果器，保留的曲线跟着各自的实例。带参数曲线的插件跨轨移动时，涉及乐器轨就拒绝。`set_effect` 的 `side_chain` 给轨道或总线编号，给 `null` 断开。`set_strip` 可给 `output:"No Output"`。多输出乐器的第 1 对留在原通道，`add_output_bus`、`remove_output_bus` 选 `pair` 或 `all:true`。要删的总线有子轨时，先拆开，整次请求都不删 |
-| MIDI 效果 | 用同一组效果操作，位置从 1 单独计数。例：`{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/16","Swing":"60%"}}`。`set_midi_chord` 给 Chord 的 `slot`、输入音名 `key` 和至多六个音名 `notes`。`apply_midi_effects` 写入指定的 `regions`，并旁通该轨上的 MIDI 效果。静音和发声的片段分开处理 |
-| Sampler | `add_zone` 给 `slot`，再给 `region` 或从 `zones`、`details` 读出的 `recording`（整份源录音），或单独发带 `path` 的文件导入任务。`set_zone` 给 `zone` 和要改的字段，时间以秒计，`loop_seconds:null` 取消循环。播放头处听到的是 Slice 模式时，移动共享边缘也会裁剪相邻采样区。`map_zones` 从 `first` 起逐键排列。`slice_region` 给 `region`，按起音切片并写出对应的 MIDI 音符 |
+| MIDI 效果 | 用同一组效果操作，位置从 1 单独计数。例：`{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/16","Swing":"60%"}}`。`set_midi_chord` 给 Chord 的 `slot`、输入音名 `key` 和至多六个音名 `notes`。`apply_midi_effects` 写入指定的 `regions`，并旁通该轨上的 MIDI 效果。静音和发声的片段分开处理。重叠片段的音符各归原片段，跨拆分处的长音仍是一个音。琶音器一起处理和弦 |
+| Sampler | `add_zone` 给 `slot`，再给 `region` 或从 `zones`、`details` 读出的 `recording`（整份源录音），或单独发带 `path` 的文件导入任务。`set_zone` 给 `zone` 和要改的字段，时间以秒计，`loop_seconds:null` 取消循环。播放头处听到的是 Slice 模式时，移动共享边缘也会裁剪相邻采样区。`map_zones` 从 `first` 起逐键排列。`slice_region` 给 `region`，按起音切片并写出对应的 MIDI 音符。循环最后一遍只播一部分时，在结束处也切一刀 |
 | 混音组 | `add_group`、`set_group` 的 `tracks` 给完整成员列表，`settings` 只给要改的开关。`set_strip` 默认 `take_along:true`，`moved_with` 是一起改变的其他通道。给 `alone:true` 或 `take_along:false` 单改。窗口的选中状态和本地组总开关不影响操作 |
 | Flex Pitch | `set_strip` 给 `flex:"pitch"`。`correct_pitch` 给 `region`、`scale:"A minor"` 和百分数 `strength`。`set_pitch` 给 `numbers`，可改 `pitch` 或 `shift_cents`、`drift_in`、`drift_out`、`vibrato`、`gain_db`、`formant`。`move_pitch_notes` 给 `by` 或单音的 `at`、`length`。编号从 1 起。往前移小节与 `move_regions` 一样算。移动前先露出被裁掉的音符边缘。拆分、合并后重读序号。要撤掉拆分，`reset_pitch` 选中两半。拆分还在时返回 `split_kept:true`。`notes_from_audio` 可给已有乐器轨 `track`，省略则新建 |
 
@@ -211,9 +211,11 @@ struct Quantize {
 
 ### 后台任务
 
-`Desk::perform` 返回 `NotYet` 时，等 Session 推进后重发原请求。返回 `Done` 时，`done` 是各项结果，有实际编辑才给撤销编号 `step`。并轨、导入、采样文件导入、切片到 Sampler、归一化、导出和测量各自单独发，拿到 `job` 后，在 `Session::tick` 之后、窗口调用 `take_finished` 之前用 `Desk::job` 查询，或用 `Desk::cancel` 取消。`finished` 为真时读 `result` 或 `error`。最近 100 个完成结果可重复读取。导入、采样、归一化、就地并轨完成时才写入修改，沿用提交时的 agent 和标签。改动的编号在 `result.step`。`slice_region` 完成前若有人改过 Flex 标记、音高、模式、选用的遍或用到的效果器，转换失败，原片段继续发声，请重新转换。新 Sampler 轨用独立的通道条。效果已录进采样。原轨的音量、声像、静音、输出、发送和效果器都不复制，见 `remarks`。
+`Desk::perform` 返回 `NotYet` 时，等 Session 推进后重发原请求。返回 `Done` 时，`done` 是各项结果，有实际编辑才给撤销编号 `step`。并轨、导入、采样文件导入、切片到 Sampler、归一化、导出和测量各自单独发，拿到 `job` 后，在 `Session::tick` 之后、窗口调用 `take_finished` 之前用 `Desk::job` 查询，或用 `Desk::cancel` 取消。`finished` 为真时读 `result` 或 `error`。最近 100 个完成结果可重复读取。导入、采样、归一化、就地并轨完成时才写入修改，沿用提交时的 agent 和标签。改动的编号在 `result.step`。切片或要静音、删除原片段的就地并轨，完成前会再核对声音来源。片段、速度、用到的效果器、侧链、送入的信号或录进文件的音量、声像和自动化有变，整次不做，请重新提交。新 Sampler 轨用独立的通道条。效果已录进采样。原轨的音量、声像、静音、输出、发送和效果器都不复制，见 `remarks`。
 
-先保存工程再导入音频、测量或导出。导出写入工程内新的 `Export N` 目录。取消后若目录为空就删掉。可测混音或轨道。`Stereo Out` 就是混音，算上本机独奏。测一条轨道时忽略独奏，包含声像，不含发送返回。单测静音或断开输出的轨道时，`remarks` 会说明。测量从指定范围前至少 2 秒开始，遇到延续进来的音符就回到起音，最多回退 60 秒，最早到歌曲开头。只统计指定范围。测量 Folder 时把里面的通道条合成一个声音，算上静音和自动化。后台读临时 WAV 后删除，不显示导出通知。结果里的 `remarks` 列出缺失或过期的声音（包括音符用到但还没收到的采样）和没有运行的效果器。给出峰值、RMS 和五段频谱（分界 120、500、2000、8000 Hz），单位 dBFS，静音用 `null`。`true_peak_dbtp` 是采样点之间的真峰值，按 ITU-R BS.1770 附录 2 用四倍过采样计算，单位 dBTP，`tracks` 和 `each` 的表里没有这一列。`loudness_lufs` 是综合响度，用与片段测量相同的表。太短（不足 400 毫秒）或低于门限时是 `null`。
+先保存工程再导入音频、测量或导出。导出写入工程内新的 `Export N` 目录。取消后若目录为空就删掉。点名的轨道没有可导出的片段，或点名的片段在范围外，整次不做。成批选片段时，范围外的列在 `left_out`。就地并轨要静音或删除原片段时，总线有组外输入请改用导出。推子前有发送时，请按轨并轨，保留推子和声像。
+
+可测混音或轨道。`Stereo Out` 就是混音，算上本机独奏。测一条轨道时忽略独奏，包含声像，不含发送返回。单测静音或断开输出的轨道时，`remarks` 会说明。导出、并轨和测量轨道或混音时，先播放范围前的内容，让还没停的声音接进来。导出和并轨算上之前 30 秒的尾音，测量算 10 秒。按住或踏板延长的音从起音开始。最多回退 60 秒，截掉起音时在 `remarks` 里说明。预播不计入测量或成品。只处理拆分后的右半时，带上跨过拆分处的音，不带左半其他音的尾音。测量 Folder 时把里面的通道条合成一个声音，算上静音和自动化。后台读临时 WAV 后删除，不显示导出通知。结果里的 `remarks` 按轨道或行号合并同一条提示，说明静音、缺少乐器、缺失或过期的声音（包括音符用到但还没收到的采样）和没有运行的效果器。给出峰值、RMS 和五段频谱（分界 120、500、2000、8000 Hz），单位 dBFS，静音用 `null`。`true_peak_dbtp` 是采样点之间的真峰值，按 ITU-R BS.1770 附录 2 用四倍过采样计算，单位 dBTP，`tracks` 和 `each` 的表里没有这一列。`loudness_lufs` 是综合响度，用与片段测量相同的表。太短（不足 400 毫秒）或低于门限时是 `null`。
 
 音频片段的 `set_region` 还接受 `transpose`（−24 到 24 半音）、`fine_tune`（−100 到 100 音分）、`fade_in_curve`、`fade_out_curve`（−99 到 99）、`fade_type`（`out`、`crossfade`、`equal_power`、`s_curve`，交叉渐变写在相接的前一段上，长度用 `fade_out_ms`）、`reverse` 和 `stretch_percent`（25 到 400）。`read details` 还区分反转开关和实际播放方向 `reversed`。打开切片或复音 Flex 后，倒放的片段会正放。要倒放，移到没开 Flex 的轨道，或先用 `bounce_in_place` 并轨。
 
@@ -232,7 +234,7 @@ struct Quantize {
 | `find_actions` | 不传参数列出名称。`words` 里写操作名就返回这几个的参数和例子，一次可以写多个。写别的词返回最匹配的三个 |
 | `do` | 第 2 节的 `label`、`actions` 和可选字符串 `id`。需要等待分析时自动重试，客户端给了 `_meta.progressToken` 就报告进度 |
 | `undo` | `{"step":2}` 撤销同一人、同名 agent 做的这一步。重连或重启后也可以，包括插件参数。若原连接还开着，要在原连接撤销，或先关掉它。后来有人在这一步上做了修改，要先撤销后面的步骤。同一条自动化曲线上的范围重叠时也一样。撤销也记在 agent 名下，不动本人的重做列表。本人在历史窗口里的撤销权限不变 |
-| `measure` | 可选 `track` 或 `tracks`、`from`、`to`、`each`，默认整首混音。测轨道时包含片段的增益和渐变。只给录音 `region` 时测整段录音，忽略片段的增益和渐变，返回峰值、真峰值、RMS 和综合响度，不含频谱。给 MIDI 片段或片段加 `each` 时测所在轨道在片段范围内的声音，见 `remarks`。直接返回结果。超过 25 秒才返回任务号，改用 `job` 查询。`do` 里的 `measure` 仍返回任务号 |
+| `measure` | 可选 `track` 或 `tracks`、`from`、`to`、`each`，默认整首混音。测轨道时包含片段的增益和渐变。给 `region` 时可用 `from` 和 `to` 缩小范围，只测相交部分。录音片段单独测，经过通道条之前取值，忽略片段增益和渐变，不含频谱。MIDI 片段或给了 `each` 时测所在轨道。片段和混音的结果含真峰值。`each:"hit"` 在录音的每个起音处测这条轨道。直接返回结果。超过 25 秒才返回任务号，改用 `job` 查询。`do` 里的 `measure` 仍返回任务号 |
 | `transport` | `action` 为 `play`（可给 `at`）、`stop`、`seek`（给 `at`）、`cycle`（给 `from` 和 `to`）、`cycle_off`。只在本机操作，录音和一起播放时拒绝 |
 | `job` | `{"job":1}` 等结果，有了马上返回。从助手进程收到请求起等了 25 秒还没有就返回进度，再调用一次接着等。另给 `"cancel":true` 取消。最近 100 个结果可重复取。编号不认识时列出进行中的任务号 |
 

@@ -9,8 +9,142 @@ use crate::effects::knobs_of;
 use crate::plan::{Material, Need, Planner, RegionSound, Samples, Shape, region_sound};
 use crate::state::{Core, Mix, key_of};
 use moss_engine::{MAX_SLOTS, Plan, PlanTrack, TrackKey};
-use moss_model::{Automated, Clip, ClipId, FileHash, Project, SlotId, TempoMap, Ticks, TrackId};
+use moss_model::{
+    Automated, Clip, ClipId, ControlKind, FileHash, Performance, Project, SlotId, TempoMap, Ticks,
+    TrackId, TrackKind,
+};
 use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+pub(super) struct LeadIn {
+    pub start: Ticks,
+    pub limited: bool,
+    /// Earlier halves of a split. Only the notes that they hold over the split
+    /// are rendered, and they are never replaced.
+    pub clips: BTreeSet<ClipId>,
+}
+
+impl Piece {
+    /// Start early enough for everything that still sounds at the start:
+    /// held and pedalled notes from their attack, and `tail` seconds of
+    /// releases and effects.
+    pub fn prepare_lead(&mut self, p: &Project, options: RenderOptions, tail: f64) {
+        let from = self.range.0;
+        self.lead.start = from;
+        if from == 0 {
+            return;
+        }
+        let roots = if self.tracks.is_empty() {
+            vec![TrackId::OUTPUT]
+        } else {
+            self.tracks
+                .iter()
+                .flat_map(|&id| p.controlled_strips(id))
+                .collect()
+        };
+        let sources = p.upstream(roots);
+        let back = |seconds: f64| {
+            (from + p.tempo().ticks_for_seconds(from, -seconds).floor() as Ticks).max(0)
+        };
+        let effects = !options.bypass_effects
+            && sources.iter().any(|&id| {
+                p.slots(id)
+                    .iter()
+                    .any(|s| !s.bypassed && !s.device.is_instrument())
+            });
+        let tail = back(tail);
+        // Without effects only the filters of the meter need a past.
+        let audio = if effects { tail } else { back(2.) };
+        for track in sources {
+            let selected = self.tracks.contains(&track);
+            let clips: Vec<_> = p
+                .clips_on(track)
+                .filter(|c| !c.muted && (!selected || self.clips.contains(&c.id)))
+                .collect();
+            let heard = clips
+                .iter()
+                .filter(|c| c.kind == TrackKind::Audio && c.start < from)
+                .filter(|c| c.repeats_until > audio)
+                .map(|c| c.start.max(audio));
+            self.lead.start = heard.fold(self.lead.start, Ticks::min);
+            if clips.iter().all(|c| c.kind == TrackKind::Audio) {
+                continue;
+            }
+            if selected {
+                self.lead.clips.extend(self.previous_splits(p, track));
+            }
+            let mut music = if selected {
+                self.performance(p, &clips)
+            } else {
+                p.performance_of(clips.iter().copied())
+            };
+            p.process_midi(track, &mut music, clips);
+            let since = held_since(&music, tail);
+            let first = music.notes.iter().find(|n| n.end > since);
+            self.lead.start = first.map_or(from, |n| n.start).min(self.lead.start);
+        }
+        let limit = back(60.);
+        self.lead.limited = self.lead.start < limit;
+        self.lead.start = self.lead.start.max(limit);
+    }
+
+    /// What the chosen regions of one track play. A note held over a split
+    /// comes with its attack. The rest of the earlier half is not part of the
+    /// piece, and neither is its tail.
+    pub fn performance(&self, p: &Project, clips: &[&Clip]) -> Performance {
+        let Some(own) = clips.iter().min_by_key(|c| c.start) else {
+            return Performance::default();
+        };
+        let mut all = clips.to_vec();
+        all.extend(
+            p.clips_on(own.track)
+                .filter(|c| self.lead.clips.contains(&c.id)),
+        );
+        let mut music = p.performance_alone(&all);
+        if all.len() > clips.len() {
+            let since = held_since(&music, own.start);
+            music
+                .notes
+                .retain(|n| n.start >= own.start || n.end > since);
+        }
+        music
+    }
+
+    fn previous_splits(&self, p: &Project, track: TrackId) -> BTreeSet<ClipId> {
+        let mut edges = BTreeMap::new();
+        let key = |c: &Clip| (c.source, c.start - c.source_start, c.sound_from, c.pinned);
+        let mut earlier = Vec::new();
+        for c in p.clips_on(track).filter(|c| !c.muted) {
+            if self.clips.contains(&c.id) && c.start <= self.range.0 {
+                edges.insert(key(c), c.start);
+            } else if c.end() <= self.range.0 {
+                earlier.push(c);
+            }
+        }
+        earlier.sort_by_key(|c| std::cmp::Reverse(c.end()));
+        let mut ids = BTreeSet::new();
+        for c in earlier {
+            if let Some(edge) = edges.get_mut(&key(c))
+                && *edge == c.end()
+            {
+                *edge = c.start;
+                ids.insert(c.id);
+            }
+        }
+        ids
+    }
+}
+
+/// When the pedal that is down at `tick` was pressed, or else `tick`. What ended
+/// after that still sounds.
+fn held_since(music: &Performance, tick: Ticks) -> Ticks {
+    let pedal = music.controls.iter().take_while(|c| c.tick < tick);
+    let pedal = pedal.filter(|c| c.kind == ControlKind::Controller(64));
+    pedal.fold(tick, |since, c| match c.amount >= 0.5 {
+        true => since.min(c.tick),
+        false => tick,
+    })
+}
 
 pub(super) struct Snapshot {
     pub project: Project,
@@ -173,7 +307,7 @@ impl Snapshot {
     }
 
     pub fn needs(&self, sounds: &Sounds, piece: &Piece, options: RenderOptions) -> Vec<Need> {
-        let (start, end) = piece.range;
+        let (start, end) = (piece.lead.start, piece.range.1);
         let isolated = Mix::default();
         let mix = if piece.tracks.is_empty() {
             &self.mix
@@ -198,6 +332,7 @@ impl Snapshot {
         options: RenderOptions,
         notes: &mut Vec<String>,
         multiple: bool,
+        measured: Option<&mut Vec<(TrackId, String)>>,
     ) -> (Plan, Vec<Part>, Ticks) {
         let isolated = Mix::default();
         let mix = if piece.tracks.is_empty() {
@@ -218,7 +353,14 @@ impl Snapshot {
             .zip(planned.iter().map(|(_, planner)| planner));
         let file = multiple.then(|| piece.output_name());
         let mut missing = BTreeSet::new();
-        notes.extend(remarks(&self.project, mix, all, file, &mut missing));
+        notes.extend(remarks(
+            &self.project,
+            mix,
+            all,
+            file,
+            &mut missing,
+            measured,
+        ));
         let keys = inputs.iter().find(|input| input.role == Role::Key);
         let is_key =
             |key| keys.is_some_and(|input| input.tracks.iter().any(|&id| key_of(id) == key));
@@ -428,8 +570,11 @@ struct Input<'a> {
 }
 
 impl Material for Input<'_> {
-    fn is_selection(&self) -> bool {
-        self.role == Role::File
+    fn performance(&self, project: &Project, clips: &[&Clip]) -> Performance {
+        match self.role {
+            Role::File => self.piece.performance(project, clips),
+            _ => project.performance_of(clips.iter().copied()),
+        }
     }
     fn includes_track(&self, id: TrackId) -> bool {
         self.role == Role::Mix || self.tracks.contains(&id)
@@ -498,7 +643,7 @@ fn missing_samples(project: &Project, sounds: &Input, clip: &Clip) -> bool {
     if missing.peek().is_none() {
         return false;
     }
-    let (start, end) = sounds.piece.range;
+    let (start, end) = (sounds.piece.lead.start, sounds.piece.range.1);
     let mut played = project.performance_of([clip]);
     project.process_midi(clip.track, &mut played, [clip]);
     missing.any(|(_, z)| {
@@ -519,10 +664,22 @@ fn remarks<'a>(
     // One of several.
     file: Option<&str>,
     missing_ids: &mut BTreeSet<ClipId>,
+    mut measured: Option<&mut Vec<(TrackId, String)>>,
 ) -> Vec<String> {
+    const NO_INSTRUMENT: &str = "No instrument. Add one to hear the notes.";
     let (mut missing, mut older, mut effects) = (Vec::new(), Vec::new(), Vec::new());
     for (sounds, planner) in inputs {
-        let (start, end) = sounds.piece.range;
+        let (start, end) = (sounds.piece.lead.start, sounds.piece.range.1);
+        if let Some(measured) = measured.as_mut()
+            && sounds.role == Role::File
+            && let [id] = sounds.piece.tracks.as_slice()
+            && project
+                .track(*id)
+                .is_some_and(|t| t.kind == moss_model::TrackKind::Instrument)
+            && project.instrument(*id).is_none()
+        {
+            measured.push((*id, NO_INSTRUMENT.into()));
+        }
         let is_heard = |track: TrackId| {
             let has_curve = project.heard_curve(Automated::Mute(track)).is_some();
             let is_muted = project.track(track).is_none_or(|track| track.muted);
@@ -541,7 +698,7 @@ fn remarks<'a>(
             let behind = planner.behind(clip);
             let silent = behind.into_iter().flat_map(|behind| &behind.missing);
             let silent = silent.filter_map(|slot| project.slot(*slot));
-            effects.extend(silent.map(|slot| slot.device.name()));
+            effects.extend(silent.map(|slot| (slot.track, slot.device.name())));
             let name = if clip.name.trim().is_empty() {
                 project
                     .track(clip.track)
@@ -554,17 +711,43 @@ fn remarks<'a>(
             if matches!(state, RegionSound::NoSound | RegionSound::Loading)
                 || (!is_printed && missing_samples(project, sounds, clip))
             {
-                missing.push(name);
+                if let Some(measured) = measured.as_mut() {
+                    let why = if clip.kind == moss_model::TrackKind::Instrument
+                        && project.instrument(clip.sound_from).is_none()
+                    {
+                        NO_INSTRUMENT
+                    } else {
+                        "Audio is missing. Check the recordings and samples."
+                    };
+                    measured.push((clip.track, why.into()));
+                } else {
+                    missing.push(name);
+                }
                 missing_ids.insert(clip.id);
             }
             if state == RegionSound::Older {
-                older.push(name);
+                if let Some(measured) = measured.as_mut() {
+                    measured.push((
+                        clip.track,
+                        "Using older audio until the latest recording arrives.".into(),
+                    ));
+                } else {
+                    older.push(name);
+                }
             }
         }
         if !sounds.bypass {
             effects.extend(silent_effects(project, sounds, is_heard));
         }
     }
+    let effects = if let Some(measured) = measured {
+        for (track, effect) in effects {
+            measured.push((track, format!("“{effect}” is unavailable and was skipped.")));
+        }
+        Vec::new()
+    } else {
+        effects.into_iter().map(|(_, name)| name).collect()
+    };
     if let Some(file) = file {
         let mut notes = Vec::new();
         if !missing.is_empty() {
@@ -596,7 +779,7 @@ fn silent_effects<'a>(
     project: &'a Project,
     sounds: &Input,
     is_heard: impl Fn(TrackId) -> bool,
-) -> Vec<&'a str> {
+) -> Vec<(TrackId, &'a str)> {
     let mut names = Vec::new();
     for track in project.strips_in_order() {
         if !is_heard(track.id) {
@@ -615,7 +798,7 @@ fn silent_effects<'a>(
                 && sounds.place_of(slot.id).is_none()
                 && !in_file.iter().any(|other| other.id == slot.id)
         });
-        names.extend(effects.map(|slot| slot.device.name()));
+        names.extend(effects.map(|slot| (track.id, slot.device.name())));
     }
     names
 }

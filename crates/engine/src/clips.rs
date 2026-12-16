@@ -11,7 +11,7 @@ use crate::plan::{Fade, PlanClip};
 
 /// Tolerance for comparing times, in frames. Positions are rounded numbers;
 /// without this, something that is due exactly on a frame could come one early.
-pub(crate) const FRAME_EPSILON: f64 = 1e-3;
+pub const FRAME_EPSILON: f64 = 1e-3;
 
 /// How long the edge of a cut takes. Longer would soften an attack.
 const CUT_SECONDS: f64 = 0.002;

@@ -128,7 +128,7 @@ pub(crate) enum Work {
     Sample(PathBuf, SlotId),
     Import(Vec<PathBuf>, Option<TrackId>, i64, bool),
     Normalize(Vec<ClipId>, GainTarget),
-    Levels(ClipId),
+    Levels(ClipId, std::ops::Range<i64>),
     Parameter(SlotId, u32, f64),
     Local(Vec<TrackId>, Local),
     Place(BounceSource, InPlaceOptions),
@@ -303,6 +303,7 @@ fn source(
     s: &mut Stage,
     tracks: Option<Vec<TrackRef>>,
     regions: Option<Regions>,
+    range: Option<(i64, i64)>,
 ) -> Result<Option<BounceSource>, Problem> {
     match (tracks, regions) {
         (Some(tracks), None) => Ok(Some(BounceSource::Tracks(s.tracks(&tracks)?))),
@@ -312,12 +313,19 @@ fn source(
             for c in &chosen.clips {
                 if c.muted {
                     s.leave_out(&chosen, c, "unmute this region to render it".into())?;
+                } else if range.is_some_and(|(from, to)| c.start >= to || c.repeats_until <= from) {
+                    s.leave_out(
+                        &chosen,
+                        c,
+                        "Outside the export range. Adjust from or to to include this region."
+                            .into(),
+                    )?;
                 } else {
                     ids.push(c.id);
                 }
             }
             if ids.is_empty() {
-                return Err(Problem::new("choose unmuted regions to render"));
+                return Err(Problem::new("choose unmuted regions in the render range"));
             }
             Ok(Some(BounceSource::Regions(ids)))
         }
@@ -365,7 +373,7 @@ struct Bounce {
 }
 impl Act for Bounce {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let src = source(s, self.tracks, self.regions)?
+        let src = source(s, self.tracks, self.regions, None)?
             .ok_or_else(|| Problem::new("choose tracks or regions to bounce"))?;
         let mut options = InPlaceOptions {
             name: self.name.unwrap_or_default(),
@@ -402,7 +410,7 @@ impl Act for Export {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let (a, b) = range(s, self.from, self.to)?;
         *s.work = Some(Work::Export(
-            source(s, self.tracks, self.regions)?,
+            source(s, self.tracks, self.regions, Some((a, b)))?,
             BounceRange::Ticks(a, b),
         ));
         Ok(json!({"queued":true}))
@@ -420,13 +428,8 @@ enum Pending {
     Sample(Box<FileImport>, SlotId, u64),
     Import(Box<FileImport>, u64, Option<TrackId>),
     Cancelled,
-    Levels(JobId, Option<u64>),
-    Rendering(
-        JobId,
-        Option<Box<measure::Plan>>,
-        Option<u64>,
-        Option<ClipId>,
-    ),
+    Levels(JobId, Option<u64>, String),
+    Rendering(JobId, Option<Box<measure::Plan>>, Option<u64>, String),
     Analyzing(Temporary, Box<measure::Plan>),
     Reading(Arc<AtomicUsize>, mpsc::Receiver<Result<Value, String>>),
 }
@@ -483,27 +486,44 @@ impl Jobs {
     ) -> Result<Option<u64>, Problem> {
         let step = by.agent.task;
         let mut place = None;
-        let mut slice = None;
+        let targets = match &work {
+            Work::Slice(id, _) | Work::Levels(id, _) => vec![Thing::Region(*id)],
+            Work::Normalize(ids, _) => ids.iter().copied().map(Thing::Region).collect(),
+            Work::Place(src, _) | Work::Export(Some(src), _) => match src {
+                BounceSource::Tracks(ids) => ids.iter().copied().map(Thing::Track).collect(),
+                BounceSource::Regions(ids) => ids.iter().copied().map(Thing::Region).collect(),
+            },
+            _ => vec![],
+        };
+        let prefix = if targets.is_empty() {
+            String::new()
+        } else {
+            let more = match targets.len() {
+                n @ 9.. => format!(" and {} more", n - 8),
+                _ => String::new(),
+            };
+            let ids: Vec<_> = (targets.into_iter().take(8))
+                .map(|id| names.of(id))
+                .collect();
+            format!("{}{more} — ", ids.join(", "))
+        };
         let mut temporary = None;
         let job = match work {
             Work::Local(tracks, action) => {
                 if let Local::Arm { on: true, linked } = action
                     && let Some(reason) = self.microphone_denied
                 {
-                    let mut targets = tracks.clone();
-                    if linked {
-                        targets.extend(
-                            s.project()
-                                .linked_tracks(tracks[0], moss_model::Field::GROUP_RECORD_ENABLE),
-                        );
-                    }
-                    if let Some(&id) = s
-                        .audio_tracks(&s.project().with_subtracks(&targets))
-                        .first()
-                    {
+                    let inputs = s
+                        .recording_inputs(&tracks, tracks[0], linked)
+                        .map_err(|e| Problem::new(e.to_string()))?;
+                    if !inputs.is_empty() {
                         return Err(Problem::new(format!(
                             "{} — {reason}",
-                            names.of(Thing::Track(id))
+                            inputs
+                                .into_iter()
+                                .map(|id| names.of(Thing::Track(id)))
+                                .collect::<Vec<_>>()
+                                .join(", ")
                         )));
                     }
                 }
@@ -516,7 +536,6 @@ impl Jobs {
                 return Ok(None);
             }
             Work::Slice(clip, at) => {
-                slice = Some(clip);
                 place = Some(step);
                 s.slice_region_for(clip, at, Some(by))
             }
@@ -528,15 +547,17 @@ impl Jobs {
                 let job = FileImport::start_many(s, paths, track, at, midi, by);
                 return Ok(self.queue(Pending::Import(Box::new(job), step, track)));
             }
-            Work::Levels(clip) => {
-                let id = s.levels(clip).map_err(|e| Problem::new(e.to_string()))?;
-                return Ok(self.queue(Pending::Levels(id, None)));
+            Work::Levels(clip, range) => {
+                let id = s
+                    .levels_in(clip, range)
+                    .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
+                return Ok(self.queue(Pending::Levels(id, None, prefix)));
             }
             Work::Normalize(ids, target) => {
                 let id = s
                     .normalize_regions_for(&ids, target, Some(by))
-                    .map_err(|e| Problem::new(e.to_string()))?;
-                return Ok(self.queue(Pending::Levels(id, Some(step))));
+                    .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
+                return Ok(self.queue(Pending::Levels(id, Some(step), prefix)));
             }
             Work::Place(src, options) => {
                 place = Some(step);
@@ -571,8 +592,8 @@ impl Jobs {
                 result
             }
         }
-        .map_err(|e| Problem::new(e.to_string()))?;
-        Ok(self.queue(Pending::Rendering(job, temporary, place, slice)))
+        .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
+        Ok(self.queue(Pending::Rendering(job, temporary, place, prefix)))
     }
     fn queue(&mut self, pending: Pending) -> Option<u64> {
         self.next += 1;
@@ -681,55 +702,59 @@ impl Desk {
                         .map_err(|e| e.to_string()),
                 ))
             }
-            Pending::Levels(id, step) => {
+            Pending::Levels(id, step, prefix) => {
                 let Some(result) = s.take_level_job(id) else {
-                    self.jobs.pending.insert(number, Pending::Levels(id, step));
+                    self.jobs
+                        .pending
+                        .insert(number, Pending::Levels(id, step, prefix));
                     return Ok(running(s.level_progress(id)));
                 };
-                Ok(done(result.map(|levels| {
-                    let Some(step) = step else {
-                        // Session::levels measures exactly one region.
-                        let (&clip, level) = levels
-                            .regions
-                            .first_key_value()
-                            .expect("every completed single-region measurement has a level");
-                        let db = |v: f64| v.is_finite().then(|| (v * 10.).round() / 10.);
-                        return json!({
-                            "region":self.names().of(Thing::Region(clip)),
-                            "peak_dbfs":db(level.peak_dbfs),
-                            "true_peak_dbtp":db(level.true_peak_dbtp),
-                            "rms_dbfs":db(20.*level.rms.log10()),
-                            "loudness_lufs":db(level.loudness_lufs)
+                Ok(done(result.map_err(|e| format!("{prefix}{e}")).map(
+                    |levels| {
+                        let Some(step) = step else {
+                            // Session::levels measures exactly one region.
+                            let (&clip, level) = levels
+                                .regions
+                                .first_key_value()
+                                .expect("every completed single-region measurement has a level");
+                            let db = |v: f64| v.is_finite().then(|| (v * 10.).round() / 10.);
+                            return json!({
+                                "region":self.names().of(Thing::Region(clip)),
+                                "peak_dbfs":db(level.peak_dbfs),
+                                "true_peak_dbtp":db(level.true_peak_dbtp),
+                                "rms_dbfs":db(20.*level.rms.log10()),
+                                "loudness_lufs":db(level.loudness_lufs)
+                            });
+                        };
+                        let gains = levels
+                            .gain_db
+                            .into_iter()
+                            .map(|(id, db)| (self.names().of(Thing::Region(id)), db))
+                            .collect::<BTreeMap<_, _>>();
+                        let mut names = |ids: Vec<ClipId>| {
+                            ids.into_iter()
+                                .map(|id| self.names().of(Thing::Region(id)))
+                                .collect::<Vec<_>>()
+                        };
+                        let changed = s.history().iter().any(|h| {
+                            h.author.person == s.editor().me()
+                                && h.author.agent.as_ref().is_some_and(|a| a.task == step)
                         });
-                    };
-                    let gains = levels
-                        .gain_db
-                        .into_iter()
-                        .map(|(id, db)| (self.names().of(Thing::Region(id)), db))
-                        .collect::<BTreeMap<_, _>>();
-                    let mut names = |ids: Vec<ClipId>| {
-                        ids.into_iter()
-                            .map(|id| self.names().of(Thing::Region(id)))
-                            .collect::<Vec<_>>()
-                    };
-                    let changed = s.history().iter().any(|h| {
-                        h.author.person == s.editor().me()
-                            && h.author.agent.as_ref().is_some_and(|a| a.task == step)
-                    });
-                    json!({
-                        "step":changed.then_some(step),
-                        "gain_db":gains, "limited":names(levels.limited),
-                        "skipped":names(levels.skipped),
-                        "measured":levels.regions.len()
-                    })
-                })))
+                        json!({
+                            "step":changed.then_some(step),
+                            "gain_db":gains, "limited":names(levels.limited),
+                            "skipped":names(levels.skipped),
+                            "measured":levels.regions.len()
+                        })
+                    },
+                )))
             }
-            Pending::Rendering(id, temp, step, slice) => {
+            Pending::Rendering(id, temp, step, prefix) => {
                 if let Some((_, job)) = s.bounce_jobs().find(|(other, _)| *other == id) {
                     let scale = if temp.is_some() { 0.8 } else { 1. };
                     self.jobs
                         .pending
-                        .insert(number, Pending::Rendering(id, temp, step, slice));
+                        .insert(number, Pending::Rendering(id, temp, step, prefix));
                     return Ok(running(job.fraction.map(|v| v * scale)));
                 }
                 let result = s.take_finished_job(id).ok_or_else(|| {
@@ -738,16 +763,19 @@ impl Desk {
                 let result = match result {
                     Ok(r) => r,
                     Err(e) => {
-                        let text = match slice {
-                            Some(id) => format!("{} — {e}", self.names().of(Thing::Region(id))),
-                            None => e,
-                        };
-                        return Ok(done(Err(text)));
+                        return Ok(done(Err(format!("{prefix}{e}"))));
                     }
                 };
                 if let Some(mut plan) = temp {
                     let temp = Temporary(result.files);
-                    plan.remarks.extend(result.remarks);
+                    plan.lead_frames = result.lead_frames;
+                    for (track, text) in result.track_remarks {
+                        let name = self.names().of(Thing::Track(track));
+                        let ids = plan.remarks.entry(text).or_default();
+                        if !ids.contains(&name) {
+                            ids.push(name);
+                        }
+                    }
                     return self.poll_job(s, number, Pending::Analyzing(temp, plan));
                 }
                 let tracks: Vec<_> = result
@@ -816,7 +844,7 @@ impl Desk {
                 true
             }
             Some(Pending::Cancelled) => false,
-            Some(Pending::Levels(id, _) | Pending::Rendering(id, ..)) => s.cancel(*id),
+            Some(Pending::Levels(id, ..) | Pending::Rendering(id, ..)) => s.cancel(*id),
             Some(Pending::Reading(progress, _)) => {
                 progress.store(usize::MAX, Relaxed);
                 true

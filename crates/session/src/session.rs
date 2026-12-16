@@ -943,24 +943,8 @@ impl Session {
         on: bool,
         exclusive: bool,
     ) -> Result<(), SessionError> {
-        let mut members = ids.to_vec();
-        if !exclusive && self.groups_active && self.project().stack_kind(lead).is_some() {
-            members.extend(
-                self.project()
-                    .linked_tracks(lead, Field::GROUP_RECORD_ENABLE),
-            );
-        }
-        let ids: BTreeSet<_> = self
-            .project()
-            .with_subtracks(&members)
-            .into_iter()
-            .filter(|&id| self.can_arm(id))
-            .collect();
-        let Some(lead) = ids.get(&lead).or_else(|| ids.first()).copied() else {
-            return Err(SessionError::say(
-                "Choose an audio track or an instrument of your own to record.",
-            ));
-        };
+        let (members, ids, lead) =
+            self.recording_selection(ids, lead, !exclusive && self.groups_active)?;
         if exclusive {
             self.arm_track_exclusively(lead, on);
             if on && ids.len() > 1 {

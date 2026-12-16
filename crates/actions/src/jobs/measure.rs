@@ -1,7 +1,7 @@
 //! Resolve positions, tracks and hits against the same project as the render.
 use super::{Act, BounceRange, Position, Problem, Stage, Thing, TrackRef, Work, range};
 use crate::words::{Length, position};
-use moss_model::{AudioSpan, Bars, FileHash, Project, TempoMap, TrackId, TrackKind};
+use moss_model::{AudioSpan, Bars, FileHash, TempoMap, TrackId, TrackKind};
 use moss_session::{Analysis, FileState, SAMPLE_RATE};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -17,7 +17,9 @@ fn too_many() -> Problem {
 }
 
 /// Measure LUFS, peak, true peak, RMS and spectrum for a mix or track after pan, including region gain and fades.
-/// An audio region alone excludes gain, fades and spectrum. A MIDI region measures its track over its length.
+/// An audio region measures the recording alone before gain, fades and strip, without bands.
+/// A MIDI region or each measures its track. Use each "hit" at recording attacks.
+/// Use from and to to narrow a region.
 /// Send alone. With tracks or each, returns columns and rows (up to 500 total) without true peak.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -39,7 +41,8 @@ pub(crate) struct Plan {
     pub(super) windows: Vec<Window>,
     hits: Option<Hits>,
     pub table: bool,
-    pub remarks: Vec<String>,
+    pub lead_frames: Vec<usize>,
+    pub remarks: std::collections::BTreeMap<String, Vec<String>>,
 }
 pub(super) struct Window {
     pub frames: Range<usize>,
@@ -51,24 +54,15 @@ pub(super) struct Window {
 impl Act for Measure {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let table = self.tracks.is_some() || self.each.is_some();
-        let mut remarks = Vec::new();
+        let mut remarks = std::collections::BTreeMap::<String, Vec<String>>::new();
         let clip = self.region.as_deref().map(|r| s.region(r)).transpose()?;
         let (tracks, from, to) = if let Some(c) = &clip {
             let region = s.name_of(Thing::Region(c.id));
-            if self.track.is_some()
-                || self.tracks.is_some()
-                || (self.each.is_none() && (self.from.is_some() || self.to.is_some()))
-            {
+            if self.track.is_some() || self.tracks.is_some() {
                 return Err(Problem::new(format!(
-                    "Give {region} alone, or use a track range."
+                    "Give {region} with optional from and to, or choose tracks instead."
                 )));
             }
-            if c.kind == TrackKind::Audio && !table {
-                *s.work = Some(Work::Levels(c.id));
-                return Ok(json!({"queued":true}));
-            }
-            let name = s.name_of(Thing::Track(c.track));
-            remarks.push(format!("Measured track {name} over the range of {region}, including other regions heard there."));
             let from = self
                 .from
                 .map_or(Ok(c.start), |p| p.read(s.bars()))?
@@ -80,6 +74,15 @@ impl Act for Measure {
             if from >= to {
                 return Err(Problem::new(format!("Choose a range inside {region}.")));
             }
+            if c.kind == TrackKind::Audio && !table {
+                *s.work = Some(Work::Levels(c.id, from..to));
+                return Ok(json!({"queued":true}));
+            }
+            let name = s.name_of(Thing::Track(c.track));
+            remarks.insert(
+                format!("Measured the track over {region}, including other regions heard there."),
+                vec![name],
+            );
             (vec![c.track], from, to)
         } else {
             let (a, b) = range(s, self.from, self.to)?;
@@ -108,14 +111,17 @@ impl Act for Measure {
                 } else {
                     "disconnected from Stereo Out"
                 };
-                remarks.push(format!(
-                    "Measured {name} alone. It is {reason} and is absent from the mix."
-                ));
+                remarks
+                    .entry(format!(
+                        "Measured alone. Absent from the mix because {reason}."
+                    ))
+                    .or_default()
+                    .push(name.clone());
             }
         }
-        let start = lead_in(p, &tracks, from);
+
         let tempo = p.tempo();
-        let zero = tempo.frames_at(start as f64);
+        let zero = tempo.frames_at(from as f64);
         let frame = |tick: i64| tempo.frames_at(tick as f64);
         let mut hits = None;
         let mut windows = vec![];
@@ -186,7 +192,8 @@ impl Act for Measure {
             hits,
             tracks,
             names,
-            range: BounceRange::Ticks(start, to),
+            range: BounceRange::Ticks(from, to),
+            lead_frames: Vec::new(),
             windows,
             table,
             remarks,
@@ -195,35 +202,6 @@ impl Act for Measure {
         *s.work = Some(Work::Measure(Box::new(plan)));
         Ok(json!({"queued":true}))
     }
-}
-
-fn lead_in(p: &Project, tracks: &[TrackId], from: i64) -> i64 {
-    let earlier = |seconds: f64| from as f64 + p.tempo().ticks_for_seconds(from, -seconds);
-    let mut start = (earlier(2.).floor() as i64).max(0);
-    if start == 0 {
-        return 0;
-    }
-    let limit = (earlier(60.).ceil() as i64).max(0);
-    let sources = p.upstream(tracks.iter().flat_map(|&id| p.controlled_strips(id)));
-    for id in sources {
-        if !p
-            .clips_on(id)
-            .any(|c| c.kind == TrackKind::Instrument && c.start < from && c.repeats_until > from)
-        {
-            continue;
-        }
-        for instrument in std::iter::once(id).chain(p.borrowed_instruments(id)) {
-            for note in p.performance_from(id, instrument).notes {
-                if note.start < start && note.end > from {
-                    start = note.start.max(limit);
-                    if start == limit {
-                        return start;
-                    }
-                }
-            }
-        }
-    }
-    start
 }
 
 // An import can finish before hit detection. Keep the timing of the render

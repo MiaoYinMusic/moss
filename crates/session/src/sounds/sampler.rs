@@ -205,6 +205,7 @@ impl Session {
             .filter(|c| c.kind == TrackKind::Audio && !c.muted)
             .ok_or_else(|| SessionError::say("Select an unmuted audio region."))?;
         let piece = Piece {
+            lead: Default::default(),
             name: c.name.clone(),
             range: (c.start, c.start + c.length),
             tracks: vec![c.track],
@@ -320,7 +321,9 @@ pub(super) fn finish(
         }
     };
     cuts.retain(|t| *t > start && *t < end);
-    cuts.extend([start, end]);
+    // Slice plays to the end of its zone even after Note Off. Put a
+    // boundary at the end of the last pass, also in the full passes.
+    cuts.extend([start, start + (repeats_until - start) % (end - start), end]);
     cuts.sort_unstable();
     cuts.dedup();
     if cuts.len() > 93 {
