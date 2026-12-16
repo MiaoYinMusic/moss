@@ -2289,18 +2289,18 @@ fn a_partly_restored_delete_survives_reopening() {
 
 #[test]
 fn undo_names_the_step_that_now_has_the_notes() {
-    for how in ["make_independent", "join_regions", "stretch_midi", "alias"] {
+    for how in ["make_independent", "join_regions", "stretch_midi"] {
         let (mut d, mut s) = song();
         step(
             &mut d,
             &mut s,
             json!([{"do":"add_notes","region":"r1","notes":[["1.3","1/8",62,91]]}]),
         );
-        if how == "alias" || how == "join_regions" {
+        if how == "join_regions" {
             step(
                 &mut d,
                 &mut s,
-                json!([{"do":"copy_regions","regions":"r1","to":"2","alias":how=="alias"}]),
+                json!([{"do":"copy_regions","regions":"r1","to":"2"}]),
             );
         }
         let del = step(
@@ -2311,9 +2311,7 @@ fn undo_names_the_step_that_now_has_the_notes() {
         let action = match how {
             "join_regions" => json!({"do":how,"regions":["r1","r2"]}),
             "make_independent" => json!({"do":how,"regions":"r1"}),
-            _ => {
-                json!({"do":"stretch_midi","regions":if how=="alias" {"r2"} else {"r1"},"ratio":2})
-            }
+            _ => json!({"do":how,"regions":"r1","ratio":2}),
         };
         let later = step(&mut d, &mut s, json!([action]));
         let error = d.undo(&mut s, del).unwrap_err().text;
@@ -2326,4 +2324,42 @@ fn undo_names_the_step_that_now_has_the_notes() {
         let source = s.project().clips().next().unwrap().source;
         assert_eq!(s.project().notes(source).len(), 2);
     }
+}
+
+#[test]
+fn undo_of_notes_names_the_alias_that_has_its_own_by_now() {
+    let (mut d, mut s) = song();
+    let mut step = |actions| step(&mut d, &mut s, actions);
+    step(json!([{"do":"copy_regions","regions":"r1","to":"2","alias":true}]));
+    let del = step(json!([{"do":"delete_notes","regions":"r1","choose":{"pitch":60}}]));
+    step(json!([{"do":"make_independent","regions":"r2"}]));
+    let before = s.project().clips().next().unwrap().source;
+    assert!(s.project().notes(before).is_empty());
+    let answer = d.undo(&mut s, del).unwrap();
+    assert_eq!(answer["left_out"][0]["ids"], json!(["r2"]), "{answer}");
+    let why = answer["left_out"][0]["reason"].as_str().unwrap();
+    assert!(why.contains("its own notes"), "{why}");
+    assert!(!s.project().notes(before).is_empty());
+}
+
+/// A connection that has not read the region only knows what it was told itself.
+#[test]
+fn after_a_reconnect_the_numbers_of_selected_notes_count() {
+    let (mut d, mut s) = song();
+    let region = json!({"kind":"region","region":"r1"});
+    d.read(&mut s, &Pointing::default(), region).unwrap();
+    let shared = d.shared();
+    drop(d);
+    let mut next = Desk::with_shared("Band", shared);
+    let up = json!([{"do":"transpose","regions":"r1","semitones":1,"choose":{"numbers":[1]}}]);
+    let error = send(&mut next, &mut s, up.clone()).unwrap_err().text;
+    assert!(error.contains("earlier connection"), "{error}");
+    let clip = s.project().clips().next().unwrap().clone();
+    let pointing = Pointing {
+        notes: Some((clip.id, vec![s.project().notes(clip.source)[0].id])),
+        ..Default::default()
+    };
+    next.look(&s, &pointing);
+    send(&mut next, &mut s, up).unwrap();
+    assert_eq!(s.project().notes(clip.source)[0].key, 61);
 }

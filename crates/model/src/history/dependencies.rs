@@ -1,9 +1,25 @@
 //! What later music depends on even when none of its own fields change.
 
 use super::*;
+use crate::change::Write;
 use crate::{Note, SongSection, Ticks};
 
-fn place(sections: &[SongSection], tick: Ticks) -> (Option<crate::SongSectionId>, Ticks) {
+/// A section, or nothing behind the last one, and how far behind its start.
+type Home = (Option<crate::SongSectionId>, Ticks);
+
+/// What has come back, and where it stood.
+#[derive(Clone, Copy)]
+struct Thing {
+    object: ObjectId,
+    field: Field,
+    tick: Ticks,
+}
+
+/// The step after which something goes with its section, and which one that is if the song
+/// was not the same for whoever has put it there.
+type Since = (usize, Thing, Option<Home>);
+
+fn place(sections: &[SongSection], tick: Ticks) -> Home {
     let i = sections.partition_point(|s| s.start + s.length <= tick);
     match sections.get(i) {
         Some(s) => (Some(s.id), tick - s.start),
@@ -11,6 +27,20 @@ fn place(sections: &[SongSection], tick: Ticks) -> (Option<crate::SongSectionId>
             None,
             tick - sections.last().map_or(0, |s| s.start + s.length),
         ),
+    }
+}
+
+/// After only the borders have moved, or one has come: the same time, perhaps in another
+/// section.
+fn rehome(homes: &mut [(Thing, Home)], old: &[SongSection], new: &[SongSection]) {
+    for (_, home) in homes {
+        let start = match home.0 {
+            None => Some(old.last().map_or(0, |s| s.start + s.length)),
+            Some(id) => old.iter().find(|s| s.id == id).map(|s| s.start),
+        };
+        if let Some(start) = start {
+            *home = place(new, start + home.1);
+        }
     }
 }
 
@@ -28,27 +58,54 @@ impl Editor {
         old: &[SongSection],
         new: &[SongSection],
     ) -> bool {
-        let Some(step) = self.history.step(step) else {
-            return false;
-        };
-        let born = step.born();
-        let writes = step
-            .change
-            .writes
-            .iter()
-            .filter(|w| self.is_section(w.object) && !born.contains(&w.object));
-        let fields: HashSet<_> = writes.map(|w| w.field).collect();
-        if fields.contains(&Field::ORDER) || fields.contains(&Field::DELETED) {
-            return true;
+        let (mut seen, mut open) = (HashSet::from([step]), vec![step]);
+        while let Some(step) = open.pop().and_then(|id| self.history.step(id)) {
+            // To take a step back moves what the step has moved.
+            let back = self.history.edits_of(&step.change);
+            if !back.is_empty() {
+                let back = back.iter().filter(|id| **id < step.change.id);
+                open.extend(back.filter(|id| seen.insert(**id)));
+                continue;
+            }
+            let born = step.born();
+            let writes = step.change.writes.iter();
+            let writes = writes.filter(|w| self.is_section(w.object) && !born.contains(&w.object));
+            let writes: Vec<_> = writes.collect();
+            let has = |field| writes.iter().any(|w| w.field == field);
+            if has(Field::ORDER) {
+                return true;
+            }
+            // It moves what those steps have moved whose sections it brings back or removes.
+            if let ChangeKind::GoBack(to) = step.change.kind {
+                let place = |id| self.history.place(id).map_or(0, |place| place + 1);
+                let end = place(step.change.id).saturating_sub(1);
+                let between = self.history.steps.get(place(to)..end).unwrap_or_default();
+                let sections: HashSet<_> = writes.iter().map(|w| w.object).collect();
+                let between = between.iter().filter(|step| {
+                    let mut writes = step.change.writes.iter();
+                    writes.any(|w| sections.contains(&w.object))
+                });
+                let between = between.map(|step| step.change.id);
+                open.extend(between.filter(|id| seen.insert(*id)));
+                continue;
+            }
+            // A copy pushes away what comes after it, and brings its music.
+            let is_pushed = |s: &SongSection| {
+                let now = new.iter().find(|now| now.id == s.id);
+                now.is_some_and(|now| now.start != s.start)
+            };
+            let mut objects = step.change.writes.iter().map(|w| w.object);
+            let is_copy = objects.any(|object| !self.is_section(object));
+            let has_border = has(Field::LEFT) || has(Field::RIGHT);
+            let is_deleted = has(Field::DELETED);
+            // Also if the two halves of a split become one again.
+            if is_deleted && !has_border
+                || (is_deleted || !has_border) && (is_copy || old.iter().any(is_pushed))
+            {
+                return true;
+            }
         }
-        // A copy pushes away what comes after it.
-        let is_pushed = |s: &SongSection| {
-            let now = new.iter().find(|now| now.id == s.id);
-            now.is_some_and(|now| now.start != s.start)
-        };
-        !fields.contains(&Field::LEFT)
-            && !fields.contains(&Field::RIGHT)
-            && old.iter().any(is_pushed)
+        false
     }
 
     /// Later music has to stay in its part of the arrangement, and needs the instrument
@@ -185,233 +242,369 @@ impl Editor {
 }
 
 impl Editor {
-    // The arrangement could not carry a deleted object along. Use its section and
-    // offset as they were when it disappeared, including for a marker at a border.
+    /// The arrangement could not carry along what this step had deleted. Puts it where it
+    /// would be if it had stayed: at the same place in its section, wherever that is now.
+    /// `gone` are all steps that are taken back together with this one.
     pub(super) fn restore_places(
         &mut self,
         id: ChangeId,
-        deleted: Vec<ObjectId>,
+        gone: &[ChangeId],
+        back: Vec<(ObjectId, Field)>,
         notices: &mut LeftOut,
     ) {
-        let Some(step) = self.history.step(id) else {
+        let Some(at) = self.history.place(id) else {
             return;
         };
-        if deleted.is_empty() || !matches!(step.change.kind, ChangeKind::Edit) {
+        let steps = &self.history.steps;
+        let moves = |w: &Write| {
+            matches!(w.field, Field::ORDER | Field::DELETED) && self.is_section(w.object)
+        };
+        let gone = gone.iter().copied().collect();
+        let mut later = steps[at + 1..].iter().map(|step| &step.change);
+        if back.is_empty()
+            || !later.any(|c| c.writes.iter().any(moves) && !self.history.is_gone(c, &gone))
+        {
             return;
         }
-        let at = self.history.places[&id];
-        let is_removal = |w: &Write| self.is_section(w.object) && w.deletes();
-        let removals = step.change.writes.iter().filter(|w| is_removal(w));
-        let removed: HashSet<_> = removals.map(|w| w.object).collect();
-        for (start, deleted) in self.placed_since(at, deleted) {
-            let (known, later) = self.history.steps.split_at(start);
-            let is_moved = |w: &Write| {
-                self.is_section(w.object) && matches!(w.field, Field::ORDER | Field::DELETED)
-            };
-            if !later.iter().flat_map(|s| &s.change.writes).any(is_moved) {
-                continue;
-            }
-            let known = known.iter();
-            let writes = known.flat_map(|s| s.change.writes.iter().map(|w| (s.change.id, w)));
-            // Whoever moved what this step had removed did not know that its section was gone.
-            let writes = writes.filter(|(_, w)| !(w.deletes() && removed.contains(&w.object)));
-            let old = self.sections_of(writes);
-            // A copy can itself have been taken back earlier in this very
-            // undo. Moving a border alone does not move what it encloses.
-            let new = self.project.song_sections();
-            if !old.iter().map(|s| s.id).eq(new.iter().map(|s| s.id)) {
-                self.follow_sections(&old, deleted, notices);
-            }
-        }
+        let back = back.into_iter().map(|(object, field)| (object, field, at));
+        let things = self.things_at(back.collect());
+        self.follow_sections(things, &gone, notices);
     }
 
-    /// After how many steps these objects, which the one at `at` has deleted, were last
-    /// where they are now. Somebody who did not know that they were gone can have moved them
-    /// with their section later, or back.
-    fn placed_since(&self, at: usize, objects: Vec<ObjectId>) -> BTreeMap<usize, Vec<ObjectId>> {
-        struct Was<'a> {
-            stamp: ChangeId,
-            value: &'a Value,
-            until: Option<usize>,
-        }
-        let is_place = |field| matches!(field, Field::PLACEMENT | Field::START);
-        let entry = |object| {
-            let record = self.document.record(object);
-            let mut entries = record.into_iter().flat_map(Record::entries);
-            entries.find(|(field, _)| is_place(*field)).map(|(_, e)| e)
-        };
-        let value = |object| entry(object).map_or(&Value::Unset, |entry| &entry.value);
-        let unset = || Was {
-            stamp: ChangeId::NOBODY,
-            value: &Value::Unset,
-            until: None,
-        };
-        let mut was: HashMap<_, _> = objects.iter().map(|id| (*id, unset())).collect();
-        for (place, step) in self.history.steps[..at].iter().enumerate() {
-            let writes = step.change.writes.iter().filter(|w| is_place(w.field));
-            for write in writes {
-                let Some(was) = was.get_mut(&write.object) else {
-                    continue;
-                };
-                if was.stamp < step.change.id {
-                    if was.value == value(write.object) {
-                        was.until = Some(place);
-                    }
-                    (was.stamp, was.value) = (step.change.id, &write.value);
-                }
-            }
-        }
-        let mut since = BTreeMap::<_, Vec<_>>::new();
-        for object in objects {
-            let was = &was[&object];
-            let start = match was.until {
-                _ if was.value == value(object) => at,
-                Some(place) => place,
-                None => {
-                    let place = entry(object).and_then(|e| self.history.place(e.origin));
-                    place.map_or(at, |place| at.max(place + 1))
-                }
-            };
-            since.entry(start).or_default().push(object);
-        }
-        since
-    }
-
-    // A section move has no placement writes for anything deleted at the
-    // time. When taking the move back, carry along any placements restored after the `last`
-    // change that moved or moved back. What was there before is in what it wrote.
-    pub(super) fn follow_restored(&mut self, id: ChangeId, last: ChangeId, old: &[SongSection]) {
+    /// Moves what had come back before along when a step with sections is undone or redone,
+    /// because nothing of it is written there.
+    pub(super) fn follow_restored(&mut self, id: ChangeId, gone: &[ChangeId], old: &[SongSection]) {
         let new = self.project.song_sections();
+        let Some(at) = self.history.place(id) else {
+            return;
+        };
         if old == new || !self.moves_with_sections(id, old, new) {
             return;
         }
-        let mut restored = Vec::new();
+        let is_undo = |id: &&ChangeId| !self.history.undone_by(**id).is_empty();
+        let undone = gone
+            .iter()
+            .find(is_undo)
+            .and_then(|id| self.history.place(*id));
+        let mut back = Vec::new();
+        // What each step has deleted: one can have a whole curve.
+        let mut deletions = HashMap::<usize, HashSet<ObjectId>>::new();
         for (object, record) in self.document.objects() {
-            let Some(deletion) = record.entry(Field::DELETED) else {
+            let entry = record.entry(Field::DELETED);
+            let Some(entry) = entry.filter(|_| !record.is_deleted()) else {
                 continue;
             };
-            if deletion.stamp <= last || record.is_deleted() {
-                continue;
-            }
-            let Some(step) = self.history.step(deletion.stamp) else {
+            let Some((_, field)) = self.place_of(object, Field::DELETED) else {
                 continue;
             };
-            if matches!(step.change.kind, ChangeKind::Undo(_))
-                && step.change.writes.iter().any(|w| {
-                    w.object == object
-                        && matches!(w.field, Field::PLACEMENT | Field::START)
-                        && record
-                            .entry(w.field)
-                            .is_some_and(|e| e.origin < last && self.history.contains(e.stamp))
-                })
-            {
-                restored.push(object);
+            let placed = self.document.entry(object, field);
+            if placed.is_some_and(|e| e.origin >= id || !self.history.contains(e.stamp)) {
+                continue;
             }
+            let Some(came_back) = self.history.place(entry.stamp) else {
+                continue;
+            };
+            // What was there when it was undone moves back with the redo itself, and what was
+            // there when the step was made with its undo.
+            if undone.map_or_else(|| self.is_known(came_back, at), |undone| came_back < undone) {
+                continue;
+            }
+            let edits = self.history.undone_by(entry.stamp).iter();
+            let mut places = edits.filter_map(|id| self.history.place(*id));
+            let deleted = places.find(|place| {
+                let deletes = deletions.entry(*place).or_insert_with(|| {
+                    let writes = &self.history.steps[*place].change.writes;
+                    let deletes = writes.iter().filter(|w| w.deletes());
+                    deletes.map(|w| w.object).collect()
+                });
+                *place < at && deletes.contains(&object)
+            });
+            back.extend(deleted.map(|place| (object, field, place)));
         }
-        self.follow_sections(old, restored, &mut Vec::new());
+        let mut gone: HashSet<_> = gone.iter().copied().collect();
+        let deleted = back
+            .iter()
+            .map(|(.., at)| self.history.steps[*at].change.id);
+        gone.extend(deleted);
+        let things = self.things_at(back);
+        self.follow_sections(things, &gone, &mut Vec::new());
     }
 
-    fn follow_sections(
-        &mut self,
-        old: &[SongSection],
-        deleted: Vec<ObjectId>,
-        notices: &mut LeftOut,
-    ) {
-        for object in deleted {
-            let Some(record) = self.document.record(object).filter(|r| !r.is_deleted()) else {
-                continue;
-            };
-            let (tick, field) = match record.birth() {
-                Some(Birth::Clip) => {
-                    let Some(c) = self.project.clip(ClipId(object)) else {
-                        continue;
-                    };
-                    (c.start, Field::PLACEMENT)
-                }
+    /// Whether the author of the step at `place` knew the one at `at`.
+    fn is_known(&self, at: usize, place: usize) -> bool {
+        let steps = &self.history.steps;
+        let change = &steps[place].change;
+        // The steps are here in the order in which they came.
+        let is_from_here = change.writing_session() == self.session();
+        at < place && is_from_here || change.is_made_after(place, at, &steps[at])
+    }
+
+    /// Where these stand that were deleted in the steps at the given places, and the step from
+    /// which on each has not followed its section. Whoever did not know that it was gone can
+    /// have moved it with the section later, or back to where it had been before.
+    fn things_at(&self, deleted: Vec<(ObjectId, Field, usize)>) -> Vec<Since> {
+        struct Was {
+            deleted: usize,
+            stamp: ChangeId,
+            tick: Option<Ticks>,
+            /// The step that has moved it away from where it is now, before it was deleted.
+            until: Option<usize>,
+            /// The one that has put it there afterwards.
+            since: Option<usize>,
+        }
+        let tick_of = |value: &Value, object| match (value, self.birth(object)) {
+            (Value::Placement(place), _) => Some(place.at),
+            (Value::Integer(tick), _) => Some(*tick),
+            (
+                _,
                 Some(
                     Birth::Marker { tick, .. }
                     | Birth::Point { tick, .. }
                     | Birth::Chord { start: tick, .. },
-                ) => (record.integer(Field::START).unwrap_or(*tick), Field::START),
-                _ => continue,
-            };
-            let new = self.project.song_sections();
-            let (home, offset) = place(old, tick);
-            let target = match home {
-                None if new.len() >= old.len() => tick,
-                None => new.last().map_or(0, |s| s.start + s.length) + offset,
-                Some(home) => {
-                    let Some(s) = new.iter().find(|s| s.id == home) else {
-                        let who = self
-                            .document
-                            .entry(home.0, Field::DELETED)
-                            .map(|e| e.origin);
-                        let why = self.blocked(who, "has removed its section".into());
-                        if let EditError::UndoBlocked { who, what, .. } = why {
-                            notices.push((
-                                self.things([(object, field)]),
-                                format!("Restored at its old position because {who} {what}"),
-                            ));
-                        }
-                        continue;
-                    };
-                    s.start + offset
+                ),
+            ) => Some(*tick),
+            _ => None,
+        };
+        let is_place = |field| matches!(field, Field::PLACEMENT | Field::START);
+        let mut was: HashMap<_, _> = (deleted.iter())
+            .filter(|(object, ..)| object.as_signature().is_none())
+            .map(|&(object, _, deleted)| {
+                let was = Was {
+                    deleted,
+                    stamp: ChangeId::NOBODY,
+                    tick: tick_of(&Value::Unset, object),
+                    until: None,
+                    since: None,
+                };
+                (object, was)
+            })
+            .collect();
+        let now = |object, field| tick_of(self.document.value(object, field), object);
+        let steps = &self.history.steps;
+        for (place, step) in steps.iter().enumerate() {
+            for w in step.change.writes.iter().filter(|w| is_place(w.field)) {
+                let Some(was) = was.get_mut(&w.object) else {
+                    continue;
+                };
+                let (tick, now) = (tick_of(&w.value, w.object), now(w.object, w.field));
+                if place > was.deleted {
+                    if tick == now {
+                        was.since.get_or_insert(place);
+                    }
+                } else if place < was.deleted && was.stamp < step.change.id {
+                    if was.tick == now && tick != now {
+                        was.until = Some(place);
+                    }
+                    (was.stamp, was.tick) = (step.change.id, tick);
                 }
-            };
-            if target == tick {
-                continue;
             }
-            let origin = record.entry(field).map_or(record.created(), |e| e.origin);
-            let delta = target - tick;
-            let value = match record.raw(field) {
-                Value::Placement(p) => Value::Placement(crate::Placement {
-                    at: p.at + delta,
-                    ..*p
-                }),
-                _ => Value::Integer(target),
+        }
+
+        // The sections as the author of a step has seen them.
+        let mut seen = HashMap::<usize, Vec<SongSection>>::new();
+        let has_sections = |step: &Step| {
+            let mut writes = step.change.writes.iter();
+            writes.any(|w| self.is_section(w.object))
+        };
+        let mut arranged = None;
+        let things = deleted.into_iter().filter_map(|(object, field, deleted)| {
+            let (tick, field) = self.place_of(object, field)?;
+            let thing = Thing {
+                object,
+                field,
+                tick,
             };
-            if let Some(entry) = record.entry(Field::LOOP)
-                && let Value::Loop(crate::Loop::Until(end)) = entry.value
-            {
-                self.put_from(
-                    object,
-                    Field::LOOP,
-                    Value::Loop(crate::Loop::Until(end + delta)),
-                    Some(entry.origin),
-                );
+            let was = was
+                .get(&object)
+                .filter(|was| was.tick != now(object, field));
+            Some(match was.map(|was| (was.until, was.since)) {
+                Some((Some(until), _)) => (until.saturating_sub(1), thing, None),
+                Some((None, Some(since))) => {
+                    let sections = seen.entry(since).or_insert_with(|| {
+                        let arranged: &Vec<_> = arranged.get_or_insert_with(|| {
+                            let steps = steps.iter().enumerate();
+                            steps.filter(|(_, step)| has_sections(step)).collect()
+                        });
+                        let knows = |at| at == since || self.is_known(at, since);
+                        let known = arranged.iter().filter(|(at, _)| knows(*at));
+                        self.sections_of(known.flat_map(|(_, step)| {
+                            let writes = step.change.writes.iter();
+                            writes.map(|w| (step.change.id, w))
+                        }))
+                    });
+                    (since, thing, Some(place(sections, tick)))
+                }
+                _ => (deleted, thing, None),
+            })
+        });
+        things.collect()
+    }
+
+    /// Goes through all that has happened to the sections since each of these was deleted.
+    /// The steps that are `gone` have never been, nor their undo and redo, so a section that
+    /// was deleted together with its music takes it along, too.
+    fn follow_sections(
+        &mut self,
+        mut things: Vec<Since>,
+        gone: &HashSet<ChangeId>,
+        notices: &mut LeftOut,
+    ) {
+        if things.is_empty() {
+            return;
+        }
+        things.sort_unstable_by_key(|(from, thing, _)| (*from, thing.object, thing.field));
+        let mut things = things.into_iter().peekable();
+        let mut homes: Vec<(Thing, Home)> = Vec::new();
+        let (mut document, mut ids) = (Document::default(), BTreeSet::new());
+        let mut sections = Vec::new();
+        for (at, step) in self.history.steps.iter().enumerate() {
+            let change = &step.change;
+            let mut writes = change
+                .writes
+                .iter()
+                .filter(|w| self.is_section(w.object))
+                .peekable();
+            if writes.peek().is_some() && !self.history.is_gone(change, gone) {
+                for w in writes {
+                    document.write(w.object, w.field, w.entry(change.id));
+                    ids.insert(w.object);
+                }
+                let mut project = Project::default();
+                project.refresh_arrangement(&document, ids.clone());
+                let new = project.song_sections().to_vec();
+                // To drag or split a border does not move the music.
+                if !self.moves_with_sections(change.id, &sections, &new) {
+                    rehome(&mut homes, &sections, &new);
+                }
+                sections = new;
             }
-            self.put_from(object, field, value, Some(origin));
+            while let Some((_, thing, home)) = things.next_if(|(from, ..)| *from == at) {
+                homes.push((thing, home.unwrap_or_else(|| place(&sections, thing.tick))));
+            }
+        }
+        // Part of what is gone can have been left, and what its maker has taken back goes
+        // with the step that had brought it back. That moves nothing if it was at the end.
+        let now = self.project.song_sections().to_vec();
+        let is_same = sections.iter().map(|s| s.id).eq(now.iter().map(|s| s.id));
+        let is_pushed = |s: &SongSection| now.iter().any(|n| n.id == s.id && n.start != s.start);
+        if is_same || !sections.iter().any(is_pushed) {
+            rehome(&mut homes, &sections, &now);
+        }
+        for (thing, home) in homes {
+            self.put_into_section(thing, home, &now, notices);
         }
         self.settle();
     }
 
-    /// Whether one of these changes has edited the music that `copied` has made. Then it is
-    /// the same edit, made again there, and goes with the first one.
-    fn is_made_again(&self, ids: &[ChangeId], copied: ChangeId) -> bool {
+    /// Where something stands that moves with the sections, and the field that says so.
+    fn place_of(&self, object: ObjectId, field: Field) -> Option<(Ticks, Field)> {
+        if let Some(tick) = object.as_signature() {
+            return Some((tick, field));
+        }
+        let record = self.document.record(object).filter(|r| !r.is_deleted())?;
+        Some(match record.birth()? {
+            Birth::Clip => (self.project.clip(ClipId(object))?.start, Field::PLACEMENT),
+            Birth::Marker { tick, .. }
+            | Birth::Point { tick, .. }
+            | Birth::Chord { start: tick, .. } => {
+                (record.integer(Field::START).unwrap_or(*tick), Field::START)
+            }
+            _ => return None,
+        })
+    }
+
+    /// Moves something to its place in a section, or says why it stays where it was.
+    fn put_into_section(
+        &mut self,
+        Thing { object, field, .. }: Thing,
+        (home, offset): Home,
+        sections: &[SongSection],
+        notices: &mut LeftOut,
+    ) {
+        let place = self
+            .place_of(object, field)
+            .zip(self.document.record(object));
+        let Some(((tick, _), record)) = place else {
+            return;
+        };
+        let start = match home {
+            None => Some(sections.last().map_or(0, |s| s.start + s.length)),
+            Some(home) => sections.iter().find(|s| s.id == home).map(|s| s.start),
+        };
+        let target = start.map(|start| start + offset);
+        let why = match (target, home) {
+            (Some(target), _) if target == tick => return,
+            // Its time is what it is known by, and another one can be there.
+            (Some(_), _) if object.as_signature().is_some() => "the sections have moved".to_owned(),
+            (None, Some(home)) => {
+                let who = self.document.entry(home.0, Field::DELETED);
+                let who = who.and_then(|entry| self.history.step(entry.origin));
+                let who = who.map(|step| self.author_name(&step.change.author));
+                format!(
+                    "{} removed its section",
+                    who.unwrap_or("somebody".to_owned())
+                )
+            }
+            _ => String::new(),
+        };
+        if !why.is_empty() {
+            let why = format!("Restored at its old position because {why}.");
+            notices.push((self.things([(object, field)]), why));
+            return;
+        }
+        let Some(target) = target else { return };
+        let origin = record.entry(field).map_or(record.created(), |e| e.origin);
+        let delta = target - tick;
+        let value = match record.raw(field) {
+            Value::Placement(p) => Value::Placement(crate::Placement {
+                at: p.at + delta,
+                ..*p
+            }),
+            _ => Value::Integer(target),
+        };
+        let looped = record
+            .entry(Field::LOOP)
+            .and_then(|entry| match entry.value {
+                Value::Loop(crate::Loop::Until(end)) => Some((end + delta, entry.origin)),
+                _ => None,
+            });
+        if let Some((end, origin)) = looped {
+            let until = Value::Loop(crate::Loop::Until(end));
+            self.put_from(object, Field::LOOP, until, Some(origin));
+        }
+        self.put_from(object, field, value, Some(origin));
+    }
+
+    /// Whether the step itself has edited the music that `copied` has made. Then it is the
+    /// same edit, made again there, and goes with the first one.
+    fn is_made_again(&self, step: &Step, ids: &[ChangeId], copied: ChangeId) -> bool {
         let births = self.history.step(copied).into_iter();
         let births = births.flat_map(|step| step.born());
         let copies: HashSet<_> = births
             .filter(|o| matches!(self.birth(*o), Some(Birth::Midi { .. })))
             .collect();
-        let later = ids.iter().filter(|id| **id > copied);
-        let steps = later.filter_map(|id| self.history.step(*id));
-        let mut written = steps.flat_map(|step| &step.change.writes);
+        let again = ids.iter().filter(|id| **id > copied);
+        let again = again.filter_map(|id| self.history.step(*id));
+        let again = again.filter(|it| it.change.author == step.change.author);
+        let mut written = again.flat_map(|step| &step.change.writes);
         written.any(|w| self.music_of(w.object).is_some_and(|m| copies.contains(&m)))
     }
 
-    // A successful table write need not reach the music. Check the placements that
-    // played the edited source, even if the last one has since got its own copy.
+    /// A successful table write need not reach the music. Looks at the regions that played
+    /// the edited notes. If some still do, names those that have got their own notes since.
+    /// Fails if nothing would be heard.
     pub(super) fn check_result(
         &self,
         id: ChangeId,
         ids: &[ChangeId],
         keep: &Mask,
         by: UndoBy,
+        notices: &mut LeftOut,
     ) -> Result<(), EditError> {
         let Some(step) = self.history.step(id) else {
             return Ok(());
         };
-        let mut clips = BTreeSet::new();
+        let mut clips = BTreeMap::new();
         let mut sources = HashSet::new();
         for w in &step.change.writes {
             if keep.contains(&(w.object, w.field)) {
@@ -419,7 +612,7 @@ impl Editor {
             }
             match self.birth(w.object) {
                 Some(Birth::Clip) => {
-                    clips.insert(w.object);
+                    clips.insert(w.object, false);
                 }
                 Some(Birth::Note { source, .. } | Birth::Control { source, .. }) => {
                     sources.insert(source.0);
@@ -428,6 +621,8 @@ impl Editor {
             }
         }
         if !sources.is_empty() {
+            let playing = self.project.clips().map(|clip| clip.source.0);
+            let playing: HashSet<_> = playing.filter(|source| sources.contains(source)).collect();
             // Only the source in use at this step matters. Earlier aliases
             // that were already independent never played this edit.
             let mut at = HashMap::new();
@@ -445,11 +640,11 @@ impl Editor {
                 if let Value::Object(source) = value
                     && sources.contains(source)
                 {
-                    clips.insert(object);
+                    clips.entry(object).or_insert(playing.contains(source));
                 }
             }
         }
-        for object in clips {
+        for (object, is_heard_elsewhere) in clips {
             let Some(record) = self.document.record(object) else {
                 continue;
             };
@@ -483,8 +678,21 @@ impl Editor {
                     self.later_work(e.origin, id, by)
                         && later(Field::RIGHT).is_some_and(|r| r.origin == e.origin)
                 });
+            if is_heard_elsewhere && gone.or(hidden).is_some() {
+                continue;
+            }
             if let Some(e) = gone.or(hidden).or(changed).or(stretched) {
-                if self.is_made_again(ids, e.origin) {
+                if self.is_made_again(step, ids, e.origin) {
+                    continue;
+                }
+                if is_heard_elsewhere && changed.is_some() {
+                    let what = format!("has given {} its own notes", self.describe(object));
+                    if let EditError::UndoBlocked { who, what, .. } =
+                        self.blocked(Some(e.origin), what)
+                    {
+                        let region = self.things([(object, Field::SOURCE)]);
+                        notices.push((region, format!("{who} {what}")));
+                    }
                     continue;
                 }
                 return Err(self.blocked(

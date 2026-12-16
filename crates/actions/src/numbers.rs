@@ -143,14 +143,13 @@ impl Numbers {
     pub fn take(&self, p: &Project, c: &Clip, n: usize) -> Result<usize, Problem> {
         let rows = takes(p, c);
         let key = (c.id, List::Take);
-        if self.previous.contains(&key) {
-            return Err(Problem::new(
-                "These numbers belonged to an earlier connection. Please read takes again.",
-            ));
-        }
         let known = self.lists.get(&key);
         let place = if let Some(row) = known.and_then(|l| l.rows.get(&n)) {
             rows.iter().position(|r| r == row)
+        } else if self.previous.contains(&key) {
+            return Err(Problem::new(
+                "These numbers belonged to an earlier connection. Please read takes again.",
+            ));
         } else if known
             .is_some_and(|l| l.has_gaps || l.rows.iter().any(|(&i, r)| rows.get(i - 1) != Some(r)))
         {
@@ -304,13 +303,13 @@ impl Stage<'_> {
         let mut used = BTreeMap::new();
         let mut found = Vec::new();
         for n in numbers {
-            if self.known.previous.contains(&key) {
-                return Err(Problem::new(format!(
-                    "These numbers belonged to an earlier connection. Please read the region again. {again}"
-                )));
-            }
             let row = match known.and_then(|known| known.rows.get(&n)) {
                 Some(row) => *row,
+                None if self.known.previous.contains(&key) => {
+                    return Err(Problem::new(format!(
+                        "These numbers belonged to an earlier connection. Please read the region again. {again}"
+                    )));
+                }
                 None if !stands => {
                     return Err(Problem::new(format!(
                         "{id} has changed since you read it, so {} {n} is not certain. {again}",

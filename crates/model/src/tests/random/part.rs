@@ -120,12 +120,22 @@ fn round(seed: u64) -> Outcome {
     // A raw replay has no placement writes for objects that were absent
     // during rearrangement. Predict their position from the surviving section.
     let replay = Project::of(&without);
+    let mut unpredicted = Vec::new();
+    let others = e.history.steps[start..].iter().map(|step| &step.change);
+    let others = others.filter(|change| !ids.contains(&change.id));
+    let framed: Vec<_> = (others.flat_map(|change| &change.writes))
+        .filter(|w| e.is_section(w.object))
+        .collect();
+    let is_resized = (framed.iter()).any(|w| matches!(w.field, Field::LEFT | Field::RIGHT));
+    let is_removed = framed.iter().any(|w| w.deletes());
+    let has_new = framed.iter().any(|w| w.field == Field::BIRTH);
     // Dragging a section border only changes the frame. The music stays put.
-    if !initial
-        .song_sections()
-        .iter()
-        .map(|s| s.id)
-        .eq(replay.song_sections().iter().map(|s| s.id))
+    if is_removed
+        || !initial
+            .song_sections()
+            .iter()
+            .map(|s| s.id)
+            .eq(replay.song_sections().iter().map(|s| s.id))
     {
         let hidden = e
             .history
@@ -156,6 +166,11 @@ fn round(seed: u64) -> Outcome {
             };
             let old = initial.song_sections();
             let new = replay.song_sections();
+            if is_resized {
+                // What stands in a section now can have been in another one before.
+                unpredicted.push(object);
+                continue;
+            }
             let delta = if let Some(s) = old
                 .iter()
                 .find(|s| (s.start..s.start + s.length).contains(&tick))
@@ -164,11 +179,14 @@ fn round(seed: u64) -> Outcome {
                     continue;
                 };
                 now.start - s.start
-            } else if new.len() < old.len() {
+            } else if new.len() < old.len() && !has_new {
                 // Removing a section also shifts the unsectioned tail.
                 new.iter().map(|s| s.length).sum::<Ticks>()
                     - old.iter().map(|s| s.length).sum::<Ticks>()
             } else {
+                // A copy pushes the tail, and a new section at the end does not, unless it has
+                // been removed again.
+                unpredicted.push(object);
                 continue;
             };
             if delta == 0 {
@@ -230,6 +248,17 @@ fn round(seed: u64) -> Outcome {
     check(e);
     assert_eq!(e.history_len(), len + 1);
     let after = e.document();
+    let mut elsewhere = HashSet::new();
+    for object in unpredicted {
+        if after.record(object).is_some_and(|r| r.is_deleted()) {
+            elsewhere.insert(object);
+        }
+        for field in [Field::PLACEMENT, Field::START, Field::LOOP] {
+            if let Some(entry) = after.entry(object, field) {
+                without.write(object, field, entry.clone());
+            }
+        }
+    }
 
     // What others wrote later is untouched.
     for step in e.history.steps[start..len].iter() {
@@ -290,16 +319,29 @@ fn round(seed: u64) -> Outcome {
             writes.filter(|w| matches!(w.field, Field::START | Field::LEFT | Field::RIGHT));
         places.map(|w| w.object).collect()
     });
-    let is_elsewhere = |id: ObjectId| by_agent.contains(&id) && by_others.contains(&id);
+    elsewhere.extend(by_agent.intersection(&by_others));
+    // One that comes back is longer if those that would end it stay away.
+    let is_longer = |id, at| {
+        let chords = other.chords();
+        let start = chords.iter().find(|c| c.id == id).map(|c| c.start);
+        let is_away = |id| e.project().chords().iter().all(|c| c.id != id);
+        let mut later = chords
+            .iter()
+            .filter(|c| Some(c.start) > start && c.start <= at);
+        start.is_some() && later.all(|c| is_away(c.id))
+    };
     for at in songs.iter().flat_map(|p| p.chords()).map(|c| c.start) {
         let [stays, goes, now] = songs.map(|p| p.chord_at(at).map(|c| c.id));
-        if goes.is_some_and(|id| is_elsewhere(id.0)) {
+        if goes.is_some_and(|id| elsewhere.contains(&id.0)) {
             continue;
         }
-        assert!(now.is_some() || stays.is_none() || goes.is_none(), "a hole");
+        let is_known = match now {
+            Some(id) => now == stays || now == goes || goes.is_some() && is_longer(id, at),
+            None => stays.is_none() || goes.is_none(),
+        };
         assert!(
-            now.is_none() || now == stays || now == goes,
-            "another chord"
+            is_known,
+            "a chord at {at}: {stays:?} or {goes:?}, not {now:?}, at seed {seed}"
         );
     }
     for pass in passes {
@@ -345,7 +387,10 @@ fn round(seed: u64) -> Outcome {
             }
         }
     }
-    assert!(came.is_disjoint(&back), "a region is there twice");
+    assert!(
+        came.is_disjoint(&back),
+        "a region is there twice at seed {seed}"
+    );
     if left.is_empty() {
         for (id, _) in before.objects() {
             assert_eq!(
