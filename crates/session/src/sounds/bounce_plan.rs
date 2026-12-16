@@ -1,35 +1,183 @@
 //! The plug-in lineup and project belong to the request. Only file loading
 //! follows the live session while a row of exports waits.
 
-use super::export::{Piece, RenderOptions};
+use super::availability::unavailable;
+use super::export::{Late, Piece, RenderOptions};
 use super::offline::Part;
 use super::{FileState, SlotStatus, Sounds};
-use crate::SAMPLE_RATE;
 use crate::effects::knobs_of;
-use crate::plan::{Material, Need, Planner, RegionSound, Samples, Shape, region_sound};
+use crate::plan::{
+    Behind, Material, Need, Planner, RegionSound, Samples, Shape, needs_no_file, passes_in,
+    region_sound,
+};
 use crate::state::{Core, Mix, key_of};
+use crate::{SAMPLE_RATE, SessionError};
 use moss_engine::{MAX_SLOTS, Plan, PlanTrack, TrackKey};
-use moss_model::{Automated, Clip, ClipId, FileHash, Project, SlotId, TempoMap, Ticks, TrackId};
+use moss_model::{
+    Automated, Clip, ClipId, ControlKind, FileHash, Performance, Project, Slot, SlotId, TempoMap,
+    Ticks, TrackId, TrackKind,
+};
 use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+pub(super) struct LeadIn {
+    pub start: Ticks,
+    pub limited: bool,
+    /// Earlier halves of a split. Only the notes that they hold over the split
+    /// are rendered, and they are never replaced.
+    pub clips: BTreeSet<ClipId>,
+}
+
+impl Piece {
+    /// Start early enough for everything that still sounds at the start:
+    /// held and pedalled notes from their attack, and `tail` seconds of
+    /// releases and effects.
+    pub fn prepare_lead(&mut self, p: &Project, options: RenderOptions, tail: f64) {
+        let from = self.range.0;
+        self.lead.start = from;
+        if from == 0 {
+            return;
+        }
+        let roots = if self.tracks.is_empty() {
+            vec![TrackId::OUTPUT]
+        } else {
+            self.tracks
+                .iter()
+                .flat_map(|&id| p.controlled_strips(id))
+                .collect()
+        };
+        let sources = p.upstream(roots);
+        let back = |seconds: f64| {
+            (from + p.tempo().ticks_for_seconds(from, -seconds).floor() as Ticks).max(0)
+        };
+        let effects = !options.bypass_effects
+            && sources.iter().any(|&id| {
+                p.slots(id)
+                    .iter()
+                    .any(|s| !s.bypassed && !s.device.is_instrument())
+            });
+        let tail = back(tail);
+        // Without effects only the filters of the meter need a past.
+        let audio = if effects { tail } else { back(2.) };
+        for track in sources {
+            let selected = self.tracks.contains(&track);
+            let clips: Vec<_> = p
+                .clips_on(track)
+                .filter(|c| !c.muted && (!selected || self.clips.contains(&c.id)))
+                .collect();
+            let heard = clips
+                .iter()
+                .filter(|c| c.kind == TrackKind::Audio && c.start < from)
+                .filter(|c| c.repeats_until > audio)
+                .map(|c| c.start.max(audio));
+            self.lead.start = heard.fold(self.lead.start, Ticks::min);
+            if clips.iter().all(|c| c.kind == TrackKind::Audio) {
+                continue;
+            }
+            if selected {
+                self.lead.clips.extend(self.previous_splits(p, track));
+            }
+            let mut music = if selected {
+                self.performance(p, &clips)
+            } else {
+                p.performance_of(clips.iter().copied())
+            };
+            p.process_midi(track, &mut music, clips);
+            let since = held_since(&music, tail);
+            let first = music.notes.iter().find(|n| n.end > since);
+            self.lead.start = first.map_or(from, |n| n.start).min(self.lead.start);
+        }
+        let limit = back(60.);
+        self.lead.limited = self.lead.start < limit;
+        self.lead.start = self.lead.start.max(limit);
+    }
+
+    /// What the chosen regions of one track play. A note held over a split
+    /// comes with its attack. The rest of the earlier half is not part of the
+    /// piece, and neither is its tail.
+    pub fn performance(&self, p: &Project, clips: &[&Clip]) -> Performance {
+        let Some(own) = clips.iter().min_by_key(|c| c.start) else {
+            return Performance::default();
+        };
+        let mut all = clips.to_vec();
+        all.extend(
+            p.clips_on(own.track)
+                .filter(|c| self.lead.clips.contains(&c.id)),
+        );
+        let mut music = p.performance_alone(&all);
+        if all.len() > clips.len() {
+            let since = held_since(&music, own.start);
+            music
+                .notes
+                .retain(|n| n.start >= own.start || n.end > since);
+        }
+        music
+    }
+
+    fn previous_splits(&self, p: &Project, track: TrackId) -> BTreeSet<ClipId> {
+        let mut edges = BTreeMap::new();
+        let key = |c: &Clip| (c.source, c.start - c.source_start, c.sound_from, c.pinned);
+        let mut earlier = Vec::new();
+        for c in p.clips_on(track).filter(|c| !c.muted) {
+            if self.clips.contains(&c.id) && c.start <= self.range.0 {
+                edges.insert(key(c), c.start);
+            } else if c.end() <= self.range.0 {
+                earlier.push(c);
+            }
+        }
+        earlier.sort_by_key(|c| std::cmp::Reverse(c.end()));
+        let mut ids = BTreeSet::new();
+        for c in earlier {
+            if let Some(edge) = edges.get_mut(&key(c))
+                && *edge == c.end()
+            {
+                *edge = c.start;
+                ids.insert(c.id);
+            }
+        }
+        ids
+    }
+}
+
+/// When the pedal that is down at `tick` was pressed, or else `tick`. What ended
+/// after that still sounds.
+fn held_since(music: &Performance, tick: Ticks) -> Ticks {
+    let pedal = music.controls.iter().take_while(|c| c.tick < tick);
+    let pedal = pedal.filter(|c| c.kind == ControlKind::Controller(64));
+    pedal.fold(tick, |since, c| match c.amount >= 0.5 {
+        true => since.min(c.tick),
+        false => tick,
+    })
+}
 
 pub(super) struct Snapshot {
     pub project: Project,
     /// Sources that must survive even a partly audible bounce in place.
     pub missing: BTreeSet<ClipId>,
+    /// They are in it, but not as they sound now.
+    pub older: BTreeSet<ClipId>,
+    pub late: Late,
+    // Measurements have no destination path either, but must include folder
+    // faders and use the same region boundaries as exported tracks.
+    in_place: bool,
     mix: Mix,
     live: BTreeSet<TrackId>,
     places: BTreeMap<SlotId, usize>,
     pending: BTreeSet<SlotId>,
+    /// Why these do not run here.
+    silent: BTreeMap<SlotId, String>,
+    /// Of somebody else, and whether they are connected.
+    theirs: BTreeMap<SlotId, bool>,
     in_hand: BTreeSet<SlotId>,
     settings: BTreeMap<SlotId, FileHash>,
 }
 
 impl Snapshot {
-    pub fn new(core: &Core, sounds: &Sounds, mix: bool) -> Self {
+    pub fn new(core: &Core, sounds: &Sounds, mix: bool, in_place: bool) -> Self {
         let project = core.editor.project().clone();
         let mut live = BTreeSet::new();
         let mut places = BTreeMap::new();
-        let pending = sounds
+        let mut pending: BTreeSet<_> = sounds
             .slots
             .live
             .iter()
@@ -39,16 +187,25 @@ impl Snapshot {
             })
             .map(|slot| slot.slot)
             .collect();
-        let mut in_hand = BTreeSet::new();
+        let (mut silent, mut in_hand) = (BTreeMap::new(), BTreeSet::new());
+        let mut theirs = BTreeMap::new();
         for track in project.strips_in_order() {
             let mut place = 0;
             for slot in project.slots(track.id) {
+                // It is about to be known how it has started, see `Keeper::first`.
+                if slot.state.is_none() && slot.device.plugin().is_some() {
+                    pending.insert(slot.id);
+                }
                 if matches!(
                     sounds.slot_state(core, slot.id).status,
                     SlotStatus::Crashed(_)
                         | SlotStatus::NotInstalled
                         | SlotStatus::SomebodyElses(_)
                 ) {
+                    silent.insert(slot.id, sounds.why_not_heard(core, slot));
+                    if let Some(owner) = slot.owner.filter(|owner| *owner != core.editor.me()) {
+                        theirs.insert(slot.id, sounds.renders.online().contains(&owner));
+                    }
                     continue;
                 }
                 if slot.device.is_instrument() {
@@ -73,13 +230,35 @@ impl Snapshot {
         Self {
             project,
             missing: BTreeSet::new(),
+            older: BTreeSet::new(),
+            late: Late::Wait,
+            in_place,
             mix: mixer,
             live,
             places,
             pending,
+            silent,
+            theirs,
             in_hand,
             settings: BTreeMap::new(),
         }
+    }
+
+    /// Why this has to wait for plug-ins of somebody else, if so.
+    fn wait_for(&self, slots: &[SlotId]) -> Result<(), SessionError> {
+        let is_away = |slot: &&SlotId| self.theirs.get(slot) == Some(&false);
+        let away = slots.iter().find(is_away);
+        let hint = match self.late {
+            Late::Wait if away.is_none() => "",
+            Late::Refuse(hint) => hint,
+            Late::Wait | Late::GoOn => return Ok(()),
+        };
+        let theirs = || slots.iter().find(|slot| self.theirs.contains_key(slot));
+        let Some(slot) = away.or_else(theirs) else {
+            return Ok(());
+        };
+        let why = self.silent.get(slot).map_or("", String::as_str);
+        Err(SessionError::Say(format!("{why} {hint}").trim().into()))
     }
 
     pub fn settle(&mut self, core: &Core) {
@@ -172,12 +351,73 @@ impl Snapshot {
         inputs
     }
 
+    /// What the file of a piece will lack, with the track that lacks it.
+    pub(super) fn unavailable_in(
+        &self,
+        session: &crate::Session,
+        piece: &Piece,
+        options: RenderOptions,
+    ) -> Vec<(TrackId, crate::UnavailableAudio)> {
+        let (from, to) = piece.range;
+        let mut found = Vec::new();
+        for input in self.inputs(&session.sounds, piece, options) {
+            // Not what lies under another region.
+            let mut played = BTreeMap::new();
+            let files_of = |track| -> BTreeSet<_> {
+                let spans = input.audio_spans(&self.project, track).into_iter();
+                let spans = spans.filter(|s| s.start < to && s.end > from);
+                spans.map(|s| s.file).collect()
+            };
+            // A chosen track is rendered even if it is muted, but not what feeds a bus.
+            let hears = |track| {
+                input.hears(&self.mix, track)
+                    && (piece.tracks.contains(&track) || !input.is_muted(track))
+            };
+            for clip in self
+                .project
+                .clips()
+                .filter(|c| !c.muted && input.includes_clip(c.id) && hears(c.track))
+            {
+                if session.planner.behind(clip).is_some_and(|b| b.is_printed) {
+                    continue;
+                }
+                for (file, zone) in unavailable(&self.project, &input, clip, from..to) {
+                    let mut plays = |track| {
+                        let files = played.entry(track).or_insert_with(|| files_of(track));
+                        files.contains(&file)
+                    };
+                    if clip.kind == TrackKind::Audio && !plays(clip.track) {
+                        continue;
+                    }
+                    let audio = (session.sounds).describe(
+                        &session.sharing,
+                        session.editor(),
+                        clip,
+                        file,
+                        zone,
+                    );
+                    // The job waits for what is being read from the disk.
+                    if !matches!(audio.state, FileState::Loading(_)) || !input.is_here(file) {
+                        found.push((clip.track, audio));
+                    }
+                }
+            }
+        }
+        found
+    }
+
     pub fn needs(&self, sounds: &Sounds, piece: &Piece, options: RenderOptions) -> Vec<Need> {
-        let (start, end) = piece.range;
+        let (start, end) = (piece.lead.start, piece.range.1);
+        let isolated = Mix::default();
+        let mix = if piece.tracks.is_empty() {
+            &self.mix
+        } else {
+            &isolated
+        };
         let inputs = self.inputs(sounds, piece, options);
         let needs = inputs.iter().flat_map(|input| {
             let mut planner = Planner::for_bounce();
-            planner.plan(&self.project, input, &self.mix, None, false);
+            planner.plan(&self.project, input, mix, None, false);
             planner.needs(start)
         });
         let mut needs = Need::together(needs);
@@ -192,12 +432,19 @@ impl Snapshot {
         options: RenderOptions,
         notes: &mut Vec<String>,
         multiple: bool,
-    ) -> (Plan, Vec<Part>, Ticks) {
+        measured: Option<Measured<'_>>,
+    ) -> Result<(Plan, Vec<Part>, Ticks), SessionError> {
+        let isolated = Mix::default();
+        let mix = if piece.tracks.is_empty() {
+            &self.mix
+        } else {
+            &isolated
+        };
         let inputs = self.inputs(sounds, piece, options);
         let planned: Vec<_> = (inputs.iter())
             .map(|input| {
                 let mut planner = Planner::for_bounce();
-                let plan = planner.plan(&self.project, input, &self.mix, None, false);
+                let plan = planner.plan(&self.project, input, mix, None, false);
                 (plan, planner)
             })
             .collect();
@@ -205,8 +452,15 @@ impl Snapshot {
             .iter()
             .zip(planned.iter().map(|(_, planner)| planner));
         let file = multiple.then(|| piece.output_name());
-        let mut missing = BTreeSet::new();
-        notes.extend(remarks(&self.project, &self.mix, all, file, &mut missing));
+        let (mut missing, mut older) = (BTreeSet::new(), BTreeSet::new());
+        notes.extend(remarks(
+            self,
+            mix,
+            all,
+            file,
+            (&mut missing, &mut older),
+            measured,
+        )?);
         let keys = inputs.iter().find(|input| input.role == Role::Key);
         let is_key =
             |key| keys.is_some_and(|input| input.tracks.iter().any(|&id| key_of(id) == key));
@@ -250,7 +504,7 @@ impl Snapshot {
                     }
                     continue;
                 }
-                if piece.path.is_none() {
+                if self.in_place {
                     // Shared folders remain live on the new track. Print the
                     // other folders, including their mutes and automation.
                     let id = TrackId::from_raw(track.key);
@@ -361,7 +615,8 @@ impl Snapshot {
             end = with_file_tails(&plan.tracks[..own], self.project.tempo(), end);
         }
         self.missing.extend(missing);
-        (plan, parts, end)
+        self.older.extend(older);
+        Ok((plan, parts, end))
     }
 }
 
@@ -416,8 +671,11 @@ struct Input<'a> {
 }
 
 impl Material for Input<'_> {
-    fn is_selection(&self) -> bool {
-        self.role == Role::File
+    fn performance(&self, project: &Project, clips: &[&Clip]) -> Performance {
+        match self.role {
+            Role::File => self.piece.performance(project, clips),
+            _ => project.performance_of(clips.iter().copied()),
+        }
     }
     fn includes_track(&self, id: TrackId) -> bool {
         self.role == Role::Mix || self.tracks.contains(&id)
@@ -439,9 +697,12 @@ impl Material for Input<'_> {
             project.render_spans(
                 track,
                 |clip| self.includes_clip(clip.id),
-                self.piece.path.is_none(),
+                self.snapshot.in_place,
             )
         }
+    }
+    fn range(&self) -> std::ops::Range<Ticks> {
+        self.piece.lead.start..self.piece.range.1
     }
     fn bypass_effects(&self) -> bool {
         self.bypass
@@ -466,58 +727,53 @@ impl Material for Input<'_> {
     }
 }
 
-/// A print already includes its samples. Otherwise only the zones actually
-/// triggered in the requested range matter, including overlapping layers.
-fn missing_samples(project: &Project, sounds: &Input, clip: &Clip) -> bool {
-    let Some(slot) = project.instrument(clip.track) else {
-        return false;
-    };
-    if slot.bypassed
-        || clip.pinned.is_some()
-        || clip.sound_from != clip.track
-        || crate::effects::instrument_of(&slot.device) != Some(crate::Instrument::Sampler)
-    {
-        return false;
+pub(super) struct Measured<'a> {
+    pub notes: &'a mut Vec<(TrackId, String)>,
+    pub editor: &'a moss_model::Editor,
+    pub sharing: &'a crate::sharing::Sharing,
+}
+
+impl Input<'_> {
+    fn hears(&self, mix: &Mix, track: TrackId) -> bool {
+        self.includes_track(track)
+            && (!self.keep_mutes || !self.is_muted(track))
+            && !mix.solo.can_skip(track)
     }
-    let mut missing = project
-        .zones(slot.id)
-        .filter(|(_, z)| sounds.file_state(z.file) != FileState::Ready)
-        .peekable();
-    if missing.peek().is_none() {
-        return false;
+
+    fn is_muted(&self, track: TrackId) -> bool {
+        let project = &self.snapshot.project;
+        project.track(track).is_none_or(|t| t.muted)
+            && project.heard_curve(Automated::Mute(track)).is_none()
     }
-    let (start, end) = sounds.piece.range;
-    let mut played = project.performance_of([clip]);
-    project.process_midi(clip.track, &mut played, [clip]);
-    missing.any(|(_, z)| {
-        played.notes.iter().any(|n| {
-            n.start < end
-                && n.end > start
-                && (z.keys.0..=z.keys.1).contains(&n.key)
-                && (z.velocities.0..=z.velocities.1).contains(&n.velocity)
-        })
-    })
 }
 
 /// What is in the project and will be missing in the bounce.
 fn remarks<'a>(
-    project: &Project,
+    snapshot: &Snapshot,
     mix: &Mix,
     inputs: impl IntoIterator<Item = (&'a Input<'a>, &'a Planner)>,
     // One of several.
     file: Option<&str>,
-    missing_ids: &mut BTreeSet<ClipId>,
-) -> Vec<String> {
+    (missing_ids, older_ids): (&mut BTreeSet<ClipId>, &mut BTreeSet<ClipId>),
+    mut measured: Option<Measured<'_>>,
+) -> Result<Vec<String>, SessionError> {
+    let (project, silent) = (&snapshot.project, &snapshot.silent);
+    const NO_INSTRUMENT: &str = "No instrument. Add one to hear the notes.";
+    let mut no_instrument = Vec::new();
     let (mut missing, mut older, mut effects) = (Vec::new(), Vec::new(), Vec::new());
     for (sounds, planner) in inputs {
-        let (start, end) = sounds.piece.range;
-        let is_heard = |track: TrackId| {
-            let has_curve = project.heard_curve(Automated::Mute(track)).is_some();
-            let is_muted = project.track(track).is_none_or(|track| track.muted);
-            sounds.includes_track(track)
-                && (!sounds.keep_mutes || !is_muted || has_curve)
-                && !mix.solo.can_skip(track)
-        };
+        let (start, end) = (sounds.piece.lead.start, sounds.piece.range.1);
+        if let Some(measured) = measured.as_mut()
+            && sounds.role == Role::File
+            && let [id] = sounds.piece.tracks.as_slice()
+            && project
+                .track(*id)
+                .is_some_and(|t| t.kind == moss_model::TrackKind::Instrument)
+            && project.instrument(*id).is_none()
+        {
+            measured.notes.push((*id, NO_INSTRUMENT.into()));
+        }
+        let is_heard = |track| sounds.hears(mix, track);
         let is_heard_in_it = |clip: &&Clip| {
             sounds.includes_clip(clip.id)
                 && is_heard(clip.track)
@@ -526,35 +782,119 @@ fn remarks<'a>(
                 && clip.repeats_until > start
         };
         for clip in project.clips().filter(is_heard_in_it) {
+            if clip.pinned.is_none()
+                && project
+                    .instrument(clip.sound_from)
+                    .is_some_and(|slot| slot.bypassed)
+            {
+                if let Some(measured) = measured.as_mut() {
+                    measured
+                        .notes
+                        .push((clip.track, "Instrument bypassed.".into()));
+                }
+                missing_ids.insert(clip.id);
+                continue;
+            }
             let behind = planner.behind(clip);
-            let silent = behind.into_iter().flat_map(|behind| &behind.missing);
-            let silent = silent.filter_map(|slot| project.slot(*slot));
-            effects.extend(silent.map(|slot| slot.device.name()));
+            let slots = late_slots(sounds, clip, behind);
+            if !slots.is_empty()
+                && (sounds.role != Role::Mix || project.needed_in_mix(clip.track, (start, end)))
+            {
+                snapshot.wait_for(&slots)?;
+            }
+            let unheard = behind.into_iter().flat_map(|behind| &behind.missing);
+            let unheard = unheard.filter_map(|slot| project.slot(*slot));
+            effects.extend(unheard.map(|slot| (slot.track, slot)));
+            let track = project
+                .track(clip.track)
+                .map_or("Untitled", |t| t.name.as_str());
             let name = if clip.name.trim().is_empty() {
-                project
-                    .track(clip.track)
-                    .map_or("Untitled", |t| t.name.as_str())
+                track
             } else {
                 &clip.name
             };
             let state = region_sound(project, sounds, clip, behind);
             let is_printed = behind.is_some_and(|behind| behind.is_printed);
-            if matches!(state, RegionSound::NoSound | RegionSound::Loading)
-                || (!is_printed && missing_samples(project, sounds, clip))
-            {
-                missing.push(name);
+            let files = if is_printed {
+                BTreeMap::new()
+            } else {
+                unavailable(project, sounds, clip, start..end)
+            };
+            if state == RegionSound::NoSound || !files.is_empty() {
+                if let Some(measured) = measured.as_mut() {
+                    if files.is_empty() {
+                        let why = match project.instrument(clip.sound_from) {
+                            // One that runs here renders what lies on other tracks.
+                            Some(slot) => silent.get(&slot.id).cloned().unwrap_or_else(|| {
+                                format!("“{name}” is not heard yet. Its sound is on its way, try again in a few seconds.")
+                            }),
+                            None if clip.kind == TrackKind::Audio => {
+                                format!("“{name}” has no recording.")
+                            }
+                            None => NO_INSTRUMENT.to_owned(),
+                        };
+                        measured.notes.push((clip.track, why));
+                    }
+                    for (file, zone) in files {
+                        let audio = sounds.sounds.describe(
+                            measured.sharing,
+                            measured.editor,
+                            clip,
+                            file,
+                            zone,
+                        );
+                        measured.notes.push((clip.track, audio.message()));
+                    }
+                } else if files.is_empty()
+                    && clip.kind == TrackKind::Instrument
+                    && project.instrument(clip.sound_from).is_none()
+                {
+                    no_instrument.push(track);
+                } else {
+                    missing.push(name);
+                }
                 missing_ids.insert(clip.id);
             }
+            if matches!(state, RegionSound::Older | RegionSound::WithoutEffects) {
+                older_ids.insert(clip.id);
+            }
             if state == RegionSound::Older {
-                older.push(name);
+                if let Some(measured) = measured.as_mut() {
+                    measured.notes.push((
+                        clip.track,
+                        format!("“{name}” was measured as it sounded before the last changes. Measure again when its new sound has arrived."),
+                    ));
+                } else {
+                    older.push(name);
+                }
             }
         }
         if !sounds.bypass {
-            effects.extend(silent_effects(project, sounds, is_heard));
+            let silent = silent_effects(project, sounds, is_heard);
+            if !silent.is_empty() {
+                older_ids.extend(&sounds.piece.clips);
+            }
+            effects.extend(silent);
         }
     }
+    let effects = if let Some(measured) = measured {
+        for (track, slot) in effects {
+            let name = slot.device.name();
+            let why = silent.get(&slot.id).cloned();
+            let why = why.unwrap_or_else(|| format!("“{name}” is unavailable and was skipped."));
+            measured.notes.push((track, why));
+        }
+        Vec::new()
+    } else {
+        { effects.into_iter() }
+            .map(|(_, slot)| slot.device.name())
+            .collect()
+    };
+    let mut notes = Vec::new();
+    if !no_instrument.is_empty() {
+        notes.push(format!("{}: {NO_INSTRUMENT}", list(no_instrument)));
+    }
     if let Some(file) = file {
-        let mut notes = Vec::new();
         if !missing.is_empty() {
             notes.push(format!("“{file}” is missing audio for {}.", list(missing)));
         }
@@ -564,7 +904,7 @@ fn remarks<'a>(
         if !effects.is_empty() {
             notes.push(format!("“{file}” was rendered without {}.", list(effects)));
         }
-        return notes;
+        return Ok(notes);
     }
     let remarks = [
         (missing, "Not in it, because the sound is missing here"),
@@ -575,7 +915,39 @@ fn remarks<'a>(
         (effects, "Without these effects, which do not run here"),
     ];
     let remarks = remarks.into_iter().filter(|(names, _)| !names.is_empty());
-    (remarks.map(|(names, text)| format!("{text}: {}.", list(names)))).collect()
+    notes.extend(remarks.map(|(names, text)| format!("{text}: {}.", list(names))));
+    Ok(notes)
+}
+
+/// Plug-ins that run elsewhere, and whose sound as it is now is not here.
+fn late_slots(sounds: &Input, clip: &Clip, behind: Option<&Behind>) -> Vec<SlotId> {
+    let (snapshot, project) = (sounds.snapshot, &sounds.snapshot.project);
+    let is_printed = behind.is_some_and(|behind| behind.is_printed);
+    let mut slots = Vec::new();
+    // Nobody prints what the user plays with in an open window here.
+    let is_open = |slot: &Slot| {
+        snapshot.in_hand.contains(&slot.id) && !snapshot.settings.contains_key(&slot.id)
+    };
+    if !project.slots(clip.track).iter().any(is_open) {
+        slots.extend(behind.into_iter().flat_map(|behind| &behind.late).copied());
+    }
+    let is_right = |pass| {
+        project
+            .version_at(clip, pass)
+            .is_some_and(|(version, fit)| {
+                let is_here = |file| sounds.file_state(file) == FileState::Ready;
+                fit.is_right() && (is_printed || version.files().all(is_here))
+            })
+    };
+    if clip.kind == TrackKind::Instrument
+        && !needs_no_file(project, sounds, clip)
+        && !passes_in(project, clip, &sounds.range())
+            .into_iter()
+            .all(is_right)
+    {
+        slots.extend(project.instrument(clip.sound_from).map(|slot| slot.id));
+    }
+    slots
 }
 
 /// Effects that are switched on, and neither run here nor are in the file of their
@@ -584,8 +956,8 @@ fn silent_effects<'a>(
     project: &'a Project,
     sounds: &Input,
     is_heard: impl Fn(TrackId) -> bool,
-) -> Vec<&'a str> {
-    let mut names = Vec::new();
+) -> Vec<(TrackId, &'a Slot)> {
+    let mut found = Vec::new();
     for track in project.strips_in_order() {
         if !is_heard(track.id) {
             continue;
@@ -603,9 +975,9 @@ fn silent_effects<'a>(
                 && sounds.place_of(slot.id).is_none()
                 && !in_file.iter().any(|other| other.id == slot.id)
         });
-        names.extend(effects.map(|slot| slot.device.name()));
+        found.extend(effects.map(|slot| (track.id, slot)));
     }
-    names
+    found
 }
 
 /// A few names, each once.

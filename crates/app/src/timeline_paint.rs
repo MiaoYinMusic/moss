@@ -117,7 +117,7 @@ impl Element for TimelineElement {
                 .update(cx, |timeline, cx| paint(timeline, *playhead, window, cx))
         });
         self.0.update(cx, |timeline, cx| {
-            match timeline.gesture {
+            match &timeline.gesture {
                 Some(Gesture::Region(d)) => window.set_window_cursor_style(d.cursor()),
                 Some(Gesture::Band(_)) => window.set_window_cursor_style(CursorStyle::Crosshair),
                 Some(Gesture::Header(_) | Gesture::Signature(_)) => {
@@ -127,6 +127,7 @@ impl Element for TimelineElement {
                 Some(Gesture::Swipe(swipe)) => window.set_window_cursor_style(swipe.cursor()),
                 Some(Gesture::Curve(drag)) => window.set_window_cursor_style(drag.cursor()),
                 Some(Gesture::Tempo(drag)) => window.set_window_cursor_style(drag.cursor()),
+                Some(Gesture::Chord(drag)) => window.set_window_cursor_style(drag.cursor()),
                 Some(Gesture::Box(drag)) => window.set_window_cursor_style(drag.cursor()),
                 Some(Gesture::Playhead { .. }) => {}
                 None => {
@@ -1326,7 +1327,11 @@ fn paint_tag(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
             format!("{label}   Position  {position}     Length  {length} ticks"),
             if d.is_loop() { 344. } else { 308. },
         )
-    } else if let Some((at, text)) = t.tempo_tag(cx).or_else(|| t.box_tag(cx)) {
+    } else if let Some((at, text)) = t
+        .tempo_tag(cx)
+        .or_else(|| t.box_tag(cx))
+        .or_else(|| t.chord_tag(cx))
+    {
         let width = 20.0 + 6.4 * text.chars().count() as f32;
         (at, text, width)
     } else if t.gesture.is_none()

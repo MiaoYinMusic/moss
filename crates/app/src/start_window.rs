@@ -221,6 +221,11 @@ impl StartWindow {
         self.error.as_deref()
     }
 
+    #[cfg(test)]
+    pub fn data(&self) -> &StartData {
+        &self.data
+    }
+
     pub fn set_error(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.error = Some(error.into());
         cx.notify();

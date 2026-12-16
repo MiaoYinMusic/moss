@@ -438,6 +438,157 @@ fn undo_does_not_take_away_a_take_that_somebody_uses() {
     );
 }
 
+/// The take that the comp was made of is gone, and the newest one plays instead.
+#[test]
+fn undo_does_not_take_away_a_take_that_stands_in_for_another_one() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let track = anna.audio_track();
+    let clip = anna.record(track, &passes(1, &[(0.0, 4.0), (0.0, 4.0)]))[0];
+    let [a, b] = [0, 1].map(|i| anna.take(clip, i));
+    let start = 8 * BAR;
+    let target = ClipTarget { clip, track, start };
+    let copy = anna.copy_clips(&[target], false).unwrap()[0];
+    let comp = anna.new_comp(clip).unwrap();
+    anna.choose_take(clip, Choice::Take(a)).unwrap();
+    anna.delete_take(Choice::Take(b)).unwrap();
+    anna.record(track, &passes(2, &[(0.0, 4.0)]));
+    band.sync_all();
+    band.editors[1].choose_take(copy, comp).unwrap();
+    band.sync_all();
+    let heard = band.editors[0].heard(track);
+    assert_eq!(heard, [(0.0, 4.0, 2, 0.0), (8.0, 12.0, 2, 0.0)]);
+    let error = band.editors[0].undo(UndoScope::Edits).unwrap_err();
+    let error = error.to_string();
+    assert!(
+        error.contains("Ben") && error.contains("uses its recording"),
+        "{error}"
+    );
+    assert_eq!(band.editors[0].heard(track), heard);
+    band.editors[1].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    band.editors[0].undo(UndoScope::Edits).unwrap();
+    assert_eq!(
+        band.editors[0].heard(track),
+        [(0.0, 4.0, 1, 0.0), (8.0, 12.0, 1, 0.0)]
+    );
+}
+
+#[test]
+fn a_comp_that_a_copy_brought_goes_with_the_copy() {
+    let start = || {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let other = e.audio_track();
+        let clip = e.record(track, &passes(1, &[(0.0, 4.0), (0.0, 4.0)]))[0];
+        let a = e.take(clip, 0);
+        e.comp(clip, &[stroke(1.0, 3.0, Some(a))]).unwrap();
+        let original = e.takes(clip);
+        let target = ClipTarget {
+            clip,
+            track: other,
+            start: 8 * BAR,
+        };
+        let copy = e.copy_clips(&[target], false).unwrap()[0];
+        assert_eq!(e.takes(copy).comps.len(), 2);
+        (e, clip, copy, original)
+    };
+    type Edit = fn(&mut Editor, ClipId);
+    let ways: [Edit; 5] = [
+        |e, copy| drop(e.flatten_takes(&[copy]).unwrap()),
+        |e, copy| drop(e.unpack_takes(copy, false).unwrap()),
+        |e, copy| e.delete_clips(&[copy]).unwrap(),
+        |e, copy| {
+            // Both halves play it.
+            let right = e.split_clips(&[copy], 10 * BAR).unwrap()[0];
+            e.flatten_takes(&[copy]).unwrap();
+            assert!(e.plays(right).starts_with("Comp"));
+            e.flatten_takes(&[right]).unwrap();
+        },
+        |e, copy| {
+            // Nobody plays it any more.
+            e.comp(copy, &[stroke(0.0, 1.0, Some(e.take(copy, 0)))])
+                .unwrap();
+            e.choose_take(copy, Choice::Take(e.take(copy, 1))).unwrap();
+            assert_eq!(e.takes(copy).comps.len(), 2, "it can still be chosen");
+            e.flatten_takes(&[copy]).unwrap();
+        },
+    ];
+    for (i, way) in ways.into_iter().enumerate() {
+        let (mut e, clip, copy, original) = start();
+        way(&mut e, copy);
+        assert_eq!(e.takes(clip), original, "way {i}");
+    }
+    // Undo brings it back, and a name is a reason to keep it.
+    let (mut e, clip, copy, _) = start();
+    e.flatten_takes(&[copy]).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.plays(copy), "Comp B");
+    let own = e.takes(copy).comps[1].id;
+    e.rename_take(Choice::Comp(own), "Best").unwrap();
+    e.flatten_takes(&[copy]).unwrap();
+    assert_eq!(e.takes(clip).comps[1].name, "Best");
+    // What lies on a deleted track can come back, if somebody else has moved it away.
+    let (mut e, clip, copy, _) = start();
+    let other = e.project().clip(copy).unwrap().track;
+    e.delete_tracks(&[other]).unwrap();
+    assert_eq!(e.takes(clip).comps.len(), 2);
+    // Its own comp can be chosen again, whoever else goes.
+    let (mut e, clip, copy, _) = start();
+    e.choose_take(copy, Choice::Take(e.take(copy, 0))).unwrap();
+    e.flatten_takes(&[clip]).unwrap();
+    assert_eq!(e.takes(copy).comps.len(), 2);
+    // The copy keeps what it plays when the original goes.
+    let (mut e, clip, copy, _) = start();
+    e.delete_clips(&[clip]).unwrap();
+    assert_eq!(e.plays(copy), "Comp B");
+}
+
+#[test]
+fn the_parts_of_a_comp_are_named_after_their_takes_and_keep_the_crossfades() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.record(track, &passes(1, &[(0.0, 4.0), (0.0, 4.0), (0.0, 4.0)]))[0];
+    let [a, b] = [0, 1].map(|i| e.take(clip, i));
+    e.rename_take(Choice::Take(b), "Soft").unwrap();
+    e.comp(
+        clip,
+        &[
+            stroke(1.0, 2.0, Some(a)),
+            stroke(2.0, 2.5, Some(b)),
+            stroke(3.5, 3.75, None),
+        ],
+    )
+    .unwrap();
+    e.set_clip_fades(&[clip], 100.0, 200.0).unwrap();
+    let names = |e: &Editor, ids: &[ClipId]| -> Vec<_> {
+        let clip = |id: &ClipId| e.project().clip(*id).unwrap().clone();
+        ids.iter().map(|id| clip(id).name).collect()
+    };
+    let parts = e.flatten_takes(&[clip]).unwrap();
+    assert_eq!(
+        names(&e, &parts),
+        ["Take 3", "Take 1", "Soft", "Take 3", "Take 3"]
+    );
+    let fades: Vec<_> = (parts.iter())
+        .map(|id| e.project().clip(*id).unwrap())
+        .map(|c| (c.fade_in_ms, c.fade_out_ms, c.fade_type))
+        .collect();
+    let cross = (0.0, 10.0, crate::FadeType::X);
+    let end = (0.0, 200.0, crate::FadeType::Out);
+    let begin = (100.0, cross.1, cross.2);
+    assert_eq!(
+        fades,
+        [begin, cross, cross, (0.0, 0.0, crate::FadeType::Out), end]
+    );
+    e.undo(UndoScope::Edits).unwrap();
+    let parts = e.unpack_takes(clip, false).unwrap();
+    let all = [
+        "Take 3", "Take 1", "Soft", "Take 3", "Take 3", "Take 3", "Soft", "Take 1",
+    ];
+    assert_eq!(names(&e, &parts), all);
+}
+
 #[test]
 fn flattening_and_unpacking_change_nothing_that_is_heard() {
     let mut e = editor(0);
@@ -450,8 +601,10 @@ fn flattening_and_unpacking_change_nothing_that_is_heard() {
     assert_eq!(heard.len(), 4);
     let sound = |e: &Editor| {
         let spans = e.project().audio_spans(track).into_iter();
-        let spans = spans.map(|s| (s.start, s.end, s.first_frame, s.fade_in_ms, s.fade_out_ms));
-        spans.collect::<Vec<_>>()
+        let spans: Vec<_> = spans.collect();
+        let fades = (spans[0].fade_in_ms, spans.last().unwrap().fade_out_ms);
+        let places = spans.iter().map(|s| (s.start, s.end, s.first_frame));
+        (places.collect::<Vec<_>>(), fades)
     };
     let before = sound(&e);
     assert_eq!(e.flatten_takes(&[clip]).unwrap().len(), 4);
@@ -598,12 +751,17 @@ fn fades_go_on_through_the_seams_of_a_comp() {
     e.comp(clip, &[stroke(1.0, 3.0, Some(a))]).unwrap();
     // A bar has two seconds.
     e.set_clip_fades(&[clip], 3_000.0, 5_000.0).unwrap();
-    let fades: Vec<_> = (e.project().audio_spans(track).iter())
-        .map(|s| {
-            let before = (s.fade_in_ms, s.fade_in_before_ms);
-            (before, (s.fade_out_ms, s.fade_out_after_ms))
-        })
-        .collect();
+    let played = |e: &Editor| {
+        (e.project().audio_spans(track).iter())
+            .map(|s| {
+                let before = (s.fade_in_ms, s.fade_in_before_ms);
+                (before, (s.fade_out_ms, s.fade_out_after_ms))
+            })
+            .collect::<Vec<_>>()
+    };
+    let fades = played(&e);
+    e.flatten_takes(&[clip]).unwrap();
+    assert_eq!(played(&e), fades);
     let none = (0.0, 0.0);
     assert_eq!(
         fades,
@@ -638,7 +796,11 @@ fn an_older_moss_plays_what_is_heard_for_the_longest_time() {
 fn recording_never_changes_what_was_not_recorded() {
     let seeds = std::env::var("MOSS_SEEDS").ok();
     let seeds = seeds.and_then(|text| text.parse().ok()).unwrap_or(1_000);
-    for seed in 0..seeds {
+    let first = std::env::var("MOSS_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    for seed in first..seeds {
         let mut rng = SplitMix64(seed);
         let mut e = editor(0);
         let track = e.audio_track();
@@ -1330,4 +1492,172 @@ fn crossing_runs_through_comp_seams_and_replaces_both_fades() {
     assert_eq!(s[1].cross_out, crate::FadeType::EqP);
     assert_eq!(s[3].cross_in, crate::FadeType::EqP);
     assert_eq!((s[3].fade_in_ms, s[3].fade_in_before_ms), (1000., 250.));
+}
+
+#[test]
+fn deleting_a_take_used_by_a_comp_keeps_locked_microphones_together() {
+    let mut e = editor(0);
+    let tracks = [e.audio_track(), e.audio_track()];
+    let group = e.add_group("Kit", 1, &tracks).unwrap();
+    e.set_group_setting(group, crate::Field::GROUP_QUANTIZE_LOCKED, true)
+        .unwrap();
+    let [a, b] = e
+        .group("Record", |e| {
+            Ok([0, 1].map(|i| e.record(tracks[i], &passes(i as u8, &[(0., 2.); 3]))[0]))
+        })
+        .unwrap();
+    let gone = e.take(a, 0);
+    e.comp(a, &[stroke(0., 1., Some(gone))]).unwrap();
+    assert_eq!(e.out_of_step(), []);
+    let before = e.takes(b);
+    e.delete_take(Choice::Take(gone)).unwrap();
+    assert_eq!(e.out_of_step(), []);
+    assert_eq!(e.takes(b).takes, before.takes);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.takes(b), before);
+    assert_eq!(e.out_of_step(), []);
+    e.redo(UndoScope::Edits).unwrap();
+    assert_eq!(e.out_of_step(), []);
+}
+
+#[test]
+fn the_seam_of_a_flattened_comp_is_a_crossfade_once_somebody_changes_it() {
+    use crate::FadeType::{EqP, Out, X};
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let a = e.record(track, &passes(1, &[(0., 2.); 2]))[0];
+    e.comp(a, &[stroke(0., 1., Some(e.take(a, 0)))]).unwrap();
+    e.flatten_takes(&[a]).unwrap();
+    let plays = |e: &Editor| {
+        let spans = e.project().audio_spans(track);
+        let clips: Vec<_> = spans.iter().map(|s| e.project().clip(s.clip)).collect();
+        let shown = e
+            .project()
+            .crossfade_ms(clips[0].unwrap(), clips[1].unwrap());
+        (spans[0].cross_out, spans[0].seam_after, shown)
+    };
+    assert_eq!(plays(&e), (Out, true, None));
+    e.set_fade_type(&[a], EqP).unwrap();
+    assert_eq!(plays(&e), (EqP, false, Some(10.)));
+    e.set_fade_type(&[a], X).unwrap();
+    assert_eq!(plays(&e), (X, false, Some(10.)));
+    e.undo(UndoScope::Edits).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(plays(&e), (Out, true, None));
+    // An older Moss leaves the mark there when it changes the length.
+    e.edit(crate::ChangeKind::Edit, "As 0.2.3", |e| {
+        e.put(a, crate::Field::FADE_OUT, 500.);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(plays(&e), (X, false, Some(500.)));
+}
+
+/// Everything about the spans of a track that is heard.
+fn sound(e: &Editor, track: TrackId) -> Vec<String> {
+    let fade = |cross, ms: f64, beyond: f64, curve| {
+        let [ms, beyond] = [ms, beyond].map(|ms| (ms * 1000.).round());
+        (ms > 0.).then_some((cross, ms, beyond, curve))
+    };
+    let spans = e.project().audio_spans(track).into_iter();
+    let spans = spans.map(|s| {
+        let place = (s.file.0[0], s.start, s.end, s.first_frame, s.frames);
+        let (before, after) = (s.fade_in_before_ms, s.fade_out_after_ms);
+        let fades = [
+            fade(s.cross_in, s.fade_in_ms, before, s.fade_in_curve),
+            fade(s.cross_out, s.fade_out_ms, after, s.fade_out_curve),
+        ];
+        format!(
+            "{:?}",
+            (place, fades, s.seam_before, s.seam_after, s.gain_db)
+        )
+    });
+    spans.collect()
+}
+
+#[test]
+fn cuts_joins_and_flattening_are_not_heard() {
+    use crate::FadeType::{EqP, Out, X, XS};
+    let seeds = std::env::var("MOSS_SEEDS").ok();
+    for seed in 0..seeds.and_then(|n| n.parse().ok()).unwrap_or(60) {
+        let mut rng = SplitMix64(seed);
+        let mut pick = |n: usize| rng.below(n as u64) as usize;
+        let mut e = editor(0);
+        let track = e.audio_track();
+        for i in 0..3 {
+            let start = 2. * i as f64 - 0.5 * pick(2) as f64;
+            let start = start.max(0.);
+            let end = 2. * i as f64 + 2.;
+            let is_comp = pick(2) == 0;
+            let new = passes(i as u8, &[(start, end); 2][..1 + usize::from(is_comp)]);
+            let clip = e.record(track, &new)[0];
+            if is_comp {
+                let seam = 0.31 + 0.4 * pick(4) as f64;
+                let first = stroke(0., seam, Some(e.take(clip, 0)));
+                e.comp(clip, &[first]).unwrap();
+            }
+            let ms = [0., 10., 300., 1000., 5000.];
+            e.set_fade_length(&[clip], false, ms[pick(5)]).unwrap();
+            e.set_fade_type(&[clip], [Out, X, EqP, XS][pick(4)])
+                .unwrap();
+            e.set_fade_curve(&[clip], false, [0, 42][pick(2)]).unwrap();
+            e.set_clip_gain(&[clip], [0., -6.][pick(2)]).unwrap();
+        }
+        let before = sound(&e, track);
+        for _ in 0..4 {
+            let clips: Vec<_> = e.project().clips_on(track).cloned().collect();
+            let clip = &clips[pick(clips.len())];
+            let near = [BEAT / 16, BEAT, clip.length][pick(3)].min(clip.length);
+            let into = pick(near as usize) as Ticks;
+            let at = match pick(2) {
+                0 => clip.start + into,
+                _ => clip.end() - into,
+            };
+            let what = pick(4);
+            if what == 0 && clip.chosen.is_some() {
+                e.flatten_takes(&[clip.id]).unwrap();
+            } else if clip.can_split_at(at) {
+                let right = e.split_clips(&[clip.id], at).unwrap()[0];
+                if what == 1 {
+                    e.join_clips(&[clip.id, right]).unwrap();
+                }
+            }
+            assert_eq!(sound(&e, track), before, "seed {seed}");
+        }
+    }
+}
+
+#[test]
+fn flatten_keeps_the_seam_at_the_cut_even_inside_a_crossing() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let a = e.record(track, &passes(1, &[(0., 2.), (0., 2.)]))[0];
+    let b = e.record(track, &passes(2, &[(2., 4.), (2., 4.)]))[0];
+    e.comp(a, &[stroke(0., 1.875, Some(e.take(a, 0)))]).unwrap();
+    e.comp(b, &[stroke(0., 0.125, Some(e.take(b, 0)))]).unwrap();
+    e.set_fade_length(&[a], false, 1000.).unwrap();
+    e.set_fade_type(&[a], crate::FadeType::EqP).unwrap();
+    let played = |e: &Editor| {
+        e.project()
+            .audio_spans(track)
+            .into_iter()
+            .map(|s| {
+                (
+                    (s.file, s.first_frame, s.frames, s.start, s.end),
+                    (s.seam_before, s.seam_after),
+                    (s.cross_in, s.fade_in_ms, s.fade_in_before_ms),
+                    (s.cross_out, s.fade_out_ms, s.fade_out_after_ms),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = played(&e);
+    assert_eq!(before.len(), 4);
+    assert!(before[0].1.1 && before[1].1.0);
+    e.flatten_takes(&[a, b]).unwrap();
+    assert_eq!(played(&e), before);
+    e.undo(UndoScope::Edits).unwrap();
+    e.split_clips(&[a], 2 * BAR - BEAT / 4).unwrap();
+    e.split_clips(&[b], 2 * BAR + BEAT / 4).unwrap();
+    assert_eq!(played(&e), before);
 }

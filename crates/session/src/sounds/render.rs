@@ -43,7 +43,9 @@ pub(super) struct Renders {
     look_at: Option<Instant>,
     /// When tracks were changed.
     touched: BTreeMap<TrackId, Instant>,
-    current: Option<Render>,
+    // Allow two regions of one instrument to load and render together. A
+    // second copy of a sampler can already cost several GB.
+    current: Vec<Render>,
     /// Tracks that the user wants to have rendered.
     asked: BTreeMap<TrackId, Asked>,
     /// How often these recipes did not work out.
@@ -55,10 +57,12 @@ pub(super) struct Renders {
     missing: BTreeMap<FileHash, RecipeHash>,
     /// What goes into the effects of the queue and is not here yet.
     inputs: BTreeSet<FileHash>,
-    is_shared: bool,
+    pub(super) is_shared: bool,
     online: BTreeSet<PersonId>,
     /// Files that are in the store now.
     pub made: Vec<FileHash>,
+    /// Tracks with work, for which the project does not know all settings.
+    pub wait_for_first: BTreeSet<TrackId>,
 }
 
 /// How far a wish of the user is.
@@ -118,8 +122,11 @@ impl Renders {
     pub fn tick(&mut self, core: &mut Core, sounds: &Sounds, around: &Surroundings, is_busy: bool) {
         let now = Instant::now();
         self.look_around(core, around, now);
+        self.wait_for_first.clear();
         if !self.is_shared && self.asked.is_empty() {
-            (self.queue, self.current, self.look_at) = (Vec::new(), None, None);
+            self.queue.clear();
+            self.current.clear();
+            self.look_at = None;
             self.inputs.clear();
             return;
         }
@@ -129,9 +136,15 @@ impl Renders {
             self.inputs = self.find_inputs(core.editor.project(), sounds);
             self.report_missing_keys(core, sounds);
         }
-        if let Some(render) = self.current.take() {
-            self.go_on(render, core, sounds);
-        } else if !is_busy {
+        for index in (0..self.current.len()).rev() {
+            let render = self.current.swap_remove(index);
+            if !sounds.slots.is_unsaved(render.work.job.track()) {
+                self.go_on(render, core, sounds);
+            } else {
+                self.look_at = Some(now + REST);
+            }
+        }
+        if !is_busy && self.current.len() < 2 && !self.queue.is_empty() {
             self.start_next(core, sounds, now);
         }
         self.finish_asked(core);
@@ -214,6 +227,10 @@ impl Renders {
         self.waiting_for_keys = missing;
     }
 
+    pub fn online(&self) -> &BTreeSet<PersonId> {
+        &self.online
+    }
+
     /// Notes what has happened since the last tick.
     fn look_around(&mut self, core: &Core, around: &Surroundings, now: Instant) {
         let dirty = around.dirty;
@@ -243,18 +260,16 @@ impl Renders {
             self.look_at.get_or_insert(now + REST);
         }
         // What is in the making is not wanted any more.
-        if (dirty.time || !dirty.tracks.is_empty())
-            && let Some(render) = &self.current
-            && !render.work.is_current(project)
-        {
-            self.current = None;
+        if dirty.time || !dirty.tracks.is_empty() {
+            self.current
+                .retain(|render| render.work.is_current(project));
         }
     }
 
     /// The file has to go into another store than the one it was meant for.
     pub fn store_changed(&mut self) {
         self.queue
-            .extend(self.current.take().map(|render| render.work));
+            .extend(self.current.drain(..).map(|render| render.work));
     }
 
     /// Finds out what there is to do. Reads all notes.
@@ -340,6 +355,15 @@ impl Renders {
 
     fn start_next(&mut self, core: &Core, sounds: &Sounds, now: Instant) {
         let project = core.editor.project();
+        let tracks = self.queue.iter().flat_map(|work| {
+            let keys = match &work.job {
+                Work::Notes(_) => BTreeSet::new(),
+                Work::Effects(job) => project.detector_tracks(&job.segment),
+            };
+            keys.into_iter().chain([work.job.track()])
+        });
+        self.wait_for_first
+            .extend(tracks.filter(|track| sounds.slots.waits_for_first(*track)));
         let touched_at = |work: &Waiting| {
             let touched = work
                 .tracks
@@ -348,6 +372,13 @@ impl Renders {
             touched.max().copied()
         };
         let can_start = |work: &&Waiting| {
+            if let Some(other) = self.current.first()
+                && !(matches!(other.work.job, Work::Notes(_))
+                    && matches!(work.job, Work::Notes(_))
+                    && other.work.job.track() == work.job.track())
+            {
+                return false;
+            }
             let is_waiting_for_settings =
                 (self.missing.values()).any(|recipe| *recipe == work.job.recipe());
             let (rest, is_complete) = match &work.job {
@@ -368,15 +399,17 @@ impl Renders {
                 && !sounds.slots.is_unsaved(work.job.track())
                 && is_complete
         };
-        // What somebody has just worked on is what the others wait for. Otherwise the
-        // beginning of the song comes first; of equal ones, `max_by_key` finds the last.
-        let works = self.queue.iter().enumerate().rev();
-        let next = (works.filter(|(_, work)| can_start(work)))
-            .max_by_key(|(_, work)| touched_at(work))
+        let head = core.engine.playhead() as Ticks;
+        let next = self
+            .queue
+            .iter()
+            .enumerate()
+            .filter(|(_, work)| can_start(work))
+            .min_by_key(|(_, work)| (work.job.distance(head), std::cmp::Reverse(touched_at(work))))
             .map(|(index, _)| index);
         let Some(next) = next else { return };
         match self.queue.remove(next).brought_up_to_date(project) {
-            Some(work) => self.current = Render::new(project, work),
+            Some(work) => self.current.extend(Render::new(project, work)),
             // It has changed at this moment: see what it is now.
             None => self.look_at = Some(now),
         }
@@ -384,7 +417,7 @@ impl Renders {
 
     fn go_on(&mut self, mut render: Render, core: &mut Core, sounds: &Sounds) {
         let written = match render.go_on(core, sounds) {
-            Ok(None) => return self.current = Some(render),
+            Ok(None) => return self.current.push(render),
             Ok(Some(written)) => written,
             Err(Problem::Missing(_)) if !self.is_shared => {
                 let why = "The settings of a plug-in are missing in the folder of the project.";
@@ -399,6 +432,11 @@ impl Renders {
             }
             Err(Problem::Failed(why)) => return self.fail(render.work, &why, core),
         };
+        // The last write can finish in the same tick as a new setting.
+        if !render.work.is_current(core.editor.project()) {
+            self.look_at = Some(Instant::now());
+            return;
+        }
         self.mention_silence(&render, &written, core);
         self.made.push(written.file);
         self.made.extend(written.outputs.iter().map(|(_, f)| *f));
@@ -408,12 +446,15 @@ impl Renders {
                 .publish_outputs(
                     NewVersion {
                         source: job.source,
+                        is_cut: job.cut.is_some(),
                         slots: job.slots,
                         recipe: job.recipe,
                         file: written.file,
                         gain: written.gain,
                         bpm: render.bpm,
-                        beat_zero: 0,
+                        beat_zero: job.cut.map_or(0, |(from, _)| {
+                            -(job.tempo.frames_at(from as f64).round() as i64)
+                        }),
                         frames: written.frames,
                         length: job.length,
                     },
@@ -577,7 +618,7 @@ impl Renders {
 
     /// Files to load for what is being rendered.
     pub fn needs(&self) -> &[Need] {
-        match self.current.as_ref().map(|render| &render.step) {
+        match self.current.first().map(|render| &render.step) {
             Some(Step::Reading(needs)) => needs,
             _ => &[],
         }
@@ -585,7 +626,7 @@ impl Renders {
 
     #[cfg(test)]
     pub fn is_rendering(&self) -> bool {
-        self.current.is_some()
+        !self.current.is_empty()
     }
 
     /// Settings without which something cannot be rendered.
@@ -625,6 +666,14 @@ impl Renders {
 }
 
 impl Work {
+    fn distance(&self, head: Ticks) -> u64 {
+        let (start, end) = match self {
+            Self::Notes(job) => (job.start, job.start + job.length),
+            Self::Effects(job) => (job.passage.start, job.passage.end),
+        };
+        head.abs_diff(head.clamp(start, end.saturating_sub(1).max(start)))
+    }
+
     fn recipe(&self) -> RecipeHash {
         match self {
             Self::Notes(job) => job.recipe.full,
@@ -650,13 +699,15 @@ impl Waiting {
     fn brought_up_to_date(mut self, project: &Project) -> Option<Self> {
         match &mut self.job {
             Work::Notes(job) => {
+                // It may lie elsewhere.
+                let start = job.start;
+                let is_it = |it: RenderJob| RenderJob { start, ..it } == *job;
                 let is_heard = project.clips().any(|clip| {
                     clip.source == job.source
                         && clip.sound_from == job.sound_from
                         && clip.pinned.is_none()
-                        && project
-                            .render_passes(clip)
-                            .any(|pass| project.render_job_at(clip, pass).as_ref() == Some(&*job))
+                        && (project.render_passes(clip).into_iter())
+                            .any(|pass| project.render_jobs_at(clip, pass).any(is_it))
                 });
                 is_heard.then_some(self)
             }
@@ -704,7 +755,7 @@ impl Render {
                 let slots = job.slots.iter().take(MAX_SLOTS).enumerate();
                 (
                     slots.map(part).collect(),
-                    Step::Preparing(plan, 0..job.length),
+                    Step::Preparing(plan, job.cut.map_or(0, |cut| cut.0)..job.length),
                 )
             }
             Work::Effects(job) => {
@@ -811,7 +862,8 @@ fn again(project: &Project, track: TrackId, asked: &Asked) -> Vec<RenderJob> {
         .flat_map(|clip| {
             project
                 .render_passes(clip)
-                .filter_map(move |pass| project.render_job_at(clip, pass))
+                .into_iter()
+                .flat_map(move |pass| project.render_jobs_at(clip, pass))
         })
         .filter(|job| !asked.done.contains(&job.recipe.full))
         .collect()
@@ -838,19 +890,21 @@ fn plan(project: &Project, job: &RenderJob) -> Option<Plan> {
     let mut clip = (project.clips())
         .find(|clip| clip.source == job.source)?
         .clone();
-    (clip.start, clip.length, clip.repeats_until) = (0, job.length, job.length);
-    (clip.source_start, clip.source_end) = (0, job.length);
+    let from = job.cut.map_or(0, |(from, _)| from);
+    (clip.start, clip.length, clip.repeats_until) = (from, job.length - from, job.length);
+    (clip.source_start, clip.source_end) = (from, job.length);
     clip.looped = Loop::Off;
     let mut performance = project.performance_of([&clip]);
     let mut controls = Vec::new();
     for (&kind, &value) in &job.initial {
         if kind.is_parameter() {
-            performance
-                .parameters
-                .insert(kind, moss_model::Curve::new(kind.motion(), [(0, value)])?);
+            performance.parameters.insert(
+                kind,
+                moss_model::Curve::new(kind.motion(), [(from, value)])?,
+            );
         } else {
             controls.push(moss_model::PlayControl {
-                tick: 0,
+                tick: from,
                 kind,
                 amount: value as f32,
             });
@@ -958,6 +1012,72 @@ mod tests {
     use super::*;
     use crate::support::Rig;
     use moss_model::{Automated, ControlKind, NewControl, TICKS_PER_WHOLE as BAR};
+
+    #[test]
+    fn a_knob_waits_then_starts_the_nearest_regions_together() {
+        let mut rig = Rig::new("Anna");
+        let (track, slot) = rig.add_instrument("Keys");
+        for bar in 0..16 {
+            rig.edit(|e| {
+                let clip = e.add_midi_clip(track, bar * BAR, BAR, "Verse")?;
+                let source = e.project().clip(clip).unwrap().source;
+                e.add_notes(
+                    source,
+                    &[moss_model::NewNote {
+                        start: 0,
+                        length: BAR,
+                        key: 48 + bar as u8,
+                        velocity: 100,
+                    }],
+                )
+            })
+            .unwrap();
+        }
+        rig.seek(12 * BAR);
+        rig.until("the settings", |s| {
+            s.project().slot(slot).unwrap().state.is_some()
+                && !s.sounds.slots.is_unsaved(track)
+                && s.playhead() as Ticks == 12 * BAR
+        });
+        let mut renders = Renders {
+            is_shared: true,
+            ..Default::default()
+        };
+        renders.look(&rig.core);
+        assert_eq!(renders.queue.len(), 16);
+        let now = Instant::now();
+        renders.touched.insert(track, now);
+        renders.start_next(&rig.core, &rig.sounds, now);
+        assert!(renders.current.is_empty());
+        renders.start_next(&rig.core, &rig.sounds, now + REST);
+        renders.start_next(&rig.core, &rig.sounds, now + REST);
+        assert_eq!(renders.current.len(), 2);
+        for (i, render) in renders.current.iter().enumerate() {
+            let Work::Notes(job) = &render.work.job else {
+                panic!()
+            };
+            assert_eq!(job.start, (12 - i as Ticks) * BAR);
+        }
+        // Their files do not depend on where the regions lie.
+        let clips = rig.project().clips_on(track);
+        let moved = clips.map(|c| moss_model::ClipTarget {
+            clip: c.id,
+            track,
+            start: c.start + BAR,
+        });
+        let moved: Vec<_> = moved.collect();
+        rig.edit(|e| e.move_clips(&moved)).unwrap();
+        let is_current = |render: &Render| render.work.is_current(rig.project());
+        assert!(renders.current.iter().all(is_current));
+        rig.edit(|e| e.set_slot_state(slot, FileHash([43; 32])))
+            .unwrap();
+        assert!(
+            renders
+                .current
+                .iter()
+                .all(|r| !r.work.is_current(rig.project()))
+        );
+    }
 
     #[test]
     fn a_render_starts_with_the_live_knob_and_expression_but_not_the_pedal() {

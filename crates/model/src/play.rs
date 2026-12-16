@@ -65,6 +65,9 @@ pub struct AudioSpan {
     pub fade_type: crate::FadeType,
     pub cross_in: crate::FadeType,
     pub cross_out: crate::FadeType,
+    /// How far its sound may go on outside of it in a crossing, before and behind it. Only
+    /// a copy of the middle of a crossing has less than it would need.
+    pub(crate) handles_ms: [f64; 2],
     /// Who requested a crossing here, even after joining continuous cuts.
     cross_owner: Option<ClipId>,
     /// Zero where the span begins or ends because of another clip.
@@ -498,6 +501,37 @@ impl Project {
         windows
     }
 
+    /// Where the notes around a pass begin and end: they go on from one half of a split
+    /// region to the other, as in [`Self::windows`].
+    pub(crate) fn unbroken(&self, clip: &Clip, pass: Ticks) -> (Ticks, Ticks) {
+        let zero = pass - clip.source_start;
+        let own = (pass, (pass + clip.length).min(clip.repeats_until));
+        let others = self.clips_on(clip.track).filter(|c| {
+            (c.source, c.sound_from) == (clip.source, clip.sound_from)
+                && c.id != clip.id
+                && !c.muted
+                && c.pinned.is_none()
+        });
+        // Only one pass of each can show the same place of the source.
+        let others = others.filter_map(|c| {
+            let from = zero + c.source_start;
+            let is_pass = (from - c.start) % c.length == 0;
+            (from >= c.start && from < c.repeats_until && is_pass)
+                .then(|| (from, (from + c.length).min(c.repeats_until)))
+        });
+        let mut others: Vec<_> = others.collect();
+        others.sort_unstable();
+        let before = others.iter().rev().fold(own.0, |from, other| {
+            let touches = other.0 < from && from <= other.1;
+            if touches { other.0 } else { from }
+        });
+        let behind = others.iter().fold(own.1, |to, other| {
+            let touches = other.0 <= to;
+            if touches { to.max(other.1) } else { to }
+        });
+        (before, behind)
+    }
+
     /// A lane in source time, including the parts outside the visible region.
     pub fn parameter_curve(&self, source: SourceId, kind: ControlKind) -> Option<Curve> {
         let controls = self.controls(source);
@@ -529,6 +563,16 @@ impl Project {
         lanes
             .into_iter()
             .filter_map(|(kind, mut lane)| parameter_lane(&mut lane).map(|curve| (kind, curve)))
+            .collect()
+    }
+
+    /// Notes that begin before the left edge of a region and sound into it. Every pass
+    /// plays them from its beginning, see `play_notes`.
+    pub fn notes_held_into(&self, clip: &Clip) -> Vec<crate::Note> {
+        (self.notes(clip.source).iter())
+            .take_while(|n| n.start < clip.source_start)
+            .filter(|n| n.end() > clip.source_start)
+            .copied()
             .collect()
     }
 
@@ -629,12 +673,14 @@ impl Project {
             (first, length - first)
         };
         if incoming {
-            let frames = f64::from(s.fade_in_frames() / 2).min(head.max(0.));
+            let frames = (s.fade_in_frames() / 2).min(s.handle_frames(true));
+            let frames = f64::from(frames).min(head.max(0.));
             range.0 = (s.start + self.tempo.after_frames(s.start, -frames).floor() as Ticks).max(0);
         }
         if outgoing {
             let available = tail - self.tempo.frames_between(s.start, s.end);
-            let frames = f64::from(s.fade_out_frames().div_ceil(2)).min(available.max(0.));
+            let frames = s.fade_out_frames().div_ceil(2).min(s.handle_frames(false));
+            let frames = f64::from(frames).min(available.max(0.));
             range.1 += self.tempo.after_frames(s.end, frames).ceil() as Ticks;
         }
         range
@@ -712,6 +758,7 @@ impl Project {
                 && (s.cross_in != crate::FadeType::Out || s.seam_before)
             {
                 span.cross_in = s.cross_in;
+                span.handles_ms[0] = s.handles_ms[0];
                 span.fade_in_ms = s.fade_in_ms;
                 span.fade_in_curve = s.fade_in_curve;
                 span.fade_in_before_ms = s.fade_in_before_ms;
@@ -729,6 +776,7 @@ impl Project {
                 && (s.cross_out != crate::FadeType::Out || s.seam_after)
             {
                 span.cross_out = s.cross_out;
+                span.handles_ms[1] = s.handles_ms[1];
                 span.fade_out_ms = s.fade_out_ms;
                 span.fade_out_curve = s.fade_out_curve;
                 span.fade_out_after_ms = s.fade_out_after_ms;
@@ -754,6 +802,8 @@ impl Project {
         passes.sort_by_key(|(pass, (clip, _))| (*pass, clip.id));
 
         let mut spans: Vec<AudioSpan> = Vec::new();
+        // The last region in each, if several split ones play on without a seam.
+        let mut lasts = Vec::new();
         // Sounding now, the one on top first.
         let mut active = BinaryHeap::new();
         let mut upcoming = passes.iter().enumerate().peekable();
@@ -766,6 +816,15 @@ impl Project {
                 active.push((clip.height(), Reverse(index)));
             }
             let Some((.., Reverse(top))) = active.peek() else {
+                // Resolve the seams first. A crossing can continue over
+                // several of them, on either side of the cut.
+                for i in 1..spans.len() {
+                    let (left, right) = spans.split_at_mut(i);
+                    self.take_seam(&mut left[i - 1], lasts[i - 1], &mut right[0]);
+                }
+                for parts in spans.chunk_by_mut(AudioSpan::joins_take) {
+                    self.continue_fades(parts);
+                }
                 for i in 1..spans.len() {
                     let (left, right) = spans.split_at_mut(i);
                     if self.crosses(&left[i - 1], &right[0]) {
@@ -786,11 +845,12 @@ impl Project {
             if until > now && selected(clip) {
                 let parts = sections.iter();
                 for span in parts.filter_map(|s| self.audio_span(clip, s, from, (now, until))) {
-                    if let Some(last) = spans.last_mut()
+                    if let (Some(last), Some(id)) = (spans.last_mut(), lasts.last_mut())
                         && last.adjoins(&span, self.crosses(last, &span))
                     {
                         if (last.speed, &last.flex) == (span.speed, &span.flex) {
                             last.extend(&span);
+                            *id = clip.id;
                             continue;
                         }
                         // A cut right at a tempo change can leave two steady
@@ -813,13 +873,68 @@ impl Project {
                         {
                             (last.speed, last.flex) = shape;
                             last.extend(&span);
+                            *id = clip.id;
                             continue;
                         }
                     }
                     spans.push(span);
+                    lasts.push(clip.id);
                 }
             }
             now = until;
+        }
+    }
+
+    fn take_seam(&self, a: &mut AudioSpan, last: ClipId, b: &mut AudioSpan) {
+        if a.end != b.start || a.clip == b.clip {
+            return;
+        }
+        let (Some(left), Some(right)) = (self.clip(last), self.clip(b.clip)) else {
+            return;
+        };
+        if left.comp_seam && self.crosses(a, b) {
+            a.cross_owner = None;
+            a.fade_out_ms = 0.;
+            a.fade_type = crate::FadeType::Out;
+        } else if left.chosen.is_none()
+            || left.chosen != right.chosen
+            || left.source_end != right.source_start
+            || a.take == b.take
+            || a.cross_owner.is_some()
+        {
+            return;
+        }
+        a.seam_after = true;
+        b.seam_before = true;
+    }
+
+    /// A flattened comp keeps its outer fades, including the part of a
+    /// fade that falls on the next take. The inner edges carry the seams.
+    fn continue_fades(&self, parts: &mut [AudioSpan]) {
+        let ms = |a, b| self.tempo.frames_between(a, b) / SAMPLE_RATE * 1000.;
+        let [first, rest @ ..] = parts else { return };
+        for part in rest {
+            let before = first.fade_in_before_ms + ms(first.start, part.start);
+            if before >= first.fade_in_ms {
+                break;
+            }
+            if part.fade_in_ms == 0. {
+                part.fade_in_ms = first.fade_in_ms;
+                part.fade_in_before_ms = before;
+                part.fade_in_curve = first.fade_in_curve;
+            }
+        }
+        let [rest @ .., last] = parts else { return };
+        for part in rest.iter_mut().rev() {
+            let after = last.fade_out_after_ms + ms(part.end, last.end);
+            if after >= last.fade_out_ms {
+                break;
+            }
+            if part.fade_out_ms == 0. {
+                part.fade_out_ms = last.fade_out_ms;
+                part.fade_out_after_ms = after;
+                part.fade_out_curve = last.fade_out_curve;
+            }
         }
     }
 
@@ -830,21 +945,22 @@ impl Project {
             && self.clip(b.clip).is_some_and(|c| c.start == b.start)
     }
 
-    pub(crate) fn crossing_owners(
+    pub(crate) fn crossing_lengths(
         &self,
         tracks: impl Iterator<Item = TrackId>,
-    ) -> BTreeSet<ClipId> {
-        let mut owners = BTreeSet::new();
+        is_there: impl Fn(&Clip) -> bool,
+    ) -> BTreeMap<ClipId, f64> {
+        let mut owners = BTreeMap::new();
         for track in tracks.collect::<BTreeSet<_>>() {
             if self
                 .clips_on(track)
                 .any(|c| c.fade_type != crate::FadeType::Out && c.fade_out_ms > 0.)
             {
                 owners.extend(
-                    self.audio_spans(track)
+                    self.audio_spans_of(track, &is_there)
                         .into_iter()
                         .filter(|s| s.cross_out != crate::FadeType::Out)
-                        .filter_map(|s| s.cross_owner),
+                        .filter_map(|s| Some((s.cross_owner?, s.fade_out_ms))),
                 );
             }
         }
@@ -866,7 +982,21 @@ impl Project {
         {
             return None;
         }
-        Some(self.limit_fade(a.fade_out_ms, edge - a.length, edge, b.end()))
+        if a.comp_seam {
+            return None;
+        }
+        if a.cross_length > 0. {
+            return Some(a.cross_length);
+        }
+        let room = self.limit_fade(a.fade_out_ms, edge - a.length, edge, b.end());
+        if room == a.fade_out_ms {
+            return Some(room);
+        }
+        // The span may include several pieces of a split recording.
+        self.audio_spans(a.track)
+            .into_iter()
+            .find(|s| s.cross_owner == Some(a.id) && s.cross_out != crate::FadeType::Out)
+            .map(|s| s.fade_out_ms)
     }
 
     fn limit_fade(&self, ms: f64, start: Ticks, edge: Ticks, end: Ticks) -> f64 {
@@ -888,10 +1018,10 @@ impl Project {
         let Some(b) = self.clip(right[0].clip) else {
             return;
         };
-        let Some(ms) = self.crossfade_ms(a, b) else {
-            return;
-        };
         let edge = b.start;
+        if (edge - a.start) % a.length != 0 {
+            return;
+        }
         // Only consecutive sections of the same pass share an envelope.
         let mut first = left.len() - 1;
         while first > 0 && left[first - 1].joins_take(&left[first]) {
@@ -901,7 +1031,19 @@ impl Project {
         while last + 1 < right.len() && right[last].joins_take(&right[last + 1]) {
             last += 1;
         }
-        let ms = self.limit_fade(ms, left[first].start, edge, right[last].end);
+        // A split inside a handle does not shorten it. A copy of the middle keeps its
+        // place in the fade, but has no room for the rest of the sound on either side.
+        let (from, to) = (left[first].start, right[last].end);
+        let ms = if a.cross_length > 0. {
+            let room = |a, b| self.tempo.frames_between(a, b) * 1000. / SAMPLE_RATE;
+            right[0].handles_ms[0] = room(from, edge);
+            if let Some(s) = left.last_mut() {
+                s.handles_ms[1] = room(edge, to);
+            }
+            a.cross_length
+        } else {
+            self.limit_fade(a.fade_out_ms, from, edge, to)
+        };
         for s in &mut left[first..] {
             let after = self.tempo.frames_between(s.end, edge) * 1000. / SAMPLE_RATE;
             if after < ms / 2. {
@@ -1111,6 +1253,7 @@ impl Project {
             fade_type: clip.fade_type,
             cross_in: crate::FadeType::Out,
             cross_out: crate::FadeType::Out,
+            handles_ms: [f64::INFINITY; 2],
             gain_db: clip.gain_db,
             fade_in_ms,
             fade_out_ms,
@@ -1142,8 +1285,13 @@ impl AudioSpan {
         (self.fade_out_ms / 1000. * SAMPLE_RATE).round() as u32
     }
 
+    /// How many frames of its sound may be heard before it, or behind it.
+    pub fn handle_frames(&self, before: bool) -> u32 {
+        (self.handles_ms[usize::from(!before)] / 1000. * SAMPLE_RATE) as u32
+    }
+
     fn joins_take(&self, next: &Self) -> bool {
-        self.clip == next.clip && self.end == next.start && self.seam_after && next.seam_before
+        self.end == next.start && self.seam_after && next.seam_before
     }
 
     /// Whether `next` is the same sound going on, so that no seam may be heard.
@@ -1197,7 +1345,7 @@ impl AudioSpan {
 
 impl ControlKind {
     /// A pedal that is pressed at least this far is down.
-    pub const PEDAL_DOWN: f32 = 64.0 / 127.0;
+    pub const PEDAL_DOWN: f32 = 0.5;
 
     /// Whether it would go on sounding after its region if nobody let go. Moss lets
     /// go of it there, so each region begins with it at rest.

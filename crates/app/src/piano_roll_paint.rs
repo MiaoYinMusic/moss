@@ -170,10 +170,19 @@ impl PianoRoll {
             return view;
         }
         let head = self.playhead.round() as Ticks;
-        let fits = |start, length| {
-            placement_end(c.region, c.offset, &c.bars, self.right_limit, start, length).is_ok()
+        let fits = |start, span: &NoteSpan| {
+            placement_end(
+                c.region,
+                c.offset,
+                &c.bars,
+                self.right_limit,
+                start,
+                span,
+                self.looped,
+            )
+            .is_ok()
         };
-        let paste = !self.clipboard.is_empty() && fits(head, self.clipboard_length);
+        let paste = !self.clipboard.is_empty() && fits(head, &self.clipboard_span);
         let view = view.when(paste, |v| v.on_action(note_action::<commands::Paste>(cx)));
         if self.selected.is_empty() {
             return view;
@@ -183,7 +192,7 @@ impl PianoRoll {
         }
         let info = &self.selection_info;
         let first = c.offset + info.first;
-        let length = info.last - info.first;
+        let length = info.span.length();
         let grid = self
             .grid
             .step(c.bars.at(first).signature, self.viewport.ticks_per_px());
@@ -194,10 +203,10 @@ impl PianoRoll {
             .between(at, at)
             .any(|item| self.selected(item.note.id));
         view.on_action(note_action::<commands::Cut>(cx))
-            .when(fits(repeat, length), |v| {
+            .when(fits(repeat, &info.span), |v| {
                 v.on_action(note_action::<commands::Repeat>(cx))
             })
-            .when(first != head && fits(head, length), |v| {
+            .when(first != head && fits(head, &info.span), |v| {
                 v.on_action(note_action::<commands::MoveToPlayhead>(cx))
             })
             .when(split, |v| v.on_action(note_action::<commands::Split>(cx)))

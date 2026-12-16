@@ -5,6 +5,7 @@ use std::ops::Range;
 
 mod regions;
 use super::{finite, title};
+use crate::change::MixEdit;
 use crate::value::Birth;
 use crate::{
     Automated, ChangeId, ChangeKind, Curve, EditError, Editor, Field, MAX_TIME, PersonId, Point,
@@ -59,6 +60,34 @@ impl AutomationPass {
     }
 }
 
+#[derive(Clone, Copy)]
+enum End {
+    Return,
+    Hold,
+    Ride(Ticks),
+}
+
+// An isolated point one tick before a jump keeps the previous value
+// from spreading backwards. When the ride itself is selected, remove
+// its last sample too and let the two outside values meet.
+fn cut_count(range: &Range<Ticks>, ticks: impl Iterator<Item = Ticks>) -> usize {
+    let mut count = 0;
+    let mut incoming = false;
+    let mut at_end = false;
+    for t in ticks {
+        if range.contains(&t) {
+            count += 1;
+            incoming = t == range.end - 1;
+        }
+        at_end |= t == range.end;
+    }
+    if count == 1 && incoming && at_end {
+        0
+    } else {
+        count
+    }
+}
+
 impl Editor {
     /// Keep this until the last pass of a continuous gesture.
     pub fn begin_automation(&self) -> AutomationPass {
@@ -73,6 +102,13 @@ impl Editor {
     ) -> Result<Vec<PointId>, EditError> {
         let label = title("Add", points.len(), of.point());
         self.edit(ChangeKind::Edit, &label, |editor| {
+            // A pasted course is like one that was drawn.
+            let ticks = points.iter().map(|(tick, _)| *tick);
+            if let Some((first, last)) = ticks.clone().min().zip(ticks.max())
+                && first < last
+            {
+                editor.note_mix(MixEdit::Ride(of, first..last.saturating_add(1)));
+            }
             if let Some(lane) = editor.check_automated(of)? {
                 return points
                     .iter()
@@ -155,11 +191,50 @@ impl Editor {
                         }
                     }
                 } else {
+                    editor.note_mix(MixEdit::Ride(*of, 0..MAX_TIME));
                     editor.delete_from(*of, |_| true);
                 }
             }
             Ok(())
         })
+    }
+
+    /// Join the two sides of a cut without extending a slope into the
+    /// rest of the song. Count removed points, not the new boundary points.
+    pub fn delete_automation_range(
+        &mut self,
+        of: Automated,
+        range: Range<Ticks>,
+        fixed: f64,
+    ) -> Result<usize, EditError> {
+        self.group("Delete Automation", |e| {
+            if range.is_empty() || range.start < 0 || range.end > MAX_TIME {
+                return Err(EditError::OutOfRange(
+                    "choose an end after the start and inside the project",
+                ));
+            }
+            if let Some(lane) = e.check_automated(of)? {
+                return lane.cut(e, range, fixed);
+            }
+            let old = e.project.points(of);
+            let count = cut_count(&range, old.iter().map(|p| p.tick));
+            if count > 0 {
+                e.write_automation(of, range, &[], fixed)?;
+            }
+            Ok(count)
+        })
+    }
+
+    /// Keep the final value up to the next point strictly after the write.
+    pub fn write_automation_holding(
+        &mut self,
+        of: Automated,
+        range: Range<Ticks>,
+        points: &[(Ticks, f64)],
+        fixed: f64,
+    ) -> Result<(), EditError> {
+        self.write_course(self.begin_automation(), of, range, points, fixed, End::Hold)
+            .map(drop)
     }
 
     /// Replaces a part of a curve: what somebody has drawn, or a fader that was
@@ -186,7 +261,7 @@ impl Editor {
         points: &[(Ticks, f64)],
         fixed: f64,
     ) -> Result<(), EditError> {
-        self.write_course(pass, of, range, points, fixed, None)
+        self.write_course(pass, of, range, points, fixed, End::Return)
             .map(drop)
     }
 
@@ -240,7 +315,7 @@ impl Editor {
             return Ok(None);
         };
         let end = last.0.saturating_add(return_time.max(1));
-        self.write_course(pass, of, first.0..end, points, fixed, Some(last.0))
+        self.write_course(pass, of, first.0..end, points, fixed, End::Ride(last.0))
     }
 
     fn write_course(
@@ -250,7 +325,7 @@ impl Editor {
         range: Range<Ticks>,
         points: &[(Ticks, f64)],
         fixed: f64,
-        release: Option<Ticks>,
+        end: End,
     ) -> Result<Option<PersonId>, EditError> {
         self.edit(ChangeKind::Edit, "Write Automation", |editor| {
             let lane = editor.check_automated(of)?;
@@ -269,8 +344,9 @@ impl Editor {
                 }
                 *value = of.limit(finite(*value)?);
             }
+            editor.note_mix(MixEdit::Ride(of, range.clone()));
             if let Some(lane) = lane {
-                return lane.write(editor, pass, range, new, fixed, release);
+                return lane.write(editor, pass, range, new, fixed, end);
             }
             if of == Automated::Tempo {
                 // It begins at the start of the song and has ramps.
@@ -287,17 +363,57 @@ impl Editor {
             let is_there = |tick| list.iter().any(|point| point.tick == tick);
             let has_earlier = list.iter().any(|point| point.tick < before);
             let has_later = list.iter().any(|point| point.tick > range.end);
+            // The incoming side of a jump at the start belongs to what comes before,
+            // unless the new course begins with a jump of its own.
+            let jumps = new.get(1).is_some_and(|(tick, _)| *tick == range.start);
+            let incoming = list
+                .windows(2)
+                .find(|pair| pair.iter().all(|p| p.tick == range.start))
+                .filter(|_| !new.is_empty() && !jumps)
+                .map(|pair| pair[0].id);
             for point in list.iter().filter(|p| range.contains(&p.tick)) {
-                editor.put(point.id, Field::DELETED, true);
+                if Some(point.id) != incoming {
+                    editor.put(point.id, Field::DELETED, true);
+                }
             }
             let [(before, left), (after, right)] = ends;
             let first = new.first().map_or(right, |(_, value)| *value);
-            if before >= 0 && !is_there(before) && (has_earlier || differs(left, first)) {
+            if before >= 0
+                && !is_there(before)
+                && (new.is_empty() || has_earlier || differs(left, first))
+            {
                 editor.put_point(of, before, left)?;
             }
             let last = new.last().map_or(left, |(_, value)| *value);
-            if !is_there(after) && (has_later || differs(right, last)) {
-                editor.put_point(of, after, right)?;
+            if matches!(end, End::Hold) {
+                for p in list.iter().filter(|p| p.tick == after) {
+                    editor.put(p.id, Field::DELETED, true);
+                }
+                let next = list.iter().find(|p| p.tick > after).map(|p| p.tick);
+                if let Some(next) = next {
+                    editor.put_point(of, next - 1, last)?;
+                }
+                // The held value counts as written, too.
+                editor.note_mix(MixEdit::Ride(of, after..next.unwrap_or(MAX_TIME)));
+            } else {
+                // Even one tick of interpolation can let several samples through
+                // before a silent range ends. Put both sides of a fader jump at
+                // the boundary. Only the outgoing side belongs to the next range.
+                let fader = matches!(end, End::Return) && of.motion() == crate::Motion::Fader;
+                let jump = fader && new.last().is_some_and(|p| p.0 == after - 1) && last != right;
+                let boundary = list.iter().filter(|p| p.tick == after);
+                if jump || fader && boundary.clone().count() > 1 {
+                    for point in boundary {
+                        editor.put(point.id, Field::DELETED, true);
+                    }
+                    if jump {
+                        editor.put_point(of, after, last)?;
+                    }
+                    editor.put_point(of, after, right)?;
+                } else if !is_there(after) && (new.is_empty() || has_later || differs(right, last))
+                {
+                    editor.put_point(of, after, right)?;
+                }
             }
             for (tick, value) in new {
                 editor.put_point(of, tick, value)?;

@@ -53,9 +53,7 @@ impl Action {
 /// Those of the selected tracks that make a file.
 fn tracks_with_regions(w: &Workspace) -> Vec<TrackId> {
     let mut tracks = w.session().selected_tracks();
-    tracks.retain(|&track| {
-        w.project().clips_on(track).next().is_some() || w.project().stack_kind(track).is_some()
-    });
+    tracks.retain(|&track| moss_session::has_regions(w.project(), track));
     tracks
 }
 
@@ -334,8 +332,11 @@ impl Dialog {
                 self.tracks.clone()
             };
             tracks.retain(|&id| {
-                project.clips_on(id).next().is_some()
-                    || self.action != Action::All && project.stack_kind(id).is_some()
+                // All tracks are the ones with regions of their own, also inside a stack.
+                match self.action {
+                    Action::All => project.clips_on(id).next().is_some(),
+                    _ => id != TrackId::OUTPUT && moss_session::has_regions(project, id),
+                }
             });
             if !tracks.is_empty() {
                 return Ok(BounceSource::Tracks(tracks));
@@ -754,4 +755,36 @@ fn a_region_dialog_keeps_only_the_surviving_selection(cx: &mut gpui::TestAppCont
             }
         });
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn an_empty_stack_does_not_stop_the_other_tracks(cx: &mut gpui::TestAppContext) {
+    use crate::bridge::support;
+    let parts = support::Rig::without_project("stacks");
+    let mut e = moss_model::demo::editor(1, 7);
+    let full = e.project().clips().next().unwrap().track;
+    let kind = moss_model::TrackKind::Instrument;
+    let empty = e.add_track(kind, "Empty", None).unwrap();
+    let sum = moss_model::StackKind::Summing;
+    let stack = e.create_track_stack(&[empty], sum, "Sum").unwrap();
+    let session = moss_session::Session::with_editor(e, parts.setup()).unwrap();
+    let document = cx.new(|_| Workspace::new(session));
+    let (dialog, cx) =
+        cx.add_window_view(|window, cx| Dialog::new(document.clone(), Action::Track, window, cx));
+    dialog.update(cx, |d, _| d.tracks = vec![stack, full]);
+    cx.read(|cx| {
+        let source = dialog.read(cx).source(document.read(cx).project());
+        assert!(matches!(source, Ok(BounceSource::Tracks(left)) if left == [full]));
+    });
+    // A track inside a stack gets a file of its own, and the stack none.
+    let band = document.update(cx, |w, cx| {
+        w.edit(cx, |e| e.create_track_stack(&[full], sum, "Band"))
+    });
+    band.unwrap();
+    dialog.update(cx, |d, _| d.action = Action::All);
+    cx.read(|cx| {
+        let source = dialog.read(cx).source(document.read(cx).project());
+        assert!(matches!(source, Ok(BounceSource::Tracks(left)) if left == [full]));
+    });
 }

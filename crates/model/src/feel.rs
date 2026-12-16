@@ -12,6 +12,7 @@ use crate::{Bars, Ticks};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SwingGrid {
     step: Ticks,
+    beats: Option<f64>,
     /// Where the second step begins, as a part of the pair.
     swing: f64,
 }
@@ -20,7 +21,8 @@ pub struct SwingGrid {
 /// of one or more bars, and how loud.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Groove {
-    step: Ticks,
+    grid: SwingGrid,
+    stride: Ticks,
     bars: i64,
     steps: Vec<Option<GrooveStep>>,
 }
@@ -48,20 +50,41 @@ impl SwingGrid {
     /// notes. `None` if the step or the swing makes no sense.
     pub fn new(step: Ticks, swing: f64) -> Option<Self> {
         let is_possible = (1..=crate::MAX_TIME).contains(&step) && (0.25..=0.75).contains(&swing);
-        is_possible.then_some(Self { step, swing })
+        is_possible.then_some(Self {
+            step,
+            swing,
+            beats: None,
+        })
     }
 
     /// Q-Swing accepts the window's full range, including extreme ratios.
     pub(crate) fn for_quantize(step: Ticks, swing: f64) -> Option<Self> {
-        ((1..=crate::MAX_TIME).contains(&step) && (0.01..=0.99).contains(&swing))
-            .then_some(Self { step, swing })
+        ((1..=crate::MAX_TIME).contains(&step) && (0.01..=0.99).contains(&swing)).then_some(Self {
+            step,
+            swing,
+            beats: None,
+        })
+    }
+
+    /// Recompute a beat grid in each meter, including inside a recording.
+    pub fn in_beats(mut self, beats: f64) -> Option<Self> {
+        self.beats = Some(beats);
+        (beats.is_finite() && beats > 0.).then_some(self)
+    }
+
+    fn step_in(&self, signature: crate::TimeSignature) -> Ticks {
+        self.beats.map_or(self.step, |n| {
+            (n * signature.beat_length() as f64)
+                .round()
+                .clamp(1., crate::MAX_TIME as f64) as Ticks
+        })
     }
 
     /// The grid line nearest to `at`, of two the later one. A bar line is always one.
     pub fn nearest(&self, bars: &Bars, at: f64) -> f64 {
         let bar = bars.at(at.floor() as Ticks);
         let (start, end) = (bar.start as f64, bar.end as f64);
-        let pair = 2.0 * self.step as f64;
+        let pair = 2.0 * self.step_in(bar.signature) as f64;
         let first = start + ((at - start) / pair).floor() * pair;
         // As in `bend`, an odd step at the end of a bar is straight.
         let swing = if first + pair > end {
@@ -93,7 +116,7 @@ impl SwingGrid {
     /// The same for music that swings already, as much as `now` says.
     pub fn bend_from(&self, now: &Self, bars: &Bars, at: f64) -> f64 {
         let bar = bars.at(at.floor() as Ticks);
-        let pair = 2.0 * self.step as f64;
+        let pair = 2.0 * self.step_in(bar.signature) as f64;
         let into = at - bar.start as f64;
         let first = (into / pair).floor() * pair;
         // What is left of an odd bar, or of one that a new signature cuts short,
@@ -112,23 +135,40 @@ impl SwingGrid {
 }
 
 impl Groove {
+    pub const MAX_BARS: i64 = 16;
+
     /// Reads the groove of what is played, `bars` bars long. Of several onsets at
     /// one step of different bars, the middle one counts, so that a fill does not
     /// spoil it. `None` if nothing is played or the length makes no sense.
     pub fn of(onsets: &[Onset], time: &Bars, step: Ticks, bars: i64) -> Option<Self> {
         let grid = SwingGrid::new(step, SwingGrid::STRAIGHT)?;
-        if !(1..=16).contains(&bars) || onsets.is_empty() {
+        Self::on_grid(onsets, time, grid, bars)
+    }
+
+    pub fn on_grid(onsets: &[Onset], time: &Bars, grid: SwingGrid, bars: i64) -> Option<Self> {
+        if !(1..=Self::MAX_BARS).contains(&bars) || onsets.is_empty() {
             return None;
         }
-        let longest = time
+        // Give every bar of the pattern the same space. Otherwise a shorter
+        // second bar can overwrite the end of the first one.
+        let stride = time
             .signatures()
-            .map(|(_, signature)| signature.bar_length())
+            .map(|(_, signature)| {
+                let step = grid.step_in(signature);
+                (signature.bar_length() + step - 1) / step
+            })
             .max()?;
-        let count = usize::try_from((longest * bars + step - 1) / step).ok()?;
+        let count = usize::try_from(stride * bars).ok()?;
+        let mut groove = Self {
+            grid,
+            stride,
+            bars,
+            steps: Vec::new(),
+        };
         let mut found: Vec<Vec<Onset>> = vec![Vec::new(); count.min(1 << 14)];
         for onset in onsets {
             let line = grid.nearest(time, onset.at);
-            if let Some(there) = found.get_mut(place_of(time, line, step, bars)) {
+            if let Some(there) = found.get_mut(groove.index(time, line)) {
                 let at = onset.at - line;
                 there.push(Onset { at, ..*onset });
             }
@@ -139,15 +179,20 @@ impl Groove {
                 strength: middle(there.iter().map(|onset| onset.strength)),
             })
         });
-        Some(Self {
-            step,
-            bars,
-            steps: steps.collect(),
-        })
+        groove.steps = steps.collect();
+        Some(groove)
     }
 
     pub fn step(&self) -> Ticks {
-        self.step
+        self.grid.step
+    }
+
+    /// The same index for extraction, playback and reporting.
+    pub fn index(&self, time: &Bars, line: f64) -> usize {
+        let tick = line.round().max(0.) as Ticks;
+        let bar = time.at(tick);
+        let step = self.grid.step_in(bar.signature);
+        ((bar.index % self.bars) * self.stride + (tick - bar.start) / step) as usize
     }
 
     /// From the first step of the first bar. `None` where nothing is played.
@@ -158,20 +203,19 @@ impl Groove {
     /// Where an onset goes, and how loud this groove is there. Where the groove
     /// plays nothing, that is the grid line itself.
     pub fn place(&self, time: &Bars, at: f64) -> (f64, Option<f64>) {
-        let Some(grid) = SwingGrid::new(self.step, SwingGrid::STRAIGHT) else {
-            return (at, None);
-        };
+        let grid = self.grid;
         // The nearest grid line is not always the right one: a very late step can be
         // nearer to the next line.
         let nearest = grid.nearest(time, at);
-        let around = [
-            nearest - self.step as f64,
-            nearest,
-            nearest + self.step as f64,
-        ];
-        let places = around.map(|line| {
-            let line = grid.nearest(time, line.max(0.0));
-            let step = place_of(time, line, self.step, self.bars);
+        // The last interval can be shorter than a step, e.g. quarters in 7/8.
+        let tick = nearest as Ticks;
+        let left = time.at((tick - 1).max(0));
+        let right = time.at(tick);
+        let step = grid.step_in(left.signature);
+        let previous = left.start + (tick - left.start - 1).max(0) / step * step;
+        let next = (tick + grid.step_in(right.signature)).min(right.end);
+        let places = [previous as f64, nearest, next as f64].map(|line| {
+            let step = self.index(time, line);
             let step = self.steps.get(step).copied().flatten();
             (
                 line + step.map_or(0.0, |step| step.late),
@@ -184,15 +228,6 @@ impl Groove {
             .min_by(|a, b| distance(a).total_cmp(&distance(b)));
         nearest.unwrap_or((at, None))
     }
-}
-
-/// Which step of a groove a grid line is.
-fn place_of(time: &Bars, line: f64, step: Ticks, bars: i64) -> usize {
-    let tick = line.round().max(0.0) as Ticks;
-    let bar = time.at(tick);
-    let length = bar.signature.bar_length();
-    let steps_before = (bar.index % bars) * length / step;
-    (steps_before + (tick - bar.start) / step) as usize
 }
 
 fn middle(values: impl Iterator<Item = f64>) -> f64 {
@@ -211,10 +246,10 @@ fn middle(values: impl Iterator<Item = f64>) -> f64 {
 pub struct Anchors(Vec<(f64, f64)>);
 
 impl Anchors {
-    /// Takes onsets to those of a reference that are not further away than `within`.
-    /// Each goes to the one nearest to it, and of two that want the same one, only
-    /// the nearer goes there.
-    pub fn toward(onsets: &[f64], reference: &[f64], within: f64) -> Self {
+    /// Takes onsets to those of a reference that are not further away than `within` gives
+    /// for their place. Each goes to the one nearest to it, and of two that want the same
+    /// one, only the nearer goes there.
+    pub fn toward(onsets: &[f64], reference: &[f64], within: impl Fn(f64) -> f64) -> Self {
         let mut reference = reference.to_vec();
         reference.sort_unstable_by(f64::total_cmp);
         let mut onsets = onsets.to_vec();
@@ -228,7 +263,7 @@ impl Anchors {
                 .flatten()
                 .filter_map(|i| reference.get(i));
             let nearest = around.min_by(|a, b| (*a - at).abs().total_cmp(&(*b - at).abs()));
-            let Some(&there) = nearest.filter(|there| (*there - at).abs() <= within) else {
+            let Some(&there) = nearest.filter(|there| (*there - at).abs() <= within(at)) else {
                 continue;
             };
             match pairs.last_mut() {
@@ -247,6 +282,26 @@ impl Anchors {
 
     pub fn pairs(&self) -> &[(f64, f64)] {
         &self.0
+    }
+
+    /// Hold each region edge still unless the onset there has a match.
+    pub fn place_in(&self, at: f64, start: f64, end: f64) -> f64 {
+        let next = self.0.partition_point(|p| p.0 <= at);
+        let (x0, y0) = next
+            .checked_sub(1)
+            .map(|i| self.0[i])
+            .filter(|p| p.0 >= start)
+            .unwrap_or((start, start));
+        let (x1, y1) = self
+            .0
+            .get(next)
+            .copied()
+            .filter(|p| p.0 < end)
+            .unwrap_or((end, end));
+        if x0 >= x1 {
+            return at;
+        }
+        y0 + (at - x0) * (y1 - y0) / (x1 - x0)
     }
 
     /// What lies between two of them moves in proportion, so that nothing changes
@@ -363,6 +418,21 @@ mod tests {
     }
 
     #[test]
+    fn groove_checks_both_sides_of_a_short_last_step() {
+        let mut bars = Bars::default();
+        bars.set(0, TimeSignature::new(7, 8));
+        let edge = 3.5 * BEAT;
+        // An early downbeat can be closer than beat seven and vice versa.
+        for (played, target) in [
+            (edge - 0.125 * BEAT, edge - 0.29 * BEAT),
+            (edge - 0.375 * BEAT, edge - 0.21 * BEAT),
+        ] {
+            let groove = Groove::of(&onsets(&[played]), &bars, TICKS_PER_QUARTER, 1).unwrap();
+            assert_eq!(groove.place(&bars, target), (played, Some(0.5)));
+        }
+    }
+
+    #[test]
     fn a_groove_can_have_two_bars() {
         let bars = Bars::default();
         let played = onsets(&[0.0, 4.0 * BEAT + 500.0, 8.0 * BEAT, 12.0 * BEAT + 500.0]);
@@ -379,7 +449,7 @@ mod tests {
     fn the_bass_goes_to_the_kick() {
         let kick = [0.0, 1000.0, 2000.0, 4000.0];
         let bass = [30.0, 900.0, 1070.0, 1500.0, 3100.0, 4040.0];
-        let anchors = Anchors::toward(&bass, &kick, 150.0);
+        let anchors = Anchors::toward(&bass, &kick, |_| 150.0);
         let expected = [(30.0, 0.0), (1070.0, 1000.0), (4040.0, 4000.0)];
         assert_eq!(anchors.pairs(), expected);
         near(anchors.place(30.0), 0.0);

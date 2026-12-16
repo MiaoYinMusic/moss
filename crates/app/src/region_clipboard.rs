@@ -64,7 +64,11 @@ impl Clipboard {
     fn regions<'a>(project: &Project, clips: impl Iterator<Item = &'a Clip>) -> Self {
         // Folding a stack changes its row, never the distance between sources.
         let tracks = project.tracks_in_order();
+        // What is pasted later lies on top of what starts together with it.
+        let mut clips: Vec<_> = clips.collect();
+        clips.sort_by_key(|clip| clip.height());
         let saved = clips
+            .into_iter()
             .filter_map(|clip| {
                 Some(Saved {
                     clip: clip.clone(),
@@ -92,22 +96,10 @@ impl Clipboard {
         let Some(first) = self.0.iter().map(|s| s.clip.start).min() else {
             return Ok(vec![]);
         };
-        let top = self.0.iter().map(|s| s.row).min().unwrap_or_default();
-        let tracks = editor.project().tracks_in_order();
-        // The main track stands for the whole selection, including clips
-        // selected alongside the block on other rows.
-        let back_home = self.0.iter().any(|s| {
-            editor
-                .project()
-                .ancestors(s.clip.track)
-                .any(|id| id == track)
-        });
-        let row = tracks
-            .iter()
-            .position(|t| t.id == track)
-            .ok_or(EditError::NoSuchTrack(track))?;
+        let rows: Vec<_> = self.0.iter().map(|s| (s.clip.track, s.row)).collect();
+        let destinations = moss_session::Session::paste_tracks(editor.project(), track, &rows)?;
         let mut targets = Vec::new();
-        for saved in &self.0 {
+        for (saved, destination) in self.0.iter().zip(destinations) {
             // A pasted folder shares its takes. Rewriting one here would
             // also undo edits in every other region using that folder.
             if saved.clip.chosen.is_some()
@@ -117,16 +109,9 @@ impl Clipboard {
                     "the takes changed or are missing here. Copy the folder again or flatten it before copying",
                 ));
             }
-            let destination = if back_home {
-                saved.clip.track
-            } else {
-                tracks
-                    .get(row + saved.row - top)
-                    .ok_or(EditError::Impossible(
-                        "Select a track with enough tracks below it to paste these regions.",
-                    ))?
-                    .id
-            };
+            let destination = destination.ok_or(EditError::Impossible(
+                "Select a track with enough tracks below it to paste these regions.",
+            ))?;
             targets.push(ClipTarget {
                 clip: saved.clip.id,
                 track: destination,

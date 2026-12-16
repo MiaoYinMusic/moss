@@ -9,8 +9,8 @@ use std::time::Duration;
 use moss_engine::{Engine, EngineOptions, Meters, OutputInfo, Plan};
 use moss_media::Store;
 use moss_model::{
-    ClipId, Device, Dirty, EditError, Editor, Field, FileHash, HistoryEntry, InputChannels,
-    Project, SlotId, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind, UndoScope,
+    ClipId, Crossing, Device, Dirty, EditError, Editor, Field, FileHash, HistoryEntry,
+    InputChannels, Outcome, Project, SlotId, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind, UndoScope,
 };
 
 use crate::automation::Automation;
@@ -55,13 +55,20 @@ pub struct Session {
     temporary: Option<PathBuf>,
     last_agent_task: u64,
     agent_seen: Option<u64>,
+    /// What agents have not been told yet. See [`Session::take_crossings`].
+    crossings: Vec<Crossing>,
     groups_active: bool,
+    /// Their edges cannot be saved. Do not try again in every tick.
+    loops_failed: bool,
     pub stack_view: StackView,
     pub(crate) strip_selection: BTreeSet<TrackId>,
     // A bus selected in the mixer may never have had a row in the tracks area.
     hidden_strips: BTreeSet<TrackId>,
     is_closed: bool,
 }
+
+/// How many edits of one agent that others have crossed the window tells one by one.
+const SHOWN_CROSSINGS: usize = 3;
 
 /// Kept with a job until its one edit is ready to commit.
 #[derive(Clone)]
@@ -113,6 +120,66 @@ impl Session {
         }
     }
 
+    /// What these agents should know about their edits that crossed one of somebody else,
+    /// such as that one was taken back, the oldest first. Each is returned once, and at
+    /// most `count` at a time. The second value says how many are left.
+    pub fn take_crossings(
+        &mut self,
+        count: usize,
+        is_for: impl Fn(&moss_model::Agent) -> bool,
+    ) -> (Vec<Crossing>, usize) {
+        let is_for = |crossing: &Crossing| crossing.author.agent.as_ref().is_some_and(&is_for);
+        let crossings = self.crossings.extract_if(.., |crossing| is_for(crossing));
+        let taken = crossings.take(count).collect();
+        let left = self.crossings.iter().filter(|it| is_for(it)).count();
+        (taken, left)
+    }
+
+    /// Takes back what does not fit together with what others did at the same time. Tells
+    /// the person in the window, and keeps it for the agent that has done it.
+    fn settle_crossings(&mut self) {
+        // Nothing that is recorded over may move, and the recording itself is compared with
+        // what has come meanwhile. And not in the middle of a gesture, but the editor sees
+        // to that.
+        if self.core.transport.recording || self.recording.is_finishing() {
+            return;
+        }
+        match self.core.editor.settle_crossings() {
+            Ok(crossings) => {
+                // An agent can have made hundreds of steps without a connection.
+                let mut of_agents = BTreeMap::<String, usize>::new();
+                for crossing in crossings {
+                    let Some(agent) = &crossing.author.agent else {
+                        self.core.notice(crossing.text);
+                        continue;
+                    };
+                    // That notes have other ids is of no interest to a person.
+                    if crossing.outcome != Outcome::MadeAgain {
+                        let count = of_agents.entry(agent.name.clone()).or_default();
+                        *count += 1;
+                        if *count <= SHOWN_CROSSINGS {
+                            let text = format!("For {}: {}", agent.name, crossing.text);
+                            self.core.notice(text);
+                        }
+                    }
+                    self.crossings.push(crossing);
+                }
+                for (name, count) in of_agents {
+                    if count > SHOWN_CROSSINGS {
+                        self.core.notice(format!(
+                            "For {name}: This has happened to {count} of its edits in all. \
+                             {name} gets the whole list when it goes on."
+                        ));
+                    }
+                }
+            }
+            Err(error) => self.core.notice(format!(
+                "Somebody else has edited the song at the same moment as you, and Moss could \
+                 not put both together: {error}. Check that the music is where it belongs."
+            )),
+        }
+    }
+
     // ---- life -------------------------------------------------------------
 
     /// Makes a project in a new folder, such as `Song.moss`, which gives it its
@@ -142,6 +209,7 @@ impl Session {
         // Editor::open creates the media directory if it seems to be missing.
         check_media_folder(&path.join("files"))?;
         let (mut editor, repaired) = Editor::open(path, me.clone())?;
+        crate::sounds::remove_old_measurements(path);
         // The folder remembers its person. The name and the colour may be new.
         if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
             editor.introduce(&me)?;
@@ -155,7 +223,8 @@ impl Session {
         Self::new(editor, setup)
     }
 
-    fn new(editor: Editor, setup: Setup) -> Result<Self, SessionError> {
+    fn new(mut editor: Editor, setup: Setup) -> Result<Self, SessionError> {
+        editor.set_combined_undo_limit(moss_sync::MAX_CHANGE);
         let temporary = editor.folder().is_none().then(temporary_folder);
         let store = open_store(&editor, temporary.as_deref())?;
         let is_offline = setup.output == Output::Offline;
@@ -212,7 +281,9 @@ impl Session {
             temporary,
             last_agent_task: 0,
             agent_seen: None,
+            crossings: Vec::new(),
             groups_active: true,
+            loops_failed: false,
             stack_view: StackView::default(),
             strip_selection: BTreeSet::new(),
             hidden_strips: BTreeSet::new(),
@@ -340,7 +411,7 @@ impl Session {
         self.automation.close(&mut self.core);
         self.core.engine.stop();
         let mut lost = self.recording.lost();
-        lost.extend(self.sounds.close(&mut self.core));
+        lost.extend(self.close_sounds());
         let changes = self.core.editor.take_outgoing();
         self.sharing.send(&mut self.core, changes, &[]);
         self.sharing.close(Some(&mut self.core));
@@ -468,7 +539,19 @@ impl Session {
         if self.recording.undo(&mut self.core) {
             return Ok("Record".into());
         }
-        self.core.editor.undo(scope)
+        let (label, reasons) = self.core.editor.undo_with_reasons(scope)?;
+        for why in reasons {
+            self.core.notice(format!("Undo {label}: {why}"));
+        }
+        Ok(label)
+    }
+
+    /// Undoes single changes from the history window.
+    pub fn undo_changes(&mut self, ids: &[moss_model::ChangeId]) -> Result<(), EditError> {
+        for why in self.core.editor.undo_changes(ids)? {
+            self.core.notice(why);
+        }
+        Ok(())
     }
 
     pub fn redo(&mut self, scope: UndoScope) -> Result<String, EditError> {
@@ -696,6 +779,34 @@ impl Session {
             })
         })
     }
+    /// Paste relative to the top copied row, counting folded tracks too.
+    /// A stack containing a source stands for the original selection.
+    pub fn paste_tracks(
+        project: &Project,
+        track: TrackId,
+        rows: &[(TrackId, usize)],
+    ) -> Result<Vec<Option<TrackId>>, EditError> {
+        let top = rows.iter().map(|r| r.1).min().unwrap_or_default();
+        let tracks = project.tracks_in_order();
+        let back_home = rows
+            .iter()
+            .any(|(source, _)| project.ancestors(*source).any(|id| id == track));
+        let row = tracks
+            .iter()
+            .position(|t| t.id == track)
+            .ok_or(EditError::NoSuchTrack(track))?;
+        Ok(rows
+            .iter()
+            .map(|&(source, i)| {
+                if back_home {
+                    Some(source)
+                } else {
+                    tracks.get(row + i - top).map(|t| t.id)
+                }
+            })
+            .collect())
+    }
+
     pub fn move_tracks_to(
         &mut self,
         ids: &[TrackId],
@@ -872,12 +983,14 @@ impl Session {
                 "There are too few inputs. Choose a lower input or select fewer audio tracks.",
             ));
         }
+        let previous = self.core.mix.inputs.clone();
+        let mut changed = Vec::new();
         let mut first = input.first;
         let mut assigned = Vec::new();
         for &id in &ids {
             let channels = InputChannels { first, ..input };
             if self.track_input(id) != channels {
-                self.recording.take_input_level(&self.core, id);
+                changed.push(id);
                 self.core.mix.inputs.insert(id, channels);
             }
             if self.core.mix.armed.contains(&id) {
@@ -885,12 +998,20 @@ impl Session {
             }
             first += input.count();
         }
+        // Do not change monitoring, meters or arms until the settings are safe.
+        if let Err(error) = self.core.remember_inputs() {
+            self.core.mix.inputs = previous;
+            return Err(error);
+        }
+        for id in changed {
+            self.recording.take_input_level(&self.core, id);
+        }
         let mut armed = std::mem::take(&mut self.core.mix.armed);
         armed.retain(|&id| ids.contains(&id) || !assigned.contains(&self.track_input(id)));
         self.core.mix.armed = armed;
         self.core.changed.tracks = true;
         self.recording.track_changed(&mut self.core);
-        self.core.remember_inputs()
+        Ok(())
     }
 
     /// Keep the original targets while macOS asks for microphone permission.
@@ -902,24 +1023,8 @@ impl Session {
         on: bool,
         exclusive: bool,
     ) -> Result<(), SessionError> {
-        let mut members = ids.to_vec();
-        if !exclusive && self.groups_active && self.project().stack_kind(lead).is_some() {
-            members.extend(
-                self.project()
-                    .linked_tracks(lead, Field::GROUP_RECORD_ENABLE),
-            );
-        }
-        let ids: BTreeSet<_> = self
-            .project()
-            .with_subtracks(&members)
-            .into_iter()
-            .filter(|&id| self.can_arm(id))
-            .collect();
-        let Some(lead) = ids.get(&lead).or_else(|| ids.first()).copied() else {
-            return Err(SessionError::say(
-                "Choose an audio track or an instrument of your own to record.",
-            ));
-        };
+        let (members, ids, lead) =
+            self.recording_selection(ids, lead, !exclusive && self.groups_active)?;
         if exclusive {
             self.arm_track_exclusively(lead, on);
             if on && ids.len() > 1 {
@@ -930,7 +1035,7 @@ impl Session {
             }
         } else {
             let selection = std::mem::replace(&mut self.strip_selection, ids);
-            self.arm_track(lead, on);
+            self.arm_linked(lead, on, &members);
             self.strip_selection = selection;
         }
         Ok(())
@@ -1008,7 +1113,7 @@ impl Session {
         };
         let label = format!("Add {}", device.name());
         e.group_for_plugins(&label, |e| {
-            let mut slots = Vec::new();
+            let (mut slots, mut locked) = (Vec::new(), None);
             for &id in tracks {
                 let Some(track) = e.project().track(id) else {
                     continue;
@@ -1019,10 +1124,13 @@ impl Session {
                 if device.midi_effect().is_some() {
                     if track.kind != TrackKind::Instrument
                         || e.project().midi_slots(id).len() >= moss_model::MAX_MIDI_FX
-                        || e.project()
-                            .instrument(id)
-                            .is_some_and(|s| e.slot_locked_by(s.id).is_some())
                     {
+                        continue;
+                    }
+                    let instrument = e.project().instrument(id).map(|slot| slot.id);
+                    if instrument.is_some_and(|id| e.slot_locked_by(id).is_some()) {
+                        // It is refused, with the name of the owner.
+                        locked = e.add_slot(id, device.clone(), index, None).err();
                         continue;
                     }
                 } else if e
@@ -1042,9 +1150,9 @@ impl Session {
                 slots.push(slot);
             }
             if slots.is_empty() {
-                return Err(EditError::WrongKind(
+                return Err(locked.unwrap_or(EditError::WrongKind(
                     "choose a compatible, unlocked track with room for an effect",
-                ));
+                )));
             }
             Ok(slots)
         })
@@ -1239,7 +1347,15 @@ impl Session {
             .flat_map(|&t| self.linked(t, Field::GROUP_SOLO))
             .filter(|&id| id != TrackId::OUTPUT)
             .collect();
-        for track in &tracks {
+        self.solo_strips(&tracks, on);
+    }
+
+    /// The caller has already resolved groups. Ignore mixer selection.
+    pub fn solo_strips(&mut self, tracks: &BTreeSet<TrackId>, on: bool) {
+        for track in tracks {
+            if *track == TrackId::OUTPUT || self.project().track(*track).is_none() {
+                continue;
+            }
             match on {
                 true => self.core.mix.soloed.insert(*track),
                 false => self.core.mix.soloed.remove(track),
@@ -1331,11 +1447,25 @@ impl Session {
         // Somebody else may stop the room.
         self.recording.hear(core);
         self.sharing.receive(core);
+        self.settle_crossings();
+        let core = &mut self.core;
         let arrived = self.sharing.take_arrived();
         self.recording.tick(core, &mut self.sounds);
         self.automation.tick(core);
 
         let mut dirty = core.editor.take_dirty();
+        // Loops of 0.2.3 are there from the start, come from others or with undo.
+        // They sound right without this until somebody edits their notes.
+        if !core.transport.recording && !self.loops_failed && self.sharing.is_quiet() {
+            if let Err(error) = core.editor.save_loop_edges() {
+                self.loops_failed = true;
+                core.notice(format!(
+                    "Moss could not save the MIDI loop lengths. {error}. \
+                     Reopen the project before editing the looped notes."
+                ));
+            }
+            add(&mut dirty, &core.editor.take_dirty());
+        }
         add(&mut self.unseen, &dirty);
         let before = std::mem::take(&mut self.unseen);
         let playhead = core.engine.playhead() as Ticks;
@@ -1348,9 +1478,12 @@ impl Session {
             needs: &self.needs.0,
             arrived: &arrived,
             is_shared: self.sharing.is_shared(),
+            sharing: &self.sharing,
             online: &online,
         };
         let news = self.sounds.tick(core, &around);
+        self.turn_waiting_parameters();
+        let core = &mut self.core;
         self.unseen = core.editor.take_dirty();
         add(&mut dirty, &self.unseen);
 
@@ -1722,6 +1855,29 @@ mod group_tests {
     }
 
     #[test]
+    fn the_lead_and_then_the_first_strip_win_each_input() {
+        let (mut s, _, a, b) = kit();
+        let _input = s.use_offline_input(2);
+        let c = s
+            .edit(|e| e.add_track(TrackKind::Audio, "Other", None))
+            .unwrap();
+        let mono = InputChannels {
+            first: 0,
+            stereo: false,
+        };
+        s.set_track_inputs(&[a, b], mono).unwrap();
+        s.set_track_inputs(&[c], InputChannels { first: 1, ..mono })
+            .unwrap();
+        s.set_groups_active(false);
+        for (first, last) in [(b, c), (c, b)] {
+            s.arm_for_recording(&[a, first, last], a, true, false)
+                .unwrap();
+            assert!(s.track_state(a).armed && s.track_state(first).armed);
+            assert!(!s.track_state(last).armed);
+        }
+    }
+
+    #[test]
     fn consecutive_inputs_are_checked_before_any_change() {
         let (mut s, _, a, b) = kit();
         let _input = s.use_offline_input(5);
@@ -2027,7 +2183,8 @@ mod group_tests {
         assert!(s.grouped_regions(x).contains(&y));
         s.edit(|e| e.set_group_setting(g, Field::GROUP_QUANTIZE_LOCKED, true))
             .unwrap();
-        assert_eq!(s.editor().quantize_partners(x).unwrap(), [y]);
+        // Whatever lies at the same place on a locked track goes along.
+        assert_eq!(s.editor().quantize_partners(x).unwrap(), [y, later]);
         let grid = TICKS_PER_QUARTER / 4;
         s.edit(|e| {
             e.group("Quantize", |e| {
@@ -2039,7 +2196,7 @@ mod group_tests {
         let map = |id| s.project().flex(s.project().clip(id).unwrap().source);
         let reference = map(x);
         assert_eq!(reference, map(y));
-        assert!(map(later).is_empty());
+        assert_eq!(reference, map(later));
         assert_eq!(reference.heard_at(5780.), 6000.);
         // Run the same warp used by the worker, with an actual nine-frame
         // offset. Independently snapping the two impulses would erase it.

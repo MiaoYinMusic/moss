@@ -1,6 +1,6 @@
 """Two people work on a song with notes and a voice. Anna needs a synthesizer:
 
-MOSS_INSTRUMENT="Repro-1" MOSS_DRIVE_PLUGINS_ANNA=... scripts/drive-pair.sh target/song scripts/drive-song.py
+MOSS_INSTRUMENT="Some Instrument" MOSS_DRIVE_PLUGINS_ANNA=... scripts/drive-pair.sh target/song scripts/drive-song.py
 """
 
 import math

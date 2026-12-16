@@ -40,6 +40,7 @@ pub struct ProjectFolder {
     path: PathBuf,
     log: File,
     log_length: u64,
+    session: Option<u64>,
     local: Local,
     /// Released by the system even if Moss crashes.
     _lock: File,
@@ -148,6 +149,9 @@ pub(crate) enum Logged {
     Change(Change),
     /// The server has given a change this number.
     Number(ChangeId, u64),
+    /// Local bookkeeping. Older versions skip these records.
+    Here(u64),
+    Told(ChangeId),
 }
 
 pub(crate) struct Opened {
@@ -175,6 +179,7 @@ impl ProjectFolder {
         let mut folder = Self {
             path: path.to_owned(),
             log,
+            session: None,
             log_length: LOG_HEADER.len() as u64,
             local: Local {
                 person,
@@ -250,6 +255,7 @@ impl ProjectFolder {
         let mut folder = Self {
             path: path.to_owned(),
             log,
+            session: None,
             log_length: length as u64,
             local,
             _lock: lock,
@@ -293,7 +299,7 @@ impl ProjectFolder {
         changes: impl Iterator<Item = &'a Change>,
     ) -> Result<Self, FolderError> {
         for change in changes {
-            let written = self.append(change);
+            let written = self.append(change, false);
             written.map_err(|error| FolderError::Io(self.path.clone(), error))?;
         }
         Ok(self)
@@ -331,16 +337,45 @@ impl ProjectFolder {
         let mut local = self.local.clone();
         change(&mut local);
         // 0.2.1 rewrites local on every open, dropping everything after the invite.
-        if local.inputs != self.local.inputs || local.window_extra != self.local.window_extra {
+        let extra =
+            local.inputs != self.local.inputs || local.window_extra != self.local.window_extra;
+        if extra {
             local.write_extra(&self.path)?;
         }
-        write_local(&self.path, LOCAL, LOCAL_HEADER, &local)?;
+        if let Err(error) = write_local(&self.path, LOCAL, LOCAL_HEADER, &local) {
+            // Reopening must not restore inputs from a failed change.
+            if extra {
+                self.local.write_extra(&self.path)?;
+            }
+            return Err(error);
+        }
         self.local = local;
         Ok(())
     }
 
-    pub(crate) fn append(&mut self, change: &Change) -> io::Result<()> {
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.log
+            .metadata()
+            .is_ok_and(|m| m.permissions().readonly())
+            || self
+                .path
+                .metadata()
+                .is_ok_and(|m| m.permissions().readonly())
+    }
+
+    pub(crate) fn append(&mut self, change: &Change, local: bool) -> io::Result<()> {
+        // Otherwise an immediate acknowledgement looks just like a
+        // change received from another computer of the same person.
+        let session = change.id.session;
+        if local && self.session != Some(session) {
+            self.append_record(2, &session.to_le_bytes())?;
+            self.session = Some(session);
+        }
         self.append_record(0, &change.to_bytes())
+    }
+
+    pub(crate) fn told(&mut self, through: ChangeId) -> io::Result<()> {
+        self.append_record(3, &through.to_bytes())
     }
 
     pub(crate) fn append_number(&mut self, id: ChangeId, number: u64) -> io::Result<()> {
@@ -453,6 +488,16 @@ fn read_log(bytes: &[u8]) -> Result<(Vec<Logged>, usize), FolderError> {
                     break;
                 };
                 records.push(Logged::Number(ChangeId::from_bytes(*id), number));
+            }
+            [2, session @ ..] if session.len() == 8 => {
+                if let Ok(bytes) = session.try_into() {
+                    records.push(Logged::Here(u64::from_le_bytes(bytes)));
+                }
+            }
+            [3, id @ ..] if id.len() == 16 => {
+                if let Ok(bytes) = id.try_into() {
+                    records.push(Logged::Told(ChangeId::from_bytes(bytes)));
+                }
             }
             // A kind of record that a newer version has added. It stays.
             _ => {}

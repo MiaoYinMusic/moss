@@ -1,12 +1,13 @@
 //! What the window can ask about playing live and recording.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use moss_engine::OfflineInput;
 use moss_media::Peaks;
-use moss_model::{InputChannels, NewNote, Ticks, TrackId, TrackKind};
+use moss_model::{Field, InputChannels, NewNote, Ticks, TrackId, TrackKind};
 
 use crate::{Session, SessionError};
 
@@ -71,6 +72,16 @@ pub struct InterruptedRecording {
 }
 
 impl Session {
+    /// Playback keeps its original plan until recording ends. A piano roll
+    /// edit now would disagree with what the musician is playing along to.
+    pub fn check_note_edit(&self) -> Result<(), &'static str> {
+        if self.transport().recording {
+            Err("Stop recording before editing notes or moving the playhead.")
+        } else {
+            Ok(())
+        }
+    }
+
     /// A synthetic input never requires microphone permission.
     pub fn has_offline_input(&self) -> bool {
         self.recording.input_is_fed || self.core.is_offline
@@ -98,8 +109,82 @@ impl Session {
             let _ = self.arm_for_recording(&ids, track, on, false);
             return;
         }
-        let mut tracks = self.linked(track, moss_model::Field::GROUP_RECORD_ENABLE);
+        self.arm_linked(track, on, &[]);
+    }
+
+    pub(crate) fn recording_selection(
+        &self,
+        ids: &[TrackId],
+        lead: TrackId,
+        linked: bool,
+    ) -> Result<(Vec<TrackId>, BTreeSet<TrackId>, TrackId), SessionError> {
+        let mut members = ids.to_vec();
+        if linked && self.project().stack_kind(lead).is_some() {
+            members.extend(
+                self.project()
+                    .linked_tracks(lead, Field::GROUP_RECORD_ENABLE),
+            );
+        }
+        let ids: BTreeSet<_> = self
+            .project()
+            .with_subtracks(&members)
+            .into_iter()
+            .filter(|&id| self.can_arm(id))
+            .collect();
+        let Some(lead) = ids.get(&lead).or_else(|| ids.first()).copied() else {
+            return Err(SessionError::say(
+                "Choose an audio track or an instrument of your own to record.",
+            ));
+        };
+        Ok((members, ids, lead))
+    }
+
+    /// Resolve the same lead and group as arm_for_recording before changing any arms.
+    pub fn recording_inputs(
+        &self,
+        ids: &[TrackId],
+        lead: TrackId,
+        linked: bool,
+    ) -> Result<Vec<TrackId>, SessionError> {
+        let (priority, mut selected, lead) = self.recording_selection(ids, lead, linked)?;
+        if linked {
+            selected.extend(
+                self.project()
+                    .linked_tracks(lead, Field::GROUP_RECORD_ENABLE),
+            );
+        }
+        let mut taken = BTreeSet::new();
+        Ok(Self::arm_order(lead, &priority, selected)
+            .rev()
+            .filter(|&id| self.core.track_kind(id) == Some(TrackKind::Audio) && self.can_arm(id))
+            .filter(|&id| {
+                let input = self.track_input(id);
+                taken.insert((input.first, input.stereo))
+            })
+            .collect())
+    }
+
+    fn arm_order(
+        track: TrackId,
+        priority: &[TrackId],
+        mut tracks: BTreeSet<TrackId>,
+    ) -> impl DoubleEndedIterator<Item = TrackId> {
+        // Arming displaces the previous user of an input. Apply named
+        // strips last, in reverse order, and finally the clicked strip.
         tracks.remove(&track);
+        let named: Vec<_> = priority
+            .iter()
+            .copied()
+            .filter(|id| tracks.remove(id))
+            .collect();
+        tracks
+            .into_iter()
+            .chain(named.into_iter().rev())
+            .chain([track])
+    }
+
+    pub(crate) fn arm_linked(&mut self, track: TrackId, on: bool, priority: &[TrackId]) {
+        let mut tracks = self.linked(track, Field::GROUP_RECORD_ENABLE);
         // A group must not send the keyboard to a track without an instrument.
         // Whoever has selected such a track means it.
         tracks.retain(|&other| {
@@ -108,7 +193,7 @@ impl Session {
                 || self.strip_selection.contains(&other)
         });
         let mut changed = false;
-        for other in tracks.into_iter().chain([track]) {
+        for other in Self::arm_order(track, priority, tracks) {
             changed |= self.arm_one(other, on);
         }
         if changed {

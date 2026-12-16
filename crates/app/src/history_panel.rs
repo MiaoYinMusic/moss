@@ -216,7 +216,7 @@ impl HistoryPanel {
                         row.text_color(theme::accent())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                     })
-                    .child(div().min_w_0().truncate().child(line.label.clone())),
+                    .child(ui::text("history-label", line.label.clone()).truncate()),
             )
             .child(
                 div()

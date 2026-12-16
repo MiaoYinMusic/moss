@@ -15,6 +15,7 @@ use crate::audio_editor::AudioEvent;
 use crate::channel_strip::StripEvent;
 use crate::commands::*;
 use crate::control_bar::Display;
+use crate::globals::GlobalTrack;
 use crate::grid::{DIVISIONS, Snap};
 use crate::icons::{Icon, icon};
 use crate::layout::Lower;
@@ -27,6 +28,17 @@ use crate::{theme, ui};
 
 mod globals;
 mod mixing;
+
+const COLOURS: [(&str, Option<u32>); 8] = [
+    ("Default", None),
+    ("Red", Some(0xe66767)),
+    ("Orange", Some(0xe38a43)),
+    ("Yellow", Some(0xd7b44e)),
+    ("Green", Some(0x5ba675)),
+    ("Blue", Some(0x5288d8)),
+    ("Purple", Some(0x9874d9)),
+    ("Pink", Some(0xd467a3)),
+];
 
 /// What is typed to find one of many parameters, while their menu is open.
 pub struct Search {
@@ -54,6 +66,12 @@ pub enum Popup {
     /// The selected track.
     Track,
     TrackColour(TrackId),
+    GlobalColour,
+    Signatures(Option<Ticks>),
+    Chords {
+        at: Ticks,
+        id: Option<moss_model::ChordId>,
+    },
     FlexMode(TrackId),
     Pitch,
     /// What an audio track records from, and how many inputs there are.
@@ -136,6 +154,9 @@ impl Popup {
             self,
             Self::Track
                 | Self::TrackColour(_)
+                | Self::GlobalColour
+                | Self::Signatures(_)
+                | Self::Chords { .. }
                 | Self::Pitch
                 | Self::FlexMode(_)
                 | Self::Inputs { .. }
@@ -171,6 +192,9 @@ impl Popup {
             Self::Division => "menu-division",
             Self::Display => "menu-display",
             Self::Track => "menu-track",
+            Self::GlobalColour => "menu-global-colour",
+            Self::Signatures(_) => "menu-signatures",
+            Self::Chords { .. } => "menu-chords",
             Self::TrackColour(_) => "menu-track-colour",
             Self::Pitch => "menu-pitch",
             Self::FlexMode(_) => "menu-flex",
@@ -640,9 +664,18 @@ impl Shell {
                 vec![
                     command::<ToggleCatch>(timeline.catch),
                     command::<FollowTrackStacks>(self.document.read(cx).session().follows_stacks()),
-                    command::<ToggleGlobalTracks>(timeline.globals.is_shown),
-                    command::<ConfigureGlobalTracks>(false),
                     command::<ToggleAutomation>(timeline.automation.is_shown),
+                ],
+                vec![
+                    command::<ToggleGlobalTracks>(timeline.globals.is_shown),
+                    command::<ToggleArrangementTrack>(
+                        timeline.globals.shows(GlobalTrack::Arrangement),
+                    ),
+                    command::<ToggleMarkerTrack>(timeline.globals.shows(GlobalTrack::Marker)),
+                    command::<ToggleTempoTrack>(timeline.globals.shows(GlobalTrack::Tempo)),
+                    command::<ToggleSignatureTrack>(timeline.globals.shows(GlobalTrack::Signature)),
+                    command::<ToggleChordTrack>(timeline.globals.shows(GlobalTrack::Chord)),
+                    command::<ConfigureGlobalTracks>(false),
                 ],
                 vec![
                     command::<ZoomToFit>(false),
@@ -713,25 +746,16 @@ impl Shell {
                     .track(id)
                     .and_then(|t| t.colour);
                 vec![
-                    [
-                        ("Default", None),
-                        ("Red", Some(0xe66767)),
-                        ("Orange", Some(0xe38a43)),
-                        ("Yellow", Some(0xd7b44e)),
-                        ("Green", Some(0x5ba675)),
-                        ("Blue", Some(0x5288d8)),
-                        ("Purple", Some(0x9874d9)),
-                        ("Pink", Some(0xd467a3)),
-                    ]
-                    .into_iter()
-                    .map(|(name, colour)| {
-                        choice(name, now == colour, move |shell, cx| {
-                            shell.document.update(cx, |w, cx| {
-                                w.change(cx, |s| s.set_track_colour(id, colour));
-                            });
+                    COLOURS
+                        .into_iter()
+                        .map(|(name, colour)| {
+                            choice(name, now == colour, move |shell, cx| {
+                                shell.document.update(cx, |w, cx| {
+                                    w.change(cx, |s| s.set_track_colour(id, colour));
+                                });
+                            })
                         })
-                    })
-                    .collect(),
+                        .collect(),
                 ]
             }
             Popup::Inputs { track, channels } => self.input_items(track, channels, cx),
@@ -777,6 +801,9 @@ impl Shell {
             Popup::Curve { track, of, at } => self.curve_items(track, of, at, cx),
             Popup::Knob(of) => self.knob_menu(of, cx),
             Popup::GlobalTracks => self.global_items(cx),
+            Popup::GlobalColour => self.global_colours(cx),
+            Popup::Signatures(at) => self.signature_items(at, cx),
+            Popup::Chords { at, id } => self.chord_items(at, id),
             Popup::Sections => self.section_items(cx),
             Popup::Markers { at } => self.marker_items(at, cx),
             Popup::Tempo { at, point } => self.tempo_items(at, point, cx),

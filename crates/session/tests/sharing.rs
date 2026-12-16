@@ -10,16 +10,19 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use moss_media::{Store, write_wav};
+use moss_midi::Message;
 use moss_model::demo::SplitMix64;
 use moss_model::{
-    Bpm, Choice, Control, ControlKind, FileHash, NewControl, NewNote, NewRecording, NewTake,
-    NewTakes, Section, Stroke, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
+    Bpm, Choice, Chord, Clip, ClipId, Control, ControlKind, FileHash, KeySignature, NewControl,
+    NewNote, NewRecording, NewTake, NewTakes, Section, SongSectionId, Stroke, TICKS_PER_QUARTER,
+    TrackId, TrackKind, UndoScope,
 };
 use moss_session::{
-    FileState, Format, JobKind, PersonState, RegionSound, Session, SharingStatus, SlotStatus,
+    FileState, Format, JobKind, MidiEvent, PersonState, Preferences, RegionSound, Session,
+    SharingStatus, SlotStatus,
 };
 use moss_sync::Invite;
-use support::{Rig, TempFolder, difference, instrument, peak, until};
+use support::{Rig, TICK, TempFolder, difference, instrument, peak, until};
 
 const BAR: i64 = 4 * TICKS_PER_QUARTER;
 
@@ -264,6 +267,79 @@ fn two_people_shape_one_controller_at_the_same_time() {
 }
 
 #[test]
+fn chords_and_keys_follow_the_song_across_two_sessions() {
+    let (mut a, mut b) = together();
+    let (verse, chorus) = a
+        .edit(|e| {
+            let verse = e.add_song_section("Verse", BAR)?;
+            let chorus = e.add_song_section("Chorus", BAR)?;
+            e.colour_song_sections(&[chorus], Some(0x5288d8))?;
+            Ok((verse, chorus))
+        })
+        .unwrap();
+    agree(&mut a, &mut b);
+
+    // Neither session ticks until both have written to the same places.
+    let chord = |text| Chord::parse(text).unwrap();
+    let key = |text| KeySignature::parse(text).unwrap();
+    for (rig, symbol, tonic) in [(&mut a, "Am", "G"), (&mut b, "Dm", "F")] {
+        rig.edit(|e| {
+            e.add_chord(BAR, None, chord(symbol))?;
+            e.set_key(BAR, Some(key(tonic)), false)
+        })
+        .unwrap();
+    }
+    agree(&mut a, &mut b);
+    let [first] = a.project().chords() else {
+        panic!("expected one chord")
+    };
+    let id = first.id;
+    assert!([chord("Am"), chord("Dm")].contains(&first.chord));
+    let tonic = a.project().keys().at(BAR);
+    assert!([key("G"), key("F")].contains(&tonic));
+
+    b.edit(|e| e.move_song_sections(&[chorus], Some(verse)))
+        .unwrap();
+    a.edit(|e| e.set_chord(id, chord("D7/F#"))).unwrap();
+    agree(&mut a, &mut b);
+    assert_eq!(a.project().song_sections()[0].id, chorus);
+    assert_eq!(a.project().keys().at(0), tonic);
+    let moved = a.project().chord_at(0).unwrap();
+    assert_eq!((moved.id, moved.chord), (id, chord("D7/F#")));
+
+    b.undo(UndoScope::Edits).unwrap();
+    agree(&mut a, &mut b);
+    assert_eq!(b.project().song_sections()[1].id, chorus);
+    assert_eq!(b.project().keys().at(BAR), tonic);
+    assert_eq!(b.project().chord_at(BAR).unwrap().chord, chord("D7/F#"));
+
+    a.close();
+    b.until("Ben notices", is_offline);
+    b.edit(|e| {
+        e.add_chord(0, None, chord("Bbmaj7"))?;
+        e.set_key(0, Some(key("Bb")), false)
+    })
+    .unwrap();
+    b.tick();
+    assert!(b.sharing().unsent > 0);
+    a.open();
+    a.edit(|e| e.rename_song_section(verse, "Intro")).unwrap();
+    agree(&mut a, &mut b);
+    let song = a.project();
+    assert_eq!(song.keys().at(0), key("Bb"));
+    assert_eq!(song.chords()[0].chord, chord("Bbmaj7"));
+    assert_eq!(song.chords()[1].chord, chord("D7/F#"));
+    assert_eq!(song.song_sections()[0].name, "Intro");
+    assert_eq!(song.song_sections()[1].colour, Some(0x5288d8));
+    b.open();
+    // Check the disk copy before a tick can bring in any missing edits.
+    assert_eq!(b.project().keys(), song.keys());
+    assert_eq!(b.project().chords(), song.chords());
+    assert_eq!(b.project().song_sections(), song.song_sections());
+    agree(&mut a, &mut b);
+}
+
+#[test]
 fn both_work_on_without_a_connection() {
     let (mut a, mut b) = together();
     let track = add_track(&mut a, "Drums");
@@ -290,6 +366,315 @@ fn both_work_on_without_a_connection() {
     agree(&mut a, &mut b);
     assert_eq!(track_names(&a), ["Bass", "Beat", "Flute", "Strings"]);
     assert_eq!(a.project().track(track).unwrap().volume_db, -6.0);
+}
+
+/// The server got Anna's first. Ben's computer takes his back, once, and tells him or
+/// his agent.
+#[test]
+fn of_two_arrangements_at_the_same_moment_one_is_taken_back() {
+    let (mut a, mut b) = together();
+    let sections: Vec<_> = (a.edit(|editor| {
+        let track = editor.add_track(TrackKind::Instrument, "Keys", None)?;
+        ["Intro", "Verse", "Chorus"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                editor.add_midi_clip(track, i as i64 * 4 * BAR, 4 * BAR, name)?;
+                editor.add_song_section(name, 4 * BAR)
+            })
+            .collect()
+    }))
+    .unwrap();
+    agree(&mut a, &mut b);
+    let taken_back = |rig: &Rig| {
+        let history = rig.history();
+        let is_it = |label: &&str| label.starts_with("Take Back");
+        history
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .filter(is_it)
+            .count()
+    };
+
+    let song = [None, Some(sections[0])].map(|before| {
+        a.edit(|editor| editor.move_song_sections(&[sections[2]], before))
+            .unwrap();
+        a.until("the server has Anna's", |a| a.sharing().unsent == 0);
+        a.project().clone()
+    });
+    agree(&mut a, &mut b);
+
+    // Ben does not know yet that the chorus is the last again.
+    a.edit(|editor| editor.move_song_sections(&[sections[2]], None))
+        .unwrap();
+    a.until("the server has Anna's", |a| a.sharing().unsent == 0);
+    let by = b.agent_edit("Codex", "Cut the verse");
+    b.edit(|editor| {
+        editor.set_agent(Some(by.agent.clone()));
+        let done = editor.remove_song_sections(&[sections[1]]);
+        editor.set_agent(None);
+        done
+    })
+    .unwrap();
+    agree(&mut a, &mut b);
+    let clips = |project: &moss_model::Project| -> Vec<_> {
+        project.clips().map(|clip| (clip.id, clip.start)).collect()
+    };
+    assert_eq!(clips(a.project()), clips(&song[0]));
+    assert_eq!((taken_back(&a), taken_back(&b)), (1, 1));
+    let is_told = |text: &String| text.contains("Anna did “Move Section” at the same moment");
+    assert!(
+        b.notices()
+            .iter()
+            .any(|n| is_told(n) && n.starts_with("For Codex: "))
+    );
+    assert!(!a.notices().iter().any(is_told));
+    assert!(
+        b.take_crossings(9, |agent| agent.name == "Other")
+            .0
+            .is_empty()
+    );
+    let (told, left) = b.take_crossings(9, |agent| agent.name == "Codex");
+    assert_eq!((told.len(), left), (1, 0));
+    assert_eq!(told[0].author.agent, Some(by.agent));
+    assert_eq!(told[0].outcome, moss_model::Outcome::TakenBack);
+    assert!(b.take_crossings(9, |_| true).0.is_empty());
+
+    // Also if Ben was offline, and Moss was closed before the server had his.
+    a.close();
+    b.until("Ben notices", is_offline);
+    b.edit(|editor| editor.remove_song_sections(&[sections[0]]))
+        .unwrap();
+    b.close();
+    a.open();
+    a.edit(|editor| editor.move_song_sections(&[sections[1]], Some(sections[0])))
+        .unwrap();
+    a.until("the server has Anna's", |a| {
+        is_connected(a) && a.sharing().unsent == 0
+    });
+    let arranged = clips(a.project());
+    b.open();
+    agree(&mut a, &mut b);
+    assert_eq!(clips(a.project()), arranged);
+    assert_eq!(b.notices().iter().filter(|n| is_told(n)).count(), 2);
+    for _ in 0..2 {
+        assert_eq!((taken_back(&a), taken_back(&b)), (2, 2));
+        b.open();
+        agree(&mut a, &mut b);
+    }
+}
+
+/// Both have worked for a long time without a connection. The changes come in many parts.
+#[test]
+fn long_work_without_a_connection_comes_together() {
+    let (mut a, mut b) = together();
+    let (sections, clips) = arranged(&mut a);
+    let tracks = [add_track(&mut a, "Drums"), add_track(&mut a, "Bass")];
+    agree(&mut a, &mut b);
+    a.close();
+    b.until("Ben notices", is_offline);
+    let turn = |rig: &mut Rig, track| {
+        for i in 1..=200 {
+            rig.edit(|editor| editor.set_volume(track, -f64::from(i) / 10.0))
+                .unwrap();
+        }
+    };
+    b.edit(|editor| editor.remove_song_sections(&[sections[1]]))
+        .unwrap();
+    turn(&mut b, tracks[1]);
+    a.open();
+    a.edit(|editor| editor.move_song_sections(&[sections[3]], Some(sections[0])))
+        .unwrap();
+    turn(&mut a, tracks[0]);
+    a.until("the server has Anna's", |a| {
+        is_connected(a) && a.sharing().unsent == 0
+    });
+
+    until([&mut a, &mut b], "Ben is told", |[_, b]| {
+        !crossed(b).is_empty()
+    });
+    agree(&mut a, &mut b);
+    assert_eq!((crossed(&a).len(), crossed(&b).len()), (0, 1));
+    assert_eq!(a.project().song_sections().len(), 4);
+    assert!(a.project().clip(clips[1]).is_some());
+    for track in tracks {
+        assert_eq!(a.project().track(track).unwrap().volume_db, -20.0);
+    }
+}
+
+/// A song of four sections with a region in each.
+fn arranged(rig: &mut Rig) -> (Vec<SongSectionId>, Vec<ClipId>) {
+    rig.edit(|editor| {
+        let track = editor.add_track(TrackKind::Instrument, "Keys", None)?;
+        let parts = ["Intro", "Verse", "Chorus", "Outro"].iter().enumerate();
+        let parts = parts.map(|(i, name)| {
+            let clip = editor.add_midi_clip(track, i as i64 * 4 * BAR, 4 * BAR, name)?;
+            Ok((editor.add_song_section(name, 4 * BAR)?, clip))
+        });
+        parts.collect()
+    })
+    .unwrap()
+}
+
+/// What somebody is told about edits of the others at the same moment.
+fn crossed(rig: &Rig) -> Vec<String> {
+    let notices = rig.notices().into_iter();
+    notices
+        .filter(|text| text.contains("at the same moment as your"))
+        .collect()
+}
+
+/// Anna's server goes away before anybody hears that Ben's edit was taken back, and Ben
+/// quits before it comes back.
+#[test]
+fn a_take_back_that_nobody_has_got_is_sent_after_quitting() {
+    let (mut a, mut b) = together();
+    let (sections, _) = arranged(&mut a);
+    agree(&mut a, &mut b);
+    a.close();
+    b.until("Ben notices", is_offline);
+    b.edit(|editor| editor.remove_song_sections(&[sections[1]]))
+        .unwrap();
+    b.close();
+    a.open();
+    a.edit(|editor| editor.move_song_sections(&[sections[3]], Some(sections[0])))
+        .unwrap();
+    a.until("the server has Anna's", |a| {
+        is_connected(a) && a.sharing().unsent == 0
+    });
+    b.open();
+    b.until("his is taken back", |b| {
+        b.history().iter().any(|entry| entry.is_take_back())
+    });
+    let count = |rig: &Rig| {
+        let history = rig.history();
+        let take_backs = history.iter().filter(|entry| entry.is_take_back());
+        (take_backs.count(), crossed(rig).len())
+    };
+    assert_eq!((count(&a), count(&b)), ((0, 0), (1, 1)));
+    a.close();
+    b.open();
+    for _ in 0..20 {
+        b.tick();
+    }
+    assert_eq!(count(&b), (1, 1));
+    a.open();
+    agree(&mut a, &mut b);
+    assert_eq!((count(&a), count(&b)), ((1, 0), (1, 1)));
+    assert_eq!(a.project().song_sections().len(), 4);
+    b.open();
+    agree(&mut a, &mut b);
+    assert_eq!((count(&a), count(&b)), ((1, 0), (1, 1)));
+}
+
+/// Ben sings from bar 9, or plays on a track of his own, or into the region that is
+/// there. Anna moves that part of the song to the front meanwhile, and deletes a region in
+/// which he has just written. He hears of it when he has stopped, or after quitting.
+#[test]
+fn what_others_do_during_a_recording_is_told_after_it() {
+    for (what, quits) in [
+        ("the region “Voice", false),
+        ("the region “Voice", true),
+        ("the region “Drums”", false),
+        ("the region “Drums”", true),
+        ("what was played into the region “Verse”", false),
+        ("what was played into the region “Verse”", true),
+    ] {
+        let (mut a, mut b) = together();
+        let (sections, clips) = arranged(&mut a);
+        agree(&mut a, &mut b);
+        let Clip { track, source, .. } = *b.project().clip(clips[0]).unwrap();
+        let mut microphone = None;
+        if what.contains("Voice") {
+            let track = add_track(&mut b, "Voice");
+            b.set_software_monitoring(false);
+            microphone = Some(b.use_offline_input(1));
+            b.arm_track(track, true);
+        } else if what.contains("Drums") {
+            let (track, _) = b.add_instrument("Drums");
+            b.select_track(Some(track));
+        } else {
+            b.insert_plugin(track, instrument(), None).unwrap();
+            b.select_track(Some(track));
+        }
+        let note = NewNote {
+            start: 0,
+            length: 480,
+            key: 60,
+            velocity: 90,
+        };
+        b.edit(|editor| editor.add_notes(source, &[note])).unwrap();
+        let preferences = Preferences {
+            count_in_bars: 0,
+            ..Preferences::default()
+        };
+        b.set_preferences(preferences).unwrap();
+        b.seek(8 * BAR);
+        b.record().unwrap();
+        a.edit(|editor| {
+            editor.delete_clips(&clips[..1])?;
+            editor.move_song_sections(&[sections[2]], Some(sections[0]))
+        })
+        .unwrap();
+        until([&mut b, &mut a], "Ben has it", |[b, _]| {
+            b.project().song_sections()[0].id == sections[2]
+        });
+        for i in 0..160 {
+            let (key, velocity) = (72, 100);
+            let message = match i {
+                40 => Some(Message::NoteOn { key, velocity }),
+                120 => Some(Message::NoteOff { key, velocity }),
+                _ => None,
+            };
+            let host_time = b.host_time();
+            if let (Some(message), None) = (message, &microphone) {
+                b.keyboards.inject(MidiEvent {
+                    source: 1,
+                    host_time,
+                    channel: 0,
+                    message,
+                });
+            }
+            b.tick();
+            let heard = b.let_pass(TICK);
+            if let Some(microphone) = &mut microphone {
+                microphone.feed(&vec![0.25; heard.len() / 2], host_time);
+            }
+        }
+        assert!(b.transport().recording);
+        assert_eq!(crossed(&b), [""; 0]);
+        if quits {
+            b.open();
+        } else {
+            b.stop();
+            let start = Instant::now();
+            while b.has_pending_recording() {
+                assert!(start.elapsed() < Duration::from_secs(10), "it is written");
+                let host_time = b.host_time();
+                let heard = b.let_pass(TICK);
+                if let Some(microphone) = &mut microphone {
+                    microphone.feed(&vec![0.25; heard.len() / 2], host_time);
+                }
+                b.tick();
+            }
+        }
+        agree(&mut a, &mut b);
+        for _ in 0..2 {
+            let told = crossed(&b);
+            assert_eq!(told.len(), 2, "{what} {quits} {told:?}");
+            let (moved, lost) = match told[0].contains("was deleted") {
+                true => (&told[1], &told[0]),
+                false => (&told[0], &told[1]),
+            };
+            assert!(lost.contains("the region “Intro” was deleted"), "{lost}");
+            assert!(moved.contains(what), "{moved}");
+            let place = "is at bar 9, which was in “Chorus” and is in “Verse” now";
+            assert!(moved.contains(place), "{moved}");
+            assert_eq!(crossed(&a), [""; 0]);
+            b.open();
+            agree(&mut a, &mut b);
+        }
+    }
 }
 
 /// Edits, and opening and closing in any order, with fixed seeds.
@@ -1852,10 +2237,8 @@ fn two_stopped_listeners_upload_a_ninety_mb_take_at_link_speed() {
         person(a, "Ben").is_following && b.follow_state().is_following
     });
     let take = a.folder().join("take.wav");
-    fs::File::create(&take)
-        .unwrap()
-        .set_len(90_000_000)
-        .unwrap();
+    let file = fs::File::create(&take).unwrap();
+    file.set_len(90_000_000).unwrap();
     store(&a).put_file(take).unwrap();
     add_track(&mut a, "Voice");
     let start = Instant::now();
@@ -1865,14 +2248,12 @@ fn two_stopped_listeners_upload_a_ninety_mb_take_at_link_speed() {
     until([&mut a, &mut b], "the upload is confirmed", |[a, b]| {
         assert!(a.follow_state().is_following && b.follow_state().is_following);
         assert!(!a.transport().playing && !b.transport().playing);
-        // 11.25 seconds of payload at 64 Mbit/s. Even full chunks sent
-        // one per round trip would need over 19 seconds.
-        assert!(
-            start.elapsed() < Duration::from_secs(16),
-            "upload stalled in the room"
-        );
         a.sharing().uploads == Some(0)
     });
+    // 11.25 seconds of payload at 64 Mbit/s. Full chunks sent one per round trip
+    // would need over 19 seconds.
+    let time = start.elapsed();
+    assert!(time < Duration::from_secs(16), "{time:?}");
 }
 
 #[test]

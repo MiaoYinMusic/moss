@@ -47,6 +47,7 @@ impl Stage {
             needs: &self.needs,
             arrived,
             is_shared: self.is_shared,
+            sharing: &session.sharing,
             online: &self.online,
         };
         let news = session.sounds.tick(&mut session.core, &around);
@@ -112,6 +113,10 @@ fn is_ready(session: &Session, slot: SlotId) -> bool {
     session.slot_state(slot).status == SlotStatus::Ready
 }
 
+fn state(session: &Session, slot: SlotId) -> Option<FileHash> {
+    session.project().slot(slot)?.state
+}
+
 fn ben(stage: &mut Stage) -> PersonId {
     let ben = Rig::without_project("Ben").profile.me().clone();
     (stage.rig.edit(|editor| editor.introduce(&ben))).unwrap();
@@ -156,7 +161,12 @@ fn what_is_shared_is_rendered_after_a_rest() {
 fn the_newest_edit_is_rendered_first() {
     let mut stage = Stage::new();
     stage.is_shared = true;
-    let sources = ["A", "B", "C"].map(|name| stage.add_song(name, 1).2);
+    let songs = ["A", "B", "C"].map(|name| stage.add_song(name, 1));
+    let sources = songs.map(|song| song.2);
+    // That is no edit, but it changes the tracks.
+    stage.until("it is known how they have started", |session| {
+        (songs.iter()).all(|song| state(session, song.1).is_some())
+    });
     // One file would be enough for equal ones.
     for (source, key) in sources.iter().zip(70..) {
         stage.add_note(*source, key);
@@ -180,6 +190,73 @@ fn the_newest_edit_is_rendered_first() {
         order.extend(new);
     }
     assert_eq!(order, [1, 0, 2]);
+}
+
+#[test]
+fn opening_an_old_project_without_renders_does_not_write_settings() {
+    let mut stage = Stage::new();
+    let (_, slot, _) = stage.add_song("Keys", 1);
+    // Close before the plug-in can start, as if written by 0.2.3.
+    stage.rig.open();
+    assert_eq!(state(&stage.rig, slot), None);
+    let before = stage.rig.editor().document().clone();
+    stage.rig.until("it is ready", |session| {
+        is_ready(session, slot) && session.sounds.slots.is_saved()
+    });
+    assert_eq!(state(&stage.rig, slot), None);
+    assert_eq!(*stage.rig.editor().document(), before);
+    assert!(!stage.rig.prepare_parameter_edit(slot).unwrap());
+    stage.until("the first settings are saved", |session| {
+        state(session, slot).is_some()
+    });
+}
+
+/// Opening a project must not change it, and its files are right as they are.
+#[test]
+fn an_older_project_gets_the_first_settings_when_it_changes() {
+    older_project(|stage, source, _| stage.add_note(source, 64));
+    // Who turns a knob comes back to what it was.
+    older_project(|stage, _, slot| {
+        assert!(!stage.rig.prepare_parameter_edit(slot).unwrap());
+        stage.until("it is known", |session| state(session, slot).is_some());
+        assert!(stage.rig.prepare_parameter_edit(slot).unwrap());
+    });
+}
+
+fn older_project(change: impl Fn(&mut Stage, SourceId, SlotId)) {
+    let mut stage = Stage::new();
+    stage.rig.plugins.starts_at_random.set(true);
+    let (_, slot, source) = stage.add_song("Keys", 1);
+    let project = stage.rig.project();
+    let job = project.render_job(project.clips().next().unwrap()).unwrap();
+    let version = moss_model::NewVersion {
+        is_cut: false,
+        source,
+        slots: job.slots,
+        recipe: job.recipe,
+        file: FileHash([7; 32]),
+        gain: 1.0,
+        bpm: moss_model::Bpm::default(),
+        beat_zero: 0,
+        frames: 1,
+        length: job.length,
+    };
+    let published = stage.rig.edit(|editor| editor.publish_version(version));
+    published.unwrap();
+    stage.is_shared = true;
+    stage.until("it is ready", |session| is_ready(session, slot));
+    stage.rest(1_500);
+    assert_eq!(state(&stage.rig, slot), None);
+    assert_eq!(stage.versions(source), 1);
+
+    change(&mut stage, source, slot);
+    stage.until("it is rendered", |session| {
+        session.project().versions_of(source).count() == 2
+    });
+    assert!(state(&stage.rig, slot).is_some());
+    let project = stage.rig.project();
+    let version = project.version_for(project.clips().next().unwrap());
+    assert_eq!(version.unwrap().1, moss_model::Fit::Exact);
 }
 
 #[test]
@@ -535,6 +612,10 @@ impl Moody {
 }
 
 impl PluginHost for MoodyHost {
+    fn installed(&self) -> Vec<moss_model::Device> {
+        self.fakes.installed()
+    }
+
     fn is_installed(&self, plugin: &moss_model::Device) -> bool {
         self.fakes.is_installed(plugin)
     }
@@ -662,6 +743,8 @@ fn a_restless_plugin_is_rendered_and_bounced_all_the_same() {
     let (_, slot, source) = stage.add_song("Keys", 1);
     host.mood.is_restless.set(true);
     stage.until("it is ready", |session| is_ready(session, slot));
+    stage.until("it has started", |session| state(session, slot).is_some());
+    let started = state(&stage.rig, slot);
     let path = stage.rig.folder().join("Song.wav");
     (stage.rig)
         .bounce(&path, BounceRange::Song, Format::Pcm24)
@@ -674,7 +757,7 @@ fn a_restless_plugin_is_rendered_and_bounced_all_the_same() {
     stage.until("it is rendered", |session| {
         session.project().versions_of(source).count() == 1
     });
-    assert_eq!(stage.rig.project().slot(slot).unwrap().state, None);
+    assert_eq!(state(&stage.rig, slot), started);
 }
 
 #[test]
@@ -682,20 +765,18 @@ fn settings_that_are_never_the_same_are_saved_if_the_user_was_there() {
     let (host, mut stage) = moody();
     let (_, slot, _) = stage.add_song("Keys", 1);
     host.mood.is_forgetful.set(true);
-    stage.until("it is ready", |session| is_ready(session, slot));
+    stage.until("it has started", |session| state(session, slot).is_some());
+    let started = state(&stage.rig, slot);
     let plugin = host.fakes.running().remove(0);
-    let state = |stage: &Stage| stage.rig.project().slot(slot).unwrap().state;
     // As many plugins do some time after they were loaded.
     plugin.turn_knob(0);
     stage.rest(1_300);
-    assert_eq!(state(&stage), None);
+    assert_eq!(state(&stage.rig, slot), started);
     stage.rig.open_plugin_window(slot).unwrap();
     stage.tick(&[]);
     plugin.turn_knob(9);
-    stage.until("it is saved", |session| {
-        session.project().slot(slot).unwrap().state.is_some()
-    });
-    let saved = state(&stage).unwrap();
+    stage.until("it is saved", |session| state(session, slot) != started);
+    let saved = state(&stage.rig, slot).unwrap();
     let path = stage.rig.core.store.path(&media_hash(saved)).unwrap();
     assert_eq!(std::fs::read(path).unwrap()[..3], [1, 9, 1]);
 }
@@ -890,4 +971,230 @@ fn opening_never_moves_recordings_through_linked_folders() {
     symlink(&outside, unfinished.join("discarded")).unwrap();
     rig.open();
     assert_eq!(fs::read(&path).unwrap(), b"untouched");
+}
+
+#[test]
+fn the_file_from_before_a_knob_change_is_not_printed_while_the_new_one_is_on_its_way() {
+    let mut stage = Stage::new();
+    let other = ben(&mut stage);
+    let (track, slot, source) = stage.add_song("Keys", 1);
+    let clip = stage.rig.project().clips_on(track).next().unwrap().id;
+    stage.rig.render_track(track).unwrap();
+    stage.until("the first file", |s| {
+        s.project().versions_of(source).count() == 1
+    });
+    let old = stage.rig.project().versions_of(source).next().unwrap().file;
+    stage
+        .rig
+        .edit(|e| {
+            e.set_slot_state(slot, FileHash([77; 32]))?;
+            e.hand_over_slot(slot, other)
+        })
+        .unwrap();
+    stage.online.insert(other);
+    stage.rig.plugins.uninstall(&instrument());
+    stage.tick(&[]);
+    assert!(stage.rig.core.store.path(&media_hash(old)).is_some());
+    let folder = stage.rig.folder().to_owned();
+    let options = InPlaceOptions {
+        source: SourceAction::Delete,
+        ..Default::default()
+    };
+    let place = stage
+        .rig
+        .bounce_in_place(BounceSource::Tracks(vec![track]), options)
+        .unwrap();
+    let export = stage
+        .rig
+        .export_tracks(&[track], &folder, Default::default())
+        .unwrap();
+    let meter = stage
+        .rig
+        .render_measurements(&[track], BounceRange::Song, |_, _| {
+            Ok(Some(|_: &[f32], _, _: &dyn Fn(f32) -> bool| Ok(())))
+        })
+        .unwrap();
+    stage.until("all three answers", |s| s.bounce_jobs().next().is_none());
+    for job in [place, export] {
+        let why = stage.rig.take_finished_job(job).unwrap().unwrap_err();
+        assert!(why.contains("on its way"), "{why}");
+    }
+    assert!(!folder.join("Keys.wav").exists());
+    assert!(!stage.rig.project().clip(clip).unwrap().muted);
+    let result = stage.rig.take_finished_job(meter).unwrap().unwrap();
+    let remarks = result.track_remarks.iter();
+    let remarks: Vec<_> = remarks.map(|(_, text)| text.as_str()).collect();
+    assert!(
+        remarks.concat().contains("before the last changes"),
+        "{remarks:?}"
+    );
+
+    // Who insists gets what is heard. The notes stay, and do not play twice.
+    let options = InPlaceOptions {
+        source: SourceAction::Delete,
+        destination: Destination::Replace,
+        ..Default::default()
+    };
+    let place = stage
+        .rig
+        .bounce_in_place(BounceSource::Tracks(vec![track]), options)
+        .unwrap();
+    stage.rig.set_late(place, Late::GoOn);
+    stage.until("the bounce", |s| s.bounce_jobs().next().is_none());
+    let result = stage.rig.take_finished_job(place).unwrap().unwrap();
+    assert!(result.remarks.concat().contains("Not with the last edits"));
+    assert!(stage.rig.project().clip(clip).unwrap().muted);
+
+    // An agent is told how to insist, also while nobody is there to send it.
+    let away = (
+        stage.rig.edit(|e| e.mute_clips(&[clip], false)),
+        stage.online.clear(),
+    );
+    away.0.unwrap();
+    stage.tick(&[]);
+    let place = stage
+        .rig
+        .bounce_in_place(BounceSource::Regions(vec![clip]), Default::default())
+        .unwrap();
+    stage.rig.set_late(place, Late::Refuse("Do it anyway."));
+    stage.until("the bounce", |s| s.bounce_jobs().next().is_none());
+    let why = stage.rig.take_finished_job(place).unwrap().unwrap_err();
+    assert!(
+        why.ends_with("Ben, who is not connected. Do it anyway."),
+        "{why}"
+    );
+}
+
+#[test]
+fn exports_name_the_track_without_an_instrument() {
+    let mut stage = Stage::new();
+    let (track, clip) = stage
+        .rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            Ok((track, e.add_midi_clip(track, 0, BAR, "Verse")?))
+        })
+        .unwrap();
+    stage.add_note(stage.rig.project().clip(clip).unwrap().source, 60);
+    let folder = stage.rig.folder().to_owned();
+    let mix = stage
+        .rig
+        .bounce(&folder.join("Song.wav"), BounceRange::Song, Format::Float32)
+        .unwrap();
+    let export = stage
+        .rig
+        .export_tracks(&[track], &folder, Default::default())
+        .unwrap();
+    stage.until("both exports", |s| s.bounce_jobs().next().is_none());
+    for job in [mix, export] {
+        let result = stage.rig.take_finished_job(job).unwrap().unwrap();
+        assert!(
+            result
+                .remarks
+                .iter()
+                .any(|line| line == "“Keys”: No instrument. Add one to hear the notes.")
+        );
+        assert!(!result.remarks.join(" ").contains("missing"));
+    }
+}
+
+#[test]
+fn bypass_is_intentional_silence_even_without_the_instrument() {
+    let mut stage = Stage::new();
+    let other = ben(&mut stage);
+    let (track, slot, _) = stage.add_song("Keys", 1);
+    stage
+        .rig
+        .edit(|e| {
+            e.bypass_slot(slot, true)?;
+            e.hand_over_slot(slot, other)
+        })
+        .unwrap();
+    let folder = stage.rig.folder().to_owned();
+    let meter = stage
+        .rig
+        .render_measurements(&[track], BounceRange::Song, |_, _| {
+            Ok(Some(|_: &[f32], _, _: &dyn Fn(f32) -> bool| Ok(())))
+        })
+        .unwrap();
+    let export = stage
+        .rig
+        .export_tracks(&[track], &folder, Default::default())
+        .unwrap();
+    stage.until("both answers", |s| s.bounce_jobs().next().is_none());
+    let result = stage.rig.take_finished_job(meter).unwrap().unwrap();
+    assert_eq!(
+        result.track_remarks,
+        [(track, "Instrument bypassed.".to_owned())]
+    );
+    let result = stage.rig.take_finished_job(export).unwrap().unwrap();
+    assert!(!result.remarks.join(" ").contains("missing"));
+}
+
+#[test]
+fn automation_names_survive_without_the_plugin() {
+    let mut stage = Stage::new();
+    let other = ben(&mut stage);
+    let (_, slot, _) = stage.add_song("Keys", 1);
+    let lane = moss_model::Automated::Parameter(slot, 7);
+    stage.rig.edit(|e| e.add_points(lane, &[(1, 0.5)])).unwrap();
+    stage.until("local catalog", |s| s.plugin_parameters(slot).is_some());
+    stage.tick(&[]);
+    stage.rig.core.changed.parameters.clear();
+    assert!(stage.rig.editor().parameter_names(slot).next().is_none());
+    stage.is_shared = true;
+    stage.until("name in the project", |s| {
+        s.editor().parameter_names(slot).next().is_some()
+    });
+    stage.rig.edit(|e| e.hand_over_slot(slot, other)).unwrap();
+    stage.tick(&[]);
+    assert!(stage.rig.plugin_parameters(slot).is_none());
+    assert_eq!(stage.rig.names_of(lane).unwrap().1, "Knob 0");
+}
+
+#[test]
+fn a_measurement_stops_at_its_first_error_and_when_it_is_cancelled() {
+    let mut stage = Stage::new();
+    let tracks = ["Keys", "Pad"].map(|name| stage.add_song(name, 1).0);
+    let (send, heard) = std::sync::mpsc::channel();
+    let sender = send.clone();
+    let job = stage
+        .rig
+        .render_measurements(&tracks, BounceRange::Song, move |_, _| {
+            let send = sender.clone();
+            Ok(Some(move |audio: &[f32], _, _: &dyn Fn(f32) -> bool| {
+                send.send(audio.len()).unwrap();
+                Err("No.".into())
+            }))
+        })
+        .unwrap();
+    stage.until("the error", |s| s.bounce_jobs().next().is_none());
+    let why = stage.rig.take_finished_job(job).unwrap().unwrap_err();
+    assert_eq!(why, "“Keys” was not measured. No.");
+    assert_eq!(heard.try_iter().count(), 1);
+    let notices = &stage.rig.core.changed.notices;
+    assert!(notices.is_empty(), "{notices:?}");
+
+    // The next one is not affected. It goes on until it is told to stop.
+    let job = stage
+        .rig
+        .render_measurements(&tracks, BounceRange::Song, move |_, _| {
+            let send = send.clone();
+            Ok(Some(move |_: &[f32], _, go_on: &dyn Fn(f32) -> bool| {
+                send.send(0).unwrap();
+                while go_on(0.5) {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                send.send(1).unwrap();
+                Err("Cancelled".into())
+            }))
+        })
+        .unwrap();
+    stage.until("the first strip", |_| heard.try_recv().is_ok());
+    assert!(stage.rig.cancel(job));
+    assert_eq!(heard.recv_timeout(LIMIT), Ok(1));
+    stage.tick(&[]);
+    assert!(stage.rig.bounce_jobs().next().is_none());
+    assert!(stage.rig.take_finished_job(job).unwrap().is_err());
+    assert!(heard.recv_timeout(LIMIT).is_err(), "no other strip starts");
 }

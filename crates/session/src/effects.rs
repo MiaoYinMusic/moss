@@ -46,6 +46,15 @@ pub(crate) fn instrument_of(device: &Device) -> Option<crate::Instrument> {
     crate::Instrument::from_number(*number)
 }
 
+/// Drums, and the modes of Sampler that ignore the end of a note.
+pub(crate) fn is_one_shot(slot: &Slot) -> bool {
+    match instrument_of(&slot.device) {
+        Some(crate::Instrument::Drums) => true,
+        Some(crate::Instrument::Sampler) => slot.knobs.get(&2040).is_some_and(|mode| *mode >= 0.5),
+        _ => false,
+    }
+}
+
 /// The named controls of an effect or instrument built into this version of Moss.
 pub fn parameters(device: &Device) -> Option<&'static [moss_effects::Parameter]> {
     if let Some(effect) = device.midi_effect() {
@@ -205,18 +214,37 @@ impl Session {
 
     /// Where a knob of one of Moss's own effects is heard now, in its own unit.
     pub fn knob(&self, slot: SlotId, id: u16) -> Option<f64> {
-        let parameter = parameter(self.project().slot(slot)?, id)?;
-        if let Some(position) = self.moved_to(Automated::Knob(slot, id)) {
+        Self::knob_in(
+            self.project(),
+            slot,
+            id,
+            self.moved_to(Automated::Knob(slot, id)),
+        )
+    }
+
+    /// Controls in a hand take precedence over the curve during an edit.
+    pub fn held_knobs(&self) -> impl Iterator<Item = (Automated, f64)> + '_ {
+        self.core
+            .mix
+            .held
+            .iter()
+            .filter_map(|(&of, &value)| matches!(of, Automated::Knob(..)).then_some((of, value)))
+    }
+
+    /// Resolve a normalized hand or curve position against the current edit.
+    /// Without a position the fixed value need not make a rounding trip.
+    pub fn knob_in(project: &Project, slot: SlotId, id: u16, position: Option<f64>) -> Option<f64> {
+        let slot = project.slot(slot)?;
+        let parameter = parameter(slot, id)?;
+        if let Some(position) = position {
             let value = parameter.from_unit(position);
-            return Some(if self.midi_effect(slot).is_some() {
+            return Some(if slot.device.midi_effect().is_some() {
                 value.round()
             } else {
                 value
             });
         }
-        // Not by way of its position, which would round it.
-        let value = self.project().slot(slot)?.knobs.get(&id);
-        Some(value.copied().unwrap_or(parameter.default))
+        Some(slot.knobs.get(&id).copied().unwrap_or(parameter.default))
     }
 
     /// Turns knobs of one of Moss's own effects, in their own units. `None` puts a

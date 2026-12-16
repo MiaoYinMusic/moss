@@ -4,14 +4,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use moss_model::{
-    Bars, Clip, ClipId, Editor, FileHash, Project, Retiming, Ticks, Track, TrackId, TrackKind,
+    Bars, ChordId, Clip, ClipId, Editor, FileHash, MarkerId, Project, Retiming, SongSectionId,
+    Ticks, Track, TrackId, TrackKind,
 };
 use moss_session::{Analysis, FileState};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::Problem;
-use crate::names::{Names, Thing};
+use crate::names::{Names, Thing, names_in};
+use crate::numbers::{Numbering, Numbers};
 use crate::words::Position;
 
 /// What the person points at in the window, so that they can say “this”.
@@ -19,6 +21,9 @@ use crate::words::Position;
 pub struct Pointing {
     pub regions: Vec<ClipId>,
     pub tracks: Vec<TrackId>,
+    pub sections: Vec<SongSectionId>,
+    pub markers: Vec<MarkerId>,
+    pub chords: Vec<ChordId>,
     pub notes: Option<(ClipId, Vec<moss_model::NoteId>)>,
     pub automation: Option<(moss_model::Automated, Vec<moss_model::PointId>)>,
     pub cycle_is_on: bool,
@@ -31,13 +36,18 @@ pub(crate) struct Stage<'a> {
     pub work: &'a mut Option<crate::jobs::Work>,
     pub editor: &'a mut Editor,
     pub names: &'a mut Names,
+    pub known: &'a Numbers,
+    pub numbers: &'a mut Numbering,
     pub pointing: &'a Pointing,
     pub pitches: &'a dyn Fn(&Project, moss_model::SourceId) -> Option<moss_session::Pitches>,
     pub request_pitch: &'a mut Option<FileHash>,
     pub frames: &'a dyn Fn(FileHash) -> Option<u64>,
     pub hits: &'a Hits<'a>,
+    /// The action that sets each “as” name of the request, counted from 1.
+    pub aliases: &'a BTreeMap<String, usize>,
     /// Named by earlier actions of the same request.
     pub new: &'a mut BTreeMap<String, Thing>,
+    pub ambiguous: &'a mut Vec<TrackId>,
     pub left_out: Vec<serde_json::Value>,
 }
 
@@ -56,9 +66,9 @@ pub(crate) enum Regions {
     Named(Vec<String>),
     Where {
         track: Option<TrackRef>,
-        /// Regions that sound at this position or later.
+        /// Region ends after this position, including loops. Muted regions count, ringing tails do not.
         from: Option<Position>,
-        /// Regions that begin before this position.
+        /// Region starts before this position, even if muted.
         to: Option<Position>,
     },
 }
@@ -86,6 +96,13 @@ impl Stage<'_> {
     /// Gives what an action has made the name that the request wants for it.
     pub fn made(&mut self, thing: Thing, wanted: Option<&str>) -> Result<String, Problem> {
         if let Some(name) = wanted
+            && self.names.find(name).is_some()
+        {
+            return Err(Problem::new(format!(
+                "“{name}” is already an id. Choose another “as” name."
+            )));
+        }
+        if let Some(name) = wanted.map(str::trim)
             && self.new.insert(name.to_owned(), thing).is_some()
         {
             return Err(Problem::new(format!(
@@ -95,33 +112,30 @@ impl Stage<'_> {
         Ok(self.names.of(thing))
     }
 
-    pub fn find(&self, name: &str) -> Option<Thing> {
-        let is_there = |thing: &Thing| match thing {
-            Thing::Group(id) => self.project().group(*id).is_some(),
-            Thing::Zone(id) => self.project().zone(*id).is_some(),
-            Thing::Track(id) => self.project().track(*id).is_some(),
-            Thing::Region(id) => self.project().clip(*id).is_some(),
-            Thing::Slot(id) => self.project().slot(*id).is_some(),
-            Thing::Marker(id) => self.project().markers().iter().any(|m| m.id == *id),
-            Thing::Section(id) => self.project().song_sections().iter().any(|s| s.id == *id),
-            Thing::Send(id) => self.project().send(*id).is_some(),
-        };
-        let found = self
-            .new
-            .get(name)
-            .copied()
-            .or_else(|| self.names.find(name));
-        found.filter(is_there)
+    pub fn find(&self, name: &str) -> Result<Option<Thing>, Problem> {
+        if let Some(thing) = self.new.get(name.trim()) {
+            return thing.current(self.project(), name).map(Some);
+        }
+        let found = self.names.resolve(self.project(), name)?;
+        // It can also be the name of something that is there.
+        if found.is_none()
+            && let Some(i) = self.aliases.get(name.trim())
+            && !names_in(self.project()).any(|other| other.eq_ignore_ascii_case(name.trim()))
+        {
+            return Err(Problem::new(format!(
+                "“{name}” is set by “as” in action {i}. Move that action before its first use."
+            )));
+        }
+        Ok(found)
     }
 
     pub fn track(&mut self, wanted: &TrackRef) -> Result<Track, Problem> {
         let name = wanted.0.trim();
-        if let Some(Thing::Track(id)) = self.find(name)
-            && let Some(track) = self.project().track(id)
-        {
-            return Ok(track.clone());
+        if let Some(thing) = self.find(name)? {
+            return self.names.as_track(self.editor.project(), thing, name);
         }
-        self.names.track(self.editor.project(), name)
+        self.names
+            .by_track_name(self.editor.project(), name, Some(self.ambiguous))
     }
 
     pub fn targets(
@@ -161,7 +175,7 @@ impl Stage<'_> {
     }
 
     pub fn slot(&self, name: &str) -> Result<&moss_model::Slot, Problem> {
-        if let Some(Thing::Slot(id)) = self.find(name)
+        if let Some(Thing::Slot(id)) = self.find(name)?
             && let Some(slot) = self.project().slot(id)
         {
             return Ok(slot);
@@ -172,7 +186,7 @@ impl Stage<'_> {
     }
 
     pub fn send(&self, name: &str) -> Result<moss_model::SendId, Problem> {
-        match self.find(name) {
+        match self.find(name)? {
             Some(Thing::Send(id)) => Ok(id),
             _ => Err(Problem::new("choose a send from read strip, such as b1")),
         }
@@ -185,7 +199,7 @@ impl Stage<'_> {
     }
 
     pub fn region(&self, name: &str) -> Result<Clip, Problem> {
-        let found = match self.find(name.trim()) {
+        let found = match self.find(name.trim())? {
             Some(Thing::Region(id)) => self.project().clip(id).cloned(),
             _ => None,
         };
@@ -197,61 +211,40 @@ impl Stage<'_> {
     }
 
     pub fn regions(&mut self, wanted: &Regions) -> Result<Chosen, Problem> {
-        let mut is_named = false;
-        let mut clips: Vec<Clip> = match wanted {
-            Regions::Word(word) if word == "all" => self.project().clips().cloned().collect(),
-            Regions::Word(word) if word == "selected" => {
-                is_named = true;
-                let ids = &self.pointing.regions;
-                ids.iter()
-                    .filter_map(|id| self.project().clip(*id).cloned())
-                    .collect()
-            }
-            Regions::Word(name) => {
-                is_named = true;
-                vec![self.region(name)?]
-            }
-            Regions::Named(names) => {
-                is_named = true;
-                names
-                    .iter()
-                    .map(|name| self.region(name))
-                    .collect::<Result<_, _>>()?
-            }
-            Regions::Where { track, from, to } => {
-                if track.is_none() && from.is_none() && to.is_none() {
-                    return Err(Problem::new("give a track or range, or say all"));
-                }
-                let track = track.as_ref().map(|track| self.track(track)).transpose()?;
-                let edge = |edge: &Option<Position>, other| match edge {
-                    Some(edge) => edge.read(self.bars()),
-                    None => Ok(other),
-                };
-                let (from, to) = (edge(from, 0)?, edge(to, Ticks::MAX)?);
-                if from >= to {
-                    return Err(Problem::new("choose an end after the start"));
-                }
-                let clips = self.project().clips();
-                let wanted = |clip: &&Clip| {
-                    track.as_ref().is_none_or(|track| track.id == clip.track)
-                        && clip.start < to
-                        && clip.repeats_until > from
-                };
-                clips.filter(wanted).cloned().collect()
-            }
-        };
-        clips.sort_by_key(|clip| (clip.start, clip.track, clip.id));
-        let mut seen = BTreeSet::new();
-        clips.retain(|clip| seen.insert(clip.id));
-        if clips.is_empty() {
+        let track = wanted
+            .track()
+            .map(|t| self.track(t).map(|v| v.id))
+            .transpose()?;
+        let chosen = wanted.choose(self.project(), self.pointing, track, |name| {
+            self.region(name)
+        })?;
+        if chosen.clips.is_empty() {
             return Err(Problem::new(match wanted {
                 Regions::Word(word) if word == "selected" => {
                     "nothing is selected. Ask the person to select regions, or name them"
                 }
-                _ => "there are no such regions",
+                _ => "there are no such regions. Choose regions from look",
             }));
         }
-        Ok(Chosen { clips, is_named })
+        Ok(chosen)
+    }
+
+    /// The regions that get the same markers as this recording, or which two of its pass
+    /// cannot.
+    pub fn partners(&mut self, id: ClipId) -> Result<Vec<ClipId>, Problem> {
+        let partners = self.editor.quantize_partners(id);
+        partners.map_err(|e| self.name_regions(e).into())
+    }
+
+    /// The window says the names of tracks, but agents need the regions.
+    pub fn name_regions(&mut self, error: moss_model::EditError) -> moss_model::EditError {
+        match error {
+            moss_model::EditError::NotTogether { clips, why, .. } => {
+                let names = clips.map(|id| self.name_of(Thing::Region(id)));
+                moss_model::EditError::NotTogether { clips, names, why }
+            }
+            other => other,
+        }
     }
 
     /// A region is left out of many for this reason, or the request fails.
@@ -269,7 +262,7 @@ impl Stage<'_> {
         self.omit(
             chosen,
             clip,
-            "Ask the owner to edit these notes.",
+            &format!("{who} plays these notes. Ask {who}, or copy the region to an instrument track of your own with copy_regions and edit the copy. If this Mac has the instrument, use take_over first."),
             Some(who),
         )
     }
@@ -296,18 +289,12 @@ impl Stage<'_> {
     /// The regions with what begins in them. Those that may not be changed are left out.
     pub fn retimings(&mut self, chosen: &Chosen) -> Result<Vec<Retiming>, Problem> {
         let mut regions = Vec::new();
+        let mut checked = BTreeMap::new();
         for clip in &chosen.clips {
-            if clip.kind == TrackKind::Instrument {
-                if let Some(owner) = self.editor.notes_locked_by(clip.source) {
-                    self.locked_notes(chosen, clip, owner)?;
-                    continue;
-                }
-            } else if matches!(
-                clip.chosen.map(|chosen| chosen.choice),
-                Some(moss_model::Choice::Comp(_))
-            ) {
-                let why = "it is a comp of several takes. Flatten it first".to_owned();
-                self.leave_out(chosen, clip, why)?;
+            if clip.kind == TrackKind::Instrument
+                && let Some(owner) = self.editor.notes_locked_by(clip.source)
+            {
+                self.locked_notes(chosen, clip, owner)?;
                 continue;
             }
             let mut timing = Retiming {
@@ -315,20 +302,19 @@ impl Stage<'_> {
                 transients: Vec::new(),
                 mode: None,
             };
-            if let Some(recording) = self.project().recording(clip.source) {
-                if let Err(e) = self.project().check_timing(clip.track) {
-                    self.leave_out(chosen, clip, e.to_string())?;
-                    continue;
+            if clip.kind == TrackKind::Audio {
+                if !checked.contains_key(&clip.id) {
+                    self.check_pass(clip.id, &mut checked)?;
                 }
-                match analysis(self.hits, recording.file) {
+                match checked[&clip.id].as_ref() {
                     Ok(found) => {
                         timing.transients =
                             found.transients.iter().map(|h| h.frame as i64).collect();
                         timing.mode = Some(found.mode);
                     }
-                    Err(e) if e.is_early => return Err(e),
+                    Err(e) if e.is_early => return Err(e.clone()),
                     Err(e) => {
-                        self.leave_out(chosen, clip, e.text)?;
+                        self.leave_out(chosen, clip, e.text.clone())?;
                         continue;
                     }
                 }
@@ -336,6 +322,73 @@ impl Stage<'_> {
             regions.push(timing);
         }
         Ok(regions)
+    }
+
+    /// A locked microphone can change even when it was not selected.
+    /// Check the whole pass before any member receives markers.
+    fn check_pass(
+        &mut self,
+        first: ClipId,
+        checked: &mut BTreeMap<ClipId, Result<Arc<Analysis>, Problem>>,
+    ) -> Result<(), Problem> {
+        let mut pending = vec![first];
+        let mut group = BTreeSet::new();
+        let mut failure = None;
+        while let Some(id) = pending.pop() {
+            if !group.insert(id) {
+                continue;
+            }
+            match self.partners(id) {
+                Ok(others) => pending.extend(others),
+                Err(e) => {
+                    checked.extend(group.into_iter().map(|id| (id, Err(e.clone()))));
+                    return Ok(());
+                }
+            }
+            let c = self
+                .project()
+                .clip(id)
+                .ok_or(moss_model::EditError::NoSuchClip(id))?;
+            let result = self.timing_analysis(c);
+            if let Err(e) = &result
+                && (failure.is_none() || !e.is_early)
+            {
+                failure = Some((id, e.clone()));
+            }
+            checked.insert(id, result);
+        }
+        if let Some((id, error)) = failure
+            && group.len() > 1
+        {
+            let partner = self.name_of(Thing::Region(id));
+            for other in group {
+                if other != id {
+                    checked.insert(
+                        other,
+                        Err(Problem {
+                            text: format!("Quantize Locked includes {partner}. {error}"),
+                            ..error.clone()
+                        }),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn timing_analysis(&self, c: &Clip) -> Result<Arc<Analysis>, Problem> {
+        self.project().check_timing(c.track)?;
+        if matches!(
+            c.chosen.map(|choice| choice.choice),
+            Some(moss_model::Choice::Comp(_))
+        ) {
+            return Err(Problem::new("Flatten the comp first."));
+        }
+        let recording = self
+            .project()
+            .recording(c.source)
+            .ok_or_else(|| Problem::new("Choose a region with a recording."))?;
+        analysis(self.hits, recording.file)
     }
 
     pub fn transients(&self, clip: &Clip) -> Result<Vec<(i64, f64)>, Problem> {
@@ -357,7 +410,11 @@ fn analysis(hits: &Hits, file: FileHash) -> Result<Arc<Analysis>, Problem> {
     })
 }
 
-fn transients(project: &Project, hits: &Hits, clip: &Clip) -> Result<Vec<(i64, f64)>, Problem> {
+pub(crate) fn transients(
+    project: &Project,
+    hits: &Hits,
+    clip: &Clip,
+) -> Result<Vec<(i64, f64)>, Problem> {
     let recording = project
         .recording(clip.source)
         .ok_or_else(|| Problem::new("Choose a recording."))?;
@@ -382,23 +439,40 @@ pub(crate) fn onsets(
     for part in project.sections(clip) {
         let mut window = clip.clone();
         window.source = part.source;
-        window.start = clip.edge_at(part.start);
+        window.start = clip.edge_at(if clip.reversed { part.end } else { part.start });
         window.source_start = part.start;
         window.source_end = part.end;
         let found = transients(project, hits, &window)?;
-        onsets.extend(project.onsets(&window, &found));
+        onsets.extend(project.audible_onsets(&window, &found));
     }
     Ok(onsets)
 }
 
 impl Names {
-    pub fn track(&mut self, project: &Project, name: &str) -> Result<Track, Problem> {
-        let name = name.trim();
-        if let Some(Thing::Track(id)) = self.find(name)
+    fn as_track(&self, project: &Project, thing: Thing, name: &str) -> Result<Track, Problem> {
+        if let Thing::Track(id) = thing
             && let Some(t) = project.track(id)
         {
             return Ok(t.clone());
         }
+        Err(Problem::new(format!(
+            "{name} is not a track. Choose a track id from look."
+        )))
+    }
+
+    pub fn track(&mut self, project: &Project, name: &str) -> Result<Track, Problem> {
+        if let Some(thing) = self.resolve(project, name)? {
+            return self.as_track(project, thing, name);
+        }
+        self.by_track_name(project, name.trim(), None)
+    }
+
+    fn by_track_name(
+        &mut self,
+        project: &Project,
+        name: &str,
+        ambiguous: Option<&mut Vec<TrackId>>,
+    ) -> Result<Track, Problem> {
         let named = project.strips_in_order().into_iter();
         let mut found: Vec<Track> = named
             .filter(|track| track.name.eq_ignore_ascii_case(name))
@@ -410,6 +484,10 @@ impl Names {
                 "there is no track “{name}”. Look at the project again"
             ))),
             _ => {
+                if let Some(ids) = ambiguous {
+                    ids.extend(found.iter().map(|t| t.id));
+                    return Err(Problem::new(format!("several tracks are called “{name}”")));
+                }
                 let names: Vec<_> = found.iter().map(|t| self.of(Thing::Track(t.id))).collect();
                 Err(Problem::new(format!(
                     "several tracks are called “{name}”: use {}",
@@ -417,5 +495,69 @@ impl Names {
                 )))
             }
         }
+    }
+}
+
+impl Regions {
+    pub fn track(&self) -> Option<&TrackRef> {
+        match self {
+            Self::Where { track, .. } => track.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn choose(
+        &self,
+        project: &Project,
+        pointing: &Pointing,
+        track: Option<TrackId>,
+        region: impl Fn(&str) -> Result<Clip, Problem>,
+    ) -> Result<Chosen, Problem> {
+        let mut is_named = false;
+        let mut clips: Vec<Clip> = match self {
+            Regions::Word(word) if word == "all" => project.clips().cloned().collect(),
+            Regions::Word(word) if word == "selected" => {
+                is_named = true;
+                let ids = &pointing.regions;
+                ids.iter()
+                    .filter_map(|id| project.clip(*id).cloned())
+                    .collect()
+            }
+            Regions::Word(name) => {
+                is_named = true;
+                vec![region(name)?]
+            }
+            Regions::Named(names) => {
+                is_named = true;
+                names
+                    .iter()
+                    .map(|name| region(name))
+                    .collect::<Result<_, _>>()?
+            }
+            Regions::Where { from, to, .. } => {
+                if track.is_none() && from.is_none() && to.is_none() {
+                    return Err(Problem::new("give a track or range, or say all"));
+                }
+                let edge = |edge: &Option<Position>, other| match edge {
+                    Some(edge) => edge.read(project.bars()),
+                    None => Ok(other),
+                };
+                let (from, to) = (edge(from, 0)?, edge(to, Ticks::MAX)?);
+                if from >= to {
+                    return Err(Problem::new("choose an end after the start"));
+                }
+                let clips = project.clips();
+                let wanted = |clip: &&Clip| {
+                    track.is_none_or(|id| id == clip.track)
+                        && clip.start < to
+                        && clip.repeats_until > from
+                };
+                clips.filter(wanted).cloned().collect()
+            }
+        };
+        clips.sort_by_key(|clip| (clip.start, clip.track, clip.id));
+        let mut seen = BTreeSet::new();
+        clips.retain(|clip| seen.insert(clip.id));
+        Ok(Chosen { clips, is_named })
     }
 }

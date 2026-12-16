@@ -44,6 +44,7 @@ pub struct NameBox {
     /// A marker reaches to the next one, and the last one to the end of all times.
     pub time: Range<Ticks>,
     pub name: String,
+    pub colour: Option<u32>,
 }
 
 /// A drag in the arrangement track or in the marker track.
@@ -91,6 +92,7 @@ impl Timeline {
                     id: BoxId::Section(section.id),
                     time: section.start..section.start + section.length,
                     name: section.name.clone(),
+                    colour: section.colour,
                 })
                 .collect();
         }
@@ -99,6 +101,7 @@ impl Timeline {
             id: BoxId::Marker(marker.id),
             time: marker.tick..MAX_TIME,
             name: marker.name.clone(),
+            colour: marker.colour,
         });
         one_after_another(boxes.collect())
     }
@@ -149,6 +152,17 @@ impl Timeline {
 
     /// From the first one that is selected in these tracks to the end of the last.
     pub fn selected_boxes_range(&self, cx: &Context<Self>) -> Option<(Ticks, Ticks)> {
+        if let Selected::Chords(ids) = &self.globals.selected {
+            let mut selected = self
+                .document
+                .read(cx)
+                .project()
+                .chords()
+                .iter()
+                .filter(|c| ids.contains(&c.id));
+            let first = selected.next()?;
+            return Some((first.start, selected.next_back().unwrap_or(first).end()));
+        }
         let boxes = self.selected_boxes(cx);
         let first = boxes.first()?.time.start;
         let last = boxes.iter().max_by_key(|it| it.time.end)?;
@@ -446,7 +460,9 @@ impl Timeline {
                     self.select_global(Selected::Markers([new].into()), cx);
                 }
             }
-            GlobalTrack::Signature | GlobalTrack::Tempo => {}
+            GlobalTrack::Signature => self.add_signature(cx),
+            GlobalTrack::Chord => self.new_chord(cx),
+            GlobalTrack::Tempo => {}
         }
     }
 
@@ -511,12 +527,18 @@ impl Timeline {
         let selected = project.markers().iter();
         let selected = selected.filter(|it| self.is_box_selected(BoxId::Marker(it.id)));
         let copies: Vec<_> = selected
-            .map(|it| (it.tick + later, it.name.clone()))
+            .map(|it| (it.tick + later, it.name.clone(), it.colour))
             .collect();
         let new = self.document.update(cx, |w, cx| {
             w.edit(cx, |e| {
                 e.group("Copy Markers", |e| {
-                    let new = copies.iter().map(|(tick, name)| e.add_marker(*tick, name));
+                    let new = copies.iter().map(|(tick, name, colour)| {
+                        let id = e.add_marker(*tick, name)?;
+                        if colour.is_some() {
+                            e.colour_markers(&[id], *colour)?;
+                        }
+                        Ok(id)
+                    });
                     new.collect::<Result<BTreeSet<_>, _>>()
                 })
             })

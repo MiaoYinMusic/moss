@@ -45,35 +45,82 @@ pub struct Transfers {
     download: Option<Download>,
 }
 
-// Entering the room cannot recall bytes already in the relay. Time the
-// first short chunk on its own, then keep about one round trip of data
-// in flight. Grow gradually so the first burst cannot bury a Play command.
+// Entering the room cannot recall bytes already in the relay. Send the first
+// short chunk on its own, then keep about one round trip of data in flight.
+// Grow gradually so the first burst cannot bury a Play command. Every chunk is
+// timed: one that was held up somewhere must not slow down the whole file.
 struct Relay {
     rtt_us: u64,
-    first: Option<Instant>,
-    chunk_us: Option<u64>,
+    sent: VecDeque<Sent>,
+    /// File bytes that were answered.
+    answered: u64,
+    /// What the line needed for a short chunk, for the latest chunks.
+    recent: VecDeque<u64>,
     window: u64,
 }
 
+struct Sent {
+    at: Instant,
+    /// File bytes in the request itself.
+    bytes: usize,
+    answered: u64,
+}
+
 impl Relay {
+    /// Enough to see past the answers that Wi-Fi holds up.
+    const RECENT: usize = 8;
+    /// In the room, three slow full chunks can already hold up a Play command for
+    /// several seconds on a slower connection.
+    const RECENT_IN_ROOM: usize = 3;
+    /// Keeps the line busy while some answers are late.
+    const MARGIN_US: u64 = 50_000;
+
     fn new(rtt_us: u64) -> Self {
         Self {
             rtt_us,
-            first: None,
-            chunk_us: None,
+            sent: VecDeque::new(),
+            answered: 0,
+            recent: VecDeque::new(),
             window: 1,
         }
     }
 
-    fn answered(&mut self) {
-        if let Some(start) = self.first.take() {
-            let elapsed = start.elapsed().as_micros() as u64;
-            self.chunk_us = Some(elapsed.saturating_sub(self.rtt_us));
+    fn sent(&mut self, at: Instant, bytes: usize) {
+        self.sent.push_back(Sent {
+            at,
+            bytes,
+            answered: self.answered,
+        });
+    }
+
+    /// With the file bytes in the reply. Replies come in the order of the requests.
+    fn answered(&mut self, at: Instant, bytes: usize) {
+        let Some(sent) = self.sent.pop_front() else {
+            return;
+        };
+        let bytes = (sent.bytes + bytes) as u64;
+        self.answered += bytes;
+        let short = files::SHORT_CHUNK as u64;
+        if bytes >= short {
+            let took = at.duration_since(sent.at).as_micros() as u64;
+            // Both are at least what the line needs. The first is exact while the
+            // line has pauses, the second once chunks wait for each other.
+            let alone = took.saturating_sub(self.rtt_us) * short / bytes;
+            let in_turn = took * short / (self.answered - sent.answered);
+            if self.recent.len() == Self::RECENT {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(alone.min(in_turn).max(1));
         }
-        if let Some(us) = self.chunk_us {
-            let target = 1 + self.rtt_us.div_ceil(us.max(1));
+        if let Some(us) = self.short_chunk_us(Self::RECENT) {
+            let full = self.rtt_us + Self::MARGIN_US;
+            let target = 1 + full.div_ceil((us * bytes.max(short) / short).max(1));
             self.window = (self.window + 1).min(target).min(WINDOW);
         }
+    }
+
+    fn short_chunk_us(&self, recent: usize) -> Option<u64> {
+        self.recent.iter().rev().take(recent).min().copied()
     }
 }
 
@@ -243,17 +290,30 @@ impl Transfers {
         self.relay = Some(Relay::new(rtt_us));
     }
 
+    /// The first heartbeat can have been held up too.
+    pub fn set_round_trip(&mut self, rtt_us: u64) {
+        if let Some(relay) = &mut self.relay {
+            relay.rtt_us = rtt_us;
+        }
+    }
+
     pub fn set_room(&mut self, in_room: bool) {
         self.in_room = in_room;
     }
 
     fn window(&mut self) -> u64 {
         // Switch back to full chunks only if one takes less than about
-        // 64 ms. Drain the previous stride before changing offsets.
+        // 64 ms. Drain the previous stride before changing offsets, and do
+        // not change it again for a small difference.
+        let limit = if self.short { 8_000 } else { 12_000 };
+        let recent = match self.in_room {
+            true => Relay::RECENT_IN_ROOM,
+            false => Relay::RECENT,
+        };
         let short = self
             .relay
             .as_ref()
-            .is_some_and(|relay| relay.chunk_us.is_none_or(|us| us >= 8_000));
+            .is_some_and(|relay| relay.short_chunk_us(recent).is_none_or(|us| us >= limit));
         if self.short != short {
             if self.outstanding() > 0 {
                 return 1;
@@ -305,10 +365,13 @@ impl Transfers {
             Ok(request) => {
                 if let Request::Offer { total, .. } = &request {
                     self.offered = Some(*total);
-                } else if let Some(relay) = &mut self.relay
-                    && relay.chunk_us.is_none()
-                {
-                    relay.first = Some(Instant::now());
+                }
+                if let Some(relay) = &mut self.relay {
+                    let bytes = match &request {
+                        Request::Put { bytes, .. } => bytes.len(),
+                        _ => 0,
+                    };
+                    relay.sent(Instant::now(), bytes);
                 }
                 self.in_flight += 1;
                 Some(Ok(request))
@@ -355,12 +418,16 @@ impl Transfers {
             return Err(invalid("Unexpected file reply."));
         }
         self.in_flight -= 1;
+        if let Some(relay) = &mut self.relay {
+            let bytes = match &reply {
+                Reply::Chunk { bytes, .. } => bytes.len(),
+                _ => 0,
+            };
+            relay.answered(Instant::now(), bytes);
+        }
         if self.draining {
             self.draining = self.in_flight > 0;
             return Ok(None);
-        }
-        if let Some(relay) = &mut self.relay {
-            relay.answered();
         }
         let job = self
             .queue
@@ -612,10 +679,129 @@ mod tests {
     fn a_fast_link_keeps_full_chunks_during_playback() {
         let mut t = Transfers::default();
         t.enable_short_chunks(100_000);
-        t.relay.as_mut().unwrap().chunk_us = Some(7_999);
+        t.relay.as_mut().unwrap().recent.push_back(7_999);
         t.set_room(true);
         assert_eq!(t.window(), 1);
         assert_eq!(t.chunk_size(), CHUNK_SIZE);
+    }
+
+    /// Sends a file over a line with this round trip and speed. `held` says how much
+    /// later the answer of a chunk comes. Answers how long it took, and the most bytes
+    /// that were on their way in the second half.
+    fn over_a_line(
+        rtt_us: u64,
+        bytes_per_ms: u64,
+        file: u64,
+        held: impl Fn(usize) -> u64,
+    ) -> (Duration, u64) {
+        let mut t = Transfers::default();
+        t.enable_short_chunks(rtt_us);
+        let start = Instant::now();
+        let mut now = start;
+        let mut line_is_free = start;
+        let (mut sent, mut most, mut count) = (0, 0, 0);
+        let mut on_their_way = VecDeque::new();
+        while sent < file || !on_their_way.is_empty() {
+            let window = t.window();
+            while t.in_flight < window && sent < file {
+                let bytes = t.chunk_size();
+                t.relay.as_mut().unwrap().sent(now, bytes);
+                t.in_flight += 1;
+                sent += bytes as u64;
+                line_is_free = line_is_free.max(now)
+                    + Duration::from_micros(bytes as u64 * 1_000 / bytes_per_ms);
+                let back = line_is_free + Duration::from_micros(rtt_us + held(count));
+                on_their_way.push_back((back, bytes as u64));
+                count += 1;
+            }
+            let waiting: u64 = on_their_way.iter().map(|(_, bytes)| bytes).sum();
+            if sent > file / 2 {
+                most = most.max(waiting);
+            }
+            let (back, _) = on_their_way.pop_front().unwrap();
+            now = now.max(back);
+            t.in_flight -= 1;
+            t.relay.as_mut().unwrap().answered(now, 0);
+        }
+        (now - start, most)
+    }
+
+    #[test]
+    fn a_chunk_that_is_held_up_does_not_slow_down_the_whole_file() {
+        for (rtt_us, bytes_per_ms) in [
+            (24_000, 8_000),
+            (193_000, 8_000),
+            (193_000, 43),
+            (1_000, 50_000),
+        ] {
+            let file = bytes_per_ms * 20_000;
+            let (smooth, _) = over_a_line(rtt_us, bytes_per_ms, file, |_| 0);
+            let line = format!("{rtt_us} µs, {bytes_per_ms} bytes per ms: {smooth:?}");
+            assert!(smooth < Duration::from_secs(24), "{line}");
+            for late in [0, 1, 2, 9] {
+                let held = |n| if n == late { 60_000 } else { 0 };
+                let (time, _) = over_a_line(rtt_us, bytes_per_ms, file, held);
+                assert!(
+                    time < smooth + Duration::from_secs(2),
+                    "{line}, {late}: {time:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn answers_that_come_unevenly_do_not_leave_the_line_idle() {
+        for (rtt_us, bytes_per_ms) in [(24_000, 8_000), (193_000, 8_000), (60_000, 3_000)] {
+            let held = |n: usize| (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) % 40_000;
+            let (time, _) = over_a_line(rtt_us, bytes_per_ms, bytes_per_ms * 20_000, held);
+            assert!(
+                time < Duration::from_secs(24),
+                "{rtt_us} µs, {bytes_per_ms}: {time:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_about_a_round_trip_of_data_is_on_its_way() {
+        for (rtt_us, bytes_per_ms) in [
+            (24_000, 8_000),
+            (193_000, 8_000),
+            (193_000, 43),
+            (193_000, 1_000),
+        ] {
+            let (_, most) = over_a_line(rtt_us, bytes_per_ms, bytes_per_ms * 20_000, |_| 0);
+            // A chunk is being sent and another one waits, beside what the line holds.
+            let chunk = if bytes_per_ms > 4_000 {
+                CHUNK_SIZE
+            } else {
+                files::SHORT_CHUNK
+            };
+            let limit = (rtt_us + Relay::MARGIN_US) * bytes_per_ms / 1_000 + 2 * chunk as u64;
+            assert!(
+                most <= limit,
+                "{rtt_us} µs, {bytes_per_ms}: {most} > {limit}"
+            );
+        }
+    }
+
+    #[test]
+    fn playback_uses_short_chunks_again_when_the_line_slows_down() {
+        for upload in [true, false] {
+            let mut t = Transfers::default();
+            t.enable_short_chunks(100_000);
+            t.set_room(true);
+            let mut now = Instant::now();
+            for us in [4_000, 4_000, 160_000, 160_000, 160_000] {
+                assert_eq!(t.window(), 1);
+                let bytes = t.chunk_size();
+                let relay = t.relay.as_mut().unwrap();
+                relay.sent(now, if upload { bytes } else { 0 });
+                now += Duration::from_micros(100_000 + us * (bytes / files::SHORT_CHUNK) as u64);
+                relay.answered(now, if upload { 0 } else { bytes });
+            }
+            assert_eq!(t.window(), 1);
+            assert_eq!(t.chunk_size(), files::SHORT_CHUNK);
+        }
     }
 
     #[test]
@@ -643,10 +829,10 @@ mod tests {
             assert!(t.request().is_none());
             if n == 0 {
                 // A slow link keeps the short stride.
-                t.relay.as_mut().unwrap().first = Some(Instant::now() - Duration::from_millis(350));
+                t.relay.as_mut().unwrap().sent[0].at -= Duration::from_millis(350);
             } else {
                 // Even a faster estimate must wait for the pending reply.
-                t.relay.as_mut().unwrap().chunk_us = Some(1_000);
+                t.relay.as_mut().unwrap().recent.push_back(1_000);
                 t.set_room(false);
                 assert!(t.request().is_none());
             }
@@ -658,6 +844,57 @@ mod tests {
                 if offset == 2 * size + n * CHUNK_SIZE as u64 && bytes.len() == CHUNK_SIZE)
             );
         }
+    }
+
+    #[test]
+    fn a_lost_upload_retries_a_bad_prefix_before_the_next_small_file() {
+        let temp = crate::tests::Temp::new();
+        let mut t = Transfers::default();
+        t.enable_short_chunks(0);
+        let hash = [1; 32];
+        let short = files::SHORT_CHUNK;
+        for (n, len) in [(1, short + 7), (2, 1), (3, 0), (4, 5)] {
+            let path = temp.0.join(n.to_string());
+            fs::write(&path, vec![n; len]).unwrap();
+            t.push(Job {
+                hash: [n; 32],
+                path,
+                upload: true,
+            });
+        }
+        let offer = |t: &mut Transfers, hash, offset| {
+            assert!(matches!(t.request(), Some(Ok(Request::Offer {hash: h, ..})) if h == hash));
+            t.receive(Reply::Resume(hash, offset)).unwrap();
+        };
+        let put = |t: &mut Transfers, at, len| {
+            assert!(
+                matches!(t.request(), Some(Ok(Request::Put {offset, bytes, ..}))
+                if offset == at && bytes.len() == len)
+            );
+        };
+        offer(&mut t, hash, 0);
+        put(&mut t, 0, short);
+        t.reconnect();
+        t.enable_short_chunks(0);
+        offer(&mut t, hash, short as u64);
+        put(&mut t, short as u64, 7);
+        assert!(t.receive(Reply::Available([2; 32])).unwrap().is_none());
+        assert!(t.receive(Reply::BadHash(hash)).unwrap().is_none());
+        offer(&mut t, hash, 0);
+        put(&mut t, 0, short);
+        t.receive(Reply::Resume(hash, short as u64)).unwrap();
+        put(&mut t, short as u64, 7);
+        t.receive(Reply::Uploaded(hash)).unwrap();
+        for (n, len) in [(2, 1), (3, 0), (4, 5)] {
+            let hash = [n; 32];
+            offer(&mut t, hash, 0);
+            put(&mut t, 0, len);
+            assert!(
+                matches!(t.receive(Reply::Uploaded(hash)).unwrap(), Some(Event::Uploaded { hash: h }) if h == hash)
+            );
+        }
+        assert_eq!(t.outstanding(), 0);
+        assert!(t.request().is_none());
     }
 
     #[test]

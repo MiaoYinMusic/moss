@@ -6,7 +6,7 @@ use crate::{
     stage::{Stage, TrackRef},
     words::colour,
 };
-use moss_model::{Field, ObjectId, Project};
+use moss_model::{Field, ObjectId, Project, TrackId};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -98,7 +98,7 @@ struct Remove {
 }
 
 fn group(s: &Stage, name: &str) -> Result<ObjectId, Problem> {
-    match s.find(name) {
+    match s.find(name)? {
         Some(Thing::Group(id)) => Ok(id),
         _ => Err(Problem::new("Read groups and choose a group such as g1.")),
     }
@@ -173,5 +173,41 @@ impl Act for Remove {
         let id = group(s, &self.group)?;
         s.editor.delete_group(id)?;
         Ok(json!({"removed":s.name_of(Thing::Group(id))}))
+    }
+}
+
+pub(crate) fn solo(
+    session: &mut moss_session::Session,
+    tracks: &[TrackId],
+    on: bool,
+    linked: bool,
+    names: &mut Names,
+    report: &mut Value,
+) {
+    let mut targets = std::collections::BTreeSet::new();
+    if tracks.is_empty() {
+        targets.extend(session.project().strips_in_order().iter().map(|t| t.id));
+    } else {
+        targets.extend(tracks);
+        if linked {
+            for &id in tracks {
+                targets.extend(session.project().linked_tracks(id, Field::GROUP_SOLO));
+            }
+        }
+    }
+    targets.retain(|&id| id != TrackId::OUTPUT && session.track_state(id).soloed != on);
+    session.solo_strips(&targets, on);
+    let mut state = |id| json!({"track":names.of(Thing::Track(id)),"soloed":on});
+    if tracks.is_empty() {
+        report["tracks"] = targets.into_iter().map(state).collect();
+        report["moved_with"] = json!([]);
+    } else {
+        report["tracks"] = tracks
+            .iter()
+            .copied()
+            .filter(|id| targets.remove(id))
+            .map(&mut state)
+            .collect();
+        report["moved_with"] = targets.into_iter().map(state).collect();
     }
 }

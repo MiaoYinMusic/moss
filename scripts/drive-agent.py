@@ -56,6 +56,9 @@ def tool(name, **args):
 
 
 def complete(answer):
+    # What is ready at once comes without a job.
+    if "job" not in answer:
+        return answer
     for _ in range(2000):
         state = tool("job", job=answer["job"])
         if state["finished"]:
@@ -102,8 +105,21 @@ def other_desk(step):
         assert select.select([other.stdout], [], [], 5)[0], "No batch response"
         replies = {reply["id"]: reply["result"] for reply in json.loads(other.stdout.readline())}
         assert replies[4] == {} and not replies[5]["isError"], replies
+        assert "still open" in result["content"][0]["text"]
+        # Reverse the roles so the main connection can continue the song.
+        trial = dict(label="Check reconnect", actions=[
+            dict(do="add_marker", at="1", name="Temporary cue")])
+        rpc = dict(jsonrpc="2.0", id=6, method="tools/call",
+                   params={"name": "do", "arguments": trial})
+        other.stdin.write((json.dumps(rpc) + "\n").encode())
+        assert select.select([other.stdout], [], [], 5)[0]
+        made = json.loads(other.stdout.readline())["result"]
+        temporary = json.loads(made["content"][0]["text"])["step"]
+        denied = receive(send("tools/call", {"name": "undo", "arguments": {"step": temporary}}))
+        assert denied["isError"] and "still open" in denied["content"][0]["text"]
         other.stdin.close()
         other.wait(3)
+    assert tool("undo", step=temporary)["undone"] == temporary
 
 
 def story():
@@ -115,7 +131,10 @@ def story():
                         "clientInfo": {"name": "Claude Code", "version": "test"}})
     assert receive(number)["protocolVersion"] == "2025-06-18"
     send("notifications/initialized", {}, True)
-    assert len(receive(send("tools/list", {}))["tools"]) == 8
+    tools = receive(send("tools/list", {}))["tools"]
+    assert len(tools) == 8
+    read = next(t for t in tools if t["name"] == "read")
+    assert {"keys", "chords"} <= set(read["inputSchema"]["properties"]["kind"]["enum"])
     key = send("tools/call", {"name": "look"})
     assert receive(key)["isError"], "Off by default"
     anna.do("size 1560,900", "key cmd-,", "wait-idle", "window settings",
@@ -142,13 +161,13 @@ def story():
              if t["kind"] != "main output"]
     if empty:
         edit("Clear the empty demo tracks", *empty)
-    actions = tool("find_actions")
+    actions = tool("find_actions")["actions"]
     assert "swing" in actions and "slice_region" in actions and "correct_pitch" in actions
     for action, field in [("set_effect", "side_chain"), ("set_zone", "loop_seconds"),
                           ("set_group", "settings"), ("set_pitch", "shift_cents")]:
-        found = tool("find_actions", words=action)[0]
+        found = tool("find_actions", words=action)["actions"][0]
         assert found["name"] == action and field in found["schema"]["properties"], found
-    assert tool("find_actions", words="align")[0]["name"] == "align"
+    assert tool("find_actions", words="align")["actions"][0]["name"] == "align"
 
     # Two generated recordings. The first has eight attacks per bar.
     path = Path(source) / "Pulse.wav"
@@ -246,6 +265,23 @@ def story():
     assert made["done"][-3]["notes_moved"] > 0 and not made["done"][-3].get("left_out")
     assert tool("read", kind="history")["items"][0]["agent"] == "Claude Code"
     assert "Build" in expect('side chain "Kick"')
+    verse, build = tool("read", kind="sections")["items"]
+    assert verse["name"] == "Verse" and build["name"] == "Build"
+    before = agree()
+    symbols = ["Am", "F", "G", "Em"] * 2
+    rows = [[str(i), symbol] for i, symbol in enumerate(symbols, int(verse["at"]))]
+    edit("Write the verse chords", dict(do="write_chords", to=build["at"], chords=rows,
+                                         **{"from": verse["at"]}))
+    written = tool("read", kind="chords")["items"]
+    assert [[c["at"], c["symbol"]] for c in written] == rows
+    assert all(c["length"] == "1 bar" for c in written)
+    assert agree().count("\nchord ") == len(rows)
+    print("Anna undoes the verse chords in one step")
+    anna.do("key ctrl-alt-cmd-z", 'wait-for "Write the verse chords"',
+            'move "Write the verse chords"', "wait-idle", 'click "Undo"', "wait-idle",
+            "key ctrl-alt-cmd-z", "wait-idle")
+    assert not tool("read", kind="chords")["items"]
+    assert agree() == before
     gain_slot = made["done"][-2]["slot"]
     for person in (anna, ben):
         person.do("size 1560,900", "key cmd-a", "key z", "wait-idle", "shot working.png")
@@ -256,7 +292,8 @@ def story():
         dict(do="write_automation", target={"slot": "voice", "knob": "Cutoff"},
              **{"from": "1", "to": "5", "line": ["400 Hz", "1200 Hz"]})])
     voice = tool("do", **trial)
-    assert tool("do", **trial) == voice
+    again = tool("do", **trial)
+    assert again["repeated"] and all(again[k] == voice[k] for k in ("done", "step")), (again, voice)
     reused = dict(trial, label="A different request")
     conflict = receive(send("tools/call", {"name": "do", "arguments": reused}))
     assert conflict["isError"] and "new id" in conflict["content"][0]["text"]

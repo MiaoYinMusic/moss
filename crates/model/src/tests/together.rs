@@ -286,17 +286,16 @@ fn what_is_rendered_together_changes_hands_together() {
 }
 
 #[test]
-fn notes_keep_their_instrument_where_the_mover_cannot_play_them() {
+fn notes_keep_their_instrument_where_there_is_no_other() {
     let (mut band, track, clip) = band();
-    let korg = band.editors[1].synth_track("Korg");
-    band.sync_all();
     let ben = &mut band.editors[1];
-    ben.move_clips(&[to(clip, korg, 0)]).unwrap();
+    let empty = ben.add_track(TrackKind::Instrument, "", None).unwrap();
+    ben.move_clips(&[to(clip, empty, 0)]).unwrap();
     let moved = ben.project().clip(clip).unwrap();
-    assert_eq!((moved.track, moved.sound_from), (korg, track));
-    assert_eq!(ben.project().borrowed_instruments(korg), [track]);
-    assert!(ben.project().performance(korg).notes.is_empty());
-    let borrowed = ben.project().performance_from(korg, track);
+    assert_eq!((moved.track, moved.sound_from), (empty, track));
+    assert_eq!(ben.project().borrowed_instruments(empty), [track]);
+    assert!(ben.project().performance(empty).notes.is_empty());
+    let borrowed = ben.project().performance_from(empty, track);
     assert_eq!(borrowed.notes.len(), 16);
     // So his track sounds different when she turns a knob.
     let serum = ben.project().instrument(track).unwrap().id;
@@ -304,7 +303,7 @@ fn notes_keep_their_instrument_where_the_mover_cannot_play_them() {
     band.editors[1].take_dirty();
     band.editors[0].set_slot_state(serum, hash(1)).unwrap();
     band.sync_all();
-    assert!(band.editors[1].take_dirty().tracks.contains(&korg));
+    assert!(band.editors[1].take_dirty().tracks.contains(&empty));
 
     // It is still hers when the track is gone, and she can take it back.
     band.sync_all();
@@ -315,6 +314,119 @@ fn notes_keep_their_instrument_where_the_mover_cannot_play_them() {
     let diva = anna.synth_track("Diva");
     anna.move_clips(&[to(clip, diva, 0)]).unwrap();
     assert_eq!(anna.project().clip(clip).unwrap().sound_from, diva);
+}
+
+#[test]
+fn what_comes_to_my_instrument_is_played_by_it() {
+    let (mut band, track, clip) = band();
+    let alias = band.editors[0]
+        .copy_clips(&[to(clip, track, 2 * BAR)], true)
+        .unwrap()[0];
+    let korg = band.editors[1].synth_track("Korg");
+    band.sync_all();
+    // Undo leaves only notes behind that no region shows.
+    let clips = |e: &Editor| e.project().clips().cloned().collect::<Vec<_>>();
+    let before = clips(&band.editors[1]);
+    let source = band.editors[1].project().clip(clip).unwrap().source;
+    let [anna, ben] = &mut band.editors[..] else {
+        panic!()
+    };
+    // A copy has notes of its own, which he can change.
+    let copy = ben.copy_clips(&[to(clip, korg, 0)], false).unwrap()[0];
+    let copied = ben.project().clip(copy).unwrap().clone();
+    assert_eq!(copied.sound_from, korg);
+    let note = ben.project().notes(copied.source)[0].id;
+    ben.move_notes(copied.source, &[note], 0, 12).unwrap();
+    assert_eq!(ben.project().performance(korg).notes.len(), 16);
+    // An alias shares hers, so it goes on playing her instrument.
+    let shared = ben.copy_clips(&[to(clip, korg, 4 * BAR)], true).unwrap()[0];
+    assert_eq!(ben.project().clip(shared).unwrap().sound_from, track);
+    for _ in 0..2 {
+        ben.undo(UndoScope::Edits).unwrap();
+    }
+    ben.undo(UndoScope::Edits).unwrap();
+    assert_eq!(clips(ben), before);
+
+    // She still plays the same notes from another region, and can change them.
+    ben.move_clips(&[to(clip, korg, 0)]).unwrap();
+    let moved = ben.project().clip(clip).unwrap().clone();
+    assert_eq!((moved.track, moved.sound_from), (korg, korg));
+    assert_ne!(moved.source, source);
+    assert_eq!(ben.project().clip(alias).unwrap().source, source);
+    let note = ben.project().notes(moved.source)[0].id;
+    ben.move_notes(moved.source, &[note], 0, 12).unwrap();
+    ben.undo(UndoScope::Edits).unwrap();
+    ben.undo(UndoScope::Edits).unwrap();
+    assert_eq!(clips(ben), before, "one step took all of it back");
+
+    // Both at once: nobody plays them on her instrument any more.
+    ben.move_clips(&[to(clip, korg, 0), to(alias, korg, 2 * BAR)])
+        .unwrap();
+    let sources = [clip, alias].map(|id| ben.project().clip(id).unwrap().source);
+    assert_eq!(sources, [source; 2]);
+    let note = ben.project().notes(source)[0].id;
+    ben.move_notes(source, &[note], 0, 12).unwrap();
+    assert_eq!(anna.project().clip(clip).unwrap().sound_from, track);
+    band.sync_all();
+}
+
+/// Only plug-ins make files. Moss's own instruments are everywhere, so a region that
+/// asks for one on another track would get no file, and nobody would hear it.
+#[test]
+fn a_region_is_never_played_by_a_built_in_instrument_of_another_track() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let diva = anna.synth_track("Diva");
+    let synth = (anna.add_track(TrackKind::Instrument, "Synth", None)).unwrap();
+    let built_in = Device::Instrument {
+        number: 1,
+        name: "Synth".into(),
+    };
+    let slot = anna.add_slot(synth, built_in, None, None).unwrap();
+    let clip = anna.chords(synth, 0, BAR);
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let copy = ben.copy_clips(&[to(clip, diva, 0)], false).unwrap()[0];
+    let sound = |editor: &Editor| editor.project().clip(copy).unwrap().sound_from;
+    assert_eq!(sound(ben), diva);
+
+    // As Moss 0.2.3 wrote it.
+    let write = |editor: &mut Editor, sound_from| {
+        let clip = editor.project().clip(copy).unwrap().clone();
+        let placement = crate::value::Placement {
+            track: clip.track,
+            sound_from,
+            source_tick: clip.source_start,
+            at: clip.start,
+            layer: 9,
+        };
+        editor
+            .edit(crate::ChangeKind::Edit, "Old", |editor| {
+                editor.put(
+                    copy,
+                    crate::Field::PLACEMENT,
+                    crate::Value::Placement(placement),
+                );
+                Ok(())
+            })
+            .unwrap();
+    };
+    write(ben, synth);
+    assert_eq!(sound(ben), diva);
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    assert_eq!(sound(anna), diva);
+    assert!(
+        anna.project()
+            .recipe(anna.project().clip(copy).unwrap().source, diva)
+            .is_some()
+    );
+    // What that track has instead decides it again, in both directions.
+    anna.replace_slot(slot, plugin("Korg", true), None).unwrap();
+    assert_eq!(sound(anna), synth);
+    anna.undo(UndoScope::Everything).unwrap();
+    assert_eq!(sound(anna), diva);
+    band.sync_all();
 }
 
 #[test]
@@ -400,4 +512,434 @@ fn an_early_acknowledgement_does_not_hide_what_is_still_missing() {
     anna.receive([(1, bens)]).unwrap();
     assert_eq!(anna.seen(), 2);
     assert_eq!(anna.project().people().len(), 2);
+}
+
+#[test]
+fn loop_pass_and_a_concurrent_note_agree_in_both_orders() {
+    for first in [0, 1] {
+        let (mut band, _, id) = band();
+        let source = band.editors[0].project().clip(id).unwrap().source;
+        band.editors[1]
+            .loop_clips(&[id], crate::Loop::Until(12 * BAR))
+            .unwrap();
+        assert!(matches!(
+            band.editors[1].add_notes(source, &[note(4 * BAR, BEAT, 64)]),
+            Err(EditError::Locked { .. })
+        ));
+        band.editors[0]
+            .add_notes(source, &[note(4 * BAR, BEAT, 64)])
+            .unwrap();
+        band.sync(first);
+        band.sync_all();
+        assert_eq!(band.editors[0].span(id), (0, 4 * BAR));
+        assert_eq!(
+            band.editors[1].project().source(source).unwrap().end,
+            5 * BAR
+        );
+    }
+}
+
+#[test]
+fn moving_an_alias_from_an_empty_track_leaves_both_players_free_to_edit() {
+    for first in [0, 1] {
+        let (mut band, track, clip) = band();
+        let anna = &mut band.editors[0];
+        let empty = anna.add_track(TrackKind::Instrument, "", None).unwrap();
+        let alias = anna.copy_clips(&[to(clip, empty, BAR)], true).unwrap()[0];
+        let source = anna.project().clip(clip).unwrap().source;
+        assert_eq!(anna.project().clip(alias).unwrap().source, source);
+        let korg = band.editors[1].synth_track("Korg");
+        band.sync_all();
+        band.editors[1].move_clips(&[to(alias, korg, BAR)]).unwrap();
+        band.editors[0]
+            .add_notes(source, &[note(0, BEAT, 99)])
+            .unwrap();
+        band.sync(first);
+        band.sync_all();
+        let check = |band: &Band| {
+            let anna = &band.editors[0];
+            let ben = &band.editors[1];
+            let moved = ben.project().clip(alias).unwrap();
+            assert_eq!(moved.sound_from, korg);
+            assert_eq!(anna.project().clip(clip).unwrap().sound_from, track);
+            assert_eq!(anna.notes_locked_by(source), None);
+            assert_eq!(ben.notes_locked_by(moved.source), None);
+            assert!(anna.project().notes(source).iter().any(|n| n.key == 99));
+        };
+        check(&band);
+        band.editors[1].undo(UndoScope::Edits).unwrap();
+        band.sync_all();
+        assert_eq!(
+            band.editors[0].project().clip(alias).unwrap().source,
+            source
+        );
+        band.editors[1].redo(UndoScope::Edits).unwrap();
+        band.sync_all();
+        check(&band);
+    }
+}
+
+#[test]
+fn redoing_a_copy_made_before_the_first_state_keeps_the_original_sound() {
+    let (mut band, track, _) = band();
+    let e = &mut band.editors[0];
+    let slot = e.project().instrument(track).unwrap().id;
+    let copied = e.duplicate_track(track, |_| true).unwrap();
+    let copy = e.project().instrument(copied).unwrap().id;
+    e.undo(UndoScope::Everything).unwrap();
+    e.set_first_state(slot, hash(7)).unwrap();
+    e.redo(UndoScope::Everything).unwrap();
+    band.sync_all();
+    for e in &band.editors {
+        assert_eq!(e.project().slot(copy).unwrap().state, Some(hash(7)));
+    }
+}
+
+#[test]
+fn taking_over_midi_fx_includes_the_instrument_that_locks_them() {
+    let (mut band, track, _) = band();
+    let e = &mut band.editors[0];
+    let fx = e
+        .insert_midi_effect(track, crate::MidiEffect::Chord, None)
+        .unwrap();
+    let synth = e.project().instrument(track).unwrap().id;
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    assert!(ben.slot_locked_by(fx).is_some());
+    let slots: Vec<_> = ben.project().taken_with(fx).iter().map(|s| s.id).collect();
+    assert!(slots.contains(&synth));
+    ben.take_over_slots(&slots).unwrap();
+    assert_eq!(ben.slot_locked_by(fx), None);
+    ben.undo(UndoScope::Edits).unwrap();
+    assert!(ben.slot_locked_by(fx).is_some());
+}
+
+#[test]
+fn an_alias_of_an_alias_keeps_the_instrument_that_owns_the_notes() {
+    for who in [0, 1] {
+        let (mut band, track, clip) = band();
+        let anna = &mut band.editors[0];
+        let empty = anna.add_track(TrackKind::Instrument, "", None).unwrap();
+        let alias = anna.copy_clips(&[to(clip, empty, BAR)], true).unwrap()[0];
+        let source = anna.project().clip(clip).unwrap().source;
+        let korg = band.editors[1].synth_track("Korg");
+        band.sync_all();
+        let shared = band.editors[who]
+            .copy_clips(&[to(alias, korg, BAR)], true)
+            .unwrap()[0];
+        band.sync_all();
+        let anna = &band.editors[0];
+        assert_eq!(anna.notes_locked_by(source), None);
+        let copy = anna.project().clip(shared).unwrap();
+        assert_eq!((copy.source, copy.sound_from), (source, track));
+    }
+}
+
+#[test]
+fn the_latest_chord_wins_and_the_hidden_one_stays_gone() {
+    for action in 0..4 {
+        let mut band = Band::new(2);
+        for (i, name) in ["F", "Am7"].into_iter().enumerate() {
+            band.editors[i]
+                .add_chord(0, Some(BAR), crate::Chord::parse(name).unwrap())
+                .unwrap();
+        }
+        band.sync_all();
+        let e = &mut band.editors[0];
+        let before = e.project().clone();
+        let [span] = before.chords() else { panic!() };
+        assert_eq!(span.chord.to_string(), "Am7");
+        match action {
+            0 => e.delete_chords(&[span.id]).unwrap(),
+            1 => e.move_chords(&[span.id], BAR).unwrap(),
+            2 => drop(e.write_chords(0..BAR, &[]).unwrap()),
+            _ => e.resize_chord(span.id, BEAT, BAR).unwrap(),
+        }
+        band.sync_all();
+        for e in &band.editors {
+            assert!(e.project().chord_at(0).is_none());
+            check(e);
+        }
+        band.editors[0].undo(UndoScope::Edits).unwrap();
+        band.sync_all();
+        assert_eq!(band.editors[1].project(), &before);
+    }
+}
+
+#[test]
+fn moving_a_section_and_changing_its_chord_both_count() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let a = e.add_song_section("", BAR).unwrap();
+    let b = e.add_song_section("", BAR).unwrap();
+    let id = e
+        .add_chord(BAR, None, crate::Chord::parse("C").unwrap())
+        .unwrap();
+    band.sync_all();
+    band.editors[0].move_song_sections(&[b], Some(a)).unwrap();
+    band.editors[1]
+        .set_chord(id, crate::Chord::parse("Am7").unwrap())
+        .unwrap();
+    band.sync_all();
+    assert_eq!(
+        band.editors[0]
+            .project()
+            .chord_at(0)
+            .unwrap()
+            .chord
+            .to_string(),
+        "Am7"
+    );
+    band.editors[0].resize_chord(id, 0, BEAT).unwrap();
+    band.editors[1].move_chords(&[id], 2 * BAR).unwrap();
+    band.sync_all();
+    assert_eq!(
+        band.editors[1].project().chord_at(2 * BAR).unwrap().length,
+        BEAT
+    );
+    let added = band.editors[0]
+        .history()
+        .into_iter()
+        .find(|h| h.label == "New Chord")
+        .unwrap();
+    let error = band.editors[0].undo_changes(&[added.id]).unwrap_err();
+    assert!(error.to_string().contains("the chord “Am7”"));
+}
+
+#[test]
+fn simultaneous_keys_share_a_field_but_leave_the_metre_alone() {
+    let mut band = Band::new(2);
+    let time = TimeSignature::new(3, 4);
+    band.editors[0].set_signature(BAR, time).unwrap();
+    band.sync_all();
+    let here = band.editors[0].history().last().unwrap().id;
+    for (e, name) in band.editors.iter_mut().zip(["F", "G"]) {
+        e.set_key(BAR, crate::KeySignature::parse(name), false)
+            .unwrap();
+    }
+    band.sync_all();
+    let e = &mut band.editors[0];
+    assert_eq!(e.project().keys().at(BAR).to_string(), "G");
+    assert!(
+        e.undo(UndoScope::Edits)
+            .unwrap_err()
+            .to_string()
+            .contains("the key signature")
+    );
+    e.go_back_to(here).unwrap();
+    assert_eq!(e.project().keys().starting_at(BAR), None);
+    assert_eq!(e.project().bars().signature_at(BAR), time);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.project().keys().at(BAR).to_string(), "G");
+    band.sync_all();
+    band.editors[1].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    assert_eq!(band.editors[0].project().keys().at(BAR).to_string(), "F");
+}
+
+#[test]
+fn clearing_a_range_does_not_expose_a_concurrent_overlap() {
+    let mut band = Band::new(2);
+    let c = crate::Chord::parse("C").unwrap();
+    band.editors[0].add_chord(0, Some(BAR), c).unwrap();
+    band.editors[1].add_chord(BEAT, Some(BEAT), c).unwrap();
+    band.sync_all();
+    let e = &mut band.editors[0];
+    let before = e.project().clone();
+    assert_eq!(before.chords()[0].length, BEAT);
+    e.write_chords(BEAT..2 * BEAT, &[]).unwrap();
+    assert!(e.project().chord_at(BEAT).is_none());
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.project(), &before);
+    band.sync_all();
+}
+
+#[test]
+fn the_origin_and_both_edges_of_a_chord_move_independently() {
+    for (a, b, start, end) in [(0, 1, 280, 400), (0, 2, 300, 370), (1, 2, 80, 170)] {
+        for order in [[a, b], [b, a]] {
+            let mut band = Band::new(2);
+            let id = band.editors[0]
+                .add_chord(100, Some(100), crate::Chord::parse("C").unwrap())
+                .unwrap();
+            band.sync_all();
+            for (e, action) in band.editors.iter_mut().zip(order) {
+                match action {
+                    0 => e.move_chords(&[id], 200).unwrap(),
+                    1 => e.resize_chord(id, 80, 200).unwrap(),
+                    _ => e.resize_chord(id, 100, 170).unwrap(),
+                }
+            }
+            band.sync_all();
+            let c = band.editors[0].project().chords()[0];
+            assert_eq!((c.id, c.start, c.end()), (id, start, end));
+            band.editors[0].undo(UndoScope::Edits).unwrap();
+            band.sync_all();
+            let other = band.editors[1].project().chords()[0];
+            assert_eq!(
+                (other.start, other.end()),
+                [(300, 400), (80, 200), (100, 170)][order[1]]
+            );
+            band.editors[0].redo(UndoScope::Edits).unwrap();
+            band.sync_all();
+            assert_eq!(band.editors[1].project().chords(), &[c]);
+        }
+    }
+}
+
+#[test]
+fn a_chord_trimmed_away_from_both_sides_can_come_back() {
+    for end in [40, 60] {
+        let mut band = Band::new(2);
+        let id = band.editors[0]
+            .add_chord(0, Some(100), crate::Chord::parse("C").unwrap())
+            .unwrap();
+        band.sync_all();
+        band.editors[0].resize_chord(id, 60, 100).unwrap();
+        band.editors[1].resize_chord(id, 0, end).unwrap();
+        band.sync_all();
+        assert!(band.editors[0].project().chords().is_empty());
+        band.editors[0].undo(UndoScope::Edits).unwrap();
+        band.sync_all();
+        assert_eq!(band.editors[1].project().chord_at(0).unwrap().end(), end);
+    }
+}
+
+#[test]
+fn undo_and_redo_of_a_split_leave_a_moved_piece_alone() {
+    for redo in [false, true] {
+        let mut band = Band::new(2);
+        let e = &mut band.editors[0];
+        let id = e
+            .add_chord(0, Some(100), crate::Chord::parse("C").unwrap())
+            .unwrap();
+        e.add_chord(20, Some(20), crate::Chord::parse("D").unwrap())
+            .unwrap();
+        band.sync_all();
+        band.editors[1]
+            .set_chord(id, crate::Chord::parse("G").unwrap())
+            .unwrap();
+        band.sync_all();
+        band.editors[0].undo(UndoScope::Edits).unwrap();
+        if !redo {
+            band.editors[0].redo(UndoScope::Edits).unwrap();
+        }
+        band.sync_all();
+        band.editors[1].move_chords(&[id], 200).unwrap();
+        band.sync_all();
+        let e = &mut band.editors[0];
+        let before = e.document().clone();
+        let result = if redo {
+            e.redo(UndoScope::Edits)
+        } else {
+            e.undo(UndoScope::Edits)
+        };
+        assert!(matches!(result, Err(EditError::UndoBlocked { .. })));
+        assert_eq!(e.document(), &before);
+        let moved = e.project().chord_at(200).unwrap();
+        assert_eq!(moved.length, if redo { 100 } else { 20 });
+        assert_eq!(moved.chord.to_string(), "G");
+    }
+}
+
+#[test]
+fn changing_a_symbol_leaves_the_other_writers_chord_alone() {
+    let mut band = Band::new(2);
+    let a = band.editors[0]
+        .add_chord(0, Some(BAR), crate::Chord::parse("C").unwrap())
+        .unwrap();
+    let b = band.editors[1]
+        .add_chord(0, Some(BAR), crate::Chord::parse("D").unwrap())
+        .unwrap();
+    band.sync(0);
+    band.sync(1);
+    band.editors[0].move_chords(&[a], 4 * BAR).unwrap();
+    band.editors[1]
+        .set_chord(b, crate::Chord::parse("G").unwrap())
+        .unwrap();
+    band.sync_all();
+    let p = band.editors[0].project();
+    assert_eq!(p.chord_at(0).unwrap().chord.to_string(), "G");
+    assert_eq!(p.chord_at(4 * BAR).unwrap().id, a);
+}
+
+#[test]
+fn undoing_a_move_keeps_the_new_symbol_and_the_hidden_chord_hidden() {
+    let mut band = Band::new(2);
+    for (e, name) in band.editors.iter_mut().zip(["C", "D"]) {
+        e.add_chord(0, Some(BAR), crate::Chord::parse(name).unwrap())
+            .unwrap();
+    }
+    band.sync_all();
+    let id = band.editors[0].project().chords()[0].id;
+    band.editors[0].move_chords(&[id], BAR).unwrap();
+    band.editors[1]
+        .set_chord(id, crate::Chord::parse("G").unwrap())
+        .unwrap();
+    let check_chord = |band: &mut Band, at| {
+        band.sync_all();
+        let [c] = band.editors[1].project().chords() else {
+            panic!()
+        };
+        assert_eq!((c.id, c.start, c.chord.to_string()), (id, at, "G".into()));
+    };
+    check_chord(&mut band, BAR);
+    band.editors[0].undo(UndoScope::Edits).unwrap();
+    check_chord(&mut band, 0);
+    band.editors[0].redo(UndoScope::Edits).unwrap();
+    check_chord(&mut band, BAR);
+}
+
+#[test]
+fn rewriting_a_progression_keeps_the_unchanged_chords() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let mut rows = [(0, "C"), (10, "G"), (20, "Am"), (30, "F")]
+        .map(|(start, name)| (start, 10, crate::Chord::parse(name).unwrap()));
+    let ids = e.write_chords(0..40, &rows).unwrap();
+    let before = e.history().len();
+    assert_eq!(e.write_chords(0..40, &rows).unwrap(), ids);
+    assert_eq!(e.history().len(), before);
+    band.sync_all();
+    rows[2].2 = crate::Chord::parse("Dm").unwrap();
+    let next = band.editors[0].write_chords(0..40, &rows).unwrap();
+    assert_eq!(next, [ids[0], ids[1], next[2], ids[3]]);
+    assert_ne!(ids[2], next[2]);
+    band.editors[1]
+        .set_chord(ids[0], crate::Chord::parse("C7").unwrap())
+        .unwrap();
+    band.sync_all();
+    let chords = band.editors[0].project().chords();
+    assert!(chords.iter().map(|c| c.id).eq(next));
+    assert!(
+        chords
+            .iter()
+            .map(|c| c.chord.to_string())
+            .eq(["C7", "G", "Dm", "F"])
+    );
+}
+
+#[test]
+fn a_clipped_chord_keeps_its_right_edge_until_a_gap_opens() {
+    let mut band = Band::new(2);
+    let c = crate::Chord::parse("C").unwrap();
+    let g = crate::Chord::parse("G").unwrap();
+    let id = band.editors[0].add_chord(0, Some(100), c).unwrap();
+    band.editors[1].add_chord(50, Some(50), c).unwrap();
+    band.sync_all();
+    let e = &mut band.editors[0];
+    e.resize_chord(id, 10, 50).unwrap();
+    let ids = e.write_chords(0..100, &[(10, 40, c), (50, 50, g)]).unwrap();
+    assert_eq!(ids[0], id);
+    let right = |e: &Editor| {
+        e.document()
+            .record(id.0)
+            .unwrap()
+            .integer(crate::Field::RIGHT)
+    };
+    assert_eq!(right(e), None);
+    e.move_chords(&[ids[1]], 100).unwrap();
+    assert_eq!(right(e), Some(50));
+    assert!(e.project().chord_at(50).is_none());
+    band.sync_all();
 }

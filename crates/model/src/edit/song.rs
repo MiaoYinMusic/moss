@@ -1,13 +1,15 @@
 use crate::value::{Birth, VersionBirth};
 use crate::{
-    Bpm, ChangeKind, EditError, Editor, Field, FileHash, MAX_TIME, NewPrint, ObjectId, PrintId,
-    Recipe, SlotId, SourceId, Ticks, TimeSignature, Value, VersionId,
+    Bpm, ChangeKind, EditError, Editor, Field, FileHash, KeySignature, MAX_TIME, NewPrint,
+    ObjectId, PrintId, Recipe, SlotId, SourceId, Ticks, TimeSignature, Value, VersionId,
 };
 
 /// A finished render. [`RenderJob`](crate::RenderJob) has most of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewVersion {
     pub source: SourceId,
+    /// Only a part of it, see [`RenderJob::cut`](crate::RenderJob::cut).
+    pub is_cut: bool,
     /// The plug-ins that made it, in order.
     pub slots: Vec<SlotId>,
     /// Of the moment when the render began, not of when it ended.
@@ -93,6 +95,88 @@ impl Editor {
         Ok(())
     }
 
+    /// Change the key up to the next signature, optionally moving the chords with it.
+    pub fn set_key(
+        &mut self,
+        start: Ticks,
+        key: Option<KeySignature>,
+        transposes_chords: bool,
+    ) -> Result<(), EditError> {
+        let label = if key.is_some() {
+            "Change Key Signature"
+        } else {
+            "Delete Key Signature"
+        };
+        self.edit(ChangeKind::Edit, label, |e| {
+            e.put_key(start, key.map(Some))?;
+            let keys = e.project.keys();
+            let after = key.unwrap_or_else(|| keys.at(start - 1));
+            let distance = keys.at(start).distance_to(after);
+            if transposes_chords && distance != 0 {
+                let end = keys.next_after(start).unwrap_or(MAX_TIME);
+                let chords = e.project.chords();
+                let first = chords.partition_point(|c| c.start < start);
+                let last = chords.partition_point(|c| c.start < end);
+                for i in first..last {
+                    let c = e.project.chords()[i];
+                    e.change_chord(c, c.chord.transposed(distance, after));
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub fn move_key(&mut self, from: Ticks, to: Ticks) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Move Key Signature", |e| {
+            let key = e
+                .project
+                .keys()
+                .change_at(from)
+                .ok_or(EditError::Impossible(
+                    "This key signature is gone. Select another key signature.",
+                ))?;
+            if from == to && from != 0 {
+                return Ok(());
+            }
+            e.put_key(from, None)?;
+            e.put_key(to, Some(key))
+        })
+    }
+
+    /// From here on nobody has chosen a key, as in a new song.
+    pub fn open_key(&mut self, start: Ticks) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Change Key Signature", |e| {
+            e.put_key(start, Some(None))
+        })
+    }
+
+    /// `Some(None)` says that nobody has chosen a key for what starts there.
+    pub(super) fn put_key(
+        &mut self,
+        start: Ticks,
+        key: Option<Option<KeySignature>>,
+    ) -> Result<(), EditError> {
+        if start == 0 && key.is_none() {
+            return Err(EditError::Impossible(
+                "Change the first key signature instead of deleting it.",
+            ));
+        }
+        if !(0..=MAX_TIME).contains(&start) {
+            return Err(EditError::OutOfRange(
+                "Place the key signature inside the song.",
+            ));
+        }
+        if self.project.keys().change_at(start) != key {
+            let value = match key {
+                Some(Some(key)) => Value::Key(key),
+                Some(None) if start > 0 => Value::Flag(false),
+                _ => Value::Unset,
+            };
+            self.put(ObjectId::signature_at(start), Field::KEY_SIGNATURE, value);
+        }
+        Ok(())
+    }
+
     /// Tells everybody that this computer has rendered a source. Not an edit of
     /// a person, so undo leaves it alone.
     pub fn publish_version(&mut self, version: NewVersion) -> Result<VersionId, EditError> {
@@ -119,8 +203,14 @@ impl Editor {
         self.edit(ChangeKind::Automatic, &label, |editor| {
             editor.find_source(version.source)?;
             let id = VersionId(editor.new_id());
+            // A part is no version that somebody could choose, or that could stand in
+            // for the whole source, so it is found by its recipe only.
+            let source = match version.is_cut {
+                true => SourceId(id.0),
+                false => version.source,
+            };
             let birth = Birth::Version(Box::new(VersionBirth {
-                source: version.source,
+                source,
                 slots: version.slots,
                 recipe: version.recipe.full,
                 music: version.recipe.without_tempo,

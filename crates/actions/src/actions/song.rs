@@ -4,9 +4,9 @@ use crate::{
     Problem,
     names::Thing,
     stage::Stage,
-    words::{Length, Position, check},
+    words::{Length, Position, check, colour},
 };
-use moss_model::{Bpm, SongSectionId, TimeSignature};
+use moss_model::{Automated, Bpm, SongSectionId, TimeSignature};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,6 +19,11 @@ pub(super) const ACTIONS: &[Action] = &[
         "write_tempo",
         GROUP,
         r#"{"changes":[{"at":"1","bpm":100,"bend":0},{"at":"5","bpm":130}]}"#,
+    ),
+    action::<EditChange>(
+        "edit_change",
+        GROUP,
+        r#"{"kind":"tempo","at":"8","to":"9"}"#,
     ),
     action::<Signature>("set_signature", GROUP, r#"{"at":"3","signature":"6/8"}"#),
     action::<AddMarker>("add_marker", GROUP, r#"{"at":"3","name":"Solo"}"#),
@@ -62,28 +67,43 @@ impl Act for Rename {
     }
 }
 
-/// Set one tempo point at a song position. Omit the bend for a sudden change.
+/// Set one tempo point at a song position. Omitting bend keeps the ramp through this point.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Tempo {
     at: Position,
     /// Quarter notes per minute, 20 to 400.
+    #[schemars(range(min = 20, max = 400))]
     bpm: f64,
     /// Ramp towards the next point. Zero is linear. Range -1 to 1.
+    #[schemars(range(min = -1, max = 1))]
     bend: Option<f64>,
 }
 impl Act for Tempo {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        Map {
-            changes: vec![self],
+        let at = self.at.read(s.bars())?;
+        let bpm = Bpm::new(check(self.bpm, Bpm::MIN, Bpm::MAX, "bpm")?)
+            .ok_or_else(|| Problem::new("Give a finite tempo."))?;
+        let id = s.editor.add_tempo_point(at, Some(bpm))?;
+        if let Some(bend) = self.bend {
+            let bend = Some(check(bend, -1., 1., "bend")?);
+            if let Some(id) = id {
+                s.editor.bend_points(Automated::Tempo, &[id], bend)?;
+            } else {
+                s.editor.bend_tempo_start(bend)?;
+            }
         }
-        .act(s)
+        Ok(
+            json!({"tempos":1,"at":self.at.0,"bpm":self.bpm,"bend":s.project().tempo_point_at(at).bend}),
+        )
     }
 }
 /// Write a tempo map with ramps. Replace existing points between the first and last changes inclusive.
+/// Playback steps through a ramp every sixteenth note from its start. At a sixteenth or less it jumps at the end.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Map {
+    #[schemars(length(min = 1))]
     changes: Vec<Tempo>,
 }
 impl Act for Map {
@@ -130,8 +150,120 @@ impl Act for Signature {
                 Problem::new("use 1 to 99 beats over 1, 2, 4, 8, 16 or 32, such as 6/8")
             })?)
         };
+        if sig.is_none() && s.bars().signature_at(at).is_none() {
+            return Err(Problem::new(format!(
+                "No signature change at {}. Read signatures and choose an existing change.",
+                self.at.0
+            )));
+        }
+        let bar = s.bars().at(at);
+        let length = crate::words::length(at - bar.start, bar.start, s.bars());
         s.editor.set_signature(at, sig)?;
-        Ok(json!({"signature":s.bars().at(at).signature.to_string()}))
+        let mut answer = json!({"signature":s.bars().at(at).signature.to_string()});
+        if at > bar.start && s.bars().at(at).start == at {
+            answer["shortened_bar"] = json!({"bar":bar.index+1,"length":length});
+            answer["later_bars_renumbered"] = json!(true);
+        }
+        Ok(answer)
+    }
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Lane {
+    Tempo,
+    Signature,
+    Key,
+}
+
+/// Move or delete one tempo, time signature or key signature change. Give to or delete:true.
+/// For a signature, to is the bar number that it has after the move.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EditChange {
+    kind: Lane,
+    at: Position,
+    to: Option<Position>,
+    #[serde(default)]
+    delete: bool,
+}
+impl Act for EditChange {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let from = self.at.read(s.bars())?;
+        // As in the window, a signature moves over the bar lines that are there
+        // without it.
+        let mut bars = s.bars().clone();
+        if from > 0 && matches!(self.kind, Lane::Signature) {
+            bars.set(from, None);
+        }
+        let to = self.to.map(|p| p.read(&bars)).transpose()?;
+        let kind = match self.kind {
+            Lane::Tempo => "tempo",
+            Lane::Signature => "signature",
+            Lane::Key => "key",
+        };
+        let problem = |why: &str| Problem::new(format!("{kind} at {}: {why}", self.at.0));
+        if self.delete == to.is_some() {
+            return Err(problem("Give to or delete:true."));
+        }
+        if from == 0 || to == Some(0) {
+            return Err(problem(
+                "Change the starting value in place. Choose a later position to move or delete a change.",
+            ));
+        }
+        let exists = |at| match self.kind {
+            Lane::Signature => s.bars().signature_at(at).is_some(),
+            Lane::Key => s.project().keys().starting_at(at).is_some(),
+            Lane::Tempo => s.project().tempo_point_at(at).tick == at,
+        };
+        if !exists(from) {
+            return Err(problem(
+                "No change here. Read the lane and choose an existing change.",
+            ));
+        }
+        if to.is_some_and(|t| t != from && exists(t)) {
+            return Err(problem(
+                "The destination has a change. Choose a free position.",
+            ));
+        }
+        match self.kind {
+            Lane::Signature => {
+                if let Some(t) = to {
+                    s.editor.move_signature(from, t)?;
+                } else {
+                    s.editor.set_signature(from, None)?;
+                }
+            }
+            Lane::Key => match to {
+                Some(t) => s.editor.move_key(from, t)?,
+                None => s.editor.set_key(from, None, false)?,
+            },
+            Lane::Tempo => {
+                let tempo = s.project().tempo_point_at(from);
+                let id = tempo
+                    .id
+                    .ok_or_else(|| problem("Read tempo and choose a later change."))?;
+                if let Some(tick) = to {
+                    let lane = Automated::Tempo;
+                    let point = moss_model::Point {
+                        id,
+                        tick,
+                        value: tempo.bpm.get(),
+                    };
+                    if !s.editor.passed_points(lane, &[point]).is_empty() {
+                        return Err(problem(
+                            "Dragging this far would erase another tempo. Choose a nearer position.",
+                        ));
+                    }
+                    s.editor.move_points(lane, &[point])?;
+                } else {
+                    s.editor.delete_points(Automated::Tempo, &[id])?;
+                }
+            }
+        }
+        Ok(
+            json!({"kind":kind,"from":self.at.0,"to":to.map(|t|crate::words::position(t,s.bars())),"deleted":self.delete}),
+        )
     }
 }
 
@@ -151,20 +283,30 @@ impl Act for AddMarker {
     }
 }
 fn marker(s: &Stage, name: &str) -> Result<moss_model::Marker, Problem> {
-    if let Some(Thing::Marker(id)) = s.find(name)
-        && let Some(m) = s.project().markers().iter().find(|m| m.id == id)
+    let found = s.find(name)?;
+    let mut matches = s.project().markers().iter().filter(|m| match found {
+        Some(Thing::Marker(id)) => m.id == id,
+        Some(_) => false,
+        None => m.name.eq_ignore_ascii_case(name.trim()),
+    });
+    if let Some(m) = matches.next()
+        && matches.next().is_none()
     {
         return Ok(m.clone());
     }
-    Err(Problem::new("read markers and use a short name such as m1"))
+    Err(Problem::new(format!(
+        "Cannot identify one marker “{name}”. Read markers and choose an id such as m1."
+    )))
 }
-/// Move or rename a marker without moving the music.
+/// Move, rename or colour a marker without moving the music.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Marker {
     marker: String,
     at: Option<Position>,
     name: Option<String>,
+    /// #RRGGBB, red, orange, yellow, green, blue, purple, pink or default.
+    colour: Option<String>,
 }
 impl Act for Marker {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
@@ -175,6 +317,9 @@ impl Act for Marker {
         }
         if let Some(n) = self.name {
             s.editor.rename_marker(m.id, &n)?;
+        }
+        if let Some(c) = self.colour {
+            s.editor.colour_markers(&[m.id], colour(&c)?)?;
         }
         Ok(json!({"marker":s.name_of(Thing::Marker(m.id))}))
     }
@@ -194,14 +339,19 @@ impl Act for DeleteMarker {
 }
 
 fn section(s: &Stage, name: &str) -> Result<SongSectionId, Problem> {
-    if let Some(Thing::Section(id)) = s.find(name) {
-        return Ok(id);
+    if let Some(thing) = s.find(name)? {
+        return match thing {
+            Thing::Section(id) => Ok(id),
+            _ => Err(Problem::new(format!(
+                "{name} is not a section. Read sections and choose a section id."
+            ))),
+        };
     }
     let matches: Vec<_> = s
         .project()
         .song_sections()
         .iter()
-        .filter(|p| p.name.eq_ignore_ascii_case(name))
+        .filter(|p| p.name.eq_ignore_ascii_case(name.trim()))
         .collect();
     match matches.as_slice() {
         [one] => Ok(one.id),
@@ -231,18 +381,20 @@ impl Act for AddSection {
             .song_sections()
             .last()
             .map_or(0, |p| p.start + p.length);
-        let length = self.length.read(start, s.bars())?;
+        let length = self.length.read(start, s.project())?;
         let id = s.editor.add_song_section(&self.name, length)?;
         Ok(json!({"section":s.made(Thing::Section(id),self.r#as.as_deref())?}))
     }
 }
-/// Rename or resize a section. The shared border moves without moving the music.
+/// Rename, resize or colour a section. The shared border moves without moving the music.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Section {
     section: String,
     name: Option<String>,
     length: Option<Length>,
+    /// #RRGGBB, red, orange, yellow, green, blue, purple, pink or default.
+    colour: Option<String>,
 }
 impl Act for Section {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
@@ -257,8 +409,11 @@ impl Act for Section {
                 .iter()
                 .find(|p| p.id == id)
                 .map_or(0, |p| p.start);
-            let length = l.read(start, s.bars())?;
+            let length = l.read(start, s.project())?;
             s.editor.resize_song_section(id, length)?;
+        }
+        if let Some(c) = self.colour {
+            s.editor.colour_song_sections(&[id], colour(&c)?)?;
         }
         Ok(json!({"section":s.name_of(Thing::Section(id))}))
     }
@@ -283,6 +438,7 @@ impl Act for Split {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Move {
+    #[schemars(length(min = 1))]
     sections: Vec<String>,
     before: Option<String>,
 }
@@ -298,6 +454,7 @@ impl Act for Move {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Copy {
+    #[schemars(length(min = 1))]
     sections: Vec<String>,
     before: Option<String>,
 }
@@ -315,6 +472,7 @@ impl Act for Copy {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Clear {
+    #[schemars(length(min = 1))]
     sections: Vec<String>,
 }
 impl Act for Clear {
@@ -328,11 +486,14 @@ impl Act for Clear {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Remove {
+    #[schemars(length(min = 1))]
     sections: Vec<String>,
 }
 impl Act for Remove {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let ids = sections(s, &self.sections)?;
+        let mut ids = sections(s, &self.sections)?;
+        ids.sort_unstable();
+        ids.dedup();
         s.editor.remove_song_sections(&ids)?;
         Ok(json!({"removed":ids.len()}))
     }

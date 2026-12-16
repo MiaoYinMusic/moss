@@ -51,10 +51,10 @@ pub use sharing::{
 };
 pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, Destination, ExportOptions, FileImport,
-    FileState, FilesPerBounce, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId,
+    FileState, FilesPerBounce, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId, Late,
     LevelResult, LoadedPlugin, Meter as LevelMeter, Normalize, Pitches, PluginHost, RegionLevels,
     RenderOptions, Reply, SampleTarget, SliceAt, SlotState, SlotStatus, SourceAction,
-    SystemPlugins,
+    SystemPlugins, UnavailableAudio, has_regions,
 };
 pub use state::{Changed, InputMonitoring, Job, JobKind, Output, Preferences, Setup, TrackState};
 pub use transport::{Audition, Transport};

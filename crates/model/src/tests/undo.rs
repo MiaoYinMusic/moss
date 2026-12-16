@@ -1,5 +1,9 @@
 use super::*;
-use crate::{Agent, Bpm, ChangeKind, ClipTarget, EditError, MidiEffect, UndoScope, Zone};
+use crate::demo::SplitMix64;
+use crate::{
+    Agent, Automated, Bpm, ChangeKind, ClipTarget, EditError, MidiEffect, ObjectId, SlotId,
+    UndoScope, Zone,
+};
 
 fn to(clip: ClipId, track: TrackId, start: Ticks) -> ClipTarget {
     ClipTarget { clip, track, start }
@@ -428,6 +432,12 @@ fn the_history_marks_what_two_people_changed_at_once() {
     let expected = [verse, chorus, undone].into();
     assert_eq!(band.editors[0].conflicts(), expected);
     assert_eq!(band.editors[1].conflicts(), expected);
+    // Both got what they wanted.
+    for editor in &mut band.editors {
+        editor.rename_clips(&[clip], "Outro").unwrap();
+    }
+    band.sync_all();
+    assert_eq!(band.editors[0].conflicts(), expected);
     // Now Ben knows what Anna did.
     band.editors[1].rename_clips(&[clip], "Bridge").unwrap();
     band.sync_all();
@@ -589,4 +599,1253 @@ fn what_moss_writes_by_itself_does_not_stop_an_agent() {
     anna.set_output_names(slot, &names).unwrap();
     anna.undo_agent_changes(&ids, agent, 7).unwrap();
     assert!(anna.project().track(track).is_none());
+}
+
+/// Ben had deleted it as well. But he was the first, and Anna has brought it back since.
+#[test]
+fn undoing_a_deletion_never_deletes() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, 0, BAR);
+    band.sync_all();
+    let [anna, ben] = band.editors.as_mut_slice() else {
+        unreachable!()
+    };
+    let before = anna.history().last().unwrap().id;
+    ben.delete_clips(&[clip]).unwrap();
+    anna.set_clock_correction(60_000);
+    anna.delete_clips(&[clip]).unwrap();
+    anna.go_back_to(before).unwrap();
+    band.sync_all();
+    assert!(band.editors[0].project().clip(clip).is_some());
+
+    // Ben's work on it stands in the way of undoing Go Back, so Anna leaves that out.
+    band.editors[1].set_clip_gain(&[clip], -3.0).unwrap();
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    let undone = anna.undo(UndoScope::Edits);
+    assert!(matches!(undone, Err(EditError::UndoBlocked { .. })));
+    anna.skip_undo(UndoScope::Edits);
+    // There is nothing left to undo of the deletion, so this is what was before it.
+    assert_eq!(anna.undo(UndoScope::Edits).unwrap(), "Add 4 Notes");
+    band.sync_all();
+    assert!(band.editors[0].project().clip(clip).is_some());
+    assert_eq!(band.editors[0].project().clip(clip).unwrap().gain_db, -3.0);
+}
+
+/// Does something as the agent, and returns the changes and what it answers.
+fn as_agent<R>(
+    e: &mut Editor,
+    gesture: impl FnOnce(&mut Editor) -> R,
+) -> (Vec<crate::ChangeId>, R) {
+    let start = e.history_len();
+    e.set_agent(Some(agent(1)));
+    let result = gesture(e);
+    e.set_agent(None);
+    let ids = e.changes_since(start).map(|change| change.id).collect();
+    (ids, result)
+}
+
+fn agent(task: u64) -> Agent {
+    Agent {
+        task,
+        name: "Helper".to_owned(),
+    }
+}
+
+fn undo_partly(e: &mut Editor, ids: &[crate::ChangeId]) -> Result<crate::LeftOut, EditError> {
+    let result = e.undo_agent_partly(ids, agent(2), 1, |_| Ok(()));
+    check(e);
+    result
+}
+
+#[test]
+fn a_part_of_a_step_stays_where_somebody_goes_on() {
+    let mut anna = editor(0);
+    let track = anna.synth_track("Kontakt");
+    let clips: [_; 9] = std::array::from_fn(|i| anna.chords(track, i as Ticks * BAR, BAR));
+    let keys = |e: &Editor, clip| -> Vec<u8> {
+        let source = e.project().clip(clip).unwrap().source;
+        e.project().notes(source).iter().map(|n| n.key).collect()
+    };
+    let (ids, ()) = as_agent(&mut anna, |e| {
+        let up = |e: &mut Editor| {
+            clips.iter().try_for_each(|clip| {
+                let source = e.project().clip(*clip).unwrap().source;
+                let notes = e.project().notes(source);
+                let ids: Vec<_> = notes.iter().map(|note| note.id).collect();
+                e.move_notes(source, &ids, 0, 12)
+            })
+        };
+        e.group("Up", up).unwrap();
+    });
+    let source = anna.project().clip(clips[4]).unwrap().source;
+    let first = anna.project().notes(source)[0].id;
+    anna.move_notes(source, &[first], 0, 1).unwrap();
+
+    let before = anna.project().clone();
+    assert!(matches!(
+        anna.undo_agent_changes(&ids, agent(2), 1),
+        Err(EditError::UndoBlocked { .. })
+    ));
+    assert_eq!(*anna.project(), before);
+    let left = undo_partly(&mut anna, &ids).unwrap();
+    let [(things, why)] = &left[..] else {
+        panic!("{left:?}")
+    };
+    assert_eq!(*things, [crate::HistoryObject::Region(clips[4])].into());
+    assert!(why.starts_with("Anna has changed the notes"), "{why}");
+    for (i, clip) in clips.into_iter().enumerate() {
+        let expected: &[u8] = match i {
+            4 => &[73, 73, 74, 75],
+            _ => &[60, 61, 62, 63],
+        };
+        assert_eq!(keys(&anna, clip), expected, "region {i}");
+    }
+    assert_eq!(anna.history().last().unwrap().label, "Undo Part of Up");
+    // There is nothing more to take away.
+    let before = anna.project().clone();
+    assert!(undo_partly(&mut anna, &ids).is_err());
+    assert!(*anna.project() == before);
+}
+
+/// The agent has put it on another track before it deleted it.
+#[test]
+fn a_region_does_not_come_back_next_to_the_one_that_replaced_it() {
+    let mut anna = editor(0);
+    let [from, other] = ["Kontakt", "Serum"].map(|name| anna.synth_track(name));
+    let old = anna.chords(from, 0, BAR);
+    let (ids, new) = as_agent(&mut anna, |e| {
+        e.move_clips(&[to(old, other, 0)]).unwrap();
+        e.delete_clips(&[old]).unwrap();
+        e.chords(from, 0, BAR)
+    });
+    let source = anna.project().clip(new).unwrap().source;
+    anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+    let _ = undo_partly(&mut anna, &ids);
+    let clips: Vec<_> = anna.project().clips().map(|clip| clip.id).collect();
+    assert_eq!(clips, [new]);
+}
+
+/// The chord was moved twice before the agent has put another one where it was at first.
+#[test]
+fn a_chord_stays_if_the_one_before_it_cannot_come_back() {
+    let mut anna = editor(0);
+    let chord = |symbol| crate::Chord::parse(symbol).unwrap();
+    let old = anna.add_chord(0, Some(BAR), chord("C")).unwrap();
+    let mut ids = Vec::new();
+    for to in [3 * BAR, 2 * BAR] {
+        ids.extend(as_agent(&mut anna, |e| e.move_chords(&[old], to).unwrap()).0);
+    }
+    let put = |e: &mut Editor| e.add_chord(0, Some(BAR), chord("Am")).unwrap();
+    let (step, new) = as_agent(&mut anna, put);
+    ids.extend(step);
+    anna.set_chord(old, chord("F")).unwrap();
+    let before = anna.project().clone();
+    let left = undo_partly(&mut anna, &ids);
+    assert!(
+        matches!(left, Err(EditError::UndoBlocked { .. })),
+        "{left:?}"
+    );
+    assert_eq!(*anna.project(), before);
+    assert_eq!(anna.project().chord_at(0).unwrap().id, new);
+}
+
+/// The old region would play together with the one that has replaced it, also if the agent
+/// had put it somewhere else before deleting it.
+#[test]
+fn what_an_agent_has_replaced_does_not_come_back_under_what_stays() {
+    let mut anna = editor(0);
+    let (track, other) = (anna.synth_track("Kontakt"), anna.synth_track("Serum"));
+    let old = anna.chords(track, 0, BAR);
+    let (ids, (new, spare)) = as_agent(&mut anna, |e| {
+        let target = ClipTarget {
+            clip: old,
+            track: other,
+            start: 8 * BAR,
+        };
+        e.move_clips(&[target]).unwrap();
+        let new = e.chords(track, 0, BAR);
+        e.delete_clips(&[old]).unwrap();
+        (new, e.add_track(TrackKind::Audio, "Spare", None).unwrap())
+    });
+    anna.set_clip_gain(&[new], -3.0).unwrap();
+    let left = undo_partly(&mut anna, &ids).unwrap();
+    assert_eq!(left.len(), 1);
+    assert!(anna.project().track(spare).is_none());
+    assert!(anna.project().clip(new).is_some());
+    assert!(anna.project().clip(old).is_none());
+}
+
+#[test]
+fn an_undone_step_protects_nothing_that_it_made_and_deleted_itself() {
+    let mut anna = editor(0);
+    let pan = Automated::Pan(anna.synth_track("Kontakt"));
+    let (first, _) = as_agent(&mut anna, |e| {
+        e.add_points(pan, &[(0, 0.1), (BAR, 0.2)]).unwrap()
+    });
+    let (second, _) = as_agent(&mut anna, |e| {
+        e.group("Twice", |e| {
+            let points = e.add_points(pan, &[(BAR / 2, 0.9)])?;
+            e.delete_points(pan, &points)
+        })
+        .unwrap()
+    });
+    anna.undo_agent_changes(&second, agent(2), 1).unwrap();
+    anna.undo_agent_changes(&first, agent(2), 1).unwrap();
+    assert!(anna.project().points(pan).is_empty());
+}
+
+#[test]
+fn printed_notes_stay_with_the_effect_that_was_switched_off() {
+    let mut anna = editor(0);
+    let track = anna.synth_track("Kontakt");
+    let clip = anna.chords(track, 0, BAR);
+    let slot = anna
+        .insert_midi_effect(track, MidiEffect::Arpeggiator, None)
+        .unwrap();
+    let (ids, new) = as_agent(&mut anna, |e| {
+        e.group("Print", |e| {
+            e.apply_midi_effects(&[clip])?;
+            e.add_track(TrackKind::Audio, "Room", None)
+        })
+        .unwrap()
+    });
+    let project = anna.project();
+    let is_on = |e: &Editor| e.project().slot(slot).is_some_and(|slot| !slot.bypassed);
+    assert!(!is_on(&anna));
+    let source = project.clip(clip).unwrap().source;
+    let last = project.notes(source).last().unwrap().id;
+    anna.move_notes(source, &[last], 0, 1).unwrap();
+    let notes = anna.project().notes(source);
+
+    let left = undo_partly(&mut anna, &ids).unwrap();
+    assert!(anna.project().track(new).is_none());
+    assert_eq!(anna.project().notes(source), notes);
+    assert!(!is_on(&anna), "the arpeggio would be played again");
+    assert_eq!(left.len(), 1);
+}
+
+#[test]
+fn moved_sections_go_back_with_all_that_is_in_them_or_not_at_all() {
+    let mut anna = editor(0);
+    let track = anna.synth_track("Kontakt");
+    let [a, b] = ["Verse", "Chorus"].map(|name| anna.add_song_section(name, BAR).unwrap());
+    let clips = [0, BAR].map(|start| anna.chords(track, start, BAR));
+    let (ids, ()) = as_agent(&mut anna, |e| e.move_song_sections(&[b], Some(a)).unwrap());
+    assert_eq!(anna.span(clips[1]).0, 0);
+    anna.move_clips(&[to(clips[0], track, 3 * BAR)]).unwrap();
+    let before = anna.project().clone();
+    assert!(undo_partly(&mut anna, &ids).is_err());
+    assert_eq!(*anna.project(), before);
+}
+
+#[test]
+fn microphones_stay_in_phase_also_if_their_group_was_unlocked_since() {
+    let mut anna = editor(0);
+    let tracks = [0, 1].map(|_| anna.audio_track());
+    let clips = [0, 1].map(|i| {
+        let new = two_bars(i);
+        (anna.add_recording(tracks[usize::from(i)], new, 0, 0, "Kit")).unwrap()
+    });
+    let group = anna.add_group("Kit", 1, &tracks).unwrap();
+    let locked = crate::Field::GROUP_QUANTIZE_LOCKED;
+    anna.set_group_setting(group, locked, true).unwrap();
+    let pin = |heard_at| crate::FlexPoint {
+        frame: 24_000,
+        heard_at,
+    };
+    let (ids, new) = as_agent(&mut anna, |e| {
+        e.group("Pin", |e| {
+            e.flex(clips[0], &[pin(25_000)], "Move")?;
+            e.add_track(TrackKind::Audio, "Room", None)
+        })
+        .unwrap()
+    });
+    anna.set_group_setting(group, locked, false).unwrap();
+    anna.flex(clips[1], &[pin(26_000)], "Move").unwrap();
+    let before = anna.project().clone();
+    let left = undo_partly(&mut anna, &ids).unwrap();
+    assert!(anna.project().track(new).is_none());
+    for clip in clips {
+        let source = before.clip(clip).unwrap().source;
+        assert_eq!(anna.project().flex(source), before.flex(source));
+    }
+    let regions = clips.map(crate::HistoryObject::Region);
+    assert!(regions.iter().all(|region| left[0].0.contains(region)));
+}
+
+/// A recording that another region shows as well gets a new source with the markers that
+/// stay, while the other microphone loses one of its own.
+#[test]
+fn microphones_stay_in_phase_if_only_one_of_them_got_a_new_source() {
+    let mut anna = editor(0);
+    let tracks = [0, 1].map(|_| anna.audio_track());
+    let clips = [0, 1].map(|i| {
+        let new = two_bars(i);
+        (anna.add_recording(tracks[usize::from(i)], new, 0, 0, "Kit")).unwrap()
+    });
+    let group = anna.add_group("Kit", 1, &tracks).unwrap();
+    let locked = crate::Field::GROUP_QUANTIZE_LOCKED;
+    anna.set_group_setting(group, locked, true).unwrap();
+    let pins = [(24_000, 25_000), (72_000, 73_000)].map(|(a, b)| crate::FlexPoint::new(a, b));
+    anna.flex(clips[0], &pins, "Move").unwrap();
+    anna.copy_clips(&[to(clips[1], tracks[1], 4 * BAR)], true)
+        .unwrap();
+    let (ids, new) = as_agent(&mut anna, |e| {
+        e.group("Unpin", |e| {
+            e.delete_flex_markers(clips[0], &[72_000])?;
+            e.add_track(TrackKind::Audio, "Room", None)
+        })
+        .unwrap()
+    });
+    anna.set_group_setting(group, locked, false).unwrap();
+    let moved = crate::FlexPoint::new(24_000, 26_000);
+    anna.flex(clips[1], &[moved], "Move").unwrap();
+    let before = anna.project().clone();
+    let left = undo_partly(&mut anna, &ids).unwrap();
+    assert!(anna.project().track(new).is_none());
+    for clip in clips {
+        let source = before.clip(clip).unwrap().source;
+        assert_eq!(anna.project().flex(source), before.flex(source));
+    }
+    let regions = clips.map(crate::HistoryObject::Region);
+    assert!(regions.iter().all(|region| left[0].0.contains(region)));
+}
+
+#[test]
+fn the_move_onto_my_track_is_mine_even_if_the_region_is_bens() {
+    let mut band = Band::new(2);
+    let their_track = band.editors[1]
+        .add_track(TrackKind::Instrument, "Old", None)
+        .unwrap();
+    let clip = band.editors[1].chords(their_track, 0, BAR);
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    let (add, mine) = as_agent(anna, |e| {
+        e.add_track(TrackKind::Instrument, "New", None).unwrap()
+    });
+    anna.set_agent(Some(agent(2)));
+    anna.move_clips(&[to(clip, mine, 0)]).unwrap();
+    anna.set_agent(None);
+    let moved = anna.history().last().unwrap().id;
+    let why = anna.undo_agent_changes(&add, agent(3), 1).unwrap_err();
+    assert!(
+        matches!(why,EditError::UndoBlocked{blocking:Some(id),..} if id==moved),
+        "{why}"
+    );
+    anna.undo_agent_changes(&[moved], agent(4), 2).unwrap();
+    anna.undo_agent_changes(&add, agent(5), 1).unwrap();
+    assert_eq!(anna.project().clip(clip).unwrap().track, their_track);
+}
+
+#[test]
+fn another_persons_notes_keep_the_instrument() {
+    let (mut band, track, clip) = pair();
+    let (ids, _) = as_agent(&mut band.editors[0], |e| {
+        e.add_slot(
+            track,
+            crate::Device::Instrument {
+                number: 0,
+                name: "Synth".into(),
+            },
+            None,
+            None,
+        )
+        .unwrap()
+    });
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let source = ben.project().clip(clip).unwrap().source;
+    ben.add_notes(source, &[note(BEAT, BEAT, 70)]).unwrap();
+    band.sync_all();
+    let error = band.editors[0]
+        .undo_agent_changes(&ids, agent(2), 1)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Ben") && error.to_string().contains("instrument"),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_instrument_of_a_region_can_be_on_another_track() {
+    let (mut band, track, clip) = pair();
+    let organ = crate::Device::Vst3(crate::Plugin {
+        class_id: [5; 16],
+        name: "Organ".into(),
+        vendor: String::new(),
+        version: "1".into(),
+        is_instrument: true,
+    });
+    band.editors[0].add_slot(track, organ, None, None).unwrap();
+    band.sync_all();
+    // Anna's plug-in goes on playing it there.
+    let ben = &mut band.editors[1];
+    let other = ben.add_track(TrackKind::Instrument, "Ben", None).unwrap();
+    ben.move_clips(&[to(clip, other, 0)]).unwrap();
+    band.sync_all();
+    let (ids, _) = as_agent(&mut band.editors[0], |e| {
+        let synth = crate::Device::Instrument {
+            number: 0,
+            name: "Synth".into(),
+        };
+        e.add_slot(other, synth, None, None).unwrap()
+    });
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let region = ben.project().clip(clip).unwrap().clone();
+    assert_eq!((region.track, region.sound_from), (other, track));
+    let anna = &mut band.editors[0];
+    anna.add_notes(region.source, &[note(BEAT, BEAT, 70)])
+        .unwrap();
+    // They are not heard through the synth.
+    anna.undo_agent_changes(&ids, agent(2), 1).unwrap();
+}
+
+/// What others do between two changes of a step is no work of that step.
+#[test]
+fn a_step_is_compared_without_what_others_did_meanwhile() {
+    let (mut anna, mut ben) = (editor(0), editor(1));
+    let track = anna.add_track(TrackKind::Instrument, "", None).unwrap();
+    let clip = anna.add_midi_clip(track, 0, BAR, "").unwrap();
+    let source = anna.project().clip(clip).unwrap().source;
+    let mut number = 0;
+    let mut send = |from: &mut Editor, to: &mut Editor| {
+        let changes = from.take_outgoing();
+        to.receive(changes.into_iter().map(|change| {
+            number += 1;
+            (number, change)
+        }))
+        .unwrap();
+    };
+    send(&mut anna, &mut ben);
+    let mut ids = Vec::new();
+    for (key, theirs) in [(60, 72), (64, 76)] {
+        anna.add_notes(source, &[note(0, BEAT, key)]).unwrap();
+        ids.push(anna.history().last().unwrap().id);
+        send(&mut anna, &mut ben);
+        ben.add_notes(source, &[note(BEAT, BEAT, theirs)]).unwrap();
+        send(&mut ben, &mut anna);
+    }
+    let (before, after) = anna.projects_around(&ids).unwrap();
+    let keys = |p: &Project| p.notes(source).iter().map(|n| n.key).collect::<Vec<_>>();
+    assert_eq!(keys(&before), [72]);
+    assert_eq!(keys(&after), [60, 64, 72]);
+}
+
+#[test]
+fn remove_then_clear_cannot_hide_half_a_recording() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let [verse, chorus] = ["Verse", "Chorus"].map(|name| e.add_song_section(name, BAR).unwrap());
+    let clip = e.add_recording(track, two_bars(1), 0, 0, "Voice").unwrap();
+    let (ids, ()) = as_agent(&mut e, |e| e.remove_song_sections(&[verse]).unwrap());
+    e.set_agent(Some(agent(3205)));
+    e.clear_song_sections(&[chorus]).unwrap();
+    e.set_agent(None);
+    let clear = e.history().last().unwrap().id;
+    let error = e.undo_agent_changes(&ids, agent(2), 1).unwrap_err();
+    assert!(error.to_string().contains("3205"), "{error}");
+    e.undo_agent_changes(&[clear], agent(3), 3205).unwrap();
+    e.undo_agent_changes(&ids, agent(4), 1).unwrap();
+    assert_eq!(e.span(clip), (0, 2 * BAR));
+}
+
+#[test]
+fn undo_of_redo_after_the_other_person_took_their_edit_back() {
+    for first in [0, 1] {
+        let mut band = Band::new(2);
+        let e = &mut band.editors[0];
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let clip = e.chords(track, 0, BAR);
+        let source = e.project().clip(clip).unwrap().source;
+        let n = e.project().notes(source)[0].id;
+        let (ids, ()) = as_agent(e, |e| e.move_notes(source, &[n], 0, 2).unwrap());
+        e.undo_agent_changes(&ids, agent(2), 1).unwrap();
+        let undo = e.history().last().unwrap().id;
+        band.sync_all();
+        let before = band.editors[0].project().clone();
+        band.editors[first].set_clock_correction(1000);
+        let (ben, ()) = as_agent(&mut band.editors[1], |e| {
+            e.move_notes(source, &[n], 0, 12).unwrap()
+        });
+        band.editors[0]
+            .undo_agent_changes(&[undo], agent(3), 2)
+            .unwrap();
+        band.sync_all();
+        band.editors[1]
+            .undo_agent_changes(&ben, agent(2), 1)
+            .unwrap();
+        band.sync_all();
+        band.editors[0]
+            .undo_agent_changes(&ids, agent(4), 1)
+            .unwrap();
+        band.sync_all();
+        assert_eq!(band.editors[0].project(), &before);
+    }
+}
+
+#[test]
+fn a_region_hidden_by_undo_is_reported_once_and_comes_back() {
+    for first in [0, 1] {
+        let mut band = Band::new(2);
+        let (ids, track) = as_agent(&mut band.editors[0], |e| {
+            e.add_track(TrackKind::Instrument, "Keys", None).unwrap()
+        });
+        band.sync_all();
+        for e in &mut band.editors {
+            e.settle_crossings().unwrap();
+        }
+        band.editors[first].set_clock_correction(1000);
+        let anna = &mut band.editors[0];
+        anna.undo_agent_changes(&ids, agent(2), 1).unwrap();
+        let undo = anna.history().last().unwrap().id;
+        let (ben, clip) = as_agent(&mut band.editors[1], |e| {
+            e.add_midi_clip(track, BAR, BAR, "Solo").unwrap()
+        });
+        band.sync(first);
+        band.sync_all();
+        let e = &mut band.editors[1];
+        let news = e.settle_crossings().unwrap();
+        assert!(
+            news.iter()
+                .any(|c| c.outcome == crate::Outcome::Lost && c.changes == ben),
+            "{news:?}"
+        );
+        assert!(e.settle_crossings().unwrap().is_empty());
+        band.editors[0]
+            .undo_agent_changes(&[undo], agent(3), 2)
+            .unwrap();
+        band.sync_all();
+        assert!(band.editors[1].project().clip(clip).is_some());
+    }
+}
+
+#[test]
+fn a_deleted_marker_follows_its_section_or_reports_the_old_place() {
+    for remove in [false, true] {
+        let mut band = Band::new(2);
+        let e = &mut band.editors[0];
+        let [a, b] = ["A", "B"].map(|name| e.add_song_section(name, BAR).unwrap());
+        let marker = e.add_marker(BAR + BEAT, "Inside B").unwrap();
+        e.delete_markers(&[marker]).unwrap();
+        band.sync_all();
+        let other = &mut band.editors[1];
+        if remove {
+            other.remove_song_sections(&[b]).unwrap();
+        } else {
+            other.move_song_sections(&[b], Some(a)).unwrap();
+        }
+        band.sync_all();
+        let e = &mut band.editors[0];
+        let why = undo(e).unwrap();
+        let expected = if remove { BAR + BEAT } else { BEAT };
+        assert_eq!(e.project().markers()[0].tick, expected);
+        assert_eq!(why.contains("old position"), remove, "{why}");
+        redo(e).unwrap();
+        undo(e).unwrap();
+        assert_eq!(e.project().markers()[0].tick, expected);
+        band.sync_all();
+        let other = &mut band.editors[1];
+        undo(other).unwrap();
+        assert_eq!(other.project().markers()[0].tick, BAR + BEAT);
+        redo(other).unwrap();
+        assert_eq!(other.project().markers()[0].tick, expected);
+    }
+}
+
+/// Also while the server has not told yet what came before the other person's step.
+#[test]
+fn undo_after_a_redo_does_not_follow_the_section_twice() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let [a, b] = ["A", "B"].map(|name| e.add_song_section(name, BAR).unwrap());
+    let marker = e.add_marker(0, "Inside A").unwrap();
+    e.delete_markers(&[marker]).unwrap();
+    let deleted = e.history().last().unwrap().id;
+    undo(e).unwrap();
+    e.move_markers(&[marker], BEAT).unwrap();
+    e.go_back_to(deleted).unwrap();
+    assert!(e.project().markers().is_empty());
+    band.sync_all();
+    let [e, other] = &mut band.editors[..] else {
+        unreachable!()
+    };
+    other.move_song_sections(&[b], Some(a)).unwrap();
+    let seen = e.seen();
+    e.receive((seen + 2..).zip(other.take_outgoing())).unwrap();
+    assert_eq!(e.seen(), seen);
+    for _ in 0..3 {
+        undo(e).unwrap();
+        assert_eq!(e.project().markers()[0].tick, BAR + BEAT);
+        redo(e).unwrap();
+    }
+}
+
+/// It had been deleted once, and the sections have moved since.
+#[test]
+fn undo_of_a_copied_section_leaves_everything_where_it_was() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let a = e.add_song_section("A", 4 * BAR).unwrap();
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, BAR, 4 * BAR);
+    let marker = e.add_marker(5 * BAR, "After A").unwrap();
+    e.group("Delete", |e| {
+        e.delete_clips(&[clip])?;
+        e.delete_markers(&[marker])
+    })
+    .unwrap();
+    undo(e).unwrap();
+    band.sync_all();
+    let [e, other] = &mut band.editors[..] else {
+        unreachable!()
+    };
+    // The two new sections have the same place, so one pushes the other, but not the music.
+    e.add_song_section("B", BAR).unwrap();
+    other.add_song_section("C", BAR).unwrap();
+    band.sync_all();
+    for e in &mut band.editors {
+        let before = heard(e);
+        e.copy_song_sections(&[a], None).unwrap();
+        let copied = heard(e);
+        for _ in 0..2 {
+            undo(e).unwrap();
+            assert_eq!(heard(e), before);
+            redo(e).unwrap();
+            assert_eq!(heard(e), copied);
+        }
+        undo(e).unwrap();
+    }
+}
+
+/// It was moved out of the section first, and the section has gone elsewhere since.
+#[test]
+fn what_was_moved_and_then_deleted_comes_back_in_its_section() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let [a, b] = ["A", "B"].map(|name| e.add_song_section(name, BAR).unwrap());
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, BAR + BEAT, BEAT);
+    let marker = e.add_marker(BAR + BEAT, "Inside B").unwrap();
+    let (ids, ()) = as_agent(e, |e| {
+        e.move_clips(&[to(clip, track, 5 * BAR)]).unwrap();
+        e.move_markers(&[marker], 5 * BAR).unwrap();
+        e.delete_clips(&[clip]).unwrap();
+        e.delete_markers(&[marker]).unwrap();
+    });
+    band.sync_all();
+    band.editors[1].move_song_sections(&[b], Some(a)).unwrap();
+    band.sync_all();
+    let e = &mut band.editors[0];
+    undo_partly(e, &ids).unwrap();
+    assert_eq!(e.project().clip(clip).unwrap().start, BEAT);
+    assert_eq!(e.project().markers()[0].tick, BEAT);
+}
+
+#[test]
+fn a_pan_change_keeps_only_the_pan_on_a_strip() {
+    let mut e = editor(0);
+    let t = e.audio_track();
+    let old = e.project().track(t).unwrap().clone();
+    let (ids, ()) = as_agent(&mut e, |e| {
+        e.group("Mix", |e| {
+            e.rename_track(t, "New")?;
+            e.set_pan(t, 0.2)?;
+            e.set_volume(t, -5.0)
+        })
+        .unwrap()
+    });
+    e.set_pan(t, -0.1).unwrap();
+    let left = undo_partly(&mut e, &ids).unwrap();
+    assert_eq!(left.len(), 1);
+    let mut expected = old.clone();
+    expected.pan = -0.1;
+    assert_eq!(*e.project().track(t).unwrap(), expected);
+    e.undo(UndoScope::Everything).unwrap();
+    e.undo_agent_changes(&ids, agent(3), 1).unwrap();
+    assert_eq!(*e.project().track(t).unwrap(), old);
+}
+
+/// Compares with a song in which nothing was deleted.
+#[test]
+fn what_comes_back_stands_where_it_would_if_it_had_stayed() {
+    let mut compared = 0;
+    for seed in 0..400 {
+        let mut rng = SplitMix64(seed);
+        // Also behind the last section.
+        let at = rng.below(20) as Ticks * BEAT + BEAT / 4;
+        let song = |people| {
+            let mut band = Band::new(people);
+            let e = &mut band.editors[0];
+            for name in ["A", "B", "C", "D"] {
+                e.add_song_section(name, BAR).unwrap();
+            }
+            let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+            for bar in 0..6 {
+                e.add_midi_clip(track, bar * BAR, BEAT / 8, "").unwrap();
+            }
+            let clip = e.add_midi_clip(track, at, BEAT / 4, "Solo").unwrap();
+            let marker = e.add_marker(at, "Solo").unwrap();
+            (band, clip, marker)
+        };
+        let ((mut band, clip, marker), (mut stays, ..)) = (song(2), song(1));
+        band.editors[0]
+            .group("Delete", |e| {
+                e.delete_clips(&[clip])?;
+                e.delete_markers(&[marker])
+            })
+            .unwrap();
+        band.sync_all();
+        for _ in 0..1 + rng.below(4) {
+            let kind = rng.below(6);
+            let [a, b, length] = [8, 8, 5].map(|n| rng.below(n) as usize);
+            let length = (1 + length as Ticks) * BEAT;
+            for e in [&mut band.editors[1], &mut stays.editors[0]] {
+                let sections = e.project().song_sections().to_vec();
+                if sections.is_empty() {
+                    continue;
+                }
+                let of = &sections[a % sections.len()];
+                let before = sections.get(b % (sections.len() + 1)).map(|s| s.id);
+                // Not everything is possible.
+                let _ = match kind {
+                    0 => e.move_song_sections(&[of.id], before),
+                    1 => e.copy_song_sections(&[of.id], before).map(drop),
+                    2 => e.remove_song_sections(&[of.id]),
+                    3 => e.resize_song_section(of.id, length),
+                    4 => e.split_song_section(of.id, of.start + length).map(drop),
+                    _ => e.add_song_section("", length).map(drop),
+                };
+            }
+        }
+        band.sync_all();
+        undo(&mut band.editors[0]).unwrap();
+        band.sync_all();
+        let places = |e: &Editor| {
+            let markers = e.project().markers();
+            let marker = markers.iter().find(|m| m.id == marker)?;
+            Some((e.project().clip(clip)?.start, marker.tick))
+        };
+        // Its section can have been removed.
+        if let Some(expected) = places(&stays.editors[0]) {
+            assert_eq!(places(&band.editors[0]), Some(expected), "seed {seed}");
+            compared += 1;
+        }
+    }
+    assert!(compared > 300);
+}
+
+#[test]
+fn a_region_that_was_moved_while_somebody_deleted_it_moves_once() {
+    for [first, late] in [[0, 0], [0, 1], [1, 0], [1, 1]] {
+        let mut band = Band::new(2);
+        let e = &mut band.editors[0];
+        let [a, b] = ["A", "B"].map(|name| e.add_song_section(name, BAR).unwrap());
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let clip = e.add_midi_clip(track, BAR + BEAT, BEAT, "").unwrap();
+        band.sync_all();
+        band.editors[late].set_clock_correction(1000);
+        band.editors[0].delete_clips(&[clip]).unwrap();
+        band.editors[1].move_song_sections(&[b], Some(a)).unwrap();
+        band.sync(first);
+        band.sync_all();
+        undo(&mut band.editors[0]).unwrap();
+        band.sync_all();
+        let start = band.editors[1].project().clip(clip).unwrap().start;
+        assert_eq!(start, BEAT, "{first} {late}");
+    }
+}
+
+#[test]
+fn a_section_comes_back_with_its_music_where_it_is_now() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let a = e.add_song_section("A", BAR).unwrap();
+    let b = e.add_song_section("B", BAR).unwrap();
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let clip = e.add_midi_clip(track, BEAT, BEAT, "").unwrap();
+    e.remove_song_sections(&[a]).unwrap();
+    band.sync_all();
+    let other = &mut band.editors[1];
+    for _ in 0..3 {
+        let new = other.add_song_section("C", 2 * BAR).unwrap();
+        let first = other.project().song_sections()[0].id;
+        other.move_song_sections(&[new], Some(first)).unwrap();
+    }
+    assert_eq!(other.project().song_sections()[3].id, b);
+    band.sync_all();
+    let e = &mut band.editors[0];
+    undo(e).unwrap();
+    let of = e.project().song_sections().iter().find(|s| s.id == a);
+    let start = of.unwrap().start;
+    assert!(start > 0, "others are before it now");
+    assert_eq!(e.project().clip(clip).unwrap().start, start + BEAT);
+}
+
+#[test]
+fn a_signature_that_cannot_follow_its_section_says_so() {
+    for key in [false, true] {
+        let mut band = Band::new(2);
+        let e = &mut band.editors[0];
+        let [a, b] = ["A", "B"].map(|name| e.add_song_section(name, 2 * BAR).unwrap());
+        let set = |e: &mut Editor, is_there: bool| match key {
+            true => {
+                let flats = crate::KeySignature::parse("Eb").unwrap();
+                e.set_key(3 * BAR, is_there.then_some(flats), false)
+                    .unwrap();
+            }
+            false => {
+                let waltz = crate::TimeSignature::new(3, 4).unwrap();
+                let signature = is_there.then_some(waltz);
+                e.set_signature(3 * BAR, signature).unwrap();
+            }
+        };
+        set(e, true);
+        let before = e.project().clone();
+        set(e, false);
+        // Nothing has moved yet.
+        assert!(!undo(e).unwrap().contains("old position"));
+        assert_eq!(e.project(), &before);
+        redo(e).unwrap();
+        band.sync_all();
+        band.editors[1].move_song_sections(&[b], Some(a)).unwrap();
+        band.sync_all();
+        let why = undo(&mut band.editors[0]).unwrap();
+        assert!(why.contains("old position"), "{why}");
+    }
+}
+
+#[test]
+fn two_deletions_of_anything_need_two_undos() {
+    let gain = || {
+        crate::Device::BuiltIn(crate::BuiltIn {
+            effect: 2,
+            name: "Gain".to_owned(),
+        })
+    };
+    for [first, late, who] in (0..8).map(|n| [n & 1, n >> 1 & 1, n >> 2]) {
+        let mut band = Band::new(2);
+        let e = &mut band.editors[0];
+        let track = e.audio_track();
+        let slot = e.add_slot(track, gain(), None, None).unwrap();
+        band.sync_all();
+        band.editors[late].set_clock_correction(1000);
+        for e in &mut band.editors {
+            e.remove_slot(slot).unwrap();
+        }
+        band.sync(first);
+        band.sync_all();
+        for (who, is_there) in [(who, false), (1 - who, true)] {
+            let label = band.editors[who].undo(UndoScope::Everything).unwrap();
+            assert!(label.starts_with("Remove Gain"), "{label}");
+            band.sync_all();
+            let slot = band.editors[0].project().slot(slot);
+            assert_eq!(slot.is_some(), is_there, "{first} {late} {who}");
+        }
+    }
+}
+
+/// To bring a section back behind the others is no more than a new border, also with Go Back.
+#[test]
+fn go_back_to_another_end_of_the_song_moves_no_music() {
+    let mut e = editor(0);
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    e.add_song_section("Verse", 4 * BAR).unwrap();
+    let last = |e: &Editor| e.history().last().unwrap().id;
+    let start = last(&e);
+    let clip = e.add_midi_clip(track, 9 * BAR, BAR, "").unwrap();
+    let place = |e: &Editor| e.project().clip(clip).map(|clip| clip.start);
+    e.delete_clips(&[clip]).unwrap();
+    let delete = last(&e);
+    e.add_song_section("Outro", 2 * BAR).unwrap();
+    let outro = last(&e);
+    undo(&mut e).unwrap();
+    e.go_back_to(outro).unwrap();
+    e.undo_changes(&[delete]).unwrap();
+    assert_eq!(place(&e), Some(9 * BAR));
+
+    // As often as she likes.
+    e.go_back_to(start).unwrap();
+    for _ in 0..3 {
+        assert_eq!(place(&e), None);
+        undo(&mut e).unwrap();
+        assert_eq!(place(&e), Some(9 * BAR));
+        redo(&mut e).unwrap();
+    }
+}
+
+/// Each leaves the deletion of the other one in place. One computer puts that right, once.
+#[test]
+fn two_undos_of_the_same_deletion_do_not_correct_each_other() {
+    for [first, late] in [[0, 0], [0, 1], [1, 0], [1, 1]] {
+        let mut band = Band::new(2);
+        let e = &mut band.editors[0];
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let clip = e.add_midi_clip(track, 0, BAR, "").unwrap();
+        band.sync_all();
+        band.editors[late].set_clock_correction(1000);
+        for e in &mut band.editors {
+            e.delete_clips(&[clip]).unwrap();
+        }
+        band.sync_all();
+        for e in &mut band.editors {
+            undo(e).unwrap();
+        }
+        band.sync(first);
+        for _ in 0..5 {
+            band.sync_all();
+            for e in &mut band.editors {
+                e.settle_crossings().unwrap();
+            }
+        }
+        band.sync_all();
+        for e in &band.editors {
+            assert!(e.project().clip(clip).is_some(), "{first} {late}");
+            let steps = e.history.steps.iter().map(|step| &step.change);
+            let repairs = steps.filter(|change| change.label == "Restore Shared Deletions");
+            assert_eq!(repairs.count(), 1, "{first} {late}");
+        }
+    }
+}
+
+#[test]
+fn what_its_maker_took_back_does_not_return_with_the_undo_of_a_deletion() {
+    for [first, late] in [[0, 0], [0, 1], [1, 0], [1, 1]] {
+        let mut band = Band::new(2);
+        let e = &mut band.editors[0];
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let clip = e.add_midi_clip(track, 0, BAR, "").unwrap();
+        band.sync_all();
+        band.editors[late].set_clock_correction(1000);
+        undo(&mut band.editors[0]).unwrap();
+        band.editors[1].delete_clips(&[clip]).unwrap();
+        band.sync(first);
+        band.sync_all();
+        let why = undo(&mut band.editors[1]).unwrap();
+        assert!(why.contains("also deleted it"), "{why}");
+        band.sync_all();
+        for e in &mut band.editors {
+            e.settle_crossings().unwrap();
+        }
+        band.sync_all();
+        assert!(band.editors[0].project().clip(clip).is_none());
+        redo(&mut band.editors[0]).unwrap();
+        band.sync_all();
+        assert!(band.editors[1].project().clip(clip).is_some());
+    }
+}
+
+/// One takes back what they have made while the other one uses it. The other one is told, and
+/// a redo brings back all of both.
+#[test]
+fn redo_brings_back_what_somebody_used_meanwhile() {
+    type Use = fn(&mut Editor, TrackId, ObjectId) -> Result<(), EditError>;
+    let gain = || {
+        crate::Device::BuiltIn(crate::BuiltIn {
+            effect: 2,
+            name: "Gain".to_owned(),
+        })
+    };
+    let sampler = || Device::Instrument {
+        number: 2,
+        name: "Sampler".to_owned(),
+    };
+    let uses: [(usize, Use); 14] = [
+        (0, |e, track, bus| e.add_send(track, TrackId(bus)).map(drop)),
+        (0, |e, track, bus| e.set_output(&[track], TrackId(bus))),
+        (0, |e, _, bus| e.set_volume(TrackId(bus), -6.0)),
+        (0, |e, track, bus| {
+            let slot = e.project().strips[&track][0].id;
+            e.set_side_chain(&[slot], Some(TrackId(bus)))
+        }),
+        (0, |e, _, bus| {
+            let point = [(0, -3.0)];
+            let of = Automated::Volume(TrackId(bus));
+            e.add_points(of, &point).map(drop)
+        }),
+        (1, |e, _, slot| {
+            e.turn_knobs(SlotId(slot), &[(1, Some(0.5))])
+        }),
+        (1, |e, _, slot| e.bypass_slot(SlotId(slot), true)),
+        (1, |e, track, slot| e.move_slot(SlotId(slot), track, 0)),
+        (1, |e, _, slot| {
+            let of = Automated::Knob(SlotId(slot), 1);
+            e.add_points(of, &[(0, 0.5)]).map(drop)
+        }),
+        (2, |e, _, send| e.set_send_level(crate::SendId(send), -9.0)),
+        (2, |e, _, send| {
+            let of = Automated::Level(crate::SendId(send));
+            e.add_points(of, &[(0, -3.0)]).map(drop)
+        }),
+        (2, |e, _, send| e.bypass_send(crate::SendId(send), true)),
+        (3, |e, _, slot| {
+            let zone = Zone::new(hash(2), 48_000);
+            e.add_zone(SlotId(slot), zone).map(drop)
+        }),
+        (4, |e, _, zone| {
+            let id = crate::ZoneId(zone);
+            let zone = *e.project().zone(id).unwrap().1;
+            e.change_zone(id, Zone { pan: 0.4, ..zone })
+        }),
+    ];
+    for (i, (what, using)) in uses.into_iter().enumerate() {
+        for first in [0, 1] {
+            let mut band = Band::new(2);
+            let e = &mut band.editors[0];
+            let [a, b] = [(); 2].map(|()| e.audio_track());
+            e.add_slot(a, gain(), None, None).unwrap();
+            let keys = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+            let old = e.add_slot(keys, sampler(), None, None).unwrap();
+            let delay = e.add_track(TrackKind::Bus, "Delay", None).unwrap();
+            band.sync_all();
+            for e in &mut band.editors {
+                e.settle_crossings().unwrap();
+            }
+            let anna = &mut band.editors[0];
+            let made = match what {
+                0 => anna.add_track(TrackKind::Bus, "Reverb", None).unwrap().0,
+                1 => anna.add_slot(b, gain(), None, None).unwrap().0,
+                2 => anna.add_send(b, delay).unwrap().0,
+                3 => anna.add_slot(keys, sampler(), None, None).unwrap().0,
+                _ => anna.add_zone(old, Zone::new(hash(1), 48_000)).unwrap().0,
+            };
+            band.sync_all();
+            let [anna, ben] = &mut band.editors[..] else {
+                unreachable!()
+            };
+            using(ben, a, made).unwrap();
+            let both = ben.project().clone();
+            anna.undo(UndoScope::Everything).unwrap();
+            band.sync(first);
+            band.sync_all();
+            let told = band.editors[1].settle_crossings().unwrap();
+            let told: Vec<_> = told.iter().map(|c| c.outcome).collect();
+            assert_eq!(told, [crate::Outcome::Lost], "use {i}");
+            assert!(band.editors[0].settle_crossings().unwrap().is_empty());
+            band.editors[0].redo(UndoScope::Everything).unwrap();
+            band.sync_all();
+            assert_eq!(band.editors[1].project(), &both, "use {i}");
+        }
+    }
+}
+
+#[test]
+fn an_edit_of_notes_is_undone_where_they_are_still_played() {
+    for (how, by) in [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)] {
+        let mut band = Band::new(2);
+        let e = &mut band.editors[0];
+        let [a, b] = ["One", "Two"].map(|n| e.add_track(TrackKind::Instrument, n, None).unwrap());
+        let clip = e.chords(a, 0, BAR);
+        let copy = e.copy_clips(&[to(clip, b, BAR)], true).unwrap()[0];
+        let source = e.project().clip(clip).unwrap().source;
+        let before = e.project().notes(source);
+        let notes: Vec<_> = before.iter().map(|n| n.id).collect();
+        let (ids, ()) = as_agent(e, |e| e.move_notes(source, &notes, 0, 2).unwrap());
+        band.sync_all();
+        let other = &mut band.editors[by];
+        match how {
+            0 => other.delete_clips(&[copy]).unwrap(),
+            1 => other.delete_tracks(&[b]).unwrap(),
+            _ => other.make_independent(&[copy]).unwrap(),
+        }
+        band.sync_all();
+        let e = &mut band.editors[0];
+        let left = e
+            .undo_agent_changes_checked(&ids, agent(2), &[1], |_| Ok(()))
+            .unwrap();
+        check(e);
+        assert_eq!(e.project().notes(source), before);
+        // The independent region keeps the new notes, and the answer says so.
+        assert_eq!(left.len(), usize::from(how == 2), "{left:?}");
+        let things = left.iter().flat_map(|(things, _)| things);
+        assert!(things.eq((how == 2).then_some(&crate::HistoryObject::Region(copy))));
+    }
+}
+
+/// Only the edit itself, made again in the copy, can go with it.
+#[test]
+fn a_later_edit_of_a_copy_does_not_hide_that_undo_changes_nothing() {
+    let mut e = editor(0);
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let clip = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let source = e.project().clip(clip).unwrap().source;
+    let notes = [note(0, BEAT, 60), note(BEAT, BEAT, 62)];
+    let notes = e.add_notes(source, &notes).unwrap();
+    let mut ids = Vec::new();
+    for task in 1..=3 {
+        e.set_agent(Some(agent(task)));
+        match task {
+            1 => e.delete_notes(source, &notes[1..]).unwrap(),
+            2 => e.make_independent(&[clip]).unwrap(),
+            _ => {
+                let own = e.project().clip(clip).unwrap().source;
+                e.add_notes(own, &[note(2 * BEAT, BEAT, 67)]).unwrap();
+            }
+        }
+        ids.push(e.history().last().unwrap().id);
+    }
+    e.set_agent(None);
+    let error = e.undo_agent_changes_checked(&[ids[2], ids[0]], agent(4), &[3, 1], |_| Ok(()));
+    assert!(
+        matches!(error, Err(EditError::UndoBlocked { .. })),
+        "{error:?}"
+    );
+    e.undo_agent_changes_checked(&[ids[2], ids[1], ids[0]], agent(4), &[3, 2, 1], |_| Ok(()))
+        .unwrap();
+    assert_eq!(e.project().clip(clip).unwrap().source, source);
+    assert_eq!(e.project().notes(source).len(), 2);
+}
+
+#[test]
+#[ignore = "measures a long history on demand"]
+fn timings_in_a_long_history() {
+    use std::time::{Duration, Instant};
+    fn timed<R>(most: u64, what: &str, gesture: impl FnOnce() -> R) -> R {
+        let start = Instant::now();
+        let result = gesture();
+        let time = start.elapsed();
+        println!("{what:40} {time:>10.1?}");
+        assert!(time < Duration::from_millis(most), "{what}: {time:?}");
+        result
+    }
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let names = ["A", "B", "C", "D"];
+    let sections = names.map(|name| e.add_song_section(name, 32 * BAR).unwrap());
+    let mut clips = Vec::new();
+    for _ in 0..16 {
+        let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+        for i in 0..63 {
+            clips.push(e.chords(track, 4 * i * BAR, 4 * BAR));
+        }
+    }
+    let of = Automated::Volume(TrackId::OUTPUT);
+    let points: Vec<_> = (0..20_000).map(|i| (i * 300, -(i % 24) as f64)).collect();
+    let points = e.add_points(of, &points).unwrap();
+    // So that each of them has a place that was written later.
+    (e.move_song_sections(&[sections[3]], Some(sections[1]))).unwrap();
+    let mut rng = SplitMix64(5);
+    while e.history_len() < 50_000 {
+        let clip = clips[rng.below(clips.len() as u64) as usize];
+        e.rename_clips(&[clip], &e.history_len().to_string())
+            .unwrap();
+        if rng.below(4) == 0 {
+            e.undo(UndoScope::Edits).unwrap();
+        }
+    }
+    band.sync_all();
+    for e in &mut band.editors {
+        e.settle_crossings().unwrap();
+    }
+    let e = &mut band.editors[0];
+    timed(50, "rename a region", || {
+        e.rename_clips(&clips[..1], "X").unwrap()
+    });
+    timed(50, "Cmd-Z", || e.undo(UndoScope::Edits).unwrap());
+    timed(50, "redo", || e.redo(UndoScope::Edits).unwrap());
+    timed(50, "delete all regions", || e.delete_clips(&clips).unwrap());
+    timed(100, "Cmd-Z", || e.undo(UndoScope::Edits).unwrap());
+    timed(100, "redo", || e.redo(UndoScope::Edits).unwrap());
+    band.sync_all();
+    let section = [sections[2]];
+    (band.editors[1].move_song_sections(&section, Some(sections[0]))).unwrap();
+    band.sync_all();
+    let e = &mut band.editors[0];
+    timed(200, "Cmd-Z after a section was moved", || {
+        e.undo(UndoScope::Edits).unwrap()
+    });
+    e.delete_points(of, &points).unwrap();
+    band.sync_all();
+    (band.editors[1].move_song_sections(&section, None)).unwrap();
+    band.sync_all();
+    let e = &mut band.editors[0];
+    timed(500, "Cmd-Z of a deleted curve", || {
+        e.undo(UndoScope::Edits).unwrap()
+    });
+    band.sync_all();
+    let e = &mut band.editors[1];
+    timed(500, "Cmd-Z of the section", || {
+        e.undo(UndoScope::Edits).unwrap()
+    });
+    band.sync_all();
+    for e in &mut band.editors {
+        e.delete_clips(&clips).unwrap();
+    }
+    band.sync_all();
+    for e in &mut band.editors {
+        timed(100, "settle two deletions", || {
+            e.settle_crossings().unwrap()
+        });
+        timed(200, "Cmd-Z of one of them", || {
+            e.undo(UndoScope::Edits).unwrap()
+        });
+    }
+    band.sync_all();
+    for e in &mut band.editors {
+        timed(100, "settle two undos", || e.settle_crossings().unwrap());
+    }
+    band.sync_all();
+    assert_eq!(band.editors[0].project().clips().len(), clips.len());
+}
+
+#[test]
+#[ignore = "measures a long history on demand"]
+fn timings_of_tracks_that_come_back() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let names = ["A", "B", "C", "D"];
+    let sections = names.map(|name| e.add_song_section(name, 32 * BAR).unwrap());
+    let (mut tracks, mut clips) = (Vec::new(), Vec::new());
+    for _ in 0..32 {
+        let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+        tracks.push(track);
+        for i in 0..63 {
+            clips.push(e.chords(track, 4 * i * BAR, 4 * BAR));
+        }
+    }
+    let (send, _) = e.add_send_to_new_bus(tracks[0], "Room").unwrap();
+    let points: Vec<_> = (0..20_000).map(|i| (i * 300, -(i % 24) as f64)).collect();
+    e.add_points(Automated::Level(send), &points).unwrap();
+    let mut rng = SplitMix64(5);
+    while e.history_len() < 50_000 {
+        let clip = clips[rng.below(clips.len() as u64) as usize];
+        let name = e.history_len().to_string();
+        e.rename_clips(&[clip], &name).unwrap();
+    }
+    for is_agent in [false, true] {
+        let places = |e: &Editor| -> Vec<_> {
+            let clips = clips
+                .iter()
+                .map(|clip| e.project().clip(*clip).unwrap().start);
+            clips.collect()
+        };
+        let before = places(&band.editors[0]);
+        let anna = &mut band.editors[0];
+        let (deleted, ()) = as_agent(anna, |e| e.delete_tracks(&tracks).unwrap());
+        band.sync_all();
+        let ben = &mut band.editors[1];
+        ben.move_song_sections(&[sections[2]], Some(sections[0]))
+            .unwrap();
+        band.sync_all();
+        for who in [0, 1] {
+            let e = &mut band.editors[who];
+            let start = std::time::Instant::now();
+            match (who, is_agent) {
+                (0, false) => drop(e.undo_changes(&deleted).unwrap()),
+                (0, true) => e.undo_agent_changes(&deleted, agent(2), 1).unwrap(),
+                _ => drop(e.undo(UndoScope::Edits).unwrap()),
+            }
+            let time = start.elapsed();
+            println!(
+                "{} {is_agent} {time:.1?}",
+                ["the tracks", "the section"][who]
+            );
+            assert!(time < std::time::Duration::from_secs(1), "{time:?}");
+            band.sync_all();
+        }
+        assert_eq!(places(&band.editors[0]), before);
+    }
 }

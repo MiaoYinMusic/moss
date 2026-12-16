@@ -108,6 +108,9 @@ pub fn thinned(
         steps.dedup_by(|next, kept| next.1 == kept.1);
         return steps;
     }
+    // Converting to height and interpolating can round in opposite
+    // directions, even for a straight line (for example pan 0, 10, 20).
+    let tolerance = tolerance.max(2. * f64::EPSILON);
     let mut stays = vec![false; points.len()];
     // Between two points that stay, the one that is the furthest from a straight
     // line has to stay, too, and then each half is looked at.

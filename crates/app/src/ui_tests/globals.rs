@@ -1,9 +1,9 @@
-//! The tracks that belong to the whole song: its sections, markers and tempo.
+//! The tracks that belong to the whole song.
 
 use super::*;
-use crate::globals::GlobalTrack::{self, Arrangement, Marker, Tempo};
+use crate::globals::GlobalTrack::{self, Arrangement, Chord as Chords, Marker, Signature, Tempo};
 use crate::globals::Selected;
-use moss_model::{Automated, Bpm, TempoPoint};
+use moss_model::{Automated, Bpm, Chord, KeySignature, TempoPoint};
 
 const BEAT: Ticks = TICKS_PER_QUARTER;
 const ALT: Modifiers = Modifiers {
@@ -59,7 +59,7 @@ impl Rig<'_> {
         self.project(|p| p.tempo_points().map(shown).collect())
     }
 
-    fn on_tempo(&mut self, tick: Ticks, bpm: f64) -> Point<Pixels> {
+    pub(super) fn on_tempo(&mut self, tick: Ticks, bpm: f64) -> Point<Pixels> {
         let timeline = self.timeline.clone();
         self.cx.update(|_, cx| {
             timeline.update(cx, |t, cx| {
@@ -390,9 +390,15 @@ fn each_global_track_can_be_hidden(cx: &mut TestAppContext) {
     rig.press("g", false);
     assert_eq!(rows(&mut rig), GlobalTrack::ALL);
     rig.keys("shift-cmd-t shift-cmd-a");
-    assert_eq!(rows(&mut rig), [Marker, GlobalTrack::Signature]);
+    assert_eq!(
+        rows(&mut rig),
+        [Marker, GlobalTrack::Signature, GlobalTrack::Chord]
+    );
     rig.keys("shift-cmd-t");
-    assert_eq!(rows(&mut rig), [Marker, GlobalTrack::Signature, Tempo]);
+    assert_eq!(
+        rows(&mut rig),
+        [Marker, Tempo, GlobalTrack::Signature, GlobalTrack::Chord]
+    );
     rig.keys("alt-g");
     rig.frames();
     rig.click_widget("Arrangement");
@@ -408,7 +414,7 @@ const SHIFT: Modifiers = Modifiers {
 };
 
 impl Rig<'_> {
-    fn edit(&mut self, edit: impl FnOnce(&mut moss_model::Editor)) {
+    pub(super) fn edit(&mut self, edit: impl FnOnce(&mut moss_model::Editor)) {
         self.document.update(self.cx, |w, cx| {
             w.edit(cx, |e| {
                 edit(e);
@@ -651,4 +657,890 @@ fn a_new_tempo_point_keeps_a_curved_ramp(cx: &mut TestAppContext) {
     for (old, new) in before.into_iter().zip(heard(&mut rig)) {
         assert!((old - new).abs() < 1e-9, "{old} {new}");
     }
+}
+
+impl Rig<'_> {
+    fn chords(&mut self) -> Vec<(Ticks, Ticks, String)> {
+        self.project(|p| {
+            p.chords()
+                .iter()
+                .map(|c| (c.start, c.length, c.chord.to_string()))
+                .collect()
+        })
+    }
+
+    fn key_at(&mut self, tick: Ticks) -> Point<Pixels> {
+        self.global(Signature, tick) + point(px(0.), px(10.))
+    }
+
+    fn receive_globals(&mut self) {
+        let mut remote = moss_model::Editor::in_memory(moss_model::Person {
+            id: moss_model::PersonId::generate(),
+            name: "Remote".into(),
+            colour: None,
+        });
+        remote
+            .add_chord(0, None, Chord::parse("D").unwrap())
+            .unwrap();
+        self.edit(|e| e.receive((1..).zip(remote.take_outgoing())).unwrap());
+    }
+}
+
+#[gpui::test]
+fn global_button_and_row_order(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let button = rig.timeline(|t| {
+        point(
+            t.areas.headers.right() - px(19.),
+            t.areas.cycle.top() + px(19.),
+        )
+    });
+    assert!(!rig.timeline(|t| t.globals.is_shown));
+    rig.click(button);
+    assert_eq!(
+        rig.timeline(|t| t.global_rows().map(|r| r.0).collect::<Vec<_>>()),
+        [Arrangement, Marker, Tempo, Signature, Chords]
+    );
+    for row in [Arrangement, Marker, Signature, Chords] {
+        assert_eq!(rig.plus(row).x, button.x);
+    }
+    rig.click(button);
+    rig.receive_globals();
+    assert!(!rig.timeline(|t| t.globals.is_shown));
+}
+
+#[gpui::test]
+fn first_shared_chord_reveals_the_rows(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.receive_globals();
+    assert!(rig.timeline(|t| t.globals.is_shown));
+}
+
+#[gpui::test]
+fn a_first_window_shows_existing_sections(cx: &mut TestAppContext) {
+    let parts = support::Rig::without_project("sections");
+    let mut editor = demo::editor(40, 7);
+    editor.add_song_section("Verse", BAR).unwrap();
+    let session = Session::with_editor(editor, parts.setup()).unwrap();
+    let mut rig = Rig::with(session, parts, cx);
+    assert!(rig.timeline(|t| t.globals.is_shown));
+}
+
+#[gpui::test]
+fn a_saved_window_keeps_its_hidden_rows_as_chords_arrive(cx: &mut TestAppContext) {
+    let parts = support::Rig::without_project("saved");
+    let session = Session::with_editor(demo::editor(40, 7), parts.setup()).unwrap();
+    let mut rig = Rig::with_window(
+        session,
+        parts,
+        Some(crate::layout::SavedWindow::default()),
+        cx,
+    );
+    rig.receive_globals();
+    assert_eq!(rig.chords().len(), 1);
+    assert!(!rig.timeline(|t| t.globals.is_shown));
+}
+
+#[gpui::test]
+fn only_the_visible_part_of_a_long_song_reaches_the_painter(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    rig.edit(|e| {
+        let chord = Chord::parse("Am7").unwrap();
+        let changes: Vec<_> = (0..2000).map(|i| (i * BEAT, BEAT, chord)).collect();
+        e.write_chords(0..2000 * BEAT, &changes).unwrap();
+    });
+    let mut shown = Vec::new();
+    rig.timeline.update(rig.cx, |t, cx| {
+        t.shown_chords(1900 * BEAT + 1, 1903 * BEAT, cx, |c, _| shown.push(c.start));
+    });
+    assert_eq!(shown, [1900 * BEAT, 1901 * BEAT, 1902 * BEAT]);
+}
+
+#[gpui::test]
+fn enter_chords_by_hand_and_with_the_buttons(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    rig.go_to(BEAT);
+    let add = rig.plus(Chords);
+    rig.click(add);
+    rig.frames();
+    assert_eq!(rig.typed(), "C");
+    assert_eq!(rig.chords(), [(BEAT, BAR, "C".into())]);
+    rig.cx.simulate_input("Am7");
+    rig.click_widget("Root-D");
+    assert_eq!(rig.typed(), "Dm7");
+    rig.click_widget("Type-maj");
+    rig.click_widget("Extensions-maj7");
+    rig.click_widget("Bass-A");
+    assert_eq!(rig.typed(), "Dmaj7/A");
+    rig.keys("cmd-a");
+    rig.cx.simulate_input("xyzg");
+    rig.keys("enter");
+    assert!(rig.cx.read(|cx| {
+        rig.shell
+            .read(cx)
+            .entry
+            .as_ref()
+            .unwrap()
+            .field
+            .read(cx)
+            .is_wrong
+    }));
+    assert!(rig.timeline(|t| t.globals.is_shown));
+    rig.click_widget("Bass-None");
+    assert_eq!(rig.typed(), "Dmaj7");
+    rig.keys("enter");
+    assert_eq!(rig.chords(), [(BEAT, BAR, "Dmaj7".into())]);
+    let next = rig.global(Chords, 3 * BAR);
+    rig.double_click(next);
+    rig.frames();
+    rig.keys("escape");
+    assert_eq!(rig.chords()[1], (3 * BAR, BAR, "C".into()));
+    rig.timeline
+        .update(rig.cx, |t, _| t.tool = crate::timeline::Tool::Pencil);
+    let gap = rig.global(Chords, 2 * BAR + BEAT);
+    rig.click(gap);
+    rig.frames();
+    rig.enter_text("F#m");
+    assert_eq!(rig.chords()[1], (2 * BAR + BEAT, 3 * BEAT, "F#m".into()));
+    let at = rig.global(Chords, 5 * BAR);
+    rig.right_click(at);
+    rig.click_widget("Create Chord");
+    rig.frames();
+    rig.keys("escape");
+    assert_eq!(rig.chords()[3], (5 * BAR, BAR, "C".into()));
+}
+
+#[gpui::test]
+fn tab_through_four_chords_and_undo_one_at_a_time(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    let add = rig.plus(Chords);
+    rig.click(add);
+    rig.frames();
+    for name in ["C", "Am7", "Dm", "G7"] {
+        rig.cx.simulate_input(name);
+        rig.keys(if name == "G7" { "enter" } else { "tab" });
+        rig.frames();
+    }
+    assert_eq!(
+        rig.chords(),
+        [
+            (0, BAR, "C".into()),
+            (BAR, BAR, "Am7".into()),
+            (2 * BAR, BAR, "Dm".into()),
+            (3 * BAR, BAR, "G7".into())
+        ]
+    );
+    for count in (0..4).rev() {
+        rig.keys("cmd-z");
+        assert_eq!(rig.chords().len(), count);
+    }
+}
+
+#[gpui::test]
+fn tab_can_extend_or_go_back_without_leaving_a_new_chord(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    rig.timeline.update(rig.cx, |t, _| t.grid.snap = Snap::Beat);
+    let add = rig.plus(Chords);
+    rig.click(add);
+    rig.frames();
+    rig.keys("tab");
+    rig.frames();
+    assert_eq!(rig.chords(), [(0, BAR, "C".into())]);
+    rig.keys("tab");
+    rig.frames();
+    assert_eq!(rig.chords(), [(0, BAR + BEAT, "C".into())]);
+    rig.keys("escape");
+    assert_eq!(rig.chords(), [(0, BAR + BEAT, "C".into())]);
+    rig.edit(|e| {
+        e.add_chord(2 * BAR, None, Chord::parse("Em").unwrap())
+            .unwrap();
+    });
+    let first = rig.global(Chords, BEAT);
+    rig.double_click(first);
+    rig.frames();
+    rig.keys("tab");
+    rig.frames();
+    assert_eq!(rig.typed(), "Em");
+    rig.keys("shift-tab");
+    rig.frames();
+    assert_eq!(rig.typed(), "C");
+    rig.keys("escape");
+    assert_eq!(rig.chords().len(), 2);
+}
+
+#[gpui::test]
+fn only_confirming_a_proposal_extends_the_last_chord(cx: &mut TestAppContext) {
+    for action in ["escape", "dialog-cancel", "outside", "enter", "dialog-ok"] {
+        let mut rig = Rig::new(cx);
+        rig.keys("g");
+        let add = rig.plus(Chords);
+        rig.click(add);
+        rig.frames();
+        rig.cx.simulate_input("Am");
+        rig.keys("tab");
+        rig.frames();
+        assert_eq!(rig.typed(), "Am");
+        match action {
+            "outside" => {
+                let dialog = rig.cx.debug_bounds("dialog").unwrap();
+                rig.click(dialog.origin - point(px(10.), px(10.)));
+            }
+            "dialog-cancel" | "dialog-ok" => rig.click_widget(action),
+            _ => rig.keys(action),
+        }
+        rig.frames();
+        assert!(rig.shell(|s| s.entry.is_none()), "{action}");
+        let confirmed = matches!(action, "enter" | "dialog-ok");
+        let length = if confirmed { 2 * BAR } else { BAR };
+        assert_eq!(rig.chords(), [(0, length, "Am".into())], "{action}");
+        rig.keys("cmd-z");
+        let previous = if confirmed { "Am" } else { "C" };
+        assert_eq!(rig.chords(), [(0, BAR, previous.into())]);
+    }
+}
+
+#[gpui::test]
+fn move_copy_and_resize_chords_only_on_release(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    rig.edit(|e| {
+        for (t, c) in [(0, "Am"), (BAR, "D")] {
+            e.add_chord(t, None, Chord::parse(c).unwrap()).unwrap();
+        }
+    });
+    let [a, b, c] = [0, 1, 3].map(|i| rig.global(Chords, i * BAR + BEAT));
+    rig.click(a);
+    rig.cx.simulate_click(b, SHIFT);
+    let before = rig.chords();
+    rig.drag_moves(b, c, Modifiers::default());
+    assert_eq!(rig.chords(), before);
+    rig.cx
+        .simulate_mouse_up(c, MouseButton::Left, Modifiers::default());
+    assert_eq!(
+        rig.chords(),
+        [(2 * BAR, BAR, "Am".into()), (3 * BAR, BAR, "D".into())]
+    );
+    rig.drag_with(c, b, ALT);
+    assert_eq!(rig.chords().len(), 4);
+    rig.cx.simulate_click(c, ALT);
+    rig.tick();
+    assert_eq!(rig.playhead(), (3 * BAR) as f64);
+    let edge = rig.global(Chords, BAR);
+    rig.drag(edge, b);
+    assert_eq!(
+        &rig.chords()[..2],
+        &[
+            (0, BAR + BEAT, "Am".into()),
+            (BAR + BEAT, 3 * BEAT, "D".into())
+        ]
+    );
+    rig.drag(b, edge);
+    assert_eq!(rig.chords()[..2], before);
+    let end = rig.global(Chords, 4 * BAR);
+    let to = rig.global(Chords, 5 * BAR);
+    rig.drag(end, to);
+    assert_eq!(rig.chords()[3], (3 * BAR, 2 * BAR, "D".into()));
+}
+
+#[gpui::test]
+fn dragging_chords_requires_every_span_to_stay_in_place(cx: &mut TestAppContext) {
+    for change in ["move", "resize", "delete", "symbol"] {
+        let mut rig = Rig::new(cx);
+        rig.keys("g");
+        rig.edit(|e| {
+            e.add_chord(0, None, Chord::parse("Am").unwrap()).unwrap();
+            e.add_chord(BAR, None, Chord::parse("D").unwrap()).unwrap();
+        });
+        let [a, b, to] = [0, 1, 3].map(|i| rig.global(Chords, i * BAR + BEAT));
+        rig.click(a);
+        rig.cx.simulate_click(b, SHIFT);
+        rig.drag_moves(b, to, Modifiers::default());
+        rig.edit(|e| {
+            let first = e.project().chords()[0].id;
+            let grabbed = e.project().chords()[1].id;
+            match change {
+                "move" => e.move_chords(&[first], 5 * BAR).unwrap(),
+                "resize" => e.resize_chord(first, 0, BEAT).unwrap(),
+                "delete" => e.delete_chords(&[first]).unwrap(),
+                _ => {
+                    e.set_chord(first, Chord::parse("G").unwrap()).unwrap();
+                    e.set_chord(grabbed, Chord::parse("C").unwrap()).unwrap();
+                    e.add_chord(5 * BAR, None, Chord::parse("F").unwrap())
+                        .unwrap();
+                }
+            }
+        });
+        let before = rig.chords();
+        assert_eq!(rig.timeline(|t| t.gesture.is_some()), change == "symbol");
+        if change == "symbol" {
+            rig.keys("cmd-a");
+            rig.timeline.update(rig.cx, |t, cx| {
+                assert!(t.chord_tag(cx).unwrap().1.starts_with("C "));
+                let mut shown = Vec::new();
+                t.shown_chords(0, 8 * BAR, cx, |c, moving| {
+                    if moving {
+                        shown.push(c.start);
+                    }
+                });
+                assert_eq!(shown, [2 * BAR, 3 * BAR]);
+            });
+        }
+        rig.cx
+            .simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        if change == "symbol" {
+            assert_eq!(
+                rig.chords(),
+                [
+                    (2 * BAR, BAR, "G".into()),
+                    (3 * BAR, BAR, "C".into()),
+                    (5 * BAR, BAR, "F".into())
+                ]
+            );
+        } else {
+            assert_eq!(rig.chords(), before, "{change}");
+        }
+    }
+}
+
+#[gpui::test]
+fn chord_clipboard_and_locators(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    rig.edit(|e| {
+        e.add_chord(0, None, Chord::parse("Bb7").unwrap()).unwrap();
+    });
+    let a = rig.global(Chords, BEAT);
+    rig.click(a);
+    rig.keys("cmd-c");
+    rig.go_to(2 * BAR);
+    rig.keys("cmd-v");
+    assert_eq!(rig.chords()[1], (2 * BAR, BAR, "Bb7".into()));
+    rig.keys("cmd-a u");
+    assert_eq!(rig.cycle(), (0, 3 * BAR, true));
+    rig.keys("cmd-x");
+    assert!(rig.chords().is_empty());
+    rig.go_to(BAR);
+    rig.keys("cmd-v");
+    assert_eq!(
+        rig.chords(),
+        [(BAR, BAR, "Bb7".into()), (3 * BAR, BAR, "Bb7".into())]
+    );
+    rig.keys("backspace");
+    assert!(rig.chords().is_empty());
+}
+
+#[gpui::test]
+fn pasting_chords_reveals_the_selection(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    rig.edit(|e| {
+        e.add_chord(0, None, Chord::parse("G").unwrap()).unwrap();
+    });
+    let at = rig.global(Chords, BEAT);
+    rig.click(at);
+    rig.keys("cmd-c");
+    rig.go_to(BAR);
+    for hide_all in [true, false] {
+        if hide_all {
+            rig.keys("g");
+        } else {
+            rig.timeline
+                .update(rig.cx, |t, cx| t.toggle_global_track(Chords, cx));
+        }
+        assert!(!rig.timeline(|t| t.globals.shows(Chords)));
+        rig.keys("cmd-v");
+        assert!(rig.timeline(|t| t.globals.shows(Chords)));
+        let id = rig.project(|p| p.chords()[1].id);
+        assert_eq!(rig.what_is_selected(), Selected::Chords([id].into()));
+        rig.keys("backspace");
+        assert_eq!(rig.chords(), [(0, BAR, "G".into())]);
+    }
+}
+
+#[gpui::test]
+fn zoom_and_play_follow_the_selected_global_range(cx: &mut TestAppContext) {
+    for row in [Chords, Arrangement, Marker] {
+        let mut rig = Rig::new(cx);
+        rig.keys("g");
+        rig.edit(|e| {
+            e.add_chord(BAR, None, Chord::parse("C").unwrap()).unwrap();
+            e.add_song_section("Intro", BAR).unwrap();
+            e.add_song_section("Verse", BAR).unwrap();
+            e.add_marker(BAR, "A").unwrap();
+            e.add_marker(2 * BAR, "B").unwrap();
+        });
+        let at = rig.global(row, BAR + BEAT);
+        rig.click(at);
+        let before = rig.timeline(|t| t.viewport);
+        rig.keys("z");
+        let (view, width) = rig.timeline(|t| (t.viewport, f32::from(t.areas.lanes.size.width)));
+        assert!((0.0..0.05 * width).contains(&view.x_of(BAR as f64)));
+        assert!((0.9 * width..=width).contains(&view.x_of((2 * BAR) as f64)));
+        rig.keys("z");
+        assert_eq!(rig.timeline(|t| t.viewport), before);
+        rig.keys("shift-space");
+        assert!(rig.is_playing());
+        assert_eq!(rig.playhead(), BAR as f64);
+    }
+}
+
+#[gpui::test]
+fn key_changes_use_the_lower_lane_and_the_lcd(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    rig.edit(|e| {
+        for at in [0, BAR, 2 * BAR] {
+            e.add_chord(at, None, Chord::parse("C").unwrap()).unwrap();
+        }
+        e.set_key(2 * BAR, KeySignature::parse("F"), false).unwrap();
+    });
+    let place = rig.key_at(BAR + BEAT * 2);
+    rig.double_click(place);
+    rig.frames();
+    rig.enter_text("D");
+    assert_eq!(
+        rig.chords(),
+        [
+            (0, BAR, "C".into()),
+            (BAR, BAR, "D".into()),
+            (2 * BAR, BAR, "C".into())
+        ]
+    );
+    rig.go_to(BAR + BEAT);
+    rig.click_widget("lcd-key");
+    rig.frames();
+    assert_eq!(rig.typed(), "D");
+    rig.click_widget("transpose-chords");
+    rig.click_widget("Mode-Minor");
+    assert_eq!(rig.typed(), "Dm");
+    rig.enter_text("Bbm");
+    assert_eq!(rig.project(|p| p.keys().at(BAR).to_string()), "Bbm");
+    assert_eq!(rig.chords()[1].2, "D");
+    let key = rig.key_at(BAR) + point(px(8.), px(0.));
+    let to = rig.key_at(3 * BAR) + point(px(8.), px(0.));
+    rig.drag(key, to);
+    assert_eq!(rig.project(|p| p.keys().at(3 * BAR).to_string()), "Bbm");
+    assert_eq!(rig.signatures().len(), 1);
+    rig.keys("backspace");
+    assert_eq!(rig.project(|p| p.keys().at(3 * BAR).to_string()), "F");
+    let add = rig.plus(Signature);
+    rig.click(add);
+    rig.frames();
+    rig.click_widget("Key Signature Change at Playhead…");
+    rig.frames();
+    rig.enter_text("Em");
+    assert_eq!(rig.project(|p| p.keys().at(BAR).to_string()), "Em");
+    let start = rig.key_at(0) + point(px(6.), px(0.));
+    rig.click(start);
+    rig.keys("backspace");
+    assert_eq!(rig.project(|p| p.keys().at(0)), KeySignature::default());
+}
+
+#[gpui::test]
+fn the_c_of_a_song_without_a_key_has_to_be_chosen(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let chosen = |rig: &mut Rig| rig.project(|p| p.keys().chosen_at(0));
+    rig.click_widget("lcd-key");
+    rig.frames();
+    assert_eq!(rig.typed(), "C");
+    rig.keys("escape");
+    assert_eq!(chosen(&mut rig), None);
+    rig.click_widget("lcd-key");
+    rig.frames();
+    rig.keys("enter");
+    assert_eq!(chosen(&mut rig), Some(KeySignature::default()));
+    // Now it is as any other one.
+    let steps = rig.project(|p| p.keys().clone());
+    rig.click_widget("lcd-key");
+    rig.frames();
+    rig.edit(|e| e.set_key(0, KeySignature::parse("F"), false).unwrap());
+    rig.keys("enter");
+    assert_eq!(chosen(&mut rig), KeySignature::parse("F"));
+    assert_ne!(rig.project(|p| p.keys().clone()), steps);
+    rig.keys("cmd-z cmd-z");
+    assert_eq!(chosen(&mut rig), None);
+}
+
+#[gpui::test]
+fn section_moves_its_chord_and_keeps_its_colour(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    rig.edit(|e| {
+        e.add_song_section("Intro", BAR).unwrap();
+        e.add_song_section("Verse", BAR).unwrap();
+        e.add_marker(0, "").unwrap();
+        e.add_chord(0, None, Chord::parse("C").unwrap()).unwrap();
+    });
+    for row in [Arrangement, Marker] {
+        let at = rig.global(row, BEAT);
+        rig.right_click(at);
+        rig.click_widget("Color");
+        rig.frames();
+        rig.click_widget("Blue");
+    }
+    let a = rig.global(Arrangement, BEAT);
+    let b = rig.global(Arrangement, 2 * BAR + BEAT);
+    rig.drag(a, b);
+    assert_eq!(rig.chords(), [(BAR, BAR, "C".into())]);
+    assert_eq!(
+        rig.project(|p| [p.song_sections()[1].colour, p.markers()[0].colour]),
+        [Some(0x5288d8); 2]
+    );
+}
+
+#[gpui::test]
+fn a_deleted_chord_cannot_come_back_on_release_or_confirmation(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    let at = rig.global(Chords, BEAT);
+    let to = rig.global(Chords, BAR + BEAT);
+    for dialog in [false, true] {
+        rig.edit(|e| {
+            e.add_chord(0, None, Chord::parse("Am").unwrap()).unwrap();
+        });
+        if dialog {
+            rig.double_click(at);
+            rig.frames();
+            rig.cx.simulate_input("C");
+        } else {
+            rig.drag_moves(at, to, ALT);
+        }
+        rig.edit(|e| {
+            e.delete_chords(&[e.project().chords()[0].id]).unwrap();
+        });
+        if dialog {
+            // No letter reaches the key commands. M would mute a track.
+            rig.frames();
+            let before = rig.project(|p| p.clone());
+            rig.keys("m 7 / a tab");
+            assert_eq!(rig.typed(), "Cm7/a");
+            rig.click_widget("dialog-ok");
+            assert_eq!(rig.project(|p| p.clone()), before);
+            let notice = rig.cx.read(|cx| {
+                let banner = rig.document.read(cx).notices.banner();
+                banner.unwrap().text.clone()
+            });
+            assert_eq!(notice, "This chord was deleted.");
+        }
+        assert!(rig.shell(|s| s.entry.is_none()));
+        assert!(rig.timeline(|t| t.gesture.is_none()));
+        rig.cx.simulate_mouse_up(to, MouseButton::Left, ALT);
+        assert!(rig.chords().is_empty());
+        assert_eq!(rig.what_is_selected(), Selected::Nothing);
+    }
+}
+
+#[gpui::test]
+fn a_chord_that_an_undo_brings_back_can_be_typed_again(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    rig.edit(|e| {
+        e.add_chord(0, None, Chord::parse("Am").unwrap()).unwrap();
+    });
+    let at = rig.global(Chords, BEAT);
+    rig.double_click(at);
+    rig.frames();
+    rig.cx.simulate_input("D");
+    rig.edit(|e| {
+        e.delete_chords(&[e.project().chords()[0].id]).unwrap();
+    });
+    rig.frames();
+    rig.keys("m");
+    rig.document.update(rig.cx, |w, cx| w.undo(cx));
+    rig.frames();
+    rig.keys("7 enter");
+    assert!(rig.shell(|s| s.entry.is_none()));
+    assert_eq!(rig.chords()[0].2, "Dm7");
+}
+
+#[gpui::test]
+fn the_signature_menu_and_pencil_use_the_bar_under_the_pointer(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    let place = rig.key_at(2 * BAR + BEAT);
+    rig.right_click(place);
+    rig.click_widget("Key Signature Change Here…");
+    rig.frames();
+    assert!(rig.cx.debug_bounds("transpose-chords").is_none());
+    rig.click_widget("Key-F♯");
+    rig.keys("enter");
+    let count = |rig: &mut Rig| rig.project(|p| p.keys().iter().len());
+    assert_eq!(count(&mut rig), 2);
+    rig.timeline
+        .update(rig.cx, |t, _| t.tool = crate::timeline::Tool::Pencil);
+    let at = rig.key_at(3 * BAR + BEAT);
+    rig.click(at);
+    rig.frames();
+    rig.enter_text("F#");
+    assert_eq!(count(&mut rig), 2);
+    let at = rig.key_at(2 * BAR) + point(px(7.), px(0.));
+    rig.right_click(at);
+    rig.click_widget("Delete");
+    assert_eq!(count(&mut rig), 1);
+    rig.keys("cmd-z");
+    assert_eq!(count(&mut rig), 2);
+    rig.keys("cmd-z");
+    assert_eq!(count(&mut rig), 1);
+}
+
+#[gpui::test]
+fn a_new_key_in_a_local_edit_does_not_rearrange_the_window(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.click_widget("lcd-key");
+    rig.frames();
+    rig.enter_text("F#m");
+    assert!(!rig.timeline(|t| t.globals.is_shown));
+    rig.keys("g");
+    let plus = rig.plus(Chords);
+    rig.click(plus);
+    rig.frames();
+    assert_eq!(rig.typed(), "F♯m");
+    rig.keys("escape");
+    rig.cx.simulate_resize(size(px(1120.), px(600.)));
+    rig.frames();
+    assert!(rig.cx.debug_bounds("lcd-signature").is_some());
+    assert!(rig.cx.debug_bounds("lcd-key").is_none());
+}
+
+#[gpui::test]
+fn a_copy_previews_both_sides_of_a_cut_before_release(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    rig.edit(|e| {
+        e.add_chord(0, Some(BAR), Chord::parse("D").unwrap())
+            .unwrap();
+        e.add_chord(2 * BAR, Some(3 * BAR), Chord::parse("G").unwrap())
+            .unwrap();
+    });
+    let a = rig.global(Chords, BEAT);
+    let b = rig.global(Chords, 3 * BAR + BEAT);
+    rig.drag_moves(a, b, ALT);
+    let mut shown = Vec::new();
+    rig.timeline.update(rig.cx, |t, cx| {
+        t.shown_chords(2 * BAR + BEAT, 5 * BAR, cx, |c, _| {
+            shown.push((c.start, c.length, c.chord.to_string()))
+        });
+    });
+    shown.sort();
+    assert_eq!(
+        shown,
+        [
+            (2 * BAR, BAR, "G".into()),
+            (3 * BAR, BAR, "D".into()),
+            (4 * BAR, BAR, "G".into())
+        ]
+    );
+    assert_eq!(rig.chords().len(), 2);
+    rig.cx.simulate_mouse_up(b, MouseButton::Left, ALT);
+    assert_eq!(rig.chords()[1..], shown);
+    rig.keys("cmd-z");
+    assert_eq!(rig.chords().len(), 2);
+}
+
+#[gpui::test]
+fn changing_a_chord_elsewhere_keeps_a_tab_proposal(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    let add = rig.plus(Chords);
+    rig.click(add);
+    rig.frames();
+    rig.keys("tab");
+    rig.frames();
+    let mut other = moss_model::Editor::in_memory(moss_model::Person {
+        id: moss_model::PersonId::generate(),
+        name: "Remote".into(),
+        colour: None,
+    });
+    rig.edit(|e| {
+        let base: Vec<_> = (1..).zip(e.unsent().cloned()).collect();
+        other.receive(base.clone()).unwrap();
+        e.receive(base).unwrap();
+        let id = e.project().chords()[0].id;
+        other.set_chord(id, Chord::parse("E7").unwrap()).unwrap();
+        e.receive((e.seen() + 1..).zip(other.take_outgoing()))
+            .unwrap();
+    });
+    assert_eq!(rig.typed(), "C");
+    rig.keys("enter");
+    assert_eq!(rig.chords(), [(0, BAR, "E7".into())]);
+}
+
+#[gpui::test]
+fn a_chord_edit_follows_a_move_and_resize(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    let add = rig.plus(Chords);
+    rig.click(add);
+    rig.frames();
+    rig.cx.simulate_input("Am7");
+    rig.edit(|e| {
+        let id = e.project().chords()[0].id;
+        e.resize_chord(id, 0, 2 * BAR).unwrap();
+    });
+    assert_eq!(rig.typed(), "Am7");
+    rig.edit(|e| {
+        let id = e.project().chords()[0].id;
+        e.move_chords(&[id], BAR).unwrap();
+    });
+    assert_eq!(rig.typed(), "Am7");
+    rig.keys("tab");
+    rig.frames();
+    rig.enter_text("D7");
+    assert_eq!(
+        rig.chords(),
+        [(BAR, 2 * BAR, "Am7".into()), (3 * BAR, BAR, "D7".into())]
+    );
+}
+
+#[gpui::test]
+fn a_tab_proposal_keeps_its_text_when_another_chord_arrives(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    let add = rig.plus(Chords);
+    rig.click(add);
+    rig.frames();
+    rig.keys("tab");
+    rig.frames();
+    rig.cx.simulate_input("F");
+    rig.edit(|e| {
+        e.add_chord(BAR + BEAT, None, Chord::parse("G").unwrap())
+            .unwrap();
+    });
+    assert_eq!(rig.typed(), "F");
+    rig.keys("enter");
+    assert_eq!(
+        rig.chords(),
+        [
+            (0, BAR, "C".into()),
+            (BAR, BEAT, "F".into()),
+            (BAR + BEAT, BAR, "G".into())
+        ]
+    );
+}
+
+#[gpui::test]
+fn a_chord_at_the_proposed_start_keeps_its_length_and_identity(cx: &mut TestAppContext) {
+    for change in [false, true] {
+        let mut rig = Rig::new(cx);
+        rig.keys("g");
+        let add = rig.plus(Chords);
+        rig.click(add);
+        rig.frames();
+        rig.keys("tab");
+        rig.frames();
+        if change {
+            rig.cx.simulate_input("Am");
+        }
+        rig.edit(|e| {
+            e.add_chord(BAR, Some(BEAT), Chord::parse("F").unwrap())
+                .unwrap();
+        });
+        let id = rig.project(|p| p.chords()[1].id);
+        assert_eq!(rig.typed(), if change { "Am" } else { "C" });
+        rig.keys("enter");
+        assert_eq!(rig.project(|p| p.chords()[1].id), id);
+        let name = if change { "Am" } else { "F" };
+        assert_eq!(
+            rig.chords(),
+            [(0, BAR, "C".into()), (BAR, BEAT, name.into())]
+        );
+    }
+}
+
+#[gpui::test]
+fn deleting_the_chord_before_a_proposal_discards_the_proposal(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    let add = rig.plus(Chords);
+    rig.click(add);
+    rig.frames();
+    rig.keys("tab");
+    rig.frames();
+    rig.cx.simulate_input("Am");
+    rig.edit(|e| e.delete_chords(&[e.project().chords()[0].id]).unwrap());
+    rig.keys("m");
+    assert_eq!(rig.typed(), "Amm");
+    rig.keys("enter");
+    assert!(rig.shell(|s| s.entry.is_none()));
+    assert!(rig.chords().is_empty());
+}
+
+#[gpui::test]
+fn only_new_text_replaces_a_changed_symbol(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    let add = rig.plus(Chords);
+    rig.click(add);
+    rig.frames();
+    let change = |rig: &mut Rig, symbol| {
+        rig.edit(|e| {
+            let id = e.project().chords()[0].id;
+            e.set_chord(id, Chord::parse(symbol).unwrap()).unwrap();
+        })
+    };
+    change(&mut rig, "D");
+    assert_eq!(rig.typed(), "C");
+    rig.keys("enter");
+    assert_eq!(rig.chords()[0].2, "D");
+    rig.click(add);
+    rig.frames();
+    rig.cx.simulate_input("G");
+    change(&mut rig, "F");
+    assert_eq!(rig.typed(), "G");
+    rig.keys("enter");
+    assert_eq!(rig.chords()[0].2, "G");
+}
+
+#[gpui::test]
+fn a_key_elsewhere_does_not_cancel_a_new_key(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    let at = rig.key_at(BAR + BEAT);
+    rig.double_click(at);
+    rig.frames();
+    rig.cx.simulate_input("Am");
+    rig.edit(|e| e.set_key(0, KeySignature::parse("F"), false).unwrap());
+    assert_eq!(rig.typed(), "Am");
+    rig.keys("enter");
+    assert_eq!(rig.project(|p| p.keys().at(BAR).to_string()), "Am");
+}
+
+#[gpui::test]
+fn a_signature_that_somebody_deletes_stays_deleted(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    rig.edit(|e| {
+        e.set_key(BAR, KeySignature::parse("D"), false).unwrap();
+        e.set_signature(BAR, TimeSignature::new(3, 4)).unwrap();
+    });
+    let key = rig.key_at(BAR) + point(px(6.), px(0.));
+    let time = rig.in_signature_track(BAR) + point(px(6.), px(0.));
+    rig.double_click(key);
+    rig.frames();
+    rig.edit(|e| e.set_key(BAR, KeySignature::parse("F"), false).unwrap());
+    assert_eq!(rig.typed(), "D");
+    rig.keys("enter");
+    assert_eq!(rig.project(|p| p.keys().at(BAR).to_string()), "F");
+    rig.double_click(time);
+    rig.frames();
+    rig.edit(|e| e.set_signature(BAR, TimeSignature::new(6, 8)).unwrap());
+    assert_eq!(rig.typed(), "3/4");
+    rig.keys("enter");
+    assert_eq!(rig.signatures()[1].1, TimeSignature::new(6, 8).unwrap());
+    rig.double_click(key);
+    rig.frames();
+    rig.edit(|e| e.set_key(BAR, None, false).unwrap());
+    rig.enter_text("Am");
+    assert!(rig.shell(|s| s.entry.is_none()));
+    assert!(rig.project(|p| p.keys().starting_at(BAR).is_none()));
+    rig.double_click(time);
+    rig.frames();
+    rig.edit(|e| e.set_signature(BAR, None).unwrap());
+    rig.enter_text("5/4");
+    assert!(rig.shell(|s| s.entry.is_none()));
+    assert!(rig.project(|p| p.bars().signature_at(BAR).is_none()));
 }

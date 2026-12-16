@@ -13,13 +13,13 @@ use crate::mixing::{Group, MainOutput, send};
 use crate::project::{Events, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB};
 use crate::table::Record;
 use crate::takes::folder_of;
-use crate::value::{Birth, VersionBirth};
+use crate::value::{Birth, Placement, VersionBirth};
 use crate::{
-    Automated, Bpm, Choice, Clip, ClipId, CompId, Control, ControlId, ControlKind, Device, Dirty,
-    Document, Field, FlexId, FlexMap, FlexMode, Loop, MAX_TIME, Note, NoteId, ObjectId, Person,
-    PersonId, PointId, PrintId, Project, Recipe, Recording, SAMPLE_RATE, SendId, Slot, SlotId,
-    Source, SourceId, SourceKind, TICKS_PER_QUARTER, TakeFolderId, TakeId, Ticks, TimeSignature,
-    Track, TrackId, TrackKind, Value, Version, VersionId,
+    Automated, Bpm, Choice, ChordId, ChordSpan, Clip, ClipId, CompId, Control, ControlId,
+    ControlKind, Device, Dirty, Document, Field, FlexId, FlexMap, FlexMode, Loop, MAX_TIME, Note,
+    NoteId, ObjectId, Person, PersonId, PointId, PrintId, Project, Recipe, Recording, SAMPLE_RATE,
+    SendId, Slot, SlotId, Source, SourceId, SourceKind, TICKS_PER_QUARTER, TakeFolderId, TakeId,
+    Ticks, TimeSignature, Track, TrackId, TrackKind, Value, Version, VersionId,
 };
 
 /// What a clip shows if two people have trimmed it to nothing.
@@ -58,6 +58,7 @@ impl Project {
         let mut arrived = false;
         let old_start = (self.bpm, self.start_bend);
         let mut arrangement = BTreeSet::new();
+        let mut chords = BTreeSet::new();
 
         for id in touched {
             let Some(record) = document.record(id) else {
@@ -78,8 +79,9 @@ impl Project {
                 continue;
             }
             if let Some(tick) = id.as_signature() {
-                self.refresh_signature(tick, record);
-                dirty.time = true;
+                if (0..=MAX_TIME).contains(&tick) {
+                    self.refresh_signatures(tick, record, &mut dirty);
+                }
                 continue;
             }
             match record.birth() {
@@ -233,6 +235,10 @@ impl Project {
                     );
                     dirty.other = true;
                 }
+                Some(Birth::Chord { .. }) => {
+                    chords.insert(id);
+                    dirty.other = true;
+                }
                 Some(Birth::Marker { .. } | Birth::SongSection { .. }) => {
                     arrangement.insert(id);
                     dirty.other = true;
@@ -269,11 +275,23 @@ impl Project {
             }
         }
 
+        if !chords.is_empty() {
+            self.refresh_chords(document, chords);
+        }
         if !arrangement.is_empty() {
             self.refresh_arrangement(document, arrangement);
         }
         for track in &strips {
+            let was_rendered = self.has_rendered_instrument(*track);
             self.refresh_strip(*track);
+            if self.has_rendered_instrument(*track) != was_rendered {
+                // See `sound_from`.
+                clips.extend(self.clips.keys().filter(|id| {
+                    let record = document.record(id.0);
+                    let placement = record.map(|record| record.raw(Field::PLACEMENT));
+                    matches!(placement, Some(Value::Placement(it)) if it.sound_from == *track)
+                }));
+            }
         }
         if rerouted || !strips.is_empty() {
             self.refresh_stacks(document, &mut dirty.tracks);
@@ -452,17 +470,24 @@ impl Project {
         dirty
     }
 
-    fn refresh_signature(&mut self, tick: Ticks, record: &Record) {
+    fn refresh_signatures(&mut self, tick: Ticks, record: &Record, dirty: &mut Dirty) {
         let signature = match record.raw(Field::SIGNATURE) {
             Value::Signature(beats, unit) => TimeSignature::new(*beats, *unit),
             _ => None,
         };
-        match tick {
-            // There is always one at the start.
-            0 => drop(self.bars.set(0, Some(signature.unwrap_or_default()))),
-            1..=MAX_TIME => drop(self.bars.set(tick, signature)),
-            _ => {}
+        let signature = signature.or_else(|| (tick == 0).then(TimeSignature::default));
+        if signature != self.bars.signature_at(tick) {
+            self.bars.set(tick, signature);
+            dirty.time = true;
         }
+        let key = match record.raw(Field::KEY_SIGNATURE) {
+            Value::Key(k) => crate::KeySignature::new(k.fifths(), k.is_minor()).map(Some),
+            Value::Flag(false) => Some(None),
+            _ => None,
+        };
+        let old = self.keys.change_at(tick);
+        self.keys.set(tick, key);
+        dirty.other |= self.keys.change_at(tick) != old;
     }
 
     fn refresh_strip(&mut self, track: TrackId) {
@@ -565,6 +590,17 @@ impl Project {
             dirty.tracks.extend(old.map(|clip| clip.track));
         }
         self.refresh_loops(dirty);
+    }
+
+    /// The track whose instrument plays a region. It can be another one than its own
+    /// where that plug-in has an owner, who makes files of the notes. Everybody has
+    /// Moss's own instruments, so nobody does that for them, and older versions could
+    /// leave such a region without any sound.
+    fn sound_from(&self, placement: &Placement) -> TrackId {
+        match self.has_rendered_instrument(placement.sound_from) {
+            true => placement.sound_from,
+            false => placement.track,
+        }
     }
 
     /// `None` if it is deleted or has nowhere to be.
@@ -709,6 +745,13 @@ impl Project {
             ms.clamp(0.0, MAX_FADE_MS)
         };
         let gain = record.number(Field::GAIN).unwrap_or(0.0);
+        let fade_out_ms = fade(Field::FADE_OUT);
+        let fade_type = match record.integer(Field::FADE_TYPE) {
+            Some(1) => crate::FadeType::X,
+            Some(2) => crate::FadeType::EqP,
+            Some(3) => crate::FadeType::XS,
+            _ => crate::FadeType::Out,
+        };
         Some(Clip {
             id,
             track: placement.track,
@@ -720,7 +763,7 @@ impl Project {
             source_start: from,
             source_end: to,
             is_open_ended: right.is_none(),
-            sound_from: placement.sound_from,
+            sound_from: self.sound_from(placement),
             looped: match record.raw(Field::LOOP) {
                 Value::Loop(looped) => *looped,
                 _ => Loop::Off,
@@ -746,14 +789,9 @@ impl Project {
                 .integer(Field::FADE_OUT_CURVE)
                 .unwrap_or(0)
                 .clamp(-99, 99) as i8,
-            fade_type: match record.integer(Field::FADE_TYPE) {
-                Some(1) => crate::FadeType::X,
-                Some(2) => crate::FadeType::EqP,
-                Some(3) => crate::FadeType::XS,
-                _ => crate::FadeType::Out,
-            },
+            fade_type,
             fade_in_ms: fade(Field::FADE_IN),
-            fade_out_ms: fade(Field::FADE_OUT),
+            fade_out_ms,
             follow_tempo,
             pinned,
             layer: placement.layer,
@@ -764,6 +802,10 @@ impl Project {
                 .clamp(0, MAX_TIME),
             fade_in_before_ms: fade(Field::FADE_IN_BEFORE),
             fade_out_after_ms: fade(Field::FADE_OUT_AFTER),
+            // An older Moss only knows the fade, and can have changed it since.
+            comp_seam: record.flag(Field::COMP_SEAM)
+                && (fade_type, fade_out_ms) == (crate::FadeType::X, crate::takes::SEAM_MS),
+            cross_length: fade(Field::CROSS_LENGTH).min(fade_out_ms),
             time,
         })
     }
@@ -777,7 +819,12 @@ impl Project {
         self.end = self.clips.values().map(own_end).max().unwrap_or(0);
 
         let mut starts: BTreeMap<TrackId, Vec<Ticks>> = BTreeMap::new();
+        self.open_loops.clear();
         for clip in self.clips.values() {
+            if clip.looped != Loop::Off && clip.kind == TrackKind::Instrument && clip.is_open_ended
+            {
+                self.open_loops.push((clip.id, clip.source_end));
+            }
             if clip.looped == Loop::UntilNext {
                 starts.entry(clip.track).or_default();
             }
@@ -969,6 +1016,7 @@ fn flex_marker(id: FlexId, document: &Document) -> Option<FlexMarker> {
         id,
         frame: *frame,
         heard_at: record.integer(Field::START).unwrap_or(*heard_at),
+        pitch_end: record.flag(Field::PITCH_END),
     })
 }
 
@@ -1007,5 +1055,68 @@ fn version(id: VersionId, birth: &VersionBirth, record: &Record) -> Version {
         frames: birth.frames,
         length: birth.length,
         name: record.text(Field::NAME).to_owned(),
+    }
+}
+
+impl Project {
+    fn refresh_chords(&mut self, doc: &Document, mut ids: BTreeSet<ObjectId>) {
+        // A neighbour may have moved away. Read the uncut lengths again.
+        ids.extend(self.chords.drain(..).map(|c| c.id.0));
+        ids.extend(self.hidden_chords.values().flatten().map(|id| id.0));
+        self.hidden_chords.clear();
+        let mut spans = Vec::new();
+        for id in ids {
+            let Some(r) = doc.record(id).filter(|r| !r.is_deleted()) else {
+                continue;
+            };
+            let Some(&Birth::Chord {
+                start,
+                length,
+                chord,
+                author,
+            }) = r.birth()
+            else {
+                continue;
+            };
+            let origin = r.integer(Field::START).unwrap_or(start);
+            let start = origin
+                .saturating_add(r.integer(Field::LEFT).unwrap_or(0))
+                .max(0);
+            let end = origin
+                .saturating_add(r.integer(Field::RIGHT).unwrap_or(length))
+                .min(MAX_TIME);
+            if end <= start {
+                continue;
+            }
+            let chord = match r.raw(Field::CHORD) {
+                Value::Chord(value) => *value,
+                _ => chord,
+            };
+            spans.push((
+                r.created(),
+                ChordSpan {
+                    id: ChordId(id),
+                    start,
+                    length: end - start,
+                    chord: chord.repaired(),
+                    author,
+                },
+            ));
+        }
+        spans.sort_unstable_by_key(|(created, c)| (c.start, *created, c.id));
+        for (_, span) in spans {
+            if let Some(last) = self.chords.last_mut() {
+                if last.start == span.start {
+                    self.hidden_chords
+                        .entry(span.start)
+                        .or_default()
+                        .push(last.id);
+                    *last = span;
+                    continue;
+                }
+                last.length = last.length.min(span.start - last.start);
+            }
+            self.chords.push(span);
+        }
     }
 }

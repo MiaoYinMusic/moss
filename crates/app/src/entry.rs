@@ -1,7 +1,10 @@
 //! Typing a position, a tempo or a time signature, in the LCD or in a dialog.
 
 use gpui::{Context, Entity, Focusable, MouseButton, Subscription, Window, div, prelude::*, px};
-use moss_model::{PointId, Ticks};
+use moss_model::{ChordId, PointId, Ticks};
+
+mod music;
+use music::Music;
 
 use crate::musical_time::{
     Position, bpm_text, parse_position, parse_signature, parse_tempo, time_text,
@@ -19,9 +22,23 @@ pub enum Subject {
     /// The playhead, in minutes and seconds.
     Time,
     /// This change of the tempo, or the tempo at the start of the song.
-    Tempo { point: Option<PointId> },
+    Tempo {
+        point: Option<PointId>,
+    },
     /// The time signature that starts here, or will.
-    Signature { start: Ticks },
+    Signature {
+        start: Ticks,
+    },
+    Key {
+        start: Ticks,
+    },
+    Chord {
+        id: ChordId,
+    },
+    /// A proposal after the last chord.
+    After {
+        id: ChordId,
+    },
 }
 
 pub struct Entry {
@@ -31,6 +48,10 @@ pub struct Entry {
     pub field: Entity<TextField>,
     /// The text that was in the field at first.
     proposed: String,
+    music: Music,
+    /// Says so while what this is about is no longer in the song. An undo may
+    /// bring it back.
+    gone: Option<&'static str>,
     previous: gpui::FocusHandle,
     _subscriptions: [Subscription; 2],
 }
@@ -45,6 +66,7 @@ impl Shell {
     ) {
         let playhead = self.document.read(cx).playhead();
         let project = self.document.read(cx).project();
+        let mut music = Music::None;
         let value = match subject {
             Subject::Position => {
                 let division = self.timeline.read(cx).grid.division_length();
@@ -55,14 +77,32 @@ impl Shell {
                 Some(point) => bpm_text(point.bpm),
                 None => return,
             },
-            Subject::Signature { start } => project.bars().at(start).signature.to_string(),
+            Subject::Signature { start } => {
+                music = Music::Time {
+                    start,
+                    existing: project.bars().signature_at(start).is_some(),
+                };
+                project.bars().at(start).signature.to_string()
+            }
+            Subject::Key { start } => {
+                music = Music::key(start, project);
+                project.keys().at(start).to_string()
+            }
+            Subject::Chord { id } | Subject::After { id } => {
+                let Some(span) = project.chords().iter().find(|c| c.id == id).copied() else {
+                    return;
+                };
+                let after = matches!(subject, Subject::After { .. });
+                music = Music::chord(span, after, self.timeline.read(cx), project);
+                span.chord.symbol()
+            }
         };
         let previous = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         let field = cx.new(|cx| TextField::with_value(value.clone(), cx));
         let focus = field.focus_handle(cx);
         focus.focus(window, cx);
         let events = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
-            TextFieldEvent::Changed => {}
+            TextFieldEvent::Changed => this.update_music(cx),
             TextFieldEvent::Confirmed => this.confirm_entry(window, cx),
             TextFieldEvent::Cancelled => this.close_entry(window, cx),
         });
@@ -76,6 +116,8 @@ impl Shell {
             in_dialog,
             field,
             proposed: value,
+            music,
+            gone: None,
             previous,
             _subscriptions: [events, blur],
         });
@@ -90,12 +132,26 @@ impl Shell {
     }
 
     fn confirm_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.check_entry(cx);
         let Some(entry) = &self.entry else { return };
+        if let Some(gone) = entry.gone {
+            self.document.update(cx, |w, cx| w.complain(gone, cx));
+            return self.close_entry(window, cx);
+        }
         let field = entry.field.clone();
         let (subject, text) = (entry.subject, field.read(cx).text().to_owned());
+        if matches!(subject, Subject::Chord { .. } | Subject::After { .. }) {
+            return self.confirm_chord(None, window, cx);
+        }
         // Return alone changes nothing, not even what somebody else has changed since.
+        // Only the C of a song without a key has to be chosen.
+        let keys = self.document.read(cx).project().keys();
         let is_same = text.trim() == entry.proposed
-            && matches!(subject, Subject::Tempo { .. } | Subject::Signature { .. });
+            && match subject {
+                Subject::Tempo { .. } | Subject::Signature { .. } => true,
+                Subject::Key { start } => keys.chosen_at(start).is_some(),
+                _ => false,
+            };
         if is_same || self.enter(subject, &text, cx) {
             self.close_entry(window, cx);
         } else {
@@ -119,6 +175,8 @@ impl Shell {
                 }
                 return to.is_some();
             }
+            Subject::Key { .. } => return self.confirm_key(text, cx),
+            Subject::Chord { .. } | Subject::After { .. } => return false,
             Subject::Tempo { point } => {
                 parse_tempo(text).map(|bpm| Command::SetTempo { point, bpm })
             }
@@ -143,6 +201,19 @@ impl Shell {
                     "Beats per bar, and the note value of a beat: 7/8",
                 )
             }
+            Subject::Key { start } => {
+                let bar = self.document.read(cx).project().bars().at(start).index + 1;
+                (format!("Key Signature at Bar {bar}"), "")
+            }
+            Subject::Chord { .. } | Subject::After { .. } => {
+                let start = entry.music.chord_start()?;
+                let bars = self.document.read(cx).project().bars();
+                let division = self.timeline.read(cx).grid.division_length();
+                (
+                    format!("Chord at {}", Position::of(start, bars, division)),
+                    "Tab for the next chord, Shift-Tab for the previous one.",
+                )
+            }
             Subject::Tempo { point } => {
                 let project = self.document.read(cx).project();
                 let division = self.timeline.read(cx).grid.division_length();
@@ -160,11 +231,15 @@ impl Shell {
                 "Bar, beat, division and tick, or minutes:seconds",
             ),
         };
+        let (title, hint) = match entry.gone {
+            Some(gone) => (gone.to_owned(), "OK closes this and changes nothing."),
+            None => (title, hint),
+        };
         let dialog =
             div()
                 .debug_selector(|| "dialog".to_owned())
                 .occlude()
-                .w(px(340.0))
+                .w(px(entry.music.width()))
                 .p_4()
                 .flex()
                 .flex_col()
@@ -175,12 +250,27 @@ impl Shell {
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .child(title)
                 .child(entry.field.clone())
-                .child(
+                .children(self.music_buttons(entry.music, cx))
+                .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "tab"
+                        && this
+                            .entry
+                            .as_ref()
+                            .is_some_and(|e| e.music.chord_start().is_some())
+                    {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        if !event.is_held {
+                            this.confirm_chord(Some(!event.keystroke.modifiers.shift), window, cx);
+                        }
+                    }
+                }))
+                .children((!hint.is_empty()).then(|| {
                     div()
                         .text_xs()
                         .text_color(theme::text_dim())
-                        .child(hint.to_owned()),
-                )
+                        .child(hint.to_owned())
+                }))
                 .child(
                     div()
                         .flex()
@@ -201,7 +291,11 @@ impl Shell {
                 .bg(theme::shade())
                 .flex()
                 .justify_center()
-                .pt(px(140.0))
+                .pt(px(if entry.music.width() > 340.0 {
+                    76.0
+                } else {
+                    140.0
+                }))
                 .items_start()
                 .on_mouse_down(
                     MouseButton::Left,

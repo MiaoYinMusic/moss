@@ -63,6 +63,8 @@ pub enum PassageSound {
         /// Where beat zero of its source lies.
         zero: Ticks,
         gain_db: f64,
+        /// Whether the sound goes on behind the passage. See [`Project::rings`].
+        rings: bool,
     },
 }
 
@@ -291,9 +293,12 @@ impl Project {
                     });
                     continue;
                 }
-                let at = (self.tempo.constant().is_none() || self.has_midi_fx(clip.sound_from))
-                    .then_some((start, clip.source_start));
-                let key = (clip.source, clip.sound_from, clip.pinned, at);
+                // Two placements of the same notes can inherit different controls.
+                let key = (
+                    clip.id,
+                    (!self.has_one_clock(clip)).then_some(start),
+                    self.cut(clip, start),
+                );
                 let found = versions
                     .entry(key)
                     .or_insert_with(|| self.version_at(clip, start).map(|(v, fit)| (v.id, fit)));
@@ -310,6 +315,9 @@ impl Project {
                         fit,
                         zero: start - clip.source_start,
                         gain_db: clip.gain_db,
+                        rings: self.version(version).is_some_and(|version| {
+                            end - (start - clip.source_start) >= version.length
+                        }) || self.rings(clip, start, fit),
                     },
                 });
             }
@@ -326,6 +334,11 @@ impl Project {
             if joins {
                 kept.end = kept.end.max(next.end);
                 kept.clips.append(&mut next.clips);
+                if let PassageSound::Notes { rings, .. } = &mut kept.sound
+                    && let PassageSound::Notes { rings: next, .. } = next.sound
+                {
+                    *rings |= next;
+                }
             }
             joins
         });
@@ -451,6 +464,7 @@ impl Project {
                 version,
                 zero,
                 gain_db,
+                rings,
                 ..
             } => {
                 let version = self.version(*version)?;
@@ -467,7 +481,7 @@ impl Project {
                     .to_bits(),
                     fades: [0; 4],
                     // Whether it rings on at its end.
-                    seams: [false, passage.end - zero < version.length],
+                    seams: [false, !rings],
                     flex: None,
                 }]
             }
@@ -563,7 +577,7 @@ impl Project {
                 continue;
             }
             for (a, _) in clip.passes().filter(|(a, b)| *a < end && *b > start) {
-                if !matches!(self.version_at(clip, a)?.1, Fit::Exact | Fit::Pinned) {
+                if !self.version_at(clip, a)?.1.is_right() {
                     return None;
                 }
             }
@@ -576,9 +590,15 @@ impl Project {
                 last = last.max(
                     p.start + self.tempo.after_frames(p.start, print.frames as f64).ceil() as Ticks,
                 );
-            } else if let PassageSound::Notes { version, zero, .. } = p.sound {
+            } else if let PassageSound::Notes {
+                version,
+                zero,
+                rings,
+                ..
+            } = p.sound
+            {
                 let v = self.version(version)?;
-                if p.end - zero >= v.length {
+                if rings {
                     last = last.max(
                         zero + self
                             .tempo
@@ -774,6 +794,38 @@ impl Project {
         must_fit: impl Fn(SlotId) -> bool,
         is_here: impl Fn(FileHash) -> bool,
     ) -> Option<Vec<Printed>> {
+        let found = self.older_print_of(passage, segment, &must_fit, &is_here);
+        found.or_else(|| {
+            // A part has just got a file of its own, and the effects have only heard
+            // the whole source yet.
+            let PassageSound::Notes { zero, gain_db, .. } = passage.sound else {
+                return None;
+            };
+            let clip = self.clip(*passage.clips.first()?)?;
+            let whole = self.whole_version(clip, passage.start);
+            let (whole, fit) = whole.filter(|(_, fit)| *fit == Fit::Exact)?;
+            let sound = PassageSound::Notes {
+                version: whole.id,
+                fit,
+                zero,
+                gain_db,
+                rings: false,
+            };
+            let passage = Passage {
+                sound,
+                ..passage.clone()
+            };
+            self.older_print_of(&passage, segment, &must_fit, &is_here)
+        })
+    }
+
+    fn older_print_of(
+        &self,
+        passage: &Passage,
+        segment: &Segment,
+        must_fit: impl Fn(SlotId) -> bool,
+        is_here: impl Fn(FileHash) -> bool,
+    ) -> Option<Vec<Printed>> {
         // A stale print would hide somebody's new notes. Play them live.
         if matches!(passage.sound, PassageSound::Live { .. }) {
             return None;
@@ -951,7 +1003,7 @@ impl Project {
             return true;
         };
         let mut clips = passage.clips.iter().filter_map(|clip| self.clip(*clip));
-        matches!(fit, Fit::Exact | Fit::Pinned)
+        fit.is_right()
             || clips.all(|clip| {
                 let instrument = self.first_segment(clip.sound_from);
                 let owner = instrument.first().and_then(|slot| slot.owner);
@@ -1106,6 +1158,11 @@ impl NewPrint {
 }
 
 impl Prints {
+    pub fn has_used(&self, slot: SlotId) -> bool {
+        let mut prints = self.all.values();
+        prints.any(|(_, print)| print.effects.iter().any(|(effect, _)| *effect == slot))
+    }
+
     #[cfg(test)]
     pub fn ids(&self) -> impl Iterator<Item = PrintId> + '_ {
         self.all.keys().copied()
@@ -1210,6 +1267,15 @@ fn hash_region(hash: &mut Sha256, span: &AudioSpan) -> bool {
         hash.update((cut.at - span.start).to_le_bytes());
         hash.update([cut.kind as u8, cut.curves[0] as u8, cut.curves[1] as u8]);
         hash.update(cut.ms.to_le_bytes());
+    }
+    for (ms, handle) in [span.fade_in_ms, span.fade_out_ms]
+        .iter()
+        .zip(span.handles_ms)
+    {
+        if handle < ms / 2. {
+            hash.update(b"handle");
+            hash.update(handle.to_le_bytes());
+        }
     }
     true
 }
@@ -1337,6 +1403,7 @@ mod tempo_tests {
         let clip = e.add_midi_clip(track, 0, 16 * Q, "").unwrap();
         let version = e
             .publish_version(NewVersion {
+                is_cut: false,
                 source: e.project().clip(clip).unwrap().source,
                 slots: vec![],
                 recipe: Recipe {

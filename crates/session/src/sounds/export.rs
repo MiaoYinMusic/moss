@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use moss_media::Format;
 use moss_model::{ClipId, FileHash, MAX_TIME, Project, Ticks, TrackId};
@@ -20,6 +21,9 @@ pub struct BounceResult {
     pub files: Vec<PathBuf>,
     pub recordings: Vec<FileHash>,
     pub remarks: Vec<String>,
+    /// Exported alone, with the strip that blocks the sound and why.
+    pub absent: Vec<(TrackId, TrackId, &'static str)>,
+    pub track_remarks: Vec<(TrackId, String)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +41,21 @@ pub struct RenderOptions {
     /// Perform the fader, pan and mute curves. Otherwise copy them for in-place audio.
     pub include_volume_pan: bool,
     pub normalize: Normalize,
+}
+
+/// What a render does where the sound of somebody else's plug-in is not here as it is
+/// now. Without it there is an older one, or none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Late {
+    /// Refuses once if it can arrive within seconds. The next bounce goes on with what
+    /// is heard, and so does this one while the owner is away. They say so and delete
+    /// nothing.
+    #[default]
+    Wait,
+    /// Refuses, and adds how to go on.
+    Refuse(&'static str),
+    /// Goes on in any case.
+    GoOn,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -115,12 +134,24 @@ pub enum BounceSource {
 pub(super) struct Piece {
     pub name: String,
     pub range: (Ticks, Ticks),
+    pub lead: super::bounce_plan::LeadIn,
     pub tracks: Vec<TrackId>,
     pub clips: BTreeSet<ClipId>,
     pub path: Option<PathBuf>,
 }
 
 impl Piece {
+    fn mix(range: (Ticks, Ticks)) -> Self {
+        Self {
+            lead: Default::default(),
+            name: String::new(),
+            path: None,
+            range,
+            tracks: Vec::new(),
+            clips: BTreeSet::new(),
+        }
+    }
+
     pub fn output_name(&self) -> &str {
         self.path
             .as_ref()
@@ -158,6 +189,69 @@ impl Piece {
         }
     }
 
+    pub fn outside_route<'a>(&self, p: &'a Project) -> Option<&'a str> {
+        for &bus in &self.tracks {
+            let outside = |to| to != bus && !p.ancestors(to).any(|a| a == bus);
+            for id in p.descendants(bus) {
+                // A send to the stack can coexist with a direct output elsewhere.
+                let output = p.track(id).and_then(|t| t.output);
+                let sends = p.sends(id).iter().filter(|s| {
+                    // Nobody has opened a new send yet.
+                    let level = moss_model::Automated::Level(s.id);
+                    !s.bypassed
+                        && (s.level_db > moss_model::MIN_VOLUME_DB
+                            || p.heard_curve(level).is_some())
+                });
+                let mut routes = output.into_iter().chain(sends.map(|s| s.to));
+                if let Some(to) = routes.find(|&to| outside(to)) {
+                    return p.track(to).map(|t| t.name.as_str());
+                }
+            }
+        }
+        None
+    }
+
+    fn check_replacement(&self, p: &Project, options: &InPlaceOptions) -> Result<(), SessionError> {
+        if options.source == SourceAction::Leave && options.destination != Destination::Replace {
+            return Ok(());
+        }
+        if let Some(name) = self.outside_route(p) {
+            return Err(SessionError::Say(format!(
+                "A subtrack feeds “{name}” outside the stack. Bounce the subtracks separately, export the stack, or leave the sources for a muted print."
+            )));
+        }
+        for &id in &self.tracks {
+            let Some(track) = p.track(id) else { continue };
+            if track.kind == moss_model::TrackKind::Bus {
+                let members = p.with_subtracks(&[id]);
+                // A track can steer a compressor in the stack while its own
+                // sound goes elsewhere. The print cannot replace that sound.
+                let inputs = p.audio_inputs([id]);
+                if inputs.iter().any(|t| !members.contains(t))
+                    || members
+                        .iter()
+                        .any(|&t| !inputs.contains(&t) && p.clips_on(t).next().is_some())
+                {
+                    return Err(SessionError::Say(format!(
+                        "“{}” does not play exactly the tracks in its stack. Keep the originals, export it, or bounce its source tracks.",
+                        track.name
+                    )));
+                }
+            }
+            if (options.render.include_volume_pan || self.combined())
+                && p.sends(id)
+                    .iter()
+                    .any(|s| !s.bypassed && s.tap == moss_model::Tap::PreFader)
+            {
+                return Err(SessionError::Say(format!(
+                    "“{}” has a pre-fader send. Bounce one file per track without volume and pan, or bypass the send.",
+                    track.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub fn all_muted(&self, project: &Project) -> bool {
         self.tracks.iter().all(|&id| {
             project.track(id).is_some_and(|t| t.muted)
@@ -168,9 +262,14 @@ impl Piece {
     }
 }
 
+type AnalysisFor<'a> = dyn Fn(FileHash) -> Result<Arc<super::Analysis>, super::FileState> + 'a;
+type Meter = Box<dyn FnOnce(&[f32], usize, &dyn Fn(f32) -> bool) -> Result<(), String> + Send>;
+type PrepareMeter =
+    dyn FnMut(&moss_model::Editor, &AnalysisFor<'_>) -> Result<Option<Meter>, String> + Send;
+
 pub(super) enum Purpose {
     Mix,
-    Measure,
+    Measure(Box<PrepareMeter>),
     Export,
     Place(Placement),
     Sample(
@@ -187,6 +286,12 @@ pub(super) struct Placement {
     pub by: Option<crate::AgentEdit>,
 }
 
+impl Placement {
+    pub fn replaces_tracks(&self) -> bool {
+        self.tracks && self.options.destination == Destination::Replace
+    }
+}
+
 pub(super) struct Request {
     pub pieces: Vec<Piece>,
     pub skipped_muted: bool,
@@ -195,7 +300,47 @@ pub(super) struct Request {
     pub purpose: Purpose,
 }
 
+impl Request {
+    /// Whether this is the mix in front of the stems, which only tells how long they are.
+    pub fn is_reference(&self, piece: &Piece) -> bool {
+        matches!(self.purpose, Purpose::Export) && piece.tracks.is_empty()
+    }
+}
+
 impl Session {
+    /// What all files of a render will lack, with the tracks that lack it: ask before
+    /// the first one is written. No source means the mix, and `place` a bounce in
+    /// place, which takes its range from the selection.
+    pub fn unavailable_for_render(
+        &self,
+        source: Option<&BounceSource>,
+        range: BounceRange,
+        place: Option<&InPlaceOptions>,
+    ) -> Result<Vec<(TrackId, super::UnavailableAudio)>, SessionError> {
+        let pieces = match (source, place) {
+            (None, _) => vec![Piece::mix(self.bounce_range(range)?)],
+            (Some(source), Some(place)) => source.pieces(self.project(), place.files, true)?.0,
+            (Some(source), None) => self.export_pieces(source, range)?.0,
+        };
+        let snapshot = super::bounce_plan::Snapshot::new(
+            &self.core,
+            &self.sounds,
+            source.is_none(),
+            place.is_some(),
+        );
+        let options = place.map(|o| o.render).unwrap_or_default();
+        let found = pieces.iter();
+        let found = found.flat_map(|piece| snapshot.unavailable_in(self, piece, options));
+        Ok(found.collect())
+    }
+
+    /// For a render that was just started. The others have the default.
+    pub fn set_late(&mut self, id: JobId, late: Late) {
+        if let Some(job) = self.sounds.bouncing.iter_mut().find(|job| job.id == id) {
+            *job.late() = late;
+        }
+    }
+
     /// The save panel has already asked before replacing a mix.
     pub fn bounce(
         &mut self,
@@ -206,33 +351,63 @@ impl Session {
         self.render_mix(path, range, format, Purpose::Mix)
     }
 
-    /// Render into a private folder for metering. The caller removes the file
-    /// after reading it. There is no exported file to announce to the user.
-    pub fn render_measurement(
+    /// One snapshot, one strip at a time in caller order. Stereo Out taps the mix.
+    /// Prepare each meter on the session thread. Return None to wait for hit analysis.
+    /// The worker receives interleaved stereo, lead-in frames and a progress callback
+    /// that returns false on cancellation. No measurement files are created.
+    pub fn render_measurements<F>(
         &mut self,
-        folder: &Path,
-        track: Option<TrackId>,
+        tracks: &[TrackId],
         range: BounceRange,
-    ) -> Result<JobId, SessionError> {
-        let format = Format::Float32;
-        if let Some(id) = track {
-            let options = ExportOptions {
-                format,
-                range,
-                render: RenderOptions {
-                    include_volume_pan: true,
-                    ..Default::default()
-                },
-            };
-            self.export(
-                BounceSource::Tracks(vec![id]),
-                folder,
-                options,
-                Purpose::Measure,
-            )
-        } else {
-            self.render_mix(&folder.join("Mix.wav"), range, format, Purpose::Measure)
+        mut prepare: impl FnMut(&moss_model::Editor, &AnalysisFor<'_>) -> Result<Option<F>, String>
+        + Send
+        + 'static,
+    ) -> Result<JobId, SessionError>
+    where
+        F: FnOnce(&[f32], usize, &dyn Fn(f32) -> bool) -> Result<(), String> + Send + 'static,
+    {
+        let range = self.bounce_range(range)?;
+        if tracks.is_empty() {
+            return Err(SessionError::say("Choose tracks for measurement."));
         }
+        let project = self.project();
+        let mut pieces = Vec::new();
+        for &id in tracks {
+            let strip = project
+                .track(id)
+                .ok_or_else(|| SessionError::say("Choose a track that is still in the song."))?;
+            let mix = id == TrackId::OUTPUT;
+            let clips = if strip.kind == moss_model::TrackKind::Bus {
+                let sources = project.upstream([id]);
+                project
+                    .clips()
+                    .filter(|c| sources.contains(&c.track))
+                    .map(|c| c.id)
+                    .collect()
+            } else {
+                project.clips_on(id).map(|c| c.id).collect()
+            };
+            pieces.push(Piece {
+                lead: Default::default(),
+                name: strip.name.clone(),
+                range,
+                clips,
+                tracks: if mix { vec![] } else { vec![id] },
+                path: None,
+            });
+        }
+        self.enqueue(Request {
+            pieces,
+            skipped_muted: false,
+            purpose: Purpose::Measure(Box::new(move |editor, analysis| {
+                Ok(prepare(editor, analysis)?.map(|meter| Box::new(meter) as Meter))
+            })),
+            format: Format::Float32,
+            render: RenderOptions {
+                include_volume_pan: true,
+                ..Default::default()
+            },
+        })
     }
 
     fn render_mix(
@@ -257,9 +432,7 @@ impl Session {
                 .to_string_lossy()
                 .into_owned(),
             path: Some(path.into()),
-            range,
-            tracks: Vec::new(),
-            clips: BTreeSet::new(),
+            ..Piece::mix(range)
         };
         self.enqueue(Request {
             pieces: vec![piece],
@@ -314,44 +487,9 @@ impl Session {
                 "Choose an existing folder for the audio files.",
             ));
         }
-        let regions = matches!(source, BounceSource::Regions(_));
-        let grouping = if regions {
-            FilesPerBounce::Region
-        } else {
-            FilesPerBounce::Track
-        };
-        let range = self.bounce_range(options.range)?;
-        // Keep a metered folder as one signal. Export still splits its strips.
-        let (mut pieces, skipped_muted) = if matches!(purpose, Purpose::Measure)
-            && let BounceSource::Tracks(selected) = &source
-            && let [id] = selected.as_slice()
-            && self.project().stack_kind(*id) == Some(moss_model::StackKind::Folder)
-        {
-            (
-                vec![Piece {
-                    name: "Folder".into(),
-                    tracks: vec![*id],
-                    clips: BTreeSet::new(),
-                    range,
-                    path: None,
-                }],
-                false,
-            )
-        } else {
-            source.pieces(self.project(), grouping, false)?
-        };
+        let (mut pieces, skipped_muted) = self.export_pieces(&source, options.range)?;
         let mut used = BTreeSet::new();
         for piece in &mut pieces {
-            if regions {
-                piece.range = (range.0.max(piece.range.0), range.1.min(piece.range.1));
-                if piece.range.0 >= piece.range.1 {
-                    return Err(SessionError::say(
-                        "A selected region lies outside the range. Choose Song or adjust the cycle.",
-                    ));
-                }
-            } else {
-                piece.range = range;
-            }
             let base = safe_name(&piece.name);
             for number in 1.. {
                 let name = if number == 1 {
@@ -369,6 +507,18 @@ impl Session {
                 }
             }
         }
+        if matches!(source, BounceSource::Tracks(_))
+            && pieces.len() > 1
+            && options.render.include_tail
+            && options.render.include_volume_pan
+            && !options.render.bypass_effects
+        {
+            // The decay threshold applies to the sum. Measure it once from the same
+            // snapshot, without publishing an extra file, see [`Request::is_reference`].
+            let mut reference = Piece::mix(pieces[0].range);
+            reference.name = "Mix".into();
+            pieces.insert(0, reference);
+        }
         self.enqueue(Request {
             pieces,
             skipped_muted,
@@ -376,6 +526,32 @@ impl Session {
             format: options.format,
             purpose,
         })
+    }
+
+    /// Each with its part of the range, before assigning file names.
+    fn export_pieces(
+        &self,
+        source: &BounceSource,
+        range: BounceRange,
+    ) -> Result<(Vec<Piece>, bool), SessionError> {
+        let range = self.bounce_range(range)?;
+        let (grouping, is_cut) = match source {
+            BounceSource::Regions(_) => (FilesPerBounce::Region, true),
+            BounceSource::Tracks(_) => (FilesPerBounce::Track, false),
+        };
+        let (mut pieces, skipped_muted) = source.pieces(self.project(), grouping, false)?;
+        for piece in &mut pieces {
+            piece.range = match is_cut {
+                true => (range.0.max(piece.range.0), range.1.min(piece.range.1)),
+                false => range,
+            };
+            if piece.range.0 >= piece.range.1 {
+                return Err(SessionError::say(
+                    "A selected region lies outside the range. Choose Song or adjust the cycle.",
+                ));
+            }
+        }
+        Ok((pieces, skipped_muted))
     }
 
     fn bounce_range(&self, range: BounceRange) -> Result<(Ticks, Ticks), SessionError> {
@@ -411,6 +587,7 @@ impl Session {
         let tracks = matches!(source, BounceSource::Tracks(_));
         let (mut pieces, skipped_muted) = source.pieces(self.project(), options.files, true)?;
         for (index, piece) in pieces.iter_mut().enumerate() {
+            piece.check_replacement(self.project(), &options)?;
             piece.name = match options.name.trim() {
                 "" => format!("{}_bip", piece.name),
                 name if index == 0 => name.to_owned(),
@@ -439,6 +616,14 @@ impl Session {
     }
 }
 
+/// Whether a track plays regions, its own or those of tracks that feed it.
+pub fn has_regions(project: &Project, id: TrackId) -> bool {
+    project
+        .audio_inputs(project.controlled_strips(id))
+        .into_iter()
+        .any(|source| project.clips_on(source).next().is_some())
+}
+
 impl BounceSource {
     fn pieces(
         &self,
@@ -453,6 +638,14 @@ impl BounceSource {
         let mut ids = BTreeSet::new();
         match self {
             Self::Tracks(selected) => {
+                for &id in selected {
+                    if id == TrackId::OUTPUT || !has_regions(project, id) {
+                        let name = project.track(id).map_or("Track", |t| t.name.as_str());
+                        return Err(SessionError::Say(format!(
+                            "“{name}” has no regions to render separately. Choose a track with regions or a bus with inputs."
+                        )));
+                    }
+                }
                 let stacks = selected.iter().any(|&id| project.stack_kind(id).is_some());
                 let selected = if stacks {
                     project
@@ -522,6 +715,7 @@ impl BounceSource {
                 };
                 let end = clips.iter().map(|c| c.repeats_until).max().unwrap_or(start);
                 pieces.push(Piece {
+                    lead: Default::default(),
                     name: strip.name.clone(),
                     tracks: vec![track],
                     clips: clips.iter().map(|c| c.id).collect(),
@@ -553,6 +747,7 @@ impl BounceSource {
                     }
                 } else {
                     pieces.push(Piece {
+                        lead: Default::default(),
                         name: name.clone(),
                         tracks: vec![track],
                         clips: [clip.id].into(),
@@ -674,14 +869,6 @@ impl Session {
     /// request, including errors and cancellations.
     pub fn take_finished(&mut self) -> Vec<(JobId, Result<BounceResult, String>)> {
         std::mem::take(&mut self.sounds.finished)
-    }
-
-    /// Read a rendered stereo file in chunks on a worker thread.
-    pub fn read_render(
-        path: &Path,
-        consume: impl FnMut(&[f32], f64) -> bool,
-    ) -> Result<(), String> {
-        moss_media::read_chunks(path, crate::SAMPLE_RATE, consume).map_err(|e| e.to_string())
     }
 
     /// Read just this answer, leaving other callers’ results in the queue.

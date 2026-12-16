@@ -4,6 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::table::Entry;
 use crate::{ChangeId, Field, ObjectId, PersonId, Value};
 
 /// A gesture: everything that it wrote, and who made it. It is the unit of undo,
@@ -21,8 +22,9 @@ pub struct Change {
     pub seen: u64,
     pub(crate) writes: Vec<Write>,
     format: u8,
-    /// What a newer version of Moss has appended.
-    rest: Box<[u8]>,
+    /// What was appended after 0.2.3, which keeps it and passes it on. The first byte is
+    /// [`LOOKED_AFTER`], see [`Change::is_looked_after`].
+    pub(crate) rest: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +59,9 @@ pub enum ChangeKind {
     Save,
     /// Written by the computer, not by a person: a finished render.
     Automatic,
+    /// Nothing changed. The first of these changes and the others were made at the same
+    /// time and do not fit together, but all of them stay.
+    Kept(Vec<ChangeId>),
     /// From a newer version.
     Other(u8, Vec<ChangeId>),
 }
@@ -92,10 +97,51 @@ impl fmt::Display for ChangeError {
 
 impl std::error::Error for ChangeError {}
 
+const LOOKED_AFTER: u8 = 1;
+
+// The guards of a ride lie outside what was written. A print can have any
+// name and looks just like a recording. Keep the intent after the wire
+// record, where 0.2.3 preserves it without having to interpret it.
+#[derive(Serialize, Deserialize)]
+pub(crate) enum MixEdit {
+    Ride(crate::Automated, std::ops::Range<crate::Ticks>),
+    Print(ObjectId),
+}
+
+impl Change {
+    pub(crate) fn note_mix(&mut self, edit: MixEdit) {
+        self.look_after();
+        self.rest = postcard::to_extend(&edit, std::mem::take(&mut self.rest))
+            .expect("MixEdit contains only numbers");
+    }
+
+    pub(crate) fn mix_edits(&self) -> impl Iterator<Item = MixEdit> + '_ {
+        let mut rest = self.rest.strip_prefix(&[LOOKED_AFTER]).unwrap_or_default();
+        std::iter::from_fn(move || {
+            let (edit, tail) = postcard::take_from_bytes(rest).ok()?;
+            rest = tail;
+            Some(edit)
+        })
+    }
+}
+
 const ORIGINAL: u8 = 1;
 const EXTENDED: u8 = 2;
 
 impl Write {
+    /// What the table has if this write of a change wins.
+    pub fn entry(&self, change: ChangeId) -> Entry {
+        Entry {
+            value: self.value.clone(),
+            stamp: change,
+            origin: self.origin.unwrap_or(change),
+        }
+    }
+
+    pub(crate) fn deletes(&self) -> bool {
+        self.field == Field::DELETED && self.value == Value::Flag(true)
+    }
+
     // 0.2.1 keeps unknown bytes but can edit a comp as one recording, or
     // replace an instrument it cannot see. Stop it at the first such gesture,
     // on disk and in a live session. Ordinary edits still travel both ways.
@@ -180,6 +226,7 @@ impl ChangeKind {
             Self::GoBack(change) => (5, vec![*change]),
             Self::Save => (6, Vec::new()),
             Self::Automatic => (7, Vec::new()),
+            Self::Kept(changes) => (8, changes.clone()),
             Self::Other(kind, about) => (*kind, about.clone()),
         }
     }
@@ -194,6 +241,7 @@ impl ChangeKind {
             (5, [change]) => Self::GoBack(*change),
             (6, []) => Self::Save,
             (7, []) => Self::Automatic,
+            (8, _) => Self::Kept(about),
             _ => Self::Other(kind, about),
         }
     }
@@ -209,7 +257,7 @@ impl Change {
             seen: 0,
             writes: Vec::new(),
             format: ORIGINAL,
-            rest: Box::default(),
+            rest: Vec::new(),
         }
     }
 
@@ -292,6 +340,24 @@ impl Change {
                 .collect(),
             rest: rest.into(),
         })
+    }
+
+    pub(crate) fn look_after(&mut self) {
+        if self.rest.is_empty() {
+            self.rest.push(LOOKED_AFTER);
+        }
+    }
+
+    /// As if an older Moss had made it.
+    #[cfg(test)]
+    pub(crate) fn forget_looking_after(&mut self) {
+        self.rest.clear();
+    }
+
+    /// Whether its author's Moss takes it back if it does not fit together with what
+    /// somebody else did at the same time. Versions up to 0.2.3 do not.
+    pub(crate) fn is_looked_after(&self) -> bool {
+        self.rest.first() == Some(&LOOKED_AFTER)
     }
 
     /// How many values it wrote.
@@ -380,6 +446,72 @@ mod tests {
             assert_eq!(read.writes, newer.writes);
             assert_eq!(read.to_bytes(), bytes);
         }
+    }
+
+    #[test]
+    fn a_reader_before_keys_and_chords_can_forward_them_unchanged() {
+        use crate::value::Birth;
+
+        let mut change = change();
+        change.writes.clear();
+        let chord = crate::Chord::parse("F#m7b5/C").unwrap();
+        let birth = Birth::Chord {
+            start: 0,
+            length: 100,
+            chord,
+            author: change.author.person,
+        };
+        let id = ObjectId::from_raw(9);
+        for (object, field, value, tag) in [
+            (
+                ObjectId::signature_at(0),
+                Field::KEY_SIGNATURE,
+                Value::Key(crate::KeySignature::default()),
+                16,
+            ),
+            (id, Field::BIRTH, Value::Birth(birth), 11),
+            (id, Field::CHORD, Value::Chord(chord), 17),
+        ] {
+            let bytes = value.to_bytes();
+            assert_eq!(bytes[0], tag);
+            if tag == 11 {
+                assert_eq!(bytes[1], 23);
+            }
+            change.writes.push(Write {
+                object,
+                field,
+                value,
+                origin: None,
+            });
+        }
+        change.finish(1);
+        let bytes = change.to_bytes();
+        assert_eq!(bytes[0], EXTENDED);
+        let mut old = change.clone();
+        for write in &mut old.writes {
+            write.value = Value::Raw(write.value.to_bytes().into());
+        }
+        assert_eq!(old.to_bytes(), bytes);
+        assert_eq!(Change::from_bytes(&old.to_bytes()).unwrap(), change);
+    }
+
+    /// Two branches have added to the format at the same time. Their numbers must stay
+    /// apart, or one would read what the other one means something else with.
+    #[test]
+    fn the_numbers_in_files_stay_as_they_are() {
+        assert_eq!(ChangeKind::Kept(Vec::new()).to_wire().0, 8);
+        let fields = [
+            (Field::SIGNATURE, 11),
+            (Field::KEY_SIGNATURE, 12),
+            (Field::CHORD, 13),
+            (Field::TAKE, 53),
+            (Field::MADE_FOR, 54),
+        ];
+        for (field, number) in fields {
+            assert_eq!(field.0, number);
+        }
+        // "From here on nobody has chosen a key" is a value that 0.2.3 can read.
+        assert_eq!(Value::Flag(false).to_bytes(), [1, 0]);
     }
 
     #[test]

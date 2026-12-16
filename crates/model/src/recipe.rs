@@ -23,13 +23,32 @@ pub enum Fit {
     Exact,
     /// Only the tempo is different. Stretch it.
     OtherTempo,
+    /// The whole source as it is now, but an edge of the region cuts through its
+    /// notes, see [`Project::cut`]. Right up to this edge, and silent after it.
+    Uncut,
     /// Made from older notes or settings; the right one is not there yet.
     Outdated,
 }
 
+impl Fit {
+    /// Whether it is what the region plays now, perhaps without the release of a note
+    /// that is cut. Moss 0.2.3 makes no file with that.
+    pub fn is_right(self) -> bool {
+        matches!(self, Self::Exact | Self::Pinned | Self::Uncut)
+    }
+}
+
+/// A part of a source, in its ticks.
+pub type SourcePart = (Ticks, Ticks);
+
 /// A source that has to be rendered through the first plug-ins of a track.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderJob {
+    /// Where it was found, so that what is near the playhead comes first. It can move
+    /// meanwhile.
+    pub start: Ticks,
+    /// Only this part of the source, see [`Project::cut`].
+    pub cut: Option<SourcePart>,
     /// Processed in song time, then shifted into this file's source time.
     pub midi_notes: Option<Vec<crate::PlayNote>>,
     pub tempo: crate::TempoMap,
@@ -40,7 +59,7 @@ pub struct RenderJob {
     pub recipe: Recipe,
     /// Lanes absent from this source that have already played on the instrument.
     pub initial: BTreeMap<ControlKind, f64>,
-    /// Of the source. The tail comes after it.
+    /// Where the notes end in the source. The tail comes after it.
     pub length: Ticks,
 }
 
@@ -98,7 +117,9 @@ impl Project {
             let together: Vec<_> = std::iter::once(instrument)
                 .chain(effects.filter(is_same))
                 .collect();
-            if together.iter().any(|it| it.id == slot) {
+            // MIDI effects have no owner field. Their lock belongs to the
+            // instrument, so taking just the effect would change nothing.
+            if found.device.midi_effect().is_some() || together.iter().any(|it| it.id == slot) {
                 return together;
             }
         }
@@ -118,8 +139,51 @@ impl Project {
         if let Some(clip) = start {
             return self.recipe_for(clip);
         }
-        self.recipe_at(source, sound_from, 0, 0, None)
+        self.recipe_at(source, sound_from, 0, 0, None, None)
             .map(|(recipe, _)| recipe)
+    }
+
+    /// The part of its source that a pass of a region plays, if it cuts through the
+    /// notes. There the instrument lets go of a note at the right edge, and strikes it
+    /// again at the left one. No part of the file of the whole source sounds like
+    /// that, so this part gets a file of its own.
+    pub fn cut(&self, clip: &Clip, pass: Ticks) -> Option<SourcePart> {
+        if clip.kind != TrackKind::Instrument || clip.pinned.is_some() {
+            return None;
+        }
+        let zero = pass - clip.source_start;
+        let end = (pass + clip.length).min(clip.repeats_until) - zero;
+        let is_whole = |part| self.is_whole(clip.source, part);
+        if is_whole((clip.source_start, end)) {
+            return None;
+        }
+        let (from, to) = self.unbroken(clip, pass);
+        // Rendering starts at source zero even when the region includes a silent lead-in.
+        let part = ((from - zero).max(0), to - zero);
+        (part.0 < part.1 && !is_whole(part)).then_some(part)
+    }
+
+    /// Whether nothing of the source sounds before or after this part.
+    fn is_whole(&self, source: SourceId, (from, to): SourcePart) -> bool {
+        let (notes, controls) = (self.notes(source), self.controls(source));
+        let is_left_whole = notes.first().is_none_or(|note| note.start >= from);
+        let is_held = || {
+            let mut held = BTreeMap::new();
+            let pedals = controls.iter().filter(|c| c.kind.is_held());
+            held.extend(pedals.map(|c| (c.kind, c.amount)));
+            held.values().any(|amount| *amount != 0.0)
+        };
+        is_left_whole
+            && (self.source(source).is_none_or(|s| s.end <= to)
+                || (notes.iter().all(|note| note.start + note.length <= to)
+                    && controls.last().is_none_or(|control| control.tick < to)
+                    && !is_held()))
+    }
+
+    /// Whether the file of a pass sounds on at its end, where nothing plays on.
+    pub fn rings(&self, clip: &Clip, pass: Ticks, fit: Fit) -> bool {
+        let end = (pass + clip.length).min(clip.repeats_until);
+        matches!(fit, Fit::Exact | Fit::OtherTempo) && self.unbroken(clip, pass).1 == end
     }
 
     /// Includes the values left by earlier regions at this placement.
@@ -130,6 +194,7 @@ impl Project {
             clip.start,
             clip.source_start,
             self.midi_part(clip, clip.start).as_deref(),
+            None,
         )
         .map(|(recipe, _)| recipe)
     }
@@ -176,6 +241,7 @@ impl Project {
         start: Ticks,
         offset: Ticks,
         midi_notes: Option<&[crate::PlayNote]>,
+        cut: Option<SourcePart>,
     ) -> Option<(Recipe, BTreeMap<ControlKind, f64>)> {
         let SourceKind::Midi { signature, .. } = self.source(source)?.kind else {
             return None;
@@ -187,13 +253,21 @@ impl Project {
         let initial = self.initial_values(source, sound_from, start);
         let ignored = self.track(sound_from).is_some_and(|t| t.ignores_automation);
         let (notes, controls) = (self.notes(source), self.controls(source));
+        // What is not heard stays out of it, so that it can change.
+        let (from, to) = cut.unwrap_or((Ticks::MIN, Ticks::MAX));
         // The ids stay out of it: an independent copy can use the same file.
         let mut notes: Vec<_> = (notes.iter())
-            .map(|note| (note.start, note.key, note.length, note.velocity))
+            .filter(|note| note.start < to && note.start + note.length > from)
+            .map(|note| {
+                let start = note.start.max(from);
+                let length = (note.start + note.length).min(to) - start;
+                (start, note.key, length, note.velocity)
+            })
             .collect();
         notes.sort_unstable();
         let mut controls: Vec<_> = (controls.iter())
             .filter(|c| !ignored || !c.kind.is_parameter())
+            .filter(|c| c.tick < to || c.kind.is_parameter())
             .map(|control| (control.tick, control.kind, control.amount.to_bits()))
             .collect();
         // At a simultaneous parameter edit the last event wins. Keep their
@@ -264,6 +338,11 @@ impl Project {
                     hash.update([note.key, note.velocity]);
                 }
             }
+            if let Some((from, to)) = cut {
+                hash.update(b"cut");
+                hash.update(from.to_le_bytes());
+                hash.update(to.to_le_bytes());
+            }
             if has_parameters {
                 hash.update(b"region parameters");
                 hash.update([0]);
@@ -291,15 +370,24 @@ impl Project {
         ))
     }
 
-    /// Only the first pass needs a lookup in a constant song. This also
+    /// Only the first pass needs a lookup in a constant song, and the first of those
+    /// that are cut in another way, as the last one of a loop can be. This also
     /// keeps the original choice of initial controller values for its loops.
-    pub fn render_passes(&self, clip: &Clip) -> impl Iterator<Item = Ticks> + use<> {
-        let count = if self.tempo.constant().is_some() && !self.has_midi_fx(clip.sound_from) {
-            1
+    pub fn render_passes(&self, clip: &Clip) -> Vec<Ticks> {
+        let passes = clip.passes().map(|(start, _)| start);
+        if self.has_one_clock(clip) {
+            let mut cuts = HashSet::new();
+            passes
+                .filter(|pass| cuts.insert(self.cut(clip, *pass)))
+                .collect()
         } else {
-            usize::MAX
-        };
-        clip.passes().take(count).map(|(start, _)| start)
+            passes.collect()
+        }
+    }
+
+    /// Whether all passes of a region sound the same, unless they are cut.
+    pub fn has_one_clock(&self, clip: &Clip) -> bool {
+        self.tempo.constant().is_some() && !self.has_midi_fx(clip.sound_from)
     }
 
     /// The version that a region of notes plays when its instrument does not run
@@ -313,9 +401,51 @@ impl Project {
         if let Some(version) = clip.pinned.and_then(|id| self.version(id)) {
             return Some((version, Fit::Pinned));
         }
+        let midi_notes = self.midi_part(clip, pass);
+        let Some(cut) = self.cut(clip, pass) else {
+            return self.whole_version_at(clip, pass, midi_notes.as_deref());
+        };
+        let recipe = self.recipe_at(
+            clip.source,
+            clip.sound_from,
+            pass,
+            clip.source_start,
+            midi_notes.as_deref(),
+            Some(cut),
+        );
+        let part = self.by_recipe(&recipe?.0);
+        if let Some((_, Fit::Exact)) = part {
+            return part;
+        }
+        match self.whole_version_at(clip, pass, midi_notes.as_deref()) {
+            Some((whole, Fit::Exact)) => Some((whole, Fit::Uncut)),
+            whole => part.or(whole.map(|(whole, _)| (whole, Fit::Outdated))),
+        }
+    }
+
+    /// The version of the whole source, where [`Self::version_at`] can be a part.
+    pub fn whole_version(&self, clip: &Clip, pass: Ticks) -> Option<(&Version, Fit)> {
+        self.cut(clip, pass)?;
+        let midi_notes = self.midi_part(clip, pass);
+        self.whole_version_at(clip, pass, midi_notes.as_deref())
+    }
+
+    /// All versions that have the name of this region, also parts of its source.
+    pub fn versions_played_by(&self, clip: &Clip) -> impl Iterator<Item = &Version> {
+        let parts = { self.render_passes(clip).into_iter() }
+            .filter_map(|pass| Some(self.version_at(clip, pass)?.0));
+        self.versions_of(clip.source).chain(parts)
+    }
+
+    /// Any part of it can be played, but it does not ring on where a note is cut.
+    fn whole_version_at(
+        &self,
+        clip: &Clip,
+        pass: Ticks,
+        midi_notes: Option<&[crate::PlayNote]>,
+    ) -> Option<(&Version, Fit)> {
         // Never the old notes of a source while there are right ones anywhere.
         // Each step looks at the source that the one before was copied from.
-        let midi_notes = self.midi_part(clip, pass);
         let mut source = clip.source;
         for _ in 0..20 {
             let (recipe, _) = self.recipe_at(
@@ -323,7 +453,8 @@ impl Project {
                 clip.sound_from,
                 pass,
                 clip.source_start,
-                midi_notes.as_deref(),
+                midi_notes,
+                None,
             )?;
             let is_original = source == clip.source;
             if let Some(version) = self.by_recipe(&recipe) {
@@ -401,29 +532,44 @@ impl Project {
                 let zero = pass - clip.source_start;
                 let end = zero + self.source(clip.source).map_or(0, |s| s.end);
                 let tempo = self.tempo.steady(zero, end).map(|b| b.get().to_bits());
+                let cut = self.cut(clip, pass);
                 if tempo.is_some()
                     && !self.has_midi_fx(clip.sound_from)
-                    && !done.insert((clip.source, clip.sound_from, initial, tempo))
+                    && !done.insert((clip.source, clip.sound_from, initial, tempo, cut))
                 {
                     continue;
                 }
-                if let Some(job) = self.render_job_at(clip, pass)
-                    && !self.versions.by_recipe.contains_key(&job.recipe.full)
-                    && planned.insert(job.recipe.full)
-                {
-                    jobs.push(job);
+                for job in self.render_jobs_at(clip, pass) {
+                    if !self.versions.by_recipe.contains_key(&job.recipe.full)
+                        && planned.insert(job.recipe.full)
+                    {
+                        jobs.push(job);
+                    }
                 }
             }
         }
         jobs
     }
 
-    /// Also used when the musician explicitly asks for a new render.
+    /// The whole source, as the first pass needs it.
     pub fn render_job(&self, clip: &Clip) -> Option<RenderJob> {
-        self.render_job_at(clip, clip.start)
+        self.render_job_at(clip, clip.start, None)
     }
 
-    pub fn render_job_at(&self, clip: &Clip, pass: Ticks) -> Option<RenderJob> {
+    /// Also used when the musician explicitly asks for a new render. Where the region
+    /// is cut, the whole source is still needed: until the part is there, when
+    /// somebody drags the edge, and for Moss 0.2.3, which knows no parts.
+    pub fn render_jobs_at(&self, clip: &Clip, pass: Ticks) -> impl Iterator<Item = RenderJob> {
+        let part = (self.cut(clip, pass)).and_then(|cut| self.render_job_at(clip, pass, Some(cut)));
+        part.into_iter().chain(self.render_job_at(clip, pass, None))
+    }
+
+    fn render_job_at(
+        &self,
+        clip: &Clip,
+        pass: Ticks,
+        cut: Option<SourcePart>,
+    ) -> Option<RenderJob> {
         let mut midi_notes = self.midi_part(clip, pass);
         let (recipe, initial) = self.recipe_at(
             clip.source,
@@ -431,6 +577,7 @@ impl Project {
             pass,
             clip.source_start,
             midi_notes.as_deref(),
+            cut,
         )?;
         let zero = pass - clip.source_start;
         if let Some(notes) = &mut midi_notes {
@@ -440,6 +587,8 @@ impl Project {
             }
         }
         Some(RenderJob {
+            start: pass,
+            cut,
             midi_notes,
             tempo: self.tempo.from(zero, zero + self.source(clip.source)?.end),
             source: clip.source,
@@ -451,7 +600,10 @@ impl Project {
                 .collect(),
             recipe,
             initial,
-            length: self.source(clip.source)?.end,
+            length: match cut {
+                Some((_, to)) => to,
+                None => self.source(clip.source)?.end,
+            },
         })
     }
 }

@@ -1158,6 +1158,7 @@ mod tests {
         let version = rig
             .edit(|e| {
                 e.publish_version(NewVersion {
+                    is_cut: false,
                     source,
                     slots: vec![slot],
                     recipe: e.project().recipe(source, track).unwrap(),

@@ -265,21 +265,23 @@ pub struct Clip {
     pub(crate) fixed_pass: bool,
     pub(crate) fade_in_before_ms: f64,
     pub(crate) fade_out_after_ms: f64,
+    pub(crate) comp_seam: bool,
+    pub(crate) cross_length: f64,
     pub(crate) time: crate::tempo::ClipTime,
 }
 
 impl Clip {
     /// Of audio regions that overlap, the highest is the one that is heard: the one
-    /// that starts last, as in Logic Pro.
+    /// that starts last, as in Logic Pro. The sound, the window and the checks all ask
+    /// here. Programs that share a song have to agree, so this must never change.
     pub fn height(&self) -> impl Ord + use<> {
-        // After an arrangement cut, the order within the old stack survives
-        // even where several right halves now begin at the same tick.
-        (
-            self.start - self.layer_offset,
-            self.layer,
-            self.source_start,
-            self.id,
-        )
+        (self.begins_at(), self.layer, self.source_start, self.id)
+    }
+
+    /// Where it starts as far as others on its track are concerned. Of a loop that was
+    /// cut, the repeats behind the cut are another region, which still begins there.
+    pub(crate) fn begins_at(&self) -> Ticks {
+        self.start - self.layer_offset
     }
 
     pub fn end(&self) -> Ticks {
@@ -303,6 +305,17 @@ impl Clip {
     /// The time in the source that is heard at `tick` of the timeline, in the
     /// first pass of a loop.
     pub fn to_source(&self, tick: Ticks) -> Ticks {
+        self.source_between(tick, self.source_start, self.source_end)
+    }
+
+    /// Several source ticks can share a song tick. At a displayed boundary retain
+    /// the original cut, including when the pass has a saved fractional edge.
+    pub fn source_between(&self, tick: Ticks, first: Ticks, last: Ticks) -> Ticks {
+        for edge in [first, last] {
+            if self.to_timeline(edge) == tick {
+                return edge;
+            }
+        }
         if self.reversed {
             return self.source_at(self.start, tick as f64).round() as Ticks;
         }
@@ -340,6 +353,20 @@ impl Clip {
 
     /// The opposite of [`Self::to_source`].
     pub fn to_timeline(&self, source_tick: Ticks) -> Ticks {
+        if source_tick == self.source_start {
+            return if self.reversed {
+                self.end()
+            } else {
+                self.start
+            };
+        }
+        if source_tick == self.source_end {
+            return if self.reversed {
+                self.start
+            } else {
+                self.end()
+            };
+        }
         if self.reversed {
             return self.edge_at(source_tick);
         }
@@ -497,6 +524,9 @@ pub struct Project {
     pub(crate) bends: BTreeMap<PointId, f64>,
     pub(crate) start_bend: Option<f64>,
     pub(crate) bars: Bars,
+    pub(crate) keys: crate::Keys,
+    pub(crate) chords: Vec<crate::ChordSpan>,
+    pub(crate) hidden_chords: BTreeMap<Ticks, Vec<crate::ChordId>>,
     pub(crate) markers: Vec<crate::Marker>,
     pub(crate) song_sections: Vec<crate::SongSection>,
     /// Without the main output.
@@ -534,6 +564,8 @@ pub struct Project {
     /// What has been chosen for each comp, one thing over the other.
     pub(crate) comp_parts: BTreeMap<CompId, BTreeSet<ObjectId>>,
     pub(crate) clips: BTreeMap<ClipId, Clip>,
+    /// Older MIDI loops still following their source, with the end each shows.
+    pub(crate) open_loops: Vec<(ClipId, Ticks)>,
     /// Clips whose track is deleted, or whose track or source has not arrived.
     pub(crate) hidden: BTreeSet<ClipId>,
     pub(crate) versions: Versions,
@@ -550,7 +582,7 @@ pub struct Dirty {
     pub tracks: BTreeSet<TrackId>,
     /// The tempo or the time signatures.
     pub time: bool,
-    /// People, versions, markers, arrangement sections, the name of the project.
+    /// People, versions, global lanes without sound, the name of the project.
     pub other: bool,
 }
 
@@ -564,6 +596,11 @@ impl Dirty {
         self.time |= other.time;
         self.other |= other.other;
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CLIP_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Project {
@@ -758,17 +795,27 @@ impl Project {
         first.filter(|slot| slot.device.is_instrument())
     }
 
+    /// Whether the notes of this track sound through a plug-in that belongs to one
+    /// person, who makes files of them for the others.
+    pub(crate) fn has_rendered_instrument(&self, track: TrackId) -> bool {
+        self.instrument(track)
+            .is_some_and(|slot| slot.device.plugin().is_some())
+    }
+
     pub fn clip(&self, id: ClipId) -> Option<&Clip> {
         self.clips.get(&id)
     }
 
     /// All clips, in id order.
     pub fn clips(&self) -> impl ExactSizeIterator<Item = &Clip> {
-        self.clips.values()
+        let clips = self.clips.values();
+        #[cfg(test)]
+        let clips = clips.inspect(|_| CLIP_VISITS.set(CLIP_VISITS.get() + 1));
+        clips
     }
 
     pub fn clips_on(&self, track: TrackId) -> impl Iterator<Item = &Clip> {
-        self.clips.values().filter(move |clip| clip.track == track)
+        self.clips().filter(move |clip| clip.track == track)
     }
 
     pub fn source(&self, id: SourceId) -> Option<&Source> {
@@ -806,6 +853,12 @@ impl Project {
         let ids = self.versions.by_source.get(&source);
         let ids = ids.map_or(&[][..], Vec::as_slice).iter();
         ids.filter_map(|id| self.versions.get(*id))
+    }
+
+    /// Whether something was rendered through this plug-in.
+    pub fn was_rendered_through(&self, slot: SlotId) -> bool {
+        let mut versions = self.versions.all.values();
+        versions.any(|(_, version)| version.slots.contains(&slot)) || self.prints.has_used(slot)
     }
 
     pub fn person(&self, id: PersonId) -> Option<&Person> {

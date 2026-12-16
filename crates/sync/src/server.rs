@@ -218,9 +218,17 @@ impl Server {
     ) -> io::Result<Self> {
         let root = folder.as_ref().to_owned();
         let guard = File::create(root.join("server.lock"))?;
-        guard
-            .try_lock()
-            .map_err(|_| io::Error::other("Close the other Moss server using this folder."))?;
+        // A process that is just being started has the lock of a server that has stopped
+        // for a moment, until it runs its own program.
+        let mut tries = 0;
+        while guard.try_lock().is_err() {
+            tries += 1;
+            if tries > 20 {
+                let error = "Close the other Moss server using this folder.";
+                return Err(io::Error::other(error));
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
         let space = open_space(&root)?;
         let listener = listen()?;
         let address = listener.local_addr()?;
@@ -957,6 +965,16 @@ impl Live {
 struct Refusals(HashMap<&'static str, (Instant, u64)>);
 
 impl Refusals {
+    fn unknown_preface(&mut self, preface: &[u8; 6]) -> Reply {
+        // TLS clients ask for /.well-known/moss first. A non-HTTP reply tells
+        // them to use the ordinary greeting and cache that there is no direct link.
+        if preface == b"GET /." {
+            return Reply::Refused("Direct connections are unavailable.".into());
+        }
+        self.report("--------", wire::VERSION_ERROR);
+        Reply::Refused(wire::VERSION_ERROR.into())
+    }
+
     fn report(&mut self, prefix: &str, reason: &'static str) {
         if let Some(skipped) = self.record(Instant::now(), reason) {
             report(format!(
@@ -1015,7 +1033,12 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
     let mut preface = [0; 6];
     wire::read_exact(socket.as_ref(), &mut preface, deadline)?;
     if &preface != wire::PREFACE {
-        refuse("--------", wire::VERSION_ERROR)?;
+        let reply = projects
+            .refusals
+            .lock()
+            .expect("refusals")
+            .unknown_preface(&preface);
+        wire::write(socket.as_ref(), &reply)?;
         if &preface == b"MOSS\0\x01" {
             // A v1 peer has already sent Hello. Drain that one frame so
             // closing with unread bytes cannot reset the refusal on Linux.
@@ -1767,6 +1790,18 @@ mod tests {
     }
 
     #[test]
+    fn direct_discovery_does_not_log_a_version_refusal() {
+        let mut refusals = Refusals::default();
+        let request = moss_direct::request(None, "127.0.0.1");
+        let reply = refusals.unknown_preface(request.first_chunk().unwrap());
+        assert!(matches!(reply, Reply::Refused(why) if why.contains("Direct")));
+        assert!(refusals.0.is_empty());
+        let reply = refusals.unknown_preface(b"MOSS\0\x03");
+        assert!(matches!(reply, Reply::Refused(why) if why == wire::VERSION_ERROR));
+        assert!(refusals.0.contains_key(wire::VERSION_ERROR));
+    }
+
+    #[test]
     fn greeting_survives_idle_arrivals_between_ready_and_hello() {
         let temp = crate::tests::Temp::new();
         let server = Server::start(&temp.0, 0).unwrap();
@@ -1888,6 +1923,28 @@ mod tests {
             socket.shutdown(Shutdown::Both).unwrap();
         });
         assert_eq!(Log::open(&folder.join("changes")).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_busy_folder_stays_exclusive_until_the_server_releases_it() {
+        let temp = crate::tests::Temp::new();
+        let guard = File::create(temp.0.join("server.lock")).unwrap();
+        guard.try_lock().unwrap();
+        let start = || {
+            Server::start_in(
+                &temp.0,
+                || unreachable!(),
+                None,
+                8,
+                |_| Err(io::Error::other("folder acquired")),
+            )
+            .err()
+            .unwrap()
+            .to_string()
+        };
+        assert!(start().contains("other Moss server"));
+        drop(guard);
+        assert_eq!(start(), "folder acquired");
     }
 
     #[test]

@@ -25,6 +25,9 @@ pub struct Song {
     pub tempos: Vec<(u64, u32)>,
     /// Tick, numerator and denominator exponent (2 means quarter notes).
     pub signatures: Vec<(u64, u8, u8)>,
+    /// Tick, signed number of sharps (negative for flats) and minor mode.
+    pub keys: Vec<(u64, i8, bool)>,
+    pub unsupported_keys: usize,
     pub tracks: Vec<Track>,
     pub program_changes: usize,
     pub key_pressures: usize,
@@ -167,6 +170,7 @@ pub fn parse(bytes: &[u8]) -> Result<Song> {
     song.missing_tracks = usize::from(announced).saturating_sub(found);
     song.tempos.sort_by_key(|t| t.0);
     song.signatures.sort_by_key(|s| s.0);
+    song.keys.sort_by_key(|k| k.0);
     Ok(song)
 }
 
@@ -233,6 +237,10 @@ fn meta(
             song.tempos.push((tick, tempo));
         }
         (0x58, [beats, power, _, _]) => song.signatures.push((tick, *beats, *power)),
+        (0x59, [sf, mi]) if (-7..=7).contains(&(*sf as i8)) && *mi <= 1 => {
+            song.keys.push((tick, *sf as i8, *mi == 1));
+        }
+        (0x59, _) => song.unsupported_keys += 1,
         (0x2f | 0x51 | 0x58, _) => return Err(DAMAGED),
         _ => {}
     }
@@ -372,6 +380,12 @@ fn encode(mut out: impl Write, song: &Song) -> Result<()> {
     for &(tick, beats, power) in &song.signatures {
         events.push((tick, [0xff, 0x58, 4, beats, power, 24, 8]));
     }
+    for &(tick, fifths, minor) in &song.keys {
+        if !(-7..=7).contains(&fifths) {
+            return Err(DAMAGED);
+        }
+        events.push((tick, [0xff, 0x59, 2, fifths as u8, u8::from(minor), 0, 0]));
+    }
     events.sort_by_key(|e| e.0);
     let mut conductor = Chunk::default();
     for (tick, event) in events {
@@ -485,7 +499,8 @@ mod tests {
         0, 0xf0, 3, 0xff, 1, 0xf7, 0, 0xf7, 0, 0x81, 0, 0xff, 0x2f, 0,
     ];
     const TIME: &[u8] = &[
-        0, 0xff, 0x51, 3, 7, 0xa1, 0x20, 0, 0xff, 0x58, 4, 7, 3, 24, 8, 0, 0xff, 0x2f, 0,
+        0, 0xff, 0x51, 3, 7, 0xa1, 0x20, 0, 0xff, 0x58, 4, 7, 3, 24, 8, 0, 0xff, 0x59, 2, 0xf9, 1,
+        0, 0xff, 0x2f, 0,
     ];
 
     #[test]
@@ -523,6 +538,18 @@ mod tests {
         assert_eq!(song.tracks[0].name, "Key Ch 1");
         assert_eq!(song.tempos, [(0, 500_000)]);
         assert_eq!(song.signatures, [(0, 7, 3)]);
+        assert_eq!(song.keys, [(0, -7, true)]);
+    }
+
+    #[test]
+    fn bad_keys_do_not_hide_later_changes() {
+        let keys = [
+            0, 0xff, 0x59, 2, 8, 0, 0, 0xff, 0x59, 2, 0xf8, 1, 0, 0xff, 0x59, 2, 0, 2, 7, 0xff,
+            0x59, 2, 7, 0,
+        ];
+        let song = parse(&file(1, &[&keys, TIME])).unwrap();
+        assert_eq!(song.keys, [(0, -7, true), (7, 7, false)]);
+        assert_eq!(song.unsupported_keys, 3);
     }
 
     const LEGATO: &[u8] = &[
@@ -682,10 +709,13 @@ mod tests {
                     .map(|t| t.notes.len() + t.controls.len())
                     .sum();
                 assert!(song.tracks.len() <= events && events <= data.len());
-                assert!(song.tempos.len() + song.signatures.len() <= data.len());
+                assert!(song.tempos.len() + song.signatures.len() + song.keys.len() <= data.len());
                 // No vector should have been sized from a corrupt count or length.
                 assert!(song.tracks.capacity() <= data.len());
-                assert!(song.tempos.capacity() + song.signatures.capacity() <= data.len());
+                assert!(
+                    song.tempos.capacity() + song.signatures.capacity() + song.keys.capacity()
+                        <= data.len()
+                );
                 for track in song.tracks {
                     assert!(track.controls.capacity() + track.notes.capacity() <= data.len());
                     assert!(track.name.capacity() <= 4 * data.len());
@@ -759,6 +789,7 @@ mod tests {
         ]);
         song.tracks[0].end = MAX_DELTA;
         song.signatures.push((1920, 4, 2));
+        song.keys.push((960, 7, false));
         let path = std::env::temp_dir().join(format!("moss-midi-{}.mid", std::process::id()));
         write(&path, &song).unwrap();
         let good = std::fs::read(&path).unwrap();

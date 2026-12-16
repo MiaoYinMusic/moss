@@ -122,6 +122,7 @@ fn catalog_and_knob_laws() {
         Some(3.)
     );
     assert_eq!(Effect::Delay.parameter(1).unwrap().parse("1/8 t"), Some(9.));
+    assert_eq!(Effect::Delay.parameter(1).unwrap().parse("1/8T"), Some(9.));
 }
 
 #[test]
@@ -473,6 +474,20 @@ fn reconstructed_peak(x: &[f32]) -> f64 {
 }
 
 #[test]
+fn limiter_leaves_only_the_eightfold_true_peak_margin() {
+    for ceiling in [0., -1., -6., -12.] {
+        let (mut p, _controls) = create(Effect::Limiter, 48000., &[(1, ceiling)]);
+        let input: Vec<_> = (0..4800)
+            .map(|i| (TAU * i as f64 / 48.).sin() as f32)
+            .collect();
+        let y = render(&mut *p, &input).0;
+        let peak = y[2400..].iter().map(|x| x.abs()).fold(0_f32, f32::max);
+        let margin = ceiling - 20. * f64::from(peak).log10();
+        assert!((0.175..0.19).contains(&margin), "{ceiling}: {margin}");
+    }
+}
+
+#[test]
 fn limiter_latency_and_true_peaks() {
     for rate in [44100., 48000., 96000.] {
         let (mut p, c) = create(Effect::Limiter, rate, &[(1, -3.)]);
@@ -481,7 +496,9 @@ fn limiter_latency_and_true_peaks() {
         let mut quiet = impulse(512);
         quiet[0] = 0.1;
         assert_eq!(render(&mut *p, &quiet).0[latency], 0.1);
-        for freq in [0., 0.125, 0.25, 0.375, 0.457, 0.475, 0.49, -1.] {
+        for freq in [
+            0., 0.087, 0.125, 0.25, 0.375, 0.457, 0.475, 0.487, 0.49, -1.,
+        ] {
             p.silence();
             let mut input = noise(4800);
             for (i, x) in input.iter_mut().enumerate() {
@@ -498,8 +515,19 @@ fn limiter_latency_and_true_peaks() {
             let peak = y.iter().map(|&v| v.abs()).fold(0_f32, f32::max);
             assert!(f64::from(peak) <= db(-3.));
             assert!(c.meters().reduction > 15.);
+            // The meter uses a shorter filter than the detector.
+            for window in y.windows(12) {
+                for phase in TRUE_PEAK_PHASES {
+                    let sample: f64 = window
+                        .iter()
+                        .zip(phase)
+                        .map(|(&x, c)| f64::from(x) * c)
+                        .sum();
+                    assert!(sample.abs() <= db(-3.), "{rate} {freq} meter peak {sample}");
+                }
+            }
             let tp = 20. * reconstructed_peak(&y).log10();
-            assert!((-5.0..=-2.9).contains(&tp), "{rate} {freq} peak {tp} dB");
+            assert!((-5.0..=-3.0).contains(&tp), "{rate} {freq} peak {tp} dB");
         }
     }
 }

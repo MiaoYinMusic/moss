@@ -91,6 +91,20 @@ impl Editor {
         })
     }
 
+    pub fn colour_markers(
+        &mut self,
+        ids: &[MarkerId],
+        colour: Option<u32>,
+    ) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Change Marker Color", |e| {
+            for &id in ids {
+                e.marker_time(id)?;
+                e.put(id, Field::COLOUR, colour.map(i64::from));
+            }
+            Ok(())
+        })
+    }
+
     pub fn move_markers(&mut self, ids: &[MarkerId], by: Ticks) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, &title("Move", ids.len(), "Marker"), |e| {
             for &id in ids {
@@ -190,6 +204,20 @@ impl Editor {
         })
     }
 
+    pub fn colour_song_sections(
+        &mut self,
+        ids: &[SongSectionId],
+        colour: Option<u32>,
+    ) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Change Section Color", |e| {
+            for &id in ids {
+                e.section_index(id)?;
+                e.put(id, Field::COLOUR, colour.map(i64::from));
+            }
+            Ok(())
+        })
+    }
+
     /// Move the shared border without moving the music.
     pub fn resize_song_section(
         &mut self,
@@ -223,11 +251,11 @@ impl Editor {
         let Some(Birth::SongSection { length: first }) = record.birth() else {
             return;
         };
-        let more = length - length_of(record, *first);
+        let more = length.saturating_sub(length_of(record, *first));
         let way = record.integer(side).unwrap_or_default();
         let way = match side == Field::LEFT {
-            true => way - more,
-            false => way + more,
+            true => way.saturating_sub(more),
+            false => way.saturating_add(more),
         };
         self.put(id, side, way);
     }
@@ -254,7 +282,9 @@ impl Editor {
             }
             let left = at - s.start;
             let (name, length) = (e.written_name(id.0), s.length - left);
+            let colour = s.colour;
             let right = e.insert_section(i + 1, &name, length);
+            e.put(right, Field::COLOUR, colour.map(i64::from));
             e.drag_border(id, Field::RIGHT, left);
             Ok(right)
         })
@@ -371,6 +401,7 @@ impl Editor {
                         for s in &picked {
                             let id = if copying {
                                 let id = e.new_section(&e.written_name(s.id.0), s.length);
+                                e.put(id, Field::COLOUR, s.colour.map(i64::from));
                                 copies.push(id);
                                 id
                             } else {
@@ -407,7 +438,17 @@ impl Editor {
                 Block::push(&mut blocks, end, MAX_TIME + 1, at, false);
                 if !clearing {
                     e.arrange_markers(&blocks, &removed)?;
-                    e.arrange_signatures(&blocks)?;
+                    e.arrange_signatures(
+                        &blocks,
+                        e.project.bars().signatures().collect(),
+                        Self::put_signature,
+                    )?;
+                    e.arrange_signatures(
+                        &blocks,
+                        e.project.keys().chosen().collect(),
+                        Self::put_key,
+                    )?;
+                    e.arrange_chords(&blocks)?;
                     e.arrange_curves(&blocks, &removed)?;
                 }
                 e.arrange_regions(&blocks)?;
@@ -424,7 +465,8 @@ impl Editor {
             for b in blocks.iter().filter(|b| (b.from..b.to).contains(&m.tick)) {
                 let tick = within_song(m.tick + b.by)?;
                 if b.copy {
-                    self.new_marker(tick, &self.written_name(m.id.0));
+                    let id = self.new_marker(tick, &self.written_name(m.id.0));
+                    self.put(id, Field::COLOUR, m.colour.map(i64::from));
                 } else if b.by != 0 {
                     self.put(m.id, Field::START, tick);
                 }
@@ -433,33 +475,64 @@ impl Editor {
         Ok(())
     }
 
-    fn arrange_signatures(&mut self, blocks: &[Block]) -> Result<(), EditError> {
-        let bars = self.project.bars();
+    fn arrange_signatures<S: Copy + Eq>(
+        &mut self,
+        blocks: &[Block],
+        old: Vec<(Ticks, S)>,
+        put: fn(&mut Self, Ticks, Option<S>) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
         let mut next = BTreeMap::new();
         for b in blocks {
-            let signature = bars.at(b.from).signature;
+            let first = old.partition_point(|&(t, _)| t <= b.from) - 1;
+            let signature = old[first].1;
             if next.last_key_value().map(|(_, v)| *v) != Some(signature) {
                 next.insert(b.from + b.by, signature);
             }
-            for (tick, signature) in bars
-                .signatures()
-                .filter(|(t, _)| (b.from..b.to).contains(t))
-            {
+            for &(tick, signature) in old[first..].iter().take_while(|(t, _)| *t < b.to) {
                 // Tick zero always has a signature, even when nobody set one.
-                if tick > 0 {
+                if tick >= b.from && tick > 0 {
                     next.insert(within_song(tick + b.by)?, signature);
                 }
             }
         }
-        let gone: Vec<_> = bars
-            .signatures()
-            .filter(|(t, _)| !next.contains_key(t))
-            .collect();
-        for (tick, _) in gone {
-            self.put_signature(tick, None)?;
+        for (tick, _) in old {
+            if !next.contains_key(&tick) {
+                put(self, tick, None)?;
+            }
         }
         for (tick, signature) in next {
-            self.put_signature(tick, Some(signature))?;
+            put(self, tick, Some(signature))?;
+        }
+        Ok(())
+    }
+
+    fn arrange_chords(&mut self, blocks: &[Block]) -> Result<(), EditError> {
+        for c in self.project.chords().to_vec() {
+            let pieces = blocks.iter().filter_map(|b| {
+                let from = c.start.max(b.from);
+                let to = c.end().min(b.to);
+                (from < to).then_some((b, from, to))
+            });
+            // As with regions, keep the id on the first surviving source part.
+            let original = pieces
+                .clone()
+                .filter(|(b, _, _)| !b.copy)
+                .map(|(_, from, _)| from)
+                .min();
+            for (b, from, to) in pieces {
+                within_song(to + b.by)?;
+                if !b.copy && Some(from) == original {
+                    if b.by != 0 || from != c.start || to == b.to {
+                        self.place_chord(c, from..to, b.by);
+                    }
+                } else {
+                    self.new_chord(from + b.by, to - from, c.chord);
+                }
+            }
+            if original.is_none() {
+                self.remove_hidden_chords(c.start);
+                self.put(c.id, Field::DELETED, true);
+            }
         }
         Ok(())
     }
@@ -758,13 +831,80 @@ impl Editor {
         Ok(())
     }
 
+    /// Copy only the music in a range. Use the arrangement cuts so fades,
+    /// split notes and partial passes keep the same boundaries.
+    pub fn duplicate_part(
+        &mut self,
+        tracks: &[crate::TrackId],
+        from: Ticks,
+        to: Ticks,
+        at: Ticks,
+    ) -> Result<Vec<ClipId>, EditError> {
+        if !(0..to).contains(&from) || to > MAX_TIME || !(0..=MAX_TIME).contains(&at) {
+            return Err(EditError::OutOfRange(
+                "Choose a range and destination inside the song.",
+            ));
+        }
+        self.edit(ChangeKind::Edit, "Duplicate Part", |editor| {
+            let block = Block {
+                from,
+                to,
+                by: at - from,
+                copy: true,
+            };
+            let mut copies = Copies::default();
+            let mut ids = Vec::new();
+            let clips: Vec<_> = editor
+                .project
+                .clips()
+                .filter(|c| tracks.contains(&c.track) && c.start < to && c.repeats_until > from)
+                .cloned()
+                .collect();
+            let crossings = (editor.project).crossing_lengths(tracks.iter().copied(), |_| true);
+            let mut pieces = Vec::new();
+            for c in clips {
+                block.pieces(&c, &mut pieces);
+                for piece in pieces.drain(..) {
+                    let id = editor.copy_piece(&c, true, &mut copies)?;
+                    let length = crossings.get(&c.id);
+                    editor.place_piece(&c, id, piece, length.is_some())?;
+                    if let Some(&ms) = length
+                        && piece.until == c.repeats_until
+                        && piece.until < to
+                    {
+                        let tempo = editor.project.tempo();
+                        let room = tempo
+                            .frames_between(from, piece.until)
+                            .min(tempo.frames_between(piece.until, to));
+                        if room < ms * crate::SAMPLE_RATE / 2000. {
+                            editor.put(id, Field::CROSS_LENGTH, ms);
+                        }
+                    }
+                    if c.looped == Loop::UntilNext {
+                        let until = piece.until + block.by;
+                        let looped = (piece.until > piece.pass + c.length)
+                            .then_some(Value::Loop(Loop::Until(until)));
+                        editor.put(id, Field::LOOP, looped);
+                    }
+                    if c.chosen.is_some() {
+                        editor.settle();
+                        editor.put_fallback(id)?;
+                    }
+                    ids.push(id);
+                }
+            }
+            Ok(ids)
+        })
+    }
+
     fn arrange_regions(&mut self, blocks: &[Block]) -> Result<(), EditError> {
         let mut copies = Copies::default();
         let mut folders = Vec::new();
+        let mut removed_folders = Vec::new();
         let mut loops = Vec::new();
         let mut pieces = Vec::new();
         let clips: Vec<_> = self.project.clips().cloned().collect();
-        let crossings = self.project.crossing_owners(clips.iter().map(|c| c.track));
+        let crossings = (self.project).crossing_lengths(clips.iter().map(|c| c.track), |_| true);
         for clip in clips {
             pieces.clear();
             for b in blocks {
@@ -785,7 +925,7 @@ impl Editor {
                 } else {
                     self.copy_piece(&clip, piece.block.copy, &mut copies)?
                 };
-                self.place_piece(&clip, id, piece, crossings.contains(&clip.id))?;
+                self.place_piece(&clip, id, piece, crossings.contains_key(&clip.id))?;
                 if clip.chosen.is_some() && (piece.from != clip.start || piece.until < clip.end()) {
                     folders.push(id);
                 }
@@ -798,8 +938,12 @@ impl Editor {
             }
             if original.is_none() {
                 self.put(clip.id, Field::DELETED, true);
+                if clip.chosen.is_some() {
+                    removed_folders.push(clip);
+                }
             }
         }
+        self.drop_copied_comps(&removed_folders);
         if !loops.is_empty() || !folders.is_empty() {
             self.settle();
             for id in folders {
@@ -815,6 +959,7 @@ impl Editor {
                     } else {
                         Value::Loop(Loop::Until(until))
                     };
+                    self.keep_loop_edge(&clip, id, clip.looped);
                     self.put(id, Field::LOOP, value);
                 }
             }
@@ -864,6 +1009,7 @@ impl Editor {
         if id == c.id && block.by == 0 && from == c.start && until == c.repeats_until {
             return Ok(());
         }
+        let is_cut = c.kind == TrackKind::Audio && c.start < block.from;
         let one_pass = pass + c.length;
         let sound_end = c.time.edge(pass, c.source_start, c.source_end);
         let end = one_pass.min(until);
@@ -883,11 +1029,18 @@ impl Editor {
         } else if partial && c.fixed_pass {
             self.put(id, Field::PASS_LENGTH, Value::Unset);
         }
+        self.keep_loop_edge(c, id, c.looped);
         let anchor = self.cut_piece(c, id, piece, sound_end, crossed);
-        if id != c.id || block.by != 0 || pass != c.start || (from != pass && !c.reversed) {
+        let layer = match is_cut {
+            true => self.layer_behind(c, block.from),
+            false => c.layer,
+        };
+        let stays = id == c.id && block.by == 0 && pass == c.start && layer == c.layer;
+        if !stays || (from != pass && !c.reversed) {
             let placement = Placement {
                 at: from + block.by,
                 source_tick: anchor,
+                layer,
                 ..c.placement()
             };
             self.put(id, Field::PLACEMENT, placement);
@@ -898,13 +1051,10 @@ impl Editor {
             let looped = (until > end).then_some(Value::Loop(Loop::Until(until + block.by)));
             self.put(id, Field::LOOP, looped);
         }
-        if from != c.start && c.kind == TrackKind::Audio {
-            // Two overlapping recordings may now start on the same tick.
-            self.put(
-                id,
-                Field::LAYER_OFFSET,
-                c.layer_offset.saturating_add(from - c.start),
-            );
+        if is_cut {
+            // The repeats behind a partial pass must not come out of the stack.
+            let offset = (from > block.from).then(|| Value::from(from - block.from));
+            self.put(id, Field::LAYER_OFFSET, offset);
         }
         Ok(())
     }
@@ -978,7 +1128,9 @@ impl Editor {
                 before,
             );
         }
-        if cut_right && crossed && one_pass == c.repeats_until {
+        // Playback suppresses the fade when the loop ends before this pass does.
+        let shortened = c.repeats_until < one_pass.min(sound_end);
+        if shortened || (cut_right && crossed && one_pass == c.repeats_until) {
             // A centred fade loses its partner at the cut. Turning it into
             // a normal fade would attenuate sound before the old crossing.
             for field in [

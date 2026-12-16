@@ -19,6 +19,7 @@ fn render(editor: &mut Editor, file: u8) -> Vec<VersionId> {
 fn finished(editor: &Editor, job: &RenderJob, file: u8) -> NewVersion {
     let bpm = editor.project().bpm();
     NewVersion {
+        is_cut: job.cut.is_some(),
         source: job.source,
         slots: job.slots.clone(),
         recipe: job.recipe,
@@ -36,6 +37,161 @@ fn heard(editor: &Editor, clip: ClipId) -> Option<(u8, Fit)> {
     let project = editor.project();
     let (version, fit) = project.version_for(project.clip(clip).unwrap())?;
     Some((version.file.0[0], fit))
+}
+
+/// The parts that have to be rendered now, in order. `None` is the whole source.
+fn wanted(editor: &Editor) -> Vec<Option<(Ticks, Ticks)>> {
+    let jobs = editor
+        .project()
+        .render_jobs(editor.me(), ANYTHING, |_| true);
+    jobs.iter().map(|job| job.cut).collect()
+}
+
+#[test]
+fn a_part_that_cuts_through_the_notes_has_a_file_of_its_own() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, 0, BAR);
+    let source = e.project().clip(clip).unwrap().source;
+    render(&mut e, 1);
+    // Until it is there, everything but the edges is right.
+    e.trim_right(&[(clip, 2 * BEAT)]).unwrap();
+    assert_eq!(heard(&e, clip), Some((1, Fit::Uncut)));
+    assert_eq!(wanted(&e), [Some((0, 2 * BEAT))]);
+    render(&mut e, 2);
+    assert_eq!(heard(&e, clip), Some((2, Fit::Exact)));
+    let project = e.project();
+    assert_eq!(
+        project.versions_of(source).count(),
+        1,
+        "nobody can choose it"
+    );
+    let whole = project.whole_version(project.clip(clip).unwrap(), 0);
+    assert_eq!(whole.unwrap().0.file, hash(1));
+
+    // Copies with the same edges use the same file, and so do passes of a loop.
+    let to = |start| ClipTarget { clip, track, start };
+    let copy = e.copy_clips(&[to(BAR)], false).unwrap()[0];
+    let alias = e.copy_clips(&[to(2 * BAR)], true).unwrap()[0];
+    e.loop_clips(&[alias], crate::Loop::Until(3 * BAR + 2 * BEAT))
+        .unwrap();
+    for clip in [copy, alias] {
+        assert_eq!(heard(&e, clip), Some((2, Fit::Exact)));
+    }
+    assert!(wanted(&e).is_empty());
+    // The last pass ends earlier.
+    e.loop_clips(&[alias], crate::Loop::Until(3 * BAR + BEAT))
+        .unwrap();
+    assert_eq!(wanted(&e), [Some((0, BEAT))]);
+    e.delete_clips(&[copy, alias]).unwrap();
+
+    // What nobody hears can change without a new part.
+    let last = e.project().notes(source).last().unwrap().id;
+    e.delete_notes(source, &[last]).unwrap();
+    assert_eq!(heard(&e, clip), Some((2, Fit::Exact)));
+    assert_eq!(wanted(&e), [None]);
+    e.undo(UndoScope::Edits).unwrap();
+
+    // In another tempo, the whole one is stretched as well as the part.
+    e.set_bpm(Bpm::new(90.0).unwrap()).unwrap();
+    assert_eq!(heard(&e, clip), Some((2, Fit::OtherTempo)));
+    assert_eq!(wanted(&e), [Some((0, 2 * BEAT)), None]);
+    e.undo(UndoScope::Edits).unwrap();
+
+    // The sound of a note that is cut on the left is not in the file either.
+    e.trim_left(&[(clip, BEAT / 2)]).unwrap();
+    assert_eq!(wanted(&e), [Some((BEAT / 2, 2 * BEAT))]);
+    e.trim_right(&[(clip, BAR)]).unwrap();
+    assert_eq!(wanted(&e), [Some((BEAT / 2, BAR))]);
+    e.mute_clips(&[clip], true).unwrap();
+    assert_eq!(wanted(&e), [Some((BEAT / 2, BAR))]);
+}
+
+#[test]
+fn nothing_is_cut_where_notes_go_on_or_end() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let left = e.add_midi_clip(track, 0, BAR, "Verse").unwrap();
+    let source = e.project().clip(left).unwrap().source;
+    // The last one is held over the middle of the bar.
+    let notes = [note(BEAT, BEAT, 60), note(BEAT, 2 * BEAT, 64)];
+    e.add_notes(source, &notes).unwrap();
+    render(&mut e, 1);
+    let fit = |e: &Editor, clip| heard(e, clip).unwrap().1;
+    let rings = |e: &Editor, clip| {
+        let project = e.project();
+        let clip = project.clip(clip).unwrap();
+        let fit = project.version_for(clip).unwrap().1;
+        project.rings(clip, clip.start, fit)
+    };
+    // There is no note before the one edge and behind the other.
+    e.trim_left(&[(left, BEAT)]).unwrap();
+    e.trim_right(&[(left, 3 * BEAT)]).unwrap();
+    assert_eq!((fit(&e, left), rings(&e, left)), (Fit::Exact, true));
+    e.trim_right(&[(left, 4 * BEAT)]).unwrap();
+
+    let right = e.split_clips(&[left], 2 * BEAT).unwrap()[0];
+    assert!(wanted(&e).is_empty());
+    assert_eq!((fit(&e, left), rings(&e, left)), (Fit::Exact, false));
+    assert_eq!((fit(&e, right), rings(&e, right)), (Fit::Exact, true));
+    let source_part = Some((BEAT, 2 * BEAT));
+    for change in [
+        (|e, right| e.mute_clips(&[right], true)) as fn(&mut Editor, ClipId) -> _,
+        |e, right| e.delete_clips(&[right]),
+    ] {
+        change(&mut e, right).unwrap();
+        assert_eq!((fit(&e, left), rings(&e, left)), (Fit::Uncut, false));
+        assert!(wanted(&e).contains(&source_part));
+        e.undo(UndoScope::Edits).unwrap();
+        assert!(wanted(&e).is_empty());
+    }
+
+    // A pedal goes up at the edge.
+    e.delete_clips(&[right]).unwrap();
+    e.delete_notes(source, &[e.project().notes(source)[1].id])
+        .unwrap();
+    render(&mut e, 2);
+    assert_eq!((fit(&e, left), rings(&e, left)), (Fit::Exact, true));
+    let pedal = crate::NewControl {
+        tick: BEAT,
+        kind: crate::ControlKind::Controller(64),
+        amount: 1.0,
+    };
+    e.add_controls(source, &[pedal]).unwrap();
+    assert_eq!(wanted(&e), [source_part, None]);
+}
+
+/// Effects hear a region with the same notes, files and end as the ears do.
+#[test]
+fn what_goes_through_effects_is_cut_in_the_same_way() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let left = e.chords(track, 0, BAR);
+    render(&mut e, 1);
+    let sounds = |e: &Editor| -> Vec<_> {
+        let passages = e.project().passages_of(track, |_| true);
+        { passages.iter() }
+            .map(|passage| match passage.sound {
+                crate::PassageSound::Notes { version, rings, .. } => {
+                    (e.project().version(version).unwrap().file, rings)
+                }
+                _ => panic!("no file"),
+            })
+            .collect()
+    };
+    e.split_clips(&[left], 2 * BEAT).unwrap();
+    assert_eq!(sounds(&e), [(hash(1), true)], "both halves are one");
+    e.undo(UndoScope::Edits).unwrap();
+
+    let to = ClipTarget {
+        clip: left,
+        track,
+        start: 2 * BAR,
+    };
+    let alias = e.copy_clips(&[to], true).unwrap()[0];
+    e.trim_right(&[(alias, 2 * BAR + 2 * BEAT)]).unwrap();
+    render(&mut e, 2);
+    assert_eq!(sounds(&e), [(hash(1), true), (hash(2), true)]);
 }
 
 #[test]
@@ -281,7 +437,8 @@ fn a_borrowed_instrument_supplies_its_own_lanes_and_invalidates_the_borrower() {
     a.chords(track, 0, BAR);
     let clip = a.chords(track, BAR, BAR);
     a.add_points(knob, &[(0, 0.25)]).unwrap();
-    let other = band.editors[1].synth_track("Organ");
+    let empty = band.editors[1].add_track(TrackKind::Instrument, "", None);
+    let other = empty.unwrap();
     band.sync_all();
     band.editors[1]
         .move_clips(&[ClipTarget {
@@ -305,4 +462,123 @@ fn a_borrowed_instrument_supplies_its_own_lanes_and_invalidates_the_borrower() {
     assert_ne!(job(a).recipe, first.recipe);
     assert!(a.take_dirty().tracks.contains(&other));
     band.sync_all();
+}
+
+#[test]
+fn a_pickup_of_silence_does_not_shift_the_release_file() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = e.chords(track, BAR, BAR);
+    e.trim_left(&[(clip, 0)]).unwrap();
+    e.trim_right(&[(clip, BAR + BEAT / 2)]).unwrap();
+    let c = e.project().clip(clip).unwrap();
+    assert_eq!(c.source_start, -BAR);
+    // The renderer starts at zero. A negative file start would put beat
+    // zero a bar into a file that is only half a beat long.
+    assert_eq!(wanted(&e), [Some((0, BEAT / 2)), None]);
+    e.trim_right(&[(clip, BEAT)]).unwrap();
+    assert_eq!(
+        wanted(&e),
+        [None],
+        "the entire window precedes the first note"
+    );
+}
+
+#[test]
+fn harmony_and_colours_leave_the_render_alone() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = e.chords(track, 0, BAR);
+    let source = e.project().clip(clip).unwrap().source;
+    let original = e.project().recipe(source, track).unwrap();
+    render(&mut e, 1);
+    let marker = e.add_marker(0, "").unwrap();
+    let section = e.add_song_section("", BAR).unwrap();
+    e.set_signature(BEAT, crate::TimeSignature::new(3, 4))
+        .unwrap();
+    e.take_dirty();
+    e.add_chord(BEAT, None, crate::Chord::parse("F").unwrap())
+        .unwrap();
+    e.set_key(BEAT, crate::KeySignature::parse("G"), true)
+        .unwrap();
+    e.colour_markers(&[marker], Some(0x123456)).unwrap();
+    e.colour_song_sections(&[section], Some(0x123456)).unwrap();
+    assert_eq!(
+        e.take_dirty(),
+        crate::Dirty {
+            other: true,
+            ..Default::default()
+        }
+    );
+    assert_eq!(e.project().recipe(source, track), Some(original));
+    assert_eq!(heard(&e, clip), Some((1, Fit::Exact)));
+    assert!(render(&mut e, 2).is_empty());
+}
+
+#[test]
+fn either_person_can_move_and_copy_to_the_other_instrument() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let from = anna.synth_track("Organ");
+    let to = anna.synth_track("Piano");
+    let clip = anna.chords(from, 0, BAR);
+    render(anna, 1);
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let target = ClipTarget {
+        clip,
+        track: to,
+        start: 0,
+    };
+    let copy = ben.copy_clips(&[target], false).unwrap()[0];
+    ben.move_clips(&[ClipTarget {
+        start: BAR,
+        ..target
+    }])
+    .unwrap();
+    band.sync_all();
+    for e in &band.editors {
+        for id in [clip, copy] {
+            assert_eq!(e.project().clip(id).unwrap().sound_from, to);
+            assert!(!heard(e, id).is_some_and(|(_, fit)| fit.is_right()));
+        }
+    }
+    let anna = &mut band.editors[0];
+    assert_eq!(render(anna, 2).len(), 1);
+    anna.delete_tracks(&[from]).unwrap();
+    band.sync_all();
+    for id in [clip, copy] {
+        assert_eq!(heard(&band.editors[1], id), Some((2, Fit::Exact)));
+    }
+}
+
+/// What stays on a track of mine must not be locked by the half that has gone.
+#[test]
+fn half_of_my_region_goes_to_somebody_elses_instrument_with_its_own_notes() {
+    let mut band = Band::new(2);
+    let to = band.editors[0].synth_track("Piano");
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let from = ben.synth_track("Organ");
+    let left = ben.chords(from, 0, 2 * BAR);
+    let right = ben.split_clips(&[left], BAR).unwrap()[0];
+    let right = ben.split_clips(&[right], BAR + BEAT).unwrap()[0];
+    let last = ben.split_clips(&[right], BAR + 2 * BEAT).unwrap()[0];
+    let source = |e: &Editor, clip| e.project().clip(clip).unwrap().source;
+    let there = |e: &Editor, clip| ClipTarget {
+        clip,
+        track: to,
+        start: e.project().clip(clip).unwrap().start,
+    };
+    ben.move_clips(&[there(ben, right), there(ben, last)])
+        .unwrap();
+    assert_ne!(source(ben, right), source(ben, left));
+    assert_eq!(source(ben, right), source(ben, last), "they play on");
+    ben.add_notes(source(ben, left), &[note(0, BEAT, 90)])
+        .unwrap();
+    let piano = source(ben, right);
+    assert!(ben.add_notes(piano, &[note(0, BEAT, 90)]).is_err());
+    ben.undo(UndoScope::Edits).unwrap();
+    ben.undo(UndoScope::Edits).unwrap();
+    assert_eq!(source(ben, right), source(ben, left));
 }

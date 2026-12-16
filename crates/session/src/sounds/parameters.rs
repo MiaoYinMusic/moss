@@ -34,6 +34,9 @@ pub(super) struct Parameters {
     text: VecDeque<(TextKey, Option<String>)>,
     formatting: RefCell<BTreeMap<TextKey, Reply<String>>>,
     setting: VecDeque<Setting>,
+    /// What an agent has asked for together. Each of them goes to the plug-in when the
+    /// one before is in the project.
+    rest: VecDeque<(u32, f64, crate::AgentEdit)>,
     pub hurry_when_set: bool,
     pub(super) hands: Hands,
 }
@@ -237,7 +240,7 @@ impl Parameters {
     }
 
     pub fn is_setting(&self) -> bool {
-        !self.setting.is_empty()
+        !self.setting.is_empty() || !self.rest.is_empty()
     }
 }
 
@@ -258,6 +261,28 @@ impl Sounds {
     pub(crate) fn end_note_rides(&mut self, core: &mut Core) {
         if !core.note_rides.is_empty() {
             self.poll_parameters(core, false, true);
+        }
+    }
+
+    pub(super) fn share_parameter_names(&self, core: &mut Core, dirty: &moss_model::Dirty) {
+        for live in &self.slots.live {
+            if self.renders.is_shared
+                && !dirty.tracks.contains(&live.track)
+                && !core.changed.parameters.contains(&live.slot)
+            {
+                continue;
+            }
+            if let Some(list) = live.running().and_then(|r| r.parameters.list.as_ref())
+                && core.editor.slot_locked_by(live.slot).is_none()
+                && core.editor.project().slot(live.slot).is_some()
+                && let Err(error) = core.editor.set_parameter_names(live.slot, |id| {
+                    list.iter()
+                        .find(|p| p.id == id)
+                        .map(crate::automation::title)
+                })
+            {
+                core.notice(error.to_string());
+            }
         }
     }
 
@@ -466,6 +491,7 @@ impl Session {
     pub fn parameter_edit_pending(&self, slot: SlotId, task: u64) -> bool {
         self.running_plugin(slot).is_some_and(|r| {
             r.keeper.as_ref().and_then(Keeper::pending_task) == Some(task)
+                || (r.parameters.rest.iter()).any(|(.., by)| by.agent.task == task)
                 || r.parameters.setting.iter().any(|set| {
                     set.agent
                         .as_ref()
@@ -479,6 +505,7 @@ impl Session {
     pub fn prepare_parameter_edit(&mut self, slot: SlotId) -> Result<bool, SessionError> {
         super::slots::check_is_mine(&self.core, slot)?;
         let state = self.project().slot(slot).and_then(|s| s.state);
+        self.sounds.slots.want_first(slot);
         let running = self
             .sounds
             .running_mut(slot)
@@ -500,11 +527,11 @@ impl Session {
     }
 
     /// The saved plug-in state is the edit. Do not start a local automation ride.
-    pub fn set_plugin_parameter_for(
+    /// Several are turned one after the other, each in an edit of the same task.
+    pub fn set_plugin_parameters_for(
         &mut self,
         slot: SlotId,
-        id: u32,
-        value: f64,
+        values: &[(u32, f64)],
         by: crate::AgentEdit,
     ) -> Result<(), SessionError> {
         if !self.prepare_parameter_edit(slot)? {
@@ -512,7 +539,42 @@ impl Session {
                 "Wait for the previous plug-in settings to be saved and try again.",
             ));
         }
-        self.turn_parameter(slot, id, value, false, Some(by))
+        let Some(((id, value), rest)) = values.split_first() else {
+            return Ok(());
+        };
+        self.turn_parameter(slot, *id, *value, false, Some(by.clone()))?;
+        if let Some(running) = self.sounds.running_mut(slot) {
+            let rest = rest.iter().map(|(id, value)| (*id, *value, by.clone()));
+            running.parameters.rest.extend(rest);
+        }
+        Ok(())
+    }
+
+    /// Goes on with what [`set_plugin_parameters_for`](Self::set_plugin_parameters_for)
+    /// has begun.
+    pub(crate) fn turn_waiting_parameters(&mut self) {
+        let running = self.sounds.slots.live.iter().filter_map(|live| {
+            let waits = !live.running()?.parameters.rest.is_empty();
+            waits.then_some(live.slot)
+        });
+        for slot in running.collect::<Vec<_>>() {
+            let Some(running) = self.sounds.running_mut(slot) else {
+                continue;
+            };
+            let mut rest = std::mem::take(&mut running.parameters.rest);
+            let turned = self.prepare_parameter_edit(slot).and_then(|is_ready| {
+                match is_ready.then(|| rest.pop_front()).flatten() {
+                    Some((id, value, by)) => self.turn_parameter(slot, id, value, false, Some(by)),
+                    None => Ok(()),
+                }
+            });
+            if let Err(why) = turned {
+                self.core.notice(why.to_string());
+            }
+            if let Some(running) = self.sounds.running_mut(slot) {
+                running.parameters.rest = rest;
+            }
+        }
     }
 
     fn turn_parameter(
@@ -620,6 +682,12 @@ impl Session {
                 .or_insert_with(|| running.plugin.text_of(id, value));
         }
         None
+    }
+
+    /// Whether texts that [`parameter_text`](Self::parameter_text) was asked for are
+    /// still on their way. Afterwards a missing one is one that the plug-in cannot say.
+    pub fn parameter_texts_pending(&self, slot: SlotId) -> bool {
+        (self.running_plugin(slot)).is_some_and(|r| !r.parameters.formatting.borrow().is_empty())
     }
 
     pub fn last_touched(&self) -> Option<(SlotId, u32)> {

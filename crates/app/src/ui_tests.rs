@@ -3,6 +3,7 @@
 
 mod audio;
 mod automation;
+mod fields;
 mod globals;
 mod loops;
 mod stacks;
@@ -54,6 +55,15 @@ impl<'a> Rig<'a> {
     }
 
     fn with(session: Session, parts: support::Rig, cx: &'a mut TestAppContext) -> Self {
+        Self::with_window(session, parts, None, cx)
+    }
+
+    fn with_window(
+        session: Session,
+        parts: support::Rig,
+        saved: Option<crate::layout::SavedWindow>,
+        cx: &'a mut TestAppContext,
+    ) -> Self {
         let document = cx.new(|_| Workspace::demo(session));
         let library = cx.update(|cx| {
             bind_keys(cx);
@@ -64,7 +74,7 @@ impl<'a> Rig<'a> {
             Library::new(Rc::default(), cx)
         });
         let (shell, cx) = cx.add_window_view(|window, cx| {
-            Shell::new(document.clone(), &library, None, None, window, cx)
+            Shell::new(document.clone(), &library, saved, None, window, cx)
         });
         cx.simulate_resize(size(px(1440.0), px(860.0)));
         Self {
@@ -205,7 +215,7 @@ impl<'a> Rig<'a> {
     }
 
     fn in_signature_track(&mut self, tick: Ticks) -> Point<Pixels> {
-        self.global(GlobalTrack::Signature, tick)
+        self.global(GlobalTrack::Signature, tick) - point(px(0.), px(10.))
     }
 
     fn in_seek_strip(&mut self, tick: Ticks) -> Point<Pixels> {

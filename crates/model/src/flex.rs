@@ -13,7 +13,7 @@ pub(crate) const CLOSEST: i64 = SAMPLE_RATE as i64 / 1000;
 
 /// A hit this close to a marker is the one that the marker holds. In another
 /// microphone it is a little earlier or later. Slicing keeps that distance.
-const SAME_HIT: i64 = 20 * CLOSEST;
+pub const SAME_HIT: i64 = 20 * CLOSEST;
 
 /// How the sound between the markers is made to fit. A setting of the track.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -87,6 +87,7 @@ impl FlexMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FlexMarker {
     pub id: FlexId,
+    pub pitch_end: bool,
     pub frame: i64,
     pub heard_at: i64,
 }
@@ -105,7 +106,7 @@ pub struct FlexPoint {
 /// between them. Before the first and behind the last one the sound is only
 /// shifted.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct FlexMap(Arc<[FlexPoint]>, Option<Arc<[FlexPoint]>>);
+pub struct FlexMap(Arc<[FlexPoint]>, Option<Arc<[FlexPoint]>>, Arc<[i64]>);
 
 impl FlexPoint {
     pub fn new(frame: i64, heard_at: i64) -> Self {
@@ -115,6 +116,14 @@ impl FlexPoint {
     pub(crate) fn follows(&self, before: &Self) -> bool {
         self.frame > before.frame && self.heard_at.saturating_sub(before.heard_at) >= CLOSEST
     }
+
+    /// A marker that only keeps a hit where it was recorded does not stand in the way of
+    /// one that moves the same hit, as another microphone has heard it.
+    pub(crate) fn gives_way_to(&self, frame: i64) -> bool {
+        self.frame == self.heard_at
+            && self.frame != frame
+            && self.frame.abs_diff(frame) <= SAME_HIT as u64
+    }
 }
 
 impl FlexMap {
@@ -123,6 +132,7 @@ impl FlexMap {
     pub(crate) fn new(frames: u64, markers: &[FlexMarker]) -> Self {
         let frames = i64::try_from(frames).unwrap_or(i64::MAX);
         let mut points: Vec<FlexPoint> = Vec::with_capacity(markers.len());
+        let mut ends = Vec::new();
         for (i, marker) in markers.iter().enumerate() {
             // Of two on one frame, the one with the later id stays.
             let is_last = markers.get(i + 1).is_none_or(|m| m.frame != marker.frame);
@@ -131,9 +141,28 @@ impl FlexMap {
             let fits_behind = |p: &FlexPoint| marker.heard_at - p.heard_at >= CLOSEST;
             if fits && points.last().is_none_or(fits_behind) {
                 points.push(FlexPoint::new(marker.frame, marker.heard_at));
+                if marker.pitch_end {
+                    ends.push(marker.frame);
+                }
             }
         }
-        Self(points.into(), None)
+        Self(points.into(), None, ends.into())
+    }
+
+    // A pitch edit pins releases as well as attacks. Keep that distinction
+    // through copies, trims and edits made from another microphone.
+    pub(crate) fn is_release(&self, frame: i64) -> bool {
+        self.2.binary_search(&frame).is_ok()
+    }
+
+    pub(crate) fn marking(mut self, release: impl Fn(i64) -> bool) -> Self {
+        self.2 = self
+            .0
+            .iter()
+            .map(|p| p.frame)
+            .filter(|&f| release(f))
+            .collect();
+        self
     }
 
     /// This map after markers have been put on these places or moved there. What
@@ -146,6 +175,8 @@ impl FlexMap {
         let moves =
             |point: &&FlexPoint| self.heard_at(point.frame as f64).round() as i64 != point.heard_at;
         let moved: Vec<_> = points.iter().filter(moves).map(|p| p.frame).collect();
+        let is_inside = |p: &FlexPoint| first.frame < p.frame && p.frame < last.frame;
+        all.retain(|p| !is_inside(p) || !moved.iter().any(|&frame| p.gives_way_to(frame)));
         for point in points {
             match all.binary_search_by_key(&point.frame, |p| p.frame) {
                 Ok(index) => all[index] = *point,
@@ -165,7 +196,7 @@ impl FlexMap {
             }
         }
         let is_in_order = all.windows(2).all(|pair| pair[1].follows(&pair[0]));
-        is_in_order.then(|| Self(all.into(), None))
+        is_in_order.then(|| Self::of(&all).marking(|f| self.is_release(f)))
     }
 
     /// Apply tempo after the user's markers. Include the breakpoints of
@@ -256,7 +287,7 @@ impl FlexMap {
                 points.push(FlexPoint::new(frame, heard));
             }
         }
-        Self(points.into(), Some(clock.into()))
+        Self(points.into(), Some(clock.into()), Default::default())
     }
 
     /// The tempo warp needed for a slice, including its rendering margins.
@@ -292,14 +323,43 @@ impl FlexMap {
             }
             Arc::from(part)
         };
-        Self(slice(&self.0), Some(slice(clock)))
+        Self(slice(&self.0), Some(slice(clock)), Default::default())
     }
 
-    /// Whether a marker holds the hit at this frame already.
-    pub(crate) fn holds(&self, frame: i64) -> bool {
-        let next = self.0.partition_point(|point| point.frame < frame);
-        let near = &self.0[next.saturating_sub(1)..self.0.len().min(next + 1)];
-        (near.iter()).any(|point| (point.frame - frame).abs() <= SAME_HIT)
+    /// What is struck between these edges: the markers, and those of `transients`
+    /// that no marker holds. Edge markers hold the cut, not nearby attacks. A
+    /// detected attack exactly at the cut still belongs to this pass.
+    pub fn hit_frames(
+        &self,
+        edges: (FlexPoint, FlexPoint),
+        transients: impl Iterator<Item = i64>,
+    ) -> Vec<i64> {
+        let (first, last) = edges;
+        let start = self.0.partition_point(|p| p.frame <= first.frame);
+        let end = self.0.partition_point(|p| p.frame < last.frame);
+        let markers: Vec<_> = self.0[start.min(end)..end]
+            .iter()
+            .filter(|p| !self.is_release(p.frame))
+            .collect();
+        let free = transients.filter(|&frame| {
+            if !(first.frame..last.frame).contains(&frame) {
+                return false;
+            }
+            let next = markers.partition_point(|p| p.frame < frame);
+            // Another microphone of the same pass may be a little early or late.
+            !markers[next.saturating_sub(1)..markers.len().min(next + 1)]
+                .iter()
+                .any(|p| (p.frame - frame).abs() <= SAME_HIT)
+        });
+        let mut frames: Vec<_> = markers.iter().map(|p| p.frame).chain(free).collect();
+        frames.sort_unstable();
+        frames.dedup();
+        frames
+    }
+
+    /// `points` must grow in both values.
+    pub(crate) fn of(points: &[FlexPoint]) -> Self {
+        Self(points.into(), None, Default::default())
     }
 
     pub fn changes_tempo(&self) -> bool {
@@ -489,6 +549,7 @@ mod tests {
     fn marker(id: u128, frame: i64, heard_at: i64) -> FlexMarker {
         FlexMarker {
             id: FlexId::from_raw(id),
+            pitch_end: false,
             frame,
             heard_at,
         }

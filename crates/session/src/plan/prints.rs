@@ -21,6 +21,8 @@ pub(crate) struct Behind {
     pub state: RegionSound,
     /// Effects that are not heard.
     pub missing: Vec<SlotId>,
+    /// Those whose sound is not in it as it is now.
+    pub late: Vec<SlotId>,
     /// Whether it plays a file that has the sound of effects.
     pub is_printed: bool,
 }
@@ -38,6 +40,8 @@ struct Choice {
     /// The slots whose sound is in the files, and the files. `None`: what goes into the
     /// first effect.
     print: Option<(Vec<SlotId>, Vec<Printed>)>,
+    /// Whether `print` is made from what goes in now, with the settings of now.
+    is_exact: bool,
     /// Of `print`, or of what is missing in it.
     state: RegionSound,
 }
@@ -68,16 +72,16 @@ impl Prints {
             project.passages_of(track, |clip| material.includes_clip(clip.id))
         };
         let passages = passages.into_iter().map(|passage| {
-            let is_right = match passage.sound {
-                PassageSound::Notes { fit, .. } => matches!(fit, Fit::Exact | Fit::Pinned),
-                PassageSound::Live { .. } | PassageSound::Audio(_) => true,
+            let fit = match passage.sound {
+                PassageSound::Notes { fit, .. } => fit,
+                PassageSound::Live { .. } | PassageSound::Audio(_) => Fit::Exact,
             };
-            let mut choice = match is_live && (is_in_hand || !is_right) {
+            let mut choice = match is_live && (is_in_hand || !fit.is_right()) {
                 // The file would be of older notes or settings.
                 true => Choice::nothing(),
                 false => Choice::new(project, material, &passage, &segments, &mut needs),
             };
-            if !is_right && choice.state == RegionSound::UpToDate {
+            if !matches!(fit, Fit::Exact | Fit::Pinned) && choice.state == RegionSound::UpToDate {
                 choice.state = RegionSound::Older;
             }
             (passage, choice)
@@ -103,6 +107,7 @@ impl Prints {
         let nothing = Behind {
             state: RegionSound::WithoutEffects,
             missing: silent.clone(),
+            late: silent.clone(),
             is_printed: false,
         };
         let mut behind: HashMap<_, _> = notes.map(|clip| (clip.id, nothing.clone())).collect();
@@ -111,6 +116,7 @@ impl Prints {
                 let all = behind.entry(*clip).or_insert_with(|| Behind {
                     state: choice.state,
                     missing: Vec::new(),
+                    late: Vec::new(),
                     is_printed: true,
                 });
                 all.is_printed &= choice.print.is_some();
@@ -120,9 +126,15 @@ impl Prints {
                 let print = choice.print.as_ref();
                 let heard = print.map_or(&[][..], |(through, _)| through);
                 let missing = silent.iter().filter(|slot| !heard.contains(slot));
-                all.missing.extend(missing);
-                all.missing.sort_unstable();
-                all.missing.dedup();
+                all.missing.extend(missing.clone());
+                match choice.is_exact {
+                    true => all.late.extend(missing),
+                    false => all.late.extend(&silent),
+                }
+                for slots in [&mut all.missing, &mut all.late] {
+                    slots.sort_unstable();
+                    slots.dedup();
+                }
             }
             if let Some((through, parts)) = &choice.print {
                 let through = in_files.iter().chain(through).copied().collect();
@@ -165,6 +177,7 @@ impl Choice {
     fn nothing() -> Self {
         Self {
             print: None,
+            is_exact: false,
             state: RegionSound::WithoutEffects,
         }
     }
@@ -197,7 +210,7 @@ impl Choice {
                         true => RegionSound::UpToDate,
                         false => RegionSound::WithoutEffects,
                     };
-                    return Some((segment, vec![placed], state));
+                    return Some((segment, vec![placed], true, state));
                 }
             }
             let must_fit = |slot| material.place_of(slot).is_some();
@@ -216,11 +229,12 @@ impl Choice {
                 false => RegionSound::WithoutEffects,
             };
             let is_ready = parts.iter().all(|part| is_loaded(part.file));
-            is_ready.then_some((segment, parts, state))
+            is_ready.then_some((segment, parts, false, state))
         });
         match found {
-            Some((segment, parts, state)) => Self {
+            Some((segment, parts, is_exact, state)) => Self {
                 print: Some((segment.through.clone(), parts)),
+                is_exact,
                 state,
             },
             None => Self::nothing(),
@@ -565,6 +579,7 @@ fn window_of(project: &Project, passage: &Passage) -> Option<FileWindow> {
         version,
         zero,
         gain_db,
+        rings,
         ..
     } = passage.sound
     else {
@@ -572,7 +587,7 @@ fn window_of(project: &Project, passage: &Passage) -> Option<FileWindow> {
     };
     let version = project.version(version)?;
     let place = (passage.start, passage.end);
-    let mut window = FileWindow::new(project, version, zero, place, gain_db);
+    let mut window = FileWindow::new(project, version, zero, place, gain_db, rings);
     if let Some((_, pair)) = project.track(passage.track)?.input {
         window.need.file = *version.outputs.get(&pair)?;
     }

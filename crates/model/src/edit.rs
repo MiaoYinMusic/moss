@@ -5,14 +5,16 @@
 
 mod arrange;
 mod automation;
+mod chords;
 mod clips;
 mod flex;
 mod midifx;
 mod notes;
+mod passes;
 mod pitch;
-pub use pitch::{PITCH_VERSION, PitchEdit, PitchNote, PitchScale};
+pub use pitch::{PITCH_VERSION, PitchEdit, PitchNote, PitchScale, PitchTarget};
 mod routing;
-mod slots;
+pub(crate) mod slots;
 mod song;
 mod stacks;
 mod takes;
@@ -22,12 +24,15 @@ mod tracks;
 
 pub use automation::AutomationPass;
 pub use clips::{ClipTarget, NewRecording};
+pub use flex::NO_CUT;
 pub use notes::{NewControl, NewNote, QuantizeOptions, passed_controls};
+pub use passes::{Apart, OutOfStep, Step};
 pub use routing::MAX_SENDS;
 pub use song::NewVersion;
 pub use takes::{NewTake, NewTakes, Stroke};
 pub use timing::{Moves, Retimed, Retiming};
 
+use crate::value::Birth;
 use crate::{
     Clip, ClipId, EditError, Editor, Field, MAX_TIME, ObjectId, PersonId, Slot, SlotId, Source,
     SourceId, Ticks, Track, TrackId, TrackKind, Value,
@@ -102,7 +107,8 @@ impl Editor {
         self.locked(
             slot,
             format!("“{}”, which plays these notes,", slot.device.name()),
-            "use an instrument track of your own, or choose Take Over if you have the plug-in",
+            "copy the region to an instrument track of your own, or choose Take Over if you \
+             have the plug-in",
         )
     }
 
@@ -160,6 +166,27 @@ impl Editor {
         limits.ok_or(EditError::NoSuchSource(clip.source))
     }
 
+    /// Creates what an edit makes of `parents`. Somebody else who does the same at the
+    /// same time, with the same `place`, creates the same object. So it is there once.
+    fn bear_once(
+        &mut self,
+        made: Made,
+        parents: &[ObjectId],
+        place: u64,
+        birth: Birth,
+    ) -> ObjectId {
+        // It was there already if the edit has been undone, which must stay so.
+        let id = (0..)
+            .map(|again| ObjectId::same_edit(parents, &[made as u64, place], again))
+            .find(|id| self.document.record(*id).is_none())
+            .expect("there are more numbers than objects");
+        self.put(id, Field::BIRTH, birth);
+        // Somebody may have made it, too, and undone it. Then either all that they wrote
+        // wins or all of this.
+        self.put(id, Field::DELETED, Value::Flag(false));
+        id
+    }
+
     /// Copies the values of an object, also those that only a newer Moss knows,
     /// except for `skipped`.
     fn copy_values(&mut self, from: ObjectId, to: ObjectId, skipped: &[Field]) {
@@ -173,6 +200,23 @@ impl Editor {
             self.put(to, field, value);
         }
     }
+}
+
+/// Which edit made an object, for [`Editor::bear_once`]. Never change the numbers.
+#[derive(Clone, Copy)]
+enum Made {
+    HalfOfRegion = 1,
+    PartOfNote = 2,
+    Joined = 3,
+    Flattened = 4,
+    Unpacked = 5,
+}
+
+/// What a region that is cut in two at this time of its source has on its right, see
+/// [`ObjectId::first_of_same_edit`].
+pub(crate) fn half_of(region: ObjectId, cut: Ticks) -> ObjectId {
+    let what = [Made::HalfOfRegion as u64, cut as u64];
+    ObjectId::same_edit(&[region], &what, 0)
 }
 
 fn check_kind(track: &Track, kind: TrackKind) -> Result<(), EditError> {

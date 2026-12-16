@@ -120,6 +120,7 @@ fn publish(editor: &mut Editor, track: TrackId, clip: &Clip) -> FileHash {
 fn publish_as(editor: &mut Editor, track: TrackId, clip: &Clip, file: FileHash) -> FileHash {
     let project = editor.project();
     let version = NewVersion {
+        is_cut: false,
         source: clip.source,
         slots: (project.first_segment(track).iter())
             .map(|slot| slot.id)
@@ -247,6 +248,9 @@ fn the_old_file_plays_until_the_new_one_is_here() {
         let mut needs = planner.needs(0);
         needs.sort_by_key(|need| need.file);
         let sound = region_sound(editor.project(), material, &clip, None);
+        let waits = |from, to| awaited(editor.project(), material, &clip, &(from..to)).len();
+        assert_eq!(waits(0, 2 * BAR) == 1, sound == RegionSound::Loading);
+        assert_eq!(waits(0, BAR), 0, "before the region");
         let needs = needs.into_iter().map(|need| need.file);
         (file.collect::<Vec<_>>(), needs.collect::<Vec<_>>(), sound)
     };
@@ -270,6 +274,51 @@ fn the_old_file_plays_until_the_new_one_is_here() {
     let found = heard(&material, &[files[2]]);
     let new = vec![files[2]];
     assert_eq!(found, (new.clone(), new, RegionSound::UpToDate));
+}
+
+/// The last pass of a loop stops in the middle of a note, and has its own file.
+#[test]
+fn only_the_files_of_the_passes_in_a_range_are_awaited() {
+    let mut editor = editor();
+    let (track, clip) = notes(&mut editor);
+    let until = Loop::Until(5 * BAR + BAR / 2);
+    editor.loop_clips(&[clip.id], until).unwrap();
+    add_note(&mut editor, &clip, 64);
+    let clip = editor.project().clip(clip.id).unwrap().clone();
+    assert_eq!(editor.project().render_passes(&clip), [BAR, 5 * BAR]);
+    publish(&mut editor, track, &clip);
+    let job = editor.project().render_jobs_at(&clip, 5 * BAR).next();
+    let job = job.unwrap();
+    let part = NewVersion {
+        is_cut: true,
+        source: job.source,
+        slots: job.slots,
+        recipe: job.recipe,
+        file: file(2),
+        gain: 1.0,
+        bpm: editor.project().bpm(),
+        beat_zero: 0,
+        frames: FRAMES_PER_BAR,
+        length: job.length,
+    };
+    editor.publish_version(part).unwrap();
+    let waits = |material: &Fake, from, to| -> Vec<_> {
+        let versions = awaited(editor.project(), material, &clip, &(from..to));
+        versions.iter().map(|version| version.file).collect()
+    };
+    let nothing = Fake::default();
+    assert_eq!(waits(&nothing, 0, 8 * BAR), [file(1), file(2)]);
+    assert_eq!(
+        waits(&nothing, 4 * BAR, 5 * BAR),
+        [file(1)],
+        "the second pass"
+    );
+    assert_eq!(waits(&nothing, 5 * BAR, 8 * BAR), [file(2)]);
+    let part = Fake::default().with_file(file(2), FRAMES_PER_BAR);
+    assert_eq!(waits(&part, 0, 8 * BAR), [file(1)]);
+    // The whole one stands in for its part.
+    let whole = Fake::default().with_file(file(1), 100 + 3 * FRAMES_PER_BAR);
+    assert!(waits(&whole, 0, 8 * BAR).is_empty());
 }
 
 #[test]
@@ -945,6 +994,7 @@ fn a_partial_multi_output_download_keeps_the_previous_complete_version() {
     for n in [2, 4] {
         let p = e.project();
         let next = NewVersion {
+            is_cut: false,
             source: clip.source,
             slots: vec![slot],
             recipe: p.recipe(clip.source, track).unwrap(),
@@ -975,4 +1025,52 @@ fn a_partial_multi_output_download_keeps_the_previous_complete_version() {
     assert_eq!(needs.len(), 2);
     assert_eq!(needs[0].shape.speed, needs[1].shape.speed);
     assert_ne!(needs[0].shape.speed, 1.);
+}
+
+#[test]
+fn a_tempo_change_after_the_music_keeps_the_live_instrument() {
+    let mut e = editor();
+    let (track, clip) = notes(&mut e);
+    let file = publish(&mut e, track, &clip);
+    let mut material = Fake::default().with_file(file, 100 + 3 * FRAMES_PER_BAR);
+    material.live.insert(track);
+    material.here.insert(file);
+    e.add_points(Automated::Tempo, &[(40 * BAR, 121.)]).unwrap();
+    let played = plan(&mut Planner::for_bounce(), &e, &material);
+    assert!(played.tracks[0].clips.is_empty());
+    assert_eq!(played.tracks[0].notes.len(), 1);
+
+    // Only a region that goes through the change comes from its file.
+    let target = ClipTarget {
+        clip: clip.id,
+        track,
+        start: 38 * BAR + BAR / 2,
+    };
+    let late = e.copy_clips(&[target], false).unwrap()[0];
+    let late = e.project().clip(late).unwrap().clone();
+    let job = e
+        .project()
+        .render_jobs_at(&late, late.start)
+        .next()
+        .unwrap();
+    let version = NewVersion {
+        is_cut: false,
+        source: job.source,
+        slots: job.slots,
+        recipe: job.recipe,
+        file: self::file(2),
+        gain: 1.,
+        bpm: e.project().bpm(),
+        beat_zero: 0,
+        frames: 3 * FRAMES_PER_BAR,
+        length: job.length,
+    };
+    e.publish_outputs(version, &job.tempo, &[]).unwrap();
+    material.add(self::file(2), 3 * FRAMES_PER_BAR);
+    material.here.insert(self::file(2));
+    let played = plan(&mut Planner::for_bounce(), &e, &material);
+    let clips: Vec<_> = played.tracks[0].clips.iter().map(|c| c.start).collect();
+    assert_eq!(clips, [late.start]);
+    let notes: Vec<_> = played.tracks[0].notes.iter().map(|n| n.start).collect();
+    assert_eq!(notes, [2 * BAR]);
 }

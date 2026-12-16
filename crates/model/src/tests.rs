@@ -1,10 +1,14 @@
 //! What people do with projects, alone and together.
 
 mod arrange;
+mod chords;
+mod crossing;
 mod editing;
 mod flex;
 mod folder;
+mod limits;
 mod mixing;
+mod passes;
 mod playing;
 mod prints;
 mod random;
@@ -34,7 +38,9 @@ fn person(index: usize) -> Person {
 }
 
 fn editor(index: usize) -> Editor {
-    Editor::with_session(person(index), 100 + index as u64, Clock::fixed(1_000_000))
+    // Far apart, as random numbers are. What takes a change back is dated between them.
+    let session = (100 + index as u64) << 40;
+    Editor::with_session(person(index), session, Clock::fixed(1_000_000))
 }
 
 fn plugin(name: &str, is_instrument: bool) -> Device {
@@ -104,6 +110,7 @@ impl Editor {
         let recipe = project.recipe_for(clip)?;
         let slots = project.first_segment(clip.sound_from);
         let version = NewVersion {
+            is_cut: false,
             source: clip.source,
             slots: slots.iter().map(|slot| slot.id).collect(),
             recipe,
@@ -160,6 +167,24 @@ impl Band {
             assert_eq!(editor.project(), self.editors[0].project());
         }
     }
+}
+
+/// Undo writes fresh stamps and leaves deleted rows for redo. Compare
+/// every live value and its original writer, including hidden objects.
+fn live_fields(
+    e: &Editor,
+) -> std::collections::BTreeMap<(crate::ObjectId, crate::Field), (crate::Value, crate::ChangeId)> {
+    let mut values = std::collections::BTreeMap::new();
+    for (id, record) in e.document().objects() {
+        if !record.is_deleted() {
+            for (field, entry) in record.entries() {
+                if entry.value != crate::Value::Unset {
+                    values.insert((id, field), (entry.value.clone(), entry.origin));
+                }
+            }
+        }
+    }
+    values
 }
 
 /// What must be true of every project at any time.

@@ -34,6 +34,9 @@ pub fn read(cx: &App) -> String {
             shell.meters.levels[0], shell.meters.levels[1]
         );
         let _ = writeln!(out, "dropouts {}", shell.meters.underruns);
+        for (track, _) in shell.timeline.read(cx).global_rows() {
+            let _ = writeln!(out, "global {}", track.name());
+        }
     }
     out
 }
@@ -51,6 +54,13 @@ fn write_all(out: &mut String, w: &Workspace, include_invite: bool) -> std::fmt:
         project.bpm().get(),
         signatures.join(" ")
     )?;
+    for (tick, key) in project.keys().iter() {
+        writeln!(out, "key {key}@{tick}")?;
+    }
+    for c in project.chords() {
+        writeln!(out, "chord {}+{} \"{}\"", c.start, c.length, c.chord)?;
+    }
+    let colour = |rgb: Option<u32>| rgb.map(|v| format!(" colour #{v:06x}")).unwrap_or_default();
     for point in project.tempo_points() {
         if point.id.is_none() && point.bend.is_none() {
             continue; // The line above says it.
@@ -60,13 +70,22 @@ fn write_all(out: &mut String, w: &Workspace, include_invite: bool) -> std::fmt:
         writeln!(out, "tempo point {} {}{ramp}", point.tick, point.bpm.get())?;
     }
     for marker in project.markers() {
-        writeln!(out, "marker {} {:?}", marker.tick, marker.name)?;
+        writeln!(
+            out,
+            "marker {} {:?}{}",
+            marker.tick,
+            marker.name,
+            colour(marker.colour)
+        )?;
     }
     for section in project.song_sections() {
         writeln!(
             out,
-            "section {}+{} {:?}",
-            section.start, section.length, section.name
+            "section {}+{} {:?}{}",
+            section.start,
+            section.length,
+            section.name,
+            colour(section.colour)
         )?;
     }
     for (row, track) in project.strips_in_order().into_iter().enumerate() {

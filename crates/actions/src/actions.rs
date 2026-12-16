@@ -6,11 +6,14 @@ mod automation;
 pub(crate) mod effects;
 mod events;
 pub(crate) mod groups;
+mod harmony;
+pub(crate) mod markers;
 pub(crate) mod notes;
 pub(crate) mod pitch;
 mod regions;
-mod sampler;
+pub(crate) mod sampler;
 mod song;
+mod takes;
 mod timing;
 mod tracks;
 
@@ -32,7 +35,7 @@ pub struct Action {
     /// A request that works, as JSON without "do".
     pub example: &'static str,
     schema: fn() -> Value,
-    run: fn(Value, &mut Stage) -> Result<Value, Problem>,
+    run: fn(&Action, Value, &mut Stage) -> Result<Value, Problem>,
 }
 
 // An omitted setting is unchanged, while an explicit null clears it.
@@ -57,9 +60,8 @@ pub(crate) const fn action<A: Act>(
         group,
         example,
         schema: schema_of::<A>,
-        run: |input, stage| {
-            let action: A = serde_json::from_value(input)
-                .map_err(|error| Problem::new(format!("the parameters do not fit: {error}")))?;
+        run: |spec, input, stage| {
+            let action: A = decode(input, spec.schema(), spec.example)?;
             action.act(stage)
         },
     }
@@ -105,7 +107,10 @@ pub fn all() -> &'static [Action] {
         events::ACTIONS,
         timing::ACTIONS,
         regions::ACTIONS,
+        takes::ACTIONS,
+        markers::ACTIONS,
         song::ACTIONS,
+        harmony::ACTIONS,
         effects::ACTIONS,
         automation::ACTIONS,
         crate::jobs::ACTIONS,
@@ -136,7 +141,10 @@ pub fn find(words: &str) -> Vec<&'static Action> {
             .map(|w| {
                 if name.contains(w) {
                     6
-                } else if extra.contains(w) {
+                } else if extra
+                    .iter()
+                    .any(|e| e == w || !e.is_ascii() && w.contains(e))
+                {
                     5
                 } else if about.contains(w) {
                     1
@@ -183,7 +191,8 @@ fn terms(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Everyday names that need not be in parameter descriptions.
+/// Everyday names that need not be in parameter descriptions. Chinese ones are also found
+/// inside of longer words, because there are no spaces between them.
 fn related(action: &str) -> &'static str {
     match action {
         "add_track" => "instrument synth drums sampler piano kit bass preset",
@@ -209,7 +218,7 @@ fn related(action: &str) -> &'static str {
         "move_effect" => "reorder midi inserts",
         "remove_effect" => "delete midi insert",
         "set_strip" => {
-            "flex pitch no groups alone quieter louder balance left right silence fader rename colour output"
+            "track mute flex pitch no groups alone quieter louder balance left right silence fader rename colour output"
         }
         "group_into_bus" => "submix subgroup together route",
         "add_send" => "aux parallel return",
@@ -224,14 +233,28 @@ fn related(action: &str) -> &'static str {
         }
         "thin_automation" => "simplify smooth redundant",
         "align" => "tighten lock sync kick bass drum together",
-        "quantize" => "snap grid straighten",
+        "quantize" => "snap grid straighten tighten exclude except",
         "humanize" => "loosen loose natural randomize robotic",
         "swing" => "shuffle jazz",
         "apply_groove" => "borrow pocket feel rhythm",
         "add_notes" => "chord pattern snare hat drum beat",
-        "change_notes" => "velocity softer longer shorter",
+        "change_notes" => {
+            "velocity softer longer shorter move nudge shift earlier later early late"
+        }
+        "edit_take" => "delete rename comp",
+        "comp" => "clone new take folder",
+        "edit_change" => "move delete remove tempo signature meter key",
+        "split_notes" => "cut scissors divide equal",
+        "join_notes" => "glue merge",
+        "flex_marker" => {
+            "place move delete hit recording transient warp earlier later early late nudge"
+        }
+        "remove_overlaps" => "overlapping note shorten",
+        "stretch_midi" => "length ratio region controllers",
         "legato" => "connect gap sustain",
-        "transpose" => "octave higher lower key",
+        "transpose" => {
+            "octave higher lower key harmony harmonize harmonise interval third sixth voice diatonic 和声"
+        }
         "change_speed" => "twice faster slower half double time",
         "write_controller" => "bend sustain pedal modulation wheel",
         "split_regions" => "cut scissors divide",
@@ -243,6 +266,9 @@ fn related(action: &str) -> &'static str {
         "slice_at_hits" => "chop transient slice",
         "flatten_takes" => "commit comp",
         "set_signature" => "meter waltz",
+        "set_key" => "signature tonality transpose major minor scale 调号 调性",
+        "write_chords" => "harmony progression 和弦",
+        "copy_chords" => "repeat progression",
         "write_tempo" => "accelerando ritardando ramp gradually",
         "set_tempo" => "bpm",
         "move_sections" => "bridge chorus verse before rearrange",
@@ -281,13 +307,218 @@ pub(crate) fn run(request: &Value, stage: &mut Stage) -> Result<Value, Problem> 
         };
         return Err(Problem::new(format!("there is no action “{name}”. {hint}")));
     };
-    let mut report = (action.run)(input, stage).map_err(|problem| Problem {
-        text: format!("{name}: {}", problem.text),
-        ..problem
-    })?;
+    let before = matches!(
+        name.as_str(),
+        "set_tempo"
+            | "write_tempo"
+            | "edit_change"
+            | "set_region"
+            | "move_regions"
+            | "trim_region"
+            | "split_regions"
+    )
+    .then(|| stage.editor.out_of_step());
+    let mut report = check_fields(&input, action.schema(), "", false)
+        .and_then(|()| (action.run)(action, input, stage))
+        .map_err(|problem| Problem {
+            text: format!("{name}: {}", problem.text),
+            ..problem
+        })?;
     if !report.is_object() {
         report = serde_json::json!({});
     }
+    if let Some(before) = before {
+        let new = stage
+            .editor
+            .out_of_step()
+            .into_iter()
+            .filter(|o| !before.contains(o));
+        if let Some(rows) =
+            crate::look::check::microphones(stage.editor.project(), stage.names, new)
+        {
+            report["out_of_step"] = rows;
+        }
+    }
     report["do"] = Value::String(name);
     Ok(report)
+}
+
+/// Check a tool call against its advertised inline schema before it can wait or edit.
+pub fn check_tool_arguments(input: &Value, schema: &Value) -> Result<(), Problem> {
+    check_fields(input, schema, "", true)
+}
+
+// Serde handles values and ranges. Its errors for flattened structs and
+// untagged alternatives often lose the field name, so walk the inline
+// schema for unknown fields and, on failure, to explain the expected value.
+fn check_fields(input: &Value, schema: &Value, path: &str, explain: bool) -> Result<(), Problem> {
+    let matches_type = |kind: &str| match kind {
+        "string" => input.is_string(),
+        "integer" => input.is_i64() || input.is_u64(),
+        "number" => input.is_number(),
+        "boolean" => input.is_boolean(),
+        "array" => input.is_array(),
+        "object" => input.is_object(),
+        "null" => input.is_null(),
+        _ => true,
+    };
+    let fits = |s: &Value| match &s["type"] {
+        Value::String(t) => matches_type(t),
+        Value::Array(ts) => ts.iter().any(|t| t.as_str().is_some_and(matches_type)),
+        _ => true,
+    };
+    if let Some(choices) = schema["anyOf"]
+        .as_array()
+        .or_else(|| schema["oneOf"].as_array())
+    {
+        let best = choices.iter().filter(|s| fits(s)).max_by_key(|s| {
+            input.as_object().map_or(0, |obj| {
+                obj.keys()
+                    .filter(|k| s["properties"].get(k).is_some())
+                    .count()
+            })
+        });
+        if let Some(best) = best {
+            return check_fields(input, best, path, explain);
+        }
+        if explain {
+            let kinds: Vec<_> = choices.iter().filter_map(|s| s["type"].as_str()).collect();
+            return Err(Problem::new(format!(
+                "Give {path} as {}.",
+                kinds.join(" or ")
+            )));
+        }
+    }
+    let field = |key: &str| {
+        if path.is_empty() {
+            key.into()
+        } else {
+            format!("{path}.{key}")
+        }
+    };
+    if let (Some(obj), Some(fields)) = (input.as_object(), schema["properties"].as_object()) {
+        for key in obj.keys() {
+            if !fields.contains_key(key) && schema["additionalProperties"] != true {
+                if fields.is_empty() {
+                    return Err(Problem::new(format!(
+                        "unknown field `{}`. Send an empty object.",
+                        field(key)
+                    )));
+                }
+                let allowed = fields.keys().cloned().collect::<Vec<_>>().join(", ");
+                return Err(Problem::new(format!(
+                    "unknown field `{}`. Choose from {allowed}.",
+                    field(key)
+                )));
+            }
+        }
+        if explain && let Some(required) = schema["required"].as_array() {
+            for key in required.iter().filter_map(Value::as_str) {
+                if !obj.contains_key(key) {
+                    return Err(Problem::new(format!(
+                        "Give {} ({}).",
+                        field(key),
+                        expected(&fields[key])
+                    )));
+                }
+            }
+        }
+        for (k, v) in obj {
+            // The do envelope declares only "do". Each action checks its
+            // other arguments against its own schema.
+            if let Some(child) = fields.get(k) {
+                check_fields(v, child, &field(k), explain)?;
+            }
+        }
+    } else if let Some(rows) = input.as_array() {
+        for (i, v) in rows.iter().enumerate() {
+            let item = schema["prefixItems"].get(i).unwrap_or(&schema["items"]);
+            if item.is_object() {
+                check_fields(v, item, &format!("{path}[{i}]"), explain)?;
+            }
+        }
+    } else if let Some(map) = input.as_object()
+        && schema["additionalProperties"].is_object()
+    {
+        for (k, v) in map {
+            check_fields(v, &schema["additionalProperties"], &field(k), explain)?;
+        }
+    }
+    if explain
+        && let Some(min) = schema["minItems"].as_u64()
+        && input
+            .as_array()
+            .is_some_and(|list| (list.len() as u64) < min)
+    {
+        return Err(Problem::new(format!("Give {path} at least {min} item(s).")));
+    }
+    if explain
+        && (!fits(schema)
+            || schema["enum"]
+                .as_array()
+                .is_some_and(|allowed| !allowed.contains(input))
+            || input.as_f64().is_some_and(|x| {
+                schema["minimum"].as_f64().is_some_and(|n| x < n)
+                    || schema["maximum"].as_f64().is_some_and(|n| x > n)
+                    || matches!(
+                        schema["format"].as_str(),
+                        Some("uint" | "uint8" | "uint16" | "uint32" | "uint64" | "uintsize")
+                    ) && x < 0.
+            }))
+    {
+        return Err(Problem::new(format!(
+            "Give {path} as {}.",
+            expected(schema)
+        )));
+    }
+    Ok(())
+}
+
+fn expected(schema: &Value) -> String {
+    if let Some(values) = schema["enum"].as_array() {
+        return values
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join(" or ");
+    }
+    let kind = schema["type"]
+        .as_str()
+        .or_else(|| schema["type"][0].as_str())
+        .unwrap_or("a value like the example");
+    if let (Some(min), Some(max)) = (schema["minimum"].as_f64(), schema["maximum"].as_f64()) {
+        format!("{kind} from {min} to {max}")
+    } else if let Some(min) = schema["minimum"].as_f64() {
+        format!("{kind} of at least {min}")
+    } else {
+        kind.into()
+    }
+}
+
+fn decode<T: DeserializeOwned>(input: Value, schema: &Value, example: &str) -> Result<T, Problem> {
+    T::deserialize(&input).map_err(|_| explain_input(&input, schema, example))
+}
+
+fn explain_input(input: &Value, schema: &Value, example: &str) -> Problem {
+    let why = check_fields(input, schema, "", true).err().map_or_else(
+        || {
+            format!(
+                "Check the fields {}.",
+                input
+                    .as_object()
+                    .map(|o| o.keys().cloned().collect::<Vec<_>>().join(", "))
+                    .unwrap_or_default()
+            )
+        },
+        |e| e.text,
+    );
+    Problem::new(format!("{why} For example, {example}"))
+}
+
+pub(crate) fn parse<T: DeserializeOwned + JsonSchema>(
+    input: Value,
+    example: &str,
+) -> Result<T, Problem> {
+    // Reads are frequent and normally valid. Generate their schema only on error.
+    T::deserialize(&input).map_err(|_| explain_input(&input, &schema_of::<T>(), example))
 }

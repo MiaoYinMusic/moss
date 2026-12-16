@@ -45,6 +45,16 @@ use room::Room;
 /// After an error that has ended the client.
 const RETRY: Duration = Duration::from_secs(5);
 
+/// After so long without a change, the history of the others has arrived.
+const QUIET: Duration = Duration::from_secs(2);
+
+/// If more changes than this come in one tick, others probably follow. The server sends up to
+/// 64 at once.
+const MANY_CHANGES: usize = 32;
+
+/// How long the editor waits for more of them.
+const COLLECTING: Duration = Duration::from_millis(500);
+
 /// How long a project that closes waits for the server to confirm the last edits.
 /// They are safe without that, too.
 const FAREWELL: Duration = Duration::from_millis(500);
@@ -76,6 +86,14 @@ pub(crate) struct Sharing {
     client: Option<Client>,
     /// When to make another client, after an error.
     retry_at: Option<Instant>,
+    /// When it connected, or the last change of others came in.
+    heard_at: Option<Instant>,
+    /// After a long time without a connection, changes come in hundreds of parts. The editor
+    /// compares each part with everything that was done here meanwhile, which takes nearly as
+    /// long as for all of them. So they wait here, as if the connection were slower, until
+    /// this time.
+    waiting: Vec<(u64, moss_sync::Change)>,
+    waiting_until: Option<Instant>,
     /// My changes that the server has not numbered yet.
     unsent: BTreeSet<ChangeId>,
     // Cancel can be followed by another Close before the next tick.
@@ -266,6 +284,8 @@ impl Sharing {
     }
 
     fn disconnect(&mut self, core: &mut Core) {
+        // The next client asks for what the editor does not have.
+        self.take_waiting(core);
         (self.client, self.retry_at) = (None, None);
         self.state.listed = None;
         if self.listing_wish == Some(true) {
@@ -311,13 +331,7 @@ impl Sharing {
             (Some(client), _, _) => client.poll(),
             _ => Vec::new(),
         };
-        for event in events {
-            self.handle(core, event);
-            if self.client.is_none() {
-                // What follows builds on what could not be done. It comes again.
-                break;
-            }
-        }
+        self.hear(core, events);
         if let Some(client) = connected(&self.client, &self.state) {
             let now = SystemTime::now().duration_since(UNIX_EPOCH);
             let now = now.map_or(0, |now| now.as_micros() as i64);
@@ -330,6 +344,36 @@ impl Sharing {
         }
         let is_connected = self.is_connected();
         self.room.tick(core, self.client.as_ref(), is_connected);
+    }
+
+    /// What has come in one tick.
+    fn hear(&mut self, core: &mut Core, events: Vec<Event>) {
+        let changes = events.iter().map(|event| match event {
+            Event::Changes(changes) => changes.len(),
+            _ => 0,
+        });
+        if changes.sum::<usize>() > MANY_CHANGES {
+            self.waiting_until
+                .get_or_insert_with(|| Instant::now() + COLLECTING);
+        }
+        for event in events {
+            self.handle(core, event);
+            if self.client.is_none() {
+                // What follows builds on what could not be done. It comes again.
+                break;
+            }
+        }
+        if self.waiting_until.is_some_and(|at| Instant::now() >= at) {
+            self.take_waiting(core);
+        }
+    }
+
+    fn take_waiting(&mut self, core: &mut Core) {
+        self.waiting_until = None;
+        let waiting = std::mem::take(&mut self.waiting);
+        if !waiting.is_empty() {
+            self.take_changes(core, waiting);
+        }
     }
 
     /// A connection can start through the entrance and become direct, or go back.
@@ -391,6 +435,7 @@ impl Sharing {
         }
         match event {
             Event::Connected => {
+                self.heard_at = Some(Instant::now());
                 self.files.connected();
                 self.state.status = SharingStatus::Connected;
                 core.changed.sharing = true;
@@ -459,7 +504,13 @@ impl Sharing {
                 self.give_up(core, SharingStatus::Refused(why));
             }
             Event::ChangesPaused { reason } => core.notice(reason),
-            Event::Changes(changes) => self.take_changes(core, changes),
+            Event::Changes(changes) => {
+                self.heard_at = Some(Instant::now());
+                match self.waiting_until {
+                    Some(_) => self.waiting.extend(changes),
+                    None => self.take_changes(core, changes),
+                }
+            }
             // My own changes also come back among the others, with their numbers.
             Event::Acknowledged { .. } => {}
             Event::People(people) => {
@@ -726,6 +777,7 @@ impl Sharing {
         if let Some(folder) = core.editor.folder_mut() {
             invite::retire(folder)?;
         }
+        self.take_waiting(core);
         self.room.leave(core);
         self.close(None);
         self.previously_shared = true;
@@ -795,6 +847,15 @@ impl Sharing {
 
     pub fn is_shared(&self) -> bool {
         self.invite.is_some()
+    }
+
+    /// Whether what others did is probably all here. What Moss writes by itself
+    /// is newer than any of it, and must not win against a person.
+    pub fn is_quiet(&self) -> bool {
+        match self.is_shared() || self.previously_shared {
+            true => self.is_connected() && self.heard_at.is_some_and(|at| at.elapsed() >= QUIET),
+            false => true,
+        }
     }
 
     /// Those who are there now, without me.

@@ -347,7 +347,11 @@ impl Files {
                         .push((*hash, analyse(&sound, None, self.requests.contains(hash))));
                     Content::Ready(sound)
                 }
-                Ok(None) => Content::Missing,
+                Ok(None) => {
+                    // Somebody has deleted it since the folder was read.
+                    self.here.remove(hash);
+                    Content::Missing
+                }
                 Err(error) => {
                     let name = name_of(core.editor.project(), *hash);
                     core.notice(format!("“{name}” is silent. {error}"));
@@ -1018,7 +1022,7 @@ fn method(mode: FlexMode) -> Method {
 fn name_of(project: &Project, file: FileHash) -> String {
     let plays = |clip: &&moss_model::Clip| match clip.kind {
         TrackKind::Instrument => {
-            (project.versions_of(clip.source)).any(|v| v.files().any(|f| f == file))
+            (project.versions_played_by(clip)).any(|v| v.files().any(|f| f == file))
         }
         _ => project.files_of(clip).contains(&file),
     };

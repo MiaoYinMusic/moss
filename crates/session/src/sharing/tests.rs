@@ -1,9 +1,9 @@
 //! What cannot be brought about from outside. `tests/sharing.rs` has the rest.
 
 use std::fs;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use moss_model::{Change, TrackKind};
+use moss_model::{Agent, Change, Loop, TICKS_PER_QUARTER, TrackKind, UndoScope};
 use moss_sync::Event;
 
 use super::SharingStatus;
@@ -110,9 +110,11 @@ fn shutdown_sends_the_last_plugin_settings_with_the_edit() {
     let (_, slot) = rig.add_instrument("Keys");
     rig.until("instrument shared", |s| {
         s.slot_state(slot).status == crate::SlotStatus::Ready
+            && s.project().slot(slot).unwrap().state.is_some()
             && s.sharing().unsent == 0
             && s.sharing().uploads == Some(0)
     });
+    let first = rig.project().slot(slot).unwrap().state;
     let invite = rig.sharing().invite.clone().unwrap();
     rig.plugin().turn_knob(42);
     rig.close();
@@ -122,7 +124,7 @@ fn shutdown_sends_the_last_plugin_settings_with_the_edit() {
     guest.until("settings edit", |s| {
         s.project()
             .slot(slot)
-            .is_some_and(|slot| slot.state.is_some())
+            .is_some_and(|slot| slot.state.is_some() && slot.state != first)
     });
     let hash = guest.project().slot(slot).unwrap().state.unwrap();
     let project = fs::read_dir(rig.folder().join("relay"))
@@ -324,6 +326,56 @@ fn changes() -> Vec<Change> {
             .unwrap();
     }
     other.core.editor.take_outgoing()
+}
+
+/// The editor gets the many changes that come after a long time without a connection
+/// together, and nothing before its time or out of order.
+#[test]
+fn many_changes_wait_for_each_other() {
+    let mut other = Rig::new("Ben");
+    other.core.editor.take_outgoing();
+    for i in 0..60 {
+        let name = format!("Track {i}");
+        other
+            .edit(|editor| editor.add_track(TrackKind::Audio, &name, None))
+            .unwrap();
+    }
+    let mut changes = other.core.editor.take_outgoing().into_iter();
+    let mut rig = shared();
+    let start = rig.editor().seen();
+    let mut number = start;
+    let mut hear = |rig: &mut Rig, parts: &[usize]| {
+        let parts = parts.iter().map(|count| {
+            let part = changes.by_ref().take(*count).map(|change| {
+                number += 1;
+                let sent = moss_sync::Change {
+                    id: change.id.to_bytes(),
+                    author: change.author.person.to_bytes(),
+                    bytes: change.to_bytes(),
+                };
+                (number, sent)
+            });
+            Event::Changes(part.collect())
+        });
+        let events = parts.collect();
+        let session: &mut Session = rig;
+        session.sharing.hear(&mut session.core, events);
+        session.editor().seen() - start
+    };
+    assert_eq!(hear(&mut rig, &[2]), 2);
+    assert_eq!(hear(&mut rig, &[20, 20]), 2);
+    assert_eq!(hear(&mut rig, &[1]), 2);
+    rig.sharing.waiting_until = Some(Instant::now());
+    assert_eq!(hear(&mut rig, &[1]), 44);
+    assert_eq!(hear(&mut rig, &[1]), 45);
+    assert_eq!(rig.project().track_count(), 45);
+
+    // Another client would ask for them again, but perhaps there is none.
+    assert_eq!(hear(&mut rig, &[14, 0]), 59);
+    rig.sharing.waiting_until = Some(Instant::now() + Duration::from_secs(600));
+    assert_eq!(hear(&mut rig, &[1]), 59);
+    rig.stop_sharing().unwrap();
+    assert_eq!(rig.project().track_count(), 60);
 }
 
 #[test]
@@ -805,4 +857,46 @@ fn listing_names_come_from_the_folder_and_fit_between_characters() {
             Session::create(&rig.folder().join(format!("{name}.moss")), rig.setup()).unwrap();
         assert_eq!(super::listing_name(&session.core), expected);
     }
+}
+
+#[test]
+fn old_loops_are_left_alone_until_the_work_of_others_is_here() {
+    let mut rig = shared();
+    let later = Instant::now() + Duration::from_secs(600);
+    rig.sharing.heard_at = Some(later);
+    let (track, _) = rig.add_instrument("Keys");
+    // Taking back a trim that is older than the loop leaves its edge open, as
+    // 0.2.3 did.
+    let id = rig
+        .edit(|e| {
+            let id = e.add_midi_clip(track, 0, 4 * TICKS_PER_QUARTER, "")?;
+            e.trim_right(&[(id, TICKS_PER_QUARTER)])?;
+            Ok(id)
+        })
+        .unwrap();
+    let trimmed = rig.history().last().unwrap().id;
+    let agent = Agent {
+        name: "Helper".into(),
+        task: 1,
+    };
+    rig.edit(|e| {
+        e.set_agent(Some(agent));
+        let result = e.loop_clips(&[id], Loop::UntilNext);
+        e.set_agent(None);
+        result
+    })
+    .unwrap();
+    assert_ne!(rig.history().last().unwrap().id, trimmed);
+    rig.undo(UndoScope::Edits).unwrap();
+    let is_open = |rig: &Rig| rig.project().clip(id).unwrap().is_open_ended;
+    rig.tick();
+    assert!(is_open(&rig));
+    // A copy that is offline may have missed a trim.
+    rig.sharing.heard_at = Instant::now().checked_sub(super::QUIET);
+    rig.sharing.state.status = SharingStatus::Offline(String::new());
+    rig.tick();
+    assert!(is_open(&rig));
+    rig.sharing.state.status = SharingStatus::Connected;
+    rig.tick();
+    assert!(!is_open(&rig));
 }

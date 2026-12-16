@@ -373,7 +373,7 @@ fn an_older_moss_keeps_prints_that_it_does_not_know() {
     let ids: Vec<PrintId> = band.editors[1].project().prints.ids().collect();
     assert_eq!(ids.len(), 1);
     let history = band.editors[1].history();
-    assert_eq!(history.len(), seen + 1);
+    assert_eq!(history.len(), seen);
     // Nobody has done this, so there is nothing to take back.
     band.editors[1].undo(crate::UndoScope::Edits).ok();
     assert_eq!(band.editors[1].project().prints.ids().count(), 1);

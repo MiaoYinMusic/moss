@@ -1,15 +1,19 @@
 //! Region metering shares the planner's loaded files and finished stretches.
 //! A worker reads those immutable buffers while playback and edits continue.
 
-use super::{JobId, Sounds, task::Task};
+use super::{JobId, Sounds, task::Task, true_peak::TruePeak};
+use crate::sharing::Sharing;
 use crate::{
     Job, JobKind, Session, SessionError,
     plan::{Need, audio_clip, need_of},
     state::Core,
 };
 use moss_engine::PlanClip;
-use moss_model::{AudioSpan, Clip, ClipId, EditError, MAX_CLIP_GAIN_DB, TrackKind};
+use moss_model::{
+    AudioSpan, Clip, ClipId, EditError, MAX_CLIP_GAIN_DB, TempoMap, Ticks, TrackKind,
+};
 use std::collections::{BTreeMap, VecDeque};
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GainProcess {
@@ -35,6 +39,8 @@ pub struct GainTarget {
 pub struct RegionLevels {
     /// Silence is negative infinity. Loudness also needs a complete gated block.
     pub peak_dbfs: f64,
+    /// Between the samples too, see [`true_peak`](super::true_peak).
+    pub true_peak_dbtp: f64,
     pub loudness_lufs: f64,
     /// Linear, over both channels.
     pub rms: f64,
@@ -43,6 +49,7 @@ pub struct RegionLevels {
 #[derive(Debug, Default)]
 pub struct LevelResult {
     pub regions: BTreeMap<ClipId, RegionLevels>,
+    pub gain_db: BTreeMap<ClipId, f64>,
     pub limited: Vec<ClipId>,
     pub skipped: Vec<ClipId>,
 }
@@ -59,6 +66,8 @@ struct Request {
     id: JobId,
     by: Option<crate::AgentEdit>,
     clips: Vec<Clip>,
+    range: Option<Range<Ticks>>,
+    tempo: TempoMap,
     spans: Vec<AudioSpan>,
     needs: Vec<Need>,
     target: Option<GainTarget>,
@@ -67,7 +76,20 @@ struct Request {
 
 impl Session {
     pub fn levels(&mut self, clip: ClipId) -> Result<JobId, SessionError> {
-        self.measure(&[clip], None, None)
+        self.measure(&[clip], None, None, None)
+    }
+
+    /// Measure the intersection with a song range, before the region gain and strip.
+    pub fn levels_in(&mut self, clip: ClipId, range: Range<Ticks>) -> Result<JobId, SessionError> {
+        let c = self
+            .project()
+            .clip(clip)
+            .ok_or(EditError::NoSuchClip(clip))?;
+        let range = range.start.max(c.start)..range.end.min(c.repeats_until);
+        if range.is_empty() {
+            return Err(SessionError::say("Choose a range inside the recording."));
+        }
+        self.measure(&[clip], None, None, Some(range))
     }
 
     pub fn normalize_regions(
@@ -87,7 +109,7 @@ impl Session {
         if !target.level.is_finite() {
             return Err(SessionError::say("Enter a finite target level."));
         }
-        self.measure(clips, Some(target), by)
+        self.measure(clips, Some(target), by, None)
     }
 
     /// Read after tick reports changed jobs. Includes failed and cancelled requests.
@@ -117,6 +139,7 @@ impl Session {
         ids: &[ClipId],
         target: Option<GainTarget>,
         by: Option<crate::AgentEdit>,
+        range: Option<Range<Ticks>>,
     ) -> Result<JobId, SessionError> {
         let p = self.project();
         let mut clips: Vec<_> = ids
@@ -128,7 +151,11 @@ impl Session {
         if clips.is_empty() || clips.iter().any(|c| c.kind != TrackKind::Audio) {
             return Err(SessionError::say("Select audio regions to measure."));
         }
-        let spans: Vec<_> = clips.iter().flat_map(|c| p.region_spans(c)).collect();
+        let spans: Vec<_> = clips
+            .iter()
+            .flat_map(|c| spans_in(p, c, range.as_ref()))
+            .collect();
+        let tempo = p.tempo().clone();
         let needs = spans.iter().map(|s| need_of(p, s)).collect();
         self.sounds.next_job += 1;
         let id = JobId(self.sounds.next_job);
@@ -136,6 +163,8 @@ impl Session {
             id,
             by,
             clips,
+            range,
+            tempo,
             spans,
             needs,
             target,
@@ -143,6 +172,16 @@ impl Session {
         });
         Ok(id)
     }
+}
+
+fn spans_in<'a>(
+    p: &moss_model::Project,
+    clip: &Clip,
+    range: Option<&'a Range<Ticks>>,
+) -> impl Iterator<Item = AudioSpan> + use<'a> {
+    p.region_spans(clip)
+        .into_iter()
+        .filter(move |s| range.is_none_or(|r| s.start < r.end && s.end > r.start))
 }
 
 impl Measurements {
@@ -167,11 +206,11 @@ impl Measurements {
 }
 
 impl Sounds {
-    pub(super) fn tick_levels(&mut self, core: &mut Core) {
+    pub(super) fn tick_levels(&mut self, core: &mut Core, sharing: &Sharing) {
         let Some(mut r) = self.measurements.queue.pop_front() else {
             return;
         };
-        let result = match r.tick(core, self) {
+        let result = match r.tick(core, self, sharing) {
             Ok(None) => {
                 self.measurements.queue.push_front(r);
                 return;
@@ -203,6 +242,7 @@ impl Request {
         &mut self,
         core: &mut Core,
         sounds: &Sounds,
+        sharing: &Sharing,
     ) -> Result<Option<LevelResult>, SessionError> {
         if let Some(task) = &self.task {
             let Some(result) = task.poll() else {
@@ -223,20 +263,27 @@ impl Request {
         let mut groups = BTreeMap::<_, Vec<_>>::new();
         for (span, need) in self.spans.iter().zip(&self.needs) {
             let clip = audio_clip(p, sounds, span, need).ok_or_else(|| {
-                SessionError::say(
-                    "Audio is missing. Wait for the recording to download and try again.",
+                let Some(c) = p.clip(span.clip) else {
+                    return SessionError::say("The region has changed. Measure it again.");
+                };
+                SessionError::Say(
+                    sounds
+                        .describe(sharing, &core.editor, c, span.file, None)
+                        .message(),
                 )
             })?;
             groups.entry(span.clip).or_default().push(clip);
         }
-        let tempo = p.tempo().clone();
+        let tempo = self.tempo.clone();
+        let range = self.range.clone();
         let clips = self.clips.clone();
         self.task = Some(Task::start(move |signals| {
             let mut result = LevelResult::default();
             for (i, c) in clips.iter().enumerate() {
                 let mut meter = Meter::default();
                 let parts = groups.get(&c.id).map_or(&[][..], Vec::as_slice);
-                PlanClip::visit_region(parts, &tempo, c.start..c.repeats_until, |l, r| {
+                let range = range.clone().unwrap_or(c.start..c.repeats_until);
+                PlanClip::visit_region(parts, &tempo, range, |l, r| {
                     for (&a, &b) in l.iter().zip(r) {
                         meter.add(a.into(), b.into());
                     }
@@ -251,6 +298,11 @@ impl Request {
 
     fn check_windows(&self, core: &Core) -> Result<(), SessionError> {
         let p = core.editor.project();
+        if p.tempo() != &self.tempo {
+            return Err(SessionError::say(
+                "The tempo changed. Measure the recording again.",
+            ));
+        }
         let mut spans = self.spans.iter();
         for old in &self.clips {
             let c = p.clip(old.id).ok_or(EditError::NoSuchClip(old.id))?;
@@ -258,7 +310,7 @@ impl Request {
             if c.track != old.track
                 || c.gain_db != old.gain_db
                 || c.repeats_until != old.repeats_until
-                || p.region_spans(c).iter().any(|s| spans.next() != Some(s))
+                || spans_in(p, c, self.range.as_ref()).any(|s| spans.next() != Some(&s))
             {
                 return Err(SessionError::say("The region changed. Measure it again."));
             }
@@ -302,6 +354,7 @@ fn apply(
             // Keep its balance whenever the group has a reference.
             if !result.regions[&c.id].peak_dbfs.is_finite() || !highest[&group(c)].is_finite() {
                 result.skipped.push(c.id);
+                result.gain_db.insert(c.id, c.gain_db);
                 continue;
             }
             let db = target.level - highest[&group(c)];
@@ -309,6 +362,9 @@ fn apply(
                 result.limited.push(c.id);
             }
             e.set_clip_gain(&[c.id], db)?;
+            result
+                .gain_db
+                .insert(c.id, db.clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB));
         }
         Ok(())
     })?;
@@ -330,6 +386,7 @@ impl Biquad {
 #[derive(Default)]
 pub struct Meter {
     filters: [[Biquad; 2]; 2],
+    true_peak: TruePeak,
     peak: f64,
     energy: f64,
     frames: usize,
@@ -355,6 +412,7 @@ impl Meter {
             let y = high.run(x, [1., -2., 1.], [-1.99004745483398, 0.99007225036621]);
             self.quarters[slot] += y * y;
         }
+        self.true_peak.add([l, r]);
         self.frames += 1;
         if self.frames >= 4 * STEP && self.frames.is_multiple_of(STEP) {
             let energy = self.quarters.iter().sum::<f64>() / (4 * STEP) as f64;
@@ -364,7 +422,24 @@ impl Meter {
         }
     }
 
-    pub fn finish(self) -> RegionLevels {
+    /// Start another interval without a new transient in the filters.
+    pub fn finish_interval(&mut self) -> RegionLevels {
+        let true_peak = self.true_peak.finish_interval();
+        let levels = self.levels(true_peak);
+        *self = Self {
+            filters: self.filters,
+            true_peak: std::mem::take(&mut self.true_peak),
+            ..Self::default()
+        };
+        levels
+    }
+
+    pub fn finish(mut self) -> RegionLevels {
+        let true_peak = std::mem::take(&mut self.true_peak).finish();
+        self.levels(true_peak)
+    }
+
+    fn levels(&self, true_peak: f64) -> RegionLevels {
         let mean = |threshold| {
             let mut n = 0usize;
             let mut sum = 0.;
@@ -378,6 +453,7 @@ impl Meter {
         };
         RegionLevels {
             peak_dbfs: 20. * self.peak.log10(),
+            true_peak_dbtp: 20. * true_peak.log10(),
             loudness_lufs: lufs(mean(mean(0.) / 10.)),
             rms: (self.energy / (2 * self.frames.max(1)) as f64).sqrt(),
         }
@@ -404,6 +480,32 @@ mod tests {
             }
         }
         meter.finish()
+    }
+
+    #[test]
+    fn a_constant_level_has_only_one_filter_transient() {
+        let mut meter = Meter::default();
+        for interval in 0..2 {
+            for _ in 0..4 * STEP {
+                meter.add(0.5, 0.5);
+            }
+            let row = meter.finish_interval();
+            assert_eq!(row.rms, 0.5);
+            assert_eq!(row.loudness_lufs.is_finite(), interval == 0);
+        }
+    }
+
+    #[test]
+    fn a_top_on_the_border_of_two_intervals_counts() {
+        let mut meter = Meter::default();
+        meter.add(0.7, 0.7);
+        meter.finish_interval();
+        meter.add(0.7, 0.7);
+        for _ in 0..12 {
+            meter.add(0., 0.);
+        }
+        let levels = meter.finish_interval();
+        assert!(levels.true_peak_dbtp > levels.peak_dbfs + 1., "{levels:?}");
     }
 
     #[test]

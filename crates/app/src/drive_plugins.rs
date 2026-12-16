@@ -12,6 +12,10 @@ use moss_session::{AudioConfig, Health, KeyPress, LoadedPlugin, PluginHost, Repl
 pub struct WithoutWindows(pub Rc<dyn PluginHost>);
 
 impl PluginHost for WithoutWindows {
+    fn installed(&self) -> Vec<moss_model::Device> {
+        self.0.installed()
+    }
+
     fn is_installed(&self, plugin: &moss_model::Device) -> bool {
         self.0.is_installed(plugin)
     }

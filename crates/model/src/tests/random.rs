@@ -1,7 +1,9 @@
 //! Random sessions: two to four people edit the same project, are offline for a
 //! long time, and get the changes of the others in any order and more than once.
-//! The seeds are fixed. To look for more, set `MOSS_SEEDS` to a number.
+//! The seeds are fixed. To look for more, set `MOSS_SEEDS` and optionally `MOSS_SEEDS_FROM`.
 
+mod part;
+mod partners;
 mod song;
 
 use std::collections::{BTreeMap, HashSet};
@@ -9,10 +11,18 @@ use std::collections::{BTreeMap, HashSet};
 use super::*;
 use crate::demo::SplitMix64;
 use crate::{
-    Agent, Automated, Bpm, BuiltIn, ChangeId, ChangeKind, ClipTarget, ControlKind, EditError,
+    Agent, Automated, Bpm, BuiltIn, ChangeId, ChangeKind, Clip, ClipTarget, ControlKind, EditError,
     FlexMode, FlexPoint, Loop, NewControl, NewTake, NewTakes, Point, SendId, Stroke, Tap,
     TimeSignature, UndoScope,
 };
+
+fn seed_range(count: u64) -> std::ops::Range<u64> {
+    let first = std::env::var("MOSS_SEEDS_FROM")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    first..first + count
+}
 
 struct Session {
     rng: SplitMix64,
@@ -113,6 +123,31 @@ fn mix(
     Ok(())
 }
 
+/// Regions that are locked together play the same moment of the pass at any time, as far
+/// as their files go.
+fn assert_in_phase(e: &Editor, clip: ClipId) {
+    let project = e.project();
+    let of = |id| {
+        let source = project.clip(id).unwrap().source;
+        let frames = project.recording(source).unwrap().frames;
+        (project.flex(source), frames as f64)
+    };
+    for other in e.quantize_partners(clip).unwrap_or_default() {
+        let ((a, long), (b, short)) = (of(clip), of(other));
+        for heard in (0..600_000).step_by(5_000) {
+            let (x, y) = (a.frame_at(heard as f64), b.frame_at(heard as f64));
+            // Flex can delay the last hit. Its extrapolated file position then
+            // still fits, even after the shorter microphone has stopped playing.
+            let end = long.min(short);
+            let is_in_both = (heard as f64) < end && x.min(y) < end;
+            assert!(
+                !is_in_both || (x - y).abs() <= 1.0,
+                "{x} and {y} at {heard}"
+            );
+        }
+    }
+}
+
 impl Session {
     fn new(seed: u64) -> Self {
         let mut rng = SplitMix64(seed);
@@ -144,6 +179,30 @@ impl Session {
                 e.add_song_section(name, BAR).unwrap();
             }
             e.add_marker(BAR, "Start").unwrap();
+        }
+        // Others with two microphones that Quantize Locked keeps in phase.
+        if seed % 3 == 1 {
+            let e = &mut session.editors[0];
+            let tracks = [0, 1].map(|microphone| {
+                let track = e.audio_track();
+                let new = NewTakes {
+                    file: hash(42 + microphone),
+                    frames: 600_000 - u64::from(microphone) * 1_000 * (seed % 7),
+                    bpm: e.project().bpm(),
+                    takes: vec![NewTake {
+                        start: 0,
+                        end: 4 * BAR,
+                        frame: 0.0,
+                    }],
+                };
+                e.record_takes(track, &new, "Drums").unwrap();
+                track
+            });
+            let group = e.add_group("Kit", 1, &tracks).unwrap();
+            e.set_group_setting(group, crate::Field::GROUP_QUANTIZE_LOCKED, true)
+                .unwrap();
+        }
+        if seed % 3 < 2 {
             session.send(0);
             for who in 1..count {
                 session.deliver(who, true);
@@ -184,7 +243,7 @@ impl Session {
 
     /// Any of the things that people do. Most errors are fine, such as a lock.
     fn act(&mut self, who: usize) -> Result<(), EditError> {
-        let action = self.below(98);
+        let action = self.below(110);
         self.perform(who, action)
     }
 
@@ -211,6 +270,9 @@ impl Session {
             .filter(|&id| project.stack_kind(id).is_some())
             .collect();
 
+        if action >= 98 {
+            return self.harmony(who, action);
+        }
         if action >= 90 {
             let selected = self.some(&tracks);
             let parent = self.pick(&stacks);
@@ -341,6 +403,9 @@ impl Session {
             }
             (30, _, _, Some(slot), _) => e.remove_slot(slot)?,
             (31, _, _, Some(slot), _) => e.take_over_slots(&[slot])?,
+            (32, _, _, Some(slot), _) if number.is_multiple_of(2) => {
+                e.set_first_state(slot, hash(number as u8))?;
+            }
             (32, _, _, Some(slot), _) => e.set_slot_state(slot, hash(number as u8))?,
             (33, ..) => e.make_independent(&few)?,
             (34, ..) => e.set_follow_tempo(&few, number.is_multiple_of(2))?,
@@ -409,13 +474,17 @@ impl Session {
                 let heard = e.project().flex(source).heard_at(frame as f64) as i64;
                 let point = FlexPoint::new(frame, heard + tick / 100 - 3_000);
                 e.flex(clip, &[point], "Move Flex Marker")?;
+                assert_in_phase(e, clip);
             }
             (45, Some(clip), _, _, Some(source)) => {
                 let map = e.project().flex(source);
                 let frames = map.points().iter().map(|point| point.frame);
                 let frames: Vec<_> = frames.skip(number % 3).step_by(2).collect();
                 match number % 4 {
-                    0 => e.reset_flex(&few)?,
+                    0 => {
+                        e.reset_flex(&few)?;
+                        few.iter().for_each(|&clip| assert_in_phase(e, clip));
+                    }
                     1 => drop(e.slice_clip(clip, &frames)?),
                     _ => e.delete_flex_markers(clip, &frames)?,
                 }
@@ -510,6 +579,51 @@ impl Session {
                 done?;
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn harmony(&mut self, who: usize, action: usize) -> Result<(), EditError> {
+        let p = self.editors[who].project();
+        let ids: Vec<_> = p.chords().iter().map(|c| c.id).collect();
+        let changes: Vec<_> = p.keys().iter().skip(1).map(|(t, _)| t).collect();
+        let chosen = self.some(&ids);
+        let key = self.pick(&changes);
+        let tick = self.below(20) as Ticks * BEAT;
+        let by = tick - 5 * BEAT;
+        let n = self.below(30);
+        let colour = (!n.is_multiple_of(3)).then_some(n as u32 * 0x070509);
+        let chord = crate::Chord::parse(["C", "Dm7", "G/B", "F#dim7"][n % 4]).unwrap();
+        let e = &mut self.editors[who];
+        match (action, chosen.first(), key) {
+            (98, ..) => {
+                let ids: Vec<_> = e.project().markers().iter().map(|m| m.id).collect();
+                e.colour_markers(&ids, colour)?;
+            }
+            (99, ..) => {
+                let ids: Vec<_> = e.project().song_sections().iter().map(|s| s.id).collect();
+                e.colour_song_sections(&ids, colour)?;
+            }
+            (100, _, Some(from)) => e.move_key(from, tick)?,
+            (101, _, Some(from)) => e.set_key(from, None, true)?,
+            (100..=102, ..) => {
+                e.set_key(tick, crate::KeySignature::all().nth(n), n.is_multiple_of(2))?
+            }
+            (103, ..) => drop(e.write_chords(tick..tick + BAR, &[(tick, BEAT, chord)])?),
+            (104, Some(id), _) => e.set_chord(*id, chord)?,
+            (105, Some(_), _) => e.move_chords(&chosen, by)?,
+            (106, Some(_), _) => drop(e.copy_chords(&chosen, by)?),
+            (107, Some(id), _) => {
+                let c = e.project().chords().iter().find(|c| c.id == *id).unwrap();
+                let (start, end) = match n % 3 {
+                    0 => (tick.min(c.end() - 1), c.end()),
+                    1 => (c.start, tick.max(c.start + 1)),
+                    _ => (tick, tick + BEAT),
+                };
+                e.resize_chord(*id, start, end)?;
+            }
+            (108, Some(_), _) => e.delete_chords(&chosen)?,
+            _ => drop(e.add_chord(tick, None, chord)?),
         }
         Ok(())
     }
@@ -678,6 +792,19 @@ impl Session {
             // Only what I have made myself may go away, and nobody's work on it.
             if e.project().clip(clip.id).is_none() && !went_back {
                 let record = e.document().record(clip.id.into()).unwrap();
+                // Here the edit that has made its source can come after others that use it.
+                let has_arrived = |id| {
+                    e.document()
+                        .record(id)
+                        .is_some_and(|it| it.birth().is_some())
+                };
+                let is_on_the_way = record.entries().any(|(_, entry)| match entry.value {
+                    crate::Value::Object(id) => !has_arrived(id),
+                    _ => false,
+                });
+                if is_on_the_way {
+                    continue;
+                }
                 assert!(record.is_deleted(), "lost with its track or its source");
                 for (_, entry) in record.entries() {
                     let author = history.iter().find(|h| h.id == entry.origin);
@@ -743,6 +870,16 @@ impl Session {
         self.editors[who].receive(changes).unwrap();
     }
 
+    /// Everybody has everything.
+    fn exchange_now(&mut self) {
+        for who in 0..self.editors.len() {
+            self.send(who);
+        }
+        for who in 0..self.editors.len() {
+            self.deliver(who, true);
+        }
+    }
+
     fn run(&mut self) {
         self.run_with(Self::act);
     }
@@ -788,8 +925,24 @@ impl Session {
     fn check_result(&self) {
         let project = self.editors[0].project();
         let document = self.editors[0].document();
+        assert_eq!(project.keys().iter().next().unwrap().0, 0);
+        assert!(
+            project
+                .chords()
+                .windows(2)
+                .all(|pair| pair[0].end() <= pair[1].start)
+        );
+        assert!(
+            project
+                .chords()
+                .iter()
+                .all(|c| c.length > 0 && project.chord_at(c.start) == Some(c))
+        );
         let visible: HashSet<_> = project.clips().map(|clip| clip.id).collect();
         for (id, record) in document.objects() {
+            if matches!(record.birth(), Some(crate::value::Birth::Chord { .. })) {
+                assert!(record.integer(crate::Field::LENGTH).is_none());
+            }
             let is_clip = record.birth() == Some(&crate::value::Birth::Clip);
             if !is_clip || record.is_deleted() || visible.contains(&ClipId(id)) {
                 continue;
@@ -886,11 +1039,67 @@ fn three_people_mix_the_same_song_offline() {
     }
 }
 
+// Agreement is not enough if both lost the recording. Vary the order of the
+// original deletes, the clocks of the redos and who takes theirs back first.
+fn two_deletes(seed: u64) {
+    let mut s = Session::empty(SplitMix64(seed), 2);
+    let e = &mut s.editors[0];
+    let track = e.audio_track();
+    let clip = e.add_recording(track, two_bars(1), 0, 0, "Loop").unwrap();
+    s.exchange_now();
+    let before = s.editors[0].project().clip(clip).unwrap().clone();
+    let first = (seed % 2) as usize;
+    let redo = seed & 2 != 0;
+    for i in [first, 1 - first] {
+        s.editors[i].delete_clips(&[clip]).unwrap();
+        if redo {
+            s.editors[i].undo(UndoScope::Edits).unwrap();
+            s.exchange_now();
+        }
+    }
+    if redo {
+        s.editors[((seed >> 2) % 2) as usize].set_clock_correction(1000);
+        for e in &mut s.editors {
+            e.redo(UndoScope::Edits).unwrap();
+        }
+    }
+    s.exchange_now();
+    let first = ((seed >> 3) % 2) as usize;
+    for i in [first, 1 - first] {
+        s.editors[i].undo(UndoScope::Edits).unwrap();
+        if seed & 16 == 0 {
+            s.exchange_now();
+        }
+    }
+    s.exchange_now();
+    for e in &mut s.editors {
+        e.settle_crossings().unwrap();
+    }
+    s.exchange_now();
+    for e in &s.editors {
+        assert_eq!(e.project().clip(clip), Some(&before), "seed {seed}");
+    }
+}
+
+#[test]
+fn undo_keeps_a_placement_for_each_live_clip() {
+    Session::new(552213).run();
+}
+
+/// A marker and a chord that came back after the song was rearranged.
+#[test]
+fn redo_is_the_opposite_of_undo_after_a_rearrangement() {
+    for seed in [2009532, 2010094, 2021272] {
+        Session::new(seed).run();
+    }
+}
+
 #[test]
 fn everybody_ends_with_the_same_project() {
     let seeds = std::env::var("MOSS_SEEDS").ok();
     let seeds = seeds.and_then(|text| text.parse().ok()).unwrap_or(150);
-    for seed in 0..seeds {
+    for seed in seed_range(seeds) {
+        two_deletes(seed);
         let result = std::panic::catch_unwind(|| Session::new(seed).run());
         assert!(result.is_ok(), "seed {seed}");
     }
@@ -964,7 +1173,7 @@ fn heard_on(project: &Project, track: TrackId) -> String {
 /// `audio_spans` against the rule itself, at many single times.
 #[test]
 fn of_audio_regions_the_one_that_starts_last_is_heard() {
-    for seed in 0..300 {
+    for seed in 0..1000 {
         let mut rng = SplitMix64(seed);
         let mut e = editor(0);
         let track = e.audio_track();
@@ -992,13 +1201,94 @@ fn of_audio_regions_the_one_that_starts_last_is_heard() {
                 _ => {}
             }
         }
+        // What was cut or moved keeps no other rule than what was just recorded.
+        for _ in 0..rng.below(12) {
+            let clips: Vec<_> = e.project().clips_on(track).cloned().collect();
+            let clip = &clips[rng.below(clips.len() as u64) as usize];
+            let ids: Vec<_> = clips.iter().map(|c| c.id).collect();
+            let tick = rng.below(40) as Ticks * 200;
+            let target = [ClipTarget {
+                clip: clip.id,
+                track,
+                start: tick,
+            }];
+            // Around each time, because a cut can be rounded by a tick.
+            let heard = |e: &Editor, track| -> Vec<_> {
+                let spans = e.project().audio_spans(track);
+                let file = |at: Ticks| spans.iter().find(|s| (s.start..s.end).contains(&at));
+                let around = |at| [at, at + 3, at + 6].map(|at| file(at).map(|s| s.file));
+                (0..20_000).step_by(90).map(around).collect()
+            };
+            let before = heard(&e, track);
+            let changed = |e: &Editor, outside: &dyn Fn(Ticks) -> bool| {
+                let is_steady = |at: &[Option<FileHash>; 3]| at[0] == at[1] && at[1] == at[2];
+                let both = before.iter().zip(heard(e, track)).enumerate();
+                both.map(|(i, (a, b))| (i as Ticks * 90, *a, b))
+                    .find(|(at, a, b)| outside(*at) && is_steady(a) && is_steady(b) && a != b)
+            };
+            let has_loop = |looped: fn(Loop) -> bool| clips.iter().any(|c| looped(c.looped));
+            match rng.below(8) {
+                // A whole stack keeps its order on another track, and wherever it goes.
+                0 | 1 => {
+                    let empty = e.audio_track();
+                    let all = |e: &Editor, from, track, by| -> Vec<_> {
+                        let clips = e.project().clips_on(from);
+                        let target = |c: &Clip| ClipTarget {
+                            clip: c.id,
+                            track,
+                            start: c.start + by,
+                        };
+                        clips.map(target).collect()
+                    };
+                    e.copy_clips(&all(&e, track, empty, 0), true).unwrap();
+                    assert_eq!(heard(&e, empty), before, "seed {seed}");
+                    // Such a loop goes on to the end of the song.
+                    if clips.iter().any(|c| c.looped == Loop::UntilNext) {
+                        continue;
+                    }
+                    let home = all(&e, empty, empty, 0);
+                    e.move_clips(&all(&e, empty, empty, 90 * 30)).unwrap();
+                    let later = heard(&e, empty);
+                    assert_eq!(later[30..], before[..before.len() - 30], "seed {seed}");
+                    e.move_clips(&home).unwrap();
+                    assert_eq!(heard(&e, empty), before, "seed {seed}");
+                }
+                2 => drop(e.trim_left(&[(clip.id, tick)])),
+                3 => drop(e.trim_right(&[(clip.id, tick)])),
+                4 => {
+                    // Cutting through a stack only makes more regions of it. Of a loop the
+                    // second half repeats.
+                    let selected = if tick % 400 == 0 {
+                        &ids[..]
+                    } else {
+                        std::slice::from_ref(&clip.id)
+                    };
+                    if e.split_clips(selected, tick).is_ok() && !has_loop(|l| l != Loop::Off) {
+                        assert_eq!(changed(&e, &|_| true), None, "seed {seed}");
+                    }
+                }
+                5 => drop(e.drag_regions(&target, false, false, crate::DragMode::Overlap)),
+                6 => drop(e.drag_regions(&target, false, false, crate::DragMode::XFade)),
+                _ => {
+                    let mode = crate::DragMode::NoOverlap;
+                    if let Ok(new) = e.drag_regions(&target, true, true, mode)
+                        && !has_loop(|l| l == Loop::UntilNext)
+                    {
+                        let (start, end) = e.span(new[0]);
+                        let end = end.max(e.project().clip(new[0]).unwrap().repeats_until);
+                        let outside = |at| at + 6 < start || at > end;
+                        assert_eq!(changed(&e, &outside), None, "seed {seed}");
+                    }
+                }
+            }
+        }
         let project = e.project();
         let spans = project.audio_spans(track);
         for tick in (0..spans.last().map_or(0, |span| span.end) + 50).step_by(7) {
             let under = project
                 .clips_on(track)
                 .filter(|clip| !clip.muted && (clip.start..clip.repeats_until).contains(&tick));
-            let top = under.max_by_key(|c| (c.start, c.layer, c.source_start, c.id));
+            let top = under.max_by_key(|c| c.height());
             let expected = top.map(|clip| {
                 let recording = project.recording(clip.source).unwrap();
                 let into_pass = (tick - clip.start) % clip.length;

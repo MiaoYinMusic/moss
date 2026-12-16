@@ -11,7 +11,7 @@ use moss_session::{Changed, LiveEvent, RecordingPreview, Session, SessionError};
 
 use super::controllers;
 use crate::musical_typing::{MusicalTyping, TypingEvent};
-use crate::piano_roll::{PianoRoll, RollContent, RollEvent, RollNote};
+use crate::piano_roll::{NoteSpan, PianoRoll, RollContent, RollEvent, RollNote};
 use crate::theme;
 
 #[derive(Default)]
@@ -113,7 +113,9 @@ impl Notes {
                 .to_owned()
         });
         let limit = right_limit(project, clip);
-        roll.update(cx, |r, cx| r.set_right_limit(limit, cx));
+        roll.update(cx, |r, cx| {
+            r.set_right_limit(limit, clip.looped != moss_model::Loop::Off, cx)
+        });
         let old = roll.read(cx).content();
         if same_notes
             && same_controls
@@ -181,13 +183,11 @@ impl Notes {
         roll: &Entity<PianoRoll>,
         cx: &mut App,
     ) -> Result<(), String> {
-        if session.transport().recording
-            && !matches!(
-                event,
-                RollEvent::Close | RollEvent::PreviewOn { .. } | RollEvent::PreviewOff { .. }
-            )
-        {
-            return Err("Stop recording before editing notes or moving the playhead.".into());
+        if !matches!(
+            event,
+            RollEvent::Close | RollEvent::PreviewOn { .. } | RollEvent::PreviewOff { .. }
+        ) {
+            session.check_note_edit()?;
         }
         match *event {
             RollEvent::GoTo(tick) => {
@@ -335,30 +335,40 @@ fn right_limit(project: &Project, clip: &Clip) -> Ticks {
         .unwrap_or(MAX_TIME)
 }
 
-fn place(
-    editor: &mut Editor,
+fn placement_end(
+    project: &Project,
     clip: &Clip,
     start: Ticks,
-    length: Ticks,
-    apply: impl FnOnce(&mut Editor, Ticks) -> Result<Vec<NoteId>, EditError>,
-) -> Result<Vec<u128>, EditError> {
-    let project = editor.project();
-    let end = crate::piano_roll::placement_end(
+    span: &NoteSpan,
+) -> Result<Ticks, EditError> {
+    crate::piano_roll::placement_end(
         (clip.start, clip.end()),
         clip.to_timeline(0),
         project.bars(),
         right_limit(project, clip),
         start,
-        length,
+        span,
+        clip.looped != moss_model::Loop::Off,
     )
-    .map_err(EditError::Impossible)?;
+    .map_err(EditError::Impossible)
+}
+
+fn place(
+    editor: &mut Editor,
+    clip: &Clip,
+    start: Ticks,
+    span: &NoteSpan,
+    apply: impl FnOnce(&mut Editor, Ticks) -> Result<Vec<NoteId>, EditError>,
+) -> Result<Vec<u128>, EditError> {
+    let project = editor.project();
+    let end = placement_end(project, clip, start, span)?;
     let at = clip.to_source(start);
     // Other open aliases may grow with the source, including on tracks
     // outside the view. Reject the whole edit if one runs into a neighbour.
     let mut aliases = Vec::new();
     if project
         .source(clip.source)
-        .is_some_and(|s| at + length > s.end)
+        .is_some_and(|s| at + span.length() > s.end)
     {
         for c in project
             .clips()
@@ -396,96 +406,6 @@ fn place(
     Ok(ids.into_iter().map(NoteId::raw).collect())
 }
 
-fn split(
-    editor: &mut Editor,
-    source: SourceId,
-    ids: &[u128],
-    at: Ticks,
-) -> Result<Vec<u128>, EditError> {
-    let mut left = selected(editor, source, ids);
-    left.retain(|n| n.start < at && at < n.end());
-    if left.is_empty() {
-        return Ok(ids.to_vec());
-    }
-    let right: Vec<_> = left
-        .iter_mut()
-        .map(|n| {
-            let length = n.end() - at;
-            n.length = at - n.start;
-            NewNote {
-                start: at,
-                length,
-                key: n.key,
-                velocity: n.velocity,
-            }
-        })
-        .collect();
-    editor.change_notes(source, &left, "Split Notes")?;
-    let mut selection = ids.to_vec();
-    selection.extend(
-        editor
-            .add_notes(source, &right)?
-            .into_iter()
-            .map(NoteId::raw),
-    );
-    Ok(selection)
-}
-
-fn join(editor: &mut Editor, source: SourceId, ids: &[u128]) -> Result<Vec<u128>, EditError> {
-    let mut first = BTreeMap::<u8, Note>::new();
-    let mut remove = Vec::new();
-    for n in selected(editor, source, ids) {
-        let head = first.entry(n.key).or_insert(n);
-        if head.id != n.id {
-            head.length = head.length.max(n.end() - head.start);
-            remove.push(n.id);
-        }
-    }
-    if remove.is_empty() {
-        return Ok(ids.to_vec());
-    }
-    let kept: Vec<_> = first.into_values().collect();
-    editor.change_notes(source, &kept, "Join Notes")?;
-    editor.delete_notes(source, &remove)?;
-    Ok(kept.iter().map(|n| n.id.raw()).collect())
-}
-
-fn lengths(
-    editor: &mut Editor,
-    source: SourceId,
-    ids: &[u128],
-    legato: bool,
-) -> Result<(), EditError> {
-    let mut notes = selected(editor, source, ids);
-    // Work backwards by chord so simultaneous starts never get zero length.
-    let mut next = None;
-    let mut pitches = [None; 128];
-    for chord in notes.chunk_by_mut(|a, b| a.start == b.start).rev() {
-        for n in chord.iter_mut() {
-            let stop = if legato {
-                next
-            } else {
-                pitches[usize::from(n.key)]
-            };
-            if let Some(stop) = stop
-                && (legato || n.end() > stop)
-            {
-                n.length = stop - n.start;
-            }
-        }
-        for n in chord {
-            next = Some(n.start);
-            pitches[usize::from(n.key)] = next;
-        }
-    }
-    let label = if legato {
-        "Force Legato"
-    } else {
-        "Remove Overlaps"
-    };
-    editor.change_notes(source, &notes, label)
-}
-
 fn edit(
     editor: &mut Editor,
     clip: &Clip,
@@ -511,7 +431,29 @@ fn edit(
         RollEvent::Transpose { .. } => "Transpose Notes",
         _ => return Err(EditError::Impossible("Select notes to edit.")),
     };
-    editor.group(label, |e| apply_event(e, clip, head, event))
+    editor.group(label, |e| {
+        let ids = apply_event(e, clip, head, event)?;
+        // Drawing and dragging use source positions directly. A start
+        // dropped beyond the pass asks for more room, just like a paste.
+        let placed = match event {
+            RollEvent::Add { .. } | RollEvent::Copy { .. } => true,
+            RollEvent::Move { ticks, .. }
+            | RollEvent::Resize {
+                left: true, ticks, ..
+            } => *ticks != 0,
+            _ => false,
+        };
+        if placed && clip.looped != moss_model::Loop::Off {
+            let moved = selected(e, clip.source, &ids);
+            let beyond = moved.iter().filter(|n| n.start >= clip.source_end);
+            let span = NoteSpan::new(beyond.map(|n| (n.start - clip.source_end, n.length)));
+            if span.length() > 0 {
+                let end = placement_end(e.project(), clip, clip.end(), &span)?;
+                e.trim_right(&[(clip.id, end)])?;
+            }
+        }
+        Ok(ids)
+    })
 }
 
 fn apply_event(
@@ -560,10 +502,11 @@ fn apply_event(
             return Ok(Vec::new());
         }
         RollEvent::Paste { notes } => {
-            let Some(length) = notes.iter().map(|n| n.start + n.length).max() else {
+            if notes.is_empty() {
                 return Ok(Vec::new());
-            };
-            return place(editor, clip, head, length, |e, at| {
+            }
+            let span = NoteSpan::new(notes.iter().map(|n| (n.start, n.length)));
+            return place(editor, clip, head, &span, |e, at| {
                 let notes: Vec<_> = notes
                     .iter()
                     .map(|n| NewNote {
@@ -579,11 +522,11 @@ fn apply_event(
             let Some(first) = chosen.first() else {
                 return Ok(Vec::new());
             };
-            let length = chosen.iter().map(Note::end).max().unwrap_or(first.start) - first.start;
+            let span = NoteSpan::new(chosen.iter().map(|n| (n.start - first.start, n.length)));
             if let RollEvent::Repeat { grid, .. } = event {
-                let by = crate::piano_roll::repeat_distance(length, *grid);
+                let by = crate::piano_roll::repeat_distance(span.length(), *grid);
                 let start = clip.to_timeline(first.start + by);
-                return place(editor, clip, start, length, |e, _| {
+                return place(editor, clip, start, &span, |e, _| {
                     let notes: Vec<_> = chosen
                         .iter()
                         .map(|n| NewNote {
@@ -596,20 +539,41 @@ fn apply_event(
                     e.add_notes(source, &notes)
                 });
             }
-            return place(editor, clip, head, length, |e, at| {
+            return place(editor, clip, head, &span, |e, at| {
                 let ids = model_ids(ids);
                 e.move_notes(source, &ids, at - first.start, 0)?;
                 Ok(ids)
             });
         }
-        RollEvent::Split { ids } => return split(editor, source, ids, clip.to_source(head)),
-        RollEvent::Join { ids } => return join(editor, source, ids),
+        RollEvent::Split { ids } => {
+            let mut result = ids.clone();
+            result.extend(
+                editor
+                    .split_notes(source, &model_ids(ids), &[clip.to_source(head)], None)?
+                    .into_iter()
+                    .map(NoteId::raw),
+            );
+            return Ok(result);
+        }
+        RollEvent::Join { ids } => {
+            return Ok(editor
+                .join_notes(source, &model_ids(ids))?
+                .into_iter()
+                .map(NoteId::raw)
+                .collect());
+        }
         RollEvent::ForceLegato { ids } | RollEvent::RemoveOverlaps { ids } => {
-            lengths(
-                editor,
+            let legato = matches!(event, RollEvent::ForceLegato { .. });
+            let mut notes = selected(editor, source, ids);
+            Note::connect(&mut notes, legato, None);
+            editor.change_notes(
                 source,
-                ids,
-                matches!(event, RollEvent::ForceLegato { .. }),
+                &notes,
+                if legato {
+                    "Force Legato"
+                } else {
+                    "Remove Overlaps"
+                },
             )?;
             ids
         }
@@ -916,6 +880,114 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("Anna") && error.contains("instrument"));
         assert_eq!(rig.history().len(), before);
+    }
+
+    #[test]
+    fn loop_pass_survives_drag_and_paste_until_a_start_crosses_it() {
+        let mut rig = Rig::new("Lee");
+        let id = keys(&mut rig);
+        rig.edit(|e| e.loop_clips(&[id], Loop::Until(20 * Q)))
+            .unwrap();
+        let ids = apply(
+            &mut rig,
+            id,
+            0,
+            RollEvent::Add {
+                start: 3 * Q,
+                length: Q,
+                key: 60,
+                velocity: 90,
+            },
+        );
+        apply(
+            &mut rig,
+            id,
+            0,
+            RollEvent::Move {
+                ids,
+                ticks: 6,
+                keys: 0,
+            },
+        );
+        assert_eq!(rig.project().clip(id).unwrap().length, 4 * Q);
+        let paste = |notes: Vec<_>| RollEvent::Paste {
+            notes: notes.into(),
+        };
+        apply(&mut rig, id, 7 * Q, paste(vec![note(0, 6 * Q, 61, 90)]));
+        assert_eq!(rig.project().clip(id).unwrap().length, 4 * Q);
+        apply(
+            &mut rig,
+            id,
+            7 * Q,
+            paste(vec![note(0, 6 * Q, 62, 90), note(Q, Q, 63, 90)]),
+        );
+        assert_eq!(rig.project().clip(id).unwrap().length, 8 * Q);
+    }
+
+    #[test]
+    fn loop_pass_grows_when_dragged_start_reaches_the_edge() {
+        let mut rig = Rig::new("Lee");
+        let id = keys(&mut rig);
+        rig.edit(|e| e.loop_clips(&[id], Loop::Until(20 * Q)))
+            .unwrap();
+        let ids = apply(
+            &mut rig,
+            id,
+            0,
+            RollEvent::Add {
+                start: 3 * Q,
+                length: 2 * Q,
+                key: 60,
+                velocity: 90,
+            },
+        );
+        for event in [
+            RollEvent::Move {
+                ids: ids.clone(),
+                ticks: Q,
+                keys: 0,
+            },
+            RollEvent::Resize {
+                ids,
+                ticks: Q,
+                left: true,
+            },
+        ] {
+            apply(&mut rig, id, 0, event);
+            assert_eq!(rig.project().clip(id).unwrap().length, 8 * Q);
+            rig.undo(UndoScope::Edits).unwrap();
+            assert_eq!(rig.project().clip(id).unwrap().length, 4 * Q);
+        }
+    }
+
+    #[gpui::test]
+    fn loop_pass_menu_allows_a_tail_but_a_new_start_needs_room(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Lee");
+        let id = keys(&mut rig);
+        let clip = rig.project().clip(id).unwrap().clone();
+        rig.edit(|e| {
+            e.loop_clips(&[id], Loop::UntilNext)?;
+            e.add_midi_clip(clip.track, 8 * Q, Q, "")?;
+            e.add_notes(clip.source, &[note(0, 2 * Q, 60, 90)])
+        })
+        .unwrap();
+        let mut bridge = Notes::default();
+        let (view, cx) = cx.add_window_view(|_, cx| PianoRoll::new(cx));
+        let changed = rig.tick();
+        cx.update(|window, cx| {
+            bridge.changed(&mut rig, &changed, &[id], &view, cx);
+            view.focus_handle(cx).focus(window, cx);
+        });
+        cx.simulate_keystrokes("cmd-a cmd-c");
+        for (head, allowed) in [(7 * Q, true), (8 * Q, false)] {
+            rig.seek(head);
+            cx.update(|_, cx| bridge.changed(&mut rig, &Changed::default(), &[id], &view, cx));
+            cx.run_until_parked();
+            assert_eq!(
+                cx.update(|w, cx| w.is_action_available(&crate::commands::Paste, cx)),
+                allowed
+            );
+        }
     }
 
     #[test]

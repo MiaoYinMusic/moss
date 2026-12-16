@@ -8,7 +8,7 @@ use moss_model::{
 
 use super::bounce::Written;
 use super::bounce_plan::Snapshot;
-use super::export::{BounceResult, Destination, Piece, Placement, SourceAction};
+use super::export::{BounceResult, Destination, Piece, Placement, RenderOptions, SourceAction};
 use crate::SessionError;
 use crate::state::Core;
 
@@ -29,14 +29,26 @@ pub(super) fn place(
     } else {
         options.source
     };
-    let (delete_tracks, clips) = sources_to_change(
-        snapshot,
-        core.editor.project(),
-        pieces,
-        written,
-        replace && placement.tracks,
-        action,
-        result,
+    let current = core.editor.project();
+    if action != SourceAction::Leave && pieces.iter().any(|p| p.outside_route(current).is_some()) {
+        return Err(SessionError::say(
+            "A subtrack now feeds a destination outside the stack. Check the routing and bounce again.",
+        ));
+    }
+    if by.is_some()
+        && action != SourceAction::Leave
+        && !pieces.iter().all(|p| {
+            snapshot.same_inputs(current, p, options.render)
+                && (!placement.replaces_tracks()
+                    || p.tracks.iter().all(|&t| same_strip(before, current, t)))
+        })
+    {
+        return Err(SessionError::say(
+            "The sources or mix changed. Check the tracks and bounce again.",
+        ));
+    }
+    let (delete_tracks, clips, to_mute) = sources_to_change(
+        snapshot, current, pieces, written, placement, action, result,
     );
     crate::session::job_edit(&mut core.editor, by, "Bounce in Place", |editor| {
         let loops: Vec<_> = editor
@@ -47,6 +59,21 @@ pub(super) fn place(
             .collect();
         let mut below = BTreeMap::new();
         for (piece, file) in pieces.iter().zip(written) {
+            // The regions as well, because somebody else can bounce one of them, or the
+            // stack around this track, at the same moment.
+            let members = before.with_subtracks(&piece.tracks);
+            let clips = piece.clips.iter().filter(|&&id| {
+                let clip = before.clip(id);
+                clip.is_some_and(|clip| members.contains(&clip.track))
+            });
+            for &id in clips {
+                editor.note_bounce_source(id);
+            }
+            if placement.tracks {
+                for &id in &piece.tracks {
+                    editor.note_bounce_source(id);
+                }
+            }
             let recording = file
                 .recording
                 .take()
@@ -86,6 +113,18 @@ pub(super) fn place(
             {
                 editor.trim_right(&[(clip, end)])?;
             }
+            if let Some(name) = piece
+                .outside_route(before)
+                .or_else(|| piece.outside_route(editor.project()))
+            {
+                let name = name.to_owned();
+                // Leave Sources. Mute the region, since a copied mute curve
+                // could open the new strip again.
+                editor.mute_clips(&[clip], true)?;
+                result.remarks.push(format!(
+                    "Muted the print. The sources still feed “{name}” outside the stack."
+                ));
+            }
             result.tracks.push(track);
             result.regions.push(clip);
         }
@@ -98,6 +137,9 @@ pub(super) fn place(
                 SourceAction::Mute => editor.mute_clips(&clips, true)?,
                 SourceAction::Delete => editor.delete_clips(&clips)?,
             }
+        }
+        if !to_mute.is_empty() {
+            editor.mute_clips(&to_mute, true)?;
         }
         // A longer tail or a missing neighbour can expose another repeat.
         for (id, end) in loops {
@@ -114,91 +156,68 @@ pub(super) fn place(
     Ok(())
 }
 
+/// The tracks to delete, the regions for `action`, and those that are only muted
+/// although they should be deleted.
 fn sources_to_change(
     snapshot: &Snapshot,
     current: &Project,
     pieces: &[Piece],
     written: &[Written],
-    replace_tracks: bool,
+    placement: &Placement,
     action: SourceAction,
     result: &mut BounceResult,
-) -> (Vec<TrackId>, Vec<ClipId>) {
+) -> (Vec<TrackId>, Vec<ClipId>, Vec<ClipId>) {
     let before = &snapshot.project;
     let mut delete_tracks = BTreeSet::new();
-    let mut clips = Vec::new();
+    let (mut clips, mut to_mute) = (Vec::new(), Vec::new());
     let mut keep_tracks = BTreeSet::new();
-    // Report the missing returns even for a silent render or Leave Sources.
-    for piece in pieces {
-        if let [bus] = piece.tracks.as_slice()
-            && before.stack_kind(*bus) == Some(moss_model::StackKind::Summing)
-        {
-            let outside: BTreeSet<_> = before
-                .descendants(*bus)
-                .flat_map(|id| before.sends(id))
-                .filter(|s| {
-                    !s.bypassed && s.to != *bus && !before.ancestors(s.to).any(|p| p == *bus)
-                })
-                .filter_map(|s| before.track(s.to))
-                .map(|t| t.name.as_str())
-                .collect();
-            for name in outside {
-                keep_tracks.insert(*bus);
-                result.remarks.push(format!(
-                    "Kept the sources because the bounce does not include the send to “{name}”."
-                ));
-            }
-        }
-    }
     if action != SourceAction::Leave {
         let mut changed = false;
-        let mut checked = BTreeMap::new();
         for (piece, file) in pieces.iter().zip(written.iter()) {
             if file.peak == 0.0 {
                 keep_tracks.extend(piece.tracks.iter().copied());
                 continue;
             }
+            if !snapshot.same_mix(current, piece, placement.options.render) {
+                keep_tracks.extend(piece.tracks.iter().copied());
+                changed |= piece.tracks.iter().any(|&id| current.track(id).is_some());
+                continue;
+            }
+            // Somebody will want to print it again when the last sound is there.
+            let is_older =
+                action == SourceAction::Delete && !piece.clips.is_disjoint(&snapshot.older);
+            let clips = match is_older {
+                true => &mut to_mute,
+                false => &mut clips,
+            };
             if let [id] = piece.tracks.as_slice()
                 && before.track(*id).is_some_and(|t| t.kind == TrackKind::Bus)
             {
-                if keep_tracks.contains(id) {
+                if !piece.clips.is_disjoint(&snapshot.missing) {
                     continue;
                 }
-                // Never remove unrelated inputs of a bus or newly arrived descendants.
-                let members = before.with_subtracks(&[*id]);
-                let inputs = before.upstream([*id]);
-                if members == current.with_subtracks(&[*id])
-                    && inputs == current.upstream([*id])
-                    && inputs.iter().all(|t| members.contains(t))
-                    && piece.clips.is_disjoint(&snapshot.missing)
-                    && members
-                        .iter()
-                        .all(|&t| before.clips_on(t).all(|c| piece.clips.contains(&c.id)))
-                    && members
-                        .iter()
-                        .all(|&t| snapshot.same_slots(current, t) && same_strip(before, current, t))
-                {
-                    if action == SourceAction::Delete {
-                        delete_tracks.insert(*id);
-                    } else {
-                        clips.extend(piece.clips.iter().copied().filter(|&id| {
-                            before.clip(id).is_some_and(|c| members.contains(&c.track))
-                        }));
-                    }
+                if action == SourceAction::Delete && !is_older {
+                    delete_tracks.insert(*id);
                 } else {
-                    changed = true;
+                    // Side-chain sources outside the stack only drove effects.
+                    let members = before.with_subtracks(&[*id]);
+                    clips.extend(
+                        piece.clips.iter().copied().filter(|&id| {
+                            before.clip(id).is_some_and(|c| members.contains(&c.track))
+                        }),
+                    );
                 }
                 continue;
             }
-            for &track in &piece.tracks {
-                if current.track(track).is_none() {
-                    continue;
-                }
-                let unchanged = *checked.entry(track).or_insert_with(|| {
-                    snapshot.same_slots(current, track)
-                        && (!replace_tracks || same_strip(before, current, track))
-                });
-                if replace_tracks && unchanged {
-                    delete_tracks.insert(track);
+            if is_older {
+                keep_tracks.extend(piece.tracks.iter().copied());
+            } else if placement.replaces_tracks() {
+                for &id in &piece.tracks {
+                    if same_strip(before, current, id) {
+                        delete_tracks.insert(id);
+                    } else {
+                        changed |= current.track(id).is_some();
+                    }
                 }
             }
             for &id in &piece.clips {
@@ -206,33 +225,37 @@ fn sources_to_change(
                     if let Some(clip) = before.clip(id) {
                         keep_tracks.insert(clip.track);
                     }
-                    continue;
-                }
-                if let Some(clip) = current.clip(id) {
-                    if checked.get(&clip.track) == Some(&true) && same_clip(before, current, clip) {
-                        clips.push(id);
-                    } else {
-                        changed = true;
-                    }
+                } else if same_region(before, current, id) {
+                    clips.push(id);
+                } else {
+                    changed |= current.clip(id).is_some();
                 }
             }
         }
         // One file per region can leave a silent and an audible piece on the
         // same track. Keep the track and replace just the audible regions.
         delete_tracks.retain(|id| !keep_tracks.contains(id));
-        clips.retain(|&id| {
-            current
-                .clip(id)
-                .is_some_and(|c| !delete_tracks.contains(&c.track))
-        });
-        if changed || checked.values().any(|same| !same) {
+        for clips in [&mut clips, &mut to_mute] {
+            clips.retain(|&id| {
+                current
+                    .clip(id)
+                    .is_some_and(|c| !delete_tracks.contains(&c.track))
+            });
+        }
+        if changed {
             result
                 .remarks
                 .push("Sources edited during the bounce were left in place.".into());
         }
-        warn_if_uncovered(current, &clips, result);
+        if !to_mute.is_empty() {
+            result.remarks.push(
+                "Muted the sources instead of deleting them, because their last sound is not in the print."
+                    .into(),
+            );
+        }
+        warn_if_uncovered(current, &[clips.as_slice(), &to_mute].concat(), result);
     }
-    (delete_tracks.into_iter().collect(), clips)
+    (delete_tracks.into_iter().collect(), clips, to_mute)
 }
 
 fn warn_if_uncovered(project: &Project, clips: &[ClipId], result: &mut BounceResult) {
@@ -271,7 +294,7 @@ fn current_track(editor: &Editor, track: TrackId) -> Option<TrackId> {
     editor.project().track(track).map(|t| t.id)
 }
 
-pub(super) fn same_clip(before: &Project, now: &Project, clip: &Clip) -> bool {
+fn same_clip(before: &Project, now: &Project, clip: &Clip) -> bool {
     let source = clip.source;
     let Some(mut old) = before.clip(clip.id).cloned() else {
         return false;
@@ -280,11 +303,18 @@ pub(super) fn same_clip(before: &Project, now: &Project, clip: &Clip) -> bool {
     if old.repeats_until == clip.repeats_until {
         old.looped = clip.looped;
     }
-    old.repeats_until = clip.repeats_until;
     let same_edits = |id| {
         before.flex(id) == now.flex(id) && before.pitch_notes(id, &[]) == now.pitch_notes(id, &[])
     };
-    old.is_same_but_for_tempo(clip)
+    // Only window bounces can follow a new tempo. A recording of fixed
+    // duration then spans a different number of ticks.
+    let same_window = if before.tempo() != now.tempo() {
+        old.repeats_until = clip.repeats_until;
+        old.is_same_but_for_tempo(clip)
+    } else {
+        old == *clip
+    };
+    same_window
         && before.track(clip.track).map(|t| t.flex) == now.track(clip.track).map(|t| t.flex)
         && before.source(source) == now.source(source)
         && before.notes(source) == now.notes(source)
@@ -298,8 +328,16 @@ pub(super) fn same_clip(before: &Project, now: &Project, clip: &Clip) -> bool {
             .all(|t| t.source == source || same_edits(t.source))
 }
 
-/// Check before inserting anything. A track replacement would otherwise hide
-/// new regions, automation or a new plug-in that arrived during the render.
+fn same_region(before: &Project, now: &Project, id: ClipId) -> bool {
+    now.clip(id).is_some_and(|c| {
+        same_clip(before, now, c)
+            && (c.kind != TrackKind::Instrument
+                || before.controllers_before(c) == now.controllers_before(c))
+    })
+}
+
+/// Whether a whole track can go without losing an edit. [`Snapshot::same_mix`]
+/// looks at its effects.
 fn same_strip(before: &Project, now: &Project, id: TrackId) -> bool {
     before.track(id) == now.track(id)
         && before.clips_on(id).count() == now.clips_on(id).count()
@@ -310,6 +348,93 @@ fn same_strip(before: &Project, now: &Project, id: TrackId) -> bool {
             .automated(id)
             .into_iter()
             .all(|of| before.points(of) == now.points(of))
+}
+
+impl Snapshot {
+    /// Whether a new render would give the same file for the same place.
+    pub fn same_inputs(&self, now: &Project, piece: &Piece, options: RenderOptions) -> bool {
+        self.project.tempo() == now.tempo()
+            && self.project.bars() == now.bars()
+            && self.same_mix(now, piece, options)
+            && piece
+                .clips
+                .iter()
+                .chain(&piece.lead.clips)
+                .all(|&id| same_region(&self.project, now, id))
+    }
+
+    /// The same for everything but the chosen regions and the tempo, which the
+    /// recording follows. A strip that is not printed carries its current
+    /// fader to the new track. Whatever feeds a bus or a side chain was
+    /// rendered with its regions, and with its mix if that was heard.
+    fn same_mix(&self, now: &Project, piece: &Piece, options: RenderOptions) -> bool {
+        let before = &self.project;
+        let roots = &piece.tracks;
+        // A chosen strip can also steer an effect on another one.
+        let keys = before.upstream(
+            roots
+                .iter()
+                .flat_map(|&id| before.slots(id))
+                .filter(|slot| !slot.bypassed)
+                .filter_map(|slot| slot.side_chain),
+        );
+        // Folders around the new track stay live, see Snapshot::plan.
+        let inputs = |p: &Project| {
+            let anchor = piece.anchor(p);
+            let mut all = p.upstream(roots.iter().copied());
+            for id in all.clone() {
+                all.extend(p.remote_faders(id).filter(|&folder| {
+                    !roots.contains(&id) || !p.remote_faders(anchor).any(|f| f == folder)
+                }));
+                all.extend(p.borrowed_instruments(id));
+            }
+            all
+        };
+        let tracks = inputs(before);
+        if tracks != inputs(now) {
+            return false;
+        }
+        // Side chains tap a strip in front of its fader.
+        let feeds = |p: &Project, id| {
+            let sends = p.sends(id).iter().filter(|s| !s.bypassed).map(|s| s.to);
+            let output = p.track(id).and_then(|t| t.output);
+            sends.chain(output).any(|to| tracks.contains(&to))
+        };
+        tracks.iter().all(|&id| {
+            let (Some(old), Some(new)) = (before.track(id), now.track(id)) else {
+                return false;
+            };
+            let is_root = roots.contains(&id);
+            let full = !is_root || keys.contains(&id);
+            let mix = match is_root {
+                true => piece.combined() || options.include_volume_pan,
+                false => old.kind == TrackKind::Folder || feeds(before, id) || feeds(now, id),
+            };
+            let lanes = |p: &Project| {
+                p.automated(id)
+                    .into_iter()
+                    .filter(|of| match of {
+                        Automated::Knob(..) | Automated::Parameter(..) => true,
+                        Automated::Mute(_) => mix || full,
+                        _ => mix,
+                    })
+                    .filter_map(|of| p.heard_curve(of).map(|curve| (of, curve.clone())))
+                    .collect::<Vec<_>>()
+            };
+            self.same_slots(now, id)
+                && old.input == new.input
+                && (!mix
+                    || (old.volume_db, old.pan, old.output) == (new.volume_db, new.pan, new.output)
+                        && before.sends(id) == now.sends(id))
+                && (!full && !mix || old.muted == new.muted)
+                && (old.kind != TrackKind::Bus
+                    || before.with_subtracks(&[id]) == now.with_subtracks(&[id]))
+                && (!full
+                    || before.clips_on(id).count() == now.clips_on(id).count()
+                        && now.clips_on(id).all(|c| same_clip(before, now, c)))
+                && lanes(before) == lanes(now)
+        })
+    }
 }
 
 fn copy_mix(

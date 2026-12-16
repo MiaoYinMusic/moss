@@ -209,19 +209,20 @@ impl People {
         session: &mut Session,
         event: &HistoryEvent,
     ) -> Result<(), String> {
-        session
-            .edit(|e| match *event {
-                HistoryEvent::GoBackTo { id } => e.go_back_to(ChangeId::from_bytes(id)),
-                HistoryEvent::Undo { id } => {
-                    let id = ChangeId::from_bytes(id);
-                    let ids = self
-                        .tasks
-                        .get(&id)
-                        .map_or(std::slice::from_ref(&id), Vec::as_slice);
-                    e.undo_changes(ids)
-                }
-            })
-            .map_err(|e| SessionError::from(e).to_string())?;
+        match *event {
+            HistoryEvent::GoBackTo { id } => {
+                session.edit(|e| e.go_back_to(ChangeId::from_bytes(id)))
+            }
+            HistoryEvent::Undo { id } => {
+                let id = ChangeId::from_bytes(id);
+                let ids = self
+                    .tasks
+                    .get(&id)
+                    .map_or(std::slice::from_ref(&id), Vec::as_slice);
+                session.undo_changes(ids)
+            }
+        }
+        .map_err(|e| SessionError::from(e).to_string())?;
         self.history = None;
         Ok(())
     }
@@ -432,7 +433,7 @@ mod tests {
 
     #[test]
     fn a_long_name_still_fits_into_the_button() {
-        assert_eq!(short("Xufei G."), "Xufei");
+        assert_eq!(short("Anna B."), "Anna");
         assert_eq!(short("妙音"), "妙音");
         assert_eq!(short("Bartholomew"), "Bartholomew");
         assert_eq!(short("Bartholomews"), "Bartholomew…");

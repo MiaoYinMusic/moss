@@ -1,8 +1,11 @@
 use super::Client;
-use moss_actions::{Outcome, Pointing, Position, Problem, Request};
+use moss_actions::{Outcome, Pointing, Position, Problem, Request, Undo};
 use moss_session::{Audition, Session};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+/// Every schema is several hundred words long.
+const NAMES: usize = 30;
 
 impl Client {
     pub(super) fn execute(
@@ -12,32 +15,32 @@ impl Client {
         tool: &str,
         args: &Value,
     ) -> Result<Value, Problem> {
-        let invalid = || Problem::new("Check the arguments and example in tools/list.");
+        if tool == "job" && args == &json!({}) {
+            return Err(self.desk.choose_job(s));
+        }
+        super::mcp::check_arguments(tool, args)?;
         match tool {
-            "look" if args == &json!({}) => Ok(self.desk.look(s, p)),
+            "look" => Ok(self.desk.look(s, p)),
             "read" => self.desk.read(s, p, args.clone()),
             "find_actions" => {
-                let words = match args.get("words") {
-                    None => "",
-                    Some(v) => v.as_str().ok_or_else(invalid)?,
-                };
+                let words = args["words"].as_str().unwrap_or_default();
                 if words.trim().is_empty() {
-                    return Ok(json!(
-                        moss_actions::all()
-                            .iter()
-                            .map(|a| a.name)
-                            .collect::<Vec<_>>()
-                    ));
+                    let names: Vec<_> = moss_actions::all().iter().map(|a| a.name).collect();
+                    return Ok(json!({"actions":names}));
                 }
-                if words.len() > 256 {
-                    return Err(Problem::new("Search with a few words."));
+                let separate = || words.split([' ', ',', '\n']).filter(|w| !w.is_empty());
+                let count = separate().count();
+                if count > NAMES || words.len() > NAMES * 64 {
+                    return Err(Problem::new(format!(
+                        "Give at most {NAMES} action names at a time, not {count}, or search with a few words."
+                    )));
                 }
                 let mut found = moss_actions::find(words);
-                let named = |name| words.split([' ', ',']).any(|word| word == name);
+                let named = |name| separate().any(|word| word == name);
                 let names = found.iter().filter(|a| named(a.name)).count();
                 found.sort_by_key(|a| !named(a.name));
                 found.truncate(names.max(3));
-                Ok(found
+                let found: Vec<_> = found
                     .into_iter()
                     .map(|a| {
                         let mut example: Value = serde_json::from_str(a.example)
@@ -45,7 +48,8 @@ impl Client {
                         example["do"] = json!(a.name);
                         json!({"name":a.name,"schema":a.schema(),"example":example})
                     })
-                    .collect())
+                    .collect();
+                Ok(json!({"actions":found}))
             }
             "do" | "measure" => {
                 let req: Request = if tool == "measure" {
@@ -57,13 +61,18 @@ impl Client {
                         id: None,
                     }
                 } else {
-                    serde_json::from_value(args.clone())
-                        .map_err(|e| Problem::new(format!("Give a label and actions. {e}")))?
+                    Request::parse(args.clone())?
                 };
-                if self.jobs.len() >= 32 {
-                    return Err(Problem::new(
-                        "Collect completed jobs before starting more work.",
-                    ));
+                if req
+                    .actions
+                    .iter()
+                    .any(|a| a["do"] == "arm_tracks" && a["on"] == true)
+                {
+                    use crate::macos::{self, MicrophoneAccess};
+                    let denied =
+                        !s.has_offline_input() && macos::microphone() == MicrophoneAccess::Denied;
+                    self.desk
+                        .set_microphone_denied(denied.then_some(macos::MICROPHONE_DENIED));
                 }
                 match self.desk.perform(s, p, &req)? {
                     Outcome::Done(result) => Ok(result),
@@ -74,30 +83,23 @@ impl Client {
                     }),
                 }
             }
-            "undo" => {
-                let step = args["step"].as_u64().ok_or_else(invalid)?;
-                self.desk.undo(s, step)?;
-                Ok(json!({"undone":step}))
-            }
+            "undo" => self.desk.undo(s, Undo::parse(args.clone())?),
             "transport" => transport(s, args),
             "job" => {
-                let id = args["job"].as_u64().ok_or_else(invalid)?;
-                let job = self.jobs.get(&id).ok_or_else(|| {
-                    Problem::new("Choose an outstanding job from this connection.")
-                })?;
-                let answer = job.state.clone();
-                if answer["finished"] == true {
-                    self.jobs.remove(&id);
-                } else if args["cancel"] == true && self.desk.cancel(s, id) {
-                    let state = self.desk.job(s, id)?;
-                    if state["finished"] == true {
-                        self.jobs.remove(&id);
-                    }
-                    return Ok(state);
+                let id = args["job"]
+                    .as_u64()
+                    .ok_or_else(|| self.desk.choose_job(s))?;
+                if let Some(job) = self.jobs.get(&id)
+                    && args["cancel"] != true
+                {
+                    return Ok(job.state.clone());
                 }
-                Ok(answer)
+                if args["cancel"] == true {
+                    self.desk.cancel(s, id);
+                }
+                self.desk.job(s, id)
             }
-            _ => Err(invalid()),
+            _ => Err(Problem::new("Choose a tool from tools/list.")),
         }
     }
 }
@@ -112,8 +114,8 @@ enum Transport {
 }
 fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
     let pos = |text| Position(text).read(s.project().bars());
-    let command = serde_json::from_value(args.clone()).map_err(|_| {
-        Problem::new("Choose play, stop, seek with at, cycle with from and to, or cycle_off.")
+    let command = serde_json::from_value(args.clone()).map_err(|e| {
+        Problem::new(format!(r#"{e}. Use at for seek or play and from and to for cycle, for example {{"action":"cycle","from":"1","to":"5"}}."#))
     })?;
     let command = match command {
         Transport::Play { at } => Audition::Play(at.map(pos).transpose()?),
@@ -137,6 +139,54 @@ fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
 mod tests {
     use super::*;
     use crate::bridge::support::Rig;
+
+    #[test]
+    fn reject_bad_arguments_before_running_or_waiting() {
+        let mut rig = Rig::new("Anna");
+        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut client = Client::new(
+            1,
+            "Codex".into(),
+            super::super::Peer::start(peer).unwrap(),
+            true,
+            Default::default(),
+        );
+        let p = Pointing::default();
+        let seed = client
+            .execute(
+                &mut rig,
+                &p,
+                "do",
+                &json!({"label":"Cue","actions":[{"do":"add_marker","name":"Cue","at":"1"}]}),
+            )
+            .unwrap();
+        let before = rig.editor().document().clone();
+        let mut bad = Vec::new();
+        for (tool, args, field) in [
+            (
+                "undo",
+                json!({"step":seed["step"],"dry_run":true}),
+                "dry_run",
+            ),
+            ("undo", json!({"step":true}), "step"),
+            ("undo", json!({"step":"Ben 1"}), "steps"),
+            ("job", json!({"job":1,"cancell":true}), "cancell"),
+            ("job", json!({"job":1,"cancel":"true"}), "cancel"),
+            ("find_actions", json!({"word":"rename_song"}), "word"),
+            ("find_actions", json!({"words":false}), "words"),
+            ("look", json!({"name":"x"}), "name"),
+            ("transport", json!({"action":"play","at":null}), "at"),
+            ("measure", json!({"do":"export"}), "do"),
+            ("measure", json!({"track":false}), "track"),
+        ] {
+            let result = client.execute(&mut rig, &p, tool, &args);
+            if !result.is_err_and(|e| e.text.contains(field)) {
+                bad.push(args);
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(rig.editor().document(), &before);
+    }
 
     #[test]
     fn audition_rejects_recording_and_leaves_the_project_alone() {
@@ -164,17 +214,41 @@ mod tests {
     }
 
     #[test]
+    fn missing_arguments_give_examples_and_outstanding_jobs() {
+        let mut rig = Rig::new("Anna");
+        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut client = Client::new(
+            1,
+            "Codex".into(),
+            super::super::Peer::start(peer).unwrap(),
+            true,
+            Default::default(),
+        );
+        for (tool, field) in [
+            ("job", "Outstanding jobs: none"),
+            ("undo", "step"),
+            ("read", "kind"),
+            ("do", "label"),
+        ] {
+            let e = client
+                .execute(&mut rig, &Pointing::default(), tool, &json!({}))
+                .unwrap_err();
+            assert!(e.text.contains(field) && e.text.contains("example"), "{e}");
+        }
+    }
+
+    #[test]
     fn named_actions_all_come_with_their_schemas() {
         let mut rig = Rig::new("Anna");
         let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
         let peer = super::super::Peer::start(peer).unwrap();
-        let mut client = Client::new(1, "Codex".into(), peer, true);
+        let mut client = Client::new(1, "Codex".into(), peer, true, Default::default());
         let mut find = |words: &str| {
             let args = json!({ "words": words });
             let found = client
                 .execute(&mut rig, &Pointing::default(), "find_actions", &args)
                 .unwrap();
-            let names = found.as_array().unwrap().iter();
+            let names = found["actions"].as_array().unwrap().iter();
             names
                 .map(|a| a["name"].as_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
@@ -187,5 +261,10 @@ mod tests {
         );
         assert_eq!(find("set_group")[0], "set_group");
         assert_eq!(find("swing the drums").len(), 3);
+        let names: Vec<_> = moss_actions::all().iter().map(|a| a.name).collect();
+        assert_eq!(find(&names[..30].join(" ")).len(), 30);
+        let args = json!({"words": names[..31].join(", ")});
+        let error = client.execute(&mut rig, &Pointing::default(), "find_actions", &args);
+        assert!(error.unwrap_err().text.contains("30"));
     }
 }
