@@ -532,6 +532,16 @@ impl Project {
             .collect()
     }
 
+    /// Notes that begin before the left edge of a region and sound into it. Every pass
+    /// plays them from its beginning, see `play_notes`.
+    pub fn notes_held_into(&self, clip: &Clip) -> Vec<crate::Note> {
+        (self.notes(clip.source).iter())
+            .take_while(|n| n.start < clip.source_start)
+            .filter(|n| n.end() > clip.source_start)
+            .copied()
+            .collect()
+    }
+
     fn play_notes(&self, window: Window, played: &mut Vec<PlayNote>) {
         let Some(events) = self.events.get(&window.source) else {
             return;
@@ -833,6 +843,7 @@ impl Project {
     pub(crate) fn crossing_owners(
         &self,
         tracks: impl Iterator<Item = TrackId>,
+        is_there: impl Fn(&Clip) -> bool,
     ) -> BTreeSet<ClipId> {
         let mut owners = BTreeSet::new();
         for track in tracks.collect::<BTreeSet<_>>() {
@@ -841,7 +852,7 @@ impl Project {
                 .any(|c| c.fade_type != crate::FadeType::Out && c.fade_out_ms > 0.)
             {
                 owners.extend(
-                    self.audio_spans(track)
+                    self.audio_spans_of(track, &is_there)
                         .into_iter()
                         .filter(|s| s.cross_out != crate::FadeType::Out)
                         .filter_map(|s| s.cross_owner),

@@ -248,7 +248,16 @@ impl Act for SetStrip {
                 return Err(Problem::new("Choose audio tracks for Flex."));
             }
             let modes = tracks.iter().map(|&id| (id, mode)).collect::<Vec<_>>();
-            Session::set_flex_modes_in(stage.editor, &modes)?;
+            let now = |p: &moss_model::Project| -> Vec<_> {
+                p.strips_in_order().iter().map(|t| (t.id, t.flex)).collect()
+            };
+            let before = now(stage.project());
+            (stage.editor).with_groups(linked, &Default::default(), |e| {
+                Session::set_flex_modes_in(e, &modes)
+            })?;
+            let after = now(stage.project());
+            let changed = after.iter().zip(&before).filter(|(a, b)| a != b);
+            moved.extend(changed.map(|((id, _), _)| id));
         }
         if let Some(shown) = self.shown {
             stage.editor.show_in_tracks(&tracks, shown)?;

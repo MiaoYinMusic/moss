@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use moss_model::{Clip, ClipId, FileHash, Note, ObjectId, Project};
+use moss_model::{Clip, ClipId, FileHash, Note, ObjectId, Project, SAME_HIT};
 
 use crate::Problem;
 use crate::actions::{markers, pitch};
@@ -61,6 +61,27 @@ pub(crate) fn comps(p: &Project, c: &Clip) -> Vec<Row> {
 pub(crate) fn frames(file: FileHash, frames: impl IntoIterator<Item = i64>) -> Vec<Row> {
     let frames = frames.into_iter();
     frames.map(|frame| Row::Frame(file, frame)).collect()
+}
+
+/// The place of the hit that stands for this one now. The marker of another microphone
+/// holds it a few milliseconds away, or such a marker is gone and the attack is left.
+fn holder(now: &[Row], row: Row, known: Option<&Known>, start: &[Row]) -> Option<usize> {
+    let Row::Frame(file, frame) = row else {
+        return None;
+    };
+    let apart = |other: &Row| match *other {
+        Row::Frame(of, at) if of == file => Some((at - frame).abs()),
+        _ => None,
+    };
+    let near = now
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| Some((apart(r)?, i)));
+    let (_, place) = near.filter(|(apart, _)| *apart <= SAME_HIT).min()?;
+    // It can be a hit of its own, with another number.
+    let is_another = |r: &Row| *r == now[place];
+    let is_known = known.is_some_and(|known| known.rows.values().any(is_another));
+    (!is_known && !start.iter().any(is_another)).then_some(place)
 }
 
 /// What an answer says about numbers, and what its request has used them for.
@@ -245,7 +266,10 @@ impl Stage<'_> {
                     })
                 })?,
             };
-            let Some(&place) = places.get(&self.numbers.told.now(c.id, row)) else {
+            let place = places.get(&self.numbers.told.now(c.id, row)).copied();
+            let is_hit = list == List::Hit;
+            let held = || is_hit.then(|| holder(&now, row, known, start)).flatten();
+            let Some(place) = place.or_else(held) else {
                 let by = match row {
                     Row::Id(object) => self.editor.deleted_by(object),
                     Row::Frame(..) => None,

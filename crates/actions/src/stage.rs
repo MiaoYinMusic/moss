@@ -216,13 +216,19 @@ impl Stage<'_> {
     /// The regions that get the same markers as this recording, or which two of its pass
     /// cannot.
     pub fn partners(&mut self, id: ClipId) -> Result<Vec<ClipId>, Problem> {
-        Ok(match self.editor.quantize_partners(id) {
-            Err(moss_model::EditError::NotTogether { clips, why, .. }) => {
+        let partners = self.editor.quantize_partners(id);
+        partners.map_err(|e| self.name_regions(e).into())
+    }
+
+    /// The window says the names of tracks, but agents need the regions.
+    pub fn name_regions(&mut self, error: moss_model::EditError) -> moss_model::EditError {
+        match error {
+            moss_model::EditError::NotTogether { clips, why, .. } => {
                 let names = clips.map(|id| self.name_of(Thing::Region(id)));
-                Err(moss_model::EditError::NotTogether { clips, names, why })
+                moss_model::EditError::NotTogether { clips, names, why }
             }
-            others => others,
-        }?)
+            other => other,
+        }
     }
 
     /// A region is left out of many for this reason, or the request fails.

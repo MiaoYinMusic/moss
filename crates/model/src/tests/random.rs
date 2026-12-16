@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 use super::*;
 use crate::demo::SplitMix64;
 use crate::{
-    Agent, Automated, Bpm, BuiltIn, ChangeId, ChangeKind, ClipTarget, ControlKind, EditError,
+    Agent, Automated, Bpm, BuiltIn, ChangeId, ChangeKind, Clip, ClipTarget, ControlKind, EditError,
     FlexMode, FlexPoint, Loop, NewControl, NewTake, NewTakes, Point, SendId, Stroke, Tap,
     TimeSignature, UndoScope,
 };
@@ -1025,7 +1025,7 @@ fn heard_on(project: &Project, track: TrackId) -> String {
 /// `audio_spans` against the rule itself, at many single times.
 #[test]
 fn of_audio_regions_the_one_that_starts_last_is_heard() {
-    for seed in 0..300 {
+    for seed in 0..1000 {
         let mut rng = SplitMix64(seed);
         let mut e = editor(0);
         let track = e.audio_track();
@@ -1053,13 +1053,89 @@ fn of_audio_regions_the_one_that_starts_last_is_heard() {
                 _ => {}
             }
         }
+        // What was cut or moved keeps no other rule than what was just recorded.
+        for _ in 0..rng.below(12) {
+            let clips: Vec<_> = e.project().clips_on(track).cloned().collect();
+            let clip = &clips[rng.below(clips.len() as u64) as usize];
+            let ids: Vec<_> = clips.iter().map(|c| c.id).collect();
+            let tick = rng.below(40) as Ticks * 200;
+            let target = [ClipTarget {
+                clip: clip.id,
+                track,
+                start: tick,
+            }];
+            // Around each time, because a cut can be rounded by a tick.
+            let heard = |e: &Editor, track| -> Vec<_> {
+                let spans = e.project().audio_spans(track);
+                let file = |at: Ticks| spans.iter().find(|s| (s.start..s.end).contains(&at));
+                let around = |at| [at, at + 3, at + 6].map(|at| file(at).map(|s| s.file));
+                (0..20_000).step_by(90).map(around).collect()
+            };
+            let before = heard(&e, track);
+            let changed = |e: &Editor, outside: &dyn Fn(Ticks) -> bool| {
+                let is_steady = |at: &[Option<FileHash>; 3]| at[0] == at[1] && at[1] == at[2];
+                let both = before.iter().zip(heard(e, track)).enumerate();
+                both.map(|(i, (a, b))| (i as Ticks * 90, *a, b))
+                    .find(|(at, a, b)| outside(*at) && is_steady(a) && is_steady(b) && a != b)
+            };
+            let has_loop = |looped: fn(Loop) -> bool| clips.iter().any(|c| looped(c.looped));
+            match rng.below(8) {
+                // A whole stack keeps its order on another track, and wherever it goes.
+                0 | 1 => {
+                    let empty = e.audio_track();
+                    let all = |e: &Editor, from, track, by| -> Vec<_> {
+                        let clips = e.project().clips_on(from);
+                        let target = |c: &Clip| ClipTarget {
+                            clip: c.id,
+                            track,
+                            start: c.start + by,
+                        };
+                        clips.map(target).collect()
+                    };
+                    e.copy_clips(&all(&e, track, empty, 0), true).unwrap();
+                    assert_eq!(heard(&e, empty), before, "seed {seed}");
+                    // Such a loop goes on to the end of the song.
+                    if clips.iter().any(|c| c.looped == Loop::UntilNext) {
+                        continue;
+                    }
+                    let home = all(&e, empty, empty, 0);
+                    e.move_clips(&all(&e, empty, empty, 90 * 30)).unwrap();
+                    let later = heard(&e, empty);
+                    assert_eq!(later[30..], before[..before.len() - 30], "seed {seed}");
+                    e.move_clips(&home).unwrap();
+                    assert_eq!(heard(&e, empty), before, "seed {seed}");
+                }
+                2 => drop(e.trim_left(&[(clip.id, tick)])),
+                3 => drop(e.trim_right(&[(clip.id, tick)])),
+                4 => {
+                    // Cutting through a stack only makes more regions of it. Of a loop the
+                    // second half repeats.
+                    if e.split_clips(&ids, tick).is_ok() && !has_loop(|l| l != Loop::Off) {
+                        assert_eq!(changed(&e, &|_| true), None, "seed {seed}");
+                    }
+                }
+                5 => drop(e.drag_regions(&target, false, false, crate::DragMode::Overlap)),
+                6 => drop(e.drag_regions(&target, false, false, crate::DragMode::XFade)),
+                _ => {
+                    let mode = crate::DragMode::NoOverlap;
+                    if let Ok(new) = e.drag_regions(&target, true, true, mode)
+                        && !has_loop(|l| l == Loop::UntilNext)
+                    {
+                        let (start, end) = e.span(new[0]);
+                        let end = end.max(e.project().clip(new[0]).unwrap().repeats_until);
+                        let outside = |at| at + 6 < start || at > end;
+                        assert_eq!(changed(&e, &outside), None, "seed {seed}");
+                    }
+                }
+            }
+        }
         let project = e.project();
         let spans = project.audio_spans(track);
         for tick in (0..spans.last().map_or(0, |span| span.end) + 50).step_by(7) {
             let under = project
                 .clips_on(track)
                 .filter(|clip| !clip.muted && (clip.start..clip.repeats_until).contains(&tick));
-            let top = under.max_by_key(|c| (c.start, c.layer, c.source_start, c.id));
+            let top = under.max_by_key(|c| c.height());
             let expected = top.map(|clip| {
                 let recording = project.recording(clip.source).unwrap();
                 let into_pass = (tick - clip.start) % clip.length;

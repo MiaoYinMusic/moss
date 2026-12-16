@@ -80,6 +80,9 @@ impl Field {
     /// The take or the comp that the clip plays. Not set: the clip is no take
     /// folder, and plays its source.
     pub const TAKE: Self = Self(53);
+    /// Of a comp that came with a copy of a region: that copy. Not set: somebody made it,
+    /// or gave it a name.
+    pub const MADE_FOR: Self = Self(54);
 
     // Sources, notes, controller events and points of automation. A note is
     // created with all its values in one; these replace single ones later.

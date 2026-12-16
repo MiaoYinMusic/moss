@@ -908,6 +908,78 @@ fn drag_modes_trim_and_undo_both_edges_together() {
     assert_eq!(spans(&e, t)[2], (1, BAR + BEAT, 2 * BAR, 120000, 72000));
 }
 
+/// What was cut off a region must not count any more once its edge is pulled out again.
+#[test]
+fn a_region_that_is_pulled_out_again_is_heard_from_its_new_start() {
+    let mut e = editor(0);
+    let t = e.audio_track();
+    let a = e.add_recording(t, two_bars(1), 4 * BAR, 0, "").unwrap();
+    let b = e.add_recording(t, two_bars(2), BEAT, 0, "").unwrap();
+    let to_the_start = ClipTarget {
+        clip: a,
+        track: t,
+        start: 0,
+    };
+    e.drag_regions(&[to_the_start], false, false, crate::DragMode::NoOverlap)
+        .unwrap();
+    assert_eq!(e.span(b), (2 * BAR, 2 * BAR + BEAT));
+    e.trim_left(&[(b, BEAT)]).unwrap();
+    assert_eq!(e.span(b), (BEAT, 2 * BAR + BEAT));
+    let heard = |e: &Editor| -> Vec<_> {
+        let spans = e.project().audio_spans(t);
+        spans.iter().map(|s| (s.clip, s.start, s.end)).collect()
+    };
+    assert_eq!(heard(&e), [(a, 0, BEAT), (b, BEAT, 2 * BAR + BEAT)]);
+}
+
+/// The repeats behind a cut lie where the first pass did, until somebody pulls at them.
+#[test]
+fn repeats_behind_a_cut_begin_where_their_edge_is_pulled_to() {
+    let mut e = editor(0);
+    let t = e.audio_track();
+    let looped = e.add_recording(t, two_bars(1), 0, 0, "").unwrap();
+    e.trim_right(&[(looped, BAR)]).unwrap();
+    e.loop_clips(&[looped], Loop::Until(8 * BAR)).unwrap();
+    let over = e.add_recording(t, two_bars(2), 10 * BAR, 0, "").unwrap();
+    e.trim_right(&[(over, 11 * BAR + 2 * BEAT)]).unwrap();
+    let target = ClipTarget {
+        clip: over,
+        track: t,
+        start: BAR,
+    };
+    e.drag_regions(&[target], false, false, crate::DragMode::NoOverlap)
+        .unwrap();
+    let repeats = e.project().clips_on(t).find(|c| c.start == 3 * BAR);
+    let repeats = repeats.unwrap().id;
+    e.trim_left(&[(repeats, 3 * BAR + 2 * BEAT)]).unwrap();
+    let third = e
+        .add_recording(t, two_bars(3), 3 * BAR + BEAT, 0, "")
+        .unwrap();
+    let spans = e.project().audio_spans(t);
+    let third: Vec<_> = spans.iter().filter(|s| s.clip == third).collect();
+    assert_eq!(third.len(), 1);
+    assert_eq!(
+        (third[0].start, third[0].end),
+        (3 * BAR + BEAT, 3 * BAR + 2 * BEAT)
+    );
+}
+
+/// Both right halves begin at the same tick. The one below must not come out.
+#[test]
+fn splitting_a_stack_does_not_change_what_is_heard() {
+    let mut e = editor(0);
+    let t = e.audio_track();
+    let below = e.add_recording(t, two_bars(1), 0, 0, "").unwrap();
+    let above = e.add_recording(t, two_bars(2), BEAT, 0, "").unwrap();
+    let heard = |e: &Editor| -> Vec<_> {
+        let spans = e.project().audio_spans(t);
+        spans.iter().map(|s| (s.file, s.start, s.end)).collect()
+    };
+    let before = heard(&e);
+    e.split_clips(&[below, above], BAR).unwrap();
+    assert_eq!(heard(&e), before);
+}
+
 #[test]
 fn stretching_an_alias_moves_notes_and_pedal_without_touching_the_original() {
     let mut e = editor(0);

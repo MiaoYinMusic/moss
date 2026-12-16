@@ -165,12 +165,12 @@ pub enum EditError {
     /// It cannot be done, with the reason and what to do instead.
     Impossible(&'static str),
     LowerFader(String),
-    /// Recordings of one pass that cannot get the same Flex markers.
+    /// Recordings of one performance that could not stay together.
     NotTogether {
         clips: [ClipId; 2],
         /// Such as the names of their tracks.
         names: [String; 2],
-        why: &'static str,
+        why: crate::Apart,
     },
     NothingToUndo,
     NothingToRedo,
@@ -208,11 +208,7 @@ impl fmt::Display for EditError {
             ),
             Self::NotTogether {
                 names: [a, b], why, ..
-            } => write!(
-                f,
-                "Quantize Locked moves {a} and {b} together, but {why}. Match them, or switch \
-                 Quantize Locked off in their group"
-            ),
+            } => f.write_str(&why.say([a, b])),
             Self::NothingToUndo => f.write_str("there is nothing to undo"),
             Self::NothingToRedo => f.write_str("there is nothing to redo"),
             Self::UndoBlocked { label, who, what } => {
