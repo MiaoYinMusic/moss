@@ -380,7 +380,7 @@ impl Editor {
     /// Somebody else has made the same part as I have, but later, and what I have done to it
     /// since was renewed, see [`Self::renew_written_over`]. Somebody can have cut it since
     /// then, so its parts get that, too.
-    fn go_on_with_parts(&self, crossed: &Crossed, todo: &mut Todo) {
+    fn go_on_with_parts(&mut self, crossed: &Crossed, todo: &mut Todo) {
         let Some(by) = self.history.step(crossed.by) else {
             return;
         };
@@ -388,8 +388,8 @@ impl Editor {
         if same.is_empty() {
             return;
         }
-        let theirs = { by.change.writes.iter() }.map(|w| ((w.object, w.field), &w.value));
-        let theirs: HashMap<_, _> = theirs.collect();
+        let theirs = { by.change.writes.iter() }.map(|w| ((w.object, w.field), w.value.clone()));
+        let mut theirs: HashMap<_, _> = theirs.collect();
         let mut made = HashSet::new();
         let mut since = BTreeMap::new();
         for step in crossed.mine.iter().filter_map(|id| self.history.step(*id)) {
@@ -407,11 +407,19 @@ impl Editor {
         for (key, (new, by)) in since {
             let entry = self.document.entry(key.0, key.1);
             let is_renewed = |entry: &Entry| entry.origin == by && entry.stamp > crossed.by;
-            if let Some(old) = theirs.get(&key)
-                && entry.is_some_and(is_renewed)
+            if entry.is_some_and(is_renewed)
+                && let Some(old) = theirs.remove(&key)
             {
-                let old = (*old).clone();
                 todo.given.insert(key, Wanted { new, old, by });
+                // Or I have, at the same place. Then nothing is left here.
+                let edge = |field| match self.document.value(key.0, field) {
+                    Value::Integer(tick) => Some(*tick),
+                    _ => None,
+                };
+                let edges = edge(Field::LEFT).zip(edge(Field::RIGHT));
+                if edges.is_some_and(|(left, right)| left >= right) {
+                    self.put(key.0, Field::DELETED, true);
+                }
             }
         }
     }

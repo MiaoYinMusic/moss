@@ -622,7 +622,7 @@ impl Editor {
         self.renew_written_over(count)?;
         let mut copied = self.gone_with_undo(&mut met);
         copied.extend(self.copied_without(count, &met));
-        self.look_at_news(staying, count, copied, &mut met)?;
+        self.look_at_news(staying, count..end, copied, &mut met)?;
         self.tell_of_notes_gone_with_parts(end, &mut met);
         // Only now, or a part of a region in another section would belong to a cut that
         // knows the new order already, and its author would not be told.
@@ -1392,15 +1392,20 @@ impl Editor {
 
     // ---- telling -------------------------------------------------------------
 
-    /// Looks at the steps that have come, up to `count`, and at those that were expected
-    /// to go. `copied` are the first edits that have to be made again.
+    /// Looks at the steps that have come before those that are `open`, and at those that were
+    /// expected to go. Behind the `open` ones are the steps that my computer has just made.
+    /// `copied` are the first edits that have to be made again.
     fn look_at_news(
         &mut self,
         staying: Vec<usize>,
-        count: usize,
+        open: Range<usize>,
         copied: Vec<Copied>,
         met: &mut Vec<Met>,
     ) -> Result<(), EditError> {
+        let Range {
+            start: count,
+            end: last,
+        } = open;
         let steps = &self.history.steps;
         let end = steps.len();
         // A gain, rename or mixer change cannot move or hide anything.
@@ -1438,7 +1443,9 @@ impl Editor {
         };
         // The server numbers mine in the order in which I have made them.
         let is_made_here = |place: &usize| self.is_by_me(&steps[*place]);
-        let mine = (self.history.first_unseen(seen)..count)
+        // Those after `count` know these news. But what they stand in can just have gone, or
+        // they were recorded meanwhile. The news are not looked at again then.
+        let mine = (self.history.first_unseen(seen)..last)
             .rev()
             .filter(is_made_here);
         let mine = mine.take_while(|place| steps[*place].number.is_none_or(|n| n > seen));
@@ -1788,7 +1795,11 @@ impl Editor {
             });
             again.extend(cuts.map(|(at, _)| start + at));
         }
-        again.retain(|place| *place < told && steps[*place].has_arrived);
+        again.retain(|place| {
+            let step = &steps[*place];
+            let is_gone = self.history.taken_back.contains_key(&step.change.id);
+            *place < told && step.has_arrived && !is_gone
+        });
         again.into_iter().collect()
     }
 

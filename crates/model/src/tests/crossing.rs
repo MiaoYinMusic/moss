@@ -1698,6 +1698,37 @@ fn a_note_gets_into_the_second_join_of_somebody_who_has_joined_the_same() {
     }
 }
 
+/// She has gone on before her Moss could take the half back, and the server does not have
+/// all of that yet.
+#[test]
+fn a_note_behind_a_step_that_is_still_open_is_not_gone_either() {
+    let mut band = Band::new(2);
+    let song = song(&mut band.editors[0]);
+    band.sync_all();
+    band.editors[1].join_clips(&song.clips[..2]).unwrap();
+    band.sync(1);
+    let anna = &mut band.editors[0];
+    let source = anna.project().clip(song.clips[1]).unwrap().source;
+    anna.split_clips(&[song.clips[1]], 6 * BAR).unwrap();
+    band.sync(0);
+    let anna = &mut band.editors[0];
+    anna.add_song_section("Bridge", PART).unwrap();
+    anna.add_notes(source, &[note(BAR + BEAT, BEAT, 99)])
+        .unwrap();
+    let told = anna.settle_crossings().unwrap();
+    assert_eq!(outcomes(&told), [Outcome::TakenBack]);
+
+    let way = Way {
+        order: vec![0, 1],
+        late: 0,
+    };
+    let told = way.settle(&mut band);
+    assert!(told.iter().all(Vec::is_empty), "{told:?}");
+    let notes = band.editors[0].project().performance(song.track).notes;
+    let there = notes.iter().filter(|note| note.key == 99);
+    assert_eq!(there.map(|n| n.start).collect::<Vec<_>>(), [6 * BAR + BEAT]);
+}
+
 /// Anna and Carla have joined the same regions, and Carla's notes are shown. Only the part
 /// that Anna has cut off shows hers, and it has to go because Ben was first.
 #[test]
