@@ -196,36 +196,91 @@ impl Editor {
         let Some(step) = self.history.step(id) else {
             return;
         };
-        let writes = &step.change.writes;
-        if writes.iter().any(|w| self.is_section(w.object)) {
-            return;
-        }
         if deleted.is_empty() || !matches!(step.change.kind, ChangeKind::Edit) {
             return;
         }
         let at = self.history.places[&id];
-        let rearranged = self.history.steps[at + 1..].iter().any(|later| {
-            later.change.writes.iter().any(|w| {
+        let is_removal = |w: &Write| self.is_section(w.object) && w.deletes();
+        let removals = step.change.writes.iter().filter(|w| is_removal(w));
+        let removed: HashSet<_> = removals.map(|w| w.object).collect();
+        for (start, deleted) in self.placed_since(at, deleted) {
+            let (known, later) = self.history.steps.split_at(start);
+            let is_moved = |w: &Write| {
                 self.is_section(w.object) && matches!(w.field, Field::ORDER | Field::DELETED)
-            })
-        });
-        if !rearranged {
-            return;
-        }
-        let known = self.history.steps[..at].iter();
-        let writes = known.flat_map(|s| s.change.writes.iter().map(|w| (s.change.id, w)));
-        let old = self.sections_of(writes);
-        // A copy can itself have been taken back earlier in this very
-        // undo. Moving a border alone does not move what it encloses.
-        let new = self.project.song_sections();
-        if !old.iter().map(|s| s.id).eq(new.iter().map(|s| s.id)) {
-            self.follow_sections(&old, deleted, notices);
+            };
+            if !later.iter().flat_map(|s| &s.change.writes).any(is_moved) {
+                continue;
+            }
+            let known = known.iter();
+            let writes = known.flat_map(|s| s.change.writes.iter().map(|w| (s.change.id, w)));
+            // Whoever moved what this step had removed did not know that its section was gone.
+            let writes = writes.filter(|(_, w)| !(w.deletes() && removed.contains(&w.object)));
+            let old = self.sections_of(writes);
+            // A copy can itself have been taken back earlier in this very
+            // undo. Moving a border alone does not move what it encloses.
+            let new = self.project.song_sections();
+            if !old.iter().map(|s| s.id).eq(new.iter().map(|s| s.id)) {
+                self.follow_sections(&old, deleted, notices);
+            }
         }
     }
 
+    /// After how many steps these objects, which the one at `at` has deleted, were last
+    /// where they are now. Somebody who did not know that they were gone can have moved them
+    /// with their section later, or back.
+    fn placed_since(&self, at: usize, objects: Vec<ObjectId>) -> BTreeMap<usize, Vec<ObjectId>> {
+        struct Was<'a> {
+            stamp: ChangeId,
+            value: &'a Value,
+            until: Option<usize>,
+        }
+        let is_place = |field| matches!(field, Field::PLACEMENT | Field::START);
+        let entry = |object| {
+            let record = self.document.record(object);
+            let mut entries = record.into_iter().flat_map(Record::entries);
+            entries.find(|(field, _)| is_place(*field)).map(|(_, e)| e)
+        };
+        let value = |object| entry(object).map_or(&Value::Unset, |entry| &entry.value);
+        let unset = || Was {
+            stamp: ChangeId::NOBODY,
+            value: &Value::Unset,
+            until: None,
+        };
+        let mut was: HashMap<_, _> = objects.iter().map(|id| (*id, unset())).collect();
+        for (place, step) in self.history.steps[..at].iter().enumerate() {
+            let writes = step.change.writes.iter().filter(|w| is_place(w.field));
+            for write in writes {
+                let Some(was) = was.get_mut(&write.object) else {
+                    continue;
+                };
+                if was.stamp < step.change.id {
+                    if was.value == value(write.object) {
+                        was.until = Some(place);
+                    }
+                    (was.stamp, was.value) = (step.change.id, &write.value);
+                }
+            }
+        }
+        let mut since = BTreeMap::<_, Vec<_>>::new();
+        for object in objects {
+            let was = &was[&object];
+            let start = match was.until {
+                _ if was.value == value(object) => at,
+                Some(place) => place,
+                None => {
+                    let place = entry(object).and_then(|e| self.history.place(e.origin));
+                    place.map_or(at, |place| at.max(place + 1))
+                }
+            };
+            since.entry(start).or_default().push(object);
+        }
+        since
+    }
+
     // A section move has no placement writes for anything deleted at the
-    // time. When taking the move back, carry along any restored placements.
-    pub(super) fn follow_restored(&mut self, id: ChangeId, old: &[SongSection]) {
+    // time. When taking the move back, carry along any placements restored after the `last`
+    // change that moved or moved back. What was there before is in what it wrote.
+    pub(super) fn follow_restored(&mut self, id: ChangeId, last: ChangeId, old: &[SongSection]) {
         let new = self.project.song_sections();
         if old == new || !self.moves_with_sections(id, old, new) {
             return;
@@ -235,7 +290,7 @@ impl Editor {
             let Some(deletion) = record.entry(Field::DELETED) else {
                 continue;
             };
-            if deletion.stamp <= id || record.is_deleted() {
+            if deletion.stamp <= last || record.is_deleted() {
                 continue;
             }
             let Some(step) = self.history.step(deletion.stamp) else {
@@ -247,7 +302,7 @@ impl Editor {
                         && matches!(w.field, Field::PLACEMENT | Field::START)
                         && record
                             .entry(w.field)
-                            .is_some_and(|e| e.origin < id && self.history.contains(e.stamp))
+                            .is_some_and(|e| e.origin < last && self.history.contains(e.stamp))
                 })
             {
                 restored.push(object);

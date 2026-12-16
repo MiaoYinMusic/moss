@@ -708,6 +708,48 @@ fn a_part_of_a_step_stays_where_somebody_goes_on() {
     assert!(*anna.project() == before);
 }
 
+/// The agent has put it on another track before it deleted it.
+#[test]
+fn a_region_does_not_come_back_next_to_the_one_that_replaced_it() {
+    let mut anna = editor(0);
+    let [from, other] = ["Kontakt", "Serum"].map(|name| anna.synth_track(name));
+    let old = anna.chords(from, 0, BAR);
+    let (ids, new) = as_agent(&mut anna, |e| {
+        e.move_clips(&[to(old, other, 0)]).unwrap();
+        e.delete_clips(&[old]).unwrap();
+        e.chords(from, 0, BAR)
+    });
+    let source = anna.project().clip(new).unwrap().source;
+    anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+    let _ = undo_partly(&mut anna, &ids);
+    let clips: Vec<_> = anna.project().clips().map(|clip| clip.id).collect();
+    assert_eq!(clips, [new]);
+}
+
+/// The chord was moved twice before the agent has put another one where it was at first.
+#[test]
+fn a_chord_stays_if_the_one_before_it_cannot_come_back() {
+    let mut anna = editor(0);
+    let chord = |symbol| crate::Chord::parse(symbol).unwrap();
+    let old = anna.add_chord(0, Some(BAR), chord("C")).unwrap();
+    let mut ids = Vec::new();
+    for to in [3 * BAR, 2 * BAR] {
+        ids.extend(as_agent(&mut anna, |e| e.move_chords(&[old], to).unwrap()).0);
+    }
+    let put = |e: &mut Editor| e.add_chord(0, Some(BAR), chord("Am")).unwrap();
+    let (step, new) = as_agent(&mut anna, put);
+    ids.extend(step);
+    anna.set_chord(old, chord("F")).unwrap();
+    let before = anna.project().clone();
+    let left = undo_partly(&mut anna, &ids);
+    assert!(
+        matches!(left, Err(EditError::UndoBlocked { .. })),
+        "{left:?}"
+    );
+    assert_eq!(*anna.project(), before);
+    assert_eq!(anna.project().chord_at(0).unwrap().id, new);
+}
+
 #[test]
 fn an_undone_step_protects_nothing_that_it_made_and_deleted_itself() {
     let mut anna = editor(0);
@@ -1084,6 +1126,30 @@ fn a_deleted_marker_follows_its_section_or_reports_the_old_place() {
         redo(other).unwrap();
         assert_eq!(other.project().markers()[0].tick, expected);
     }
+}
+
+/// It was moved out of the section first, and the section has gone elsewhere since.
+#[test]
+fn what_was_moved_and_then_deleted_comes_back_in_its_section() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let [a, b] = ["A", "B"].map(|name| e.add_song_section(name, BAR).unwrap());
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, BAR + BEAT, BEAT);
+    let marker = e.add_marker(BAR + BEAT, "Inside B").unwrap();
+    let (ids, ()) = as_agent(e, |e| {
+        e.move_clips(&[to(clip, track, 5 * BAR)]).unwrap();
+        e.move_markers(&[marker], 5 * BAR).unwrap();
+        e.delete_clips(&[clip]).unwrap();
+        e.delete_markers(&[marker]).unwrap();
+    });
+    band.sync_all();
+    band.editors[1].move_song_sections(&[b], Some(a)).unwrap();
+    band.sync_all();
+    let e = &mut band.editors[0];
+    undo_partly(e, &ids).unwrap();
+    assert_eq!(e.project().clip(clip).unwrap().start, BEAT);
+    assert_eq!(e.project().markers()[0].tick, BEAT);
 }
 
 #[test]

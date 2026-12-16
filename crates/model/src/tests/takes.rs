@@ -438,6 +438,42 @@ fn undo_does_not_take_away_a_take_that_somebody_uses() {
     );
 }
 
+/// The take that the comp was made of is gone, and the newest one plays instead.
+#[test]
+fn undo_does_not_take_away_a_take_that_stands_in_for_another_one() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let track = anna.audio_track();
+    let clip = anna.record(track, &passes(1, &[(0.0, 4.0), (0.0, 4.0)]))[0];
+    let [a, b] = [0, 1].map(|i| anna.take(clip, i));
+    let start = 8 * BAR;
+    let target = ClipTarget { clip, track, start };
+    let copy = anna.copy_clips(&[target], false).unwrap()[0];
+    let comp = anna.new_comp(clip).unwrap();
+    anna.choose_take(clip, Choice::Take(a)).unwrap();
+    anna.delete_take(Choice::Take(b)).unwrap();
+    anna.record(track, &passes(2, &[(0.0, 4.0)]));
+    band.sync_all();
+    band.editors[1].choose_take(copy, comp).unwrap();
+    band.sync_all();
+    let heard = band.editors[0].heard(track);
+    assert_eq!(heard, [(0.0, 4.0, 2, 0.0), (8.0, 12.0, 2, 0.0)]);
+    let error = band.editors[0].undo(UndoScope::Edits).unwrap_err();
+    let error = error.to_string();
+    assert!(
+        error.contains("Ben") && error.contains("uses its recording"),
+        "{error}"
+    );
+    assert_eq!(band.editors[0].heard(track), heard);
+    band.editors[1].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    band.editors[0].undo(UndoScope::Edits).unwrap();
+    assert_eq!(
+        band.editors[0].heard(track),
+        [(0.0, 4.0, 1, 0.0), (8.0, 12.0, 1, 0.0)]
+    );
+}
+
 #[test]
 fn a_comp_that_a_copy_brought_goes_with_the_copy() {
     let start = || {

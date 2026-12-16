@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::change::Write;
 use crate::edit::slots::FIRST_STATE;
 use crate::editor::{EditError, Editor};
 use crate::table::{Entry, Record};
@@ -268,8 +269,8 @@ impl History {
     }
 
     /// A redo replaces the previous value only for the part it replayed.
-    /// In a list, that value belongs to the oldest edit of the field. If an
-    /// undo was taken back, it is as if there had been none.
+    /// In a list, that value belongs to the oldest edit of the field. What was
+    /// taken back, or took something back, does not count.
     fn replacements(&self, step: &Step, undone: &Undone) -> HashMap<(ObjectId, Field), Entry> {
         let id = step.change.id;
         let mut values = self.earlier_values(step);
@@ -278,7 +279,10 @@ impl History {
                 continue;
             };
             let ids = self.undone_by(undo);
-            if !ids.contains(&id) || redo.change.takes_back().is_some() {
+            if !ids.contains(&id)
+                || redo.change.takes_back().is_some()
+                || self.taken_back.contains_key(&redo.change.id)
+            {
                 continue;
             }
             let older = ids.iter().filter(|other| **other < id);
@@ -368,21 +372,28 @@ impl History {
         steps
     }
 
+    /// Because of which other change the object is deleted. It can also be the one that
+    /// made it, if that is undone.
     fn other_delete(&self, id: ChangeId, object: ObjectId, undone: &Undone) -> Option<ChangeId> {
-        self.steps
-            .iter()
-            .rev()
-            .map(|s| &s.change)
-            .find(|change| {
-                change.id != id
-                    && !undone.includes(change.id, (object, Field::DELETED))
-                    && matches!(change.kind, ChangeKind::Edit | ChangeKind::Mixer)
-                    && change
-                        .writes
-                        .iter()
-                        .any(|w| w.object == object && w.deletes())
-            })
-            .map(|c| c.id)
+        let edits = self.steps.iter().rev().map(|s| &s.change);
+        let edits = edits.filter(|c| matches!(c.kind, ChangeKind::Edit | ChangeKind::Mixer));
+        let deletes = |change: &&Change| {
+            let mut writes = change.writes.iter();
+            change.id != id
+                && !undone.includes(change.id, (object, Field::DELETED))
+                && writes.any(|w| w.object == object && w.deletes())
+        };
+        let makes = |w: &Write| {
+            let is_pitch = matches!(w.value, Value::Birth(Birth::PitchNote { .. }));
+            w.object == object && w.field == Field::BIRTH && !is_pitch
+        };
+        let unmade = || {
+            let makers = edits.clone().filter(|c| c.writes.iter().any(makes));
+            let mut makers = makers.map(|c| c.id).peekable();
+            let last = makers.peek().copied();
+            last.filter(|_| makers.all(|id| undone.includes(id, (object, Field::BIRTH))))
+        };
+        edits.clone().find(deletes).map(|c| c.id).or_else(unmade)
     }
 
     /// Deleting a newly created object takes back all its fields at once.
@@ -406,22 +417,25 @@ impl History {
         let mut state = Undone::default();
         for step in self.in_order() {
             let change = &step.change;
+            // An undo or redo that was taken back counts as little as what took it back.
+            if self.taken_back.contains_key(&change.id) {
+                continue;
+            }
+            if let Some(gone) = change.takes_back().and_then(|id| self.step(id))
+                && matches!(gone.change.kind, ChangeKind::Undo(_) | ChangeKind::Redo(_))
+            {
+                state.whole.insert(gone.change.id);
+                continue;
+            }
             match &change.kind {
                 ChangeKind::Undo(ids) => {
-                    // If a redo is taken back, as much is undone as before it.
-                    let redo = change.takes_back().and_then(|id| self.step(id));
-                    let undo = match redo.map(|redo| &redo.change.kind) {
-                        Some(ChangeKind::Redo(undo)) => self.step(*undo).map(|step| &step.change),
-                        _ => None,
-                    };
-                    let undo = undo.unwrap_or(change);
                     for &id in ids {
                         // The inverse writes are the durable record of which objects
                         // went. A birth is taken back by writing its deletion.
-                        if undo.author.agent.is_some()
-                            && undo.label.starts_with("Undo Part of ")
+                        if change.author.agent.is_some()
+                            && change.label.starts_with("Undo Part of ")
                             && self.step(id).is_some_and(|s| {
-                                undo.label.strip_prefix("Undo ") != Some(&s.change.label)
+                                change.label.strip_prefix("Undo ") != Some(&s.change.label)
                             })
                         {
                             state
@@ -920,7 +934,7 @@ impl Editor {
                     editor.check_untouched(*id, by, true, &HashSet::new())?;
                 }
                 let first = undone.first().copied().unwrap_or(undo);
-                editor.restore(first, values, &HashSet::new())
+                editor.restore(first, undo, values, &HashSet::new())
             })?;
             if !self.history.redo.contains(&undo) {
                 return Ok(label);
@@ -958,7 +972,7 @@ impl Editor {
         self.edit(ChangeKind::Redo(undo), label, |editor| {
             editor.check_untouched(undo, by, false, &HashSet::new())?;
             let before = editor.keep_project();
-            editor.restore(undo, values, &HashSet::new())?;
+            editor.restore(undo, undo, values, &HashSet::new())?;
             editor.check_later_music(&before, undo, by)?;
             check(&editor.project)
         })
@@ -1029,6 +1043,7 @@ impl Editor {
         let undone = self.history.undone();
         let result = self.edit(ChangeKind::Undo(ids.to_vec()), label, |editor| {
             let mut notices = LeftOut::new();
+            let mut came_back = HashSet::new();
             for id in ids {
                 let mut skip = keep.clone();
                 if let Some(parts) = undone.parts.get(id) {
@@ -1163,7 +1178,13 @@ impl Editor {
                         (!born.contains(&object) && (now.origin >= *id || restored))
                             .then(|| Restored::new(object, write.field, before))
                     })
-                    .collect();
+                    .collect::<Vec<_>>();
+                // What came back with a newer step and goes back further with this one.
+                let is_place = |v: &&Restored| matches!(v.field, Field::PLACEMENT | Field::START);
+                let again = values.iter().filter(is_place).map(|v| v.object);
+                let again: Vec<_> = again.filter(|id| came_back.contains(id)).collect();
+                came_back.extend(deleted.iter().copied());
+                deleted.extend(again);
                 for (object, other) in shared {
                     let why = editor.blocked(Some(other), "has also deleted it".into());
                     if let EditError::UndoBlocked { who, what, .. } = why {
@@ -1171,7 +1192,7 @@ impl Editor {
                         notices.push((thing, format!("{who} {what}")));
                     }
                 }
-                editor.restore(*id, values, &born)?;
+                editor.restore(*id, *id, values, &born)?;
                 editor.restore_places(*id, deleted, &mut notices);
                 if let Some(before) = before {
                     editor.check_result(*id, ids, keep, by)?;
@@ -1231,10 +1252,12 @@ impl Editor {
     }
 
     /// Writes the values, unless somebody's clip would lose its track or its
-    /// notes. `born` are the objects that go away with it.
+    /// notes. `born` are the objects that go away with it, and `last` is the change that did
+    /// the opposite.
     fn restore(
         &mut self,
         id: ChangeId,
+        last: ChangeId,
         values: Vec<Restored>,
         born: &HashSet<ObjectId>,
     ) -> Result<(), EditError> {
@@ -1258,7 +1281,7 @@ impl Editor {
         }
         self.settle();
         if let Some(old) = sections {
-            self.follow_restored(id, &old);
+            self.follow_restored(id, last, &old);
         }
 
         let is_deleted = |clip: ClipId| {
@@ -1300,14 +1323,18 @@ impl Editor {
             }
         }
         for clip in self.project.clips() {
-            if born.contains(&clip.source.0) {
-                let what = format!("uses its notes in {}", self.describe(clip.id.0));
-                return Err(self.blocked(
-                    self.document
-                        .entry(clip.id.0, Field::SOURCE)
-                        .map(|e| e.origin),
-                    what,
-                ));
+            // Also if a comp has played it instead of a take that is gone.
+            let entry = self.document.entry(clip.id.0, Field::SOURCE);
+            let written = entry.map(|entry| &entry.value);
+            let is_born = |id: &ObjectId| born.contains(id);
+            if is_born(&clip.source.0) || matches!(written, Some(Value::Object(id)) if is_born(id))
+            {
+                let music = match clip.kind {
+                    TrackKind::Audio => "recording",
+                    _ => "notes",
+                };
+                let what = format!("uses its {music} in {}", self.describe(clip.id.0));
+                return Err(self.blocked(entry.map(|e| e.origin), what));
             }
         }
         // A punch-in keeps the previous recording as a take, even when no
@@ -1790,8 +1817,22 @@ impl Editor {
         if hides_regions {
             // A new note belongs to the source. Deleting its last placement
             // would make it disappear even though the region itself is untouched.
-            let mut hidden = HashSet::new();
-            let mut kept = HashSet::new();
+            let mut hidden = HashMap::<_, Vec<_>>::new();
+            let mut kept = HashMap::<_, Vec<_>>::new();
+            // Where the edge of a region is then, if this step has moved it.
+            let edge = |clip: ClipId, field, now, unset| {
+                let mut writes = step.change.writes.iter().zip(&step.before);
+                let moved = writes.find(|(w, _)| (w.object, w.field) == (clip.0, field));
+                let value = moved.map(|(write, before)| match redo {
+                    true => Some(&write.value),
+                    false => before.as_ref().map(|entry| &entry.value),
+                });
+                match value {
+                    None => now,
+                    Some(Some(Value::Integer(tick))) => *tick,
+                    Some(_) => unset,
+                }
+            };
             for clip in self.project.clips() {
                 if born.contains(&clip.id.0) || born.contains(&clip.track.0) {
                     if born.contains(&clip.track.0)
@@ -1802,12 +1843,23 @@ impl Editor {
                         return Err(self.blocked(Some(placed.origin), what));
                     }
                     check_all(clip.id.0)?;
-                    hidden.insert(clip.source.0);
+                    let part = clip.source_start..clip.source_end;
+                    hidden.entry(clip.source).or_default().push(part);
                 } else {
-                    kept.insert(clip.source.0);
+                    let left = edge(clip.id, Field::LEFT, clip.source_start, 0);
+                    let right = edge(clip.id, Field::RIGHT, clip.source_end, crate::Ticks::MAX);
+                    kept.entry(clip.source).or_default().push(left..right);
                 }
             }
-            born.extend(hidden.difference(&kept));
+            for (source, parts) in hidden {
+                let Some(kept) = kept.get(&source) else {
+                    born.insert(source.0);
+                    continue;
+                };
+                let lost = |part| self.music_only_in(source, part, kept);
+                let mut lost = parts.iter().flat_map(lost);
+                lost.try_for_each(&check_all)?;
+            }
         }
         for object in born.iter().copied() {
             match self.birth(object) {

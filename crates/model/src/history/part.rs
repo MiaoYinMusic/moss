@@ -160,11 +160,12 @@ impl Editor {
     /// of them was undone.
     fn parts_of(&self, ids: &[ChangeId]) -> Vec<Vec<(ObjectId, Field)>> {
         use Node::{Curve, Instead, Object, Song};
-        let steps: Vec<_> = ids.iter().filter_map(|id| self.history.step(*id)).collect();
+        let mut steps: Vec<_> = ids.iter().filter_map(|id| self.history.step(*id)).collect();
+        steps.sort_unstable_by_key(|step| step.change.id);
         let writes = || (steps.iter()).flat_map(|s| s.change.writes.iter().zip(&s.before));
         let written: BTreeSet<_> = writes().map(|(write, _)| write.object).collect();
         let born: HashSet<_> = steps.iter().flat_map(|step| step.born()).collect();
-        let is_gone = |w: &crate::change::Write| {
+        let is_gone = |w: &Write| {
             let way = matches!(w.field, Field::DELETED | Field::MUTED);
             way && w.value == Value::Flag(true) && !born.contains(&w.object)
         };
@@ -257,7 +258,16 @@ impl Editor {
             }
         }
 
-        // A joined region stands for others, and a bounce for what it was made from.
+        // A joined region stands for others, and a bounce for what it was made from. They can
+        // have been moved to another track before they were deleted.
+        let mut came_from = BTreeMap::new();
+        for (write, before) in writes().filter(|(write, _)| write.field == Field::PLACEMENT) {
+            let place = before.as_ref().map(|entry| &entry.value);
+            came_from.entry(write.object).or_insert(match place {
+                Some(Value::Placement(placement)) => Some(placement.track),
+                _ => None,
+            });
+        }
         let mut instead = BTreeMap::<_, Vec<_>>::new();
         for (write, _) in writes() {
             if let Value::Placement(placement) = write.value
@@ -273,7 +283,8 @@ impl Editor {
                 _ if matches!(self.birth(write.object), Some(Birth::Track(_))) => None,
                 _ => continue,
             };
-            for place in [None, track] {
+            let first = came_from.get(&write.object).copied().flatten();
+            for place in [None, track, first.or(track)] {
                 if let Some(new) = instead.get_mut(&place) {
                     for id in new.drain(..) {
                         links.join(Object(id), Instead(place));
@@ -365,7 +376,7 @@ impl Editor {
     fn chord_spans(
         &self,
         id: ObjectId,
-        writes: &[(&crate::change::Write, Option<&Entry>)],
+        writes: &[(&Write, Option<&Entry>)],
     ) -> [std::ops::Range<crate::Ticks>; 2] {
         let Some(&Birth::Chord { start, length, .. }) = self.birth(id) else {
             return [0..0, 0..0];

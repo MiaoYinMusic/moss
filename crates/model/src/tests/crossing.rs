@@ -1980,6 +1980,49 @@ fn a_join_is_not_redone_without_what_has_come_since() {
     assert_eq!(heard(&band.editors[0], song.track), before);
 }
 
+/// The same for one half of a region. The other one shows the same source, but not the note.
+#[test]
+fn a_join_of_a_half_is_not_redone_without_what_has_come_since() {
+    for (start, is_lost) in [(BEAT, true), (BAR + BEAT, false)] {
+        let mut band = Band::new(2);
+        let song = song(&mut band.editors[0]);
+        let cut = PART + 2 * BAR;
+        band.editors[0].split_clips(&song.clips[1..2], cut).unwrap();
+        band.editors[0].join_clips(&song.clips[..2]).unwrap();
+        let joined = regions(&band.editors[0]);
+        band.editors[0].undo(UndoScope::Edits).unwrap();
+        band.sync_all();
+        let ben = &mut band.editors[1];
+        let source = ben.project().clip(song.clips[1]).unwrap().source;
+        ben.add_notes(source, &[note(start, BEAT, 99)]).unwrap();
+        band.sync_all();
+        let redone = band.editors[0].redo(UndoScope::Edits);
+        assert_eq!(redone.is_err(), is_lost, "{redone:?}");
+        if is_lost {
+            assert!(matches!(redone, Err(EditError::UndoBlocked { .. })));
+        } else {
+            assert_eq!(regions(&band.editors[0]), joined);
+        }
+        assert!(heard(&band.editors[0], song.track).contains("key: 99"));
+    }
+    // Nor does a half that is joined with the other one again keep anybody from that.
+    let mut band = Band::new(2);
+    let song = song(&mut band.editors[0]);
+    let anna = &mut band.editors[0];
+    let half = anna.split_clips(&song.clips[..1], 2 * BAR).unwrap()[0];
+    anna.join_clips(&[song.clips[0], half]).unwrap();
+    anna.undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let source = ben.project().clip(half).unwrap().source;
+    let new = [note(BAR + BEAT, BEAT, 99)];
+    ben.add_notes(source, &new).unwrap();
+    band.sync_all();
+    band.editors[0].redo(UndoScope::Edits).unwrap();
+    assert!(band.editors[0].project().clip(half).is_none());
+    assert!(heard(&band.editors[0], song.track).contains("key: 99"));
+}
+
 /// The other one has joined the region, so it must not come back next to the joined one.
 #[test]
 fn a_deletion_whose_undo_was_taken_back_is_undone_as_if_for_the_first_time() {
@@ -1997,6 +2040,200 @@ fn a_deletion_whose_undo_was_taken_back_is_undone_as_if_for_the_first_time() {
         drop(band.editors[1].undo(UndoScope::Edits));
         way.settle(band);
         assert_eq!(regions(&band.editors[0]), joined);
+    });
+}
+
+/// Both of his are taken back, and neither counts.
+#[test]
+fn a_join_is_undone_next_to_one_that_its_author_had_undone_himself() {
+    every_way(2, |band, way| {
+        let song = song(&mut band.editors[0]);
+        way.part(band);
+        let before = (
+            regions(&band.editors[0]),
+            heard(&band.editors[0], song.track),
+        );
+        band.editors[0].join_clips(&song.clips[..2]).unwrap();
+        let ben = &mut band.editors[1];
+        ben.join_clips(&song.clips[1..3]).unwrap();
+        ben.undo(UndoScope::Edits).unwrap();
+        way.settle(band);
+        if regions(&band.editors[0]) != before.0 {
+            band.editors[0].undo(UndoScope::Edits).unwrap();
+            way.settle(band);
+        }
+        for e in &band.editors {
+            assert_eq!((regions(e), heard(e, song.track)), before);
+        }
+    });
+}
+
+/// Whoever moved the section did not know yet that the region was gone, and moved it, too.
+#[test]
+fn a_region_comes_back_where_a_section_move_at_the_same_moment_has_put_it() {
+    for how in 2..4 {
+        every_way(2, |band, way| {
+            let song = song(&mut band.editors[0]);
+            way.part(band);
+            band.editors[0].delete_clips(&song.clips[..1]).unwrap();
+            song.rearrange(&mut band.editors[1], how);
+            way.settle(band);
+            band.editors[0].undo(UndoScope::Edits).unwrap();
+            way.settle(band);
+            song.assert_in_place(&band.editors[0]);
+        });
+    }
+}
+
+/// So is whoever undoes a move, and of two moves one is taken back.
+#[test]
+fn a_region_comes_back_in_its_section_after_a_move_that_did_not_stay() {
+    every_way(2, |band, way| {
+        let song = song(&mut band.editors[0]);
+        band.sync_all();
+        song.rearrange(&mut band.editors[1], 2);
+        way.part(band);
+        band.editors[0].delete_clips(&song.clips[..1]).unwrap();
+        band.editors[1].undo(UndoScope::Edits).unwrap();
+        way.settle(band);
+        band.editors[0].undo(UndoScope::Edits).unwrap();
+        way.settle(band);
+        song.assert_in_place(&band.editors[0]);
+    });
+    for knows in [false, true] {
+        every_way(3, |band, way| {
+            let song = song(&mut band.editors[0]);
+            way.part(band);
+            band.editors[0].delete_clips(&song.clips[..1]).unwrap();
+            if knows {
+                band.sync(0);
+                band.sync(1);
+            }
+            song.rearrange(&mut band.editors[1], 2);
+            song.rearrange(&mut band.editors[2], 3);
+            way.settle(band);
+            band.editors[0].undo(UndoScope::Edits).unwrap();
+            way.settle(band);
+            song.assert_in_place(&band.editors[0]);
+        });
+    }
+}
+
+/// The last section comes back with all that was in it, also if the song before it has
+/// become longer since.
+#[test]
+fn the_last_section_comes_back_with_its_music_after_others_were_moved() {
+    every_way(2, |band, way| {
+        let e = &mut band.editors[0];
+        let track = e.synth_track("Serum");
+        let [intro, outro] = ["Intro", "Outro"].map(|name| e.add_song_section(name, PART).unwrap());
+        let clip = e.chords(track, PART + BAR, BAR);
+        e.add_chord(PART + BAR, Some(BAR), chord("Am")).unwrap();
+        e.add_marker(PART + BAR, "Last").unwrap();
+        way.part(band);
+        band.editors[0].remove_song_sections(&[outro]).unwrap();
+        way.settle(band);
+        let ben = &mut band.editors[1];
+        let new = ben.add_song_section("Bridge", 2 * BAR).unwrap();
+        ben.move_song_sections(&[new], Some(intro)).unwrap();
+        way.settle(band);
+        band.editors[0].undo(UndoScope::Edits).unwrap();
+        way.settle(band);
+        let project = band.editors[0].project();
+        let at = project.song_sections().last().unwrap().start + BAR;
+        assert_eq!(at, PART + 3 * BAR);
+        assert_eq!(project.clip(clip).unwrap().start, at);
+        assert_eq!(project.chord_at(at).unwrap().start, at);
+        assert_eq!(project.markers()[0].tick, at);
+    });
+}
+
+/// Ben copies another section before it and does not know that it is gone. Neither of the two
+/// changes has been taken back yet.
+#[test]
+fn a_removed_section_comes_back_with_its_music_as_often_as_it_is_undone() {
+    for late in 0..2 {
+        let mut band = Band::new(2);
+        let e = &mut band.editors[0];
+        let [intro, outro] = ["Intro", "Outro"].map(|name| e.add_song_section(name, PART).unwrap());
+        e.add_song_section("End", PART).unwrap();
+        e.add_chord(PART + BAR, Some(BAR), chord("Am")).unwrap();
+        e.add_marker(PART + BAR, "Second").unwrap();
+        let order = vec![0, 1];
+        Way { order, late }.part(&mut band);
+        band.editors[0].remove_song_sections(&[outro]).unwrap();
+        let ben = &mut band.editors[1];
+        ben.copy_song_sections(&[intro], Some(intro)).unwrap();
+        band.sync(0);
+        band.sync_all();
+        for _ in 0..3 {
+            band.editors[0].undo(UndoScope::Edits).unwrap();
+            let project = band.editors[0].project();
+            let sections = project.song_sections();
+            let at = sections.iter().find(|s| s.id == outro).unwrap().start + BAR;
+            assert_eq!(project.markers()[0].tick, at);
+            assert!(project.chords().iter().any(|c| c.start == at));
+            // If his is the later one, he has moved what she would remove again.
+            let redone = band.editors[0].redo(UndoScope::Edits);
+            assert_eq!(redone.is_ok(), late == 0, "{redone:?}");
+            if redone.is_err() {
+                break;
+            }
+        }
+    }
+}
+
+/// Ben's undo of a section move crosses a new section of Anna's and is taken back, after he
+/// has brought a chord or a region back.
+#[test]
+fn what_came_back_before_a_move_was_there_again_is_in_its_section() {
+    for (late, is_chord) in [(0, false), (1, false), (0, true), (1, true)] {
+        let mut band = Band::new(2);
+        let song = song(&mut band.editors[0]);
+        let order = vec![1, 0];
+        let way = Way { order, late };
+        way.part(&mut band);
+        band.editors[0].add_song_section("Bridge", PART).unwrap();
+        let ben = &mut band.editors[1];
+        match is_chord {
+            true => {
+                let chord = ben.project().chord_at(BAR).unwrap().id;
+                ben.delete_chords(&[chord]).unwrap();
+            }
+            false => ben.delete_clips(&song.clips[..1]).unwrap(),
+        }
+        song.rearrange(ben, 2);
+        band.sync(1);
+        band.editors[1].undo(UndoScope::Edits).unwrap();
+        band.sync(0);
+        band.editors[1].undo(UndoScope::Edits).unwrap();
+        way.settle(&mut band);
+        song.assert_in_place(&band.editors[0]);
+    }
+}
+
+/// Ben joins the halves while Anna undoes the cut, and then undoes his join.
+#[test]
+fn a_half_does_not_come_back_after_its_cut_was_undone() {
+    every_way(2, |band, way| {
+        let (track, clip) = region(&mut band.editors[0], 0);
+        let before = heard(&band.editors[0], track);
+        let whole = regions(&band.editors[0]);
+        let half = band.editors[0].split_clips(&[clip], BAR).unwrap()[0];
+        way.part(band);
+        band.editors[0].undo(UndoScope::Edits).unwrap();
+        band.editors[1].join_clips(&[clip, half]).unwrap();
+        way.settle(band);
+        assert_eq!(heard(&band.editors[0], track), before);
+        band.editors[1].undo(UndoScope::Edits).unwrap();
+        way.settle(band);
+        assert_eq!(heard(&band.editors[0], track), before);
+        assert_eq!(regions(&band.editors[0]), whole);
+        // And it does if the cut is there again.
+        band.editors[0].redo(UndoScope::Edits).unwrap();
+        way.settle(band);
+        assert_eq!(heard(&band.editors[0], track), before);
+        assert_eq!(band.editors[0].project().clips().count(), 2);
     });
 }
 

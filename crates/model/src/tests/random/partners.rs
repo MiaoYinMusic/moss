@@ -748,7 +748,8 @@ fn a_take_back_does_not_cancel_the_next_edit_by_its_own_author() {
 fn undo_and_the_same_edit_by_two_lose_and_double_nothing() {
     let with_harmony = [
         2865, 8633, 15565, 18076, 21598, 22613, 26453, 34397, 41244, 45603, 45865, 89353, 103159,
-        104667, 230967, 284230, 332045, 345922, 349206, 364741, 469174,
+        104667, 230967, 284230, 332045, 345922, 349206, 364741, 469174, 687267, 720489, 747324,
+        768228, 786736,
     ];
     for seed in with_harmony {
         eprintln!("seed {seed} with harmony");

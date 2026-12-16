@@ -422,7 +422,9 @@ impl Editor {
         self.renew_take_backs()?;
         if self.history.steps[self.looked.told.min(end)..end]
             .iter()
-            .any(|s| s.has_arrived && matches!(s.change.kind, ChangeKind::Undo(_)))
+            .any(|s| {
+                s.has_arrived && matches!(s.change.kind, ChangeKind::Undo(_) | ChangeKind::Redo(_))
+            })
         {
             self.restore_shared_deletes()?;
         }
@@ -1503,21 +1505,32 @@ impl Editor {
                 };
                 let left = region.integer(Field::LEFT).unwrap_or(0);
                 let right = region.integer(Field::RIGHT).unwrap_or(Ticks::MAX);
-                let mut missing = |id, start, end| {
-                    let visible = |span: &Range<Ticks>| start < span.end && span.start < end;
-                    if start < right && left < end && !spans.iter().any(visible) {
-                        gone.entry(id).or_default().push(back);
-                    }
-                };
-                for note in self.project.notes(SourceId(object)).iter() {
-                    missing(note.id.0, note.start, note.end());
-                }
-                for event in self.project.controls(SourceId(object)).iter() {
-                    missing(event.id.0, event.tick, event.tick.saturating_add(1));
+                for id in self.music_only_in(SourceId(object), &(left..right), spans) {
+                    gone.entry(id).or_default().push(back);
                 }
             }
         }
         gone
+    }
+
+    /// The notes and controller events in this part of a source, without those that one of
+    /// the `others` shows as well.
+    pub(crate) fn music_only_in(
+        &self,
+        source: SourceId,
+        part: &Range<Ticks>,
+        others: &[Range<Ticks>],
+    ) -> Vec<ObjectId> {
+        let notes = self.project.notes(source);
+        let notes = notes.iter().map(|n| (n.id.0, n.start..n.end()));
+        let controls = self.project.controls(source);
+        let controls = controls.iter();
+        let controls = controls.map(|c| (c.id.0, c.tick..c.tick.saturating_add(1)));
+        let music = notes.chain(controls).filter(|(_, at)| {
+            let shows = |span: &Range<Ticks>| at.start < span.end && span.start < at.end;
+            shows(part) && !others.iter().any(shows)
+        });
+        music.map(|(id, _)| id).collect()
     }
 
     /// The source of a region, and its take folder.
@@ -1650,8 +1663,10 @@ impl Editor {
             let record = self.document.record(write.object)?;
             let is_there = match write.field {
                 Field::DELETED => {
-                    let placement = record.entry(Field::PLACEMENT);
-                    placement.is_none_or(|entry| entry.origin <= change.id)
+                    let mut places = [Field::PLACEMENT, Field::START].into_iter();
+                    let place = places.find_map(|field| record.entry(field));
+                    let is_back = write.value != Value::Flag(true);
+                    is_back && place.is_none_or(|entry| entry.origin <= change.id)
                 }
                 field => record.entry(field).is_some_and(|entry| entry.is_of(change)),
             };
@@ -1668,12 +1683,12 @@ impl Editor {
                     let clip = self.project.clip(ClipId(write.object))?;
                     clip.start..clip.repeats_until.max(clip.end())
                 }
-                (Birth::Chord { .. }, Field::BIRTH | Field::START) => {
+                (Birth::Chord { .. }, Field::BIRTH | Field::START | Field::DELETED) => {
                     self.chord_span(write.object)?
                 }
                 (
                     Birth::Marker { tick, .. } | Birth::Point { tick, .. },
-                    Field::BIRTH | Field::START,
+                    Field::BIRTH | Field::START | Field::DELETED,
                 ) => {
                     let start = record.integer(Field::START).unwrap_or(*tick);
                     start..start + 1

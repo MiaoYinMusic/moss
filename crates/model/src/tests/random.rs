@@ -1073,6 +1073,14 @@ fn undo_keeps_a_placement_for_each_live_clip() {
     Session::new(552213).run();
 }
 
+/// A marker and a chord that came back after the song was rearranged.
+#[test]
+fn redo_is_the_opposite_of_undo_after_a_rearrangement() {
+    for seed in [2009532, 2010094, 2021272] {
+        Session::new(seed).run();
+    }
+}
+
 #[test]
 fn everybody_ends_with_the_same_project() {
     let seeds = std::env::var("MOSS_SEEDS").ok();

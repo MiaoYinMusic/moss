@@ -141,11 +141,13 @@ fn round(seed: u64) -> Outcome {
                 continue;
             };
             let tick = match record.birth() {
-                Some(Birth::Marker { tick, .. } | Birth::Point { tick, .. }) => {
-                    record.integer(Field::START).unwrap_or(*tick)
-                }
+                Some(
+                    Birth::Marker { tick, .. }
+                    | Birth::Point { tick, .. }
+                    | Birth::Chord { start: tick, .. },
+                ) => record.integer(Field::START).unwrap_or(*tick),
                 Some(Birth::Clip) => {
-                    let Some(clip) = initial.clip(ClipId(object)) else {
+                    let Some(clip) = replay.clip(ClipId(object)) else {
                         continue;
                     };
                     clip.start
@@ -276,13 +278,24 @@ fn round(seed: u64) -> Outcome {
         assert!(is(&before) || is(&without), "{id:?} is neither old nor new");
     }
     // Where there is always a chord there is no hole, and no other chord comes there.
-    let mut other = editor(1);
-    let steps = e.history.steps[..len].iter().map(|step| &step.change);
-    let kept = steps.filter(|change| !ids.contains(&change.id)).cloned();
-    other.receive((1..).zip(kept)).unwrap();
-    let songs = [&project, other.project(), e.project()];
+    let other = Project::of(&without);
+    let songs = [&project, &other, e.project()];
+    // Unless the agent has moved or resized it, and somebody else as well since. An edge goes
+    // along with its chord, so the replay has it where it has never been.
+    let [by_agent, by_others] = [true, false].map(|is_agent| -> HashSet<_> {
+        let changes = e.history.steps[start..len].iter().map(|step| &step.change);
+        let changes = changes.filter(|change| ids.contains(&change.id) == is_agent);
+        let writes = changes.flat_map(|change| &change.writes);
+        let places =
+            writes.filter(|w| matches!(w.field, Field::START | Field::LEFT | Field::RIGHT));
+        places.map(|w| w.object).collect()
+    });
+    let is_elsewhere = |id: ObjectId| by_agent.contains(&id) && by_others.contains(&id);
     for at in songs.iter().flat_map(|p| p.chords()).map(|c| c.start) {
         let [stays, goes, now] = songs.map(|p| p.chord_at(at).map(|c| c.id));
+        if goes.is_some_and(|id| is_elsewhere(id.0)) {
+            continue;
+        }
         assert!(now.is_some() || stays.is_none() || goes.is_none(), "a hole");
         assert!(
             now.is_none() || now == stays || now == goes,
@@ -453,7 +466,9 @@ fn an_agent_undoes_whole_things_or_leaves_them() {
         if seed % 8 < 2 {
             retry(seed);
         }
-        *outcomes.entry(round(seed)).or_insert(0) += 1;
+        let outcome = std::panic::catch_unwind(|| round(seed));
+        let outcome = outcome.unwrap_or_else(|_| panic!("seed {seed}"));
+        *outcomes.entry(outcome).or_insert(0) += 1;
     }
     println!("{outcomes:?}");
     assert!(outcomes[&Outcome::Refused] > 50 && outcomes[&Outcome::Part] > 50);
