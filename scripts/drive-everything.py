@@ -417,7 +417,8 @@ def arrangement():
     print("8  Move the band entry after the intro and copy it into the second half.")
     mics = [region(t) for t in ("Drums", "Room", "Snare")]
     edit("Mark eight-bar sections",
-         dict(do="set_region", regions=mics, loop_until="9", follow_tempo=True),
+         dict(do="set_region", regions=mics, follow_tempo=True),
+         dict(do="set_region", regions=mics, loop_until="9"),
          dict(do="set_region", regions=region("Glass"), loop_until="9"),
          dict(do="add_marker", at="2", name="Answer"),
          *[dict(do="add_section", name=n, length="8 bars")

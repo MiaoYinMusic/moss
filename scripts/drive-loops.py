@@ -6,8 +6,8 @@ scripts/drive-pair.sh target/loops scripts/drive-loops.py
 import re
 
 BAR = 61_440
-# At 1600 x 960, zoomed out three times. Each track is 84 high.
-VOCALS = 262 + 6 * 84
+# At 1600 x 960 with the global tracks, zoomed out three times. Each track is 84 high.
+VOCALS = 304 + 6 * 84
 
 
 def at(bar, part, pixels=0):
