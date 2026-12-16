@@ -19,7 +19,7 @@ impl Editor {
 
     /// Not by somebody else, and not by the same person on another computer.
     pub fn is_from_here(&self, change: &Change) -> bool {
-        change.id.session == self.session
+        change.writing_session() == self.session
     }
 
     /// Nobody, if it is still there.

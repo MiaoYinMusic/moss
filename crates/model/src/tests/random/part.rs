@@ -82,9 +82,9 @@ fn round(seed: u64) -> Outcome {
         act(&mut s, seed, 0);
     }
     s.editors[0].set_agent(None);
-    let is_step = |change: &&Change| change.author.agent == Some(agent(1));
+    let is_step = |change: &Change| change.author.agent == Some(agent(1));
     let e = &s.editors[0];
-    let ids: Vec<_> = (e.changes_since(start).filter(is_step))
+    let ids: Vec<_> = (e.changes_since(start).filter(|c| is_step(c)))
         .map(|c| c.id)
         .collect();
     if ids.is_empty() {
@@ -147,7 +147,15 @@ fn round(seed: u64) -> Outcome {
         }
         for write in &step.change.writes {
             let now = before.value(write.object, write.field);
-            assert_eq!(after.value(write.object, write.field), now);
+            // A snapshot can come between two requests of the same
+            // task. Undoing a later knob turn must restore it.
+            let restored = after.value(write.object, write.field);
+            if step.change.kind == ChangeKind::Automatic && is_step(&step.change) && restored != now
+            {
+                assert_eq!(restored, without.value(write.object, write.field));
+            } else {
+                assert_eq!(restored, now);
+            }
         }
     }
     let is = |other: &Document, id: ObjectId| state(after, id) == state(other, id);
@@ -167,7 +175,7 @@ fn round(seed: u64) -> Outcome {
     };
     for pass in passes {
         let [stays, goes] = [&before, &without].map(|d| pass.iter().all(|of| has(d, of)));
-        assert!(stays || goes, "a pass was cut in half");
+        assert!(stays || goes, "a pass was cut in half {seed} {pass:?}");
     }
     // Nothing hangs on what has gone, and nothing is there together with what replaced it.
     let has = |document: &Document, id: ObjectId| {
@@ -240,10 +248,32 @@ fn an_agent_undoes_whole_things_or_leaves_them() {
         .and_then(|n| n.parse().ok());
     let seeds: u64 = seeds.unwrap_or(5) * 400;
     let mut outcomes = BTreeMap::new();
-    for seed in 0..seeds {
+    for seed in seed_range(seeds) {
         eprintln!("part seed {seed}");
         *outcomes.entry(round(seed)).or_insert(0) += 1;
     }
     println!("{outcomes:?}");
     assert!(outcomes[&Outcome::Refused] > 50 && outcomes[&Outcome::Part] > 50);
+}
+
+#[test]
+fn looped_pass_stays_together() {
+    round(116014);
+    round(196723);
+}
+
+#[test]
+fn locked_microphones_stay_in_phase() {
+    round(123385);
+    round(257392);
+}
+
+#[test]
+fn original_take_keeps_its_recording() {
+    round(183307);
+}
+
+#[test]
+fn undo_restores_the_initial_plugin_snapshot_inside_a_task() {
+    round(298159);
 }

@@ -1,6 +1,6 @@
 //! Random sessions: two to four people edit the same project, are offline for a
 //! long time, and get the changes of the others in any order and more than once.
-//! The seeds are fixed. To look for more, set `MOSS_SEEDS` to a number.
+//! The seeds are fixed. To look for more, set `MOSS_SEEDS` and optionally `MOSS_SEEDS_FROM`.
 
 mod part;
 mod partners;
@@ -15,6 +15,14 @@ use crate::{
     FlexMode, FlexPoint, Loop, NewControl, NewTake, NewTakes, Point, SendId, Stroke, Tap,
     TimeSignature, UndoScope,
 };
+
+fn seed_range(count: u64) -> std::ops::Range<u64> {
+    let first = std::env::var("MOSS_SEEDS_FROM")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    first..first + count
+}
 
 struct Session {
     rng: SplitMix64,
@@ -128,7 +136,10 @@ fn assert_in_phase(e: &Editor, clip: ClipId) {
         let ((a, long), (b, short)) = (of(clip), of(other));
         for heard in (0..600_000).step_by(5_000) {
             let (x, y) = (a.frame_at(heard as f64), b.frame_at(heard as f64));
-            let is_in_both = x.min(y) < long.min(short);
+            // Flex can delay the last hit. Its extrapolated file position then
+            // still fits, even after the shorter microphone has stopped playing.
+            let end = long.min(short);
+            let is_in_both = (heard as f64) < end && x.min(y) < end;
             assert!(
                 !is_in_both || (x - y).abs() <= 1.0,
                 "{x} and {y} at {heard}"
@@ -955,7 +966,7 @@ fn three_people_mix_the_same_song_offline() {
 fn everybody_ends_with_the_same_project() {
     let seeds = std::env::var("MOSS_SEEDS").ok();
     let seeds = seeds.and_then(|text| text.parse().ok()).unwrap_or(150);
-    for seed in 0..seeds {
+    for seed in seed_range(seeds) {
         let result = std::panic::catch_unwind(|| Session::new(seed).run());
         assert!(result.is_ok(), "seed {seed}");
     }

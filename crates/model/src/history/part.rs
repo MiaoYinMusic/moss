@@ -309,6 +309,9 @@ impl Editor {
                 frames.entry(*source).or_default().insert(*frame);
             }
         }
+        if frames.len() < 2 {
+            return;
+        }
         // One recording can have lost a marker, while another got a new source with the
         // markers that stay.
         for (source, frames) in &mut frames {
@@ -320,8 +323,23 @@ impl Editor {
             .filter(|c| frames.contains_key(&c.source));
         let mut clips: Vec<_> = clips.collect();
         clips.sort_by_key(|clip| clip.start);
+        // A loop can link two different passes of the same track. A later
+        // reset may even have removed all the markers they shared.
+        let mut checked = HashSet::new();
         for (i, a) in clips.iter().enumerate() {
-            let same_time = clips[i + 1..].iter().take_while(|b| b.start < a.end());
+            if checked.insert(a.id)
+                && let Ok(partners) = self.quantize_partners(a.id)
+            {
+                for id in partners {
+                    checked.insert(id);
+                    if let Some(b) = self.project.clip(id) {
+                        links.join(Node::Object(a.source.0), Node::Object(b.source.0));
+                    }
+                }
+            }
+            let same_time = clips[i + 1..]
+                .iter()
+                .take_while(|b| b.start < a.repeats_until);
             for b in same_time.filter(|b| b.track != a.track) {
                 if !frames[&a.source].is_disjoint(&frames[&b.source]) {
                     links.join(Node::Object(a.source.0), Node::Object(b.source.0));
