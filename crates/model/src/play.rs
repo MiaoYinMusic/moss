@@ -498,6 +498,37 @@ impl Project {
         windows
     }
 
+    /// Where the notes around a pass begin and end: they go on from one half of a split
+    /// region to the other, as in [`Self::windows`].
+    pub(crate) fn unbroken(&self, clip: &Clip, pass: Ticks) -> (Ticks, Ticks) {
+        let zero = pass - clip.source_start;
+        let own = (pass, (pass + clip.length).min(clip.repeats_until));
+        let others = self.clips_on(clip.track).filter(|c| {
+            (c.source, c.sound_from) == (clip.source, clip.sound_from)
+                && c.id != clip.id
+                && !c.muted
+                && c.pinned.is_none()
+        });
+        // Only one pass of each can show the same place of the source.
+        let others = others.filter_map(|c| {
+            let from = zero + c.source_start;
+            let is_pass = (from - c.start) % c.length == 0;
+            (from >= c.start && from < c.repeats_until && is_pass)
+                .then(|| (from, (from + c.length).min(c.repeats_until)))
+        });
+        let mut others: Vec<_> = others.collect();
+        others.sort_unstable();
+        let before = others.iter().rev().fold(own.0, |from, other| {
+            let touches = other.0 < from && from <= other.1;
+            if touches { other.0 } else { from }
+        });
+        let behind = others.iter().fold(own.1, |to, other| {
+            let touches = other.0 <= to;
+            if touches { to.max(other.1) } else { to }
+        });
+        (before, behind)
+    }
+
     /// A lane in source time, including the parts outside the visible region.
     pub fn parameter_curve(&self, source: SourceId, kind: ControlKind) -> Option<Curve> {
         let controls = self.controls(source);

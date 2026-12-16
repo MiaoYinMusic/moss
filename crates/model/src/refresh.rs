@@ -13,7 +13,7 @@ use crate::mixing::{Group, MainOutput, send};
 use crate::project::{Events, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB};
 use crate::table::Record;
 use crate::takes::folder_of;
-use crate::value::{Birth, VersionBirth};
+use crate::value::{Birth, Placement, VersionBirth};
 use crate::{
     Automated, Bpm, Choice, Clip, ClipId, CompId, Control, ControlId, ControlKind, Device, Dirty,
     Document, Field, FlexId, FlexMap, FlexMode, Loop, MAX_TIME, Note, NoteId, ObjectId, Person,
@@ -273,7 +273,16 @@ impl Project {
             self.refresh_arrangement(document, arrangement);
         }
         for track in &strips {
+            let was_rendered = self.has_rendered_instrument(*track);
             self.refresh_strip(*track);
+            if self.has_rendered_instrument(*track) != was_rendered {
+                // See `sound_from`.
+                clips.extend(self.clips.keys().filter(|id| {
+                    let record = document.record(id.0);
+                    let placement = record.map(|record| record.raw(Field::PLACEMENT));
+                    matches!(placement, Some(Value::Placement(it)) if it.sound_from == *track)
+                }));
+            }
         }
         if rerouted || !strips.is_empty() {
             self.refresh_stacks(document, &mut dirty.tracks);
@@ -567,6 +576,17 @@ impl Project {
         self.refresh_loops(dirty);
     }
 
+    /// The track whose instrument plays a region. It can be another one than its own
+    /// where that plug-in has an owner, who makes files of the notes. Everybody has
+    /// Moss's own instruments, so nobody does that for them, and older versions could
+    /// leave such a region without any sound.
+    fn sound_from(&self, placement: &Placement) -> TrackId {
+        match self.has_rendered_instrument(placement.sound_from) {
+            true => placement.sound_from,
+            false => placement.track,
+        }
+    }
+
     /// `None` if it is deleted or has nowhere to be.
     fn describe_clip(&self, id: ClipId, record: &Record, document: &Document) -> Option<Clip> {
         if record.is_deleted() {
@@ -720,7 +740,7 @@ impl Project {
             source_start: from,
             source_end: to,
             is_open_ended: right.is_none(),
-            sound_from: placement.sound_from,
+            sound_from: self.sound_from(placement),
             looped: match record.raw(Field::LOOP) {
                 Value::Loop(looped) => *looped,
                 _ => Loop::Off,

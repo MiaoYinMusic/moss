@@ -17,6 +17,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 const GROUP: &str = "Effects";
+/// Every parameter is saved on its own, which takes a moment.
+const TOGETHER: usize = 32;
 pub(super) const ACTIONS: &[Action] = &[
     action::<Add>(
         "add_effect",
@@ -42,6 +44,7 @@ pub(super) const ACTIONS: &[Action] = &[
         GROUP,
         r#"{"slot":"s3","parameter":7,"value":0.7}"#,
     ),
+    action::<TakeOver>("take_over", GROUP, r#"{"slots":["s3"]}"#),
 ];
 
 /// Metadata captured before the editor is borrowed for a request.
@@ -188,6 +191,33 @@ fn distance(name: &str, candidate: &str) -> usize {
     }
     row[candidate.len()]
 }
+/// The three names that are most like this one, for who has misspelled it.
+fn nearest(name: &str, names: impl Iterator<Item = String>) -> String {
+    let mut names: Vec<_> = names.map(|other| (distance(name, &other), other)).collect();
+    names.sort();
+    names.dedup();
+    let names: Vec<_> = (names.iter().take(3))
+        .map(|(_, other)| format!("“{other}”"))
+        .collect();
+    match names.split_last() {
+        Some((last, others)) if !others.is_empty() => format!("{} or {last}", others.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// Nobody but the owner can turn its knobs. `None` if it is not somebody else's.
+pub(crate) fn somebody_elses(editor: &moss_model::Editor, id: SlotId) -> Option<Problem> {
+    let owner = editor.name_of(editor.slot_locked_by(id)?);
+    Some(Problem {
+        owner: Some(owner),
+        ..Problem::new(
+            "this plug-in belongs to owner, who alone sets it. Ask owner, or change what comes \
+             out of it: with the fader, with its automation or with an effect of your own on the \
+             strip. If this Mac has the plug-in, use take_over first",
+        )
+    })
+}
+
 pub(super) fn knob(device: &Device, name: &str) -> Result<&'static Parameter, Problem> {
     let list = moss_session::built_in_parameters(device).ok_or_else(|| {
         Problem::new("Choose a built-in instrument or effect, or use parameter for a plug-in.")
@@ -605,18 +635,35 @@ pub(crate) fn param_name(p: &ParameterInfo) -> String {
 }
 impl Param {
     pub fn resolve<'a>(&self, s: &'a Stage, id: SlotId) -> Result<&'a ParameterInfo, Problem> {
+        if let Some(problem) = somebody_elses(s.editor, id) {
+            return Err(problem);
+        }
         let list = s
             .catalog
             .parameters
             .get(&id)
             .ok_or_else(|| Problem::new("read parameters of a running AU or VST3 first"))?;
-        let mut found = list.iter().filter(|p| match self {
-            Self::Name(n) => param_name(p).eq_ignore_ascii_case(n),
-            Self::Id(id) => *id == p.id,
-        });
-        let p = found
-            .next()
-            .ok_or_else(|| Problem::new("read the slot and choose an available parameter id"))?;
+        let named = |n: &str| {
+            let is_it = |p: &&ParameterInfo| param_name(p).eq_ignore_ascii_case(n);
+            list.iter().filter(is_it).collect::<Vec<_>>()
+        };
+        let numbered = |id: u32| list.iter().filter(|p| p.id == id).collect();
+        let found = match self {
+            Self::Id(id) => numbered(*id),
+            // The key of an object is always a text.
+            Self::Name(n) => match (named(n), n.parse()) {
+                (found, Ok(id)) if found.is_empty() => numbered(id),
+                (found, _) => found,
+            },
+        };
+        let mut found = found.into_iter();
+        let p = found.next().ok_or_else(|| match self {
+            Self::Name(n) if !list.is_empty() => Problem::new(format!(
+                "there is no parameter “{n}”. Try {}, or read parameters",
+                nearest(n, list.iter().map(param_name))
+            )),
+            _ => Problem::new("read the slot and choose an available parameter id"),
+        })?;
         if found.next().is_some() || p.is_read_only {
             return Err(Problem::new("choose a single writable parameter by id"));
         }
@@ -624,15 +671,18 @@ impl Param {
     }
 }
 
-/// Ask a running AU or VST3 to set one writable parameter (0 to 1). Send alone.
-/// The plug-in confirms asynchronously. Undo pending_step only after it appears in read history.
+/// Ask a running AU or VST3 to set writable parameters (0 to 1): one with parameter and
+/// value, or up to 32 with parameters, by name or id. Send alone. The plug-in confirms
+/// asynchronously. Undo pending_step only after read history says that it is finished.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct SetParameter {
     slot: String,
-    parameter: Param,
+    parameter: Option<Param>,
     #[schemars(range(min = 0, max = 1))]
-    value: f64,
+    value: Option<f64>,
+    /// Such as {"Cutoff":0.7,"Resonance":0.2}.
+    parameters: Option<BTreeMap<String, f64>>,
 }
 impl Act for SetParameter {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
@@ -643,13 +693,67 @@ impl Act for SetParameter {
             ));
         }
         let id = slot.id;
-        let p = self.parameter.resolve(s, id)?.id;
-        *s.work = Some(crate::jobs::Work::Parameter(
-            id,
-            p,
-            check(self.value, 0., 1., "value")?,
-        ));
-        Ok(json!({"slot":s.name_of(Thing::Slot(id)),"parameter":p,"requested":self.value}))
+        let slot = s.name_of(Thing::Slot(id));
+        let wanted: Vec<_> = match (self.parameter, self.value, self.parameters) {
+            (Some(parameter), Some(value), None) => {
+                let p = parameter.resolve(s, id)?.id;
+                let value = check(value, 0., 1., "value")?;
+                *s.work = Some(crate::jobs::Work::Parameters(id, vec![(p, value)]));
+                return Ok(json!({"slot":slot,"parameter":p,"requested":value}));
+            }
+            (None, None, Some(all)) if (1..=TOGETHER).contains(&all.len()) => {
+                all.into_iter().collect()
+            }
+            _ => {
+                return Err(Problem::new(
+                    "Give parameter and value, or 1 to 32 parameters with their values.",
+                ));
+            }
+        };
+        let mut values = Vec::new();
+        for (name, value) in wanted {
+            let value = check(value, 0., 1., &name)?;
+            let p = Param::Name(name.clone()).resolve(s, id)?.id;
+            if values.iter().any(|(other, _)| *other == p) {
+                return Err(Problem::new(format!("“{name}” is given twice.")));
+            }
+            values.push((p, value));
+        }
+        let requested: Vec<_> = (values.iter())
+            .map(|(p, value)| json!({"parameter":p,"value":value}))
+            .collect();
+        *s.work = Some(crate::jobs::Work::Parameters(id, values));
+        Ok(json!({"slot":slot,"requested":requested}))
+    }
+}
+
+/// Make plug-ins of other people this person's, to set them and to edit the notes that
+/// they play. They must be installed here. What has to stay together changes hands
+/// together. The owner cannot change them any more, so agree on it first. Send alone.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TakeOver {
+    #[schemars(length(min = 1))]
+    slots: Vec<String>,
+}
+impl Act for TakeOver {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let mut slots = Vec::new();
+        for name in &self.slots {
+            let id = s.slot(name)?.id;
+            if s.editor.slot_locked_by(id).is_none() {
+                return Err(Problem::new(format!(
+                    "{name} belongs to nobody else. Choose a slot with belongs_to in read strip."
+                )));
+            }
+            slots.push(id);
+        }
+        if slots.is_empty() {
+            return Err(Problem::new("Give at least one slot."));
+        }
+        let names: Vec<_> = slots.iter().map(|id| s.name_of(Thing::Slot(*id))).collect();
+        *s.work = Some(crate::jobs::Work::TakeOver(slots));
+        Ok(json!({"slots":names}))
     }
 }
 

@@ -379,7 +379,7 @@ impl Editor {
     // ---- moving and copying ----------------------------------------------
 
     /// Moves regions, also to other tracks. Notes take the sound of the new
-    /// track if I may change them and its instrument; else they keep theirs.
+    /// track if its instrument is not somebody else's, see [`Self::sound_after`].
     pub fn move_clips(&mut self, targets: &[ClipTarget]) -> Result<(), EditError> {
         let label = title("Move", targets.len(), "Region");
         self.edit(ChangeKind::Edit, &label, |editor| {
@@ -393,12 +393,31 @@ impl Editor {
             });
             let moving: Vec<_> = targets.iter().map(|target| target.clip).collect();
             let spots = editor.spots(&targets, &moving)?;
+            let mut taken = Vec::new();
             for (target, spot) in targets.iter().zip(spots) {
                 let clip = editor.find_clip(target.clip)?;
-                editor.place(&clip, clip.id, target, spot)?;
+                let sound = match target.track == clip.track {
+                    true => clip.sound_from,
+                    false => editor.sound_after(&clip, target.track, false),
+                };
+                if sound != clip.sound_from && editor.plays_for_others(clip.sound_from) {
+                    taken.push(clip.id);
+                }
+                editor.place(&clip, clip.id, target, sound, spot)?;
             }
-            Ok(())
+            editor.take_notes(&taken)
         })
+    }
+
+    /// These regions have come from an instrument of somebody else to one of mine.
+    /// Where others still play the same notes on theirs, I could not change them, and
+    /// perhaps the others could not either. So mine get notes of their own.
+    fn take_notes(&mut self, clips: &[ClipId]) -> Result<(), EditError> {
+        self.settle();
+        let shared: Vec<_> = { self.find_clips(clips)?.into_iter() }
+            .filter(|clip| self.notes_locks(clip.source).next().is_some())
+            .collect();
+        self.detach(&shared)
     }
 
     /// Only a drag uses the local overlap preference. Pasting and recording
@@ -565,6 +584,7 @@ impl Editor {
         clip: &Clip,
         to: ClipId,
         target: &ClipTarget,
+        sound_from: TrackId,
         (layer, layer_offset): (i64, Ticks),
     ) -> Result<(), EditError> {
         check_range(target.start, clip.length)?;
@@ -575,7 +595,7 @@ impl Editor {
             && crate::FlexMode::allows_reverse(destination.flex);
         let placement = Placement {
             track: target.track,
-            sound_from: self.sound_after_move(clip, target.track),
+            sound_from,
             at: target.start,
             layer,
             ..clip.placement_for(reversed)
@@ -604,20 +624,32 @@ impl Editor {
         Ok(())
     }
 
-    fn sound_after_move(&self, clip: &Clip, track: TrackId) -> TrackId {
-        if track == clip.track {
-            return clip.sound_from;
+    /// Whose instrument plays a region that comes to `track`, as a track. An
+    /// instrument there that is mine, or everybody's, plays it, as in Logic. One of
+    /// somebody else does not take the place of a plug-in that has files already,
+    /// and a track without an instrument does not silence one of somebody else.
+    ///
+    /// An alias keeps an instrument of somebody else, too: its notes are theirs.
+    fn sound_after(&self, clip: &Clip, track: TrackId, alias: bool) -> TrackId {
+        if clip.kind != TrackKind::Instrument {
+            return track;
         }
-        let is_locked = |track| {
-            let instrument = self.project.instrument(track);
-            instrument.is_some_and(|slot| self.is_foreign(slot))
+        let instrument = self.project.instrument(track);
+        let is_foreign = instrument.is_some_and(|slot| self.is_foreign(slot));
+        if !alias && instrument.is_some() && !is_foreign {
+            return track;
+        }
+        let keeps = match is_foreign {
+            true => self.project.has_rendered_instrument(clip.sound_from),
+            false => self.plays_for_others(clip.sound_from),
         };
-        match clip.kind {
-            TrackKind::Instrument if is_locked(clip.sound_from) || is_locked(track) => {
-                clip.sound_from
-            }
-            _ => track,
-        }
+        if keeps { clip.sound_from } else { track }
+    }
+
+    /// Whether the instrument of this track is somebody else's.
+    fn plays_for_others(&self, track: TrackId) -> bool {
+        let instrument = self.project.instrument(track);
+        instrument.is_some_and(|slot| self.is_foreign(slot))
     }
 
     /// Copies regions. A copy has notes of its own. An alias, made with Option
@@ -666,7 +698,11 @@ impl Editor {
                 if !alias {
                     editor.own_comp(&clip, copy, &mut comps);
                 }
-                editor.place(&clip, copy, target, spot)?;
+                let sound = match alias && target.track == clip.track {
+                    true => clip.sound_from,
+                    false => editor.sound_after(&clip, target.track, alias),
+                };
+                editor.place(&clip, copy, target, sound, spot)?;
                 copies.push(copy);
             }
             Ok(copies)
@@ -716,16 +752,21 @@ impl Editor {
     /// their aliases: "Convert Alias to a Region Copy".
     pub fn make_independent(&mut self, clips: &[ClipId]) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, "Convert Alias to Region Copy", |editor| {
-            let mut sources = BTreeMap::new();
-            for clip in editor.find_clips(clips)? {
-                if clip.kind == TrackKind::Instrument {
-                    let source = editor.copy_of_source(clip.source, &mut sources)?;
-                    editor.keep_loop_edge(&clip, clip.id, clip.looped);
-                    editor.put(clip.id, Field::SOURCE, Value::Object(source.0));
-                }
-            }
-            Ok(())
+            let clips = editor.find_clips(clips)?;
+            editor.detach(&clips)
         })
+    }
+
+    fn detach(&mut self, clips: &[Clip]) -> Result<(), EditError> {
+        let mut sources = BTreeMap::new();
+        for clip in clips {
+            if clip.kind == TrackKind::Instrument {
+                let source = self.copy_of_source(clip.source, &mut sources)?;
+                self.keep_loop_edge(clip, clip.id, clip.looped);
+                self.put(clip.id, Field::SOURCE, Value::Object(source.0));
+            }
+        }
+        Ok(())
     }
 
     pub fn delete_clips(&mut self, clips: &[ClipId]) -> Result<(), EditError> {

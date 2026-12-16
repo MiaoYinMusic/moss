@@ -14,7 +14,12 @@ impl Editor {
         if let Some(slot) = self.project.instrument(track)
             && self.is_foreign(slot)
         {
-            return Err(self.notes_locked(slot));
+            return Err(self.locked(
+                slot,
+                format!("“{}”, the instrument of this track,", slot.device.name()),
+                "put MIDI effects on an instrument track of your own, or choose Take Over if \
+                 you have the plug-in",
+            ));
         }
         Ok(())
     }

@@ -42,6 +42,8 @@ pub struct Editor {
     seen: u64,
     /// Numbers that came before a smaller one was there.
     ahead: BTreeSet<u64>,
+    /// Copies of plug-ins whose settings were not known yet, with their originals.
+    pub(crate) unset_copies: Vec<(crate::SlotId, crate::SlotId)>,
 }
 
 struct Draft {
@@ -270,6 +272,7 @@ impl Editor {
             outgoing: Vec::new(),
             seen: 0,
             ahead: BTreeSet::new(),
+            unset_copies: Vec::new(),
         }
     }
 

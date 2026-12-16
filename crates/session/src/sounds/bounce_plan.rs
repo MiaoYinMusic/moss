@@ -10,8 +10,8 @@ use crate::plan::{Material, Need, Planner, RegionSound, Samples, Shape, region_s
 use crate::state::{Core, Mix, key_of};
 use moss_engine::{MAX_SLOTS, Plan, PlanTrack, TrackKey};
 use moss_model::{
-    Automated, Clip, ClipId, ControlKind, FileHash, Performance, Project, SlotId, TempoMap, Ticks,
-    TrackId, TrackKind,
+    Automated, Clip, ClipId, ControlKind, FileHash, Performance, Project, Slot, SlotId, TempoMap,
+    Ticks, TrackId, TrackKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -154,6 +154,8 @@ pub(super) struct Snapshot {
     live: BTreeSet<TrackId>,
     places: BTreeMap<SlotId, usize>,
     pending: BTreeSet<SlotId>,
+    /// Why these do not run here.
+    silent: BTreeMap<SlotId, String>,
     in_hand: BTreeSet<SlotId>,
     settings: BTreeMap<SlotId, FileHash>,
 }
@@ -163,7 +165,7 @@ impl Snapshot {
         let project = core.editor.project().clone();
         let mut live = BTreeSet::new();
         let mut places = BTreeMap::new();
-        let pending = sounds
+        let mut pending: BTreeSet<_> = sounds
             .slots
             .live
             .iter()
@@ -173,16 +175,21 @@ impl Snapshot {
             })
             .map(|slot| slot.slot)
             .collect();
-        let mut in_hand = BTreeSet::new();
+        let (mut silent, mut in_hand) = (BTreeMap::new(), BTreeSet::new());
         for track in project.strips_in_order() {
             let mut place = 0;
             for slot in project.slots(track.id) {
+                // It is about to be known how it has started, see `Keeper::first`.
+                if slot.state.is_none() && slot.device.plugin().is_some() {
+                    pending.insert(slot.id);
+                }
                 if matches!(
                     sounds.slot_state(core, slot.id).status,
                     SlotStatus::Crashed(_)
                         | SlotStatus::NotInstalled
                         | SlotStatus::SomebodyElses(_)
                 ) {
+                    silent.insert(slot.id, sounds.why_not_heard(core, slot));
                     continue;
                 }
                 if slot.device.is_instrument() {
@@ -211,6 +218,7 @@ impl Snapshot {
             live,
             places,
             pending,
+            silent,
             in_hand,
             settings: BTreeMap::new(),
         }
@@ -355,6 +363,7 @@ impl Snapshot {
         let mut missing = BTreeSet::new();
         notes.extend(remarks(
             &self.project,
+            &self.silent,
             mix,
             all,
             file,
@@ -659,6 +668,7 @@ fn missing_samples(project: &Project, sounds: &Input, clip: &Clip) -> bool {
 /// What is in the project and will be missing in the bounce.
 fn remarks<'a>(
     project: &Project,
+    silent: &BTreeMap<SlotId, String>,
     mix: &Mix,
     inputs: impl IntoIterator<Item = (&'a Input<'a>, &'a Planner)>,
     // One of several.
@@ -696,9 +706,9 @@ fn remarks<'a>(
         };
         for clip in project.clips().filter(is_heard_in_it) {
             let behind = planner.behind(clip);
-            let silent = behind.into_iter().flat_map(|behind| &behind.missing);
-            let silent = silent.filter_map(|slot| project.slot(*slot));
-            effects.extend(silent.map(|slot| (slot.track, slot.device.name())));
+            let unheard = behind.into_iter().flat_map(|behind| &behind.missing);
+            let unheard = unheard.filter_map(|slot| project.slot(*slot));
+            effects.extend(unheard.map(|slot| (slot.track, slot)));
             let name = if clip.name.trim().is_empty() {
                 project
                     .track(clip.track)
@@ -712,12 +722,12 @@ fn remarks<'a>(
                 || (!is_printed && missing_samples(project, sounds, clip))
             {
                 if let Some(measured) = measured.as_mut() {
-                    let why = if clip.kind == moss_model::TrackKind::Instrument
-                        && project.instrument(clip.sound_from).is_none()
-                    {
-                        NO_INSTRUMENT
-                    } else {
-                        "Audio is missing. Check the recordings and samples."
+                    let is_midi = clip.kind == moss_model::TrackKind::Instrument;
+                    let instrument = project.instrument(clip.sound_from);
+                    let why = match instrument.and_then(|slot| silent.get(&slot.id)) {
+                        Some(why) if is_midi => why,
+                        _ if is_midi && instrument.is_none() => NO_INSTRUMENT,
+                        _ => "Audio is missing. Check the recordings and samples.",
                     };
                     measured.push((clip.track, why.into()));
                 } else {
@@ -741,12 +751,17 @@ fn remarks<'a>(
         }
     }
     let effects = if let Some(measured) = measured {
-        for (track, effect) in effects {
-            measured.push((track, format!("“{effect}” is unavailable and was skipped.")));
+        for (track, slot) in effects {
+            let name = slot.device.name();
+            let why = silent.get(&slot.id).cloned();
+            let why = why.unwrap_or_else(|| format!("“{name}” is unavailable and was skipped."));
+            measured.push((track, why));
         }
         Vec::new()
     } else {
-        effects.into_iter().map(|(_, name)| name).collect()
+        { effects.into_iter() }
+            .map(|(_, slot)| slot.device.name())
+            .collect()
     };
     if let Some(file) = file {
         let mut notes = Vec::new();
@@ -779,8 +794,8 @@ fn silent_effects<'a>(
     project: &'a Project,
     sounds: &Input,
     is_heard: impl Fn(TrackId) -> bool,
-) -> Vec<(TrackId, &'a str)> {
-    let mut names = Vec::new();
+) -> Vec<(TrackId, &'a Slot)> {
+    let mut found = Vec::new();
     for track in project.strips_in_order() {
         if !is_heard(track.id) {
             continue;
@@ -798,9 +813,9 @@ fn silent_effects<'a>(
                 && sounds.place_of(slot.id).is_none()
                 && !in_file.iter().any(|other| other.id == slot.id)
         });
-        names.extend(effects.map(|slot| (track.id, slot.device.name())));
+        found.extend(effects.map(|slot| (track.id, slot)));
     }
-    names
+    found
 }
 
 /// A few names, each once.

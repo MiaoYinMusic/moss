@@ -47,8 +47,9 @@ fn add_region(rig: &mut Rig, track: TrackId, start: i64, key: u8) -> (ClipId, So
     (clip, source)
 }
 
+/// It runs, and the project knows how it has started.
 fn is_ready(session: &Session, slot: SlotId) -> bool {
-    session.slot_state(slot).status == SlotStatus::Ready
+    session.slot_state(slot).status == SlotStatus::Ready && state(session, slot).is_some()
 }
 
 /// An instrument track with a region in the first bar, ready to play.
@@ -169,11 +170,12 @@ fn a_change_that_changes_nothing_is_no_edit() {
     let mut rig = Rig::new("Anna");
     let (_, slot, _) = song(&mut rig);
     let changes = rig.history().len();
+    let started = state(&rig, slot);
     // As plugins do that report something after loading.
     let plugin = rig.plugin();
     plugin.turn_knob(plugin.knob());
     rest(&mut rig, REST);
-    assert_eq!(state(&rig, slot), None);
+    assert_eq!(state(&rig, slot), started);
     assert_eq!(rig.history().len(), changes);
 }
 
@@ -181,6 +183,7 @@ fn a_change_that_changes_nothing_is_no_edit() {
 fn undo_also_turns_the_knob_back() {
     let mut rig = Rig::new("Anna");
     let (_, slot, _) = song(&mut rig);
+    let started = state(&rig, slot);
     rig.plugin().turn_knob(50);
     until_saved(&mut rig, slot);
     let fifty = state(&rig, slot);
@@ -201,13 +204,105 @@ fn undo_also_turns_the_knob_back() {
     // Before the first change, the plugin was as it starts.
     drop(plugin);
     rig.undo(UndoScope::Everything).unwrap();
-    assert_eq!(state(&rig, slot), None);
+    assert_eq!(state(&rig, slot), started);
     rig.until("it is as it starts", |session| is_ready(session, slot));
-    assert_eq!(rig.plugin().knob(), 0);
+    let plugin = rig.plugin();
+    rig.until("it is as it starts", |_| plugin.knob() == 0);
+    drop(plugin);
     assert_eq!(rig.plugins.running().len(), 1);
     rig.redo(UndoScope::Everything).unwrap();
     let plugin = rig.plugin();
     rig.until("the knob is turned again", |_| plugin.knob() == 50);
+}
+
+/// As Repro-5, whose oscillators and knobs are never the same at the start.
+#[test]
+fn a_plugin_that_starts_at_random_is_stored_as_it_has_started() {
+    let mut rig = Rig::new("Anna");
+    rig.plugins.starts_at_random.set(true);
+    let (track, slot) = rig.add_instrument("Keys");
+    add_region(&mut rig, track, 0, 69);
+    let changes = rig.history().len();
+    // These come before anybody knows how it has started.
+    let copy = rig.edit(|e| e.duplicate_track(track, |_| true)).unwrap();
+    let copied = rig.project().instrument(copy).unwrap().id;
+    let first = bounce(&mut rig, "First.wav", Format::Float32);
+    let started = state(&rig, slot);
+    assert!(started.is_some());
+    assert_eq!(state(&rig, copied), started);
+    let labels: Vec<_> = rig.history().into_iter().map(|h| h.label).collect();
+    assert_eq!(labels.len(), changes + 1, "{labels:?}");
+    rig.until("both play it", |session| {
+        is_ready(session, slot) && is_ready(session, copied)
+    });
+    let [one, two] = &rig.plugins.running()[..] else {
+        panic!("two plugins");
+    };
+    assert_eq!(one.knob(), two.knob());
+    let second = bounce(&mut rig, "Second.wav", Format::Float32);
+    assert_eq!(difference(&first, &second), 0.0);
+    assert!(difference(&listen(&mut rig), &first[..2 * 48_000]) < 1e-5);
+
+    // The first change by hand can be taken back to the same sound.
+    one.turn_knob(one.knob() ^ 128);
+    until_saved(&mut rig, slot);
+    let third = bounce(&mut rig, "Third.wav", Format::Float32);
+    assert!(difference(&first, &third) > 0.01);
+    rig.undo(UndoScope::Everything).unwrap();
+    assert_eq!(state(&rig, slot), started);
+    let fourth = bounce(&mut rig, "Fourth.wav", Format::Float32);
+    assert_eq!(difference(&first, &fourth), 0.0);
+
+    // One that takes its place starts in its own way.
+    let new = rig.insert_plugin(track, instrument(), None).unwrap();
+    rig.until("it is ready", |session| is_ready(session, new));
+    assert_ne!(state(&rig, new), started);
+    rig.open();
+    let again = rig.history().len();
+    rest(&mut rig, REST);
+    assert_eq!(rig.history().len(), again);
+}
+
+#[test]
+fn a_bounce_waits_for_a_plugin_that_is_still_starting() {
+    let mut rig = Rig::new("Anna");
+    rig.plugins.starts_at_random.set(true);
+    rig.plugins.is_slow.set(true);
+    let track = rig.edit(|e| e.add_track(TrackKind::Instrument, "Keys", None));
+    let track = track.unwrap();
+    let slot = rig.insert_plugin(track, instrument(), None).unwrap();
+    add_region(&mut rig, track, 0, 69);
+    let path = rig.folder().join("First.wav");
+    rig.bounce(&path, BounceRange::Song, Format::Float32)
+        .unwrap();
+    rest(&mut rig, MOMENT);
+    assert!(has_job(&rig) && state(&rig, slot).is_none());
+    rig.plugins.is_slow.set(false);
+    rig.until("the bounce is done", |session| !has_job(session));
+    let second = bounce(&mut rig, "Second.wav", Format::Float32);
+    assert!(peak(&second) > 0.01);
+    assert_eq!(difference(&read(&path), &second), 0.0);
+}
+
+#[test]
+fn a_plugin_that_was_taken_back_at_once_leaves_nothing() {
+    let mut rig = Rig::new("Anna");
+    rig.plugins.starts_at_random.set(true);
+    let track = rig.edit(|e| e.add_track(TrackKind::Instrument, "Keys", None));
+    let slot = rig
+        .insert_plugin(track.unwrap(), instrument(), None)
+        .unwrap();
+    rig.tick();
+    rig.undo(UndoScope::Everything).unwrap();
+    let changes = rig.history().len();
+    let plugins = rig.plugins.clone();
+    rest(&mut rig, MOMENT);
+    rig.until("it is closed", |_| plugins.running().is_empty());
+    assert_eq!(state(&rig, slot), None);
+    assert_eq!(rig.history().len(), changes);
+    rig.redo(UndoScope::Everything).unwrap();
+    rig.until("it has started", |session| is_ready(session, slot));
+    assert_eq!(rig.editor().redo_label(UndoScope::Everything), None);
 }
 
 #[test]
