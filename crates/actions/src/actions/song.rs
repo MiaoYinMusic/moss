@@ -6,7 +6,7 @@ use crate::{
     stage::Stage,
     words::{Length, Position, check},
 };
-use moss_model::{Bpm, SongSectionId, TimeSignature};
+use moss_model::{Automated, Bpm, SongSectionId, TimeSignature};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,6 +19,11 @@ pub(super) const ACTIONS: &[Action] = &[
         "write_tempo",
         GROUP,
         r#"{"changes":[{"at":"1","bpm":100,"bend":0},{"at":"5","bpm":130}]}"#,
+    ),
+    action::<EditChange>(
+        "edit_change",
+        GROUP,
+        r#"{"kind":"tempo","at":"8","to":"9"}"#,
     ),
     action::<Signature>("set_signature", GROUP, r#"{"at":"3","signature":"6/8"}"#),
     action::<AddMarker>("add_marker", GROUP, r#"{"at":"3","name":"Solo"}"#),
@@ -62,7 +67,7 @@ impl Act for Rename {
     }
 }
 
-/// Set one tempo point at a song position. Omit the bend for a sudden change.
+/// Set one tempo point at a song position. Omitting bend keeps the ramp through this point.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Tempo {
@@ -74,10 +79,21 @@ struct Tempo {
 }
 impl Act for Tempo {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        Map {
-            changes: vec![self],
+        let at = self.at.read(s.bars())?;
+        let bpm = Bpm::new(check(self.bpm, Bpm::MIN, Bpm::MAX, "bpm")?)
+            .ok_or_else(|| Problem::new("Give a finite tempo."))?;
+        let id = s.editor.add_tempo_point(at, Some(bpm))?;
+        if let Some(bend) = self.bend {
+            let bend = Some(check(bend, -1., 1., "bend")?);
+            if let Some(id) = id {
+                s.editor.bend_points(Automated::Tempo, &[id], bend)?;
+            } else {
+                s.editor.bend_tempo_start(bend)?;
+            }
         }
-        .act(s)
+        Ok(
+            json!({"tempos":1,"at":self.at.0,"bpm":self.bpm,"bend":s.project().tempo_point_at(at).bend}),
+        )
     }
 }
 /// Write a tempo map with ramps. Replace existing points between the first and last changes inclusive.
@@ -131,8 +147,100 @@ impl Act for Signature {
                 Problem::new("use 1 to 99 beats over 1, 2, 4, 8, 16 or 32, such as 6/8")
             })?)
         };
+        if sig.is_none() && s.bars().signature_at(at).is_none() {
+            return Err(Problem::new(format!(
+                "No signature change at {}. Read signatures and choose an existing change.",
+                self.at.0
+            )));
+        }
         s.editor.set_signature(at, sig)?;
         Ok(json!({"signature":s.bars().at(at).signature.to_string()}))
+    }
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Lane {
+    Tempo,
+    Signature,
+}
+
+/// Move or delete one tempo or time signature change. Give to or delete:true.
+/// Positions use the meter before the edit.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EditChange {
+    kind: Lane,
+    at: Position,
+    to: Option<Position>,
+    #[serde(default)]
+    delete: bool,
+}
+impl Act for EditChange {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let from = self.at.read(s.bars())?;
+        let to = self.to.map(|p| p.read(s.bars())).transpose()?;
+        let kind = match self.kind {
+            Lane::Tempo => "tempo",
+            Lane::Signature => "signature",
+        };
+        let problem = |why: &str| Problem::new(format!("{kind} at {}: {why}", self.at.0));
+        if self.delete == to.is_some() {
+            return Err(problem("Give to or delete:true."));
+        }
+        if from == 0 || to == Some(0) {
+            return Err(problem(
+                "Change the starting value in place. Choose a later position to move or delete a change.",
+            ));
+        }
+        let exists = |at| match self.kind {
+            Lane::Signature => s.bars().signature_at(at).is_some(),
+            Lane::Tempo => s.project().tempo_point_at(at).tick == at,
+        };
+        if !exists(from) {
+            return Err(problem(
+                "No change here. Read the lane and choose an existing change.",
+            ));
+        }
+        if to.is_some_and(|t| t != from && exists(t)) {
+            return Err(problem(
+                "The destination has a change. Choose a free position.",
+            ));
+        }
+        match self.kind {
+            Lane::Signature => {
+                if let Some(t) = to {
+                    s.editor.move_signature(from, t)?;
+                } else {
+                    s.editor.set_signature(from, None)?;
+                }
+            }
+            Lane::Tempo => {
+                let tempo = s.project().tempo_point_at(from);
+                let id = tempo
+                    .id
+                    .ok_or_else(|| problem("Read tempo and choose a later change."))?;
+                if let Some(tick) = to {
+                    let lane = Automated::Tempo;
+                    let point = moss_model::Point {
+                        id,
+                        tick,
+                        value: tempo.bpm.get(),
+                    };
+                    if !s.editor.passed_points(lane, &[point]).is_empty() {
+                        return Err(problem(
+                            "Dragging this far would erase another tempo. Choose a nearer position.",
+                        ));
+                    }
+                    s.editor.move_points(lane, &[point])?;
+                } else {
+                    s.editor.delete_points(Automated::Tempo, &[id])?;
+                }
+            }
+        }
+        Ok(
+            json!({"kind":kind,"from":self.at.0,"to":to.map(|t|crate::words::position(t,s.bars())),"deleted":self.delete}),
+        )
     }
 }
 

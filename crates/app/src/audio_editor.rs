@@ -548,27 +548,12 @@ impl AudioEditor {
         let frame = there
             .or_else(|| self.hit_at(region, p))
             .unwrap_or_else(|| map.frame_at(region.heard_at(self.tick(p.x))).round() as i64);
-        let point = |frame: i64| FlexPoint::new(frame, map.heard_at(frame as f64).round() as i64);
-        let (first, last) = region.edges;
-        let inside = |p: &&FlexPoint| p.frame > first.frame && p.frame < last.frame;
-        let markers = || map.points().iter().filter(inside).copied();
-        let mut before = markers().rfind(|p| p.frame < frame).unwrap_or(first);
-        let mut after = markers().find(|p| p.frame > frame).unwrap_or(last);
-        let mut points = vec![point(frame)];
-        if there.is_none() && p.y > self.waves().center().y {
-            let hits = |from: i64, to: i64| {
-                let all = region.hits(map, region.whole());
-                all.filter(move |frame| *frame > from && *frame < to)
-            };
-            if let Some(hit) = hits(before.frame, frame).next_back() {
-                before = point(hit);
-                points.insert(0, before);
-            }
-            if let Some(hit) = hits(frame, after.frame).next() {
-                after = point(hit);
-                points.push(after);
-            }
-        }
+        let pin = there.is_none() && p.y > self.waves().center().y;
+        let hits = pin
+            .then(|| region.hits(map, region.whole()))
+            .into_iter()
+            .flatten();
+        let (points, [before, after]) = map.hold_marker(region.edges, frame, hits);
         Some(Held {
             clip,
             frame,

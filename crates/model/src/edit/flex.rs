@@ -26,6 +26,53 @@ pub(super) struct Flexing {
     edges: (FlexPoint, FlexPoint),
 }
 
+impl FlexMap {
+    /// Pin the nearest hits between this marker and its neighbours. With
+    /// no hits, the next existing marker or region edge limits the drag.
+    pub fn hold_marker(
+        &self,
+        edges: (FlexPoint, FlexPoint),
+        frame: i64,
+        hits: impl Iterator<Item = i64>,
+    ) -> (Vec<FlexPoint>, [FlexPoint; 2]) {
+        let point = |f: i64| FlexPoint::new(f, self.heard_at(f as f64).round() as i64);
+        let (first, last) = edges;
+        let mut before = self
+            .points()
+            .iter()
+            .rev()
+            .find(|p| first.frame < p.frame && p.frame < frame)
+            .copied()
+            .unwrap_or(first);
+        let mut after = self
+            .points()
+            .iter()
+            .find(|p| frame < p.frame && p.frame < last.frame)
+            .copied()
+            .unwrap_or(last);
+        let limits = [before, after];
+        for hit in hits {
+            if before.frame < hit && hit < frame {
+                before = point(hit);
+            }
+            if frame < hit {
+                if hit < after.frame {
+                    after = point(hit);
+                }
+                break;
+            }
+        }
+        let mut points = vec![point(frame)];
+        if before != limits[0] {
+            points.insert(0, before);
+        }
+        if after != limits[1] {
+            points.push(after);
+        }
+        (points, [before, after])
+    }
+}
+
 impl Editor {
     /// How audio on this track is stretched between flex markers. `None`
     /// switches Flex off: the markers stay and are not heard.
@@ -133,7 +180,7 @@ impl Editor {
             }
             let new = flexing.map.with(flexing.edges, points);
             let new = new.ok_or(EditError::OutOfRange("flex markers cannot pass each other"))?;
-            editor.put_flex(&flexing, new.points())
+            editor.put_manual_markers(&flexing, new.points())
         })
     }
 
@@ -145,8 +192,22 @@ impl Editor {
             let flexing = editor.flexing(clip)?;
             let mut points = flexing.map.points().to_vec();
             points.retain(|point| !frames.contains(&point.frame));
-            editor.put_flex(&flexing, &points)
+            editor.put_manual_markers(&flexing, &points)
         })
+    }
+
+    fn put_manual_markers(
+        &mut self,
+        part: &Flexing,
+        points: &[FlexPoint],
+    ) -> Result<(), EditError> {
+        let id = part.clip.id;
+        let mut others = self.quantize_partners(id)?;
+        if others.is_empty() || self.gesture.as_ref().is_some_and(|scope| !scope.active) {
+            return self.put_flex(part, points);
+        }
+        others.insert(0, id);
+        self.put_flex_together(&others, points)
     }
 
     /// Lets regions sound as they were recorded.
@@ -653,6 +714,16 @@ mod tests {
 
     fn map(e: &Editor, c: ClipId) -> FlexMap {
         e.project().flex(e.project().clip(c).unwrap().source)
+    }
+
+    #[test]
+    fn manual_markers_follow_the_locked_pair() {
+        let (mut e, [a, b, c]) = kit();
+        e.flex(a, &[FlexPoint::new(24000, 30000)], "Move").unwrap();
+        assert_eq!(map(&e, a), map(&e, b));
+        assert!(map(&e, c).is_empty());
+        e.delete_flex_markers(a, &[24000]).unwrap();
+        assert_eq!(map(&e, a), map(&e, b));
     }
 
     #[test]

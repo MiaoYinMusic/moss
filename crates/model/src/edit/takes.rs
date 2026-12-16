@@ -48,6 +48,37 @@ struct Place {
     until: Ticks,
 }
 
+impl Clip {
+    /// A take folder has one set of playback settings for all recordings.
+    /// Compare before moving parallel recordings onto their common track.
+    pub fn check_take_settings(&self, base: &Clip) -> Result<(), EditError> {
+        if self.kind != TrackKind::Audio {
+            return Err(EditError::WrongKind("choose audio recordings to pack"));
+        }
+        if self.chosen.is_some() {
+            return Err(EditError::Impossible(
+                "a take folder cannot lie in another one; unpack it first",
+            ));
+        }
+        if self.reverse || self.stretch != base.stretch {
+            return Err(EditError::Impossible(
+                "turn off Reverse and match the Stretch settings before packing takes",
+            ));
+        }
+        if self.gain_db != base.gain_db
+            || self.follow_tempo != base.follow_tempo
+            || self.transpose != base.transpose
+            || self.fine_tune != base.fine_tune
+            || self.looped != Loop::Off
+        {
+            return Err(EditError::Impossible(
+                "match Gain, Follow Tempo, Transpose and Fine Tune, and turn off Loop before packing takes",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Editor {
     /// Adds what was recorded to a track of audio. What lies under it becomes a
     /// take folder with the new takes, and plays the last one of them; so does a
@@ -777,32 +808,13 @@ impl Editor {
                     "select at least two regions to make a take folder of them",
                 ));
             }
-            if clips.iter().any(|clip| clip.chosen.is_some()) {
-                return Err(EditError::Impossible(
-                    "a take folder cannot lie in another one; unpack it first",
-                ));
-            }
-            if clips.iter().any(|clip| clip.track != base.track) {
-                return Err(EditError::Impossible(
-                    "only regions on the same track can become a take folder",
-                ));
-            }
-            if clips.iter().any(|c| c.reverse || c.stretch != base.stretch) {
-                return Err(EditError::Impossible(
-                    "turn off Reverse and match the Stretch settings before packing takes",
-                ));
-            }
-            if clips.iter().any(|c| {
-                c.gain_db != base.gain_db
-                    || c.follow_tempo != base.follow_tempo
-                    || c.transpose != base.transpose
-                    || c.fine_tune != base.fine_tune
-                    || c.looped != Loop::Off
-            }) {
-                return Err(EditError::Impossible(
-                    "match Gain, Follow Tempo, Transpose and Fine Tune, \
-                     and turn off Loop before packing takes",
-                ));
+            for c in &clips {
+                c.check_take_settings(&base)?;
+                if c.track != base.track {
+                    return Err(EditError::Impossible(
+                        "only regions on the same track can become a take folder",
+                    ));
+                }
             }
             let base_tempo = editor.find_recording(base.source)?.tempo;
             let folder = TakeFolderId(editor.new_id());

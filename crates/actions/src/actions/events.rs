@@ -10,10 +10,13 @@ use moss_model::{Clip, ClipId, ControlKind, Note, Ticks, TrackKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const GROUP: &str = "Notes";
 pub(super) const ACTIONS: &[Action] = &[
+    action::<Split>("split_notes", GROUP, r#"{"regions":"r1","parts":2}"#),
+    action::<Join>("join_notes", GROUP, r#"{"regions":"r1"}"#),
+    action::<Overlaps>("remove_overlaps", GROUP, r#"{"regions":"r1"}"#),
     action::<Change>(
         "change_notes",
         GROUP,
@@ -241,13 +244,78 @@ fn conflict(
     None
 }
 
+enum Edit<'a> {
+    Change(&'a str),
+    Delete,
+    Split(Vec<Ticks>, Option<u16>),
+    Join,
+    Overlaps,
+}
+
+impl Edit<'_> {
+    // Keep the note numbers stable by applying only after selection is complete.
+    fn apply(
+        &self,
+        s: &mut Stage,
+        c: &Clip,
+        picked: &[Note],
+        cuts: &[Ticks],
+    ) -> Result<(usize, usize), Problem> {
+        let source = c.source;
+        let ids = || picked.iter().map(|n| n.id).collect::<Vec<_>>();
+        match self {
+            Edit::Change(label) => s.editor.change_notes(source, picked, label)?,
+            Edit::Overlaps => {
+                let mut notes = picked.to_vec();
+                Note::connect(&mut notes, false, None);
+                s.editor.change_notes(source, &notes, "Remove Overlaps")?;
+            }
+            Edit::Delete => s.editor.delete_notes(source, &ids())?,
+            Edit::Join => {
+                let kept = s.editor.join_notes(source, &ids())?;
+                if kept.len() == picked.len() {
+                    return Err(Problem::new("Choose at least two notes of the same pitch."));
+                }
+                return Ok((0, picked.len() - kept.len()));
+            }
+            Edit::Split(_, parts) => {
+                if parts.is_none() && cuts.is_empty() {
+                    return Err(Problem::new("Choose a cut inside the region and a note."));
+                }
+                // Each new id alone occupies sixteen bytes in the change.
+                let count: usize = picked
+                    .iter()
+                    .map(|n| match parts {
+                        Some(k) => usize::from(*k) - 1,
+                        None => {
+                            cuts.partition_point(|&t| t < n.end())
+                                - cuts.partition_point(|&t| t <= n.start)
+                        }
+                    })
+                    .sum();
+                if count > moss_session::MAX_CHANGE / 16 {
+                    return Err(Problem::new(
+                        "Split fewer notes or use fewer parts so the change can be shared.",
+                    ));
+                }
+                if count == 0 {
+                    return Err(Problem::new("Choose positions inside selected notes."));
+                }
+                let new = s.editor.split_notes(source, &ids(), cuts, *parts)?;
+                return Ok((new.len(), 0));
+            }
+        }
+        Ok((0, 0))
+    }
+}
+
 fn edit(
     s: &mut Stage,
     regions: &Regions,
     choose: Option<Choose>,
-    change_label: Option<&str>,
+    op: Edit,
     depends_on_edges: bool,
-    change: impl Fn(&Clip, &mut [Note]) -> Result<(), Problem>,
+    change: impl Fn(&Stage, &Clip, &mut [Note]) -> Result<(), Problem>,
 ) -> Result<Value, Problem> {
     let chosen = s.regions(regions)?;
     let unfiltered = choose.is_none();
@@ -257,6 +325,7 @@ fn edit(
     let mut count = 0;
     let mut without_match = Vec::new();
     let mut edits = Vec::new();
+    let mut cuts = BTreeMap::new();
     let mut shared = 0;
     for c in &chosen.clips {
         if c.kind != TrackKind::Instrument {
@@ -272,6 +341,15 @@ fn edit(
             without_match.push(c.id);
             continue;
         }
+        // A later alias can supply another cut in the same note. Collect
+        // positions in source time before counting shared notes just once.
+        if let Edit::Split(at, None) = &op {
+            let from = at.partition_point(|&t| t <= c.start);
+            let to = at.partition_point(|&t| t < c.end());
+            cuts.entry(c.source)
+                .or_insert_with(Vec::new)
+                .extend(at[from..to].iter().map(|&t| c.to_source(t)));
+        }
         let before = picked.len();
         picked.retain(|n| !seen.contains(&n.id));
         shared += before - picked.len();
@@ -279,12 +357,14 @@ fn edit(
             continue;
         }
         let original = depends_on_edges.then(|| picked.clone());
-        if let Err(e) = change(c, &mut picked) {
+        if let Err(e) = change(s, c, &mut picked) {
             s.leave_out(&chosen, c, e.text)?;
             continue;
         }
         if let Some(original) = original
-            && let Some(id) = conflict(s, c, &original, &picked, unfiltered, &change)
+            && let Some(id) = conflict(s, c, &original, &picked, unfiltered, &|c, n| {
+                change(s, c, n)
+            })
         {
             let other = s.name_of(Thing::Region(id));
             let why = format!(
@@ -306,22 +386,37 @@ fn edit(
         }
         seen.extend(picked.iter().map(|n| n.id));
         count += picked.len();
-        edits.push((c.source, picked));
+        edits.push((c, picked));
     }
     if count == 0 {
         return Err(no_match(s));
     }
-    // Match aliases against the same notes, even for deletion or a change
-    // to the very value the filter tests.
-    for (source, picked) in edits {
-        if let Some(label) = change_label {
-            s.editor.change_notes(source, &picked, label)?;
-        } else {
-            let ids: Vec<_> = picked.iter().map(|n| n.id).collect();
-            s.editor.delete_notes(source, &ids)?;
+    let mut done = vec![];
+    let (mut added, mut removed) = (0, 0);
+    for positions in cuts.values_mut() {
+        positions.sort_unstable();
+        positions.dedup();
+    }
+    for (c, picked) in edits {
+        let at = cuts.get(&c.source).map_or(&[][..], Vec::as_slice);
+        match op.apply(s, c, &picked, at) {
+            Ok((new, gone)) => {
+                done.push(c.id);
+                added += new;
+                removed += gone;
+            }
+            Err(e) => {
+                count -= picked.len();
+                s.leave_out(&chosen, c, e.text)?;
+            }
         }
     }
     let mut answer = json!({"notes":count,"shared_notes_counted_once":shared});
+    if matches!(op, Edit::Split(..) | Edit::Join | Edit::Overlaps) {
+        answer["regions"] = json!(s.region_names(&done));
+        answer["added"] = json!(added);
+        answer["removed"] = json!(removed);
+    }
     if !without_match.is_empty() {
         answer["without_match"] = json!(s.region_names(&without_match));
     }
@@ -337,6 +432,8 @@ struct Change {
     choose: Option<Choose>,
     pitch: Option<Pitch>,
     start: Option<Position>,
+    /// Move the selected notes together by a signed length instead of setting start.
+    by: Option<Length>,
     length: Option<Length>,
     velocity: Option<u8>,
     /// Add an integer from -126 to 126, limited per note to 1–127.
@@ -359,7 +456,14 @@ impl Act for Change {
                 "choose only one of velocity, add_velocity or scale_velocity",
             ));
         }
-        if velocities == 0 && self.pitch.is_none() && self.start.is_none() && self.length.is_none()
+        if self.start.is_some() && self.by.is_some() {
+            return Err(Problem::new("Choose start or by."));
+        }
+        if velocities == 0
+            && self.by.is_none()
+            && self.pitch.is_none()
+            && self.start.is_none()
+            && self.length.is_none()
         {
             return Err(Problem::new(
                 "give a pitch, start, length or velocity to change",
@@ -380,9 +484,21 @@ impl Act for Change {
             s,
             &self.regions,
             self.choose,
-            Some("Change Notes"),
+            Edit::Change("Change Notes"),
             false,
-            |c, notes| {
+            |s, c, notes| {
+                if let Some(length) = &self.by {
+                    let by =
+                        super::regions::distance(length, c.to_timeline(notes[0].start), &bars)?;
+                    if !s.editor.can_move_notes(c, notes, by) {
+                        return Err(Problem::new(
+                            "Move by less or extend the region. Check linked regions with read region.",
+                        ));
+                    }
+                    for n in notes.iter_mut() {
+                        n.start += by;
+                    }
+                }
                 for n in notes {
                     if let Some(k) = pitch {
                         n.key = k;
@@ -415,6 +531,83 @@ impl Act for Change {
     }
 }
 
+/// Split notes at song positions or divide each into equal parts.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Split {
+    regions: Regions,
+    choose: Option<Choose>,
+    at: Option<Vec<Position>>,
+    /// From 2 to 500.
+    parts: Option<u16>,
+}
+impl Act for Split {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let mut at = match (self.at, self.parts) {
+            (Some(list), None) if !list.is_empty() => list
+                .iter()
+                .map(|p| p.read(s.bars()))
+                .collect::<Result<Vec<_>, _>>()?,
+            (None, Some(2..=500)) => vec![],
+            _ => {
+                return Err(Problem::new(
+                    "Give at as a list of positions or parts from 2 to 500.",
+                ));
+            }
+        };
+        at.sort_unstable();
+        at.dedup();
+        edit(
+            s,
+            &self.regions,
+            self.choose,
+            Edit::Split(at, self.parts),
+            false,
+            |_, _, _| Ok(()),
+        )
+    }
+}
+
+/// Join selected notes of each pitch through their last end, keeping the first velocity.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Join {
+    regions: Regions,
+    choose: Option<Choose>,
+}
+impl Act for Join {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        edit(
+            s,
+            &self.regions,
+            self.choose,
+            Edit::Join,
+            false,
+            |_, _, _| Ok(()),
+        )
+    }
+}
+
+/// Shorten overlapping notes to the next selected start of the same pitch.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Overlaps {
+    regions: Regions,
+    choose: Option<Choose>,
+}
+impl Act for Overlaps {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        edit(
+            s,
+            &self.regions,
+            self.choose,
+            Edit::Overlaps,
+            false,
+            |_, _, _| Ok(()),
+        )
+    }
+}
+
 /// Delete matching notes, keeping the regions and controllers.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -424,7 +617,14 @@ struct Delete {
 }
 impl Act for Delete {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        edit(s, &self.regions, self.choose, None, false, |_, _| Ok(()))
+        edit(
+            s,
+            &self.regions,
+            self.choose,
+            Edit::Delete,
+            false,
+            |_, _, _| Ok(()),
+        )
     }
 }
 
@@ -442,9 +642,9 @@ impl Act for Transpose {
             s,
             &self.regions,
             self.choose,
-            Some("Transpose Notes"),
+            Edit::Change("Transpose Notes"),
             false,
-            |_, notes| {
+            |_, _, notes| {
                 for n in notes {
                     let k = i32::from(n.key) + i32::from(self.semitones);
                     if !(0..=127).contains(&k) {
@@ -473,17 +673,10 @@ impl Act for Legato {
             s,
             &self.regions,
             self.choose,
-            Some("Legato"),
+            Edit::Change("Legato"),
             true,
-            |c, notes| {
-                let mut end = c.source_end;
-                for chord in notes.chunk_by_mut(|a, b| a.start == b.start).rev() {
-                    let start = chord[0].start;
-                    for n in chord {
-                        n.length = end - start;
-                    }
-                    end = start;
-                }
+            |_, c, notes| {
+                Note::connect(notes, true, Some(c.source_end));
                 Ok(())
             },
         )
@@ -514,9 +707,9 @@ impl Act for Speed {
             s,
             &self.regions,
             self.choose,
-            Some("Change Speed"),
+            Edit::Change("Change Speed"),
             true,
-            |c, notes| {
+            |_, c, notes| {
                 for n in notes {
                     n.start = c.source_start + scale(n.start - c.source_start);
                     n.length = scale(n.length).max(1);

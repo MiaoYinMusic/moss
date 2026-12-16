@@ -873,13 +873,26 @@ impl Desk {
                     .recording(c.source)
                     .ok_or_else(|| Problem::new("choose a recording for Flex"))?;
                 let place = |frame| at(c.tick_of_frame(recording, frame as f64).round() as i64);
-                page(
-                    skip,
-                    p.flex(c.source)
-                        .points()
-                        .iter()
-                        .map(|m| json!({"original":place(m.frame),"at":place(m.heard_at)})),
-                )
+                let map = p.flex(c.source);
+                let markers = map.points().iter().map(
+                    |m| json!({"frame":m.frame,"original":place(m.frame),"at":place(m.heard_at)}),
+                );
+                let mut result = page(skip, markers);
+                if let Some(found) = s.analysis(recording.file) {
+                    let frames = crate::actions::markers::hits(
+                        p,
+                        c,
+                        found.transients.iter().map(|t| t.frame as i64),
+                    );
+                    let rows = frames.into_iter().enumerate().map(|(i, frame)| {
+                        let heard = map.heard_at(frame as f64).round() as i64;
+                        json!({"hit":i+1,"frame":frame,"original":place(frame),"at":place(heard)})
+                    });
+                    let mut hits = page(skip, rows);
+                    result["hits"] = hits["items"].take();
+                    result["more_hits"] = hits["more"].take();
+                }
+                result
             }
             "takes" => takes(s, region(&self.names())?, skip)?,
             _ => {
