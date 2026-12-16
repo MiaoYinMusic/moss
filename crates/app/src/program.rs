@@ -473,6 +473,8 @@ fn change_start(event: StartEvent, cx: &mut App) {
     let Some((window, view)) = program.start.clone() else {
         return;
     };
+    // The handle that knows its view would hold it while the outcome changes it.
+    let window = AnyWindowHandle::from(window);
     let folder = view.read(cx).folder().to_owned();
     let setup = program.setup(cx);
     let outcome = projects::start_event(&program.store, &event, Some(folder), setup, cx);
@@ -975,6 +977,34 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(open_project_name(cx).as_deref(), Some("One"));
         assert_eq!(cx.windows().len(), 1);
+    }
+
+    #[gpui::test]
+    fn the_start_window_takes_every_choice(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "One", cx);
+        cx.update(close_project);
+        cx.run_until_parked();
+        let start = |cx: &mut TestAppContext| {
+            let window = start_window(cx).unwrap();
+            let data = |start: &StartWindow, _: &App| {
+                (start.data().reopen_last, start.data().recents.len())
+            };
+            window.read_with(cx, data)
+        };
+        assert_eq!(start(cx).unwrap(), (false, 1));
+        perform_and_wait(StartEvent::ReopenLast(true), cx);
+        assert_eq!(start(cx).unwrap(), (true, 1));
+        let listed = |start: &StartWindow, _: &App| start.data().recents[0].path.clone();
+        let path = start_window(cx).unwrap().read_with(cx, listed).unwrap();
+        perform_and_wait(StartEvent::Forget { path }, cx);
+        assert_eq!(start(cx).unwrap(), (true, 0));
+        perform_and_wait(StartEvent::ChooseFolder, cx);
+        let folder = rig.folder().to_owned();
+        cx.simulate_path_prompt_response(|_| Some(vec![folder]));
+        cx.run_until_parked();
+        assert!(start(cx).is_ok());
     }
 
     #[gpui::test]

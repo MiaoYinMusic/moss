@@ -217,6 +217,11 @@ impl StartWindow {
 
     /// Why the last wish could not be fulfilled, and what to do.
     #[cfg(test)]
+    pub fn data(&self) -> &StartData {
+        &self.data
+    }
+
+    #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
