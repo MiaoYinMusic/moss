@@ -1,5 +1,6 @@
 //! Flex Time: moving what is heard inside of a recording.
 
+use std::cell::LazyCell;
 use std::collections::HashMap;
 
 use super::clips::SHORTEST;
@@ -199,7 +200,11 @@ impl Editor {
     /// The other regions of the recording pass of this one, on its track and those that
     /// are Quantize Locked with it, as far as they hang together on the timeline. They
     /// all get the same markers. Fails if one of them would not sound together with the
-    /// others then. A separate performance at the same place keeps its own timing.
+    /// others then.
+    ///
+    /// What lies at the same place belongs to a pass, whoever recorded or imported it,
+    /// and however long its file is. What was recorded together belongs to it also after
+    /// it was moved.
     pub fn quantize_partners(&self, id: ClipId) -> Result<Vec<ClipId>, EditError> {
         let clip = self.find_clip(id)?;
         let project = self.project();
@@ -216,28 +221,37 @@ impl Editor {
             .flat_map(|track| project.clips_on(track))
             .filter(|c| c.id != id)
             .filter_map(|c| Some((c, project.recording(c.source)?)))
-            // The microphones of a pass have recorded equally long files.
-            .filter(|(_, r)| r.frames == recording.frames)
             .collect();
-        if !rest.iter().any(|other| play_together(first, *other)) {
-            return Ok(Vec::new());
-        }
         // One pass creates its sources in the same change. A region that became
         // different from its copies has a source of its own since then, so look
         // for the oldest one with the same file, also if nothing plays it now.
-        let mut passes: HashMap<FileHash, ChangeId> = HashMap::new();
-        for (_, record) in self.document.objects() {
-            if let Some(Birth::Recording(birth)) = record.birth() {
-                let pass = passes.entry(birth.file).or_insert(record.created());
-                *pass = record.created().min(*pass);
+        let created = LazyCell::new(|| {
+            let mut all: HashMap<FileHash, ChangeId> = HashMap::new();
+            for (_, record) in self.document.objects() {
+                if let Some(Birth::Recording(birth)) = record.birth() {
+                    let first = all.entry(birth.file).or_insert(record.created());
+                    *first = record.created().min(*first);
+                }
             }
-        }
-        let pass = passes.get(&recording.file);
-        rest.retain(|(_, r)| passes.get(&r.file) == pass);
+            all
+        });
+        let is_one_pass = |a: Audio, b: Audio| {
+            let Some([start, end]) = heard_together(a, b) else {
+                return false;
+            };
+            // Copies of other parts of a pass can meet where one track was cut later.
+            let is_same_moment = || {
+                start[0].min(end[0]) < start[1].max(end[1])
+                    && start[1].min(end[1]) < start[0].max(end[0])
+            };
+            !is_apart(start)
+                || !is_apart(end)
+                || (is_same_moment() && created.get(&a.1.file) == created.get(&b.1.file))
+        };
         let mut found = vec![first];
         let mut next = 0;
         while let Some(&one) = found.get(next) {
-            for other in rest.extract_if(.., |other| play_together(one, *other)) {
+            for other in rest.extract_if(.., |other| is_one_pass(one, *other)) {
                 if let Some(why) = difference(one, other) {
                     let name = |c: &Clip| {
                         let track = project.track(c.track);
@@ -383,29 +397,39 @@ impl Editor {
         Ok(f)
     }
 
-    /// Gives all these regions exactly these markers, with the very same frames of the
-    /// file. Moving the hits of each microphone by itself would change the delay
-    /// between them.
+    /// Gives all these regions exactly these markers of the first one, with the very same
+    /// frames of the file. Moving the hits of each microphone by itself would change the
+    /// delay between them.
     fn put_flex(&mut self, pass: &[ClipId], points: &[FlexPoint]) -> Result<(), EditError> {
         // Who puts hits on the grid wants them to stay there.
         let mut follows = !points.is_empty();
+        let mut length = None;
+        let mut maps = Vec::new();
         for &id in pass {
-            let Flexing { clip, .. } = self.flexing(id)?;
+            let Flexing {
+                clip,
+                recording: Recording { frames, .. },
+                map,
+                ..
+            } = self.audible_flexing(id)?;
+            let frames = frames.min(i64::MAX as u64) as i64;
+            let length = *length.get_or_insert(frames);
+            maps.push((id, fit(points, length, &map, frames)));
             follows &= self.project.flex(clip.source).is_empty()
                 && !clip.follow_tempo
                 && clip.time.song.from(clip.start, clip.end())
                     == clip.time.source.from(clip.source_start, clip.source_end);
         }
-        for &id in pass {
+        for (id, points) in maps {
             // Regions can share a take.
             self.settle();
             let clip = self.find_clip(id)?;
             if points != self.project.flex(clip.source).points() {
                 let source = self.unique_recording(&clip)?;
                 if source == clip.source {
-                    self.change_markers(source, points);
+                    self.change_markers(source, &points);
                 } else {
-                    for point in points {
+                    for point in &points {
                         self.put_marker(source, point);
                     }
                 }
@@ -500,10 +524,11 @@ impl Editor {
         }
 
         let points = f.quantized(&hits);
+        let new = FlexMap::of(&points);
         let heard = |p: &FlexPoint| f.map.heard_at(p.frame as f64).round() as i64;
         let (mut moved, mut arrived) = (0, false);
         for (hit, distance) in &hits {
-            if FlexMap::heard_with(&points, hit.frame).round() as i64 != heard(hit) {
+            if new.heard_at(hit.frame as f64).round() as i64 != heard(hit) {
                 moved += 1;
             }
             if *distance > 0. && hit.heard_at != heard(hit) {
@@ -556,29 +581,54 @@ impl Editor {
     }
 }
 
-/// Whether two regions on different tracks play the same moment of a pass at the same
-/// time. Copies of other parts of it can meet where one track was cut a little later.
-fn play_together((a, r): (&Clip, &Recording), (b, s): (&Clip, &Recording)) -> bool {
-    let (start, end) = (a.start.max(b.start), a.end().min(b.end()));
-    if a.track == b.track || start >= end {
-        return false;
+/// The markers of a file with `length` frames for another one of the same pass. A file
+/// cannot have markers behind its end, so a shorter one gets its last one there. A
+/// longer one keeps its own for the rest.
+fn fit(points: &[FlexPoint], length: i64, own: &FlexMap, frames: i64) -> Vec<FlexPoint> {
+    let mut new = points.to_vec();
+    if points.is_empty() || length == frames {
+        return new;
     }
-    let heard = |c: &Clip, r| {
-        let [from, to] = [start, end].map(|tick| c.frame_of_tick(r, tick as f64));
-        (from.min(to), from.max(to))
+    let end = length.min(frames);
+    let map = FlexMap::of(points);
+    let heard_at = map.heard_at(end as f64).round() as i64;
+    let edge = match heard_at <= end {
+        true => FlexPoint::new(end, heard_at),
+        false => FlexPoint::new(map.frame_at(end as f64).round() as i64, end),
     };
-    let ((a_from, a_to), (b_from, b_to)) = (heard(a, r), heard(b, s));
-    a_from < b_to && b_from < a_to
+    let rest = own
+        .points()
+        .iter()
+        .filter(|p| p.frame > length && p.follows(&edge));
+    let rest: Vec<_> = rest.copied().collect();
+    if rest.is_empty() && points.iter().all(|p| p.frame <= end && p.heard_at <= end) {
+        return new;
+    }
+    new.retain(|p| edge.follows(p));
+    new.push(edge);
+    new.extend(rest);
+    new
+}
+
+type Audio<'a> = (&'a Clip, &'a Recording);
+
+/// The frames that two regions on different tracks play where they begin and where they
+/// end to sound at the same time.
+fn heard_together((a, r): Audio, (b, s): Audio) -> Option<[[f64; 2]; 2]> {
+    let (start, end) = (a.start.max(b.start), a.end().min(b.end()));
+    let frames = |tick| [(a, r), (b, s)].map(|(c, r)| c.frame_of_tick(r, tick as f64));
+    (a.track != b.track && start < end).then(|| [start, end].map(frames))
+}
+
+/// A trim of a recording that does not follow the tempo is rounded.
+fn is_apart([a, b]: [f64; 2]) -> bool {
+    (a - b).abs() > CLOSEST as f64
 }
 
 /// Why the same markers would not keep two such regions together.
-fn difference((a, r): (&Clip, &Recording), (b, s): (&Clip, &Recording)) -> Option<&'static str> {
-    // A trim of a recording that does not follow the tempo is rounded.
-    let is_heard_apart = |tick: Ticks| {
-        let [a, b] = [(a, r), (b, s)].map(|(c, r)| c.frame_of_tick(r, tick as f64));
-        (a - b).abs() > CLOSEST as f64
-    };
-    if is_heard_apart(a.start.max(b.start)) || is_heard_apart(a.end().min(b.end())) {
+fn difference(one: Audio, other: Audio) -> Option<&'static str> {
+    let ((a, r), (b, s)) = (one, other);
+    if heard_together(one, other)?.into_iter().any(is_apart) {
         let playback = |c: &Clip| (c.stretch, c.follow_tempo, c.reversed);
         return Some(if playback(a) != playback(b) {
             "they are stretched, reversed or follow the tempo differently"
@@ -891,28 +941,83 @@ mod tests {
         assert!(e.quantize_partners(x).unwrap().is_empty());
     }
 
-    #[test]
-    fn copying_different_performances_together_does_not_make_them_one_pass() {
-        let (mut e, [x, y, _]) = kit();
-        let tracks = [x, y].map(|id| e.project().clip(id).unwrap().track);
+    fn import(e: &mut Editor, track: TrackId, file: u8, frames: u64, at: Ticks) -> ClipId {
         let recording = crate::NewRecording {
-            file: FileHash([10; 32]),
-            frames: 96000,
+            file: FileHash([file; 32]),
+            frames,
             beat_zero: 0,
             bpm: None,
-            follow_tempo: true,
+            follow_tempo: false,
         };
-        let later = e.add_recording(tracks[1], recording, 0, 0, "").unwrap();
-        for track in tracks {
-            e.set_track_flex(track, Some(FlexMode::Pitch)).unwrap();
+        e.add_recording(track, recording, at, at, "").unwrap()
+    }
+
+    #[test]
+    fn the_lock_holds_what_lies_at_the_same_place() {
+        let (mut e, [x, y, _]) = kit();
+        let track = e.project().clip(y).unwrap().track;
+        let later = import(&mut e, track, 10, 96000, 0);
+        let elsewhere = import(&mut e, track, 11, 96000, BEAT);
+        assert_eq!(e.quantize_partners(x).unwrap(), [y, later]);
+        assert!(e.quantize_partners(elsewhere).unwrap().is_empty());
+        // What was recorded with it is missed when it was moved.
+        place(&mut e, y, BEAT);
+        assert!(e.quantize_partners(x).is_err());
+    }
+
+    #[test]
+    fn stems_of_different_length_stay_together() {
+        // Each file was imported by itself, as from the window.
+        let person = Person {
+            id: PersonId::from_raw(1),
+            name: "Anna".into(),
+            colour: None,
+        };
+        let mut e = Editor::with_session(person, 1, Clock::fixed(1000));
+        let lengths = [120000, 96000, 75000];
+        let stems: Vec<_> = lengths
+            .iter()
+            .enumerate()
+            .map(|(i, &frames)| {
+                let track = e.add_track(TrackKind::Audio, "", None).unwrap();
+                import(&mut e, track, i as u8, frames, 0)
+            })
+            .collect();
+        let tracks: Vec<_> = e.project().tracks.keys().copied().collect();
+        let group = e.add_group("Stems", 1, &tracks).unwrap();
+        e.set_group_setting(group, Field::GROUP_QUANTIZE_LOCKED, true)
+            .unwrap();
+        let together = |e: &Editor| {
+            for (pair, frames) in stems.windows(2).zip([96000, 75000]) {
+                for heard in (0..frames).step_by(500) {
+                    let [a, b] = [0, 1].map(|i| map(e, pair[i]).frame_at(heard as f64));
+                    assert!((a - b).abs() <= 1. || a.min(b) >= frames as f64, "{heard}");
+                }
+            }
+        };
+        let hits = [22000, 46500, 74000, 97500];
+        // The shorter ones decide first, and then the rest of the longest.
+        for first in [0, 2] {
+            let mut order = stems.clone();
+            order.rotate_left(first);
+            e.with_groups(true, &Default::default(), |e| {
+                for &stem in &order {
+                    e.quantize_recording(stem, &hits, BEAT, FlexMode::Slicing)
+                        .unwrap();
+                }
+            });
+            together(&e);
+            for (hit, at) in [(22000., 24000.), (46500., 48000.), (97500., 96000.)] {
+                assert_eq!(map(&e, stems[0]).heard_at(hit), at);
+            }
+            // The end of the shortest keeps what the longest one plays later.
+            e.flex(stems[2], &[FlexPoint::new(30000, 32000)], "Move")
+                .unwrap();
+            together(&e);
+            assert_eq!(map(&e, stems[0]).heard_at(97500.), 96000.);
+            e.reset_flex(&[stems[first]]).unwrap();
+            assert!(stems.iter().all(|&stem| map(&e, stem).is_empty()));
         }
-        let copies = [x, later].map(|clip| crate::ClipTarget {
-            clip,
-            track: e.project().clip(clip).unwrap().track,
-            start: 8 * BEAT,
-        });
-        let copies = e.copy_clips(&copies, false).unwrap();
-        assert!(e.quantize_partners(copies[0]).unwrap().is_empty());
     }
 
     #[test]
