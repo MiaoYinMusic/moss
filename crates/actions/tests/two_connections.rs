@@ -593,7 +593,11 @@ fn news_names_things_as_look_does() {
     let pan = |name| json!({"do":"set_strip","track":name,"pan":5});
     send(&mut a, &mut r, names.iter().map(pan).collect()).unwrap();
     let others = b.others(&mut r).unwrap();
-    assert_eq!(others["rows"][0][2].as_array().unwrap().len(), 8);
+    let row = others["rows"][0].as_array().unwrap();
+    assert_eq!(
+        (row[2].as_array().unwrap().len(), &row[3]),
+        (8, &json!("and 2 more"))
+    );
     assert!(a.others(&mut r).is_some(), "what was done in the window");
     assert!(a.others(&mut r).is_none());
 }

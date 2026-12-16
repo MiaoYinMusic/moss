@@ -109,9 +109,19 @@ impl Desk {
                 }
                 let things = editor.touched_by(change).into_iter();
                 let things = things.filter_map(|thing| Thing::history_object(thing).1);
-                let things = things.filter(|t| matches!(t, Thing::Track(_) | Thing::Region(_)));
-                let things: Vec<_> = things.take(THINGS).map(|thing| names.of(thing)).collect();
-                json!([short(&who, LABEL), short(&change.label, LABEL), things])
+                let mut things = things.filter(|t| matches!(t, Thing::Track(_) | Thing::Region(_)));
+                let listed = things.by_ref().take(THINGS);
+                let listed: Vec<_> = listed.map(|thing| names.of(thing)).collect();
+                let mut row = vec![
+                    json!(short(&who, LABEL)),
+                    json!(short(&change.label, LABEL)),
+                    json!(listed),
+                ];
+                match things.count() {
+                    0 => {}
+                    more => row.push(json!(format!("and {more} more"))),
+                }
+                json!(row)
             })
             .collect();
         if !rows.is_empty() {
