@@ -328,6 +328,56 @@ fn changes() -> Vec<Change> {
     other.core.editor.take_outgoing()
 }
 
+/// The editor gets the many changes that come after a long time without a connection
+/// together, and nothing before its time or out of order.
+#[test]
+fn many_changes_wait_for_each_other() {
+    let mut other = Rig::new("Ben");
+    other.core.editor.take_outgoing();
+    for i in 0..60 {
+        let name = format!("Track {i}");
+        other
+            .edit(|editor| editor.add_track(TrackKind::Audio, &name, None))
+            .unwrap();
+    }
+    let mut changes = other.core.editor.take_outgoing().into_iter();
+    let mut rig = shared();
+    let start = rig.editor().seen();
+    let mut number = start;
+    let mut hear = |rig: &mut Rig, parts: &[usize]| {
+        let parts = parts.iter().map(|count| {
+            let part = changes.by_ref().take(*count).map(|change| {
+                number += 1;
+                let sent = moss_sync::Change {
+                    id: change.id.to_bytes(),
+                    author: change.author.person.to_bytes(),
+                    bytes: change.to_bytes(),
+                };
+                (number, sent)
+            });
+            Event::Changes(part.collect())
+        });
+        let events = parts.collect();
+        let session: &mut Session = rig;
+        session.sharing.hear(&mut session.core, events);
+        session.editor().seen() - start
+    };
+    assert_eq!(hear(&mut rig, &[2]), 2);
+    assert_eq!(hear(&mut rig, &[20, 20]), 2);
+    assert_eq!(hear(&mut rig, &[1]), 2);
+    rig.sharing.waiting_until = Some(Instant::now());
+    assert_eq!(hear(&mut rig, &[1]), 44);
+    assert_eq!(hear(&mut rig, &[1]), 45);
+    assert_eq!(rig.project().track_count(), 45);
+
+    // Another client would ask for them again, but perhaps there is none.
+    assert_eq!(hear(&mut rig, &[14, 0]), 59);
+    rig.sharing.waiting_until = Some(Instant::now() + Duration::from_secs(600));
+    assert_eq!(hear(&mut rig, &[1]), 59);
+    rig.stop_sharing().unwrap();
+    assert_eq!(rig.project().track_count(), 60);
+}
+
 #[test]
 fn what_cannot_be_read_ends_the_sharing() {
     let changes = changes();

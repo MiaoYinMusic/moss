@@ -631,16 +631,7 @@ impl Editor {
                 let entry = self.document.entry(write.object, write.field);
                 before.push(entry.cloned());
             }
-            let entry = write.entry(change.id);
-            let conflicting = write.field == Field::BIRTH
-                && self
-                    .document
-                    .entry(write.object, Field::BIRTH)
-                    .is_some_and(|old| old.value != write.value);
-            if self.document.write(write.object, write.field, entry) {
-                rebuild |= conflicting;
-                touched.push(write.object);
-            }
+            rebuild |= self.document.merge_write(change.id, write, touched);
         }
         self.history.push(Step::new(change, before), self.me);
         rebuild

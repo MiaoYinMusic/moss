@@ -240,17 +240,14 @@ impl Editor {
         if made.is_empty() || !self.is_in_force(change) {
             return Vec::new();
         }
-        let is_same = |step: &Step| {
-            let mut objects = step.change.made_like_others();
-            objects.any(|object| made.contains(&object))
-        };
+        let makers = self.past().makers(&made);
+        if makers.len() < 2 {
+            return Vec::new();
+        }
         let (same, mut others): (Vec<_>, Vec<_>) = steps
             .iter()
             .enumerate()
-            .partition(|(_, step)| is_same(step));
-        if same.len() < 2 {
-            return Vec::new();
-        }
+            .partition(|(at, _)| makers.contains(at));
         // Without what is undone, or will be, nothing that undoes it counts either.
         let undone = self.history.undone();
         others.retain(|(at, step)| {
@@ -288,7 +285,7 @@ impl Editor {
             };
             let step = &steps[at];
             let mut same = same.iter().filter(|(one, _)| *one != place);
-            !is_same(step)
+            !makers.contains(&at)
                 && same.any(|(one, older)| step.change.is_made_after(at, *one, older))
                 && !change.is_made_after(place, by, &steps[by])
         };

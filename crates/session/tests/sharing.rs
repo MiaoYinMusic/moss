@@ -464,6 +464,44 @@ fn of_two_arrangements_at_the_same_moment_one_is_taken_back() {
     }
 }
 
+/// Both have worked for a long time without a connection. The changes come in many parts.
+#[test]
+fn long_work_without_a_connection_comes_together() {
+    let (mut a, mut b) = together();
+    let (sections, clips) = arranged(&mut a);
+    let tracks = [add_track(&mut a, "Drums"), add_track(&mut a, "Bass")];
+    agree(&mut a, &mut b);
+    a.close();
+    b.until("Ben notices", is_offline);
+    let turn = |rig: &mut Rig, track| {
+        for i in 1..=200 {
+            rig.edit(|editor| editor.set_volume(track, -f64::from(i) / 10.0))
+                .unwrap();
+        }
+    };
+    b.edit(|editor| editor.remove_song_sections(&[sections[1]]))
+        .unwrap();
+    turn(&mut b, tracks[1]);
+    a.open();
+    a.edit(|editor| editor.move_song_sections(&[sections[3]], Some(sections[0])))
+        .unwrap();
+    turn(&mut a, tracks[0]);
+    a.until("the server has Anna's", |a| {
+        is_connected(a) && a.sharing().unsent == 0
+    });
+
+    until([&mut a, &mut b], "Ben is told", |[_, b]| {
+        !crossed(b).is_empty()
+    });
+    agree(&mut a, &mut b);
+    assert_eq!((crossed(&a).len(), crossed(&b).len()), (0, 1));
+    assert_eq!(a.project().song_sections().len(), 4);
+    assert!(a.project().clip(clips[1]).is_some());
+    for track in tracks {
+        assert_eq!(a.project().track(track).unwrap().volume_db, -20.0);
+    }
+}
+
 /// A song of four sections with a region in each.
 fn arranged(rig: &mut Rig) -> (Vec<SongSectionId>, Vec<ClipId>) {
     rig.edit(|editor| {

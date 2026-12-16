@@ -9,11 +9,11 @@
 //! in which order that arrives. If somebody else has gone on with a part, it is theirs. If
 //! both have made the same part, whoever has gone on with it decides.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use super::Frames;
-use super::again::source_in;
 use crate::change::Write;
 use crate::edit::half_of;
 use crate::history::Step;
@@ -644,9 +644,13 @@ impl Editor {
         let mut all = [Vec::new(), Vec::new()];
         let step = self.history.step(recording).into_iter();
         for (from, played) in step.flat_map(|step| self.played_in(&step.change)) {
-            let clips = self.showing(from);
+            let (clips, source) = (self.showing(from), SourceId(from));
+            let copies = OnceCell::new();
             for it in played {
-                let is_heard = it.is_in(&clips) || self.is_heard_in_copy(it.id, SourceId(from));
+                let is_heard = it.is_in(&clips) || {
+                    let copies = copies.get_or_init(|| self.past().copies(source));
+                    self.is_heard_in_copy(it.id, source, copies)
+                };
                 all[usize::from(!is_heard)].push(it.id);
             }
         }
@@ -655,29 +659,26 @@ impl Editor {
 
     /// Whether this note was put into another source too, see [`Self::make_again`], and is
     /// heard there: several have joined the same regions, and only the source of one of them
-    /// is shown.
-    fn is_heard_in_copy(&self, note: ObjectId, source: SourceId) -> bool {
+    /// is shown. These are the `copies` of the source.
+    fn is_heard_in_copy(
+        &self,
+        note: ObjectId,
+        source: SourceId,
+        copies: &HashSet<SourceId>,
+    ) -> bool {
+        if copies.is_empty() {
+            return false;
+        }
         let notes = self.project.notes(source);
         let Some(note) = notes.iter().find(|it| it.id.0 == note) else {
             return false;
         };
-        let steps = || self.history.steps.iter().map(|step| &step.change);
-        let made = steps().flat_map(|change| {
-            let made = change.made_like_others();
-            made.filter(|region| source_in(change, *region) == Some(source))
-        });
-        let made: HashSet<_> = made.collect();
-        let others = steps().flat_map(|change| {
-            let others = change.made_like_others();
-            others.filter_map(|region| source_in(change, region).filter(|_| made.contains(&region)))
-        });
-        let others: HashSet<_> = others.filter(|other| *other != source).collect();
         let is_same = |it: &Note| {
             (it.start, it.length, it.key, it.velocity)
                 == (note.start, note.length, note.key, note.velocity)
         };
         self.project.clips().any(|clip| {
-            others.contains(&clip.source)
+            copies.contains(&clip.source)
                 && clip.source_start < note.end()
                 && note.start < clip.source_end
                 && self.project.notes(clip.source).iter().any(is_same)

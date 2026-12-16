@@ -3,6 +3,7 @@
 
 use super::folder::Scratch;
 use super::*;
+use crate::demo::SplitMix64;
 use crate::{
     Agent, Automated, Bpm, Chord, ClipTarget, ControlKind, Crossing, EditError, HistoryEntry,
     KeySignature, Loop, NewControl, NewTake, NewTakes, NoteId, Outcome, SongSectionId, Stroke,
@@ -4085,4 +4086,178 @@ fn work_on_a_part_is_there_also_if_somebody_else_has_made_the_same_one() {
             });
         }
     }
+}
+
+/// What this process has needed, whatever else the computer does. Other tests in it count,
+/// too, so `--test-threads=1` is needed.
+fn cpu_time() -> std::time::Duration {
+    unsafe extern "C" {
+        // In the C library everywhere. It counts in microseconds on macOS and Linux.
+        fn clock() -> std::ffi::c_ulong;
+    }
+    std::time::Duration::from_micros(unsafe { clock() } as u64)
+}
+
+/// A song for two with 64 tracks, 2,000 regions and 50,000 steps.
+fn long_song() -> (Band, Vec<ClipId>) {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let sections = (0..4).map(|_| e.add_song_section("", 32 * BAR).unwrap());
+    drop(sections.collect::<Vec<_>>());
+    let mut clips = Vec::new();
+    for _ in 0..64 {
+        let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+        clips.extend((0..32).map(|i| e.chords(track, 4 * i * BAR, 4 * BAR)));
+    }
+    let mut rng = SplitMix64(5);
+    while e.history_len() < 50_000 {
+        let clip = clips[rng.below(clips.len() as u64) as usize];
+        let name = e.history_len().to_string();
+        e.rename_clips(&[clip], &name).unwrap();
+    }
+    band.sync_all();
+    for e in &mut band.editors {
+        e.settle_crossings().unwrap();
+    }
+    (band, clips)
+}
+
+#[test]
+#[ignore = "measures how long the window would stand, on demand"]
+fn recordings_in_deleted_regions_timings() {
+    let (mut band, clips) = long_song();
+    // Every time another region, so that the song stays as it is.
+    let mut clips = clips.into_iter();
+    let mut slowest = 0;
+    for (takes, notes, later) in [
+        (1, 1, 0),
+        (1, 400, 0),
+        (1, 400, 20),
+        (1, 400, 100),
+        (1, 1, 200),
+        (1, 1, 600),
+        (10, 40, 100),
+    ] {
+        let regions: Vec<_> = clips.by_ref().take(takes).collect();
+        let anna = &mut band.editors[0];
+        for region in &regions {
+            let clip = anna.project().clip(*region).unwrap().clone();
+            let end = clip.start + 4 * BAR;
+            let keys = (0..notes as Ticks).map(|i| note(clip.start + i * 30, 20, 99));
+            let keys: Vec<_> = keys.collect();
+            anna.record_midi(clip.track, Some(*region), clip.start, end, &keys, &[])
+                .unwrap();
+        }
+        let ben = &mut band.editors[1];
+        ben.delete_clips(&regions).unwrap();
+        // Both go on with other regions.
+        for (i, clip) in clips.by_ref().take(later).enumerate() {
+            let e = &mut band.editors[i % 2];
+            match i % 3 {
+                0 => e.delete_clips(&[clip]).unwrap(),
+                1 => {
+                    let end = e.project().clip(clip).unwrap().start + 2 * BAR;
+                    e.trim_right(&[(clip, end)]).unwrap();
+                }
+                _ => {
+                    let at = e.project().clip(clip).unwrap().start + BAR;
+                    drop(e.split_clips(&[clip], at).unwrap());
+                }
+            }
+        }
+        band.sync(1);
+        band.sync(0);
+        let mut told = Vec::new();
+        for who in [0, 1] {
+            let start = cpu_time();
+            told.extend(band.editors[who].settle_crossings().unwrap());
+            let time = (cpu_time() - start).as_millis();
+            println!("{takes} takes of {notes} notes, {later} later edits, {who}: {time} ms");
+            slowest = slowest.max(time);
+        }
+        let is_back = |told: &&Crossing| told.outcome == Outcome::Recovered;
+        assert!(told.iter().any(|told| is_back(&told)), "{told:?}");
+        band.sync_all();
+    }
+    assert!(slowest < 100, "{slowest} ms");
+}
+
+#[test]
+#[ignore = "measures how long the window would stand, on demand"]
+fn long_work_without_a_connection_timings() {
+    // The parts of 64 come one by one with a slow connection. Otherwise the session collects
+    // them. The last one is compared with everything, so it takes the longest.
+    let mut too_slow = Vec::new();
+    for (edits, at_once, limit) in [
+        (200, 64, 100),
+        (600, 64, 100),
+        (1_000, 64, 300),
+        (2_000, 64, 900),
+        (2_000, 4_096, 900),
+    ] {
+        let (mut band, clips) = long_song();
+        for i in 0..edits {
+            for (who, e) in band.editors.iter_mut().enumerate() {
+                let id = clips[(i * 13 + who * 3) % clips.len()];
+                let clip = e.project().clip(id).cloned();
+                match (i % 8, clip) {
+                    (0, _) => {
+                        let clips = e.project().clips().filter(|clip| clip.length > 2 * BAR);
+                        let clips: Vec<_> = clips.map(|clip| (clip.id, clip.start)).collect();
+                        let (id, start) = clips[(i + who) * 17 % clips.len()];
+                        e.split_clips(&[id], start + BAR + i as Ticks).unwrap();
+                    }
+                    (1 | 2, Some(clip)) => {
+                        let (track, start) = (clip.track, clip.start + 60);
+                        let to = ClipTarget {
+                            clip: id,
+                            track,
+                            start,
+                        };
+                        e.move_clips(&[to]).unwrap();
+                    }
+                    (3, _) => drop(e.undo(UndoScope::Edits).unwrap()),
+                    (4, Some(_)) => e.delete_clips(&[id]).unwrap(),
+                    _ => {
+                        let track = e.project().clips().next().unwrap().track;
+                        e.set_volume(track, (i % 300) as f64 / -10.0 - 3.0).unwrap();
+                    }
+                }
+            }
+        }
+        // Ben comes first.
+        let mut times = [Vec::new(), Vec::new()];
+        let mut waiting = [Vec::new(), Vec::new()];
+        loop {
+            for (who, e) in band.editors.iter_mut().enumerate() {
+                waiting[who].extend(e.take_outgoing());
+            }
+            let who = usize::from(!waiting[1].is_empty());
+            if waiting[who].is_empty() {
+                break;
+            }
+            let few = waiting[who].len().min(at_once);
+            band.server.extend(waiting[who].drain(..few));
+            for (e, times) in band.editors.iter_mut().zip(&mut times) {
+                let seen = e.seen() as usize;
+                let missed = (1..).zip(band.server.iter().cloned()).skip(seen);
+                e.receive(missed).unwrap();
+                let start = cpu_time();
+                e.settle_crossings().unwrap();
+                times.push((cpu_time() - start).as_millis());
+            }
+        }
+        band.sync_all();
+        for (who, times) in ["Anna", "Ben"].iter().zip(&mut times) {
+            times.sort_unstable();
+            let (slowest, middle) = (times[times.len() - 1], times[times.len() / 2]);
+            let (sum, count): (u128, _) = (times.iter().sum(), times.len());
+            println!(
+                "{edits} edits each, {at_once} at once, {who}: slowest {slowest} ms, middle \
+                 {middle} ms, {sum} ms in {count} ticks"
+            );
+            too_slow.extend((slowest > limit).then_some((edits, at_once, slowest)));
+        }
+    }
+    assert!(too_slow.is_empty(), "{too_slow:?}");
 }

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, hash_map};
 
+use crate::change::Write;
 use crate::value::Birth;
 use crate::{Change, ChangeId, Field, FileHash, ObjectId, Ticks, Value};
 
@@ -38,6 +39,23 @@ impl Document {
         for write in &change.writes {
             self.write(write.object, write.field, write.entry(change.id));
         }
+    }
+
+    /// The same for one value, see [`crate::Project::refresh`]: what has changed is `touched`.
+    /// Returns whether the object has become something else, so that all has to be looked at.
+    pub(crate) fn merge_write(
+        &mut self,
+        id: ChangeId,
+        write: &Write,
+        touched: &mut Vec<ObjectId>,
+    ) -> bool {
+        let is_other = write.field == Field::BIRTH
+            && self
+                .entry(write.object, Field::BIRTH)
+                .is_some_and(|old| old.value != write.value);
+        let is_newer = self.write(write.object, write.field, write.entry(id));
+        touched.extend(is_newer.then_some(write.object));
+        is_newer && is_other
     }
 
     /// Whether the value has changed hands.
