@@ -216,12 +216,11 @@ fn nearest(name: &str, names: impl Iterator<Item = String>) -> String {
 pub(crate) fn somebody_elses(editor: &moss_model::Editor, id: SlotId) -> Option<Problem> {
     let owner = editor.name_of(editor.slot_locked_by(id)?);
     Some(Problem {
+        text: format!(
+            "This plug-in belongs to {owner}. Ask {owner} to change it, or use the fader, its automation or an effect of your own. If this Mac has the plug-in, use take_over first."
+        ),
         owner: Some(owner),
-        ..Problem::new(
-            "this plug-in belongs to owner, who alone sets it. Ask owner, or change what comes \
-             out of it: with the fader, with its automation or with an effect of your own on the \
-             strip. If this Mac has the plug-in, use take_over first",
-        )
+        is_early: false,
     })
 }
 
@@ -583,7 +582,11 @@ impl Act for Move {
         s.editor.move_slot(old.id, to, at).map_err(|e| {
             let slot = s.name_of(Thing::Slot(old.id));
             let track = s.name_of(Thing::Track(to));
-            Problem::new(format!("{slot} to {track}: {e}"))
+            let why = Problem::from(e);
+            Problem {
+                text: format!("{slot} to {track}: {why}"),
+                ..why
+            }
         })?;
         Ok(json!({"slot":s.name_of(Thing::Slot(old.id)),"position":at+1}))
     }
@@ -631,9 +634,13 @@ impl Act for Remove {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let id = s.slot(&self.slot)?.id;
         let name = s.name_of(Thing::Slot(id));
-        s.editor
-            .remove_slot(id)
-            .map_err(|e| Problem::new(format!("{name}: {e}")))?;
+        s.editor.remove_slot(id).map_err(|e| {
+            let why = Problem::from(e);
+            Problem {
+                text: format!("{name}: {why}"),
+                ..why
+            }
+        })?;
         Ok(json!({"removed":s.name_of(Thing::Slot(id))}))
     }
 }

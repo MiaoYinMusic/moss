@@ -1701,14 +1701,33 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
         }
         return Ok(result);
     }
-    if let Some(problem) = somebody_elses(s.editor(), id) {
-        return Err(problem);
-    }
-    let list = s
-        .plugin_parameters(id)
-        .ok_or_else(|| Problem::new("read the catalog when this plug-in is running here"))?;
+    let Some(list) = s.plugin_parameters(id) else {
+        let names = s.editor().parameter_names(id);
+        let mut result = page(skip, names.map(|(id, name)| json!({"id":id,"name":name})));
+        if s.editor().parameter_names(id).next().is_some() {
+            result["remarks"] = json!([
+                "Only shared automation names are available. Read automation for the curves."
+            ]);
+            return Ok(result);
+        }
+        if let Some(problem) = somebody_elses(s.editor(), id) {
+            return Err(problem);
+        }
+        match s.slot_state(id).status {
+            moss_session::SlotStatus::NotInstalled => {
+                return Err(Problem::new(
+                    "Install the plug-in on this Mac to read its parameters.",
+                ));
+            }
+            moss_session::SlotStatus::Crashed(why) => return Err(Problem::new(why)),
+            _ => {}
+        }
+        return Err(Problem::early(
+            "The plug-in catalog is still loading. Read parameters again when the plug-in is running here.",
+        ));
+    };
     // Ask the live instance only for visible values.
-    Ok(page(
+    let mut result = page(
         skip,
         list.iter().map(|k| {
             let value = s.value_of(Automated::Parameter(id, k.id));
@@ -1719,7 +1738,17 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
                "read_only":k.is_read_only, "automatable":k.can_automate
             })
         }),
-    ))
+    );
+    if let Some(items) = result["items"].as_array() {
+        if items.iter().any(|k| k["value"].is_null()) || s.parameter_texts_pending(id) {
+            result["remarks"] =
+                json!(["Values or display texts are still loading. Read parameters again."]);
+        } else if items.iter().any(|k| k["text"].is_null()) {
+            result["remarks"] =
+                json!(["The plug-in did not supply all display texts. Use the normalized values."]);
+        }
+    }
+    Ok(result)
 }
 
 fn target(s: &Session, names: &mut Names, track: &str, of: Automated) -> Value {
@@ -1808,6 +1837,9 @@ fn automation(s: &Session, names: &mut Names, t: &Track, skip: usize) -> Value {
                "target":target, "at":position(point.tick,p.bars()),
                "value":value, "text":s.text_of(of,stored)
             });
+            if matches!(of, Automated::Parameter(..)) {
+                item["name"] = json!(s.names_of(of).map(|(_, name)| name));
+            }
             // A guard between choices can be at a position that no
             // plain knob setting can express.
             if !exact {

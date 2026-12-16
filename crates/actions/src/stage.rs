@@ -262,9 +262,7 @@ impl Stage<'_> {
         self.omit(
             chosen,
             clip,
-            "An instrument of owner plays these notes. Ask owner, or copy the region to an \
-             instrument track of your own with copy_regions and edit the copy. If this Mac has \
-             the instrument, use take_over first.",
+            &format!("{who} plays these notes. Ask {who}, or copy the region to an instrument track of your own with copy_regions and edit the copy. If this Mac has the instrument, use take_over first."),
             Some(who),
         )
     }

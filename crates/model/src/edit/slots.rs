@@ -387,6 +387,54 @@ impl Editor {
         })
     }
 
+    /// Labels for computers without the plug-in. Older readers ignore this text field.
+    pub fn parameter_names(&self, slot: SlotId) -> impl Iterator<Item = (u32, &str)> {
+        self.document
+            .record(slot.0)
+            .into_iter()
+            .flat_map(|record| record.text(Field::PARAMETER_NAMES).lines())
+            .filter_map(|line| {
+                let (id, name) = line.split_once('\t')?;
+                Some((id.parse().ok()?, name))
+            })
+    }
+
+    pub fn set_parameter_names(
+        &mut self,
+        slot: SlotId,
+        name: impl Fn(u32) -> Option<String>,
+    ) -> Result<(), EditError> {
+        let found = self.find_slot(slot)?;
+        self.check_slot(&found)?;
+        let mut lines = String::new();
+        for lane in self.project.automated_knobs(slot) {
+            if let Automated::Parameter(_, id) = lane
+                && let Some(label) = name(id)
+            {
+                let label: String = label
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(256)
+                    .collect();
+                if !label.is_empty() {
+                    lines.push_str(&format!("{id}\t{label}\n"));
+                }
+            }
+        }
+        if lines.is_empty()
+            || self
+                .document
+                .record(slot.0)
+                .is_some_and(|r| r.text(Field::PARAMETER_NAMES) == lines)
+        {
+            return Ok(());
+        }
+        self.edit(ChangeKind::Automatic, "Parameter Names", |editor| {
+            editor.put(slot, Field::PARAMETER_NAMES, lines.as_str());
+            Ok(())
+        })
+    }
+
     /// What a plug-in that was just added has started with. Some choose another
     /// sound every time, so each instance has to load this one. Nobody has done
     /// anything, so there is nothing to undo.

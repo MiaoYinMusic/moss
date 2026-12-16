@@ -692,6 +692,14 @@ impl Desk {
         history: &'a [HistoryEntry],
         step: u64,
     ) -> Result<Vec<&'a HistoryEntry>, Problem> {
+        if let Some((name, slot)) = self.shared.parameters.borrow().get(&step)
+            && name == &self.agent
+            && session.parameter_edit_pending(*slot, step)
+        {
+            return Err(Problem::new(format!(
+                "Step {step} is not finished yet. Try again after read history shows it is finished."
+            )));
+        }
         let wanted = StepNumber::Here(step);
         let mut entries: Vec<_> = (history.iter())
             .filter(|h| is_step(session, h, &wanted))

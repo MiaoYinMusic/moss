@@ -64,7 +64,7 @@ impl Band {
                 let mut clips = rig.project().clips();
                 clips.all(|clip| {
                     let sound = rig.region_sound(clip.id);
-                    sound != Some(moss_session::RegionSound::NoSound)
+                    sound != Some(moss_session::RegionSound::Loading)
                 })
             };
             is_done(anna)
@@ -190,7 +190,7 @@ fn a_sound_that_is_on_its_way_is_told_apart_from_one_that_never_comes() {
     let new = band.ben.project().clips().find(|c| c.id != region).unwrap();
     assert_eq!(
         band.ben.region_sound(new.id),
-        Some(moss_session::RegionSound::NoSound)
+        Some(moss_session::RegionSound::Loading)
     );
     let words = ["is on its way", "in a few seconds"];
     assert_says(&band.read(json!({"kind":"check"})).to_string(), &words);
@@ -215,7 +215,7 @@ fn a_refusal_names_anna_and_what_ben_can_do_instead() {
 
     // Names are data, and stand beside the advice.
     let ways = [
-        "owner",
+        "Anna",
         "fader",
         "automation",
         "effect of your own",
@@ -240,7 +240,7 @@ fn a_refusal_names_anna_and_what_ben_can_do_instead() {
     assert_eq!(why.owner.as_deref(), Some("Anna"));
 
     let own = "copy the region to an instrument track of your own";
-    let ways = ["owner", own, "copy_regions", "take_over"];
+    let ways = ["Anna", own, "copy_regions", "take_over"];
     for action in [
         json!({"do":"transpose","regions":[region],"semitones":2}),
         json!({"do":"quantize","regions":[region],"grid":"1/16"}),
@@ -257,7 +257,7 @@ fn a_refusal_names_anna_and_what_ben_can_do_instead() {
     assert_says(&left["reason"].to_string(), &ways);
     assert_eq!(left["owner"], "Anna");
     let add = json!({"do":"add_notes","region":region,"notes":[["1","1 beat","C4",100]]});
-    assert_says(&band.refused(add).text, &["Anna", own, "Take Over"]);
+    assert_says(&band.refused(add).text, &["Anna", own, "take_over"]);
 }
 
 #[test]
@@ -270,7 +270,7 @@ fn a_region_that_annas_instrument_plays_says_so() {
         let copied = &done["done"][0];
         let who = json!([{"instrument":"Fake Organ","owner":"Anna"}]);
         assert_eq!(copied["played_by"], who, "{done}");
-        let words = ["owner", "instrument track of your own"];
+        let words = ["Anna", "instrument track of your own"];
         assert_says(&copied["sound"].to_string(), &words);
         let step = done["step"].as_u64().unwrap();
         band.desk.undo(&mut band.ben, step).unwrap();

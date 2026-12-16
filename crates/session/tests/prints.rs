@@ -170,6 +170,22 @@ fn bounce(rig: &mut Rig) -> Vec<f32> {
     read(&path)
 }
 
+fn waiting_for_print(rig: &mut Rig) {
+    let path = rig.folder().join("Pending.wav");
+    let job = rig
+        .bounce(&path, BounceRange::Song, Format::Float32)
+        .unwrap();
+    rig.until("the bounce was refused", |s| {
+        s.bounce_jobs().next().is_none()
+    });
+    let why = rig.take_finished_job(job).unwrap().unwrap_err();
+    assert!(
+        why.contains("on its way") || why.contains("not connected"),
+        "{why}"
+    );
+    assert!(!path.exists());
+}
+
 fn read(path: &Path) -> Vec<f32> {
     let sound = Sound::load(path, 48_000.0, |_| true).unwrap();
     sound.samples.to_vec()
@@ -294,9 +310,7 @@ fn both_hear_the_effects_of_the_other_on_audio() {
         Some(RegionSound::UpToDate),
         "she has it"
     );
-    assert_loud(&bounce(&mut ben), 0, 8, 0.4);
-    let said = ben.notices().pop().unwrap();
-    assert!(said.contains("Without these effects"), "{said}");
+    waiting_for_print(&mut ben);
 
     let sound = hear_the_same(&mut anna, &mut ben);
     assert_loud(&sound, 0, 8, 0.4 * left(128));
@@ -326,7 +340,7 @@ fn both_hear_the_effects_of_the_other_on_audio() {
 }
 
 #[test]
-fn a_region_that_is_cut_plays_the_old_print_until_the_new_one_is_there() {
+fn a_region_that_is_cut_waits_for_the_new_print() {
     let mut anna = Rig::new("Anna");
     let (track, clip) = sing(&mut anna, 2);
     let slot = add_effect(&mut anna, track, effect(), 128);
@@ -348,10 +362,9 @@ fn a_region_that_is_cut_plays_the_old_print_until_the_new_one_is_there() {
     let clips = in_order(ben.project(), track);
     assert_eq!(clips.len(), 2);
     for clip in &clips {
-        assert_eq!(ben.region_sound(*clip), Some(RegionSound::Older));
+        assert_eq!(ben.region_sound(*clip), Some(RegionSound::WithoutEffects));
     }
-    // The old one has all of it. Only how loud it was before the effect is not
-    // certain.
+    // Check the adjusted level after the new print arrives.
     let quieter = 10f32.powf(-6.0 / 20.0);
     let expected: Vec<_> = (whole.iter().enumerate())
         .map(|(i, sample)| match i / 2 {
@@ -368,20 +381,20 @@ fn a_region_that_is_cut_plays_the_old_print_until_the_new_one_is_there() {
         sound
     };
     let expected = without_edges(expected);
-    assert_same_sound(&without_edges(bounce(&mut ben)), &expected);
-    let said = ben.notices().pop().unwrap();
-    assert!(said.contains("Not with the last edits"), "{said}");
+    waiting_for_print(&mut ben);
 
     agree(&mut anna, &mut ben);
     let sound = hear_the_same(&mut anna, &mut ben);
     assert_same_sound(&without_edges(sound), &expected);
 
-    // Another setting is heard as it was until it is printed.
+    // Another setting also invalidates the old file.
     turn(&mut anna, slot, 200);
     agree(&mut anna, &mut ben);
-    until([&mut anna, &mut ben], "he hears the old one", |[_, ben]| {
-        ben.region_sound(clips[0]) == Some(RegionSound::Older)
-    });
+    until(
+        [&mut anna, &mut ben],
+        "he waits for the new one",
+        |[_, ben]| ben.region_sound(clips[0]) == Some(RegionSound::WithoutEffects),
+    );
     let sound = hear_the_same(&mut anna, &mut ben);
     assert_loud(&sound, 1, 4, 0.4 * left(200));
 }
@@ -416,7 +429,7 @@ fn what_is_printed_is_heard_without_its_owner() {
     ben.tick();
     assert_eq!(ben.region_sound(other), Some(RegionSound::WithoutEffects));
     assert!(ben.project().clips_on(its_own).next().is_none());
-    assert_loud(&bounce(&mut ben), 32, 40, 0.4);
+    waiting_for_print(&mut ben);
 }
 
 #[test]
@@ -444,7 +457,7 @@ fn effects_of_another_person_behind_my_instrument() {
     anna.tick();
     assert_eq!(anna.region_sound(clip), Some(RegionSound::WithoutEffects));
     assert_eq!(anna.missing_effects(clip), [slot]);
-    assert_same_sound(&bounce(&mut anna), &dry);
+    waiting_for_print(&mut anna);
     anna.close_plugin_window(organ);
     anna.until("his effect is back", |anna| {
         anna.region_sound(clip) == Some(RegionSound::UpToDate)
@@ -459,7 +472,7 @@ fn effects_of_another_person_behind_my_instrument() {
         anna.region_sound(clips[1]),
         Some(RegionSound::WithoutEffects)
     );
-    assert!(loudness(&bounce(&mut anna), 8, 9) > 0.05);
+    waiting_for_print(&mut anna);
     agree(&mut anna, &mut ben);
     hear_the_same(&mut anna, &mut ben);
 }
@@ -610,7 +623,7 @@ fn who_has_the_effect_prints_for_an_owner_who_is_away() {
     ben.edit(|editor| editor.set_clip_gain(&[clip], -6.0))
         .unwrap();
     ben.tick();
-    assert_eq!(ben.region_sound(clip), Some(RegionSound::Older));
+    assert_eq!(ben.region_sound(clip), Some(RegionSound::WithoutEffects));
     ben.until("he has printed it", |ben| {
         ben.region_sound(clip) == Some(RegionSound::UpToDate)
     });
@@ -634,8 +647,7 @@ fn an_edit_goes_through_effects_that_take_turns() {
     let chain = left(128) * left(64) * left(32);
     assert_loud(&sound, 0, 4, 0.4 * chain);
 
-    // Hers, his and hers again have to be printed one after the other. Both have the
-    // old print of all three until then.
+    // Hers, his and hers again have to be printed one after the other.
     anna.edit(|editor| editor.set_clip_gain(&[clip], -6.0))
         .unwrap();
     agree(&mut anna, &mut ben);
@@ -644,7 +656,7 @@ fn an_edit_goes_through_effects_that_take_turns() {
 }
 
 #[test]
-fn a_print_that_arrives_after_the_next_setting_is_heard_until_there_is_a_newer_one() {
+fn a_print_that_arrives_after_the_next_setting_is_ignored() {
     let mut anna = Rig::new("Anna");
     let (track, clip) = sing(&mut anna, 1);
     let slot = add_effect(&mut anna, track, effect(), 128);
@@ -664,10 +676,10 @@ fn a_print_that_arrives_after_the_next_setting_is_heard_until_there_is_a_newer_o
         anna.sharing().unsent == 0
     });
     // Nothing happens at her end from here on, so there is no newer print.
-    ben.until("he hears the old one", |ben| {
-        ben.region_sound(clip) == Some(RegionSound::Older)
+    ben.until("he waits for the new one", |ben| {
+        ben.region_sound(clip) == Some(RegionSound::WithoutEffects)
     });
-    assert_loud(&bounce(&mut ben), 0, 2, 0.4 * left(128));
+    waiting_for_print(&mut ben);
 }
 
 #[test]
@@ -1587,7 +1599,7 @@ fn a_later_slot_edit_still_protects_the_region() {
 
 /// The instrument gets a new file then, which the effect has not heard yet.
 #[test]
-fn an_effect_is_heard_while_a_region_that_was_cut_is_rendered_again() {
+fn effects_wait_for_the_cut_instrument_file() {
     let mut anna = Rig::new("Anna");
     let mut ben = share(&mut anna);
     let (track, _) = anna.add_instrument("Organ");
@@ -1605,10 +1617,6 @@ fn an_effect_is_heard_while_a_region_that_was_cut_is_rendered_again() {
     let whole = hear_the_same(&mut anna, &mut ben);
     anna.edit(|e| e.trim_right(&[(clip, 3 * BEAT)])).unwrap();
     until([&mut anna, &mut ben], "it is rendered", |[a, b]| {
-        for rig in [&*a, &*b] {
-            let sound = rig.region_sound(clip);
-            assert_ne!(sound, Some(RegionSound::WithoutEffects));
-        }
         have_the_same(a, b) && is_complete(a) && is_complete(b)
     });
     let version = ben.project().version_for(ben.project().clip(clip).unwrap());
@@ -1677,7 +1685,7 @@ fn sampler_is_shared_even_when_the_next_effect_is_owned() {
     let fx = add_effect(&mut anna, track, effect(), 128);
     agree(&mut anna, &mut ben);
     assert_eq!(ben.missing_effects(clip), [fx]);
-    assert!(dry == bounce(&mut ben));
+    waiting_for_print(&mut ben);
     let wet = hear_the_same(&mut anna, &mut ben);
     assert!(difference(&wet, &dry) > 0.01);
     ben.edit(|e| {
@@ -2371,7 +2379,7 @@ fn midi_fx_are_in_annas_instrument_version_and_locked_like_the_notes() {
         .unwrap();
     agree(&mut anna, &mut ben);
     assert_ne!(recipe(&ben), original);
-    assert_eq!(ben.region_sound(clip), Some(RegionSound::Older));
+    assert_eq!(ben.region_sound(clip), Some(RegionSound::Loading));
     let fast = hear_the_same(&mut anna, &mut ben);
     // Changing the last gate also changes the length of the rendered tail.
     let common = wet.len().min(fast.len());

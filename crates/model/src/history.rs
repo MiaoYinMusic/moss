@@ -2281,13 +2281,24 @@ impl Editor {
         changes
     }
 
-    /// All changes, the oldest first, except what plug-ins have started with: that is
-    /// a part of adding them, and only known later.
+    /// Edits, oldest first. Generated sounds and plug-in metadata stay in
+    /// the document without taking up space in either person's history.
     pub fn history(&self) -> Vec<HistoryEntry> {
         let undone = self.history.undone();
         (self.history.in_order())
             .into_iter()
-            .filter(|step| !is_first_state(&step.change))
+            .filter(|step| {
+                let change = &step.change;
+                !is_first_state(change)
+                    && !(change.kind == ChangeKind::Automatic
+                        && change.writes.iter().any(|w| {
+                            w.field == Field::PARAMETER_NAMES
+                                || matches!(
+                                    w.value,
+                                    Value::Birth(Birth::Version(_) | Birth::Print(_))
+                                )
+                        }))
+            })
             .map(|step| HistoryEntry {
                 id: step.change.id,
                 author: step.change.author.clone(),

@@ -393,11 +393,12 @@ fn drop_regions(
     result["regions"] = json!(s.region_names(&ids));
     let others = played_by_others(s, &ids);
     if !others.is_empty() {
+        let people: BTreeSet<_> = others.iter().filter_map(|v| v["owner"].as_str()).collect();
+        let names = people.into_iter().collect::<Vec<_>>().join(", ");
         result["played_by"] = json!(others);
-        result["sound"] = json!(
-            "The computer of owner plays these notes and sends the sound. To edit them or play \
-             them yourself, copy the regions to an instrument track of your own."
-        );
+        result["sound"] = json!(format!(
+            "Sound comes from {names}. To edit the notes or play them yourself, copy the regions to an instrument track of your own."
+        ));
     }
     let at = left.iter().map(|t| position(t.start, s.bars()));
     result["at"] = json!(at.collect::<Vec<_>>());

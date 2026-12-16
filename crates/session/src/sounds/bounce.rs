@@ -346,7 +346,7 @@ impl Bouncing {
                         editor: &core.editor,
                         sharing,
                     }),
-                );
+                )?;
                 if matches!(self.request.purpose, Purpose::Export) && piece.tracks.is_empty() {
                     remarks.clear();
                 }

@@ -175,6 +175,9 @@ impl Sounds {
             },
         );
         self.tick_parameters(core, false);
+        if around.is_shared {
+            self.share_parameter_names(core, around.dirty);
+        }
         // A recording gets all the power that there is.
         let is_busy = !self.bouncing.is_empty() || core.transport.recording;
         let mut renders = std::mem::take(&mut self.renders);
@@ -244,6 +247,9 @@ impl Sounds {
     pub fn why_not_heard(&self, core: &Core, slot: &Slot) -> String {
         let project = core.editor.project();
         let name = slot.device.name();
+        if slot.bypassed {
+            return format!("“{name}” is bypassed.");
+        }
         if let SlotStatus::Crashed(why) = self.slot_state(core, slot.id).status {
             return format!("“{name}” failed. {why}");
         }

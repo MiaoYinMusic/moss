@@ -385,7 +385,7 @@ impl Editor {
     // ---- moving and copying ----------------------------------------------
 
     /// Moves regions, also to other tracks. Notes take the sound of the new
-    /// track if its instrument is not somebody else's, see [`Self::sound_after`].
+    /// track when it has one, see [`Self::sound_after`].
     pub fn move_clips(&mut self, targets: &[ClipTarget]) -> Result<(), EditError> {
         let label = title("Move", targets.len(), "Region");
         self.edit(ChangeKind::Edit, &label, |editor| {
@@ -619,6 +619,12 @@ impl Editor {
             ..clip.placement_for(reversed)
         };
         self.put(to, Field::PLACEMENT, placement);
+        if clip.pinned.is_some()
+            && sound_from != clip.sound_from
+            && self.project.instrument(sound_from).is_some()
+        {
+            self.put(to, Field::VERSION, Value::Unset);
+        }
         let layer_offset = (layer_offset != 0).then_some(layer_offset);
         self.put(to, Field::LAYER_OFFSET, layer_offset);
         // What lay before the start of the project must not come out now.
@@ -642,12 +648,8 @@ impl Editor {
         Ok(())
     }
 
-    /// Whose instrument plays a region that comes to `track`, as a track. An
-    /// instrument there that is mine, or everybody's, plays it, as in Logic. One of
-    /// somebody else does not take the place of a plug-in that has files already,
-    /// and a track without an instrument does not silence one of somebody else.
-    ///
-    /// An alias keeps an instrument of somebody else, too: its notes are theirs.
+    /// A destination instrument plays the notes whoever made the edit.
+    /// Aliases keep the instrument that locks their shared notes.
     fn sound_after(
         &self,
         clip: &Clip,
@@ -666,7 +668,7 @@ impl Editor {
         {
             return player;
         }
-        if aliases.is_none() && instrument.is_some() && !is_foreign {
+        if aliases.is_none() && instrument.is_some() {
             return track;
         }
         let keeps = match is_foreign {

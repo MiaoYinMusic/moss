@@ -1048,7 +1048,7 @@ fn a_cut_note_dies_away_for_both() {
 }
 
 #[test]
-fn the_old_sound_plays_until_the_new_one_has_arrived() {
+fn the_old_sound_stops_until_the_new_one_has_arrived() {
     let mut anna = Rig::new("Anna");
     let (track, _) = ready_instrument(&mut anna, "Organ");
     let region = add_region(&mut anna, track, 0, 4 * BAR, "Chords", &[(0, 60)]);
@@ -1063,9 +1063,9 @@ fn the_old_sound_plays_until_the_new_one_has_arrived() {
     until([&mut anna, &mut ben], "the new one is here", |[_, ben]| {
         let sound = ben.region_sound(region).unwrap();
         let (_, fit) = ben.project().version_for(&clip(ben, region)).unwrap();
-        was_on_its_way |= fit == Fit::Exact && sound == RegionSound::Older;
+        was_on_its_way |= fit == Fit::Exact && sound == RegionSound::Loading;
         let is_new = keys(ben, source).len() == 2 && fit == Fit::Exact;
-        let is_heard = matches!(sound, RegionSound::Older | RegionSound::UpToDate);
+        let is_heard = matches!(sound, RegionSound::Loading | RegionSound::UpToDate);
         assert!(is_heard, "{sound:?}");
         is_new && sound == RegionSound::UpToDate
     });

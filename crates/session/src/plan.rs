@@ -16,8 +16,7 @@ use moss_engine::{
 };
 use moss_model::{
     AudioSpan, Automated, Bars, Clip, ClipId, ControlKind, Dirty, FileHash, Fit, FlexMap, FlexMode,
-    Performance, Project, SlotId, SourceId, SourceKind, Ticks, TrackId, TrackKind, Version,
-    VersionId, gain_of,
+    Performance, Project, SlotId, Ticks, TrackId, TrackKind, Version, VersionId, gain_of,
 };
 
 pub(crate) use prints::{Behind, PrintPlan};
@@ -43,6 +42,9 @@ pub(crate) trait Material {
     }
     fn audio_spans(&self, project: &Project, track: TrackId) -> Vec<AudioSpan> {
         project.audio_spans_of(track, |clip| self.includes_clip(clip.id))
+    }
+    fn range(&self) -> std::ops::Range<Ticks> {
+        Ticks::MIN..Ticks::MAX
     }
     fn bypass_effects(&self) -> bool {
         false
@@ -213,9 +215,10 @@ pub enum RegionSound {
     UpToDate,
     /// The user has chosen this version of it.
     Pinned,
-    /// An older version plays until the new one is there, or one in another tempo.
+    /// The current performance stretched to tempo or stopped at a cut
+    /// without its release. The exact render is still pending.
     Older,
-    /// The right file is on its way, and there is no older one on this computer.
+    /// The right file is being rendered or loaded.
     /// Nothing is heard until then.
     Loading,
     /// Nobody has made a file of it yet, and its instrument does not run here.
@@ -671,12 +674,24 @@ impl Planned {
         // At a fractional pass boundary the live instrument and a render
         // rounded from beat zero can differ by one sample. Share the exact
         // files for the bounce when the whole instrument is available.
+        let range = material.range();
         let use_files = || {
             bouncing
                 && !project
                     .instrument(track)
                     .is_some_and(|s| s.device.has_knobs())
-                && (project.tempo().constant().is_none() || project.has_midi_fx(track))
+                && (project.has_midi_fx(track)
+                    || project.clips_on(track).any(|c| {
+                        !c.muted
+                            && plays_here(c)
+                            && material.includes_clip(c.id)
+                            && c.start < range.end
+                            && c.repeats_until > range.start
+                            && project
+                                .tempo()
+                                .steady(c.start.max(range.start), c.repeats_until.min(range.end))
+                                .is_none()
+                    }))
                 && project
                     .first_segment(track)
                     .iter()
@@ -736,24 +751,15 @@ impl Planned {
                 );
                 let found = known.entry(key);
                 let found = found.or_insert_with(|| project.version_at(clip, pass.0));
-                let Some((right, fit)) = *found else {
+                let Some((chosen, fit)) = found.filter(|(_, fit)| fit.is_right()) else {
                     continue;
                 };
-                let window = |v: &Version| {
-                    let rings = v.id == right.id && project.rings(clip, pass.0, fit);
-                    FileWindow::new(project, v, zero, pass, clip.gain_db, rings)
-                };
-                let chosen = stand_in(project, material, clip, right, zero).unwrap_or(right);
-                for v in [right, chosen] {
-                    let current = window(v);
-                    needs.extend(v.files().map(|file| Need {
-                        file,
-                        ..current.need.clone()
-                    }));
-                    if v.id == chosen.id {
-                        break;
-                    }
-                }
+                let rings = project.rings(clip, pass.0, fit);
+                let window = FileWindow::new(project, chosen, zero, pass, clip.gain_db, rings);
+                needs.extend(chosen.files().map(|file| Need {
+                    file,
+                    ..window.need.clone()
+                }));
                 if !chosen.outputs.is_empty() {
                     let shape = version_shape(project, chosen, zero);
                     if !chosen
@@ -764,12 +770,12 @@ impl Planned {
                     }
                 }
                 for (&pair, &file) in &chosen.outputs {
-                    let mut output = window(chosen);
+                    let mut output = window.clone();
                     output.need.file = file;
                     outputs.entry(pair).or_default().push(output);
                 }
                 if !is_printed(clip) {
-                    windows.push(window(chosen));
+                    windows.push(window);
                 }
             }
         }
@@ -925,43 +931,6 @@ fn fade_frames(ms: f64) -> u32 {
 /// Whether the live instrument of the track it lies on plays it.
 fn plays_here(clip: &Clip) -> bool {
     clip.sound_from == clip.track && clip.pinned.is_none()
-}
-
-/// What is heard until the samples of the `right` version are here: the newest other
-/// one that is. Without it, each edit of somebody else would silence the region until
-/// the new file is here. `None` if the right one is here, or no other.
-fn stand_in<'a>(
-    project: &'a Project,
-    material: &impl Material,
-    clip: &Clip,
-    right: &Version,
-    zero: Ticks,
-) -> Option<&'a Version> {
-    let is_loaded = |version: &Version| {
-        let shape = version_shape(project, version, zero);
-        version
-            .files()
-            .all(|f| material.samples(f, &shape).is_some())
-    };
-    if is_loaded(right) {
-        return None;
-    }
-    let original = |source: &SourceId| match project.source(*source)?.kind {
-        SourceKind::Midi { copied_from, .. } => copied_from,
-        _ => None,
-    };
-    let others = || {
-        // Each source, and the one that it was copied from, as `version_for` does it.
-        let sources = std::iter::successors(Some(clip.source), original).take(20);
-        let versions = sources.flat_map(|source| project.versions_of(source).rev());
-        versions.filter(|version| version.file != right.file || version.outputs != right.outputs)
-    };
-    others().find(|version| is_loaded(version)).or_else(|| {
-        // Right after opening nothing is loaded yet. If the right one only has to be
-        // read from the disk, that takes no longer than reading another one.
-        let is_coming = right.files().all(|f| material.is_here(f));
-        others().find(|version| !is_coming && version.files().all(|f| material.is_here(f)))
-    })
 }
 
 pub(crate) fn shape_of(project: &Project, span: &AudioSpan) -> Shape {
@@ -1176,15 +1145,10 @@ fn sound_before_effects(project: &Project, material: &impl Material, clip: &Clip
     if needs_no_file(project, material, clip) {
         return RegionSound::UpToDate;
     }
-    let mut state = RegionSound::UpToDate;
-    for pass in project.render_passes(clip) {
-        match pass_sound(project, material, clip, pass) {
-            RegionSound::UpToDate => (),
-            RegionSound::Older => state = RegionSound::Older,
-            other => return other,
-        }
-    }
-    state
+    passes_in(project, clip, &material.range())
+        .map(|pass| pass_sound(project, material, clip, pass))
+        .find(|state| *state != RegionSound::UpToDate)
+        .unwrap_or(RegionSound::UpToDate)
 }
 
 /// Whether its instrument plays its notes here, now or as soon as it has started.
@@ -1196,7 +1160,21 @@ fn needs_no_file(project: &Project, material: &impl Material, clip: &Clip) -> bo
                 .is_some_and(|s| s.device.has_knobs()))
 }
 
-/// What a region of notes waits for in `range`, where no older file stands in.
+fn passes_in(
+    project: &Project,
+    clip: &Clip,
+    range: &std::ops::Range<Ticks>,
+) -> impl Iterator<Item = Ticks> + use<> {
+    let passes = project.render_passes(clip);
+    let (from, to) = (range.start, range.end);
+    // Each pass represents repeats up to the next distinct recipe.
+    let end = clip.repeats_until;
+    (0..passes.len()).filter_map(move |i| {
+        (passes[i] < to && passes.get(i + 1).copied().unwrap_or(end) > from).then_some(passes[i])
+    })
+}
+
+/// Current versions whose files are still arriving.
 pub(crate) fn awaited<'a>(
     project: &'a Project,
     material: &impl Material,
@@ -1206,13 +1184,15 @@ pub(crate) fn awaited<'a>(
     if needs_no_file(project, material, clip) {
         return Vec::new();
     }
-    let passes = project.render_passes(clip);
-    // Each stands for those that follow until the next one.
-    let ends = passes.iter().skip(1).copied().chain([Ticks::MAX]);
-    { passes.iter().copied().zip(ends) }
-        .filter(|&(pass, end)| pass < range.end && end > range.start)
-        .filter(|&(pass, _)| pass_sound(project, material, clip, pass) == RegionSound::Loading)
-        .filter_map(|(pass, _)| Some(project.version_at(clip, pass)?.0))
+    passes_in(project, clip, range)
+        .filter_map(|pass| project.version_at(clip, pass))
+        .filter(|(version, fit)| {
+            fit.is_right()
+                && version
+                    .files()
+                    .any(|f| material.file_state(f) != FileState::Ready)
+        })
+        .map(|(version, _)| version)
         .collect()
 }
 
@@ -1222,25 +1202,27 @@ fn pass_sound(
     clip: &Clip,
     pass: Ticks,
 ) -> RegionSound {
-    match project.version_at(clip, pass) {
-        None => RegionSound::NoSound,
-        Some((right, _))
-            if right
-                .files()
-                .any(|f| material.file_state(f) != FileState::Ready) =>
-        {
-            let older = stand_in(project, material, clip, right, pass - clip.source_start);
-            match older.map(|v| {
-                v.files()
-                    .all(|f| material.file_state(f) == FileState::Ready)
-            }) {
-                Some(true) => RegionSound::Older,
-                _ => RegionSound::Loading,
-            }
+    let Some((right, fit)) = project
+        .version_at(clip, pass)
+        .filter(|(_, fit)| fit.is_right())
+    else {
+        return match project.instrument(clip.sound_from) {
+            Some(slot) if !slot.bypassed => RegionSound::Loading,
+            _ => RegionSound::NoSound,
+        };
+    };
+    if right
+        .files()
+        .any(|file| material.file_state(file) != FileState::Ready)
+    {
+        RegionSound::Loading
+    } else {
+        match fit {
+            Fit::Exact => RegionSound::UpToDate,
+            Fit::Pinned => RegionSound::Pinned,
+            Fit::Uncut | Fit::OtherTempo => RegionSound::Older,
+            Fit::Outdated => RegionSound::Loading,
         }
-        Some((_, Fit::Exact)) => RegionSound::UpToDate,
-        Some((_, Fit::Pinned)) => RegionSound::Pinned,
-        Some((_, Fit::OtherTempo | Fit::Outdated | Fit::Uncut)) => RegionSound::Older,
     }
 }
 

@@ -264,6 +264,28 @@ impl Sounds {
         }
     }
 
+    pub(super) fn share_parameter_names(&self, core: &mut Core, dirty: &moss_model::Dirty) {
+        for live in &self.slots.live {
+            if self.renders.is_shared
+                && !dirty.tracks.contains(&live.track)
+                && !core.changed.parameters.contains(&live.slot)
+            {
+                continue;
+            }
+            if let Some(list) = live.running().and_then(|r| r.parameters.list.as_ref())
+                && core.editor.slot_locked_by(live.slot).is_none()
+                && core.editor.project().slot(live.slot).is_some()
+                && let Err(error) = core.editor.set_parameter_names(live.slot, |id| {
+                    list.iter()
+                        .find(|p| p.id == id)
+                        .map(crate::automation::title)
+                })
+            {
+                core.notice(error.to_string());
+            }
+        }
+    }
+
     pub(super) fn tick_parameters(&mut self, core: &mut Core, closing: bool) {
         self.poll_parameters(core, closing, false);
     }

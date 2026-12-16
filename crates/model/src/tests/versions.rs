@@ -514,3 +514,40 @@ fn harmony_and_colours_leave_the_render_alone() {
     assert_eq!(heard(&e, clip), Some((1, Fit::Exact)));
     assert!(render(&mut e, 2).is_empty());
 }
+
+#[test]
+fn either_person_can_move_and_copy_to_the_other_instrument() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let from = anna.synth_track("Organ");
+    let to = anna.synth_track("Piano");
+    let clip = anna.chords(from, 0, BAR);
+    render(anna, 1);
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let target = ClipTarget {
+        clip,
+        track: to,
+        start: 0,
+    };
+    let copy = ben.copy_clips(&[target], false).unwrap()[0];
+    ben.move_clips(&[ClipTarget {
+        start: BAR,
+        ..target
+    }])
+    .unwrap();
+    band.sync_all();
+    for e in &band.editors {
+        for id in [clip, copy] {
+            assert_eq!(e.project().clip(id).unwrap().sound_from, to);
+            assert!(!heard(e, id).is_some_and(|(_, fit)| fit.is_right()));
+        }
+    }
+    let anna = &mut band.editors[0];
+    assert_eq!(render(anna, 2).len(), 1);
+    anna.delete_tracks(&[from]).unwrap();
+    band.sync_all();
+    for id in [clip, copy] {
+        assert_eq!(heard(&band.editors[1], id), Some((2, Fit::Exact)));
+    }
+}

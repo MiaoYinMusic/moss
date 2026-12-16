@@ -58,6 +58,8 @@ impl Field {
     pub const INPUT: Self = Self(35);
     pub const INPUT_SLOT: Self = Self(36);
     pub const OUTPUT_NAMES: Self = Self(37);
+    /// Display names for automated plug-in parameters, as id-tab-name lines.
+    pub const PARAMETER_NAMES: Self = Self(38);
 
     // Additional stereo files of a render. Pair zero lives in VersionBirth.
     pub(crate) fn output_file(pair: u8) -> Self {

@@ -687,7 +687,7 @@ fn empty_bulk_edit_names_the_owner_without_a_network_session() {
         &mut d,
         &mut anna,
         json!({"do":"transpose","regions":"all","semitones":1}),
-        &["r1", "Ben", "owner"],
+        &["r1", "Ben plays these notes", "take_over"],
     );
 }
 

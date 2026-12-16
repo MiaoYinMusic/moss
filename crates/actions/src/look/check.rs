@@ -647,7 +647,12 @@ fn no_sound(s: &Session, c: &Clip) -> Option<String> {
         return Some("Sampler without samples".into());
     }
     let name = slot.device.name();
-    let has_file = || s.region_sound(c.id) != Some(RegionSound::NoSound);
+    let has_file = || {
+        !matches!(
+            s.region_sound(c.id),
+            Some(RegionSound::NoSound | RegionSound::Loading)
+        )
+    };
     match s.slot_state(slot.id).status {
         SlotStatus::Crashed(why) => Some(format!("{name} failed. {why}")),
         SlotStatus::NotInstalled | SlotStatus::SomebodyElses(_) if !has_file() => {

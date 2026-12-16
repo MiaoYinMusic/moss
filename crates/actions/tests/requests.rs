@@ -3978,8 +3978,52 @@ fn closing_immediately_saves_every_parameter_in_the_request() {
         .unwrap();
     rig.open();
     assert_eq!(steps(&rig), [task, task]);
+    let history = read(&mut desk, &mut rig, json!({"kind":"history"}));
+    let rows = history["items"].as_array().unwrap();
+    assert_eq!(
+        rows.iter().filter(|h| h["step"] == task).count(),
+        1,
+        "{history}"
+    );
     rig.until("the settings are restored", |s| {
         s.slot_state(slot).status == moss_session::SlotStatus::Ready
     });
     assert_eq!((rig.plugin().knob(), rig.plugin().other()), (204, 51));
+}
+
+#[test]
+fn a_pending_parameter_read_and_undo_say_to_try_again() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = rig.add_instrument("Organ");
+    rig.until("catalog", |s| s.plugin_parameters(slot).is_some());
+    let mut desk = Desk::new("Band");
+    desk.look(&rig, &Pointing::default());
+    let value = read(
+        &mut desk,
+        &mut rig,
+        json!({"kind":"parameters","slot":"s1"}),
+    );
+    assert!(value["remarks"].to_string().contains("loading"), "{value}");
+    let step = set_knob(&mut desk, &mut rig, 0.8);
+    assert!(
+        desk.undo(&mut rig, step)
+            .unwrap_err()
+            .text
+            .contains("not finished yet")
+    );
+}
+
+#[test]
+fn automation_reports_the_first_gap_in_a_plugins_regions() {
+    let (mut desk, mut rig) = prepare();
+    let answer = perform(&mut desk, &mut rig, &request(json!([
+        {"do":"add_region","track":"Organ","at":"1","length":"4 bars"},
+        {"do":"write_automation","target":{"slot":"s3","parameter":7},"from":"1","to":"12","line":[0.1,0.9]}
+    ]))).unwrap();
+    let written = &answer["done"][1];
+    assert!(
+        written["remarks"].to_string().contains("gap starts at 5"),
+        "{answer}"
+    );
+    assert!(written.get("returns_to").is_none());
 }

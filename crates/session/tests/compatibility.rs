@@ -130,7 +130,8 @@ fn old_guest_keeps_the_render_and_the_offline_edit() {
     let mut rig = open("shared.log");
     assert_eq!(rig.profile.me().name, "Lee");
     assert_eq!(rig.editor().seen(), 19);
-    assert_eq!(rig.history().len(), 20);
+    // The render is still there, but it is no longer an edit in the list.
+    assert_eq!(rig.history().len(), 19);
     let pending: Vec<_> = rig.editor().unsent().map(|c| c.id).collect();
     assert_eq!(pending, [rig.history().last().unwrap().id]);
     let tracks = rig.project().tracks_in_order();
