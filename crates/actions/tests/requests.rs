@@ -334,6 +334,7 @@ fn every_action_is_described_and_can_be_found() {
         assert_eq!(find(action.name)[0].name, action.name);
     }
     assert_eq!(find("make it swing")[0].name, "swing");
+    assert!(find("apply_groove")[0].about().contains("nearest step"));
     assert_eq!(find("bass to kick drum")[0].name, "align");
     for words in ["harmony", "a third above", "和声", "diatonic steps"] {
         assert_eq!(find(words)[0].name, "transpose", "{words}");
@@ -1209,7 +1210,7 @@ fn job_cancellation_and_measurement_leave_the_other_callers_answer() {
         perform(&mut d, &mut rig, &job)
             .unwrap_err()
             .text
-            .contains("alone")
+            .contains("action 2: measure: send this action alone")
     );
     assert_eq!(rig.editor().document(), &before);
     assert_eq!(rig.bounce_jobs().count(), 0);
@@ -2558,6 +2559,10 @@ fn midi_inserts_use_the_same_names_for_curves_chords_and_notes() {
     let arp = &strip["midi_effects"][1]["id"];
     let voices = read(&mut d, &mut rig, json!({"kind":"knobs","slot":chord}));
     assert_eq!(voices["chords"]["A2"], json!(["A2", "C3", "E3"]));
+    let defaults = read(&mut d, &mut rig, json!({"kind":"knobs","slot":"Chord"}));
+    for answer in [voices, defaults] {
+        assert_eq!(answer["voice_off"], "25 st turns a voice off.");
+    }
     let presets = read(&mut d, &mut rig, json!({"kind":"presets","slot":arp}));
     assert!(
         presets["items"]
@@ -2632,7 +2637,7 @@ fn stale_sample_destination_and_cancel_do_not_make_another_track() {
 }
 
 #[test]
-fn every_builtin_instrument_and_midi_knob_is_addressable_by_its_display_name() {
+fn every_builtin_knob_and_choice_is_addressable_by_its_display_name() {
     let mut rig = Rig::new("Anna");
     let mut desk = Desk::new("Arranger");
     perform(
@@ -2647,6 +2652,7 @@ fn every_builtin_instrument_and_midi_knob_is_addressable_by_its_display_name() {
         .into_iter()
         .map(|i| i.name())
         .chain(moss_model::MidiEffect::ALL.into_iter().map(|fx| fx.name()))
+        .chain(moss_effects::Effect::ALL.iter().map(|fx| fx.name()))
     {
         let result = perform(
             &mut desk,
@@ -2662,6 +2668,15 @@ fn every_builtin_instrument_and_midi_knob_is_addressable_by_its_display_name() {
         let mut values = serde_json::Map::new();
         for knob in initial["items"].as_array().unwrap() {
             let key = knob["name"].as_str().unwrap();
+            if knob["unit"] == "choice" {
+                for (i, label) in knob["choices"].as_array().unwrap().iter().enumerate() {
+                    let edit = json!({"do":"set_effect","slot":slot,"knobs":{key:label}});
+                    let answer = perform(&mut desk, &mut rig, &request(json!([edit]))).unwrap();
+                    let set = &answer["done"][0]["knobs"][slot.as_str().unwrap()][key];
+                    assert_eq!(set["text"], *label, "{name} {key}");
+                    assert_eq!(set["fixed"], i as f64, "{name} {key}");
+                }
+            }
             let v = knob["choices"]
                 .as_array()
                 .and_then(|v| v.last())

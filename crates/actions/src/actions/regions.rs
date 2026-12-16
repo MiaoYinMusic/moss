@@ -807,6 +807,7 @@ impl Act for Set {
             || self.fade_in_curve.is_some()
             || self.fade_out_curve.is_some();
         let mut limited = serde_json::Map::new();
+        let mut live = Vec::new();
         let mut answer = each(s, &self.regions, |s, c| {
             if audio && c.kind != TrackKind::Audio {
                 return Err(wrong_kind());
@@ -898,6 +899,16 @@ impl Act for Set {
                 }
                 Ok(())
             })?;
+            if self.gain_db.is_some()
+                && c.kind == TrackKind::Instrument
+                && c.pinned.is_none()
+                && c.sound_from == c.track
+                && let Some(i) = s.project().instrument(c.track)
+                && !i.bypassed
+                && (i.device.has_knobs() || s.catalog.live_instruments.contains(&i.id))
+            {
+                live.push(c.id);
+            }
             if setting != looped
                 && let Some(Loop::Until(end)) = setting
             {
@@ -910,6 +921,12 @@ impl Act for Set {
         })?;
         if !limited.is_empty() {
             answer["loop_until"] = Value::Object(limited);
+        }
+        if !live.is_empty() {
+            answer["gain_not_heard"] = json!({
+                "regions":s.region_names(&live),
+                "why":"The gain is stored but the live instrument ignores it. Use set_strip volume_db or change_notes velocity."
+            });
         }
         Ok(answer)
     }

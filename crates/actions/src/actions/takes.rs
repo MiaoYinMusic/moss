@@ -195,6 +195,17 @@ impl Act for Edit {
         let c = s.region(&self.region)?;
         let id = s.name_of(Thing::Region(c.id));
         let target = choice(s, &c, self.take, self.comp)?;
+        let mut changed = Vec::new();
+        if self.delete
+            && let Choice::Take(take) = target
+            && let Some(folder) = s.project().takes_of(&c)
+        {
+            for (i, comp) in folder.comps.iter().enumerate() {
+                if comp.parts.iter().any(|part| part.take == take) {
+                    changed.push(i);
+                }
+            }
+        }
         let before = super::regions::Played::new(s);
         let edit = match (&self.name, self.delete) {
             (Some(name), false) => s.editor.rename_take(target, name),
@@ -214,6 +225,9 @@ impl Act for Edit {
             s.project().takes_of(&c).map(|f| f.name_of(target))
         };
         let mut answer = json!({"region":id,"take":self.take,"comp":self.comp,"deleted":self.delete,"name":name});
+        if !changed.is_empty() {
+            answer["changed_comps"] = json!(s.tell(c.id, List::Comp, &changed)?);
+        }
         let moved = before.moved_with(s, &c);
         if !moved.is_empty() {
             answer["moved_with"] = json!(moved);

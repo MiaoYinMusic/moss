@@ -300,7 +300,20 @@ const LIMITER: &[Parameter] = &[
     switch(3, "Auto Release", true),
 ];
 
+fn choice_label(text: &str) -> String {
+    let mut label = text.replace(char::is_whitespace, "").replace('−', "-");
+    if label.starts_with('+') {
+        label.remove(0);
+    }
+    label
+}
+
 impl Parameter {
+    /// A number could mean either the label or its position in the menu.
+    pub fn has_numeric_choices(&self) -> bool {
+        matches!(self.kind, Kind::Choice(items) if items.iter().all(|item| choice_label(item).parse::<f64>().is_ok()))
+    }
+
     pub fn clamp(&self, plain: f64) -> f64 {
         if plain.is_nan() {
             return self.default;
@@ -402,11 +415,15 @@ impl Parameter {
                 _ => {}
             },
             Kind::Choice(items) => {
+                let label = choice_label(value);
                 if let Some(i) = items
                     .iter()
-                    .position(|item| item.eq_ignore_ascii_case(value))
+                    .position(|item| choice_label(item).eq_ignore_ascii_case(&label))
                 {
                     return Some(i as f64);
+                }
+                if self.has_numeric_choices() {
+                    return None;
                 }
             }
             Kind::Range { unit, .. } => {

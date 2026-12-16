@@ -381,6 +381,7 @@ enum Edges {
 
 enum Edit<'a> {
     Harmony(Harmony),
+    Semitones,
     Change(&'a str, Edges),
     Delete,
     /// At song positions or into equal parts.
@@ -410,7 +411,9 @@ impl Edit<'_> {
         let ids = |notes: &[Note]| notes.iter().map(|n| n.id).collect::<Vec<_>>();
         let mut notes = picked.notes.concat();
         match self {
-            Edit::Harmony(_) => s.editor.change_notes(source, &notes, "Transpose Notes")?,
+            Edit::Harmony(_) | Edit::Semitones => {
+                s.editor.change_notes(source, &notes, "Transpose Notes")?
+            }
             Edit::Change(label, _) => s.editor.change_notes(source, &notes, label)?,
             Edit::Overlaps => {
                 notes.sort_by_key(|n| n.start);
@@ -541,7 +544,12 @@ fn edit(
             continue;
         }
         if c.kind != TrackKind::Instrument {
-            s.leave_out(&chosen, c, "choose a MIDI region for notes".into())?;
+            let why = if matches!(op, Edit::Semitones) {
+                "For a recording, use set_region with transpose to shift it by semitones."
+            } else {
+                "choose a MIDI region for notes"
+            };
+            s.leave_out(&chosen, c, why.into())?;
             continue;
         }
         if let Some(owner) = s.editor.notes_locked_by(c.source) {
@@ -934,7 +942,7 @@ impl Harmony {
 struct Transpose {
     regions: Regions,
     choose: Option<Choose>,
-    /// MIDI only. For recordings give steps in the chromatic scale.
+    /// MIDI only. For a recording use set_region with transpose.
     #[schemars(range(min = -127, max = 127))]
     semitones: Option<i16>,
     #[schemars(range(min = -127, max = 127))]
@@ -948,9 +956,7 @@ impl Act for Transpose {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let mut key = None;
         let (op, by) = match (self.semitones, self.steps, &self.scale) {
-            (Some(n), None, None) if self.take.is_none() => {
-                (Edit::Change("Transpose Notes", Edges::Independent), n)
-            }
+            (Some(n), None, None) if self.take.is_none() => (Edit::Semitones, n),
             (None, Some(steps), scale) if (-127..=127).contains(&steps) => {
                 let scale = if let Some(scale) = scale {
                     super::pitch::scale(scale)?

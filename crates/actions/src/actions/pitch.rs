@@ -215,6 +215,9 @@ fn with_copies(s: &mut Stage, target: PitchTarget, mut answer: Value) -> Value {
 }
 
 pub(super) fn scale(name: &str) -> Result<PitchScale, Problem> {
+    if let Some(key) = moss_model::KeySignature::parse(name) {
+        return Ok(key.scale());
+    }
     let name = name.trim().to_lowercase();
     if name == "chromatic" {
         return Ok(PitchScale::CHROMATIC);
