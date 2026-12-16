@@ -1143,9 +1143,12 @@ impl Editor {
             }
             // If somebody else joins the same regions, only one of the sources is shown.
             // The clips are already in timeline order. After moving a
-            // section, joining B to A makes different music than A to B.
+            // section, joining B to A makes different music than A to B. So does joining
+            // them when somebody has removed a section in between.
             let parents: Vec<_> = clips.iter().map(|clip| clip.id.0).collect();
-            let joined = ClipId(editor.bear_once(Made::Joined, &parents, 0, Birth::Clip));
+            let apart: Ticks = others.iter().map(|clip| clip.start - first.start).sum();
+            let joined = editor.bear_once(Made::Joined, &parents, apart as u64, Birth::Clip);
+            let joined = ClipId(joined);
             editor.put(joined, Field::SOURCE, Value::Object(source.0));
             let kept = [Field::NAME, Field::COLOUR, Field::MUTED, Field::GAIN];
             for field in kept {

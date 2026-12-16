@@ -351,7 +351,8 @@ impl Editor {
         let join = history.step(join)?.change.clone();
         let steps = mine.iter().filter_map(|id| history.step(*id));
         let first = &steps.clone().next()?.change;
-        let is_one = steps.clone().all(|step| step.change.label == first.label);
+        let is_one = steps.clone().all(|step| step.change.label == first.label)
+            && first.takes_back().is_none();
         let label = if is_one { &first.label } else { "Edit Notes" }.to_owned();
         let agent = first.author.agent.clone();
         let writes = steps.flat_map(|step| &step.change.writes);
@@ -480,11 +481,10 @@ impl Editor {
         let regions = change.writes.iter().filter(shows).map(|w| w.object);
         let regions: BTreeSet<_> = regions.filter(|id| id.is_of_same_edit()).collect();
         let joins = regions.into_iter().filter_map(|region| {
-            let source = self.project.clip(ClipId(region))?.source;
-            let join = self
-                .history
-                .step(self.document.record(source.0)?.created())?;
-            (source_in(&join.change, region) == Some(source)).then_some(join.change.id)
+            // Its author can have joined it again since, so it need not be there any more.
+            let source = self.document.record(region)?.object(Field::SOURCE)?;
+            let join = self.history.step(self.document.record(source)?.created())?;
+            (source_in(&join.change, region) == Some(SourceId(source))).then_some(join.change.id)
         });
         let joins: BTreeSet<_> = joins.collect();
         let joins = joins.into_iter().filter_map(|id| self.history.step(id));

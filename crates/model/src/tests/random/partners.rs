@@ -221,6 +221,10 @@ impl Partners {
             (13, _, Some(clip), _) if clip.kind == TrackKind::Instrument => {
                 let key = OLD_NOTES + self.added.len() as u8;
                 let start = clip.source_start + BEAT * (2 + number as Ticks % 2);
+                // Of some regions only the edge is left, and nobody would hear it there.
+                if start >= clip.source_end {
+                    return Ok(());
+                }
                 e.add_notes(clip.source, &[note(start, BEAT / 2, key)])?;
                 let step = e.history().last().map(|step| step.id);
                 self.added.extend(step.map(|step| (key, step)));
@@ -698,12 +702,13 @@ fn a_take_back_does_not_cancel_the_next_edit_by_its_own_author() {
     }
 }
 
-/// Undo and redo of joins, and joins and cuts that several have made, with work on top.
+/// Undo and redo of joins, and joins and cuts that several have made, with work on top. And
+/// chords that were brought back while their section was moved.
 #[test]
 fn undo_and_the_same_edit_by_two_lose_and_double_nothing() {
     let with_harmony = [
         2865, 8633, 15565, 18076, 21598, 22613, 26453, 34397, 41244, 45603, 45865, 89353, 103159,
-        104667,
+        104667, 230967, 284230, 332045, 345922, 349206, 364741, 469174,
     ];
     for seed in with_harmony {
         eprintln!("seed {seed} with harmony");

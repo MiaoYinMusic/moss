@@ -217,11 +217,19 @@ impl Change {
     }
 
     /// A take-back can hide work its author has already received. Look
-    /// back to the edit that made the disappearing region.
+    /// back to the edit that made the disappearing region. If it was an undo,
+    /// what that had undone is there again.
     fn seen_before(&self, editor: &Editor) -> u64 {
-        self.takes_back()
-            .and_then(|id| editor.history.step(id))
-            .map_or(self.seen, |step| step.change.seen)
+        let step = |id| editor.history.step(id).map(|step| &step.change);
+        let Some(gone) = self.takes_back().and_then(step) else {
+            return self.seen;
+        };
+        let undone = match &gone.kind {
+            ChangeKind::Undo(ids) => ids.as_slice(),
+            _ => &[],
+        };
+        let seen = undone.iter().filter_map(|id| step(*id)).map(|it| it.seen);
+        seen.fold(gone.seen, u64::min)
     }
 
     /// Whether somebody has done it, and may miss it.
@@ -300,7 +308,8 @@ impl Editor {
         // One of mine that may still have to go can hide what would be told.
         let open = self.first_open();
         self.renew_written_over(open.unwrap_or(end))?;
-        let copied = self.gone_with_undo(&mut met);
+        let mut copied = self.gone_with_undo(&mut met);
+        copied.extend(self.copied_without(open.unwrap_or(end), &met));
         self.look_at_news(staying, open.unwrap_or(end), copied, &mut met)?;
         let end = open.unwrap_or(self.history.steps.len());
         // A notice on its own leaves no edit to mark how far we got.
@@ -587,15 +596,21 @@ impl Editor {
         // but should not keep an unrelated loser in the song.
         let mut gone = Vec::new();
         let mut decisions = Vec::new();
-        for (id, winner) in losers {
+        for (i, (id, winner)) in losers.iter().copied().enumerate() {
             let can_go = id.behind(0, self.session()).is_some()
                 && !self.without(&gone, |it| it.has_been_built_on(id, &gone));
             let cuts = if can_go {
                 gone.extend(self.history.place(id));
                 // A cut on a moved section is in the wrong place once
                 // the move goes. Only replay cuts against another cut.
+                let older = losers[i..]
+                    .iter()
+                    .filter_map(|(id, _)| self.history.step(*id));
+                let mut shapes = older.map(|step| self.shape_of(step));
+                let own = shapes.next().map(|own| own.heirs).unwrap_or_default();
+                let is_moved = shapes.any(|it| it.moved.iter().any(|id| own.contains_key(id)));
                 let cuts = match self.label_of(winner) {
-                    SPLIT => self.cuts_of(id),
+                    SPLIT if !is_moved => self.cuts_of(id),
                     _ => Vec::new(),
                 };
                 Some(cuts)
@@ -845,6 +860,46 @@ impl Editor {
         all
     }
 
+    /// Who has joined regions after an undo of mine, and before it was taken back, has copied
+    /// them without the notes that are there again. That can be one of the steps that have
+    /// come, up to `count`, or be known when I take the undo back.
+    fn copied_without(&self, count: usize, met: &[Met]) -> Vec<Copied> {
+        let steps = &self.history.steps;
+        let is_back = |w: &Write| {
+            let birth = self.birth(w.object);
+            let is_note = matches!(birth, Some(Birth::Note { .. } | Birth::Control { .. }));
+            is_note && w.field == Field::DELETED && !w.deletes()
+        };
+        let mut all = Vec::new();
+        for (undo, &at) in &self.history.taken_back {
+            let (back, Some(place)) = (&steps[at], self.history.place(*undo)) else {
+                continue;
+            };
+            if !self.is_by_me(back) || !back.change.writes.iter().any(is_back) {
+                continue;
+            }
+            let news = match met.iter().any(|met| met.changes.contains(undo)) {
+                true => place + 1..steps.len(),
+                false => self.looked.told.min(count)..count,
+            };
+            for place_of_join in news {
+                let join = &steps[place_of_join];
+                let knows = |at: usize| join.change.is_made_after(place_of_join, at, &steps[at]);
+                if !self.is_in_force(&join.change) || !knows(place) || knows(at) {
+                    continue;
+                }
+                let copied = self.copied_by(&join.change, &self.shape_of(join), &[]);
+                let copied = copied.into_iter();
+                let copied = copied.filter(|copied| copied.has_edits_of(self, &back.change));
+                all.extend(copied.map(|mut copied| {
+                    copied.add(self, back.change.id);
+                    copied
+                }));
+            }
+        }
+        all
+    }
+
     // ---- telling -------------------------------------------------------------
 
     /// Looks at the steps that have come, up to `count`, and at those that were expected
@@ -1075,6 +1130,9 @@ impl Editor {
         let blind = mine.iter().filter(|at| **at < place || is_gone(at));
         let blind = blind.map(|at| &steps[*at]);
         let seen = change.seen_before(self);
+        // If an undo is taken back, an older edit counts again, and its author knew less.
+        let is_back = matches!(change.kind, ChangeKind::Redo(_)) && change.takes_back().is_some();
+        let seen_around = if is_back { seen } else { change.seen };
         let blind = blind.filter(|step| step.number.is_none_or(|n| n > seen));
 
         let blind: Vec<_> = blind.collect();
@@ -1136,7 +1194,7 @@ impl Editor {
                     }
                 };
                 self.meet(met, id, change.id, outcome, what);
-            } else if shape.frames != Frames::Same && step.number.is_none_or(|n| n > change.seen) {
+            } else if shape.frames != Frames::Same && step.number.is_none_or(|n| n > seen_around) {
                 match self.replaced_signature(&step.change, change) {
                     Some(what) => self.meet(met, id, change.id, Outcome::Lost, what),
                     None => drop(found.around.insert(id, change.id)),
@@ -1466,7 +1524,12 @@ impl Editor {
         let touched: BTreeSet<_> = touched.map(|write| write.object).collect();
         let things = touched.into_iter().filter_map(|id| {
             let span = match is_chord(id) {
-                true => self.chord_span(id)?,
+                true => {
+                    // It is also in the wrong place if another one hides it there.
+                    let record = self.document.record(id).filter(|it| !it.is_deleted())?;
+                    let start = chord_start(record)?;
+                    self.chord_span(id).unwrap_or(start..start + 1)
+                }
                 false => {
                     let clip = self.project.clip(ClipId(id))?;
                     clip.start..clip.repeats_until.max(clip.end())
