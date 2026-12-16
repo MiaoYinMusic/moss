@@ -20,6 +20,7 @@
 mod arrange;
 mod bars;
 mod change;
+mod crossing;
 mod curve;
 pub mod demo;
 mod edit;
@@ -53,6 +54,7 @@ pub use zones::Zone;
 pub use arrange::{Marker, SongSection};
 pub use bars::{Bar, Bars, Beat};
 pub use change::{Agent, Author, Change, ChangeError, ChangeKind};
+pub use crossing::{Crossing, Outcome};
 pub use curve::{Curve, Motion, fader_decibels, fader_position, gain_of, thinned};
 pub use edit::{
     AutomationPass, ClipTarget, MAX_SENDS, Moves, NewControl, NewNote, NewRecording, NewTake,

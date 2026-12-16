@@ -33,6 +33,12 @@ impl ObjectId {
     /// What every project has, and nobody creates.
     const FIXED: u64 = u64::MAX - 3;
 
+    const PITCHES: u64 = u64::MAX - 4;
+
+    /// And two people who split or join the same region at the same time, or the same
+    /// half would be there twice. See [`Self::same_edit`].
+    const SAME_EDITS: u64 = u64::MAX - 5;
+
     pub(crate) fn signature_at(tick: crate::Ticks) -> Self {
         Self {
             session: Self::SIGNATURES,
@@ -48,30 +54,40 @@ impl ObjectId {
     /// The take folder that a region becomes. `since` is the change that made an
     /// ordinary region of it, if it has had takes before.
     pub(crate) fn folder_of(clip: Self, since: ChangeId) -> Self {
-        // FNV-1a. It must be the same in every version of Moss.
         let parts = [clip.session, clip.number, since.time, since.session];
-        let bytes = parts.iter().flat_map(|part| part.to_le_bytes());
-        let number = bytes.fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        });
+        Self::derived(Self::TAKE_FOLDERS, parts)
+    }
+
+    /// A note can be edited independently on two computers before either has seen
+    /// its birth.
+    pub(crate) fn pitch(source: crate::SourceId, from: u64) -> Self {
+        let parts = [source.0.session, source.0.number, from];
+        Self::derived(Self::PITCHES, parts)
+    }
+
+    /// What an edit makes of `parents`. `what` says which edit, and where it cut, and
+    /// `again` how often that has been undone. It does not change the order of the numbers,
+    /// because regions at the same place are sorted by them.
+    pub(crate) fn same_edit(parents: &[Self], what: &[u64], again: u64) -> Self {
+        let parents = parents.iter().flat_map(|id| [id.session, id.number]);
+        let first = Self::derived(Self::SAME_EDITS, parents.chain(what.iter().copied()));
         Self {
-            session: Self::TAKE_FOLDERS,
-            number,
+            number: (first.number & !0xfff).wrapping_add(again),
+            ..first
         }
     }
 
-    /// Same FNV-1a as take folders. A note can be edited independently on
-    /// two computers before either has seen its birth.
-    pub(crate) fn pitch(source: crate::SourceId, from: u64) -> Self {
-        let parts = [source.0.session, source.0.number, from];
+    pub(crate) fn is_of_same_edit(self) -> bool {
+        self.session == Self::SAME_EDITS
+    }
+
+    fn derived(session: u64, parts: impl IntoIterator<Item = u64>) -> Self {
+        // FNV-1a. It must be the same in every version of Moss.
         let bytes = parts.into_iter().flat_map(u64::to_le_bytes);
         let number = bytes.fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
         });
-        Self {
-            session: u64::MAX - 4,
-            number,
-        }
+        Self { session, number }
     }
 
     /// The take in such a folder that the region had before.
@@ -104,10 +120,10 @@ impl fmt::Debug for ObjectId {
     }
 }
 
-/// Random bits for a session number. Zero and the largest five numbers have a
+/// Random bits for a session number. Zero and the largest six numbers have a
 /// meaning of their own.
 pub(crate) fn random_session() -> u64 {
-    (Ulid::generate().random() as u64).clamp(1, u64::MAX - 5)
+    (Ulid::generate().random() as u64).clamp(1, ObjectId::SAME_EDITS - 1)
 }
 
 macro_rules! entity_id {
@@ -244,6 +260,24 @@ impl ChangeId {
         time: 0,
         session: 0,
     };
+
+    /// How many session numbers behind a change belong to what takes it back. They are
+    /// random numbers, so nobody else has one of these at the same moment.
+    const BEHIND: u64 = 1 << 32;
+
+    /// An id for what takes this change back. It wins over this change, and whatever
+    /// wins over this change wins over it. `nth` counts those that are there already.
+    /// `session` is that of the author, who may do it twice, with a restored backup.
+    pub(crate) fn behind(self, nth: u64, session: u64) -> Option<Self> {
+        let by = (nth + 1) << 20 | session & 0xf_ffff;
+        let session = self.session.checked_add(by).filter(|_| by < Self::BEHIND)?;
+        Some(Self { session, ..self })
+    }
+
+    pub(crate) fn is_behind(self, other: Self) -> bool {
+        let by = self.session.wrapping_sub(other.session);
+        self.time == other.time && (1..Self::BEHIND).contains(&by)
+    }
 
     /// When it was made, in milliseconds since 1970, by a clock that the server
     /// has corrected.

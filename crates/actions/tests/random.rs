@@ -650,7 +650,11 @@ fn perform(d: &mut Desk, s: &mut Session, req: &Request) -> Result<Value, Proble
 
 fn plan(s: &mut Session) {
     let changes = s.tick();
-    assert!(changes.notices.is_empty(), "{:?}", changes.notices);
+    // Two who edit at the same moment are told what has become of it.
+    let is_shared = s.project().people().count() > 1;
+    let mut notices = changes.notices.iter();
+    let is_expected = notices.all(|text| is_shared && text.starts_with("Told Band: Band, for "));
+    assert!(is_expected, "{:?}", changes.notices);
     assert!(
         s.project() == &Project::of(s.editor().document()),
         "incremental project differs from rebuild"
@@ -1261,10 +1265,19 @@ impl Server {
     }
 
     fn sync(&mut self, s: &mut [Session; 2], p: &mut [Player; 2], r: &mut Random) {
-        self.accept(s, r, true);
-        for i in 0..2 {
-            self.deliver(&mut s[i], &mut p[i], usize::MAX);
-            assert_eq!(s[i].editor().seen(), self.0.len() as u64);
+        // What somebody receives can make their Moss take an edit back, or make it again.
+        for round in 0.. {
+            assert!(round < 10, "they answer each other for ever");
+            self.accept(s, r, true);
+            for i in 0..2 {
+                self.deliver(&mut s[i], &mut p[i], usize::MAX);
+            }
+            if s.iter().all(|s| s.editor().unsent().next().is_none()) {
+                break;
+            }
+        }
+        for s in &*s {
+            assert_eq!(s.editor().seen(), self.0.len() as u64);
         }
         assert_eq!(s[0].editor().document(), s[1].editor().document());
         assert_eq!(s[0].project(), s[1].project());

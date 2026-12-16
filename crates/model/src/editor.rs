@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::change::Write;
+use crate::crossing::Looked;
 use crate::folder::{FolderError, Logged, ProjectFolder};
 use crate::history::{History, Step};
 use crate::id::random_session;
@@ -41,6 +42,7 @@ pub struct Editor {
     seen: u64,
     /// Numbers that came before a smaller one was there.
     ahead: BTreeSet<u64>,
+    pub(crate) looked: Looked,
 }
 
 struct Draft {
@@ -267,6 +269,7 @@ impl Editor {
             outgoing: Vec::new(),
             seen: 0,
             ahead: BTreeSet::new(),
+            looked: Looked::default(),
         }
     }
 
@@ -288,12 +291,26 @@ impl Editor {
         let (folder, opened) = ProjectFolder::open(path, me.id)?;
         let person = folder.local().person;
         let mut editor = Self::empty(person, random_session(), Clock::system());
+        let mut newest = None;
         for logged in opened.log {
             match logged {
-                Logged::Change(change) => editor.load(change),
-                Logged::Number(id, number) => editor.number(id, number),
+                Logged::Change(change) => {
+                    newest = Some(change.id);
+                    editor.load(change);
+                }
+                Logged::Number(id, number) => {
+                    // What comes from the server is written down together with its number.
+                    // Not so in a copy of a project, whose numbers are from another server.
+                    if newest.take() == Some(id)
+                        && let Some(step) = editor.history.steps.last_mut()
+                    {
+                        step.has_arrived = step.change.id == id;
+                    }
+                    editor.number(id, number);
+                }
             }
         }
+        editor.look_again();
         editor.project = Project::of(&editor.document);
         editor.folder = Some(folder);
         if editor.project.person(person).is_none() {
@@ -362,12 +379,7 @@ impl Editor {
     /// Keep the pass shown by each old MIDI loop, including pinned versions.
     /// Call between gestures so undoing an edit cannot undo these edges.
     pub fn save_loop_edges(&mut self) -> Result<(), EditError> {
-        if self.project.open_loops.is_empty()
-            || self.draft.is_some()
-            || self.gesture.is_some()
-            || self.agent.is_some()
-            || self.folder().is_some_and(ProjectFolder::is_read_only)
-        {
+        if self.project.open_loops.is_empty() || !self.can_edit_by_itself() {
             return Ok(());
         }
         self.edit(ChangeKind::Automatic, "MIDI Loop Lengths", |editor| {
@@ -376,6 +388,14 @@ impl Editor {
             }
             Ok(())
         })
+    }
+
+    /// Whether this is between two gestures, so that nobody is surprised.
+    pub(crate) fn can_edit_by_itself(&self) -> bool {
+        self.draft.is_none()
+            && self.gesture.is_none()
+            && self.agent.is_none()
+            && !self.folder().is_some_and(ProjectFolder::is_read_only)
     }
 
     /// Several edits as one gesture: one step in the history, all or nothing.
@@ -453,6 +473,7 @@ impl Editor {
         self.outgoing.clear();
         for step in &mut self.history.steps {
             step.number = None;
+            step.has_arrived = false;
         }
         self.seen = 0;
         self.ahead.clear();
@@ -510,9 +531,30 @@ impl Editor {
             }
             if is_new {
                 rebuild |= self.merge(change, &mut touched);
+                if let Some(step) = self.history.steps.last_mut() {
+                    step.has_arrived = true;
+                }
             }
             self.number(id, number);
         }
+        self.show(touched, rebuild);
+        result
+    }
+
+    /// Adds a change of mine that is older than the newest one.
+    pub(crate) fn insert(&mut self, change: Change) -> Result<(), EditError> {
+        if let Some(folder) = &mut self.folder {
+            folder.append(&change).map_err(EditError::Disk)?;
+        }
+        self.outgoing.push(change.clone());
+        let mut touched = Vec::new();
+        let rebuild = self.merge(change, &mut touched);
+        self.show(touched, rebuild);
+        Ok(())
+    }
+
+    /// Lets the project show what has been merged.
+    fn show(&mut self, touched: Vec<ObjectId>, rebuild: bool) {
         if rebuild {
             // A reused id can change its kind or parent. The winning birth
             // alone cannot tell refresh which old indexes to clear.
@@ -526,7 +568,6 @@ impl Editor {
             let dirty = self.project.refresh(&self.document, touched);
             self.dirty.add(dirty);
         }
-        result
     }
 
     /// The server has stored a change that was made here.
@@ -540,6 +581,7 @@ impl Editor {
 
     fn number(&mut self, id: ChangeId, number: u64) {
         self.history.set_number(id, number);
+        self.looked.has_news = true;
         if number > self.seen {
             self.ahead.insert(number);
         }
@@ -560,11 +602,7 @@ impl Editor {
                 let entry = self.document.entry(write.object, write.field);
                 before.push(entry.cloned());
             }
-            let entry = Entry {
-                value: write.value.clone(),
-                stamp: change.id,
-                origin: write.origin.unwrap_or(change.id),
-            };
+            let entry = write.entry(change.id);
             let conflicting = write.field == Field::BIRTH
                 && self
                     .document
@@ -687,6 +725,10 @@ impl Editor {
         draft.map_or("", |draft| &draft.change.label)
     }
 
+    pub(crate) fn session(&self) -> u64 {
+        self.session
+    }
+
     pub(crate) fn new_id(&mut self) -> ObjectId {
         self.next_number += 1;
         ObjectId {
@@ -774,12 +816,15 @@ impl Editor {
         } = draft;
         // Even a create-then-delete task needs a durable undo receipt.
         if change.is_empty()
-            && change.kind != ChangeKind::Save
+            && !matches!(change.kind, ChangeKind::Save | ChangeKind::Kept(_))
             && !(change.author.agent.is_some() && matches!(change.kind, ChangeKind::Undo(_)))
         {
             return Ok(());
         }
         change.finish(self.seen);
+        if self.rebuilds(&change, &before) {
+            change.look_after();
+        }
 
         if let Some(folder) = &mut self.folder
             && let Err(error) = folder.append(&change)

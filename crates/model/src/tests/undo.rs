@@ -596,3 +596,36 @@ fn what_moss_writes_by_itself_does_not_stop_an_agent() {
     anna.undo_agent_changes(&ids, agent, 7).unwrap();
     assert!(anna.project().track(track).is_none());
 }
+
+/// Ben had deleted it as well. But he was the first, and Anna has brought it back since.
+#[test]
+fn undoing_a_deletion_never_deletes() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, 0, BAR);
+    band.sync_all();
+    let [anna, ben] = band.editors.as_mut_slice() else {
+        unreachable!()
+    };
+    let before = anna.history().last().unwrap().id;
+    ben.delete_clips(&[clip]).unwrap();
+    anna.set_clock_correction(60_000);
+    anna.delete_clips(&[clip]).unwrap();
+    anna.go_back_to(before).unwrap();
+    band.sync_all();
+    assert!(band.editors[0].project().clip(clip).is_some());
+
+    // Ben's work on it stands in the way of undoing Go Back, so Anna leaves that out.
+    band.editors[1].set_clip_gain(&[clip], -3.0).unwrap();
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    let undone = anna.undo(UndoScope::Edits);
+    assert!(matches!(undone, Err(EditError::UndoBlocked { .. })));
+    anna.skip_undo(UndoScope::Edits);
+    // There is nothing left to undo of the deletion, so this is what was before it.
+    assert_eq!(anna.undo(UndoScope::Edits).unwrap(), "Add 4 Notes");
+    band.sync_all();
+    assert!(band.editors[0].project().clip(clip).is_some());
+    assert_eq!(band.editors[0].project().clip(clip).unwrap().gain_db, -3.0);
+}

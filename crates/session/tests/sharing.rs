@@ -292,6 +292,98 @@ fn both_work_on_without_a_connection() {
     assert_eq!(a.project().track(track).unwrap().volume_db, -6.0);
 }
 
+/// The server got Anna's first. Ben's computer takes his back, once, and tells him or
+/// his agent.
+#[test]
+fn of_two_arrangements_at_the_same_moment_one_is_taken_back() {
+    let (mut a, mut b) = together();
+    let sections: Vec<_> = (a.edit(|editor| {
+        let track = editor.add_track(TrackKind::Instrument, "Keys", None)?;
+        ["Intro", "Verse", "Chorus"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                editor.add_midi_clip(track, i as i64 * 4 * BAR, 4 * BAR, name)?;
+                editor.add_song_section(name, 4 * BAR)
+            })
+            .collect()
+    }))
+    .unwrap();
+    agree(&mut a, &mut b);
+    let taken_back = |rig: &Rig| {
+        let history = rig.history();
+        let is_it = |label: &&str| label.starts_with("Take Back");
+        history
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .filter(is_it)
+            .count()
+    };
+
+    let song = [None, Some(sections[0])].map(|before| {
+        a.edit(|editor| editor.move_song_sections(&[sections[2]], before))
+            .unwrap();
+        a.until("the server has Anna's", |a| a.sharing().unsent == 0);
+        a.project().clone()
+    });
+    agree(&mut a, &mut b);
+
+    // Ben does not know yet that the chorus is the last again.
+    a.edit(|editor| editor.move_song_sections(&[sections[2]], None))
+        .unwrap();
+    a.until("the server has Anna's", |a| a.sharing().unsent == 0);
+    let by = b.agent_edit("Codex", "Cut the verse");
+    b.edit(|editor| {
+        editor.set_agent(Some(by.agent.clone()));
+        let done = editor.remove_song_sections(&[sections[1]]);
+        editor.set_agent(None);
+        done
+    })
+    .unwrap();
+    agree(&mut a, &mut b);
+    let clips = |project: &moss_model::Project| -> Vec<_> {
+        project.clips().map(|clip| (clip.id, clip.start)).collect()
+    };
+    assert_eq!(clips(a.project()), clips(&song[0]));
+    assert_eq!((taken_back(&a), taken_back(&b)), (1, 1));
+    let is_told = |text: &String| text.contains("Anna did “Move Section” at the same moment");
+    assert!(
+        b.notices()
+            .iter()
+            .any(|n| is_told(n) && n.starts_with("Told Codex: "))
+    );
+    assert!(!a.notices().iter().any(is_told));
+    assert!(b.take_crossings(|agent| agent.name == "Other").is_empty());
+    let told = b.take_crossings(|agent| agent.name == "Codex");
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].author.agent, Some(by.agent));
+    assert_eq!(told[0].outcome, moss_model::Outcome::TakenBack);
+    assert!(b.take_crossings(|_| true).is_empty());
+
+    // Also if Ben was offline, and Moss was closed before the server had his.
+    a.close();
+    b.until("Ben notices", is_offline);
+    b.edit(|editor| editor.remove_song_sections(&[sections[0]]))
+        .unwrap();
+    b.close();
+    a.open();
+    a.edit(|editor| editor.move_song_sections(&[sections[1]], Some(sections[0])))
+        .unwrap();
+    a.until("the server has Anna's", |a| {
+        is_connected(a) && a.sharing().unsent == 0
+    });
+    let arranged = clips(a.project());
+    b.open();
+    agree(&mut a, &mut b);
+    assert_eq!(clips(a.project()), arranged);
+    assert_eq!(b.notices().iter().filter(|n| is_told(n)).count(), 2);
+    for _ in 0..2 {
+        assert_eq!((taken_back(&a), taken_back(&b)), (2, 2));
+        b.open();
+        agree(&mut a, &mut b);
+    }
+}
+
 /// Edits, and opening and closing in any order, with fixed seeds.
 #[test]
 fn any_order_ends_with_the_same_project() {

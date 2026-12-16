@@ -3350,3 +3350,49 @@ fn an_overhang_cannot_silently_round_up_a_fraction_of_a_tick() {
     assert!(why.text.contains("one tick"), "{why}");
     assert_eq!(rig.project().clips().len(), 0);
 }
+
+/// Anna and an agent rearrange the same song at the same moment, and the server gets
+/// Anna's first.
+#[test]
+fn an_agent_hears_once_that_its_step_was_taken_back() {
+    let (mut a, mut b) = together();
+    for name in ["Intro", "Verse", "Chorus"] {
+        a.edit(|e| e.add_song_section(name, 16 * BEAT)).unwrap();
+    }
+    agree(&mut a, &mut b);
+
+    let mut desk = Desk::new("Band");
+    let mut other = Desk::with_shared("Band", desk.shared());
+    let sections: Vec<_> = a.project().song_sections().iter().map(|s| s.id).collect();
+    a.edit(|e| e.move_song_sections(&[sections[2]], Some(sections[0])))
+        .unwrap();
+    a.until("the server has Anna's", |a| a.sharing().unsent == 0);
+    let remove = request(json!([{"do": "remove_sections", "sections": ["Verse"]}]));
+    let step = perform(&mut desk, &mut b, &remove).unwrap()["step"].clone();
+    assert!(desk.take_crossings(&mut b).is_empty());
+    agree(&mut a, &mut b);
+
+    assert_eq!(b.project().song_sections().len(), 3);
+    assert!(
+        other.take_crossings(&mut b).is_empty(),
+        "it was not its step"
+    );
+    let told = desk.take_crossings(&mut b);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        (&told[0]["step"], &told[0]["outcome"]),
+        (&step, &json!("taken_back"))
+    );
+    let text = told[0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("Anna did “Move Section” at the same moment"),
+        "{text}"
+    );
+    assert!(desk.take_crossings(&mut b).is_empty());
+
+    // It can be done again, now that the agent knows where the sections are.
+    perform(&mut desk, &mut b, &remove).unwrap();
+    agree(&mut a, &mut b);
+    assert_eq!(a.project().song_sections().len(), 2);
+    assert!(desk.take_crossings(&mut b).is_empty());
+}

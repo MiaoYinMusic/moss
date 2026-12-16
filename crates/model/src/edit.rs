@@ -28,6 +28,7 @@ pub use song::NewVersion;
 pub use takes::{NewTake, NewTakes, Stroke};
 pub use timing::{Moves, Retimed, Retiming};
 
+use crate::value::Birth;
 use crate::{
     Clip, ClipId, EditError, Editor, Field, MAX_TIME, ObjectId, PersonId, Slot, SlotId, Source,
     SourceId, Ticks, Track, TrackId, TrackKind, Value,
@@ -160,6 +161,27 @@ impl Editor {
         limits.ok_or(EditError::NoSuchSource(clip.source))
     }
 
+    /// Creates what an edit makes of `parents`. Somebody else who does the same at the
+    /// same time, with the same `place`, creates the same object. So it is there once.
+    fn bear_once(
+        &mut self,
+        made: Made,
+        parents: &[ObjectId],
+        place: u64,
+        birth: Birth,
+    ) -> ObjectId {
+        // It was there already if the edit has been undone, which must stay so.
+        let id = (0..)
+            .map(|again| ObjectId::same_edit(parents, &[made as u64, place], again))
+            .find(|id| self.document.record(*id).is_none())
+            .expect("there are more numbers than objects");
+        self.put(id, Field::BIRTH, birth);
+        // Somebody may have made it, too, and undone it. Then either all that they wrote
+        // wins or all of this.
+        self.put(id, Field::DELETED, Value::Flag(false));
+        id
+    }
+
     /// Copies the values of an object, also those that only a newer Moss knows,
     /// except for `skipped`.
     fn copy_values(&mut self, from: ObjectId, to: ObjectId, skipped: &[Field]) {
@@ -173,6 +195,16 @@ impl Editor {
             self.put(to, field, value);
         }
     }
+}
+
+/// Which edit made an object, for [`Editor::bear_once`]. Never change the numbers.
+#[derive(Clone, Copy)]
+enum Made {
+    HalfOfRegion = 1,
+    PartOfNote = 2,
+    Joined = 3,
+    Flattened = 4,
+    Unpacked = 5,
 }
 
 fn check_kind(track: &Track, kind: TrackKind) -> Result<(), EditError> {

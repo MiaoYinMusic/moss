@@ -36,12 +36,7 @@ impl Document {
     /// Adds what `change` wrote, except where somebody has written later.
     pub fn merge(&mut self, change: &Change) {
         for write in &change.writes {
-            let entry = Entry {
-                value: write.value.clone(),
-                stamp: change.id,
-                origin: write.origin.unwrap_or(change.id),
-            };
-            self.write(write.object, write.field, entry);
+            self.write(write.object, write.field, write.entry(change.id));
         }
     }
 

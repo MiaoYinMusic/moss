@@ -376,6 +376,29 @@ impl Desk {
         }
     }
 
+    /// What has become of steps of this agent that somebody else's edit has crossed, such as
+    /// that one was taken back. Each is returned once.
+    pub fn take_crossings(&mut self, session: &mut Session) -> Vec<Value> {
+        let live = self.shared.live.borrow();
+        let crossings = session.take_crossings(|agent| {
+            let is_free = || !live.contains(&agent.task);
+            agent.name == self.agent && (self.steps.contains(&agent.task) || is_free())
+        });
+        let crossings = crossings.into_iter().map(|crossing| {
+            let outcome = match crossing.outcome {
+                moss_model::Outcome::TakenBack => "taken_back",
+                moss_model::Outcome::Both => "both_stay",
+                moss_model::Outcome::Lost => "not_in_the_song",
+                moss_model::Outcome::Recovered => "recording_brought_back",
+                moss_model::Outcome::Moved => "other_place",
+                moss_model::Outcome::MadeAgain => "made_again",
+            };
+            let step = crossing.author.agent.map(|agent| agent.task);
+            json!({"step": step, "outcome": outcome, "text": crossing.text})
+        });
+        crossings.collect()
+    }
+
     /// Takes back one request by this agent for the current person. Fails if somebody
     /// else has built on it.
     pub fn undo(&mut self, session: &mut Session, step: u64) -> Result<(), Problem> {

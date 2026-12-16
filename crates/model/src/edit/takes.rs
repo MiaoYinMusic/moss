@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{check_kind, title};
+use super::{Made, check_kind, title};
 use crate::takes::{cover, folder_of};
 use crate::value::{Birth, RecordingBirth};
 use crate::{
@@ -674,9 +674,10 @@ impl Editor {
         }
         let mut regions = vec![clip.id];
         for section in others {
-            let part = ClipId(self.new_id());
-            self.put(part, Field::BIRTH, Birth::Clip);
-            self.copy_values(clip.id.0, part.0, &[Field::BIRTH]);
+            let place = section.start as u64;
+            let part = self.bear_once(Made::Flattened, &[clip.id.0], place, Birth::Clip);
+            let part = ClipId(part);
+            self.copy_values(clip.id.0, part.0, &[Field::BIRTH, Field::DELETED]);
             self.put_section(clip, part, section);
             regions.push(part);
         }
@@ -731,10 +732,13 @@ impl Editor {
                 if choice == Choice::Take(take.id) || section.start >= section.end {
                     continue;
                 }
-                let region = ClipId(editor.new_id());
-                editor.put(region, Field::BIRTH, Birth::Clip);
-                editor.copy_values(clip.id.0, region.0, &[Field::BIRTH]);
+                let parents = [clip.id.0, take.id.0];
+                let region = editor.bear_once(Made::Unpacked, &parents, 0, Birth::Clip);
+                let region = ClipId(region);
+                editor.copy_values(clip.id.0, region.0, &[Field::BIRTH, Field::DELETED]);
                 let mut shown = clip.clone();
+                // It is heard when somebody unmutes it.
+                shown.layer = clip.layer.saturating_add(1 + regions.len() as i64);
                 if to_new_tracks {
                     let name = format!("{song_track} {}", take.name);
                     let id = editor.add_track(TrackKind::Audio, &name, Some(track.id))?;

@@ -2,6 +2,7 @@
 //! long time, and get the changes of the others in any order and more than once.
 //! The seeds are fixed. To look for more, set `MOSS_SEEDS` to a number.
 
+mod partners;
 mod song;
 
 use std::collections::{BTreeMap, HashSet};

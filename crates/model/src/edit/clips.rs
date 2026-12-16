@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{check_kind, check_range, finite, title};
+use super::{Made, check_kind, check_range, finite, title};
+use crate::crossing::SPLIT;
 use crate::value::{Birth, RecordingBirth};
 use crate::{
     Bpm, ChangeKind, Clip, ClipId, EditError, Editor, Field, FileHash, Loop, MAX_CLIP_GAIN_DB,
@@ -709,7 +710,7 @@ impl Editor {
     /// Splits those of the regions that lie under `at`, in one step. Returns the
     /// right halves. Both halves show the same source, so no note is changed.
     pub fn split_clips(&mut self, clips: &[ClipId], at: Ticks) -> Result<Vec<ClipId>, EditError> {
-        self.edit(ChangeKind::Edit, "Split Region", |editor| {
+        self.edit(ChangeKind::Edit, SPLIT, |editor| {
             let mut halves = Vec::new();
             for clip in editor.find_clips(clips)? {
                 if clip.can_split_at(at) {
@@ -731,10 +732,12 @@ impl Editor {
 
     /// Splits a region at a time of its source. Returns the part on the right.
     pub(super) fn cut_in_two(&mut self, clip: &Clip, cut: Ticks) -> ClipId {
-        let right = ClipId(self.new_id());
-        self.put(right, Field::BIRTH, Birth::Clip);
+        let parents = [clip.id.0];
+        let right = self.bear_once(Made::HalfOfRegion, &parents, cut as u64, Birth::Clip);
+        let right = ClipId(right);
         let skipped = [
             Field::BIRTH,
+            Field::DELETED,
             Field::LEFT,
             Field::FADE_IN,
             Field::FADE_IN_CURVE,
@@ -884,7 +887,6 @@ impl Editor {
                 ));
             }
 
-            let played = editor.project.performance_of(&clips);
             let end = clips.iter().map(|clip| clip.repeats_until).max();
             let end = end.unwrap_or(last.end());
             let bar = editor.project.bars().at(first.start);
@@ -893,37 +895,19 @@ impl Editor {
                 copied_from: Some(first.source),
                 signature: (bar.signature.beats(), bar.signature.unit()),
             };
+            let (notes, controls) = editor.copies_of(&clips, bar.start);
             editor.put(source, Field::BIRTH, birth);
             editor.put(source, Field::LENGTH, end - bar.start);
-            for note in &played.notes {
-                let note = NewNote {
-                    start: note.start - bar.start,
-                    length: note.end - note.start,
-                    key: note.key,
-                    velocity: note.velocity,
-                };
-                editor.put_note(source, &note)?;
+            for note in &notes {
+                editor.put_note(source, note)?;
             }
-            for control in &played.controls {
-                let control = NewControl {
-                    tick: control.tick - bar.start,
-                    kind: control.kind,
-                    amount: control.amount,
-                };
-                editor.put_control(source, &control)?;
+            for control in &controls {
+                editor.put_control(source, control)?;
             }
-            for (kind, curve) in played.parameters {
-                for &(tick, value) in curve.points() {
-                    let control = NewControl {
-                        tick: tick - bar.start,
-                        kind,
-                        amount: value as f32,
-                    };
-                    editor.put_control(source, &control)?;
-                }
-            }
-            let joined = ClipId(editor.new_id());
-            editor.put(joined, Field::BIRTH, Birth::Clip);
+            // If somebody else joins the same regions, only one of the sources is shown.
+            let mut parents: Vec<_> = clips.iter().map(|clip| clip.id.0).collect();
+            parents.sort_unstable();
+            let joined = ClipId(editor.bear_once(Made::Joined, &parents, 0, Birth::Clip));
             editor.put(joined, Field::SOURCE, Value::Object(source.0));
             let kept = [Field::NAME, Field::COLOUR, Field::MUTED, Field::GAIN];
             for field in kept {
@@ -942,6 +926,29 @@ impl Editor {
             }
             Ok(joined)
         })
+    }
+
+    /// The notes and the controller events of regions, for a source that starts at `from`.
+    pub(crate) fn copies_of(&self, clips: &[Clip], from: Ticks) -> (Vec<NewNote>, Vec<NewControl>) {
+        let played = self.project.performance_of(clips);
+        let notes = played.notes.iter().map(|note| NewNote {
+            start: note.start - from,
+            length: note.end - note.start,
+            key: note.key,
+            velocity: note.velocity,
+        });
+        let control = |tick, kind, amount| NewControl {
+            tick: tick - from,
+            kind,
+            amount,
+        };
+        let controls = played.controls.iter();
+        let controls = controls.map(|event| control(event.tick, event.kind, event.amount));
+        let parameters = played.parameters.iter().flat_map(|(kind, curve)| {
+            let points = curve.points().iter();
+            points.map(|(tick, value)| control(*tick, *kind, *value as f32))
+        });
+        (notes.collect(), controls.chain(parameters).collect())
     }
 
     // ---- settings --------------------------------------------------------
@@ -1309,21 +1316,14 @@ impl Editor {
         })
     }
 
-    pub(super) fn put_note(
+    pub(crate) fn put_note(
         &mut self,
         source: SourceId,
         note: &NewNote,
     ) -> Result<NoteId, EditError> {
         note.check()?;
         let id = NoteId(self.new_id());
-        let birth = Birth::Note {
-            source,
-            start: note.start,
-            length: note.length,
-            key: note.key,
-            velocity: note.velocity,
-        };
-        self.put(id, Field::BIRTH, birth);
+        self.put(id, Field::BIRTH, note.birth(source));
         Ok(id)
     }
 }

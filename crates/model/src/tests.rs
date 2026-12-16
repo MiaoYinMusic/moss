@@ -1,6 +1,7 @@
 //! What people do with projects, alone and together.
 
 mod arrange;
+mod crossing;
 mod editing;
 mod flex;
 mod folder;
@@ -34,7 +35,9 @@ fn person(index: usize) -> Person {
 }
 
 fn editor(index: usize) -> Editor {
-    Editor::with_session(person(index), 100 + index as u64, Clock::fixed(1_000_000))
+    // Far apart, as random numbers are. What takes a change back is dated between them.
+    let session = (100 + index as u64) << 40;
+    Editor::with_session(person(index), session, Clock::fixed(1_000_000))
 }
 
 fn plugin(name: &str, is_instrument: bool) -> Device {

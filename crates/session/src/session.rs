@@ -9,8 +9,8 @@ use std::time::Duration;
 use moss_engine::{Engine, EngineOptions, Meters, OutputInfo, Plan};
 use moss_media::Store;
 use moss_model::{
-    ClipId, Device, Dirty, EditError, Editor, Field, FileHash, HistoryEntry, InputChannels,
-    Project, SlotId, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind, UndoScope,
+    ClipId, Crossing, Device, Dirty, EditError, Editor, Field, FileHash, HistoryEntry,
+    InputChannels, Project, SlotId, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind, UndoScope,
 };
 
 use crate::automation::Automation;
@@ -55,6 +55,8 @@ pub struct Session {
     temporary: Option<PathBuf>,
     last_agent_task: u64,
     agent_seen: Option<u64>,
+    /// What agents have not been told yet. See [`Session::take_crossings`].
+    crossings: Vec<Crossing>,
     groups_active: bool,
     /// Their edges cannot be saved. Do not try again in every tick.
     loops_failed: bool,
@@ -64,6 +66,9 @@ pub struct Session {
     hidden_strips: BTreeSet<TrackId>,
     is_closed: bool,
 }
+
+/// Kept for agents that have not asked yet.
+const MOST_CROSSINGS: usize = 100;
 
 /// Kept with a job until its one edit is ready to commit.
 #[derive(Clone)]
@@ -112,6 +117,43 @@ impl Session {
                 task: self.last_agent_task,
             },
             label: label.into(),
+        }
+    }
+
+    /// What these agents should know about their edits that crossed one of somebody else,
+    /// such as that one was taken back. Each is returned once.
+    pub fn take_crossings(&mut self, is_for: impl Fn(&moss_model::Agent) -> bool) -> Vec<Crossing> {
+        let is_for = |crossing: &mut Crossing| crossing.author.agent.as_ref().is_some_and(&is_for);
+        self.crossings.extract_if(.., is_for).collect()
+    }
+
+    /// Takes back what does not fit together with what others did at the same time. Tells
+    /// the person in the window, and keeps it for the agent that has done it.
+    fn settle_crossings(&mut self) {
+        // Nothing that is recorded over may move. And not in the middle of a gesture, but
+        // the editor sees to that.
+        if self.core.transport.recording {
+            return;
+        }
+        match self.core.editor.settle_crossings() {
+            Ok(crossings) => {
+                for crossing in crossings {
+                    let Some(agent) = &crossing.author.agent else {
+                        self.core.notice(crossing.text);
+                        continue;
+                    };
+                    self.core
+                        .notice(format!("Told {}: {}", agent.name, crossing.text));
+                    self.crossings.push(crossing);
+                }
+                // Perhaps none of them asks any more.
+                let old = self.crossings.len().saturating_sub(MOST_CROSSINGS);
+                self.crossings.drain(..old);
+            }
+            Err(error) => self.core.notice(format!(
+                "Somebody else has edited the song at the same moment as you, and Moss could \
+                 not put both together: {error}. Check that the music is where it belongs."
+            )),
         }
     }
 
@@ -214,6 +256,7 @@ impl Session {
             temporary,
             last_agent_task: 0,
             agent_seen: None,
+            crossings: Vec::new(),
             groups_active: true,
             loops_failed: false,
             stack_view: StackView::default(),
@@ -1364,6 +1407,8 @@ impl Session {
         // Somebody else may stop the room.
         self.recording.hear(core);
         self.sharing.receive(core);
+        self.settle_crossings();
+        let core = &mut self.core;
         let arrived = self.sharing.take_arrived();
         self.recording.tick(core, &mut self.sounds);
         self.automation.tick(core);

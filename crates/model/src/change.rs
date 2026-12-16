@@ -4,6 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::table::Entry;
 use crate::{ChangeId, Field, ObjectId, PersonId, Value};
 
 /// A gesture: everything that it wrote, and who made it. It is the unit of undo,
@@ -21,7 +22,8 @@ pub struct Change {
     pub seen: u64,
     pub(crate) writes: Vec<Write>,
     format: u8,
-    /// What a newer version of Moss has appended.
+    /// What was appended after 0.2.3, which keeps it and passes it on. The first byte is
+    /// [`LOOKED_AFTER`], see [`Change::is_looked_after`].
     rest: Box<[u8]>,
 }
 
@@ -57,6 +59,9 @@ pub enum ChangeKind {
     Save,
     /// Written by the computer, not by a person: a finished render.
     Automatic,
+    /// Nothing changed. The first of these changes and the others were made at the same
+    /// time and do not fit together, but all of them stay.
+    Kept(Vec<ChangeId>),
     /// From a newer version.
     Other(u8, Vec<ChangeId>),
 }
@@ -92,10 +97,25 @@ impl fmt::Display for ChangeError {
 
 impl std::error::Error for ChangeError {}
 
+const LOOKED_AFTER: u8 = 1;
+
 const ORIGINAL: u8 = 1;
 const EXTENDED: u8 = 2;
 
 impl Write {
+    /// What the table has if this write of a change wins.
+    pub fn entry(&self, change: ChangeId) -> Entry {
+        Entry {
+            value: self.value.clone(),
+            stamp: change,
+            origin: self.origin.unwrap_or(change),
+        }
+    }
+
+    pub(crate) fn deletes(&self) -> bool {
+        self.field == Field::DELETED && self.value == Value::Flag(true)
+    }
+
     // 0.2.1 keeps unknown bytes but can edit a comp as one recording, or
     // replace an instrument it cannot see. Stop it at the first such gesture,
     // on disk and in a live session. Ordinary edits still travel both ways.
@@ -180,6 +200,7 @@ impl ChangeKind {
             Self::GoBack(change) => (5, vec![*change]),
             Self::Save => (6, Vec::new()),
             Self::Automatic => (7, Vec::new()),
+            Self::Kept(changes) => (8, changes.clone()),
             Self::Other(kind, about) => (*kind, about.clone()),
         }
     }
@@ -194,6 +215,7 @@ impl ChangeKind {
             (5, [change]) => Self::GoBack(*change),
             (6, []) => Self::Save,
             (7, []) => Self::Automatic,
+            (8, _) => Self::Kept(about),
             _ => Self::Other(kind, about),
         }
     }
@@ -292,6 +314,22 @@ impl Change {
                 .collect(),
             rest: rest.into(),
         })
+    }
+
+    pub(crate) fn look_after(&mut self) {
+        self.rest = [LOOKED_AFTER].into();
+    }
+
+    /// As if an older Moss had made it.
+    #[cfg(test)]
+    pub(crate) fn forget_looking_after(&mut self) {
+        self.rest = Box::default();
+    }
+
+    /// Whether its author's Moss takes it back if it does not fit together with what
+    /// somebody else did at the same time. Versions up to 0.2.3 do not.
+    pub(crate) fn is_looked_after(&self) -> bool {
+        self.rest.first() == Some(&LOOKED_AFTER)
     }
 
     /// How many values it wrote.

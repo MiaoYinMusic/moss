@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use super::automation::passed_points;
-use super::title;
+use super::{Made, title};
 use crate::value::Birth;
 use crate::{
     ChangeKind, Control, ControlId, ControlKind, EditError, Editor, Field, MAX_TIME, Motion, Note,
@@ -11,7 +11,7 @@ use crate::{
 
 /// A note to be added. Times are in time of the source; only
 /// [`Editor::record_midi`] takes them in time of the project.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct NewNote {
     pub start: Ticks,
     pub length: Ticks,
@@ -31,6 +31,16 @@ pub struct NewControl {
 }
 
 impl NewNote {
+    pub(super) fn birth(&self, source: SourceId) -> Birth {
+        Birth::Note {
+            source,
+            start: self.start,
+            length: self.length,
+            key: self.key,
+            velocity: self.velocity,
+        }
+    }
+
     pub(super) fn check(&self) -> Result<(), EditError> {
         let end = self.start.checked_add(self.length);
         if self.start < 0 || self.length <= 0 || end.is_none_or(|end| end > MAX_TIME) {
@@ -139,12 +149,13 @@ impl Editor {
             let mut last = end;
             // Work from the end so rounding never changes the total duration.
             let mut cut = |tick| {
-                right.push(NewNote {
+                let part = NewNote {
                     start: tick,
                     length: last - tick,
                     key: n.key,
                     velocity: n.velocity,
-                });
+                };
+                right.push((n.id, part));
                 last = tick;
             };
             if let Some(count) = parts.map(Ticks::from) {
@@ -165,7 +176,13 @@ impl Editor {
         }
         self.group("Split Notes", |e| {
             e.change_notes(source, &left, "Split Notes")?;
-            e.add_notes(source, &right)
+            let parts = right.iter().map(|(note, part)| {
+                part.check()?;
+                let (place, birth) = (part.start as u64, part.birth(source));
+                let part = e.bear_once(Made::PartOfNote, &[note.0], place, birth);
+                Ok(NoteId(part))
+            });
+            parts.collect()
         })
     }
 
@@ -223,7 +240,7 @@ impl Editor {
     }
 
     /// The notes of a source that I may change.
-    fn find_notes(&self, source: SourceId) -> Result<(), EditError> {
+    pub(crate) fn find_notes(&self, source: SourceId) -> Result<(), EditError> {
         self.find_source(source)?;
         if self.project.recording(source).is_some() {
             return Err(EditError::WrongKind("a recording has no notes"));
@@ -488,7 +505,7 @@ impl Editor {
         })
     }
 
-    pub(super) fn put_control(
+    pub(crate) fn put_control(
         &mut self,
         source: SourceId,
         control: &NewControl,
