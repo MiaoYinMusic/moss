@@ -12,17 +12,15 @@ impl Client {
         tool: &str,
         args: &Value,
     ) -> Result<Value, Problem> {
-        let invalid = || Problem::new("Check the arguments and example in tools/list.");
+        if tool == "job" && args == &json!({}) {
+            return Err(self.desk.choose_job());
+        }
+        super::mcp::check_arguments(tool, args)?;
         match tool {
-            "look" if args == &json!({}) => Ok(self.desk.look(s, p)),
+            "look" => Ok(self.desk.look(s, p)),
             "read" => self.desk.read(s, p, args.clone()),
             "find_actions" => {
-                let words = match args.get("words") {
-                    None => "",
-                    Some(v) => v.as_str().ok_or_else(|| {
-                        Problem::new(r#"Give words as text, for example {"words":"swing"}."#)
-                    })?,
-                };
+                let words = args["words"].as_str().unwrap_or_default();
                 if words.trim().is_empty() {
                     return Ok(json!(
                         moss_actions::all()
@@ -108,7 +106,7 @@ impl Client {
                 }
                 self.desk.job(s, id)
             }
-            _ => Err(invalid()),
+            _ => Err(Problem::new("Choose a tool from tools/list.")),
         }
     }
 }
@@ -123,8 +121,8 @@ enum Transport {
 }
 fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
     let pos = |text| Position(text).read(s.project().bars());
-    let command = serde_json::from_value(args.clone()).map_err(|_| {
-        Problem::new(r#"Give action as play, stop, seek, cycle or cycle_off. Use text for at, from and to, for example {"action":"seek","at":"2.3"} or {"action":"cycle","from":"1","to":"5"}."#)
+    let command = serde_json::from_value(args.clone()).map_err(|e| {
+        Problem::new(format!(r#"{e}. Use at for seek or play and from and to for cycle, for example {{"action":"cycle","from":"1","to":"5"}}."#))
     })?;
     let command = match command {
         Transport::Play { at } => Audition::Play(at.map(pos).transpose()?),
@@ -148,6 +146,53 @@ fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
 mod tests {
     use super::*;
     use crate::bridge::support::Rig;
+
+    #[test]
+    fn reject_bad_arguments_before_running_or_waiting() {
+        let mut rig = Rig::new("Anna");
+        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut client = Client::new(
+            1,
+            "Codex".into(),
+            super::super::Peer::start(peer).unwrap(),
+            true,
+            Default::default(),
+        );
+        let p = Pointing::default();
+        let seed = client
+            .execute(
+                &mut rig,
+                &p,
+                "do",
+                &json!({"label":"Cue","actions":[{"do":"add_marker","name":"Cue","at":"1"}]}),
+            )
+            .unwrap();
+        let before = rig.editor().document().clone();
+        let mut bad = Vec::new();
+        for (tool, args, field) in [
+            (
+                "undo",
+                json!({"step":seed["step"],"dry_run":true}),
+                "dry_run",
+            ),
+            ("undo", json!({"step":"1"}), "step"),
+            ("job", json!({"job":1,"cancell":true}), "cancell"),
+            ("job", json!({"job":1,"cancel":"true"}), "cancel"),
+            ("find_actions", json!({"word":"rename_song"}), "word"),
+            ("find_actions", json!({"words":false}), "words"),
+            ("look", json!({"name":"x"}), "name"),
+            ("transport", json!({"action":"play","at":null}), "at"),
+            ("measure", json!({"do":"export"}), "do"),
+            ("measure", json!({"track":false}), "track"),
+        ] {
+            let result = client.execute(&mut rig, &p, tool, &args);
+            if !result.is_err_and(|e| e.text.contains(field)) {
+                bad.push(args);
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(rig.editor().document(), &before);
+    }
 
     #[test]
     fn audition_rejects_recording_and_leaves_the_project_alone() {

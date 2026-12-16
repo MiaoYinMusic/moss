@@ -1,13 +1,13 @@
 //! Who did what, and undoing it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::editor::{EditError, Editor};
 use crate::table::{Entry, Record};
 use crate::value::Birth;
 use crate::{
     Author, Automated, Change, ChangeId, ChangeKind, ClipId, CompId, Document, Field, ObjectId,
-    PersonId, SendId, SlotId, SourceId, Take, TakeFolderId, TrackId, Value,
+    PersonId, Project, SendId, SlotId, SourceId, Take, TakeFolderId, TrackId, Value,
 };
 
 #[derive(Clone, Copy)]
@@ -34,6 +34,42 @@ pub(crate) struct Step {
     /// What each of its writes replaced, if it is one of mine.
     pub before: Vec<Option<Entry>>,
     pub number: Option<u64>,
+}
+
+/// Objects named by a history request. A controller is shared by all
+/// placements of the source, so report it under each region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HistoryObject {
+    Project,
+    Track(TrackId),
+    Region(ClipId),
+    Slot(SlotId),
+    Send(SendId),
+    Group(ObjectId),
+    Zone(crate::ZoneId),
+    Curve(Automated),
+    Controller(ClipId, crate::ControlKind),
+    Tempo(Option<crate::PointId>),
+    Signature(crate::Ticks),
+    Marker(crate::MarkerId),
+    Section(crate::SongSectionId),
+}
+
+#[derive(Default)]
+pub struct HistoryWrites {
+    pub fields: BTreeSet<Field>,
+    pub range: Option<(crate::Ticks, crate::Ticks)>,
+    pub added: usize,
+    pub changed: usize,
+    pub removed: usize,
+}
+
+impl HistoryWrites {
+    fn include(&mut self, t: crate::Ticks) {
+        let (a, b) = self.range.get_or_insert((t, t));
+        *a = (*a).min(t);
+        *b = (*b).max(t);
+    }
 }
 
 /// Which of one's own changes undo looks at.
@@ -252,6 +288,116 @@ impl Restored {
     }
 }
 
+fn note_passes(
+    clip: &crate::Clip,
+    note: &crate::Note,
+) -> impl Iterator<Item = (crate::Ticks, crate::Ticks)> {
+    clip.passes().filter_map(move |(from, to)| {
+        let zero = from - clip.source_start;
+        let a = from.max(zero + note.start);
+        let b = to.min(zero + note.end());
+        (a < b).then_some((a, b))
+    })
+}
+
+// A change anywhere on a lane may change a slope or leave a held value
+// behind. Two passes are independent if separated by a flat return to
+// the fixed setting on both versions of the curve.
+fn same_curve(
+    before: &Project,
+    after: &Project,
+    of: Automated,
+    later: impl Fn(ObjectId) -> bool,
+) -> bool {
+    if of == Automated::Tempo {
+        return before.tempo_points().eq(after.tempo_points());
+    }
+    if before.track_of(of) != after.track_of(of)
+        || before.heard_curve(of).is_some() != after.heard_curve(of).is_some()
+    {
+        return false;
+    }
+    let old = before.points(of);
+    let new = after.points(of);
+    if old == new {
+        return true;
+    }
+    let Some(base) = before.fixed_value(of) else {
+        return false;
+    };
+    if after.fixed_value(of) != Some(base) {
+        return false;
+    }
+    let edge = |points: &[crate::Point]| {
+        let first = points.iter().position(|p| later(p.id.0))?;
+        let last = points.iter().rposition(|p| later(p.id.0))?;
+        Some((first, last))
+    };
+    let Some((a, b)) = edge(&old) else {
+        return false;
+    };
+    let Some((c, d)) = edge(&new) else {
+        return false;
+    };
+    let flat = |left: &[crate::Point], right: &[crate::Point]| {
+        left.last().is_none_or(|p| p.value == base) && right.first().is_none_or(|p| p.value == base)
+    };
+    old[a..=b] == new[c..=d]
+        && (old[..a] == new[..c] || flat(&old[..a], &old[a..]) && flat(&new[..c], &new[c..]))
+        && (old[b + 1..] == new[d + 1..]
+            || flat(&old[..=b], &old[b + 1..]) && flat(&new[..=d], &new[d + 1..]))
+}
+
+#[derive(PartialEq)]
+struct Connection {
+    wanted: Option<TrackId>,
+    actual: Option<TrackId>,
+}
+
+fn connections(p: &Project) -> BTreeMap<(ObjectId, Field), Connection> {
+    let mut links = BTreeMap::new();
+    for t in p.tracks.values() {
+        let wanted = t.wanted_output.map(|(_, to)| to).or(t.output);
+        links.insert(
+            (t.id.0, Field::OUTPUT),
+            Connection {
+                wanted,
+                actual: t.output,
+            },
+        );
+        if let Some((_, source, _, _)) = t.wanted_input {
+            links.insert(
+                (t.id.0, Field::INPUT),
+                Connection {
+                    wanted: Some(source),
+                    actual: t.input.map(|(from, _)| from),
+                },
+            );
+        }
+    }
+    for s in p.sends.values().filter(|s| p.track(s.track).is_some()) {
+        links.insert(
+            (s.id.0, Field::SEND_TO),
+            Connection {
+                wanted: Some(s.to),
+                actual: p.send(s.id).map(|s| s.to),
+            },
+        );
+    }
+    for s in p.slots.values().filter(|s| p.track(s.track).is_some()) {
+        if let Some((_, from)) = s.wanted_side_chain {
+            links.insert(
+                (s.id.0, Field::SIDE_CHAIN),
+                Connection {
+                    wanted: Some(from),
+                    actual: s.side_chain,
+                },
+            );
+        }
+    }
+    links
+}
+
 impl Editor {
     /// What Cmd-Z would undo now, for the menu.
     pub fn undo_label(&self, scope: UndoScope) -> Option<&str> {
@@ -274,7 +420,12 @@ impl Editor {
             let step = self.history.next_undo(scope);
             let change = &step.ok_or(EditError::NothingToUndo)?.change;
             let (id, label) = (change.id, change.label.clone());
-            self.undo_steps(&[id], &format!("Undo {label}"), UndoBy::Keyboard)?;
+            self.undo_steps(
+                &[id],
+                &format!("Undo {label}"),
+                UndoBy::Keyboard,
+                |_| Ok(()),
+            )?;
             if !self.history.undo.contains(&id) {
                 return Ok(label);
             }
@@ -295,7 +446,7 @@ impl Editor {
     /// task of an agent that worked for me. What I have done on top of it myself
     /// goes with it; what somebody else has done makes it fail.
     pub fn undo_changes(&mut self, ids: &[ChangeId]) -> Result<(), EditError> {
-        self.undo_selected(ids, UndoBy::History)
+        self.undo_selected(ids, UndoBy::History, |_| Ok(()))
     }
 
     /// A live parameter edit saves the whole plug-in state. Recover its slot
@@ -321,8 +472,19 @@ impl Editor {
         agent: crate::Agent,
         task: u64,
     ) -> Result<(), EditError> {
+        self.undo_agent_changes_checked(ids, agent, task, |_| Ok(()))
+    }
+
+    /// Run the session's restrictions on the settled draft, before saving it.
+    pub fn undo_agent_changes_checked(
+        &mut self,
+        ids: &[ChangeId],
+        agent: crate::Agent,
+        task: u64,
+        check: impl FnOnce(&Project) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
         self.set_agent(Some(agent));
-        let result = self.undo_selected(ids, UndoBy::Agent(task));
+        let result = self.undo_selected(ids, UndoBy::Agent(task), check);
         self.set_agent(None);
         result
     }
@@ -342,7 +504,12 @@ impl Editor {
             }
     }
 
-    fn undo_selected(&mut self, ids: &[ChangeId], by: UndoBy) -> Result<(), EditError> {
+    fn undo_selected(
+        &mut self,
+        ids: &[ChangeId],
+        by: UndoBy,
+        check: impl FnOnce(&Project) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
         let mine = |id: &ChangeId| self.can_undo(*id, by);
         if ids.is_empty() || !ids.iter().all(mine) {
             return Err(EditError::Impossible(
@@ -353,7 +520,7 @@ impl Editor {
         ids.sort_unstable_by(|a, b| b.cmp(a));
         let label = self.history.step(ids[0]).map(|s| s.change.label.clone());
         let label = format!("Undo {}", label.unwrap_or_default());
-        self.undo_steps(&ids, &label, by)
+        self.undo_steps(&ids, &label, by, check)
     }
 
     /// Does again what was undone last, exactly. Returns its label.
@@ -397,11 +564,18 @@ impl Editor {
     }
 
     /// `ids` are sorted, newest first.
-    fn undo_steps(&mut self, ids: &[ChangeId], label: &str, by: UndoBy) -> Result<(), EditError> {
+    fn undo_steps(
+        &mut self,
+        ids: &[ChangeId],
+        label: &str,
+        by: UndoBy,
+        check: impl FnOnce(&Project) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
         self.edit(ChangeKind::Undo(ids.to_vec()), label, |editor| {
             for id in ids {
                 editor.check_untouched(*id, by, false)?;
             }
+            let before = matches!(by, UndoBy::Agent(_)).then(|| editor.project.clone());
             for id in ids {
                 let Some(step) = editor.history.step(*id) else {
                     continue;
@@ -455,7 +629,10 @@ impl Editor {
                     .collect();
                 editor.restore(*id, values, &born, by)?;
             }
-            Ok(())
+            if let Some(before) = before {
+                editor.check_later_music(&before, ids, by)?;
+            }
+            check(&editor.project)
         })
     }
 
@@ -468,7 +645,11 @@ impl Editor {
         born: &HashSet<ObjectId>,
         by: UndoBy,
     ) -> Result<(), EditError> {
-        let changed: HashSet<_> = values.iter().map(|v| ClipId(v.object)).collect();
+        let changed: HashSet<_> = values
+            .iter()
+            .filter(|_| !matches!(by, UndoBy::Agent(_)))
+            .map(|v| ClipId(v.object))
+            .collect();
         let midi: Vec<_> = changed
             .into_iter()
             .filter_map(|clip| self.project.clip(clip))
@@ -555,6 +736,220 @@ impl Editor {
                 };
                 let who = self.document.entry(track, Field::DELETED).map(|e| e.origin);
                 return Err(self.blocked(who, what));
+            }
+        }
+        Ok(())
+    }
+
+    // The table protects individual fields. The project also gives them a
+    // context: a passage, a curve or a route. Compare that context only after
+    // all writes have settled, including changes made indirectly by aliases.
+    fn check_later_music(
+        &self,
+        before: &Project,
+        ids: &[ChangeId],
+        by: UndoBy,
+    ) -> Result<(), EditError> {
+        let Some(&first) = ids.last() else {
+            return Ok(());
+        };
+        // Most undos are newest first, with no later writes to check.
+        if self
+            .history
+            .steps
+            .last()
+            .is_some_and(|s| s.change.id == first)
+            && self.history.steps.iter().all(|s| s.change.id <= first)
+        {
+            return Ok(());
+        }
+        let mut later = BTreeMap::new();
+        let mut placed = BTreeSet::new();
+        let mut routes = BTreeMap::new();
+        let mut lanes = BTreeMap::new();
+        let mut curves = BTreeMap::new();
+        for h in self.history() {
+            if h.is_undone
+                || matches!(h.kind, ChangeKind::Undo(_) | ChangeKind::Redo(_))
+                || !self.later_work(h.id, first, by)
+            {
+                continue;
+            }
+            let Some(step) = self.history.step(h.id) else {
+                continue;
+            };
+            for w in &step.change.writes {
+                later.insert(w.object, h.id);
+                if matches!(self.birth(w.object), Some(Birth::Track(_) | Birth::Slot(_)))
+                    && matches!(
+                        w.field,
+                        Field::BIRTH
+                            | Field::DELETED
+                            | Field::OUTPUT
+                            | Field::INPUT
+                            | Field::SIDE_CHAIN
+                            | Field::STACK
+                            | Field::STRIP
+                    )
+                {
+                    routes.insert((w.object, w.field), h.id);
+                }
+                match self.birth(w.object) {
+                    Some(Birth::Clip) if matches!(w.field, Field::BIRTH | Field::SOURCE) => {
+                        placed.insert(ClipId(w.object));
+                    }
+                    // The level, including a ride, belongs to the bus that
+                    // was receiving this send when the level was written.
+                    Some(Birth::Send { .. }) => {
+                        routes.insert((w.object, Field::SEND_TO), h.id);
+                    }
+                    Some(Birth::Control { source, kind, .. }) => {
+                        lanes.insert((*source, *kind), h.id);
+                    }
+                    Some(Birth::Point { of, .. }) => {
+                        if let Automated::Level(send) = of {
+                            routes.insert((send.0, Field::SEND_TO), h.id);
+                        }
+                        curves.insert(*of, h.id);
+                    }
+                    _ if w.object == ObjectId::PROJECT
+                        && matches!(w.field, Field::BPM | Field::BEND) =>
+                    {
+                        curves.insert(Automated::Tempo, h.id);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if later.is_empty() {
+            return Ok(());
+        }
+        let after = &self.project;
+        for (of, who) in curves {
+            if !same_curve(before, after, of, |point| later.contains_key(&point)) {
+                return Err(self.blocked(
+                    Some(who),
+                    format!(
+                        "has edited the {} curve",
+                        if of == Automated::Tempo {
+                            "tempo"
+                        } else {
+                            "automation"
+                        }
+                    ),
+                ));
+            }
+        }
+        for ((source, kind), who) in lanes {
+            let old = before.controls(source);
+            let new = after.controls(source);
+            let in_lane = |c: &&crate::Control| c.kind == kind;
+            if old.iter().filter(in_lane).ne(new.iter().filter(in_lane))
+                || before
+                    .clips()
+                    .filter(|c| c.source == source)
+                    .ne(after.clips().filter(|c| c.source == source))
+            {
+                return Err(self.blocked(Some(who), "has edited the controller lane".into()));
+            }
+        }
+        // An undo can restore an alias as well as remove one. A new
+        // occurrence of a later note changes the music in either direction.
+        self.check_placements(before, after, &later, &placed)?;
+        self.check_placements(after, before, &later, &placed)?;
+        self.check_routes(before, &routes)
+    }
+
+    fn check_placements(
+        &self,
+        before: &Project,
+        after: &Project,
+        later: &BTreeMap<ObjectId, ChangeId>,
+        placed: &BTreeSet<ClipId>,
+    ) -> Result<(), EditError> {
+        for clip in before.clips() {
+            let now = after.clip(clip.id);
+            let old_notes = before.notes(clip.source);
+            let notes = after.notes(clip.source);
+            let changed = now != Some(clip);
+            let events =
+                old_notes != notes || before.controls(clip.source) != after.controls(clip.source);
+            if !changed && !events {
+                continue;
+            }
+            let conflict = |who| {
+                self.blocked(
+                    Some(who),
+                    format!("has edited {}", self.describe(clip.id.0)),
+                )
+            };
+            // A new alias includes the music it places. A trim of an
+            // existing region only writes its edge, not every note inside.
+            if (changed || placed.contains(&clip.id))
+                && let Some(&who) = later.get(&clip.id.0)
+            {
+                return Err(conflict(who));
+            }
+            let lookup = if old_notes != notes {
+                Some(notes.iter().map(|n| (n.id, n)).collect::<HashMap<_, _>>())
+            } else {
+                None
+            };
+            for note in old_notes.iter() {
+                let Some(&who) = later.get(&note.id.0) else {
+                    continue;
+                };
+                let Some(c) = now else {
+                    return Err(conflict(who));
+                };
+                if c.source != clip.source
+                    || c.track != clip.track
+                    || c.sound_from != clip.sound_from
+                    || c.muted != clip.muted
+                    || lookup
+                        .as_ref()
+                        .is_some_and(|map| map.get(&note.id).copied() != Some(note))
+                    || changed && note_passes(clip, note).ne(note_passes(c, note))
+                {
+                    return Err(conflict(who));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_routes(
+        &self,
+        before: &Project,
+        later: &BTreeMap<(ObjectId, Field), ChangeId>,
+    ) -> Result<(), EditError> {
+        let old = connections(before);
+        let new = connections(&self.project);
+        let deleted = |link: &Connection| {
+            link.wanted
+                .and_then(|id| later.get(&(id.0, Field::DELETED)))
+        };
+        let keys = old.keys().chain(new.keys()).collect::<BTreeSet<_>>();
+        for key in keys {
+            let (a, b) = (old.get(key), new.get(key));
+            if a == b {
+                continue;
+            }
+            // A later deletion also writes the fallback heard on the
+            // surviving strip. Compare the chosen and resolved ends.
+            let unavailable = |c: &&Connection| c.actual != c.wanted;
+            let blocked = a
+                .filter(unavailable)
+                .and_then(deleted)
+                .or_else(|| b.filter(unavailable).and_then(deleted))
+                .or_else(|| later.get(key))
+                .or_else(|| later.get(&(key.0, Field::BIRTH)))
+                .or_else(|| b.filter(unavailable).and_then(|_| later.values().max()));
+            if let Some(&who) = blocked {
+                return Err(self.blocked(
+                    Some(who),
+                    format!("has changed the routing of {}", self.describe(key.0)),
+                ));
             }
         }
         Ok(())
@@ -657,57 +1052,6 @@ impl Editor {
             let mut entries = record.into_iter().flat_map(Record::entries);
             entries.try_for_each(|(_, entry)| check(object, entry))
         };
-
-        // An agent writes the values around its range from the curve before. Even
-        // a pass entirely inside another one can therefore depend on it. People
-        // ride the same curve at the same time and take back only their own ride.
-        let mut curves = HashMap::new();
-        let mut lanes = HashMap::new();
-        let passes = match by {
-            UndoBy::Agent(_) => step.change.writes.as_slice(),
-            UndoBy::Keyboard | UndoBy::History => &[],
-        };
-        for write in passes {
-            let Some(record) = self.document.record(write.object) else {
-                continue;
-            };
-            let start = record.integer(Field::START);
-            let (span, t) = match record.birth() {
-                Some(Birth::Point { of, tick, .. }) => (
-                    curves.entry(*of).or_insert((*tick, *tick)),
-                    start.unwrap_or(*tick),
-                ),
-                Some(Birth::Control {
-                    source, kind, tick, ..
-                }) => (
-                    lanes.entry((*source, *kind)).or_insert((*tick, *tick)),
-                    start.unwrap_or(*tick),
-                ),
-                _ => continue,
-            };
-            span.0 = span.0.min(t);
-            span.1 = span.1.max(t);
-        }
-        for (of, (from, to)) in curves {
-            for p in self
-                .project
-                .points(of)
-                .iter()
-                .filter(|p| (from..=to).contains(&p.tick))
-            {
-                check_all(p.id.0)?;
-            }
-        }
-        for ((source, kind), (from, to)) in lanes {
-            for c in self
-                .project
-                .controls(source)
-                .iter()
-                .filter(|c| c.kind == kind && (from..=to).contains(&c.tick))
-            {
-                check_all(c.id.0)?;
-            }
-        }
 
         let mut born = step.born();
         let mut hides_regions = false;
@@ -1070,6 +1414,145 @@ impl Editor {
         }
     }
 
+    /// The writes of one task, even after undo. Read placements as they
+    /// were then, so a new alias never appears in an older step's report.
+    pub fn history_writes(&self, ids: &[ChangeId]) -> BTreeMap<HistoryObject, HistoryWrites> {
+        use HistoryObject as H;
+        let mut changes = BTreeMap::<H, HistoryWrites>::new();
+        let mut fields = BTreeMap::<ObjectId, BTreeSet<Field>>::new();
+        for id in ids {
+            if let Some(step) = self.history.step(*id) {
+                for w in &step.change.writes {
+                    fields.entry(w.object).or_default().insert(w.field);
+                }
+            }
+        }
+        let Some(last) = ids.iter().max() else {
+            return changes;
+        };
+        // Only the placement and event coordinates are needed. Keep the
+        // winning values without rebuilding the project or replaying audio.
+        let mut at = Document::default();
+        for step in self.history.steps.iter().filter(|s| s.change.id <= *last) {
+            for w in &step.change.writes {
+                if matches!(w.field, Field::SOURCE | Field::PLACEMENT | Field::DELETED)
+                    || w.field == Field::START && fields.contains_key(&w.object)
+                {
+                    at.write(
+                        w.object,
+                        w.field,
+                        Entry {
+                            value: w.value.clone(),
+                            stamp: step.change.id,
+                            origin: step.change.id,
+                        },
+                    );
+                }
+            }
+        }
+        let mut aliases = BTreeMap::<SourceId, Vec<_>>::new();
+        for (id, r) in at.objects() {
+            if let Some(source) = r.object(Field::SOURCE)
+                && let Value::Placement(p) = r.raw(Field::PLACEMENT)
+                && (!r.is_deleted() || fields.contains_key(&id))
+                && !at.record(p.track.0).is_some_and(Record::is_deleted)
+            {
+                aliases
+                    .entry(SourceId(source))
+                    .or_default()
+                    .push((ClipId(id), p.at - p.source_tick));
+            }
+        }
+        for (id, mut written) in fields {
+            let tick = |default| {
+                at.record(id)
+                    .and_then(|r| r.integer(Field::START))
+                    .unwrap_or(default)
+            };
+            let target = match self.birth(id) {
+                Some(Birth::Track(_)) => H::Track(TrackId(id)),
+                Some(Birth::Clip) => H::Region(ClipId(id)),
+                Some(Birth::Slot(_)) => H::Slot(SlotId(id)),
+                Some(Birth::Send { .. }) => H::Send(SendId(id)),
+                Some(Birth::Marker { .. }) => H::Marker(crate::MarkerId(id)),
+                Some(Birth::SongSection { .. }) => H::Section(crate::SongSectionId(id)),
+                Some(Birth::Group) => H::Group(id),
+                Some(Birth::Membership { group, .. }) => H::Group(*group),
+                Some(Birth::Zone(_)) => H::Zone(crate::ZoneId(id)),
+                Some(Birth::Point { of, tick: t, .. }) => {
+                    let target = if *of == Automated::Tempo {
+                        H::Tempo(Some(crate::PointId(id)))
+                    } else {
+                        H::Curve(*of)
+                    };
+                    changes.entry(target).or_default().include(tick(*t));
+                    target
+                }
+                Some(Birth::Control {
+                    source,
+                    kind,
+                    tick: t,
+                    ..
+                }) => {
+                    for &(clip, offset) in aliases.get(source).into_iter().flatten() {
+                        let lane = changes.entry(H::Controller(clip, *kind)).or_default();
+                        lane.include(tick(*t) + offset);
+                        lane.fields.extend(&written);
+                    }
+                    continue;
+                }
+                Some(
+                    Birth::Note { source, .. }
+                    | Birth::FlexMarker { source, .. }
+                    | Birth::PitchNote { source, .. },
+                ) => {
+                    for &(clip, _) in aliases.get(source).into_iter().flatten() {
+                        let region = changes.entry(H::Region(clip)).or_default();
+                        if matches!(self.birth(id), Some(Birth::Note { .. })) {
+                            let added = written.contains(&Field::BIRTH);
+                            let removed = written.contains(&Field::DELETED);
+                            match (added, removed) {
+                                (true, false) => region.added += 1,
+                                (false, true) => region.removed += 1,
+                                (false, false) => region.changed += 1,
+                                (true, true) => {}
+                            }
+                        }
+                        region.fields.extend(
+                            written
+                                .iter()
+                                .filter(|&&f| !matches!(f, Field::BIRTH | Field::DELETED)),
+                        );
+                    }
+                    continue;
+                }
+                _ if id == TrackId::OUTPUT.0 => H::Track(TrackId::OUTPUT),
+                _ if id == ObjectId::PROJECT => {
+                    for field in [Field::BPM, Field::BEND] {
+                        if written.remove(&field) {
+                            let tempo = changes.entry(H::Tempo(None)).or_default();
+                            tempo.include(0);
+                            tempo.fields.insert(field);
+                        }
+                    }
+                    if written.is_empty() {
+                        continue;
+                    }
+                    H::Project
+                }
+                _ => {
+                    if let Some(t) = id.as_signature() {
+                        H::Signature(t)
+                    } else {
+                        continue;
+                    }
+                }
+            };
+            changes.entry(target).or_default().fields.extend(written);
+        }
+        changes
+    }
+
     /// All changes, the oldest first.
     pub fn history(&self) -> Vec<HistoryEntry> {
         // A redo can arrive before its undo. Resolve both in the same order
@@ -1368,6 +1851,42 @@ mod tests {
         let text = blocked.unwrap_err().to_string();
         assert!(text.contains("Only they can undo that"), "{text}");
         assert!(!text.contains("step 9"), "{text}");
+    }
+
+    #[test]
+    fn another_persons_controller_survives_each_loop_pass() {
+        let (mut a, mut b) = (open(1), open(2));
+        let track = a.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let clip = a.add_midi_clip(track, 0, 960, "Verse").unwrap();
+        let source = a.project().clip(clip).unwrap().source;
+        let agent = crate::Agent {
+            name: "Band".into(),
+            task: 1,
+        };
+        a.set_agent(Some(agent.clone()));
+        a.loop_clips(&[clip], crate::Loop::Until(3000)).unwrap();
+        a.set_agent(None);
+        let step = a.history().last().unwrap().id;
+        sync(&mut a, &mut b);
+        b.write_controls(
+            source,
+            crate::ControlKind::PitchBend,
+            0..900,
+            &[(10, 0.5)],
+            0.,
+        )
+        .unwrap();
+        sync(&mut a, &mut b);
+        let before = a.project().performance(track);
+        let err = a.undo_agent_changes(&[step], agent.clone(), 1).unwrap_err();
+        assert!(err.to_string().contains("Only they can undo that"));
+        assert_eq!(a.project().performance(track), before);
+        assert_eq!(a.document(), b.document());
+        b.undo(Edits).unwrap();
+        sync(&mut a, &mut b);
+        a.undo_agent_changes(&[step], agent, 1).unwrap();
+        sync(&mut a, &mut b);
+        assert_eq!(b.project().clip(clip).unwrap().looped, crate::Loop::Off);
     }
 
     #[test]

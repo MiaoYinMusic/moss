@@ -79,7 +79,7 @@ struct Swing {
     /// Where the second of every two steps will lie, in percent from 25 to 75. 50 is
     /// straight, 55 to 62 is light, 67 is a triplet feel.
     amount: f64,
-    /// How much it swings already. The default is 50, straight.
+    /// How much it swings already, from 25 to 75 percent. The default is 50, straight.
     now: Option<f64>,
 }
 
@@ -208,8 +208,8 @@ impl Act for Quantize {
 
 impl Act for Swing {
     fn act(self, stage: &mut Stage) -> Result<Value, Problem> {
-        let now = swing_grid(stage, &self.grid, self.now)?;
-        let grid = swing_grid(stage, &self.grid, Some(self.amount))?;
+        let now = swing_grid(stage, &self.grid, "now", self.now)?;
+        let grid = swing_grid(stage, &self.grid, "amount", Some(self.amount))?;
         let bars = stage.bars().clone();
         retime(
             stage,
@@ -519,8 +519,13 @@ fn step(stage: &Stage, length: &Length) -> Result<Ticks, Problem> {
     length.read(0, stage.bars())
 }
 
-fn swing_grid(stage: &Stage, step: &Length, swing: Option<f64>) -> Result<SwingGrid, Problem> {
-    let swing = within("swing", swing, 50.0, 25.0, 75.0)? / 100.0;
+fn swing_grid(
+    stage: &Stage,
+    step: &Length,
+    field: &str,
+    swing: Option<f64>,
+) -> Result<SwingGrid, Problem> {
+    let swing = within(field, swing, 50.0, 25.0, 75.0)? / 100.0;
     let grid = SwingGrid::new(self::step(stage, step)?, swing)
         .ok_or_else(|| Problem::new("there is no such grid"))?;
     meter_grid(step, grid)

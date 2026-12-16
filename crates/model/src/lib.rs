@@ -63,7 +63,7 @@ pub use editor::{Clock, EditError, Editor};
 pub use feel::{Anchors, Groove, GrooveStep, Onset, SwingGrid};
 pub use flex::{FlexMap, FlexMode, FlexPoint, RegionPitch, flex_room};
 pub use folder::{FolderError, InputChannels, Local, ProjectFolder};
-pub use history::{HistoryEntry, UndoScope};
+pub use history::{HistoryEntry, HistoryObject, HistoryWrites, UndoScope};
 pub use id::{
     ChangeId, ClipId, CompId, ControlId, FileHash, FlexId, MarkerId, NoteId, ObjectId,
     ParseHashError, PersonId, PointId, PrintId, SendId, SlotId, SongSectionId, SourceId,

@@ -293,6 +293,11 @@ pub(crate) fn run(request: &Value, stage: &mut Stage) -> Result<Value, Problem> 
     Ok(report)
 }
 
+/// Check a tool call against its advertised inline schema before it can wait or edit.
+pub fn check_tool_arguments(input: &Value, schema: &Value) -> Result<(), Problem> {
+    check_fields(input, schema, "", true)
+}
+
 // Serde handles values and ranges. Its errors for flattened structs and
 // untagged alternatives often lose the field name, so walk the inline
 // schema for unknown fields and, on failure, to explain the expected value.
@@ -343,7 +348,13 @@ fn check_fields(input: &Value, schema: &Value, path: &str, explain: bool) -> Res
     };
     if let (Some(obj), Some(fields)) = (input.as_object(), schema["properties"].as_object()) {
         for key in obj.keys() {
-            if !fields.contains_key(key) {
+            if !fields.contains_key(key) && schema["additionalProperties"] != true {
+                if fields.is_empty() {
+                    return Err(Problem::new(format!(
+                        "unknown field `{}`. Send an empty object.",
+                        field(key)
+                    )));
+                }
                 let allowed = fields.keys().cloned().collect::<Vec<_>>().join(", ");
                 return Err(Problem::new(format!(
                     "unknown field `{}`. Choose from {allowed}.",
@@ -363,7 +374,11 @@ fn check_fields(input: &Value, schema: &Value, path: &str, explain: bool) -> Res
             }
         }
         for (k, v) in obj {
-            check_fields(v, &fields[k], &field(k), explain)?;
+            // The do envelope declares only "do". Each action checks its
+            // other arguments against its own schema.
+            if let Some(child) = fields.get(k) {
+                check_fields(v, child, &field(k), explain)?;
+            }
         }
     } else if let Some(rows) = input.as_array() {
         for (i, v) in rows.iter().enumerate() {
@@ -378,6 +393,14 @@ fn check_fields(input: &Value, schema: &Value, path: &str, explain: bool) -> Res
         for (k, v) in map {
             check_fields(v, &schema["additionalProperties"], &field(k), explain)?;
         }
+    }
+    if explain
+        && let Some(min) = schema["minItems"].as_u64()
+        && input
+            .as_array()
+            .is_some_and(|list| (list.len() as u64) < min)
+    {
+        return Err(Problem::new(format!("Give {path} at least {min} item(s).")));
     }
     if explain
         && (!fits(schema)
@@ -413,7 +436,9 @@ fn expected(schema: &Value) -> String {
         .as_str()
         .or_else(|| schema["type"][0].as_str())
         .unwrap_or("a value like the example");
-    if let Some(min) = schema["minimum"].as_f64() {
+    if let (Some(min), Some(max)) = (schema["minimum"].as_f64(), schema["maximum"].as_f64()) {
+        format!("{kind} from {min} to {max}")
+    } else if let Some(min) = schema["minimum"].as_f64() {
         format!("{kind} of at least {min}")
     } else {
         kind.into()

@@ -133,6 +133,20 @@ impl Desk {
         steps
     }
 
+    pub(crate) fn owns_step(&self, s: &Session, h: &HistoryEntry) -> bool {
+        !h.is_undone
+            && h.author.person == s.editor().me()
+            && !matches!(
+                h.kind,
+                moss_model::ChangeKind::Undo(_) | moss_model::ChangeKind::Redo(_)
+            )
+            && h.author.agent.as_ref().is_some_and(|a| {
+                a.name == self.agent
+                    && (self.steps.contains(&a.task)
+                        || !self.shared.live.borrow().contains(&a.task))
+            })
+    }
+
     /// Carries out all actions of a request, or none.
     pub fn perform(
         &mut self,
@@ -158,7 +172,18 @@ impl Desk {
                     "This id was used for another request. Choose a new id.",
                 ));
             }
-            return Ok(Outcome::Done(answer.clone()));
+            let answer = answer.clone();
+            if let Some(job) = answer["job"].as_u64() {
+                let mut state = self.job(session, job)?;
+                if state["finished"] == true {
+                    state["names_are_data"] = json!(true);
+                    if !state["error"].is_null() {
+                        state["retry"] = json!("Use a new id to run this request again.");
+                    }
+                    return Ok(Outcome::Done(state));
+                }
+            }
+            return Ok(Outcome::Done(answer));
         }
         if request.actions.is_empty() || request.actions.len() > MOST_ACTIONS {
             return Err(Problem::new(format!(
@@ -260,12 +285,9 @@ impl Desk {
                     }
                 }
                 if let Some((why, before)) = &protected
-                    && let Some(clip) = before.clips().find(|c| {
-                        c.kind == moss_model::TrackKind::Instrument
-                            && before.notes(c.source) != editor.project().notes(c.source)
-                    })
+                    && let Some(clip) = changed_notes(before,editor.project())
                 {
-                    let id = names.of(crate::names::Thing::Region(clip.id));
+                    let id = names.of(Thing::Region(clip));
                     problem = Some(Problem::new(format!("{id} — {why}")));
                     return Err(EditError::Impossible(why));
                 }
@@ -362,14 +384,23 @@ impl Desk {
         let is_it = |entry: &&HistoryEntry| {
             let agent = entry.author.agent.as_ref();
             entry.author.person == me
-                && !entry.is_undone
                 && !matches!(
                     entry.kind,
                     moss_model::ChangeKind::Undo(_) | moss_model::ChangeKind::Redo(_)
                 )
                 && agent.is_some_and(|agent| agent.task == step && agent.name == self.agent)
         };
-        let ids: Vec<_> = history.iter().filter(is_it).map(|entry| entry.id).collect();
+        let matches: Vec<_> = history.iter().filter(is_it).collect();
+        if !matches.is_empty() && matches.iter().all(|h| h.is_undone) {
+            return Err(Problem::new(format!(
+                "Step {step} was already undone. Read history and choose an active step."
+            )));
+        }
+        let ids: Vec<_> = matches
+            .into_iter()
+            .filter(|h| !h.is_undone)
+            .map(|h| h.id)
+            .collect();
         if ids.is_empty() {
             return Err(Problem::new(format!(
                 "Cannot undo step {step}. Read history and choose an active step by {} for the current person.",
@@ -397,7 +428,45 @@ impl Desk {
             }
         }
         let by = session.agent_edit(&self.agent, "Undo");
-        session.edit(|editor| editor.undo_agent_changes(&ids, by.agent, step))?;
+        let protected = session
+            .check_note_edit()
+            .err()
+            .map(|why| (why, session.project().clone()));
+        let mut problem = None;
+        let result = session.edit(|editor| {
+            editor.undo_agent_changes_checked(&ids, by.agent, step, |after| {
+                if let Some((why, before)) = &protected
+                    && let Some(clip) = changed_notes(before, after)
+                {
+                    let id = self.names().of(Thing::Region(clip));
+                    problem = Some(Problem::new(format!("{id} — {why}")));
+                    return Err(EditError::Impossible(why));
+                }
+                Ok(())
+            })
+        });
+        if let Err(error) = result {
+            if let Some(problem) = problem {
+                return Err(problem);
+            }
+            if matches!(error, EditError::UndoBlocked { .. }) {
+                let mut names = self.names();
+                let objects = session.editor().history_writes(&ids);
+                let short: Vec<_> = objects
+                    .keys()
+                    .filter_map(|&o| Thing::history_object(o).1)
+                    .take(6)
+                    .map(|t| names.of(t))
+                    .collect();
+                if !short.is_empty() {
+                    return Err(Problem::new(format!(
+                        "Step {step} ({}) — {error}",
+                        short.join(", ")
+                    )));
+                }
+            }
+            return Err(error.into());
+        }
 
         Ok(())
     }
@@ -416,4 +485,17 @@ fn check_alias(names: &Names, alias: &str, i: usize) -> Result<(), Problem> {
         )));
     }
     Ok(())
+}
+
+fn changed_notes(
+    before: &moss_model::Project,
+    after: &moss_model::Project,
+) -> Option<moss_model::ClipId> {
+    before
+        .clips()
+        .find(|c| {
+            c.kind == moss_model::TrackKind::Instrument
+                && before.notes(c.source) != after.notes(c.source)
+        })
+        .map(|c| c.id)
 }

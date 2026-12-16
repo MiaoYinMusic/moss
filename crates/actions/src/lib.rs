@@ -18,7 +18,7 @@ mod words;
 
 use std::fmt;
 
-pub use actions::{Action, all, find};
+pub use actions::{Action, all, check_tool_arguments, find};
 pub use desk::{Desk, Outcome, Request, SharedDesks};
 pub use stage::Pointing;
 pub use words::Position;
@@ -92,6 +92,8 @@ fn shorten_names(value: &mut serde_json::Value) {
                     && let Some((end, _)) = s.char_indices().nth(200)
                 {
                     s.truncate(end);
+                    s.pop();
+                    s.push('…');
                 } else {
                     shorten_names(v);
                 }
