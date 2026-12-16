@@ -278,13 +278,14 @@ impl Editor {
             }
         }
         for (write, _) in writes().filter(|(write, _)| is_gone(write)) {
-            let track = match self.document.value(write.object, Field::PLACEMENT) {
-                Value::Placement(placement) => Some(placement.track),
-                _ if matches!(self.birth(write.object), Some(Birth::Track(_))) => None,
+            let mut places = vec![None];
+            match self.document.value(write.object, Field::PLACEMENT) {
+                Value::Placement(placement) => places.push(Some(placement.track)),
+                _ if matches!(self.birth(write.object), Some(Birth::Track(_))) => {}
                 _ => continue,
-            };
-            let first = came_from.get(&write.object).copied().flatten();
-            for place in [None, track, first.or(track)] {
+            }
+            places.push(came_from.get(&write.object).copied().flatten());
+            for place in places {
                 if let Some(new) = instead.get_mut(&place) {
                     for id in new.drain(..) {
                         links.join(Object(id), Instead(place));

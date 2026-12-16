@@ -535,6 +535,13 @@ fn a_folder_and_rearrangement_undo_together() {
 }
 
 #[test]
+fn a_replaced_region_stays_away() {
+    for seed in [1078405, 1442602, 1628827, 2020159, 2101159, 2139862] {
+        round(seed);
+    }
+}
+
+#[test]
 fn looped_pass_stays_together() {
     round(116014);
     round(196723);

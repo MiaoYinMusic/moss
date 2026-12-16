@@ -427,10 +427,7 @@ impl Editor {
                         });
                         let knows = |at| at == since || self.is_known(at, since);
                         let known = arranged.iter().filter(|(at, _)| knows(*at));
-                        self.sections_of(known.flat_map(|(_, step)| {
-                            let writes = step.change.writes.iter();
-                            writes.map(|w| (step.change.id, w))
-                        }))
+                        self.sections_of(known.map(|(_, step)| &step.change))
                     });
                     (since, thing, Some(place(sections, tick)))
                 }
