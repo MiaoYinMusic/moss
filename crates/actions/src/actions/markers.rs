@@ -1,5 +1,5 @@
 //! The lower half of the audio editor pins the two neighbouring hits.
-use super::{Act, Action, action};
+use super::{Act, Action, action, timing::FlexChanges};
 use crate::{
     Problem,
     names::Thing,
@@ -31,6 +31,7 @@ pub(crate) fn hits(p: &Project, c: &Clip, frames: impl Iterator<Item = i64>) -> 
 #[serde(deny_unknown_fields)]
 struct Marker {
     region: String,
+    #[schemars(range(min = 1))]
     hit: Option<usize>,
     frame: Option<i64>,
     /// Song position. Omit to and by to pin the hit where it is.
@@ -64,7 +65,8 @@ impl Marker {
         id: &str,
         timing: moss_model::Retiming,
     ) -> Result<Value, Problem> {
-        let others = s.editor.quantize_partners(c.id)?;
+        let is_alone = s.partners(c.id)?.is_empty();
+        let before = FlexChanges::new(s, [c.id]);
         let p = s.project();
         let recording = p
             .recording(c.source)
@@ -128,7 +130,7 @@ impl Marker {
                 }
             }
             // Several microphones only stay in phase if they are sliced.
-            let mode = match others.is_empty() {
+            let mode = match is_alone {
                 true => timing.mode,
                 false => Some(FlexMode::Slicing),
             };
@@ -145,8 +147,8 @@ impl Marker {
         let at = p
             .recording(updated.source)
             .map(|r| position(updated.tick_of_frame(r, heard).round() as i64, p.bars()));
-        Ok(
-            json!({"region":id,"hit":hit,"frame":frame,"from":from,"at":at,"held":held,"deleted":self.delete,"moved_with":s.region_names(&others)}),
-        )
+        let mut answer = json!({"region":id,"hit":hit,"frame":frame,"from":from,"at":at,"held":held,"deleted":self.delete});
+        before.report(s, &mut answer);
+        Ok(answer)
     }
 }

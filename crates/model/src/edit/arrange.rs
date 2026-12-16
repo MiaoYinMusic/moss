@@ -1033,7 +1033,9 @@ impl Editor {
                 before,
             );
         }
-        if cut_right && crossed && one_pass == c.repeats_until {
+        // Playback suppresses the fade when the loop ends before this pass does.
+        let shortened = c.repeats_until < one_pass.min(sound_end);
+        if shortened || (cut_right && crossed && one_pass == c.repeats_until) {
             // A centred fade loses its partner at the cut. Turning it into
             // a normal fade would attenuate sound before the old crossing.
             for field in [

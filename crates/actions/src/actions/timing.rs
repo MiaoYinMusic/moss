@@ -11,9 +11,16 @@ use crate::Problem;
 use crate::names::Thing;
 use crate::stage::{Chosen, Regions, Stage};
 use crate::words::Length;
-use std::collections::BTreeSet;
+use moss_model::{ClipId, FlexMap, TrackId};
+use std::collections::{BTreeMap, BTreeSet};
 
 const GROUP: &str = "Timing";
+const PERCENT: (f64, f64) = (0., 100.);
+const SWING: (f64, f64) = (25., 75.);
+const Q_SWING: (f64, f64) = (1., 99.);
+const Q_RANGE: i64 = 960;
+const MAX_MS: f64 = 50.;
+const MAX_VELOCITY: f64 = 60.;
 
 pub(super) const ACTIONS: &[Action] = &[
     action::<Quantize>(
@@ -57,10 +64,13 @@ struct Quantize {
     grid: Length,
     /// Where the second of every two steps lies, in percent from 1 to 99. 50 is straight
     /// and the default, 67 is a triplet feel.
+    #[schemars(range(min = Q_SWING.0, max = Q_SWING.1))]
     swing: Option<f64>,
     /// How far everything moves towards the grid, in percent. The default is 100.
+    #[schemars(range(min = PERCENT.0, max = PERCENT.1))]
     strength: Option<f64>,
     /// Q-Range in displayed ticks (-960 to 960). Positive includes nearby notes, negative excludes them. Zero includes all.
+    #[schemars(range(min = -Q_RANGE, max = Q_RANGE))]
     range: Option<i64>,
 }
 
@@ -78,8 +88,10 @@ struct Swing {
     grid: Length,
     /// Where the second of every two steps will lie, in percent from 25 to 75. 50 is
     /// straight, 55 to 62 is light, 67 is a triplet feel.
+    #[schemars(range(min = SWING.0, max = SWING.1))]
     amount: f64,
-    /// How much it swings already. The default is 50, straight.
+    /// Current swing, 25 to 75 percent. Defaults to 50 (straight).
+    #[schemars(range(min = SWING.0, max = SWING.1))]
     now: Option<f64>,
 }
 
@@ -97,6 +109,7 @@ struct Align {
     /// The furthest way that a beginning may go. The default is "1/32".
     within: Option<Length>,
     /// In percent. The default is 100.
+    #[schemars(range(min = PERCENT.0, max = PERCENT.1))]
     strength: Option<f64>,
 }
 
@@ -111,15 +124,18 @@ struct ApplyGroove {
     /// The step, such as "1/16".
     grid: Length,
     /// How many bars the groove has until it repeats, 1 to 16. The default is 1.
+    #[schemars(range(min = 1, max = moss_model::Groove::MAX_BARS))]
     bars: Option<i64>,
     /// How much of its timing, in percent. The default is 100.
+    #[schemars(range(min = PERCENT.0, max = PERCENT.1))]
     timing: Option<f64>,
     /// How much of its loudness notes take, in percent. The default is 0.
+    #[schemars(range(min = PERCENT.0, max = PERCENT.1))]
     velocity: Option<f64>,
 }
 
 /// Move beginnings and change velocities a little at random. The same request with the
-/// same seed gives the same result.
+/// same seed gives the same result. Give a positive timing_ms or velocity.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Humanize {
@@ -127,8 +143,10 @@ struct Humanize {
     /// Limit this edit to matching notes. Choose MIDI regions only. Controllers stay in place.
     choose: Option<Choose>,
     /// The furthest way that a beginning goes in either direction, up to 50 milliseconds.
+    #[schemars(range(min = 0., max = MAX_MS))]
     timing_ms: Option<f64>,
     /// The largest change of velocity in either direction, up to 60.
+    #[schemars(range(min = 0., max = MAX_VELOCITY))]
     velocity: Option<f64>,
     seed: Option<u64>,
 }
@@ -137,11 +155,11 @@ impl Act for Quantize {
     fn act(self, stage: &mut Stage) -> Result<Value, Problem> {
         let step = step(stage, &self.grid)?;
         let range = self.range.unwrap_or(0);
-        if !(-960..=960).contains(&range) {
+        if !(-Q_RANGE..=Q_RANGE).contains(&range) {
             return Err(Problem::new("Choose Q-Range between -960 and 960 ticks."));
         }
         let options = moss_model::QuantizeOptions {
-            swing: within("swing", self.swing, 50., 1., 99.)? / 100.,
+            swing: within("swing", self.swing, 50., Q_SWING.0, Q_SWING.1)? / 100.,
             strength: percent("strength", self.strength, 100.)?,
             range: range * moss_model::TICKS_PER_SHOWN_TICK,
         };
@@ -161,7 +179,7 @@ impl Act for Quantize {
                 ..onset
             },
         )?;
-        let mut moved = Vec::new();
+        let flex = FlexChanges::new(stage, audio.iter().map(|r| r.clip));
         let mut hits = 0;
         let mut stayed = 0;
         let mut count = midi.len();
@@ -183,7 +201,6 @@ impl Act for Quantize {
                             hits += done.hits;
                             stayed += done.stayed;
                             count += 1;
-                            moved.extend(done.together);
                         }
                         Err(e) => failed.push((region.clip, e)),
                     }
@@ -201,15 +218,15 @@ impl Act for Quantize {
         report["hits_moved"] = json!(hits);
         report["could_not_move"] =
             json!(report["could_not_move"].as_u64().unwrap_or(0) + stayed as u64);
-        report["moved_with"] = json!(stage.region_names(&moved));
+        flex.report(stage, &mut report);
         Ok(report)
     }
 }
 
 impl Act for Swing {
     fn act(self, stage: &mut Stage) -> Result<Value, Problem> {
-        let now = swing_grid(stage, &self.grid, self.now)?;
-        let grid = swing_grid(stage, &self.grid, Some(self.amount))?;
+        let now = swing_grid(stage, &self.grid, "now", self.now)?;
+        let grid = swing_grid(stage, &self.grid, "amount", Some(self.amount))?;
         let bars = stage.bars().clone();
         retime(
             stage,
@@ -251,9 +268,21 @@ impl Act for Align {
             if !regions.iter().any(|r| r.clip == c.id) {
                 continue;
             }
-            let partners = stage.editor.quantize_partners(c.id)?;
+            let partners = stage.partners(c.id)?;
             if let Some(reference) = references.clips.iter().find(|other| {
-                partners.contains(&other.id)
+                let p = stage.project();
+                let reactivates = other.kind == moss_model::TrackKind::Audio
+                    && p.track(other.track).is_some_and(|t| t.flex.is_none())
+                    && p.flex(other.source)
+                        .points()
+                        .iter()
+                        .any(|point| point.frame != point.heard_at)
+                    && (c.track == other.track
+                        || partners
+                            .iter()
+                            .any(|&id| p.clip(id).is_some_and(|mic| mic.track == other.track)));
+                reactivates
+                    || partners.contains(&other.id)
                     || ((c.kind == moss_model::TrackKind::Instrument || c.chosen.is_some())
                         && other.source == c.source)
             }) {
@@ -369,8 +398,13 @@ impl Act for ApplyGroove {
 
 impl Act for Humanize {
     fn act(self, stage: &mut Stage) -> Result<Value, Problem> {
-        let timing = within("timing_ms", self.timing_ms, 0.0, 0.0, 50.0)?;
-        let velocity = within("velocity", self.velocity, 0.0, 0.0, 60.0)?;
+        let timing = within("timing_ms", self.timing_ms, 0.0, 0.0, MAX_MS)?;
+        let velocity = within("velocity", self.velocity, 0.0, 0.0, MAX_VELOCITY)?;
+        if timing == 0. && velocity == 0. {
+            return Err(Problem::new(
+                "Give a positive timing_ms (up to 50) or velocity (up to 60).",
+            ));
+        }
         let tempo = stage.project().tempo().clone();
         let frames = timing * moss_model::SAMPLE_RATE / 1000.;
         let seed = self.seed.unwrap_or(0);
@@ -444,7 +478,6 @@ fn move_regions(
     label: &str,
     to: &dyn Fn(&moss_model::Clip, Onset) -> Onset,
 ) -> Result<Value, Problem> {
-    let before = Linked::new(stage, regions.iter().map(|r| r.clip));
     let mut without_match = Vec::new();
     let mut selected = choose.as_ref().map(|_| BTreeSet::new());
     let mut seen = BTreeSet::new();
@@ -469,16 +502,23 @@ fn move_regions(
     if selected.as_ref().is_some_and(BTreeSet::is_empty) {
         return Err(no_match(stage));
     }
+    let before = Linked::new(
+        stage,
+        regions
+            .iter()
+            .map(|r| r.clip)
+            .filter(|id| !without_match.contains(id)),
+    );
+    let flex = FlexChanges::new(
+        stage,
+        regions.iter().filter(|r| r.mode.is_some()).map(|r| r.clip),
+    );
     let (done, controllers) =
         stage
             .editor
             .retime_with(regions, moves, label, selected.as_ref(), to)?;
-    let moved_with: Vec<_> = (done.together.iter())
-        .map(|&clip| stage.name_of(crate::names::Thing::Region(clip)))
-        .collect();
     let mut answer = json!({
         "controllers_moved":controllers,
-        "moved_with": moved_with,
         "shared_or_looped":shared,
         "regions": regions.len(),
         "notes_moved": done.notes,
@@ -489,7 +529,94 @@ fn move_regions(
         answer["without_match"] = json!(stage.region_names(&without_match));
     }
     before.report(stage, &mut answer);
+    flex.report(stage, &mut answer);
     Ok(answer)
+}
+
+/// The switches belong to tracks and regions, while a Flex map belongs
+/// to a source. A recording may acquire its own source during the edit.
+pub(super) struct FlexChanges {
+    off: BTreeSet<TrackId>,
+    fixed: BTreeSet<ClipId>,
+    partners: BTreeMap<ClipId, FlexMap>,
+    looped: BTreeSet<ClipId>,
+}
+
+impl FlexChanges {
+    pub(super) fn new(s: &mut Stage, ids: impl IntoIterator<Item = ClipId>) -> Self {
+        let selected: BTreeSet<_> = ids.into_iter().collect();
+        let mut targets = selected.clone();
+        for &id in &selected {
+            // A pass that cannot move together is refused where it is edited.
+            targets.extend(s.partners(id).unwrap_or_default());
+        }
+        let p = s.project();
+        let mut off = BTreeSet::new();
+        let mut fixed = BTreeSet::new();
+        let mut partners = BTreeMap::new();
+        let mut looped = BTreeSet::new();
+        for id in targets {
+            let Some(c) = p.clip(id) else { continue };
+            if p.track(c.track).is_some_and(|t| t.flex.is_none()) {
+                off.insert(c.track);
+            }
+            if !c.follow_tempo {
+                fixed.insert(id);
+            }
+            if !selected.contains(&id) {
+                partners.insert(id, p.flex(c.source));
+            }
+            if c.repeats_until > c.end() {
+                looped.insert(id);
+            }
+        }
+        Self {
+            off,
+            fixed,
+            partners,
+            looped,
+        }
+    }
+
+    pub(super) fn report(self, s: &mut Stage, answer: &mut Value) {
+        let p = s.project();
+        let enabled: Vec<_> = self
+            .off
+            .into_iter()
+            .filter(|&id| p.track(id).is_some_and(|t| t.flex.is_some()))
+            .collect();
+        let follow: Vec<_> = self
+            .fixed
+            .into_iter()
+            .filter(|&id| p.clip(id).is_some_and(|c| c.follow_tempo))
+            .collect();
+        let moved: Vec<_> = self
+            .partners
+            .into_iter()
+            .filter_map(|(id, old)| {
+                let c = p.clip(id)?;
+                (p.flex(c.source) != old).then_some(id)
+            })
+            .collect();
+        answer["moved_with"] = json!(s.region_names(&moved));
+        if !enabled.is_empty() {
+            answer["flex_enabled"] = json!(s.track_names(&enabled));
+        }
+        if !follow.is_empty() {
+            answer["follow_tempo_enabled"] = json!(s.region_names(&follow));
+        }
+        if let Some(shared) = answer
+            .get_mut("shared_or_looped")
+            .and_then(Value::as_array_mut)
+        {
+            for id in self.looped {
+                let name = json!(s.name_of(Thing::Region(id)));
+                if !shared.contains(&name) {
+                    shared.push(name);
+                }
+            }
+        }
+    }
 }
 
 fn reference_onsets(stage: &mut Stage, chosen: &Chosen) -> Result<Vec<Onset>, Problem> {
@@ -503,12 +630,27 @@ fn reference_onsets(stage: &mut Stage, chosen: &Chosen) -> Result<Vec<Onset>, Pr
                 continue;
             }
         };
+        // Playback strikes a note again that a trim has cut, and does so in every
+        // pass. Over a split it rings on.
+        let cut: Vec<_> = (stage.project().notes(clip.source).iter())
+            .filter(|n| n.start < clip.source_start && clip.source_start < n.end())
+            .map(|n| f64::from(n.velocity) / 127.)
+            .collect();
+        let rings_on = stage.project().clips_on(clip.track).any(|left| {
+            (left.source, left.sound_from, left.muted) == (clip.source, clip.sound_from, clip.muted)
+                && left.midi_origin() == clip.midi_origin()
+                && left.start < clip.start
+                && clip.start <= left.end()
+        });
         for (start, end) in clip.passes() {
-            let shift = (start - clip.start) as f64;
             all.extend(first.iter().filter_map(|o| {
-                let at = o.at + shift;
+                let at = clip.onset_in_pass(start, o.at);
                 (at < end as f64).then_some(Onset { at, ..*o })
             }));
+            if start != clip.start || !rings_on {
+                let at = start as f64;
+                all.extend(cut.iter().map(|&strength| Onset { at, strength }));
+            }
         }
     }
     all.sort_unstable_by(|a, b| a.at.total_cmp(&b.at));
@@ -519,8 +661,13 @@ fn step(stage: &Stage, length: &Length) -> Result<Ticks, Problem> {
     length.read(0, stage.bars())
 }
 
-fn swing_grid(stage: &Stage, step: &Length, swing: Option<f64>) -> Result<SwingGrid, Problem> {
-    let swing = within("swing", swing, 50.0, 25.0, 75.0)? / 100.0;
+fn swing_grid(
+    stage: &Stage,
+    step: &Length,
+    name: &str,
+    swing: Option<f64>,
+) -> Result<SwingGrid, Problem> {
+    let swing = within(name, swing, 50.0, SWING.0, SWING.1)? / 100.0;
     let grid = SwingGrid::new(self::step(stage, step)?, swing)
         .ok_or_else(|| Problem::new("there is no such grid"))?;
     meter_grid(step, grid)
@@ -539,7 +686,7 @@ fn meter_grid(length: &Length, grid: SwingGrid) -> Result<SwingGrid, Problem> {
 }
 
 fn percent(name: &str, value: Option<f64>, default: f64) -> Result<f64, Problem> {
-    Ok(within(name, value, default, 0.0, 100.0)? / 100.0)
+    Ok(within(name, value, default, PERCENT.0, PERCENT.1)? / 100.0)
 }
 
 /// Agents are told of a value that makes no sense, rather than getting another one.

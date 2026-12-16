@@ -333,10 +333,14 @@ impl Act for Move {
                 self.numbers[i]
             )));
         }
+        s.partners(c.id)?;
+        let before = super::timing::FlexChanges::new(s, [c.id]);
         s.editor
             .move_pitch_notes(c.id, &q.notes, &q.all, left, right)
             .map_err(|e| Problem::new(format!("{region} notes {:?}: {e}", self.numbers)))?;
-        Ok(json!({"notes":if left==0 && right==0 {0} else {q.notes.len()}}))
+        let mut answer = json!({"notes":if left==0 && right==0 {0} else {q.notes.len()}});
+        before.report(s, &mut answer);
+        Ok(answer)
     }
 }
 

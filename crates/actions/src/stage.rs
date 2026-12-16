@@ -201,6 +201,18 @@ impl Stage<'_> {
         })
     }
 
+    /// The regions that get the same markers as this recording, or which two of its pass
+    /// cannot.
+    pub fn partners(&mut self, id: ClipId) -> Result<Vec<ClipId>, Problem> {
+        Ok(match self.editor.quantize_partners(id) {
+            Err(moss_model::EditError::NotTogether { clips, why, .. }) => {
+                let names = clips.map(|id| self.name_of(Thing::Region(id)));
+                Err(moss_model::EditError::NotTogether { clips, names, why })
+            }
+            others => others,
+        }?)
+    }
+
     /// A region is left out of many for this reason, or the request fails.
     pub fn leave_out(&mut self, chosen: &Chosen, clip: &Clip, why: String) -> Result<(), Problem> {
         self.omit(chosen, clip, &why, None)
@@ -292,6 +304,13 @@ impl Stage<'_> {
             if !group.insert(id) {
                 continue;
             }
+            match self.partners(id) {
+                Ok(others) => pending.extend(others),
+                Err(e) => {
+                    checked.extend(group.into_iter().map(|id| (id, Err(e.clone()))));
+                    return Ok(());
+                }
+            }
             let c = self
                 .project()
                 .clip(id)
@@ -303,7 +322,6 @@ impl Stage<'_> {
                 failure = Some((id, e.clone()));
             }
             checked.insert(id, result);
-            pending.extend(self.editor.quantize_partners(id)?);
         }
         if let Some((id, error)) = failure
             && group.len() > 1

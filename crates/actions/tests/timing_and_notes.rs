@@ -749,3 +749,708 @@ fn the_reference_in_a_target_list_stays_put() {
         assert_eq!(d.read_region(&r, id, 0).unwrap()["events"][0][0], "1.2");
     }
 }
+
+#[test]
+fn swing_keeps_notes_and_pedal_in_order_at_a_fixed_edge() {
+    let (mut d, mut r) = keys();
+    perform(&mut d,&mut r,json!([
+        {"do":"add_region","track":"Keys","at":"1","length":"2 beats","notes":[["1.2.1.61","1/16",60,90],["1.2.3","1/16",64,90]]},
+        {"do":"write_controller","region":"r2","controller":64,"from":"1","to":"1.3","points":[["1.2.1.61",1],["1.2.3",0]]},
+        {"do":"swing","regions":"r2","grid":"1/2","amount":75}
+    ])).unwrap();
+    let a = d.read_region(&r, "r2", 0).unwrap();
+    assert_eq!(a["events"][0][2], "C3");
+    assert_eq!(a["controller_events"][0][2], 1.0);
+    assert_ne!(a["controller_events"][0][0], a["controller_events"][1][0]);
+}
+
+#[test]
+fn shared_chords_still_end_the_previous_legato_note() {
+    let (mut d, mut r) = keys();
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"add_notes","region":"r1","notes":[["1.3","1/8",64,90]]},
+            {"do":"copy_regions","regions":"r1","to":"3","alias":true},
+            {"do":"trim_region","region":"r1","from":"1.3"},
+            {"do":"legato","regions":"all"}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(
+        d.read_region(&r, "r2", 0).unwrap()["events"][0][1],
+        "1 beat"
+    );
+}
+
+#[test]
+fn drum_steps_count_beats_including_rests_in_the_new_meter() {
+    let (mut d, mut r) = keys();
+    perform(&mut d,&mut r,json!([
+        {"do":"set_signature","at":"2","signature":"6/8"},
+        {"do":"add_region","track":"Keys","at":"1","length":"2 bars","step":"1 beat","drums":{"kick":"xxxx.xx"}}
+    ])).unwrap();
+    let e = d.read_region(&r, "r2", 0).unwrap()["events"].clone();
+    assert_eq!(e[4][0], "2.2");
+    assert_eq!(e[5][0], "2.3");
+}
+
+#[test]
+fn deleting_the_release_of_a_half_pressed_pedal_still_lifts_it() {
+    let (mut d, mut r) = keys();
+    perform(&mut d,&mut r,json!([
+        {"do":"write_controller","region":"r1","controller":64,"from":"1","to":"1.3","points":[["1",0.5]]},
+        {"do":"delete_controller","region":"r1","controller":64,"from":"1.3","to":"1.4"}
+    ])).unwrap();
+    assert_eq!(
+        d.read_region(&r, "r1", 0).unwrap()["controller_events"][1][0],
+        "1.3"
+    );
+}
+
+#[test]
+fn deleting_a_lift_preserves_sustain_before_the_range() {
+    let (mut d, mut r) = keys();
+    perform(&mut d,&mut r,json!([
+        {"do":"write_controller","region":"r1","controller":64,"from":"1","to":"1.4","points":[["1",1]]},
+        {"do":"trim_region","region":"r1","from":"1.2"},
+        {"do":"delete_controller","region":"r1","controller":64,"from":"1.3","to":"2"}
+    ])).unwrap();
+    assert_eq!(
+        d.read_region(&r, "r1", 0).unwrap()["controller_events"][0][0],
+        "1.3"
+    );
+}
+
+#[test]
+fn an_impossible_groove_move_still_takes_the_accent() {
+    let (mut d, mut r) = keys();
+    let a=perform(&mut d,&mut r,json!([
+        {"do":"change_notes","regions":"r1","start":"1.4.4.121","length":"1/32","velocity":110},
+        {"do":"add_region","track":"Keys","at":"2","length":"1 bar","notes":[["2","1/8",64,40]]},
+        {"do":"apply_groove","from":"r1","regions":"r2","grid":"1/4","velocity":100}
+    ])).unwrap();
+    assert_eq!(a[2]["could_not_move"], 1);
+    assert_eq!(d.read_region(&r, "r2", 0).unwrap()["events"][0][3], 110);
+}
+
+#[test]
+fn groove_uses_the_adjacent_bar_line_in_seven_eight() {
+    let (mut d, mut r) = keys();
+    perform(&mut d,&mut r,json!([
+        {"do":"set_signature","at":"1","signature":"7/8"},
+        {"do":"change_notes","regions":"r1","start":"1.7.2.121","length":"1/32","velocity":110},
+        {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1.7.1.201","1/32",64,40]]},
+        {"do":"apply_groove","from":"r1","regions":"r2","grid":"1/4","velocity":100}
+    ])).unwrap();
+    let e = d.read_region(&r, "r2", 0).unwrap()["events"].clone();
+    assert_eq!(e[0][0], "1.7.2.121");
+    assert_eq!(e[0][3], 110);
+}
+
+#[test]
+fn changing_speed_ignores_notes_only_the_other_alias_shows() {
+    let (mut d, mut r) = keys();
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"change_notes","regions":"r1","start":"1.1.3"},
+            {"do":"add_notes","region":"r1","notes":[["1.4","1/8",64,90]]},
+            {"do":"copy_regions","regions":"r1","to":"3","alias":true},
+            {"do":"trim_region","region":"r1","to":"1.3"},
+            {"do":"change_speed","regions":"r1","speed":"half"}
+        ]),
+    )
+    .unwrap();
+    let e = d.read_region(&r, "r2", 0).unwrap()["events"].clone();
+    assert_eq!(e[0][0], "3.2");
+    assert_eq!(e[1][0], "3.4");
+}
+
+#[test]
+fn midi_regions_have_no_fades() {
+    let (mut d, mut r) = keys();
+    refused(
+        &mut d,
+        &mut r,
+        json!({"do":"set_region","regions":"r1","fade_in_ms":10}),
+        &["r1", "recording"],
+    );
+    let a = perform(
+        &mut d,
+        &mut r,
+        json!([{"do":"set_region","regions":"all","fade_out_ms":10}]),
+    )
+    .unwrap();
+    assert_eq!(a[0]["left_out"][0]["region"], "r1");
+}
+
+#[test]
+fn the_earliest_selected_attack_chooses_the_grid() {
+    let (mut d, mut r) = keys();
+    let a = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"change_notes","regions":"r1","start":"1.3"},
+            {"do":"copy_regions","regions":"r1","alias":true,"to":"1.1.3"},
+            {"do":"trim_region","region":"r1","from":"1.2"},
+            {"do":"quantize","regions":"all","grid":"1/4"}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(a[3]["notes_moved"], 0);
+}
+
+#[test]
+fn a_note_heard_from_a_trim_is_a_reference_attack() {
+    for action in [
+        json!({"do":"align","regions":"r2","to":"r1"}),
+        json!({"do":"apply_groove","regions":"r2","from":"r1","grid":"1/4","velocity":100}),
+    ] {
+        let (mut d, mut r) = keys();
+        perform(&mut d,&mut r,json!([
+            {"do":"change_notes","regions":"r1","start":"1","length":"2 beats"},
+            {"do":"trim_region","region":"r1","from":"1.2"},
+            {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1.2.1.97","1/8",48,80]]},
+            action
+        ])).unwrap();
+        assert_eq!(d.read_region(&r, "r2", 0).unwrap()["events"][0][0], "1.2");
+    }
+}
+
+#[test]
+fn a_held_reference_is_struck_in_each_pass_but_rings_over_a_split() {
+    for (cut, guide, attacks) in [
+        (
+            json!({"do":"trim_region","region":"r2","from":"2"}),
+            "r2",
+            2,
+        ),
+        (
+            json!({"do":"split_regions","regions":"r2","at":["2"]}),
+            "r4",
+            1,
+        ),
+    ] {
+        let (mut d, mut r) = keys();
+        let a = perform(&mut d,&mut r,json!([
+            {"do":"add_region","track":"Keys","at":"1","length":"2 bars","notes":[["1.4","2 beats",60,80]]},
+            {"do":"add_region","track":"Keys","at":"2","length":"2 bars","notes":[["2.1.1.41","1/8",36,80],["3.1.1.41","1/8",36,80]]},
+            cut,
+            {"do":"set_region","regions":guide,"loop_until":"4"},
+            {"do":"align","regions":"r3","to":guide}
+        ])).unwrap();
+        assert_eq!(a[4]["with_counterpart"], attacks, "{a}");
+        assert_eq!(d.read_region(&r, "r3", 0).unwrap()["events"][1][0], "3");
+    }
+}
+
+#[test]
+fn linked_includes_the_selected_alias_that_did_not_match() {
+    for edit in [
+        json!({"do":"delete_notes"}),
+        json!({"do":"change_notes","velocity":50}),
+        json!({"do":"humanize","velocity":50,"seed":4}),
+    ] {
+        let (mut d, mut r) = keys();
+        let mut action = edit;
+        action["regions"] = json!("all");
+        action["choose"] = json!({"from":"2"});
+        let a = perform(
+            &mut d,
+            &mut r,
+            json!([
+                {"do":"copy_regions","regions":"r1","alias":true}, action
+            ]),
+        )
+        .unwrap();
+        assert_eq!(a[1]["without_match"], json!(["r1"]));
+        assert_eq!(a[1]["linked_regions"], json!(["r1"]));
+    }
+}
+
+#[test]
+fn linked_includes_an_alias_that_was_left_out_itself() {
+    let (mut d, mut r) = keys();
+    let a = perform(&mut d,&mut r,json!([
+        {"do":"add_region","track":"Keys","at":"3","length":"2 bars","notes":[["3","1/8",60,80],["4","1/8",120,80]]},
+        {"do":"copy_regions","regions":"r2","to":"5","alias":true},
+        {"do":"trim_region","region":"r3","to":"6"},
+        {"do":"transpose","regions":"all","semitones":12}
+    ])).unwrap();
+    assert_eq!(a[3]["left_out"][0]["region"], "r2", "{a}");
+    assert_eq!(a[3]["linked_regions"], json!(["r2"]), "{a}");
+}
+
+#[test]
+fn copy_and_past_end_explain_the_order_used() {
+    let (mut d, mut r) = keys();
+    let a=perform(&mut d,&mut r,json!([
+        {"do":"add_region","track":"Keys","at":"2","length":"1 bar","notes":[["2.4","2 beats",60,90],["2.2","1 beat",62,80]]},
+        {"do":"copy_regions","regions":["r2","r1"],"to":"3","as":"first"},
+        {"do":"set_region","regions":"first","mute":true}
+    ])).unwrap();
+    assert_eq!(a[0]["past_end"], json!([2]));
+    assert_eq!(a[1]["at"], json!(["3", "4"]));
+    assert_eq!(a[2]["regions"][0], a[1]["regions"][0]);
+    assert!(
+        moss_actions::find("copy_regions")[0]
+            .about()
+            .contains("source position")
+    );
+    assert!(
+        moss_actions::find("add_region")[0]
+            .about()
+            .contains("from 1")
+    );
+}
+
+#[test]
+fn humanize_needs_an_amount() {
+    let (mut d, mut r) = keys();
+    refused(
+        &mut d,
+        &mut r,
+        json!({"do":"humanize","regions":"r1","seed":1}),
+        &["timing_ms", "velocity"],
+    );
+}
+
+#[test]
+fn fractional_display_ticks_round_to_internal_ticks() {
+    let (mut d, mut r) = keys();
+    perform(&mut d,&mut r,json!([
+        {"do":"add_region","track":"Keys","at":"37","length":"1 bar","notes":[["37.2.1.55.4","55.4 ticks",60,90]]}
+    ])).unwrap();
+    let c = r.project().clips().find(|c| c.start > 0).unwrap();
+    let n = r.project().notes(c.source)[0];
+    assert_eq!(n.start, BEAT + 54 * 16 + 6);
+    assert_eq!(n.length, 55 * 16 + 6);
+}
+
+#[test]
+fn numeric_limits_are_visible_to_callers() {
+    for (name, path, min, max) in [
+        ("copy_regions", "times", 1., 500.),
+        ("add_region", "repeat_bars", 1., u32::MAX as f64),
+        ("add_notes", "notes/items/prefixItems/3", 1., 127.),
+        (
+            "add_region",
+            "notes/items/prefixItems/2/anyOf/0/anyOf/1",
+            0.,
+            127.,
+        ),
+        (
+            "add_notes",
+            "notes/items/prefixItems/2/anyOf/1/items/anyOf/1",
+            0.,
+            127.,
+        ),
+        ("change_notes", "velocity", 1., 127.),
+        ("change_notes", "add_velocity", -126., 126.),
+        ("change_notes", "scale_velocity", 0., 12700.),
+        ("split_notes", "parts", 2., 500.),
+        ("quantize", "range", -960., 960.),
+        ("swing", "now", 25., 75.),
+        ("set_region", "fade_out_curve", -99., 99.),
+    ] {
+        let spec = moss_actions::find(name)[0].schema();
+        let field = spec
+            .pointer(&format!("/properties/{path}"))
+            .unwrap_or_else(|| panic!("{path}: {spec}"));
+        assert_eq!(
+            field["minimum"].as_f64(),
+            Some(min),
+            "{name} {path} {field}"
+        );
+        assert_eq!(
+            field["maximum"].as_f64(),
+            Some(max),
+            "{name} {path} {field}"
+        );
+    }
+}
+
+#[test]
+fn extending_after_swing_does_not_turn_cuts_into_attacks() {
+    let (mut d, mut r) = audio();
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"trim_region","region":"r1","from":"1.2","to":"1.4"},
+            {"do":"swing","regions":"r1","grid":"1/8","amount":75},
+            {"do":"trim_region","region":"r1","from":"1","to":"3"}
+        ]),
+    )
+    .unwrap();
+    let events = d.read_region(&r, "r1", 0).unwrap()["events"].clone();
+    assert_eq!(events.as_array().unwrap().len(), 4, "{events}");
+}
+
+#[test]
+fn align_starts_from_the_audible_map() {
+    let (mut d, mut r) = audio();
+    let a=perform(&mut d,&mut r,json!([
+        {"do":"swing","regions":"r1","grid":"1/8","amount":75},
+        {"do":"set_strip","track":"t1","flex":"off"},
+        {"do":"add_track","kind":"instrument","name":"Keys"},
+        {"do":"add_region","track":"Keys","at":"1","length":"2 bars","notes":[["1.2.2.81","1/8",60,80]]},
+        {"do":"align","regions":"r1","to":"r2"}
+    ])).unwrap();
+    assert_eq!(a[4]["with_counterpart"], 1);
+    let e = d.read_region(&r, "r1", 0).unwrap()["events"].clone();
+    assert_eq!(e[1][0], "1.2.2.81", "{e}");
+}
+
+#[test]
+fn align_cannot_reactivate_the_guides_dormant_map() {
+    let (mut d, mut r) = audio();
+    perform(&mut d,&mut r,json!([
+        {"do":"copy_regions","regions":"r1","to":"3"},
+        {"do":"swing","regions":"r1","grid":"1/8","amount":75},
+        {"do":"set_strip","track":"t1","flex":"off"},
+        {"do":"add_track","kind":"instrument","name":"Keys"},
+        {"do":"add_region","track":"Keys","at":"3","length":"2 bars","notes":[["3.2.2.81","1/8",60,80]]}
+    ])).unwrap();
+    refused(
+        &mut d,
+        &mut r,
+        json!({"do":"align","regions":"r2","to":["r1","r3"]}),
+        &["r1", "r2", "reference"],
+    );
+}
+
+#[test]
+fn a_non_following_guide_uses_each_pass_clock() {
+    let (mut d, mut r) = audio();
+    let a=perform(&mut d,&mut r,json!([
+        {"do":"set_region","regions":"r1","follow_tempo":false},
+        {"do":"set_tempo","at":"3","bpm":60},
+        {"do":"set_region","regions":"r1","loop_until":"5"},
+        {"do":"add_track","kind":"instrument","name":"Keys"},
+        {"do":"add_region","track":"Keys","at":"3","length":"2 bars","notes":[["3.1.3.151","1/8",60,80]]},
+        {"do":"align","regions":"r2","to":"r1","within":"60 ticks"}
+    ])).unwrap();
+    assert_eq!(a[5]["with_counterpart"], 1);
+}
+
+#[test]
+fn a_copy_of_a_short_final_pass_does_not_fade() {
+    let (mut d, mut r) = audio();
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"set_region","regions":"r1","fade_out_ms":1500,"loop_until":"4.3"},
+            {"do":"duplicate_part","tracks":["t1"],"from":"3","to":"4.3","at":"5"}
+        ]),
+    )
+    .unwrap();
+    let copy = r.project().clips().find(|c| c.start == 16 * BEAT).unwrap();
+    assert_eq!(copy.fade_out_ms, 0.);
+}
+
+fn locked_pair() -> (Desk, Rig) {
+    let (mut d, mut r) = audio();
+    perform(&mut d,&mut r,json!([
+        {"do":"duplicate_track","track":"t1","name":"Room","content":true},
+        {"do":"add_group","name":"Pair","tracks":["t1","Room"],"settings":{"quantize_locked":true}}
+    ])).unwrap();
+    d.look(&r, &Pointing::default());
+    (d, r)
+}
+
+#[test]
+fn resetting_one_microphone_resets_the_locked_pass() {
+    let (mut d, mut r) = locked_pair();
+    let a = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"quantize","regions":"r1","grid":"1/8"},
+            {"do":"reset_flex","regions":"r2"}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(a[0]["moved_with"], json!(["r2"]));
+    assert_eq!(a[1]["moved_with"], json!(["r1"]));
+    assert!(
+        r.project()
+            .clips()
+            .all(|c| r.project().flex(c.source).is_empty())
+    );
+}
+
+#[test]
+fn a_take_copied_to_another_track_is_quantized_there_too() {
+    let (mut d, mut r) = audio();
+    let clip = r.project().clips().next().unwrap();
+    let file = r.project().recording(clip.source).unwrap().file;
+    r.edit(|e| {
+        let track = e.add_track(TrackKind::Audio, "Takes", None)?;
+        let take = |frame| moss_model::NewTake {
+            start: 0,
+            end: 4 * BEAT,
+            frame,
+        };
+        let takes = moss_model::NewTakes {
+            file,
+            frames: 192000,
+            bpm: Default::default(),
+            takes: vec![take(0.), take(96000.)],
+        };
+        e.record_takes(track, &takes, "Voice")
+    })
+    .unwrap();
+    d.look(&r, &Pointing::default());
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"choose_take","region":"r2","take":1},
+            {"do":"add_track","kind":"audio","name":"Double"},
+            {"do":"copy_regions","regions":"r2","to":"3","track":"Double"},
+            {"do":"quantize","regions":["r2","r3"],"grid":"1/8"}
+        ]),
+    )
+    .unwrap();
+    for (id, at) in [("r2", "1.2.3"), ("r3", "3.2.3")] {
+        assert_eq!(d.read_region(&r, id, 0).unwrap()["events"][1][0], at);
+    }
+}
+
+#[test]
+fn a_hit_that_would_leave_its_region_is_counted() {
+    let (mut d, mut r) = audio();
+    let a = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"trim_region","region":"r1","from":"1.2.1.100","to":"1.3"},
+            {"do":"quantize","regions":"r1","grid":"1 beat"},
+            {"do":"reset_flex","regions":"r1"}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(
+        (&a[1]["hits_moved"], &a[1]["could_not_move"]),
+        (&json!(0), &json!(1))
+    );
+    assert!(a[2].get("shared_or_looped").is_none(), "{a}");
+}
+
+#[test]
+fn a_locked_pass_with_different_loops_stays_as_it_is() {
+    for edit in [
+        json!({"do":"quantize","grid":"1/8"}),
+        json!({"do":"swing","grid":"1/8","amount":60}),
+        json!({"do":"humanize","timing_ms":10}),
+        json!({"do":"apply_groove","from":"r3","grid":"1/8"}),
+        json!({"do":"align","to":"r3"}),
+        json!({"do":"reset_flex"}),
+    ] {
+        let (mut d, mut r) = locked_pair();
+        perform(&mut d,&mut r,json!([
+            {"do":"quantize","regions":"r1","grid":"1/8","strength":50},
+            {"do":"add_track","kind":"instrument","name":"Keys"},
+            {"do":"add_region","track":"Keys","at":"1","length":"2 bars","notes":[["1.2.3","1/8",60,80]]},
+            {"do":"set_region","regions":"r2","loop_until":"5"}
+        ])).unwrap();
+        for named in [json!("r1"), json!(["r2"])] {
+            let mut one = edit.clone();
+            one["regions"] = named;
+            let words = ["r1", "r2", "loops", "off"];
+            refused(&mut d, &mut r, one, &words);
+        }
+        let maps = |r: &Rig| -> Vec<_> {
+            let clips = r.project().clips();
+            clips.map(|c| r.project().flex(c.source)).collect()
+        };
+        let before = maps(&r);
+        let mut all = edit;
+        all["regions"] = json!("all");
+        let a = match perform(&mut d, &mut r, json!([all])) {
+            Ok(a) => a[0]["left_out"].clone(),
+            Err(e) => panic!("{e}"),
+        };
+        for (i, id) in ["r1", "r2"].into_iter().enumerate() {
+            assert_eq!(a[i]["region"], id, "{a}");
+            let why = a[i]["reason"].as_str().unwrap();
+            assert!(why.contains("r1") && why.contains("r2"), "{why}");
+        }
+        assert_eq!(maps(&r), before);
+    }
+}
+
+#[test]
+fn a_locked_pass_moves_together_although_only_one_is_split() {
+    let (mut d, mut r) = locked_pair();
+    let a = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"split_regions","regions":"r1","at":["1.3"]},
+            {"do":"quantize","regions":["r1","r3"],"grid":"1/8"},
+            {"do":"swing","regions":"all","grid":"1/8","amount":60}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(a[1]["moved_with"], json!(["r2"]));
+    assert_eq!(a[2]["moved_with"], json!([]));
+    let clips = r.project().clips();
+    let maps: Vec<_> = clips.map(|c| r.project().flex(c.source)).collect();
+    assert!(maps.len() == 3 && maps[0] == maps[1] && maps[1] == maps[2]);
+    assert!(!maps[0].is_empty());
+}
+
+#[test]
+fn a_flex_marker_moves_the_whole_locked_pass_or_nothing() {
+    let (mut d, mut r) = locked_pair();
+    let a = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"split_regions","regions":"r1","at":["1.4"]},
+            {"do":"flex_marker","region":"r1","hit":2,"by":"-10 ticks"}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(a[1]["moved_with"], json!(["r2", "r3"]));
+    assert_eq!(a[1]["flex_enabled"], json!(["t1", "t3"]));
+    let clips = r.project().clips();
+    let maps: Vec<_> = clips.map(|c| r.project().flex(c.source)).collect();
+    assert!(maps.len() == 3 && maps[0] == maps[1] && maps[1] == maps[2]);
+    assert!(!maps[0].is_empty());
+
+    let edit = json!([{"do":"set_region","regions":"r2","loop_until":"5"}]);
+    perform(&mut d, &mut r, edit).unwrap();
+    for edit in [json!({"by":"10 ticks"}), json!({"delete":true})] {
+        let mut action = edit;
+        action["do"] = json!("flex_marker");
+        action["region"] = json!("r3");
+        action["hit"] = json!(1);
+        refused(&mut d, &mut r, action, &["r3", "r2", "loops", "off"]);
+    }
+}
+
+#[test]
+fn excluded_hits_make_no_edit() {
+    let (mut d, mut r) = audio();
+    let before = r.project().clone();
+    let a = perform(
+        &mut d,
+        &mut r,
+        json!([{"do":"quantize","regions":"r1","grid":"1/8","range":1}]),
+    )
+    .unwrap();
+    assert_eq!(a[0]["hits_moved"], 0);
+    assert!(r.project() == &before);
+}
+
+#[test]
+fn quantize_reports_interpolation_and_switches() {
+    let (mut d, mut r) = audio();
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"trim_region","region":"r1","to":"1.3"},
+            {"do":"set_region","regions":"r1","follow_tempo":false}
+        ]),
+    )
+    .unwrap();
+    let before = d.read_region(&r, "r1", 0).unwrap()["events"].clone();
+    let a = perform(
+        &mut d,
+        &mut r,
+        json!([{"do":"quantize","regions":"r1","grid":"1 bar"}]),
+    )
+    .unwrap();
+    let after = d.read_region(&r, "r1", 0).unwrap()["events"].clone();
+    assert_ne!(before[1][0], after[1][0]);
+    assert_eq!(a[0]["hits_moved"], 2);
+    assert_eq!(a[0]["flex_enabled"], json!(["t1"]));
+    assert_eq!(a[0]["follow_tempo_enabled"], json!(["r1"]));
+}
+
+#[test]
+fn loops_are_reported_for_recordings_and_cuts() {
+    for cut in [
+        json!({"do":"slice_at_hits","regions":"r1"}),
+        json!({"do":"split_regions","regions":"r1","at":["1.2","2"]}),
+    ] {
+        let (mut d, mut r) = audio();
+        let a = perform(
+            &mut d,
+            &mut r,
+            json!([
+                {"do":"set_region","regions":"r1","loop_until":"5"},
+                {"do":"quantize","regions":"r1","grid":"1/8"},cut
+            ]),
+        )
+        .unwrap();
+        assert_eq!(a[1]["shared_or_looped"], json!(["r1"]));
+        let last = a[2]["regions"].as_array().unwrap().last().unwrap();
+        assert_eq!(&a[2]["repeats"]["r1"], last);
+    }
+}
+
+#[test]
+fn moving_pitch_notes_also_reports_locked_markers() {
+    let mut r = Rig::new("Anna");
+    let path = r.folder().join("Voice.wav");
+    let samples: Vec<_> = (0..96000)
+        .map(|i| {
+            let t = i as f64 / 48000.;
+            let envelope = ((t - 0.1).min(1.5 - t) * 80.).clamp(0., 1.);
+            (0.4 * envelope * (std::f64::consts::TAU * t * 220.).sin()) as f32
+        })
+        .collect();
+    moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32).unwrap();
+    r.import_audio(&path, None, 0).unwrap();
+    r.until("voice", |r| {
+        r.project().clips().len() == 1 && r.jobs().is_empty()
+    });
+    let mut d = Desk::new("Agent");
+    d.look(&r, &Pointing::default());
+    let a=perform(&mut d,&mut r,json!([
+        {"do":"duplicate_track","track":"t1","name":"Room","content":true},
+        {"do":"add_group","name":"Pair","tracks":["t1","Room"],"settings":{"quantize_locked":true}},
+        {"do":"set_strip","track":"t1","flex":"pitch"},
+        {"do":"move_pitch_notes","region":"r1","numbers":[1],"by":"12 ticks"}
+    ])).unwrap();
+    assert_eq!(a[3]["moved_with"], json!(["r2"]));
+    let maps: Vec<_> = r
+        .project()
+        .clips()
+        .map(|c| r.project().flex(c.source))
+        .collect();
+    assert_eq!(maps[0], maps[1]);
+}
+
+#[test]
+fn shared_filters_publish_their_midi_limits() {
+    for name in [
+        "swing",
+        "humanize",
+        "delete_notes",
+        "split_notes",
+        "join_notes",
+        "remove_overlaps",
+        "change_notes",
+        "change_speed",
+        "legato",
+        "transpose",
+        "quantize",
+    ] {
+        let choose = &moss_actions::find(name)[0].schema()["properties"]["choose"];
+        let fields = &choose["properties"];
+        assert_eq!(fields["numbers"]["items"]["minimum"], 1, "{choose}");
+        assert_eq!(fields["velocity"]["items"]["minimum"], 1, "{choose}");
+        assert_eq!(fields["velocity"]["items"]["maximum"], 127, "{choose}");
+    }
+}

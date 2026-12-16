@@ -1,4 +1,5 @@
 //! Write a phrase in one edit, including chords and drum parts.
+use super::events::VELOCITY;
 use super::{Act, Action, action};
 use crate::{
     Problem,
@@ -27,7 +28,7 @@ pub(super) const ACTIONS: &[Action] = &[
 ];
 
 /// Add a MIDI region to an instrument track, optionally with notes and drums.
-/// Notes can ring past the specified length. past_end lists their numbers in read region.
+/// Notes keep their full length. The result lists notes crossing the end in past_end, counted from 1 in read region order.
 #[derive(Deserialize, JsonSchema)]
 struct AddRegion {
     track: TrackRef,
@@ -58,7 +59,8 @@ struct Phrase {
     /// start's offset from the bar line, then count beats in that bar's meter.
     #[serde(default)]
     relative: bool,
-    /// Repeat the first bar to fill this many bars, counting the first.
+    /// Repeat this many bars including the first. Start all notes in the first bar and fit all repeats inside the region.
+    #[schemars(range(min = 1, max = u32::MAX))]
     repeat_bars: Option<u32>,
     /// Built-in pad names from read strip or General MIDI names to steps from the region start. Dot rests, x hits, X accents.
     #[serde(default)]
@@ -70,9 +72,11 @@ struct Phrase {
 #[serde(untagged)]
 enum Keys {
     One(Pitch),
-    Chord(Vec<Pitch>),
+    Chord(#[schemars(length(min = 1))] Vec<Pitch>),
 }
-type Entry = (Position, Length, Keys, u8);
+#[derive(Deserialize, JsonSchema)]
+struct Velocity(#[schemars(range(min = VELOCITY.0, max = VELOCITY.1))] u8);
+type Entry = (Position, Length, Keys, Velocity);
 
 fn read_entry(row: &Value) -> Result<Entry, Problem> {
     let Some([pos, len, keys, velocity]) = row.as_array().map(Vec::as_slice) else {
@@ -89,7 +93,7 @@ fn read_entry(row: &Value) -> Result<Entry, Problem> {
         Keys::deserialize(keys).map_err(|_| {
             Problem::new("give a pitch such as C3 or 60, or a list of pitches for a chord")
         })?,
-        u8::deserialize(velocity)
+        Velocity::deserialize(velocity)
             .map_err(|_| Problem::new("give an integer velocity from 1 to 127"))?,
     ))
 }
@@ -187,7 +191,7 @@ impl Phrase {
                         "start inside the region, in its first bar for repeats",
                     ));
                 }
-                if !(1..=127).contains(&velocity) {
+                if !(VELOCITY.0..=VELOCITY.1).contains(&velocity) {
                     return Err(Problem::new("give a velocity from 1 to 127"));
                 }
                 // Even the object id alone would exceed the sharing limit.
@@ -228,7 +232,7 @@ impl Phrase {
             };
         for (i, row) in self.notes.into_iter().enumerate() {
             let mut entry = || {
-                let (pos, len, keys, vel) = read_entry(&row)?;
+                let (pos, len, keys, Velocity(vel)) = read_entry(&row)?;
                 let at = if self.relative {
                     c.start + pos.read(&local)?
                 } else {
@@ -250,7 +254,7 @@ impl Phrase {
             entry().map_err(|e| Problem::new(format!("note {} {row}: {e}", i + 1)))?;
         }
         let duration = self.step.unwrap_or_else(|| Length("1/16".into()));
-        let step = duration.read(c.start, bars)?;
+        duration.read(c.start, bars)?;
         let step_bars = duration.bar_count();
         for (drum, pattern) in self.drums {
             let key = drum_key(&drum)?;
@@ -265,7 +269,14 @@ impl Phrase {
                     "Drums has no {drum} pad. Read strip and use one of its pads."
                 )));
             }
+            let mut at = c.start;
             for (i, hit) in pattern.chars().filter(|c| !c.is_whitespace()).enumerate() {
+                if i > 0 {
+                    at = match step_bars {
+                        Some(count) => c.start + bar_ticks(c.start, count * i as f64, bars),
+                        None => at.saturating_add(duration.read(at, bars)?),
+                    };
+                }
                 let velocity = match hit {
                     '.' => continue,
                     'x' => 90,
@@ -277,11 +288,7 @@ impl Phrase {
                         )));
                     }
                 };
-                let by = match step_bars {
-                    Some(count) => bar_ticks(c.start, count * i as f64, bars),
-                    None => i as i64 * step,
-                };
-                add(c.start + by, &duration, key, velocity)
+                add(at, &duration, key, velocity)
                     .map_err(|e| Problem::new(format!("{drum} step {}: {e}", i + 1)))?;
             }
         }

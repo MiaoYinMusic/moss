@@ -542,6 +542,47 @@ fn split_positions_in_different_aliases_reach_the_shared_note_once() {
 }
 
 #[test]
+fn the_halves_of_a_split_are_edited_as_one() {
+    let halves = |second: &str| {
+        let (mut d, mut r) = keys();
+        let a = json!([
+            {"do":"add_region","track":"Keys","at":"3","length":"2 bars","notes":[
+                ["3","7 beats",60,80],[second,"1/8",60,70],["4.3","1/8",60,90]
+            ]},
+            {"do":"split_regions","regions":"r2","at":["4"]}
+        ]);
+        perform(&mut d, &mut r, a).unwrap();
+        (d, r)
+    };
+    let eighths = |r: &Rig| -> Vec<_> {
+        let notes = r
+            .project()
+            .notes(r.project().clips().last().unwrap().source);
+        notes.iter().map(|n| n.length * 2 / BEAT).collect()
+    };
+    // The long note of the first half runs into those of the second one.
+    for (second, regions, expected) in [
+        ("3.4", json!(["r3", "r2"]), [6, 1, 1]),
+        ("4.2", json!(["r3", "r2"]), [10, 1, 1]),
+        ("4.2", json!(["r2"]), [14, 1, 1]),
+        ("4.2", json!(["r3"]), [14, 1, 1]),
+    ] {
+        let (mut d, mut r) = halves(second);
+        let action = json!([{"do":"remove_overlaps","regions":regions}]);
+        let a = perform(&mut d, &mut r, action).unwrap();
+        assert_eq!(eighths(&r), expected, "{second} {a}");
+    }
+    // Each half keeps a note of its own. One with nothing to join is no mistake.
+    let (mut d, mut r) = halves("3.4");
+    let join = json!({"do":"join_notes","regions":["r2","r3"]});
+    let a = perform(&mut d, &mut r, json!([join])).unwrap();
+    assert_eq!(a[0]["regions"], json!(["r2", "r3"]));
+    assert_eq!((&a[0]["notes"], &a[0]["removed"]), (&json!(3), &json!(1)));
+    assert_eq!(eighths(&r), [14, 1]);
+    refused(&mut d, &mut r, join, &["r2", "same pitch"]);
+}
+
+#[test]
 fn packed_regions_are_listed_by_take_number() {
     let (mut d, mut r) = audio();
     // The copy was made later and lies earlier.

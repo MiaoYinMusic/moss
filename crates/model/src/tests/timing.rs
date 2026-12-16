@@ -72,7 +72,6 @@ fn notes_and_recordings_swing_together() {
         notes: 8,
         hits: 4,
         stayed: 0,
-        together: Vec::new(),
     };
     // The notes on the beat stay, but end sooner or later.
     assert_eq!(done, expected);
@@ -348,8 +347,7 @@ fn microphones_of_a_locked_group_move_together() {
         let done = e
             .retime(&regions, Moves::Beginnings, "Quantize", &to_the_beat)
             .unwrap();
-        let other = [y, x][named[0]];
-        assert_eq!((done.hits, done.together), (4, vec![other]));
+        assert_eq!(done.hits, 4);
         assert_eq!(map(&e, x), map(&e, y));
         let delay = [0, 90][named[0]];
         assert_eq!(map(&e, x).heard_at((17_800 + delay) as f64), 24_000.);

@@ -369,7 +369,7 @@ fn stationary_markers_do_not_require_a_render() {
     let hits: Vec<_> = points.iter().map(|p| p.frame + 4).collect();
     e.quantize_audio(clip, &hits, 64, 1.).unwrap();
     let map = e.project().flex(e.project().clip(clip).unwrap().source);
-    assert_eq!(&map.points()[1..=2000], points);
+    assert_eq!(map.points(), points, "no move adds no edge markers");
 }
 
 #[test]
