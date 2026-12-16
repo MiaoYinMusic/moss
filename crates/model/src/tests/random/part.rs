@@ -129,6 +129,10 @@ fn round(seed: u64) -> Outcome {
     let is_resized = (framed.iter()).any(|w| matches!(w.field, Field::LEFT | Field::RIGHT));
     let is_removed = framed.iter().any(|w| w.deletes());
     let has_new = framed.iter().any(|w| w.field == Field::BIRTH);
+    // Of a section that the agent has split somebody has removed only a part.
+    let by_agent = e.history.steps[start..].iter().map(|step| &step.change);
+    let by_agent = by_agent.filter(|change| ids.contains(&change.id));
+    let is_split = (by_agent.flat_map(|change| &change.writes)).any(|w| e.is_section(w.object));
     // Dragging a section border only changes the frame. The music stays put.
     if is_removed
         || !initial
@@ -179,7 +183,7 @@ fn round(seed: u64) -> Outcome {
                     continue;
                 };
                 now.start - s.start
-            } else if new.len() < old.len() && !has_new {
+            } else if new.len() < old.len() && !has_new && !is_split {
                 // Removing a section also shifts the unsectioned tail.
                 new.iter().map(|s| s.length).sum::<Ticks>()
                     - old.iter().map(|s| s.length).sum::<Ticks>()

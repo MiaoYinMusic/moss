@@ -32,7 +32,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 pub(crate) use again::SPLIT;
-use again::{COPIED, Copied, Cut, Origins, source_in};
+use again::{COPIED, Copied, Cut, KEEP_EDIT, Origins, source_in};
 use parts::Crossed;
 
 use crate::arrange::SongSection;
@@ -511,6 +511,12 @@ impl Change {
             .filter(|object| object.is_of_same_edit())
     }
 
+    /// Whether it only puts back what somebody else has written over, see
+    /// [`Editor::renew_written_over`].
+    fn is_renewal(&self) -> bool {
+        self.kind == ChangeKind::Automatic && self.label == KEEP_EDIT
+    }
+
     /// Whether the author of this change, which is the step at `place` here, knew the one
     /// that is at `at`.
     pub(crate) fn is_made_after(&self, place: usize, at: usize, older: &Step) -> bool {
@@ -780,10 +786,13 @@ impl Editor {
             });
             heirs.entry(*region).or_default().extend(parts);
         }
-        // What a removed section has taken away would still be in somebody else's half.
+        // What a removed section has taken away would still be in somebody else's half. But
+        // after an undo the region from which it was cut has that again.
         if frames != Frames::Same {
             for (region, heirs) in &mut heirs {
-                heirs.insert(*region);
+                if carriers.is_empty() || !deleted.contains(region) {
+                    heirs.insert(*region);
+                }
             }
         }
         heirs.retain(|_, heirs| !heirs.is_empty());
@@ -1451,9 +1460,17 @@ impl Editor {
         let mine = mine.take_while(|place| steps[*place].number.is_none_or(|n| n > seen));
         let mine = mine.filter(|place| self.is_in_force(&steps[*place].change));
         let mine: Vec<_> = mine.collect();
+        // What I have put back is no edit of its own, but somebody can have cut it meanwhile.
+        let renewed = (self.history.first_unseen(seen)..end).filter(|place| {
+            let change = &steps[*place].change;
+            let is_gone = || self.history.taken_back.contains_key(&change.id);
+            change.is_renewal() && is_made_here(place) && !is_gone()
+        });
+        let renewed: Vec<_> = renewed.collect();
         // On first sync there can be thousands of changes and nothing
         // here for them to have crossed. Keep decisions still need telling.
         if mine.is_empty()
+            && renewed.is_empty()
             && !news
                 .iter()
                 .any(|&place| matches!(steps[place].change.kind, ChangeKind::Kept(_)))
@@ -1477,6 +1494,12 @@ impl Editor {
             found
                 .crossed
                 .sort_by_key(|crossed| editor.history.place(crossed.by));
+            for crossed in &mut found.crossed {
+                let by = editor.history.place(crossed.by);
+                let blind = by.map(|by| editor.blind_to(by, &renewed, |_| true));
+                let blind = blind.into_iter().flatten();
+                crossed.mine.extend(blind.map(|step| step.change.id));
+            }
             // I can have gone on with a region of theirs before this.
             let first = news.first().copied().unwrap_or(count);
             let later = mine.iter().filter(|place| **place > first);
@@ -2109,10 +2132,14 @@ impl Editor {
     /// The sources that regions have shown before this change, each with its region.
     fn left_by(&self, change: &Change) -> Vec<(ObjectId, ObjectId)> {
         let given = change.writes.iter();
-        // Such as a copy of its notes.
-        let given = given.filter(|w| self.gives_other(change, w, &[Field::SOURCE]));
-        let given = given.filter(|w| !self.is_deleted(w.object));
-        let mut given = given.peekable();
+        // Such as a copy of its notes. One that is deleted has its source still, unless the
+        // last join that has made it is undone.
+        let mut given = given
+            .filter(|w| match w.value {
+                Value::Unset => w.field == Field::SOURCE,
+                _ => self.gives_other(change, w, &[Field::SOURCE]) && !self.is_deleted(w.object),
+            })
+            .peekable();
         if given.peek().is_none() {
             return Vec::new();
         }
