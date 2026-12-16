@@ -697,6 +697,7 @@ impl Desk {
                         return json!({
                             "region":self.names().of(Thing::Region(clip)),
                             "peak_dbfs":db(level.peak_dbfs),
+                            "true_peak_dbtp":db(level.true_peak_dbtp),
                             "rms_dbfs":db(20.*level.rms.log10()),
                             "loudness_lufs":db(level.loudness_lufs)
                         });

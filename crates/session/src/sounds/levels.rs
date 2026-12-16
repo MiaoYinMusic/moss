@@ -1,7 +1,7 @@
 //! Region metering shares the planner's loaded files and finished stretches.
 //! A worker reads those immutable buffers while playback and edits continue.
 
-use super::{JobId, Sounds, task::Task};
+use super::{JobId, Sounds, task::Task, true_peak::TruePeak};
 use crate::{
     Job, JobKind, Session, SessionError,
     plan::{Need, audio_clip, need_of},
@@ -35,6 +35,8 @@ pub struct GainTarget {
 pub struct RegionLevels {
     /// Silence is negative infinity. Loudness also needs a complete gated block.
     pub peak_dbfs: f64,
+    /// Between the samples too, see [`true_peak`](super::true_peak).
+    pub true_peak_dbtp: f64,
     pub loudness_lufs: f64,
     /// Linear, over both channels.
     pub rms: f64,
@@ -335,6 +337,7 @@ impl Biquad {
 #[derive(Default)]
 pub struct Meter {
     filters: [[Biquad; 2]; 2],
+    true_peak: TruePeak,
     peak: f64,
     energy: f64,
     frames: usize,
@@ -360,6 +363,7 @@ impl Meter {
             let y = high.run(x, [1., -2., 1.], [-1.99004745483398, 0.99007225036621]);
             self.quarters[slot] += y * y;
         }
+        self.true_peak.add([l, r]);
         self.frames += 1;
         if self.frames >= 4 * STEP && self.frames.is_multiple_of(STEP) {
             let energy = self.quarters.iter().sum::<f64>() / (4 * STEP) as f64;
@@ -369,14 +373,24 @@ impl Meter {
         }
     }
 
-    /// Start another interval without a new transient in the K-weighting filters.
+    /// Start another interval without a new transient in the filters.
     pub fn finish_interval(&mut self) -> RegionLevels {
-        let last = std::mem::take(self);
-        self.filters = last.filters;
-        last.finish()
+        let true_peak = self.true_peak.finish_interval();
+        let levels = self.levels(true_peak);
+        *self = Self {
+            filters: self.filters,
+            true_peak: std::mem::take(&mut self.true_peak),
+            ..Self::default()
+        };
+        levels
     }
 
-    pub fn finish(self) -> RegionLevels {
+    pub fn finish(mut self) -> RegionLevels {
+        let true_peak = std::mem::take(&mut self.true_peak).finish();
+        self.levels(true_peak)
+    }
+
+    fn levels(&self, true_peak: f64) -> RegionLevels {
         let mean = |threshold| {
             let mut n = 0usize;
             let mut sum = 0.;
@@ -390,6 +404,7 @@ impl Meter {
         };
         RegionLevels {
             peak_dbfs: 20. * self.peak.log10(),
+            true_peak_dbtp: 20. * true_peak.log10(),
             loudness_lufs: lufs(mean(mean(0.) / 10.)),
             rms: (self.energy / (2 * self.frames.max(1)) as f64).sqrt(),
         }
@@ -429,6 +444,19 @@ mod tests {
             assert_eq!(row.rms, 0.5);
             assert_eq!(row.loudness_lufs.is_finite(), interval == 0);
         }
+    }
+
+    #[test]
+    fn a_top_on_the_border_of_two_intervals_counts() {
+        let mut meter = Meter::default();
+        meter.add(0.7, 0.7);
+        meter.finish_interval();
+        meter.add(0.7, 0.7);
+        for _ in 0..12 {
+            meter.add(0., 0.);
+        }
+        let levels = meter.finish_interval();
+        assert!(levels.true_peak_dbtp > levels.peak_dbfs + 1., "{levels:?}");
     }
 
     #[test]

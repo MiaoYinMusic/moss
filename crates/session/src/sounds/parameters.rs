@@ -622,6 +622,12 @@ impl Session {
         None
     }
 
+    /// Whether texts that [`parameter_text`](Self::parameter_text) was asked for are
+    /// still on their way. Afterwards a missing one is one that the plug-in cannot say.
+    pub fn parameter_texts_pending(&self, slot: SlotId) -> bool {
+        (self.running_plugin(slot)).is_some_and(|r| !r.parameters.formatting.borrow().is_empty())
+    }
+
     pub fn last_touched(&self) -> Option<(SlotId, u32)> {
         self.sounds.last_touched
     }
