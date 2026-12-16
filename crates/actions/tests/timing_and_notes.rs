@@ -606,8 +606,8 @@ fn timing_uses_the_same_note_choice_as_transpose() {
     refused(
         &mut d,
         &mut r,
-        json!({"do":"quantize","regions":"all","grid":"1/8","choose":{}}),
-        &["r1", "choose"],
+        json!({"do":"quantize","regions":"all","grid":"1/8","choose":{"pitch":60}}),
+        &["MIDI", "choose"],
     );
 }
 #[test]

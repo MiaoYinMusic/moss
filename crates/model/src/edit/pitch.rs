@@ -166,7 +166,32 @@ impl PitchNote {
     }
 }
 
+/// A pitch edit addresses the region's recording, or a particular take
+/// independently of what the folder currently plays.
+#[derive(Clone, Copy)]
+pub struct PitchTarget(pub ClipId, pub Option<crate::TakeId>);
+
+impl From<ClipId> for PitchTarget {
+    fn from(id: ClipId) -> Self {
+        Self(id, None)
+    }
+}
+
 impl Project {
+    /// A take has the folder's clock and a recording of its own. Restrict
+    /// the handles to the part inside both the take and the region.
+    pub fn take_clip(&self, clip: &Clip, id: crate::TakeId) -> Option<Clip> {
+        let take = self.takes_of(clip)?.take(id)?;
+        let mut c = clip.clone();
+        c.chosen.as_mut()?.choice = crate::Choice::Take(id);
+        c.source = take.source;
+        c.source_start = c.source_start.max(take.start);
+        c.source_end = c.source_end.min(take.end);
+        c.start = clip.to_timeline(c.source_start);
+        c.length = clip.to_timeline(c.source_end) - c.start;
+        (c.length > 0 && c.source_start < c.source_end).then_some(c)
+    }
+
     /// Merge the saved rows with local analysis. At each boundary the latest
     /// starting row wins, then the previous one can resume under its tail.
     pub fn pitch_notes(&self, source: SourceId, analysis: &[PitchNote]) -> Vec<PitchNote> {
@@ -235,14 +260,26 @@ impl Project {
     }
 }
 impl Editor {
-    fn pitch_targets(&self, id: ClipId, notes: &[PitchNote]) -> Result<Clip, EditError> {
+    fn pitch_targets(
+        &self,
+        target: impl Into<PitchTarget>,
+        notes: &[PitchNote],
+    ) -> Result<Clip, EditError> {
+        let PitchTarget(id, take) = target.into();
         let clip = self.find_clip(id)?;
+        let clip = if let Some(take) = take {
+            self.project
+                .take_clip(&clip, take)
+                .ok_or(EditError::Impossible("choose a visible take"))?
+        } else {
+            self.flexing(id)?;
+            clip
+        };
         if self.find_track(clip.track)?.flex != Some(FlexMode::Pitch) {
             return Err(EditError::Impossible(
                 "choose Flex Pitch on the audio track first",
             ));
         }
-        self.flexing(id)?;
         let Some(rec) = self.project.recording(clip.source) else {
             return Err(EditError::WrongKind("select an audio region"));
         };
@@ -393,7 +430,7 @@ impl Editor {
 
     pub fn tune_notes(
         &mut self,
-        clip: ClipId,
+        clip: impl Into<PitchTarget>,
         notes: &[PitchNote],
         edit: PitchEdit,
     ) -> Result<(), EditError> {
@@ -402,7 +439,7 @@ impl Editor {
 
     pub fn shift_pitch(
         &mut self,
-        clip: ClipId,
+        clip: impl Into<PitchTarget>,
         notes: &[PitchNote],
         cents: i32,
     ) -> Result<(), EditError> {
@@ -416,7 +453,7 @@ impl Editor {
 
     fn adjust_pitch(
         &mut self,
-        clip: ClipId,
+        clip: impl Into<PitchTarget>,
         notes: &[PitchNote],
         label: &str,
         change: impl Fn(PitchNote) -> Result<PitchEdit, EditError>,
@@ -482,7 +519,7 @@ impl Editor {
 
     pub fn correct_pitch(
         &mut self,
-        clip: ClipId,
+        clip: impl Into<PitchTarget>,
         notes: &[PitchNote],
         scale: PitchScale,
         strength: f64,
@@ -506,7 +543,7 @@ impl Editor {
 
     pub fn split_pitch_note(
         &mut self,
-        clip: ClipId,
+        clip: impl Into<PitchTarget>,
         n: PitchNote,
         at: u64,
     ) -> Result<(), EditError> {
@@ -542,7 +579,11 @@ impl Editor {
 
     /// Join touching notes, or neighbours across a gap from the full
     /// list returned by [Project::pitch_notes] with analysis.
-    pub fn join_pitch_notes(&mut self, clip: ClipId, notes: &[PitchNote]) -> Result<(), EditError> {
+    pub fn join_pitch_notes(
+        &mut self,
+        clip: impl Into<PitchTarget>,
+        notes: &[PitchNote],
+    ) -> Result<(), EditError> {
         self.group("Join Pitch Notes", |e| {
             let clip = e.pitch_targets(clip, notes)?;
             let mut notes = notes.to_vec();
@@ -592,7 +633,11 @@ impl Editor {
         })
     }
 
-    pub fn reset_pitch(&mut self, clip: ClipId, notes: &[PitchNote]) -> Result<(), EditError> {
+    pub fn reset_pitch(
+        &mut self,
+        clip: impl Into<PitchTarget>,
+        notes: &[PitchNote],
+    ) -> Result<(), EditError> {
         self.group("Reset Pitch", |e| {
             let clip = e.pitch_targets(clip, notes)?;
             let Some(rows) = e.project.events.get(&clip.source) else {
@@ -637,7 +682,7 @@ impl Editor {
     /// edges. Touching notes share a single marker.
     pub fn move_pitch_notes(
         &mut self,
-        clip: ClipId,
+        clip: impl Into<PitchTarget>,
         notes: &[PitchNote],
         all: &[PitchNote],
         left: i64,
@@ -680,12 +725,16 @@ impl Editor {
                 FlexPoint::new(f, (map.heard_at(f as f64).round() as i64).saturating_add(d))
             })
             .collect();
-        self.flex(clip, &points, "Move Pitch Notes")
+        if let Some(crate::Choice::Take(take)) = c.chosen.map(|v| v.choice) {
+            self.flex_take(&c, take, &points)
+        } else {
+            self.flex(c.id, &points, "Move Pitch Notes")
+        }
     }
 
     pub fn notes_from_audio(
         &mut self,
-        clip: ClipId,
+        clip: impl Into<PitchTarget>,
         notes: &[PitchNote],
         track: Option<TrackId>,
     ) -> Result<ClipId, EditError> {

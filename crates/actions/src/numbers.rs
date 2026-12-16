@@ -27,7 +27,7 @@ pub(crate) enum List {
     Take,
     Comp,
     Hit,
-    Pitch,
+    Pitch(Option<moss_model::TakeId>),
 }
 
 /// What has a number. Hits and Flex Pitch notes are known by their first frame in a file,
@@ -136,6 +136,24 @@ pub(crate) struct Numbers {
 }
 
 impl Numbers {
+    /// Read a take by the same identity an edit would use, including after a deletion.
+    pub fn take(&self, p: &Project, c: &Clip, n: usize) -> Result<usize, Problem> {
+        let rows = takes(p, c);
+        let known = self.lists.get(&(c.id, List::Take));
+        let place = if let Some(row) = known.and_then(|l| l.rows.get(&n)) {
+            rows.iter().position(|r| r == row)
+        } else if known
+            .is_some_and(|l| l.has_gaps || l.rows.iter().any(|(&i, r)| rows.get(i - 1) != Some(r)))
+        {
+            None
+        } else {
+            n.checked_sub(1).filter(|&i| i < rows.len())
+        };
+        place.ok_or_else(|| {
+            Problem::new("Read takes again and choose a current take number from 1.")
+        })
+    }
+
     /// Only for what was really answered.
     pub fn learn(&mut self, mut told: Told) {
         let copied: BTreeSet<_> = told.copies.keys().map(|(clip, _)| *clip).collect();
@@ -196,6 +214,16 @@ pub(crate) struct Numbering {
 
 impl Stage<'_> {
     fn rows(&self, p: &Project, c: &Clip, list: List) -> Result<Vec<Row>, Problem> {
+        let take;
+        let c = if let List::Pitch(Some(id)) = list {
+            let Some(view) = p.take_clip(c, id) else {
+                return Ok(Vec::new());
+            };
+            take = view;
+            &take
+        } else {
+            c
+        };
         let file = || p.recording(c.source).map(|recording| recording.file);
         Ok(match (list, file()) {
             (List::Note, _) => notes(p, c),
@@ -206,13 +234,13 @@ impl Stage<'_> {
                 let found = found.into_iter().map(|(frame, _)| frame);
                 frames(file, markers::hits(p, c, found))
             }
-            (List::Pitch, Some(file)) => {
+            (List::Pitch(_), Some(file)) => {
                 // Pitches that are still being looked for have no numbers yet.
                 let found = (self.pitches)(p, c.source);
                 let found = found.map(|found| pitch::visible(p, c, found)).transpose()?;
                 frames(file, found.into_iter().flatten().map(|n| n.from as i64))
             }
-            (List::Hit | List::Pitch, None) => Vec::new(),
+            (List::Hit | List::Pitch(_), None) => Vec::new(),
         })
     }
 
@@ -241,7 +269,7 @@ impl Stage<'_> {
             List::Take => ("Take", format!("Read the takes of {id} again.")),
             List::Comp => ("Comp", format!("Read the takes of {id} again.")),
             List::Hit => ("Hit", format!("Read the flex of {id} again.")),
-            List::Pitch => ("Pitch note", format!("Read the pitches of {id} again.")),
+            List::Pitch(_) => ("Pitch note", format!("Read the pitches of {id} again.")),
         };
         let known = self.known.lists.get(&key);
         let start = &self.numbers.start[&key];

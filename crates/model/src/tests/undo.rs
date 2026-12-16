@@ -933,3 +933,34 @@ fn the_instrument_of_a_region_can_be_on_another_track() {
     // They are not heard through the synth.
     anna.undo_agent_changes(&ids, agent(2), 1).unwrap();
 }
+
+/// What others do between two changes of a step is no work of that step.
+#[test]
+fn a_step_is_compared_without_what_others_did_meanwhile() {
+    let (mut anna, mut ben) = (editor(0), editor(1));
+    let track = anna.add_track(TrackKind::Instrument, "", None).unwrap();
+    let clip = anna.add_midi_clip(track, 0, BAR, "").unwrap();
+    let source = anna.project().clip(clip).unwrap().source;
+    let mut number = 0;
+    let mut send = |from: &mut Editor, to: &mut Editor| {
+        let changes = from.take_outgoing();
+        to.receive(changes.into_iter().map(|change| {
+            number += 1;
+            (number, change)
+        }))
+        .unwrap();
+    };
+    send(&mut anna, &mut ben);
+    let mut ids = Vec::new();
+    for (key, theirs) in [(60, 72), (64, 76)] {
+        anna.add_notes(source, &[note(0, BEAT, key)]).unwrap();
+        ids.push(anna.history().last().unwrap().id);
+        send(&mut anna, &mut ben);
+        ben.add_notes(source, &[note(BEAT, BEAT, theirs)]).unwrap();
+        send(&mut ben, &mut anna);
+    }
+    let (before, after) = anna.projects_around(&ids).unwrap();
+    let keys = |p: &Project| p.notes(source).iter().map(|n| n.key).collect::<Vec<_>>();
+    assert_eq!(keys(&before), [72]);
+    assert_eq!(keys(&after), [60, 64, 72]);
+}

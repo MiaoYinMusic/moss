@@ -58,7 +58,7 @@ pub(super) const ACTIONS: &[Action] = &[
 #[serde(deny_unknown_fields)]
 struct Quantize {
     regions: Regions,
-    /// Limit this edit to matching notes. Choose MIDI regions only. Controllers stay in place.
+    /// Match MIDI notes or recording hits (read flex). Controllers stay in place.
     choose: Option<Choose>,
     /// The smallest step, such as "1/16".
     grid: Length,
@@ -72,6 +72,9 @@ struct Quantize {
     /// Q-Range in displayed ticks (-960 to 960). Positive includes nearby notes, negative excludes them. Zero includes all.
     #[schemars(range(min = -Q_RANGE, max = Q_RANGE))]
     range: Option<i64>,
+    /// Move only attacks at least this many milliseconds off the swung grid, before strength.
+    #[schemars(range(min = 0.))]
+    min_ms: Option<f64>,
 }
 
 /// Make straight music swing without putting it on a grid: time itself is bent, so that
@@ -82,7 +85,7 @@ struct Quantize {
 #[serde(deny_unknown_fields)]
 struct Swing {
     regions: Regions,
-    /// Limit this edit to matching notes. Choose MIDI regions only. Controllers stay in place.
+    /// Match MIDI notes or recording hits (read flex). Controllers stay in place.
     choose: Option<Choose>,
     /// The notes that swing in pairs: "1/8" for jazz and blues, "1/16" for funk and house.
     grid: Length,
@@ -104,6 +107,7 @@ struct Swing {
 struct Align {
     /// What moves.
     regions: Regions,
+    choose: Option<Choose>,
     /// What it is brought to. These regions stay still even when included in regions.
     to: Regions,
     /// The furthest way that a beginning may go, such as "50 ms". The default is "1/32".
@@ -121,6 +125,7 @@ struct ApplyGroove {
     /// Where the groove is read.
     from: Regions,
     regions: Regions,
+    choose: Option<Choose>,
     /// The step, such as "1/16".
     grid: Length,
     /// How many bars the groove has until it repeats, 1 to 16. The default is 1.
@@ -140,7 +145,7 @@ struct ApplyGroove {
 #[serde(deny_unknown_fields)]
 struct Humanize {
     regions: Regions,
-    /// Limit this edit to matching notes. Choose MIDI regions only. Controllers stay in place.
+    /// Match MIDI notes or recording hits (read flex). Controllers stay in place.
     choose: Option<Choose>,
     /// The furthest way that a beginning goes in either direction, up to 50 milliseconds.
     #[schemars(range(min = 0., max = MAX_MS))]
@@ -166,7 +171,34 @@ impl Act for Quantize {
         let grid = meter_grid(&self.grid, options.grid(step)?)?;
         let bars = stage.bars().clone();
         let chosen = stage.regions(&self.regions)?;
-        let regions = targets(stage, &chosen, self.choose.as_ref())?;
+        let regions = stage.retimings(&chosen)?;
+        if self.choose.is_some() || self.min_ms.is_some() {
+            let min = self.min_ms.unwrap_or_default();
+            if min < 0. {
+                return Err(Problem::new("Choose a non-negative min_ms."));
+            }
+            let tempo = stage.project().tempo().clone();
+            return move_regions(
+                stage,
+                &regions,
+                Some(self.choose.unwrap_or_default()),
+                Moves::Beginnings,
+                "Quantize",
+                &|_, onset| {
+                    let line = grid.nearest(&bars, onset.at);
+                    if (tempo.frames_at(onset.at) - tempo.frames_at(line)).abs()
+                        < min * moss_model::SAMPLE_RATE / 1000.
+                    {
+                        onset
+                    } else {
+                        Onset {
+                            at: options.place(grid, &bars, onset.at),
+                            ..onset
+                        }
+                    }
+                },
+            );
+        }
         let (audio, midi): (Vec<_>, Vec<_>) = regions.into_iter().partition(|r| r.mode.is_some());
         let mut report = move_regions(
             stage,
@@ -301,9 +333,27 @@ impl Act for Align {
         }
         let mut played = Vec::new();
         for region in &regions {
-            if let Some(clip) = stage.project().clip(region.clip) {
+            let Some(clip) = stage.project().clip(region.clip).cloned() else {
+                continue;
+            };
+            if let Some(q) = &self.choose {
+                // An excluded hit must not take the match from the selected one.
+                if region.mode.is_some() {
+                    played.extend(
+                        pick_hits(stage, q, &clip, region, regions.len())?
+                            .into_iter()
+                            .map(|(_, at)| at),
+                    );
+                } else {
+                    played.extend(
+                        q.pick(stage, &clip, regions.len())?
+                            .iter()
+                            .map(|n| clip.to_timeline(n.start) as f64),
+                    );
+                }
+            } else {
                 let hits: Vec<_> = region.transients.iter().map(|&frame| (frame, 1.)).collect();
-                let onsets = stage.project().audible_onsets(clip, &hits);
+                let onsets = stage.project().audible_onsets(&clip, &hits);
                 played.extend(onsets.iter().map(|o| o.at));
             }
         }
@@ -321,7 +371,7 @@ impl Act for Align {
         let mut report = move_regions(
             stage,
             &regions,
-            None,
+            self.choose,
             Moves::Beginnings,
             "Align",
             &|clip, onset| Onset {
@@ -360,7 +410,7 @@ impl Act for ApplyGroove {
         let mut report = retime(
             stage,
             &self.regions,
-            None,
+            self.choose,
             Moves::Beginnings,
             "Apply Groove",
             &|_, onset| {
@@ -437,25 +487,6 @@ fn random(seed: u64) -> f64 {
     (x ^ (x >> 31)) as f64 / u64::MAX as f64 * 2.0 - 1.0
 }
 
-fn targets(
-    stage: &mut Stage,
-    chosen: &Chosen,
-    choose: Option<&Choose>,
-) -> Result<Vec<moss_model::Retiming>, Problem> {
-    if choose.is_some()
-        && let Some(c) = chosen
-            .clips
-            .iter()
-            .find(|c| c.kind == moss_model::TrackKind::Audio)
-    {
-        let id = stage.name_of(Thing::Region(c.id));
-        return Err(Problem::new(format!(
-            "{id} is a recording. Omit choose or select only MIDI regions."
-        )));
-    }
-    stage.retimings(chosen)
-}
-
 fn retime(
     stage: &mut Stage,
     regions: &Regions,
@@ -465,8 +496,84 @@ fn retime(
     to: &dyn Fn(&moss_model::Clip, Onset) -> Onset,
 ) -> Result<Value, Problem> {
     let chosen = stage.regions(regions)?;
-    let regions = targets(stage, &chosen, choose.as_ref())?;
+    let regions = stage.retimings(&chosen)?;
     move_regions(stage, &regions, choose, moves, label, to)
+}
+
+fn pick_hits(
+    stage: &mut Stage,
+    q: &Choose,
+    c: &moss_model::Clip,
+    r: &moss_model::Retiming,
+    count: usize,
+) -> Result<Vec<(i64, f64)>, Problem> {
+    let matches = q.matching(stage, c, count, crate::numbers::List::Hit)?;
+    let p = stage.project();
+    let rec = p
+        .recording(c.source)
+        .ok_or_else(|| Problem::new("Choose a recording."))?;
+    let frames = super::markers::hits(p, c, r.transients.iter().copied());
+    let map = p.flex(c.source);
+    Ok(frames
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, frame)| {
+            let heard = map.heard_at(frame as f64);
+            let shown = c.tick_of_frame(rec, heard.round()).round() as Ticks;
+            if !matches(i, shown) {
+                return None;
+            }
+            if markers_rest(p, c) {
+                // The attack is heard where it was recorded.
+                let near = |t: &&i64| t.abs_diff(frame) <= moss_model::SAME_HIT as u64;
+                let attacks = r.transients.iter().filter(near);
+                let frame = *attacks.min_by_key(|t| t.abs_diff(frame))?;
+                return Some((frame, c.tick_of_frame(rec, frame as f64)));
+            }
+            Some((frame, c.tick_of_frame(rec, heard)))
+        })
+        .collect())
+}
+
+/// With Flex off, a recording keeps its markers and plays as if it had none.
+fn markers_rest(p: &moss_model::Project, c: &moss_model::Clip) -> bool {
+    p.track(c.track).is_some_and(|t| t.flex.is_none())
+}
+
+/// What only the other microphones of a pass hear must also stay, unless it is chosen
+/// there. What is near a hit of this one is the same hit and moves along.
+fn add_partners(
+    stage: &mut Stage,
+    r: &mut moss_model::Retiming,
+    chosen: &mut BTreeSet<(ClipId, i64)>,
+) -> Result<(), Problem> {
+    let Some(c) = stage.project().clip(r.clip).cloned() else {
+        return Ok(());
+    };
+    let p = stage.project();
+    let own = match markers_rest(p, &c) {
+        true => r.transients.clone(),
+        false => super::markers::hits(p, &c, r.transients.iter().copied()),
+    };
+    let mut all: BTreeSet<_> = own.into_iter().collect();
+    for id in stage.partners(c.id)? {
+        let Some(mic) = stage.project().clip(id) else {
+            continue;
+        };
+        for (frame, _) in stage.transients(mic)? {
+            let near = frame - moss_model::SAME_HIT..=frame + moss_model::SAME_HIT;
+            if all.range(near).next().is_some() {
+                continue;
+            }
+            all.insert(frame);
+            r.transients.push(frame);
+            if chosen.contains(&(id, frame)) {
+                chosen.insert((c.id, frame));
+            }
+        }
+    }
+    r.transients.sort_unstable();
+    Ok(())
 }
 
 fn move_regions(
@@ -479,6 +586,7 @@ fn move_regions(
 ) -> Result<Value, Problem> {
     let mut without_match = Vec::new();
     let mut selected = choose.as_ref().map(|_| BTreeSet::new());
+    let mut selected_hits = BTreeSet::new();
     let mut seen = BTreeSet::new();
     let mut shared = Vec::new();
     for r in regions {
@@ -486,19 +594,27 @@ fn move_regions(
             continue;
         };
         if let (Some(q), Some(selected)) = (&choose, &mut selected) {
-            let picked = q.pick(stage, c, regions.len())?;
-            if picked.is_empty() {
+            let count = if r.mode.is_some() {
+                let hits = pick_hits(stage, q, c, r, regions.len())?;
+                selected_hits.extend(hits.iter().map(|&(frame, _)| (c.id, frame)));
+                hits.len()
+            } else {
+                let picked = q.pick(stage, c, regions.len())?;
+                let count = picked.len();
+                selected.extend(picked.into_iter().map(|n| (c.id, n.id)));
+                count
+            };
+            if count == 0 {
                 without_match.push(c.id);
                 continue;
             }
-            selected.extend(picked.into_iter().map(|n| (c.id, n.id)));
         }
         let can_share = c.kind == moss_model::TrackKind::Instrument || c.chosen.is_some();
         if (can_share && !seen.insert(c.source)) || c.repeats_until > c.end() {
             shared.push(stage.name_of(crate::names::Thing::Region(r.clip)));
         }
     }
-    if selected.as_ref().is_some_and(BTreeSet::is_empty) {
+    if selected_hits.is_empty() && selected.as_ref().is_some_and(BTreeSet::is_empty) {
         return Err(no_match(stage, &without_match, choose.as_ref()));
     }
     let before = Linked::new(
@@ -512,10 +628,20 @@ fn move_regions(
         stage,
         regions.iter().filter(|r| r.mode.is_some()).map(|r| r.clip),
     );
-    let (done, controllers) =
-        stage
-            .editor
-            .retime_with(regions, moves, label, selected.as_ref(), to)?;
+    let mut regions = regions.to_vec();
+    if choose.is_some() {
+        for r in regions.iter_mut().filter(|r| r.mode.is_some()) {
+            add_partners(stage, r, &mut selected_hits)?;
+        }
+    }
+    let (done, controllers) = stage.editor.retime_with(
+        &regions,
+        moves,
+        label,
+        selected.as_ref(),
+        choose.as_ref().map(|_| &selected_hits),
+        to,
+    )?;
     let mut answer = json!({
         "controllers_moved":controllers,
         "shared_or_looped":shared,
@@ -537,11 +663,32 @@ fn move_regions(
 pub(super) struct FlexChanges {
     modes: BTreeMap<TrackId, Option<FlexMode>>,
     fixed: BTreeSet<ClipId>,
-    partners: BTreeMap<ClipId, FlexMap>,
+    partners: BTreeMap<ClipId, Vec<FlexMap>>,
     looped: BTreeSet<ClipId>,
 }
 
 impl FlexChanges {
+    fn maps(p: &moss_model::Project, c: &moss_model::Clip) -> Vec<FlexMap> {
+        match p.takes_of(c) {
+            Some(f) => f.takes.iter().map(|t| p.flex(t.source)).collect(),
+            None => vec![p.flex(c.source)],
+        }
+    }
+
+    pub(super) fn pitch(s: &mut Stage, c: &moss_model::Clip) -> Self {
+        let mut before = Self::new(s, [c.id]);
+        if c.chosen.is_some() {
+            // A partner playing a comp can receive markers in an unchosen take.
+            let p = s.project();
+            for track in p.linked_tracks(c.track, moss_model::Field::GROUP_QUANTIZE_LOCKED) {
+                for other in p.clips_on(track).filter(|v| v.id != c.id) {
+                    before.partners.insert(other.id, Self::maps(p, other));
+                }
+            }
+        }
+        before
+    }
+
     pub(super) fn new(s: &mut Stage, ids: impl IntoIterator<Item = ClipId>) -> Self {
         let selected: BTreeSet<_> = ids.into_iter().collect();
         let mut targets = selected.clone();
@@ -566,7 +713,7 @@ impl FlexChanges {
                 fixed.insert(id);
             }
             if !selected.contains(&id) {
-                partners.insert(id, p.flex(c.source));
+                partners.insert(id, Self::maps(p, c));
             }
             if c.repeats_until > c.end() {
                 looped.insert(id);
@@ -600,7 +747,7 @@ impl FlexChanges {
             .into_iter()
             .filter_map(|(id, old)| {
                 let c = p.clip(id)?;
-                (p.flex(c.source) != old).then_some(id)
+                (Self::maps(p, c) != old).then_some(id)
             })
             .collect();
         answer["moved_with"] = json!(s.region_names(&moved));

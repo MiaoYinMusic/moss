@@ -25,6 +25,18 @@ pub(crate) fn hits(p: &Project, c: &Clip, frames: impl Iterator<Item = i64>) -> 
     edges.map_or(vec![], |edges| p.flex(c.source).hit_frames(edges, frames))
 }
 
+/// The edges retain their source cuts, even when the clock rounds the last
+/// frame onto an earlier song tick. Inside, keep the fraction until the frame.
+pub(super) fn frame_at(c: &Clip, r: &moss_model::Recording, tick: i64) -> i64 {
+    if tick == c.start || tick == c.end() {
+        r.frame_of(c.to_source(tick))
+            .round()
+            .clamp(0., r.frames as f64) as i64
+    } else {
+        c.frame_of_tick(r, tick as f64).round() as i64
+    }
+}
+
 /// Move one hit of a recording, such as a late snare, while the hits next to it stay.
 /// This places or moves its Flex marker, also on its Quantize Locked microphones.
 /// Choose hit or source frame from read flex, in the first pass of a loop.
@@ -112,8 +124,8 @@ impl Marker {
         } else {
             let (mut points, [before, after]) =
                 map.hold_marker(edges, frame, frames.iter().copied());
-            if let Some(target) = to {
-                let heard = c.frame_of_tick(recording, target as f64).round() as i64;
+            if let Some(target) = to.filter(|&t| t != now) {
+                let heard = frame_at(c, recording, target);
                 if !flex_room(frame, before, after)
                     .is_some_and(|(lo, hi)| (lo..=hi).contains(&heard))
                 {

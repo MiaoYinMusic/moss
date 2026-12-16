@@ -25,6 +25,7 @@ pub(crate) mod check;
 mod history;
 mod turned;
 
+pub(crate) use check::is_drums;
 pub use history::StepNumber;
 pub(crate) use history::{is_step, person};
 
@@ -312,6 +313,22 @@ impl Desk {
         Ok(about)
     }
 
+    fn read_selection(
+        &mut self,
+        p: &moss_model::Project,
+        pointing: &Pointing,
+        wanted: &Regions,
+    ) -> Result<crate::stage::Chosen, Problem> {
+        let track = wanted
+            .track()
+            .map(|t| self.names().track(p, &t.0).map(|t| t.id))
+            .transpose()?;
+        let names = self.names();
+        wanted.choose(p, pointing, track, |name| {
+            read_clip(p, &names, name).cloned()
+        })
+    }
+
     fn read_regions(
         &mut self,
         s: &Session,
@@ -322,14 +339,8 @@ impl Desk {
         told: &mut Told,
     ) -> Result<Value, Problem> {
         let p = s.project();
-        let track = wanted
-            .track()
-            .map(|t| self.names().track(p, &t.0).map(|t| t.id))
-            .transpose()?;
+        let chosen = self.read_selection(p, pointing, wanted)?;
         let mut names = self.names().clone();
-        let chosen = wanted.choose(p, pointing, track, |name| {
-            read_clip(p, &names, name).cloned()
-        })?;
         let aliases = aliases(p);
         let mut items = Vec::new();
         let mut left_out = Vec::new();
@@ -509,9 +520,7 @@ fn events(
                 .collect();
         }
         let row = |note: &moss_model::Note| {
-            let start = at(note.start);
-            let long = length(note.length, start, bars);
-            let mut row = json!([position(start, bars), long, pitch(note.key), note.velocity]);
+            let mut row = note_row(clip, bars, note);
             if drums && let Some(fields) = row.as_array_mut() {
                 fields.push(json!(
                     moss_session::Instrument::drum_pad(note.key)
@@ -869,6 +878,16 @@ fn region(session: &Session, names: &mut Names, clip: &Clip) -> Value {
     about
 }
 
+fn note_row(clip: &Clip, bars: &Bars, note: &moss_model::Note) -> Value {
+    let start = clip.to_timeline(note.start);
+    json!([
+        position(start, bars),
+        length(note.length, start, bars),
+        pitch(note.key),
+        note.velocity
+    ])
+}
+
 fn controller(kind: ControlKind) -> String {
     match kind {
         ControlKind::PitchBend => "pitch bend, -1 to 1".into(),
@@ -974,6 +993,7 @@ struct Query {
     slots: Option<Vec<String>>,
     region: Option<String>,
     regions: Option<Regions>,
+    take: Option<usize>,
     from: Option<Position>,
     to: Option<Position>,
     #[serde(default)]
@@ -1008,6 +1028,21 @@ impl Desk {
         pointing: &Pointing,
         what: Value,
     ) -> Result<Value, Problem> {
+        let kind = what["kind"].as_str().unwrap_or_default().to_owned();
+        self.query(session, pointing, what).map_err(|mut e| {
+            if !kind.is_empty() {
+                e.text = format!("read {kind}: {}", e.text);
+            }
+            e
+        })
+    }
+
+    fn query(
+        &mut self,
+        session: &mut Session,
+        pointing: &Pointing,
+        what: Value,
+    ) -> Result<Value, Problem> {
         let q: Query = crate::actions::parse(what, r#"{"kind":"region","region":"r1","skip":0}"#)?;
         if q.region.is_some() || q.regions.is_some() || q.track.is_some() {
             self.names().name_conflicts(session.project());
@@ -1023,10 +1058,18 @@ impl Desk {
         if q.limit.is_some_and(|limit| !(1..=MOST).contains(&limit)) {
             return Err(Problem::new(format!("Choose a limit from 1 to {MOST}.")));
         }
-        if q.regions.is_some() && (q.kind != "region" || q.region.is_some()) {
-            return Err(Problem::new(
-                "For kind region, give either region or regions, for example regions: all.",
-            ));
+        if q.regions.is_some() {
+            if !matches!(q.kind.as_str(), "region" | "details") {
+                return Err(Problem::new(
+                    "Use kind region or details for several regions.",
+                ));
+            }
+            if q.region.is_some() {
+                return Err(Problem::new("Give either region or regions."));
+            }
+        }
+        if q.take.is_some() && q.kind != "pitches" {
+            return Err(Problem::new("Use take with kind pitches."));
         }
         if q.kind != "check" && (q.from.is_some() || q.to.is_some()) {
             return Err(Problem::new("Give from and to only for kind check."));
@@ -1037,15 +1080,176 @@ impl Desk {
         let skip = q.skip;
         let mut told = Told::default();
         let mut answer = match (q.kind.as_str(), &q.step) {
+            ("history", Some(step)) if q.region.is_some() => {
+                self.history_notes(session, step, q.region.as_deref().unwrap_or_default(), skip)?
+            }
             ("history", Some(step)) => self.step_details(session, step, skip)?,
+            ("history", None) if q.region.is_some() => {
+                return Err(Problem::new("Give step with region."));
+            }
             ("history", None) => {
                 self.history_page(session, skip, q.limit.unwrap_or(history::SHOWN))
             }
+            ("pitches", _) => self.read_pitches(session, &q, &mut told)?,
             _ => self.look_up(session, pointing, &q, &mut told)?,
         };
         self.numbers.learn(told);
         answer["names_are_data"] = json!(true);
         crate::tidy_reply(&mut answer);
+        Ok(answer)
+    }
+
+    fn history_notes(
+        &mut self,
+        session: &Session,
+        step: &StepNumber,
+        region: &str,
+        skip: usize,
+    ) -> Result<Value, Problem> {
+        let Some(Thing::Region(id)) = self.names().find(region) else {
+            return Err(Problem::new("Give a region ID from the step."));
+        };
+        let ids: Vec<_> = session
+            .history()
+            .iter()
+            .filter(|h| is_step(session, h, step))
+            .map(|h| h.id)
+            .collect();
+        let (before, after) = session
+            .editor()
+            .projects_around(&ids)
+            .ok_or_else(|| Problem::new("Choose a step from read history."))?;
+        if ![&before, &after]
+            .iter()
+            .any(|p| p.clip(id).is_some_and(|c| c.kind == TrackKind::Instrument))
+        {
+            return Err(Problem::new(
+                "Choose a MIDI region that existed before or after this step.",
+            ));
+        }
+        let mut answer = json!({"step":step,"region":region});
+        let mut more = 0;
+        for (key, p) in [("before", before), ("after", after)] {
+            answer[key] = json!([]);
+            if let Some(c) = p.clip(id) {
+                let notes = p.notes(c.source);
+                let shown = &notes[notes.partition_point(|n| n.start < c.source_start)
+                    ..notes.partition_point(|n| n.start < c.source_end)];
+                more = more.max(shown.len().saturating_sub(rows(skip).end));
+                answer[key] = shown
+                    .iter()
+                    .skip(skip)
+                    .take(MOST)
+                    .map(|n| note_row(c, p.bars(), n))
+                    .collect();
+            }
+        }
+        continuation(&mut answer, skip, MOST, more);
+        Ok(answer)
+    }
+
+    fn read_pitches(
+        &mut self,
+        s: &mut Session,
+        q: &Query,
+        told: &mut Told,
+    ) -> Result<Value, Problem> {
+        let p = s.project();
+        let id = q.region.as_deref().unwrap_or_default();
+        let c = read_clip(p, &self.names(), id)?;
+        let folder = p.takes_of(c);
+        let mut sections = p.sections(c);
+        let comp = matches!(c.chosen.map(|v| v.choice), Some(Choice::Comp(_))) && q.take.is_none();
+        if let Some(n) = q.take {
+            if folder.is_none() {
+                return Err(Problem::new(format!("{id} has no takes. Omit take.")));
+            }
+            let place = self.numbers.take(p, c, n)?;
+            let take = folder
+                .and_then(|f| f.takes.get(place))
+                .ok_or_else(|| Problem::new("Read takes and choose a take number."))?;
+            let view = p
+                .take_clip(c, take.id)
+                .ok_or_else(|| Problem::new("Choose a visible take or extend the region."))?;
+            sections = p.sections(&view);
+        }
+        let mut items = Vec::new();
+        let mut count = 0;
+        let mut shown = BTreeMap::<_, Vec<_>>::new();
+        let mut by_take = BTreeMap::new();
+        for section in sections {
+            let take = section.take;
+            let view = take.and_then(|t| p.take_clip(c, t));
+            let clip = view.as_ref().unwrap_or(c);
+            let r = tuning::recording(p, clip, id)?;
+            if let std::collections::btree_map::Entry::Vacant(entry) = by_take.entry(take) {
+                let Some(pitches) = s.pitches_for(clip.source) else {
+                    let file = r.file;
+                    let error = tuning::waiting(s.file_state(file));
+                    if error.is_early {
+                        s.pitches(file);
+                    }
+                    return Err(error);
+                };
+                let notes = tuning::visible(p, clip, pitches)?;
+                let number = folder
+                    .and_then(|f| f.takes.iter().position(|t| Some(t.id) == take))
+                    .map(|i| i + 1);
+                if !comp {
+                    let all = numbers::frames(r.file, notes.iter().map(|n| n.from as i64));
+                    told.page(c.id, List::Pitch(take), &all, rows(q.skip));
+                }
+                let spans: Vec<_> = notes
+                    .into_iter()
+                    .map(|n| (tuning::span(p, clip, r, n), n))
+                    .collect();
+                entry.insert((number, spans));
+            }
+            let (number, notes) = &by_take[&take];
+            let (from, to) = (c.to_timeline(section.start), c.to_timeline(section.end));
+            // A comp can return to the same take many times. Only scan the
+            // notes intersecting this part, keeping their take-local numbers.
+            let range = if comp {
+                notes.partition_point(|&((_, b), _)| b <= from)
+                    ..notes.partition_point(|&((a, _), _)| a < to)
+            } else {
+                0..notes.len()
+            };
+            for i in range {
+                let ((mut a, mut b), n) = notes[i];
+                if comp {
+                    a = a.max(from);
+                    b = b.min(to);
+                    if a >= b {
+                        continue;
+                    }
+                }
+                if rows(q.skip).contains(&count) {
+                    let mut row = tuning::describe(p, (a, b), i, n);
+                    if let (Some(t), Some(k)) = (take, *number) {
+                        row["take"] = json!(k);
+                        shown
+                            .entry(List::Take)
+                            .or_default()
+                            .push((k, numbers::Row::Id(t.into())));
+                    }
+                    if comp {
+                        shown
+                            .entry(List::Pitch(take))
+                            .or_default()
+                            .push((i + 1, numbers::Row::Frame(r.file, n.from as i64)));
+                    }
+                    items.push(row);
+                }
+                count += 1;
+            }
+        }
+        for (list, entries) in shown {
+            told.some(c.id, list, entries);
+        }
+        let more = count.saturating_sub(rows(q.skip).end);
+        let mut answer = json!({"items":items});
+        continuation(&mut answer, q.skip, MOST, more);
         Ok(answer)
     }
 
@@ -1085,8 +1289,26 @@ impl Desk {
                 }
             },
             "details" => {
-                let clip = region(&self.names())?;
-                details(s, &mut self.names(), clip)
+                if let Some(wanted) = &q.regions {
+                    let chosen = self.read_selection(p, pointing, wanted)?;
+                    let mut names = self.names();
+                    let defaults = region_defaults()["details"].take();
+                    let mut answer = page(
+                        skip,
+                        chosen.clips.iter().map(|c| {
+                            let mut row = details(s, &mut names, c);
+                            omit_defaults(&mut row, &defaults);
+                            row["id"] = json!(names.of(Thing::Region(c.id)));
+                            row["at"] = json!(at(c.start));
+                            row
+                        }),
+                    );
+                    answer["defaults"] = defaults;
+                    answer
+                } else {
+                    let clip = region(&self.names())?;
+                    details(s, &mut self.names(), clip)
+                }
             }
             "tempo" => page(
                 skip,
@@ -1167,23 +1389,6 @@ impl Desk {
                 p.groups()
                     .map(|g| groups::describe(p, &mut self.names(), g.id)),
             ),
-            "pitches" => {
-                let c = region(&self.names())?;
-                let r = tuning::recording(p, c, &self.names().of(Thing::Region(c.id)))?;
-                let pitches = s
-                    .pitches_for(c.source)
-                    .ok_or_else(|| tuning::waiting(s.file_state(r.file)))?;
-                let notes = tuning::visible(p, c, pitches)?;
-                let all = numbers::frames(r.file, notes.iter().map(|n| n.from as i64));
-                told.page(c.id, List::Pitch, &all, rows(skip));
-                page(
-                    skip,
-                    notes
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, n)| tuning::describe(p, c, r, i, n)),
-                )
-            }
             "check" => check::read(s, &mut self.names(), q, told)?,
             "knobs" | "parameters"
                 if q.slots.is_some() || q.slot.is_none() && q.track.is_some() =>
