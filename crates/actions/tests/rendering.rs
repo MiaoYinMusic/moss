@@ -414,6 +414,17 @@ fn bounce_warns_about_the_listener_losing_its_key() {
             && text.contains("t1"),
         "{printed}"
     );
+    // A listener that is printed with its key has the ducking in its print.
+    let mut song = Song::new();
+    song.edit(json!([
+        {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Bass"},
+        {"do":"add_region","track":"Bass","at":"1","length":"1 bar","notes":[["1","1 bar","C2",90]]},
+        {"do":"add_effect","track":"Bass","effect":"Compressor"},
+        {"do":"set_effect","slot":"s3","side_chain":"Pad"}
+    ]))
+    .unwrap();
+    let print = json!({"do":"bounce_in_place","tracks":["Pad","Bass"],"files":"track"});
+    assert_eq!(song.render(print)["remarks"], json!([]));
 }
 
 #[test]
@@ -434,6 +445,21 @@ fn split_bounce_warns_only_for_separate_prints() {
             "{r}"
         );
     }
+}
+
+#[test]
+fn many_held_splits_are_one_remark() {
+    let mut song = Song::new();
+    song.edit(json!({"do":"split_regions","regions":"r1","at":["1.2","1.3","1.4","2","2.2","2.3","2.4","3","3.2","3.3"]}))
+        .unwrap();
+    let print = json!({"do":"bounce_in_place","regions":{"track":"Pad"},"files":"region"});
+    let remarks = song.render(print)["remarks"].clone();
+    assert_eq!(remarks.as_array().unwrap().len(), 1, "{remarks}");
+    let text = remarks[0].as_str().unwrap();
+    assert!(
+        text.contains("from r1 into r2, from r2") && text.contains("2 more"),
+        "{text}"
+    );
 }
 
 #[test]

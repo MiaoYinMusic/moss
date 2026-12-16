@@ -74,7 +74,7 @@ fn a_clean_song_has_no_lists() {
     let answer = band.check();
     assert_eq!(
         answer,
-        json!({"range":["1","3"],"remarks":["Clashes under 1/3 beat or 200 ms are omitted."],"names_are_data":true})
+        json!({"range":["1","3"],"remarks":["Nothing found. Clashes under 1/3 beat or 200 ms are omitted."],"names_are_data":true})
     );
 }
 
@@ -603,6 +603,22 @@ fn missing_pads_count_played_keys_including_loops_but_not_alias_keys() {
         band.check()["unmapped_notes"]["rows"],
         json!([["1.2", "t1", 4, ["C3", "D3"]]])
     );
+    // What nobody hears at all is told once.
+    for (silence, sound) in [
+        (
+            json!({"do":"set_strip","track":"Kit","mute":true}),
+            json!({"do":"set_strip","track":"Kit","mute":false}),
+        ),
+        (
+            json!({"do":"set_effect","slot":"s1","bypass":true}),
+            json!({"do":"set_effect","slot":"s1","bypass":false}),
+        ),
+    ] {
+        band.act(json!([silence]));
+        assert_eq!(keys(&band.check()), ["not_heard"]);
+        band.act(json!([sound]));
+        assert_eq!(keys(&band.check()), ["unmapped_notes"]);
+    }
 }
 
 #[test]

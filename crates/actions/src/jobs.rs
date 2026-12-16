@@ -470,7 +470,15 @@ impl RenderNotes {
             }
         }
         if options.source != SourceAction::Leave {
+            // The print of a listener already has what its side chain did.
+            let is_printed = |id| {
+                let mut clips = p.clips_on(id);
+                tracks.contains(&id) && clips.all(|c| c.muted || selected.contains(&c.id))
+            };
             for track in p.strips_in_order() {
+                if is_printed(track.id) {
+                    continue;
+                }
                 for slot in p.slots(track.id) {
                     if let Some(source) = slot.side_chain.filter(|id| tracks.contains(id)) {
                         notes.listeners.push((track.id, slot.id, source));
@@ -517,6 +525,7 @@ impl RenderNotes {
         for left in midi() {
             ends.insert(key(left, left.end()), left);
         }
+        let mut held = Vec::new();
         for right in midi() {
             let Some(left) = ends.get(&key(right, right.start)) else {
                 continue;
@@ -530,11 +539,26 @@ impl RenderNotes {
                 .iter()
                 .any(|n| n.start < edge && n.end() > edge)
             {
-                let a = names.of(Thing::Region(left.id));
-                let b = names.of(Thing::Region(right.id));
-                self.remarks.push(format!(r#"{a} holds notes into {b}. Releases may overlap. Bounce both with files "one" to keep the sound."#));
+                held.push((right.start, left.id, right.id));
             }
         }
+        if held.is_empty() {
+            return;
+        }
+        held.sort();
+        let mut pairs: Vec<_> = (held.iter().take(8))
+            .map(|&(_, a, b)| {
+                let (a, b) = (names.of(Thing::Region(a)), names.of(Thing::Region(b)));
+                format!("from {a} into {b}")
+            })
+            .collect();
+        if held.len() > pairs.len() {
+            pairs.push(format!("{} more", held.len() - pairs.len()));
+        }
+        self.remarks.push(format!(
+            r#"Notes are held {}. Releases may overlap. Bounce both sides together with files "one" to keep the sound."#,
+            pairs.join(", ")
+        ));
     }
 
     fn finish(mut self, p: &moss_model::Project, names: &mut crate::names::Names) -> Vec<String> {

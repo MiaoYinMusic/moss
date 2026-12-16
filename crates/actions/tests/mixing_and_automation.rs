@@ -1189,7 +1189,7 @@ fn named_strips_set_values_and_each_group_has_its_own_leader() {
     );
     assert_eq!(a["pan"], json!({"t1":0.,"t2":0.,"t3":30.,"t4":0.,"t5":0.}));
     assert_eq!(a["moved_with"], json!(["t3", "t5"]));
-    assert_eq!(r["done"][12]["to"], json!({"t1":"t6","t2":"t6"}));
+    assert_eq!(r["done"][12]["to"], "t6");
     let r = run(
         &mut d,
         &mut s,
@@ -1396,4 +1396,100 @@ fn sends_by_position_are_absolute_and_an_open_send_rejects_feedback() {
         json!([{"do":"set_send","send":"b2","to":"A"}]),
     );
     assert!(why.contains("feedback"), "{why}");
+}
+
+#[test]
+fn silence_is_no_distance_for_a_group() {
+    let (mut d, mut s) = setup();
+    let r = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"audio","name":"A"},
+            {"do":"add_track","kind":"audio","name":"B"},
+            {"do":"add_track","kind":"bus","name":"Room"},
+            {"do":"set_strip","track":"A","volume_db":-10},
+            {"do":"add_send","track":"A","to":"Room"},
+            {"do":"add_send","track":"B","to":"Room","level_db":-20},
+            {"do":"add_group","name":"Kit","tracks":["A","B"],"settings":{"send_1":true}},
+            {"do":"set_strip","track":"A","volume_db":-96},
+            {"do":"set_strip","track":"B","volume_db":-20,"alone":true},
+            {"do":"set_strip","track":"A","volume_db":-12},
+            {"do":"set_send","send":"b1","level_db":-12},
+            {"do":"set_strip","track":"A","volume_db":-90,"alone":true},
+            {"do":"set_strip","track":"A","volume_by_db":-10}
+        ]),
+    )
+    .unwrap();
+    let rows = &r["done"];
+    assert_eq!(rows[7]["volume_db"], json!({"t1":-96.,"t2":-96.}));
+    // B would be at +6 dB if the way were counted from silence.
+    assert_eq!(rows[9]["volume_db"], -12.);
+    assert_eq!(rows[9]["moved_with"], json!([]));
+    assert_eq!(rows[10]["level_db"], -12.);
+    // A nudge into the end takes the others only as far as it went.
+    assert_eq!(rows[12]["volume_db"], json!({"t1":-96.,"t2":-26.}));
+}
+
+#[test]
+fn deleting_all_of_a_curve_releases_every_control() {
+    let (mut d, mut s) = setup();
+    run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"instrument","instrument":"Synth","name":"A"},
+            {"do":"add_track","kind":"bus","name":"Room"},
+            {"do":"add_send","track":"A","to":"Room","level_db":-20},
+            {"do":"add_effect","track":"A","effect":"Compressor"}
+        ]),
+    )
+    .unwrap();
+    for (target, value, shown) in [
+        (
+            json!({"track":"A","control":"pan"}),
+            json!(40),
+            r#""pan":40.0"#,
+        ),
+        (
+            json!({"track":"A","control":"mute"}),
+            json!(true),
+            r#""muted":true"#,
+        ),
+        (json!({"send":"b1"}), json!(-7), r#""level_db":-7.0"#),
+        (
+            json!({"slot":"s2","knob":"Threshold"}),
+            json!(-31),
+            "−31 dB",
+        ),
+    ] {
+        run(&mut d, &mut s, json!([{"do":"write_automation","target":target,"from":"1","to":"2","hold":value,"keep_last":true}])).unwrap();
+        let before = s.project().clone();
+        let delete = json!([{"do":"delete_automation","target":target,"from":"1","to":"3"}]);
+        let r = run(&mut d, &mut s, delete).unwrap();
+        assert_eq!(r["done"][0]["points_on_curve"], 0);
+        let strip = read(&mut d, &s, json!({"kind":"strip","track":"A"})).to_string();
+        let knobs = read(&mut d, &s, json!({"kind":"knobs","track":"A"})).to_string();
+        assert!((strip + &knobs).contains(shown), "{shown}");
+        d.undo(&mut s, r["step"].as_u64().unwrap()).unwrap();
+        assert_eq!(s.project(), &before);
+        run(
+            &mut d,
+            &mut s,
+            json!([{"do":"delete_automation","target":target}]),
+        )
+        .unwrap();
+    }
+    // The return at the end of the same range is drawn again by the deletion.
+    let target = json!({"track":"A","control":"volume"});
+    let r = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"write_automation","target":target,"from":"1","to":"2","line":[-3,-96]},
+            {"do":"delete_automation","target":target,"from":"1","to":"2"}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(r["done"][1]["points_on_curve"], 0);
 }

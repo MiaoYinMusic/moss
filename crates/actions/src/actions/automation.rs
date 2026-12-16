@@ -10,10 +10,11 @@ use crate::{
     words::{Position, check, percent, position},
 };
 use moss_effects::Parameter;
-use moss_model::{Automated, MAX_VOLUME_DB, MIN_VOLUME_DB, Ticks, TrackKind};
+use moss_model::{Automated, MAX_VOLUME_DB, MIN_VOLUME_DB, Point, Ticks, TrackKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 const GROUP: &str = "Automation";
 pub(super) const ACTIONS: &[Action] = &[
@@ -146,28 +147,29 @@ impl Lane {
 
     // Range deletion draws guards to preserve the sound outside the cut.
     // When no old point survives, a flat pair needs no automation at all.
-    fn release(&self, s: &mut Stage) -> Result<(), Problem> {
+    fn release(&self, s: &mut Stage, old: &[Point]) -> Result<(), Problem> {
         let of = self.of;
         let points = s.project().points(of);
         let Some(first) = points.first() else {
             return Ok(());
         };
-        if points.iter().any(|p| p.value != first.value) {
+        let old: BTreeSet<_> = old.iter().map(|p| p.id).collect();
+        if (points.iter()).any(|p| p.value != first.value || old.contains(&p.id)) {
             return Ok(());
         }
         let value = first.value;
-        if s.project().heard_curve(of).is_some() && value != self.fixed {
-            match of {
-                Automated::Pan(id) => s.editor.set_pan(id, value)?,
-                Automated::Volume(id) => s.editor.set_volume(id, value)?,
-                Automated::Mute(id) => s.editor.mute_tracks(&[id], value >= 0.5)?,
-                Automated::Level(id) => s.editor.set_send_level(id, value)?,
-                Automated::Knob(slot, id) => {
-                    let plain = moss_session::Session::knob_in(s.project(), slot, id, Some(value));
-                    s.editor.turn_knobs(slot, &[(id, plain)])?;
-                }
-                // An external plug-in owns its state. Changing it requires a separate live edit.
-                Automated::Parameter(..) | Automated::Tempo => return Ok(()),
+        let is_heard = s.project().heard_curve(of).is_some();
+        match of {
+            // An external plug-in owns its value, which is not always known here.
+            Automated::Parameter(..) | Automated::Tempo => return Ok(()),
+            _ if !is_heard || value == self.fixed => {}
+            Automated::Pan(id) => s.editor.set_pan(id, value)?,
+            Automated::Volume(id) => s.editor.set_volume(id, value)?,
+            Automated::Mute(id) => s.editor.mute_tracks(&[id], value >= 0.5)?,
+            Automated::Level(id) => s.editor.set_send_level(id, value)?,
+            Automated::Knob(slot, id) => {
+                let plain = moss_session::Session::knob_in(s.project(), slot, id, Some(value));
+                s.editor.turn_knobs(slot, &[(id, plain)])?;
             }
         }
         let ids = points.iter().map(|p| p.id).collect::<Vec<_>>();
@@ -390,8 +392,8 @@ impl Act for Delete {
         let deleted = if let Some(range) = range {
             let old = s.project().points(of);
             let deleted = s.editor.delete_automation_range(of, range, lane.fixed)?;
-            if deleted > 0 && deleted == old.len() {
-                lane.release(s)?;
+            if deleted > 0 {
+                lane.release(s, &old)?;
             }
             deleted
         } else {

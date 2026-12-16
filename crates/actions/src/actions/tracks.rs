@@ -211,8 +211,8 @@ impl Act for SetStrip {
             }
             Session::rename_tracks_in(stage.editor, &tracks, name)?;
         }
-        if let Some(text) = &self.colour {
-            let colour = colour(text)?;
+        if let Some(text) = self.colour {
+            let colour = colour(&text)?;
             for id in strips(stage, &tracks, Field::GROUP_COLOUR, linked).into_keys() {
                 if stage
                     .project()
@@ -227,7 +227,7 @@ impl Act for SetStrip {
         if let Some(target) = target {
             route(stage, &tracks, target)?;
         }
-        if let Some(mode) = &self.flex {
+        if let Some(mode) = self.flex {
             let mode = match mode.to_ascii_lowercase().as_str() {
                 "pitch" => Some(FlexMode::Pitch),
                 "slicing" => Some(FlexMode::Slicing),
@@ -335,28 +335,7 @@ impl Act for SetStrip {
             result["mute"] = values(&ids, after.iter().map(|t| json!(t.muted)));
         }
         if single || self.name.is_some() {
-            result["name"] = values(&named, after.iter().map(|t| json!(t.name)));
-        }
-        if self.colour.is_some() {
-            result["colour"] = values(
-                &ids,
-                after
-                    .iter()
-                    .map(|t| json!(t.colour.map(|rgb| format!("#{rgb:06X}")))),
-            );
-        }
-        if self.automation.is_some() {
-            result["automation"] =
-                values(&named, after.iter().map(|t| json!(!t.ignores_automation)));
-        }
-        if self.shown.is_some() {
-            result["shown"] = values(&named, after.iter().map(|t| json!(t.is_shown)));
-        }
-        if let Some(mode) = self.flex {
-            result["flex"] = values(&named, std::iter::repeat(json!(mode.to_ascii_lowercase())));
-        }
-        if let Some(to) = target {
-            result["output"] = outputs(stage, &named, to);
+            result["name"] = json!(after[0].name);
         }
         Ok(result)
     }
@@ -606,8 +585,7 @@ impl Act for SetOutput {
         let tracks = s.targets(self.track, self.tracks)?;
         let to = destination(s, self.to)?;
         route(s, &tracks, to)?;
-        let ids = s.track_names(&tracks);
-        Ok(json!({"tracks":ids,"to":outputs(s,&ids,to)}))
+        Ok(json!({"tracks":s.track_names(&tracks),"to":to.map(|id|s.name_of(Thing::Track(id)))}))
     }
 }
 
@@ -897,10 +875,10 @@ fn send_report(s: &mut Stage, ids: &[SendId], moved: &[TrackId]) -> Result<Value
     }
     Ok(json!({
         "send":names[0],"sends":names,
-        "to":values(&names,buses.into_iter()),
+        "to":common(&names,buses),
         "level_db":values(&names,sends.iter().map(|b|json!(b.level_db))),
-        "bypassed":values(&names,sends.iter().map(|b|json!(b.bypassed))),
-        "tap":values(&names,sends.iter().map(|b|json!(match b.tap {Tap::PreFader=>"pre_fader",Tap::PostFader=>"post_fader",Tap::PostPan=>"post_pan"}))),
+        "bypassed":common(&names,sends.iter().map(|b|json!(b.bypassed)).collect()),
+        "tap":common(&names,sends.iter().map(|b|json!(match b.tap {Tap::PreFader=>"pre_fader",Tap::PostFader=>"post_fader",Tap::PostPan=>"post_pan"})).collect()),
         "moved_with":s.track_names(moved)
     }))
 }
@@ -991,16 +969,17 @@ impl Act for SetSend {
             let group = s
                 .editor
                 .with_groups(linked, &BTreeSet::new(), |e| e.linked_sends(id))?;
-            let start = group[0].level_db;
+            let lead = group[0];
             for send in group {
                 if send.id == id || seen.insert(send.id) {
-                    edits.push((send, send.id == id, start));
+                    edits.push((send, lead));
                 }
             }
         }
         let mut moved = BTreeSet::new();
-        for (send, named, start) in edits {
+        for (send, lead) in edits {
             let id = send.id;
+            let named = id == lead.id;
             if let Some(to) = to {
                 check_send(s, send.track, to)?;
                 s.editor.set_send_target(id, to)?;
@@ -1014,21 +993,17 @@ impl Act for SetSend {
             if let Some(change) = level {
                 let target = Automated::Level(id);
                 if s.project().heard_curve(target).is_some() {
-                    if named {
-                        return Err(Problem::new(
-                            "This send follows automation. Use write_automation.",
-                        ));
-                    }
                     let name = s.name_of(Thing::Send(id));
+                    if named {
+                        return Err(Problem::new(format!(
+                            "{name} follows automation. Use write_automation."
+                        )));
+                    }
                     s.left_out
                         .push(json!({"send":name,"reason":"Send level follows automation."}));
                 } else {
-                    let value = change.apply(target, start);
-                    let next = if named {
-                        value
-                    } else {
-                        target.limit(send.level_db + (value - start))
-                    };
+                    let of = Automated::Level(lead.id);
+                    let next = change.next(of, lead.level_db, target, send.level_db);
                     if next != send.level_db {
                         s.editor.set_send_level(id, next)?;
                     }
@@ -1083,9 +1058,14 @@ fn values(ids: &[String], mut values: impl Iterator<Item = Value>) -> Value {
     }
 }
 
-fn outputs(s: &mut Stage, ids: &[String], to: Option<TrackId>) -> Value {
-    let to = json!(to.map(|id| s.name_of(Thing::Track(id))));
-    values(ids, std::iter::repeat(to))
+/// One value for all if they agree.
+fn common(ids: &[String], all: Vec<Value>) -> Value {
+    let count = if all.iter().all(|v| *v == all[0]) {
+        1
+    } else {
+        ids.len()
+    };
+    values(&ids[..count], all.into_iter())
 }
 
 #[derive(Clone, Copy)]
@@ -1109,11 +1089,18 @@ impl Change {
         }
     }
 
-    fn apply(self, of: Automated, start: f64) -> f64 {
-        match self {
+    /// Where `target` goes when the named `of` moves, which can be itself.
+    fn next(self, of: Automated, start: f64, target: Automated, initial: f64) -> f64 {
+        let value = match self {
             Self::Set(value) => value,
             Self::By(delta) => of.limit(start + delta),
+        };
+        // Set to silence, a fader takes its group along. A nudge that ends
+        // there has gone a way like any other.
+        if matches!(self, Self::By(_)) && target != of && value <= MIN_VOLUME_DB {
+            return target.limit(initial + (value - start));
         }
+        Session::linked_value(of, target, start, initial, value)
     }
 }
 
@@ -1173,12 +1160,7 @@ fn faders(
                 .ok_or_else(|| Problem::new("Choose a current strip."))
         };
         let (start, initial) = (fixed(lead)?, fixed(id)?);
-        let value = change.apply(target, start);
-        let next = if id == lead || matches!(target, Automated::Mute(_)) {
-            value
-        } else {
-            target.limit(initial + (value - start))
-        };
+        let next = change.next(control(lead), start, target, initial);
         if initial != next {
             edits.push((id, next));
         }

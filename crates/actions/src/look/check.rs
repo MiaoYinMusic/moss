@@ -113,8 +113,10 @@ impl<'a> Report<'a> {
             .map(Vec::len)
             .sum();
         if rows <= 5 {
-            self.remarks
-                .push("Clashes under 1/3 beat or 200 ms are omitted.".into());
+            let nothing = if rows == 0 { "Nothing found. " } else { "" };
+            self.remarks.push(format!(
+                "{nothing}Clashes under 1/3 beat or 200 ms are omitted."
+            ));
         }
         self.answer["range"] = json!([self.at(self.range.start), self.at(self.range.end)]);
         if !self.remarks.is_empty() {
@@ -334,7 +336,7 @@ impl<'a> Report<'a> {
                                 .as_ref()
                                 .is_some_and(|plays| !plays(n.key, n.velocity))
                         {
-                            if self.range.contains(&n.start) {
+                            if self.range.contains(&n.start) && !silent.contains(&c.id) {
                                 first.get_or_insert(n.start);
                                 keys.insert(n.key);
                                 count += 1;
