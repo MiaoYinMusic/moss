@@ -299,6 +299,11 @@ impl Editor {
                 frames.entry(*source).or_default().insert(*frame);
             }
         }
+        // One recording can have lost a marker, while another got a new source with the
+        // markers that stay.
+        for (source, frames) in &mut frames {
+            frames.extend(self.project.flex(*source).points().iter().map(|p| p.frame));
+        }
         let clips = self
             .project
             .clips()

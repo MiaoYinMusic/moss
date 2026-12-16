@@ -81,7 +81,9 @@ fn holder(now: &[Row], row: Row, known: Option<&Known>, start: &[Row]) -> Option
     // It can be a hit of its own, with another number.
     let is_another = |r: &Row| *r == now[place];
     let is_known = known.is_some_and(|known| known.rows.values().any(is_another));
-    (!is_known && !start.iter().any(is_another)).then_some(place)
+    // Between requests the replacement may already be in the starting list.
+    let both_at_start = start.contains(&row) && start.iter().any(is_another);
+    (!is_known && !both_at_start).then_some(place)
 }
 
 /// What an answer says about numbers, and what its request has used them for.

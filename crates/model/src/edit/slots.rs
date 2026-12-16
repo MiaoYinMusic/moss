@@ -386,13 +386,21 @@ impl Editor {
     /// sound every time, so each instance has to load this one. Nobody has done
     /// anything, so there is nothing to undo.
     pub fn set_first_state(&mut self, slot: SlotId, state: FileHash) -> Result<(), EditError> {
+        let Some(found) = self.project.slot(slot) else {
+            return Ok(());
+        };
+        if found.state.is_some() || self.is_foreign(found) || found.device.plugin().is_none() {
+            return Ok(());
+        }
         self.edit(ChangeKind::Automatic, FIRST_STATE, |editor| {
             for slot in editor.same_start(slot) {
-                // Undo can have removed some of them meanwhile.
-                let Some(found) = editor.project.slot(slot) else {
+                // An undone copy still needs the original sound when it comes back.
+                let Some(record) = editor.document.record(slot.0) else {
                     continue;
                 };
-                if found.state.is_none() && !editor.is_foreign(found) {
+                if record.file(Field::STATE).is_none()
+                    && record.object(Field::OWNER) == Some(editor.me.0)
+                {
                     editor.put(slot, Field::STATE, state);
                 }
             }

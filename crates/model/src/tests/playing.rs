@@ -1302,3 +1302,41 @@ fn moving_a_reversed_region_away_from_zero_keeps_the_visible_window() {
     .unwrap();
     assert_eq!(e.span(id), (BAR, 2 * BAR));
 }
+
+#[test]
+fn splitting_only_the_hidden_recording_keeps_it_under_the_other_one() {
+    for reversed in [false, true] {
+        let mut e = editor(0);
+        let t = e.audio_track();
+        let below = e.add_recording(t, two_bars(1), 0, 0, "").unwrap();
+        e.add_recording(t, two_bars(2), BEAT, 0, "").unwrap();
+        e.set_region_reverse(&[below], reversed).unwrap();
+        let heard = |e: &Editor| -> Vec<_> {
+            e.project()
+                .audio_spans(t)
+                .iter()
+                .map(|s| (s.file, s.start, s.end))
+                .collect()
+        };
+        let before = heard(&e);
+        e.split_clips(&[below], BAR).unwrap();
+        assert_eq!(heard(&e), before);
+        e.undo(crate::UndoScope::Edits).unwrap();
+        e.redo(crate::UndoScope::Edits).unwrap();
+        assert_eq!(heard(&e), before);
+    }
+}
+
+#[test]
+fn a_destination_before_the_song_is_refused_before_computing_the_shift() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.add_recording(track, two_bars(1), BAR, 0, "").unwrap();
+    let targets = [ClipTarget {
+        track,
+        clip,
+        start: Ticks::MIN,
+    }];
+    assert!(e.move_clips(&targets).is_err());
+    assert!(e.copy_clips(&targets, true).is_err());
+}

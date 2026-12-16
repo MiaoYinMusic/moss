@@ -389,6 +389,9 @@ impl Session {
             }
             (30, _, _, Some(slot), _) => e.remove_slot(slot)?,
             (31, _, _, Some(slot), _) => e.take_over_slots(&[slot])?,
+            (32, _, _, Some(slot), _) if number.is_multiple_of(2) => {
+                e.set_first_state(slot, hash(number as u8))?;
+            }
             (32, _, _, Some(slot), _) => e.set_slot_state(slot, hash(number as u8))?,
             (33, ..) => e.make_independent(&few)?,
             (34, ..) => e.set_follow_tempo(&few, number.is_multiple_of(2))?,
@@ -1111,7 +1114,12 @@ fn of_audio_regions_the_one_that_starts_last_is_heard() {
                 4 => {
                     // Cutting through a stack only makes more regions of it. Of a loop the
                     // second half repeats.
-                    if e.split_clips(&ids, tick).is_ok() && !has_loop(|l| l != Loop::Off) {
+                    let selected = if tick % 400 == 0 {
+                        &ids[..]
+                    } else {
+                        std::slice::from_ref(&clip.id)
+                    };
+                    if e.split_clips(selected, tick).is_ok() && !has_loop(|l| l != Loop::Off) {
                         assert_eq!(changed(&e, &|_| true), None, "seed {seed}");
                     }
                 }

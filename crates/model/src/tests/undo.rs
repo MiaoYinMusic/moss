@@ -805,3 +805,41 @@ fn microphones_stay_in_phase_also_if_their_group_was_unlocked_since() {
     let regions = clips.map(crate::HistoryObject::Region);
     assert!(regions.iter().all(|region| left[0].0.contains(region)));
 }
+
+/// A recording that another region shows as well gets a new source with the markers that
+/// stay, while the other microphone loses one of its own.
+#[test]
+fn microphones_stay_in_phase_if_only_one_of_them_got_a_new_source() {
+    let mut anna = editor(0);
+    let tracks = [0, 1].map(|_| anna.audio_track());
+    let clips = [0, 1].map(|i| {
+        let new = two_bars(i);
+        (anna.add_recording(tracks[usize::from(i)], new, 0, 0, "Kit")).unwrap()
+    });
+    let group = anna.add_group("Kit", 1, &tracks).unwrap();
+    let locked = crate::Field::GROUP_QUANTIZE_LOCKED;
+    anna.set_group_setting(group, locked, true).unwrap();
+    let pins = [(24_000, 25_000), (72_000, 73_000)].map(|(a, b)| crate::FlexPoint::new(a, b));
+    anna.flex(clips[0], &pins, "Move").unwrap();
+    anna.copy_clips(&[to(clips[1], tracks[1], 4 * BAR)], true)
+        .unwrap();
+    let (ids, new) = as_agent(&mut anna, |e| {
+        e.group("Unpin", |e| {
+            e.delete_flex_markers(clips[0], &[72_000])?;
+            e.add_track(TrackKind::Audio, "Room", None)
+        })
+        .unwrap()
+    });
+    anna.set_group_setting(group, locked, false).unwrap();
+    let moved = crate::FlexPoint::new(24_000, 26_000);
+    anna.flex(clips[1], &[moved], "Move").unwrap();
+    let before = anna.project().clone();
+    let left = undo_partly(&mut anna, &ids).unwrap();
+    assert!(anna.project().track(new).is_none());
+    for clip in clips {
+        let source = before.clip(clip).unwrap().source;
+        assert_eq!(anna.project().flex(source), before.flex(source));
+    }
+    let regions = clips.map(crate::HistoryObject::Region);
+    assert!(regions.iter().all(|region| left[0].0.contains(region)));
+}

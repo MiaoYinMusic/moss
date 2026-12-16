@@ -386,7 +386,7 @@ impl Session {
         self.automation.close(&mut self.core);
         self.core.engine.stop();
         let mut lost = self.recording.lost();
-        lost.extend(self.sounds.close(&mut self.core));
+        lost.extend(self.close_sounds());
         let changes = self.core.editor.take_outgoing();
         self.sharing.send(&mut self.core, changes, &[]);
         self.sharing.close(Some(&mut self.core));

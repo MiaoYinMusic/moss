@@ -1448,3 +1448,29 @@ fn crossing_runs_through_comp_seams_and_replaces_both_fades() {
     assert_eq!(s[3].cross_in, crate::FadeType::EqP);
     assert_eq!((s[3].fade_in_ms, s[3].fade_in_before_ms), (1000., 250.));
 }
+
+#[test]
+fn deleting_a_take_used_by_a_comp_keeps_locked_microphones_together() {
+    let mut e = editor(0);
+    let tracks = [e.audio_track(), e.audio_track()];
+    let group = e.add_group("Kit", 1, &tracks).unwrap();
+    e.set_group_setting(group, crate::Field::GROUP_QUANTIZE_LOCKED, true)
+        .unwrap();
+    let [a, b] = e
+        .group("Record", |e| {
+            Ok([0, 1].map(|i| e.record(tracks[i], &passes(i as u8, &[(0., 2.); 3]))[0]))
+        })
+        .unwrap();
+    let gone = e.take(a, 0);
+    e.comp(a, &[stroke(0., 1., Some(gone))]).unwrap();
+    assert_eq!(e.out_of_step(), []);
+    let before = e.takes(b);
+    e.delete_take(Choice::Take(gone)).unwrap();
+    assert_eq!(e.out_of_step(), []);
+    assert_eq!(e.takes(b).takes, before.takes);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.takes(b), before);
+    assert_eq!(e.out_of_step(), []);
+    e.redo(UndoScope::Edits).unwrap();
+    assert_eq!(e.out_of_step(), []);
+}

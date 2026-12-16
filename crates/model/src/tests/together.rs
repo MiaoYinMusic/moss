@@ -538,3 +538,99 @@ fn loop_pass_and_a_concurrent_note_agree_in_both_orders() {
         );
     }
 }
+
+#[test]
+fn moving_an_alias_from_an_empty_track_leaves_both_players_free_to_edit() {
+    for first in [0, 1] {
+        let (mut band, track, clip) = band();
+        let anna = &mut band.editors[0];
+        let empty = anna.add_track(TrackKind::Instrument, "", None).unwrap();
+        let alias = anna.copy_clips(&[to(clip, empty, BAR)], true).unwrap()[0];
+        let source = anna.project().clip(clip).unwrap().source;
+        assert_eq!(anna.project().clip(alias).unwrap().source, source);
+        let korg = band.editors[1].synth_track("Korg");
+        band.sync_all();
+        band.editors[1].move_clips(&[to(alias, korg, BAR)]).unwrap();
+        band.editors[0]
+            .add_notes(source, &[note(0, BEAT, 99)])
+            .unwrap();
+        band.sync(first);
+        band.sync_all();
+        let check = |band: &Band| {
+            let anna = &band.editors[0];
+            let ben = &band.editors[1];
+            let moved = ben.project().clip(alias).unwrap();
+            assert_eq!(moved.sound_from, korg);
+            assert_eq!(anna.project().clip(clip).unwrap().sound_from, track);
+            assert_eq!(anna.notes_locked_by(source), None);
+            assert_eq!(ben.notes_locked_by(moved.source), None);
+            assert!(anna.project().notes(source).iter().any(|n| n.key == 99));
+        };
+        check(&band);
+        band.editors[1].undo(UndoScope::Edits).unwrap();
+        band.sync_all();
+        assert_eq!(
+            band.editors[0].project().clip(alias).unwrap().source,
+            source
+        );
+        band.editors[1].redo(UndoScope::Edits).unwrap();
+        band.sync_all();
+        check(&band);
+    }
+}
+
+#[test]
+fn redoing_a_copy_made_before_the_first_state_keeps_the_original_sound() {
+    let (mut band, track, _) = band();
+    let e = &mut band.editors[0];
+    let slot = e.project().instrument(track).unwrap().id;
+    let copied = e.duplicate_track(track, |_| true).unwrap();
+    let copy = e.project().instrument(copied).unwrap().id;
+    e.undo(UndoScope::Everything).unwrap();
+    e.set_first_state(slot, hash(7)).unwrap();
+    e.redo(UndoScope::Everything).unwrap();
+    band.sync_all();
+    for e in &band.editors {
+        assert_eq!(e.project().slot(copy).unwrap().state, Some(hash(7)));
+    }
+}
+
+#[test]
+fn taking_over_midi_fx_includes_the_instrument_that_locks_them() {
+    let (mut band, track, _) = band();
+    let e = &mut band.editors[0];
+    let fx = e
+        .insert_midi_effect(track, crate::MidiEffect::Chord, None)
+        .unwrap();
+    let synth = e.project().instrument(track).unwrap().id;
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    assert!(ben.slot_locked_by(fx).is_some());
+    let slots: Vec<_> = ben.project().taken_with(fx).iter().map(|s| s.id).collect();
+    assert!(slots.contains(&synth));
+    ben.take_over_slots(&slots).unwrap();
+    assert_eq!(ben.slot_locked_by(fx), None);
+    ben.undo(UndoScope::Edits).unwrap();
+    assert!(ben.slot_locked_by(fx).is_some());
+}
+
+#[test]
+fn an_alias_of_an_alias_keeps_the_instrument_that_owns_the_notes() {
+    for who in [0, 1] {
+        let (mut band, track, clip) = band();
+        let anna = &mut band.editors[0];
+        let empty = anna.add_track(TrackKind::Instrument, "", None).unwrap();
+        let alias = anna.copy_clips(&[to(clip, empty, BAR)], true).unwrap()[0];
+        let source = anna.project().clip(clip).unwrap().source;
+        let korg = band.editors[1].synth_track("Korg");
+        band.sync_all();
+        let shared = band.editors[who]
+            .copy_clips(&[to(alias, korg, BAR)], true)
+            .unwrap()[0];
+        band.sync_all();
+        let anna = &band.editors[0];
+        assert_eq!(anna.notes_locked_by(source), None);
+        let copy = anna.project().clip(shared).unwrap();
+        assert_eq!((copy.source, copy.sound_from), (source, track));
+    }
+}

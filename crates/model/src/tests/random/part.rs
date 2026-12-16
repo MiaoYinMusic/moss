@@ -8,7 +8,10 @@ use crate::{Document, Field, HistoryObject, ObjectId, Value};
 
 /// What is there of one object.
 fn state(document: &Document, id: ObjectId) -> BTreeMap<Field, Value> {
-    let record = document.record(id).filter(|record| !record.is_deleted());
+    // Without the insertion, a later automatic snapshot has no slot to describe.
+    let record = document
+        .record(id)
+        .filter(|record| record.birth().is_some() && !record.is_deleted());
     let entries = record.into_iter().flat_map(|record| record.entries());
     (entries.filter(|(_, entry)| !matches!(entry.value, Value::Unset | Value::Flag(false))))
         .map(|(field, entry)| (field, entry.value.clone()))
@@ -172,6 +175,19 @@ fn round(seed: u64) -> Outcome {
         record.is_some_and(|r| r.birth().is_some())
     };
     let went = |id: ObjectId| has(&before, id) && !has(after, id);
+    let by_agent = e
+        .history
+        .steps
+        .iter()
+        .filter(|s| ids.contains(&s.change.id));
+    let by_agent: Vec<_> = by_agent.flat_map(|s| &s.change.writes).collect();
+    let put_on = |id: ObjectId| {
+        let writes = by_agent.iter().filter(move |w| w.object == id);
+        writes.filter_map(|w| match w.value {
+            Value::Placement(place) => Some(place.track),
+            _ => None,
+        })
+    };
     let mut came = HashSet::new();
     let mut back = HashSet::new();
     for (id, record) in after.objects().filter(|(id, _)| has(after, *id)) {
@@ -182,7 +198,8 @@ fn round(seed: u64) -> Outcome {
                 Value::Placement(place) => {
                     assert!(!went(place.track.0), "{id:?} needs {:?}", place.track);
                     if ids.contains(&record.created()) {
-                        came.insert(place.track);
+                        // Somebody can have moved it to another track since.
+                        came.extend(put_on(id));
                     } else if !has(&before, id) {
                         back.insert(place.track);
                     }

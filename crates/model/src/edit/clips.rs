@@ -126,16 +126,13 @@ impl Editor {
 
     /// The layer and [`Field::LAYER_OFFSET`] of regions that are put down in one edit. They
     /// lie on top of what is there already, and among themselves as they lay before.
-    fn spots(
-        &self,
-        targets: &[ClipTarget],
-        moving: &[ClipId],
-    ) -> Result<Vec<(i64, Ticks)>, EditError> {
+    fn spots(&self, targets: &[ClipTarget], moving: bool) -> Result<Vec<(i64, Ticks)>, EditError> {
         let clips = targets.iter().map(|target| self.find_clip(target.clip));
         let clips = clips.collect::<Result<Vec<_>, _>>()?;
         let shift = |i: usize| targets[i].start - clips[i].start;
         let mut groups = BTreeMap::new();
         for (i, (clip, target)) in clips.iter().zip(targets).enumerate() {
+            check_range(target.start, clip.length)?;
             let group = groups.entry((clip.track, target.track, shift(i)));
             group.or_insert_with(Vec::new).push(i);
         }
@@ -143,27 +140,35 @@ impl Editor {
         let mut groups: Vec<_> = groups.into_values().collect();
         groups.sort_by_key(|group| group[0]);
         let mut spots = vec![(0, 0); clips.len()];
+        // Find the top of every destination stack in one pass.
+        let moved: BTreeSet<_> = targets.iter().filter(|_| moving).map(|t| t.clip).collect();
         let mut highest = BTreeMap::new();
+        for clip in self.project.clips().filter(|c| !moved.contains(&c.id)) {
+            let next = clip.layer.saturating_add(1);
+            highest
+                .entry((clip.track, clip.begins_at()))
+                .and_modify(|layer: &mut i64| *layer = (*layer).max(next))
+                .or_insert(next);
+        }
         for mut group in groups {
-            group.sort_by_key(|&i| clips[i].height());
             // Repeats behind a cut begin anew, unless what they lie under comes along.
-            let is_alone = |clip: &Clip| {
-                !group.iter().map(|&i| &clips[i]).any(|other| {
-                    other.id != clip.id
-                        && other.start < clip.repeats_until
-                        && clip.start < other.repeats_until
-                })
-            };
+            if group.iter().any(|&i| clips[i].layer_offset != 0) {
+                group.sort_by_key(|&i| clips[i].start);
+                let mut end = 0;
+                for (n, &i) in group.iter().enumerate() {
+                    let clip = &clips[i];
+                    let next = group.get(n + 1).map(|&j| &clips[j]);
+                    if clip.start < end || next.is_some_and(|c| c.start < clip.repeats_until) {
+                        spots[i].1 = clip.layer_offset;
+                    }
+                    end = end.max(clip.repeats_until);
+                }
+            }
+            group.sort_by_key(|&i| clips[i].height());
             for &i in &group {
-                let (clip, target) = (&clips[i], &targets[i]);
-                let offset = match clip.layer_offset {
-                    0 => 0,
-                    _ if is_alone(clip) => 0,
-                    offset => offset,
-                };
-                let begins = target.start - offset;
-                let under = || self.layer_at(target.track, begins, moving);
-                let layer = highest.entry((target.track, begins)).or_insert_with(under);
+                let offset = spots[i].1;
+                let begins = targets[i].start - offset;
+                let layer = highest.entry((targets[i].track, begins)).or_insert(0);
                 spots[i] = (*layer, offset);
                 *layer = layer.saturating_add(1);
             }
@@ -392,16 +397,21 @@ impl Editor {
                 let clip = editor.project.clip(target.clip);
                 clip.is_some_and(|c| (c.track, c.start) != (target.track, target.start))
             });
-            let moving: Vec<_> = targets.iter().map(|target| target.clip).collect();
-            let spots = editor.spots(&targets, &moving)?;
+            let spots = editor.spots(&targets, true)?;
             let mut taken = Vec::new();
             for (target, spot) in targets.iter().zip(spots) {
                 let clip = editor.find_clip(target.clip)?;
                 let sound = match target.track == clip.track {
                     true => clip.sound_from,
-                    false => editor.sound_after(&clip, target.track, false),
+                    false => editor.sound_after(&clip, target.track, None),
                 };
-                if sound != clip.sound_from && editor.plays_for_others(clip.sound_from) {
+                if sound != clip.sound_from
+                    && clip.kind == TrackKind::Instrument
+                    && editor
+                        .project
+                        .instrument(sound)
+                        .is_some_and(|slot| !editor.is_foreign(slot))
+                {
                     taken.push(clip.id);
                 }
                 editor.place(&clip, clip.id, target, sound, spot)?;
@@ -410,13 +420,21 @@ impl Editor {
         })
     }
 
-    /// These regions have come from an instrument of somebody else to one of mine.
-    /// Where others still play the same notes on theirs, I could not change them, and
-    /// perhaps the others could not either. So mine get notes of their own.
+    /// Even an alias from an empty track can share notes with somebody else's
+    /// instrument. Check all the placements after the move, once for the whole block.
     fn take_notes(&mut self, clips: &[ClipId]) -> Result<(), EditError> {
+        if clips.is_empty() {
+            return Ok(());
+        }
         self.settle();
+        let locked: BTreeSet<_> = self
+            .project
+            .clips()
+            .filter(|c| self.plays_for_others(c.sound_from))
+            .map(|c| c.source)
+            .collect();
         let shared: Vec<_> = { self.find_clips(clips)?.into_iter() }
-            .filter(|clip| self.notes_locks(clip.source).next().is_some())
+            .filter(|clip| locked.contains(&clip.source))
             .collect();
         self.detach(&shared)
     }
@@ -588,7 +606,6 @@ impl Editor {
         sound_from: TrackId,
         (layer, layer_offset): (i64, Ticks),
     ) -> Result<(), EditError> {
-        check_range(target.start, clip.length)?;
         let destination = self.find_track(target.track)?;
         check_kind(destination, clip.kind)?;
         let reversed = clip.reverse
@@ -631,13 +648,25 @@ impl Editor {
     /// and a track without an instrument does not silence one of somebody else.
     ///
     /// An alias keeps an instrument of somebody else, too: its notes are theirs.
-    fn sound_after(&self, clip: &Clip, track: TrackId, alias: bool) -> TrackId {
+    fn sound_after(
+        &self,
+        clip: &Clip,
+        track: TrackId,
+        aliases: Option<&BTreeMap<SourceId, TrackId>>,
+    ) -> TrackId {
         if clip.kind != TrackKind::Instrument {
             return track;
         }
         let instrument = self.project.instrument(track);
         let is_foreign = instrument.is_some_and(|slot| self.is_foreign(slot));
-        if !alias && instrument.is_some() && !is_foreign {
+        if let Some(&player) = aliases.and_then(|map| map.get(&clip.source))
+            && instrument.is_some()
+            && !self.project.has_rendered_instrument(clip.sound_from)
+            && (is_foreign || self.plays_for_others(player))
+        {
+            return player;
+        }
+        if aliases.is_none() && instrument.is_some() && !is_foreign {
             return track;
         }
         let keeps = match is_foreign {
@@ -668,7 +697,17 @@ impl Editor {
             let mut sources = BTreeMap::new();
             let mut comps = BTreeMap::new();
             let mut copies = Vec::new();
-            let spots = editor.spots(targets, &[])?;
+            let spots = editor.spots(targets, false)?;
+            // An alias can be on an empty track. Its notes still belong to the
+            // plug-in that plays the original, whichever person makes this copy.
+            let mut players = BTreeMap::new();
+            if alias {
+                for c in editor.project.clips() {
+                    if editor.project.has_rendered_instrument(c.sound_from) {
+                        players.entry(c.source).or_insert(c.sound_from);
+                    }
+                }
+            }
             for (target, spot) in targets.iter().zip(spots) {
                 let clip = editor.find_clip(target.clip)?;
                 let source = match clip.kind {
@@ -701,7 +740,7 @@ impl Editor {
                 }
                 let sound = match alias && target.track == clip.track {
                     true => clip.sound_from,
-                    false => editor.sound_after(&clip, target.track, alias),
+                    false => editor.sound_after(&clip, target.track, alias.then_some(&players)),
                 };
                 editor.place(&clip, copy, target, sound, spot)?;
                 copies.push(copy);
@@ -920,8 +959,21 @@ impl Editor {
         ];
         self.copy_values(clip.id.0, right.0, &skipped);
         self.keep_loop_edge(clip, right, clip.looped);
-        self.put(right, Field::LAYER_OFFSET, Value::Unset);
-        let layer = self.layer_behind(clip, clip.edge_at(cut));
+        let at = clip.edge_at(cut);
+        // A layer only breaks ties. Starting anew would bring this half above
+        // an uncut recording that already covers it.
+        let covered = clip.kind == TrackKind::Audio
+            && self
+                .project
+                .clips_on(clip.track)
+                .any(|c| c.begins_at() < at && c.repeats_until > at && c.height() > clip.height());
+        let offset = covered.then(|| at - clip.begins_at());
+        self.put(right, Field::LAYER_OFFSET, offset);
+        let layer = if covered {
+            clip.layer
+        } else {
+            self.layer_behind(clip, at)
+        };
         if clip.reversed {
             self.put(right, Field::LEFT, clip.source_start);
             self.put(right, Field::RIGHT, cut);

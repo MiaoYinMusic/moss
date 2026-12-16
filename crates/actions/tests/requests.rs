@@ -3559,3 +3559,25 @@ fn a_note_is_in_the_region_that_somebody_else_has_joined_meanwhile() {
         assert_eq!(notes(&a), [(0, 60), (8, 62)]);
     }
 }
+
+#[test]
+fn closing_immediately_saves_every_parameter_in_the_request() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = rig.add_instrument("Organ");
+    rig.until("the first settings", |s| {
+        s.plugin_parameters(slot).is_some() && s.project().slot(slot).unwrap().state.is_some()
+    });
+    two_knobs(&mut rig, slot);
+    let mut desk = Desk::new("Band");
+    desk.look(&rig, &Pointing::default());
+    let req = request(json!([{"do":"set_parameter","slot":"s1","parameters":{"7":0.8,"8":0.2}}]));
+    let task = perform(&mut desk, &mut rig, &req).unwrap()["pending_step"]
+        .as_u64()
+        .unwrap();
+    rig.open();
+    assert_eq!(steps(&rig), [task, task]);
+    rig.until("the settings are restored", |s| {
+        s.slot_state(slot).status == moss_session::SlotStatus::Ready
+    });
+    assert_eq!((rig.plugin().knob(), rig.plugin().other()), (204, 51));
+}
