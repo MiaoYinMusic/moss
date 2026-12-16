@@ -41,9 +41,9 @@ pub(crate) struct Plan {
     pub(super) windows: Vec<Window>,
     hits: Option<Hits>,
     pub table: bool,
-    pub lead_frames: Vec<usize>,
     pub remarks: std::collections::BTreeMap<String, Vec<String>>,
 }
+#[derive(Clone)]
 pub(super) struct Window {
     pub frames: Range<usize>,
     pub from: String,
@@ -186,7 +186,6 @@ impl Act for Measure {
             tracks,
             names,
             range: BounceRange::Ticks(from, to),
-            lead_frames: Vec::new(),
             windows,
             table,
             remarks,

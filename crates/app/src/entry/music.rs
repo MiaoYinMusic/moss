@@ -126,16 +126,20 @@ fn has_chords(project: &Project, start: Ticks) -> bool {
 }
 
 impl Shell {
-    pub fn check_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The field stays open when somebody deletes what it is about. Otherwise the
+    /// next letters would be key commands.
+    pub fn check_entry(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = &mut self.entry else { return };
         let w = self.document.read(cx);
-        if !w.is_closed()
-            && self
-                .entry
-                .as_mut()
-                .is_some_and(|e| !e.music.refresh(w.project()))
-        {
-            self.close_entry(window, cx);
+        if w.is_closed() {
+            return;
         }
+        entry.gone = (!entry.music.refresh(w.project())).then_some(match entry.subject {
+            Subject::After { .. } => "The chord before this one was deleted.",
+            Subject::Chord { .. } => "This chord was deleted.",
+            Subject::Key { .. } => "This key signature is no longer here.",
+            _ => "This time signature is no longer here.",
+        });
     }
 
     pub(super) fn update_music(&mut self, cx: &mut Context<Self>) {
@@ -196,8 +200,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.check_entry(window, cx);
-        let Some(entry) = &self.entry else { return };
+        self.check_entry(cx);
+        let Some(entry) = self.entry.as_ref().filter(|e| e.gone.is_none()) else {
+            return;
+        };
         let Music::Chord { span, after, .. } = entry.music else {
             return;
         };

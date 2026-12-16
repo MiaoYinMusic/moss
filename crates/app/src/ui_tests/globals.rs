@@ -1212,12 +1212,49 @@ fn a_deleted_chord_cannot_come_back_on_release_or_confirmation(cx: &mut TestAppC
         rig.edit(|e| {
             e.delete_chords(&[e.project().chords()[0].id]).unwrap();
         });
+        if dialog {
+            // No letter reaches the key commands. M would mute a track.
+            rig.frames();
+            let before = rig.project(|p| p.clone());
+            rig.keys("m 7 / a tab");
+            assert_eq!(rig.typed(), "Cm7/a");
+            rig.click_widget("dialog-ok");
+            assert_eq!(rig.project(|p| p.clone()), before);
+            let notice = rig.cx.read(|cx| {
+                let banner = rig.document.read(cx).notices.banner();
+                banner.unwrap().text.clone()
+            });
+            assert_eq!(notice, "This chord was deleted.");
+        }
         assert!(rig.shell(|s| s.entry.is_none()));
         assert!(rig.timeline(|t| t.gesture.is_none()));
         rig.cx.simulate_mouse_up(to, MouseButton::Left, ALT);
         assert!(rig.chords().is_empty());
         assert_eq!(rig.what_is_selected(), Selected::Nothing);
     }
+}
+
+#[gpui::test]
+fn a_chord_that_an_undo_brings_back_can_be_typed_again(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    rig.edit(|e| {
+        e.add_chord(0, None, Chord::parse("Am").unwrap()).unwrap();
+    });
+    let at = rig.global(Chords, BEAT);
+    rig.double_click(at);
+    rig.frames();
+    rig.cx.simulate_input("D");
+    rig.edit(|e| {
+        e.delete_chords(&[e.project().chords()[0].id]).unwrap();
+    });
+    rig.frames();
+    rig.keys("m");
+    rig.document.update(rig.cx, |w, cx| w.undo(cx));
+    rig.frames();
+    rig.keys("7 enter");
+    assert!(rig.shell(|s| s.entry.is_none()));
+    assert_eq!(rig.chords()[0].2, "Dm7");
 }
 
 #[gpui::test]
@@ -1425,8 +1462,10 @@ fn deleting_the_chord_before_a_proposal_discards_the_proposal(cx: &mut TestAppCo
     rig.frames();
     rig.cx.simulate_input("Am");
     rig.edit(|e| e.delete_chords(&[e.project().chords()[0].id]).unwrap());
-    assert!(rig.shell(|s| s.entry.is_none()));
+    rig.keys("m");
+    assert_eq!(rig.typed(), "Amm");
     rig.keys("enter");
+    assert!(rig.shell(|s| s.entry.is_none()));
     assert!(rig.chords().is_empty());
 }
 
@@ -1471,7 +1510,7 @@ fn a_key_elsewhere_does_not_cancel_a_new_key(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn only_deleting_the_open_signature_closes_its_dialog(cx: &mut TestAppContext) {
+fn a_signature_that_somebody_deletes_stays_deleted(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     rig.keys("g");
     rig.edit(|e| {
@@ -1495,9 +1534,13 @@ fn only_deleting_the_open_signature_closes_its_dialog(cx: &mut TestAppContext) {
     rig.double_click(key);
     rig.frames();
     rig.edit(|e| e.set_key(BAR, None, false).unwrap());
+    rig.enter_text("Am");
     assert!(rig.shell(|s| s.entry.is_none()));
+    assert!(rig.project(|p| p.keys().starting_at(BAR).is_none()));
     rig.double_click(time);
     rig.frames();
     rig.edit(|e| e.set_signature(BAR, None).unwrap());
+    rig.enter_text("5/4");
     assert!(rig.shell(|s| s.entry.is_none()));
+    assert!(rig.project(|p| p.bars().signature_at(BAR).is_none()));
 }

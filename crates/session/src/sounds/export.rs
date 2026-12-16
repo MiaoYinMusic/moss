@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use moss_media::Format;
 use moss_model::{ClipId, FileHash, MAX_TIME, Project, Ticks, TrackId};
@@ -20,8 +21,6 @@ pub struct BounceResult {
     pub files: Vec<PathBuf>,
     pub recordings: Vec<FileHash>,
     pub remarks: Vec<String>,
-    /// Private meter renders keep these frames to warm the loudness filters.
-    pub lead_frames: Vec<usize>,
     /// Exported alone, with the strip that blocks the sound and why.
     pub absent: Vec<(TrackId, TrackId, &'static str)>,
     pub track_remarks: Vec<(TrackId, String)>,
@@ -263,9 +262,14 @@ impl Piece {
     }
 }
 
+type AnalysisFor<'a> = dyn Fn(FileHash) -> Result<Arc<super::Analysis>, super::FileState> + 'a;
+type Meter = Box<dyn FnOnce(&[f32], usize, &dyn Fn(f32) -> bool) -> Result<(), String> + Send>;
+type PrepareMeter =
+    dyn FnMut(&moss_model::Editor, &AnalysisFor<'_>) -> Result<Option<Meter>, String> + Send;
+
 pub(super) enum Purpose {
     Mix,
-    Measure,
+    Measure(Box<PrepareMeter>),
     Export,
     Place(Placement),
     Sample(
@@ -318,8 +322,12 @@ impl Session {
             (Some(source), Some(place)) => source.pieces(self.project(), place.files, true)?.0,
             (Some(source), None) => self.export_pieces(source, range)?.0,
         };
-        let snapshot =
-            super::bounce_plan::Snapshot::new(&self.core, &self.sounds, source.is_none());
+        let snapshot = super::bounce_plan::Snapshot::new(
+            &self.core,
+            &self.sounds,
+            source.is_none(),
+            place.is_some(),
+        );
         let options = place.map(|o| o.render).unwrap_or_default();
         let found = pieces.iter();
         let found = found.flat_map(|piece| snapshot.unavailable_in(self, piece, options));
@@ -343,33 +351,28 @@ impl Session {
         self.render_mix(path, range, format, Purpose::Mix)
     }
 
-    /// Render into a private folder for metering. The caller removes the file
-    /// after reading it. There is no exported file to announce to the user.
-    pub fn render_measurement(
+    /// One snapshot, one strip at a time in caller order. Stereo Out taps the mix.
+    /// Prepare each meter on the session thread. Return None to wait for hit analysis.
+    /// The worker receives interleaved stereo, lead-in frames and a progress callback
+    /// that returns false on cancellation. No measurement files are created.
+    pub fn render_measurements<F>(
         &mut self,
-        folder: &Path,
-        track: Option<TrackId>,
-        range: BounceRange,
-    ) -> Result<JobId, SessionError> {
-        self.render_measurements(folder, &[track.unwrap_or(TrackId::OUTPUT)], range)
-    }
-
-    /// One snapshot, one file per strip in caller order. Stereo Out taps the mix.
-    pub fn render_measurements(
-        &mut self,
-        folder: &Path,
         tracks: &[TrackId],
         range: BounceRange,
-    ) -> Result<JobId, SessionError> {
+        mut prepare: impl FnMut(&moss_model::Editor, &AnalysisFor<'_>) -> Result<Option<F>, String>
+        + Send
+        + 'static,
+    ) -> Result<JobId, SessionError>
+    where
+        F: FnOnce(&[f32], usize, &dyn Fn(f32) -> bool) -> Result<(), String> + Send + 'static,
+    {
         let range = self.bounce_range(range)?;
-        if tracks.is_empty() || !folder.is_dir() {
-            return Err(SessionError::say(
-                "Choose tracks and a folder for measurement.",
-            ));
+        if tracks.is_empty() {
+            return Err(SessionError::say("Choose tracks for measurement."));
         }
         let project = self.project();
         let mut pieces = Vec::new();
-        for (index, &id) in tracks.iter().enumerate() {
+        for &id in tracks {
             let strip = project
                 .track(id)
                 .ok_or_else(|| SessionError::say("Choose a track that is still in the song."))?;
@@ -390,13 +393,15 @@ impl Session {
                 range,
                 clips,
                 tracks: if mix { vec![] } else { vec![id] },
-                path: Some(folder.join(format!("{}.wav", index + 1))),
+                path: None,
             });
         }
         self.enqueue(Request {
             pieces,
             skipped_muted: false,
-            purpose: Purpose::Measure,
+            purpose: Purpose::Measure(Box::new(move |editor, analysis| {
+                Ok(prepare(editor, analysis)?.map(|meter| Box::new(meter) as Meter))
+            })),
             format: Format::Float32,
             render: RenderOptions {
                 include_volume_pan: true,
@@ -523,7 +528,7 @@ impl Session {
         })
     }
 
-    /// Each with its part of the range, and a path that still needs its folder.
+    /// Each with its part of the range, before assigning file names.
     fn export_pieces(
         &self,
         source: &BounceSource,
@@ -545,7 +550,6 @@ impl Session {
                     "A selected region lies outside the range. Choose Song or adjust the cycle.",
                 ));
             }
-            piece.path = Some(safe_name(&piece.name).into());
         }
         Ok((pieces, skipped_muted))
     }
@@ -865,14 +869,6 @@ impl Session {
     /// request, including errors and cancellations.
     pub fn take_finished(&mut self) -> Vec<(JobId, Result<BounceResult, String>)> {
         std::mem::take(&mut self.sounds.finished)
-    }
-
-    /// Read a rendered stereo file in chunks on a worker thread.
-    pub fn read_render(
-        path: &Path,
-        consume: impl FnMut(&[f32], f64) -> bool,
-    ) -> Result<(), String> {
-        moss_media::read_chunks(path, crate::SAMPLE_RATE, consume).map_err(|e| e.to_string())
     }
 
     /// Read just this answer, leaving other callers’ results in the queue.

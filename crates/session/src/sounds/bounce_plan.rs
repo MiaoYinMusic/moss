@@ -157,6 +157,9 @@ pub(super) struct Snapshot {
     /// They are in it, but not as they sound now.
     pub older: BTreeSet<ClipId>,
     pub late: Late,
+    // Measurements have no destination path either, but must include folder
+    // faders and use the same region boundaries as exported tracks.
+    in_place: bool,
     mix: Mix,
     live: BTreeSet<TrackId>,
     places: BTreeMap<SlotId, usize>,
@@ -170,7 +173,7 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn new(core: &Core, sounds: &Sounds, mix: bool) -> Self {
+    pub fn new(core: &Core, sounds: &Sounds, mix: bool, in_place: bool) -> Self {
         let project = core.editor.project().clone();
         let mut live = BTreeSet::new();
         let mut places = BTreeMap::new();
@@ -229,6 +232,7 @@ impl Snapshot {
             missing: BTreeSet::new(),
             older: BTreeSet::new(),
             late: Late::Wait,
+            in_place,
             mix: mixer,
             live,
             places,
@@ -500,7 +504,7 @@ impl Snapshot {
                     }
                     continue;
                 }
-                if piece.path.is_none() {
+                if self.in_place {
                     // Shared folders remain live on the new track. Print the
                     // other folders, including their mutes and automation.
                     let id = TrackId::from_raw(track.key);
@@ -693,7 +697,7 @@ impl Material for Input<'_> {
             project.render_spans(
                 track,
                 |clip| self.includes_clip(clip.id),
-                self.piece.path.is_none(),
+                self.snapshot.in_place,
             )
         }
     }

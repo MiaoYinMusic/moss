@@ -65,8 +65,9 @@ impl Song {
 
 fn samples(result: Value) -> Vec<f32> {
     let mut samples = vec![];
-    moss_session::Session::read_render(
-        std::path::Path::new(result["files"][0].as_str().unwrap()),
+    moss_media::read_chunks(
+        result["files"][0].as_str().unwrap(),
+        moss_session::SAMPLE_RATE,
         |s, _| {
             samples.extend_from_slice(s);
             true

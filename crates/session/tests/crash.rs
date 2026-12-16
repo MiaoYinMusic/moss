@@ -3,11 +3,11 @@
 
 mod support;
 
-use moss_media::{Store, write_wav};
+use moss_media::{Store, read_chunks, write_wav};
 use moss_model::{FileHash, NewNote, NewRecording, TICKS_PER_QUARTER as BEAT, TrackKind};
 use moss_session::{
     BounceRange, FileState, Format, Instrument, Keyboards, LiveEvent, Output, Preferences, Profile,
-    Session, Setup,
+    SAMPLE_RATE, Session, Setup,
 };
 use std::fs;
 use std::os::unix::process::ExitStatusExt;
@@ -266,7 +266,7 @@ fn unfinished_mix_is_reported_and_the_last_mix_survives() {
     let mut s = crash(dir, "render", None);
     assert!(fs::read(dir.join("Mix.wav")).unwrap() == fs::read(dir.join("finished.wav")).unwrap());
     let mut audible = false;
-    Session::read_render(&dir.join("Mix.wav"), |chunk, _| {
+    read_chunks(dir.join("Mix.wav"), SAMPLE_RATE, |chunk, _| {
         audible |= chunk.iter().any(|sample| sample.abs() > 0.01);
         true
     })
@@ -302,6 +302,35 @@ fn cancelling_after_save_as_leaves_no_interruption_in_either_project() {
         assert!(session.tick().notices.is_empty());
     }
     assert_eq!(fs::read_to_string(unrelated).unwrap(), "Other data");
+}
+
+#[test]
+fn opening_removes_what_measurements_of_older_versions_have_left() {
+    let mut rig = Rig::new("Anna");
+    let song = rig.song().to_owned();
+    let names = ["4711 1", "4711 2", "notes"].map(|name| format!("moss-measure-{name}"));
+    let [left, mixed, other] = names.map(|name| song.join(name));
+    for folder in [&left, &mixed, &other] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("Pad.wav"), "Old").unwrap();
+        fs::write(folder.join(".moss-4711-3.part"), "Old").unwrap();
+    }
+    fs::write(mixed.join("Words.txt"), "Mine").unwrap();
+    let outside = rig.folder().join("Outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("Pad.wav"), "Mine").unwrap();
+    std::os::unix::fs::symlink(&outside, song.join("moss-measure-4711 3")).unwrap();
+
+    // Not while somebody has it open.
+    assert!(Session::open(&song, rig.setup()).is_err());
+    assert!(left.join("Pad.wav").exists());
+    rig.close();
+    Session::open(&song, rig.setup()).unwrap();
+    assert!(!left.exists());
+    let kept: Vec<_> = fs::read_dir(mixed).unwrap().flatten().collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].file_name(), "Words.txt");
+    assert!(other.join("Pad.wav").exists() && outside.join("Pad.wav").exists());
 }
 
 #[test]

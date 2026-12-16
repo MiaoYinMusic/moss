@@ -1,10 +1,11 @@
 //! Pack left and right into a single complex FFT. Adding the powers of
 //! opposite bins cancels the cross term, even with opposite channel polarity.
-use moss_session::{SAMPLE_RATE, Session};
+use super::measure::{Plan, Window};
+use moss_session::{JobId, SAMPLE_RATE, Session, SessionError};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::f64::consts::TAU;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::mpsc;
 
 /// Bins of 6 Hz, so a bass at 55 Hz and a bass drum at 80 Hz stay apart.
 const N: usize = 8192;
@@ -102,117 +103,146 @@ impl Meter {
     }
 }
 
-pub(super) fn measure(
-    paths: &[PathBuf],
-    plan: &super::measure::Plan,
-    progress: &AtomicUsize,
-) -> Result<Value, String> {
-    if paths.len() != plan.names.len() || paths.len() != plan.lead_frames.len() {
-        return Err("A track render is missing. Measure the tracks again.".into());
-    }
-    let mut columns = vec![
-        "track",
-        "from",
-        "to",
-        "peak_dbfs",
-        "rms_dbfs",
-        "loudness_lufs",
-        "bands_dbfs",
-    ];
-    if plan.windows.first().is_some_and(|w| w.hit.is_some()) {
-        columns.extend(["seconds", "strength"]);
-    }
+pub(super) struct Results {
+    names: Vec<String>,
+    table: bool,
+    pub remarks: BTreeMap<String, Vec<String>>,
+    tracks: mpsc::Receiver<Vec<(Window, Value)>>,
+}
+
+pub(super) fn start(
+    session: &mut Session,
+    mut plan: Box<Plan>,
+) -> Result<(JobId, Results), SessionError> {
+    let (send, tracks) = mpsc::channel();
+    let results = Results {
+        names: plan.names.clone(),
+        table: plan.table,
+        remarks: std::mem::take(&mut plan.remarks),
+        tracks,
+    };
+    let ids = std::mem::take(&mut plan.tracks);
+    let id = session.render_measurements(&ids, plan.range, move |editor, analysis| {
+        if !plan.resolve_hits(editor, analysis).map_err(|e| e.text)? {
+            return Ok(None);
+        }
+        let windows = plan.windows.clone();
+        let send = send.clone();
+        Ok(Some(
+            move |audio: &[f32], lead, progress: &dyn Fn(f32) -> bool| {
+                let rows = measure(audio, lead, windows, progress)?;
+                send.send(rows).map_err(|_| "Cancelled".into())
+            },
+        ))
+    })?;
+    Ok((id, results))
+}
+
+fn measure(
+    audio: &[f32],
+    lead: usize,
+    windows: Vec<Window>,
+    progress: &dyn Fn(f32) -> bool,
+) -> Result<Vec<(Window, Value)>, String> {
+    let mut meter = Meter::new();
+    let mut cursor = 0;
     let mut rows = Vec::new();
-    let mut remarks = plan.remarks.clone();
-    for (i, path) in paths.iter().enumerate() {
-        let mut meter = Meter::new();
-        let lead = plan.lead_frames[i];
-        let mut silent = Vec::new();
-        let mut cursor = 0;
-        let mut windows = plan.windows.iter().peekable();
-        Session::read_render(path, |chunk, fraction| {
-            if progress.load(Relaxed) == usize::MAX {
-                return false;
-            }
-            let end = cursor + chunk.len() / 2;
-            let mut samples = chunk;
-            while cursor < end
-                && let Some(window) = windows.peek()
-            {
-                let range = window.frames.start + lead..window.frames.end + lead;
-                if cursor < range.start {
-                    // Run the filters through the lead-in and the gaps between hits.
-                    let n = range.start.min(end) - cursor;
-                    for &[l, r] in samples[..2 * n].as_chunks::<2>().0 {
-                        meter.levels.add(l.into(), r.into());
-                    }
-                    cursor += n;
-                    samples = &samples[2 * n..];
-                    if cursor == range.start {
-                        meter.levels.finish_interval();
-                    }
-                    continue;
-                }
-                let n = range.end.min(end) - cursor;
-                meter.add(&samples[..2 * n]);
-                cursor += n;
-                samples = &samples[2 * n..];
-                if cursor == range.end {
-                    let levels = meter.finish();
-                    if levels["peak_dbfs"].is_null() {
-                        silent.push((rows.len() + 1).to_string());
-                    }
-                    if plan.table {
-                        let mut row =
-                            vec![json!(plan.names[i]), json!(window.from), json!(window.to)];
-                        row.extend(columns[3..7].iter().map(|&key| levels[key].clone()));
-                        if let Some((seconds, strength)) = window.hit {
-                            row.extend([
-                                json!((seconds * 1e6).round() / 1e6),
-                                json!((strength * 1000.).round() / 1000.),
-                            ]);
-                        }
-                        rows.push(Value::Array(row));
-                    } else {
-                        rows.push(levels);
-                    }
-                    windows.next();
-                }
-            }
-            progress.fetch_max(
-                ((i as f64 + fraction) * 100. / paths.len() as f64) as usize,
-                Relaxed,
-            );
-            true
-        })?;
-        if progress.load(Relaxed) == usize::MAX {
-            return Err("Cancelled".into());
-        }
-        if silent.len() == plan.windows.len() {
-            remarks
-                .entry("No sound in the measured range.".into())
-                .or_default()
-                .push(plan.names[i].clone());
-        } else if !silent.is_empty() {
-            remarks
-                .entry("Silent rows.".into())
-                .or_default()
-                .extend(silent);
-        }
-        if windows.peek().is_some() {
+    for window in windows {
+        let start = 2 * (lead + window.frames.start);
+        let end = 2 * (lead + window.frames.end);
+        if end > audio.len() || start < cursor || end < start {
             return Err("The render ended early. Measure a shorter range.".into());
         }
+        // Keep filter history across the lead-in, gaps between hits and adjacent rows.
+        let gap = start > cursor;
+        for chunk in audio[cursor..start].chunks(N) {
+            if !progress(cursor as f32 / audio.len() as f32) {
+                return Err("Cancelled".into());
+            }
+            for &[l, r] in chunk.as_chunks::<2>().0 {
+                meter.levels.add(l.into(), r.into());
+            }
+            cursor += chunk.len();
+        }
+        if gap {
+            meter.levels.finish_interval();
+        }
+        for chunk in audio[start..end].chunks(N) {
+            if !progress(cursor as f32 / audio.len() as f32) {
+                return Err("Cancelled".into());
+            }
+            meter.add(chunk);
+            cursor += chunk.len();
+        }
+        rows.push((window, meter.finish()));
     }
-    let mut answer = if plan.table {
-        json!({"columns":columns,"rows":rows,"band_edges_hz":EDGES})
-    } else {
-        rows.pop().ok_or("Choose a longer range to measure.")?
-    };
-    answer["remarks"] = remarks
-        .into_iter()
-        .map(|(message, ids)| json!(format!("{} — {message}", ids.join(", "))))
-        .collect();
-    Ok(answer)
+    Ok(rows)
+}
+
+impl Results {
+    pub fn finish(self) -> Result<Value, String> {
+        let mut columns = vec![
+            "track",
+            "from",
+            "to",
+            "peak_dbfs",
+            "rms_dbfs",
+            "loudness_lufs",
+            "bands_dbfs",
+        ];
+        let mut rows = Vec::new();
+        let mut remarks = self.remarks;
+        for name in self.names {
+            let mut silent = Vec::new();
+            let windows = self
+                .tracks
+                .try_recv()
+                .map_err(|_| "A track render is missing. Measure the tracks again.")?;
+            let count = windows.len();
+            for (window, levels) in windows {
+                if levels["peak_dbfs"].is_null() {
+                    silent.push((rows.len() + 1).to_string());
+                }
+                if self.table {
+                    let mut row = vec![json!(name), json!(window.from), json!(window.to)];
+                    row.extend(columns[3..7].iter().map(|&key| levels[key].clone()));
+                    if let Some((seconds, strength)) = window.hit {
+                        if rows.is_empty() {
+                            columns.extend(["seconds", "strength"]);
+                        }
+                        row.extend([
+                            json!((seconds * 1e6).round() / 1e6),
+                            json!((strength * 1000.).round() / 1000.),
+                        ]);
+                    }
+                    rows.push(Value::Array(row));
+                } else {
+                    rows.push(levels);
+                }
+            }
+            if silent.len() == count {
+                remarks
+                    .entry("No sound in the measured range.".into())
+                    .or_default()
+                    .push(name);
+            } else if !silent.is_empty() {
+                remarks
+                    .entry("Silent rows.".into())
+                    .or_default()
+                    .extend(silent);
+            }
+        }
+        let mut answer = if self.table {
+            json!({"columns":columns,"rows":rows,"band_edges_hz":EDGES})
+        } else {
+            rows.pop().ok_or("Choose a longer range to measure.")?
+        };
+        answer["remarks"] = remarks
+            .into_iter()
+            .map(|(message, ids)| json!(format!("{} — {message}", ids.join(", "))))
+            .collect();
+        Ok(answer)
+    }
 }
 #[cfg(test)]
 mod tests {

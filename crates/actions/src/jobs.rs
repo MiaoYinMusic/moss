@@ -17,11 +17,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering::Relaxed},
-    mpsc,
-};
 
 mod measure;
 mod meter;
@@ -450,13 +445,11 @@ enum Pending {
     Levels(JobId, Option<u64>, String),
     Rendering(
         JobId,
-        Option<Box<measure::Plan>>,
+        Option<Box<meter::Results>>,
         Option<u64>,
         String,
         RenderNotes,
     ),
-    Analyzing(Temporary, Box<measure::Plan>),
-    Reading(Arc<AtomicUsize>, mpsc::Receiver<Result<Value, String>>),
 }
 const SOLO: &str = "The mix follows local solo.";
 const ANYWAY: &str = r#"To render anyway, set "without_missing":true."#;
@@ -603,18 +596,6 @@ impl RenderNotes {
     }
 }
 
-struct Temporary(Vec<PathBuf>);
-impl Drop for Temporary {
-    fn drop(&mut self) {
-        // Only remove our private render. Never recursively delete a project folder.
-        for path in &self.0 {
-            let _ = std::fs::remove_file(path);
-        }
-        if let Some(parent) = self.0.first().and_then(|p| p.parent()) {
-            let _ = std::fs::remove_dir(parent);
-        }
-    }
-}
 // A new directory keeps both mix paths and names chosen by export_tracks private.
 fn folder(base: PathBuf, prefix: &str) -> Result<PathBuf, Problem> {
     for number in 1.. {
@@ -720,7 +701,7 @@ impl Jobs {
                 audio.message()
             )));
         }
-        let mut temporary = None;
+        let mut measurements = None;
         let mut notes = RenderNotes::default();
         let solo = || {
             s.project()
@@ -810,19 +791,10 @@ impl Jobs {
                     plan.remarks
                         .insert(SOLO.into(), vec![names.of(Thing::Track(TrackId::OUTPUT))]);
                 }
-                let dest = folder(
-                    s.path()
-                        .ok_or_else(|| Problem::new("Save the project before measuring."))?,
-                    &format!("moss-measure-{}", std::process::id()),
-                )?;
-                let result = s.render_measurements(&dest, &plan.tracks, plan.range);
-                if let Ok(id) = result {
-                    s.remove_empty_render_folder(id, dest);
-                } else {
-                    let _ = std::fs::remove_dir(dest);
-                }
-                temporary = Some(plan);
-                result
+                meter::start(s, plan).map(|(id, results)| {
+                    measurements = Some(Box::new(results));
+                    id
+                })
             }
         }
         .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
@@ -831,7 +803,7 @@ impl Jobs {
         }
         Ok(self.queue(
             owner,
-            Pending::Rendering(job, temporary, place, prefix, notes),
+            Pending::Rendering(job, measurements, place, prefix, notes),
         ))
     }
     fn queue(&mut self, owner: (moss_model::PersonId, String), pending: Pending) -> Option<u64> {
@@ -1055,12 +1027,13 @@ impl Jobs {
                     },
                 )))
             }
-            Pending::Rendering(id, temp, step, prefix, notes) => {
+            Pending::Rendering(id, measurements, step, prefix, notes) => {
                 if let Some((_, job)) = s.bounce_jobs().find(|(other, _)| *other == id) {
-                    let scale = if temp.is_some() { 0.8 } else { 1. };
-                    self.pending
-                        .insert(number, Pending::Rendering(id, temp, step, prefix, notes));
-                    return Ok(running(job.fraction.map(|v| v * scale)));
+                    self.pending.insert(
+                        number,
+                        Pending::Rendering(id, measurements, step, prefix, notes),
+                    );
+                    return Ok(running(job.fraction));
                 }
                 let result = s.take_finished_job(id).ok_or_else(|| {
                     Problem::new("the session result has already been collected. Poll Desk before take_finished")
@@ -1071,17 +1044,15 @@ impl Jobs {
                         return Ok(done(Err(format!("{prefix}{e}"))));
                     }
                 };
-                if let Some(mut plan) = temp {
-                    let temp = Temporary(result.files);
-                    plan.lead_frames = result.lead_frames;
+                if let Some(mut results) = measurements {
                     for (track, text) in result.track_remarks {
                         let name = names.of(Thing::Track(track));
-                        let ids = plan.remarks.entry(text).or_default();
+                        let ids = results.remarks.entry(text).or_default();
                         if !ids.contains(&name) {
                             ids.push(name);
                         }
                     }
-                    return self.poll_job(names, s, number, Pending::Analyzing(temp, plan));
+                    return Ok(done(results.finish()));
                 }
                 let mut remarks = result.remarks;
                 for (track, blocked, reason) in result.absent {
@@ -1108,57 +1079,16 @@ impl Jobs {
                     "recordings":result.recordings.iter().map(ToString::to_string).collect::<Vec<_>>()
                 }))))
             }
-            Pending::Analyzing(temp, mut plan) => {
-                match plan.resolve_hits(s.editor(), |file| {
-                    s.analysis(file).ok_or_else(|| s.file_state(file))
-                }) {
-                    Err(e) => return Ok(done(Err(e.text))),
-                    Ok(false) => {
-                        self.pending.insert(number, Pending::Analyzing(temp, plan));
-                        return Ok(running(Some(0.8)));
-                    }
-                    Ok(true) => {}
-                }
-                let progress = Arc::new(AtomicUsize::new(0));
-                let worker = progress.clone();
-                let (send, receive) = mpsc::channel();
-                std::thread::Builder::new()
-                    .name("Measure".into())
-                    .spawn(move || {
-                        let answer = meter::measure(&temp.0, &plan, &worker);
-                        drop(temp);
-                        let _ = send.send(answer);
-                    })
-                    .map_err(|e| Problem::new(format!("try measuring again. {e}")))?;
-                self.pending
-                    .insert(number, Pending::Reading(progress, receive));
-                Ok(running(Some(0.8)))
-            }
-            Pending::Reading(progress, rx) => match rx.try_recv() {
-                Ok(answer) => Ok(done(answer)),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    Ok(done(Err("measure again in a shorter range".into())))
-                }
-                Err(mpsc::TryRecvError::Empty) => {
-                    let fraction = progress.load(Relaxed).min(100) as f32 / 500.;
-                    self.pending.insert(number, Pending::Reading(progress, rx));
-                    Ok(running(Some(0.8 + fraction)))
-                }
-            },
         }
     }
     fn cancel(&mut self, s: &mut Session, number: u64) -> bool {
         match self.pending.get(&number) {
-            Some(Pending::Import(..) | Pending::Sample(..) | Pending::Analyzing(..)) => {
+            Some(Pending::Import(..) | Pending::Sample(..)) => {
                 self.pending.insert(number, Pending::Cancelled);
                 true
             }
             Some(Pending::Cancelled) => false,
             Some(Pending::Levels(id, ..) | Pending::Rendering(id, ..)) => s.cancel(*id),
-            Some(Pending::Reading(progress, _)) => {
-                progress.store(usize::MAX, Relaxed);
-                true
-            }
             None => false,
         }
     }

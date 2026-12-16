@@ -49,6 +49,9 @@ pub struct Entry {
     /// The text that was in the field at first.
     proposed: String,
     music: Music,
+    /// Says so while what this is about is no longer in the song. An undo may
+    /// bring it back.
+    gone: Option<&'static str>,
     previous: gpui::FocusHandle,
     _subscriptions: [Subscription; 2],
 }
@@ -114,6 +117,7 @@ impl Shell {
             field,
             proposed: value,
             music,
+            gone: None,
             previous,
             _subscriptions: [events, blur],
         });
@@ -128,7 +132,12 @@ impl Shell {
     }
 
     fn confirm_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.check_entry(cx);
         let Some(entry) = &self.entry else { return };
+        if let Some(gone) = entry.gone {
+            self.document.update(cx, |w, cx| w.complain(gone, cx));
+            return self.close_entry(window, cx);
+        }
         let field = entry.field.clone();
         let (subject, text) = (entry.subject, field.read(cx).text().to_owned());
         if matches!(subject, Subject::Chord { .. } | Subject::After { .. }) {
@@ -143,10 +152,6 @@ impl Shell {
                 Subject::Key { start } => keys.chosen_at(start).is_some(),
                 _ => false,
             };
-        self.check_entry(window, cx);
-        if self.entry.is_none() {
-            return;
-        }
         if is_same || self.enter(subject, &text, cx) {
             self.close_entry(window, cx);
         } else {
@@ -225,6 +230,10 @@ impl Shell {
                 "Go to Position".to_owned(),
                 "Bar, beat, division and tick, or minutes:seconds",
             ),
+        };
+        let (title, hint) = match entry.gone {
+            Some(gone) => (gone.to_owned(), "OK closes this and changes nothing."),
+            None => (title, hint),
         };
         let dialog =
             div()

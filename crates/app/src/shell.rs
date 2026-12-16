@@ -160,8 +160,8 @@ impl Shell {
         let people_panel = cx.new(|_| PeoplePanel::default());
         let history = cx.new(|_| HistoryPanel::default());
 
-        cx.observe_in(&document, window, |this, document, window, cx| {
-            this.check_entry(window, cx);
+        cx.observe(&document, |this, document, cx| {
+            this.check_entry(cx);
             let w = document.read(cx);
             if let Some(Popup::Takes { clip, take }) = this.open_popup
                 && !w.is_closed()

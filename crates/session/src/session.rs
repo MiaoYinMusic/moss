@@ -209,6 +209,7 @@ impl Session {
         // Editor::open creates the media directory if it seems to be missing.
         check_media_folder(&path.join("files"))?;
         let (mut editor, repaired) = Editor::open(path, me.clone())?;
+        crate::sounds::remove_old_measurements(path);
         // The folder remembers its person. The name and the colour may be new.
         if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
             editor.introduce(&me)?;
