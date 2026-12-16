@@ -81,6 +81,8 @@ struct Quantize {
 | `pitches` | 开了 Flex Pitch 的录音片段 `region`。分析没完会提示稍等。列出音名、偏差音分、位置、长度、电平和逐音调整，移调前的值 |
 | `region`、`details`、`takes`、`flex` | `region`，如 `"r1"` |
 
+`read flex` 的 `items` 列出标记和源文件帧号。分析完成后，`hits` 列出第一遍的起音，从 1 编号。和量化一样，标记连同它前后 20 毫秒内的起音算一个。两列共用 `skip`，各页最多 100 项，余数分别看 `more` 和 `more_hits`。
+
 `look` 和 `read project` 的 `bpm` 是开头的速度。有多处速度时，另给播放头处的 `bpm_at_playhead`。拍号写成 `[小节, 拍号]`。变拍截短了前一小节时另写实际长度，如 `["3","3/4",{"previous_bar_length":"2 beats"}]`。`read signatures` 也这样写。
 
 `read region` 也能用 `regions` 代替 `region`，选法见第 3 节。例如 `{"kind":"region","regions":{"track":"Bass"}}`。`items` 每页最多 100 个片段、共 1500 个事件。`more` 是还没读完的片段数。只要大于零，下次就把答复里的 `skip` 原样传回，接着读。同一片段可能跨页。批量读时，各片段省略的字段和值列在 `defaults`，单读时给全。`shares_notes_with` 列出共用音符的其他片段。单读片段时给全，其他地方只列前四个，余数在 `more_aliases`。
@@ -111,14 +113,14 @@ struct Quantize {
 
 `change_notes` 改力度时三选一。用 `velocity` 统一设值，`scale_velocity` 按百分比缩放，`add_velocity` 加减整数（−126 到 126）。例如 `"add_velocity":-10` 让每个音轻 10，保留原来的力度差，碰到 1 或 127 时逐音截住。
 
-`change_notes`、`delete_notes`、`transpose`、`legato`、`change_speed`、`quantize`、`swing`、`humanize` 的 `choose` 可以只匹配部分片段。没匹配的片段编号列在 `without_match`，全部匹配就省略这个字段。一个音都没选到才报错。点名了录音或别人锁住的片段仍会失败。后三项给了 `choose` 就只能选 MIDI 片段，控制器不动。改音符或控制器时，没选中但共享内容跟着改变的片段列在 `linked_regions`。片段自动变长时，`grew` 按编号列出新的结束位置。`legato` 和 `change_speed` 遇到共享音符的片段边缘不同、做法冲突时，先用 `make_independent` 分开。录音时不能改动已有片段里的音符，请先停止录音。
+`split_notes`、`join_notes`、`remove_overlaps`、`change_notes`、`delete_notes`、`transpose`、`legato`、`change_speed`、`quantize`、`swing`、`humanize` 的 `choose` 可以只匹配部分片段。没匹配的片段编号列在 `without_match`，全部匹配就省略这个字段。一个音都没选到才报错。点名了录音或别人锁住的片段仍会失败。后三项给了 `choose` 就只能选 MIDI 片段，控制器不动。改音符或控制器时，没选中但共享内容跟着改变的片段列在 `linked_regions`。片段自动变长时，`grew` 按编号列出新的结束位置。`legato` 和 `change_speed` 遇到共享音符的片段边缘不同、做法冲突时，先用 `make_independent` 分开。录音时不能改动已有片段里的音符，请先停止录音。
 
 `write_controller` 和 `delete_controller` 接受控制器编号或读出的名称，如 `pressure`、`controller 74` 和 `pitch bend`。`write_controller` 的点要在 `to` 之前。若在 `to` 补写了原值，结果的 `restored` 给出这个值。弯音、压力、调制轮和踏板没有原值时回到 0，其他控制器没有原值就不补。删除踏板松开的事件时，若之前踩下的踏板会一直保持，就补一次松开。
 
 - `set_region` 的 `loop_until` 可以给位置、`"next"` 或 `"off"`。给位置时只在执行当时检查同轨的下一个起点。只有 `"next"` 会跟随以后的改动。给定位置超过下一个起点时，结果的 `loop_until` 按片段编号列出提前停下的位置。没有空间时，点名的报错，批量的列在 `left_out`。若要改变时长，先用一次 `set_region` 设置 `stretch_percent` 或 `follow_tempo`，再用一次设置循环。MIDI 片段一开循环就固定每遍的长度，关掉仍保留。改音符和控制器不改变每遍的长度，用 `trim_region` 改边缘。
 - `copy_regions` 给了 `to` 就从那里复制。省略时从原片段后面找，每隔 `every` 看一次，整组在各自目标轨道上都有空位才放下。可以反复发，也可用 `times` 连续复制。默认间隔是整组选区的跨度，循环到下一片段的只算一遍。结果的 `at` 和 `regions` 一一对应。
 - `join_regions` 不能混合静音和发声的片段。`duplicate_part` 保留拆开的两半之间的联系。截取录音时只保留范围内原有的渐变。只改一端的渐变不会改变另一端。
-- `comp` 选的遍必须覆盖指定的整段。循环的合成有空白或分成几段时，先关掉循环再用 `flatten_takes`。
+- `comp` 选的遍必须覆盖指定的整段。`new:true` 先把当前听到的内容另存为新合成，再按 `parts` 改。省略 `parts` 就只另存。返回片段号和合成序号。循环的合成有空白或分成几段时，先关掉循环再用 `flatten_takes`。
 - `split_regions` 拆开循环片段后，只有右半段继续循环。要把每一遍都切开，先关循环，用 `copy_regions` 做出各遍，再拆分。
 
 `write_automation` 用 `points`、`line` 或 `hold`，音量和发送用 dB，声像从 −100 到 100。自带效果器、MIDI 效果和乐器的旋钮都用各自的单位。用 `read knobs` 读名称、范围和单位，`add_effect`、`set_effect` 的 `knobs` 和曲线用同一个名字（例如 Drums 的 `Kick Level`），AU 和 VST3 用 0 到 1。按控件行程连直线，曲线要多给几个点。个别位置无法用旋钮读数或声像百分比写回，复制时用该点的 `exact` 代替 `value`。同一位置的两个值表示跳变。静音从该点起用 4 毫秒淡出，音量到 −96 dB 就无声。写在 `to` 的点落在它前面 1/16 tick。到 `to` 默认回到原曲线，`keep_last:true` 则保持末值，直到后面已有的下一个点。按范围删除保留范围外的曲线，不含 `to`。`thin_automation` 的 `tolerance` 是全程的百分比（0 到 100）。
@@ -159,6 +161,22 @@ struct Quantize {
 | Sampler | `add_zone` 给 `slot`，再给 `region` 或从 `zones`、`details` 读出的 `recording`（整份源录音），或单独发带 `path` 的文件导入任务。`set_zone` 给 `zone` 和要改的字段，时间以秒计，`loop_seconds:null` 取消循环。播放头处听到的是 Slice 模式时，移动共享边缘也会裁剪相邻采样区。`map_zones` 从 `first` 起逐键排列。`slice_region` 给 `region`，按起音切片并写出对应的 MIDI 音符 |
 | 混音组 | `add_group`、`set_group` 的 `tracks` 给完整成员列表，`settings` 只给要改的开关。`set_strip` 默认 `take_along:true`，`moved_with` 是一起改变的其他通道。给 `alone:true` 或 `take_along:false` 单改。窗口的选中状态和本地组总开关不影响操作 |
 | Flex Pitch | `set_strip` 给 `flex:"pitch"`。`correct_pitch` 给 `region`、`scale:"A minor"` 和百分数 `strength`。`set_pitch` 给 `numbers`，可改 `pitch` 或 `shift_cents`、`drift_in`、`drift_out`、`vibrato`、`gain_db`、`formant`。`move_pitch_notes` 给 `by` 或单音的 `at`、`length`。编号从 1 起。往前移小节与 `move_regions` 一样算。移动前先露出被裁掉的音符边缘。拆分、合并后重读序号。要撤掉拆分，`reset_pitch` 选中两半。拆分还在时返回 `split_kept:true`。`notes_from_audio` 可给已有乐器轨 `track`，省略则新建 |
+
+| 操作 | 用法 |
+| --- | --- |
+| `pack_takes` | 把同轨的录音 `regions` 装进同一个录音文件夹。给 `track` 可先把多轨录音移到这条轨道。遍的序号按片段新建或导入的先后排。返回 `region`、按这个序号排列的原片段号 `packed` 和遍数 `takes`。可用 `as` |
+| `unpack_takes` | 拆开 `regions`。当前播放的内容留在原轨，其余遍静音。给 `new_tracks:true` 把其余遍各放一轨。`regions` 和 `tracks` 一一对应 |
+| `edit_take` | 给 `region` 和 `read takes` 里的 `take` 或 `comp` 序号。用 `name` 改名，空串恢复原名。`delete:true` 删除后要重读序号。共用的文件夹一起改。只有录音的人能删那一遍 |
+| `flex_marker` | 给录音 `region` 和 `read flex` 里的起音号 `hit` 或源文件帧号 `frame`。用 `to` 移到歌曲位置，或用带正负号的长度 `by` 挪动，都省略就固定在原处。`delete:true` 删除标记。`held` 列出固定的相邻起音，`moved_with` 列出锁定量化的其他片段，它们用同样的标记。已打开的 Flex 模式不变 |
+| `split_notes` | 选 `regions` 和可选的 `choose`。给歌曲位置列表 `at`，或用 `parts` 把每个音等分成 2 到 500 份。共用音符的片段合并切点，同一处只切一次。`added` 是新增音符数 |
+| `join_notes` | 每个片段中，选中的同音高音符合成一个，保留第一个的力度，延到最晚的结尾。`removed` 是减少的音符数 |
+| `remove_overlaps` | 选中的同音高音符有重叠时，把前一个缩短到下一个的起点。同时起音的不动 |
+| `change_notes` | 用带正负号的长度 `by` 一起移动选中的音符，保留间距。不能同时给 `start` |
+| `stretch_midi` | 把 `regions` 里的音符和控制器一起伸缩。给目标长度 `length` 或新旧长度之比 `ratio`。`left:true` 固定右端。`changes` 逐个给出新范围和是否分开了共享内容 |
+| `edit_change` | `kind` 给 `tempo` 或 `signature`，`at` 指定已有变化。给 `to` 移动，或用 `delete:true` 删除。拍号的 `to` 按移好以后的小节数，和窗口里拖动一样。开头只能改值 |
+| `set_tempo` | 在渐变里插入速度点时，省略 `bend` 就接着渐变。结果给出位置、速度和弯曲程度 |
+| `move_regions` | `track` 指最上面一行的目标轨，保留行距。默认 `overlap:"layer"` 叠放。`trim` 裁掉下面被盖住的部分，`crossfade` 还给相接的录音加交叉渐变。别人锁住音符的片段不裁，会报错。返回 `tracks`、`at`，裁剪时另列 `trimmed`、`deleted`、`split_off`。只因后面的片段变了而多循环或少循环的不算 |
+| `copy_regions` | `track` 和 `overlap` 同移动，另外可给这些片段所在的轨道文件夹，复制回原来各轨。要盖住已有片段，给 `to` 指定落点 |
 
 `remove_sections` 按编号去重，同一段只删一次。`write_tempo` 的渐变从起点起每隔一个十六分音符变一次速度。长度不超过一个十六分音符时，直接在终点变速。
 
@@ -212,7 +230,7 @@ struct Quantize {
 3. 每个操作至少有一个测试，用的是 JSON，不是 Rust 结构；`find_actions` 给的例子都真的能跑。
 4. `scripts/drive-agent.py` 通过 `moss mcp` 在共享的空工程编出十六小节，包含侧链、琶音、分组、采样切片和音高校正，调到 −16 LUFS ±1。两份工程并轨后逐样本比较。
 
-## 8. 当前操作清单（92 项）
+## 8. 当前操作清单（101 项）
 
 | 类别 | 操作 |
 | --- | --- |
@@ -223,8 +241,8 @@ struct Quantize {
 | Flex Pitch | `correct_pitch`、`set_pitch`、`move_pitch_notes`、`split_pitch_note`、`join_pitch_notes`、`reset_pitch`、`notes_from_audio` |
 | 自动化 | `write_automation`、`delete_automation`、`thin_automation` |
 | 写入片段 | `add_region`、`add_notes` |
-| 音符与控制器 | `change_notes`、`delete_notes`、`transpose`、`legato`、`change_speed`、`write_controller`、`delete_controller` |
-| 片段 | `move_regions`、`copy_regions`、`delete_regions`、`split_regions`、`join_regions`、`trim_region`、`set_region`、`make_independent`、`duplicate_part`、`choose_take`、`comp`、`flatten_takes`、`slice_at_hits`、`reset_flex` |
-| 时间 | `quantize`、`swing`、`align`、`apply_groove`、`humanize` |
-| 歌曲 | `rename_song`、`set_tempo`、`write_tempo`、`set_signature`、`add_marker`、`set_marker`、`delete_marker`、`add_section`、`set_section`、`split_section`、`move_sections`、`copy_sections`、`clear_sections`、`remove_sections` |
+| 音符与控制器 | `split_notes`、`join_notes`、`remove_overlaps`、`change_notes`、`delete_notes`、`transpose`、`legato`、`change_speed`、`write_controller`、`delete_controller` |
+| 片段 | `move_regions`、`copy_regions`、`delete_regions`、`split_regions`、`join_regions`、`trim_region`、`set_region`、`make_independent`、`duplicate_part`、`stretch_midi`、`pack_takes`、`unpack_takes`、`edit_take`、`choose_take`、`comp`、`flatten_takes`、`slice_at_hits`、`reset_flex` |
+| 时间 | `flex_marker`、`quantize`、`swing`、`align`、`apply_groove`、`humanize` |
+| 歌曲 | `rename_song`、`set_tempo`、`write_tempo`、`edit_change`、`set_signature`、`add_marker`、`set_marker`、`delete_marker`、`add_section`、`set_section`、`split_section`、`move_sections`、`copy_sections`、`clear_sections`、`remove_sections` |
 | 文件与测量 | `import_audio`、`import_midi`、`normalize_regions`、`bounce_in_place`、`export`、`measure` |

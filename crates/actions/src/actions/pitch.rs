@@ -4,7 +4,7 @@ use crate::{
     Problem,
     names::Thing,
     stage::Stage,
-    words::{Length, Pitch, Position, bar_ticks, check, length, pitch, position},
+    words::{Length, Pitch, Position, check, length, pitch, position},
 };
 use moss_model::{Clip, FlexMode, PitchEdit, PitchNote, PitchScale, Project, Recording, Ticks};
 use moss_session::{FileState, Pitches};
@@ -288,16 +288,7 @@ impl Act for Move {
         let r = recording(s.project(), c, &self.region)?;
         let (a, b) = span(s.project(), c, r, q.notes[0]);
         let start = match (self.by, self.at) {
-            (Some(l), None) => match l.0.strip_prefix('-') {
-                Some(v) => {
-                    let length = Length(v.into());
-                    let ticks = length.read(a, s.bars())?;
-                    a + length
-                        .bar_count()
-                        .map_or(-ticks, |count| bar_ticks(a, -count, s.bars()))
-                }
-                None => a + l.read(a, s.bars())?,
-            },
+            (Some(l), None) => a + super::regions::distance(&l, a, s.bars())?,
             (None, Some(at)) if q.notes.len() == 1 => at.read(s.bars())?,
             (None, None) if self.length.is_some() => a,
             _ => {

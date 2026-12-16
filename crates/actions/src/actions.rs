@@ -6,11 +6,13 @@ mod automation;
 pub(crate) mod effects;
 mod events;
 pub(crate) mod groups;
+pub(crate) mod markers;
 pub(crate) mod notes;
 pub(crate) mod pitch;
 mod regions;
 pub(crate) mod sampler;
 mod song;
+mod takes;
 mod timing;
 mod tracks;
 
@@ -104,6 +106,8 @@ pub fn all() -> &'static [Action] {
         events::ACTIONS,
         timing::ACTIONS,
         regions::ACTIONS,
+        takes::ACTIONS,
+        markers::ACTIONS,
         song::ACTIONS,
         effects::ACTIONS,
         automation::ACTIONS,
@@ -228,7 +232,19 @@ fn related(action: &str) -> &'static str {
         "swing" => "shuffle jazz",
         "apply_groove" => "borrow pocket feel rhythm",
         "add_notes" => "chord pattern snare hat drum beat",
-        "change_notes" => "velocity softer longer shorter",
+        "change_notes" => {
+            "velocity softer longer shorter move nudge shift earlier later early late"
+        }
+        "edit_take" => "delete rename comp",
+        "comp" => "clone new take folder",
+        "edit_change" => "move delete remove tempo signature meter",
+        "split_notes" => "cut scissors divide equal",
+        "join_notes" => "glue merge",
+        "flex_marker" => {
+            "place move delete hit recording transient warp earlier later early late nudge"
+        }
+        "remove_overlaps" => "overlapping note shorten",
+        "stretch_midi" => "length ratio region controllers",
         "legato" => "connect gap sustain",
         "transpose" => "octave higher lower key",
         "change_speed" => "twice faster slower half double time",

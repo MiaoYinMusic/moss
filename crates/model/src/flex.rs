@@ -295,9 +295,10 @@ impl FlexMap {
         Self(slice(&self.0), Some(slice(clock)))
     }
 
-    /// Edge markers hold the cut, not nearby attacks. A detected attack
-    /// exactly at the cut still belongs to this pass.
-    pub(crate) fn hit_frames(
+    /// What is struck between these edges: the markers, and those of `transients`
+    /// that no marker holds. Edge markers hold the cut, not nearby attacks. A
+    /// detected attack exactly at the cut still belongs to this pass.
+    pub fn hit_frames(
         &self,
         edges: (FlexPoint, FlexPoint),
         transients: impl Iterator<Item = i64>,

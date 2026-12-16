@@ -156,6 +156,20 @@ fn region(d: &mut Desk, s: &Session, c: &moss_model::Clip, id: &Value) -> Value 
             r["choices"] = pages(d, s, json!({"kind":"takes","region":id}))["items"].take();
         }
         if p.track(c.track).unwrap().flex == Some(moss_model::FlexMode::Pitch) {
+            if c.chosen
+                .is_some_and(|v| matches!(v.choice, moss_model::Choice::Comp(_)))
+            {
+                // A comp can switch files between notes. There is no single pitch lane.
+                let err = d
+                    .read(
+                        s,
+                        &Pointing::default(),
+                        json!({"kind":"pitches","region":id}),
+                    )
+                    .unwrap_err();
+                assert!(err.text.contains("flatten"), "{err}");
+                return r;
+            }
             r["pitches"] = pages(d, s, json!({"kind":"pitches","region":id}))["items"].take();
             let recording = p.recording(c.source).unwrap();
             let map = p.flex(c.source);
@@ -352,6 +366,10 @@ fn restored(before: &Project, after: &Project, request: &Request) {
                 | "copy_sections"
                 | "join_regions"
                 | "split_regions"
+                | "pack_takes"
+                | "unpack_takes"
+                | "stretch_midi"
+                | "flex_marker"
                 | "flatten_takes"
                 | "comp"
                 | "notes_from_audio"
@@ -1359,6 +1377,35 @@ fn recordings(seed: u64) -> Counts {
         ]),
     )
     .unwrap();
+    p.send(
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"instrument","name":"Hands"},
+            {"do":"add_region","track":"Hands","at":"1","length":"2 bars",
+             "notes":[["1","2 beats",[60,64],90],["1.2","1 beat",60,70]]}
+        ]),
+    );
+    let keys = named(&p.view, "Hands")["regions"][0]["id"].clone();
+    for action in [
+        json!({"do":"change_notes","regions":keys,"by":r.pick(&["1 beat","1/8"])}),
+        json!({"do":"remove_overlaps","regions":keys}),
+        json!({"do":"split_notes","regions":keys,"parts":2+r.next(5)}),
+        json!({"do":"join_notes","regions":keys}),
+        json!({"do":"stretch_midi","regions":keys,"ratio":r.pick(&[0.5,1.25,2.0])}),
+        json!({"do":"set_tempo","at":"8","bpm":90+r.next(60)}),
+        json!({"do":"edit_change","kind":"tempo","at":"8","to":r.pick(&["7","9"])}),
+        json!({"do":"edit_take","region":take,"take":1+r.next(2),"name":"Guide"}),
+        json!({"do":"flex_marker","region":region,"frame":24000+r.next(1000)}),
+        json!({"do":"flex_marker","region":region,"hit":1+r.next(3),"by":r.pick(&["-60 ticks","1/64"])}),
+        json!({"do":"set_signature","at":"9","signature":"3/4"}),
+        json!({"do":"edit_change","kind":"signature","at":"9","to":r.pick(&["7","12"])}),
+        json!({"do":"move_regions","regions":keys,"by":"1 bar","overlap":"trim"}),
+        json!({"do":"copy_regions","regions":region,"to":"5","times":2}),
+        json!({"do":"pack_takes","regions":{"track":track,"from":"5"}}),
+        json!({"do":"unpack_takes","regions":{"track":track,"from":"5"},"new_tracks":r.next(2)==0}),
+    ] {
+        p.send(&mut s, json!([action]));
+    }
     let sampler = named(&p.view, "Sampler")["plug_ins"][0]["id"].clone();
     p.send(
         &mut s,

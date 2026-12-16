@@ -406,96 +406,6 @@ fn place(
     Ok(ids.into_iter().map(NoteId::raw).collect())
 }
 
-fn split(
-    editor: &mut Editor,
-    source: SourceId,
-    ids: &[u128],
-    at: Ticks,
-) -> Result<Vec<u128>, EditError> {
-    let mut left = selected(editor, source, ids);
-    left.retain(|n| n.start < at && at < n.end());
-    if left.is_empty() {
-        return Ok(ids.to_vec());
-    }
-    let right: Vec<_> = left
-        .iter_mut()
-        .map(|n| {
-            let length = n.end() - at;
-            n.length = at - n.start;
-            NewNote {
-                start: at,
-                length,
-                key: n.key,
-                velocity: n.velocity,
-            }
-        })
-        .collect();
-    editor.change_notes(source, &left, "Split Notes")?;
-    let mut selection = ids.to_vec();
-    selection.extend(
-        editor
-            .add_notes(source, &right)?
-            .into_iter()
-            .map(NoteId::raw),
-    );
-    Ok(selection)
-}
-
-fn join(editor: &mut Editor, source: SourceId, ids: &[u128]) -> Result<Vec<u128>, EditError> {
-    let mut first = BTreeMap::<u8, Note>::new();
-    let mut remove = Vec::new();
-    for n in selected(editor, source, ids) {
-        let head = first.entry(n.key).or_insert(n);
-        if head.id != n.id {
-            head.length = head.length.max(n.end() - head.start);
-            remove.push(n.id);
-        }
-    }
-    if remove.is_empty() {
-        return Ok(ids.to_vec());
-    }
-    let kept: Vec<_> = first.into_values().collect();
-    editor.change_notes(source, &kept, "Join Notes")?;
-    editor.delete_notes(source, &remove)?;
-    Ok(kept.iter().map(|n| n.id.raw()).collect())
-}
-
-fn lengths(
-    editor: &mut Editor,
-    source: SourceId,
-    ids: &[u128],
-    legato: bool,
-) -> Result<(), EditError> {
-    let mut notes = selected(editor, source, ids);
-    // Work backwards by chord so simultaneous starts never get zero length.
-    let mut next = None;
-    let mut pitches = [None; 128];
-    for chord in notes.chunk_by_mut(|a, b| a.start == b.start).rev() {
-        for n in chord.iter_mut() {
-            let stop = if legato {
-                next
-            } else {
-                pitches[usize::from(n.key)]
-            };
-            if let Some(stop) = stop
-                && (legato || n.end() > stop)
-            {
-                n.length = stop - n.start;
-            }
-        }
-        for n in chord {
-            next = Some(n.start);
-            pitches[usize::from(n.key)] = next;
-        }
-    }
-    let label = if legato {
-        "Force Legato"
-    } else {
-        "Remove Overlaps"
-    };
-    editor.change_notes(source, &notes, label)
-}
-
 fn edit(
     editor: &mut Editor,
     clip: &Clip,
@@ -635,14 +545,35 @@ fn apply_event(
                 Ok(ids)
             });
         }
-        RollEvent::Split { ids } => return split(editor, source, ids, clip.to_source(head)),
-        RollEvent::Join { ids } => return join(editor, source, ids),
+        RollEvent::Split { ids } => {
+            let mut result = ids.clone();
+            result.extend(
+                editor
+                    .split_notes(source, &model_ids(ids), &[clip.to_source(head)], None)?
+                    .into_iter()
+                    .map(NoteId::raw),
+            );
+            return Ok(result);
+        }
+        RollEvent::Join { ids } => {
+            return Ok(editor
+                .join_notes(source, &model_ids(ids))?
+                .into_iter()
+                .map(NoteId::raw)
+                .collect());
+        }
         RollEvent::ForceLegato { ids } | RollEvent::RemoveOverlaps { ids } => {
-            lengths(
-                editor,
+            let legato = matches!(event, RollEvent::ForceLegato { .. });
+            let mut notes = selected(editor, source, ids);
+            Note::connect(&mut notes, legato, None);
+            editor.change_notes(
                 source,
-                ids,
-                matches!(event, RollEvent::ForceLegato { .. }),
+                &notes,
+                if legato {
+                    "Force Legato"
+                } else {
+                    "Remove Overlaps"
+                },
             )?;
             ids
         }

@@ -88,7 +88,127 @@ impl QuantizeOptions {
     }
 }
 
+impl Note {
+    /// In start order. Legato reaches the next chord. Removing overlaps
+    /// only shortens notes of the same pitch. Simultaneous starts stay together.
+    pub fn connect(notes: &mut [Note], legato: bool, mut next: Option<Ticks>) {
+        let mut pitches = [None; 128];
+        for chord in notes.chunk_by_mut(|a, b| a.start == b.start).rev() {
+            for n in chord.iter_mut() {
+                let stop = if legato {
+                    next
+                } else {
+                    pitches[usize::from(n.key)]
+                };
+                if let Some(stop) = stop
+                    && (legato || n.end() > stop)
+                {
+                    n.length = stop - n.start;
+                }
+            }
+            for n in chord {
+                next = Some(n.start);
+                pitches[usize::from(n.key)] = next;
+            }
+        }
+    }
+}
+
 impl Editor {
+    /// Cut at source positions or divide each note evenly. Keep each
+    /// original id on its first piece and return the new ids.
+    pub fn split_notes(
+        &mut self,
+        source: SourceId,
+        ids: &[NoteId],
+        at: &[Ticks],
+        parts: Option<u16>,
+    ) -> Result<Vec<NoteId>, EditError> {
+        if parts.is_some() != at.is_empty() || parts.is_some_and(|n| n < 2) {
+            return Err(EditError::Impossible(
+                "Give split positions or at least two parts.",
+            ));
+        }
+        let mut at = at.to_vec();
+        at.sort_unstable();
+        at.dedup();
+        let mut left = self.changed(source, ids, |n| *n);
+        let mut right = Vec::new();
+        for n in &mut left {
+            let (start, end) = (n.start, n.end());
+            let mut last = end;
+            // Work from the end so rounding never changes the total duration.
+            let mut cut = |tick| {
+                right.push(NewNote {
+                    start: tick,
+                    length: last - tick,
+                    key: n.key,
+                    velocity: n.velocity,
+                });
+                last = tick;
+            };
+            if let Some(count) = parts.map(Ticks::from) {
+                if n.length < count {
+                    return Err(EditError::OutOfRange("Choose fewer parts for short notes."));
+                }
+                for i in (1..count).rev() {
+                    cut(start + n.length * i / count);
+                }
+            } else {
+                let first = at.partition_point(|&v| v <= start);
+                let stop = at.partition_point(|&v| v < end);
+                for &tick in at[first..stop].iter().rev() {
+                    cut(tick);
+                }
+            }
+            n.length = last - start;
+        }
+        self.group("Split Notes", |e| {
+            e.change_notes(source, &left, "Split Notes")?;
+            e.add_notes(source, &right)
+        })
+    }
+
+    /// Keep the first note of each key, through the furthest selected end.
+    pub fn join_notes(
+        &mut self,
+        source: SourceId,
+        ids: &[NoteId],
+    ) -> Result<Vec<NoteId>, EditError> {
+        let mut first = BTreeMap::<u8, Note>::new();
+        let mut remove = Vec::new();
+        for n in self.changed(source, ids, |n| *n) {
+            let head = first.entry(n.key).or_insert(n);
+            if head.id != n.id {
+                head.length = head.length.max(n.end() - head.start);
+                remove.push(n.id);
+            }
+        }
+        if remove.is_empty() {
+            return Ok(ids.to_vec());
+        }
+        let kept: Vec<_> = first.into_values().collect();
+        self.group("Join Notes", |e| {
+            e.change_notes(source, &kept, "Join Notes")?;
+            e.delete_notes(source, &remove)?;
+            Ok(kept.iter().map(|n| n.id).collect())
+        })
+    }
+
+    /// Check a nudge against every placement, including linked regions.
+    pub fn can_move_notes(&self, clip: &crate::Clip, notes: &[Note], by: Ticks) -> bool {
+        let windows: Vec<_> = self
+            .project
+            .clips()
+            .filter(|c| c.source == clip.source)
+            .collect();
+        notes.iter().all(|n| {
+            n.start
+                .checked_add(by)
+                .is_some_and(|to| clip.stays_visible(&windows, n.start, to))
+        })
+    }
+
     pub fn add_notes(
         &mut self,
         source: SourceId,
@@ -818,6 +938,35 @@ mod tests {
             colour: None,
         };
         Editor::with_session(person, 1, Clock::fixed(1000))
+    }
+
+    #[test]
+    fn splitting_and_joining_keep_odd_lengths_and_velocity() {
+        let mut e = editor();
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let clip = e.add_midi_clip(track, 0, 4 * BEAT, "Keys").unwrap();
+        let source = e.project().clip(clip).unwrap().source;
+        let mut ids = e
+            .add_notes(
+                source,
+                &[NewNote {
+                    start: BEAT,
+                    length: 11,
+                    key: 61,
+                    velocity: 77,
+                }],
+            )
+            .unwrap();
+        assert!(e.split_notes(source, &ids, &[], Some(12)).is_err());
+        ids.extend(e.split_notes(source, &ids, &[], Some(3)).unwrap());
+        let notes = e.project().notes(source);
+        assert_eq!(
+            notes.iter().map(|n| n.length).collect::<Vec<_>>(),
+            [3, 4, 4]
+        );
+        assert!(notes.iter().all(|n| n.velocity == 77));
+        assert_eq!(e.join_notes(source, &ids).unwrap(), [ids[0]]);
+        assert_eq!(e.project().notes(source)[0].length, 11);
     }
 
     #[test]

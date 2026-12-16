@@ -699,6 +699,34 @@ impl Session {
             })
         })
     }
+    /// Paste relative to the top copied row, counting folded tracks too.
+    /// A stack containing a source stands for the original selection.
+    pub fn paste_tracks(
+        project: &Project,
+        track: TrackId,
+        rows: &[(TrackId, usize)],
+    ) -> Result<Vec<Option<TrackId>>, EditError> {
+        let top = rows.iter().map(|r| r.1).min().unwrap_or_default();
+        let tracks = project.tracks_in_order();
+        let back_home = rows
+            .iter()
+            .any(|(source, _)| project.ancestors(*source).any(|id| id == track));
+        let row = tracks
+            .iter()
+            .position(|t| t.id == track)
+            .ok_or(EditError::NoSuchTrack(track))?;
+        Ok(rows
+            .iter()
+            .map(|&(source, i)| {
+                if back_home {
+                    Some(source)
+                } else {
+                    tracks.get(row + i - top).map(|t| t.id)
+                }
+            })
+            .collect())
+    }
+
     pub fn move_tracks_to(
         &mut self,
         ids: &[TrackId],
