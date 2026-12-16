@@ -40,6 +40,13 @@ use crate::{
     ObjectId, Project, SongSectionId, SourceId, Ticks, Value,
 };
 
+/// What a step of the history says about where something is.
+struct Placing<'a> {
+    place: usize,
+    step: &'a Step,
+    write: &'a Write,
+}
+
 /// Edits of mine that have crossed one of somebody else, and what has become of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Crossing {
@@ -300,23 +307,16 @@ impl Editor {
         let open = self.first_open();
         self.look_at_news(staying, open.unwrap_or(end), &mut met)?;
         let end = open.unwrap_or(self.history.steps.len());
-        // A notice on its own leaves no edit to mark how far we got.
-        if !met.is_empty()
-            && end > self.looked.told
-            && let Some(last) = self.history.steps.get(end - 1)
-            && last.has_arrived
-        {
-            let through = last.change.id;
-            if let Some(folder) = self.folder_mut() {
-                folder.told(through).map_err(EditError::Disk)?;
-            }
-        }
         self.looked = Looked {
             has_news: false,
             told: end.max(self.looked.told),
             judged: end,
             going: std::mem::take(&mut self.looked.going),
         };
+        // A notice on its own leaves no edit to mark how far we got.
+        if !met.is_empty() {
+            self.write_told();
+        }
         Ok(met.into_iter().map(|met| self.in_words(met)).collect())
     }
 
@@ -331,18 +331,36 @@ impl Editor {
     }
 
     /// After a project was opened: what came last, when it was closed or crashed, has
-    /// perhaps not been looked at. What I have done since then shows that it has.
-    pub(crate) fn look_again(&mut self) {
-        let mine = self
-            .history
-            .steps
+    /// perhaps not been looked at. What I have done since then shows that it has, but not
+    /// what I had done when the log said it last, at `told_at`.
+    pub(crate) fn look_again(&mut self, told_at: usize) {
+        let mine = self.history.steps[told_at..]
             .iter()
             .rposition(|step| self.is_by_me(step));
-        let told = mine.map_or(0, |place| place + 1);
+        let told = mine.map_or(0, |place| told_at + place + 1);
         self.looked.told = self
             .looked
             .told
             .max(told.min(self.first_open().unwrap_or(told)));
+    }
+
+    /// What has come during a recording or another gesture is only looked at when that is
+    /// over. If the project is closed before, the log has to say that it was not.
+    pub(crate) fn keep_news(&mut self) {
+        let told = self.looked.told.min(self.history.steps.len());
+        if self.looked.has_news && self.history.steps[told..].iter().any(|s| s.has_arrived) {
+            self.write_told();
+        }
+    }
+
+    fn write_told(&mut self) {
+        let last = self.looked.told.checked_sub(1);
+        let last = last.and_then(|place| self.history.steps.get(place));
+        let last = last.map(|step| step.change.id);
+        if let (Some(last), Some(folder)) = (last, self.folder_mut()) {
+            // If the disk refuses it, something is told twice. That is better than not now.
+            folder.told(last).ok();
+        }
     }
 
     /// `before` is what the writes of the change replaced, see [`Step::before`].
@@ -490,17 +508,16 @@ impl Editor {
         shape.frames != Frames::Same || !shape.heirs.is_empty()
     }
 
-    /// Whether `step`, which has a number, has to go because of `other`, which its author
-    /// had not seen.
-    fn loses(&self, step: &Step, other: &Step) -> bool {
-        let shape = self.shape_of(step);
+    /// Whether `step`, which has a number and this `shape`, has to go because of `other`,
+    /// which its author had not seen.
+    fn loses(&self, step: &Step, shape: &Shape, other: &Step) -> bool {
         if let Some(gone) = other.change.takes_back() {
             return self.history.step(gone).is_some_and(|gone| {
                 let was_seen = gone.number.is_some_and(|n| n <= step.change.seen);
                 was_seen && shape.stands_on(&self.shape_of(gone))
             });
         }
-        if !self.shape_of(other).fits(&shape) {
+        if !self.shape_of(other).fits(shape) {
             return other.number.is_some_and(|n| Some(n) < step.number);
         }
         // Any other edit stays, whatever the order. So regions that were joined come apart
@@ -549,8 +566,12 @@ impl Editor {
                 continue;
             }
             let has_crossed = |other: &&Step| other.has_arrived && other.change.seen < number;
-            let mut later = steps[place + 1..].iter().filter(has_crossed);
-            if let Some(other) = later.find(|other| self.loses(step, other)) {
+            let mut later = steps[place + 1..].iter().filter(has_crossed).peekable();
+            if later.peek().is_none() {
+                continue;
+            }
+            let shape = self.shape_of(step);
+            if let Some(other) = later.find(|other| self.loses(step, &shape, other)) {
                 losers.push((place, other.change.id));
             }
         }
@@ -658,7 +679,10 @@ impl Editor {
         let shape = self.shape_of(step);
         let without = match shape.frames {
             Frames::Same => now.to_vec(),
-            _ => self.sections_of(others.clone().map(|(_, step)| &step.change)),
+            _ => self.sections_of(others.clone().flat_map(|(_, step)| {
+                let writes = step.change.writes.iter();
+                writes.map(|write| (step.change.id, write))
+            })),
         };
         let is_built = |later: &Step| {
             let change = &later.change;
@@ -886,8 +910,9 @@ impl Editor {
         });
         if !around.is_empty() {
             self.as_settled(|editor| {
+                let known = editor.arrangements(around.keys());
                 for (mine, theirs) in around {
-                    if let Some(what) = editor.moved(mine) {
+                    if let Some(what) = editor.moved(mine, &known) {
                         editor.meet(met, mine, theirs, Outcome::Moved, what);
                     }
                 }
@@ -999,7 +1024,12 @@ impl Editor {
             let is_small = shape.frames == Frames::Same && shape.heirs.is_empty();
             is_small && !self.hits(&steps[*at].change, &gone).is_empty()
         };
-        let blind = mine.iter().filter(|at| **at < place || is_gone(at));
+        // And nothing of others is heard during a recording, so I have played to the song as
+        // it was before.
+        let is_played = |at: &usize| steps[*at].change.is_recording();
+        let blind = mine
+            .iter()
+            .filter(|at| **at < place || is_gone(at) || is_played(at));
         let blind = blind.map(|at| &steps[*at]);
         let seen = change.seen_before(self);
         let blind = blind.filter(|step| step.number.is_none_or(|n| n > seen));
@@ -1059,10 +1089,7 @@ impl Editor {
                         found.rescued.extend(&hits);
                         (Outcome::Recovered, what)
                     }
-                    false => {
-                        let who = self.person_name(change.author.person);
-                        (Outcome::Lost, format!("{who} has deleted {what}"))
-                    }
+                    false => (Outcome::Lost, format!("{what} was deleted")),
                 };
                 self.meet(met, id, change.id, outcome, what);
             } else if shape.frames != Frames::Same && step.number.is_none_or(|n| n > change.seen) {
@@ -1098,7 +1125,7 @@ impl Editor {
             };
             let older = going.range(..place).find(has_gone);
             let reason = older.map(|(_, reason)| *reason);
-            let reason = reason.or_else(|| self.will_go(step));
+            let reason = reason.or_else(|| self.will_go(step, &shape));
             if let Some(reason) = reason.filter(|reason| !self.has_gone_on(place, *reason)) {
                 going.insert(place, reason);
             }
@@ -1108,7 +1135,7 @@ impl Editor {
     }
 
     /// Because of which step the computer of its author is about to take this one back.
-    fn will_go(&self, step: &Step) -> Option<usize> {
+    fn will_go(&self, step: &Step, shape: &Shape) -> Option<usize> {
         let start = self.history.first_unseen(step.change.seen);
         let mut candidates = self.history.steps.iter().enumerate().skip(start);
         candidates
@@ -1116,7 +1143,7 @@ impl Editor {
                 other.change.writing_session() != step.change.writing_session()
                     && other.number.is_none_or(|n| n > step.change.seen)
                     && step.number.is_none_or(|n| n > other.change.seen)
-                    && self.loses(step, other)
+                    && self.loses(step, shape, other)
             })
             .map(|(place, _)| place)
     }
@@ -1281,15 +1308,39 @@ impl Editor {
         })
     }
 
-    /// The sections of the song for somebody who has only these changes.
-    fn sections_of<'a>(&self, changes: impl Iterator<Item = &'a Change>) -> Vec<SongSection> {
+    /// All that the history says about where sections were, and the regions that these
+    /// changes have touched. To look for it once for each change would take seconds in a
+    /// large project.
+    fn arrangements<'a>(&self, changes: impl Iterator<Item = &'a ChangeId>) -> Vec<Placing<'_>> {
+        let changes = changes.filter_map(|id| self.history.step(*id));
+        let writes = changes.flat_map(|step| &step.change.writes);
+        let touched: HashSet<_> = writes.map(|write| write.object).collect();
+        let steps = self.history.steps.iter().enumerate();
+        let all = steps.flat_map(|(place, step)| {
+            let writes = step.change.writes.iter();
+            writes.map(move |write| Placing { place, step, write })
+        });
+        let says = |it: &Placing| match it.write.field {
+            Field::PLACEMENT => touched.contains(&it.write.object),
+            _ => self.is_section(it.write.object),
+        };
+        all.filter(says).collect()
+    }
+
+    fn is_section(&self, id: ObjectId) -> bool {
+        matches!(self.birth(id), Some(Birth::SongSection { .. }))
+    }
+
+    /// The sections of the song for somebody who knows only this.
+    fn sections_of<'a>(
+        &self,
+        known: impl Iterator<Item = (ChangeId, &'a Write)>,
+    ) -> Vec<SongSection> {
         let (mut document, mut ids) = (Document::default(), BTreeSet::new());
-        for change in changes {
-            for write in &change.writes {
-                if matches!(self.birth(write.object), Some(Birth::SongSection { .. })) {
-                    document.write(write.object, write.field, write.entry(change.id));
-                    ids.insert(write.object);
-                }
+        for (id, write) in known {
+            if self.is_section(write.object) {
+                document.write(write.object, write.field, write.entry(id));
+                ids.insert(write.object);
             }
         }
         let mut project = Project::default();
@@ -1336,7 +1387,11 @@ impl Editor {
     /// The regions that this change has put on the timeline, or back on it, or has drawn
     /// out, where they are now, and how far that is from where its author had them.
     /// `known` is what the author knew.
-    fn regions_of(&self, change: &Change, known: &[Step]) -> Vec<(ObjectId, Range<Ticks>, Ticks)> {
+    fn regions_of(
+        &self,
+        change: &Change,
+        known: &[&Placing],
+    ) -> Vec<(ObjectId, Range<Ticks>, Ticks)> {
         let start = |entry: &Entry| match &entry.value {
             Value::Placement(placement) => Some(placement.at - placement.source_tick),
             _ => None,
@@ -1352,11 +1407,10 @@ impl Editor {
         let touched: BTreeSet<_> = touched.map(|write| write.object).collect();
         let regions = touched.into_iter().filter_map(|region| {
             let clip = self.project.clip(ClipId(region))?;
-            let placements = known.iter().flat_map(|step| {
-                let writes = step.change.writes.iter();
-                let writes = writes.filter(|w| (w.object, w.field) == (region, Field::PLACEMENT));
-                writes.map(|write| write.entry(step.change.id))
-            });
+            let placements = known
+                .iter()
+                .filter(|it| (it.write.object, it.write.field) == (region, Field::PLACEMENT));
+            let placements = placements.map(|it| it.write.entry(it.step.change.id));
             let then = start(&placements.max_by_key(|entry| entry.stamp)?)?;
             let now = start(self.document.entry(region, Field::PLACEMENT)?)?;
             let end = clip.repeats_until.max(clip.end());
@@ -1365,17 +1419,63 @@ impl Editor {
         regions.collect()
     }
 
+    /// Where a recording has put notes or takes into regions that were there before.
+    fn played_into(&self, change: &Change) -> Vec<(ObjectId, Range<Ticks>)> {
+        let (mut music, mut new) = (HashMap::<_, Range<Ticks>>::new(), HashSet::new());
+        for write in change.writes.iter().filter(|w| w.field == Field::BIRTH) {
+            let (of, span) = match self.birth(write.object) {
+                Some(Birth::Clip) => {
+                    new.insert(write.object);
+                    continue;
+                }
+                Some(Birth::Note {
+                    source,
+                    start,
+                    length,
+                    ..
+                }) => (source.0, *start..start.saturating_add(*length)),
+                Some(Birth::Take { folder }) => (folder.0, Ticks::MIN..Ticks::MAX),
+                _ => continue,
+            };
+            let all = music.entry(of).or_insert(span.clone());
+            *all = all.start.min(span.start)..all.end.max(span.end);
+        }
+        let old = self.project.clips().filter(|c| !new.contains(&c.id.0));
+        let played = old.filter_map(|clip| {
+            let contents = self.contents(clip.id.0);
+            let span = contents.iter().find_map(|object| music.get(object))?;
+            let at = |tick: Ticks| {
+                let into = tick
+                    .max(clip.source_start)
+                    .saturating_sub(clip.source_start);
+                clip.start.saturating_add(into).min(clip.end())
+            };
+            Some((clip.id.0, at(span.start)..at(span.end)))
+        });
+        played.collect()
+    }
+
     /// Says where things are that stand in another part of the song now than when they were
     /// put there.
-    fn moved(&self, id: ChangeId) -> Option<String> {
+    fn moved(&self, id: ChangeId, all: &[Placing]) -> Option<String> {
         let now = self.project.song_sections();
-        let step = self.history.step(id)?;
-        let known = &self.history.steps[..=self.history.place(id)?];
-        let then = self.sections_of(known.iter().map(|step| &step.change));
+        let place = self.history.place(id)?;
+        let step = &self.history.steps[place];
+        let is_played = step.change.is_recording();
+        let is_news = |it: &Placing| it.place >= self.looked.told && it.step.has_arrived;
+        let known = all.iter().take_while(|it| it.place <= place);
+        let known: Vec<_> = known.filter(|it| !(is_played && is_news(it))).collect();
+        let then = self.sections_of(known.iter().map(|it| (it.step.change.id, it.write)));
         let placed = self.placed(&step.change).into_iter();
         let placed = placed.filter(|(object, _)| !self.is_clip(*object));
+        let played = match is_played {
+            true => self.played_into(&step.change),
+            false => Vec::new(),
+        };
+        let played_into: HashSet<_> = played.iter().map(|(region, _)| *region).collect();
+        let placed = placed.chain(played);
         let placed = placed.map(|(object, span)| (object, span, 0));
-        let placed = placed.chain(self.regions_of(&step.change, known));
+        let placed = placed.chain(self.regions_of(&step.change, &known));
         let mut moved = placed.filter_map(|(object, span, by)| {
             Some((object, first_difference(&then, now, &span, by)?, by))
         });
@@ -1385,11 +1485,11 @@ impl Editor {
             None => "outside of the arrangement".to_owned(),
         };
         let bar = self.project.bars().at(tick).index + 1;
-        let (what, then, now) = (
-            self.describe(object),
-            name(&then, tick - by),
-            name(now, tick),
-        );
+        let what = match played_into.contains(&object) {
+            true => format!("what was played into {}", self.describe(object)),
+            false => self.describe(object),
+        };
+        let (then, now) = (name(&then, tick - by), name(now, tick));
         let others = match moved.count() {
             0 => String::new(),
             1 => " So it is for one other thing.".to_owned(),
@@ -1448,9 +1548,23 @@ impl Editor {
         };
         let author = |id| self.history.step(id).map(|step| step.change.author.clone());
         let theirs = author(met.theirs);
-        let who = theirs.map_or("Somebody".to_owned(), |theirs| self.author_name(&theirs));
         let (did, what) = (self.label_of(met.theirs), met.what);
-        let crossed = format!("{who} did “{did}” at the same moment as {mine}.");
+        // Whoever reads this is the person here, or an agent that works for them.
+        let is_me = theirs.as_ref().is_some_and(|it| it.person == self.me);
+        let is_you = is_me && !self.has_agent(met.changes[0]);
+        let who = match &theirs {
+            Some(_) if is_you => "you".to_owned(),
+            Some(theirs) => self.person_name(theirs.person),
+            None => "somebody else".to_owned(),
+        };
+        let (who, undoes) = match theirs.and_then(|theirs| theirs.agent) {
+            Some(agent) => (format!("{}, for {who},", agent.name), "undoes"),
+            None if is_you => (who, "undo"),
+            None => (who, "undoes"),
+        };
+        let at_first = if who == "you" { "You" } else { &who };
+        let place = if is_me { " on another computer" } else { "" };
+        let crossed = format!("{at_first} did “{did}”{place} at the same moment as {mine}.");
         let text = match met.outcome {
             Outcome::TakenBack => format!(
                 "{crossed} They do not fit together, so yours was taken back. Look at the song \
@@ -1461,7 +1575,7 @@ impl Editor {
                  music is where it belongs, and undo one of them if it is not."
             ),
             Outcome::Lost => format!(
-                "{crossed} Yours is not in the song now: {what}. It comes back if {who} undoes \
+                "{crossed} Yours is not in the song now: {what}. It comes back if {who} {undoes} \
                  that. Otherwise look at the song and repeat it."
             ),
             Outcome::MadeAgain => format!(
