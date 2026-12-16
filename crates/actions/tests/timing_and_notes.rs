@@ -939,6 +939,33 @@ fn a_note_heard_from_a_trim_is_a_reference_attack() {
 }
 
 #[test]
+fn a_held_reference_is_struck_in_each_pass_but_rings_over_a_split() {
+    for (cut, guide, attacks) in [
+        (
+            json!({"do":"trim_region","region":"r2","from":"2"}),
+            "r2",
+            2,
+        ),
+        (
+            json!({"do":"split_regions","regions":"r2","at":["2"]}),
+            "r4",
+            1,
+        ),
+    ] {
+        let (mut d, mut r) = keys();
+        let a = perform(&mut d,&mut r,json!([
+            {"do":"add_region","track":"Keys","at":"1","length":"2 bars","notes":[["1.4","2 beats",60,80]]},
+            {"do":"add_region","track":"Keys","at":"2","length":"2 bars","notes":[["2.1.1.41","1/8",36,80],["3.1.1.41","1/8",36,80]]},
+            cut,
+            {"do":"set_region","regions":guide,"loop_until":"4"},
+            {"do":"align","regions":"r3","to":guide}
+        ])).unwrap();
+        assert_eq!(a[4]["with_counterpart"], attacks, "{a}");
+        assert_eq!(d.read_region(&r, "r3", 0).unwrap()["events"][1][0], "3");
+    }
+}
+
+#[test]
 fn linked_includes_the_selected_alias_that_did_not_match() {
     for edit in [
         json!({"do":"delete_notes"}),
@@ -1160,6 +1187,64 @@ fn resetting_one_microphone_resets_the_locked_pass() {
             .clips()
             .all(|c| r.project().flex(c.source).is_empty())
     );
+}
+
+#[test]
+fn a_take_copied_to_another_track_is_quantized_there_too() {
+    let (mut d, mut r) = audio();
+    let clip = r.project().clips().next().unwrap();
+    let file = r.project().recording(clip.source).unwrap().file;
+    r.edit(|e| {
+        let track = e.add_track(TrackKind::Audio, "Takes", None)?;
+        let take = |frame| moss_model::NewTake {
+            start: 0,
+            end: 4 * BEAT,
+            frame,
+        };
+        let takes = moss_model::NewTakes {
+            file,
+            frames: 192000,
+            bpm: Default::default(),
+            takes: vec![take(0.), take(96000.)],
+        };
+        e.record_takes(track, &takes, "Voice")
+    })
+    .unwrap();
+    d.look(&r, &Pointing::default());
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"choose_take","region":"r2","take":1},
+            {"do":"add_track","kind":"audio","name":"Double"},
+            {"do":"copy_regions","regions":"r2","to":"3","track":"Double"},
+            {"do":"quantize","regions":["r2","r3"],"grid":"1/8"}
+        ]),
+    )
+    .unwrap();
+    for (id, at) in [("r2", "1.2.3"), ("r3", "3.2.3")] {
+        assert_eq!(d.read_region(&r, id, 0).unwrap()["events"][1][0], at);
+    }
+}
+
+#[test]
+fn a_hit_that_would_leave_its_region_is_counted() {
+    let (mut d, mut r) = audio();
+    let a = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"trim_region","region":"r1","from":"1.2.1.100","to":"1.3"},
+            {"do":"quantize","regions":"r1","grid":"1 beat"},
+            {"do":"reset_flex","regions":"r1"}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(
+        (&a[1]["hits_moved"], &a[1]["could_not_move"]),
+        (&json!(0), &json!(1))
+    );
+    assert!(a[2].get("shared_or_looped").is_none(), "{a}");
 }
 
 #[test]

@@ -138,10 +138,6 @@ struct ApplyGroove {
 /// same seed gives the same result. Give a positive timing_ms or velocity.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(extend(
-    "if" = {"properties":{"timing_ms":{"enum":[0,null]}}},
-    "then" = {"required":["velocity"],"properties":{"velocity":{"type":"number","exclusiveMinimum":0}}}
-))]
 struct Humanize {
     regions: Regions,
     /// Limit this edit to matching notes. Choose MIDI regions only. Controllers stay in place.
@@ -152,7 +148,6 @@ struct Humanize {
     /// The largest change of velocity in either direction, up to 60.
     #[schemars(range(min = 0., max = MAX_VELOCITY))]
     velocity: Option<f64>,
-    #[schemars(range(max = u64::MAX))]
     seed: Option<u64>,
 }
 
@@ -640,7 +635,10 @@ impl FlexChanges {
         if !follow.is_empty() {
             answer["follow_tempo_enabled"] = json!(s.region_names(&follow));
         }
-        if let Some(shared) = answer["shared_or_looped"].as_array_mut() {
+        if let Some(shared) = answer
+            .get_mut("shared_or_looped")
+            .and_then(Value::as_array_mut)
+        {
             for id in self.looped {
                 let name = json!(s.name_of(Thing::Region(id)));
                 if !shared.contains(&name) {
@@ -653,15 +651,7 @@ impl FlexChanges {
 
 fn reference_onsets(stage: &mut Stage, chosen: &Chosen) -> Result<Vec<Onset>, Problem> {
     let mut all = Vec::new();
-    let mut instruments = BTreeMap::new();
     for clip in &chosen.clips {
-        if clip.kind == moss_model::TrackKind::Instrument {
-            instruments
-                .entry((clip.track, clip.sound_from))
-                .or_insert_with(Vec::new)
-                .push(clip);
-            continue;
-        }
         let first = match crate::stage::onsets(stage.project(), stage.hits, clip) {
             Ok(first) => first,
             Err(e) if e.is_early => return Err(e),
@@ -670,20 +660,28 @@ fn reference_onsets(stage: &mut Stage, chosen: &Chosen) -> Result<Vec<Onset>, Pr
                 continue;
             }
         };
+        // Playback strikes a note again that a trim has cut, and does so in every
+        // pass. Over a split it rings on.
+        let cut: Vec<_> = (stage.project().notes(clip.source).iter())
+            .filter(|n| n.start < clip.source_start && clip.source_start < n.end())
+            .map(|n| f64::from(n.velocity) / 127.)
+            .collect();
+        let rings_on = stage.project().clips_on(clip.track).any(|left| {
+            (left.source, left.sound_from, left.muted) == (clip.source, clip.sound_from, clip.muted)
+                && left.midi_origin() == clip.midi_origin()
+                && left.start < clip.start
+                && clip.start <= left.end()
+        });
         for (start, end) in clip.passes() {
             all.extend(first.iter().filter_map(|o| {
                 let at = clip.onset_in_pass(start, o.at);
                 (at < end as f64).then_some(Onset { at, ..*o })
             }));
+            if start != clip.start || !rings_on {
+                let at = start as f64;
+                all.extend(cut.iter().map(|&strength| Onset { at, strength }));
+            }
         }
-    }
-    // Playback retriggers held notes at a trim, but joins contiguous splits.
-    for clips in instruments.into_values() {
-        let music = stage.project().performance_of(clips);
-        all.extend(music.notes.into_iter().map(|n| Onset {
-            at: n.start as f64,
-            strength: f64::from(n.velocity) / 127.,
-        }));
     }
     all.sort_unstable_by(|a, b| a.at.total_cmp(&b.at));
     Ok(all)

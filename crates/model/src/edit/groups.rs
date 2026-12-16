@@ -21,6 +21,7 @@ impl Editor {
             selection: selection.clone(),
             done: Default::default(),
             hits: Default::default(),
+            changed: Default::default(),
         });
         let result = gesture(self);
         self.gesture = old;

@@ -628,10 +628,6 @@ fn lane(
 /// Steps hold until the next point. Song positions, end excluded.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(extend(
-    "if" = {"properties":{"controller":{"enum":["pitch bend","pitch_bend","pitch bend, -1 to 1"]}}},
-    "else" = {"properties":{"points":{"items":{"prefixItems":[{},{"minimum":0}]}}}}
-))]
 struct Write {
     region: String,
     controller: Controller,

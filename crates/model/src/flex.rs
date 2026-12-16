@@ -306,19 +306,17 @@ impl FlexMap {
         let start = self.0.partition_point(|p| p.frame <= first.frame);
         let end = self.0.partition_point(|p| p.frame < last.frame);
         let markers = &self.0[start.min(end)..end];
-        // A marker can outlive the cut that needed it. Only a transient
-        // supplies an attack. Locked microphones use the same nearby marker.
-        let mut frames: Vec<_> = transients
-            .filter(|frame| (first.frame..last.frame).contains(frame))
-            .map(|frame| {
-                let next = markers.partition_point(|p| p.frame < frame);
-                markers[next.saturating_sub(1)..markers.len().min(next + 1)]
-                    .iter()
-                    .min_by_key(|p| p.frame.abs_diff(frame))
-                    .filter(|p| p.frame.abs_diff(frame) <= SAME_HIT as u64)
-                    .map_or(frame, |p| p.frame)
-            })
-            .collect();
+        let free = transients.filter(|&frame| {
+            if !(first.frame..last.frame).contains(&frame) {
+                return false;
+            }
+            let next = markers.partition_point(|p| p.frame < frame);
+            // Another microphone of the same pass may be a little early or late.
+            !markers[next.saturating_sub(1)..markers.len().min(next + 1)]
+                .iter()
+                .any(|p| (p.frame - frame).abs() <= SAME_HIT)
+        });
+        let mut frames: Vec<_> = markers.iter().map(|p| p.frame).chain(free).collect();
         frames.sort_unstable();
         frames.dedup();
         frames

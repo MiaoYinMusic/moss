@@ -324,7 +324,7 @@ fn cut(
     let mut repeats = serde_json::Map::new();
     let mut result = each(s, regions, |s, c| {
         let parts = split(s, c)?;
-        if c.looped != Loop::Off
+        if c.repeats_until > c.end()
             && let Some(&last) = parts.last()
         {
             repeats.insert(

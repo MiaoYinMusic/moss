@@ -144,6 +144,8 @@ pub(crate) struct GroupGesture {
     pub done: BTreeSet<crate::ClipId>,
     /// A split can expose new frames of a take already heard in another region.
     pub hits: BTreeSet<(crate::SourceId, i64)>,
+    /// What has new markers. Other copies of a take must play them as well.
+    pub changed: BTreeSet<crate::SourceId>,
 }
 
 /// The main output, also in a project that says nothing about it.

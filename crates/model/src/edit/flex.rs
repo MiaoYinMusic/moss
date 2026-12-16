@@ -91,7 +91,10 @@ impl Editor {
         self.edit(ChangeKind::Edit, "Quantize Audio", |editor| {
             let track = editor.find_clip(clip)?.track;
             let done = editor.quantize_audio_with(clip, transients, grid, options)?;
-            if done.hits > 0 {
+            // A copy of a take on another track shares the markers that moved.
+            let source = editor.find_clip(clip)?.source;
+            let scope = editor.gesture.as_ref();
+            if done.hits > 0 || scope.is_some_and(|s| s.changed.contains(&source)) {
                 editor.enable_timing(track, mode)?;
             }
             Ok(done)
@@ -165,7 +168,7 @@ impl Editor {
     pub fn restore_flex(&mut self, clip: ClipId, map: &FlexMap) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, "Change Flex Markers", |editor| {
             let flexing = editor.flexing(clip)?;
-            editor.edit_markers(&flexing, map.points())
+            editor.put_flex(&flexing, map.points())
         })
     }
 
@@ -294,8 +297,9 @@ impl Editor {
     }
 
     /// Moves hits towards the nearest multiple of `grid` on the timeline, counted
-    /// from the bar line. Hits are transients in the region, in file frames.
-    /// Those that cannot reach the grid without passing others move with them.
+    /// from the bar line. Hits are the flex markers of the region and those of
+    /// `transients`, frames of the file, that it shows. Those that cannot go to
+    /// the grid without passing others move with them.
     pub fn quantize_audio(
         &mut self,
         clip: ClipId,
@@ -339,25 +343,28 @@ impl Editor {
                     options.place(lines, editor.project.bars(), at)
                 }
             };
-            let frames = flexing.frames(transients);
-            if frames.is_empty() {
+            let hits = flexing.targets(transients, &to_the_grid);
+            if hits.is_empty() {
                 return Err(EditError::Impossible(
                     "Moss has found no hits. Choose another recording or extend the region.",
                 ));
             }
-            let hits = flexing.targets(&frames, &to_the_grid);
-            editor.move_hits(&flexing, transients, &hits, &others, &mut done)?;
+            editor.move_hits(&flexing, &hits, &others, &mut done)?;
             // Ordinary copies may have just acquired a source of their own.
             // A take stays shared. Remember only the frames this window showed.
             if editor.gesture.is_some() {
                 editor.settle();
-                for id in std::iter::once(clip).chain(done.together.iter().copied()) {
+                // Its other microphones are done too, even if nothing had to move.
+                for id in std::iter::once(clip).chain(others) {
                     let source = editor.find_clip(id)?.source;
                     if let Some(scope) = &mut editor.gesture {
                         scope.done.insert(id);
+                        if done.hits > 0 {
+                            scope.changed.insert(source);
+                        }
                         scope
                             .hits
-                            .extend(frames.iter().map(|&frame| (source, frame)));
+                            .extend(hits.iter().map(|(p, _)| (source, p.frame)));
                     }
                 }
             }
@@ -518,90 +525,61 @@ impl Editor {
         Ok(copy)
     }
 
-    // Only commit a map if at least one requested move survived the
-    // stretch constraints. Count every attack displaced by the resulting map.
+    /// Moves hits to their [targets](Flexing::targets). Changes nothing unless one
+    /// of them gets there. Others that move along with it count too.
     pub(super) fn move_hits(
         &mut self,
         f: &Flexing,
-        transients: &[i64],
         hits: &[(FlexPoint, f64)],
         others: &[ClipId],
         done: &mut crate::Retimed,
     ) -> Result<(), EditError> {
-        if hits.iter().all(|(_, distance)| *distance == 0.) {
-            return Ok(());
-        }
         let points = f.quantized(hits);
-        let mut placed = false;
-        for (point, _) in hits {
-            if f.map.heard_at(point.frame as f64).round() as i64 != point.heard_at {
-                if points.binary_search(point).is_ok() {
-                    placed = true;
-                } else {
-                    done.stayed += 1;
+        let heard = |p: &FlexPoint| f.map.heard_at(p.frame as f64).round() as i64;
+        let (mut moved, mut arrived) = (0, false);
+        for (hit, distance) in hits {
+            if FlexMap::heard_with(&points, hit.frame).round() as i64 != heard(hit) {
+                moved += 1;
+            }
+            if *distance > 0. && hit.heard_at != heard(hit) {
+                match points.binary_search(hit) {
+                    Ok(_) => arrived = true,
+                    Err(_) => done.stayed += 1,
                 }
             }
         }
-        if !placed {
+        if !arrived {
             return Ok(());
         }
-        let (first, last) = f.edges;
-        let moved = transients
-            .iter()
-            .filter(|&&frame| {
-                (first.frame..last.frame).contains(&frame)
-                    && f.map.heard_at(frame as f64).round()
-                        != FlexMap::heard_with(&points, frame).round()
-            })
-            .count();
-        if moved > 0 {
-            if others.is_empty() {
-                self.put_flex(f, &points)?;
-            } else {
-                let regions: Vec<_> = std::iter::once(f.clip.id)
-                    .chain(others.iter().copied())
-                    .collect();
-                self.put_flex_together(&regions, &points)?;
-                done.together.extend(others);
-            }
-            done.hits += moved;
+        done.hits += moved;
+        if others.is_empty() {
+            return self.put_flex(f, &points);
         }
+        let regions: Vec<_> = (std::iter::once(f.clip.id))
+            .chain(others.iter().copied())
+            .collect();
+        self.put_flex_together(&regions, &points)?;
+        done.together.extend(others);
         Ok(())
     }
 }
 
 impl Flexing {
-    pub(super) fn frames(&self, transients: &[i64]) -> Vec<i64> {
-        self.map.hit_frames(self.edges, transients.iter().copied())
-    }
-
+    /// Where the flex markers and these transients of the region should go, with how
+    /// far that is from where they are. `to` says it in ticks of the timeline.
     pub(super) fn targets(
         &self,
-        frames: &[i64],
+        transients: &[i64],
         to: &dyn Fn(i64, f64) -> f64,
     ) -> Vec<(FlexPoint, f64)> {
-        let (first, last) = self.edges;
-        let mut hits: Vec<(FlexPoint, f64)> = Vec::new();
-        for &frame in frames {
+        let frames = (self.map).hit_frames(self.edges, transients.iter().copied());
+        let target = |frame| {
             let tick = self.tick_of(frame);
             let wanted = to(frame, tick);
-            let heard_at = (self.clip.frame_of_tick(&self.recording, wanted)).round() as i64;
-            // A hit does not leave its region. What was right before the end stays.
-            if heard_at < first.heard_at || heard_at > last.heard_at - CLOSEST {
-                continue;
-            }
-            let hit = (FlexPoint::new(frame, heard_at), (wanted - tick).abs());
-            match hits.last_mut() {
-                // At partial strength two hits aiming for one line can both move.
-                Some(other) if other.0.heard_at == heard_at => {
-                    if hit.1 < other.1 {
-                        *other = hit;
-                    }
-                }
-                _ => hits.push(hit),
-            }
-        }
-        hits
+            let heard_at = self.clip.frame_of_tick(&self.recording, wanted).round() as i64;
+            (FlexPoint::new(frame, heard_at), (wanted - tick).abs())
+        };
+        frames.into_iter().map(target).collect()
     }
 }
 
@@ -627,9 +605,25 @@ impl Flexing {
     /// would stretch the sound too much.
     pub(super) fn quantized(&self, hits: &[(FlexPoint, f64)]) -> Vec<FlexPoint> {
         let (first, last) = self.edges;
+        let mut reachable: Vec<(FlexPoint, f64)> = Vec::new();
+        for &hit in hits {
+            // A hit does not leave its region. What was right before the end stays.
+            if !(first.heard_at..=last.heard_at - CLOSEST).contains(&hit.0.heard_at) {
+                continue;
+            }
+            match reachable.last_mut() {
+                // At partial strength two hits aiming for one line can both move.
+                Some(other) if other.0.heard_at == hit.0.heard_at => {
+                    if hit.1 < other.1 {
+                        *other = hit;
+                    }
+                }
+                _ => reachable.push(hit),
+            }
+        }
         let held = [(first, f64::NEG_INFINITY)];
         let mut inside: Vec<(FlexPoint, f64)> = held.to_vec();
-        for hit in hits.iter().chain(&[(last, f64::NEG_INFINITY)]) {
+        for hit in reachable.iter().chain(&[(last, f64::NEG_INFINITY)]) {
             loop {
                 let Some((before, way)) = inside.last() else {
                     inside.push(*hit);
@@ -755,8 +749,13 @@ mod tests {
         assert!(e.project().audible_onsets(clip, &[]).is_empty());
         e.delete_flex_markers(x, &[point.frame]).unwrap();
         assert_eq!(map(&e, x), map(&e, y));
+        // Pasting a region must not change those that are there.
+        let there = map(&e, y);
+        assert_ne!(there, old);
         e.restore_flex(x, &old).unwrap();
-        assert_eq!(map(&e, x), map(&e, y));
+        assert_eq!(map(&e, x), old);
+        assert_eq!(map(&e, y), there);
+        e.restore_flex(y, &old).unwrap();
         e.with_groups(false, &Default::default(), |e| e.reset_flex(&[x]))
             .unwrap();
         assert!(map(&e, x).is_empty());
@@ -886,5 +885,53 @@ mod tests {
             assert_eq!(map(&e, x), map(&e, y));
             assert_eq!(map(&e, y).heard_at(11000.), wanted);
         }
+    }
+
+    #[test]
+    fn a_reference_on_the_grid_still_decides_for_its_pass() {
+        let (mut e, [x, y, _]) = kit();
+        e.with_groups(true, &Default::default(), |e| {
+            for (mic, hits) in [(x, vec![24000]), (y, vec![24000, 45000])] {
+                e.quantize_recording(mic, &hits, BEAT, FlexMode::Slicing)
+                    .unwrap();
+            }
+        });
+        assert_eq!(map(&e, x), map(&e, y));
+    }
+
+    #[test]
+    fn quantize_keeps_markers_where_nothing_was_detected() {
+        let (mut e, [x, y, z]) = kit();
+        // Somebody has put a syllable on beat 3.5 that the analysis misses.
+        let mode = FlexMode::Slicing;
+        let track = e.project().clip(z).unwrap().track;
+        e.set_track_flex(track, Some(mode)).unwrap();
+        e.with_groups(false, &Default::default(), |e| {
+            e.flex(z, &[FlexPoint::new(58000, 60000)], "Move")
+        })
+        .unwrap();
+        e.quantize_recording(z, &[22000, 46000, 74000], BEAT / 2, mode)
+            .unwrap();
+        assert_eq!(map(&e, z).heard_at(22000.), 24000.);
+        assert_eq!(map(&e, z).heard_at(58000.), 60000.);
+
+        // The room microphone hears fewer hits than the one at the drum.
+        e.quantize_recording(x, &[22000, 46000], BEAT, mode)
+            .unwrap();
+        e.quantize_recording(y, &[22000], BEAT, mode).unwrap();
+        assert_eq!(map(&e, x).heard_at(46000.), 48000.);
+        assert_eq!(map(&e, x), map(&e, y));
+    }
+
+    #[test]
+    fn hits_that_cannot_leave_their_region_are_counted() {
+        let (mut e, [_, _, z]) = kit();
+        e.trim_left(&[(z, 25000 * BEAT / 24000)]).unwrap();
+        let options = QuantizeOptions::default();
+        let done = e
+            .quantize_recording_with(z, &[26000], BEAT, FlexMode::Slicing, options)
+            .unwrap();
+        assert_eq!((done.hits, done.stayed), (0, 1));
+        assert!(map(&e, z).is_empty());
     }
 }

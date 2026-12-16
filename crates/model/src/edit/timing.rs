@@ -14,7 +14,7 @@ const UNHEARD: f64 = 4.0;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Retiming {
     pub clip: ClipId,
-    /// The hits of a recording, in frames of its file.
+    /// The hits of a recording, in frames of its file. Its flex markers always move.
     /// Regions of notes need none.
     pub transients: Vec<i64>,
     /// Suggested by the recording analysis. None for MIDI.
@@ -95,29 +95,22 @@ impl Project {
             let plain = |p: crate::FlexPoint| crate::FlexPoint::new(p.heard_at, p.heard_at);
             (crate::FlexMap::default(), (plain(first), plain(last)))
         };
-        let mut frames = if stored {
-            map.hit_frames(edges, transients.iter().map(|t| t.0))
-        } else {
-            // Listen at the actual frame, including a microphone's delay
-            // relative to a nearby marker shared by the whole kit.
-            transients
-                .iter()
-                .map(|t| t.0)
-                .filter(|frame| (edges.0.frame..edges.1.frame).contains(frame))
-                .collect()
-        };
+        let mut frames;
         if stored {
-            // Marker inspection also works without an analysis. Listening
-            // uses only the detected attacks, even after extending a trim.
-            frames.extend(
-                map.points()
-                    .iter()
-                    .map(|p| p.frame)
-                    .filter(|frame| (first.frame..last.frame).contains(frame)),
-            );
+            frames = map.hit_frames(edges, transients.iter().map(|t| t.0));
+            if first.frame < last.frame
+                && map.points().binary_search(&first).is_ok()
+                && frames.first() != Some(&first.frame)
+            {
+                frames.insert(0, first.frame);
+            }
+        } else {
+            // A marker can outlive the cut that it held, so only what was detected
+            // is an attack. Listen at its own frame: another microphone of a kit
+            // can be a little earlier or later than the marker that all share.
+            frames = transients.iter().map(|t| t.0).collect();
+            frames.retain(|frame| (edges.0.frame..edges.1.frame).contains(frame));
         }
-        frames.sort_unstable();
-        frames.dedup();
         if clip.reversed {
             frames.reverse();
         }
@@ -381,7 +374,6 @@ impl Editor {
                 to(Onset { at, strength: 1.0 }).at
             }
         };
-        let frames = flexing.frames(&region.transients);
         let audible = |frame, at| {
             let target = place(frame, at);
             if (target - at).abs() > UNHEARD {
@@ -391,8 +383,8 @@ impl Editor {
             }
         };
         let before = all.hits;
-        let hits = flexing.targets(&frames, &audible);
-        self.move_hits(&flexing, &region.transients, &hits, &others, all)?;
+        let hits = flexing.targets(&region.transients, &audible);
+        self.move_hits(&flexing, &hits, &others, all)?;
         let moved = all.hits != before;
         if moved {
             self.settle();
@@ -404,13 +396,13 @@ impl Editor {
             done.changed.insert(source);
         }
         done.hits
-            .extend(frames.iter().map(|&frame| (source, frame)));
+            .extend(hits.iter().map(|(p, _)| (source, p.frame)));
         // In silence there is nothing that the others could follow.
-        if !frames.is_empty() {
+        if !hits.is_empty() {
             for other in &others {
                 let source = self.find_clip(*other)?.source;
                 done.hits
-                    .extend(frames.iter().map(|&frame| (source, frame)));
+                    .extend(hits.iter().map(|(p, _)| (source, p.frame)));
             }
             done.together.insert(region.clip);
             done.together.extend(others);
