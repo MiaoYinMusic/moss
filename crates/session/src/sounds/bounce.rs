@@ -134,12 +134,15 @@ pub(super) fn report_interrupted(core: &mut Core) {
 }
 
 impl Bouncing {
-    pub fn new(id: JobId, core: &Core, sounds: &Sounds, request: Request) -> Self {
+    pub fn new(id: JobId, core: &Core, sounds: &Sounds, mut request: Request) -> Self {
         let snapshot = Snapshot::new(
             core,
             sounds,
             request.pieces.iter().any(|p| p.tracks.is_empty()),
         );
+        for piece in &mut request.pieces {
+            piece.prepare_lead(&snapshot.project, request.render);
+        }
         Self {
             id,
             reminder: reminder(core, &request),
@@ -282,13 +285,31 @@ impl Bouncing {
                 if !sounds.files.is_settled(needs)? {
                     return Ok(false);
                 }
+                let measuring = matches!(self.request.purpose, Purpose::Measure);
+                let mut remarks = Vec::new();
+                if piece.lead.limited {
+                    remarks.push("The 60-second lead-in cut off an earlier attack. Render from an earlier position for the full sound.".into());
+                }
                 let (plan, parts, end) = self.snapshot.plan(
                     sounds,
                     piece,
                     options,
-                    &mut self.result.remarks,
-                    self.request.pieces.len() > 1,
+                    &mut remarks,
+                    !measuring && self.request.pieces.len() > 1,
+                    measuring.then_some(&mut self.result.track_remarks),
                 );
+                if measuring {
+                    let track = piece
+                        .tracks
+                        .first()
+                        .copied()
+                        .unwrap_or(moss_model::TrackId::OUTPUT);
+                    self.result
+                        .track_remarks
+                        .extend(remarks.into_iter().map(|text| (track, text)));
+                } else {
+                    self.result.remarks.extend(remarks);
+                }
                 Step::Preparing(plan, Ensemble::new(parts), end)
             }
             Step::Preparing(plan, ensemble, end) => {
@@ -305,15 +326,25 @@ impl Bouncing {
                 let plan = std::mem::take(plan);
                 let mut ensemble = std::mem::replace(ensemble, Ensemble::new(Vec::new()));
                 let processors = ensemble.take_processors();
-                let range = piece.range.0..*end;
+                let range = piece.lead.start..*end;
+                let tempo = self.snapshot.project.tempo();
+                let length = tempo.frames_between(piece.range.0, *end).round() as usize;
+                let lead = (tempo.frames_between(piece.lead.start, *end).round() as usize)
+                    .saturating_sub(length);
+                let keep = matches!(self.request.purpose, Purpose::Measure);
+                if keep {
+                    self.result.lead_frames.push(lead);
+                }
                 let task = Task::start(move |signals| {
-                    Ok(render_offline(
-                        &plan,
-                        processors,
-                        range,
-                        SAMPLE_RATE,
-                        |progress| signals.report(progress),
-                    ))
+                    let mut rendered =
+                        render_offline(&plan, processors, range, SAMPLE_RATE, |progress| {
+                            signals.report(progress)
+                        });
+                    if !keep && !rendered.is_cancelled {
+                        rendered.samples.drain(..2 * lead);
+                        rendered.tail_start = length;
+                    }
+                    Ok(rendered)
                 });
                 Step::Rendering(ensemble, task)
             }
@@ -381,10 +412,10 @@ impl Bouncing {
                 let Some(written) = task.poll().transpose()? else {
                     return Ok(false);
                 };
-                if written.peak == 0.0 {
+                if written.peak == 0.0 && !matches!(self.request.purpose, Purpose::Measure) {
                     self.result.remarks.push(match self.request.purpose {
                         // The mix notice already names the file.
-                        Purpose::Mix | Purpose::Measure => "There is no sound in it.".into(),
+                        Purpose::Mix => "There is no sound in it.".into(),
                         _ => format!("There is no sound in “{}”.", piece.output_name()),
                     });
                 }
@@ -421,37 +452,15 @@ impl Bouncing {
                 .recording
                 .as_ref()
                 .ok_or_else(|| SessionError::say("Load the region again."))?;
-            let before = &self.snapshot.project;
-            let now = core.editor.project();
-            if let Some(clip) = before.clip(id) {
-                let track = clip.track;
-                let automation = |p: &moss_model::Project| {
-                    p.automated(track)
-                        .into_iter()
-                        .filter(|of| {
-                            matches!(
-                                of,
-                                moss_model::Automated::Knob(..)
-                                    | moss_model::Automated::Parameter(..)
-                            )
-                        })
-                        .map(|of| (of, p.heard_curve(of).cloned()))
-                        .collect::<Vec<_>>()
-                };
-                if !self.snapshot.same_slots(now, track) || automation(before) != automation(now) {
-                    return Err(SessionError::say(
-                        "The effects changed. Convert the region again.",
-                    ));
-                }
-            }
-            if before.tempo() != now.tempo()
-                || before.clip(id) != now.clip(id)
-                || now
-                    .clip(id)
-                    .is_none_or(|clip| !in_place::same_clip(before, now, clip))
-            {
+            if !self.snapshot.same_inputs(
+                core.editor.project(),
+                &self.request.pieces,
+                self.request.render,
+                false,
+                false,
+            ) {
                 return Err(SessionError::say(
-                    "The region or tempo changed. Convert the region again.",
+                    "The region, effects or tempo changed. Convert the region again.",
                 ));
             }
             return super::sampler::finish(

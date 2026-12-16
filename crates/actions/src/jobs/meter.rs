@@ -89,7 +89,7 @@ pub(super) fn measure(
     plan: &super::measure::Plan,
     progress: &AtomicUsize,
 ) -> Result<Value, String> {
-    if paths.len() != plan.names.len() {
+    if paths.len() != plan.names.len() || paths.len() != plan.lead_frames.len() {
         return Err("A track render is missing. Measure the tracks again.".into());
     }
     let mut columns = vec![
@@ -105,8 +105,11 @@ pub(super) fn measure(
         columns.extend(["seconds", "strength"]);
     }
     let mut rows = Vec::new();
+    let mut remarks = plan.remarks.clone();
     for (i, path) in paths.iter().enumerate() {
         let mut meter = Meter::new();
+        let lead = plan.lead_frames[i];
+        let mut silent = Vec::new();
         let mut cursor = 0;
         let mut windows = plan.windows.iter().peekable();
         Session::read_render(path, |chunk, fraction| {
@@ -118,7 +121,7 @@ pub(super) fn measure(
             while cursor < end
                 && let Some(window) = windows.peek()
             {
-                let range = &window.frames;
+                let range = window.frames.start + lead..window.frames.end + lead;
                 if cursor < range.start {
                     // Run the filters through the lead-in and the gaps between hits.
                     let n = range.start.min(end) - cursor;
@@ -138,6 +141,9 @@ pub(super) fn measure(
                 samples = &samples[2 * n..];
                 if cursor == range.end {
                     let levels = meter.finish();
+                    if levels["peak_dbfs"].is_null() {
+                        silent.push((rows.len() + 1).to_string());
+                    }
                     if plan.table {
                         let mut row =
                             vec![json!(plan.names[i]), json!(window.from), json!(window.to)];
@@ -164,6 +170,17 @@ pub(super) fn measure(
         if progress.load(Relaxed) == usize::MAX {
             return Err("Cancelled".into());
         }
+        if silent.len() == plan.windows.len() {
+            remarks
+                .entry("No sound in the measured range.".into())
+                .or_default()
+                .push(plan.names[i].clone());
+        } else if !silent.is_empty() {
+            remarks
+                .entry("Silent rows.".into())
+                .or_default()
+                .extend(silent);
+        }
         if windows.peek().is_some() {
             return Err("The render ended early. Measure a shorter range.".into());
         }
@@ -173,7 +190,10 @@ pub(super) fn measure(
     } else {
         rows.pop().ok_or("Choose a longer range to measure.")?
     };
-    answer["remarks"] = json!(plan.remarks);
+    answer["remarks"] = remarks
+        .into_iter()
+        .map(|(message, ids)| json!(format!("{} — {message}", ids.join(", "))))
+        .collect();
     Ok(answer)
 }
 #[cfg(test)]

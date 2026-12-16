@@ -278,7 +278,12 @@ fn parameters_merge_with_notes_and_chase_only_changes() {
     rig.run(500, 100);
     assert_eq!(
         rig.take_events(),
-        [(612, 0, parameter(0.5)), (660, 0, parameter(0.75))]
+        [
+            (612, 60, NoteKind::On { velocity: 1. }),
+            (612, 0, parameter(0.5)),
+            (660, 60, NoteKind::Off),
+            (660, 0, parameter(0.75))
+        ]
     );
     rig.insert(0, Some(rig.recorder()));
     rig.run(100, 100);

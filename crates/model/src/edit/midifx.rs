@@ -98,49 +98,18 @@ impl Editor {
             for (track, mut clips) in tracks {
                 // Muted placements must neither feed an audible arpeggio
                 // nor receive notes that were audible before the edit.
-                clips.sort_by_key(|c| (c.muted, c.start, c.id));
-                let consumes_pedal = e
+                clips.sort_by_key(|c| (c.muted, c.source, c.start - c.source_start, c.start));
+                let arp = e
                     .project
                     .midi_chain(track)
                     .is_some_and(|chain| chain.has_arp());
                 for clips in clips.chunk_by(|a, b| a.muted == b.muted) {
-                    let mut music = e.project.performance_of(clips);
-                    e.project.process_midi(track, &mut music, clips);
-                    let mut parts = vec![Vec::new(); clips.len()];
-                    // One generated attack belongs to one region even when the
-                    // selected regions overlap. Prefer a window that fits its gate.
-                    let mut first = 0;
-                    for n in music.notes {
-                        while first < clips.len() && clips[first].repeats_until <= n.start {
-                            first += 1;
-                        }
-                        let mut at = n.start;
-                        while at < n.end {
-                            let (i, clip) = clips
-                                .iter()
-                                .enumerate()
-                                .skip(first)
-                                .take_while(|(_, c)| c.start <= at)
-                                .filter(|(_, c)| at < c.repeats_until)
-                                .max_by_key(|(_, c)| c.repeats_until)
-                                .ok_or(EditError::Impossible(
-                                    "join the regions to fit the generated notes",
-                                ))?;
-                            let end = n.end.min(clip.repeats_until);
-                            parts[i].push(NewNote {
-                                start: at - clip.start + clip.source_start,
-                                length: end - at,
-                                key: n.key,
-                                velocity: n.velocity,
-                            });
-                            at = end;
-                        }
-                    }
-                    for (clip, notes) in clips.iter().zip(parts) {
-                        e.write_midi_notes(clip, notes)?;
-                        if consumes_pedal {
-                            e.remove_midi_pedal(clip)?;
-                        }
+                    let mut windows = placements(clips);
+                    // Only an arpeggiator needs the whole chord. Other effects
+                    // transform the notes of each placement independently.
+                    windows.sort_by_key(|(c, _)| (c.start, c.id));
+                    for group in windows.chunk_by(|_, _| arp) {
+                        e.bake_windows(track, group, arp)?;
                     }
                 }
                 for slot in e.project.midi_slots(track).to_vec() {
@@ -153,8 +122,59 @@ impl Editor {
         })
     }
 
+    fn bake_windows(
+        &mut self,
+        track: TrackId,
+        windows: &[(Clip, Vec<ClipId>)],
+        arp: bool,
+    ) -> Result<(), EditError> {
+        let clips = windows.iter().map(|(c, _)| c);
+        let mut music = self.project.performance_of(clips.clone());
+        self.project.process_midi(track, &mut music, clips);
+        let mut parts = vec![Vec::new(); windows.len()];
+        let mut first = 0;
+        for n in music.notes {
+            while first < windows.len() && windows[first].0.repeats_until <= n.start {
+                first += 1;
+            }
+            // A generated step needs one home for its entire gate.
+            let (i, (clip, _)) = windows
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take_while(|(_, (c, _))| c.start <= n.start)
+                .filter(|(_, (c, _))| c.repeats_until >= n.end)
+                .max_by_key(|(_, (c, _))| c.repeats_until)
+                .ok_or(EditError::Impossible(
+                    "join the regions to fit the generated notes",
+                ))?;
+            parts[i].push(NewNote {
+                start: n.start - clip.start + clip.source_start,
+                length: n.end - n.start,
+                key: n.key,
+                velocity: n.velocity,
+            });
+        }
+        for ((clip, ids), notes) in windows.iter().zip(parts) {
+            if self
+                .project
+                .clips()
+                .filter(|c| c.source == clip.source)
+                .count()
+                > ids.len()
+            {
+                self.make_independent(ids)?;
+            }
+            self.write_midi_notes(clip, notes)?;
+            if arp {
+                self.remove_midi_pedal(clip)?;
+            }
+        }
+        Ok(())
+    }
+
     fn remove_midi_pedal(&mut self, clip: &Clip) -> Result<(), EditError> {
-        // write_midi_notes may have given an alias its own source.
+        // A selected alias may now have its own source.
         let source = self.find_clip(clip.id)?.source;
         let kind = crate::ControlKind::Controller(64);
         let controls = self.project.controls(source);
@@ -183,15 +203,6 @@ impl Editor {
     }
 
     fn write_midi_notes(&mut self, c: &Clip, mut notes: Vec<NewNote>) -> Result<(), EditError> {
-        if self
-            .project
-            .clips()
-            .filter(|other| other.source == c.source)
-            .count()
-            > 1
-        {
-            self.make_independent(&[c.id])?;
-        }
         let source = self.find_clip(c.id)?.source;
         let old = self.project.notes(source);
         let remove: Vec<_> = old
@@ -222,5 +233,87 @@ impl Editor {
         self.add_notes(source, &notes)?;
 
         Ok(())
+    }
+}
+
+// Playback joins contiguous views of the same source at the same offset.
+// Keep those views on one source when detaching them from other aliases.
+fn placements(clips: &[Clip]) -> Vec<(Clip, Vec<ClipId>)> {
+    let mut result: Vec<(Clip, Vec<ClipId>)> = Vec::new();
+    for c in clips {
+        if let Some((last, ids)) = result.last_mut()
+            && c.source == last.source
+            && c.start - c.source_start == last.start - last.source_start
+            && c.start <= last.repeats_until
+        {
+            last.source_end = last.source_end.max(c.source_end);
+            last.repeats_until = last.repeats_until.max(c.repeats_until);
+            last.length = last.repeats_until - last.start;
+            ids.push(c.id);
+        } else {
+            result.push((c.clone(), vec![c.id]));
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TICKS_PER_QUARTER as BEAT;
+
+    fn pad() -> (Editor, TrackId, ClipId) {
+        let mut e = crate::demo::editor(0, 7);
+        let track = e.add_track(TrackKind::Instrument, "Pad", None).unwrap();
+        let clip = e.add_midi_clip(track, 0, 4 * BEAT, "Pad").unwrap();
+        let source = e.project().clip(clip).unwrap().source;
+        e.add_notes(
+            source,
+            &[NewNote {
+                start: 0,
+                length: 4 * BEAT,
+                key: 60,
+                velocity: 90,
+            }],
+        )
+        .unwrap();
+        let slot = e
+            .insert_midi_effect(track, MidiEffect::Transposer, None)
+            .unwrap();
+        e.turn_knobs(slot, &[(3020, Some(12.))]).unwrap();
+        (e, track, clip)
+    }
+
+    #[test]
+    fn applying_keeps_one_gate_across_a_split() {
+        let (mut e, t, a) = pad();
+        let b = e.split_clips(&[a], 2 * BEAT).unwrap()[0];
+        let before = e.project().performance(t);
+        assert_eq!(before.notes.len(), 1);
+        e.apply_midi_effects(&[a, b]).unwrap();
+        assert_eq!(e.project().performance(t), before);
+    }
+
+    #[test]
+    fn applying_keeps_a_shorter_layers_notes_on_that_layer() {
+        let (mut e, t, a) = pad();
+        let b = e.add_midi_clip(t, BEAT, BEAT, "Upper").unwrap();
+        let source = e.project().clip(b).unwrap().source;
+        e.add_notes(
+            source,
+            &[NewNote {
+                start: BEAT,
+                length: BEAT,
+                key: 64,
+                velocity: 90,
+            }],
+        )
+        .unwrap();
+        assert_eq!(e.project().performance(t).notes.len(), 2);
+        e.apply_midi_effects(&[a, b]).unwrap();
+        e.mute_clips(&[b], true).unwrap();
+        let notes = e.project().performance(t).notes;
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].key, 72);
     }
 }

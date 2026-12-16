@@ -499,6 +499,7 @@ impl Performance {
         self.prepare(
             track.0,
             track.1,
+            &[],
             window.as_ref().map(|w| Window {
                 from: w.from,
                 until: w.until,
@@ -550,6 +551,7 @@ impl Performance {
         &mut self,
         track: &PlanTrack,
         controls_used: usize,
+        notes_by_key: &[usize],
         window: Option<Window<impl Fn(Ticks) -> u32>>,
         live: &[NoteEvent],
         scratch: &mut Scratch,
@@ -576,12 +578,14 @@ impl Performance {
             }
         }
         if let Some(window) = window {
+            let mut chased = 0;
             if std::mem::take(&mut self.chase) {
                 self.chase_controls(track, controls_used, window.from);
+                chased = self.chase_notes(track, notes_by_key, window.from);
             }
             self.collect_controls(track, &window);
             if track.midi_fx.is_none() {
-                self.collect_notes(track, &window);
+                self.collect_notes(track, &window, chased);
             }
         }
         for event in live {
@@ -735,15 +739,63 @@ impl Performance {
         }
     }
 
+    // The last strike of each key supersedes all earlier strikes. Its
+    // original start identifies it when a new plan arrives during playback.
+    fn chase_notes(&mut self, track: &PlanTrack, mut indices: &[usize], from: f64) -> u128 {
+        let mut chased = 0;
+        if from <= 0. {
+            return chased;
+        }
+        while let Some(&i) = indices.first() {
+            let key = track.notes[i].key;
+            let end = indices.partition_point(|&i| track.notes[i].key == key);
+            let (group, rest) = indices.split_at(end);
+            indices = rest;
+            let due = group.partition_point(|&i| (track.notes[i].start as f64) < from);
+            let Some(&i) = group[..due].last() else {
+                continue;
+            };
+            let note = &track.notes[i];
+            let held = &mut self.held[usize::from(key & 127)];
+            if held.is_some()
+                || note.end as f64 <= from
+                || group
+                    .get(due)
+                    .is_some_and(|&i| track.notes[i].start as f64 == from)
+            {
+                continue;
+            }
+            *held = Some((note.start, note.end));
+            chased |= 1u128 << (key & 127);
+            self.push(
+                event(
+                    0,
+                    key,
+                    NoteKind::On {
+                        velocity: note.velocity,
+                    },
+                ),
+                Source::Plan,
+                Rank::Strike,
+            );
+        }
+        chased
+    }
+
     /// Queues the notes that start in the window, and the ends of those that end
     /// before it does.
-    fn collect_notes(&mut self, track: &PlanTrack, window: &Window<impl Fn(Ticks) -> u32>) {
+    fn collect_notes(
+        &mut self,
+        track: &PlanTrack,
+        window: &Window<impl Fn(Ticks) -> u32>,
+        chased: u128,
+    ) {
         let offset_of = &window.offset_of;
         let first = (track.notes).partition_point(|note| (note.start as f64) < window.from);
         for note in track.notes[first..]
             .iter()
             .take_while(|note| (note.start as f64) < window.until)
-            .take(MAX_NOTE_ONS)
+            .take(MAX_NOTE_ONS - chased.count_ones() as usize)
         {
             let key = note.key & 127;
             let held = &mut self.held[usize::from(key)];
@@ -764,7 +816,7 @@ impl Performance {
             {
                 *held = None;
                 let off = offset_of(end);
-                let is_new = start as f64 >= window.from;
+                let is_new = start as f64 >= window.from || chased & (1 << key) != 0;
                 let rank = match is_new && offset_of(start) == off {
                     true => Rank::EndAtOnce,
                     false => Rank::Release,
@@ -980,7 +1032,7 @@ mod tests {
                         _ => {}
                     }
                 }
-                performance.prepare(&track, 6, window, live, &mut scratch);
+                performance.prepare(&track, 6, &[], window, live, &mut scratch);
                 from = until;
                 let events = performance.events();
                 assert!(events.len() <= MAX_EVENTS && events.is_sorted_by_key(|e| e.offset));
@@ -1035,7 +1087,7 @@ mod tests {
                 until: from + 5.0,
                 offset_of: |_| 0,
             };
-            performance.prepare(&track, 1, Some(window), &live, &mut scratch);
+            performance.prepare(&track, 1, &[], Some(window), &live, &mut scratch);
             if from == 5.0 {
                 assert_eq!(performance.controls[PITCH_BEND], 1.0);
             }
@@ -1046,7 +1098,7 @@ mod tests {
             until: 20.0,
             offset_of: |_| 0,
         };
-        performance.prepare(&track, 1, Some(window), &[], &mut scratch);
+        performance.prepare(&track, 1, &[], Some(window), &[], &mut scratch);
         assert_eq!((performance.by_plan, performance.by_live), (0, 0));
     }
 }

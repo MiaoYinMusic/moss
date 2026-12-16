@@ -434,6 +434,24 @@ fn a_recording_protects_the_existing_notes() {
     s.cancel_recording();
 }
 #[test]
+fn permission_names_only_the_winners_of_each_input() {
+    let (mut d, mut s) = inputs();
+    // A uses input 1. C wins input 2 over B.
+    d.set_microphone_denied(Some("Allow microphone access in System Settings."));
+    let err = perform(
+        &mut d,
+        &mut s,
+        json!({"do":"arm_tracks","tracks":["C","B","A"],"on":true}),
+    )
+    .unwrap_err();
+    assert!(
+        err.text.contains("t3") && err.text.contains("t1") && !err.text.contains("t2"),
+        "{}",
+        err.text
+    );
+}
+
+#[test]
 fn denied_microphone_changes_no_arms() {
     let (mut d, mut s) = inputs();
     perform(
@@ -497,12 +515,12 @@ fn hit_analysis_waits_inside_the_job() {
 }
 
 #[test]
-fn measuring_and_starting_playback_in_the_middle_differ() {
+fn starting_playback_in_the_middle_chases_the_held_chord() {
     let (_, mut s) = chord();
     let duration = std::time::Duration::from_millis(200);
     s.tick();
     s.play_from(8 * moss_model::TICKS_PER_QUARTER);
-    assert!(s.play_for(duration).iter().all(|x| x.abs() < 1e-6));
+    assert!(s.play_for(duration).iter().any(|x| x.abs() > 0.01));
     s.stop();
     s.play_from(0);
     assert!(s.play_for(duration).iter().any(|x| x.abs() > 0.01));
@@ -534,4 +552,186 @@ fn cancelled_export_never_removes_a_file_somebody_added() {
     assert!(d.cancel(&mut s, n));
     assert!(finish(&mut d, &mut s, n)["error"].is_string());
     assert_eq!(std::fs::read(other).unwrap(), b"mine");
+}
+
+#[test]
+fn measuring_a_split_preserves_the_attack() {
+    compare_last_bar(json!([{"do":"split_regions","regions":"r1","at":["3"]}]));
+}
+
+#[test]
+fn measuring_a_pedal_preserves_the_attack() {
+    compare_last_bar(
+        json!([{"do":"change_notes","regions":"r1","length":"1 beat"},
+            {"do":"write_controller","region":"r1","controller":"pedal","from":"1","to":"4","points":[["1",1]]}]),
+    );
+}
+
+fn compare_last_bar(edit: Value) {
+    let (mut d, mut s) = chord();
+    perform(&mut d, &mut s, edit).unwrap();
+    let full = job(
+        &mut d,
+        &mut s,
+        json!({"do":"measure","track":"Pad","from":"1","to":"4","each":"1 bar"}),
+    );
+    let last = job(
+        &mut d,
+        &mut s,
+        json!({"do":"measure","track":"Pad","from":"3","to":"4"}),
+    );
+    assert!(full["rows"][2][4].is_number(), "{full}");
+    assert_eq!(last["rms_dbfs"], full["rows"][2][4], "{last}");
+}
+
+#[test]
+fn a_region_range_measures_only_the_requested_part() {
+    let (mut d, mut s) = audio();
+    perform(
+        &mut d,
+        &mut s,
+        json!({"do":"set_region","regions":"r1","gain_db":-12}),
+    )
+    .unwrap();
+    let first = job(
+        &mut d,
+        &mut s,
+        json!({"do":"measure","region":"r1","to":"1.2"}),
+    );
+    let last = job(
+        &mut d,
+        &mut s,
+        json!({"do":"measure","region":"r1","from":"1.2","to":"5"}),
+    );
+    assert!(first["peak_dbfs"].as_f64().unwrap() > -1.);
+    assert!(
+        (last["peak_dbfs"].as_f64().unwrap() + 6.).abs() < 0.3,
+        "{last}"
+    );
+    let bad = perform(
+        &mut d,
+        &mut s,
+        json!({"do":"measure","region":"r1","from":"2"}),
+    )
+    .unwrap_err();
+    assert!(bad.text.contains("r1"));
+    let (mut d, mut s) = chord();
+    let r = job(
+        &mut d,
+        &mut s,
+        json!({"do":"measure","region":"r1","from":"3","to":"5"}),
+    );
+    assert_eq!(r["frames"], 96000);
+    assert!(r["rms_dbfs"].is_number());
+}
+
+#[test]
+fn silent_rows_and_missing_instruments_are_named_once() {
+    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+    perform(&mut d,&mut s,json!([
+        {"do":"add_track","kind":"instrument","name":"Keys"},
+        {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1","1 beat","C3",90]]},
+        {"do":"add_track","kind":"audio","name":"Mic"}
+    ])).unwrap();
+    let r = job(
+        &mut d,
+        &mut s,
+        json!({"do":"measure","tracks":["Keys","Mic"],"from":"1","to":"2"}),
+    );
+    let remarks = r["remarks"].as_array().unwrap();
+    assert!(!r["remarks"].to_string().contains(".wav"), "{r}");
+    assert_eq!(remarks.len(), 2, "{r}");
+    assert!(
+        remarks
+            .iter()
+            .any(|s| s.to_string().contains("instrument") && s.to_string().contains("t1")),
+        "{r}"
+    );
+    assert!(
+        remarks
+            .iter()
+            .any(|s| s.to_string().contains("t1") && s.to_string().contains("t2")),
+        "{r}"
+    );
+}
+
+#[test]
+fn permission_follows_the_armed_member_of_a_stack() {
+    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+    perform(&mut d,&mut s,json!([
+        {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Keys"},
+        {"do":"add_track","kind":"audio","name":"Mic"},
+        {"do":"create_track_stack","tracks":["Keys"],"kind":"folder","name":"Band"},
+        {"do":"add_group","name":"Link","tracks":["Keys","Mic"],"settings":{"record_enable":true}}
+    ])).unwrap();
+    d.set_microphone_denied(Some("Allow microphone access in System Settings."));
+    let err = perform(
+        &mut d,
+        &mut s,
+        json!({"do":"arm_tracks","tracks":["Band"],"on":true}),
+    )
+    .unwrap_err();
+    assert!(
+        err.text.contains("t2") && err.text.contains("microphone"),
+        "{}",
+        err.text
+    );
+    assert!(
+        s.project()
+            .tracks_in_order()
+            .iter()
+            .all(|t| !s.track_state(t.id).armed)
+    );
+    perform(
+        &mut d,
+        &mut s,
+        json!({"do":"arm_tracks","tracks":["Band"],"on":true,"alone":true}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_changed_side_chain_cancels_slicing() {
+    let (mut d, mut s) = audio();
+    perform(&mut d,&mut s,json!([
+        {"do":"add_track","kind":"instrument","name":"Pad","instrument":"Synth"},
+        {"do":"add_region","track":"Pad","at":"1","length":"1 bar","notes":[["1","1 beat","C3",90]]},
+        {"do":"add_effect","track":"Pad","effect":"Gain"},
+        {"do":"add_effect","track":"Kit","effect":"Compressor"},
+        {"do":"set_effect","slot":"s3","side_chain":"Pad"}
+    ])).unwrap();
+    let n = start(
+        &mut d,
+        &mut s,
+        json!({"do":"slice_region","region":"r1","at":"flex"}),
+    );
+    perform(
+        &mut d,
+        &mut s,
+        json!({"do":"set_effect","slot":"s2","knobs":{"Gain":-96}}),
+    )
+    .unwrap();
+    let before = s.editor().document().clone();
+    let r = finish(&mut d, &mut s, n);
+    assert!(r["error"].to_string().contains("r1"), "{r}");
+    assert_eq!(&before, s.editor().document());
+}
+
+#[test]
+fn a_clipped_attack_is_named_and_the_lead_in_is_not_counted() {
+    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+    perform(&mut d,&mut s,json!([
+        {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Long"},
+        {"do":"add_region","track":"Long","at":"1","length":"33 bars","notes":[["1","33 bars","C3",90]]}
+    ])).unwrap();
+    let r = job(
+        &mut d,
+        &mut s,
+        json!({"do":"measure","track":"Long","from":"33","to":"33.2"}),
+    );
+    assert_eq!(r["frames"], 24000);
+    assert!(
+        r["remarks"].to_string().contains("60") && r["remarks"].to_string().contains("t1"),
+        "{r}"
+    );
 }

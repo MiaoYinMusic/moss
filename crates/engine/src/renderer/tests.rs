@@ -442,7 +442,7 @@ fn loop_repeats_without_losing_or_doubling_notes() {
 }
 
 #[test]
-fn stop_and_seek_release_held_notes() {
+fn stop_releases_held_notes_and_seek_restarts_them() {
     let mut rig = Rig::with_notes(&[(0, 100 * BEAT, 60)]);
     rig.send(Message::Play);
     rig.run(1_000, 256);
@@ -457,7 +457,11 @@ fn stop_and_seek_release_held_notes() {
     rig.send(Message::Seek(50 * BEAT));
     rig.run(1_000, 256);
     let log = rig.take_log();
-    assert_eq!((log[0].2, log[1].2, log.len()), (true, false, 2));
+    assert_eq!(
+        log.iter().map(|event| event.2).collect::<Vec<_>>(),
+        [true, false, true]
+    );
+    assert_eq!(log[1].0, log[2].0);
 }
 
 #[test]

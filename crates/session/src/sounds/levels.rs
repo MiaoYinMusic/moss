@@ -8,8 +8,11 @@ use crate::{
     state::Core,
 };
 use moss_engine::PlanClip;
-use moss_model::{AudioSpan, Clip, ClipId, EditError, MAX_CLIP_GAIN_DB, TrackKind};
+use moss_model::{
+    AudioSpan, Clip, ClipId, EditError, MAX_CLIP_GAIN_DB, TempoMap, Ticks, TrackKind,
+};
 use std::collections::{BTreeMap, VecDeque};
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GainProcess {
@@ -60,6 +63,8 @@ struct Request {
     id: JobId,
     by: Option<crate::AgentEdit>,
     clips: Vec<Clip>,
+    range: Option<Range<Ticks>>,
+    tempo: TempoMap,
     spans: Vec<AudioSpan>,
     needs: Vec<Need>,
     target: Option<GainTarget>,
@@ -68,7 +73,20 @@ struct Request {
 
 impl Session {
     pub fn levels(&mut self, clip: ClipId) -> Result<JobId, SessionError> {
-        self.measure(&[clip], None, None)
+        self.measure(&[clip], None, None, None)
+    }
+
+    /// Measure the intersection with a song range, before the region gain and strip.
+    pub fn levels_in(&mut self, clip: ClipId, range: Range<Ticks>) -> Result<JobId, SessionError> {
+        let c = self
+            .project()
+            .clip(clip)
+            .ok_or(EditError::NoSuchClip(clip))?;
+        let range = range.start.max(c.start)..range.end.min(c.repeats_until);
+        if range.is_empty() {
+            return Err(SessionError::say("Choose a range inside the recording."));
+        }
+        self.measure(&[clip], None, None, Some(range))
     }
 
     pub fn normalize_regions(
@@ -88,7 +106,7 @@ impl Session {
         if !target.level.is_finite() {
             return Err(SessionError::say("Enter a finite target level."));
         }
-        self.measure(clips, Some(target), by)
+        self.measure(clips, Some(target), by, None)
     }
 
     /// Read after tick reports changed jobs. Includes failed and cancelled requests.
@@ -118,6 +136,7 @@ impl Session {
         ids: &[ClipId],
         target: Option<GainTarget>,
         by: Option<crate::AgentEdit>,
+        range: Option<Range<Ticks>>,
     ) -> Result<JobId, SessionError> {
         let p = self.project();
         let mut clips: Vec<_> = ids
@@ -130,6 +149,7 @@ impl Session {
             return Err(SessionError::say("Select audio regions to measure."));
         }
         let spans: Vec<_> = clips.iter().flat_map(|c| p.region_spans(c)).collect();
+        let tempo = p.tempo().clone();
         let needs = spans.iter().map(|s| need_of(p, s)).collect();
         self.sounds.next_job += 1;
         let id = JobId(self.sounds.next_job);
@@ -137,6 +157,8 @@ impl Session {
             id,
             by,
             clips,
+            range,
+            tempo,
             spans,
             needs,
             target,
@@ -230,14 +252,16 @@ impl Request {
             })?;
             groups.entry(span.clip).or_default().push(clip);
         }
-        let tempo = p.tempo().clone();
+        let tempo = self.tempo.clone();
+        let range = self.range.clone();
         let clips = self.clips.clone();
         self.task = Some(Task::start(move |signals| {
             let mut result = LevelResult::default();
             for (i, c) in clips.iter().enumerate() {
                 let mut meter = Meter::default();
                 let parts = groups.get(&c.id).map_or(&[][..], Vec::as_slice);
-                PlanClip::visit_region(parts, &tempo, c.start..c.repeats_until, |l, r| {
+                let range = range.clone().unwrap_or(c.start..c.repeats_until);
+                PlanClip::visit_region(parts, &tempo, range, |l, r| {
                     for (&a, &b) in l.iter().zip(r) {
                         meter.add(a.into(), b.into());
                     }
@@ -252,6 +276,11 @@ impl Request {
 
     fn check_windows(&self, core: &Core) -> Result<(), SessionError> {
         let p = core.editor.project();
+        if p.tempo() != &self.tempo {
+            return Err(SessionError::say(
+                "The tempo changed. Measure the recording again.",
+            ));
+        }
         let mut spans = self.spans.iter();
         for old in &self.clips {
             let c = p.clip(old.id).ok_or(EditError::NoSuchClip(old.id))?;

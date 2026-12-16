@@ -20,6 +20,9 @@ pub struct BounceResult {
     pub files: Vec<PathBuf>,
     pub recordings: Vec<FileHash>,
     pub remarks: Vec<String>,
+    /// Private meter renders keep these frames to warm the loudness filters.
+    pub lead_frames: Vec<usize>,
+    pub track_remarks: Vec<(TrackId, String)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +118,7 @@ pub enum BounceSource {
 pub(super) struct Piece {
     pub name: String,
     pub range: (Ticks, Ticks),
+    pub lead: super::bounce_plan::LeadIn,
     pub tracks: Vec<TrackId>,
     pub clips: BTreeSet<ClipId>,
     pub path: Option<PathBuf>,
@@ -156,6 +160,42 @@ impl Piece {
             [id] if project.stack_kind(*id) == Some(moss_model::StackKind::Folder) => Some(*id),
             _ => None,
         }
+    }
+
+    fn check_replacement(&self, p: &Project, options: &InPlaceOptions) -> Result<(), SessionError> {
+        if options.source == SourceAction::Leave && options.destination != Destination::Replace {
+            return Ok(());
+        }
+        for &id in &self.tracks {
+            let Some(track) = p.track(id) else { continue };
+            if track.kind == moss_model::TrackKind::Bus {
+                let members = p.with_subtracks(&[id]);
+                let inputs = p.upstream([id]);
+                if inputs
+                    .iter()
+                    .any(|&t| !members.contains(&t) && p.reaches(t, id))
+                    || members
+                        .iter()
+                        .any(|&t| !inputs.contains(&t) && p.clips_on(t).next().is_some())
+                {
+                    return Err(SessionError::Say(format!(
+                        "“{}” has inputs outside its stack. Export the bus or bounce its source tracks instead.",
+                        track.name
+                    )));
+                }
+            }
+            if (options.render.include_volume_pan || self.combined())
+                && p.sends(id)
+                    .iter()
+                    .any(|s| !s.bypassed && s.tap == moss_model::Tap::PreFader)
+            {
+                return Err(SessionError::Say(format!(
+                    "“{}” has a pre-fader send. Bounce one file per track without volume and pan, or bypass the send.",
+                    track.name
+                )));
+            }
+        }
+        Ok(())
     }
 
     pub fn all_muted(&self, project: &Project) -> bool {
@@ -248,6 +288,7 @@ impl Session {
                 project.clips_on(id).map(|c| c.id).collect()
             };
             pieces.push(Piece {
+                lead: Default::default(),
                 name: strip.name.clone(),
                 range,
                 clips,
@@ -283,6 +324,7 @@ impl Session {
             ));
         }
         let piece = Piece {
+            lead: Default::default(),
             name: path
                 .file_name()
                 .unwrap_or_default()
@@ -425,6 +467,7 @@ impl Session {
         let tracks = matches!(source, BounceSource::Tracks(_));
         let (mut pieces, skipped_muted) = source.pieces(self.project(), options.files, true)?;
         for (index, piece) in pieces.iter_mut().enumerate() {
+            piece.check_replacement(self.project(), &options)?;
             piece.name = match options.name.trim() {
                 "" => format!("{}_bip", piece.name),
                 name if index == 0 => name.to_owned(),
@@ -467,6 +510,21 @@ impl BounceSource {
         let mut ids = BTreeSet::new();
         match self {
             Self::Tracks(selected) => {
+                for &id in selected {
+                    let strips = project.controlled_strips(id);
+                    let sources = project.upstream(strips.iter().copied());
+                    if id == TrackId::OUTPUT
+                        || !sources.iter().any(|&source| {
+                            project.clips_on(source).next().is_some()
+                                && strips.iter().any(|&to| project.reaches(source, to))
+                        })
+                    {
+                        let name = project.track(id).map_or("Track", |t| t.name.as_str());
+                        return Err(SessionError::Say(format!(
+                            "“{name}” has no regions to render separately. Choose a track with regions or a bus with inputs."
+                        )));
+                    }
+                }
                 let stacks = selected.iter().any(|&id| project.stack_kind(id).is_some());
                 let selected = if stacks {
                     project
@@ -536,6 +594,7 @@ impl BounceSource {
                 };
                 let end = clips.iter().map(|c| c.repeats_until).max().unwrap_or(start);
                 pieces.push(Piece {
+                    lead: Default::default(),
                     name: strip.name.clone(),
                     tracks: vec![track],
                     clips: clips.iter().map(|c| c.id).collect(),
@@ -567,6 +626,7 @@ impl BounceSource {
                     }
                 } else {
                     pieces.push(Piece {
+                        lead: Default::default(),
                         name: name.clone(),
                         tracks: vec![track],
                         clips: [clip.id].into(),

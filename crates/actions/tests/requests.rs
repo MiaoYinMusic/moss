@@ -1276,7 +1276,7 @@ fn measuring_one_region_returns_its_levels_without_an_edit() {
     let (mut d, mut rig) = prepare();
     let before = rig.editor().document().clone();
     for bad in [
-        json!({"do":"measure","region":"r3","from":"2"}),
+        json!({"do":"measure","region":"r3","from":"2","to":"2"}),
         json!({"do":"measure","region":"r3","track":"Clicks"}),
     ] {
         assert!(perform(&mut d, &mut rig, &request(json!([bad]))).is_err());
