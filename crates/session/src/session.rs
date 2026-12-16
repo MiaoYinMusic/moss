@@ -1033,7 +1033,7 @@ impl Session {
         };
         let label = format!("Add {}", device.name());
         e.group_for_plugins(&label, |e| {
-            let mut slots = Vec::new();
+            let (mut slots, mut locked) = (Vec::new(), None);
             for &id in tracks {
                 let Some(track) = e.project().track(id) else {
                     continue;
@@ -1044,10 +1044,13 @@ impl Session {
                 if device.midi_effect().is_some() {
                     if track.kind != TrackKind::Instrument
                         || e.project().midi_slots(id).len() >= moss_model::MAX_MIDI_FX
-                        || e.project()
-                            .instrument(id)
-                            .is_some_and(|s| e.slot_locked_by(s.id).is_some())
                     {
+                        continue;
+                    }
+                    let instrument = e.project().instrument(id).map(|slot| slot.id);
+                    if instrument.is_some_and(|id| e.slot_locked_by(id).is_some()) {
+                        // It is refused, with the name of the owner.
+                        locked = e.add_slot(id, device.clone(), index, None).err();
                         continue;
                     }
                 } else if e
@@ -1067,9 +1070,9 @@ impl Session {
                 slots.push(slot);
             }
             if slots.is_empty() {
-                return Err(EditError::WrongKind(
+                return Err(locked.unwrap_or(EditError::WrongKind(
                     "choose a compatible, unlocked track with room for an effect",
-                ));
+                )));
             }
             Ok(slots)
         })
@@ -1391,6 +1394,8 @@ impl Session {
             online: &online,
         };
         let news = self.sounds.tick(core, &around);
+        self.turn_waiting_parameters();
+        let core = &mut self.core;
         self.unseen = core.editor.take_dirty();
         add(&mut dirty, &self.unseen);
 

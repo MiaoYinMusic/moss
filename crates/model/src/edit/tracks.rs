@@ -253,6 +253,7 @@ impl Editor {
                 continue;
             }
             let copy = SlotId(editor.new_id());
+            editor.remember_unset(copy, &slot);
             if slot.device.is_instrument() {
                 instruments.insert(track, copy);
             }

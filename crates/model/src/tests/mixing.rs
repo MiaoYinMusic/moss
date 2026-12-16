@@ -901,7 +901,8 @@ fn changing_the_rendered_segment_also_invalidates_borrowed_instruments() {
     let eq = e.add_slot(track, effect("EQ"), None, None).unwrap();
     e.add_slot(track, plugin("Echo", false), None, None)
         .unwrap();
-    let other = band.editors[1].synth_track("Organ");
+    let empty = band.editors[1].add_track(TrackKind::Instrument, "", None);
+    let other = empty.unwrap();
     band.sync_all();
     let e = &mut band.editors[1];
     e.move_clips(&[crate::ClipTarget {

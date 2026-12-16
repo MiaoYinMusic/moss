@@ -218,9 +218,17 @@ impl Server {
     ) -> io::Result<Self> {
         let root = folder.as_ref().to_owned();
         let guard = File::create(root.join("server.lock"))?;
-        guard
-            .try_lock()
-            .map_err(|_| io::Error::other("Close the other Moss server using this folder."))?;
+        // A process that is just being started has the lock of a server that has stopped
+        // for a moment, until it runs its own program.
+        let mut tries = 0;
+        while guard.try_lock().is_err() {
+            tries += 1;
+            if tries > 20 {
+                let error = "Close the other Moss server using this folder.";
+                return Err(io::Error::other(error));
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
         let space = open_space(&root)?;
         let listener = listen()?;
         let address = listener.local_addr()?;

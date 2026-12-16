@@ -143,13 +143,14 @@ fn have_the_same(a: &Session, b: &Session) -> bool {
 
 #[track_caller]
 fn agree(a: &mut Rig, b: &mut Rig) {
-    until([a, b], "both have the same project", |[a, b]| {
-        have_the_same(a, b)
-    });
+    let same = |rigs: &mut [&mut Rig; 2]| have_the_same(rigs[0], rigs[1]);
+    until([a, b], "both have the same project", same);
     for _ in 0..3 {
         a.tick();
         b.tick();
     }
+    // A new plug-in can have told meanwhile how it has started.
+    until([a, b], "both have the same project", same);
     assert_eq!(a.project(), b.project());
 }
 
@@ -1580,6 +1581,42 @@ fn a_later_slot_edit_still_protects_the_region() {
     let result = rig.take_finished().pop().unwrap().1.unwrap();
     assert!(result.remarks.join(" ").contains("edited"));
     assert!(!rig.project().clip(clip).unwrap().muted);
+}
+
+/// The instrument gets a new file then, which the effect has not heard yet.
+#[test]
+fn an_effect_is_heard_while_a_region_that_was_cut_is_rendered_again() {
+    let mut anna = Rig::new("Anna");
+    let mut ben = share(&mut anna);
+    let (track, _) = anna.add_instrument("Organ");
+    let clip = play_notes(&mut anna, track, 0, &[60, 64]);
+    let source = anna.project().clip(clip).unwrap().source;
+    let long = NewNote {
+        start: 2 * BEAT,
+        length: 3 * BEAT / 2,
+        key: 67,
+        velocity: 100,
+    };
+    anna.edit(|e| e.add_notes(source, &[long])).unwrap();
+    agree(&mut anna, &mut ben);
+    add_effect(&mut ben, track, bens_effect(), 128);
+    let whole = hear_the_same(&mut anna, &mut ben);
+    anna.edit(|e| e.trim_right(&[(clip, 3 * BEAT)])).unwrap();
+    until([&mut anna, &mut ben], "it is rendered", |[a, b]| {
+        for rig in [&*a, &*b] {
+            let sound = rig.region_sound(clip);
+            assert_ne!(sound, Some(RegionSound::WithoutEffects));
+        }
+        have_the_same(a, b) && is_complete(a) && is_complete(b)
+    });
+    let version = ben.project().version_for(ben.project().clip(clip).unwrap());
+    assert_eq!(version.unwrap().1, moss_model::Fit::Exact);
+    let cut = hear_the_same(&mut anna, &mut ben);
+    // Half as loud as without the effect, and the release of the long note is there.
+    let after = 2 * 72_000;
+    let release = |sound: &[f32]| peak(&sound[after + 500..after + 2_000]);
+    assert!(release(&cut) > 0.005, "{}", release(&cut));
+    assert!(release(&cut) < release(&whole));
 }
 
 #[test]

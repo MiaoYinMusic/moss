@@ -14,7 +14,8 @@ use super::client::Link;
 use crate::midi::{CONTROLLERS, controller};
 
 /// Twice what the slowest plugin needs that is known so far. BA-1 plays no notes
-/// until it has heard 85 ms, and its timer has run after that.
+/// until it has heard 85 ms, and its timer has run after that. The filters of
+/// Repro-1 need 250 ms with a moving transport, or its first note has a thump.
 const LEAD_IN: Duration = Duration::from_millis(500);
 
 pub struct RemoteProcessor {

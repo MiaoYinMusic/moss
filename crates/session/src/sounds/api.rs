@@ -1,10 +1,11 @@
 //! What the window can ask about sounds.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use moss_media::Peaks;
-use moss_model::{ClipId, Device, FileHash, SlotId, Ticks, TrackId};
+use moss_model::{ClipId, Device, FileHash, Slot, SlotId, Ticks, TrackId};
 
 use super::Analysis;
 use crate::plan::{self, Material, RegionSound, Shape};
@@ -263,6 +264,39 @@ impl Session {
         let clip = self.project().clip(clip);
         let behind = clip.and_then(|clip| self.planner.behind(clip));
         behind.map_or(&[], |behind| &behind.missing)
+    }
+
+    /// The effects of a strip that are missing in what is heard here, each with a
+    /// sentence that says why and whether its sound will come.
+    pub fn unheard_effects(&self, track: TrackId) -> Vec<(SlotId, String)> {
+        let project = self.project();
+        let clips = project.clips_on(track).filter(|clip| !clip.muted);
+        let in_files: BTreeSet<_> = clips
+            .flat_map(|clip| self.missing_effects(clip.id))
+            .collect();
+        let has_regions = project.track(track).is_some_and(|it| it.kind.has_clips());
+        let is_unheard = |slot: &&Slot| match has_regions {
+            true => in_files.contains(&slot.id),
+            false => {
+                !slot.bypassed
+                    && matches!(
+                        self.slot_state(slot.id).status,
+                        SlotStatus::Crashed(_)
+                            | SlotStatus::NotInstalled
+                            | SlotStatus::SomebodyElses(_)
+                    )
+            }
+        };
+        let slots = project.slots(track).iter().filter(is_unheard);
+        slots
+            .map(|slot| (slot.id, self.sounds.why_not_heard(&self.core, slot)))
+            .collect()
+    }
+
+    /// Why the plug-in in this slot is not heard here, if it is not.
+    pub fn why_not_heard(&self, slot: SlotId) -> Option<String> {
+        let slot = self.project().slot(slot)?;
+        Some(self.sounds.why_not_heard(&self.core, slot))
     }
 
     /// Makes a file of the regions of this track now. Happens by itself in shared

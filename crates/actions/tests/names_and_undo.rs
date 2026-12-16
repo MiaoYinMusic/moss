@@ -19,6 +19,11 @@ fn send(d: &mut Desk, s: &mut Rig, actions: Value) -> Result<Value, Problem> {
     }
 }
 
+/// The plug-in runs, and the project knows how it has started.
+fn runs(s: &moss_session::Session, slot: moss_model::SlotId) -> bool {
+    s.plugin_parameters(slot).is_some() && s.project().slot(slot).unwrap().state.is_some()
+}
+
 fn step(d: &mut Desk, s: &mut Rig, actions: Value) -> u64 {
     send(d, s, actions).unwrap()["step"].as_u64().unwrap()
 }
@@ -192,7 +197,7 @@ fn restart_keeps_undo_and_step_numbers() {
 fn reconnect_checks_unsaved_knob_changes() {
     let mut s = Rig::new("Anna");
     let (_, slot) = s.add_instrument("Organ");
-    s.until("running", |s| s.plugin_parameters(slot).is_some());
+    s.until("running", |s| runs(s, slot));
     let mut d = Desk::new("Band");
     d.look(&s, &Pointing::default());
     let id = send(
@@ -505,7 +510,7 @@ fn disjoint_passes_and_unchanged_notes_can_stay() {
 fn parameter_history_survives_reopening() {
     let mut s = Rig::new("Anna");
     let (_, slot) = s.add_instrument("Organ");
-    s.until("running", |s| s.plugin_parameters(slot).is_some());
+    s.until("running", |s| runs(s, slot));
     let mut d = Desk::new("Band");
     d.look(&s, &Pointing::default());
     let id = send(
@@ -1365,7 +1370,7 @@ fn undo_records_are_not_editable_steps() {
 fn parameter_range_names_value() {
     let mut s = Rig::new("Anna");
     let (_, slot) = s.add_instrument("Keys");
-    s.until("running", |s| s.plugin_parameters(slot).is_some());
+    s.until("running", |s| runs(s, slot));
     let mut d = Desk::new("Band");
     d.look(&s, &Pointing::default());
     let e = send(

@@ -6,6 +6,9 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The label of [`Editor::set_first_state`], by which the history knows it.
+pub(crate) const FIRST_STATE: &str = "Plug-in Settings";
+
 /// An event of a region on this track, and the parameter that it moves.
 type RegionParameter = (TrackId, crate::SourceId, crate::Control, SlotId, u32);
 
@@ -270,7 +273,8 @@ impl Editor {
                     "duplicate the track to copy its instrument",
                 ));
             }
-            let copy = editor.add_slot(track, old.device, Some(index), old.state)?;
+            let copy = editor.add_slot(track, old.device.clone(), Some(index), old.state)?;
+            editor.remember_unset(copy, &old);
             editor.copy_values(slot.0, copy.0, &[Field::BIRTH, Field::STRIP, Field::OWNER]);
             editor.copy_slot_curves(slot, copy, kind)?;
             Ok(copy)
@@ -376,6 +380,66 @@ impl Editor {
             editor.put(slot, Field::STATE, state);
             Ok(())
         })
+    }
+
+    /// What a plug-in that was just added has started with. Some choose another
+    /// sound every time, so each instance has to load this one. Nobody has done
+    /// anything, so there is nothing to undo.
+    pub fn set_first_state(&mut self, slot: SlotId, state: FileHash) -> Result<(), EditError> {
+        self.edit(ChangeKind::Automatic, FIRST_STATE, |editor| {
+            for slot in editor.same_start(slot) {
+                // Undo can have removed some of them meanwhile.
+                let Some(found) = editor.project.slot(slot) else {
+                    continue;
+                };
+                if found.state.is_none() && !editor.is_foreign(found) {
+                    editor.put(slot, Field::STATE, state);
+                }
+            }
+            Ok(())
+        })?;
+        let known: BTreeSet<_> = self.same_start(slot).into_iter().collect();
+        self.unset_copies.retain(|(copy, _)| !known.contains(copy));
+        Ok(())
+    }
+
+    /// The plug-in of which this one is a copy, if the settings were not known then
+    /// and are not yet.
+    pub fn unset_original(&self, slot: SlotId) -> Option<SlotId> {
+        let mut found = slot;
+        let is_unset = |slot: SlotId| self.project.slot(slot).is_some_and(|s| s.state.is_none());
+        // An original is older than its copy, so this ends.
+        while let Some((_, original)) = { self.unset_copies.iter() }
+            .find(|(copy, original)| *copy == found && is_unset(*original))
+        {
+            found = *original;
+        }
+        (found != slot).then_some(found)
+    }
+
+    /// This plug-in and its copies from before its settings were known. They have
+    /// to sound the same.
+    fn same_start(&self, slot: SlotId) -> Vec<SlotId> {
+        let mut same = vec![slot];
+        let mut next = 0;
+        while let Some(&slot) = same.get(next) {
+            for &(copy, original) in &self.unset_copies {
+                for (one, other) in [(copy, original), (original, copy)] {
+                    if one == slot && !same.contains(&other) {
+                        same.push(other);
+                    }
+                }
+            }
+            next += 1;
+        }
+        same
+    }
+
+    /// Call it for every copy of a plug-in.
+    pub(super) fn remember_unset(&mut self, copy: SlotId, of: &Slot) {
+        if of.state.is_none() && of.device.plugin().is_some() {
+            self.unset_copies.push((copy, of.id));
+        }
     }
 
     /// Turns knobs of a built-in effect. What they mean, and in which range they

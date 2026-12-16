@@ -13,7 +13,7 @@ mod passes;
 mod pitch;
 pub use pitch::{PITCH_VERSION, PitchEdit, PitchNote, PitchScale};
 mod routing;
-mod slots;
+pub(crate) mod slots;
 mod song;
 mod stacks;
 mod takes;
@@ -105,7 +105,8 @@ impl Editor {
         self.locked(
             slot,
             format!("“{}”, which plays these notes,", slot.device.name()),
-            "use an instrument track of your own, or choose Take Over if you have the plug-in",
+            "copy the region to an instrument track of your own, or choose Take Over if you \
+             have the plug-in",
         )
     }
 

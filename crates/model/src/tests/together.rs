@@ -286,17 +286,16 @@ fn what_is_rendered_together_changes_hands_together() {
 }
 
 #[test]
-fn notes_keep_their_instrument_where_the_mover_cannot_play_them() {
+fn notes_keep_their_instrument_where_there_is_no_other() {
     let (mut band, track, clip) = band();
-    let korg = band.editors[1].synth_track("Korg");
-    band.sync_all();
     let ben = &mut band.editors[1];
-    ben.move_clips(&[to(clip, korg, 0)]).unwrap();
+    let empty = ben.add_track(TrackKind::Instrument, "", None).unwrap();
+    ben.move_clips(&[to(clip, empty, 0)]).unwrap();
     let moved = ben.project().clip(clip).unwrap();
-    assert_eq!((moved.track, moved.sound_from), (korg, track));
-    assert_eq!(ben.project().borrowed_instruments(korg), [track]);
-    assert!(ben.project().performance(korg).notes.is_empty());
-    let borrowed = ben.project().performance_from(korg, track);
+    assert_eq!((moved.track, moved.sound_from), (empty, track));
+    assert_eq!(ben.project().borrowed_instruments(empty), [track]);
+    assert!(ben.project().performance(empty).notes.is_empty());
+    let borrowed = ben.project().performance_from(empty, track);
     assert_eq!(borrowed.notes.len(), 16);
     // So his track sounds different when she turns a knob.
     let serum = ben.project().instrument(track).unwrap().id;
@@ -304,7 +303,7 @@ fn notes_keep_their_instrument_where_the_mover_cannot_play_them() {
     band.editors[1].take_dirty();
     band.editors[0].set_slot_state(serum, hash(1)).unwrap();
     band.sync_all();
-    assert!(band.editors[1].take_dirty().tracks.contains(&korg));
+    assert!(band.editors[1].take_dirty().tracks.contains(&empty));
 
     // It is still hers when the track is gone, and she can take it back.
     band.sync_all();
@@ -315,6 +314,119 @@ fn notes_keep_their_instrument_where_the_mover_cannot_play_them() {
     let diva = anna.synth_track("Diva");
     anna.move_clips(&[to(clip, diva, 0)]).unwrap();
     assert_eq!(anna.project().clip(clip).unwrap().sound_from, diva);
+}
+
+#[test]
+fn what_comes_to_my_instrument_is_played_by_it() {
+    let (mut band, track, clip) = band();
+    let alias = band.editors[0]
+        .copy_clips(&[to(clip, track, 2 * BAR)], true)
+        .unwrap()[0];
+    let korg = band.editors[1].synth_track("Korg");
+    band.sync_all();
+    // Undo leaves only notes behind that no region shows.
+    let clips = |e: &Editor| e.project().clips().cloned().collect::<Vec<_>>();
+    let before = clips(&band.editors[1]);
+    let source = band.editors[1].project().clip(clip).unwrap().source;
+    let [anna, ben] = &mut band.editors[..] else {
+        panic!()
+    };
+    // A copy has notes of its own, which he can change.
+    let copy = ben.copy_clips(&[to(clip, korg, 0)], false).unwrap()[0];
+    let copied = ben.project().clip(copy).unwrap().clone();
+    assert_eq!(copied.sound_from, korg);
+    let note = ben.project().notes(copied.source)[0].id;
+    ben.move_notes(copied.source, &[note], 0, 12).unwrap();
+    assert_eq!(ben.project().performance(korg).notes.len(), 16);
+    // An alias shares hers, so it goes on playing her instrument.
+    let shared = ben.copy_clips(&[to(clip, korg, 4 * BAR)], true).unwrap()[0];
+    assert_eq!(ben.project().clip(shared).unwrap().sound_from, track);
+    for _ in 0..2 {
+        ben.undo(UndoScope::Edits).unwrap();
+    }
+    ben.undo(UndoScope::Edits).unwrap();
+    assert_eq!(clips(ben), before);
+
+    // She still plays the same notes from another region, and can change them.
+    ben.move_clips(&[to(clip, korg, 0)]).unwrap();
+    let moved = ben.project().clip(clip).unwrap().clone();
+    assert_eq!((moved.track, moved.sound_from), (korg, korg));
+    assert_ne!(moved.source, source);
+    assert_eq!(ben.project().clip(alias).unwrap().source, source);
+    let note = ben.project().notes(moved.source)[0].id;
+    ben.move_notes(moved.source, &[note], 0, 12).unwrap();
+    ben.undo(UndoScope::Edits).unwrap();
+    ben.undo(UndoScope::Edits).unwrap();
+    assert_eq!(clips(ben), before, "one step took all of it back");
+
+    // Both at once: nobody plays them on her instrument any more.
+    ben.move_clips(&[to(clip, korg, 0), to(alias, korg, 2 * BAR)])
+        .unwrap();
+    let sources = [clip, alias].map(|id| ben.project().clip(id).unwrap().source);
+    assert_eq!(sources, [source; 2]);
+    let note = ben.project().notes(source)[0].id;
+    ben.move_notes(source, &[note], 0, 12).unwrap();
+    assert_eq!(anna.project().clip(clip).unwrap().sound_from, track);
+    band.sync_all();
+}
+
+/// Only plug-ins make files. Moss's own instruments are everywhere, so a region that
+/// asks for one on another track would get no file, and nobody would hear it.
+#[test]
+fn a_region_is_never_played_by_a_built_in_instrument_of_another_track() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let diva = anna.synth_track("Diva");
+    let synth = (anna.add_track(TrackKind::Instrument, "Synth", None)).unwrap();
+    let built_in = Device::Instrument {
+        number: 1,
+        name: "Synth".into(),
+    };
+    let slot = anna.add_slot(synth, built_in, None, None).unwrap();
+    let clip = anna.chords(synth, 0, BAR);
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let copy = ben.copy_clips(&[to(clip, diva, 0)], false).unwrap()[0];
+    let sound = |editor: &Editor| editor.project().clip(copy).unwrap().sound_from;
+    assert_eq!(sound(ben), diva);
+
+    // As Moss 0.2.3 wrote it.
+    let write = |editor: &mut Editor, sound_from| {
+        let clip = editor.project().clip(copy).unwrap().clone();
+        let placement = crate::value::Placement {
+            track: clip.track,
+            sound_from,
+            source_tick: clip.source_start,
+            at: clip.start,
+            layer: 9,
+        };
+        editor
+            .edit(crate::ChangeKind::Edit, "Old", |editor| {
+                editor.put(
+                    copy,
+                    crate::Field::PLACEMENT,
+                    crate::Value::Placement(placement),
+                );
+                Ok(())
+            })
+            .unwrap();
+    };
+    write(ben, synth);
+    assert_eq!(sound(ben), diva);
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    assert_eq!(sound(anna), diva);
+    assert!(
+        anna.project()
+            .recipe(anna.project().clip(copy).unwrap().source, diva)
+            .is_some()
+    );
+    // What that track has instead decides it again, in both directions.
+    anna.replace_slot(slot, plugin("Korg", true), None).unwrap();
+    assert_eq!(sound(anna), synth);
+    anna.undo(UndoScope::Everything).unwrap();
+    assert_eq!(sound(anna), diva);
+    band.sync_all();
 }
 
 #[test]

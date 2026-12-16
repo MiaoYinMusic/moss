@@ -1851,30 +1851,24 @@ fn two_stopped_listeners_upload_a_ninety_mb_take_at_link_speed() {
     until([&mut a, &mut b], "both listening", |[a, b]| {
         person(a, "Ben").is_following && b.follow_state().is_following
     });
-    // 11.25 seconds of payload at 64 Mbit/s. Even full chunks sent one per round
-    // trip would need over 19 seconds, however quiet the computer is. A busy one
-    // can slow down a good upload, so one good try is enough.
-    let best = (1..=3)
-        .map(|n| {
-            let take = a.folder().join("take.wav");
-            let file = fs::File::create(&take).unwrap();
-            // Another length is another file for the store.
-            file.set_len(90_000_000 + n).unwrap();
-            store(&a).put_file(take).unwrap();
-            add_track(&mut a, "Voice");
-            let start = Instant::now();
-            until([&mut a, &mut b], "the take is uploading", |[a, _]| {
-                a.sharing().uploads == Some(1)
-            });
-            until([&mut a, &mut b], "the upload is confirmed", |[a, b]| {
-                assert!(a.follow_state().is_following && b.follow_state().is_following);
-                assert!(!a.transport().playing && !b.transport().playing);
-                a.sharing().uploads == Some(0)
-            });
-            start.elapsed()
-        })
-        .find(|time| *time < Duration::from_secs(16));
-    assert!(best.is_some(), "upload stalled in the room");
+    let take = a.folder().join("take.wav");
+    let file = fs::File::create(&take).unwrap();
+    file.set_len(90_000_000).unwrap();
+    store(&a).put_file(take).unwrap();
+    add_track(&mut a, "Voice");
+    let start = Instant::now();
+    until([&mut a, &mut b], "the take is uploading", |[a, _]| {
+        a.sharing().uploads == Some(1)
+    });
+    until([&mut a, &mut b], "the upload is confirmed", |[a, b]| {
+        assert!(a.follow_state().is_following && b.follow_state().is_following);
+        assert!(!a.transport().playing && !b.transport().playing);
+        a.sharing().uploads == Some(0)
+    });
+    // 11.25 seconds of payload at 64 Mbit/s. Full chunks sent one per round trip
+    // would need over 19 seconds.
+    let time = start.elapsed();
+    assert!(time < Duration::from_secs(16), "{time:?}");
 }
 
 #[test]

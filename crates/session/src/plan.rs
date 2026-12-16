@@ -685,7 +685,7 @@ impl Planned {
                     .clips_on(track)
                     .filter(|c| !c.muted && plays_here(c))
                     .all(|clip| {
-                        project.render_passes(clip).all(|pass| {
+                        project.render_passes(clip).into_iter().all(|pass| {
                             project.version_at(clip, pass).is_some_and(|(v, fit)| {
                                 fit == Fit::Exact && v.files().all(|f| material.is_here(f))
                             })
@@ -725,18 +725,24 @@ impl Planned {
         let (mut windows, mut needs) = (Vec::new(), Vec::new());
         let mut outputs: HashMap<u8, Vec<FileWindow>> = HashMap::new();
         for clip in from_files {
-            let known = project
-                .tempo()
-                .constant()
-                .filter(|_| !project.has_midi_fx(clip.sound_from))
-                .map(|_| project.version_for(clip));
+            let has_one_clock = project.has_one_clock(clip);
+            let mut known = HashMap::new();
             for pass in clip.passes() {
                 let zero = pass.0 - clip.source_start;
-                let Some((right, _)) = known.unwrap_or_else(|| project.version_at(clip, pass.0))
-                else {
+                // The clock of the song tells the other passes apart.
+                let key = (
+                    project.cut(clip, pass.0),
+                    (!has_one_clock).then_some(pass.0),
+                );
+                let found = known.entry(key);
+                let found = found.or_insert_with(|| project.version_at(clip, pass.0));
+                let Some((right, fit)) = *found else {
                     continue;
                 };
-                let window = |v| FileWindow::new(project, v, zero, pass, clip.gain_db);
+                let window = |v: &Version| {
+                    let rings = v.id == right.id && project.rings(clip, pass.0, fit);
+                    FileWindow::new(project, v, zero, pass, clip.gain_db, rings)
+                };
                 let chosen = stand_in(project, material, clip, right, zero).unwrap_or(right);
                 for v in [right, chosen] {
                     let current = window(v);
@@ -1050,8 +1056,8 @@ struct FileWindow {
     /// Frames of the file, at its own tempo.
     first_frame: f64,
     /// Frames of the file from beat zero to its end, and how many of them last a
-    /// tick of the project. `None` if the window ends in the middle of the source,
-    /// and the sound with it.
+    /// tick of the project. `None` if the window ends in the middle of the notes, and
+    /// the sound with it.
     tail: Option<(f64, f64)>,
     tempo: moss_model::TempoMap,
 }
@@ -1064,6 +1070,7 @@ impl FileWindow {
         zero: Ticks,
         (start, end): (Ticks, Ticks),
         gain_db: f64,
+        rings: bool,
     ) -> Self {
         // Of the file. `samples_per_tick` counts at the rate of the model, as the
         // frames of a version do.
@@ -1083,7 +1090,7 @@ impl FileWindow {
             gain: version.gain * 10f64.powf(gain_db / 20.0),
             tempo: project.tempo().clone(),
             first_frame: version.beat_zero as f64 + version.tempo.frames_at((start - zero) as f64),
-            tail: (end - zero >= version.length).then_some((length, per_tick / speed)),
+            tail: (rings || end - zero >= version.length).then_some((length, per_tick / speed)),
         }
     }
 
@@ -1209,7 +1216,7 @@ fn pass_sound(
         }
         Some((_, Fit::Exact)) => RegionSound::UpToDate,
         Some((_, Fit::Pinned)) => RegionSound::Pinned,
-        Some((_, Fit::OtherTempo | Fit::Outdated)) => RegionSound::Older,
+        Some((_, Fit::OtherTempo | Fit::Outdated | Fit::Uncut)) => RegionSound::Older,
     }
 }
 
@@ -1373,6 +1380,7 @@ mod tempo_tests {
         let frames = 384_000 + 6 * 48_000;
         let version = e
             .publish_version(moss_model::NewVersion {
+                is_cut: false,
                 source: e.project().clip(clip).unwrap().source,
                 slots: vec![],
                 recipe: moss_model::Recipe {

@@ -129,7 +129,8 @@ pub(crate) enum Work {
     Import(Vec<PathBuf>, Option<TrackId>, i64, bool),
     Normalize(Vec<ClipId>, GainTarget),
     Levels(ClipId, std::ops::Range<i64>),
-    Parameter(SlotId, u32, f64),
+    Parameters(SlotId, Vec<(u32, f64)>),
+    TakeOver(Vec<SlotId>),
     Local(Vec<TrackId>, Local),
     Place(BounceSource, InPlaceOptions, bool),
     Export(Option<BounceSource>, BounceRange, bool),
@@ -716,8 +717,13 @@ impl Jobs {
                 action.apply(s, &tracks, names, report)?;
                 return Ok(None);
             }
-            Work::Parameter(id, p, v) => {
-                s.set_plugin_parameter_for(id, p, v, by)
+            Work::Parameters(id, values) => {
+                s.set_plugin_parameters_for(id, &values, by)
+                    .map_err(|e| Problem::new(e.to_string()))?;
+                return Ok(None);
+            }
+            Work::TakeOver(slots) => {
+                s.take_over_plugins_for(&slots, Some(by))
                     .map_err(|e| Problem::new(e.to_string()))?;
                 return Ok(None);
             }

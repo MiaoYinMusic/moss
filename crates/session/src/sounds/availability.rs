@@ -145,7 +145,7 @@ pub(super) fn unavailable(
         return files;
     }
     if loading {
-        let mut passes = p.render_passes(clip).peekable();
+        let mut passes = p.render_passes(clip).into_iter().peekable();
         while let Some(pass) = passes.next() {
             if pass >= range.end || passes.peek().is_some_and(|&next| next <= range.start) {
                 continue;

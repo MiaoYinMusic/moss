@@ -627,6 +627,8 @@ impl Clock {
             if self.short_supported {
                 transfers.enable_short_chunks(rtt as u64);
                 self.short_supported = false;
+            } else {
+                transfers.set_round_trip(rtt as u64);
             }
         } else if self.samples.is_empty() {
             // Use a provisional offset now, but never use a queued Pong to

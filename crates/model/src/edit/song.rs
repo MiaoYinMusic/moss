@@ -8,6 +8,8 @@ use crate::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewVersion {
     pub source: SourceId,
+    /// Only a part of it, see [`RenderJob::cut`](crate::RenderJob::cut).
+    pub is_cut: bool,
     /// The plug-ins that made it, in order.
     pub slots: Vec<SlotId>,
     /// Of the moment when the render began, not of when it ended.
@@ -119,8 +121,14 @@ impl Editor {
         self.edit(ChangeKind::Automatic, &label, |editor| {
             editor.find_source(version.source)?;
             let id = VersionId(editor.new_id());
+            // A part is no version that somebody could choose, or that could stand in
+            // for the whole source, so it is found by its recipe only.
+            let source = match version.is_cut {
+                true => SourceId(id.0),
+                false => version.source,
+            };
             let birth = Birth::Version(Box::new(VersionBirth {
-                source: version.source,
+                source,
                 slots: version.slots,
                 recipe: version.recipe.full,
                 music: version.recipe.without_tempo,

@@ -29,7 +29,8 @@ pub const MAX_LATENCY: usize = (1 << 16) - MAX_BLOCK;
 pub trait AudioProcessor: Send {
     /// How long it has to run before an offline render, hearing nothing, and no
     /// faster than it would play. Plugins get ready on threads and with timers of
-    /// their own, which a render would be far ahead of.
+    /// their own, which a render would be far ahead of. The transport moves
+    /// meanwhile, and then jumps back to the start.
     fn lead_in(&self) -> Duration {
         Duration::ZERO
     }
