@@ -64,7 +64,11 @@ impl Clipboard {
     fn regions<'a>(project: &Project, clips: impl Iterator<Item = &'a Clip>) -> Self {
         // Folding a stack changes its row, never the distance between sources.
         let tracks = project.tracks_in_order();
+        // What is pasted later lies on top of what starts together with it.
+        let mut clips: Vec<_> = clips.collect();
+        clips.sort_by_key(|clip| clip.height());
         let saved = clips
+            .into_iter()
             .filter_map(|clip| {
                 Some(Saved {
                     clip: clip.clone(),

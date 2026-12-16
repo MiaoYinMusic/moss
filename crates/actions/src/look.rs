@@ -476,7 +476,7 @@ fn events(
                 .map(|(k, v)| (controller(k), json!(amount(v))))
                 .collect();
         }
-        let notes = notes.iter().skip(skip).take(limit).map(|note| {
+        let row = |note: &moss_model::Note| {
             let start = at(note.start);
             let long = length(note.length, start, bars);
             let mut row = json!([position(start, bars), long, pitch(note.key), note.velocity]);
@@ -486,6 +486,21 @@ fn events(
                         .map(|i| moss_session::PADS[i].1.to_lowercase())
                 ));
             }
+            row
+        };
+        let held = project.notes_held_into(clip);
+        if skip == 0 && !held.is_empty() {
+            let held = held.iter().take(limit).map(|note| {
+                let mut row = row(note);
+                if at(note.start) < 0 {
+                    mark(&mut row, note.start);
+                }
+                row
+            });
+            about["rings_in"] = held.collect();
+        }
+        let notes = notes.iter().skip(skip).take(limit).map(|note| {
+            let mut row = row(note);
             mark(&mut row, note.start);
             row
         });
@@ -1350,23 +1365,34 @@ fn takes(s: &Session, c: &Clip, skip: usize, told: &mut Told) -> Result<Value, P
     let named = (1..).zip(all).filter(|(_, row)| named.contains(row));
     told.some(c.id, List::Take, named);
     told.page(c.id, List::Comp, &numbers::comps(p, c), comps);
+    // Only what the region shows can be written back with comp.
+    let shown = |start: moss_model::Ticks, end: moss_model::Ticks| {
+        let (start, end) = (start.max(c.source_start), end.min(c.source_end));
+        (start < end).then(|| [pos(start), pos(end)])
+    };
     let takes = f.takes.iter().enumerate().map(|(i, t)| {
-        json!({
-           "take":i+1,"name":t.name,"from":pos(t.start),"to":pos(t.end),
+        let mut row = json!({
+           "take":i+1,"name":t.name,
            "author":s.editor().name_of(t.author),"chosen":plays==Some(Choice::Take(t.id))
-        })
+        });
+        match shown(t.start, t.end) {
+            Some([from, to]) => (row["from"], row["to"]) = (json!(from), json!(to)),
+            None => row["hidden"] = json!(true),
+        }
+        row
     });
     let comps = f.comps.iter().enumerate().map(|(i, v)| {
         let parts = v
             .parts
             .iter()
-            .map(|part| {
+            .filter_map(|part| {
+                let [from, to] = shown(part.start, part.end)?;
                 let take = f
                     .takes
                     .iter()
                     .position(|t| t.id == part.take)
                     .map(|n| n + 1);
-                json!([pos(part.start), pos(part.end), take])
+                Some(json!([from, to, take]))
             })
             .collect::<Value>();
         json!({"comp":i+1,"name":v.name,"chosen":plays==Some(Choice::Comp(v.id)),"parts":parts})

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::passes::Partner;
 use super::{check_kind, title};
 use crate::takes::{cover, folder_of};
 use crate::value::{Birth, RecordingBirth};
@@ -23,6 +24,10 @@ pub struct NewTakes {
     pub takes: Vec<NewTake>,
 }
 
+/// As long as two takes of a comp are mixed where they meet, see `SEAM_SECONDS` of the
+/// engine.
+const SEAM_MS: f64 = 10.;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NewTake {
     /// On the timeline.
@@ -39,6 +44,31 @@ pub struct Stroke {
     pub end: Ticks,
     /// `None`: silence.
     pub take: Option<TakeId>,
+}
+
+/// What has to be drawn over some parts of a comp to make these others of them.
+fn strokes_between(before: &[CompPart], after: &[CompPart]) -> Vec<Stroke> {
+    let take_at = |parts: &[CompPart], tick| {
+        let part = parts.iter().find(|p| p.start <= tick && tick < p.end);
+        part.map(|p| p.take)
+    };
+    let parts = before.iter().chain(after);
+    let mut edges: Vec<_> = parts.flat_map(|p| [p.start, p.end]).collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let mut strokes: Vec<Stroke> = Vec::new();
+    for pair in edges.windows(2) {
+        let (start, end, take) = (pair[0], pair[1], take_at(after, pair[0]));
+        // Edges that went from one microphone to another and back are rounded.
+        if take == take_at(before, start) || end - start < TICKS_PER_SHOWN_TICK {
+            continue;
+        }
+        match strokes.last_mut() {
+            Some(last) if last.end == start && last.take == take => last.end = end,
+            _ => strokes.push(Stroke { start, end, take }),
+        }
+    }
+    strokes
 }
 
 /// A region that gets the takes between two times of the timeline.
@@ -529,7 +559,8 @@ impl Editor {
 
     // ---- choosing --------------------------------------------------------
 
-    /// What a take folder plays from now on. Others leave it as it is.
+    /// What a take folder plays from now on, with the other microphones of the same
+    /// performance on Quantize Locked tracks. Other copies of the folder stay as they are.
     pub fn choose_take(&mut self, clip: ClipId, choice: Choice) -> Result<(), EditError> {
         let clip = self.find_clip(clip)?;
         let (folder, _) = self.find_takes(&clip)?;
@@ -538,12 +569,60 @@ impl Editor {
         }
         let label = format!("Select {}", folder.name_of(choice));
         self.edit(ChangeKind::Edit, &label, |editor| {
-            editor.put_choice(clip.id, choice)
+            let partners = editor.partners_in_choice(&clip, None, &folder.parts(choice))?;
+            editor.choose_along(&partners, &folder, choice)?;
+            editor.put_choice(clip.id, choice)?;
+            editor.share_markers(&clip, &partners)
         })
     }
 
+    fn choose_along(
+        &mut self,
+        partners: &[Partner],
+        folder: &TakeFolder,
+        choice: Choice,
+    ) -> Result<(), EditError> {
+        for partner in partners.iter().filter(|p| p.clip.chosen.is_some()) {
+            let wanted = self.same_choice(partner, folder, choice)?;
+            self.put_choice(partner.clip.id, wanted)?;
+        }
+        Ok(())
+    }
+
+    /// The take of another microphone for a choice in this folder, or its comp, which is
+    /// made if there is none.
+    fn same_choice(
+        &mut self,
+        partner: &Partner,
+        folder: &TakeFolder,
+        choice: Choice,
+    ) -> Result<Choice, EditError> {
+        let (theirs, _) = self.find_takes(&partner.clip)?;
+        if let (Choice::Take(_), [part]) = (choice, &partner.after[..]) {
+            return Ok(Choice::Take(part.take));
+        }
+        let index = |id| {
+            folder
+                .comps
+                .iter()
+                .position(|comp| Choice::Comp(comp.id) == id)
+        };
+        let index = index(choice).unwrap_or(0);
+        let same = theirs.comps.iter().enumerate();
+        let same = same.filter(|(_, comp)| theirs.is_same_comp(&comp.parts, &partner.after));
+        // Two comps can be equal until somebody goes on with one of them.
+        let nearest = same.min_by_key(|(i, _)| i.abs_diff(index));
+        let comp = match nearest {
+            Some((_, comp)) => comp.id,
+            None => self.put_comp(theirs.id, &partner.after),
+        };
+        self.settle();
+        Ok(Choice::Comp(comp))
+    }
+
     /// Chooses parts of takes, later ones over earlier ones. If the region plays a
-    /// whole take, that becomes a new comp first. Returns the comp.
+    /// whole take, that becomes a new comp first. Returns the comp. Other microphones of
+    /// the same performance on Quantize Locked tracks get the same parts.
     pub fn comp(&mut self, clip: ClipId, strokes: &[Stroke]) -> Result<Choice, EditError> {
         self.edit(ChangeKind::Edit, "Comp Takes", |editor| {
             let clip = editor.find_clip(clip)?;
@@ -561,28 +640,96 @@ impl Editor {
             if parts == before {
                 return Ok(choice);
             }
-            let comp = match choice {
-                Choice::Take(_) => editor.put_comp(folder.id, &before),
-                Choice::Comp(comp) => comp,
-            };
-            for stroke in usable {
-                editor.put_stroke(comp, stroke);
+            let partners = editor.partners_in_choice(&clip, Some(&before), &parts)?;
+            let comp = editor.put_strokes(&clip, &folder, choice, usable)?;
+            let mut made = BTreeMap::from([(folder.id, comp)]);
+            let goes_on = matches!(choice, Choice::Comp(_));
+            for partner in partners.iter().filter(|p| p.clip.chosen.is_some()) {
+                editor.comp_along(partner, goes_on, &mut made)?;
             }
-            editor.put(clip.id, Field::TAKE, Value::Object(comp.0));
-            editor.settle();
-            editor.update_comp_players(folder.id, Some(comp))?;
+            editor.share_markers(&clip, &partners)?;
             Ok(Choice::Comp(comp))
         })
     }
 
-    /// Makes a comp that sounds like what the region plays now, and chooses it.
+    fn put_strokes(
+        &mut self,
+        clip: &Clip,
+        folder: &TakeFolder,
+        choice: Choice,
+        strokes: Vec<Stroke>,
+    ) -> Result<CompId, EditError> {
+        let comp = match choice {
+            Choice::Take(_) => self.put_comp(folder.id, &folder.parts(choice)),
+            Choice::Comp(comp) => comp,
+        };
+        for stroke in strokes {
+            self.put_stroke(comp, stroke);
+        }
+        self.put(clip.id, Field::TAKE, Value::Object(comp.0));
+        self.settle();
+        self.update_comp_players(folder.id, Some(comp))?;
+        Ok(comp)
+    }
+
+    /// Another microphone that was together with the first one goes on with its comp. One
+    /// that played something else gets a new one, and what it had stays in the folder.
+    fn comp_along(
+        &mut self,
+        Partner {
+            clip,
+            before,
+            after,
+            ..
+        }: &Partner,
+        goes_on: bool,
+        made: &mut BTreeMap<TakeFolderId, CompId>,
+    ) -> Result<(), EditError> {
+        let (folder, choice) = self.find_takes(clip)?;
+        let now = folder.parts(choice);
+        let strokes = strokes_between(&now, after);
+        if strokes.is_empty() {
+            return Ok(());
+        }
+        let is_comp = matches!(choice, Choice::Comp(_));
+        let is_along = goes_on && is_comp && folder.is_same_comp(&now, before);
+        if !is_along || made.contains_key(&folder.id) {
+            return self.choose_new_comp(clip, folder.id, after, made);
+        }
+        let comp = self.put_strokes(clip, &folder, choice, strokes)?;
+        made.insert(folder.id, comp);
+        Ok(())
+    }
+
+    /// The halves of a split region share the comps of their folder, so they get one.
+    fn choose_new_comp(
+        &mut self,
+        clip: &Clip,
+        folder: TakeFolderId,
+        parts: &[CompPart],
+        made: &mut BTreeMap<TakeFolderId, CompId>,
+    ) -> Result<(), EditError> {
+        let comp = *(made.entry(folder)).or_insert_with(|| self.put_comp(folder, parts));
+        self.settle();
+        self.put_choice(clip.id, Choice::Comp(comp))
+    }
+
+    /// Makes a comp that sounds like what the region plays now, and chooses it. So do the
+    /// other microphones of the performance.
     pub fn new_comp(&mut self, clip: ClipId) -> Result<Choice, EditError> {
         self.edit(ChangeKind::Edit, "New Comp", |editor| {
             let clip = editor.find_clip(clip)?;
             let (folder, choice) = editor.find_takes(&clip)?;
-            let comp = Choice::Comp(editor.put_comp(folder.id, &folder.parts(choice)));
-            editor.settle();
-            editor.put_choice(clip.id, comp)?;
+            let parts = folder.parts(choice);
+            let partners = editor.partners_in_choice(&clip, Some(&parts), &parts)?;
+            let mut made = BTreeMap::new();
+            editor.choose_new_comp(&clip, folder.id, &parts, &mut made)?;
+            let comp = Choice::Comp(made[&folder.id]);
+            for Partner { clip, after, .. } in partners.iter().filter(|p| p.clip.chosen.is_some()) {
+                let (theirs, _) = editor.find_takes(clip)?;
+                editor.choose_new_comp(clip, theirs.id, after, &mut made)?;
+            }
+            editor.share_markers(&clip, &partners)?;
             Ok(comp)
         })
     }
@@ -596,6 +743,9 @@ impl Editor {
         self.edit(ChangeKind::Edit, label, |editor| {
             let name = Some(name.trim()).filter(|name| !name.is_empty());
             editor.put(choice, Field::NAME, name);
+            if name.is_some() && matches!(choice, Choice::Comp(_)) {
+                editor.put(choice, Field::MADE_FOR, Value::Unset);
+            }
             Ok(())
         })
     }
@@ -645,8 +795,14 @@ impl Editor {
                 .collect();
             editor.put(choice, Field::DELETED, true);
             editor.settle();
-            for clip in players {
-                editor.put_choice(clip, next)?;
+            for id in players {
+                let clip = editor.find_clip(id)?;
+                // Others go along where they can. This must not keep a take from being
+                // deleted.
+                let parts = folder.parts(next);
+                let partners = editor.partners_in_choice(&clip, None, &parts);
+                editor.choose_along(&partners.unwrap_or_default(), &folder, next)?;
+                editor.put_choice(id, next)?;
             }
             // A comp can still be selected while what it plays has changed.
             if matches!(choice, Choice::Take(_)) {
@@ -664,12 +820,14 @@ impl Editor {
         let label = title("Flatten", clips.len(), "Take Folder");
         self.edit(ChangeKind::Edit, &label, |editor| {
             let mut parts = Vec::new();
-            for clip in editor.find_clips(clips)? {
+            let clips = editor.find_clips(clips)?;
+            for clip in &clips {
                 match clip.chosen {
-                    Some(_) => parts.extend(editor.flatten(&clip)?),
+                    Some(_) => parts.extend(editor.flatten(clip)?),
                     None => parts.push(clip.id),
                 }
             }
+            editor.drop_copied_comps(&clips);
             Ok(parts)
         })
     }
@@ -688,6 +846,7 @@ impl Editor {
                 "Switch off the loop first. Flattening would change what repeats.",
             ));
         }
+        let folder = self.project.takes_of(clip).cloned();
         let mut regions = vec![clip.id];
         for section in others {
             let part = ClipId(self.new_id());
@@ -697,6 +856,18 @@ impl Editor {
             regions.push(part);
         }
         self.put_section(clip, clip.id, first);
+        for (i, (section, &part)) in sections.iter().zip(&regions).enumerate() {
+            if let Some(folder) = &folder
+                && let Some(take) = section.take.and_then(|id| folder.take(id))
+            {
+                self.put(part, Field::NAME, take.name.as_str());
+            }
+            // As the seam of the comp.
+            if (sections.get(i + 1)).is_some_and(|next| next.start == section.end) {
+                self.put(part, Field::FADE_OUT, SEAM_MS);
+                self.put(part, Field::FADE_TYPE, crate::FadeType::X as i64);
+            }
+        }
         Ok(regions)
     }
 
@@ -712,11 +883,16 @@ impl Editor {
             ..clip.placement()
         };
         self.put(to, Field::PLACEMENT, placement);
+        let mut inner = Vec::new();
         if section.start > clip.source_start {
-            self.put(to, Field::FADE_IN, Value::Unset);
+            inner.extend([Field::FADE_IN, Field::FADE_IN_CURVE, Field::FADE_IN_BEFORE]);
         }
         if section.end < clip.source_end {
-            self.put(to, Field::FADE_OUT, Value::Unset);
+            inner.extend([Field::FADE_OUT, Field::FADE_OUT_CURVE]);
+            inner.extend([Field::FADE_OUT_AFTER, Field::FADE_TYPE]);
+        }
+        for field in inner {
+            self.put(to, field, Value::Unset);
         }
     }
 
@@ -765,6 +941,7 @@ impl Editor {
                 regions.push(region);
             }
             regions.splice(0..0, editor.flatten(&clip)?);
+            editor.drop_copied_comps(&[clip]);
             Ok(regions)
         })
     }
@@ -989,6 +1166,9 @@ impl Editor {
             };
             let clip = editor.new_clip(copied.source, placement, &copied.name);
             editor.put(clip, Field::TAKE, Value::Object(choice.into()));
+            if choice != chosen.choice {
+                editor.put(choice, Field::MADE_FOR, Value::Object(clip.0));
+            }
             editor.put(clip, Field::LEFT, copied.source_start);
             editor.put(clip, Field::RIGHT, copied.source_end);
             editor.put(clip, Field::FOLLOW_TEMPO, copied.follow_tempo);
@@ -1021,9 +1201,39 @@ impl Editor {
         let own = *copies.entry(id).or_insert_with(|| {
             let own = self.put_comp(folder.id, &folder.parts(Choice::Comp(id)));
             self.copy_values(id.0, own.0, &[Field::BIRTH]);
+            self.put(own, Field::MADE_FOR, Value::Object(copy.0));
             own
         });
         self.put(copy, Field::TAKE, Value::Object(own.0));
+    }
+
+    /// The copies of a take folder share its takes and its comps, and each copy brings a
+    /// comp of its own. That one goes when the copy and all others that play it are `gone`.
+    /// Otherwise the original would keep a comp that nobody has made.
+    pub(super) fn drop_copied_comps(&mut self, gone: &[Clip]) {
+        let folders = gone.iter().filter_map(|clip| self.project.takes_of(clip));
+        let comps = folders.flat_map(|folder| &folder.comps);
+        let mut copied: BTreeMap<_, _> = comps
+            .filter_map(|comp| {
+                let record = self.document.record(comp.id.0)?;
+                Some((comp.id.0, record.object(Field::MADE_FOR)?))
+            })
+            .collect();
+        if copied.is_empty() {
+            return;
+        }
+        // The project does not show what lies on a deleted track, and that can come back.
+        for (id, record) in self.document.objects() {
+            let goes = record.is_deleted() || gone.iter().any(|clip| clip.id.0 == id);
+            if record.birth() == Some(&Birth::Clip)
+                && let Some(played) = record.object(Field::TAKE).filter(|_| !goes)
+            {
+                copied.retain(|comp, copy| *comp != played && *copy != id);
+            }
+        }
+        for comp in copied.into_keys() {
+            self.put(CompId(comp), Field::DELETED, true);
+        }
     }
 
     pub(super) fn has_several_tempos(&self, clip: &Clip) -> bool {

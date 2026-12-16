@@ -4,6 +4,9 @@ use moss_session::{Audition, Session};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+/// Every schema is several hundred words long.
+const NAMES: usize = 30;
+
 impl Client {
     pub(super) fn execute(
         &mut self,
@@ -25,11 +28,15 @@ impl Client {
                     let names: Vec<_> = moss_actions::all().iter().map(|a| a.name).collect();
                     return Ok(json!({"actions":names}));
                 }
-                if words.len() > 256 {
-                    return Err(Problem::new("Search with a few words."));
+                let separate = || words.split([' ', ',', '\n']).filter(|w| !w.is_empty());
+                let count = separate().count();
+                if count > NAMES || words.len() > NAMES * 64 {
+                    return Err(Problem::new(format!(
+                        "Give at most {NAMES} action names at a time, not {count}, or search with a few words."
+                    )));
                 }
                 let mut found = moss_actions::find(words);
-                let named = |name| words.split([' ', ',']).any(|word| word == name);
+                let named = |name| separate().any(|word| word == name);
                 let names = found.iter().filter(|a| named(a.name)).count();
                 found.sort_by_key(|a| !named(a.name));
                 found.truncate(names.max(3));
@@ -254,5 +261,10 @@ mod tests {
         );
         assert_eq!(find("set_group")[0], "set_group");
         assert_eq!(find("swing the drums").len(), 3);
+        let names: Vec<_> = moss_actions::all().iter().map(|a| a.name).collect();
+        assert_eq!(find(&names[..30].join(" ")).len(), 30);
+        let args = json!({"words": names[..31].join(", ")});
+        let error = client.execute(&mut rig, &Pointing::default(), "find_actions", &args);
+        assert!(error.unwrap_err().text.contains("30"));
     }
 }

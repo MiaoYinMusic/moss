@@ -97,7 +97,8 @@ struct Quantize {
 `read check` 一次查完机械的错误，不用再把整首歌读一遍。例如 `{"kind":"check","from":"9","to":"17"}`。它按实际弹出的音来查：算上循环、共用音符的片段和修剪，切开的片段里延续的音不算截断。每张表有 `columns` 和 `rows`，按位置排序（`not_heard` 按轨道），最多 50 行，余数在 `more`。把 `from` 设为最后一行的位置再查一次，就能看到后面的。没有问题的表不出现。
 
 - `empty_regions`、`empty_muted_regions`：没有音符的片段。`controllers` 大于零时里面还有控制器或自动化，不要随手删掉。
-- `overlaps`：同一轨上叠在一起的片段。静音的片段不算。
+- `overlaps`：同一轨上叠在一起的片段。静音的片段不算。录音把听得到的那一个写在前面，和实际播放用同一条规则。
+- `out_of_step`：Quantize Locked 的轨道上，同一遍录音不再一致的两个片段。`what` 是 `take`（选的遍不同）、`markers`（Flex 标记不同）或 `flex`（Flex 模式不同）。`at` 是第一处，`apart_ms` 是那里差多少毫秒。每对片段只列最先查到的一项，改好后再查一次。
 - `cut_by_sections`：段落边界切过的片段。弱起的片段也会列出，不一定是错。
 - `not_heard`：有片段却听不到的轨道和原因：静音、全程静音自动化、推子到底、`No Output` 又没有打开的发送、后面的总线静音、没有乐器、乐器旁通、Sampler 没有采样、缺录音、插件缺失或出错。只影响一部分片段时另列片段。独奏写在 `remarks` 里，只影响本机。
 - `unmapped_notes`：自带 Drums 没有对应鼓垫或 Sampler 没有匹配音高和力度的采样区。按轨列出第一次的位置、次数和音名，算上循环和 MIDI 效果。已列在 `not_heard` 里的片段不算。
@@ -111,7 +112,7 @@ struct Quantize {
 
 大工程的 `look` 标有 `compact:true`，片段只保留编号、位置、长度和共用音符的关系，插件和发送可能只给数量。用 `read strip` 和 `read region` 取详情。除历史列表外，长列表每页 100 项，单读一个片段时，音符、控制器和起音各自每页 500 个。`skip` 从 0 开始。并列的列表共用一个 `skip`，`more` 是各列表剩余数的最大值。概况没读完用 `read project` 续读，轨道里的片段没读完用该轨的 `read strip` 续读。片段的 `notes` 只统计起点在裁剪范围内的音符，按读出的顺序从 1 编号，控制器另计。
 
-`read details` 的 `hidden_left` 和 `hidden_right` 分别给出两边裁掉的音符数和控制器事件数。`read region` 给 `hidden:true` 会一并列出这些事件。隐藏事件末尾附有 `hidden`（`left` 或 `right`）和离源开头的 `source_ticks`，不占可见音符的编号。`initial_controllers` 列出开头继承的控制器值。
+`read details` 的 `hidden_left` 和 `hidden_right` 分别给出两边裁掉的音符数和控制器事件数。`read region` 给 `hidden:true` 会一并列出这些事件。隐藏事件末尾附有 `hidden`（`left` 或 `right`）和离源开头的 `source_ticks`，不占可见音符的编号。`initial_controllers` 列出开头继承的控制器值。`rings_in` 列出在左边缘之前开始、延续进来的音，格式同 `events`，位置是真正的起点。这些音没有编号，要到露出起点的片段里改。只选到这种音时，报错会写出是哪个片段。
 
 ## 5. 改
 
@@ -135,13 +136,15 @@ struct Quantize {
 
 `change_notes` 改力度时三选一。用 `velocity` 统一设值，`scale_velocity` 按百分比缩放，`add_velocity` 加减整数（−126 到 126）。例如 `"add_velocity":-10` 让每个音轻 10，保留原来的力度差，碰到 1 或 127 时逐音截住。
 
-`split_notes`、`join_notes`、`remove_overlaps`、`change_notes`、`delete_notes`、`transpose`、`legato`、`change_speed`、`quantize`、`swing`、`humanize` 的 `choose` 可以只匹配部分片段。没匹配的片段编号列在 `without_match`，全部匹配就省略这个字段。一个音都没选到才报错。点名了录音或别人锁住的片段仍会失败。后三项给了 `choose` 就只能选 MIDI 片段，控制器不动。改音符或控制器时，`linked_regions` 列出因共享内容而跟着改变的片段，也包括列在 `without_match` 或 `left_out` 里的替身。片段自动变长时，`grew` 按编号列出新的结束位置。一起选中的替身按共享的音符算一次，`split_notes` 用上每个替身里的切点。`legato` 和 `change_speed` 遇到共享音符的片段边缘不同、做法冲突时，先用 `make_independent` 分开。录音时不能改动已有片段里的音符，请先停止录音。
+`split_notes`、`join_notes`、`remove_overlaps`、`change_notes`、`delete_notes`、`transpose`、`legato`、`change_speed`、`quantize`、`swing`、`humanize` 的 `choose` 可以只匹配部分片段。没匹配的片段编号列在 `without_match`，全部匹配就省略这个字段。一个音都没选到才报错。点名了录音或别人锁住的片段仍会失败。`choose` 的 `pitch` 可以是一个音高，也可以是最低和最高两个。后三项给了 `choose` 就只能选 MIDI 片段，控制器不动。改音符或控制器时，`linked_regions` 列出因共享内容而跟着改变的片段，也包括列在 `without_match` 或 `left_out` 里的替身。片段自动变长时，`grew` 按编号列出新的结束位置。一起选中的替身按共享的音符算一次，`split_notes` 用上每个替身里的切点。`legato` 和 `change_speed` 遇到共享音符的片段边缘不同、做法冲突时，先用 `make_independent` 分开。录音时不能改动已有片段里的音符，请先停止录音。
 
 `write_controller` 和 `delete_controller` 接受控制器编号或读出的名称，如 `pressure`、`controller 74` 和 `pitch bend`。`write_controller` 的点要在 `to` 之前。若在 `to` 补写了原值，结果的 `restored` 给出这个值。弯音、压力、调制轮和踏板没有原值时回到 0，其他控制器没有原值就不补。踏板值达到 0.5 就算踩下。删除松开事件时，若之前已踩下，就在删除范围的起点松开。
 
 - `set_region` 的 `loop_until` 可以给位置、`"next"` 或 `"off"`。给位置时只在执行当时检查同轨的下一个起点。只有 `"next"` 会跟随以后的改动。给定位置超过下一个起点时，结果的 `loop_until` 按片段编号列出提前停下的位置。没有空间时，点名的报错，批量的列在 `left_out`。若要改变时长，先用一次 `set_region` 设置 `stretch_percent` 或 `follow_tempo`，再用一次设置循环。MIDI 片段一开循环就固定每遍的长度，关掉仍保留。改音符和控制器不改变每遍的长度，用 `trim_region` 改边缘。
 - `copy_regions` 给了 `to` 就从那里复制。省略时从原片段后面找，每隔 `every` 看一次，整组在各自目标轨道上都有空位才放下。可以反复发，也可用 `times` 连续复制（1–500，默认 1）。默认间隔是整组选区的跨度，循环到下一片段的只算一遍。每轮按原片段起点从早到晚排列。`at` 和返回的 `regions` 一一对应，`as` 指第一份。
 - `join_regions` 不能混合静音和发声的片段。`duplicate_part` 保留拆开的两半之间的联系。截取录音时只保留范围内原有的渐变。渐变只用于录音。只改一端的渐变不会改变另一端。
+- `read takes` 只列片段露出的部分，可以原样写回 `comp`。完全没露出的遍标 `hidden:true`，序号不变。
+- `choose_take` 和 `comp` 对 Quantize Locked 的同一遍录音一起生效，跟着换的片段列在 `moved_with`。有一支麦克风没有一起录的那一遍时，都不改并报错。
 - `comp` 选的遍必须覆盖指定的整段。`new:true` 先把当前听到的内容另存为新合成，再按 `parts` 改。省略 `parts` 就只另存。返回片段号和合成序号。循环的合成有空白或分成几段时，先关掉循环再用 `flatten_takes`。
 - `split_regions` 或 `slice_at_hits` 切开循环片段后，只有最后一段继续循环。结果的 `repeats` 按原编号列出继续循环的片段编号。要把每一遍都切开，先关循环，用 `copy_regions` 做出各遍，再拆分。
 
@@ -189,7 +192,7 @@ struct Quantize {
 | 操作 | 用法 |
 | --- | --- |
 | `pack_takes` | 把同轨的录音 `regions` 装进同一个录音文件夹。给 `track` 可先把多轨录音移到这条轨道。遍的序号按片段新建或导入的先后排。返回 `region`、按这个序号排列的原片段号 `packed` 和遍数 `takes`。可用 `as` |
-| `unpack_takes` | 拆开 `regions`。当前播放的内容留在原轨，其余遍静音。给 `new_tracks:true` 把其余遍各放一轨。`regions` 和 `tracks` 一一对应 |
+| `unpack_takes` | 拆开 `regions`。当前播放的内容留在原轨，其余遍静音。给 `new_tracks:true` 把其余遍各放一轨。片段用各自那一遍的名字。`regions` 和 `tracks` 一一对应 |
 | `edit_take` | 给 `region` 和 `read takes` 里的 `take` 或 `comp` 序号。用 `name` 改名，空串恢复原名。`delete:true` 删除后要重读序号。共用的文件夹一起改。只有录音的人能删那一遍 |
 | `flex_marker` | 给录音 `region` 和 `read flex` 里的起音号 `hit` 或源文件帧号 `frame`。用 `to` 移到歌曲位置，或用带正负号的长度 `by` 挪动，都省略就固定在原处。`delete:true` 删除标记。`held` 列出固定的相邻起音，`moved_with` 列出锁定量化的其他片段，它们用同样的标记。已打开的 Flex 模式不变 |
 | `split_notes` | 选 `regions` 和可选的 `choose`。给歌曲位置列表 `at`，或用 `parts` 把每个音等分成 2 到 500 份。共用音符的片段合并切点，同一处只切一次。`added` 是新增音符数 |
@@ -199,8 +202,8 @@ struct Quantize {
 | `stretch_midi` | 把 `regions` 里的音符和控制器一起伸缩。给目标长度 `length` 或新旧长度之比 `ratio`。`left:true` 固定右端。`changes` 逐个给出新范围和是否分开了共享内容 |
 | `edit_change` | `kind` 给 `tempo` 或 `signature`，`at` 指定已有变化。给 `to` 移动，或用 `delete:true` 删除。拍号的 `to` 按移好以后的小节数，和窗口里拖动一样。开头只能改值 |
 | `set_tempo` | 在渐变里插入速度点时，省略 `bend` 就接着渐变。结果给出位置、速度和弯曲程度 |
-| `move_regions` | `track` 指最上面一行的目标轨，保留行距。默认 `overlap:"layer"` 叠放。`trim` 裁掉下面被盖住的部分，`crossfade` 还给相接的录音加交叉渐变。别人锁住音符的片段不裁，会报错。返回 `tracks`、`at`，裁剪时另列 `trimmed`、`deleted`、`split_off`。只因后面的片段变了而多循环或少循环的不算 |
-| `copy_regions` | `track` 和 `overlap` 同移动，另外可给这些片段所在的轨道文件夹，复制回原来各轨。要盖住已有片段，给 `to` 指定落点 |
+| `move_regions` | `track` 指最上面一行的目标轨，保留行距。默认 `overlap:"layer"` 叠放。`trim` 裁掉下面被盖住的部分，`crossfade` 还给相接的录音加交叉渐变。别人锁住音符的片段不裁，会报错。返回 `tracks`、`at`，裁剪时另列 `trimmed`、`deleted`、`split_off`。只因后面的片段变了而多循环或少循环的不算。`at` 是要求的位置，交叉渐变从重叠的中点开始，变短的片段都在 `trimmed` 里。一起移动的片段保持原来的上下顺序 |
+| `copy_regions` | `track` 和 `overlap` 同移动，另外可给这些片段所在的轨道文件夹，复制回原来各轨。要盖住已有片段，给 `to` 指定落点。一次复制多份时，后一份按 `overlap` 盖住前一份，和分几次复制一样 |
 
 `remove_sections` 按编号去重，同一段只删一次。`write_tempo` 的渐变从起点起每隔一个十六分音符变一次速度。长度不超过一个十六分音符时，直接在终点变速。
 
@@ -216,7 +219,7 @@ struct Quantize {
 | `apply_groove` | 读出一条轨道的律动（每一格早多少、晚多少、多重），再套到别的轨道上。多小节的律动按小节分格，拍号变化时也不混在一起 |
 | `humanize` | 给位置或力度加一点随机。`timing_ms` 和 `velocity` 至少一个要大于零。种子相同，结果相同。音符移到片段边缘就停，末尾必要时缩短，片段不会变长。原来就超出边缘的音长度不变 |
 
-同一个声源在好几处出现时（替身、循环），只改一次。格点按点名或选中的片段算，钢琴卷帘按打开的片段算。选了多个位置时，同一音符按选中范围里最早的起音位置算。控制器和同一遍录音的起音也只动一次。交叠的 Quantize Locked 组里，已经跟过第一条参考轨的麦克风不再跟第二条。用来对齐或提取律动的参考片段按每遍实际播放的时间取起音。音符从裁剪后的左边缘响起也算，跨过拆分处接着响的不算。合成按每段实际选中的遍取起音。Quantize Locked 的编组共用第一条录音的起音，没点名的麦克风也一起动，结果的 `moved_with` 列出它们。`reset_flex` 和移动 Flex Pitch 音符也这样联动。锁定的轨道上同时发声、录音起点对齐的片段算同一遍，共用一份标记，文件长短、裁剪或拆分不同也一起动。一起录的被挪开了，或循环、拉伸、速度不同，没法一起动时，整遍都不改，点名的报错，批量的列在 `left_out`。先把它们改成一致，或关掉这个组的 `quantize_locked`。`shared_or_looped` 也包括循环的录音。
+同一个声源在好几处出现时（替身、循环），只改一次。格点按点名或选中的片段算，钢琴卷帘按打开的片段算。选了多个位置时，同一音符按选中范围里最早的起音位置算。控制器和同一遍录音的起音也只动一次。交叠的 Quantize Locked 组里，已经跟过第一条参考轨的麦克风不再跟第二条。用来对齐或提取律动的参考片段按每遍实际播放的时间取起音。音符从裁剪后的左边缘响起也算，跨过拆分处接着响的不算。合成按每段实际选中的遍取起音。Quantize Locked 的编组共用第一条录音的起音，没点名的麦克风也一起动，结果的 `moved_with` 列出它们。`reset_flex` 和移动 Flex Pitch 音符也这样联动。锁定的轨道上同时发声、相差不到 50 毫秒的片段算同一遍，按文件的帧共用一份标记，所以麦克风之间的时间差保持不变。文件长短、裁剪、拆分不同也一起动，循环的每一圈都算。一起录的被挪开 50 毫秒以上，或拉伸、速度不同、两个循环错开，没法一起动时，整遍都不改，点名的报错并写出差多少，批量的列在 `left_out`。先把它们改成一致，或关掉这个组的 `quantize_locked`。`set_strip` 的 `flex` 也对锁定的轨道一起设置。`flex_marker` 移动一下时，只起固定作用的相邻标记若在 20 毫秒以内就让开。`shared_or_looped` 也包括循环的录音。
 
 ### 后台任务
 
@@ -240,7 +243,7 @@ struct Quantize {
 | --- | --- |
 | `look` | `{}`。概况里 `pointing` 有选中的轨道和片段、钢琴卷帘里音符的片段号和序号、自动化目标和选中点的序号及位置、播放头和循环范围及开关 |
 | `read` | 第 4 节的 `kind` 和目标，例如 `{"kind":"region","region":"r1"}`。检查整首歌用 `{"kind":"check"}` |
-| `find_actions` | 结果在 `actions` 里。不传参数列出名称。`words` 里写操作名就返回这几个的参数和例子，一次可以写多个。写别的词返回最匹配的三个 |
+| `find_actions` | 结果在 `actions` 里。不传参数列出名称。`words` 里写操作名就返回这几个的参数和例子，一次最多 30 个。写别的词返回最匹配的三个 |
 | `do` | 第 2 节的 `label`、`actions` 和可选字符串 `id`。需要等待分析时自动重试，客户端给了 `_meta.progressToken` 就报告进度 |
 | `undo` | `{"step":2}` 撤销同一人、同名 agent 做的这一步。重连或重启后也可以，包括插件参数。若原连接还开着，要在原连接撤销，或先关掉它。结果有 `undone`、原来的 `label` 和本次撤销的 `step`。单独撤销这个编号即可重做，仍要检查后来的改动。也可以用 `{"steps":[15,13,12]}` 一次撤销多步，从新到旧，全成或全不做，记为一步。不能与 `step`、部分撤销或重做混用。别人的步骤不能撤销。后来有人在这一步上做了修改，就要先撤销后面的步骤，或者给 `"partly":true`，只留下后来的修改要用到的，其余都撤销。留下的写在 `left_out`，每项有 `ids` 和 `reason`。分不开的要么一起撤销，要么一起留下，例如拆开的两半、共用音符的片段、一组话筒、移动过的段落。部分撤销以后，这一步就算撤销过了。撤销后，后来写的东西要还在，听起来也和撤销前一样。曲线、循环的每一遍、盖在录音上的片段和接线都算。后来写的音符保留所用的乐器和采样区，段落里的新内容不能换到别处。为了容纳后来写的音符而保留的片段长度在 `kept` 中给出 `region` 和 `reason`。做不到就拒绝，指出谁的改动挡住了撤销，或按从新到旧列出要先撤销的步骤，最多 30 个，其余给数量。录音时不能撤销对已有音符的修改。撤销也记在 agent 名下，不动本人的重做列表。本人在历史窗口里的撤销权限不变 |
 | `measure` | 可选 `track` 或 `tracks`、`from`、`to`、`each`，默认整首混音。测轨道时包含片段的增益和渐变。给 `region` 时可用 `from` 和 `to` 缩小范围，只测相交部分。录音片段单独测，经过通道条之前取值，忽略片段增益和渐变，不含频谱。MIDI 片段或给了 `each` 时测所在轨道。片段和混音的结果含真峰值。`each:"hit"` 在录音的每个起音处测这条轨道。直接返回结果。超过 25 秒才返回任务号，改用 `job` 查询。`do` 里的 `measure` 仍返回任务号 |
