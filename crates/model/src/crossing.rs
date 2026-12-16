@@ -443,7 +443,7 @@ impl Editor {
         self.renew_take_backs()?;
         // One of mine that may still have to go can hide what would be told.
         let count = self.first_open().unwrap_or(end);
-        self.look_at_news(staying, count, &mut met)?;
+        self.look_at_news(staying, count, end, &mut met)?;
         self.tell_of_notes_gone_with_parts(end, &mut met);
         // Only now, or a part of a region in another section would belong to a cut that
         // knows the new order already, and its author would not be told.
@@ -1080,11 +1080,12 @@ impl Editor {
     // ---- telling -------------------------------------------------------------
 
     /// Looks at the steps that have come, up to `count`, and at those that were expected
-    /// to go.
+    /// to go. From `last` on are the steps that my computer has just made.
     fn look_at_news(
         &mut self,
         staying: Vec<usize>,
         count: usize,
+        last: usize,
         met: &mut Vec<Met>,
     ) -> Result<(), EditError> {
         let steps = &self.history.steps;
@@ -1121,7 +1122,9 @@ impl Editor {
         let Some(seen) = seen else { return Ok(()) };
         // The server numbers mine in the order in which I have made them.
         let is_made_here = |place: &usize| self.is_by_me(&steps[*place]);
-        let mine = (self.history.first_unseen(seen)..count)
+        // Those after `count` know these news. But what they stand in can just have gone, or
+        // they were recorded meanwhile. The news are not looked at again then.
+        let mine = (self.history.first_unseen(seen)..last)
             .rev()
             .filter(is_made_here);
         let mine = mine.take_while(|place| steps[*place].number.is_none_or(|n| n > seen));
@@ -1459,7 +1462,11 @@ impl Editor {
             });
             again.extend(cuts.map(|(at, _)| start + at));
         }
-        again.retain(|place| *place < told && steps[*place].has_arrived);
+        again.retain(|place| {
+            let step = &steps[*place];
+            let is_gone = self.history.taken_back.contains_key(&step.change.id);
+            *place < told && step.has_arrived && !is_gone
+        });
         again.into_iter().collect()
     }
 

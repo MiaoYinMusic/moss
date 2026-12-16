@@ -406,6 +406,15 @@ impl Editor {
                 self.put(key.0, key.1, new.clone());
                 // Somebody can have cut it since then.
                 todo.given.insert(key, Wanted { new, old, by });
+                // Or I have, at the same place. Then nothing is left here.
+                let edge = |field| match self.document.value(key.0, field) {
+                    Value::Integer(tick) => Some(*tick),
+                    _ => None,
+                };
+                let edges = edge(Field::LEFT).zip(edge(Field::RIGHT));
+                if edges.is_some_and(|(left, right)| left >= right) {
+                    self.put(key.0, Field::DELETED, true);
+                }
             }
         }
     }
