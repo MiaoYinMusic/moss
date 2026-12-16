@@ -165,7 +165,7 @@ fn choose(s: &mut Stage, region: &str, numbers: Option<&[usize]>) -> Result<Sele
     })
 }
 
-fn scale(name: &str) -> Result<PitchScale, Problem> {
+pub(super) fn scale(name: &str) -> Result<PitchScale, Problem> {
     let name = name.trim().to_lowercase();
     if name == "chromatic" {
         return Ok(PitchScale::CHROMATIC);
@@ -184,6 +184,14 @@ fn scale(name: &str) -> Result<PitchScale, Problem> {
     Ok(PitchScale { root, intervals })
 }
 
+/// The scale that holds at this time, because somebody has set the key of the song there,
+/// and its name as [`scale`] reads it.
+pub(super) fn scale_at(p: &Project, at: Ticks) -> Option<(PitchScale, String)> {
+    let key = p.keys().chosen_at(at)?;
+    let mode = if key.is_minor() { "minor" } else { "major" };
+    Some((key.scale(), format!("{} {mode}", key.tonic())))
+}
+
 /// Correct a recording to a scale in Flex Pitch. First use set_strip with flex pitch.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -193,20 +201,60 @@ struct Correct {
     #[schemars(with = "Option<Vec<NonZeroUsize>>")]
     #[schemars(length(min = 1))]
     numbers: Option<Vec<usize>>,
-    /// Chromatic, A minor, D major, Bb minor, etc.
-    scale: String,
+    /// Chromatic, A minor, D major, Bb minor, etc. Defaults to the key of the song there.
+    scale: Option<String>,
     /// Percent towards the nearest note of the scale. Defaults to 100.
     #[schemars(range(min = 0, max = 100))]
     strength: Option<f64>,
 }
 impl Act for Correct {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let scale = scale(&self.scale)?;
+        let wanted = self.scale.as_deref().map(scale).transpose()?;
         let strength = check(self.strength.unwrap_or(100.), 0., 100., "strength")? / 100.;
+        let unknown = |at: &str| {
+            Problem::new(format!(
+                "Give a scale such as A minor, or chromatic. Nobody has set the key of the song{at}."
+            ))
+        };
+        // Before the recording is looked through.
+        if wanted.is_none() && s.project().keys().chosen().all(|(_, key)| key.is_none()) {
+            return Err(unknown(""));
+        }
         let q = choose(s, &self.region, self.numbers.as_deref())?;
-        s.editor
-            .correct_pitch(q.clip.id, &q.notes, scale, strength)?;
-        Ok(json!({"notes":q.notes.len(),"scale":self.scale,"strength":strength*100.}))
+        let mut answer = json!({"notes":q.notes.len(),"strength":strength*100.});
+        if let (Some(scale), Some(name)) = (wanted, self.scale) {
+            s.editor
+                .correct_pitch(q.clip.id, &q.notes, scale, strength)?;
+            answer["scale"] = json!(name);
+            return Ok(answer);
+        }
+        // Each note by the key in its middle, because singers are early and late.
+        let p = s.project();
+        let r = recording(p, &q.clip, &self.region)?;
+        let mut parts: Vec<(PitchScale, String, Vec<PitchNote>)> = Vec::new();
+        for &note in &q.notes {
+            let (a, b) = span(p, &q.clip, r, note);
+            let at = a + (b - a) / 2;
+            let (scale, name) = scale_at(p, at)
+                .ok_or_else(|| unknown(&format!(" at {}", position(at, p.bars()))))?;
+            match parts.iter_mut().find(|(_, other, _)| *other == name) {
+                Some((.., notes)) => notes.push(note),
+                None => parts.push((scale, name, vec![note])),
+            }
+        }
+        // Notes are corrected as they were sung, and heard as the region transposes them.
+        let transposed = i32::from(q.clip.transpose);
+        for (scale, _, notes) in &parts {
+            let scale = PitchScale {
+                root: (i32::from(scale.root) - transposed).rem_euclid(12) as u8,
+                ..*scale
+            };
+            s.editor.correct_pitch(q.clip.id, notes, scale, strength)?;
+        }
+        let names = parts.into_iter().map(|(_, name, _)| name);
+        answer["scale"] = json!(names.collect::<Vec<_>>().join(", "));
+        answer["scale_from"] = json!("key of the song");
+        Ok(answer)
     }
 }
 

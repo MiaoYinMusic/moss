@@ -4,7 +4,7 @@ use crate::{
     Problem,
     names::Thing,
     stage::Stage,
-    words::{Length, Position, check},
+    words::{Length, Position, check, colour},
 };
 use moss_model::{Automated, Bpm, SongSectionId, TimeSignature};
 use schemars::JsonSchema;
@@ -173,9 +173,10 @@ impl Act for Signature {
 enum Lane {
     Tempo,
     Signature,
+    Key,
 }
 
-/// Move or delete one tempo or time signature change. Give to or delete:true.
+/// Move or delete one tempo, time signature or key signature change. Give to or delete:true.
 /// For a signature, to is the bar number that it has after the move.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -199,6 +200,7 @@ impl Act for EditChange {
         let kind = match self.kind {
             Lane::Tempo => "tempo",
             Lane::Signature => "signature",
+            Lane::Key => "key",
         };
         let problem = |why: &str| Problem::new(format!("{kind} at {}: {why}", self.at.0));
         if self.delete == to.is_some() {
@@ -211,6 +213,7 @@ impl Act for EditChange {
         }
         let exists = |at| match self.kind {
             Lane::Signature => s.bars().signature_at(at).is_some(),
+            Lane::Key => s.project().keys().starting_at(at).is_some(),
             Lane::Tempo => s.project().tempo_point_at(at).tick == at,
         };
         if !exists(from) {
@@ -231,6 +234,10 @@ impl Act for EditChange {
                     s.editor.set_signature(from, None)?;
                 }
             }
+            Lane::Key => match to {
+                Some(t) => s.editor.move_key(from, t)?,
+                None => s.editor.set_key(from, None, false)?,
+            },
             Lane::Tempo => {
                 let tempo = s.project().tempo_point_at(from);
                 let id = tempo
@@ -291,13 +298,15 @@ fn marker(s: &Stage, name: &str) -> Result<moss_model::Marker, Problem> {
         "Cannot identify one marker “{name}”. Read markers and choose an id such as m1."
     )))
 }
-/// Move or rename a marker without moving the music.
+/// Move, rename or colour a marker without moving the music.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Marker {
     marker: String,
     at: Option<Position>,
     name: Option<String>,
+    /// #RRGGBB, red, orange, yellow, green, blue, purple, pink or default.
+    colour: Option<String>,
 }
 impl Act for Marker {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
@@ -308,6 +317,9 @@ impl Act for Marker {
         }
         if let Some(n) = self.name {
             s.editor.rename_marker(m.id, &n)?;
+        }
+        if let Some(c) = self.colour {
+            s.editor.colour_markers(&[m.id], colour(&c)?)?;
         }
         Ok(json!({"marker":s.name_of(Thing::Marker(m.id))}))
     }
@@ -374,13 +386,15 @@ impl Act for AddSection {
         Ok(json!({"section":s.made(Thing::Section(id),self.r#as.as_deref())?}))
     }
 }
-/// Rename or resize a section. The shared border moves without moving the music.
+/// Rename, resize or colour a section. The shared border moves without moving the music.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Section {
     section: String,
     name: Option<String>,
     length: Option<Length>,
+    /// #RRGGBB, red, orange, yellow, green, blue, purple, pink or default.
+    colour: Option<String>,
 }
 impl Act for Section {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
@@ -397,6 +411,9 @@ impl Act for Section {
                 .map_or(0, |p| p.start);
             let length = l.read(start, s.project())?;
             s.editor.resize_song_section(id, length)?;
+        }
+        if let Some(c) = self.colour {
+            s.editor.colour_song_sections(&[id], colour(&c)?)?;
         }
         Ok(json!({"section":s.name_of(Thing::Section(id))}))
     }

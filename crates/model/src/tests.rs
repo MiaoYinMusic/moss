@@ -1,6 +1,7 @@
 //! What people do with projects, alone and together.
 
 mod arrange;
+mod chords;
 mod crossing;
 mod editing;
 mod flex;
@@ -165,6 +166,24 @@ impl Band {
             assert_eq!(editor.project(), self.editors[0].project());
         }
     }
+}
+
+/// Undo writes fresh stamps and leaves deleted rows for redo. Compare
+/// every live value and its original writer, including hidden objects.
+fn live_fields(
+    e: &Editor,
+) -> std::collections::BTreeMap<(crate::ObjectId, crate::Field), (crate::Value, crate::ChangeId)> {
+    let mut values = std::collections::BTreeMap::new();
+    for (id, record) in e.document().objects() {
+        if !record.is_deleted() {
+            for (field, entry) in record.entries() {
+                if entry.value != crate::Value::Unset {
+                    values.insert((id, field), (entry.value.clone(), entry.origin));
+                }
+            }
+        }
+    }
+    values
 }
 
 /// What must be true of every project at any time.

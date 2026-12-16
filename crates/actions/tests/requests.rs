@@ -486,6 +486,7 @@ fn examples() -> (Desk, Rig) {
             {"do":"copy_regions","regions":"r3","to":"4"},
             {"do":"add_notes","region":"r1","notes":[["1.1.2","1 beat","D1",70]]},
             {"do":"set_tempo","at":"8","bpm":108},
+            {"do":"add_chord","at":"1","chord":"C"},
             {"do":"add_effect","track":"Bass","effect":"Chord"},
             {"do":"add_track","name":"Sampler","kind":"instrument","instrument":"Sampler"},
             {"do":"add_zone","slot":"s5","region":"r3"},
@@ -676,6 +677,12 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "set_tempo" => ("bpm", json!(500)),
             "write_tempo" => ("changes", json!([])),
             "set_signature" => ("signature", json!("3/3")),
+            "set_key" => ("key", json!("H major")),
+            "add_chord" => ("chord", json!("H7")),
+            "set_chord" => ("symbol", json!("Am7?")),
+            "write_chords" => ("chords", json!([["1", "C"], ["1", "G"]])),
+            "copy_chords" => ("times", json!(0)),
+            "delete_chords" => ("to", json!("1")),
             "add_marker" | "split_section" => ("at", json!("0")),
             "set_marker" | "delete_marker" => ("marker", json!("m900")),
             "add_section" | "set_section" => ("length", json!("0 bars")),
@@ -743,6 +750,8 @@ fn everyday_phrases_find_an_action_in_the_first_three() {
         ("repeat the chorus", "copy_sections"),
         ("bring the tempo up gradually", "write_tempo"),
         ("change the meter to a waltz", "set_signature"),
+        ("write a chord progression", "write_chords"),
+        ("change the key signature", "set_key"),
         ("set the bpm to 96", "set_tempo"),
         ("add a marker for the solo", "add_marker"),
         ("pan hard left", "set_strip"),
@@ -967,6 +976,8 @@ fn same_song(a: &moss_model::Project, b: &moss_model::Project, action: &str) {
     );
     assert_eq!(a.name(), b.name(), "{action}");
     assert_eq!(a.bars(), b.bars(), "{action}");
+    assert_eq!(a.keys(), b.keys(), "{action}");
+    assert_eq!(a.chords(), b.chords(), "{action}");
     assert_eq!(a.tempo(), b.tempo(), "{action}");
     assert_eq!(
         a.tempo_points().collect::<Vec<_>>(),
@@ -1014,6 +1025,33 @@ fn same_song(a: &moss_model::Project, b: &moss_model::Project, action: &str) {
         );
         assert_eq!(a.flex(c.source), b.flex(c.source), "{action}");
         assert_eq!(a.takes_of(c), b.takes_of(c), "{action}");
+    }
+}
+
+#[test]
+fn song_examples_work_before_there_are_tracks() {
+    let mut rig = Rig::new("Mo");
+    let mut d = Desk::new("Band");
+    let setup = request(json!([
+        {"do":"add_section","name":"Verse","length":"2 bars"},
+        {"do":"add_section","name":"Bridge","length":"2 bars"},
+        {"do":"add_marker","name":"Entry","at":"1"},
+        {"do":"set_tempo","at":"8","bpm":108},
+        {"do":"add_chord","chord":"C","at":"1"}
+    ]));
+    perform(&mut d, &mut rig, &setup).unwrap();
+    let before = rig.project().clone();
+    for action in all().iter().filter(|a| a.group == "Song") {
+        let mut example: Value = serde_json::from_str(action.example).unwrap();
+        example["do"] = json!(action.name);
+        let req = request(json!([example]));
+        for _ in 0..2 {
+            let answer = perform(&mut d, &mut rig, &req).unwrap();
+            if let Some(step) = answer["step"].as_u64() {
+                d.undo(&mut rig, step).unwrap();
+            }
+            same_song(&before, rig.project(), action.name);
+        }
     }
 }
 
@@ -1308,6 +1346,7 @@ fn pointing_numbers_match_read_and_include_the_selected_curve() {
         playhead: BEAT,
         cycle: Some((0, 4 * BEAT)),
         cycle_is_on: true,
+        ..Default::default()
     };
     let selected = &d.look(&s, &p)["pointing"];
     assert_eq!(selected["notes"], json!({"region":"r1","numbers":[1,3]}));

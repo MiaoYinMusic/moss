@@ -1,13 +1,12 @@
 //! Draws the global tracks and their headers.
 
 use gpui::{Bounds, Context, Hsla, Pixels, Point, point, px, size};
-use moss_model::TempoPoint;
+use moss_model::{TempoPoint, Ticks};
 
 use super::tempo::{TempoLane, way};
-use super::{GlobalTrack, Selected, USUAL_NAMES};
+use super::{GlobalTrack, USUAL_NAMES};
 use crate::icons::Icon;
 use crate::musical_time::bpm_text;
-use crate::ruler::marker_width;
 use crate::theme;
 use crate::timeline::Timeline;
 use crate::timeline_paint::Painter;
@@ -24,7 +23,14 @@ pub fn rows(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
         p.rect(area, theme::bar());
         match track {
             GlobalTrack::Arrangement | GlobalTrack::Marker => boxes(t, track, area, p, cx),
-            GlobalTrack::Signature => signatures(t, area, p, cx),
+            GlobalTrack::Signature => {
+                let mut lane = area;
+                lane.size.height /= 2.0;
+                signatures(t, lane, false, p, cx);
+                lane.origin.y += lane.size.height;
+                signatures(t, lane, true, p, cx);
+            }
+            GlobalTrack::Chord => chords(t, area, p, cx),
             GlobalTrack::Tempo => {
                 if let Some(lane) = t.tempo_lane(cx) {
                     p.clipped(area, |p| tempo(t, &lane, p, cx));
@@ -45,7 +51,7 @@ pub fn headers(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
         );
         let top = match track {
             GlobalTrack::Tempo => px(8.0),
-            _ => px(3.0),
+            _ => (row.size.height - px(16.0)) / 2.0,
         };
         let origin = row.origin + point(px(14.0), top);
         p.label(track.name(), origin, row, theme::text_dim());
@@ -85,10 +91,11 @@ fn boxes(
 ) {
     let shown = t.shown_boxes(track, cx);
     for it in &shown {
-        let colour = match (t.is_box_selected(it.id), track) {
-            (true, _) => theme::accent(),
-            (false, GlobalTrack::Arrangement) => theme::track(hue_of(&it.name)).title,
-            (false, _) => theme::control_hover(),
+        let colour = match (t.is_box_selected(it.id), it.colour, track) {
+            (true, _, _) => theme::accent(),
+            (_, Some(rgb), _) => gpui::rgb(rgb).into(),
+            (_, _, GlobalTrack::Arrangement) => theme::track(hue_of(&it.name)).title,
+            _ => theme::control_hover(),
         };
         let mut bounds = t.box_bounds(it, area);
         bounds.origin.y += px(2.0);
@@ -119,19 +126,48 @@ fn boxes(
     }
 }
 
-fn signatures(t: &Timeline, area: Bounds<Pixels>, p: &mut Painter, cx: &Context<Timeline>) {
-    for (start, signature, span) in t.signature_boxes(cx) {
-        let marker = Bounds::new(
-            point(area.left() + px(span.start), area.top() + px(3.0)),
-            size(px(span.end - span.start), area.size.height - px(7.0)),
+fn chords(t: &Timeline, area: Bounds<Pixels>, p: &mut Painter, cx: &Context<Timeline>) {
+    let from = t.tick_under(area.origin).floor() as Ticks;
+    let to = t.tick_under(area.top_right()).ceil() as Ticks;
+    let x = |tick| area.left() + px(t.viewport.x_of(tick as f64));
+    t.shown_chords(from, to, cx, |c, selected| {
+        let left = x(c.start).max(area.left() - px(4.0));
+        let right = (x(c.end()) - px(1.0)).min(area.right() + px(4.0));
+        let bounds = Bounds::from_corners(
+            point(left, area.top() + px(3.0)),
+            point(
+                right.max(left + px(p.device_pixel)),
+                area.bottom() - px(4.0),
+            ),
         );
-        let is_selected = t.globals.selected == Selected::Signature(start);
+        let colour = if selected {
+            theme::accent()
+        } else {
+            theme::control_hover()
+        };
+        tile(c.chord.symbol(), bounds, area, colour, p);
+    });
+}
+
+fn signatures(
+    t: &Timeline,
+    area: Bounds<Pixels>,
+    keys: bool,
+    p: &mut Painter,
+    cx: &Context<Timeline>,
+) {
+    for (start, signature, span) in t.signature_boxes(keys, cx) {
+        let marker = Bounds::new(
+            point(area.left() + px(span.start), area.top() + px(1.5)),
+            size(px(span.end - span.start), area.size.height - px(3.5)),
+        );
+        let is_selected = t.globals.selected == signature.selected(start);
         let color = match is_selected {
             true => theme::accent(),
             false => theme::control_hover(),
         };
-        if marker.size.width >= px(marker_width(signature) - 0.5) {
-            tile(signature.to_string(), marker, area, color, p);
+        if marker.size.width >= px(signature.width() - 0.5) {
+            tile(signature.text(), marker, area, color, p);
         } else if marker.size.width > px(0.) {
             // Several adjacent short bars may only have room for ticks.
             p.clipped(area, |p| {

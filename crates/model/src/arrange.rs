@@ -17,6 +17,7 @@ pub struct Marker {
     pub tick: Ticks,
     pub name: String,
     pub author: PersonId,
+    pub colour: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +27,7 @@ pub struct SongSection {
     pub start: Ticks,
     pub length: Ticks,
     pub name: String,
+    pub colour: Option<u32>,
 }
 
 /// What is written down. Not possible as it is if two people have made one section
@@ -67,17 +69,19 @@ impl Project {
                 continue;
             };
             let name = r.text(Field::NAME).to_owned();
+            let colour = r.colour().filter(|&rgb| rgb <= 0xffffff);
             match r.birth() {
                 Some(Birth::Marker { tick, author }) => self.markers.push(Marker {
                     id: MarkerId(id),
                     tick: r.integer(Field::START).unwrap_or(*tick).clamp(0, MAX_TIME),
                     name,
                     author: *author,
+                    colour,
                 }),
                 Some(Birth::SongSection { length }) => {
                     let order = r.integer(Field::ORDER).unwrap_or_default();
                     let length = length_of(r, *length).clamp(1, MAX_TIME);
-                    sections.push((order, SongSectionId(id), length, name));
+                    sections.push((order, SongSectionId(id), length, name, colour));
                 }
                 _ => {}
             }
@@ -93,7 +97,7 @@ impl Project {
         // Two legal appends can together exceed the longest project. Keep
         // each section reachable and give every later one at least one tick.
         let count = sections.len();
-        for (i, (_, id, length, mut name)) in sections.into_iter().enumerate() {
+        for (i, (_, id, length, mut name, colour)) in sections.into_iter().enumerate() {
             let length = length.min(MAX_TIME - start - (count - i - 1) as Ticks);
             if name.is_empty() {
                 name = format!("Section {}", self.song_sections.len() + 1);
@@ -103,6 +107,7 @@ impl Project {
                 start,
                 length,
                 name,
+                colour,
             });
             start += length;
         }

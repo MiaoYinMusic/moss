@@ -20,6 +20,7 @@
 mod arrange;
 mod bars;
 mod change;
+mod chord;
 mod crossing;
 mod curve;
 pub mod demo;
@@ -30,6 +31,7 @@ mod flex;
 mod folder;
 mod history;
 mod id;
+mod key;
 mod midifx;
 mod mixing;
 pub use midifx::{
@@ -54,6 +56,7 @@ pub use zones::Zone;
 pub use arrange::{Marker, SongSection};
 pub use bars::{Bar, Bars, Beat};
 pub use change::{Agent, Author, Change, ChangeError, ChangeKind};
+pub use chord::{Chord, ChordKind, ChordSpan, Extension, Extensions};
 pub use crossing::{Crossing, Outcome};
 pub use curve::{Curve, Motion, fader_decibels, fader_position, gain_of, thinned};
 pub use edit::{
@@ -67,10 +70,11 @@ pub use flex::{FlexMap, FlexMode, FlexPoint, RegionPitch, SAME_HIT, flex_room};
 pub use folder::{FolderError, InputChannels, Local, ProjectFolder};
 pub use history::{HistoryEntry, HistoryObject, HistoryWrites, LeftOut, UndoScope};
 pub use id::{
-    ChangeId, ClipId, CompId, ControlId, FileHash, FlexId, MarkerId, NoteId, ObjectId,
+    ChangeId, ChordId, ClipId, CompId, ControlId, FileHash, FlexId, MarkerId, NoteId, ObjectId,
     ParseHashError, PersonId, PointId, PrintId, SendId, SlotId, SongSectionId, SourceId,
     TakeFolderId, TakeId, TrackId, VersionId, ZoneId,
 };
+pub use key::{KeySignature, Keys, NoteName};
 pub use mixing::{BusSend, Point};
 pub use play::{AudioSpan, Performance, PlayControl, PlayNote};
 pub use print::{NewPrint, Passage, PassageSound, Print, PrintJob, PrintRecipe, Printed, Segment};

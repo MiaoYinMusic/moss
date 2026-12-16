@@ -327,14 +327,24 @@ pub fn pitch(key: u8) -> String {
 }
 
 pub fn colour(text: &str) -> Result<Option<u32>, Problem> {
-    if text == "auto" {
-        return Ok(None);
+    match text.trim().to_ascii_lowercase().as_str() {
+        "auto" | "default" => return Ok(None),
+        "red" => return Ok(Some(0xe66767)),
+        "orange" => return Ok(Some(0xe38a43)),
+        "yellow" => return Ok(Some(0xd7b44e)),
+        "green" => return Ok(Some(0x5ba675)),
+        "blue" => return Ok(Some(0x5288d8)),
+        "purple" => return Ok(Some(0x9874d9)),
+        "pink" => return Ok(Some(0xd467a3)),
+        _ => {}
     }
-    let hex = text.trim_start_matches('#');
+    let hex = text.trim().trim_start_matches('#');
     if hex.len() == 6 && hex.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Ok(u32::from_str_radix(hex, 16).ok());
     }
-    Err(Problem::new("write a colour as #RRGGBB or auto"))
+    Err(Problem::new(
+        "Use #RRGGBB, red, orange, yellow, green, blue, purple, pink or default.",
+    ))
 }
 
 /// JSON stores numbers as f64. Widening a controller directly would print

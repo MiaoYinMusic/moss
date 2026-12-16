@@ -1,16 +1,36 @@
 //! Two or three people rearrange, split and join the same song at the same time, over
-//! connections that break. Every note has a key of its own, so it is known which one is
-//! gone, plays twice or stands in the wrong section.
+//! connections that break. Every note has a key of its own, every chord another root and
+//! every section another key signature, so it is known which one is gone, plays twice or
+//! stands in the wrong section.
 
 use super::*;
 use crate::change::Write;
 use crate::value::Birth;
-use crate::{ChangeId, ChangeKind, Clip, Crossing, Field, Outcome, SongSectionId, Value};
+use crate::{
+    ChangeId, ChangeKind, Chord, ChordId, ChordKind, Clip, Crossing, Extension, Field,
+    KeySignature, Outcome, SongSectionId, Value,
+};
 
 const PARTS: usize = 5;
 const PART: Ticks = 4 * BAR;
 /// Those with a higher key are added by the partners.
 const OLD_NOTES: u8 = 4 * PARTS as u8;
+
+/// How chords and key signatures are called together with the keys of notes.
+const CHORDS: u8 = 128;
+const SIGNATURES: u8 = 160;
+
+/// Two in each section, of a bar each. The bars behind them are free.
+fn old_chord(number: usize) -> Chord {
+    let mut chord = Chord::parse("C").unwrap();
+    chord.root = KeySignature::default().spell(number as u8);
+    chord
+}
+
+/// The first ones are those of the sections.
+fn signature(number: usize) -> KeySignature {
+    KeySignature::all().nth(number).unwrap()
+}
 
 struct Partners {
     rng: SplitMix64,
@@ -25,6 +45,12 @@ struct Partners {
     told: Vec<Crossing>,
     /// Keys that notes have been added with, and the steps that have added them.
     added: Vec<(u8, ChangeId)>,
+    added_chords: Vec<(ChordId, ChangeId)>,
+    /// Chords that have been behind another one that came at the same time. They go with it
+    /// if somebody moves it on.
+    hidden: HashSet<ChordId>,
+    /// With the times where they were set, in songs that had none there.
+    added_signatures: Vec<(KeySignature, Ticks, ChangeId)>,
     /// Notes that somebody has joined, split or moved with a section where they were wrong
     /// already, or has put back where they were before somebody else moved the section.
     /// They see what they get.
@@ -49,6 +75,11 @@ impl Partners {
             home.push(e.add_song_section(&format!("Part {part}"), PART).unwrap());
             // Two regions that meet, so that they can be joined, or one over both halves.
             let start = part as Ticks * PART;
+            e.set_key(start, Some(signature(part)), false).unwrap();
+            for i in 0..2 {
+                let at = start + i as Ticks * 2 * BAR;
+                e.add_chord(at, Some(BAR), old_chord(part * 2 + i)).unwrap();
+            }
             let clips = [(0, 2 * BAR), (2 * BAR, 2 * BAR)];
             for (i, (from, length)) in clips.into_iter().enumerate() {
                 let clip = e
@@ -70,6 +101,9 @@ impl Partners {
             recordings: Vec::new(),
             told: Vec::new(),
             added: Vec::new(),
+            added_chords: Vec::new(),
+            hidden: HashSet::new(),
+            added_signatures: Vec::new(),
             excused: HashSet::new(),
             deletes: seed.is_multiple_of(2),
             resizes: seed.is_multiple_of(5),
@@ -93,6 +127,8 @@ impl Partners {
     fn act(&mut self, who: usize) -> Result<(), EditError> {
         let project = self.editors[who].project();
         let sections: Vec<_> = project.song_sections().iter().map(|s| s.id).collect();
+        let starts: Vec<_> = project.song_sections().iter().map(|s| s.start).collect();
+        let chords = project.chords().to_vec();
         let mut clips: Vec<_> = project.clips().cloned().collect();
         clips.sort_by_key(|clip| (clip.track, clip.start, clip.id));
         let pairs: Vec<_> = (clips.windows(2))
@@ -106,12 +142,15 @@ impl Partners {
         );
         let number = self.below(1_000);
         let audio = self.audio;
-        if number % 15 < 3 {
+        let chord = self.pick(&chords);
+        let start = self.pick(&starts).unwrap_or(0);
+        if number % 19 < 3 {
             // Takes everything with it that stands in the section.
-            self.excuse(who, clips.iter());
+            let wrong = self.wrong(who).into_iter();
+            self.excused.extend(wrong.map(|(key, _)| key));
         }
         let e = &mut self.editors[who];
-        match (number % 15, section, clip, pair) {
+        match (number % 19, section, clip, pair) {
             (0 | 1, Some(section), ..) => e.move_song_sections(&[section], before)?,
             (2, Some(section), ..) if self.deletes && sections.len() > 2 => {
                 e.remove_song_sections(&[section])?;
@@ -176,6 +215,45 @@ impl Partners {
                     _ => e.set_velocity(clip.source, &ids, 1 + (number % 100) as u8)?,
                 }
             }
+            (15, ..) => {
+                let slot = self.added_chords.len() as Ticks % 8;
+                let at = start + (1 + slot / 4 * 2) * BAR + slot % 4 * BEAT;
+                let id = e.add_chord(at, Some(BEAT), Chord::parse("Cdim").unwrap())?;
+                let step = e.history().last().map(|step| step.id);
+                self.added_chords.extend(step.map(|step| (id, step)));
+            }
+            (16, ..) => {
+                if let Some(chord) = chord {
+                    let mut new = chord.chord;
+                    new.extensions = match new.extensions.has(Extension::Ninth) {
+                        true => new.extensions.without(Extension::Ninth),
+                        false => new.extensions.with(Extension::Ninth),
+                    };
+                    e.set_chord(chord.id, new)?;
+                }
+            }
+            (17, ..) => {
+                let number = self.added_signatures.len();
+                let at = start + BAR;
+                if PARTS + number < 30 && e.project().keys().change_at(at).is_none() {
+                    let key = signature(PARTS + number);
+                    // It also holds in the next section if that has had the same key.
+                    let before = self.wrong(who);
+                    let e = &mut self.editors[who];
+                    e.set_key(at, Some(key), false)?;
+                    let step = e.history().last().map(|step| step.id);
+                    self.added_signatures
+                        .extend(step.map(|step| (key, at, step)));
+                    let after = self.wrong(who).into_iter();
+                    let new = after.filter(|wrong| !before.contains(wrong));
+                    self.excused.extend(new.map(|(key, _)| key));
+                }
+            }
+            (18, ..) if self.deletes => {
+                if let Some(chord) = chord {
+                    e.delete_chords(&[chord.id])?;
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -184,7 +262,8 @@ impl Partners {
     fn excuse<'a>(&mut self, who: usize, clips: impl Iterator<Item = &'a Clip>) {
         let spans: Vec<_> = clips.map(|clip| clip.start..clip.end()).collect();
         let wrong = self.wrong(who).into_iter();
-        let wrong = wrong.filter(|(_, at)| spans.iter().any(|span| span.contains(at)));
+        let wrong =
+            wrong.filter(|(key, at)| *key < CHORDS && spans.iter().any(|span| span.contains(at)));
         self.excused.extend(wrong.map(|(key, _)| key));
     }
 
@@ -204,6 +283,8 @@ impl Partners {
                 .unwrap();
         }
         self.told.extend(e.settle_crossings().unwrap());
+        let hidden = e.project().hidden_chords.values().flatten();
+        self.hidden.extend(hidden);
     }
 
     /// Until everybody has everything and has nothing more to say.
@@ -255,6 +336,13 @@ impl Partners {
         for c in project.clips() {
             eprintln!("{:?} {} bars at {}", c.id, c.length / BAR, c.start / BAR);
         }
+        for c in project.chords() {
+            let (length, start) = (c.length as f64 / BAR as f64, c.start as f64 / BAR as f64);
+            eprintln!("{:?} {} {length} bars at {start}", c.id, c.chord);
+        }
+        for (at, key) in project.keys().chosen() {
+            eprintln!("{key:?} at {}", at / BAR);
+        }
         self.told.iter().for_each(|told| eprintln!("{told:?}"));
     }
 
@@ -287,7 +375,52 @@ impl Partners {
         played
     }
 
-    /// Notes that are not where they belong in their section.
+    /// Where and how long every one of the first chords is heard.
+    fn heard_chords(&self, who: usize) -> Vec<Vec<(Ticks, Ticks)>> {
+        let mut heard = vec![Vec::new(); 2 * PARTS];
+        for chord in self.editors[who].project().chords() {
+            let is_it = |i: &usize| old_chord(*i).root == chord.chord.root;
+            let is_old = chord.chord.kind == ChordKind::Major;
+            if let Some(i) = (0..heard.len()).find(is_it).filter(|_| is_old) {
+                heard[i].push((chord.start, chord.length));
+            }
+        }
+        heard
+    }
+
+    fn is_old_chord(&self, i: usize, id: ChordId) -> bool {
+        match self.editors[0].birth(id.0) {
+            Some(Birth::Chord { chord, .. }) => chord.root == old_chord(i).root,
+            _ => false,
+        }
+    }
+
+    /// Whether somebody has seen a chord and has put a new one over it.
+    fn is_covered(&self, is_it: impl Fn(ChordId) -> bool) -> bool {
+        let mut steps = self.server.iter().filter(|c| c.label == "New Chord");
+        steps.any(|change| {
+            let mut writes = change.writes.iter();
+            writes.any(|w| w.deletes() && is_it(ChordId(w.object)))
+        })
+    }
+
+    /// Whether somebody has put a new chord into one of the first ones. What is behind it
+    /// is then a chord of its own, which stays with the new one.
+    fn is_parted(&self, i: usize) -> bool {
+        let mut steps = self.added_chords.iter().map(|(_, step)| step);
+        steps.any(|step| {
+            let change = self.server.iter().find(|change| change.id == *step);
+            let mut writes = change.iter().flat_map(|change| &change.writes);
+            writes.any(|w| match self.editors[0].birth(w.object) {
+                Some(Birth::Chord { chord, .. }) if w.field == Field::BIRTH => {
+                    chord.root == old_chord(i).root && chord.kind == ChordKind::Major
+                }
+                _ => false,
+            })
+        })
+    }
+
+    /// Notes, chords and key signatures that are not where they belong in their section.
     fn wrong(&self, who: usize) -> Vec<(u8, Ticks)> {
         let sections = self.editors[who].project().song_sections();
         let is_home = |key: usize, start: Ticks| {
@@ -300,7 +433,22 @@ impl Partners {
             played.flat_map(|(key, starts)| starts.into_iter().map(move |(at, _)| (key, at)));
         let old = notes.filter(|(key, _)| *key < usize::from(OLD_NOTES));
         let wrong = old.filter(|(key, at)| !is_home(*key, *at));
-        wrong.map(|(key, at)| (key as u8, at)).collect()
+        let mut wrong: Vec<_> = wrong.map(|(key, at)| (key as u8, at)).collect();
+        for (i, heard) in self.heard_chords(who).into_iter().enumerate() {
+            // As the first note of each region.
+            let heard = heard.into_iter().filter(|(at, _)| !is_home(i * 2, *at));
+            wrong.extend(heard.map(|(at, _)| (CHORDS + i as u8, at)));
+        }
+        let keys = self.editors[who].project().keys();
+        for section in sections {
+            let part = self.home.iter().position(|id| *id == section.id);
+            if let Some(part) = part
+                && keys.chosen_at(section.start) != Some(signature(part))
+            {
+                wrong.push((SIGNATURES + part as u8, section.start));
+            }
+        }
+        wrong
     }
 
     fn check_music(&self) {
@@ -318,6 +466,82 @@ impl Partners {
             assert!(
                 self.deletes || !is_old || !played.is_empty(),
                 "note {key} is lost"
+            );
+        }
+        for (i, heard) in self.heard_chords(0).iter().enumerate() {
+            let length: Ticks = heard.iter().map(|(_, length)| length).sum();
+            assert!(
+                length <= BAR || self.is_parted(i),
+                "chord {i} is heard at {heard:?}"
+            );
+            assert!(
+                self.deletes
+                    || !heard.is_empty()
+                    || self.hidden.iter().any(|id| self.is_old_chord(i, *id))
+                    || self.is_covered(|id| self.is_old_chord(i, id)),
+                "chord {i} is lost"
+            );
+        }
+        let is_told_of = |step: &ChangeId| {
+            let mut told = self.told.iter();
+            told.any(|told| told.outcome == Outcome::Lost && told.changes.contains(step))
+        };
+        let project = self.editors[0].project();
+        for (id, step) in &self.added_chords {
+            let is_there = project.chords().iter().any(|c| c.id == *id) || self.hidden.contains(id);
+            let makes = |change: &Change| {
+                let mut writes = change.writes.iter();
+                writes.any(|w| w.object == id.0 && w.field == Field::BIRTH)
+            };
+            assert!(
+                is_there
+                    || self.deletes
+                    || is_told_of(step)
+                    || self.is_covered(|other| other == *id)
+                    || self.is_undone_where(makes),
+                "the added chord {id:?} is gone, and nobody was told"
+            );
+        }
+        for (key, at, step) in &self.added_signatures {
+            let numbered = |id: ChangeId| {
+                let mut changes = (1..).zip(&self.server);
+                changes.find(|(_, change)| change.id == id)
+            };
+            let object = crate::ObjectId::signature_at(*at);
+            let entry = self.editors[0]
+                .document()
+                .entry(object, Field::KEY_SIGNATURE);
+            let (Some((number, mine)), Some((later, other))) = (
+                numbered(*step),
+                entry.and_then(|entry| numbered(entry.stamp)),
+            ) else {
+                continue;
+            };
+            // Whoever knew it has moved it, or meant to replace it.
+            let has_crossed = other.seen < number
+                && mine.seen < later
+                && other.author.person != mine.author.person
+                && other.takes_back().is_none();
+            let is_section = |w: &Write| {
+                let mut sections = self.home.iter();
+                w.field == Field::ORDER && sections.any(|section| section.0 == w.object)
+            };
+            let is_moved = has_crossed && other.writes.iter().any(is_section);
+            // Of two new ones at the same place the later one holds, wherever it goes then.
+            let is_set_twice = self.added_signatures.iter().any(|(_, place, other)| {
+                let other = numbered(*other).filter(|_| place == at && other != step);
+                other.is_some_and(|(later, other)| other.seen < number && mine.seen < later)
+            });
+            let is_there = project.keys().iter().any(|(_, other)| other == *key);
+            let is_set = |change: &Change| change.id == *step;
+            assert!(
+                !is_moved
+                    || is_set_twice
+                    || is_there
+                    || is_told_of(step)
+                    || self.is_undone_where(is_set),
+                "{key} at bar {} is gone, and nobody was told",
+                at / BAR
             );
         }
         for (key, step) in &self.added {
@@ -350,12 +574,17 @@ impl Partners {
 
     /// Whether somebody has undone an edit that has made a note with this key.
     fn is_undone(&self, key: u8) -> bool {
+        self.is_undone_where(|change| self.makes(&change.id, key))
+    }
+
+    fn is_undone_where(&self, is_it: impl Fn(&Change) -> bool) -> bool {
         let mut undone = self
             .server
             .iter()
             .filter(|change| change.takes_back().is_none());
+        let find = |id: &ChangeId| self.server.iter().find(|change| change.id == *id);
         undone.any(|change| match &change.kind {
-            ChangeKind::Undo(ids) => ids.iter().any(|id| self.makes(id, key)),
+            ChangeKind::Undo(ids) => ids.iter().filter_map(find).any(&is_it),
             _ => false,
         })
     }

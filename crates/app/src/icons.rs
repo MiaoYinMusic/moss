@@ -50,6 +50,7 @@ icons! {
     // Tools and tracks.
     Pointer = r##"<path fill="#000" stroke-width="1.4" d="M6.5 4v14.2l3.7-3.3 2.5 5.4 2.5-1.1-2.5-5.3h5z"/>"##;
     Pencil = r##"<path d="M5 19l1-4.2L16.2 4.6a1.7 1.7 0 0 1 2.4 0l.8.8a1.7 1.7 0 0 1 0 2.4L9.2 18z"/><path d="M14 6.8l3.2 3.2"/>"##;
+    Globals = r##"<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 10h18M3 14.5h18M9 5v14"/>"##;
     Automation = r##"<path d="M6.2 15.6l4-5.6M13.4 9.8l3.6 4.6"/><circle fill="#000" cx="5" cy="17.2" r="1.9"/><circle fill="#000" cx="11.8" cy="7.8" r="1.9"/><circle fill="#000" cx="18.6" cy="16.2" r="1.9"/>"##;
     Scissors = r##"<circle cx="6.8" cy="7" r="2.7"/><circle cx="6.8" cy="17" r="2.7"/><path d="M9.1 8.5L20 17.2M9.1 15.5L20 6.8"/>"##;
     Plus = r##"<path d="M12 5.5v13M5.5 12h13"/>"##;

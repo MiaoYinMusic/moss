@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 use moss_media::{Store, write_wav};
 use moss_model::demo::SplitMix64;
 use moss_model::{
-    Bpm, Choice, Control, ControlKind, FileHash, NewControl, NewNote, NewRecording, NewTake,
-    NewTakes, Section, Stroke, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
+    Bpm, Choice, Chord, Control, ControlKind, FileHash, KeySignature, NewControl, NewNote,
+    NewRecording, NewTake, NewTakes, Section, Stroke, TICKS_PER_QUARTER, TrackId, TrackKind,
+    UndoScope,
 };
 use moss_session::{
     FileState, Format, JobKind, PersonState, RegionSound, Session, SharingStatus, SlotStatus,
@@ -261,6 +262,79 @@ fn two_people_shape_one_controller_at_the_same_time() {
     agree(&mut a, &mut b);
     assert!([0.1, 0.2].contains(&lane(&a)[2].1));
     assert_eq!(lane(&a).len(), 4);
+}
+
+#[test]
+fn chords_and_keys_follow_the_song_across_two_sessions() {
+    let (mut a, mut b) = together();
+    let (verse, chorus) = a
+        .edit(|e| {
+            let verse = e.add_song_section("Verse", BAR)?;
+            let chorus = e.add_song_section("Chorus", BAR)?;
+            e.colour_song_sections(&[chorus], Some(0x5288d8))?;
+            Ok((verse, chorus))
+        })
+        .unwrap();
+    agree(&mut a, &mut b);
+
+    // Neither session ticks until both have written to the same places.
+    let chord = |text| Chord::parse(text).unwrap();
+    let key = |text| KeySignature::parse(text).unwrap();
+    for (rig, symbol, tonic) in [(&mut a, "Am", "G"), (&mut b, "Dm", "F")] {
+        rig.edit(|e| {
+            e.add_chord(BAR, None, chord(symbol))?;
+            e.set_key(BAR, Some(key(tonic)), false)
+        })
+        .unwrap();
+    }
+    agree(&mut a, &mut b);
+    let [first] = a.project().chords() else {
+        panic!("expected one chord")
+    };
+    let id = first.id;
+    assert!([chord("Am"), chord("Dm")].contains(&first.chord));
+    let tonic = a.project().keys().at(BAR);
+    assert!([key("G"), key("F")].contains(&tonic));
+
+    b.edit(|e| e.move_song_sections(&[chorus], Some(verse)))
+        .unwrap();
+    a.edit(|e| e.set_chord(id, chord("D7/F#"))).unwrap();
+    agree(&mut a, &mut b);
+    assert_eq!(a.project().song_sections()[0].id, chorus);
+    assert_eq!(a.project().keys().at(0), tonic);
+    let moved = a.project().chord_at(0).unwrap();
+    assert_eq!((moved.id, moved.chord), (id, chord("D7/F#")));
+
+    b.undo(UndoScope::Edits).unwrap();
+    agree(&mut a, &mut b);
+    assert_eq!(b.project().song_sections()[1].id, chorus);
+    assert_eq!(b.project().keys().at(BAR), tonic);
+    assert_eq!(b.project().chord_at(BAR).unwrap().chord, chord("D7/F#"));
+
+    a.close();
+    b.until("Ben notices", is_offline);
+    b.edit(|e| {
+        e.add_chord(0, None, chord("Bbmaj7"))?;
+        e.set_key(0, Some(key("Bb")), false)
+    })
+    .unwrap();
+    b.tick();
+    assert!(b.sharing().unsent > 0);
+    a.open();
+    a.edit(|e| e.rename_song_section(verse, "Intro")).unwrap();
+    agree(&mut a, &mut b);
+    let song = a.project();
+    assert_eq!(song.keys().at(0), key("Bb"));
+    assert_eq!(song.chords()[0].chord, chord("Bbmaj7"));
+    assert_eq!(song.chords()[1].chord, chord("D7/F#"));
+    assert_eq!(song.song_sections()[0].name, "Intro");
+    assert_eq!(song.song_sections()[1].colour, Some(0x5288d8));
+    b.open();
+    // Check the disk copy before a tick can bring in any missing edits.
+    assert_eq!(b.project().keys(), song.keys());
+    assert_eq!(b.project().chords(), song.chords());
+    assert_eq!(b.project().song_sections(), song.song_sections());
+    agree(&mut a, &mut b);
 }
 
 #[test]

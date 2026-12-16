@@ -253,6 +253,8 @@ fn inspect(d: &mut Desk, s: &mut Session) -> Value {
         "plugins",
         "tempo",
         "signatures",
+        "keys",
+        "chords",
         "markers",
         "sections",
         "groups",
@@ -275,6 +277,21 @@ fn inspect(d: &mut Desk, s: &mut Session) -> Value {
     for (row, (t, sig)) in list(&view["signatures"]).iter().zip(bars.signatures()) {
         assert_eq!(tick(&row[0], bars), t);
         assert_eq!(row[1], sig.to_string());
+    }
+    let chosen = p.keys().chosen();
+    let chosen: Vec<_> = (chosen.filter(|(at, key)| *at > 0 || key.is_some())).collect();
+    assert_eq!(list(&view["keys"]).len(), chosen.len());
+    assert_eq!(look.get("keys").is_some(), !chosen.is_empty());
+    for (row, (t, key)) in list(&view["keys"]).iter().zip(chosen) {
+        assert_eq!(tick(&row[0], bars), t);
+        let name = key.map_or("not set".to_owned(), |key| key.to_string());
+        assert_eq!(row[1], name);
+    }
+    assert_eq!(list(&view["chords"]).len(), p.chords().len());
+    for (row, c) in list(&view["chords"]).iter().zip(p.chords()) {
+        span(&row["at"], &row["length"], c.start, c.length, p);
+        assert_eq!(row["symbol"], c.chord.to_string());
+        assert_eq!(list(&row["notes"]).len(), c.chord.pitch_classes().len());
     }
     assert_eq!(list(&view["markers"]).len(), p.markers().len());
     for (row, m) in list(&view["markers"]).iter().zip(p.markers()) {
@@ -450,6 +467,8 @@ fn restored(before: &Project, after: &Project, request: &Request) {
     assert_eq!(before.bars(), after.bars());
     assert_eq!(before.tempo(), after.tempo());
     assert!(before.tempo_points().eq(after.tempo_points()));
+    assert_eq!(before.keys(), after.keys());
+    assert_eq!(before.chords(), after.chords());
     assert_eq!(before.markers(), after.markers());
     assert_eq!(before.song_sections(), after.song_sections());
     assert!(before.groups().eq(after.groups()));
@@ -516,6 +535,14 @@ fn check_values(bars: &Bars, before: &Value, after: &Value, a: &Value, result: &
         }
         "set_section" | "add_section" => {
             same(by(&after["sections"], "id", &result["section"]), &["name"])
+        }
+        "set_chord" => {
+            let row = by(&after["chords"], "id", &result["chord"]);
+            same(row, &["symbol"]);
+        }
+        "set_key" => {
+            let mut rows = list(&after["keys"]).iter();
+            assert!(rows.any(|row| row[0] == result["at"] && row[1] == result["key"]));
         }
         "add_group" | "set_group" => same(
             by(&after["groups"], "group", &result["group"]),
@@ -655,7 +682,7 @@ fn compare_replay(a: &Value, b: &Value, ids: &mut BTreeMap<String, String>) {
         // Deleted comps keep their letters, like short IDs (model/takes.rs).
         (Value::String(x), Value::String(y)) if x == "Comp A" && y == "Comp B" => {}
         (Value::String(x), Value::String(y))
-            if x.starts_with(['t', 's', 'g', 'b', 'r', 'a', 'm', 'z'])
+            if x.starts_with(['t', 's', 'g', 'b', 'r', 'a', 'm', 'z', 'h'])
                 && x[1..].parse::<usize>().is_ok()
                 && x.get(..1) == y.get(..1)
                 && y[1..].parse::<usize>().is_ok() =>
@@ -782,6 +809,7 @@ impl Player {
                 .chain(tracks(&self.view).iter().flat_map(slots))
                 .chain(tracks(&self.view).iter().flat_map(|t| list(&t["sends"])))
                 .chain(list(&self.view["markers"]))
+                .chain(list(&self.view["chords"]))
                 .chain(list(&self.view["sections"]))
             {
                 let id = string(&row["id"]);
@@ -906,6 +934,16 @@ fn order(r: &mut Random) -> Vec<&'static str> {
             "remove_sections",
         ],
         vec!["set_signature", "write_tempo", "set_tempo", "rename_song"],
+        vec![
+            "write_chords",
+            "set_key",
+            "set_chord",
+            "transpose_key",
+            "copy_chords",
+            "delete_chords",
+            "add_chord",
+            "remove_key",
+        ],
         vec!["wrong", "ambiguous", "wrong", "wrong"],
     ];
     let mut timing = vec!["quantize", "align", "swing", "apply_groove", "humanize"];
@@ -1057,6 +1095,34 @@ fn generate(op: &str, v: &Value, r: &mut Random, p: &Project) -> Value {
         "set_signature" => {
             json!({"do":op,"at":at,"signature":r.pick(&["5/4","7/8","9/16","11/32"])})
         }
+        "set_key" => json!({"do":op,"at":"1","key":r.pick(&["Am","Bb","F#m","C"])}),
+        // Whatever holds there now, if sections have moved since.
+        "transpose_key" => {
+            let at = if v["keys"][0][0] == "1" { at } else { "1" };
+            let tick = Position(at.into()).read(bars);
+            let has_key = tick.is_ok_and(|tick| p.keys().chosen_at(tick).is_some());
+            json!({"do":"set_key","at":at,"key":r.pick(&["Dm","Eb","E"]),"transpose_chords":has_key})
+        }
+        "remove_key" => match list(&v["keys"]).iter().find(|row| row[0] != "1") {
+            Some(row) => json!({"do":"edit_change","kind":"key","at":row[0],"delete":true}),
+            None => json!({"do":"set_key","at":at,"key":"G"}),
+        },
+        "write_chords" => {
+            json!({"do":op,"from":"1","to":"5","chords":[["1","Am7"],["2.3",r.pick(&["D7/F#","Ebmaj9"])],["3","N.C."],["4","Gsus4","2 beats"]]})
+        }
+        "set_chord" | "delete_chords" if list(&v["chords"]).is_empty() => {
+            json!({"do":"add_chord","at":at,"chord":"Bdim"})
+        }
+        "set_chord" => {
+            let id = &r.pick(list(&v["chords"]))["id"];
+            json!({"do":op,"chord":id,"symbol":r.pick(&["Cmaj7","Bbm6","F#7#9"]),"at":at,"length":length})
+        }
+        "delete_chords" => match r.next(2) {
+            0 => json!({"do":op,"chords":[r.pick(list(&v["chords"]))["id"]]}),
+            _ => json!({"do":op,"from":"1.3","to":"3"}),
+        },
+        "copy_chords" => json!({"do":op,"from":"1","to":"2","at":at,"times":1+r.next(3)}),
+        "add_chord" => json!({"do":op,"at":at,"chord":"E7b9"}),
         "add_marker" => json!({"do":op,"name":name,"at":at}),
         "set_marker" => json!({"do":op,"marker":v["markers"][0]["id"],"name":name,"at":at}),
         "delete_marker" => json!({"do":op,"marker":v["markers"][0]["id"]}),

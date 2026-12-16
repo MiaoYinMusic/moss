@@ -3,7 +3,7 @@ pub(crate) mod mcp;
 mod tools;
 mod wire;
 
-use crate::{piano_roll::PianoRoll, timeline::Timeline, workspace::Selection};
+use crate::{globals::Selected, piano_roll::PianoRoll, timeline::Timeline, workspace::Selection};
 use gpui::{App, Entity, Global, WeakEntity};
 use moss_actions::{Desk, Pointing, SharedDesks};
 use moss_model::{ClipId, NoteId};
@@ -96,11 +96,19 @@ impl Agents {
                     ));
                 }
             }
-            if let Some(view) = timeline.upgrade()
-                && let Some(track) = selection.track
-            {
-                let lanes = &view.read(cx).automation;
-                if lanes.is_shown && lanes.has_selection() {
+            if let Some(view) = timeline.upgrade() {
+                let timeline = view.read(cx);
+                match &timeline.globals.selected {
+                    Selected::Sections(ids) => p.sections.extend(ids),
+                    Selected::Markers(ids) => p.markers.extend(ids),
+                    Selected::Chords(ids) => p.chords.extend(ids),
+                    _ => {}
+                }
+                let lanes = &timeline.automation;
+                if let Some(track) = selection.track
+                    && lanes.is_shown
+                    && lanes.has_selection()
+                {
                     for of in s.project().automated(track) {
                         let ids: Vec<_> = s
                             .project()
@@ -758,6 +766,47 @@ mod tests {
         };
         assert_eq!(body["error"], "Cancelled");
         c.cancel_jobs(&mut rig);
+    }
+
+    #[gpui::test]
+    fn pointing_in_the_global_tracks_needs_no_selected_track(cx: &mut gpui::TestAppContext) {
+        use crate::{bridge::support::Rig, workspace::Workspace};
+        use gpui::AppContext;
+        use moss_model::{Chord, TICKS_PER_QUARTER};
+
+        let rig = Rig::without_project("Anna");
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        let (section, marker, chord) = session
+            .edit(|e| {
+                let section = e.add_song_section("Verse", 4 * TICKS_PER_QUARTER)?;
+                let marker = e.add_marker(0, "Start")?;
+                let chord = e.add_chord(0, None, Chord::parse("Am").unwrap())?;
+                Ok((section, marker, chord))
+            })
+            .unwrap();
+        let document = cx.new(|_| Workspace::new(session));
+        let timeline = cx.new(|cx| Timeline::new(document.clone(), None, cx));
+        let roll = cx.new(PianoRoll::new);
+        let mut agents = Agents::default();
+        agents.attach(&roll, &timeline);
+        let mut pointing = |selected| {
+            timeline.update(cx, |t, cx| t.select_global(selected, cx));
+            cx.read(|cx| {
+                let w = document.read(cx);
+                agents.pointing(w.session(), &Selection::default(), cx)
+            })
+        };
+        assert_eq!(
+            pointing(Selected::Sections([section].into())).sections,
+            [section]
+        );
+        assert_eq!(
+            pointing(Selected::Markers([marker].into())).markers,
+            [marker]
+        );
+        let p = pointing(Selected::Chords([chord].into()));
+        assert_eq!(p.chords, [chord]);
+        assert!(p.markers.is_empty() && p.sections.is_empty());
     }
 
     #[test]

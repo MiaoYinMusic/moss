@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::Problem;
-use moss_model::{ClipId, MarkerId, Project, SendId, SlotId, SongSectionId, TrackId};
+use moss_model::{ChordId, ClipId, MarkerId, Project, SendId, SlotId, SongSectionId, TrackId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Thing {
@@ -16,6 +16,7 @@ pub(crate) enum Thing {
     Send(SendId),
     Marker(MarkerId),
     Section(SongSectionId),
+    Chord(ChordId),
 }
 
 /// They are given out when something is first mentioned, and stay as long as the
@@ -42,6 +43,7 @@ impl Names {
             Thing::Send(_) => 'b',
             Thing::Marker(_) => 'm',
             Thing::Section(_) => 'a',
+            Thing::Chord(_) => 'h',
         };
         let count = self.counts.entry(letter).or_default();
         *count += 1;
@@ -121,7 +123,7 @@ pub(crate) fn names_in(project: &Project) -> impl Iterator<Item = &str> {
 }
 
 impl Thing {
-    /// The list in a history answer, and the id. Curves, tempo and signatures have none,
+    /// The list in a history answer, and the id. Curves, tempo, signatures and keys have none,
     /// because requests name them by their target and position.
     pub(crate) fn history_object(
         object: moss_model::HistoryObject,
@@ -140,6 +142,8 @@ impl Thing {
             H::Curve(_) | H::Controller(..) => ("curves", None),
             H::Tempo(_) => ("tempo", None),
             H::Signature(_) => ("signatures", None),
+            H::Key(_) => ("keys", None),
+            H::Chord(id) => ("chords", Some(Thing::Chord(id))),
         }
     }
 
@@ -158,6 +162,7 @@ impl Thing {
             Self::Marker(id) => project.markers().iter().any(|m| m.id == id),
             Self::Section(id) => project.song_sections().iter().any(|s| s.id == id),
             Self::Send(id) => project.send(id).is_some(),
+            Self::Chord(id) => project.chords().iter().any(|c| c.id == id),
         };
         present.then_some(self).ok_or_else(|| {
             Problem::new(format!(

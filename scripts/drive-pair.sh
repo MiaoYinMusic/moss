@@ -57,6 +57,11 @@ class Player:
         self.name = name
         self.folder = root / name
         self.folder.mkdir()
+        # Keep the Mac account name out of screenshots and shared project history.
+        settings = self.folder / "settings"
+        settings.mkdir()
+        display = "Demo" if "--demo" in options else name.title()
+        (settings / "settings.txt").write_text(f'me.name = "{display}"\n', encoding="utf8")
         self.start("commands.txt", *options)
 
     def restart(self, project):

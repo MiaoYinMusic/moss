@@ -41,7 +41,7 @@ use crate::musical_typing::{MusicalTyping, TypingEvent};
 use crate::people_panel::{PeopleEvent, PeoplePanel};
 use crate::piano_roll::{PianoRoll, RollEvent};
 use crate::share_dialog::{ShareDialog, ShareEvent};
-use crate::timeline::{EditSignature, OpenEditor, Timeline};
+use crate::timeline::{OpenEditor, Timeline};
 use crate::ui::Floating;
 use crate::workspace::{Command, Workspace};
 use crate::{panels, program, theme, ui};
@@ -141,11 +141,15 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let first = saved.is_none();
         let saved = saved.unwrap_or_default();
         document.update(cx, |w, cx| restore(w, &saved, cx));
         let timeline = cx.new(|cx| {
             let mut timeline = Timeline::new(document.clone(), bench, cx);
             timeline.set_view(saved.view, cx);
+            if first {
+                timeline.show_initial_globals(true, cx);
+            }
             timeline
         });
         let mixing = Mixing::new(library, cx);
@@ -156,7 +160,8 @@ impl Shell {
         let people_panel = cx.new(|_| PeoplePanel::default());
         let history = cx.new(|_| HistoryPanel::default());
 
-        cx.observe(&document, |this, document, cx| {
+        cx.observe_in(&document, window, |this, document, window, cx| {
+            this.check_entry(window, cx);
             let w = document.read(cx);
             if let Some(Popup::Takes { clip, take }) = this.open_popup
                 && !w.is_closed()
@@ -178,8 +183,7 @@ impl Shell {
         })
         .detach();
         cx.subscribe_in(&timeline, window, |this, _, event, window, cx| {
-            let EditSignature(start) = *event;
-            this.open_entry(Subject::Signature { start }, true, window, cx);
+            this.open_entry(*event, true, window, cx);
         })
         .detach();
         cx.subscribe_in(&timeline, window, |this, _, event, window, cx| {
@@ -752,7 +756,9 @@ impl Shell {
     }
 
     pub fn play_from_selection(&mut self, cx: &mut Context<Self>) {
-        let range = self.timeline.update(cx, |t, cx| t.selection_range(cx));
+        let range = self.timeline.update(cx, |t, cx| {
+            t.selected_boxes_range(cx).or_else(|| t.selection_range(cx))
+        });
         let Some((start, _)) = range else {
             return self.play_or_stop(cx);
         };

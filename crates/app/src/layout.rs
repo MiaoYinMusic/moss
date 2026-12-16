@@ -137,9 +137,12 @@ impl SavedWindow {
 
     pub fn with_extra(mut self, extra: &[u8]) -> Self {
         if let Ok(((automation, globals), rest)) = postcard::take_from_bytes(extra) {
-            self.stacks = postcard::from_bytes(rest).unwrap_or_default();
-            self.view.shows_automation = automation;
             self.view.globals = globals;
+            if let Ok((stacks, tail)) = postcard::take_from_bytes(rest) {
+                self.stacks = stacks;
+                self.view.globals.chord = postcard::from_bytes(tail).unwrap_or(true);
+            }
+            self.view.shows_automation = automation;
         }
         self
     }
@@ -151,8 +154,13 @@ impl SavedWindow {
     }
 
     pub fn write_extra(&self) -> Vec<u8> {
-        postcard::to_stdvec(&(self.view.shows_automation, self.view.globals, &self.stacks))
-            .expect("only visibility flags")
+        postcard::to_stdvec(&(
+            self.view.shows_automation,
+            self.view.globals,
+            &self.stacks,
+            self.view.globals.chord,
+        ))
+        .expect("only visibility flags")
     }
 }
 
@@ -197,6 +205,32 @@ mod tests {
         assert_eq!(SavedWindow::read(&[]), None);
         assert_eq!(SavedWindow::read(&bytes[..4]), None);
         assert_eq!(SavedWindow::read(&[VERSION + 1, 1, 2]), None);
+    }
+
+    #[test]
+    fn old_and_new_windows_agree_on_flags_and_stacks() {
+        use crate::globals::GlobalTrack::*;
+        type Old = (
+            bool,
+            [bool; 4],
+            (Vec<moss_model::TrackId>, Vec<moss_model::TrackId>, bool),
+        );
+        let old: Old = (
+            true,
+            [false, true, false, true],
+            (vec![moss_model::TrackId::OUTPUT], vec![], true),
+        );
+        let bytes = postcard::to_stdvec(&old).unwrap();
+        let mut saved = SavedWindow::default().with_extra(&bytes);
+        assert!(saved.view.shows_automation);
+        assert_eq!(
+            [Arrangement, Marker, Signature, Tempo, Chord].map(|r| saved.view.globals.has(r)),
+            [false, true, false, true, true]
+        );
+        saved.view.globals.chord = false;
+        let new = saved.write_extra();
+        assert_eq!(postcard::from_bytes::<Old>(&new).unwrap(), old);
+        assert_eq!(SavedWindow::default().with_extra(&new), saved);
     }
 
     #[test]

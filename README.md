@@ -110,6 +110,8 @@ Work on the verse while your collaborator records a chorus. Listen independently
 
 Moss follows Logic Pro's layout and key commands. Double-click a MIDI region to open the Piano Roll. Drag notes to change pitch or timing, edit velocity and press `Q` to quantize a selection. In the Tracks area, `⌘T` splits regions at the playhead.
 
+Press `G` to show song sections, markers, tempo, time and key signatures, and chords above the tracks. Use `Tab` to enter successive chords and **Transpose Chords** to move them when you change key.
+
 Choose **MIDI FX** above the instrument to add an Arpeggiator, Chord, Transposer, Velocity, Note Repeater or Randomizer. Up to eight run from top to bottom. The keyboard and regions play through them together. Moss records the original performance. To edit the generated notes, select the regions and click **Apply MIDI Effects to Region** in the Inspector. This bypasses the chain for the whole track. Undo restores both the notes and the chain.
 
 Use **More** in the region Inspector or the Piano Roll toolbar to set **Q-Swing**, **Q-Strength** and **Q-Range** before quantizing. A positive range moves notes within that many ticks of the grid. A negative range moves only notes farther away. Zero includes every note.
@@ -181,7 +183,7 @@ If you have the same plug-in, you can **take over** the instrument. Right-click 
 
 | Stage | Scope |
 | --- | --- |
-| Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, Audio Units, VST3, arranging, tempo changes, markers and song sections, Flex Time and Flex Pitch, automation, buses, sends and side chains, groups and track stacks, built-in instruments, effects and MIDI effects, agents that edit the project over MCP, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place, and sharing between two copies on one Mac or between Macs through [a server of your own](docs/relay.md) |
+| Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, Audio Units, VST3, arranging, tempo changes, markers, song sections, time and key signatures, chords, Flex Time and Flex Pitch, automation, buses, sends and side chains, groups and track stacks, built-in instruments, effects and MIDI effects, agents that edit the project over MCP, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place, and sharing between two copies on one Mac or between Macs through [a server of your own](docs/relay.md) |
 | Next | More tests of sharing between Macs in different networks |
 | Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
 | Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |

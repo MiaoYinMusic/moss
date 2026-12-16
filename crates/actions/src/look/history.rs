@@ -166,6 +166,8 @@ impl Desk {
             "curves",
             "tempo",
             "signatures",
+            "keys",
+            "chords",
             "markers",
             "sections",
             "sends",
@@ -210,7 +212,7 @@ impl Desk {
                     row["target"] =
                         json!({"region":names.of(Thing::Region(clip)),"controller":controller(k)})
                 }
-                H::Signature(t) => row["at"] = json!(at(t)),
+                H::Signature(t) | H::Key(t) => row["at"] = json!(at(t)),
                 _ => {}
             }
             if let Some((first, last)) = writes.range {
@@ -240,6 +242,8 @@ fn field_name(field: moss_model::Field) -> String {
         F::COLOUR => "colour",
         F::BPM => "bpm",
         F::SIGNATURE => "signature",
+        F::KEY_SIGNATURE => "key_signature",
+        F::CHORD => "chord",
         F::ORDER => "order",
         F::VOLUME => "volume_db",
         F::PAN => "pan",

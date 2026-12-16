@@ -5,8 +5,8 @@ use std::path::Path;
 
 use moss_media::midi_file::{self, Control, Note, Song, Track};
 use moss_model::{
-    Bpm, Clip, ClipId, ControlKind, EditError, Editor, MAX_TIME, NewControl, NewNote, PlayControl,
-    Project, TICKS_PER_QUARTER, Ticks, TimeSignature, TrackKind,
+    Bpm, Clip, ClipId, ControlKind, EditError, Editor, KeySignature, MAX_TIME, NewControl, NewNote,
+    PlayControl, Project, TICKS_PER_QUARTER, Ticks, TimeSignature, TrackKind,
 };
 use moss_sync::MAX_CHANGE;
 
@@ -58,7 +58,7 @@ impl Session {
         if names > MAX_CHANGE / 2
             || events > MAX_CHANGE / 16
             || song.tracks.len() > 1024
-            || (empty && song.signatures.len() > 4096)
+            || (empty && (song.signatures.len() > 4096 || song.keys.len() > 4096))
         {
             return Err(SessionError::say(
                 "This MIDI file is too large. Import it in parts.",
@@ -94,6 +94,11 @@ impl Session {
             (
                 if empty { 0 } else { song.signatures.len() },
                 "time signatures",
+            ),
+            (if empty { 0 } else { song.keys.len() }, "key signatures"),
+            (
+                if empty { 0 } else { song.unsupported_keys },
+                "unsupported key signatures",
             ),
             (song.program_changes, "program changes"),
             (song.key_pressures, "key pressure events"),
@@ -221,28 +226,61 @@ fn conductor(
     if unsupported > 0 {
         skipped.push(format!("unsupported time signatures ({unsupported})"));
     }
-    if changes.is_empty() {
-        return Ok(limited);
+    replace_signatures(
+        editor,
+        time.at,
+        changes,
+        |p| p.bars().signatures().map(|(at, _)| at).collect(),
+        Editor::set_signature,
+    )?;
+    let mut keys = BTreeMap::new();
+    let mut unsupported = song.unsupported_keys;
+    for &(tick, fifths, minor) in &song.keys {
+        if let (Ok(at), Some(key)) = (time.tick(tick), KeySignature::new(fifths, minor)) {
+            keys.insert(at, Some(key));
+        } else {
+            unsupported += 1;
+        }
     }
-    // Deleting the last region leaves the old signature map in place.
-    // Replace it from file tick zero, keeping any bars before the import.
-    changes
-        .entry(time.at)
-        .or_insert_with(TimeSignature::default);
-    let obsolete: Vec<_> = editor
-        .project()
-        .bars()
-        .signatures()
-        .map(|(at, _)| at)
-        .filter(|at| *at > time.at && !changes.contains_key(at))
-        .collect();
-    for at in obsolete {
-        editor.set_signature(at, None)?;
+    if unsupported > 0 {
+        skipped.push(format!("unsupported key signatures ({unsupported})"));
+    }
+    replace_signatures(
+        editor,
+        time.at,
+        keys,
+        |p| p.keys().chosen().map(|(at, _)| at).collect(),
+        // A file that begins without a key does not say that it is in C major.
+        |e, at, key| match key {
+            Some(None) => e.open_key(at),
+            key => e.set_key(at, key.flatten(), false),
+        },
+    )?;
+    Ok(limited)
+}
+
+// Deleting the last region leaves both maps in place. Replace only the
+// ones the file supplies, keeping changes before file tick zero.
+fn replace_signatures<S: Default>(
+    editor: &mut Editor,
+    start: Ticks,
+    mut changes: BTreeMap<Ticks, S>,
+    positions: impl FnOnce(&Project) -> Vec<Ticks>,
+    set: fn(&mut Editor, Ticks, Option<S>) -> Result<(), EditError>,
+) -> Result<(), EditError> {
+    if changes.is_empty() {
+        return Ok(());
+    }
+    changes.entry(start).or_default();
+    for at in positions(editor.project()) {
+        if at > start && !changes.contains_key(&at) {
+            set(editor, at, None)?;
+        }
     }
     for (at, signature) in changes {
-        editor.set_signature(at, Some(signature))?;
+        set(editor, at, Some(signature))?;
     }
-    Ok(limited)
+    Ok(())
 }
 
 fn import_track(editor: &mut Editor, track: &Track, time: FileTime) -> Result<ClipId, EditError> {
@@ -344,6 +382,16 @@ fn export(project: &Project, ids: &[ClipId]) -> Result<Song, EditError> {
         song.signatures
             .push((tick(at), sig.beats(), sig.unit().trailing_zeros() as u8));
     }
+    let keys = project.keys();
+    let changes = keys.chosen();
+    let changes = changes.filter(|(at, _)| *at > bar.start && *at < end);
+    for (at, key) in std::iter::once((bar.start, keys.chosen_at(bar.start))).chain(changes) {
+        // Where a key ends, a file can only go back to C major.
+        if key.is_some() || !song.keys.is_empty() {
+            let key = key.unwrap_or_default();
+            song.keys.push((tick(at), key.fifths(), key.is_minor()));
+        }
+    }
 
     for track in project.tracks_in_order() {
         let Some(clips) = groups.remove(&track.id) else {
@@ -420,6 +468,7 @@ mod tests {
             division: 7,
             tempos: vec![(0, 600_000), (7, 500_000), (14, 400_000)],
             signatures: vec![(0, 3, 2), (21, 7, 3)],
+            keys: vec![(0, -3, true), (14, 2, false)],
             tracks: vec![track("Piano", 60), track("Bass", 42)],
             ..Song::default()
         }
@@ -441,6 +490,8 @@ mod tests {
         assert_eq!(after.bpm().get(), 100.0);
         assert_eq!(after.bars().at(0).end, 3 * Q);
         assert_eq!(after.bars().signature_at(3 * Q), TimeSignature::new(7, 8));
+        assert_eq!(after.keys().at(0).to_string(), "Cm");
+        assert_eq!(after.keys().at(2 * Q).to_string(), "D");
         for (id, name) in ids.iter().zip(["Piano", "Bass"]) {
             let clip = after.clip(*id).unwrap();
             assert_eq!(after.track(clip.track).unwrap().name, name);
@@ -455,6 +506,7 @@ mod tests {
         assert_eq!(r.undo(UndoScope::Edits).unwrap(), "Import MIDI File");
         // Deleted sources remain available for redo.
         assert_eq!(r.project().bars(), before.bars());
+        assert_eq!(r.project().keys(), before.keys());
         assert_eq!(r.project().bpm(), before.bpm());
         assert_eq!(r.project().track_count(), 0);
         assert_eq!(r.project().clips().len(), 0);
@@ -471,9 +523,80 @@ mod tests {
         );
         assert_eq!(r.project().bpm().get(), 130.0);
         assert_eq!(r.project().bars(), after.bars());
+        assert_eq!(r.project().keys(), after.keys());
         let notice = r.tick().notices.join(" ");
         assert!(notice.contains("song.mid"));
         assert!(notice.contains("tempo events (3)") && notice.contains("time signatures (2)"));
+        assert!(notice.contains("key signatures (2)"));
+    }
+
+    #[test]
+    fn key_changes_respect_the_import_limits() {
+        let mut r = Rig::new("Mo");
+        let path = r.folder().join("keys.mid");
+        let mut song = example();
+        song.keys = vec![(0, 1, true); 4097];
+        midi_file::write(&path, &song).unwrap();
+        assert!(r.import_midi_file(&path, 0).is_err());
+        assert_eq!(r.project().clips().len(), 0);
+
+        song.keys = vec![(0, -2, false), (20_000_000, 4, true)];
+        midi_file::write(&path, &song).unwrap();
+        r.import_midi_file(&path, 0).unwrap();
+        assert_eq!(r.project().keys().iter().len(), 1);
+        assert_eq!(r.project().keys().at(0).to_string(), "Bb");
+        assert!(
+            r.tick()
+                .notices
+                .join(" ")
+                .contains("unsupported key signatures (1)")
+        );
+    }
+
+    #[test]
+    fn keys_replace_only_the_imported_part_without_transposing_chords() {
+        let mut r = Rig::new("Mo");
+        let chord = moss_model::Chord::parse("G7").unwrap();
+        r.edit(|e| {
+            e.set_key(0, KeySignature::parse("F"), false)?;
+            e.set_key(2 * Q, KeySignature::parse("D"), false)?;
+            e.add_chord(3 * Q, None, chord)
+        })
+        .unwrap();
+        let old = r.project().keys().clone();
+        let path = r.folder().join("keys.mid");
+        let song = Song {
+            signatures: vec![],
+            keys: vec![(14, -2, false), (14, 3, true)],
+            ..example()
+        };
+        midi_file::write(&path, &song).unwrap();
+        r.import_midi_file(&path, Q).unwrap();
+        let keys = r.project().keys();
+        assert_eq!(keys.iter().len(), 3);
+        assert_eq!(keys.at(0).to_string(), "F");
+        assert_eq!(keys.at(Q).to_string(), "C");
+        assert_eq!(keys.chosen_at(Q), None);
+        assert_eq!(keys.at(3 * Q).to_string(), "F#m");
+        assert_eq!(r.project().chords()[0].chord, chord);
+        r.undo(UndoScope::Edits).unwrap();
+        assert_eq!(r.project().keys(), &old);
+
+        let mut bytes = std::fs::read(&path).unwrap();
+        for i in 0..bytes.len() - 4 {
+            if bytes[i..i + 3] == [0xff, 0x59, 2] {
+                bytes[i + 4] = 2;
+            }
+        }
+        std::fs::write(&path, bytes).unwrap();
+        r.import_midi_file(&path, 0).unwrap();
+        assert_eq!(r.project().keys(), &old);
+        assert!(
+            r.tick()
+                .notices
+                .join(" ")
+                .contains("unsupported key signatures (2)")
+        );
     }
 
     #[test]
@@ -738,6 +861,9 @@ mod tests {
                 e.set_signature(4 * Q, TimeSignature::new(3, 4))?;
                 e.set_signature(7 * Q, TimeSignature::new(5, 8))?;
                 e.set_signature(10 * Q, TimeSignature::new(4, 4))?;
+                e.set_key(Q, KeySignature::parse("Bb"), false)?;
+                e.set_key(6 * Q, KeySignature::parse("Em"), false)?;
+                e.set_key(8 * Q, KeySignature::parse("C"), false)?;
                 let clip = e.add_midi_clip(track, 4 * Q, 3 * Q, "")?;
                 let source = e.project().clip(clip).unwrap().source;
                 let notes = e.add_notes(
@@ -780,6 +906,7 @@ mod tests {
         let song = midi_file::read(&path).unwrap();
         assert_eq!(song.division, 960);
         assert_eq!(song.signatures, [(0, 3, 2), (2880, 5, 3)]);
+        assert_eq!(song.keys, [(0, -2, false), (1920, 1, true)]);
         assert_eq!(song.tracks[0].name, "Keys");
         assert_eq!(
             song.tracks[0].notes,
@@ -834,6 +961,7 @@ mod tests {
         a.export_midi_file(&ids, &path).unwrap();
         let song = midi_file::read(&path).unwrap();
         assert_eq!(song.tempos, [(0, 600_000), (960, 500_000), (1920, 400_000)]);
+        assert_eq!(song.keys, [(0, -3, true), (1920, 2, false)]);
         assert_eq!(song.tracks.len(), 2);
         assert_eq!(song.tracks[1].name, "Bass");
         assert_eq!(song.tracks[1].notes[0].end, 960);
@@ -850,6 +978,7 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         let ids = b.import_midi_file(&path, 0).unwrap();
+        assert_eq!(a.project().keys(), b.project().keys());
         let path2 = b.folder().join("again.mid");
         b.export_midi_file(&ids, &path2).unwrap();
         assert_eq!(midi_file::read(&path2).unwrap(), song);

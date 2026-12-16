@@ -760,3 +760,118 @@ fn of_two_tempos_in_one_place_the_one_that_is_heard_goes_along() {
         assert_eq!(tempo.bpm_at(BAR as f64).get(), 120.0);
     }
 }
+
+#[test]
+fn colours_follow_copies_and_splits() {
+    let mut e = editor(0);
+    let [a, b, _] = sections(&mut e);
+    let marker = e.add_marker(BEAT, "").unwrap();
+    let colour = Some(0x189abc);
+    e.colour_markers(&[marker], colour).unwrap();
+    e.colour_song_sections(&[a], colour).unwrap();
+    e.split_song_section(a, 2 * BEAT).unwrap();
+    let copy = e.copy_song_sections(&[a], Some(b)).unwrap();
+    assert!(e.project().markers().iter().all(|m| m.colour == colour));
+    assert_eq!(e.project().markers().len(), 2);
+    assert!(
+        e.project().song_sections()[..3]
+            .iter()
+            .all(|s| s.colour == colour)
+    );
+    e.colour_song_sections(&copy, None).unwrap();
+    e.colour_markers(&[marker], None).unwrap();
+    assert_eq!(e.project().markers()[0].colour, None);
+    assert_eq!(e.project().song_sections()[2].colour, None);
+    let before = e.document().clone();
+    assert!(
+        e.colour_markers(&[marker, crate::MarkerId::from_raw(0)], colour)
+            .is_err()
+    );
+    assert_eq!(e.document(), &before);
+    check(&e);
+}
+
+#[test]
+fn chords_and_keys_follow_the_music_even_across_cuts() {
+    let mut e = editor(0);
+    let [a, b, c] = sections(&mut e);
+    let id = e
+        .add_chord(BEAT, Some(2 * BAR), crate::Chord::parse("F#m7").unwrap())
+        .unwrap();
+    e.add_chord(3 * BAR, Some(BEAT), crate::Chord::parse("D").unwrap())
+        .unwrap();
+    e.set_key(BEAT, crate::KeySignature::parse("A"), false)
+        .unwrap();
+    e.set_key(BAR, crate::KeySignature::parse("B"), false)
+        .unwrap();
+    e.set_key(2 * BAR + BEAT, crate::KeySignature::parse("G"), false)
+        .unwrap();
+    e.set_signature(BAR, TimeSignature::new(3, 4)).unwrap();
+    let written = live_fields(&e);
+    let before = e.project().clone();
+    let count = e.history().len();
+    e.move_song_sections(&[a, b], Some(c)).unwrap();
+    e.clear_song_sections(&[b]).unwrap();
+    assert_eq!(e.history().len(), count);
+    for (op, order) in [
+        (0, vec![1, 0, 2, 3]),
+        (1, vec![0, 1, 1, 2, 3]),
+        (2, vec![0, 2, 3]),
+        (3, vec![2, 0, 1, 3]),
+    ] {
+        match op {
+            0 => e.move_song_sections(&[b], Some(a)).unwrap(),
+            1 => drop(e.copy_song_sections(&[b], Some(c)).unwrap()),
+            2 => e.remove_song_sections(&[b]).unwrap(),
+            _ => e.move_song_sections(&[c], Some(a)).unwrap(),
+        }
+        let p = e.project();
+        let at = if op == 0 || op == 3 { BAR + BEAT } else { BEAT };
+        assert_eq!(p.chord_at(at).unwrap().id, id);
+        if op == 3 {
+            assert_eq!(p.chord_at(at).unwrap().length, 2 * BAR - BEAT);
+        }
+        for (i, old) in order.into_iter().enumerate() {
+            for dt in [0, BEAT - 1, BEAT, BAR - 1] {
+                let from = old * BAR + dt;
+                let to = i as Ticks * BAR + dt;
+                assert_eq!(p.keys().at(to), before.keys().at(from));
+                assert_eq!(p.bars().at(to).signature, before.bars().at(from).signature);
+                assert_eq!(
+                    p.chord_at(to).map(|c| c.chord),
+                    before.chord_at(from).map(|c| c.chord)
+                );
+            }
+        }
+        check(&e);
+        e.undo(UndoScope::Edits).unwrap();
+        assert_eq!(live_fields(&e), written);
+        assert_eq!(e.project(), &before);
+        check(&e);
+    }
+}
+
+#[test]
+fn a_damaged_section_can_be_resized_and_bad_colours_are_ignored() {
+    use crate::value::Birth;
+    use crate::{ChangeKind, Field};
+
+    let mut band = Band::new(2);
+    let e = &mut band.editors[1];
+    let marker = e.add_marker(0, "").unwrap();
+    let section = e
+        .edit(ChangeKind::Edit, "Import", |e| {
+            let id = SongSectionId(e.new_id());
+            e.put(id, Field::BIRTH, Birth::SongSection { length: Ticks::MIN });
+            e.put(id, Field::COLOUR, 0x1000000_i64);
+            e.put(marker, Field::COLOUR, i64::from(u32::MAX));
+            Ok(id)
+        })
+        .unwrap();
+    band.sync_all();
+    let e = &mut band.editors[0];
+    assert_eq!(e.project().song_sections()[0].colour, None);
+    assert_eq!(e.project().markers()[0].colour, None);
+    e.resize_song_section(section, BAR).unwrap();
+    band.sync_all();
+}

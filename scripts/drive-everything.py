@@ -53,11 +53,12 @@ def pictures(person, scene):
         # Keep the comp lanes and the one short bar in the smaller viewport.
         dx, dy = {"comp": (0, -252), "arrangement": (-320, 0)}.get(scene, (0, 0))
         scroll = size == "1120,480" and (dx or dy)
+        y = 390 if scene == "arrangement" else 350
         if scroll:
-            person.do(f"scroll 700,350 {dx} {dy}", "wait-idle")
+            person.do(f"scroll 700,{y} {dx} {dy}", "wait-idle")
         person.do(f"text {name}.txt", f"shot {name}.png")
         if scroll:
-            person.do(f"scroll 700,350 {-dx} {-dy}", "wait-idle")
+            person.do(f"scroll 700,{y} {-dx} {-dy}", "wait-idle")
     if scene == "pitch":
         person.do("click #audio-snap", "click #audio-snap", "click #audio-menu", "click #audio-Smart")
     if scene == "mixer":
@@ -539,6 +540,9 @@ def export():
     print("11  Export both layers, then print the delay in place.")
     ben.do("key z", "wait-idle")
     for p in players:
+        # The first shared sections can reveal the global tracks above the layers.
+        if "global Arrangement" in p.state():
+            p.do("key g", "wait-idle")
         (p.folder / "stems").mkdir()
         p.do("click 267,159", "click 267,243 shift", "key cmd-e", "wait-idle")
     pictures(ben, "export")

@@ -1,6 +1,6 @@
 //! An agent takes back the part of a step on which nobody has built. Whatever people did
-//! before and after, the music of each region and of each pass is then as the agent had
-//! left it, or as if the agent had never been there.
+//! before and after, the music of each region and of each pass, the chords and the key
+//! signatures are then as the agent had left them, or as if the agent had never been there.
 
 use super::*;
 use crate::value::Birth;
@@ -46,13 +46,14 @@ fn music(documents: &[&Document]) -> BTreeMap<ObjectId, HashSet<ObjectId>> {
 /// comp, with two locked microphones or with nothing.
 fn act(s: &mut Session, seed: u64, who: usize) {
     let often: &[usize] = match seed % 3 {
+        _ if seed % 5 == 4 => &[100, 101, 102, 103, 104, 105, 106, 107, 108, 109],
         0 => &[17, 50, 51, 52, 53, 54, 57, 86, 87],
         1 => &[10, 42, 43, 44, 45, 46, 47],
         _ => &[15, 17, 18, 19, 24, 25, 33, 59, 60, 63],
     };
     let action = match s.below(2) {
         0 => s.pick(often).unwrap(),
-        _ => s.below(98),
+        _ => s.below(110),
     };
     let _ = s.perform(who, action);
 }
@@ -165,6 +166,30 @@ fn round(seed: u64) -> Outcome {
         let parts = parts.get(of).into_iter().flatten();
         parts.filter(is_marker).all(|id| is(other, *id))
     };
+    for (id, _) in before
+        .objects()
+        .filter(|(id, _)| id.as_signature().is_some())
+    {
+        let is = |other: &Document| {
+            let mut fields = [Field::SIGNATURE, Field::KEY_SIGNATURE].into_iter();
+            fields.all(|field| after.value(id, field) == other.value(id, field))
+        };
+        assert!(is(&before) || is(&without), "{id:?} is neither old nor new");
+    }
+    // Where there is always a chord there is no hole, and no other chord comes there.
+    let mut other = editor(1);
+    let steps = e.history.steps[..len].iter().map(|step| &step.change);
+    let kept = steps.filter(|change| !ids.contains(&change.id)).cloned();
+    other.receive((1..).zip(kept)).unwrap();
+    let songs = [&project, other.project(), e.project()];
+    for at in songs.iter().flat_map(|p| p.chords()).map(|c| c.start) {
+        let [stays, goes, now] = songs.map(|p| p.chord_at(at).map(|c| c.id));
+        assert!(now.is_some() || stays.is_none() || goes.is_none(), "a hole");
+        assert!(
+            now.is_none() || now == stays || now == goes,
+            "another chord"
+        );
+    }
     for pass in passes {
         let [stays, goes] = [&before, &without].map(|d| pass.iter().all(|of| has(d, of)));
         assert!(stays || goes, "a pass was cut in half");

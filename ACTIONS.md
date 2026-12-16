@@ -47,7 +47,7 @@ struct Quantize {
 
 | | 写法 |
 | --- | --- |
-| 轨道、片段、插件、总线 | 短编号，如 `t3`、`r12`、`s5`，发送用 `b1`、标记用 `m1`、段落用 `a1`、混音组用 `g1`、采样区用 `z1`。第一次提到时分配，工程打开期间所有连接共用。编号只用小写，`A1` 是名字。编号与另一项的名字完全相同时，拒绝操作并列出两者的编号。东西删掉或撤销后，原编号会报错，不会改按名字找。恢复后原编号仍有效。轨道、段落和标记也可以写名字，同名时请用编号 |
+| 轨道、片段、插件、总线 | 短编号，如 `t3`、`r12`、`s5`，发送用 `b1`、标记用 `m1`、段落用 `a1`、和弦用 `h1`、混音组用 `g1`、采样区用 `z1`。第一次提到时分配，工程打开期间所有连接共用。编号只用小写，`A1` 是名字。编号与另一项的名字完全相同时，拒绝操作并列出两者的编号。东西删掉或撤销后，原编号会报错，不会改按名字找。恢复后原编号仍有效。轨道、段落和标记也可以写名字，同名时请用编号 |
 | 位置 | 小节.拍.十六分.tick，如 `"17"`、`"17.3"`、`"17.3.2.120"`。tick 可带小数，如 `"1.4.4.240.9375"`。读出的位置不舍去零头，写入时四舍五入到 1/16 tick。拍、十六分、tick 从 1 开始，都必须在该小节、该拍、该十六分内，tick 小于 241。4/4 下下一小节写 `2`，不能写 `1.5` |
 | 长度 | `"2 bars"`、`"3 beats"`、`"1/16"`、`"1/8T"`、`"1/4."`、`"30 ms"`。只在首尾都对齐小节线时读作整小节。tick 可带小数。毫秒从这段长度的起点按沿途的速度换算，跨过变速也准。格子（`grid`）只收音符时值、拍、小节和 tick。`move_regions`、`change_notes`、`flex_marker`、`move_pitch_notes` 的 `by` 可带负号，如 `"-30 ms"`，从原位置往回算 |
 | 音高 | `"C3"`（中央 C，和 Logic 一样）或者 0–127 |
@@ -66,7 +66,7 @@ struct Quantize {
 
 | 工具给的 | 内容 |
 | --- | --- |
-| 工程 | 名字、速度、拍号、段落、标记、轨道（谁的、什么乐器、推子）、每条轨道有哪些片段 |
+| 工程 | 名字、速度、拍号、调号（定过才有）、和弦数、段落、标记、轨道（谁的、什么乐器、推子）、每条轨道有哪些片段 |
 | 片段 | 音符、弯音、踏板、裁剪、增益和渐变。录音按实际播放顺序列出起音的位置和强弱。倒放时位置也跟着变。关闭 Flex 后显示原来的位置。只固定边缘的标记不算起音 |
 | 混音 | 通道条、发送、效果器和每个旋钮现在的值、范围、单位；自动化曲线 |
 | 听 | 某条轨道或整首歌某一段的峰值、响度、频谱，改之前和改之后可以比 |
@@ -77,7 +77,9 @@ struct Quantize {
 
 | kind | 还要给什么 |
 | --- | --- |
-| `project`、`pointing`、`tempo`、`signatures`、`markers`、`sections`、`history`、`plugins` | 无。`plugins` 的 `items` 只读已安装插件的缓存，`format` 区分 AU 和 VST3。另列 `built_in` 下的乐器 `instruments`、音频效果 `effects` 和 MIDI 效果 `midi_effects` |
+| `project`、`pointing`、`tempo`、`signatures`、`history`、`plugins` | 无。`plugins` 的 `items` 只读已安装插件的缓存，`format` 区分 AU 和 VST3。另列 `built_in` 下的乐器 `instruments`、音频效果 `effects` 和 MIDI 效果 `midi_effects` |
+| `keys`、`chords` | 无。调号按位置列出，如 `["1","Am"]`。没人定过调时是空的，从某处起又没有调时写 `not set`。和弦有短编号、位置、和弦符号、长度和组成音，指定的低音排在最前面 |
+| `markers`、`sections` | 无。选过颜色的给出 `colour`。段落里有和弦时给出 `chords`，每小节一格，用 `\|` 隔开。写这一小节开始的和弦，第一格也写从前面延续过来的和弦。只有延续的和弦写 `%`，整小节没有和弦写 `N.C.`。超过 64 小节，后面用 `…` 代替 |
 | `check` | 可选 `from` 和 `to`。交出整首歌之前的检查，见下文 |
 | `groups` | 无。给出每组的名称、颜色、成员和所有联动开关 |
 | `strip`、`automation` | `track`，如 `"t1"`。通道条列出组、Flex 模式、MIDI 效果、乐器和音频效果、侧链来源、输出对及对应通道条。Drums 的 `pads` 把鼓名映射到音名 |
@@ -86,7 +88,7 @@ struct Quantize {
 | `pitches` | 开了 Flex Pitch 的录音片段 `region`。分析没完会提示稍等。列出音名、偏差音分、位置、长度、电平和逐音调整，移调前的值 |
 | `region`、`details`、`takes`、`flex` | `region`，如 `"r1"` |
 
-`read history` 默认 20 行，可给 `limit`（1 到 100）和 `skip`。`undoable` 就是现在用 `undo` 撤销整步会不会成功，是真的试过的。每页最多试 50 毫秒左右，来不及试的没有这个字段。agent 的撤销也有步骤编号。重做后原步骤重新生效。人在窗口里的编辑没有步骤编号。给 `{"kind":"history","step":12}` 可查当前用户的第 12 步写了什么。别人的步骤带名字，如 `"Ben 12"`，同名会加序号，照抄就能查。按类列出短编号和 `fields`。片段另列音符增改删数，曲线列出写入点的起止位置。曲线用 `target` 指明，速度点和拍号用 `at`，没有编号。每类最多 100 项，各类共用 `skip`。
+`read history` 默认 20 行，可给 `limit`（1 到 100）和 `skip`。`undoable` 就是现在用 `undo` 撤销整步会不会成功，是真的试过的。每页最多试 50 毫秒左右，来不及试的没有这个字段。agent 的撤销也有步骤编号。重做后原步骤重新生效。人在窗口里的编辑没有步骤编号。给 `{"kind":"history","step":12}` 可查当前用户的第 12 步写了什么。别人的步骤带名字，如 `"Ben 12"`，同名会加序号，照抄就能查。按类列出短编号和 `fields`。片段另列音符增改删数，曲线列出写入点的起止位置。曲线用 `target` 指明，速度点、拍号和调号用 `at`，没有编号。每类最多 100 项，各类共用 `skip`。
 
 `read flex` 的 `items` 列出标记和源文件帧号。分析完成后，`hits` 列出第一遍的起音，从 1 编号。和量化一样，标记连同它前后 20 毫秒内的起音算一个。两列共用 `skip`，各页最多 100 项，余数分别看 `more` 和 `more_hits`。
 
@@ -125,7 +127,7 @@ struct Quantize {
 - **轨道和混音**：新建、改名、删除、复制、排列、颜色、音量、声像、静音、输出、总线、发送、效果器和旋钮、自动化曲线。
 - **片段**：移动、复制、删除、拆分、拼合、裁剪、循环、静音、增益、渐变、跟随速度、分段和合成。
 - **音符**：新增、修改、删除、移调、力度、长度、连奏、弯音和踏板。
-- **时间**：速度、拍号、标记、段落，以及下面这一组。
+- **时间**：速度、拍号、调号、和弦、标记、段落，以及下面这一组。
 - **文件**：导入录音和 MIDI、工程内导出、就地并轨、归一化和测量。
 
 `add_region` 按给定的 `length` 建立 MIDI 片段。音符可以长过片段，保留全长，播放到右边缘就截住。这时固定右边缘，片段至少要有 1 tick。结果的 `past_end` 按 `read region` 的顺序列出越过末尾的音符编号，从 1 开始。没有这样的音符就省略该字段，片段仍可随以后追加的音符变长。`add_notes` 向已有的片段追加。
@@ -164,6 +166,24 @@ struct Quantize {
 
 本机装了这个插件，可以用 `take_over` 接管，和窗口里的 Take Over 一样，单独发。必须在一起的几个插件一起换主人，主人从此不能改，先和主人说好。历史里是一步，可以撤销。
 
+### 调号、和弦和颜色
+
+`set_key` 给位置 `at` 和调号 `key`，如 `"Am"`、`"Bb major"`，到下一个调号为止。答复写明到哪里，如 `{"at":"1","key":"Am","to":"9"}`。调号不改变录音和音符。`"remove"` 删掉这次变化，歌曲开头的只能换，或者撤销定它的那一步。给 `transpose_chords:true` 时，这一段里开始的和弦从原来的调移到新调，答复里的 `chords_transposed` 是移了几个。原来没定过调就不知道从哪里移，会拒绝。移动或删除调号也可以用 `edit_change`，`kind` 写 `key`。
+
+没人定过调的歌不当作 C 大调，`look` 里没有 `keys`。窗口和 Logic 一样显示 C，直到有人选了调。
+
+`correct_pitch` 不给 `scale` 时，每个音按它中间那一刻的调号来修，答复里 `scale` 写用了哪些调，`scale_from` 写 `key of the song`。片段移过调的，按听到的音高算。没定过调就拒绝，请给 `scale`。
+
+`write_chords` 换掉从 `from` 到 `to` 之前的和弦。每行写位置、和弦符号，还可以写长度。不写长度就到下一行，最后一个到 `to`，省略 `to` 就到小节末。`N.C.` 留空。
+
+```json
+{"do":"write_chords","from":"1","to":"5","chords":[["1","Am7"],["2","D7/F#"],["3","Gmaj7"],["4.3","N.C."]]}
+```
+
+单个和弦用 `add_chord`，`set_chord` 给短编号 `chord`，可以一起改 `symbol`、`at` 和 `length`。`copy_chords` 把 `from` 到 `to` 之前的和弦和空白一起复制到 `at`，`times` 是份数。`delete_chords` 给编号列表 `chords`，或给 `from` 和 `to`，只剪掉范围里的部分。
+
+`set_section` 和 `set_marker` 的 `colour` 可写 `#RRGGBB` 或轨道菜单里的 Red、Orange、Yellow、Green、Blue、Purple、Pink，用 `default` 恢复默认颜色。
+
 ### 插件的参数和撤销
 
 `set_parameter` 单独发。用 `parameter` 和 `value` 改一个，或用 `parameters` 一次改同一插件的最多 32 个，例如 `{"slot":"s3","parameters":{"Cutoff":0.7,"Resonance":0.2}}`，键是名字或编号。有一个不对就一个都不改。它们挨个发给插件，在历史里各占一行，步骤号相同，一次撤销。名字拼错时列出最接近的三个。插件把所有旋钮存成一整份设置，不能把其中一个旋钮单独撤销。因此同一插槽一次只接受一个请求。有人刚拧过旋钮时，先立即把那份设置写进本人的历史。前一份还在保存时，`Desk::perform` 返回 `NotYet`，等下一次 tick 后重试原请求。窗口关闭也要保存，不能把前一个人的改动算给下一个人。
@@ -199,7 +219,7 @@ struct Quantize {
 | MIDI 效果 | 用同一组效果操作，位置从 1 单独计数。例：`{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/16","Swing":"60%"}}`。`set_midi_chord` 给 Chord 的 `slot`、输入音名 `key` 和至多六个音名 `notes`。`apply_midi_effects` 写入指定的 `regions`，并旁通该轨上的 MIDI 效果。静音和发声的片段分开处理。重叠片段的音符各归原片段，跨拆分处的长音仍是一个音。琶音器一起处理和弦 |
 | Sampler | `add_zone` 给 `slot`，再给 `region` 或从 `zones`、`details` 读出的 `recording`（整份源录音），或单独发带 `path` 的文件导入任务。`set_zone` 给 `zone` 和要改的字段，时间以秒计，`loop_seconds:null` 取消循环。播放头处听到的是 Slice 模式时，移动共享边缘也会裁剪相邻采样区。`map_zones` 从 `first` 起逐键排列。`slice_region` 给 `region`，按起音切片并写出对应的 MIDI 音符。循环最后一遍只播一部分时，在结束处也切一刀 |
 | 混音组 | `add_group`、`set_group` 的 `tracks` 给完整成员列表，`settings` 只给要改的开关。`set_strip` 默认 `take_along:true`，`moved_with` 是一起改变的其他通道。给 `alone:true` 或 `take_along:false` 单改。窗口的选中状态和本地组总开关不影响操作 |
-| Flex Pitch | `set_strip` 给 `flex:"pitch"`。`correct_pitch` 给 `region`、`scale:"A minor"` 和百分数 `strength`。`set_pitch` 给 `numbers`，可改 `pitch` 或 `shift_cents`、`drift_in`、`drift_out`、`vibrato`、`gain_db`、`formant`。`move_pitch_notes` 给 `by` 或单音的 `at`、`length`。编号从 1 起。往前移小节与 `move_regions` 一样算。移动前先露出被裁掉的音符边缘。拆分、合并后重读序号。要撤掉拆分，`reset_pitch` 选中两半。拆分还在时返回 `split_kept:true`。`notes_from_audio` 可给已有乐器轨 `track`，省略则新建 |
+| Flex Pitch | `set_strip` 给 `flex:"pitch"`。`correct_pitch` 给 `region`、`scale:"A minor"`（省略就用歌曲在那里的调号）和百分数 `strength`。`set_pitch` 给 `numbers`，可改 `pitch` 或 `shift_cents`、`drift_in`、`drift_out`、`vibrato`、`gain_db`、`formant`。`move_pitch_notes` 给 `by` 或单音的 `at`、`length`。编号从 1 起。往前移小节与 `move_regions` 一样算。移动前先露出被裁掉的音符边缘。拆分、合并后重读序号。要撤掉拆分，`reset_pitch` 选中两半。拆分还在时返回 `split_kept:true`。`notes_from_audio` 可给已有乐器轨 `track`，省略则新建 |
 
 | 操作 | 用法 |
 | --- | --- |
@@ -212,7 +232,7 @@ struct Quantize {
 | `remove_overlaps` | 选中的同音高音符有重叠时，把前一个缩短到下一个的起点。同时起音的不动 |
 | `change_notes` | 用带正负号的长度 `by` 一起移动选中的音符，保留间距。不能同时给 `start` |
 | `stretch_midi` | 把 `regions` 里的音符和控制器一起伸缩。给目标长度 `length` 或新旧长度之比 `ratio`。`left:true` 固定右端。`changes` 逐个给出新范围和是否分开了共享内容 |
-| `edit_change` | `kind` 给 `tempo` 或 `signature`，`at` 指定已有变化。给 `to` 移动，或用 `delete:true` 删除。拍号的 `to` 按移好以后的小节数，和窗口里拖动一样。开头只能改值 |
+| `edit_change` | `kind` 给 `tempo`、`signature` 或 `key`，`at` 指定已有变化。给 `to` 移动，或用 `delete:true` 删除。拍号的 `to` 按移好以后的小节数，和窗口里拖动一样。开头只能改值 |
 | `set_tempo` | 在渐变里插入速度点时，省略 `bend` 就接着渐变。结果给出位置、速度和弯曲程度 |
 | `move_regions` | `track` 指最上面一行的目标轨，保留行距。默认 `overlap:"layer"` 叠放。`trim` 裁掉下面被盖住的部分，`crossfade` 还给相接的录音加交叉渐变。别人锁住音符的片段不裁，会报错。返回 `tracks`、`at`，裁剪时另列 `trimmed`、`deleted`、`split_off`。只因后面的片段变了而多循环或少循环的不算。`at` 是要求的位置，交叉渐变从重叠的中点开始，变短的片段都在 `trimmed` 里。一起移动的片段保持原来的上下顺序 |
 | `copy_regions` | `track` 和 `overlap` 同移动，另外可给这些片段所在的轨道文件夹，复制回原来各轨。要盖住已有片段，给 `to` 指定落点。一次复制多份时，后一份按 `overlap` 盖住前一份，和分几次复制一样 |
@@ -255,7 +275,7 @@ struct Quantize {
 
 | 工具 | 参数和结果 |
 | --- | --- |
-| `look` | `{}`。概况里 `pointing` 有选中的轨道和片段、钢琴卷帘里音符的片段号和序号、自动化目标和选中点的序号及位置、播放头和循环范围及开关 |
+| `look` | `{}`。概况里 `pointing` 有选中的轨道和片段、段落、标记和和弦的短编号及起止位置、钢琴卷帘里音符的片段号和序号、自动化目标和选中点的序号及位置、播放头和循环范围及开关 |
 | `read` | 第 4 节的 `kind` 和目标，例如 `{"kind":"region","region":"r1"}`。检查整首歌用 `{"kind":"check"}` |
 | `find_actions` | 结果在 `actions` 里。不传参数列出名称。`words` 里写操作名就返回这几个的参数和例子，一次最多 30 个。写别的词返回最匹配的三个 |
 | `do` | 第 2 节的 `label`、`actions` 和可选字符串 `id`。需要等待分析时自动重试，客户端给了 `_meta.progressToken` 就报告进度 |
@@ -292,7 +312,7 @@ struct Quantize {
 3. 每个操作至少有一个测试，用的是 JSON，不是 Rust 结构；`find_actions` 给的例子都真的能跑。
 4. `scripts/drive-agent.py` 通过 `moss mcp` 在共享的空工程编出十六小节，包含侧链、琶音、分组、采样切片和音高校正，调到 −16 LUFS ±1。两份工程并轨后逐样本比较。
 
-## 8. 当前操作清单（102 项）
+## 8. 当前操作清单（108 项）
 
 | 类别 | 操作 |
 | --- | --- |
@@ -306,5 +326,5 @@ struct Quantize {
 | 音符与控制器 | `split_notes`、`join_notes`、`remove_overlaps`、`change_notes`、`delete_notes`、`transpose`、`legato`、`change_speed`、`write_controller`、`delete_controller` |
 | 片段 | `move_regions`、`copy_regions`、`delete_regions`、`split_regions`、`join_regions`、`trim_region`、`set_region`、`make_independent`、`duplicate_part`、`stretch_midi`、`pack_takes`、`unpack_takes`、`edit_take`、`choose_take`、`comp`、`flatten_takes`、`slice_at_hits`、`reset_flex` |
 | 时间 | `flex_marker`、`quantize`、`swing`、`align`、`apply_groove`、`humanize` |
-| 歌曲 | `rename_song`、`set_tempo`、`write_tempo`、`edit_change`、`set_signature`、`add_marker`、`set_marker`、`delete_marker`、`add_section`、`set_section`、`split_section`、`move_sections`、`copy_sections`、`clear_sections`、`remove_sections` |
+| 歌曲 | `rename_song`、`set_tempo`、`write_tempo`、`edit_change`、`set_signature`、`set_key`、`add_chord`、`set_chord`、`write_chords`、`copy_chords`、`delete_chords`、`add_marker`、`set_marker`、`delete_marker`、`add_section`、`set_section`、`split_section`、`move_sections`、`copy_sections`、`clear_sections`、`remove_sections` |
 | 文件与测量 | `import_audio`、`import_midi`、`normalize_regions`、`bounce_in_place`、`export`、`measure` |

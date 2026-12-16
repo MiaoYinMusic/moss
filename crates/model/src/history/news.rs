@@ -33,13 +33,18 @@ impl Editor {
     /// now. [`Self::history_writes`] says it as it was then, and goes through the whole
     /// history for that.
     pub fn touched_by(&self, change: &Change) -> BTreeSet<HistoryObject> {
-        self.things(change.writes.iter().map(|write| write.object))
+        self.things(
+            change
+                .writes
+                .iter()
+                .map(|write| (write.object, write.field)),
+        )
     }
 
     /// Objects by the track or the region that they are in, or else by themselves.
     pub(super) fn things(
         &self,
-        objects: impl IntoIterator<Item = ObjectId>,
+        written: impl IntoIterator<Item = (ObjectId, Field)>,
     ) -> BTreeSet<HistoryObject> {
         use HistoryObject as H;
         let strip = |slot: ObjectId| match self.document.value(slot, Field::STRIP) {
@@ -53,9 +58,10 @@ impl Editor {
         let mut things = BTreeSet::new();
         // What a region plays.
         let mut played = HashSet::new();
-        for id in objects {
+        for (id, field) in written {
             let Some(birth) = self.birth(id) else {
                 things.extend(match id.as_signature() {
+                    Some(tick) if field == Field::KEY_SIGNATURE => Some(H::Key(tick)),
                     Some(tick) => Some(H::Signature(tick)),
                     None if id == ObjectId::PROJECT => Some(H::Project),
                     None if id == TrackId::OUTPUT.0 => Some(H::Track(TrackId::OUTPUT)),
@@ -73,6 +79,7 @@ impl Editor {
                 Birth::Group => Some(H::Group(id)),
                 Birth::Marker { .. } => Some(H::Marker(crate::MarkerId(id))),
                 Birth::SongSection { .. } => Some(H::Section(crate::SongSectionId(id))),
+                Birth::Chord { .. } => Some(H::Chord(crate::ChordId(id))),
                 Birth::Point { of, .. } => match *of {
                     Automated::Tempo => Some(H::Tempo(None)),
                     Automated::Volume(track) | Automated::Pan(track) | Automated::Mute(track) => {

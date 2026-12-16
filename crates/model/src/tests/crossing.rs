@@ -4,8 +4,9 @@
 use super::folder::Scratch;
 use super::*;
 use crate::{
-    Agent, Automated, ClipTarget, ControlKind, Crossing, EditError, HistoryEntry, NewControl,
-    NewTake, NewTakes, NoteId, Outcome, SongSectionId, Stroke, UndoScope,
+    Agent, Automated, Chord, ClipTarget, ControlKind, Crossing, EditError, HistoryEntry,
+    KeySignature, NewControl, NewTake, NewTakes, NoteId, Outcome, SongSectionId, Stroke,
+    TimeSignature, UndoScope,
 };
 
 /// Runs a test with the changes of the first or of the last person winning, and with the
@@ -499,6 +500,17 @@ struct Song {
 
 const PART: Ticks = 4 * BAR;
 
+const KEYS: [&str; 4] = ["Am", "C", "Eb", "F#m"];
+const CHORDS: [&str; 4] = ["Am7", "Fmaj7", "Bb/D", "C#sus4"];
+
+fn key(name: &str) -> KeySignature {
+    KeySignature::parse(name).unwrap()
+}
+
+fn chord(symbol: &str) -> Chord {
+    Chord::parse(symbol).unwrap()
+}
+
 fn song(e: &mut Editor) -> Song {
     // Everybody may edit the notes on a track without an instrument.
     let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
@@ -516,6 +528,9 @@ fn song(e: &mut Editor) -> Song {
         e.add_notes(source, &notes).unwrap();
         song.clips.push(clip);
         e.add_marker(start + BAR, name).unwrap();
+        e.set_key(start, Some(key(KEYS[i])), false).unwrap();
+        e.add_chord(start + BAR, Some(2 * BAR), chord(CHORDS[i]))
+            .unwrap();
         e.add_points(Automated::Pan(track), &[(start + BAR, i as f64 / 8.0)])
             .unwrap();
     }
@@ -523,8 +538,8 @@ fn song(e: &mut Editor) -> Song {
 }
 
 impl Song {
-    /// Every region, marker and point stands in its section as before, unless the
-    /// section is gone, and nothing plays twice.
+    /// Every region, marker, point, key and chord stands in its section as before, unless
+    /// the section is gone, and nothing plays twice.
     fn assert_in_place(&self, e: &Editor) {
         let p = e.project();
         for (i, id) in self.sections.iter().enumerate() {
@@ -546,8 +561,16 @@ impl Song {
                 .iter()
                 .find(|p| p.value == i as f64 / 8.0 && p.tick == at);
             assert!(point.is_some(), "automation {i}");
+            let keys = p.keys();
+            assert_eq!(keys.chosen_at(section.start), Some(key(KEYS[i])), "key {i}");
+            let chord = p.chord_at(at).unwrap();
+            assert_eq!((chord.start, chord.length), (at, 2 * BAR), "chord {i}");
+            assert_eq!(chord.chord.to_string(), CHORDS[i], "chord {i}");
         }
         assert_eq!(p.clips_on(self.track).count(), p.song_sections().len());
+        let is_own = |c: &&crate::ChordSpan| CHORDS.contains(&c.chord.to_string().as_str());
+        let chords = p.chords().iter().filter(is_own).count();
+        assert_eq!(chords, p.song_sections().len());
     }
 
     fn rearrange(&self, e: &mut Editor, how: usize) {
@@ -739,7 +762,7 @@ fn a_whole_series_of_arrangements_is_taken_back() {
 
 #[test]
 fn what_somebody_has_built_on_stays_and_both_are_told() {
-    for work in 0..4 {
+    for work in 0..6 {
         every_way(2, |band, way| {
             let song = song(&mut band.editors[0]);
             let audio = band.editors[0].audio_track();
@@ -757,7 +780,9 @@ fn what_somebody_has_built_on_stays_and_both_are_told() {
                 0 => e.move_clips(&[target]).unwrap(),
                 1 => drop(e.add_recording(audio, two_bars(1), 6 * BAR, 6 * BAR, "Take")),
                 2 => drop(e.add_marker(9 * BAR, "Here")),
-                _ => e.undo(UndoScope::Edits).map(drop).unwrap(),
+                3 => e.undo(UndoScope::Edits).map(drop).unwrap(),
+                4 => e.set_key(9 * BAR, Some(key("Bb")), false).unwrap(),
+                _ => drop(e.add_chord(8 * BAR, Some(BEAT), chord("Dm7")).unwrap()),
             }
             let told = way.settle(band);
             if work == 3 {
@@ -813,6 +838,158 @@ fn an_edit_behind_a_rearranged_place_stays_and_its_author_is_told() {
             let text = &told[1][0].text;
             assert!(text.contains("Chorus") && text.contains("Outro"), "{text}");
             song.assert_in_place(&band.editors[0]);
+        });
+    }
+}
+
+/// The chorus goes to the front, while Ben writes something new into it.
+#[test]
+fn a_new_key_or_chord_behind_a_rearranged_place_stays_and_its_author_is_told() {
+    for what in ["the key signature", "the time signature", "the chord “Dm7”"] {
+        every_way(2, |band, way| {
+            let song = song(&mut band.editors[0]);
+            way.part(band);
+            song.rearrange(&mut band.editors[0], 2);
+            let at = 8 * BAR + 3 * BAR;
+            let ben = &mut band.editors[1];
+            match what {
+                "the key signature" => ben.set_key(at, Some(key("Bb")), false),
+                "the time signature" => ben.set_signature(at, TimeSignature::new(2, 4)),
+                _ => ben.add_chord(at, Some(BEAT), chord("Dm7")).map(drop),
+            }
+            .unwrap();
+            let told = way.settle(band);
+            assert!(told[0].is_empty());
+            assert_eq!(outcomes(&told[1]), [Outcome::Moved]);
+            let text = &told[1][0].text;
+            for word in [what, "bar 12", "“Chorus”", "“Verse”"] {
+                assert!(text.contains(word), "{text} lacks {word}");
+            }
+            let p = band.editors[0].project();
+            match what {
+                "the key signature" => assert_eq!(p.keys().starting_at(at), Some(key("Bb"))),
+                "the time signature" => assert!(p.bars().signature_at(at).is_some()),
+                _ => assert_eq!(p.chord_at(at).unwrap().chord, chord("Dm7")),
+            }
+            song.assert_in_place(&band.editors[0]);
+        });
+    }
+}
+
+/// What is written at the same time cannot stay apart, because it is kept by its time.
+#[test]
+fn a_key_that_is_changed_while_its_section_moves_is_never_lost_in_silence() {
+    every_way(2, |band, way| {
+        let song = song(&mut band.editors[0]);
+        way.part(band);
+        song.rearrange(&mut band.editors[0], 2);
+        let at = 8 * BAR;
+        band.editors[1].set_key(at, Some(key("Bb")), false).unwrap();
+        let told = way.settle(band);
+        assert!(told[0].is_empty());
+        let [told] = told[1].as_slice() else {
+            panic!("{told:?}");
+        };
+        let is_there = band.editors[0].project().keys().starting_at(at) == Some(key("Bb"));
+        let outcome = match is_there {
+            true => Outcome::Moved,
+            false => Outcome::Lost,
+        };
+        assert_eq!((told.outcome, way.late == 1), (outcome, is_there));
+        for word in ["the key signature", "bar 9"] {
+            assert!(told.text.contains(word), "{} lacks {word}", told.text);
+        }
+        // The section has the key that Anna knew.
+        assert_eq!(
+            band.editors[0].project().keys().chosen_at(0),
+            Some(key("Eb"))
+        );
+        let undone = band.editors[0].undo(UndoScope::Edits);
+        if is_there {
+            // The other way round it would be lost.
+            let error = undone.unwrap_err().to_string();
+            return assert!(error.contains("the key signature"), "{error}");
+        }
+        undone.unwrap();
+        way.settle(band);
+        let keys = band.editors[1].project().keys();
+        assert_eq!(keys.chosen_at(at), Some(key("Bb")));
+        assert_eq!(keys.chosen_at(0), Some(key("Am")));
+    });
+}
+
+#[test]
+fn changes_of_a_chord_go_with_its_section() {
+    every_way(2, |band, way| {
+        let song = song(&mut band.editors[0]);
+        way.part(band);
+        song.rearrange(&mut band.editors[0], 2);
+        let ben = &mut band.editors[1];
+        let chorus = ben.project().chord_at(9 * BAR).unwrap().id;
+        ben.set_chord(chorus, chord("Gm7")).unwrap();
+        ben.resize_chord(chorus, 9 * BAR, 10 * BAR).unwrap();
+        let told = way.settle(band);
+        assert!(told.iter().all(Vec::is_empty), "{told:?}");
+        let found = *band.editors[0].project().chord_at(BAR).unwrap();
+        assert_eq!((found.id, found.length), (chorus, BAR));
+        assert_eq!(found.chord, chord("Gm7"));
+    });
+}
+
+#[test]
+fn a_chord_that_is_changed_while_its_section_is_removed_is_told_as_lost() {
+    every_way(2, |band, way| {
+        let song = song(&mut band.editors[0]);
+        way.part(band);
+        song.rearrange(&mut band.editors[0], 1);
+        let ben = &mut band.editors[1];
+        let verse = ben.project().chord_at(5 * BAR).unwrap().id;
+        ben.set_chord(verse, chord("Gm7")).unwrap();
+        let told = way.settle(band);
+        assert_eq!(outcomes(&told[1]), [Outcome::Lost]);
+        assert!(told[1][0].text.contains("the chord “Gm7”"), "{told:?}");
+        song.assert_in_place(&band.editors[0]);
+        band.editors[0].undo(UndoScope::Edits).unwrap();
+        way.settle(band);
+        let p = band.editors[1].project();
+        assert_eq!(p.chord_at(5 * BAR).unwrap().chord, chord("Gm7"));
+    });
+}
+
+#[test]
+fn a_chord_that_was_put_on_one_that_is_gone_is_still_there() {
+    every_way(2, |band, way| {
+        let song = song(&mut band.editors[0]);
+        way.part(band);
+        song.rearrange(&mut band.editors[0], 1);
+        let ben = &mut band.editors[1];
+        // It cuts the chord of the verse, which goes with that.
+        ben.add_chord(5 * BAR, Some(BAR), chord("Dm7")).unwrap();
+        let told = way.settle(band);
+        assert_eq!(outcomes(&told[1]), [Outcome::Moved], "{told:?}");
+        let text = &told[1][0].text;
+        assert!(text.contains("the chord “Dm7”") && !text.contains("other thing"));
+        let here = band.editors[0].project().chord_at(5 * BAR).unwrap();
+        assert_eq!((here.chord, here.length), (chord("Dm7"), BAR));
+    });
+}
+
+#[test]
+fn of_two_keys_for_the_same_place_the_later_one_holds() {
+    for at in [0, 4 * BAR, 6 * BAR] {
+        every_way(2, |band, way| {
+            song(&mut band.editors[0]);
+            way.part(band);
+            for (e, name) in band.editors.iter_mut().zip(["Bb", "Gm"]) {
+                e.set_key(at, Some(key(name)), false).unwrap();
+            }
+            let told = way.settle(band);
+            assert!(told.iter().all(Vec::is_empty), "{told:?}");
+            let wanted = key(["Bb", "Gm"][way.late]);
+            for e in &band.editors {
+                assert_eq!(e.project().keys().chosen_at(at), Some(wanted));
+                assert_eq!(e.conflicts().len(), 2);
+            }
         });
     }
 }

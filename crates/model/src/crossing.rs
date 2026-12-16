@@ -32,6 +32,7 @@ use again::{COPIED, Copied, Cut};
 
 use crate::arrange::SongSection;
 use crate::change::Write;
+use crate::chord::chord_start;
 use crate::history::Step;
 use crate::table::{Entry, Record};
 use crate::value::Birth;
@@ -635,7 +636,7 @@ impl Editor {
                 let is_lost = |id| born.contains(&id) || by_others && hidden.contains(&id);
                 written.contains(&(w.object, w.field)) || self.part_of(w.object).any(is_lost)
             };
-            let moves = |(_, span): &(_, _)| first_difference(now, &without, span, 0).is_some();
+            let moves = |(.., span): &(_, _, _)| first_difference(now, &without, span, 0).is_some();
             knew && self.is_in_force(change)
                 && (change.writes.iter().any(touches)
                     || self.placed(change).iter().any(moves)
@@ -1002,6 +1003,10 @@ impl Editor {
                     }
                 };
                 self.meet(met, id, change.id, outcome, what);
+            } else if shape.frames != Frames::Same
+                && let Some(what) = self.replaced_signature(&step.change, change)
+            {
+                self.meet(met, id, change.id, Outcome::Lost, what);
             } else if shape.frames != Frames::Same {
                 found.around.insert(id, change.id);
             }
@@ -1108,13 +1113,24 @@ impl Editor {
 
     /// What has to come back so that all the edits of a change are there.
     fn hits(&self, change: &Change, gone: &HashMap<ObjectId, Vec<ObjectId>>) -> Vec<ObjectId> {
-        let writes = change.writes.iter().filter(|w| !w.deletes());
+        let writes = self.writes_meant(change).filter(|w| !w.deletes());
         let objects = writes.flat_map(|w| self.part_of(w.object));
         let hits = objects.filter_map(|object| gone.get(&object));
         let mut hits: Vec<_> = hits.flatten().copied().collect();
         hits.sort_unstable();
         hits.dedup();
         hits
+    }
+
+    /// All that a change has written, without the edges of chords on which it has put others.
+    /// Those are cut, but it does not need them.
+    fn writes_meant<'a>(&self, change: &'a Change) -> impl Iterator<Item = &'a Write> {
+        let is_chord = |w: &Write| matches!(self.birth(w.object), Some(Birth::Chord { .. }));
+        let is_edge = |w: &Write| matches!(w.field, Field::LEFT | Field::RIGHT);
+        let mut writes = change.writes.iter();
+        let puts_chords = writes.any(|w| !is_edge(w) && !w.deletes() && is_chord(w));
+        let writes = change.writes.iter();
+        writes.filter(move |w| !(puts_chords && is_edge(w) && is_chord(w)))
     }
 
     /// The region into which `other` has put the music of one that this change has deleted.
@@ -1187,8 +1203,8 @@ impl Editor {
     }
 
     /// What this change has put on the timeline, or back on it, and nobody has moved since,
-    /// and where it is.
-    fn placed(&self, change: &Change) -> Vec<(ObjectId, Range<Ticks>)> {
+    /// and where it is. The field is one that the change wrote.
+    fn placed(&self, change: &Change) -> Vec<(ObjectId, Field, Range<Ticks>)> {
         let placed = change.writes.iter().filter_map(|write| {
             let record = self.document.record(write.object)?;
             let is_there = match write.field {
@@ -1201,10 +1217,18 @@ impl Editor {
             if record.is_deleted() || !is_there {
                 return None;
             }
+            let is_signature = matches!(write.field, Field::SIGNATURE | Field::KEY_SIGNATURE);
+            if let Some(start) = write.object.as_signature().filter(|_| is_signature) {
+                let is_set = write.value != Value::Unset;
+                return is_set.then_some((write.object, write.field, start..start + 1));
+            }
             let span = match (record.birth()?, write.field) {
                 (Birth::Clip, Field::PLACEMENT | Field::DELETED) => {
                     let clip = self.project.clip(ClipId(write.object))?;
                     clip.start..clip.repeats_until.max(clip.end())
+                }
+                (Birth::Chord { .. }, Field::BIRTH | Field::START) => {
+                    self.chord_span(write.object)?
                 }
                 (
                     Birth::Marker { tick, .. } | Birth::Point { tick, .. },
@@ -1215,43 +1239,88 @@ impl Editor {
                 }
                 _ => return None,
             };
-            Some((write.object, span))
+            Some((write.object, write.field, span))
         });
         // A new region has both fields.
         let mut seen = HashSet::new();
-        placed.filter(|(object, _)| seen.insert(*object)).collect()
+        let what = |object, field| (object, field == Field::KEY_SIGNATURE);
+        placed
+            .filter(|(object, field, _)| seen.insert(what(*object, *field)))
+            .collect()
     }
 
-    /// The regions that this change has put on the timeline, or back on it, or has drawn
-    /// out, where they are now, and how far that is from where its author had them.
-    /// `known` is what the author knew.
-    fn regions_of(&self, change: &Change, known: &[Step]) -> Vec<(ObjectId, Range<Ticks>, Ticks)> {
+    /// Where a chord is heard. Nothing if another one hides it.
+    fn chord_span(&self, id: ObjectId) -> Option<Range<Ticks>> {
+        let record = self.document.record(id)?;
+        let start = chord_start(record)? + record.integer(Field::LEFT).unwrap_or(0);
+        let chord = self.project.chord_at(start.max(0))?;
+        (chord.id.0 == id).then(|| chord.start..chord.end())
+    }
+
+    /// The regions and chords that this change has put on the timeline, or back on it, or
+    /// has drawn out, where they are now, and how far that is from where its author had
+    /// them. `known` is what the author knew.
+    fn lengths_of(&self, change: &Change, known: &[Step]) -> Vec<(ObjectId, Range<Ticks>, Ticks)> {
         let start = |entry: &Entry| match &entry.value {
             Value::Placement(placement) => Some(placement.at - placement.source_tick),
+            Value::Integer(start) => Some(*start),
+            Value::Birth(Birth::Chord { start, .. }) => Some(*start),
             _ => None,
         };
-        let is_place = |field| {
-            let edges = matches!(field, Field::LEFT | Field::RIGHT);
-            edges || matches!(field, Field::PLACEMENT | Field::DELETED)
+        let is_chord = |object| matches!(self.birth(object), Some(Birth::Chord { .. }));
+        // The first of them that is set says where it is.
+        let places = |object| match is_chord(object) {
+            true => [Field::START, Field::BIRTH],
+            false => [Field::PLACEMENT; 2],
         };
-        let touched = change.writes.iter().filter(|write| {
+        let is_place = |object, field| {
+            let edges = matches!(field, Field::LEFT | Field::RIGHT);
+            edges || field == Field::DELETED || places(object).contains(&field)
+        };
+        let touched = self.writes_meant(change).filter(|write| {
             let entry = self.document.entry(write.object, write.field);
-            is_place(write.field) && entry.is_some_and(|entry| entry.is_of(change))
+            is_place(write.object, write.field) && entry.is_some_and(|entry| entry.is_of(change))
         });
         let touched: BTreeSet<_> = touched.map(|write| write.object).collect();
-        let regions = touched.into_iter().filter_map(|region| {
-            let clip = self.project.clip(ClipId(region))?;
-            let placements = known.iter().flat_map(|step| {
-                let writes = step.change.writes.iter();
-                let writes = writes.filter(|w| (w.object, w.field) == (region, Field::PLACEMENT));
-                writes.map(|write| write.entry(step.change.id))
-            });
-            let then = start(&placements.max_by_key(|entry| entry.stamp)?)?;
-            let now = start(self.document.entry(region, Field::PLACEMENT)?)?;
-            let end = clip.repeats_until.max(clip.end());
-            Some((region, clip.start..end, now - then))
+        let things = touched.into_iter().filter_map(|id| {
+            let span = match is_chord(id) {
+                true => self.chord_span(id)?,
+                false => {
+                    let clip = self.project.clip(ClipId(id))?;
+                    clip.start..clip.repeats_until.max(clip.end())
+                }
+            };
+            let then = places(id).into_iter().find_map(|place| {
+                let placements = known.iter().flat_map(|step| {
+                    let writes = step.change.writes.iter();
+                    let writes = writes.filter(move |w| (w.object, w.field) == (id, place));
+                    writes.map(|write| write.entry(step.change.id))
+                });
+                start(&placements.max_by_key(|entry| entry.stamp)?)
+            })?;
+            let mut now = places(id).into_iter();
+            let now = now.find_map(|place| start(self.document.entry(id, place)?))?;
+            Some((id, span, now - then))
         });
-        regions.collect()
+        things.collect()
+    }
+
+    /// A signature that `mine` has set or deleted, if `other` has put something else there,
+    /// for example because it has moved the one that was there with its section.
+    fn replaced_signature(&self, mine: &Change, other: &Change) -> Option<String> {
+        let replaced = mine.writes.iter().find(|write| {
+            let entry = self.document.entry(write.object, write.field);
+            let is_replaced = |entry: &Entry| entry.is_of(other) && entry.value != write.value;
+            write.object.as_signature().is_some() && entry.is_some_and(is_replaced)
+        })?;
+        let bar = self
+            .project
+            .bars()
+            .at(replaced.object.as_signature()?)
+            .index
+            + 1;
+        let what = self.describe_field(replaced.object, replaced.field);
+        Some(format!("{what} at bar {bar} has changed with the sections"))
     }
 
     /// Says where things are that stand in another part of the song now than when they were
@@ -1262,20 +1331,24 @@ impl Editor {
         let known = &self.history.steps[..=self.history.place(id)?];
         let then = self.sections_of(known.iter().map(|step| &step.change));
         let placed = self.placed(&step.change).into_iter();
-        let placed = placed.filter(|(object, _)| !self.is_clip(*object));
-        let placed = placed.map(|(object, span)| (object, span, 0));
-        let placed = placed.chain(self.regions_of(&step.change, known));
-        let mut moved = placed.filter_map(|(object, span, by)| {
-            Some((object, first_difference(&then, now, &span, by)?, by))
-        });
-        let (object, tick, by) = moved.next()?;
+        let has_length = |id| matches!(self.birth(id), Some(Birth::Clip | Birth::Chord { .. }));
+        let placed = placed.filter(|(object, ..)| !has_length(*object));
+        let placed = placed.map(|(object, field, span)| (object, field, span, 0));
+        let lengths = self.lengths_of(&step.change, known).into_iter();
+        let lengths = lengths.map(|(object, span, by)| (object, Field::PLACEMENT, span, by));
+        let mut moved = placed
+            .chain(lengths)
+            .filter_map(|(object, field, span, by)| {
+                Some((object, field, first_difference(&then, now, &span, by)?, by))
+            });
+        let (object, field, tick, by) = moved.next()?;
         let name = |sections, tick| match section_at(sections, tick) {
             Some((section, _)) => format!("in “{}”", section.name),
             None => "outside of the arrangement".to_owned(),
         };
         let bar = self.project.bars().at(tick).index + 1;
         let (what, then, now) = (
-            self.describe(object),
+            self.describe_field(object, field),
             name(&then, tick - by),
             name(now, tick),
         );

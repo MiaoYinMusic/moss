@@ -63,12 +63,14 @@ impl Editor {
         let is_elsewhere = |tick| place(old, tick) != place(new, tick);
         let moves = old != new && self.moves_with_sections(step, old, new);
         let conflict = |who, object| {
+            let field = match later.keys.contains(&object) {
+                true => Field::KEY_SIGNATURE,
+                false => Field::SIGNATURE,
+            };
+            let what = self.describe_field(object, field);
             self.blocked(
                 Some(who),
-                format!(
-                    "has placed {} in that part of the arrangement",
-                    self.describe(object)
-                ),
+                format!("has placed {what} in that part of the arrangement"),
             )
         };
 
@@ -90,15 +92,24 @@ impl Editor {
                 }
             }
         }
+        // A border in the middle of something long can also go to another place.
+        let is_torn = |from, to| {
+            let mut borders = old.iter().chain(new).map(|s| s.start);
+            is_elsewhere(from)
+                || borders.any(|border| border > from && border < to && is_elsewhere(border))
+        };
+        for chord in before.chords().iter().filter(|_| moves) {
+            if let Some(&who) = later.objects.get(&chord.id.0)
+                && is_torn(chord.start, chord.end())
+            {
+                return Err(conflict(who, chord.id.0));
+            }
+        }
         for clip in before.clips() {
             let placed = later.objects.get(&clip.id.0).copied();
-            let mut borders = old.iter().chain(new).map(|s| s.start);
             if let Some(who) = placed
                 && moves
-                && (is_elsewhere(clip.start)
-                    || borders.any(|border| {
-                        border > clip.start && border < clip.repeats_until && is_elsewhere(border)
-                    }))
+                && is_torn(clip.start, clip.repeats_until)
             {
                 return Err(conflict(who, clip.id.0));
             }

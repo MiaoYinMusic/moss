@@ -6,6 +6,7 @@ mod automation;
 pub(crate) mod effects;
 mod events;
 pub(crate) mod groups;
+mod harmony;
 pub(crate) mod markers;
 pub(crate) mod notes;
 pub(crate) mod pitch;
@@ -109,6 +110,7 @@ pub fn all() -> &'static [Action] {
         takes::ACTIONS,
         markers::ACTIONS,
         song::ACTIONS,
+        harmony::ACTIONS,
         effects::ACTIONS,
         automation::ACTIONS,
         crate::jobs::ACTIONS,
@@ -139,7 +141,10 @@ pub fn find(words: &str) -> Vec<&'static Action> {
             .map(|w| {
                 if name.contains(w) {
                     6
-                } else if extra.contains(w) {
+                } else if extra
+                    .iter()
+                    .any(|e| e == w || !e.is_ascii() && w.contains(e))
+                {
                     5
                 } else if about.contains(w) {
                     1
@@ -186,7 +191,8 @@ fn terms(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Everyday names that need not be in parameter descriptions.
+/// Everyday names that need not be in parameter descriptions. Chinese ones are also found
+/// inside of longer words, because there are no spaces between them.
 fn related(action: &str) -> &'static str {
     match action {
         "add_track" => "instrument synth drums sampler piano kit bass preset",
@@ -237,7 +243,7 @@ fn related(action: &str) -> &'static str {
         }
         "edit_take" => "delete rename comp",
         "comp" => "clone new take folder",
-        "edit_change" => "move delete remove tempo signature meter",
+        "edit_change" => "move delete remove tempo signature meter key",
         "split_notes" => "cut scissors divide equal",
         "join_notes" => "glue merge",
         "flex_marker" => {
@@ -258,6 +264,9 @@ fn related(action: &str) -> &'static str {
         "slice_at_hits" => "chop transient slice",
         "flatten_takes" => "commit comp",
         "set_signature" => "meter waltz",
+        "set_key" => "signature tonality transpose major minor scale 调号 调性",
+        "write_chords" => "harmony progression 和弦",
+        "copy_chords" => "repeat progression",
         "write_tempo" => "accelerando ritardando ramp gradually",
         "set_tempo" => "bpm",
         "move_sections" => "bridge chorus verse before rearrange",

@@ -124,7 +124,11 @@ impl Editor {
                 }) => {
                     keep.extend(batch.iter().flatten());
                     if let [part] = batch {
-                        left.push((self.things(part.iter().copied()), format!("{who} {what}")));
+                        let steps = ids.iter().filter_map(|id| self.history.step(*id));
+                        let writes = steps.flat_map(|step| &step.change.writes);
+                        let writes = writes.filter(|write| part.contains(&write.object));
+                        let things = self.things(writes.map(|write| (write.object, write.field)));
+                        left.push((things, format!("{who} {what}")));
                         first.get_or_insert(EditError::UndoBlocked {
                             label,
                             who,
@@ -277,13 +281,35 @@ impl Editor {
         }
         self.join_passes(&written, &mut links);
 
+        // Where a chord was put, another one was cut short or has gone.
+        let is_chord = |id: &&ObjectId| matches!(self.birth(**id), Some(Birth::Chord { .. }));
+        let chords = written.iter().filter(is_chord);
+        let mut spans: Vec<_> = chords
+            .flat_map(|id| {
+                let writes = writes().filter(|(write, _)| write.object == *id);
+                let writes: Vec<_> = writes.map(|(w, e)| (w, e.as_ref())).collect();
+                self.chord_spans(*id, &writes).map(|span| (span, *id))
+            })
+            .collect();
+        spans.sort_unstable_by_key(|(span, id)| (span.start, *id));
+        let mut last: Option<(crate::Ticks, ObjectId)> = None;
+        for (span, id) in spans {
+            let over = last.filter(|(end, _)| span.start < *end);
+            if let Some((_, other)) = over {
+                links.join(Object(id), Object(other));
+            }
+            last = Some((over.map_or(span.end, |(end, _)| end.max(span.end)), id));
+        }
+
         // Sections are moved with all that is in them, which also moves what comes after.
         let is_section = |id: &ObjectId| matches!(self.birth(*id), Some(Birth::SongSection { .. }));
         let was_there = |id: &ObjectId| {
             let birth = self.birth(*id);
             let is_placed = matches!(
                 birth,
-                Some(Birth::Clip | Birth::Point { .. } | Birth::Marker { .. })
+                Some(
+                    Birth::Clip | Birth::Point { .. } | Birth::Marker { .. } | Birth::Chord { .. }
+                )
             );
             (is_placed || is_section(id)) && !born.contains(id)
         };
@@ -298,6 +324,35 @@ impl Editor {
             parts.entry(links.find(Object(id))).or_default().push(id);
         }
         parts.into_values().collect()
+    }
+
+    /// Where a chord was before these writes to it, and where it was after them, if no other
+    /// one cut it.
+    fn chord_spans(
+        &self,
+        id: ObjectId,
+        writes: &[(&crate::change::Write, Option<&Entry>)],
+    ) -> [std::ops::Range<crate::Ticks>; 2] {
+        let Some(&Birth::Chord { start, length, .. }) = self.birth(id) else {
+            return [0..0, 0..0];
+        };
+        let integer = |value: &Value| match value {
+            Value::Integer(value) => Some(*value),
+            _ => None,
+        };
+        [false, true].map(|is_after| {
+            let value = |field, unset| {
+                let mut written = writes.iter().filter(|(write, _)| write.field == field);
+                let value = match is_after {
+                    true => written.next_back().map(|(write, _)| integer(&write.value)),
+                    false => (written.next()).map(|(_, old)| integer(&old.as_ref()?.value)),
+                };
+                let now = || self.document.record(id).and_then(|r| r.integer(field));
+                value.unwrap_or_else(now).unwrap_or(unset)
+            };
+            let at = value(Field::START, start);
+            at.saturating_add(value(Field::LEFT, 0))..at.saturating_add(value(Field::RIGHT, length))
+        })
     }
 
     /// The recordings of one pass got the same markers. Their group can have been

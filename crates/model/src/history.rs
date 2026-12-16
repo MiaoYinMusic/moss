@@ -68,6 +68,8 @@ pub enum HistoryObject {
     Controller(ClipId, crate::ControlKind),
     Tempo(Option<crate::PointId>),
     Signature(crate::Ticks),
+    Key(crate::Ticks),
+    Chord(crate::ChordId),
     Marker(crate::MarkerId),
     Section(crate::SongSectionId),
 }
@@ -392,6 +394,8 @@ impl Restored {
 #[derive(Default)]
 struct LaterWrites {
     objects: BTreeMap<ObjectId, ChangeId>,
+    /// Those of them at which a key signature was set or deleted.
+    keys: BTreeSet<ObjectId>,
     /// New regions, with all the music in them.
     placed: BTreeSet<ClipId>,
     curves: BTreeMap<Automated, ChangeId>,
@@ -965,6 +969,9 @@ impl Editor {
                     continue;
                 }
                 later.objects.insert(w.object, id);
+                if w.field == Field::KEY_SIGNATURE {
+                    later.keys.insert(w.object);
+                }
                 match self.birth(w.object) {
                     Some(Birth::Track(_) | Birth::Slot(_)) => {
                         later.links.insert((w.object, w.field), id);
@@ -1040,6 +1047,7 @@ impl Editor {
         let after = &self.project;
         self.check_destinations(before, &later, first)?;
         self.check_curves(before, &later)?;
+        self.check_chords(before, &later)?;
         // An undo can restore an alias as well as remove one. A new
         // occurrence of a later note changes the music in either direction.
         self.check_regions(before, after, &later)?;
@@ -1072,6 +1080,20 @@ impl Editor {
             };
             if lane(before) != lane(after) {
                 return Err(self.blocked(Some(*who), "has edited the controller lane".into()));
+            }
+        }
+        Ok(())
+    }
+
+    /// What comes back can cut a later chord, or hide it.
+    fn check_chords(&self, before: &Project, later: &LaterWrites) -> Result<(), EditError> {
+        let after: HashMap<_, _> = self.project.chords().iter().map(|c| (c.id, c)).collect();
+        for chord in before.chords() {
+            if let Some(&who) = later.objects.get(&chord.id.0)
+                && after.get(&chord.id) != Some(&chord)
+            {
+                let what = format!("has written {}", self.describe(chord.id.0));
+                return Err(self.blocked(Some(who), what));
             }
         }
         Ok(())
@@ -1267,17 +1289,17 @@ impl Editor {
         };
         let is_mine = |origin| self.can_undo(origin, by);
         let theirs = |origin| self.later_work(origin, id, by);
-        let check = |object: ObjectId, entry: &Entry| {
+        let check = |object: ObjectId, field: Field, entry: &Entry| {
             if !theirs(entry.origin) {
                 return Ok(());
             }
-            let what = format!("has changed {} since", self.describe(object));
+            let what = format!("has changed {} since", self.describe_field(object, field));
             Err(self.blocked(Some(entry.origin), what))
         };
         let check_all = |object: ObjectId| {
             let record = self.document.record(object);
             let mut entries = record.into_iter().flat_map(Record::entries);
-            entries.try_for_each(|(_, entry)| check(object, entry))
+            entries.try_for_each(|(field, entry)| check(object, field, entry))
         };
 
         let mut born = step.born();
@@ -1287,6 +1309,9 @@ impl Editor {
         let has_new_clips = born.iter().any(|o| self.birth(*o) == Some(&Birth::Clip));
         // Nor whoever has gone on with a region that has the music of others since.
         let joined = self.joined_into(&step.change, &step.before);
+        let is_chord = |object| matches!(self.birth(object), Some(Birth::Chord { .. }));
+        let has_new_chords = born.iter().copied().any(is_chord);
+        let chord_span = [Field::START, Field::LEFT, Field::RIGHT];
         for (write, before) in step.change.writes.iter().zip(&step.before) {
             let object = write.object;
             if keep.contains(&object) {
@@ -1324,8 +1349,14 @@ impl Editor {
             {
                 // The same holds for the parts of a pitch note.
                 check_all(object)?;
+            } else if has_new_chords && chord_span.contains(&write.field) && is_chord(object) {
+                for field in chord_span {
+                    if let Some(entry) = self.document.entry(object, field) {
+                        check(object, field, entry)?;
+                    }
+                }
             } else if let Some(entry) = self.document.entry(object, write.field) {
-                check(object, entry)?;
+                check(object, write.field, entry)?;
             }
         }
         if hides_regions {
@@ -1586,6 +1617,14 @@ impl Editor {
         birth.map(|entry| entry.origin)
     }
 
+    /// As [`Self::describe`]. One object holds the time signature and the key of a time.
+    pub(crate) fn describe_field(&self, object: ObjectId, field: Field) -> String {
+        match object.as_signature() {
+            Some(_) if field == Field::KEY_SIGNATURE => "the key signature".to_owned(),
+            _ => self.describe(object),
+        }
+    }
+
     /// An object in words, for messages.
     pub(crate) fn describe(&self, object: ObjectId) -> String {
         if object == ObjectId::PROJECT {
@@ -1635,6 +1674,13 @@ impl Editor {
             Some(Birth::Point { .. }) => return "the automation".to_owned(),
             Some(Birth::Version(_)) => "the version",
             Some(Birth::Print(_)) => "the render",
+            Some(Birth::Chord { chord, .. }) => {
+                let chord = match self.document.value(object, Field::CHORD) {
+                    Value::Chord(value) => value,
+                    _ => chord,
+                };
+                return format!("the chord “{chord}”");
+            }
             Some(Birth::Marker { .. }) => "the marker",
             Some(Birth::SongSection { .. }) => "the arrangement section",
             Some(Birth::Person) => "the name",
@@ -1728,6 +1774,7 @@ impl Editor {
                 Some(Birth::Send { .. }) => H::Send(SendId(id)),
                 Some(Birth::Marker { .. }) => H::Marker(crate::MarkerId(id)),
                 Some(Birth::SongSection { .. }) => H::Section(crate::SongSectionId(id)),
+                Some(Birth::Chord { .. }) => H::Chord(crate::ChordId(id)),
                 Some(Birth::Group) => H::Group(id),
                 Some(Birth::Membership { group, .. }) => H::Group(*group),
                 Some(Birth::Zone(_)) => H::Zone(crate::ZoneId(id)),
@@ -1813,11 +1860,17 @@ impl Editor {
                     H::Project
                 }
                 _ => {
-                    if let Some(t) = id.as_signature() {
-                        H::Signature(t)
-                    } else {
+                    let Some(t) = id.as_signature() else {
+                        continue;
+                    };
+                    if written.remove(&Field::KEY_SIGNATURE) {
+                        let key = changes.entry(H::Key(t)).or_default();
+                        key.fields.insert(Field::KEY_SIGNATURE);
+                    }
+                    if written.is_empty() {
                         continue;
                     }
+                    H::Signature(t)
                 }
             };
             changes.entry(target).or_default().fields.extend(written);
@@ -1904,7 +1957,7 @@ impl Editor {
         }
         let mut values = Vec::new();
         for (object, record) in self.document.objects() {
-            // Only the project itself, the main output and time signatures are never
+            // Only the project itself, the main output and signatures are never
             // created.
             let is_fixed = object == ObjectId::PROJECT
                 || object == TrackId::OUTPUT.0

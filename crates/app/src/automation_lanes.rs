@@ -11,6 +11,7 @@ use moss_model::{
     Automated, MAX_TIME, Motion, Point as CurvePoint, PointId, Project, Ticks, TrackId,
 };
 
+use crate::globals::Selected;
 use crate::menus::Popup;
 use crate::timeline::{Gesture, Timeline, Tool, passed_threshold};
 use crate::timeline_paint::{clip_inset, clip_title_bottom};
@@ -115,10 +116,6 @@ impl Automation {
 
     pub fn has_selection(&self) -> bool {
         self.selected_points().is_some()
-    }
-
-    fn select(&mut self, of: Automated, ids: impl IntoIterator<Item = PointId>) {
-        self.selected = Some((of, ids.into_iter().collect()));
     }
 }
 
@@ -481,6 +478,14 @@ impl Timeline {
         })
     }
 
+    fn select_points(&mut self, of: Automated, ids: impl IntoIterator<Item = PointId>) {
+        let ids: BTreeSet<_> = ids.into_iter().collect();
+        if !ids.is_empty() {
+            self.globals.selected = Selected::Nothing;
+        }
+        self.automation.selected = Some((of, ids));
+    }
+
     /// Returns false if there is no curve at this place.
     pub fn press_curve(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         let (p, m) = (event.position, event.modifiers);
@@ -497,13 +502,13 @@ impl Timeline {
         let made = self.automation.made.take();
         let kind = match under {
             _ if self.tool == Tool::Pencil => {
-                self.automation.select(of, []);
+                self.select_points(of, []);
                 self.automation.drawn.clear();
                 Kind::Draw(self.document.read(cx).session().editor().begin_automation())
             }
             // A double-click on the line only makes a point.
             Under::Point(id) if event.click_count == 2 && made != Some(id) => {
-                self.automation.select(of, []);
+                self.select_points(of, []);
                 self.document
                     .update(cx, |w, cx| w.edit(cx, |e| e.delete_points(of, &[id])));
                 return true;
@@ -516,9 +521,9 @@ impl Timeline {
                     if !ids.remove(&id) {
                         ids.insert(id);
                     }
-                    self.automation.select(of, ids);
+                    self.select_points(of, ids);
                 } else if !is_selected {
-                    self.automation.select(of, [id]);
+                    self.select_points(of, [id]);
                 }
                 Kind::Points {
                     grabbed: Some(id),
@@ -537,7 +542,7 @@ impl Timeline {
             Under::Line(tick, value) => Kind::New { tick, value },
             Under::Nothing => {
                 if !m.shift {
-                    self.automation.select(of, []);
+                    self.select_points(of, []);
                 }
                 Kind::Range { extend: m.shift }
             }
@@ -817,7 +822,7 @@ impl Timeline {
                 let new = document.update(cx, |w, cx| w.edit(cx, |e| e.add_points(of, &[point])));
                 let new = new.unwrap_or_default();
                 self.automation.made = new.first().copied();
-                self.automation.select(of, new);
+                self.select_points(of, new);
             }
             Kind::Range { extend } => {
                 let points = document.read(cx).project().points(of);
@@ -831,7 +836,7 @@ impl Timeline {
                     {
                         ids.extend(old);
                     }
-                    self.automation.select(of, ids);
+                    self.select_points(of, ids);
                 } else if points.is_empty() {
                     // As in Logic, a click makes a curve that changes nothing yet.
                     let w = document.read(cx);
@@ -872,12 +877,12 @@ impl Timeline {
             Some(id) if drag.modifiers.alt => {
                 let from = points.iter().position(|point| point.id == id);
                 let after = points[from.unwrap_or(points.len())..].iter();
-                self.automation.select(of, after.map(|point| point.id));
+                self.select_points(of, after.map(|point| point.id));
             }
             Some(_) if drag.modifiers.shift => {}
-            Some(id) => self.automation.select(of, [id]),
+            Some(id) => self.select_points(of, [id]),
             None => {
-                self.automation.select(of, []);
+                self.select_points(of, []);
                 if let Under::Line(tick, value) = self.what_is_under(&drag.lane, drag.now, cx) {
                     let point = [(tick, value)];
                     let new = self
@@ -885,7 +890,7 @@ impl Timeline {
                         .update(cx, |w, cx| w.edit(cx, |e| e.add_points(of, &point)))
                         .unwrap_or_default();
                     self.automation.made = new.first().copied();
-                    self.automation.select(of, new);
+                    self.select_points(of, new);
                 }
             }
         }
@@ -917,7 +922,7 @@ impl Timeline {
                 })
             })
         });
-        self.automation.select(of, new.into_iter().flatten());
+        self.select_points(of, new.into_iter().flatten());
     }
 
     // ---- commands --------------------------------------------------------
@@ -928,7 +933,7 @@ impl Timeline {
             return false;
         };
         let ids: Vec<_> = ids.iter().copied().collect();
-        self.automation.select(of, []);
+        self.select_points(of, []);
         self.document
             .update(cx, |w, cx| w.edit(cx, |e| e.delete_points(of, &ids)));
         true
@@ -947,7 +952,7 @@ impl Timeline {
             .into_iter()
             .map(|(tick, height)| (tick - first, height));
         self.automation.copied = points.collect();
-        self.globals.copied.clear();
+        self.globals.clear_clipboard();
         true
     }
 
@@ -1036,12 +1041,12 @@ impl Timeline {
             .as_ref()
             .is_none_or(|(of, _)| *of != lane.of)
         {
-            self.automation.select(lane.of, []);
+            self.select_points(lane.of, []);
         }
         if let Under::Point(id) = self.what_is_under(&lane, p, cx)
             && !self.automation.is_selected(lane.of, id)
         {
-            self.automation.select(lane.of, [id]);
+            self.select_points(lane.of, [id]);
         }
         Some(Popup::Curve {
             track: lane.track,

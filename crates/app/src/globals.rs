@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 use gpui::{
     Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, Pixels, Point, point, px, size,
 };
-use moss_model::{Automated, Bpm, MarkerId, PointId, Project, SongSectionId, Ticks};
+use moss_model::{
+    Automated, Bpm, Chord, ChordId, MarkerId, PointId, Project, SongSectionId, Ticks,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::menus::{OpenMenu, Popup};
@@ -14,10 +16,12 @@ use crate::musical_time::Position;
 use crate::timeline::Timeline;
 
 mod arrange;
+mod chords;
 pub mod paint;
 mod tempo;
 
 pub use arrange::{BoxDrag, RenameGlobal, USUAL_NAMES};
+pub use chords::ChordDrag;
 pub use tempo::{EditTempo, TempoDrag};
 
 type Pt = Point<Pixels>;
@@ -27,17 +31,19 @@ pub enum GlobalTrack {
     /// The sections of the song.
     Arrangement,
     Marker,
-    Signature,
     Tempo,
+    Signature,
+    Chord,
 }
 
 impl GlobalTrack {
     /// From top to bottom.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Arrangement,
         Self::Marker,
-        Self::Signature,
         Self::Tempo,
+        Self::Signature,
+        Self::Chord,
     ];
 
     pub fn name(self) -> &'static str {
@@ -46,12 +52,15 @@ impl GlobalTrack {
             Self::Marker => "Marker",
             Self::Signature => "Signature",
             Self::Tempo => "Tempo",
+            Self::Chord => "Chord",
         }
     }
 
     fn height(self) -> f32 {
         match self {
-            Self::Arrangement | Self::Marker | Self::Signature => 22.0,
+            Self::Arrangement | Self::Marker => 22.0,
+            Self::Signature => 40.0,
+            Self::Chord => 24.0,
             // Room for a curve.
             Self::Tempo => 66.0,
         }
@@ -66,6 +75,13 @@ pub struct Visible {
     marker: bool,
     signature: bool,
     tempo: bool,
+    // Stored after the stacks so earlier versions can still read them.
+    #[serde(skip, default = "shown")]
+    pub(crate) chord: bool,
+}
+
+fn shown() -> bool {
+    true
 }
 
 impl Default for Visible {
@@ -75,6 +91,7 @@ impl Default for Visible {
             marker: true,
             signature: true,
             tempo: true,
+            chord: true,
         }
     }
 }
@@ -86,6 +103,7 @@ impl Visible {
             GlobalTrack::Marker => &mut self.marker,
             GlobalTrack::Signature => &mut self.signature,
             GlobalTrack::Tempo => &mut self.tempo,
+            GlobalTrack::Chord => &mut self.chord,
         }
     }
 
@@ -103,6 +121,8 @@ pub enum Selected {
     Markers(BTreeSet<MarkerId>),
     /// The time signature that starts here.
     Signature(Ticks),
+    Key(Ticks),
+    Chords(BTreeSet<ChordId>),
     /// Points of the tempo. `None` is the one at the start of the song.
     Tempo(BTreeSet<Option<PointId>>),
 }
@@ -111,6 +131,8 @@ pub enum Selected {
 #[derive(Default)]
 pub struct Globals {
     pub is_shown: bool,
+    /// Wait for the first shared content only in a new window.
+    waiting_since: Option<u64>,
     pub visible: Visible,
     /// No regions and no points of automation are selected at the same time.
     pub selected: Selected,
@@ -118,6 +140,7 @@ pub struct Globals {
     made: Option<PointId>,
     /// Tempo changes, from the time of the first one.
     pub copied: Vec<(Ticks, Bpm, Option<f64>)>,
+    pub copied_chords: Vec<(Ticks, Ticks, Chord)>,
 }
 
 impl Globals {
@@ -138,11 +161,26 @@ impl Globals {
         last.map_or(0.0, |(track, top)| top + track.height())
     }
 
-    pub fn has_tempo_selected(&self) -> bool {
-        matches!(&self.selected, Selected::Tempo(points) if !points.is_empty())
+    pub fn shows(&self, track: GlobalTrack) -> bool {
+        self.is_shown && self.visible.has(track)
     }
 
-    /// Markers or sections.
+    pub fn can_copy(&self) -> bool {
+        match &self.selected {
+            Selected::Tempo(points) => !points.is_empty(),
+            _ => self.has_chords_selected(),
+        }
+    }
+
+    pub fn has_chords_selected(&self) -> bool {
+        matches!(&self.selected, Selected::Chords(ids) if !ids.is_empty())
+    }
+
+    pub fn clear_clipboard(&mut self) {
+        self.copied.clear();
+        self.copied_chords.clear();
+    }
+
     pub fn has_any_selected(&self) -> bool {
         self.selected != Selected::Nothing
     }
@@ -151,6 +189,7 @@ impl Globals {
         match &self.selected {
             Selected::Sections(ids) => !ids.is_empty(),
             Selected::Markers(ids) => !ids.is_empty(),
+            Selected::Chords(ids) => !ids.is_empty(),
             _ => false,
         }
     }
@@ -161,8 +200,9 @@ impl Globals {
             Selected::Nothing => false,
             Selected::Sections(ids) => !ids.is_empty(),
             Selected::Markers(ids) => !ids.is_empty(),
+            Selected::Chords(ids) => !ids.is_empty(),
             // What is at the start of the song can only be changed.
-            Selected::Signature(start) => *start > 0,
+            Selected::Signature(start) | Selected::Key(start) => *start > 0,
             Selected::Tempo(points) => points.iter().any(Option::is_some),
         }
     }
@@ -183,14 +223,41 @@ impl Timeline {
         self.global_rows().find(|(_, bounds)| bounds.contains(&p))
     }
 
+    /// Only a first window follows the initial download. Local edits must not
+    /// open rows over the tracks the user is working on.
+    pub fn show_initial_globals(&mut self, first: bool, cx: &Context<Self>) {
+        if !first && self.globals.waiting_since.is_none() {
+            return;
+        }
+        let editor = self.document.read(cx).session().editor();
+        let seen = editor.seen();
+        let project = editor.project();
+        let keys = project.keys();
+        let has_content = !project.song_sections().is_empty()
+            || !project.markers().is_empty()
+            || !project.chords().is_empty()
+            || keys.iter().len() > 1
+            || keys.at(0) != Default::default();
+        if has_content {
+            if first || self.globals.waiting_since.is_some_and(|n| seen > n) {
+                self.globals.is_shown = true;
+            }
+            self.globals.waiting_since = None;
+        } else {
+            self.globals.waiting_since = Some(seen);
+        }
+    }
+
     pub fn toggle_globals(&mut self, cx: &mut Context<Self>) {
+        self.globals.waiting_since = None;
         self.globals.is_shown = !self.globals.is_shown;
         self.globals.selected = Selected::Nothing;
         cx.notify();
     }
 
     pub fn toggle_global_track(&mut self, track: GlobalTrack, cx: &mut Context<Self>) {
-        let is_seen = self.globals.is_shown && self.globals.visible.has(track);
+        self.globals.waiting_since = None;
+        let is_seen = self.globals.shows(track);
         *self.globals.visible.of(track) = !is_seen;
         self.globals.is_shown = self.globals.visible != NOTHING;
         if !self.globals.is_shown {
@@ -225,6 +292,7 @@ impl Timeline {
                 self.press_box(track, event, cx);
             }
             Some((GlobalTrack::Signature, _)) => self.press_signature(event, cx),
+            Some((GlobalTrack::Chord, _)) => self.press_chord(event, cx),
             Some((GlobalTrack::Tempo, _)) => self.press_tempo(event, cx),
             None => {}
         }
@@ -232,10 +300,10 @@ impl Timeline {
 
     /// The button that adds something to a track, at the right end of its header.
     pub fn add_button(&self, track: GlobalTrack, row: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
-        let has_one = matches!(track, GlobalTrack::Arrangement | GlobalTrack::Marker);
+        let has_one = track != GlobalTrack::Tempo;
         has_one.then(|| {
-            let width = row.size.height - px(4.0);
-            let origin = point(row.left() - width - px(10.0), row.top() + px(1.5));
+            let width = px(18.0);
+            let origin = point(row.left() - width - px(10.0), row.center().y - px(9.5));
             Bounds::new(origin, size(width, width))
         })
     }
@@ -259,6 +327,7 @@ impl Timeline {
                 self.box_cursor(track, p, cx)
             }
             GlobalTrack::Signature => self.signature_cursor(p, cx),
+            GlobalTrack::Chord => self.chord_cursor(p, cx),
             GlobalTrack::Tempo => self.tempo_cursor(p, cx),
         }
     }
@@ -274,7 +343,8 @@ impl Timeline {
             track @ (GlobalTrack::Arrangement | GlobalTrack::Marker) => {
                 Some(self.box_popup(track, p, cx))
             }
-            GlobalTrack::Signature => None,
+            GlobalTrack::Signature => Some(self.signature_popup(p, cx)),
+            GlobalTrack::Chord => Some(self.chord_popup(p, cx)),
             GlobalTrack::Tempo => Some(self.tempo_popup(p, cx)),
         }
     }
@@ -286,6 +356,8 @@ impl Timeline {
             Selected::Sections(ids) => self.delete_sections(&ids, cx),
             Selected::Markers(ids) => self.delete_markers(&ids, cx),
             Selected::Signature(start) => self.delete_signature(start, cx),
+            Selected::Key(start) => self.delete_key(start, cx),
+            Selected::Chords(ids) => self.delete_chords(ids, cx),
             Selected::Tempo(points) => self.delete_tempo(&points, cx),
         }
         true
@@ -305,6 +377,20 @@ impl Timeline {
                 let there: BTreeSet<_> = project.markers().iter().map(|it| it.id).collect();
                 ids.retain(|id| there.contains(id));
             }
+            Selected::Chords(ids) => {
+                let there: BTreeSet<_> = project
+                    .chords()
+                    .iter()
+                    .filter(|c| ids.contains(&c.id))
+                    .map(|c| c.id)
+                    .collect();
+                *ids = there;
+            }
+            Selected::Key(start) => {
+                if project.keys().starting_at(*start).is_none() {
+                    self.globals.selected = Selected::Nothing;
+                }
+            }
             Selected::Signature(selected) => {
                 let mut signatures = project.bars().signatures();
                 if !signatures.any(|(start, _)| start == *selected) {
@@ -323,8 +409,9 @@ impl Timeline {
         let is_empty = match &self.globals.selected {
             Selected::Sections(ids) => ids.is_empty(),
             Selected::Markers(ids) => ids.is_empty(),
+            Selected::Chords(ids) => ids.is_empty(),
             Selected::Tempo(points) => points.is_empty(),
-            Selected::Nothing | Selected::Signature(_) => false,
+            Selected::Nothing | Selected::Signature(_) | Selected::Key(_) => false,
         };
         if is_empty {
             self.globals.selected = Selected::Nothing;
@@ -340,6 +427,8 @@ impl Timeline {
             project.markers().last().map(|it| it.tick),
             project.points(Automated::Tempo).last().map(|it| it.tick),
             signature.map(|(start, _)| start),
+            project.keys().iter().last().map(|(start, _)| start),
+            project.chords().last().map(|c| c.end()),
         ];
         ends.into_iter().flatten().max().unwrap_or(0)
     }
@@ -360,4 +449,5 @@ const NOTHING: Visible = Visible {
     marker: false,
     signature: false,
     tempo: false,
+    chord: false,
 };

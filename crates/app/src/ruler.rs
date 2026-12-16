@@ -1,12 +1,14 @@
 //! Input in the ruler: the cycle range and the playhead. Also the time signatures
 //! among the global tracks.
 
+use crate::entry::Subject;
+use crate::menus::{OpenMenu, Popup};
 use gpui::{Context, CursorStyle, MouseDownEvent, MouseMoveEvent, Pixels, Point};
-use moss_model::{Ticks, TimeSignature};
+use moss_model::{KeySignature, Project, Ticks, TimeSignature};
 
-use crate::globals::Selected;
+use crate::globals::{GlobalTrack, Selected};
 use crate::grid::{Grid, Snap};
-use crate::timeline::{EditSignature, Gesture, Timeline, passed_threshold};
+use crate::timeline::{Gesture, Timeline, Tool, passed_threshold};
 use crate::workspace::Command;
 
 /// How close to an end of the cycle range one can grab it.
@@ -40,15 +42,57 @@ enum CyclePart {
     Middle { grab: f64 },
 }
 
-/// A time signature being moved to another bar line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signature {
+    Time(TimeSignature),
+    Key(KeySignature),
+}
+
+impl Signature {
+    pub fn text(self) -> String {
+        match self {
+            Self::Time(time) => time.to_string(),
+            Self::Key(key) => key.to_string().replace('#', "♯").replace('b', "♭"),
+        }
+    }
+
+    pub fn width(self) -> f32 {
+        match self {
+            Self::Time(time) => marker_width(time),
+            Self::Key(key) => {
+                26.0 + 8.0 * f32::from(key.tonic().accidental != 0)
+                    + 10.0 * f32::from(key.is_minor())
+            }
+        }
+    }
+
+    pub fn selected(self, start: Ticks) -> Selected {
+        match self {
+            Self::Time(_) => Selected::Signature(start),
+            Self::Key(_) => Selected::Key(start),
+        }
+    }
+}
+
+/// A signature being moved to another bar line.
 #[derive(Clone, Copy, Debug)]
 pub struct SignatureDrag {
     /// Where it was.
     pub start: Ticks,
+    signature: Signature,
     pressed: Point<Pixels>,
     moving: bool,
     grab: f64,
     pub shown: Ticks,
+}
+
+impl SignatureDrag {
+    pub fn is_in(&self, project: &Project) -> bool {
+        match self.signature {
+            Signature::Time(time) => project.bars().signature_at(self.start) == Some(time),
+            Signature::Key(key) => project.keys().starting_at(self.start) == Some(key),
+        }
+    }
 }
 
 impl CycleDrag {
@@ -214,19 +258,34 @@ impl Timeline {
         }
     }
 
-    // ---- time signatures -------------------------------------------------
+    // ---- signatures -------------------------------------------------
 
     /// Drawing and hit testing must agree even at song-wide zoom.
     pub fn signature_boxes(
         &self,
+        keys: bool,
         cx: &Context<Self>,
-    ) -> impl Iterator<Item = (Ticks, TimeSignature, std::ops::Range<f32>)> {
-        let bars = self.document.read(cx).project().bars();
-        let mut markers = bars
+    ) -> impl Iterator<Item = (Ticks, Signature, std::ops::Range<f32>)> {
+        let project = self.document.read(cx).project();
+        let times = project
+            .bars()
             .signatures()
-            .map(|(start, signature)| {
-                let tick = match self.gesture {
-                    Some(Gesture::Signature(drag)) if drag.start == start => drag.shown,
+            .map(|(t, s)| (t, Signature::Time(s)));
+        let changes = project.keys().iter().map(|(t, k)| (t, Signature::Key(k)));
+        let drag = match self.gesture {
+            Some(Gesture::Signature(d))
+                if d.moving && matches!(d.signature, Signature::Key(_)) == keys =>
+            {
+                Some(d)
+            }
+            _ => None,
+        };
+        let mut markers = times
+            .take_while(move |_| !keys)
+            .chain(changes.take_while(move |_| keys))
+            .map(move |(start, signature)| {
+                let tick = match drag {
+                    Some(drag) if drag.start == start => drag.shown,
                     _ => start,
                 };
                 (start, signature, self.viewport.x_of(tick as f64))
@@ -237,8 +296,8 @@ impl Timeline {
             let (start, signature, x) = markers.next()?;
             let next = markers.peek().map_or(f32::INFINITY, |m| m.2);
             // A dragged marker may cross neighbours in either direction.
-            let width = marker_width(signature);
-            let span = if matches!(self.gesture, Some(Gesture::Signature(d)) if d.moving) {
+            let width = signature.width();
+            let span = if drag.is_some() {
                 x..x + width
             } else {
                 signature_span(x, width, right, next)
@@ -248,12 +307,20 @@ impl Timeline {
         })
     }
 
-    /// The start of the signature whose box is under the pointer.
-    fn signature_under(&self, position: Point<Pixels>, cx: &Context<Self>) -> Option<Ticks> {
+    fn key_lane(&self, p: Point<Pixels>) -> bool {
+        self.global_rows()
+            .any(|(r, b)| r == GlobalTrack::Signature && p.y >= b.center().y)
+    }
+
+    fn signature_under(
+        &self,
+        position: Point<Pixels>,
+        cx: &Context<Self>,
+    ) -> Option<(Ticks, Signature)> {
         let x = f32::from(position.x - self.areas.globals.left());
-        self.signature_boxes(cx)
+        self.signature_boxes(self.key_lane(position), cx)
             .filter(|(_, _, span)| span.contains(&x))
-            .map(|(start, _, _)| start)
+            .map(|(start, signature, _)| (start, signature))
             .last()
     }
 
@@ -267,23 +334,57 @@ impl Timeline {
     }
 
     pub fn press_signature(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        let found = self.signature_under(event.position, cx);
-        self.select_global(found.map_or(Selected::Nothing, Selected::Signature), cx);
+        let found = self.select_signature(event.position, cx);
         let tick = self.tick_under(event.position);
-        if event.click_count == 2 {
+        if event.click_count == 2 || self.tool == Tool::Pencil {
             let bars = self.document.read(cx).project().bars();
-            let start = found.unwrap_or_else(|| bars.at(tick as Ticks).start);
-            cx.emit(EditSignature(start));
-        } else if let Some(start) = found
+            let start = found.map_or_else(|| bars.at(tick as Ticks).start, |(t, _)| t);
+            if self.key_lane(event.position) {
+                cx.emit(Subject::Key { start });
+            } else {
+                cx.emit(Subject::Signature { start });
+            }
+        } else if let Some((start, signature)) = found
             && start > 0
         {
             self.gesture = Some(Gesture::Signature(SignatureDrag {
                 start,
+                signature,
                 pressed: event.position,
                 moving: false,
                 grab: tick - start as f64,
                 shown: start,
             }));
+        }
+    }
+
+    fn select_signature(
+        &mut self,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<(Ticks, Signature)> {
+        let found = self.signature_under(at, cx);
+        self.select_global(found.map_or(Selected::Nothing, |(t, s)| s.selected(t)), cx);
+        found
+    }
+
+    pub fn signature_popup(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) -> Popup {
+        let found = self.select_signature(p, cx);
+        let bars = self.document.read(cx).project().bars();
+        let start = found.map_or_else(|| bars.at(self.tick_under(p) as Ticks).start, |(t, _)| t);
+        Popup::Signatures(Some(start))
+    }
+
+    pub fn add_signature(&self, cx: &mut Context<Self>) {
+        if let Some((track, row)) = self
+            .global_rows()
+            .find(|(r, _)| *r == GlobalTrack::Signature)
+            && let Some(button) = self.add_button(track, row)
+        {
+            cx.emit(OpenMenu {
+                popup: Popup::Signatures(None),
+                at: button.bottom_left(),
+            });
         }
     }
 
@@ -297,7 +398,9 @@ impl Timeline {
         if drag.moving {
             // Bar lines as they are without it.
             let mut bars = self.document.read(cx).project().bars().clone();
-            bars.set(drag.start, None);
+            if matches!(drag.signature, Signature::Time(_)) {
+                bars.set(drag.start, None);
+            }
             let tick = self.tick_under(event.position) - drag.grab;
             // The first bar has a signature already, which can only be edited.
             drag.shown = nearest_bar_line(tick, &bars).max(bars.get(1).start);
@@ -309,9 +412,22 @@ impl Timeline {
         if drag.shown == drag.start {
             return;
         }
-        self.globals.selected = Selected::Signature(drag.shown);
+        self.select_global(drag.signature.selected(drag.shown), cx);
         let (from, to) = (drag.start, drag.shown);
-        self.perform(Command::MoveSignature { from, to }, cx);
+        match drag.signature {
+            Signature::Time(_) => self.perform(Command::MoveSignature { from, to }, cx),
+            Signature::Key(_) => {
+                self.document
+                    .update(cx, |w, cx| w.edit(cx, |e| e.move_key(from, to)));
+            }
+        }
+    }
+
+    pub fn delete_key(&mut self, start: Ticks, cx: &mut Context<Self>) {
+        if start > 0 {
+            self.document
+                .update(cx, |w, cx| w.edit(cx, |e| e.set_key(start, None, false)));
+        }
     }
 
     pub fn delete_signature(&mut self, start: Ticks, cx: &mut Context<Self>) {

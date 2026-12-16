@@ -232,7 +232,7 @@ impl Session {
 
     /// Any of the things that people do. Most errors are fine, such as a lock.
     fn act(&mut self, who: usize) -> Result<(), EditError> {
-        let action = self.below(98);
+        let action = self.below(110);
         self.perform(who, action)
     }
 
@@ -259,6 +259,9 @@ impl Session {
             .filter(|&id| project.stack_kind(id).is_some())
             .collect();
 
+        if action >= 98 {
+            return self.harmony(who, action);
+        }
         if action >= 90 {
             let selected = self.some(&tracks);
             let parent = self.pick(&stacks);
@@ -569,6 +572,51 @@ impl Session {
         Ok(())
     }
 
+    fn harmony(&mut self, who: usize, action: usize) -> Result<(), EditError> {
+        let p = self.editors[who].project();
+        let ids: Vec<_> = p.chords().iter().map(|c| c.id).collect();
+        let changes: Vec<_> = p.keys().iter().skip(1).map(|(t, _)| t).collect();
+        let chosen = self.some(&ids);
+        let key = self.pick(&changes);
+        let tick = self.below(20) as Ticks * BEAT;
+        let by = tick - 5 * BEAT;
+        let n = self.below(30);
+        let colour = (!n.is_multiple_of(3)).then_some(n as u32 * 0x070509);
+        let chord = crate::Chord::parse(["C", "Dm7", "G/B", "F#dim7"][n % 4]).unwrap();
+        let e = &mut self.editors[who];
+        match (action, chosen.first(), key) {
+            (98, ..) => {
+                let ids: Vec<_> = e.project().markers().iter().map(|m| m.id).collect();
+                e.colour_markers(&ids, colour)?;
+            }
+            (99, ..) => {
+                let ids: Vec<_> = e.project().song_sections().iter().map(|s| s.id).collect();
+                e.colour_song_sections(&ids, colour)?;
+            }
+            (100, _, Some(from)) => e.move_key(from, tick)?,
+            (101, _, Some(from)) => e.set_key(from, None, true)?,
+            (100..=102, ..) => {
+                e.set_key(tick, crate::KeySignature::all().nth(n), n.is_multiple_of(2))?
+            }
+            (103, ..) => drop(e.write_chords(tick..tick + BAR, &[(tick, BEAT, chord)])?),
+            (104, Some(id), _) => e.set_chord(*id, chord)?,
+            (105, Some(_), _) => e.move_chords(&chosen, by)?,
+            (106, Some(_), _) => drop(e.copy_chords(&chosen, by)?),
+            (107, Some(id), _) => {
+                let c = e.project().chords().iter().find(|c| c.id == *id).unwrap();
+                let (start, end) = match n % 3 {
+                    0 => (tick.min(c.end() - 1), c.end()),
+                    1 => (c.start, tick.max(c.start + 1)),
+                    _ => (tick, tick + BEAT),
+                };
+                e.resize_chord(*id, start, end)?;
+            }
+            (108, Some(_), _) => e.delete_chords(&chosen)?,
+            _ => drop(e.add_chord(tick, None, chord)?),
+        }
+        Ok(())
+    }
+
     fn arrange(&mut self, who: usize, action: usize) -> Result<(), EditError> {
         let project = self.editors[who].project();
         let markers: Vec<_> = project.markers().iter().map(|m| m.id).collect();
@@ -853,8 +901,24 @@ impl Session {
     fn check_result(&self) {
         let project = self.editors[0].project();
         let document = self.editors[0].document();
+        assert_eq!(project.keys().iter().next().unwrap().0, 0);
+        assert!(
+            project
+                .chords()
+                .windows(2)
+                .all(|pair| pair[0].end() <= pair[1].start)
+        );
+        assert!(
+            project
+                .chords()
+                .iter()
+                .all(|c| c.length > 0 && project.chord_at(c.start) == Some(c))
+        );
         let visible: HashSet<_> = project.clips().map(|clip| clip.id).collect();
         for (id, record) in document.objects() {
+            if matches!(record.birth(), Some(crate::value::Birth::Chord { .. })) {
+                assert!(record.integer(crate::Field::LENGTH).is_none());
+            }
             let is_clip = record.birth() == Some(&crate::value::Birth::Clip);
             if !is_clip || record.is_deleted() || visible.contains(&ClipId(id)) {
                 continue;
