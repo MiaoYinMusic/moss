@@ -58,6 +58,38 @@ pub(super) fn read(
     Ok(report.finish())
 }
 
+/// Use the same rows for a check and for an edit that separates microphones.
+pub(crate) fn microphones(
+    p: &Project,
+    names: &mut Names,
+    found: impl Iterator<Item = moss_model::OutOfStep>,
+) -> Option<Value> {
+    let mut found = found.peekable();
+    found.peek()?;
+    let rows: Vec<_> = found
+        .by_ref()
+        .take(SHOWN)
+        .map(|o| {
+            let what = match o.what {
+                Step::Take => "take",
+                Step::Markers => "markers",
+                Step::FlexMode => "flex",
+                Step::Timing => "timing",
+                Step::Crossfade => "crossfade",
+            };
+            let [a, b] = o.clips.map(|id| names.of(Thing::Region(id)));
+            let ms = o.ms.map(|ms| (ms * 10.).round() / 10.);
+            json!([a, b, what, position(o.at, p.bars()), ms])
+        })
+        .collect();
+    let mut list = json!({"columns":["region", "other", "what", "at", "apart_ms"], "rows":rows});
+    let more = found.count();
+    if more != 0 {
+        list["more"] = json!(more);
+    }
+    Some(list)
+}
+
 /// The answer while it grows, and what every list needs.
 struct Report<'a> {
     s: &'a Session,
@@ -226,18 +258,9 @@ impl<'a> Report<'a> {
     fn out_of_step(&mut self) {
         let found = self.s.editor().out_of_step();
         let found = found.into_iter().filter(|o| self.range.contains(&o.at));
-        let found = found.map(|o| (o.at, o)).collect();
-        let columns = ["region", "other", "what", "at", "apart_ms"];
-        self.list("out_of_step", &columns, found, |r, at, o| {
-            let what = match o.what {
-                Step::Take => "take",
-                Step::Markers => "markers",
-                Step::FlexMode => "flex",
-            };
-            let [a, b] = o.clips.map(|id| r.region(id));
-            let ms = o.ms.map(|ms| (ms * 10.).round() / 10.);
-            json!([a, b, what, r.at(at), ms])
-        });
+        if let Some(rows) = microphones(self.p, self.names, found) {
+            self.answer["out_of_step"] = rows;
+        }
     }
 
     // ---- what is silent -------------------------------------------------------

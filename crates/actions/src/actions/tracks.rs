@@ -119,7 +119,8 @@ struct SetStrip {
     colour: Option<String>,
     /// Bus, Stereo Out or No Output (sends and side chains still work).
     output: Option<TrackRef>,
-    /// Audio only. Use pitch, slicing, polyphonic or off.
+    /// Audio only. Use pitch, slicing, polyphonic or off. Slicing and polyphonic
+    /// suspend Reverse. plays_forward names the affected regions.
     flex: Option<String>,
     /// Include group members according to read groups. Defaults to true.
     take_along: Option<bool>,
@@ -230,6 +231,7 @@ impl Act for SetStrip {
         if let Some(target) = target {
             route(stage, &tracks, target)?;
         }
+        let mut forwards = Vec::new();
         if let Some(mode) = self.flex {
             let mode = match mode.to_ascii_lowercase().as_str() {
                 "pitch" => Some(FlexMode::Pitch),
@@ -255,6 +257,9 @@ impl Act for SetStrip {
                 p.strips_in_order().iter().map(|t| (t.id, t.flex)).collect()
             };
             let before = now(stage.project());
+            if !FlexMode::allows_reverse(mode) {
+                forwards.extend(stage.project().clips().filter(|c| c.reversed).map(|c| c.id));
+            }
             (stage.editor).with_groups(linked, &Default::default(), |e| {
                 Session::set_flex_modes_in(e, &modes)
             })?;
@@ -322,6 +327,10 @@ impl Act for SetStrip {
         let named = stage.track_names(&tracks);
         let others = stage.track_names(&moved.iter().copied().collect::<Vec<_>>());
         let mut result = json!({"track":named[0],"tracks":named,"moved_with":others});
+        forwards.retain(|&id| stage.project().clip(id).is_some_and(|c| !c.reversed));
+        if !forwards.is_empty() {
+            result["plays_forward"] = json!(stage.region_names(&forwards));
+        }
         let all: Vec<_> = tracks.iter().chain(&moved).copied().collect();
         let ids = stage.track_names(&all);
         let after: Vec<_> = all

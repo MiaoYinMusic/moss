@@ -265,6 +265,8 @@ pub struct Clip {
     pub(crate) fixed_pass: bool,
     pub(crate) fade_in_before_ms: f64,
     pub(crate) fade_out_after_ms: f64,
+    pub(crate) comp_seam: bool,
+    pub(crate) cross_length: f64,
     pub(crate) time: crate::tempo::ClipTime,
 }
 

@@ -882,6 +882,7 @@ impl Editor {
             }
             // As the seam of the comp.
             if (sections.get(i + 1)).is_some_and(|next| next.start == section.end) {
+                self.put(part, Field::COMP_SEAM, true);
                 self.put(part, Field::FADE_OUT, SEAM_MS);
                 self.put(part, Field::FADE_TYPE, crate::FadeType::X as i64);
             }
@@ -907,7 +908,12 @@ impl Editor {
         }
         if section.end < clip.source_end {
             inner.extend([Field::FADE_OUT, Field::FADE_OUT_CURVE]);
-            inner.extend([Field::FADE_OUT_AFTER, Field::FADE_TYPE]);
+            inner.extend([
+                Field::FADE_OUT_AFTER,
+                Field::FADE_TYPE,
+                Field::COMP_SEAM,
+                Field::CROSS_LENGTH,
+            ]);
         }
         for field in inner {
             self.put(to, field, Value::Unset);
@@ -1148,9 +1154,7 @@ impl Editor {
         });
         self.put_tempo(copy, tempo);
         self.copy_pitches(source, copy);
-        for point in self.project.flex(source).points() {
-            self.put_marker(copy, point);
-        }
+        self.copy_markers(copy, &self.project.flex(source));
         Ok(copy)
     }
 

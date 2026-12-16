@@ -86,14 +86,21 @@ impl Project {
             })
     }
 
-    /// Direct memberships only. A shared member must not relay the gesture into
-    /// a second group that the strip under the pointer does not belong to.
+    /// A mixer gesture stays in the groups of the strip under the pointer.
+    /// Quantize Locked must reach every microphone, even through a shared member.
     pub fn linked_tracks(&self, track: TrackId, setting: Field) -> BTreeSet<TrackId> {
-        self.groups_of(track)
-            .filter(|g| g.links(setting))
-            .flat_map(|g| self.group_members(g.id))
-            .chain([track])
-            .collect()
+        let mut tracks = BTreeSet::from([track]);
+        let mut pending = vec![track];
+        while let Some(member) = pending.pop() {
+            for group in self.groups_of(member).filter(|g| g.links(setting)) {
+                for id in self.group_members(group.id) {
+                    if tracks.insert(id) && setting == Field::GROUP_QUANTIZE_LOCKED {
+                        pending.push(id);
+                    }
+                }
+            }
+        }
+        tracks
     }
 }
 

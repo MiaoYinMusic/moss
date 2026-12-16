@@ -369,6 +369,115 @@ fn the_same_cut_through_notes_by_both_makes_one_note() {
 }
 
 #[test]
+fn flatten_and_a_new_choice_leave_one_whole_performance() {
+    for count in [1, 3] {
+        for edit in 0..4 {
+            every_way(2, |band, way| {
+                let e = &mut band.editors[0];
+                let tracks: Vec<_> = (0..count).map(|_| e.audio_track()).collect();
+                if count > 1 {
+                    let group = e.add_group("Vocal", 1, &tracks).unwrap();
+                    e.set_group_setting(group, crate::Field::GROUP_QUANTIZE_LOCKED, true)
+                        .unwrap();
+                }
+                let mut clips = Vec::new();
+                for (i, &track) in tracks.iter().enumerate() {
+                    let new = NewTakes {
+                        file: hash(42 + i as u8),
+                        frames: 576_000,
+                        bpm: e.project().bpm(),
+                        takes: [0., 192_000., 384_000.]
+                            .map(|frame| NewTake {
+                                start: 0,
+                                end: 2 * BAR,
+                                frame,
+                            })
+                            .into(),
+                    };
+                    clips.push(e.record_takes(track, &new, "Voice").unwrap()[0]);
+                }
+                let lead = clips[0];
+                let folder = e
+                    .project()
+                    .takes_of(e.project().clip(lead).unwrap())
+                    .unwrap();
+                let [a, b] = [0, 1].map(|i| folder.takes[i].id);
+                if edit == 2 {
+                    e.new_comp(lead).unwrap();
+                } else if edit == 3 {
+                    e.comp(
+                        lead,
+                        &[Stroke {
+                            start: BAR,
+                            end: 2 * BAR,
+                            take: Some(a),
+                        }],
+                    )
+                    .unwrap();
+                }
+                way.part(band);
+                for (i, e) in band.editors.iter_mut().enumerate() {
+                    e.set_agent(Some(Agent {
+                        name: "Desk".into(),
+                        task: 10 + i as u64,
+                    }));
+                }
+                band.editors[0].flatten_takes(&[clips[count / 2]]).unwrap();
+                let e = &mut band.editors[1];
+                if edit == 0 {
+                    e.choose_take(lead, crate::Choice::Take(a)).unwrap();
+                } else {
+                    e.comp(
+                        lead,
+                        &[
+                            Stroke {
+                                start: 0,
+                                end: BEAT,
+                                take: Some(a),
+                            },
+                            Stroke {
+                                start: BEAT,
+                                end: 2 * BAR,
+                                take: Some(b),
+                            },
+                        ],
+                    )
+                    .unwrap();
+                }
+                for e in &mut band.editors {
+                    e.set_agent(None);
+                }
+                let winner = way.order[0];
+                let expected: Vec<_> = tracks
+                    .iter()
+                    .map(|&t| heard(&band.editors[winner], t))
+                    .collect();
+                let told = way.settle(band);
+                assert!(
+                    told[1 - winner]
+                        .iter()
+                        .any(|m| m.outcome == Outcome::TakenBack
+                            && m.author
+                                .agent
+                                .as_ref()
+                                .is_some_and(|a| a.task == 11 - winner as u64)),
+                    "{told:?}"
+                );
+                for e in &band.editors {
+                    for (i, &t) in tracks.iter().enumerate() {
+                        assert_eq!(heard(e, t), expected[i]);
+                        assert_eq!(
+                            e.project().clip(clips[i]).unwrap().chosen.is_none(),
+                            winner == 0 && i == count / 2
+                        );
+                    }
+                }
+            });
+        }
+    }
+}
+
+#[test]
 fn the_same_flattening_and_unpacking_by_both_is_there_once() {
     for unpacks in [false, true] {
         every_way(2, |band, way| {
