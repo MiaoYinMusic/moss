@@ -36,6 +36,9 @@ pub(super) struct Live {
     /// An effect that is in the files of the track. See `Project::first_segment`.
     pub is_in_files: bool,
     pub settings: Option<FileHash>,
+    /// The project has no settings and needs them now. Others of an older project
+    /// stay away as long as all its renders are right: they would be made again.
+    pub first_is_due: bool,
     /// Of one of Moss's own effects.
     pub zones: Vec<moss_instruments::Sample>,
     pub knobs: Vec<(u16, f64)>,
@@ -98,6 +101,8 @@ pub(super) fn reason(error: PluginError) -> String {
 
 /// What has to be known elsewhere.
 pub(super) enum Event {
+    /// The project had none, and this is the file with those that it started with.
+    First(FileHash),
     /// The user has changed the settings, and this is the file with them.
     Changed(FileHash, Option<crate::AgentEdit>),
     /// The plugin does not run any more.
@@ -125,6 +130,7 @@ impl Live {
             bypassed: false,
             is_in_files: false,
             settings: None,
+            first_is_due: false,
             zones: Vec::new(),
             knobs: Vec::new(),
             phase: Phase::Waiting,
@@ -326,6 +332,15 @@ impl Live {
             return None;
         };
         let keeper = running.keeper.as_mut().filter(|_| self.is_mine)?;
+        let is_due =
+            self.first_is_due || running.parameters.is_setting() || keeper.is_changed_by_hand();
+        if is_due
+            && self.settings.is_none()
+            && self.device.plugin().is_some()
+            && let Some(settings) = keeper.first(store)
+        {
+            return Some(Event::First(settings));
+        }
         if running.parameters.waiting_for_agent() && keeper.is_settled() {
             // The ordered state request behind the set owns this revision.
             // A background save would consume it under the wrong name.
@@ -359,6 +374,22 @@ impl Live {
     pub fn keeper(&self) -> Option<&Keeper> {
         let running = self.running().filter(|_| self.is_mine)?;
         running.keeper.as_ref()
+    }
+
+    /// Whether the project does not say how it sounds, and will. Some plugins start
+    /// with another sound every time, so nothing can be rendered before.
+    pub fn waits_for_first(&self) -> bool {
+        self.is_mine
+            && self.settings.is_none()
+            && self.place.is_some()
+            && self.device.plugin().is_some()
+            && match &self.phase {
+                Phase::Waiting | Phase::Starting(..) => true,
+                Phase::Running(running) => {
+                    (running.keeper.as_ref()).is_none_or(Keeper::waits_for_first)
+                }
+                Phase::Failed(_) => false,
+            }
     }
 
     /// Whether it sounds in another way than the project says, or is about to: its

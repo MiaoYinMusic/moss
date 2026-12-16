@@ -53,6 +53,7 @@ pub(super) fn read(
     report.cut_by_sections();
     report.out_of_step();
     let silent = report.not_heard();
+    report.unheard_effects();
     report.notes(&silent);
     Ok(report.finish())
 }
@@ -293,6 +294,26 @@ impl<'a> Report<'a> {
         });
         self.solo();
         silent
+    }
+
+    /// What plays without some of its effects.
+    fn unheard_effects(&mut self) {
+        let mut found = Vec::new();
+        for (i, track) in self.p.strips_in_order().into_iter().enumerate() {
+            let mut clips = self.p.clips_on(track.id);
+            if track.kind.has_clips() && !clips.any(|c| !c.muted && self.touches(c)) {
+                continue;
+            }
+            let effects = self.s.unheard_effects(track.id).into_iter();
+            found.extend(effects.map(|(slot, why)| (i as Ticks, (track.id, slot, why))));
+        }
+        let columns = ["track", "effect", "why"];
+        self.list(
+            "effects_not_heard",
+            &columns,
+            found,
+            |r, _, (track, slot, why)| json!([r.track(track), r.names.of(Thing::Slot(slot)), why]),
+        );
     }
 
     /// One remark, because a solo silences nearly every track.
@@ -642,12 +663,9 @@ fn no_sound(s: &Session, c: &Clip) -> Option<String> {
     let has_file = || s.region_sound(c.id) != Some(RegionSound::NoSound);
     match s.slot_state(slot.id).status {
         SlotStatus::Crashed(why) => Some(format!("{name} failed. {why}")),
-        SlotStatus::NotInstalled if !has_file() => {
-            Some(format!("{name} is not installed on this Mac"))
+        SlotStatus::NotInstalled | SlotStatus::SomebodyElses(_) if !has_file() => {
+            s.why_not_heard(slot.id)
         }
-        SlotStatus::SomebodyElses(owner) if !has_file() => Some(format!(
-            "{name} runs only at {owner}, and no render has arrived"
-        )),
         _ => None,
     }
 }

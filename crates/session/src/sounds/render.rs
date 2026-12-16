@@ -59,6 +59,8 @@ pub(super) struct Renders {
     online: BTreeSet<PersonId>,
     /// Files that are in the store now.
     pub made: Vec<FileHash>,
+    /// Tracks with work, for which the project does not know all settings.
+    pub wait_for_first: BTreeSet<TrackId>,
 }
 
 /// How far a wish of the user is.
@@ -118,6 +120,7 @@ impl Renders {
     pub fn tick(&mut self, core: &mut Core, sounds: &Sounds, around: &Surroundings, is_busy: bool) {
         let now = Instant::now();
         self.look_around(core, around, now);
+        self.wait_for_first.clear();
         if !self.is_shared && self.asked.is_empty() {
             (self.queue, self.current, self.look_at) = (Vec::new(), None, None);
             self.inputs.clear();
@@ -212,6 +215,10 @@ impl Renders {
             core.notice(message.clone());
         }
         self.waiting_for_keys = missing;
+    }
+
+    pub fn online(&self) -> &BTreeSet<PersonId> {
+        &self.online
     }
 
     /// Notes what has happened since the last tick.
@@ -340,6 +347,15 @@ impl Renders {
 
     fn start_next(&mut self, core: &Core, sounds: &Sounds, now: Instant) {
         let project = core.editor.project();
+        let tracks = self.queue.iter().flat_map(|work| {
+            let keys = match &work.job {
+                Work::Notes(_) => BTreeSet::new(),
+                Work::Effects(job) => project.detector_tracks(&job.segment),
+            };
+            keys.into_iter().chain([work.job.track()])
+        });
+        self.wait_for_first
+            .extend(tracks.filter(|track| sounds.slots.waits_for_first(*track)));
         let touched_at = |work: &Waiting| {
             let touched = work
                 .tracks
@@ -408,12 +424,15 @@ impl Renders {
                 .publish_outputs(
                     NewVersion {
                         source: job.source,
+                        is_cut: job.cut.is_some(),
                         slots: job.slots,
                         recipe: job.recipe,
                         file: written.file,
                         gain: written.gain,
                         bpm: render.bpm,
-                        beat_zero: 0,
+                        beat_zero: job.cut.map_or(0, |(from, _)| {
+                            -(job.tempo.frames_at(from as f64).round() as i64)
+                        }),
                         frames: written.frames,
                         length: job.length,
                     },
@@ -654,9 +673,8 @@ impl Waiting {
                     clip.source == job.source
                         && clip.sound_from == job.sound_from
                         && clip.pinned.is_none()
-                        && project
-                            .render_passes(clip)
-                            .any(|pass| project.render_job_at(clip, pass).as_ref() == Some(&*job))
+                        && (project.render_passes(clip).into_iter())
+                            .any(|pass| project.render_jobs_at(clip, pass).any(|it| it == *job))
                 });
                 is_heard.then_some(self)
             }
@@ -704,7 +722,7 @@ impl Render {
                 let slots = job.slots.iter().take(MAX_SLOTS).enumerate();
                 (
                     slots.map(part).collect(),
-                    Step::Preparing(plan, 0..job.length),
+                    Step::Preparing(plan, job.cut.map_or(0, |cut| cut.0)..job.length),
                 )
             }
             Work::Effects(job) => {
@@ -811,7 +829,8 @@ fn again(project: &Project, track: TrackId, asked: &Asked) -> Vec<RenderJob> {
         .flat_map(|clip| {
             project
                 .render_passes(clip)
-                .filter_map(move |pass| project.render_job_at(clip, pass))
+                .into_iter()
+                .flat_map(move |pass| project.render_jobs_at(clip, pass))
         })
         .filter(|job| !asked.done.contains(&job.recipe.full))
         .collect()
@@ -838,19 +857,21 @@ fn plan(project: &Project, job: &RenderJob) -> Option<Plan> {
     let mut clip = (project.clips())
         .find(|clip| clip.source == job.source)?
         .clone();
-    (clip.start, clip.length, clip.repeats_until) = (0, job.length, job.length);
-    (clip.source_start, clip.source_end) = (0, job.length);
+    let from = job.cut.map_or(0, |(from, _)| from);
+    (clip.start, clip.length, clip.repeats_until) = (from, job.length - from, job.length);
+    (clip.source_start, clip.source_end) = (from, job.length);
     clip.looped = Loop::Off;
     let mut performance = project.performance_of([&clip]);
     let mut controls = Vec::new();
     for (&kind, &value) in &job.initial {
         if kind.is_parameter() {
-            performance
-                .parameters
-                .insert(kind, moss_model::Curve::new(kind.motion(), [(0, value)])?);
+            performance.parameters.insert(
+                kind,
+                moss_model::Curve::new(kind.motion(), [(from, value)])?,
+            );
         } else {
             controls.push(moss_model::PlayControl {
-                tick: 0,
+                tick: from,
                 kind,
                 amount: value as f32,
             });

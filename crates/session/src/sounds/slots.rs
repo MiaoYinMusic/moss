@@ -54,6 +54,14 @@ pub(super) struct Slots {
     places: Places,
 }
 
+/// Who needs the settings of plugins that the project does not have. See
+/// [`Live::first_is_due`].
+pub(super) struct NeedFirst<'a> {
+    /// They are about to be rendered.
+    pub tracks: &'a BTreeSet<TrackId>,
+    pub bounce: bool,
+}
+
 impl Slots {
     /// Makes plugins fit the project. Returns the tracks on which one has begun or
     /// ceased to play, or the user has taken one in hand or let go of it.
@@ -64,6 +72,7 @@ impl Slots {
         is_shared: bool,
         arrived: &[FileHash],
         files: &super::Files,
+        need: &NeedFirst,
     ) -> Vec<TrackId> {
         let now = Instant::now();
         if has_edits || self.look_at.is_some_and(|at| now >= at) {
@@ -82,6 +91,7 @@ impl Slots {
             }
         }
         self.start_next(core, now);
+        self.ask_for_first(core, need);
         for live in &mut self.live {
             if live.place.is_some() {
                 live.start_own();
@@ -198,6 +208,9 @@ impl Slots {
                 live.bypassed = slot.bypassed;
                 live.is_in_files = in_files.contains(&slot.id);
                 live.settings = slot.state;
+                live.first_is_due |= plugin.is_some()
+                    && slot.state.is_none()
+                    && !project.was_rendered_through(slot.id);
                 live.knobs = knobs_of(slot);
                 // Effects get theirs below.
                 live.place = Some(0);
@@ -221,6 +234,33 @@ impl Slots {
             } else {
                 // The engine lets go of the whole track.
                 self.gone.insert(live.track);
+            }
+        }
+    }
+
+    /// A copy of a plugin whose settings are not known yet gets those of the original.
+    fn ask_for_first(&mut self, core: &Core, need: &NeedFirst) {
+        let waiting = self.live.iter().filter(|live| live.waits_for_first());
+        let waiting: BTreeMap<_, _> = waiting
+            .map(|live| {
+                let is_due = live.first_is_due || need.bounce || need.tracks.contains(&live.track);
+                (live.slot, is_due)
+            })
+            .collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let original = |slot| {
+            let original = core.editor.unset_original(slot);
+            original.filter(|slot| waiting.contains_key(slot))
+        };
+        let due = waiting.iter().filter(|(_, is_due)| **is_due);
+        let due: BTreeSet<_> = due
+            .map(|(slot, _)| original(*slot).unwrap_or(*slot))
+            .collect();
+        for live in &mut self.live {
+            if waiting.contains_key(&live.slot) {
+                live.first_is_due = due.contains(&live.slot);
             }
         }
     }
@@ -380,9 +420,29 @@ impl Slots {
     pub fn is_unsaved(&self, track: TrackId) -> bool {
         let mut live = self.live.iter().filter(|live| live.track == track);
         live.any(|live| {
-            live.keeper().is_some_and(Keeper::is_unsaved)
+            live.waits_for_first()
+                || live.keeper().is_some_and(Keeper::is_unsaved)
                 || live.running().is_some_and(|r| r.parameters.is_setting())
         })
+    }
+
+    /// Somebody is about to change this one, and undo has to find the way back.
+    pub fn want_first(&mut self, slot: SlotId) {
+        let mut live = self.live.iter_mut();
+        if let Some(live) = live.find(|live| live.slot == slot && live.waits_for_first()) {
+            live.first_is_due = true;
+        }
+    }
+
+    /// Whether the project does not say yet how a plugin on this track sounds.
+    pub fn waits_for_first(&self, track: TrackId) -> bool {
+        let mut live = self.live.iter().filter(|live| live.track == track);
+        live.any(Live::waits_for_first)
+    }
+
+    /// Whether a bounce can know the settings of all plugins.
+    pub fn knows_all(&self) -> bool {
+        self.is_saved() && !self.live.iter().any(Live::waits_for_first)
     }
 
     // ---- settings -------------------------------------------------------------
@@ -400,7 +460,10 @@ impl Slots {
 
     pub fn is_saved(&self) -> bool {
         let mut keepers = self.live.iter().filter_map(Live::keeper);
-        keepers.all(Keeper::is_settled) && !self.is_setting()
+        // One that has not started yet has nothing to save.
+        let is_first =
+            |live: &Live| live.first_is_due && live.keeper().is_some() && live.waits_for_first();
+        keepers.all(Keeper::is_settled) && !self.is_setting() && !self.live.iter().any(is_first)
     }
 
     pub fn is_setting(&self) -> bool {
@@ -411,7 +474,7 @@ impl Slots {
 
     /// Whether every plugin plays with the settings of the project, or never will.
     pub fn is_settled(&self) -> bool {
-        self.is_saved() && self.live.iter().all(Live::is_settled)
+        self.knows_all() && self.live.iter().all(Live::is_settled)
     }
 
     /// Report a new snapshot or a save failure. Some plug-ins signal a
@@ -484,6 +547,18 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
             }
             core.notice(notice);
             return live.stop(Phase::Failed(why));
+        }
+        Event::First(settings) => {
+            match core.editor.set_first_state(live.slot, settings) {
+                Ok(()) => {
+                    // It may have been removed meanwhile.
+                    let slot = core.editor.project().slot(live.slot);
+                    if slot.is_some_and(|slot| slot.state == Some(settings)) {
+                        live.saved(settings);
+                    }
+                }
+                Err(error) => core.notice(SessionError::from(error).to_string()),
+            }
         }
         Event::Changed(settings, by) => {
             let save = |e: &mut moss_model::Editor| e.set_slot_state(live.slot, settings);

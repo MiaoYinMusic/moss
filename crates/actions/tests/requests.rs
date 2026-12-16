@@ -317,7 +317,9 @@ fn prepare() -> (Desk, Rig) {
     .unwrap();
     let (_, slot) = rig.add_instrument("Organ");
     rig.until("catalog and hits", |s| {
-        s.plugin_parameters(slot).is_some() && s.analysis(file).is_some()
+        s.plugin_parameters(slot).is_some()
+            && s.analysis(file).is_some()
+            && s.project().slot(slot).unwrap().state.is_some()
     });
     desk.look(&rig, &Pointing::default());
     (desk, rig)
@@ -437,6 +439,8 @@ fn run_every_example_twice_and_restore_the_song() {
     let _input = rig.use_offline_input(4);
     let mut actions = all().iter().collect::<Vec<_>>();
     actions.sort_by_key(|action| action.name == "set_parameter");
+    // It needs another person, see somebody_elses.rs.
+    actions.retain(|action| action.name != "take_over");
     for action in actions {
         // The live parameter belongs to a running instance. Keep its later state
         // save out of the history of the following examples.
@@ -524,7 +528,7 @@ fn run_every_example_twice_and_restore_the_song() {
                         .strips_in_order()
                         .into_iter()
                         .filter_map(|t| s.project().instrument(t.id))
-                        .all(|i| i.state.is_none())
+                        .all(|i| i.state == before.slot(i.id).unwrap().state)
                 });
             }
             if rig.project().group(personal).is_some() {
@@ -617,6 +621,7 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "move_effect" => ("position", json!(0)),
             "remove_effect" => ("slot", json!("s999")),
             "set_parameter" => ("value", json!(5)),
+            "take_over" => ("slots", json!(["s3"])),
             "write_automation" => ("line", json!([0, "25 dB"])),
             "delete_automation" => ("from", json!("1")),
             "thin_automation" => ("tolerance", json!(105)),
@@ -647,6 +652,7 @@ fn everyday_phrases_find_an_action_in_the_first_three() {
         ("separate instrument outputs", "add_output_bus"),
         ("side chain compressor", "set_effect"),
         ("insert an arpeggiator", "add_effect"),
+        ("take over a plug-in of somebody else", "take_over"),
         ("assign chord to a key", "set_midi_chord"),
         ("bake the arpeggio", "apply_midi_effects"),
         ("spread samples over keys", "map_zones"),
@@ -2585,6 +2591,90 @@ fn a_manual_turn_is_saved_before_the_agent_even_with_a_late_reply_or_close() {
         agree(&mut anna, &mut ben);
         assert!(ben.project().slot(slot).unwrap().state.is_some());
     }
+}
+
+/// The organ has a second knob then, and one that the plug-in refuses.
+fn two_knobs(rig: &mut Rig, slot: moss_model::SlotId) {
+    let plugin = rig.plugin();
+    let first = rig.plugin_parameters(slot).unwrap()[0].clone();
+    let knob = |id, title: &str| moss_session::ParameterInfo {
+        id,
+        title: title.into(),
+        ..first.clone()
+    };
+    let list = vec![knob(7, "Cutoff"), knob(8, "Resonance"), knob(9, "Drive")];
+    plugin.catalog.replace(Some(list));
+    plugin.revision.set(plugin.revision.get() + 1);
+    rig.until("both knobs", |s| {
+        s.plugin_parameters(slot)
+            .is_some_and(|list| list.len() == 3)
+    });
+}
+
+#[test]
+fn several_parameters_are_one_request_that_is_undone_together() {
+    for slow in [false, true] {
+        let (mut desk, mut anna, mut ben, slot) = organ();
+        two_knobs(&mut anna, slot);
+        let plugin = anna.plugin();
+        plugin.slow.set(slow);
+        let state = |rig: &Rig| rig.project().slot(slot).unwrap().state;
+        anna.until("how it has started", |s| {
+            s.project().slot(slot).unwrap().state.is_some()
+        });
+        let before = state(&anna);
+        // A number is an id where no knob is called so.
+        let values = json!({"cutoff":0.8,"8":0.2});
+        let set = request(json!([{"do":"set_parameter","slot":"s1","parameters":values}]));
+        let step = perform(&mut desk, &mut anna, &set).unwrap()["pending_step"]
+            .as_u64()
+            .unwrap();
+        let says = |desk: &mut Desk, rig: &mut Rig| {
+            read(desk, rig, json!({"kind":"history"}))["parameter_steps"][0]["finished"].clone()
+        };
+        assert_eq!(says(&mut desk, &mut anna), false);
+        assert!(desk.undo(&mut anna, step).is_err(), "it is not done yet");
+        anna.until("both are in the project", |s| {
+            !s.parameter_edit_pending(slot, step)
+        });
+        assert_eq!(says(&mut desk, &mut anna), true);
+        assert_eq!((plugin.knob(), plugin.other()), (204, 51));
+        assert!(steps(&anna).iter().all(|it| *it == step));
+        agree(&mut anna, &mut ben);
+        assert_eq!(state(&ben), state(&anna));
+        desk.undo(&mut anna, step).unwrap();
+        assert_eq!(state(&anna), before);
+        anna.until("the knobs are back", |_| {
+            (plugin.knob(), plugin.other()) == (0, 0)
+        });
+    }
+}
+
+#[test]
+fn a_parameter_that_does_not_exist_is_answered_with_the_nearest_names() {
+    let (mut desk, mut anna, _ben, slot) = organ();
+    two_knobs(&mut anna, slot);
+    let before = anna.editor().document().clone();
+    let mut refused = |action: Value| {
+        let why = perform(&mut desk, &mut anna, &request(json!([action]))).unwrap_err();
+        why.text
+    };
+    let set = |values: Value| json!({"do":"set_parameter","slot":"s1","parameters":values});
+    let why = refused(set(json!({"Cutof":0.5})));
+    assert!(why.contains("Try “Cutoff”"), "{why}");
+    assert!(
+        why.contains("“Resonance”") && why.contains("“Drive”"),
+        "{why}"
+    );
+    let single = json!({"do":"set_parameter","slot":"s1","parameter":"Resonanse","value":0.5});
+    assert!(refused(single).contains("Try “Resonance”"));
+    // Nothing is turned if one of them is wrong.
+    refused(set(json!({"Cutoff":0.5,"Resonance":1.5})));
+    refused(set(json!({"Cutoff":0.5,"7":0.6})));
+    refused(set(json!({})));
+    refused(json!({"do":"set_parameter","slot":"s1","parameter":7}));
+    assert!(*anna.editor().document() == before);
+    assert!(anna.plugin().sets.borrow().is_empty());
 }
 
 #[test]

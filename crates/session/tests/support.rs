@@ -280,11 +280,20 @@ pub struct FakePlugins {
     pub outputs: RefCell<Vec<String>>,
     /// The next ones do not start.
     pub is_broken: Cell<bool>,
+    /// As Repro-5: the next ones start with another sound each, also offline.
+    pub starts_at_random: Cell<bool>,
+    /// The next ones are not there before this is false again.
+    pub is_slow: Rc<Cell<bool>>,
 }
 
 impl FakePlugins {
     pub fn uninstall(&self, plugin: &Plugin) {
         self.removed.borrow_mut().insert(plugin.class_id);
+    }
+
+    #[allow(dead_code)]
+    pub fn install(&self, plugin: &Plugin) {
+        self.removed.borrow_mut().remove(&plugin.class_id);
     }
 
     /// Installs another version than the projects name.
@@ -337,6 +346,11 @@ impl PluginHost for FakePlugins {
         let plugin = plugin.plugin().unwrap();
         self.loads.set(self.loads.get() + 1);
         let settings = Arc::new(Settings::default());
+        if self.starts_at_random.get() {
+            // The same in every run of a test.
+            let knob = (self.loads.get() * 89 % 251) as u8;
+            settings.knob.store(knob, Relaxed);
+        }
         let fake = Rc::new(FakePlugin {
             outputs: self.outputs.borrow().clone(),
             plugin: plugin.clone(),
@@ -363,7 +377,12 @@ impl PluginHost for FakePlugins {
             false => Box::new(FakeGain(settings, None)),
         };
         let loaded: Box<dyn LoadedPlugin> = Box::new(Loaded(fake));
-        Box::pin(future::ready(Ok((loaded, processor))))
+        let mut started = Some((loaded, processor));
+        let is_slow = self.is_slow.clone();
+        Box::pin(future::poll_fn(move |_| match is_slow.get() {
+            true => std::task::Poll::Pending,
+            false => std::task::Poll::Ready(Ok(started.take().expect("it is asked once"))),
+        }))
     }
 }
 
@@ -499,7 +518,7 @@ impl LoadedPlugin for Loaded {
         self.reply(Ok(format!("{:.0}{unit}", value * 100.0)))
     }
     fn set_parameter(&self, id: u32, value: f64) -> Reply<()> {
-        if id != 7 {
+        if id != 7 && id != 8 {
             return self.reply(Err("No such knob"));
         }
         let fake = self.0.clone();
@@ -514,7 +533,11 @@ impl LoadedPlugin for Loaded {
                 )));
             }
             fake.sets.borrow_mut().push((id, value));
-            fake.turn_knob((value * 255.0).round() as u8);
+            let value = (value * 255.0).round() as u8;
+            match id {
+                7 => fake.turn_knob(value),
+                _ => fake.turn_other(value),
+            }
             std::task::Poll::Ready(Ok(()))
         }))
     }

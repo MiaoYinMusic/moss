@@ -89,10 +89,11 @@ impl Desk {
         };
         let pending: Vec<_> = (parameters.iter().rev().skip(skip).take(limit))
             .map(|(&task, &slot)| {
-                if saved(task) {
-                    json!({"pending_step":task,"finished":true,"step":task})
-                } else if s.parameter_edit_pending(slot, task) {
+                // Of several parameters, the first ones can be there already.
+                if s.parameter_edit_pending(slot, task) {
                     json!({"pending_step":task,"finished":false})
+                } else if saved(task) {
+                    json!({"pending_step":task,"finished":true,"step":task})
                 } else {
                     json!({"pending_step":task,"finished":true,"step":null,"reason":"No separate agent state was saved. Check the plug-in and history before retrying."})
                 }

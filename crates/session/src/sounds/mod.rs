@@ -45,7 +45,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use moss_media::Peaks;
-use moss_model::{Dirty, FileHash, PersonId, Project, SlotId, TrackId};
+use moss_model::{Dirty, FileHash, PersonId, Project, Slot, SlotId, TrackId};
 
 pub use api::{BounceRange, FileState, SlotState, SlotStatus};
 pub use files::{Analysis, Pitches};
@@ -156,6 +156,10 @@ impl Sounds {
             around.is_shared,
             around.arrived,
             &self.files,
+            &slots::NeedFirst {
+                tracks: &self.renders.wait_for_first,
+                bounce: !self.bouncing.is_empty(),
+            },
         );
         self.tick_parameters(core, false);
         // A recording gets all the power that there is.
@@ -166,7 +170,7 @@ impl Sounds {
             self.files.add_to_store(file);
         }
         self.renders = renders;
-        if !self.bouncing.is_empty() && self.slots.is_saved() {
+        if !self.bouncing.is_empty() && self.slots.knows_all() {
             for job in &mut self.bouncing {
                 job.settled(core);
             }
@@ -220,6 +224,41 @@ impl Sounds {
 
     pub fn slot_state(&self, core: &Core, slot: SlotId) -> SlotState {
         self.slots.state(core, slot)
+    }
+
+    /// Why a plug-in that does not run here is not heard, and whether that will change.
+    /// Only for one that is not in what is played.
+    pub fn why_not_heard(&self, core: &Core, slot: &Slot) -> String {
+        let project = core.editor.project();
+        let name = slot.device.name();
+        if let SlotStatus::Crashed(why) = self.slot_state(core, slot.id).status {
+            return format!("“{name}” failed. {why}");
+        }
+        let gone = format!("“{name}” is missing here and cannot be heard on this Mac.");
+        let Some(owner) = slot.owner.filter(|owner| *owner != core.editor.me()) else {
+            return gone;
+        };
+        let segments = project.segments(slot.track);
+        let has_files = project
+            .first_segment(slot.track)
+            .iter()
+            .any(|other| other.id == slot.id)
+            || segments.iter().any(|it| it.through.contains(&slot.id));
+        if !has_files {
+            return format!(
+                "{gone} Moss sends the sound of plug-ins on tracks to the others, but not of \
+                 those on buses and Stereo Out."
+            );
+        }
+        match self.renders.online().contains(&owner) {
+            true => format!(
+                "“{name}” is not heard yet. Its sound is on its way, ask again in a few seconds."
+            ),
+            false => format!(
+                "“{name}” is not heard here. Its sound comes from {}, who is not connected.",
+                core.editor.name_of(owner)
+            ),
+        }
     }
 
     /// The knobs and levels of one of Moss's own effects, while it runs.
