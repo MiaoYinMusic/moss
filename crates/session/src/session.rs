@@ -222,7 +222,8 @@ impl Session {
         Self::new(editor, setup)
     }
 
-    fn new(editor: Editor, setup: Setup) -> Result<Self, SessionError> {
+    fn new(mut editor: Editor, setup: Setup) -> Result<Self, SessionError> {
+        editor.set_combined_undo_limit(moss_sync::MAX_CHANGE);
         let temporary = editor.folder().is_none().then(temporary_folder);
         let store = open_store(&editor, temporary.as_deref())?;
         let is_offline = setup.output == Output::Offline;
@@ -1455,7 +1456,13 @@ impl Session {
         // Loops of 0.2.3 are there from the start, come from others or with undo.
         // They sound right without this until somebody edits their notes.
         if !core.transport.recording && !self.loops_failed && self.sharing.is_quiet() {
-            self.loops_failed = core.editor.save_loop_edges().is_err();
+            if let Err(error) = core.editor.save_loop_edges() {
+                self.loops_failed = true;
+                core.notice(format!(
+                    "Moss could not save the MIDI loop lengths. {error}. \
+                     Reopen the project before editing the looped notes."
+                ));
+            }
             add(&mut dirty, &core.editor.take_dirty());
         }
         add(&mut self.unseen, &dirty);

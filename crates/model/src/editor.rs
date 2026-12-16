@@ -34,6 +34,7 @@ pub struct Editor {
     pub(crate) document: Document,
     pub(crate) project: Project,
     pub(crate) history: History,
+    combined_undo_limit: Option<usize>,
     folder: Option<ProjectFolder>,
     /// The change that is being made.
     draft: Option<Draft>,
@@ -274,6 +275,7 @@ impl Editor {
             document: Document::default(),
             project: Project::default(),
             history: History::default(),
+            combined_undo_limit: None,
             folder: None,
             draft: None,
             gesture: None,
@@ -438,6 +440,12 @@ impl Editor {
         self.edit(ChangeKind::Plugin, label, edits)
     }
 
+    /// Limit an undo combining several steps to what the server can accept.
+    /// A single old edit cannot be split up and must remain undoable.
+    pub fn set_combined_undo_limit(&mut self, bytes: usize) {
+        self.combined_undo_limit = Some(bytes);
+    }
+
     /// A [`group`](Self::group) that is refused if somebody else could not get it,
     /// or its undo, because it has more than `limit` bytes. That also holds while
     /// nobody shares the project, because it can be shared later.
@@ -449,15 +457,14 @@ impl Editor {
     ) -> Result<R, EditError> {
         self.edit(ChangeKind::Edit, label, |editor| {
             let result = edits(editor)?;
-            let seen = editor.seen;
-            let size = editor.draft.as_mut().map_or(0, |draft| {
-                draft.change.seen = seen;
-                draft.change.to_bytes().len().max(draft.size_of_undo())
-            });
-            if size > limit {
-                return Err(EditError::Impossible(
-                    "this is too large to share as one change. Do it in several parts",
-                ));
+            if let Some(draft) = &editor.draft {
+                // `finish` can add a byte.
+                let size = draft.change.to_bytes().len() + 1;
+                if size.max(draft.size_of_undo()) > limit {
+                    return Err(EditError::Impossible(
+                        "this is too large to share as one change. Do it in several parts",
+                    ));
+                }
             }
             Ok(result)
         })
@@ -672,8 +679,10 @@ impl Editor {
                 person: self.me,
                 agent: self.agent.clone(),
             };
+            let mut change = Change::new(id, author, kind, label);
+            change.seen = self.seen;
             self.draft = Some(Draft {
-                change: Change::new(id, author, kind, label),
+                change,
                 before: Vec::new(),
                 stale: Vec::new(),
                 needs_compaction: false,
@@ -889,6 +898,22 @@ impl Editor {
         (draft.change.writes, draft.before) = writes.into_iter().unzip();
     }
 
+    fn store_change(&mut self, change: &Change) -> Result<(), EditError> {
+        if let Some(limit) = self.combined_undo_limit
+            && let ChangeKind::Undo(ids) = &change.kind
+            && ids.len() > 1
+            && change.to_bytes().len() > limit
+        {
+            return Err(EditError::Impossible(
+                "This undo is too large to share. Undo fewer steps at a time.",
+            ));
+        }
+        if let Some(folder) = &mut self.folder {
+            folder.append(change, true).map_err(EditError::Disk)?;
+        }
+        Ok(())
+    }
+
     fn finish(&mut self) -> Result<(), EditError> {
         let Some(mut draft) = self.draft.take() else {
             return Ok(());
@@ -915,14 +940,12 @@ impl Editor {
             change.look_after();
         }
 
-        if let Some(folder) = &mut self.folder
-            && let Err(error) = folder.append(&change, true)
-        {
+        if let Err(error) = self.store_change(&change) {
             for (write, before) in change.writes.iter().zip(before) {
                 self.document.restore(write.object, write.field, before);
             }
             self.project = Project::of(&self.document);
-            return Err(EditError::Disk(error));
+            return Err(error);
         }
         self.dirty.add(dirty);
         self.outgoing.push(change.clone());
