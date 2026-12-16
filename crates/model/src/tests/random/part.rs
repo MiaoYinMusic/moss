@@ -2,6 +2,8 @@
 //! before and after, the music of each region and of each pass, the chords and the key
 //! signatures are then as the agent had left them, or as if the agent had never been there.
 
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::value::Birth;
 use crate::{Document, Field, HistoryObject, ObjectId, Value};
@@ -121,6 +123,7 @@ fn round(seed: u64) -> Outcome {
     // during rearrangement. Predict their position from the surviving section.
     let replay = Project::of(&without);
     let mut unpredicted = Vec::new();
+    let mut with_track = HashSet::new();
     let others = e.history.steps[start..].iter().map(|step| &step.change);
     let others = others.filter(|change| !ids.contains(&change.id));
     let framed: Vec<_> = (others.flat_map(|change| &change.writes))
@@ -146,11 +149,14 @@ fn round(seed: u64) -> Outcome {
             .steps
             .iter()
             .filter(|step| ids.contains(&step.change.id));
-        for w in hidden
-            .flat_map(|step| &step.change.writes)
-            .filter(|w| w.deletes())
-        {
-            let object = w.object;
+        let hidden = hidden.flat_map(|step| &step.change.writes);
+        let hidden = hidden.filter(|w| w.deletes()).map(|w| w.object);
+        let mut hidden: BTreeSet<_> = hidden.collect();
+        // With a track its regions are gone, too.
+        let regions = replay.clips().filter(|c| hidden.contains(&c.track.0));
+        with_track.extend(regions.map(|clip| clip.id.0));
+        hidden.extend(&with_track);
+        for object in hidden {
             let Some(record) = without.record(object) else {
                 continue;
             };
@@ -284,7 +290,9 @@ fn round(seed: u64) -> Outcome {
     }
     let is = |other: &Document, id: ObjectId| state(after, id) == state(other, id);
     for (of, parts) in music(&[&before, &without, after]) {
-        let stays = parts.iter().all(|id| is(&before, *id));
+        // A track can come back and bring a region to its section while others stay.
+        let has_followed = |id| with_track.contains(&id) && is(&without, id);
+        let stays = parts.iter().all(|id| is(&before, *id) || has_followed(*id));
         let goes = parts.iter().all(|id| is(&without, *id));
         assert!(
             stays || goes,
