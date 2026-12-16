@@ -636,6 +636,11 @@ fn a_note_that_goes_with_a_part_is_kept_or_reported() {
 }
 
 #[test]
+fn joins_with_other_distances_do_not_double_the_music() {
+    Partners::new(10034522).run();
+}
+
+#[test]
 fn an_edge_goes_to_the_right_part_of_what_two_have_joined() {
     for seed in [80692, 1144974] {
         eprintln!("seed {seed}");
