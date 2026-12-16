@@ -587,6 +587,11 @@ impl Controls {
             Field::Name => self.data.name.clone(),
         };
         let editor = ui::Editor::open(
+            if matches!(field, Field::Send(_)) {
+                "This send is no longer available."
+            } else {
+                "This track is no longer available."
+            },
             value,
             window,
             cx,

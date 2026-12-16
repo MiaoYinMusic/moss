@@ -160,8 +160,8 @@ impl Shell {
         let people_panel = cx.new(|_| PeoplePanel::default());
         let history = cx.new(|_| HistoryPanel::default());
 
-        cx.observe_in(&document, window, |this, document, window, cx| {
-            this.check_entry(window, cx);
+        cx.observe(&document, |this, document, cx| {
+            this.check_entry(cx);
             let w = document.read(cx);
             if let Some(Popup::Takes { clip, take }) = this.open_popup
                 && !w.is_closed()
@@ -332,6 +332,10 @@ impl Shell {
         self.tell_views(&changed, cx);
         self.keep_focus(window, cx);
         for key in &changed.keys {
+            // Plug-in keys bypass the focused field and go straight to the shell.
+            if self.typing_text(window, cx) {
+                break;
+            }
             if let Some(command) = commands::from_plugin_window(key) {
                 let (focus, action) = (self.focus.clone(), (command.action)());
                 // It is carried out by this view, which is being updated now.
@@ -1243,9 +1247,17 @@ impl Shell {
         }
     }
 
-    /// Key commands that are plain characters. Not key bindings, because those
-    /// also fire when a held key repeats and while typing in a text field.
+    // ConsumeKey is handled only on the focused text field. The shell also
+    // knows about a dialog before the field has been drawn for the first time.
+    fn typing_text(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.entry.is_some() || window.is_action_available(&crate::text_field::ConsumeKey, cx)
+    }
+
+    /// Plain key commands must ignore held keys and typing in a field.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.typing_text(window, cx) {
+            return cx.stop_propagation();
+        }
         if self.typing_key(event, cx) {
             return;
         }
@@ -1528,7 +1540,7 @@ impl Render for Shell {
         });
         let side = (self.layout.side).map(|side| self.render_side(side, cx));
         let typing = (self.typing.clone()).filter(|typing| typing.read(cx).is_visible());
-        let is_typing_text = self.timeline.read(cx).dialog.is_some();
+        let is_typing_text = self.entry.is_some() || self.timeline.read(cx).dialog.is_some();
         let shell = cx.weak_entity();
         let root = div()
             .key_context(match is_typing_text {

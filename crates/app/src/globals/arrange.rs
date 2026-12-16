@@ -74,7 +74,13 @@ impl BoxDrag {
 
     /// Whether what it holds is still there.
     pub fn is_in(&self, project: &Project) -> bool {
-        match self.grabbed {
+        self.grabbed.is_in(project)
+    }
+}
+
+impl BoxId {
+    fn is_in(self, project: &Project) -> bool {
+        match self {
             BoxId::Marker(id) => project.markers().iter().any(|it| it.id == id),
             BoxId::Section(id) => project.song_sections().iter().any(|it| it.id == id),
         }
@@ -580,6 +586,10 @@ impl Timeline {
     /// Gives all that is selected in these tracks one name.
     pub fn name_boxes(&mut self, name: &str, cx: &mut Context<Self>) {
         let ids: Vec<_> = self.selected_boxes(cx).iter().map(|it| it.id).collect();
+        self.name_targets(&ids, name, cx);
+    }
+
+    fn name_targets(&mut self, ids: &[BoxId], name: &str, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
             w.edit(cx, |e| {
                 let label = match ids.first() {
@@ -606,17 +616,27 @@ impl Timeline {
             BoxId::Marker(_) => "Rename Marker",
             BoxId::Section(_) => "Rename Section",
         };
+        let ids: Vec<_> = selected.iter().map(|it| it.id).collect();
+        let targets = ids.clone();
         let field = ui::Editor::open(
+            match first.id {
+                BoxId::Marker(_) => "A marker being renamed was deleted.",
+                BoxId::Section(_) => "A section being renamed was deleted.",
+            },
             first.name.clone(),
             window,
             cx,
-            |this: &mut Self, name, cx| {
-                this.name_boxes(name, cx);
+            move |this: &mut Self, name, cx| {
+                this.name_targets(&ids, name, cx);
                 true
             },
             |this| this.dialog = None,
         );
-        self.dialog = Some(Dialog::Rename(title, field));
+        self.dialog = Some(Dialog::Rename(
+            title,
+            field,
+            Box::new(move |p| targets.iter().all(|id| id.is_in(p))),
+        ));
         cx.notify();
     }
 

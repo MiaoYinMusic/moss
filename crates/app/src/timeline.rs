@@ -288,6 +288,12 @@ impl Timeline {
         self.playing = transport.playing;
         let project = document.project();
         self.levels.retain(|id, _| project.track(*id).is_some());
+        if let Some(Dialog::Rename(_, _, present)) = &self.dialog
+            && !present(project)
+        {
+            // The editor hands its focused field to the window.
+            self.dialog = None;
+        }
         if let Some(Dialog::Delete(ids)) = &mut self.dialog {
             ids.retain(|id| project.track(*id).is_some());
             if ids.is_empty() {

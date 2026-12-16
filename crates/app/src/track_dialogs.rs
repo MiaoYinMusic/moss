@@ -12,7 +12,11 @@ pub enum Dialog {
     New,
     Stack,
     Delete(Vec<TrackId>),
-    Rename(&'static str, ui::Editor),
+    Rename(
+        &'static str,
+        ui::Editor,
+        Box<dyn Fn(&moss_model::Project) -> bool>,
+    ),
 }
 
 fn title(text: &'static str) -> Div {
@@ -125,7 +129,9 @@ impl Timeline {
         } else {
             "Rename Track"
         };
+        let targets = ids.clone();
         let field = ui::Editor::open(
+            "A track being renamed was deleted.",
             t.name.clone(),
             window,
             cx,
@@ -139,7 +145,11 @@ impl Timeline {
             },
             |this| this.dialog = None,
         );
-        self.dialog = Some(Dialog::Rename(title, field));
+        self.dialog = Some(Dialog::Rename(
+            title,
+            field,
+            Box::new(move |p| targets.iter().all(|&id| p.track(id).is_some())),
+        ));
     }
 
     pub fn rename_regions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -153,7 +163,9 @@ impl Timeline {
         } else {
             "Rename Regions"
         };
+        let targets = ids.clone();
         let field = ui::Editor::open(
+            "A region being renamed was deleted.",
             c.name.clone(),
             window,
             cx,
@@ -167,7 +179,11 @@ impl Timeline {
             },
             |this| this.dialog = None,
         );
-        self.dialog = Some(Dialog::Rename(title, field));
+        self.dialog = Some(Dialog::Rename(
+            title,
+            field,
+            Box::new(move |p| targets.iter().all(|&id| p.clip(id).is_some())),
+        ));
     }
 
     /// One large button for each kind of track.
@@ -222,7 +238,7 @@ impl Timeline {
         let cancel = ui::button("cancel-track", "Cancel")
             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
         let content = match self.dialog.as_ref()? {
-            Dialog::Rename(name, editor) => panel()
+            Dialog::Rename(name, editor, _) => panel()
                 .w(px(268.))
                 .child(title(name))
                 .child(editor.field.clone()),

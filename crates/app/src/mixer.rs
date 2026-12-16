@@ -230,7 +230,19 @@ impl GroupPanel {
         let focus = cx.focus_handle();
         let back = window.focused(cx);
         focus.focus(window, cx);
-        cx.observe(&document, |_, _, cx| cx.notify()).detach();
+        cx.observe(&document, |this, doc, cx| {
+            let w = doc.read(cx);
+            if !w.is_closed()
+                && this
+                    .selected
+                    .is_some_and(|id| w.project().group(id).is_none())
+            {
+                this.editing = None;
+                this.selected = None;
+            }
+            cx.notify();
+        })
+        .detach();
         Self {
             document,
             track: TrackId::from_raw(track),
@@ -263,6 +275,7 @@ impl GroupPanel {
             return;
         };
         self.editing = Some(ui::Editor::open(
+            "This group is no longer available.",
             g.name.clone(),
             window,
             cx,

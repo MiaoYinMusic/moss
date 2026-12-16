@@ -120,6 +120,41 @@ fn isolated_strips_explain_what_is_missing() {
     }
 }
 #[test]
+fn measuring_together_matches_individual_rows_without_scratch_files() {
+    let (mut d, mut s) = chord();
+    perform(
+        &mut d,
+        &mut s,
+        json!({"do":"add_track","kind":"audio","name":"Empty"}),
+    )
+    .unwrap();
+    let tracks = ["Empty", "Pad", "Stereo Out"];
+    let measure = |tracks: &[&str]| json!({"do":"measure","tracks":tracks,"each":"1 beat","from":"2","to":"2.3"});
+    let n = start(&mut d, &mut s, measure(&tracks));
+    let check = |s: &moss_session::Session| {
+        assert!(!std::fs::read_dir(s.path().unwrap()).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("moss-measure-")
+        }))
+    };
+    check(&s);
+    s.until("all strips rendered", |s| {
+        check(s);
+        s.bounce_jobs().next().is_none()
+    });
+    let together = finish(&mut d, &mut s, n);
+    let mut expected = Vec::new();
+    for track in tracks {
+        let one = job(&mut d, &mut s, measure(&[track]));
+        expected.extend(one["rows"].as_array().unwrap().iter().cloned());
+    }
+    assert_eq!(together["result"]["rows"], json!(expected));
+    assert!(expected[0][3].is_null() && expected[2][3].is_number());
+}
+
+#[test]
 fn one_table_in_request_order_with_clipped_sections() {
     let (mut d, mut s) = chord();
     perform(

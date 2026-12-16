@@ -282,7 +282,8 @@ impl Inspector {
             .as_ref()
             .is_some_and(|d| d.slots.iter().any(|s| s.midi && !s.bypassed));
         let track = selected.as_ref().map(|s| (s.track, s.name.clone(), s.kind));
-        if self.track.as_ref().map(|t| t.0) != track.as_ref().map(|t| t.0)
+        let changed_track = self.track.as_ref().map(|t| t.0) != track.as_ref().map(|t| t.0);
+        if changed_track
             || self
                 .regions
                 .iter()
@@ -290,6 +291,8 @@ impl Inspector {
                 .ne(regions.iter().map(|r| r.id))
             || self.regions.iter().zip(&regions).any(|(a, b)| {
                 a.transpose.is_some() != b.transpose.is_some()
+                    || a.fine_tune.is_some() != b.fine_tune.is_some()
+                    || a.fades_ms.is_some() != b.fades_ms.is_some()
                     || a.velocity.is_some() != b.velocity.is_some()
                     || a.quantize.is_some() != b.quantize.is_some()
                     || a.gain_db.is_some() != b.gain_db.is_some()
@@ -297,7 +300,9 @@ impl Inspector {
         {
             self.menu = None;
             self.version_open = false;
-            self.edit = None;
+            if changed_track || !matches!(self.edit, Some((Property::TrackName, _))) {
+                self.edit = None;
+            }
         }
         self.track = track;
         self.regions = regions;
@@ -440,6 +445,11 @@ impl Inspector {
                     cx.listener(move |this, e: &gpui::MouseDownEvent, w, cx| {
                         if e.click_count == 2 {
                             let editor = ui::Editor::open(
+                                if property == Property::TrackName {
+                                    "The track was deleted or deselected."
+                                } else {
+                                    "A region was deleted or the selection changed."
+                                },
                                 value.clone(),
                                 w,
                                 cx,

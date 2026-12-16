@@ -1010,7 +1010,9 @@ fn the_file_from_before_a_knob_change_is_not_printed_while_the_new_one_is_on_its
         .unwrap();
     let meter = stage
         .rig
-        .render_measurement(&folder, Some(track), BounceRange::Song)
+        .render_measurements(&[track], BounceRange::Song, |_, _| {
+            Ok(Some(|_: &[f32], _, _: &dyn Fn(f32) -> bool| Ok(())))
+        })
         .unwrap();
     stage.until("all three answers", |s| s.bounce_jobs().next().is_none());
     for job in [place, export] {
@@ -1111,7 +1113,9 @@ fn bypass_is_intentional_silence_even_without_the_instrument() {
     let folder = stage.rig.folder().to_owned();
     let meter = stage
         .rig
-        .render_measurement(&folder, Some(track), BounceRange::Song)
+        .render_measurements(&[track], BounceRange::Song, |_, _| {
+            Ok(Some(|_: &[f32], _, _: &dyn Fn(f32) -> bool| Ok(())))
+        })
         .unwrap();
     let export = stage
         .rig

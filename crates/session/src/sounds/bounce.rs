@@ -34,6 +34,7 @@ pub(super) struct Bouncing {
     snapshot: Snapshot,
     since: Instant,
     step: Step,
+    done: usize,
     written: Vec<Written>,
     stem_samples: Option<usize>,
     result: BounceResult,
@@ -88,7 +89,7 @@ const REMINDER: &str = "MOSSBOUNCE1\n";
 // Keep only a display name. A project from another computer must never
 // instruct us to resume a write to an arbitrary destination on this one.
 fn reminder(core: &Core, request: &Request) -> Option<TemporaryFile> {
-    if matches!(request.purpose, Purpose::Measure) {
+    if matches!(request.purpose, Purpose::Measure(_)) {
         return None;
     }
     let folder = core.unfinished_folder()?;
@@ -146,14 +147,15 @@ impl Bouncing {
             sounds,
             !matches!(request.purpose, Purpose::Export)
                 && request.pieces.iter().any(|p| p.tracks.is_empty()),
+            matches!(request.purpose, Purpose::Place(..) | Purpose::Sample(..)),
         );
         // A measurement changes nothing, and has its remarks.
-        if matches!(request.purpose, Purpose::Measure) {
+        if matches!(request.purpose, Purpose::Measure(_)) {
             snapshot.late = Late::GoOn;
         }
         // What is left of a sound after ten seconds does not move a meter.
         let tail = match request.purpose {
-            Purpose::Measure => 10.,
+            Purpose::Measure(_) => 10.,
             _ => LONGEST_TAIL_SECONDS,
         };
         for piece in &mut request.pieces {
@@ -174,6 +176,7 @@ impl Bouncing {
             snapshot,
             since: Instant::now(),
             step: Step::Settling,
+            done: 0,
             written: Vec::new(),
             stem_samples: None,
             result: BounceResult::default(),
@@ -188,6 +191,7 @@ impl Bouncing {
             self.request.purpose,
             Purpose::Place(..) | Purpose::Sample(..)
         ) {
+            self.done = 0;
             self.written.clear();
             self.result = BounceResult::default();
             self.step = Step::Settling;
@@ -216,10 +220,10 @@ impl Bouncing {
         let fraction = match &self.step {
             Step::Rendering(_, task) => Some(0.95 * task.progress()),
             Step::Writing(_) => Some(0.95),
-            _ if !self.written.is_empty() || self.stem_samples.is_some() => Some(0.0),
+            _ if self.done > 0 || self.stem_samples.is_some() => Some(0.0),
             _ => None,
         };
-        let done = self.written.len();
+        let done = self.done;
         let pieces = &self.request.pieces;
         let reference = self.is_measuring_the_end();
         let measured = usize::from(self.stem_samples.is_some());
@@ -232,7 +236,7 @@ impl Bouncing {
     }
 
     fn is_measuring_the_end(&self) -> bool {
-        let piece = self.request.pieces.get(self.written.len());
+        let piece = self.request.pieces.get(self.done);
         piece.is_some_and(|piece| self.request.is_reference(piece))
     }
 
@@ -259,10 +263,10 @@ impl Bouncing {
             }
             Ok(true) => {
                 let text = match self.request.purpose {
-                    Purpose::Measure => return Some(Ok(std::mem::take(&mut self.result))),
+                    Purpose::Measure(_) => return Some(Ok(std::mem::take(&mut self.result))),
                     Purpose::Mix => self.report(self.written[0].peak),
                     Purpose::Export => {
-                        let count = self.written.len();
+                        let count = self.done;
                         let what = if count == 1 {
                             let name = self.result.files[0].file_name().unwrap_or_default();
                             format!("“{}”", name.to_string_lossy())
@@ -313,7 +317,7 @@ impl Bouncing {
 
     fn failure(&self, error: SessionError) -> String {
         let export = matches!(self.request.purpose, Purpose::Export);
-        let mut text = match self.request.pieces.get(self.written.len()) {
+        let mut text = match self.request.pieces.get(self.done) {
             Some(piece) if export => format!("“{}” was not exported.", piece.output_name()),
             Some(piece) => format!("“{}” was not bounced.", piece.name),
             None if export => "The export could not be finished.".into(),
@@ -335,7 +339,7 @@ impl Bouncing {
         sounds: &Sounds,
         sharing: &Sharing,
     ) -> Result<bool, SessionError> {
-        let piece = &self.request.pieces[self.written.len()];
+        let piece = &self.request.pieces[self.done];
         let options = self.request.render;
         self.step = match &mut self.step {
             Step::Settling => {
@@ -355,7 +359,7 @@ impl Bouncing {
                 if !sounds.files.is_settled(needs)? {
                     return Ok(false);
                 }
-                let measuring = matches!(self.request.purpose, Purpose::Measure);
+                let measuring = matches!(self.request.purpose, Purpose::Measure(_));
                 let mut remarks = Vec::new();
                 if piece.lead.limited {
                     remarks.push("The 60-second lead-in cut off an earlier attack. Render from an earlier position for the full sound.".into());
@@ -400,6 +404,21 @@ impl Bouncing {
                         ));
                     }
                 }
+                let meter = if let Purpose::Measure(prepare) = &mut self.request.purpose {
+                    let analysis = |file| {
+                        sounds
+                            .analysis(file)
+                            .ok_or_else(|| sounds.with_progress(sharing, file))
+                    };
+                    let Some(meter) =
+                        prepare(&core.editor, &analysis).map_err(SessionError::Say)?
+                    else {
+                        return Ok(false);
+                    };
+                    Some(meter)
+                } else {
+                    None
+                };
                 let plan = std::mem::take(plan);
                 let mut ensemble = std::mem::replace(ensemble, Ensemble::new(Vec::new()));
                 let processors = ensemble.take_processors();
@@ -409,18 +428,26 @@ impl Bouncing {
                 // The frame in which the engine starts a region at this tick.
                 let lead = tempo.frames_between(piece.lead.start, piece.range.0);
                 let lead = (lead + FRAME_EPSILON).floor() as usize;
-                let keep = matches!(self.request.purpose, Purpose::Measure);
-                if keep {
-                    self.result.lead_frames.push(lead);
-                }
                 let task = Task::start(move |signals| {
+                    let share = if meter.is_some() { 0.8 } else { 1.0 };
                     let mut rendered =
                         render_offline(&plan, processors, range, SAMPLE_RATE, |progress| {
-                            signals.report(progress)
+                            signals.report(share * progress)
                         });
-                    if !keep && !rendered.is_cancelled {
-                        rendered.samples.drain(..2 * lead);
-                        rendered.tail_start = length;
+                    if !rendered.is_cancelled {
+                        if let Some(meter) = meter {
+                            rendered.samples.truncate(2 * rendered.tail_start);
+                            silence_nonsense(&mut rendered.samples);
+                            meter(&rendered.samples, lead, &|p| {
+                                signals.report(share + 0.2 * p)
+                            })
+                            .map_err(SessionError::Say)?;
+                            // Release the buffer here, before the next strip starts.
+                            rendered.samples = Vec::new();
+                        } else {
+                            rendered.samples.drain(..2 * lead);
+                            rendered.tail_start = length;
+                        }
                     }
                     Ok(rendered)
                 });
@@ -432,6 +459,9 @@ impl Bouncing {
                 };
                 if let Some(problem) = ensemble.problem() {
                     return Err(SessionError::Say(format!("{problem} Try again.")));
+                }
+                if matches!(self.request.purpose, Purpose::Measure(_)) {
+                    return self.advance(core, sounds);
                 }
                 let path = piece.path.clone();
                 let format = self.request.format;
@@ -507,7 +537,7 @@ impl Bouncing {
                 {
                     self.result.absent.push((*track, blocked, reason));
                 }
-                if written.peak == 0.0 && !matches!(self.request.purpose, Purpose::Measure) {
+                if written.peak == 0.0 {
                     self.result.remarks.push(match self.request.purpose {
                         // The mix notice already names the file.
                         Purpose::Mix => "There is no sound in it.".into(),
@@ -524,15 +554,22 @@ impl Bouncing {
                     ));
                 }
                 self.written.push(written);
-                if self.written.len() == self.request.pieces.len() {
-                    self.finish(core)?;
-                    return Ok(true);
-                }
-                let next = &self.request.pieces[self.written.len()];
-                Step::Reading(self.snapshot.needs(sounds, next, options))
+                return self.advance(core, sounds);
             }
         };
         Ok(false)
+    }
+
+    fn advance(&mut self, core: &mut Core, sounds: &Sounds) -> Result<bool, SessionError> {
+        self.done += 1;
+        if let Some(next) = self.request.pieces.get(self.done) {
+            self.step = Step::Reading(self.snapshot.needs(sounds, next, self.request.render));
+            return Ok(false);
+        }
+        if !matches!(self.request.purpose, Purpose::Measure(_)) {
+            self.finish(core)?;
+        }
+        Ok(true)
     }
 
     fn finish(&mut self, core: &mut Core) -> Result<(), SessionError> {

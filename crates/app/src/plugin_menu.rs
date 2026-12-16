@@ -157,6 +157,7 @@ impl PluginMenu {
         let previous = window.focused(cx);
         let field = cx.new(|cx| TextField::new("Search Plug-ins", cx));
         field.focus_handle(cx).focus(window, cx);
+        ui::Editor::keep_on_release(&field, &previous, "The plug-in slots changed.", window, cx);
         cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
             TextFieldEvent::Cancelled => this.dismiss(None, window, cx),
             TextFieldEvent::Confirmed => this.choose(this.selected, window, cx),
