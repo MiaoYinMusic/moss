@@ -217,13 +217,13 @@ impl StartWindow {
 
     /// Why the last wish could not be fulfilled, and what to do.
     #[cfg(test)]
-    pub fn data(&self) -> &StartData {
-        &self.data
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 
     #[cfg(test)]
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+    pub fn data(&self) -> &StartData {
+        &self.data
     }
 
     pub fn set_error(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
