@@ -32,6 +32,7 @@ const _: () = assert!(EFFECTS == moss_model::Editor::MAX_AUDIO_EFFECTS);
 
 #[derive(Default)]
 pub(super) struct Slots {
+    pub(super) unset_at_open: BTreeSet<SlotId>,
     midi: super::seat::MidiTracks,
     /// One for each slot whose plugin runs here, in the order of the project.
     pub(super) live: Vec<Live>,
@@ -210,6 +211,7 @@ impl Slots {
                 live.settings = slot.state;
                 live.first_is_due |= plugin.is_some()
                     && slot.state.is_none()
+                    && !self.unset_at_open.contains(&slot.id)
                     && !project.was_rendered_through(slot.id);
                 live.knobs = knobs_of(slot);
                 // Effects get theirs below.

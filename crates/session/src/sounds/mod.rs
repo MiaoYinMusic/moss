@@ -111,6 +111,16 @@ const LAST_WORDS: Duration = Duration::from_secs(2);
 impl Sounds {
     /// Once, when the project is there.
     pub fn open(&mut self, core: &mut Core) {
+        // An old project can have settings missing even for a plug-in that
+        // never rendered anything. Just looking at it must not make an edit.
+        let project = core.editor.project();
+        self.slots.unset_at_open = project
+            .strips_in_order()
+            .iter()
+            .flat_map(|track| project.slots(track.id))
+            .filter(|slot| slot.device.plugin().is_some() && slot.state.is_none())
+            .map(|slot| slot.id)
+            .collect();
         self.files.look_into(&core.store);
         self.imports.open(core);
         bounce::report_interrupted(core);
@@ -353,39 +363,44 @@ impl Sounds {
             bounce.store_changed(core);
         }
     }
+}
 
+impl crate::Session {
     /// The project closes. Fetches settings that a plugin has not told yet, for a
     /// second or two at most, and writes them into the project. Returns what could
     /// not be imported any more, nor be kept for the next time.
-    pub fn close(&mut self, core: &mut Core) -> Vec<String> {
-        self.bouncing.clear();
-        self.tick_parameters(core, true);
-        self.renders = Renders::default();
-        self.files = Files::default();
-        self.finish_settings(core, true);
-        self.slots = Slots::default();
-        std::mem::take(&mut self.imports).close(core)
+    pub(crate) fn close_sounds(&mut self) -> Vec<String> {
+        self.sounds.bouncing.clear();
+        self.sounds.tick_parameters(&mut self.core, true);
+        self.sounds.renders = Renders::default();
+        self.sounds.files = Files::default();
+        self.finish_settings(true);
+        self.sounds.slots = Slots::default();
+        std::mem::take(&mut self.sounds.imports).close(&self.core)
     }
 
     /// Before a disconnect question, capture the same settings as Close.
     /// Leave imports and live gestures alone in case the user cancels.
-    pub fn finish_settings(&mut self, core: &mut Core, closing: bool) -> bool {
-        self.slots.hurry();
+    pub(crate) fn finish_settings(&mut self, closing: bool) -> bool {
+        self.sounds.slots.hurry();
         let mut changed = false;
         let start = Instant::now();
-        while (!self.slots.is_saved() || (closing && !self.imports.is_empty()))
+        while (!self.sounds.slots.is_saved() || (closing && !self.sounds.imports.is_empty()))
             && start.elapsed() < LAST_WORDS
         {
-            if self.slots.is_setting() {
-                self.tick_parameters(core, closing);
+            if self.sounds.slots.is_setting() {
+                self.sounds.tick_parameters(&mut self.core, closing);
+                // The usual session ticks stop while closing. Send the next knob
+                // as soon as the previous snapshot has reached the project.
+                self.turn_waiting_parameters();
             }
-            changed |= self.slots.save(core);
+            changed |= self.sounds.slots.save(&mut self.core);
             if closing {
-                self.imports.tick(core);
+                self.sounds.imports.tick(&mut self.core);
             }
             thread::sleep(Duration::from_millis(1));
         }
-        changed || !self.slots.is_saved()
+        changed || !self.sounds.slots.is_saved()
     }
 }
 

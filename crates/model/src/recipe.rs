@@ -114,7 +114,9 @@ impl Project {
             let together: Vec<_> = std::iter::once(instrument)
                 .chain(effects.filter(is_same))
                 .collect();
-            if together.iter().any(|it| it.id == slot) {
+            // MIDI effects have no owner field. Their lock belongs to the
+            // instrument, so taking just the effect would change nothing.
+            if found.device.midi_effect().is_some() || together.iter().any(|it| it.id == slot) {
                 return together;
             }
         }
@@ -153,8 +155,9 @@ impl Project {
             return None;
         }
         let (from, to) = self.unbroken(clip, pass);
-        let part = (from - zero, to - zero);
-        (!is_whole(part)).then_some(part)
+        // Rendering starts at source zero even when the region includes a silent lead-in.
+        let part = ((from - zero).max(0), to - zero);
+        (part.0 < part.1 && !is_whole(part)).then_some(part)
     }
 
     /// Whether nothing of the source sounds before or after this part.

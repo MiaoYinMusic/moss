@@ -436,3 +436,23 @@ fn the_check_finds_what_the_lock_came_too_late_for() {
     assert_eq!((row(0), row(1), row(2)), ("r1", "r3", "flex"), "{rows}");
     assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
 }
+
+#[test]
+fn a_hit_number_follows_the_other_microphone_between_requests() {
+    let mut kit = Kit::new([0, 189, 96]);
+    let before = kit
+        .0
+        .read(
+            &mut kit.1,
+            &Pointing::default(),
+            json!({"kind":"flex","region":"r1"}),
+        )
+        .unwrap();
+    let earlier = before["hits"][1]["frame"].as_i64().unwrap();
+    let other = kit.act(json!([{"do":"flex_marker","region":"r2","hit":2,"by":"-20 ticks"}]));
+    let frame = other[0]["frame"].as_i64().unwrap();
+    assert_ne!(earlier, frame);
+    let moved = kit.act(json!([{"do":"flex_marker","region":"r1","hit":2,"by":"5 ticks"}]));
+    assert_eq!(moved[0]["frame"], frame);
+    assert_eq!(moved[0]["hit"], 2);
+}

@@ -773,20 +773,37 @@ impl Editor {
                     advice: "only they can delete it; choose another take instead",
                 });
             }
+            // A comp that uses the deleted take changes too. Let the other
+            // microphones follow its replacement without deleting their takes.
+            let affected = |played: Choice| {
+                if played == choice {
+                    return Some(next);
+                }
+                let (Choice::Take(take), Choice::Comp(_)) = (choice, played) else {
+                    return None;
+                };
+                folder
+                    .parts(played)
+                    .iter()
+                    .any(|part| part.take == take)
+                    .then_some(played)
+            };
             let players: Vec<_> = (editor.project.clips())
-                .filter(|clip| clip.chosen.is_some_and(|chosen| chosen.choice == choice))
-                .map(|clip| clip.id)
+                .filter_map(|clip| {
+                    let chosen = clip.chosen.filter(|c| c.folder == folder.id)?;
+                    Some((clip.id, affected(chosen.choice)?))
+                })
                 .collect();
             editor.put(choice, Field::DELETED, true);
             editor.settle();
-            for id in players {
+            for (id, replacement) in players {
                 let clip = editor.find_clip(id)?;
                 // Others go along where they can. This must not keep a take from being
                 // deleted.
-                let parts = folder.parts(next);
+                let parts = editor.find_takes(&clip)?.0.parts(replacement);
                 let partners = editor.partners_in_choice(&clip, None, &parts);
-                editor.choose_along(&partners.unwrap_or_default(), &folder, next)?;
-                editor.put_choice(id, next)?;
+                editor.choose_along(&partners.unwrap_or_default(), &folder, replacement)?;
+                editor.put_choice(id, replacement)?;
             }
             // A comp can still be selected while what it plays has changed.
             if matches!(choice, Choice::Take(_)) {

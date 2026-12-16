@@ -67,7 +67,9 @@ struct Sent {
 }
 
 impl Relay {
-    const RECENT: usize = 16;
+    // Ignore an isolated delay, but three slow full chunks can already
+    // hold up a Play command for several seconds on a slower connection.
+    const RECENT: usize = 3;
 
     fn new(rtt_us: u64) -> Self {
         Self {
@@ -762,6 +764,26 @@ mod tests {
     }
 
     #[test]
+    fn playback_uses_short_chunks_again_when_the_line_slows_down() {
+        for upload in [true, false] {
+            let mut t = Transfers::default();
+            t.enable_short_chunks(100_000);
+            t.set_room(true);
+            let mut now = Instant::now();
+            for us in [4_000, 4_000, 160_000, 160_000, 160_000] {
+                assert_eq!(t.window(), 1);
+                let bytes = t.chunk_size();
+                let relay = t.relay.as_mut().unwrap();
+                relay.sent(now, if upload { bytes } else { 0 });
+                now += Duration::from_micros(100_000 + us * (bytes / files::SHORT_CHUNK) as u64);
+                relay.answered(now, if upload { 0 } else { bytes });
+            }
+            assert_eq!(t.window(), 1);
+            assert_eq!(t.chunk_size(), files::SHORT_CHUNK);
+        }
+    }
+
+    #[test]
     fn room_allows_only_one_upload_and_switches_stride_after_the_ack() {
         let temp = crate::tests::Temp::new();
         let path = temp.0.join("take");
@@ -801,6 +823,57 @@ mod tests {
                 if offset == 2 * size + n * CHUNK_SIZE as u64 && bytes.len() == CHUNK_SIZE)
             );
         }
+    }
+
+    #[test]
+    fn a_lost_upload_retries_a_bad_prefix_before_the_next_small_file() {
+        let temp = crate::tests::Temp::new();
+        let mut t = Transfers::default();
+        t.enable_short_chunks(0);
+        let hash = [1; 32];
+        let short = files::SHORT_CHUNK;
+        for (n, len) in [(1, short + 7), (2, 1), (3, 0), (4, 5)] {
+            let path = temp.0.join(n.to_string());
+            fs::write(&path, vec![n; len]).unwrap();
+            t.push(Job {
+                hash: [n; 32],
+                path,
+                upload: true,
+            });
+        }
+        let offer = |t: &mut Transfers, hash, offset| {
+            assert!(matches!(t.request(), Some(Ok(Request::Offer {hash: h, ..})) if h == hash));
+            t.receive(Reply::Resume(hash, offset)).unwrap();
+        };
+        let put = |t: &mut Transfers, at, len| {
+            assert!(
+                matches!(t.request(), Some(Ok(Request::Put {offset, bytes, ..}))
+                if offset == at && bytes.len() == len)
+            );
+        };
+        offer(&mut t, hash, 0);
+        put(&mut t, 0, short);
+        t.reconnect();
+        t.enable_short_chunks(0);
+        offer(&mut t, hash, short as u64);
+        put(&mut t, short as u64, 7);
+        assert!(t.receive(Reply::Available([2; 32])).unwrap().is_none());
+        assert!(t.receive(Reply::BadHash(hash)).unwrap().is_none());
+        offer(&mut t, hash, 0);
+        put(&mut t, 0, short);
+        t.receive(Reply::Resume(hash, short as u64)).unwrap();
+        put(&mut t, short as u64, 7);
+        t.receive(Reply::Uploaded(hash)).unwrap();
+        for (n, len) in [(2, 1), (3, 0), (4, 5)] {
+            let hash = [n; 32];
+            offer(&mut t, hash, 0);
+            put(&mut t, 0, len);
+            assert!(
+                matches!(t.receive(Reply::Uploaded(hash)).unwrap(), Some(Event::Uploaded { hash: h }) if h == hash)
+            );
+        }
+        assert_eq!(t.outstanding(), 0);
+        assert!(t.request().is_none());
     }
 
     #[test]
