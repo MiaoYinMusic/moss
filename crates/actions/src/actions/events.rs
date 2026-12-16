@@ -165,19 +165,33 @@ impl Choose {
             .iter()
             .filter(|n| (c.source_start..c.source_end).contains(&n.start));
         if let Some(ids) = &self.numbers
-            && (regions != 1
-                || ids.is_empty()
-                || ids.contains(&0)
-                || ids.last().is_some_and(|i| *i > shown.clone().count()))
+            && (regions != 1 || ids.is_empty() || ids.contains(&0))
         {
             return Err(Problem::new(
                 "read one region and choose note numbers from 1 through its last visible note",
             ));
         }
+        let positions = if let Some(ids) = &self.numbers {
+            let rows = crate::names::notes(s.project(), c);
+            Some(
+                s.names
+                    .resolve_numbers(
+                        s.editor,
+                        c,
+                        crate::names::List::Note,
+                        ids.iter().copied(),
+                        &rows,
+                    )?
+                    .into_iter()
+                    .collect::<BTreeSet<_>>(),
+            )
+        } else {
+            None
+        };
         let picked: Vec<_> = shown
             .enumerate()
             .filter(|(i, n)| {
-                self.numbers.as_ref().is_none_or(|ns| ns.contains(&(i + 1)))
+                positions.as_ref().is_none_or(|ns| ns.contains(i))
                     && (from..to).contains(&c.to_timeline(n.start))
                     && (lo..=hi).contains(&n.key)
                     && (min..=max).contains(&n.velocity)

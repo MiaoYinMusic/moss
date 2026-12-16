@@ -2,7 +2,7 @@
 use super::{Act, Action, action};
 use crate::{
     Problem,
-    names::Thing,
+    names::{List, Row, Thing},
     stage::{Regions, Stage, TrackRef},
 };
 use moss_model::{Choice, Clip, ClipTarget, TrackKind};
@@ -104,6 +104,20 @@ impl Act for Pack {
             })
             .map_err(|e| Problem::new(format!("{}: {e}", names.join(", "))))?;
         let region = s.made(Thing::Region(folder), self.r#as.as_deref())?;
+        if let Some(c) = s.editor.project().clip(folder)
+            && let Some(f) = s.editor.project().takes_of(c)
+        {
+            s.names.show(
+                s.editor,
+                c,
+                List::Take,
+                true,
+                f.takes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| (i + 1, Row::Id(t.id.into()))),
+            );
+        }
         Ok(json!({"region":region,"packed":names,"takes":ids.len()}))
     }
 }
@@ -150,8 +164,24 @@ pub(super) fn choice(
         ))
     })?;
     match (take, comp) {
-        (Some(n), None) => f.takes.get(n.wrapping_sub(1)).map(|t| Choice::Take(t.id)),
-        (None, Some(n)) => f.comps.get(n.wrapping_sub(1)).map(|t| Choice::Comp(t.id)),
+        (Some(n), None) => {
+            let rows: Vec<_> = f.takes.iter().map(|t| Row::Id(t.id.into())).collect();
+            let i = s
+                .names
+                .resolve_numbers(s.editor, c, List::Take, [n], &rows)?[0];
+            let value = Choice::Take(f.takes[i].id);
+            s.names.show_choice(s.editor, c, List::Take);
+            Some(value)
+        }
+        (None, Some(n)) => {
+            let rows: Vec<_> = f.comps.iter().map(|t| Row::Id(t.id.into())).collect();
+            let i = s
+                .names
+                .resolve_numbers(s.editor, c, List::Comp, [n], &rows)?[0];
+            let value = Choice::Comp(f.comps[i].id);
+            s.names.show_choice(s.editor, c, List::Comp);
+            Some(value)
+        }
         _ => None,
     }
     .ok_or_else(|| {

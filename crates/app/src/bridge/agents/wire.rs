@@ -106,16 +106,13 @@ fn send_reply(writer: &mut impl Write, answer: &Reply) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(answer)?;
     if bytes.len() > moss_actions::MAX_ANSWER_BYTES {
         match answer {
-            Reply::Answer(key, _) => {
-                return send(
-                    writer,
-                    &Reply::Answer(
-                        *key,
-                        Err(Value::from(
-                            "The answer is too large. Read one track or region at a time.",
-                        )),
-                    ),
-                );
+            Reply::Answer(key, Ok(body) | Err(body)) => {
+                let mut error = serde_json::json!({"error":"The answer is too large. Read one track or region at a time."});
+                if let Some(others) = body.get("others") {
+                    error["others"] = others.clone();
+                    error["names_are_data"] = Value::Bool(true);
+                }
+                return send(writer, &Reply::Answer(*key, Err(error)));
             }
             Reply::Progress(..) => return Ok(()),
             _ => {}

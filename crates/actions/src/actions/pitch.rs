@@ -1,5 +1,6 @@
 //! Flex Pitch uses file frames for identity and heard time for the handles.
 use super::{Act, Action, action};
+use crate::names::{List, Row};
 use crate::{
     Problem,
     names::Thing,
@@ -131,22 +132,30 @@ fn choose(s: &mut Stage, region: &str, numbers: Option<&[usize]>) -> Result<Sele
         return Err(error);
     };
     let all = visible(s.project(), &clip, pitches)?;
-    if all.is_empty() {
+    if all.is_empty() && numbers.is_none() {
         return Err(Problem::new(
             "Choose a recording with a clear single-note melody.",
         ));
     }
     let mut notes = vec![];
     if let Some(numbers) = numbers {
-        let mut last = 0;
-        for &i in numbers {
-            if i <= last || i > all.len() {
+        let rows: Vec<_> = all
+            .iter()
+            .map(|n| Row::Frame(clip.source, n.from))
+            .collect();
+        for i in
+            s.names
+                .resolve_numbers(s.editor, &clip, List::Pitch, numbers.iter().copied(), &rows)?
+        {
+            if notes
+                .last()
+                .is_some_and(|n: &PitchNote| n.from >= all[i].from)
+            {
                 return Err(Problem::new(
                     "Read pitches again and give increasing note numbers starting at 1.",
                 ));
             }
-            last = i;
-            notes.push(all[i - 1]);
+            notes.push(all[i]);
         }
         if notes.is_empty() {
             return Err(Problem::new(
@@ -364,7 +373,19 @@ impl Act for Split {
         let heard = c.frame_of_tick(recording(s.project(), c, &self.region)?, at as f64);
         let frame = s.project().flex(c.source).frame_at(heard).round() as u64;
         s.editor.split_pitch_note(c.id, q.notes[0], frame)?;
-        Ok(json!({"notes":[self.number,self.number+1]}))
+        let n = q.all.partition_point(|n| n.from < q.notes[0].from) + 1;
+        s.names.show(
+            s.editor,
+            c,
+            List::Pitch,
+            false,
+            [
+                (n, Row::Frame(c.source, q.notes[0].from)),
+                (n + 1, Row::Frame(c.source, frame)),
+            ]
+            .into_iter(),
+        );
+        Ok(json!({"notes":[n,n+1]}))
     }
 }
 
@@ -380,13 +401,21 @@ struct Join {
 impl Act for Join {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let q = choose(s, &self.region, Some(&self.numbers))?;
-        if self.numbers.windows(2).any(|w| w[1] != w[0] + 1) {
+        let start = q.all.partition_point(|n| n.from < q.notes[0].from);
+        if !q.all[start..].starts_with(&q.notes) {
             return Err(Problem::new(
                 "Choose consecutive numbers from read pitches.",
             ));
         }
         s.editor.join_pitch_notes(q.clip.id, &q.notes)?;
-        Ok(json!({"number":self.numbers[0]}))
+        s.names.show(
+            s.editor,
+            &q.clip,
+            List::Pitch,
+            false,
+            std::iter::once((start + 1, Row::Frame(q.clip.source, q.notes[0].from))),
+        );
+        Ok(json!({"number":start+1}))
     }
 }
 

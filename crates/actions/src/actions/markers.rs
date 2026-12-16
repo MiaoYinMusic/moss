@@ -76,8 +76,18 @@ impl Marker {
             .ok_or_else(|| Problem::new("Choose a recording."))?;
         let map = p.flex(c.source);
         let frames = hits(p, c, timing.transients.into_iter());
+        use crate::names::{List, Row};
+        let rows: Vec<_> = frames
+            .iter()
+            .map(|f| Row::Frame(c.source, *f as u64))
+            .collect();
         let frame = match (self.hit, self.frame) {
-            (Some(n), None) => frames.get(n.wrapping_sub(1)).copied(),
+            (Some(n), None) => {
+                let index = s
+                    .names
+                    .resolve_numbers(s.editor, c, List::Hit, [n], &rows)?[0];
+                Some(frames[index])
+            }
             (None, Some(f)) => Some(f),
             _ => None,
         }
@@ -147,6 +157,15 @@ impl Marker {
         let at = p
             .recording(updated.source)
             .map(|r| position(updated.tick_of_frame(r, heard).round() as i64, p.bars()));
+        s.names.show(
+            s.editor,
+            c,
+            List::Hit,
+            false,
+            hit.into_iter()
+                .chain(held.iter().copied())
+                .map(|n| (n, rows[n - 1])),
+        );
         let mut answer = json!({"region":id,"hit":hit,"frame":frame,"from":from,"at":at,"held":held,"deleted":self.delete});
         before.report(s, &mut answer);
         Ok(answer)

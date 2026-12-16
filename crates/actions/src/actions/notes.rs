@@ -139,6 +139,16 @@ impl Act for AddRegion {
                 .ok_or(moss_model::EditError::NoSuchClip(id))?;
             let end = grown.to_timeline(c.source_end);
             s.editor.trim_right(&[(id, end)])?;
+            let rows = crate::names::notes(s.project(), &c);
+            s.names.show(
+                s.editor,
+                &c,
+                crate::names::List::Note,
+                false,
+                tails
+                    .iter()
+                    .filter_map(|&n| rows.get(n - 1).map(|&row| (n, row))),
+            );
             answer["past_end"] = json!(tails);
         }
         Ok(answer)

@@ -323,10 +323,22 @@ impl<'a> Report<'a> {
         self.semitones(clashes(tones, &self.range), &drums.join(", "));
     }
 
+    fn number(&mut self, v: &Voice) -> Option<usize> {
+        let n = number(self.p, v)?;
+        self.names.show(
+            self.s.editor(),
+            v.clip,
+            super::List::Note,
+            false,
+            std::iter::once((n, super::Row::Id(v.note.id.into()))),
+        );
+        Some(n)
+    }
+
     fn cut_notes(&mut self, found: Vec<(Ticks, (Voice, usize))>) {
         let columns = ["at", "pitch", "region", "note", "lost", "times"];
         self.list("cut_notes", &columns, found, |r, from, (v, times)| {
-            let (region, note) = (r.region(v.clip.id), number(r.p, &v));
+            let (region, note) = (r.region(v.clip.id), r.number(&v));
             let lost = r.long(v.cut, v.to);
             json!([r.at(from), pitch(v.note.key), region, note, lost, times])
         });
@@ -349,9 +361,9 @@ impl<'a> Report<'a> {
                 r.at(when),
                 pitch(a.note.key),
                 r.region(a.clip.id),
-                number(r.p, &a),
+                r.number(&a),
                 r.region(b.clip.id),
-                number(r.p, &b),
+                r.number(&b),
                 r.long(overlap, when),
                 times
             ])

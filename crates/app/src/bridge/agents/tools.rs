@@ -12,13 +12,14 @@ impl Client {
         tool: &str,
         args: &Value,
     ) -> Result<Value, Problem> {
+        self.desk.use_connection(self.id);
         if tool == "job" && args == &json!({}) {
             return Err(self.desk.choose_job());
         }
         super::mcp::check_arguments(tool, args)?;
         match tool {
             "look" => Ok(self.desk.look(s, p)),
-            "read" => self.desk.read(s, p, args.clone()),
+            "read" => self.desk.read_for_tool(s, p, args.clone()),
             "find_actions" => {
                 let words = args["words"].as_str().unwrap_or_default();
                 if words.trim().is_empty() {
@@ -75,7 +76,7 @@ impl Client {
                     self.desk
                         .set_microphone_denied(denied.then_some(macos::MICROPHONE_DENIED));
                 }
-                match self.desk.perform(s, p, &req)? {
+                match self.desk.perform_numbered(s, p, &req)? {
                     Outcome::Done(result) => Ok(result),
                     Outcome::NotYet(why) => Err(Problem {
                         text: why,
@@ -84,15 +85,9 @@ impl Client {
                     }),
                 }
             }
-            "undo" => {
-                let step = args["step"].as_u64().filter(|n| *n > 0).ok_or_else(|| {
-                    Problem::new(
-                        r#"Give a positive step number from read history, for example {"step":2}."#,
-                    )
-                })?;
-                self.desk.undo(s, step)?;
-                Ok(json!({"undone":step}))
-            }
+            "undo" => self
+                .desk
+                .undo_answer(s, &args["step"], args["partly"] == true),
             "transport" => transport(s, args),
             "job" => {
                 let id = args["job"].as_u64().ok_or_else(|| self.desk.choose_job())?;

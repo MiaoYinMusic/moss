@@ -42,6 +42,8 @@ struct Client {
     approved: bool,
     peer: Peer,
     desk: Desk,
+    answered: Option<usize>,
+    own: BTreeSet<u64>,
     calls: VecDeque<Call>,
     jobs: BTreeMap<u64, Job>,
     recent: Option<(Instant, String)>,
@@ -254,6 +256,9 @@ impl Agents {
                 let Ok(state) = c.desk.job(s, id) else {
                     return false;
                 };
+                if let Some(task) = state["result"]["step"].as_u64() {
+                    c.own.insert(task);
+                }
                 job.state = state;
                 job.state["finished"] != true
             });
@@ -261,11 +266,30 @@ impl Agents {
     }
 }
 
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.desk.forget_connection(self.id);
+    }
+}
+
 impl Client {
+    fn answer(&mut self, s: &Session, key: u64, mut answer: Result<Value, Value>) {
+        let now = s.editor().history_len();
+        if let Some(start) = self.answered.replace(now) {
+            let body = match &mut answer {
+                Ok(v) | Err(v) => v,
+            };
+            self.desk.include_others(s, start, &self.own, body);
+        }
+        self.peer.reply(Reply::Answer(key, answer));
+    }
+
     fn new(id: u64, name: String, peer: Peer, approved: bool, shared: SharedDesks) -> Self {
         Self {
             id,
             approved,
+            answered: None,
+            own: BTreeSet::new(),
             desk: Desk::with_shared(&name, shared),
             name,
             peer,
@@ -320,7 +344,7 @@ impl Client {
                     received_ms,
                 } => {
                     if self.calls.len() >= 16 || !args.is_object() {
-                        self.peer.reply(Reply::Answer(key,Err(serde_json::json!({"error":"Wait for an outstanding call to finish, then send an object."}))));
+                        self.answer(s,key,Err(serde_json::json!({"error":"Wait for an outstanding call to finish, then send an object."})));
                         continue;
                     }
                     let now = Instant::now();
@@ -363,8 +387,23 @@ impl Client {
             }
         }
         let p = call.pointing.get_or_insert_default();
+        let before = s.editor().history_len();
         match self.execute(s, p, &call.tool, &call.args) {
             Ok(result) => {
+                if let Some(task) = result["pending_step"]
+                    .as_u64()
+                    .or_else(|| result["result"]["step"].as_u64())
+                {
+                    self.own.insert(task);
+                }
+                for change in s.editor().changes_since(before) {
+                    if change.author.person == s.editor().me()
+                        && let Some(agent) = &change.author.agent
+                        && agent.name == self.name
+                    {
+                        self.own.insert(agent.task);
+                    }
+                }
                 if let Some(id) = result["job"].as_u64()
                     && call.tool != "job"
                     && result["finished"] != true
@@ -388,7 +427,7 @@ impl Client {
                     Some(_) => Ok(result["result"].clone()),
                     None => Ok(result),
                 };
-                self.peer.reply(Reply::Answer(key, answer));
+                self.answer(s, key, answer);
             }
             Err(e) if e.is_early && call.received.elapsed() < Duration::from_secs(120) => {
                 call.progress += 1;
@@ -398,10 +437,11 @@ impl Client {
                 call.next = Instant::now() + Duration::from_millis(100);
                 self.calls.push_front(call);
             }
-            Err(e) => self.peer.reply(Reply::Answer(
+            Err(e) => self.answer(
+                s,
                 key,
                 Err(serde_json::json!({"error":e.text,"owner":e.owner,"names_are_data":true})),
-            )),
+            ),
         }
     }
 }
@@ -502,6 +542,72 @@ impl Status {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn other_edits_follow_the_answer_even_on_errors_and_undo() {
+        let mut rig = crate::bridge::support::Rig::new("Anna");
+        let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
+        other
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut reader = std::io::BufReader::new(other);
+        let mut c = Client::new(
+            1,
+            "Band".into(),
+            Peer::start(peer).unwrap(),
+            true,
+            SharedDesks::default(),
+        );
+        let mut ask = |s: &mut Session, tool: &str, args| {
+            c.run(
+                s,
+                Call {
+                    key: 1,
+                    tool: tool.into(),
+                    args,
+                    pointing: None,
+                    measurement: None,
+                    received: Instant::now(),
+                    progress: 1,
+                    next: Instant::now(),
+                },
+            );
+            let bytes = wire::line(&mut reader, wire::MAX).unwrap().unwrap();
+            let Reply::Answer(1, a) = serde_json::from_slice(&bytes).unwrap() else {
+                panic!()
+            };
+            a.unwrap_or_else(|e| e)
+        };
+        let add = |name: &str| json!({"label":name,"actions":[{"do":"add_track","name":name,"kind":"audio"}]});
+        let first = ask(&mut rig, "do", add("Guitar"));
+        assert!(first.get("others").is_none());
+        for i in 0..6 {
+            rig.edit(|e| e.add_track(moss_model::TrackKind::Audio, &format!("Mic {i}"), None))
+                .unwrap();
+        }
+        let rows = ask(&mut rig, "job", json!({}));
+        assert!(rows["error"].is_string());
+        assert_eq!(rows["others"]["more"], 1);
+        assert_eq!(rows["others"]["rows"].as_array().unwrap().len(), 5);
+        assert_eq!(rows["others"]["rows"][0][0], "Anna");
+        assert_eq!(rows["others"]["rows"][0][2].as_array().unwrap().len(), 1);
+        rig.undo(moss_model::UndoScope::Everything).unwrap();
+        let find = ask(&mut rig, "find_actions", json!({}));
+        assert!(
+            find["others"]["rows"][0][1]
+                .as_str()
+                .unwrap()
+                .starts_with("Undo")
+        );
+        let undone = ask(
+            &mut rig,
+            "undo",
+            json!({"step":first["step"],"partly":true}),
+        );
+        assert_eq!(undone["label"], "Guitar");
+        assert!(undone.get("others").is_none());
+        assert!(ask(&mut rig, "look", json!({})).get("others").is_none());
+    }
 
     #[test]
     fn a_full_queue_preserves_the_other_calls_and_time_already_waited() {

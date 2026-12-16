@@ -965,6 +965,19 @@ impl Act for Comp {
             ))
         };
         let f = s.project().takes_of(&c).ok_or_else(invalid)?;
+        let rows: Vec<_> = f
+            .takes
+            .iter()
+            .map(|t| crate::names::Row::Id(t.id.into()))
+            .collect();
+        let indices = s.names.resolve_numbers(
+            s.editor,
+            &c,
+            crate::names::List::Take,
+            self.parts.iter().filter_map(|p| p.2),
+            &rows,
+        )?;
+        let mut indices = indices.into_iter();
         let mut parts = vec![];
         for (a, b, n) in self.parts {
             let (start, end) = (
@@ -977,7 +990,7 @@ impl Act for Comp {
                 )));
             }
             let take = if let Some(n) = n {
-                let take = f.takes.get(n.wrapping_sub(1)).ok_or_else(invalid)?;
+                let take = &f.takes[indices.next().ok_or_else(invalid)?];
                 if start < take.start || end > take.end {
                     let from = position(c.to_timeline(take.start), s.bars());
                     let to = position(c.to_timeline(take.end), s.bars());
@@ -1007,7 +1020,17 @@ impl Act for Comp {
             .iter()
             .position(|v| Choice::Comp(v.id) == choice)
             .map(|i| i + 1);
-        Ok(json!({"region":id,"comp":comp,"plays":f.name_of(choice),"parts":f.parts(choice).len()}))
+        let result = json!({"region":id,"comp":comp,"plays":f.name_of(choice),"parts":f.parts(choice).len()});
+        if let (Some(n), Choice::Comp(value)) = (comp, choice) {
+            s.names.show(
+                s.editor,
+                &c,
+                crate::names::List::Comp,
+                false,
+                std::iter::once((n, crate::names::Row::Id(value.into()))),
+            );
+        }
+        Ok(result)
     }
 }
 
@@ -1050,7 +1073,15 @@ impl Act for Slice {
                 .filter(|h| h.1 >= min)
                 .map(|h| h.0)
                 .collect();
-            Ok(s.editor.slice_clip(c.id, &hits)?)
+            match s.editor.slice_clip(c.id, &hits) {
+                Err(moss_model::EditError::Impossible(why)) if why.contains("no hits") => {
+                    let id = s.name_of(Thing::Region(c.id));
+                    Err(Problem::new(format!(
+                        "{id} has no further hits to slice. Read {id} again."
+                    )))
+                }
+                result => Ok(result?),
+            }
         })
     }
 }
