@@ -11,6 +11,7 @@ mod passes;
 mod playing;
 mod prints;
 mod random;
+mod review_compat;
 mod stacks;
 mod takes;
 mod timing;

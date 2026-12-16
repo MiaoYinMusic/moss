@@ -1,0 +1,123 @@
+use std::fs;
+
+use super::folder::Scratch;
+use super::*;
+use crate::{ChangeKind, EditError};
+
+#[test]
+fn an_existing_large_local_step_can_still_be_undone() {
+    let mut e = editor(0);
+    let name = "A".repeat(900);
+    let track = e.add_track(TrackKind::Audio, &name, None).unwrap();
+    e.rename_track(track, "Kick").unwrap();
+    e.set_combined_undo_limit(800);
+    // A single old edit cannot be split into smaller undo requests.
+    e.undo(crate::UndoScope::Edits).unwrap();
+    assert_eq!(e.project().track(track).unwrap().name, name);
+}
+
+#[test]
+fn an_oversized_agent_undo_can_be_retried_one_step_at_a_time() {
+    let path = Scratch::new("undo-size");
+    let song = path.project();
+    let log = song.join("changes.log");
+    let mut e = Editor::create(&song, person(0)).unwrap();
+    const LIMIT: usize = 800;
+    e.set_combined_undo_limit(LIMIT);
+    let agent = |task| crate::Agent {
+        task,
+        name: "Band".into(),
+    };
+    let mut ids = Vec::new();
+    for task in 1..=2 {
+        let track = e
+            .add_track(TrackKind::Audio, &"A".repeat(450), None)
+            .unwrap();
+        e.set_agent(Some(agent(task)));
+        e.group_within(LIMIT, "Short name", |e| e.rename_track(track, "Kick"))
+            .unwrap();
+        e.set_agent(None);
+        ids.push(e.unsent().last().unwrap().id);
+    }
+    let before = fs::read(&log).unwrap();
+    let project = e.project().clone();
+    e.take_outgoing();
+    let result = e.undo_agent_changes_checked(&ids, agent(3), &[1, 2], |_| Ok(()));
+    assert!(matches!(result, Err(EditError::Impossible(_))));
+    assert_eq!(e.project(), &project);
+    assert!(e.take_outgoing().is_empty());
+    assert_eq!(fs::read(&log).unwrap(), before);
+    e.undo_agent_changes(&ids[1..], agent(4), 2).unwrap();
+    e.undo_agent_changes(&ids[..1], agent(5), 1).unwrap();
+    assert!(e.unsent().all(|c| c.to_bytes().len() <= LIMIT));
+    let project = e.project().clone();
+    drop(e);
+    assert_eq!(
+        Editor::open(&song, person(0)).unwrap().0.project(),
+        &project
+    );
+}
+
+#[test]
+fn the_share_limit_includes_the_final_byte_of_an_arrangement_edit() {
+    // Make the forward edit larger than its undo.
+    let name = "A".repeat(256);
+    let add = |e: &mut Editor| e.add_song_section(&name, BAR);
+    let mut reference = editor(0);
+    reference.group("Verse", add).unwrap();
+    let bytes = reference.unsent().last().unwrap().to_bytes();
+
+    let mut e = editor(0);
+    let before = e.document().clone();
+    let count = e.history_len();
+    let result = e.group_within(bytes.len() - 1, "Verse", add);
+    assert!(matches!(result, Err(EditError::Impossible(_))));
+    assert_eq!(e.document(), &before);
+    assert_eq!(e.history_len(), count);
+    let mut e = editor(0);
+    e.group_within(bytes.len(), "Verse", add).unwrap();
+    assert_eq!(e.unsent().last().unwrap().to_bytes(), bytes);
+}
+
+#[test]
+fn interrupted_local_and_keep_records_preserve_the_last_complete_edit() {
+    let scratch = Scratch::new("crossing-log");
+    let path = scratch.project();
+    let log = path.join("changes.log");
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    e.rename_project("Before").unwrap();
+    let ids = e.unsent().map(|c| c.id).collect::<Vec<_>>();
+    drop(e);
+
+    // Reopening starts another writing session. Keep and Told have no music
+    // of their own, but losing one must not hide the next edit.
+    let mut e = Editor::open(&path, person(0)).unwrap().0;
+    let mut ends = vec![fs::metadata(&log).unwrap().len() as usize];
+    e.edit(ChangeKind::Kept(ids), "Keep Verse", |_| Ok(()))
+        .unwrap();
+    let last = e.unsent().last().unwrap().id;
+    ends.push(fs::metadata(&log).unwrap().len() as usize);
+    e.folder_mut().unwrap().told(last).unwrap();
+    drop(e);
+    let bytes = fs::read(&log).unwrap();
+    ends.push(bytes.len());
+    // Here has an eight-byte session number, one tag and eight header bytes.
+    ends.insert(1, ends[0] + 17);
+    for (i, pair) in ends.windows(2).enumerate() {
+        let (start, cut) = (pair[0], pair[1] - 1);
+        assert_eq!(bytes[start + 8], [2, 0, 3][i]);
+        fs::write(&log, &bytes[..cut]).unwrap();
+        let (mut opened, repair) = Editor::open(&path, person(0)).unwrap();
+        assert!(repair.is_some());
+        assert_eq!(opened.project().name(), "Before");
+        assert_eq!(opened.unsent().any(|c| c.id == last), i == 2);
+        assert_eq!(fs::read(&log).unwrap(), &bytes[..start]);
+        let backup = path.join(format!("changes.damaged-{}", i + 1));
+        assert_eq!(fs::read(backup).unwrap(), &bytes[start..cut]);
+        opened.rename_project("After").unwrap();
+        drop(opened);
+        let (opened, repair) = Editor::open(&path, person(0)).unwrap();
+        assert!(repair.is_none());
+        assert_eq!(opened.project().name(), "After");
+    }
+}
