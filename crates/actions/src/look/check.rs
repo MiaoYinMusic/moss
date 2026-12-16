@@ -10,8 +10,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use moss_model::{
-    Automated, Clip, ClipId, MIN_VOLUME_DB, Note, Project, SourceId, TICKS_PER_QUARTER,
-    TICKS_PER_SHOWN_TICK, Tap, Ticks, TrackId, TrackKind,
+    Automated, Clip, ClipId, MIN_VOLUME_DB, Note, Project, SAMPLE_RATE, SourceId,
+    TICKS_PER_QUARTER, Tap, Ticks, TrackId, TrackKind,
 };
 use moss_session::{FileState, Instrument, RegionSound, Session, SlotStatus};
 use serde_json::{Value, json};
@@ -22,8 +22,8 @@ use crate::words::{Position, length, pitch, position};
 
 /// Entries of one list.
 const SHOWN: usize = 50;
-/// Two notes a semitone apart are noticed as a clash from here on.
-const EIGHTH: Ticks = TICKS_PER_QUARTER / 2;
+/// Leave room for small timing differences at a cut or repeated key.
+const SIXTY_FOURTH: Ticks = TICKS_PER_QUARTER / 16;
 
 pub(super) fn read(s: &Session, names: &mut Names, q: &super::Query) -> Result<Value, Problem> {
     let p = s.project();
@@ -104,12 +104,17 @@ impl<'a> Report<'a> {
     }
 
     fn finish(mut self) -> Value {
-        let is_empty = self
+        let rows: usize = self
             .answer
             .as_object()
-            .is_some_and(|lists| lists.is_empty());
-        if is_empty && self.remarks.is_empty() {
-            self.remarks.push("Nothing found.".into());
+            .into_iter()
+            .flat_map(|o| o.values())
+            .filter_map(|list| list["rows"].as_array())
+            .map(Vec::len)
+            .sum();
+        if rows <= 5 {
+            self.remarks
+                .push("Clashes under 1/3 beat or 200 ms are omitted.".into());
         }
         self.answer["range"] = json!([self.at(self.range.start), self.at(self.range.end)]);
         if !self.remarks.is_empty() {
@@ -173,10 +178,11 @@ impl<'a> Report<'a> {
                 }
                 // A loop may begin again there.
                 let cut = self.p.clips().filter(|c| {
+                    let offset = (edge - c.start).rem_euclid(c.length.max(1));
                     !c.muted
                         && c.start < edge
-                        && c.repeats_until > edge
-                        && (edge - c.start) % c.length.max(1) != 0
+                        && c.repeats_until - edge >= SIXTY_FOURTH
+                        && offset.min(c.length - offset) >= SIXTY_FOURTH
                 });
                 found.extend(cut.map(|c| (edge, (section.id, c.id))));
             }
@@ -207,10 +213,13 @@ impl<'a> Report<'a> {
             }
             let mut reasons = BTreeMap::<String, Vec<&Clip>>::new();
             for c in &clips {
-                let path = silent_path(self.p, c).map(|(id, why)| match id == track.id {
-                    true => why.to_owned(),
-                    false => format!("{}: {why}", self.track(id)),
-                });
+                let path =
+                    silent_path(self.p, c.track, (c.start, c.repeats_until)).map(|(id, why)| {
+                        match id == track.id {
+                            true => why.to_owned(),
+                            false => format!("{}: {why}", self.track(id)),
+                        }
+                    });
                 for why in path.into_iter().chain(no_sound(self.s, c)) {
                     silent.insert(c.id);
                     reasons.entry(why).or_default().push(c);
@@ -264,12 +273,30 @@ impl<'a> Report<'a> {
 
     // ---- notes ----------------------------------------------------------------
 
+    /// Ask only about instruments whose key mapping is known to Moss.
+    fn mapping(&self, from: TrackId) -> Option<impl Fn(u8, u8) -> bool + '_> {
+        let id = self.p.instrument(from)?.id;
+        let instrument = self.s.instrument(id)?;
+        if instrument == Instrument::Synth {
+            return None;
+        }
+        Some(move |key, velocity| match instrument {
+            Instrument::Drums => Instrument::drum_pad(key).is_some(),
+            Instrument::Sampler => self.p.zones(id).any(|(_, z)| {
+                (z.keys.0..=z.keys.1).contains(&key)
+                    && (z.velocities.0..=z.velocities.1).contains(&velocity)
+            }),
+            Instrument::Synth => true,
+        })
+    }
+
     fn notes(&mut self, silent: &BTreeSet<ClipId>) {
         let mut cut = Vec::new();
         let mut struck = Vec::new();
         let mut tones = Vec::new();
         let mut drums = Vec::new();
         let mut effects = Vec::new();
+        let mut missing = Vec::new();
         for track in self.p.strips_in_order() {
             let mut parts = BTreeMap::<_, Vec<&Clip>>::new();
             for c in self.p.clips_on(track.id) {
@@ -283,22 +310,45 @@ impl<'a> Report<'a> {
                     let key = (a.source(), a.index, b.source(), b.index);
                     struck.push((when, key, (a, b, overlap)));
                 });
-                let lost = part.voices.iter().filter(|v| v.cut >= TICKS_PER_SHOWN_TICK);
+                let lost = part.voices.iter().filter(|v| v.cut >= SIXTY_FOURTH);
                 cut.extend(lost.map(|v| (v.from, (v.source(), v.index, v.cut), *v)));
                 let has_effects = self.p.has_midi_fx(from);
                 if has_effects {
                     effects.push(self.track(track.id));
                 }
-                if is_drums(self.s, from) {
+                let percussion = is_drums(self.s, from);
+                if percussion {
                     drums.push(self.track(track.id));
-                } else if has_effects {
-                    let played = self.p.performance_from(track.id, from).notes;
-                    tones.extend(played.iter().filter_map(|n| {
-                        let (c, offset) = part.place(n.start)?;
-                        let origin = (c, offset, n.key);
-                        Some(Tone::new(track.id, n.start..n.end, origin))
-                    }));
-                } else {
+                }
+                let mapped = self.mapping(from);
+                if has_effects || mapped.is_some() {
+                    let mut keys = BTreeSet::new();
+                    let mut first = None;
+                    let mut count = 0;
+                    for n in self.p.performance_from(track.id, from).notes {
+                        let Some((c, offset)) = part.place(n.start) else {
+                            continue;
+                        };
+                        if c.pinned.is_none()
+                            && mapped
+                                .as_ref()
+                                .is_some_and(|plays| !plays(n.key, n.velocity))
+                        {
+                            if self.range.contains(&n.start) {
+                                first.get_or_insert(n.start);
+                                keys.insert(n.key);
+                                count += 1;
+                            }
+                            continue;
+                        }
+                        if !percussion {
+                            tones.push(Tone::new(track.id, n.start..n.end, (c, offset, n.key)));
+                        }
+                    }
+                    if let Some(at) = first {
+                        missing.push((at, (track.id, count, keys)));
+                    }
+                } else if !percussion {
                     tones.extend((part.voices.iter()).map(|v| {
                         let origin = (v.clip, v.note.start, v.note.key);
                         Tone::new(track.id, v.from..v.to, origin)
@@ -306,6 +356,19 @@ impl<'a> Report<'a> {
                 }
             }
         }
+        self.list(
+            "unmapped_notes",
+            &["first", "track", "count", "keys"],
+            missing,
+            |r, at, (track, count, keys)| {
+                json!([
+                    r.at(at),
+                    r.track(track),
+                    count,
+                    keys.into_iter().map(pitch).collect::<Vec<_>>()
+                ])
+            },
+        );
         // A track can play more than one instrument.
         effects.dedup();
         drums.dedup();
@@ -320,7 +383,7 @@ impl<'a> Report<'a> {
         self.cut_notes(once(cut));
         self.struck_again(once(struck));
         tones.retain(|t| !silent.contains(&t.clip));
-        self.semitones(clashes(tones, &self.range), &drums.join(", "));
+        self.semitones(clashes(self.p, tones, &self.range), &drums.join(", "));
     }
 
     fn cut_notes(&mut self, found: Vec<(Ticks, (Voice, usize))>) {
@@ -452,10 +515,9 @@ fn is_down(p: &Project, id: TrackId, time: (Ticks, Ticks)) -> bool {
 type Why = (TrackId, &'static str);
 
 /// Why nothing of a region reaches Stereo Out, and at which strip.
-fn silent_path(p: &Project, c: &Clip) -> Option<Why> {
+pub(crate) fn silent_path(p: &Project, track: TrackId, time: (Ticks, Ticks)) -> Option<Why> {
     let mut why = None;
-    let time = (c.start, c.repeats_until);
-    let heard = arrives(p, c.track, time, &mut BTreeSet::new(), &mut why);
+    let heard = arrives(p, track, time, &mut BTreeSet::new(), &mut why);
     (!heard).then_some(why).flatten()
 }
 
@@ -669,7 +731,7 @@ impl<'a> Part<'a> {
             {
                 let before = &mut self.voices[j];
                 let overlap = before.to.min(v.to) - v.from;
-                if overlap >= TICKS_PER_SHOWN_TICK {
+                if overlap >= SIXTY_FOURTH {
                     tell(v.from, *before, v, overlap);
                 }
                 before.to = v.from;
@@ -755,7 +817,7 @@ struct Clash {
 /// Notes that sound together a semitone apart, or that and some octaves. The sweep
 /// keeps the notes that sound by their key, so each note meets only the few that
 /// can clash with it.
-fn clashes(mut tones: Vec<Tone>, range: &Range<Ticks>) -> Vec<(Ticks, Clash)> {
+fn clashes(p: &Project, mut tones: Vec<Tone>, range: &Range<Ticks>) -> Vec<(Ticks, Clash)> {
     tones.sort_by_key(|t| (t.from, t.track, t.key));
     let mut sounding: [Vec<&Tone>; 128] = std::array::from_fn(|_| Vec::new());
     let mut found = Vec::<(Ticks, Clash)>::new();
@@ -768,7 +830,10 @@ fn clashes(mut tones: Vec<Tone>, range: &Range<Ticks>) -> Vec<(Ticks, Clash)> {
                 others.retain(|o| o.to > t.from);
                 for o in others {
                     let both = o.to.min(t.to) - t.from;
-                    if both < EIGHTH || !range.contains(&t.from) {
+                    if !range.contains(&t.from)
+                        || 3 * both < p.bars().at(t.from).signature.beat_length()
+                        || p.tempo().frames_between(t.from, t.from + both) < 0.2 * SAMPLE_RATE
+                    {
                         continue;
                     }
                     // A held note against a figure, and a figure in a loop against

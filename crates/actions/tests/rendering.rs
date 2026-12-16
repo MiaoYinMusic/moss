@@ -224,6 +224,7 @@ fn printing_the_right_half_uses_the_original_attack() {
     song.edit(json!({"do":"split_regions","regions":"r1","at":["3"]}))
         .unwrap();
     let print = song.render(json!({"do":"bounce_in_place","regions":"r2","include_tail":false}));
+    assert!(print["remarks"].to_string().contains("r1"), "{print}");
     let after = song.render(json!({"do":"measure","region":print["regions"][0]}));
     assert_eq!(after["rms_dbfs"], before["rms_dbfs"], "{after}");
     assert_eq!(after["peak_dbfs"], before["peak_dbfs"]);
@@ -380,4 +381,77 @@ fn a_slice_does_not_start_late() {
     }
     assert!(play(0) > 0.1);
     assert!(play(5 * BEAT) < 0.01);
+}
+
+#[test]
+fn solo_is_reported_only_for_the_mix() {
+    let mut song = Song::new();
+    song.edit(json!({"do":"solo_tracks","tracks":["Pad"],"on":true}))
+        .unwrap();
+    for op in ["export", "measure"] {
+        let mix = song.render(json!({"do":op,"to":"1.2"}));
+        assert!(mix["remarks"].to_string().contains("solo"), "{mix}");
+        let single = song.render(json!({"do":op,"tracks":["Pad"],"to":"1.2"}));
+        assert!(!single["remarks"].to_string().contains("solo"), "{single}");
+    }
+}
+
+#[test]
+fn bounce_warns_about_the_listener_losing_its_key() {
+    let mut song = Song::new();
+    song.edit(json!([
+        {"do":"add_track","kind":"audio","name":"Bass"},
+        {"do":"add_effect","track":"Bass","effect":"Compressor"},
+        {"do":"set_effect","slot":"s2","side_chain":"Pad"}
+    ]))
+    .unwrap();
+    let printed = song.render(json!({"do":"bounce_in_place","tracks":["Pad"]}));
+    let text = printed["remarks"].to_string();
+    assert!(
+        text.contains("side chain")
+            && text.contains("s2")
+            && text.contains("t2")
+            && text.contains("t1"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn split_bounce_warns_only_for_separate_prints() {
+    for (regions, files, warn) in [
+        (json!("r1"), "one", true),
+        (json!(["r1", "r2"]), "region", true),
+        (json!(["r1", "r2"]), "one", false),
+    ] {
+        let mut song = Song::new();
+        song.edit(json!({"do":"split_regions","regions":"r1","at":["2"]}))
+            .unwrap();
+        let r = song.render(json!({"do":"bounce_in_place","regions":regions,"files":files}));
+        let text = r["remarks"].to_string();
+        assert_eq!(
+            text.contains("r1") && text.contains("r2") && text.contains("one"),
+            warn,
+            "{r}"
+        );
+    }
+}
+
+#[test]
+fn measured_alone_reports_a_muted_folder_or_bus() {
+    let mut song = Song::new();
+    song.edit(json!([
+        {"do":"add_track","kind":"bus","name":"Bus"},
+        {"do":"set_output","track":"Pad","to":"Bus"},
+        {"do":"create_track_stack","tracks":["Pad"],"kind":"folder","name":"Band"}
+    ]))
+    .unwrap();
+    for (track, id) in [("Bus", "t2"), ("Band", "t3")] {
+        song.edit(json!({"do":"set_strip","track":track,"mute":true}))
+            .unwrap();
+        let r = song.render(json!({"do":"measure","track":"Pad","to":"1.2"}));
+        let text = r["remarks"].to_string();
+        assert!(text.contains("muted") && text.contains(id), "{r}");
+        song.edit(json!({"do":"set_strip","track":track,"mute":false}))
+            .unwrap();
+    }
 }

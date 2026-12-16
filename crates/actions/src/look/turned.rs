@@ -49,6 +49,9 @@ pub(super) fn read(s: &Session, names: &mut Names, q: &super::Query) -> Result<V
 
 fn one(s: &Session, names: &mut Names, slot: &Slot) -> Result<Value, Problem> {
     let mut item = json!({"slot":names.of(Thing::Slot(slot.id)), "name":slot.device.name()});
+    if let Some(id) = slot.side_chain {
+        item["side_chain"] = json!(names.of(Thing::Track(id)));
+    }
     if slot.bypassed {
         item["bypassed"] = json!(true);
     }

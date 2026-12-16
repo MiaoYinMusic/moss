@@ -15,7 +15,7 @@ use moss_session::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{
     Arc,
@@ -429,10 +429,136 @@ enum Pending {
     Import(Box<FileImport>, u64, Option<TrackId>),
     Cancelled,
     Levels(JobId, Option<u64>, String),
-    Rendering(JobId, Option<Box<measure::Plan>>, Option<u64>, String),
+    Rendering(
+        JobId,
+        Option<Box<measure::Plan>>,
+        Option<u64>,
+        String,
+        RenderNotes,
+    ),
     Analyzing(Temporary, Box<measure::Plan>),
     Reading(Arc<AtomicUsize>, mpsc::Receiver<Result<Value, String>>),
 }
+const SOLO: &str = "The mix follows local solo.";
+
+#[derive(Default)]
+struct RenderNotes {
+    remarks: Vec<String>,
+    // Only warn about side chains if the print actually replaced their source.
+    sources: BTreeMap<TrackId, Vec<ClipId>>,
+    listeners: Vec<(TrackId, SlotId, TrackId)>,
+}
+
+impl RenderNotes {
+    fn bounce(
+        p: &moss_model::Project,
+        src: &BounceSource,
+        options: &InPlaceOptions,
+        names: &mut crate::names::Names,
+    ) -> Self {
+        let mut notes = Self::default();
+        let mut selected = BTreeSet::new();
+        let mut tracks = BTreeSet::new();
+        match src {
+            BounceSource::Regions(ids) => {
+                selected.extend(ids.iter().copied());
+                tracks.extend(ids.iter().filter_map(|&id| p.clip(id).map(|c| c.track)));
+            }
+            BounceSource::Tracks(ids) => {
+                tracks.extend(p.with_subtracks(ids));
+                selected.extend(tracks.iter().flat_map(|&t| p.clips_on(t).map(|c| c.id)));
+            }
+        }
+        if options.source != SourceAction::Leave {
+            for track in p.strips_in_order() {
+                for slot in p.slots(track.id) {
+                    if let Some(source) = slot.side_chain.filter(|id| tracks.contains(id)) {
+                        notes.listeners.push((track.id, slot.id, source));
+                        notes.sources.entry(source).or_insert_with(|| {
+                            p.with_subtracks(&[source])
+                                .into_iter()
+                                .flat_map(|t| p.clips_on(t))
+                                .filter(|c| !c.muted && selected.contains(&c.id))
+                                .map(|c| c.id)
+                                .collect()
+                        });
+                    }
+                }
+            }
+        }
+        if options.files == FilesPerBounce::Region || matches!(src, BounceSource::Regions(_)) {
+            notes.split_notes(p, &selected, options.files, names);
+        }
+        notes
+    }
+
+    fn split_notes(
+        &mut self,
+        p: &moss_model::Project,
+        selected: &BTreeSet<ClipId>,
+        files: FilesPerBounce,
+        names: &mut crate::names::Names,
+    ) {
+        let mut ends = BTreeMap::new();
+        let midi = || {
+            p.clips()
+                .filter(|c| !c.muted && c.kind == TrackKind::Instrument)
+        };
+        let key = |c: &moss_model::Clip, edge| {
+            (
+                c.track,
+                c.source,
+                c.midi_origin(),
+                c.sound_from,
+                c.pinned,
+                edge,
+            )
+        };
+        for left in midi() {
+            ends.insert(key(left, left.end()), left);
+        }
+        for right in midi() {
+            let Some(left) = ends.get(&key(right, right.start)) else {
+                continue;
+            };
+            let (a, b) = (selected.contains(&left.id), selected.contains(&right.id));
+            if !(a || b) || (a && b && files != FilesPerBounce::Region) {
+                continue;
+            }
+            let edge = right.source_start;
+            if p.notes(left.source)
+                .iter()
+                .any(|n| n.start < edge && n.end() > edge)
+            {
+                let a = names.of(Thing::Region(left.id));
+                let b = names.of(Thing::Region(right.id));
+                self.remarks.push(format!(r#"{a} holds notes into {b}. Releases may overlap. Bounce both with files "one" to keep the sound."#));
+            }
+        }
+    }
+
+    fn finish(mut self, p: &moss_model::Project, names: &mut crate::names::Names) -> Vec<String> {
+        for (track, slot, source) in self.listeners {
+            if p.slot(slot).is_some()
+                && (p.track(source).is_none()
+                    || self.sources[&source]
+                        .iter()
+                        .any(|&id| p.clip(id).is_none_or(|c| c.muted)))
+            {
+                let (track, slot, source) = (
+                    names.of(Thing::Track(track)),
+                    names.of(Thing::Slot(slot)),
+                    names.of(Thing::Track(source)),
+                );
+                self.remarks.push(format!(
+                    "{track} {slot} lost side chain audio from {source}."
+                ));
+            }
+        }
+        self.remarks
+    }
+}
+
 struct Temporary(Vec<PathBuf>);
 impl Drop for Temporary {
     fn drop(&mut self) {
@@ -508,6 +634,13 @@ impl Jobs {
             format!("{}{more} — ", ids.join(", "))
         };
         let mut temporary = None;
+        let mut notes = RenderNotes::default();
+        let solo = || {
+            s.project()
+                .strips_in_order()
+                .iter()
+                .any(|track| s.track_state(track.id).soloed)
+        };
         let job = match work {
             Work::Local(tracks, action) => {
                 if let Local::Arm { on: true, linked } = action
@@ -561,9 +694,13 @@ impl Jobs {
             }
             Work::Place(src, options) => {
                 place = Some(step);
+                notes = RenderNotes::bounce(s.project(), &src, &options, names);
                 s.bounce_in_place_for(src, options, Some(by))
             }
             Work::Export(src, range) => {
+                if src.is_none() && solo() {
+                    notes.remarks.push(SOLO.into());
+                }
                 let base = s
                     .path()
                     .ok_or_else(|| Problem::new("save the project before exporting"))?;
@@ -576,7 +713,11 @@ impl Jobs {
                 }
                 result
             }
-            Work::Measure(plan) => {
+            Work::Measure(mut plan) => {
+                if plan.tracks.contains(&TrackId::OUTPUT) && solo() {
+                    plan.remarks
+                        .insert(SOLO.into(), vec![names.of(Thing::Track(TrackId::OUTPUT))]);
+                }
                 let dest = folder(
                     s.path()
                         .ok_or_else(|| Problem::new("Save the project before measuring."))?,
@@ -593,7 +734,7 @@ impl Jobs {
             }
         }
         .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
-        Ok(self.queue(Pending::Rendering(job, temporary, place, prefix)))
+        Ok(self.queue(Pending::Rendering(job, temporary, place, prefix, notes)))
     }
     fn queue(&mut self, pending: Pending) -> Option<u64> {
         self.next += 1;
@@ -629,10 +770,11 @@ impl Desk {
         let Some(pending) = self.jobs.pending.remove(&number) else {
             return Err(self.choose_job());
         };
-        let answer = self
+        let mut answer = self
             .poll_job(s, number, pending)
             .unwrap_or_else(|e| json!({"job":number,"finished":true,"result":null,"error":e.text}));
         if answer["finished"] == true {
+            crate::tidy_reply(&mut answer);
             if self.jobs.finished.len() == 100 {
                 self.jobs.finished.pop_front();
             }
@@ -749,12 +891,12 @@ impl Desk {
                     },
                 )))
             }
-            Pending::Rendering(id, temp, step, prefix) => {
+            Pending::Rendering(id, temp, step, prefix, notes) => {
                 if let Some((_, job)) = s.bounce_jobs().find(|(other, _)| *other == id) {
                     let scale = if temp.is_some() { 0.8 } else { 1. };
                     self.jobs
                         .pending
-                        .insert(number, Pending::Rendering(id, temp, step, prefix));
+                        .insert(number, Pending::Rendering(id, temp, step, prefix, notes));
                     return Ok(running(job.fraction.map(|v| v * scale)));
                 }
                 let result = s.take_finished_job(id).ok_or_else(|| {
@@ -778,6 +920,8 @@ impl Desk {
                     }
                     return self.poll_job(s, number, Pending::Analyzing(temp, plan));
                 }
+                let mut remarks = result.remarks;
+                remarks.extend(notes.finish(s.project(), &mut self.names()));
                 let tracks: Vec<_> = result
                     .tracks
                     .iter()
@@ -790,7 +934,7 @@ impl Desk {
                     .collect();
                 Ok(done(Ok(json!({
                     "step":step, "tracks":tracks, "regions":regions, "files":result.files,
-                    "remarks":result.remarks,
+                    "remarks":remarks,
                     "recordings":result.recordings.iter().map(ToString::to_string).collect::<Vec<_>>()
                 }))))
             }

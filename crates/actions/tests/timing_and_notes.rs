@@ -743,13 +743,20 @@ fn legato_accepts_different_edges_when_the_next_note_is_the_same_end() {
 }
 
 #[test]
-fn humanize_reports_the_new_end_even_for_subtick_growth() {
+fn humanize_keeps_even_subtick_moves_inside_the_region() {
     let (mut d, mut r) = keys();
     let a=perform(&mut d,&mut r,json!([
         {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1.4.4.240","1 tick",60,80]]},
         {"do":"humanize","regions":"r2","timing_ms":2,"seed":4,"velocity":0}
     ])).unwrap();
-    assert_eq!(a[1]["grew"]["r2"], "3");
+    assert!(a[1].get("grew").is_none(), "{a}");
+    assert_eq!(
+        d.read_region(&r, "r2", 0).unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]

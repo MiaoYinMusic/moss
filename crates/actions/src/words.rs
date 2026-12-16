@@ -312,6 +312,17 @@ pub(crate) fn input_value(plain: f64, matches: impl Fn(f64) -> bool) -> f64 {
     plain
 }
 
+/// Remove signed zero and arithmetic noise next to short decimals. Leave
+/// genuinely precise values alone so a read can still be written back.
+pub(crate) fn tidy(v: f64) -> f64 {
+    let short = (v * 1e6).round() / 1e6;
+    if (short - v).abs() <= 4. * f64::EPSILON * v.abs().max(1.) {
+        short + 0.
+    } else {
+        v
+    }
+}
+
 pub(crate) fn percent(value: f64) -> f64 {
     let p = value * 100.;
     input_value(p, |v| v / 100. == value)

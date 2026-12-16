@@ -27,6 +27,8 @@ pub struct Retiming {
 pub enum Moves {
     /// Nothing. It keeps its length, and pedals and wheels stay where they are.
     Beginnings,
+    /// Move attacks within their regions, shortening notes at the right edge.
+    Inside,
     /// Everything: ends of notes, pedals and wheels.
     Time,
 }
@@ -273,9 +275,19 @@ impl Editor {
                 continue;
             };
             let strength = f64::from(note.velocity) / 127.;
-            let (start, velocity) = place(c, note.start, strength);
+            let (mut start, velocity) = place(c, note.start, strength);
             let length = match moves {
                 Moves::Beginnings => note.length,
+                Moves::Inside => {
+                    let mut end = MAX_TIME;
+                    for window in windows.iter().filter(|w| w.shows(note.start)) {
+                        start = start.clamp(window.source_start, window.source_end - 1);
+                        // A note already held across a split may keep ringing,
+                        // but the move must not extend it any further.
+                        end = end.min(window.source_end.max(note.end()));
+                    }
+                    note.length.min(end - start)
+                }
                 Moves::Time => (place(c, note.end(), strength).0 - start).max(1),
             };
             let mut new = Note {

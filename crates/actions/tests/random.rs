@@ -616,8 +616,21 @@ fn compare_replay(a: &Value, b: &Value, ids: &mut BTreeMap<String, String>) {
         }
         (Value::Object(x), Value::Object(y)) => {
             assert_eq!(x.len(), y.len());
+            // Multi-strip replies also use IDs as keys. Establish their
+            // correspondence from the ordered lists before comparing maps.
+            for key in ["sends", "tracks"] {
+                if let Some(Value::Array(old)) = x.get(key)
+                    && old.iter().all(Value::is_string)
+                {
+                    compare_replay(&x[key], &y[key], ids);
+                }
+            }
             for (k, v) in x {
-                compare_replay(v, &y[k], ids)
+                let key = ids.get(k).unwrap_or(k);
+                let replay = y
+                    .get(key)
+                    .unwrap_or_else(|| panic!("Missing {key} in {b}, replay of {a}"));
+                compare_replay(v, replay, ids)
             }
         }
         // Deleted comps keep their letters, like short IDs (model/takes.rs).

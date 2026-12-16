@@ -7,13 +7,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 const N: usize = 2048;
-const EDGES: [usize; 6] = [0, 120, 500, 2000, 8000, 24000];
+const EDGES: [usize; 7] = [0, 60, 120, 500, 2000, 8000, 24000];
 
 struct Meter {
     levels: moss_session::LevelMeter,
     count: usize,
     block: Vec<(f64, f64)>,
-    bands: [f64; 5],
+    bands: [f64; EDGES.len() - 1],
     roots: Vec<(f64, f64)>,
 }
 impl Meter {
@@ -25,7 +25,7 @@ impl Meter {
             levels: Default::default(),
             count: 0,
             block: Vec::with_capacity(N),
-            bands: [0.; 5],
+            bands: [0.; EDGES.len() - 1],
             roots,
         }
     }
@@ -63,7 +63,7 @@ impl Meter {
         }
         for (i, (x, y)) in self.block.drain(..).enumerate() {
             let hz = i.min(N - i) * SAMPLE_RATE as usize / N;
-            let band = EDGES[1..5].partition_point(|edge| *edge <= hz);
+            let band = EDGES[1..EDGES.len() - 1].partition_point(|edge| *edge <= hz);
             self.bands[band] += (x * x + y * y) / N as f64;
         }
     }
@@ -201,6 +201,22 @@ pub(super) fn measure(
 mod tests {
     use super::*;
     #[test]
+    fn bass_bins_are_separate() {
+        for (bin, band) in [(2, 0), (4, 1), (6, 2)] {
+            let mut meter = Meter::new();
+            for i in 0..N {
+                let x = (TAU * (bin * i) as f64 / N as f64).sin() as f32;
+                meter.add(&[x, x]);
+            }
+            let r = meter.finish();
+            assert_eq!(
+                r["band_edges_hz"],
+                json!([0, 60, 120, 500, 2000, 8000, 24000])
+            );
+            assert_eq!(r["bands_dbfs"][band], -3.);
+        }
+    }
+    #[test]
     fn stereo_sine_keeps_its_energy() {
         let mut meter = Meter::new();
         for i in 0..2 * N {
@@ -210,7 +226,7 @@ mod tests {
         let result = meter.finish();
         assert_eq!(result["peak_dbfs"], 0.);
         assert_eq!(result["rms_dbfs"], -3.);
-        assert_eq!(result["bands_dbfs"][2], -3.);
+        assert_eq!(result["bands_dbfs"][3], -3.);
         assert!(Meter::new().finish()["rms_dbfs"].is_null());
     }
 }

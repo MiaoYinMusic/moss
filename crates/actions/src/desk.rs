@@ -268,7 +268,7 @@ impl Desk {
                             if !stage.left_out.is_empty() {
                                 report["left_out"] = json!(stage.left_out);
                             }
-                            crate::shorten_names(&mut report);
+                            crate::tidy_reply(&mut report);
                             // Leave room for the envelope. A repeated operation on
                             // many objects can exceed the wire even with short names.
                             answer_bytes+=report.to_string().len()+1;
