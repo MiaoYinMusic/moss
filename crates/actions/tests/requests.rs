@@ -113,7 +113,7 @@ fn the_whole_song_swings_and_what_belongs_to_somebody_else_is_told() {
     let left = &done["left_out"][0];
     assert_eq!(left["name"], "Theirs");
     assert_eq!(left["owner"], "Ben");
-    assert!(!left["reason"].as_str().unwrap().contains("Ben"));
+    assert!(left["reason"].as_str().unwrap().contains("Ben"));
     let history = anna.history();
     assert_eq!(history.len(), steps + 1);
     let last = history.last().unwrap();
