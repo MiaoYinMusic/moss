@@ -23,7 +23,8 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const SILENCE: f32 = 3.162e-5;
 /// How long it has to be silent, because an echo may follow.
 const SILENCE_SECONDS: f64 = 2.0;
-const LONGEST_TAIL_SECONDS: f64 = 30.0;
+/// The longest sound after the end of a range.
+pub const LONGEST_TAIL_SECONDS: f64 = 30.0;
 /// The end of a tail that would go on for longer.
 const FADE_SECONDS: f64 = 0.5;
 

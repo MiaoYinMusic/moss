@@ -9,20 +9,28 @@ use crate::effects::knobs_of;
 use crate::plan::{Material, Need, Planner, RegionSound, Samples, Shape, region_sound};
 use crate::state::{Core, Mix, key_of};
 use moss_engine::{MAX_SLOTS, Plan, PlanTrack, TrackKey};
-use moss_model::{Automated, Clip, ClipId, FileHash, Project, SlotId, TempoMap, Ticks, TrackId};
+use moss_model::{
+    Automated, Clip, ClipId, ControlKind, FileHash, Performance, Project, SlotId, TempoMap, Ticks,
+    TrackId, TrackKind,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct LeadIn {
     pub start: Ticks,
     pub limited: bool,
-    // Earlier halves of a split feed the renderer, but are never replaced.
+    /// Earlier halves of a split. Only the notes that they hold over the split
+    /// are rendered, and they are never replaced.
     pub clips: BTreeSet<ClipId>,
 }
 
 impl Piece {
-    pub fn prepare_lead(&mut self, p: &Project, options: RenderOptions) {
+    /// Start early enough for everything that still sounds at the start:
+    /// held and pedalled notes from their attack, and `tail` seconds of
+    /// releases and effects.
+    pub fn prepare_lead(&mut self, p: &Project, options: RenderOptions, tail: f64) {
         let from = self.range.0;
+        self.lead.start = from;
         if from == 0 {
             return;
         }
@@ -38,73 +46,68 @@ impl Piece {
         let back = |seconds: f64| {
             (from + p.tempo().ticks_for_seconds(from, -seconds).floor() as Ticks).max(0)
         };
-        // Allow the same tail as at the end of an effects render.
         let effects = !options.bypass_effects
             && sources.iter().any(|&id| {
                 p.slots(id)
                     .iter()
                     .any(|s| !s.bypassed && !s.device.is_instrument())
             });
-        let earliest = back(30.);
-        let mut start = if effects { earliest } else { back(2.) };
+        let tail = back(tail);
+        // Without effects only the filters of the meter need a past.
+        let audio = if effects { tail } else { back(2.) };
         for track in sources {
-            if !p
-                .track(track)
-                .is_some_and(|t| t.kind == moss_model::TrackKind::Instrument)
-            {
-                continue;
-            }
             let selected = self.tracks.contains(&track);
-            if selected && p.clips_on(track).any(|c| !self.clips.contains(&c.id)) {
-                self.lead.clips.extend(self.previous_splits(p, track));
-            }
-            if start == 0 {
-                continue;
-            }
             let clips: Vec<_> = p
                 .clips_on(track)
-                .filter(|c| {
-                    !c.muted
-                        && (!selected
-                            || self.clips.contains(&c.id)
-                            || self.lead.clips.contains(&c.id))
-                })
+                .filter(|c| !c.muted && (!selected || self.clips.contains(&c.id)))
                 .collect();
-            if !clips
+            let heard = clips
                 .iter()
-                .any(|c| c.start < start && c.repeats_until >= earliest)
-            {
+                .filter(|c| c.kind == TrackKind::Audio && c.start < from)
+                .filter(|c| c.repeats_until > audio)
+                .map(|c| c.start.max(audio));
+            self.lead.start = heard.fold(self.lead.start, Ticks::min);
+            if clips.iter().all(|c| c.kind == TrackKind::Audio) {
                 continue;
             }
+            if selected {
+                self.lead.clips.extend(self.previous_splits(p, track));
+            }
             let mut music = if selected {
-                p.performance_alone(&clips)
+                self.performance(p, &clips)
             } else {
                 p.performance_of(clips.iter().copied())
             };
             p.process_midi(track, &mut music, clips);
-            // Playback merges splits and supplies pedal lifts. A note
-            // released since the pedal went down may still be sounding.
-            let mut held_since = earliest;
-            for event in music.controls.iter().take_while(|c| c.tick < earliest) {
-                if event.kind == moss_model::ControlKind::Controller(64) {
-                    held_since = if event.amount < 0.5 {
-                        earliest
-                    } else {
-                        held_since.min(event.tick)
-                    };
-                }
-            }
-            if let Some(n) = music
-                .notes
-                .iter()
-                .find(|n| n.end >= held_since && n.start < start)
-            {
-                start = n.start;
-            }
+            let since = held_since(&music, tail);
+            let first = music.notes.iter().find(|n| n.end > since);
+            self.lead.start = first.map_or(from, |n| n.start).min(self.lead.start);
         }
         let limit = back(60.);
-        self.lead.start = start.max(limit);
-        self.lead.limited = start < limit;
+        self.lead.limited = self.lead.start < limit;
+        self.lead.start = self.lead.start.max(limit);
+    }
+
+    /// What the chosen regions of one track play. A note held over a split
+    /// comes with its attack. The rest of the earlier half is not part of the
+    /// piece, and neither is its tail.
+    pub fn performance(&self, p: &Project, clips: &[&Clip]) -> Performance {
+        let Some(own) = clips.iter().min_by_key(|c| c.start) else {
+            return Performance::default();
+        };
+        let mut all = clips.to_vec();
+        all.extend(
+            p.clips_on(own.track)
+                .filter(|c| self.lead.clips.contains(&c.id)),
+        );
+        let mut music = p.performance_alone(&all);
+        if all.len() > clips.len() {
+            let since = held_since(&music, own.start);
+            music
+                .notes
+                .retain(|n| n.start >= own.start || n.end > since);
+        }
+        music
     }
 
     fn previous_splits(&self, p: &Project, track: TrackId) -> BTreeSet<ClipId> {
@@ -130,6 +133,17 @@ impl Piece {
         }
         ids
     }
+}
+
+/// When the pedal that is down at `tick` was pressed, or else `tick`. What ended
+/// after that still sounds.
+fn held_since(music: &Performance, tick: Ticks) -> Ticks {
+    let pedal = music.controls.iter().take_while(|c| c.tick < tick);
+    let pedal = pedal.filter(|c| c.kind == ControlKind::Controller(64));
+    pedal.fold(tick, |since, c| match c.amount >= 0.5 {
+        true => since.min(c.tick),
+        false => tick,
+    })
 }
 
 pub(super) struct Snapshot {
@@ -556,8 +570,11 @@ struct Input<'a> {
 }
 
 impl Material for Input<'_> {
-    fn is_selection(&self) -> bool {
-        self.role == Role::File
+    fn performance(&self, project: &Project, clips: &[&Clip]) -> Performance {
+        match self.role {
+            Role::File => self.piece.performance(project, clips),
+            _ => project.performance_of(clips.iter().copied()),
+        }
     }
     fn includes_track(&self, id: TrackId) -> bool {
         self.role == Role::Mix || self.tracks.contains(&id)
@@ -566,7 +583,7 @@ impl Material for Input<'_> {
         let clip = || self.snapshot.project.clip(id);
         match self.role {
             Role::Mix => true,
-            Role::File => self.piece.clips.contains(&id) || self.piece.lead.clips.contains(&id),
+            Role::File => self.piece.clips.contains(&id),
             Role::Folder | Role::Key => {
                 clip().is_some_and(|clip| self.tracks.contains(&clip.track))
             }

@@ -179,7 +179,7 @@ impl Piece {
                         .any(|&t| !inputs.contains(&t) && p.clips_on(t).next().is_some())
                 {
                     return Err(SessionError::Say(format!(
-                        "“{}” has inputs outside its stack. Export the bus or bounce its source tracks instead.",
+                        "“{}” does not play exactly the tracks in its stack. Keep the originals, export it, or bounce its source tracks.",
                         track.name
                     )));
                 }
@@ -225,6 +225,12 @@ pub(super) struct Placement {
     pub options: InPlaceOptions,
     pub tracks: bool,
     pub by: Option<crate::AgentEdit>,
+}
+
+impl Placement {
+    pub fn replaces_tracks(&self) -> bool {
+        self.tracks && self.options.destination == Destination::Replace
+    }
 }
 
 pub(super) struct Request {
@@ -496,6 +502,16 @@ impl Session {
     }
 }
 
+/// Whether a track plays regions, its own or those of tracks that feed it.
+pub fn has_regions(project: &Project, id: TrackId) -> bool {
+    let strips = project.controlled_strips(id);
+    let sources = project.upstream(strips.iter().copied());
+    sources.iter().any(|&source| {
+        project.clips_on(source).next().is_some()
+            && strips.iter().any(|&to| project.reaches(source, to))
+    })
+}
+
 impl BounceSource {
     fn pieces(
         &self,
@@ -511,14 +527,7 @@ impl BounceSource {
         match self {
             Self::Tracks(selected) => {
                 for &id in selected {
-                    let strips = project.controlled_strips(id);
-                    let sources = project.upstream(strips.iter().copied());
-                    if id == TrackId::OUTPUT
-                        || !sources.iter().any(|&source| {
-                            project.clips_on(source).next().is_some()
-                                && strips.iter().any(|&to| project.reaches(source, to))
-                        })
-                    {
+                    if id == TrackId::OUTPUT || !has_regions(project, id) {
                         let name = project.track(id).map_or("Track", |t| t.name.as_str());
                         return Err(SessionError::Say(format!(
                             "“{name}” has no regions to render separately. Choose a track with regions or a bus with inputs."

@@ -260,7 +260,7 @@ fn placements(clips: &[Clip]) -> Vec<(Clip, Vec<ClipId>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::TICKS_PER_QUARTER as BEAT;
+    use crate::{TICKS_PER_QUARTER as BEAT, Ticks};
 
     fn pad() -> (Editor, TrackId, ClipId) {
         let mut e = crate::demo::editor(0, 7);
@@ -315,5 +315,56 @@ mod tests {
         let notes = e.project().performance(t).notes;
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].key, 72);
+    }
+
+    #[test]
+    fn applying_to_regions_side_by_side_never_changes_what_plays() {
+        let mut seed = 12345u64;
+        let mut dice = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n) as Ticks
+        };
+        for round in 0..600 {
+            let effect = MidiEffect::ALL[round % MidiEffect::ALL.len()];
+            let mut e = crate::demo::editor(0, 7);
+            let track = e.add_track(TrackKind::Instrument, "Pad", None).unwrap();
+            let mut ids = Vec::new();
+            let mut at = 0;
+            for _ in 0..=dice(3) {
+                let length = (1 + dice(4)) * BEAT;
+                let clip = e.add_midi_clip(track, at, length, "Pad").unwrap();
+                let source = e.project().clip(clip).unwrap().source;
+                let notes: Vec<_> = (0..=dice(5))
+                    .map(|_| {
+                        let start = dice(8) * BEAT / 2 % length;
+                        NewNote {
+                            start,
+                            length: ((1 + dice(6)) * BEAT / 2).min(length - start),
+                            key: 60 + dice(6) as u8,
+                            velocity: 60 + dice(40) as u8,
+                        }
+                    })
+                    .collect();
+                e.add_notes(source, &notes).unwrap();
+                ids.push(clip);
+                if length > BEAT && dice(3) == 0 {
+                    ids.extend(e.split_clips(&[clip], at + BEAT).unwrap());
+                }
+                at += length;
+            }
+            let slot = e.insert_midi_effect(track, effect, None).unwrap();
+            let knobs: &[_] = match effect {
+                MidiEffect::Transposer => &[(3020, Some(3.)), (3021, Some(1.))],
+                MidiEffect::Randomizer => &[(3050, Some(5.))],
+                _ => &[],
+            };
+            e.turn_knobs(slot, knobs).unwrap();
+            let before = e.project().performance(track).notes;
+            e.apply_midi_effects(&ids).unwrap();
+            let after = e.project().performance(track).notes;
+            assert_eq!(after, before, "round {round}, {effect:?}");
+        }
     }
 }

@@ -25,7 +25,8 @@ mod routing;
 mod test_synth;
 mod track;
 
-pub use bounce::{Rendered, render_offline};
+pub use bounce::{LONGEST_TAIL_SECONDS, Rendered, render_offline};
+pub use clips::FRAME_EPSILON;
 pub use clock::{host_time, host_time_from_nanos};
 pub use devices::{DeviceInfo, EngineError, input_devices, output_devices};
 pub use engine::{Engine, EngineOptions, Meters, OutputInfo};

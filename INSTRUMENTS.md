@@ -18,7 +18,7 @@
 
 Synth 和 Drums 的声音都是算出来的，不带任何采样，没有版权问题。这不是音色库。它们让空工程也能马上出声。
 
-停止、跳转或循环回头时，Synth 和 Classic 松开按键，鼓声自然衰减，One Shot 和 Slice 短暂淡出。重新播放时按所在位置恢复调制轮。
+停止、跳转或循环回头时，Synth 和 Classic 松开按键，鼓声自然衰减，One Shot 和 Slice 短暂淡出。重新播放时按所在位置恢复调制轮。从音的中间开始播放时补上还按着的音，鼓、One Shot 和 Slice 不补。
 
 内置乐器收到 All Notes Off（CC 123）时相当于松开所有键。踏板仍然有效，调制轮、弯音保持原值，One Shot 和 Slice 播完。All Sound Off（CC 120）立即静音。
 

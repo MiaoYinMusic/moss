@@ -77,6 +77,9 @@ pub struct PlanTrack {
     /// Whether slot 0 holds an instrument that plays `notes` and `controls`. On
     /// an audio track, slot 0 is not used.
     pub is_instrument: bool,
+    /// Its sounds run to their own end, however long a note is. Started late,
+    /// one would be out of time, so playback from the middle leaves it out.
+    pub is_one_shot: bool,
     /// The volume fader, as a factor.
     pub gain: f32,
     /// From -1.0, left, to 1.0, right.
@@ -182,6 +185,7 @@ impl Default for PlanTrack {
             remotes: [].into(),
             key: 0,
             is_instrument: false,
+            is_one_shot: false,
             gain: 1.0,
             pan: 0.0,
             muted: false,

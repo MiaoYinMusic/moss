@@ -46,6 +46,15 @@ pub(crate) fn instrument_of(device: &Device) -> Option<crate::Instrument> {
     crate::Instrument::from_number(*number)
 }
 
+/// Drums, and the modes of Sampler that ignore the end of a note.
+pub(crate) fn is_one_shot(slot: &Slot) -> bool {
+    match instrument_of(&slot.device) {
+        Some(crate::Instrument::Drums) => true,
+        Some(crate::Instrument::Sampler) => slot.knobs.get(&2040).is_some_and(|mode| *mode >= 0.5),
+        _ => false,
+    }
+}
+
 /// The named controls of an effect or instrument built into this version of Moss.
 pub fn parameters(device: &Device) -> Option<&'static [moss_effects::Parameter]> {
     if let Some(effect) = device.midi_effect() {

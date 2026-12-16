@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use moss_engine::{Plan, Rendered, render_offline};
+use moss_engine::{FRAME_EPSILON, LONGEST_TAIL_SECONDS, Plan, Rendered, render_offline};
 use moss_media::{Format, write_wav};
 use moss_model::{NewRecording, Ticks, project_file};
 
@@ -140,8 +140,13 @@ impl Bouncing {
             sounds,
             request.pieces.iter().any(|p| p.tracks.is_empty()),
         );
+        // What is left of a sound after ten seconds does not move a meter.
+        let tail = match request.purpose {
+            Purpose::Measure => 10.,
+            _ => LONGEST_TAIL_SECONDS,
+        };
         for piece in &mut request.pieces {
-            piece.prepare_lead(&snapshot.project, request.render);
+            piece.prepare_lead(&snapshot.project, request.render, tail);
         }
         Self {
             id,
@@ -329,8 +334,9 @@ impl Bouncing {
                 let range = piece.lead.start..*end;
                 let tempo = self.snapshot.project.tempo();
                 let length = tempo.frames_between(piece.range.0, *end).round() as usize;
-                let lead = (tempo.frames_between(piece.lead.start, *end).round() as usize)
-                    .saturating_sub(length);
+                // The frame in which the engine starts a region at this tick.
+                let lead = tempo.frames_between(piece.lead.start, piece.range.0);
+                let lead = (lead + FRAME_EPSILON).floor() as usize;
                 let keep = matches!(self.request.purpose, Purpose::Measure);
                 if keep {
                     self.result.lead_frames.push(lead);
@@ -454,10 +460,8 @@ impl Bouncing {
                 .ok_or_else(|| SessionError::say("Load the region again."))?;
             if !self.snapshot.same_inputs(
                 core.editor.project(),
-                &self.request.pieces,
+                &self.request.pieces[0],
                 self.request.render,
-                false,
-                false,
             ) {
                 return Err(SessionError::say(
                     "The region, effects or tempo changed. Convert the region again.",

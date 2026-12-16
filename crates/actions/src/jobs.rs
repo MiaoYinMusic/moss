@@ -498,11 +498,14 @@ impl Jobs {
         let prefix = if targets.is_empty() {
             String::new()
         } else {
-            let ids = targets
-                .into_iter()
+            let more = match targets.len() {
+                n @ 9.. => format!(" and {} more", n - 8),
+                _ => String::new(),
+            };
+            let ids: Vec<_> = (targets.into_iter().take(8))
                 .map(|id| names.of(id))
-                .collect::<Vec<_>>();
-            format!("{} — ", ids.join(", "))
+                .collect();
+            format!("{}{more} — ", ids.join(", "))
         };
         let mut temporary = None;
         let job = match work {

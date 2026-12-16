@@ -109,6 +109,7 @@ pub(crate) struct TrackState {
     pub pair_delay: Option<(usize, DelayLine)>,
     pub prints: Vec<PrintInput>,
     pub midi: Option<moss_model::MidiPlayer>,
+    /// The notes that playback from the middle can start late.
     pub notes_by_key: Vec<usize>,
 }
 
@@ -116,7 +117,7 @@ impl TrackState {
     pub fn new(track: &PlanTrack, has_input: bool, sample_rate: f64) -> Self {
         // Seeking must not scan the whole score on the audio thread.
         let mut notes_by_key = Vec::new();
-        if track.midi_fx.is_none() {
+        if track.midi_fx.is_none() && !track.is_one_shot {
             notes_by_key.extend(0..track.notes.len());
             notes_by_key.sort_by_key(|&i| track.notes[i].key);
         }
