@@ -153,7 +153,7 @@ fn run() -> io::Result<()> {
     }
     let args = options(args)?;
     exit_on_panic();
-    let key = if let Some(path) = args.key {
+    let key = if let Some(path) = &args.key {
         let text = fs::read_to_string(path)
             .map_err(|e| io::Error::other(format!("Check the server key file. {e}")))?;
         Some(moss_sync::parse_key(&text).map_err(io::Error::other)?)
@@ -170,6 +170,12 @@ fn run() -> io::Result<()> {
     let listener = TcpListener::bind(address)?;
     let public = listener.local_addr()?;
     let (listener, pipe) = if let Some(lookup) = args.direct {
+        #[cfg(target_os = "linux")]
+        {
+            let mut private = vec![args.folder.as_path()];
+            private.extend(args.key.as_deref());
+            isolation::keep_out_of_name_folder(&private)?;
+        }
         let songs = TcpListener::bind("127.0.0.1:0")?;
         let pipe = door::spawn(&args.folder, listener, songs.local_addr()?.port(), lookup)?;
         (songs, Some(pipe))
