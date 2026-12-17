@@ -4,6 +4,10 @@
 #
 #   scripts/bundle.sh          build
 #   scripts/bundle.sh --open   build and start it
+#
+# It is signed ad hoc, which is enough for this Mac. With a certificate in
+# MOSS_SIGN_WITH (its SHA-1 or its name), macOS recognizes the next build as the
+# same app and does not ask for the microphone again.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
@@ -73,7 +77,12 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Sign ad hoc after stripping and copying the resources.
-codesign --force --sign - "$app"
+# This comes last, because it seals everything above. Every build has the same
+# limits as a release, so that a plug-in does not fail only in the release.
+signer=${MOSS_SIGN_WITH:--}
+timestamp=--timestamp
+[ "$signer" = - ] && timestamp=--timestamp=none
+codesign --force --options runtime --entitlements scripts/moss.entitlements \
+    "$timestamp" --sign "$signer" "$app"
 echo "$app"
 if [ "${1:-}" = "--open" ]; then open -n "$app"; fi

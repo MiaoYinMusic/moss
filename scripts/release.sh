@@ -6,11 +6,20 @@
 #   scripts/release.sh NOTES.md --draft    the same, but nobody gets it yet
 #
 # Before: give the workspace a higher version in Cargo.toml, commit and push.
+# This Mac needs the certificate "Developer ID Application" of the team below,
+# and the password for Apple's notary service, which is stored once with
+#
+#   xcrun notarytool store-credentials moss-notary --team-id 4SXK77MBVA
+#
 # NOTES.md is a file outside of the repository that says what is new, in a few
 # lines. Moss shows it after the update.
 set -euo pipefail
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 repository=MiaoYinMusic/moss
+team=4SXK77MBVA
+notary=moss-notary
+# Moss installs an update only if it meets this.
+signer=crates/app/src/updates/signer.txt
 
 stop() { echo "$1" >&2; exit 1; }
 notes=${1:-}
@@ -41,16 +50,40 @@ if [ "$(printf '%s\n' "$newest" "$version" | sort -V | tail -1)" != "$version" ]
     stop "Moss $newest is newer than $version, so nobody would get it."
 fi
 
-MOSS_RELEASE=${commit:0:7} scripts/bundle.sh
+# These take a second, and the build takes minutes.
+certificate=$(security find-identity -v -p codesigning |
+    sed -n "s/^ *[0-9]*) \([0-9A-F]*\) \"Developer ID Application: .* ($team)\"\$/\1/p" | head -1)
+[ -n "$certificate" ] || stop "This Mac does not have the certificate of the team $team."
+xcrun notarytool history --keychain-profile "$notary" > /dev/null ||
+    stop "Apple's notary service does not let you in. See the top of this script."
+
+MOSS_RELEASE=${commit:0:7} MOSS_SIGN_WITH=$certificate scripts/bundle.sh
 zip="target/Moss-$version-arm64.zip"
-rm -f "$zip"
-ditto -c -k --norsrc --noextattr --keepParent target/Moss.app "$zip"
+pack() {
+    rm -f "$zip"
+    ditto -c -k --norsrc --noextattr --keepParent target/Moss.app "$zip"
+}
+
+# Apple looks for malware in it, which takes minutes, and the first time longer.
+# The ticket in the app lets it start on a Mac that is offline.
+pack
+answer=$(xcrun notarytool submit "$zip" --keychain-profile "$notary" --wait --output-format json) ||
+    stop "Apple did not get Moss. $answer"
+field() { printf '%s' "$answer" | plutil -extract "$1" raw -o - -; }
+if [ "$(field status)" != Accepted ]; then
+    xcrun notarytool log "$(field id)" --keychain-profile "$notary" >&2 || true
+    stop "Apple did not accept Moss: $(field status)."
+fi
+xcrun stapler staple -q target/Moss.app
+pack
 
 # What arrives is what matters, so look at that.
 check=$(mktemp -d)
 trap 'rm -rf "$check"' EXIT
 ditto -x -k "$zip" "$check"
-codesign --verify --deep --strict "$check/Moss.app"
+codesign --verify --deep --strict -R "$signer" "$check/Moss.app"
+xcrun stapler validate -q "$check/Moss.app"
+spctl --assess --type execute "$check/Moss.app"
 said=$("$check/Moss.app/Contents/MacOS/moss" --version | head -1)
 [ "$said" = "Moss $version (${commit:0:7})" ] || stop "The app says that it is $said."
 [ "$(lipo -archs "$check/Moss.app/Contents/MacOS/moss")" = arm64 ] || stop "It is not for Apple silicon."

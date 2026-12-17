@@ -35,7 +35,9 @@ Moss 还在开发早期。需要一台**搭载 Apple 芯片、运行 macOS 14 �
 
 从本仓库的 [Releases 页面](https://github.com/MiaoYinMusic/moss/releases)下载最新版的 `Moss-…-arm64.zip`，解压后把 `Moss.app` 移到“应用程序”文件夹。
 
-Moss 发布版只有临时签名（ad hoc），没有 Developer ID 签名，也没有经过 Apple 公证。第一次打开用浏览器下载的副本时，Gatekeeper 会阻止它运行。如果你信任下载的文件，请前往**系统设置 → 隐私与安全性 → 仍要打开**，确认打开 Moss。
+从 0.2.5 开始，Moss 用 Developer ID 签名，并经过 Apple 公证。第一次打开用浏览器下载的副本时，macOS 只会问一次是否打开从互联网下载的 app。
+
+0.2.4 和更早的版本没有公证，第一次打开会被 macOS 阻止。如果你信任下载的文件，请前往**系统设置 → 隐私与安全性 → 仍要打开**，确认打开 Moss。
 
 **自动更新需要安装 [GitHub CLI](https://cli.github.com)（`gh`）并登录 GitHub。** 在终端运行 `brew install gh`，再运行 `gh auth login` 登录。Moss 每小时检查一次新版本，下载并校验后，等你退出时安装。想立即检查，选 **Moss → Check for Updates**。也可以在 **Settings → General** 里关闭自动更新。
 
@@ -50,7 +52,7 @@ scripts/bundle.sh --open
 ### 第一次打开
 
 - Moss 从系统登记的清单里列出 Audio Units，不加载插件。Moss 也会扫描已安装的 VST3 插件。**有些插件会弹出授权窗口。** Moss 会记住扫描结果，以后只检查新增或有变化的插件。扫描失败时，在 **Settings → Plug-ins** 里选中插件，点 **Scan Again** 重试。
-- **用麦克风录音时，请打开 Moss.app，不要直接运行里面的程序。** 这样 macOS 才会询问是否允许 Moss 使用麦克风。每次更新或重新打包后，系统可能会再问一次。如果之前拒绝了，可以在「系统设置 → 隐私与安全性 → 麦克风」里打开权限。
+- **用麦克风录音时，请打开 Moss.app，不要直接运行里面的程序。** 这样 macOS 才会询问是否允许 Moss 使用麦克风。从 0.2.4 或更早的版本更新后，系统会再问一次。自己编译的 Moss 每次重新打包后也可能再问。如果之前拒绝了，可以在「系统设置 → 隐私与安全性 → 麦克风」里打开权限。
 
 ### 录一段试试
 
@@ -227,7 +229,7 @@ MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-host
 
 更改依赖后，运行 `python3 scripts/notices.py` 更新[第三方许可声明](THIRD_PARTY_NOTICES.md)。
 
-发布新版本时，先调高 `Cargo.toml` 里的 `version`，提交并推送，再把更新内容写进一个文件。`scripts/release.sh NOTES.md` 会编译 Moss、检查结果并发布。**有权发布新版本的人也能更换开启了自动更新的 Mac 上的 Moss。**
+发布新版本时，先调高 `Cargo.toml` 里的 `version`，提交并推送，再把更新内容写进一个文件。`scripts/release.sh NOTES.md` 会编译并签名 Moss，送 Apple 公证，检查结果并发布。这台 Mac 上需要有 Developer ID 证书和公证服务的密码，脚本开头写了怎样保存密码。**Moss 只安装用这个证书所属团队签名的更新**，其他人发布的版本会被忽略。
 
 ## 致谢
 

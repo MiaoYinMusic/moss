@@ -35,7 +35,9 @@ Moss is in early development. You'll need **macOS 14 or later on Apple silicon**
 
 Download the latest `Moss-…-arm64.zip` from the repository’s [Releases page](https://github.com/MiaoYinMusic/moss/releases), unzip it and move `Moss.app` to Applications.
 
-Moss builds have only an ad hoc signature. They have no Developer ID signature or Apple notarization. The first time you try to open a copy downloaded in a browser, Gatekeeper blocks it. If you trust the download, go to **System Settings → Privacy & Security → Open Anyway** and confirm that you want to open Moss.
+From version 0.2.5 on, Moss is signed with a Developer ID and notarized by Apple. The first time you open a copy from your browser, macOS only asks whether you want to open an app from the internet.
+
+Version 0.2.4 and earlier are not notarized, so macOS blocks them the first time. If you trust the download, go to **System Settings → Privacy & Security → Open Anyway** and confirm that you want to open Moss.
 
 **Automatic updates require the [GitHub CLI](https://cli.github.com) (`gh`) and a GitHub login.** In Terminal, run `brew install gh`, then `gh auth login`. Moss checks for updates every hour, downloads and verifies the new version, and installs it when you quit. Choose **Moss → Check for Updates** to check now, or turn off automatic updates in **Settings → General**.
 
@@ -50,7 +52,7 @@ scripts/bundle.sh --open
 ### First launch
 
 - Moss lists Audio Units from the macOS registry without loading them. It scans installed VST3 plug-ins. **Some plug-ins may open licence windows.** Moss caches the results and checks for new or changed plug-ins on later launches. To retry a failed scan, select the plug-in in **Settings → Plug-ins** and click **Scan Again**.
-- **Open the app, not the bare program, for microphone access.** That lets macOS ask for permission on behalf of Moss. It may ask again after an update or a rebuild. If you denied access, enable Moss in **System Settings → Privacy & Security → Microphone**.
+- **Open the app, not the bare program, for microphone access.** That lets macOS ask for permission on behalf of Moss. It asks once more after the update from 0.2.4 or earlier, and may ask again after each build of your own. If you denied access, enable Moss in **System Settings → Privacy & Security → Microphone**.
 
 ### Record a part
 
@@ -227,7 +229,7 @@ For scripted UI checks, see the [driver guide](docs/DRIVE.md). The script runs M
 
 After changing dependencies, run `python3 scripts/notices.py` to refresh [the third-party notices](THIRD_PARTY_NOTICES.md).
 
-To publish a version, raise `version` in `Cargo.toml`, commit and push, and write what is new into a file. `scripts/release.sh NOTES.md` builds Moss, checks the result and publishes it. **Anyone who can publish a release can change the app on Macs with automatic updates enabled.**
+To publish a version, raise `version` in `Cargo.toml`, commit and push, and write what is new into a file. `scripts/release.sh NOTES.md` builds and signs Moss, has Apple notarize it, checks the result and publishes it. It needs the Developer ID certificate and a stored password for the notary service; the top of the script says how to store it. **Moss installs only updates that were signed with this certificate’s team**, so a release from anybody else is ignored.
 
 ## Credits
 
