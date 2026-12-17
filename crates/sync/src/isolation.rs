@@ -354,6 +354,9 @@ fn filter(arch: u32, door: bool) -> Vec<Instruction> {
         nr(24, 124),  // sched_yield
         nr(219, 128), // restart_syscall
         nr(228, 113), // clock_gettime
+        // thread::sleep, while another server still holds the folder's lock.
+        nr(35, 101),  // nanosleep
+        nr(230, 115), // clock_nanosleep
     ] {
         case(&mut code, number, &[ret(ALLOW)]);
     }
@@ -383,9 +386,7 @@ fn filter(arch: u32, door: bool) -> Vec<Instruction> {
             nr(19, 65),
             nr(17, 67),
             nr(267, 78), // readv, pread64, readlinkat
-            nr(35, 101),
-            nr(230, 115),
-            nr(96, 169), // sleep, clock_nanosleep, gettimeofday
+            nr(96, 169), // gettimeofday
             nr(102, 174),
             nr(107, 175),
             nr(104, 176),
@@ -645,6 +646,8 @@ mod tests {
                 [288, 242],
                 [202, 98],
                 [231, 94],
+                [35, 101],
+                [230, 115],
             ] {
                 check(call, &[], ALLOW);
             }
