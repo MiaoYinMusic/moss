@@ -52,6 +52,8 @@ pub(crate) struct Step {
     /// What each of its writes replaced, if it is one of mine.
     pub before: Vec<Option<Entry>>,
     pub number: Option<u64>,
+    /// The number from a server that the project has left.
+    pub former_number: Option<u64>,
     /// It came from the server, with its number.
     pub has_arrived: bool,
 }
@@ -171,7 +173,7 @@ impl History {
     pub fn forget_numbers(&mut self) {
         self.numbered.clear();
         for step in &mut self.steps {
-            step.number = None;
+            step.former_number = step.number.take().or(step.former_number);
             step.has_arrived = false;
         }
     }
@@ -558,6 +560,7 @@ impl Step {
             change,
             before,
             number: None,
+            former_number: None,
             has_arrived: false,
         }
     }

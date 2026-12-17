@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 
-use moss_sync::{Id, Server};
+use moss_sync::{ClosedProject, Id, Server};
 
 use crate::{Profile, SessionError};
 
@@ -73,6 +73,52 @@ impl Host {
     pub fn address(&self) -> SocketAddr {
         self.address
     }
+
+    /// How many changes the server has, if somebody works on the project.
+    pub fn count_changes(&self, project: &Id) -> Option<u64> {
+        self.server.as_ref()?.count_changes(*project)
+    }
+
+    /// Nobody can work on the project here until the result is dropped.
+    pub fn close_project(self: Arc<Self>, project: &Id) -> io::Result<Closed> {
+        let server = self.server.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        Ok(Closed {
+            project: server.close_project(*project)?,
+            _host: self,
+        })
+    }
+}
+
+/// A project that is about to leave this Mac.
+pub(super) struct Closed {
+    // Before the server, which stops with its last project.
+    project: ClosedProject,
+    _host: Arc<Host>,
+}
+
+impl Closed {
+    /// How many changes the server here has.
+    pub fn changes(&self) -> u64 {
+        self.project.changes()
+    }
+
+    /// It is somewhere else now. From now on, the old invitation is refused.
+    pub fn retire(self) -> io::Result<()> {
+        self.project.retire()
+    }
+}
+
+/// As [`Closed::retire`], for a project that has left already.
+pub(super) fn retire(profile: &Profile, project: &Id) -> io::Result<()> {
+    let folder = profile.server_folder();
+    let running = match servers().get(&folder) {
+        Some(Entry::Running(host)) => host.upgrade(),
+        _ => None,
+    };
+    match running {
+        Some(host) => host.close_project(project)?.retire(),
+        None => moss_sync::retire_project(&folder, *project),
+    }
 }
 
 fn start_server(folder: &Path, port: Option<u16>) -> io::Result<Server> {
@@ -97,7 +143,7 @@ impl Drop for Host {
 // ---- which projects are ours ------------------------------------------------
 
 /// Where the server keeps a project. Its changes are in there, and its files.
-fn folder_of(profile: &Profile, project: &Id) -> PathBuf {
+pub(super) fn folder_of(profile: &Profile, project: &Id) -> PathBuf {
     let name = format!("{:032x}", u128::from_be_bytes(*project));
     profile.server_folder().join(name)
 }

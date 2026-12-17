@@ -643,6 +643,11 @@ fn first_difference(
 }
 
 impl Editor {
+    /// Whether [`Self::settle_crossings`] has seen everything that has come.
+    pub fn is_settled(&self) -> bool {
+        self.can_edit_by_itself() && !self.looked.has_news
+    }
+
     /// Looks at what has come from the others, and at what the server has got from here,
     /// since the last call. Takes back what does not fit together with it, and returns
     /// what the authors of edits here should know. Call it between gestures.

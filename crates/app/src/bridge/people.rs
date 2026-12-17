@@ -72,6 +72,7 @@ impl People {
             || changed.transport
             || changed.tracks
             || changed.jobs
+            || !changed.files.is_empty()
             || !changed.project.is_empty();
         self.initialized = true;
         self.panel = panel_id;
@@ -105,6 +106,9 @@ impl People {
         if let Some(dialog) = dialog {
             share.target = target;
             share.from_here = session.is_shared_from_here();
+            if share.is_host && matches!(share.target, ShareTarget::Server { .. }) {
+                share.missing = session.files_on_their_way();
+            }
             dialog.update(cx, |d, cx| d.set_data(share, cx));
         }
         redraw
@@ -200,8 +204,8 @@ impl People {
             ShareEvent::SetListed(listed) => session.set_listed(*listed),
             ShareEvent::Retry => session.begin_share(),
             ShareEvent::StopSharing => session.stop_sharing(),
-            ShareEvent::MoveToServer { listed } => {
-                (session.save()).and_then(|()| session.move_to_server(*listed))
+            ShareEvent::MoveToServer { listed, without } => {
+                (session.save()).and_then(|()| session.move_to_server(*listed, *without))
             }
             ShareEvent::Close | ShareEvent::Join | ShareEvent::ChooseServer => Ok(()),
         }
@@ -399,6 +403,7 @@ fn presence(
         is_host: sharing.is_host,
         listed: sharing.listed,
         listing_error: sharing.listing_error.clone(),
+        moving: sharing.moving,
         not_moved: sharing.not_moved.clone(),
         ..ShareData::default()
     };

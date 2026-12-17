@@ -1560,16 +1560,22 @@ fn a_project_that_moves_to_another_server_takes_nothing_back() {
         let mut expected = band.server;
         expected.extend(ben.take_outgoing());
 
-        let changes = ben.leave_server().unwrap();
-        assert_eq!(changes, expected, "the numbers stay the same");
-        assert_eq!((ben.seen(), ben.unsent().count()), (0, changes.len()));
+        let in_order = |ben: &Editor| ben.unsent().cloned().collect::<Vec<_>>();
+        ben.leave_server().unwrap();
+        assert_eq!(ben.seen(), 0);
+        assert_eq!(in_order(&ben), expected, "the numbers stay the same");
         if is_opened_again {
+            // The new server had only the first ones when Moss stopped.
+            for (number, change) in (1..).zip(&expected[..3]) {
+                ben.receive([(number, change.clone())]).unwrap();
+            }
             drop(ben);
             (ben, _) = Editor::open(&scratch.project(), person(1)).unwrap();
-            assert_eq!((ben.seen(), ben.unsent().count()), (0, changes.len()));
+            assert_eq!(ben.seen(), 3);
+            assert_eq!(in_order(&ben), expected[3..], "the rest, in the same order");
         }
         let mut band = Band::new(2);
-        band.server = changes;
+        band.server = expected;
         assert!(ben.settle_crossings().unwrap().is_empty());
         band.editors[1] = ben;
         let way = Way {

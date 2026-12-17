@@ -16,7 +16,7 @@ If the server runs on your Mac, others can connect only while the Mac is on, awa
 
 ## 1. Start the server on your Mac
 
-Moss must be in the Applications folder. Open **Terminal** and paste these blocks one after the other.
+Moss must be in the Applications folder. Open **Terminal**. Paste each of these blocks and press Return.
 
 Make a folder for the server and a secret key:
 
@@ -98,10 +98,10 @@ A new name can take up to 10 minutes to work everywhere. Continue with [step 3](
 
 You need a name that always leads to your home, and one open port on your router.
 
-1. **Check your public address.** Compare the WAN or internet address in your router with the address on a “what is my IP” page. If they are different, or if the router shows an address that starts with `10.`, `192.168.`, `172.16.` to `172.31.` or `100.64.` to `100.127.`, your provider does not give you a public address. Use Tailscale instead.
+1. **Check your public address.** Compare the WAN or internet address in your router with the address on a “what is my IP” page. If they are different, or if the router shows an address that starts with `10.`, `192.168.`, `172.16.` to `172.31.` or `100.64.` to `100.127.`, your provider does not give you a public address. Use Tailscale instead. Some providers also block port 443 on home connections, for example in mainland China. If [step 3](#3-check-it-from-outside) fails for that reason, use Tailscale, too.
 2. **Get a name.** Use a dynamic DNS service, or the one in your router. It must update the name when your address changes. The examples below use `moss.example.com`.
 3. **Open the port.** In your router, give your Mac a fixed local address. Then forward TCP port `443` to port `443` of your Mac. Do not forward `18795`. That port has no encryption.
-4. **Install Caddy.** It gets a certificate and renews it. With [Homebrew](https://brew.sh), paste this with your own name:
+4. **Install Caddy.** It gets a certificate and renews it. If you use Caddy already, add the three lines from `moss.example.com {` to `}` to your own Caddyfile, and run only the last command. Otherwise get [Homebrew](https://brew.sh), and paste this with your own name:
 
    ```sh
    brew install caddy
@@ -110,10 +110,10 @@ You need a name that always leads to your home, and one open port on your router
        reverse_proxy 127.0.0.1:18795
    }
    EOF
-   brew services start caddy
+   brew services restart caddy
    ```
 
-   If you use Caddy already, add the three lines to your own Caddyfile instead. If macOS asks whether Caddy may accept incoming connections, allow it.
+   If macOS asks whether Caddy may accept incoming connections, allow it.
 
 Your server address is the name with the port, for example `moss.example.com:443`.
 
@@ -137,14 +137,14 @@ The page must show `{"moss":1}`.
 
 ## 4. Add the server in Moss
 
-1. Copy the key:
+1. In Moss, open **Settings → Sharing** and click **Add Server…**. Enter the server address.
+2. Copy the key in Terminal:
 
    ```sh
    pbcopy < ~/moss-server/key
    ```
 
-2. In Moss, open **Settings → Sharing** and click **Add Server…**.
-3. Enter the server address. Click **Paste** next to **Key**. Then click **Check & Add**.
+3. In Moss, click **Paste** next to **Key**. Then click **Check & Add**.
 4. Go back to your project, click **Share** at the top right, and click **Share** in the dialog.
 
 If you have already shared the project on this Mac, the dialog has **Share Through Server…** instead. The project moves to the server and gets a new invitation.
@@ -159,7 +159,8 @@ After the connection, the **Share** dialog says whether your Mac has a direct co
 ## Good to know
 
 - **Space:** the server uses up to 50 GB, up to 10 GB for each project, and leaves 5 GB of your disk free.
-- **Backup:** the projects and the key are in `~/moss-server`. They are not encrypted there.
+- **Backup:** everybody who works on a project has a complete copy, so you need no backup of the server. Do not put an old copy of `~/moss-server/data` back, also not after you have restored your Mac from a backup: the others have newer changes, and Moss refuses to connect. Instead, take the copy that has the most in it, choose **File → Save As**, share the new project and send a new invitation.
+- **Privacy:** the projects and the key are in `~/moss-server`. They are not encrypted there. To find a direct connection, the server and each Mac regularly ask public servers of [iroh](https://www.iroh.computer) for their own internet address. Those servers see that address and the time, but no projects, keys or invitations.
 - **After a Moss update,** start the server again, so that it uses the new version:
 
   ```sh
@@ -173,6 +174,8 @@ After the connection, the **Share** dialog says whether your Mac has a direct co
   ```
 
   With your own name: `brew services stop caddy`, and remove the port from your router.
+
+  Then start the server again with the command above. Otherwise those who have a direct connection stay connected.
 - **To remove the server,** turn off the entrance first. Then paste this. Your projects stay in `~/moss-server`.
 
   ```sh

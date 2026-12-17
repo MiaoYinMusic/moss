@@ -387,8 +387,9 @@ impl SettingsWindow {
             address,
             key,
             check: None,
-            server_message: unsaved
-                .then(|| "Settings not saved. Enter a server address or select This Mac.".into()),
+            server_message: unsaved.then(|| {
+                "Settings not saved. Enter a server address or select This Mac only.".into()
+            }),
             plugins: cx.new(PluginsTab::new),
             tab: Tab::General,
             popup: None,
@@ -1370,9 +1371,7 @@ impl SettingsWindow {
                     true => format!(
                         "Added {address}. To share a project, click Share in the project window."
                     ),
-                    false => {
-                        format!("Added {address}. To use it for new projects, choose it above.")
-                    }
+                    false => format!("Added {address}. To use it, choose it above."),
                 });
             }
             Err(error) => self.server_message = Some(format!("Settings not saved. {error}")),
@@ -1584,11 +1583,12 @@ impl SettingsWindow {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .child("Share new projects through")
+                        .child("Share projects through")
                         .child(div().w(px(332.)).child(menu)),
                 )
                 .child(hint(
-                    "Projects already shared keep their server, even if you remove it here.",
+                    "A project that is on a server stays there, even if you remove the server \
+                     here. One that is shared on this Mac can move: click Share in its window.",
                 ))
         });
         let keyed = servers.iter().any(|s| s.link().is_some());

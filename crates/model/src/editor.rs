@@ -508,22 +508,18 @@ impl Editor {
     /// The project goes to another server, which numbers the whole history again. The
     /// folder stays the same. All changes are [`Self::unsent`] after this.
     ///
-    /// Returns them in the order in which the new server should get them. Then each one
-    /// has the same number there, and what a change says about those that its author had
-    /// seen is still right.
-    ///
     /// If Moss stops before the new server has them, the project can go back to the old
     /// one: that knows the changes, and says their numbers again.
-    pub fn leave_server(&mut self) -> Result<Vec<Change>, EditError> {
+    pub fn leave_server(&mut self) -> Result<(), EditError> {
         assert!(self.draft.is_none(), "left the server within an edit");
         if let Some(folder) = &mut self.folder {
-            folder.append_left().map_err(EditError::Disk)?;
+            // With the old numbers, Moss would think that the new server has everything.
+            // So this has to be on the disk before the new invitation is.
+            let written = folder.append_left().and_then(|()| folder.flush());
+            written.map_err(EditError::Disk)?;
         }
-        let mut steps: Vec<_> = self.history.steps.iter().collect();
-        steps.sort_by_key(|step| step.number.unwrap_or(u64::MAX));
-        let changes = steps.into_iter().map(|step| step.change.clone()).collect();
         self.forget_numbers();
-        Ok(changes)
+        Ok(())
     }
 
     fn forget_numbers(&mut self) {
@@ -543,9 +539,15 @@ impl Editor {
     /// Changes without a number from the server, in the order in which they were
     /// made. Send these when a connection is there for the first time; they
     /// include those of [`Self::take_outgoing`].
+    ///
+    /// Those that had a number on a server before come first, in the order of that server.
+    /// Then each one gets the same number again, and what a change says about those that
+    /// its author had seen is still right.
     pub fn unsent(&self) -> impl Iterator<Item = &Change> {
         let unsent = self.history.steps.iter().filter(|s| s.number.is_none());
-        unsent.map(|step| &step.change)
+        let mut unsent: Vec<_> = unsent.collect();
+        unsent.sort_by_key(|step| step.former_number.unwrap_or(u64::MAX));
+        unsent.into_iter().map(|step| &step.change)
     }
 
     /// All changes up to this number of the server are here. Not simply the

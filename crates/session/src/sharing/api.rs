@@ -6,7 +6,7 @@ use moss_model::{PersonId, TrackId};
 
 use crate::{Session, SessionError, Setup};
 
-use super::invite;
+use super::{RECORDING, invite};
 
 /// The connection, for the Share dialog.
 #[derive(Clone, Default, PartialEq)]
@@ -29,7 +29,9 @@ pub struct SharingState {
     pub uploads: Option<usize>,
     /// Failed or skipped files and scan errors for the Share dialog.
     pub upload_errors: Vec<String>,
-    /// Why the project is still shared on this Mac, after a server has not taken it.
+    /// The project leaves this Mac for the server in the settings.
+    pub moving: bool,
+    /// Why the project is still shared on this Mac, after Share Through Server.
     pub not_moved: Option<String>,
 }
 
@@ -40,6 +42,8 @@ pub enum ShareTarget {
     /// No server has been added. Then only copies of Moss on this Mac can join.
     #[default]
     NoServer,
+    /// The last choice in the settings could not be saved, so Moss does not share anything.
+    Unsaved,
     /// There are servers, but this Mac is chosen.
     ThisMac,
     Server {
@@ -50,6 +54,8 @@ pub enum ShareTarget {
     /// It was shared through this server before. It goes back there, with the same
     /// invitation.
     Again { address: String },
+    /// Another copy of Moss on this Mac shares it. It goes back there.
+    AgainHere,
 }
 
 impl std::fmt::Debug for SharingState {
@@ -63,6 +69,7 @@ impl std::fmt::Debug for SharingState {
             .field("unsent", &self.unsent)
             .field("uploads", &self.uploads)
             .field("upload_errors", &self.upload_errors)
+            .field("moving", &self.moving)
             .field("not_moved", &self.not_moved)
             .finish_non_exhaustive()
     }
@@ -184,9 +191,17 @@ impl Session {
     ///
     /// The folder and the history stay, but the invitation is a new one. Those who joined
     /// on this Mac need it, too, and what they have not sent yet stays in their copies.
-    /// If the server does not take the project, it is shared as before.
-    pub fn move_to_server(&mut self, listed: bool) -> Result<(), SessionError> {
-        self.sharing.move_to_server(&mut self.core, listed)
+    /// If the server does not take the project, it is shared as before, and
+    /// [`SharingState::not_moved`] says why.
+    ///
+    /// Files that are not here stay behind. `without` is how many of them may be missing,
+    /// for somebody who has seen [`Session::files_on_their_way`] and does not want to wait.
+    pub fn move_to_server(&mut self, listed: bool, without: usize) -> Result<(), SessionError> {
+        (self.sharing).move_to_server(&mut self.core, listed, without)?;
+        if self.has_pending_recording() {
+            self.sharing.stay(&mut self.core, RECORDING.into());
+        }
+        Ok(())
     }
 
     /// Whether the project is shared from this Mac, or was the last time. Then
@@ -196,18 +211,24 @@ impl Session {
     }
 
     pub fn share_target(&self) -> ShareTarget {
-        if let Some(address) = self.sharing.belongs_to(&self.core) {
-            return ShareTarget::Again { address };
+        match self.sharing.belongs_to(&self.core) {
+            Some(moss_sync::Address::Local(_)) => return ShareTarget::AgainHere,
+            Some(address) => {
+                let address = address.to_string();
+                return ShareTarget::Again { address };
+            }
+            None => {}
         }
         let profile = &self.core.profile;
+        if profile.server_unsaved() {
+            return ShareTarget::Unsaved;
+        }
         match profile.chosen_server() {
             Some(server) => ShareTarget::Server {
                 address: server.address().to_string(),
                 has_list: server.link().is_some(),
             },
-            None if profile.servers().is_empty() || profile.server_unsaved() => {
-                ShareTarget::NoServer
-            }
+            None if profile.servers().is_empty() => ShareTarget::NoServer,
             None => ShareTarget::ThisMac,
         }
     }

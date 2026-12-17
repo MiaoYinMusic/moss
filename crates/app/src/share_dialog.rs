@@ -40,8 +40,12 @@ pub struct ShareData {
     pub target: ShareTarget,
     /// It is shared from this Mac, or was the last time.
     pub from_here: bool,
-    /// Why a server has not taken it from this Mac.
+    /// It is on its way from this Mac to the server.
+    pub moving: bool,
+    /// Why it has not got there.
     pub not_moved: Option<String>,
+    /// Files that it needs, and that the others have not sent yet.
+    pub missing: usize,
 }
 
 impl ShareData {
@@ -57,7 +61,9 @@ impl ShareData {
     /// The server in the settings to which a project can go that is shared on this Mac.
     fn can_move_to(&self) -> Option<(&str, bool)> {
         match &self.target {
-            ShareTarget::Server { address, has_list } if self.is_host => Some((address, *has_list)),
+            ShareTarget::Server { address, has_list } if self.is_host && !self.moving => {
+                Some((address, *has_list))
+            }
             _ => None,
         }
     }
@@ -77,6 +83,7 @@ impl ShareData {
 
     fn can_retry(&self) -> bool {
         self.invite.is_some()
+            && !self.moving
             && match self.state {
                 ShareState::Offline { .. } | ShareState::Refused { .. } => true,
                 ShareState::Connected => !self.upload_errors.is_empty(),
@@ -86,6 +93,7 @@ impl ShareData {
 
     pub fn connection(&self) -> String {
         let status = match &self.state {
+            _ if self.moving => return "Moving to the server…".into(),
             ShareState::NotShared => return "Not shared".into(),
             ShareState::Connecting => "Connecting…".to_owned(),
             ShareState::Connected => "Connected".to_owned(),
@@ -122,6 +130,8 @@ pub enum ShareEvent {
     /// joined that server.
     MoveToServer {
         listed: bool,
+        /// So many files may be missing there.
+        without: usize,
     },
     /// In the settings.
     ChooseServer,
@@ -203,7 +213,13 @@ impl ShareDialog {
             self.is_complete = false;
             self.copied = false;
         }
+        // It gets another invitation, or the same one appears again.
+        if data.moving {
+            self.is_complete = false;
+            self.copied = false;
+        }
         self.is_complete |= data.state == ShareState::Connected
+            && !data.moving
             && data.unsent == 0
             && (!data.through_server() || data.uploads == Some(0));
         self.question = self.question.filter(|question| match question {
@@ -224,7 +240,6 @@ impl ShareDialog {
 
     fn ask(&mut self, question: Question, cx: &mut Context<Self>) {
         self.question = Some(question);
-        self.will_list = true;
         cx.notify();
     }
 
@@ -283,6 +298,19 @@ impl ShareDialog {
                 "This project was shared through {address} before. It goes back there, with the \
                  same people and the same invitation."
             ))),
+            ShareTarget::AgainHere => body
+                .child(
+                    "Another copy of Moss on this Mac shared this project. It goes back there, \
+                     with the same people and the same invitation.",
+                )
+                .child(small(
+                    "To share it with people on other computers, choose File > Save As, and share \
+                     the new copy.",
+                )),
+            ShareTarget::Unsaved => body.child(
+                "Moss could not save the sharing settings. Choose again where to share your \
+                 projects.",
+            ),
         }
     }
 
@@ -308,7 +336,7 @@ impl ShareDialog {
                 ui::primary("move-to-server", "Share Through Server…")
                     .on_click(cx.listener(|this, _, _, cx| this.ask(Question::Move, cx))),
             ),
-            ShareTarget::ThisMac => (
+            ShareTarget::ThisMac | ShareTarget::Unsaved => (
                 "choose a sharing server.".into(),
                 self.choose_server(ui::primary, "Choose Server…", cx),
             ),
@@ -317,13 +345,12 @@ impl ShareDialog {
                 self.choose_server(ui::primary, "Set Up Server…", cx),
             ),
         };
-        note.children(self.data.not_moved.as_ref().map(|reason| {
-            ui::text(
-                "not-moved",
-                format!("The project is still shared on this Mac. {reason}"),
-            )
-            .text_color(theme::alarm())
-        }))
+        note.children(
+            self.data
+                .not_moved
+                .as_ref()
+                .map(|reason| ui::text("not-moved", not_moved(reason)).text_color(theme::alarm())),
+        )
         .child(ui::text(
             "only-here",
             format!("{only} To invite people on other computers, {help}"),
@@ -347,6 +374,18 @@ impl ShareDialog {
             });
         };
         let others = self.data.people.iter().any(|person| !person.you);
+        let missing = match self.data.missing {
+            0 => None,
+            1 => Some(
+                "One file has not arrived from the others yet. Wait a moment, or go on without \
+                 it. Its regions will be silent."
+                    .to_owned(),
+            ),
+            count => Some(format!(
+                "{count} files have not arrived from the others yet. Wait a moment, or go on \
+                 without them. Their regions will be silent."
+            )),
+        };
         body.child(format!(
             "Moss sends this project to {address} and makes a new invitation, which also works \
              on other computers. The old one stops working."
@@ -357,6 +396,7 @@ impl ShareDialog {
                  sent yet stays only in their own copies.",
             )
         })
+        .children(missing.map(|text| ui::text("files-missing", text).text_color(theme::cycle())))
         .when(has_list, |body| {
             let listed = self.will_list;
             body.child(listing(listed).on_click(cx.listener(move |this, _, _, cx| {
@@ -369,6 +409,7 @@ impl ShareDialog {
 
     fn shared(&self, cx: &Context<Self>) -> Div {
         let colour = match self.data.state {
+            _ if self.data.moving => theme::text(),
             ShareState::Connected => theme::accent(),
             ShareState::Connecting => theme::text(),
             ShareState::Offline { .. } => theme::cycle(),
@@ -480,7 +521,9 @@ impl ShareDialog {
             )
             // Nothing has gone wrong while it connects, and this would come and go.
             .when(
-                self.data.is_for_this_mac() && self.data.state != ShareState::Connecting,
+                self.data.is_for_this_mac()
+                    && !self.data.moving
+                    && self.data.state != ShareState::Connecting,
                 |shared| shared.child(self.only_here(cx)),
             )
             .when(self.data.invite.is_some(), |shared| {
@@ -555,8 +598,10 @@ impl ShareDialog {
                     ui::primary("confirm-move", "Share Through Server").on_click(cx.listener(
                         |this, _, _, cx| {
                             if this.question.take() == Some(Question::Move) {
-                                let listed = this.will_list;
-                                cx.emit(ShareEvent::MoveToServer { listed });
+                                cx.emit(ShareEvent::MoveToServer {
+                                    listed: this.will_list,
+                                    without: this.data.missing,
+                                });
                                 cx.notify();
                             }
                         },
@@ -574,15 +619,15 @@ impl ShareDialog {
         if self.data.can_share() {
             let share = cx.listener(|_, _: &gpui::ClickEvent, _, cx| cx.emit(ShareEvent::Share));
             let row = row.child(cancel("Cancel"));
-            if self.data.target == ShareTarget::NoServer {
-                return row
+            return match self.data.target {
+                ShareTarget::NoServer => row
                     .child(ui::button("share", "Share on This Mac").on_click(share))
-                    .child(
-                        ui::primary("choose-server", "Set Up Server…")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ShareEvent::ChooseServer))),
-                    );
-            }
-            return row.child(ui::primary("share", "Share").on_click(share));
+                    .child(self.choose_server(ui::primary, "Set Up Server…", cx)),
+                ShareTarget::Unsaved => {
+                    row.child(self.choose_server(ui::primary, "Choose Server…", cx))
+                }
+                _ => row.child(ui::primary("share", "Share").on_click(share)),
+            };
         }
         row.when(self.data.can_disconnect(), |row| {
             let (id, label) = if self.data.is_host {
@@ -597,6 +642,10 @@ impl ShareDialog {
         })
         .child(cancel("Done"))
     }
+}
+
+pub fn not_moved(reason: &str) -> String {
+    format!("The project is still shared on this Mac. {reason}")
 }
 
 fn small(text: impl Into<gpui::SharedString>) -> Div {
@@ -861,11 +910,13 @@ mod tests {
         let again = ShareTarget::Again {
             address: "relay.moss.test:8443".into(),
         };
-        for (target, can_choose, names_place) in [
-            (ShareTarget::NoServer, true, false),
-            (ShareTarget::ThisMac, true, true),
-            (server(false), true, true),
-            (again, false, false),
+        for (target, can_choose, names_place, can_share) in [
+            (ShareTarget::NoServer, true, false, true),
+            (ShareTarget::Unsaved, true, false, false),
+            (ShareTarget::ThisMac, true, true, true),
+            (server(false), true, true, true),
+            (again, false, false, true),
+            (ShareTarget::AgainHere, false, false, true),
         ] {
             let data = ShareData {
                 target,
@@ -878,8 +929,11 @@ mod tests {
                 click(cx, "choose-server");
                 assert_eq!(events.try_recv().unwrap(), ShareEvent::ChooseServer);
             }
-            click(cx, "share");
-            assert_eq!(events.try_recv().unwrap(), ShareEvent::Share);
+            assert_eq!(cx.debug_bounds("share").is_some(), can_share);
+            if can_share {
+                click(cx, "share");
+                assert_eq!(events.try_recv().unwrap(), ShareEvent::Share);
+            }
             assert!(events.try_recv().is_err());
         }
     }
@@ -921,16 +975,32 @@ mod tests {
         data.not_moved = Some("The server is full.".into());
         show(&dialog, &data, cx);
         assert!(cx.debug_bounds("not-moved").is_some());
-        for listed in [true, false] {
+        for (listed, without) in [(true, 0), (false, 2), (false, 0)] {
+            data.missing = without;
+            show(&dialog, &data, cx);
             click(cx, "move-to-server");
-            if !listed {
+            if without > 0 {
+                // With the second failure, the choice is still there.
                 click(cx, "show-session");
             }
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("files-missing").is_some(), without > 0);
             click(cx, "confirm-move");
             assert_eq!(
                 events.try_recv().unwrap(),
-                ShareEvent::MoveToServer { listed }
+                ShareEvent::MoveToServer { listed, without }
             );
+        }
+        // While it is on its way, nobody needs the old invitation.
+        assert!(cx.debug_bounds("copy-invite").is_some());
+        data.not_moved = None;
+        for moving in [true, false] {
+            data.moving = moving;
+            show(&dialog, &data, cx);
+            assert_eq!(data.connection().contains("Moving"), moving);
+            for id in ["copy-invite", "only-here", "move-to-server"] {
+                assert_eq!(cx.debug_bounds(id).is_some(), !moving, "{id}");
+            }
         }
 
         // Everybody can use an invitation of a server. Who has joined on this Mac cannot

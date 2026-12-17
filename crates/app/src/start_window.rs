@@ -1463,6 +1463,8 @@ pub(crate) mod preview {
                     "share-again-new" => ShareTarget::Again {
                         address: "studio.moss.test:8443".into(),
                     },
+                    "share-again-here-new" => ShareTarget::AgainHere,
+                    "share-unsaved-new" => ShareTarget::Unsaved,
                     _ => ShareTarget::Server {
                         address: "studio.moss.test:8443".into(),
                         has_list: true,
@@ -1508,13 +1510,15 @@ pub(crate) mod preview {
                             listing_error: None,
                             target,
                             from_here: is_host || name == "share-moving-new",
+                            moving: name == "share-on-its-way",
+                            missing: if name == "share-ask-files" { 2 } else { 0 },
                             not_moved: (name == "share-not-moved").then(|| {
                                 "Could not reach studio.moss.test:8443. Check the server.".into()
                             }),
                         },
                         cx,
                     );
-                    if name == "share-ask" {
+                    if name.starts_with("share-ask") {
                         dialog.ask_to_move(cx);
                     }
                     dialog

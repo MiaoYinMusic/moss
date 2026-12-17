@@ -936,3 +936,75 @@ fn a_crash_in_the_middle_of_a_move_changes_nothing() {
     assert_eq!(anna.editor().seen(), seen + 2);
     assert_eq!(anna.notices(), Vec::<String>::new());
 }
+
+/// Moss stops after the new invitation is saved, and before the server on this Mac knows.
+#[test]
+fn the_place_that_the_project_has_left_is_closed_at_the_next_start() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let (mut rig, _server, _relay) = on_server();
+    let local: moss_sync::Invite = {
+        let mut other = Session::create(&rig.folder().join("Other.moss"), rig.setup()).unwrap();
+        let chosen = rig.profile.chosen_server();
+        rig.profile.set_server("", "").unwrap();
+        other.share().unwrap();
+        assert!(chosen.is_some());
+        other.sharing().invite.clone().unwrap().parse().unwrap()
+    };
+    super::invite::keep_former(rig.core.editor.folder().unwrap(), &local).unwrap();
+    let place = super::host::folder_of(&rig.profile, &local.project);
+    assert!(place.join("key").exists());
+    let invite = rig.sharing().invite.clone();
+    rig.open();
+    assert!(!place.join("key").exists(), "nobody can join there");
+    assert!(place.join("changes").exists());
+    assert_eq!(rig.sharing().invite, invite);
+    let folder = rig.core.editor.folder().unwrap();
+    assert_eq!(super::invite::left_behind(folder), None);
+    rig.until("connected", |s| {
+        s.sharing().status == SharingStatus::Connected
+    });
+}
+
+/// A server can close the connection and then refuse it, within one tick.
+#[test]
+fn what_a_server_says_after_it_has_failed_does_not_end_the_sharing_on_this_mac() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let mut rig = shared();
+    let invite = rig.sharing().invite.clone();
+    let server = moss_sync::Server::start(rig.folder().join("relay"), 0).unwrap();
+    let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+    rig.profile.set_tls_options(relay.options());
+    rig.profile
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+    rig.move_to_server(false, 0).unwrap();
+    let session: &mut Session = &mut rig;
+    while session.sharing.creating.is_none() {
+        session.sharing.move_on(&mut session.core);
+    }
+    let reason = |text: &str| text.to_owned();
+    let events = vec![
+        Event::Refused {
+            reason: reason("Full."),
+        },
+        Event::Disconnected {
+            reason: reason("Gone."),
+        },
+        Event::Refused {
+            reason: reason("Not valid."),
+        },
+    ];
+    session.sharing.hear(&mut session.core, events);
+    let state = session.sharing();
+    assert_eq!(state.not_moved.as_deref(), Some("Full."));
+    assert_eq!(state.status, SharingStatus::Connecting);
+    assert!(!state.moving);
+    rig.until("shared here as before", |s| {
+        s.sharing().status == SharingStatus::Connected
+    });
+    assert_eq!(rig.sharing().invite, invite);
+}

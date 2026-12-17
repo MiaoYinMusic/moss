@@ -40,7 +40,7 @@ use crate::menus::{OpenMenu, Popup, Search};
 use crate::musical_typing::{MusicalTyping, TypingEvent};
 use crate::people_panel::{PeopleEvent, PeoplePanel};
 use crate::piano_roll::{PianoRoll, RollEvent};
-use crate::share_dialog::{ShareDialog, ShareEvent};
+use crate::share_dialog::{self, ShareDialog, ShareEvent};
 use crate::timeline::{OpenEditor, Timeline};
 use crate::ui::Floating;
 use crate::workspace::{Command, Workspace};
@@ -382,6 +382,18 @@ impl Shell {
         }
     }
 
+    /// For somebody who has closed the Share dialog before the server has answered.
+    fn tell_not_moved(&mut self, cx: &mut Context<Self>) {
+        let reason = self.document.update(cx, |w, _| {
+            let reason = w.session().sharing().not_moved.clone();
+            w.session_mut().forget_not_moved();
+            reason
+        });
+        if let Some(reason) = reason {
+            self.complain(share_dialog::not_moved(&reason), cx);
+        }
+    }
+
     fn tell_views(&mut self, changed: &Changed, cx: &mut Context<Self>) {
         let side = self.layout.side;
         let editor_is_open = self.layout.lower == Some(Lower::Editor);
@@ -406,6 +418,9 @@ impl Shell {
         });
         if let Some(problem) = problem {
             self.complain(problem, cx);
+        }
+        if changed.sharing && self.share_dialog.is_none() {
+            self.tell_not_moved(cx);
         }
         if changed.devices
             && let Some(Popup::Inputs { track, .. }) = self.open_popup
@@ -1132,10 +1147,12 @@ impl Shell {
         .detach();
         self.share_dialog = Some(dialog);
         let session = self.document.read(cx).session();
-        if session.sharing().status == SharingStatus::NotShared
-            && session.share_target() == ShareTarget::NoServer
-            && !session.is_shared_from_here()
-        {
+        let is_first = match session.share_target() {
+            ShareTarget::NoServer => !session.is_shared_from_here(),
+            ShareTarget::Unsaved => true,
+            _ => false,
+        };
+        if is_first && session.sharing().status == SharingStatus::NotShared {
             // That comes first. The dialog waits behind the settings.
             cx.defer(crate::settings_window::open_sharing);
         }
@@ -1679,6 +1696,54 @@ mod midi_tests {
         rig.profile.set_server("relay.moss.test:8443", "").unwrap();
         open(cx);
         assert!(settings(cx).is_none());
+    }
+
+    #[gpui::test]
+    fn who_has_closed_the_share_dialog_learns_that_the_project_has_not_moved(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = support::Rig::without_project("not-moved");
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        session.share().unwrap();
+        // Nobody listens there.
+        rig.profile.set_server("localhost:1", "").unwrap();
+        session.move_to_server(false, 0).unwrap();
+        let document = cx.new(|_| Workspace::new(session));
+        let library = cx.update(|cx| Library::new(Rc::default(), cx));
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            Shell::new(document.clone(), &library, None, None, window, cx)
+        });
+        for is_open in [true, false] {
+            cx.update(|window, cx| shell.update(cx, |s, cx| s.open_share(window, cx)));
+            if !is_open {
+                document.update(cx, |w, _| w.session_mut().move_to_server(false, 0).unwrap());
+                cx.update(|window, cx| {
+                    shell.update(cx, |s, cx| s.share_event(&ShareEvent::Close, window, cx))
+                });
+            }
+            let start = Instant::now();
+            loop {
+                assert!(start.elapsed() < Duration::from_secs(20));
+                let changed = document.update(cx, |w, cx| w.tick(cx));
+                shell.update(cx, |shell, cx| shell.tell_views(&changed, cx));
+                let (reason, banner) = cx.read(|cx| {
+                    let w = document.read(cx);
+                    let reason = w.session().sharing().not_moved.clone();
+                    (reason, w.notices.banner().map(|notice| notice.text.clone()))
+                });
+                if is_open && let Some(reason) = reason {
+                    assert!(reason.contains("localhost:1"), "{reason}");
+                    assert_eq!(banner, None, "the dialog says it");
+                    break;
+                }
+                if let Some(text) = banner {
+                    assert!(text.contains("still shared on this Mac"), "{text}");
+                    assert!(text.contains("localhost:1"), "{text}");
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 
     #[gpui::test]
