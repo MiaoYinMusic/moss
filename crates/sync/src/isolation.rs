@@ -1,15 +1,15 @@
 //! Irreversible restrictions for the standalone Linux server.
 
 #[cfg(target_os = "linux")]
-pub use files::restrict_files;
+pub use files::{keep_out_of_name_folder, restrict_files};
 
 #[cfg(target_os = "linux")]
 mod files {
-    use std::fs::OpenOptions;
+    use std::fs::{self, OpenOptions};
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::fs::OpenOptionsExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     // linux/landlock.h. ABI 3 handles every right through REFER and TRUNCATE.
     const CREATE_RULESET_VERSION: u32 = 1;
@@ -57,12 +57,79 @@ mod files {
         Ok(())
     }
 
+    /// Where glibc finds the settings for name lookups.
+    pub(super) struct Names<'a> {
+        pub(super) etc: &'a Path,
+        pub(super) run: &'a Path,
+        /// Root ignores file permissions, so only Landlock would keep the door
+        /// from every secret in a folder. Root keeps the single files.
+        pub(super) root: bool,
+    }
+
+    impl Names<'_> {
+        fn system() -> Names<'static> {
+            Names {
+                etc: Path::new("/etc"),
+                run: Path::new("/run"),
+                // SAFETY: geteuid takes no arguments and always succeeds.
+                root: unsafe { libc::geteuid() } == 0,
+            }
+        }
+
+        /// systemd-resolved, NetworkManager and Tailscale replace resolv.conf
+        /// with a new file, and glibc reads it again. A rule for a file keeps
+        /// only the old one, so the door may also read the folder that holds
+        /// the current file: the settings folder, or one below the runtime
+        /// folder. A file anywhere else keeps a rule of its own.
+        pub(super) fn folder(&self) -> Option<PathBuf> {
+            if self.root {
+                return None;
+            }
+            let file = fs::canonicalize(self.etc.join("resolv.conf")).ok()?;
+            let folder = file.parent()?;
+            let etc = fs::canonicalize(self.etc).ok()?;
+            let run = fs::canonicalize(self.run).ok()?;
+            (folder == etc || (folder.starts_with(&run) && folder != run))
+                .then(|| folder.to_owned())
+        }
+
+        pub(super) fn keep_out(&self, paths: &[&Path]) -> io::Result<()> {
+            let Some(folder) = self.folder() else {
+                return Ok(());
+            };
+            for path in paths {
+                if fs::canonicalize(path)?.starts_with(&folder) {
+                    return Err(io::Error::other(format!(
+                        "Move {} out of {}. The network process may read files there to look up names.",
+                        path.display(),
+                        folder.display()
+                    )));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// Check the data folder and the key file before starting the door.
+    pub fn keep_out_of_name_folder(paths: &[&Path]) -> io::Result<()> {
+        Names::system().keep_out(paths)
+    }
+
     /// Call before creating threads so that every worker inherits the rules.
     pub fn restrict_files(folder: &Path) -> io::Result<()> {
         restrict(Some(folder), &[]).map(|_| ())
     }
 
     pub(super) fn restrict(folder: Option<&Path>, ports: &[u16]) -> io::Result<bool> {
+        restrict_with(folder, ports, &Names::system())
+    }
+
+    /// Landlock applies to the calling thread and the threads it starts.
+    pub(super) fn restrict_with(
+        folder: Option<&Path>,
+        ports: &[u16],
+        names: &Names,
+    ) -> io::Result<bool> {
         // SAFETY: PR_SET_NO_NEW_PRIVS takes one unsigned long and three zeroes.
         if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1u64, 0u64, 0u64, 0u64) } != 0 {
             return Err(io::Error::last_os_error());
@@ -110,18 +177,21 @@ mod files {
         } else {
             // glibc can resolve names with a subset of these. Interface
             // discovery uses route netlink. Optional file probes may fail.
-            for path in [
-                "/etc/hosts",
-                "/etc/resolv.conf",
-                "/etc/nsswitch.conf",
-                "/etc/host.conf",
-                "/etc/gai.conf",
+            for name in [
+                "hosts",
+                "resolv.conf",
+                "nsswitch.conf",
+                "host.conf",
+                "gai.conf",
             ] {
-                if let Err(e) = allow(&rules, Path::new(path), READ_FILE)
+                if let Err(e) = allow(&rules, &names.etc.join(name), READ_FILE)
                     && e.kind() != io::ErrorKind::NotFound
                 {
                     return Err(e);
                 }
+            }
+            if let Some(folder) = names.folder() {
+                allow(&rules, &folder, READ_FILE)?;
             }
         }
         if network {
@@ -354,6 +424,9 @@ fn filter(arch: u32, door: bool) -> Vec<Instruction> {
         nr(24, 124),  // sched_yield
         nr(219, 128), // restart_syscall
         nr(228, 113), // clock_gettime
+        // thread::sleep, while another server still holds the folder's lock.
+        nr(35, 101),  // nanosleep
+        nr(230, 115), // clock_nanosleep
     ] {
         case(&mut code, number, &[ret(ALLOW)]);
     }
@@ -383,9 +456,7 @@ fn filter(arch: u32, door: bool) -> Vec<Instruction> {
             nr(19, 65),
             nr(17, 67),
             nr(267, 78), // readv, pread64, readlinkat
-            nr(35, 101),
-            nr(230, 115),
-            nr(96, 169), // sleep, clock_nanosleep, gettimeofday
+            nr(96, 169), // gettimeofday
             nr(102, 174),
             nr(107, 175),
             nr(104, 176),
@@ -531,6 +602,95 @@ mod tests {
         }
     }
 
+    // systemd-resolved replaced resolv.conf on a running server, and the door
+    // could no longer look up iroh's servers, so it never learned its public
+    // address. Landlock limits only the thread that calls it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn replaced_name_settings_stay_readable() {
+        use std::path::{Path, PathBuf};
+        use std::{fs, io, os::unix::fs::symlink, sync::mpsc, thread};
+        let root = std::env::temp_dir().join(format!("moss-names-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (etc, run) = (root.join("etc"), root.join("run"));
+        let resolve = run.join("resolve");
+        for folder in [&etc, &resolve, &run.join("other")] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let replace = |path: &Path, text: &str| {
+            let new = path.with_extension("new");
+            fs::write(&new, text).unwrap();
+            fs::rename(new, path).unwrap();
+        };
+        replace(&resolve.join("stub.conf"), "one");
+        symlink("../run/resolve/stub.conf", etc.join("resolv.conf")).unwrap();
+        for path in [etc.join("hosts"), etc.join("other"), run.join("other/file")] {
+            fs::write(path, "one").unwrap();
+        }
+        // The server's own check passes for a private folder.
+        keep_out_of_name_folder(&[&root]).unwrap();
+        let names = files::Names {
+            etc: &etc,
+            run: &run,
+            root: false,
+        };
+        let keep_out = |paths: &[&PathBuf]| {
+            let paths: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
+            names.keep_out(&paths)
+        };
+        assert_eq!(names.folder(), Some(fs::canonicalize(&resolve).unwrap()));
+        let root_user = files::Names {
+            root: true,
+            ..names
+        };
+        assert_eq!(root_user.folder(), None);
+        keep_out(&[&root, &etc, &run.join("other")]).unwrap();
+        assert!(keep_out(&[&etc, &resolve]).is_err());
+        assert!(keep_out(&[&resolve.join("stub.conf")]).is_err());
+
+        let (replaced, wait) = mpsc::channel();
+        let (ready, started) = mpsc::channel();
+        thread::scope(|scope| {
+            let (etc, run, names) = (&etc, &run, &names);
+            let door = scope.spawn(move || {
+                files::restrict_with(None, &[], names).unwrap();
+                let read = |path: PathBuf| fs::read_to_string(path);
+                let denied = |path: PathBuf| {
+                    let error = read(path).unwrap_err();
+                    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+                };
+                assert_eq!(read(etc.join("resolv.conf")).unwrap(), "one");
+                assert_eq!(read(etc.join("hosts")).unwrap(), "one");
+                denied(etc.join("other"));
+                denied(run.join("other/file"));
+                ready.send(()).unwrap();
+                wait.recv().unwrap();
+                assert_eq!(read(etc.join("resolv.conf")).unwrap(), "two");
+                // A rule for a file keeps only the file that was there.
+                denied(etc.join("hosts"));
+            });
+            started.recv().unwrap();
+            replace(&resolve.join("stub.conf"), "two");
+            replace(&etc.join("hosts"), "two");
+            replaced.send(()).unwrap();
+            door.join().unwrap();
+        });
+        // A plain file in the settings folder opens all of that folder.
+        fs::remove_file(etc.join("resolv.conf")).unwrap();
+        fs::write(etc.join("resolv.conf"), "one").unwrap();
+        assert_eq!(names.folder(), Some(fs::canonicalize(&etc).unwrap()));
+        assert!(keep_out(&[&etc.join("other")]).is_err());
+        // The runtime folder itself and other places only get the file.
+        for target in [run.join("stub.conf"), root.join("stub.conf")] {
+            fs::write(&target, "one").unwrap();
+            fs::remove_file(etc.join("resolv.conf")).unwrap();
+            symlink(&target, etc.join("resolv.conf")).unwrap();
+            assert_eq!(names.folder(), None);
+            keep_out(&[&root]).unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn only_public_lookup_adds_the_dns_port() {
         use moss_direct::Lookup;
@@ -645,6 +805,8 @@ mod tests {
                 [288, 242],
                 [202, 98],
                 [231, 94],
+                [35, 101],
+                [230, 115],
             ] {
                 check(call, &[], ALLOW);
             }
