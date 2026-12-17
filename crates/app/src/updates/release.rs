@@ -20,6 +20,10 @@ const QUERY: &str = r#".tag_name,
         | "\(.id) \(.digest)"][0] // ""),
     (.body // "")"#;
 
+/// Who may sign Moss, in the language of `codesign`. An update that somebody else
+/// has signed is not installed, wherever it comes from.
+pub const SIGNER: &str = include_str!("signer.txt");
+
 /// What is in the folder for updates.
 const APP: &str = "Moss.app";
 /// Describes the new version in [`APP`].
@@ -135,6 +139,8 @@ pub struct Source {
     /// Tests have their own `gh`. Otherwise Moss looks for it each time, because
     /// it may have been installed meanwhile.
     pub gh: Option<PathBuf>,
+    /// [`SIGNER`], except in tests.
+    pub signer: &'static str,
 }
 
 impl Source {
@@ -295,12 +301,25 @@ impl Source {
     }
 
     fn check(&self, app: &Path, version: Version, limit: Duration) -> Result<(), Problem> {
-        self.run_tool(
-            Command::new("/usr/bin/codesign")
-                .args(["--verify", "--deep", "--strict"])
-                .arg(app),
-            limit,
-        )?;
+        /// The exit code of `codesign` if the app is whole, but not from the signer.
+        const ANOTHER_SIGNER: i32 = 3;
+        // This comes before the app is started for the first time.
+        let mut command = Command::new("/usr/bin/codesign");
+        command
+            .args(["--verify", "--deep", "--strict"])
+            .args(["-R", &format!("={}", self.signer)])
+            .arg(app);
+        let finished = run(&mut command, &self.folder.join(OUTPUT), limit).map_err(failed)?;
+        match finished.code {
+            Some(0) => {}
+            Some(ANOTHER_SIGNER) => {
+                return Err(Problem::Lasting(format!(
+                    "The file that should be Moss {version} was not signed by the makers of \
+                     Moss, so it is not installed."
+                )));
+            }
+            _ => return Err(unusable(&finished.errors)),
+        }
         let mut command = Command::new(app.join(super::PROGRAM));
         let says = self.run_tool(command.arg("--version"), limit)?;
         let name = format!("Moss {version}");
@@ -318,16 +337,19 @@ impl Source {
         let finished = run(command, &answer, limit).map_err(failed)?;
         match finished.code {
             Some(0) => fs::read_to_string(answer).map_err(failed),
-            _ => Err(Problem::Lasting(format!(
-                "The new version of Moss does not work on this Mac. {}",
-                finished.errors
-            ))),
+            _ => Err(unusable(&finished.errors)),
         }
     }
 }
 
 fn failed(error: io::Error) -> Problem {
     Problem::Passing(format!("Moss could not get the new version. {error}"))
+}
+
+fn unusable(errors: &str) -> Problem {
+    Problem::Lasting(format!(
+        "The new version of Moss does not work on this Mac. {errors}"
+    ))
 }
 
 fn github_problem(code: Option<i32>, errors: &str) -> Problem {

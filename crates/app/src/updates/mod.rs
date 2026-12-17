@@ -18,7 +18,7 @@ use std::time::Duration;
 use gpui::{App, AppContext, Global};
 
 use self::bundle::Bundle;
-use self::release::{Problem, Source, Staged};
+use self::release::{Problem, SIGNER, Source, Staged};
 pub use self::release::{REPOSITORY, Version};
 use crate::program;
 
@@ -131,6 +131,7 @@ pub fn install(profile: &Path, cx: &mut App) {
     let source = Source {
         folder: profile.join("Updates"),
         gh: None,
+        signer: SIGNER,
     };
     cx.set_global(Updates::new(source, bundle));
     cx.spawn(async move |cx| {

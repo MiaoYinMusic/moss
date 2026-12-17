@@ -9,6 +9,8 @@ use super::*;
 use crate::bridge::support::Rig;
 
 const NEW: &str = "99.1.0";
+/// The apps here are signed ad hoc, so only their name can be asked for.
+const TEST_SIGNER: &str = "identifier \"com.example.moss-test\"";
 
 /// A folder of its own, with an installed Moss in it.
 pub struct Place(PathBuf);
@@ -110,6 +112,7 @@ impl Place {
         Source {
             folder: self.0.join("profile/Updates"),
             gh: Some(gh),
+            signer: TEST_SIGNER,
         }
     }
 
@@ -154,7 +157,9 @@ impl Place {
 
 /// What the app in this place says about itself.
 fn says(app: &Path) -> String {
+    // Without it, a real Moss would open.
     let output = std::process::Command::new(app.join(PROGRAM))
+        .arg("--version")
         .output()
         .unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
@@ -220,6 +225,67 @@ fn an_app_that_was_changed_or_is_another_version_is_not_used() {
     let problem = source.fetch(&source.newest().unwrap()).unwrap_err();
     assert!(problem.text().contains("does not work"), "{problem:?}");
     assert_eq!(source.staged(), None);
+}
+
+/// An ad hoc signature with the right name is what everybody can make.
+#[test]
+fn an_app_that_somebody_else_has_signed_is_not_even_started() {
+    let place = Place::new();
+    let started = place.0.join("started");
+    let program = format!("touch '{}'; echo 'Moss {NEW} (abc1234)'", started.display());
+    let app = place.app_with_program("release/Moss.app", &program);
+    let name = "com.miaoyinmusic.moss";
+    let sign = ["--force", "--sign", "-", "--identifier", name, text(&app)];
+    tool("/usr/bin/codesign", &sign);
+    let mut source = place.publish_app("v99.1.0", &app);
+    source.signer = SIGNER;
+    let problem = source.fetch(&source.newest().unwrap()).unwrap_err();
+    assert!(
+        matches!(&problem, Problem::Lasting(text) if text.contains("not signed by the makers")),
+        "{problem:?}"
+    );
+    assert_eq!(source.staged(), None);
+    assert!(!started.exists());
+
+    source.signer = "identifier \"com.miaoyinmusic.moss\"";
+    source.fetch(&source.newest().unwrap()).unwrap();
+    assert!(started.exists(), "nothing else was wrong with it");
+}
+
+#[gpui::test]
+fn an_update_that_was_exchanged_after_the_download_is_not_installed(cx: &mut TestAppContext) {
+    let place = Place::new();
+    let mut updates = Updates::new(place.stage(), place.installed());
+    updates.is_wanted = true;
+    let app = updates.ready.as_ref().unwrap().app.clone();
+    let sign = [
+        "--force",
+        "--sign",
+        "-",
+        "--identifier",
+        "another",
+        text(&app),
+    ];
+    tool("/usr/bin/codesign", &sign);
+    cx.update(|cx| {
+        cx.set_global(updates);
+        at_quit(cx);
+    });
+    assert_eq!(place.installed_version(), "Moss 0.0.1 (abc1234)");
+}
+
+/// With MOSS_TEST_SIGNED_APP as the path of a Moss.app from `scripts/release.sh`.
+#[test]
+#[ignore = "needs a signed app"]
+fn the_real_signature_is_accepted() {
+    let app = PathBuf::from(std::env::var_os("MOSS_TEST_SIGNED_APP").unwrap());
+    let place = Place::new();
+    let version = says(&app);
+    let version = version.split_whitespace().nth(1).unwrap();
+    let mut source = place.publish_app(version, &app);
+    source.signer = SIGNER;
+    let staged = source.fetch(&source.newest().unwrap()).unwrap();
+    source.check_again(&staged).unwrap();
 }
 
 #[test]
