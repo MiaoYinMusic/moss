@@ -42,6 +42,9 @@ pub struct Editor {
     dirty: Dirty,
     outgoing: Vec<Change>,
     seen: u64,
+    /// The same on the server before. The new one gives the changes the same numbers again,
+    /// see [`Self::unsent`], but that takes a while.
+    former_seen: u64,
     /// Numbers that came before a smaller one was there.
     ahead: BTreeSet<u64>,
     pub(crate) looked: Looked,
@@ -282,6 +285,7 @@ impl Editor {
             dirty: Dirty::default(),
             outgoing: Vec::new(),
             seen: 0,
+            former_seen: 0,
             ahead: BTreeSet::new(),
             looked: Looked::default(),
             unset_copies: Vec::new(),
@@ -525,6 +529,7 @@ impl Editor {
     fn forget_numbers(&mut self) {
         self.outgoing.clear();
         self.history.forget_numbers();
+        self.former_seen = self.knows_until();
         self.seen = 0;
         self.ahead.clear();
     }
@@ -556,6 +561,12 @@ impl Editor {
     /// if the connection breaks in between.
     pub fn seen(&self) -> u64 {
         self.seen
+    }
+
+    /// What somebody who edits now has seen: what was here on the server before, too, even if
+    /// the new one has not numbered it yet.
+    pub(crate) fn knows_until(&self) -> u64 {
+        self.seen.max(self.former_seen)
     }
 
     /// Adds changes of others, with the numbers that the server gave them. Those
@@ -702,7 +713,7 @@ impl Editor {
                 agent: self.agent.clone(),
             };
             let mut change = Change::new(id, author, kind, label);
-            change.seen = self.seen;
+            change.seen = self.knows_until();
             self.draft = Some(Draft {
                 change,
                 before: Vec::new(),
@@ -957,7 +968,7 @@ impl Editor {
         {
             return Ok(());
         }
-        change.finish(self.seen);
+        change.finish(self.knows_until());
         if self.rebuilds(&change, &before) {
             change.look_after();
         }

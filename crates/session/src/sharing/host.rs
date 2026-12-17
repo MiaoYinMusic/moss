@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 
+use moss_model::FileHash;
 use moss_sync::{ClosedProject, Id, Server};
 
 use crate::{Profile, SessionError};
@@ -151,6 +152,15 @@ pub(super) fn folder_of(profile: &Profile, project: &Id) -> PathBuf {
 /// Whether a project is shared from here. Otherwise somebody else's server has it.
 pub(super) fn is_host_of(profile: &Profile, project: &Id) -> bool {
     folder_of(profile, project).is_dir()
+}
+
+/// The files that it has for that project. Not those that are still on their way.
+pub(super) fn files_of(profile: &Profile, project: &Id) -> Vec<FileHash> {
+    let entries = fs::read_dir(folder_of(profile, project));
+    let names = entries.into_iter().flatten().flatten();
+    names
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .collect()
 }
 
 /// Before the invitation is written: without this folder, Moss would look for the

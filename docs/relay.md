@@ -85,7 +85,7 @@ ssh '<ssh-host>' 'cat ~/moss-relay/key; echo'
 ```
 
 1. 在自己的 Moss 打开 **Settings → Sharing**，点 **Add Server…**。
-2. 填入地址 `<machine>.<tailnet>.ts.net:8443`（不要加协议前缀）和刚才显示的 64 位十六进制密钥。第一台服务器会自动成为 **Share new projects through** 的选择。可以添加多台，最多 16 台。
+2. 填入地址 `<machine>.<tailnet>.ts.net:8443`（不要加协议前缀）和刚才显示的 64 位十六进制密钥。第一台服务器会自动成为 **Share projects through** 的选择。可以添加多台，最多 16 台。
 3. 打开一个小工程，点 **Share**。勾选 **Show in the server's session list** 时，所有加入这台服务器的人都能看到并打开它。去掉勾选就只有拿到邀请的人能加入。以后随时可以改。
 4. 让朋友加入，有两种办法：
    - **加入整台服务器：** 在 **Settings → Sharing** 点这台服务器的 **Copy Link**，私下发给朋友。链接形如 `moss+server://<machine>.<tailnet>.ts.net:8443/<key>`，里面就是服务器密钥。朋友在启动窗口的 **Join** 页粘贴一次，以后就能看到列表里的工程和在线的人，双击打开。朋友也能在这台服务器上分享新工程。

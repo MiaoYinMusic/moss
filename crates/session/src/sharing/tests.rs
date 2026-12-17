@@ -967,6 +967,74 @@ fn the_place_that_the_project_has_left_is_closed_at_the_next_start() {
     });
 }
 
+/// Only Ben's Moss can take back what he has done, and it waits until he has recorded.
+#[test]
+fn a_project_does_not_move_before_crossed_edits_are_sorted_out() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    for does_ben_stay in [true, false] {
+        let mut anna = shared();
+        let mut ben = Rig::without_project("Ben");
+        ben.join(&anna.sharing().invite.clone().unwrap());
+        let parts = anna.edit(|e| {
+            let names = ["Intro", "Verse", "Chorus"];
+            (names.iter())
+                .map(|name| e.add_song_section(name, 4 * TICKS_PER_QUARTER))
+                .collect::<Result<Vec<_>, _>>()
+        });
+        let parts = parts.unwrap();
+        crate::support::until([&mut anna, &mut ben], "the same", |[anna, ben]| {
+            anna.sharing().unsent == 0 && anna.editor().document() == ben.editor().document()
+        });
+        let server = moss_sync::Server::start(anna.folder().join("relay"), 0).unwrap();
+        let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+        anna.profile.set_tls_options(relay.options());
+        (anna.profile)
+            .set_server(&relay.address().to_string(), "")
+            .unwrap();
+
+        ben.core.transport.recording = true;
+        anna.edit(|e| e.move_song_sections(&[parts[2]], Some(parts[0])))
+            .unwrap();
+        anna.until("the server has hers", |s| s.sharing().unsent == 0);
+        ben.edit(|e| e.move_song_sections(&[parts[0]], None))
+            .unwrap();
+        crate::support::until([&mut anna, &mut ben], "both are there", |[anna, ben]| {
+            ben.sharing().unsent == 0 && anna.editor().seen() == ben.editor().seen()
+        });
+        let order = |s: &Session| -> Vec<_> {
+            let sections = s.project().song_sections().iter();
+            sections.map(|section| section.name.clone()).collect()
+        };
+        anna.move_to_server(false, 0).unwrap();
+        for _ in 0..100 {
+            anna.tick();
+            ben.tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(anna.sharing().moving && anna.sharing().is_host, "it waits");
+        if does_ben_stay {
+            anna.sharing.moving.as_mut().unwrap().until = Instant::now();
+            anna.until("it stays", |s| !s.sharing().moving);
+            let reason = anna.sharing().not_moved.clone().unwrap();
+            assert!(reason.contains("recording"), "{reason}");
+            anna.move_to_server(false, 0).unwrap();
+            ben.core.transport.recording = false;
+            crate::support::until([&mut anna, &mut ben], "moved", |[anna, _]| {
+                !anna.sharing().moving
+            });
+            assert_eq!(order(&anna), ["Chorus", "Intro", "Verse"]);
+        } else {
+            // What his Moss takes back later stays with him, so it is of no use to wait.
+            ben.close();
+            anna.until("moved without him", |s| !s.sharing().moving);
+        }
+        assert_eq!(anna.sharing().not_moved, None);
+        assert!(!anna.sharing().is_host);
+    }
+}
+
 /// A server can close the connection and then refuse it, within one tick.
 #[test]
 fn what_a_server_says_after_it_has_failed_does_not_end_the_sharing_on_this_mac() {

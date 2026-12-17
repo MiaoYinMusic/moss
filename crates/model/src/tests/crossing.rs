@@ -1597,6 +1597,41 @@ fn a_project_that_moves_to_another_server_takes_nothing_back() {
     }
 }
 
+/// The new server takes a while to number a long history, and people go on working.
+#[test]
+fn what_somebody_had_seen_before_the_move_they_still_know() {
+    for is_opened_again in [false, true] {
+        let scratch = Scratch::new("crossing-known");
+        let mut band = Band::new(2);
+        band.editors[1] = Editor::create(&scratch.project(), person(1)).unwrap();
+        let anna = &mut band.editors[0];
+        let track = anna.add_track(TrackKind::Audio, "Keys", None).unwrap();
+        anna.rename_track(track, "Organ").unwrap();
+        band.sync_all();
+        let mut ben = band.editors.pop().unwrap();
+        let seen = ben.seen();
+        assert_eq!(seen, band.server.len() as u64);
+        ben.leave_server().unwrap();
+        ben.receive([(1, band.server[0].clone())]).unwrap();
+        if is_opened_again {
+            drop(ben);
+            (ben, _) = Editor::open(&scratch.project(), person(1)).unwrap();
+        }
+        ben.rename_track(track, "Piano").unwrap();
+        assert_eq!(ben.seen(), 1, "the server is asked for the rest");
+        let change = ben.take_outgoing().pop().unwrap();
+        assert_eq!(change.seen, seen);
+        band.server.push(change);
+        let numbered = (1..).zip(band.server.iter().cloned());
+        ben.receive(numbered.skip(1)).unwrap();
+        band.editors.push(ben);
+        band.sync_all();
+        for e in &band.editors {
+            assert!(e.conflicts().is_empty(), "he knew that name");
+        }
+    }
+}
+
 // ---- joins --------------------------------------------------------------------
 
 /// The regions are joined into one with copies of their notes.

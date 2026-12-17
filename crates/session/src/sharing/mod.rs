@@ -67,10 +67,21 @@ const CREATION: Duration = Duration::from_secs(10);
 /// How long a project that is to go to a server may wait for what the others have sent.
 const CATCHING_UP: Duration = Duration::from_secs(10);
 
+/// How often it looks whether that is here. It reads folders for that.
+const LOOKING: Duration = Duration::from_millis(100);
+
 const NOT_UP_TO_DATE: &str = "Not everything has arrived from the others yet. Wait a moment, and \
     try again.";
 
 const RECORDING: &str = "Stop recording first.";
+
+const STILL_CROSSED: &str = "Somebody else’s edit does not fit together with another one, and \
+    their Moss has not taken it back yet. If they are recording, wait until they stop, and try \
+    again.";
+
+const NO_SERVER: &str = "Choose a server in Settings → Sharing first.";
+
+const OTHER_SERVER: &str = "Another choice has been made in Settings → Sharing.";
 
 const LOCAL_START_FAILED: &str = "Moss could not start sharing on this Mac. Try again.";
 
@@ -121,8 +132,11 @@ pub(crate) struct Sharing {
 
 /// A project on this Mac that goes to the chosen server, as soon as it can.
 struct Move {
+    /// The server that the person has agreed to.
+    to: Address,
     listed: bool,
     without: usize,
+    look_at: Instant,
     until: Instant,
 }
 
@@ -474,9 +488,10 @@ impl Sharing {
         }
         self.state.moving = false;
         let from = self.creating.take().and_then(|creation| creation.from);
-        if let Some(from) = from
+        // If any of this fails, the next start does it.
+        if let (Some(from), Some(folder)) = (from, core.editor.folder())
+            && invite::flush(folder).is_ok()
             && from.closed.retire().is_ok()
-            && let Some(folder) = core.editor.folder()
         {
             invite::forget_former(folder);
         }
@@ -787,15 +802,16 @@ impl Sharing {
         let mut from = None;
         match invite::last_known(folder) {
             Some(invite) if goes_to_server(core, &invite) => {
-                let closed = match missing_files(core) {
-                    0 => close_here(core, &invite)?,
-                    _ => None,
+                let is_complete =
+                    core.editor.is_settled() && missing_files(core, Some(&invite)).is_empty();
+                let closed = match is_complete {
+                    true => close_here(core, &invite)?,
+                    false => None,
                 };
                 let Some(closed) = closed else {
                     // Others have worked on it since. First, it has to get that.
                     self.resume(core, invite)?;
-                    self.move_soon(core, !self.invitation_only, 0);
-                    return Ok(());
+                    return self.move_soon(core, !self.invitation_only, 0);
                 };
                 from = Some(From {
                     closed,
@@ -840,33 +856,52 @@ impl Sharing {
         if !is_shared_here {
             return Err(SessionError::say("This project is not shared on this Mac."));
         }
-        if core.profile.chosen_server().is_none() {
-            return Err(SessionError::say(
-                "Choose a server in Settings → Sharing first.",
-            ));
-        }
-        self.move_soon(core, listed, without);
-        Ok(())
+        self.move_soon(core, listed, without)
     }
 
-    fn move_soon(&mut self, core: &mut Core, listed: bool, without: usize) {
+    fn move_soon(
+        &mut self,
+        core: &mut Core,
+        listed: bool,
+        without: usize,
+    ) -> Result<(), SessionError> {
+        let server = core.profile.chosen_server();
+        let server = server.ok_or_else(|| SessionError::say(NO_SERVER))?;
+        let now = Instant::now();
         self.moving = Some(Move {
+            to: server.address().clone(),
             listed,
             without,
-            until: Instant::now() + CATCHING_UP,
+            look_at: now,
+            until: now + CATCHING_UP,
         });
+        self.invitation_only = !listed;
         self.state.moving = true;
         self.state.not_moved = None;
         core.changed.sharing = true;
+        Ok(())
     }
 
     /// Between two ticks, when the edits that cross those of others are settled.
     fn move_on(&mut self, core: &mut Core) {
-        let (Some(invite), Some(it)) = (&self.invite, &self.moving) else {
+        let (Some(invite), Some(it)) = (&self.invite, &mut self.moving) else {
             return;
         };
-        let is_late = Instant::now() >= it.until;
-        let reason = match self.waits_for(core, it.without) {
+        let now = Instant::now();
+        if now < it.look_at {
+            return;
+        }
+        it.look_at = now + LOOKING;
+        let (is_late, without) = (now >= it.until, it.without);
+        // The question was about that server, and This Mac would only get it again.
+        let server = core.profile.chosen_server();
+        if server.is_none_or(|server| *server.address() != it.to) {
+            return self.stay(core, OTHER_SERVER.into());
+        }
+        let missing = missing_files(core, Some(invite));
+        let count = missing.len();
+        self.files.fetch_too(missing);
+        let reason = match self.waits_for(core, count.saturating_sub(without)) {
             Some(reason) => reason,
             None => match close_here(core, invite) {
                 Ok(Some(closed)) => return self.leave(core, closed),
@@ -879,8 +914,9 @@ impl Sharing {
         }
     }
 
-    /// Why this copy has not got everything yet that the others have sent.
-    fn waits_for(&self, core: &Core, without: usize) -> Option<String> {
+    /// Why this copy has not got everything yet that the others have sent. `missing` is how
+    /// many files it waits for.
+    fn waits_for(&self, core: &Core, missing: usize) -> Option<String> {
         match &self.state.status {
             SharingStatus::Connected => {}
             SharingStatus::Offline(reason) | SharingStatus::Refused(reason) => {
@@ -893,12 +929,18 @@ impl Sharing {
         if core.transport.recording {
             return Some(RECORDING.into());
         }
-        let is_behind = !self.waiting.is_empty() || !self.unsent.is_empty();
-        if is_behind || !core.editor.is_settled() || core.editor.unsent().next().is_some() {
+        // What is too large for any server never gets a number.
+        let can_go = |change: &Change| change.to_bytes().len() <= MAX_CHANGE;
+        if !self.waiting.is_empty() || !core.editor.is_settled() || core.editor.unsent().any(can_go)
+        {
             return Some(NOT_UP_TO_DATE.into());
         }
-        match missing_files(core) {
-            missing if missing <= without => None,
+        // Who is not there now would do that only in the copy that they have.
+        if !core.editor.awaited().is_disjoint(&self.people.online()) {
+            return Some(STILL_CROSSED.into());
+        }
+        match missing {
+            0 => None,
             1 => Some("One file has not arrived from the others yet.".into()),
             missing => Some(format!(
                 "{missing} files have not arrived from the others yet."
@@ -964,6 +1006,9 @@ impl Sharing {
             return Err(SessionError::say(
                 "Sharing settings are not saved. In Settings → Sharing, enter a valid server or select This Mac only.",
             ));
+        }
+        if from.is_some() && core.profile.chosen_server().is_none() {
+            return Err(SessionError::say(NO_SERVER));
         }
         let (address, key, host) = if let Some(server) = core.profile.chosen_server() {
             (
@@ -1076,9 +1121,26 @@ impl Sharing {
     /// who can send them.
     pub fn count_missing(&self, core: &Core) -> usize {
         match self.is_shared() {
-            true => missing_files(core),
+            true => missing_files(core, None).len(),
             false => 0,
         }
+    }
+
+    /// The same for a project that goes from this Mac to a server, with those that have not
+    /// come the last time that it tried.
+    pub fn count_missing_to_move(&self, core: &Core) -> usize {
+        if !self.is_shared() {
+            return 0;
+        }
+        let mut missing = missing_files(core, None);
+        missing.extend(self.files.still_wanted());
+        missing.len()
+    }
+
+    /// What was chosen the last time for a project that goes to a server: that it is not in
+    /// the list there.
+    pub fn is_by_invitation(&self) -> bool {
+        self.invitation_only
     }
 
     fn through_server(&self) -> bool {
@@ -1219,12 +1281,17 @@ fn close_here(core: &Core, invite: &Invite) -> Result<Option<Closed>, SessionErr
     Ok((closed.changes() == seen).then_some(closed))
 }
 
-/// Files that the project needs, and that are not here.
-fn missing_files(core: &Core) -> usize {
+/// Files that the project needs, and that are not here. With the invitation to this Mac,
+/// also the others that the server here has got: an undo can bring back what they are for.
+fn missing_files(core: &Core, at: Option<&Invite>) -> BTreeSet<FileHash> {
+    let mut files: BTreeSet<_> = files::files_of(core.editor.project()).into_iter().collect();
+    files.extend(
+        at.iter()
+            .flat_map(|it| host::files_of(&core.profile, &it.project)),
+    );
     let here: BTreeSet<_> = core.store.list().unwrap_or_default().into_iter().collect();
-    let needed = files::files_of(core.editor.project());
-    let is_missing = |file: &&FileHash| !here.contains(&media_hash(**file));
-    needed.iter().filter(is_missing).count()
+    files.retain(|file| !here.contains(&media_hash(*file)));
+    files
 }
 
 /// With This Mac chosen, or no server yet, it stays here.

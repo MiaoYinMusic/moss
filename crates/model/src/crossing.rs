@@ -43,7 +43,7 @@ use crate::table::{Entry, Record};
 use crate::value::Birth;
 use crate::{
     Author, Automated, Change, ChangeId, ChangeKind, Clip, ClipId, Document, EditError, Editor,
-    Field, ObjectId, Project, SongSectionId, SourceId, Ticks, Value,
+    Field, ObjectId, PersonId, Project, SongSectionId, SourceId, Ticks, Value,
 };
 
 /// Edits of mine that have crossed one of somebody else, and what has become of them.
@@ -646,6 +646,16 @@ impl Editor {
     /// Whether [`Self::settle_crossings`] has seen everything that has come.
     pub fn is_settled(&self) -> bool {
         self.can_edit_by_itself() && !self.looked.has_news
+    }
+
+    /// Whose Moss still has to take something back that does not fit together with the edit of
+    /// somebody else. Nobody can do it for them.
+    pub fn awaited(&self) -> BTreeSet<PersonId> {
+        let steps = &self.history.steps;
+        let going = self.looked.going.keys();
+        going
+            .map(|place| steps[*place].change.author.person)
+            .collect()
     }
 
     /// Looks at what has come from the others, and at what the server has got from here,
@@ -1311,7 +1321,7 @@ impl Editor {
             let label = format!("Take Back {}", step.change.label);
             let mut change = Change::new(behind, step.change.author.clone(), kind, &label);
             change.writes = writes;
-            change.finish(self.seen());
+            change.finish(self.knows_until());
             written.add(&change);
             changes.push(change);
         }

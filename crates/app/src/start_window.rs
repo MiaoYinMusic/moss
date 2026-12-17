@@ -1448,7 +1448,7 @@ pub(crate) mod preview {
                     "offline" => ShareState::Offline {
                         reason: "The host disconnected.".into(),
                     },
-                    "refused" => ShareState::Refused {
+                    "refused" | "share-refused" => ShareState::Refused {
                         reason: "The invite has expired.".into(),
                     },
                     _ => ShareState::Connected,
@@ -1507,6 +1507,7 @@ pub(crate) mod preview {
                             is_host,
                             route: remote.then_some(moss_sync::Route::Direct),
                             listed: (remote || (is_new && has_list)).then_some(true),
+                            by_invitation: false,
                             listing_error: None,
                             target,
                             from_here: is_host || name == "share-moving-new",

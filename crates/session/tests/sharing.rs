@@ -2260,6 +2260,7 @@ fn share_goes_to_the_server_that_has_been_chosen_since() {
     a.open();
     choose(&a, &relay);
     add_track(&mut a, "Piano");
+    a.tick();
     assert!(a.is_shared_from_here());
     a.share().unwrap();
     let link = invite(&a);
@@ -2338,6 +2339,103 @@ fn a_project_moves_without_a_file_that_nobody_has() {
     a.move_to_server(true, 1).unwrap();
     a.until("moved", is_moved);
     assert_eq!(a.project().clips().len(), 1);
+}
+
+/// Ben has undone it before Anna has heard of it. Somebody can want it back.
+#[test]
+fn a_file_goes_along_that_only_the_history_needs() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    for is_stopped in [false, true] {
+        let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+        choose(&a, &relay);
+        // With this, the server on Anna's Mac goes on.
+        let mut other = Session::create(&a.folder().join("Other.moss"), a.setup()).unwrap();
+        a.profile.set_server("", "").unwrap();
+        other.share().unwrap();
+        choose(&a, &relay);
+        if is_stopped {
+            a.stop_sharing().unwrap();
+        }
+        a.close();
+        let file = record(&mut b, 6, 1000);
+        b.undo(UndoScope::Edits).unwrap();
+        b.until("the server has it", |b| {
+            b.sharing().unsent == 0 && b.sharing().uploads == Some(0)
+        });
+        let seen = b.editor().seen();
+        b.close();
+        a.open();
+        if is_stopped {
+            a.begin_share().unwrap();
+        } else {
+            a.until("Anna has the steps", |a| {
+                is_connected(a) && a.editor().seen() == seen
+            });
+            assert_eq!(
+                a.files_missing_to_move(),
+                0,
+                "it comes when the project moves"
+            );
+            assert_eq!(path_of(&a, file), None);
+            a.move_to_server(true, 0).unwrap();
+        }
+        a.until("moved", is_moved);
+        assert!(path_of(&a, file).is_some());
+        let mut c = Rig::without_project("Cleo");
+        c.profile.set_tls_options(relay.options());
+        c.join(&invite(&a));
+        agree(&mut a, &mut c);
+        let steps = c.history();
+        let recorded = steps.iter().find(|step| step.label == "Record");
+        let recorded = recorded.unwrap().id;
+        c.edit(|e| e.go_back_to(recorded)).unwrap();
+        until([&mut a, &mut c], "Cleo hears it", |[_, c]| {
+            path_of(c, file).is_some()
+        });
+        drop(other);
+    }
+}
+
+/// While it waits, she can still change her mind in the settings.
+#[test]
+fn a_project_goes_only_to_the_server_that_anna_has_agreed_to() {
+    let (mut a, mut b) = together();
+    let local = invite(&a);
+    record(&mut b, 6, 1000);
+    until([&mut a, &mut b], "Anna has the region", |[a, _]| {
+        a.project().clips().len() == 1
+    });
+    for other in ["", "other.moss.test:443"] {
+        a.profile.set_server("studio.moss.test:443", "").unwrap();
+        a.move_to_server(true, 0).unwrap();
+        assert!(a.sharing().moving);
+        a.profile.set_server(other, "").unwrap();
+        a.until("it stays", |a| !a.sharing().moving);
+        let reason = a.sharing().not_moved.clone().unwrap();
+        assert!(reason.contains("Settings → Sharing"), "{reason}");
+        assert_eq!(invite(&a), local);
+        assert!(is_connected(&a) && a.sharing().is_host);
+    }
+    add_track(&mut b, "Bass");
+    agree(&mut a, &mut b);
+}
+
+/// No server will ever take it, so nobody waits for that.
+#[test]
+fn a_project_moves_with_an_edit_that_is_too_large_to_be_shared() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let (mut a, _b, relay, _server, _folder) = together_beside_a_server();
+    choose(&a, &relay);
+    add_track(&mut a, &"x".repeat(moss_sync::MAX_CHANGE + 1));
+    a.tick();
+    assert!(a.notices().iter().any(|text| text.contains("too large")));
+    a.undo(UndoScope::Edits).unwrap();
+    a.move_to_server(true, 0).unwrap();
+    a.until("moved", is_moved);
 }
 
 /// Whatever the server on this Mac has accepted goes along.

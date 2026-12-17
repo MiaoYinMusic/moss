@@ -106,8 +106,9 @@ impl People {
         if let Some(dialog) = dialog {
             share.target = target;
             share.from_here = session.is_shared_from_here();
+            share.by_invitation = session.is_by_invitation();
             if share.is_host && matches!(share.target, ShareTarget::Server { .. }) {
-                share.missing = session.files_on_their_way();
+                share.missing = session.files_missing_to_move();
             }
             dialog.update(cx, |d, cx| d.set_data(share, cx));
         }

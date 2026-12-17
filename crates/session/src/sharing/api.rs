@@ -194,8 +194,9 @@ impl Session {
     /// If the server does not take the project, it is shared as before, and
     /// [`SharingState::not_moved`] says why.
     ///
-    /// Files that are not here stay behind. `without` is how many of them may be missing,
-    /// for somebody who has seen [`Session::files_on_their_way`] and does not want to wait.
+    /// It takes along all files that the others have sent, also those that only its history
+    /// needs. `without` is how many of them may be missing, for somebody who has seen
+    /// [`Session::files_missing_to_move`] and does not want to wait.
     pub fn move_to_server(&mut self, listed: bool, without: usize) -> Result<(), SessionError> {
         (self.sharing).move_to_server(&mut self.core, listed, without)?;
         if self.has_pending_recording() {
@@ -208,6 +209,17 @@ impl Session {
     /// [`Session::begin_share`] takes it to the chosen server, with a new invitation.
     pub fn is_shared_from_here(&self) -> bool {
         self.sharing.is_from_here(&self.core)
+    }
+
+    /// What [`Session::move_to_server`] would have to wait for now. What only the history
+    /// needs is among it when it has not come in time once.
+    pub fn files_missing_to_move(&self) -> usize {
+        self.sharing.count_missing_to_move(&self.core)
+    }
+
+    /// Whether the last choice was to keep the project out of the list of its server.
+    pub fn is_by_invitation(&self) -> bool {
+        self.sharing.is_by_invitation()
     }
 
     pub fn share_target(&self) -> ShareTarget {

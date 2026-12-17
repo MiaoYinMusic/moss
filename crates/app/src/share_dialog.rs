@@ -35,6 +35,9 @@ pub struct ShareData {
     pub people: Vec<PersonData>,
     pub is_host: bool,
     pub listed: Option<bool>,
+    /// The last choice for a project that goes to a server was that the list there does not
+    /// show it.
+    pub by_invitation: bool,
     pub listing_error: Option<String>,
     /// Where Share takes the project, or could take it from this Mac.
     pub target: ShareTarget,
@@ -61,11 +64,21 @@ impl ShareData {
     /// The server in the settings to which a project can go that is shared on this Mac.
     fn can_move_to(&self) -> Option<(&str, bool)> {
         match &self.target {
-            ShareTarget::Server { address, has_list } if self.is_host && !self.moving => {
+            ShareTarget::Server { address, has_list } if self.is_host && self.can_advise() => {
                 Some((address, *has_list))
             }
             _ => None,
         }
+    }
+
+    /// While it connects, nothing has gone wrong, and this would come and go. And if even
+    /// this Mac does not let it in, a server does not help.
+    fn can_advise(&self) -> bool {
+        !self.moving
+            && matches!(
+                self.state,
+                ShareState::Connected | ShareState::Offline { .. }
+            )
     }
 
     /// Only copies of Moss on this Mac can open such a link.
@@ -217,6 +230,10 @@ impl ShareDialog {
         if data.moving {
             self.is_complete = false;
             self.copied = false;
+        }
+        // The choice survives a move that has failed. A click in the question stays, too.
+        if self.data.by_invitation != data.by_invitation {
+            self.will_list = !data.by_invitation;
         }
         self.is_complete |= data.state == ShareState::Connected
             && !data.moving
@@ -519,11 +536,8 @@ impl ShareDialog {
                             )
                     }),
             )
-            // Nothing has gone wrong while it connects, and this would come and go.
             .when(
-                self.data.is_for_this_mac()
-                    && !self.data.moving
-                    && self.data.state != ShareState::Connecting,
+                self.data.is_for_this_mac() && self.data.can_advise(),
                 |shared| shared.child(self.only_here(cx)),
             )
             .when(self.data.invite.is_some(), |shared| {
@@ -991,6 +1005,20 @@ mod tests {
                 ShareEvent::MoveToServer { listed, without }
             );
         }
+        // If even this Mac refuses the project, the server does not get it either.
+        click(cx, "move-to-server");
+        assert!(cx.debug_bounds("confirm-move").is_some());
+        data.state = ShareState::Refused {
+            reason: "This invitation is not valid, or not any more.".into(),
+        };
+        show(&dialog, &data, cx);
+        for id in ["confirm-move", "move-to-server", "only-here", "not-moved"] {
+            assert!(cx.debug_bounds(id).is_none(), "{id}");
+        }
+        assert!(cx.debug_bounds("retry-share").is_some());
+        data.state = ShareState::Connected;
+        show(&dialog, &data, cx);
+
         // While it is on its way, nobody needs the old invitation.
         assert!(cx.debug_bounds("copy-invite").is_some());
         data.not_moved = None;
@@ -1001,6 +1029,20 @@ mod tests {
             for id in ["copy-invite", "only-here", "move-to-server"] {
                 assert_eq!(cx.debug_bounds(id).is_some(), !moving, "{id}");
             }
+        }
+
+        // Before it was shared, she had switched the list off.
+        for by_invitation in [true, false] {
+            data.by_invitation = by_invitation;
+            show(&dialog, &data, cx);
+            click(cx, "move-to-server");
+            click(cx, "confirm-move");
+            let listed = !by_invitation;
+            let without = 0;
+            assert_eq!(
+                events.try_recv().unwrap(),
+                ShareEvent::MoveToServer { listed, without }
+            );
         }
 
         // Everybody can use an invitation of a server. Who has joined on this Mac cannot
