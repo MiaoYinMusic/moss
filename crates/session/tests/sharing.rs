@@ -2448,32 +2448,43 @@ fn a_project_is_in_the_list_when_the_server_has_its_history() {
     if !moss_sync::test_relay::available() {
         return;
     }
-    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
-    for number in 0..400 {
-        add_track(&mut b, &format!("Ben {number}"));
-        b.tick();
-    }
-    agree(&mut a, &mut b);
-    let seen = a.editor().seen();
-    b.close();
-    choose(&a, &relay);
-    let link = moss_sync::ServerLink {
-        address: relay.address(),
-        key: [0x12; 32],
-    };
-    a.move_to_server(true, 0).unwrap();
-    let start = Instant::now();
-    loop {
-        assert!(start.elapsed() < Duration::from_secs(20));
-        a.tick();
-        let sessions = moss_sync::list_sessions(&link, &relay.options()).unwrap();
-        if let Some(session) = sessions.first() {
-            assert_eq!(session.name, "Song");
-            assert!(a.editor().seen() >= seen);
-            break;
+    for does_she_ask_again in [false, true] {
+        let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+        for number in 0..400 {
+            add_track(&mut b, &format!("Ben {number}"));
+            b.tick();
         }
+        agree(&mut a, &mut b);
+        let seen = a.editor().seen();
+        b.close();
+        choose(&a, &relay);
+        let link = moss_sync::ServerLink {
+            address: relay.address(),
+            key: [0x12; 32],
+        };
+        a.move_to_server(true, 0).unwrap();
+        if does_she_ask_again {
+            // As soon as the new server has said that it has a list. Most of the history is
+            // still on its way then.
+            until([&mut a], "not in the list", |[a]| {
+                !a.sharing().moving && a.set_listed(false).is_ok()
+            });
+            a.set_listed(true).unwrap();
+            assert_eq!(a.sharing().listed, Some(true));
+        }
+        let start = Instant::now();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            a.tick();
+            let sessions = moss_sync::list_sessions(&link, &relay.options()).unwrap();
+            if let Some(session) = sessions.first() {
+                assert_eq!(session.name, "Song");
+                assert!(a.editor().seen() >= seen);
+                break;
+            }
+        }
+        a.until("listed", |a| a.sharing().listed == Some(true));
     }
-    a.until("listed", |a| a.sharing().listed == Some(true));
 }
 
 /// Whatever the server on this Mac has accepted goes along.

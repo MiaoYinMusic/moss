@@ -97,8 +97,10 @@ pub(crate) struct Sharing {
     invitation_only: bool,
     listed_on_server: bool,
     listing_wish: Option<bool>,
-    /// That has not been sent yet for a new project, see [`Sharing::list_new`].
+    /// That has not been sent yet, see [`Sharing::list_new`].
     lists_soon: bool,
+    /// Somebody has asked for it, so it may also go out after a new connection.
+    lists_again: bool,
     route_at: Option<Instant>,
     // Only needed when Share Again replaces the client with a new one.
     retry_unlisting: bool,
@@ -249,11 +251,15 @@ impl Sharing {
                 "Connect to a server with a session list first.",
             ));
         };
-        client
-            .set_listed(listed.then(|| listing_name(core)))
-            .map_err(|e| SessionError::say(e.to_string()))?;
+        let has_to_wait = listed && core.editor.awaits_numbers();
+        if !has_to_wait {
+            client
+                .set_listed(listed.then(|| listing_name(core)))
+                .map_err(|e| SessionError::say(e.to_string()))?;
+        }
         self.retry_unlisting = false;
-        self.lists_soon = false;
+        self.lists_soon = has_to_wait;
+        self.lists_again = has_to_wait;
         self.listing_wish = Some(listed);
         self.state.listed = Some(listed);
         self.state.listing_error = None;
@@ -580,6 +586,7 @@ impl Sharing {
                 self.state.listed = None;
                 if self.listing_wish == Some(true) {
                     self.listing_wish = None;
+                    self.lists_soon = false;
                 }
                 self.people.forget();
                 self.room.connection_lost(core);
@@ -738,7 +745,10 @@ impl Sharing {
         self.lists_soon = false;
         if self.listing_wish == Some(true)
             && let Some(client) = &self.client
-            && let Err(error) = client.set_initial_listing(listing_name(core))
+            && let Err(error) = match self.lists_again {
+                true => client.set_listed(Some(listing_name(core))),
+                false => client.set_initial_listing(listing_name(core)),
+            }
         {
             self.listing_wish = None;
             self.state.listing_error = Some(error.to_string());
@@ -1067,6 +1077,7 @@ impl Sharing {
         );
         // Joining, resuming and reconnecting never inherit this default.
         self.lists_soon = key.is_some() && !self.invitation_only;
+        self.lists_again = false;
         self.listing_wish = self.lists_soon.then_some(true);
         self.state.listed = None;
         self.state.moving = from.is_some();
@@ -1115,7 +1126,7 @@ impl Sharing {
         let start = Instant::now();
         while let Some(client) = connected(&self.client, &self.state)
             && (!self.unsent.is_empty()
-                || (client.can_list() && self.listing_wish.is_some())
+                || (client.can_list() && self.listing_wish.is_some() && !self.lists_soon)
                 || (original.is_some() && self.files.uploads() != Some(0)))
             && start.elapsed() < FAREWELL
         {
