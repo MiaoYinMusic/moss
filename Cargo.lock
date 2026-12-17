@@ -3999,7 +3999,7 @@ dependencies = [
 
 [[package]]
 name = "moss"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "gpui",
@@ -4025,7 +4025,7 @@ dependencies = [
 
 [[package]]
 name = "moss-actions"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "moss-effects",
  "moss-engine",
@@ -4040,7 +4040,7 @@ dependencies = [
 
 [[package]]
 name = "moss-direct"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "iroh",
  "iroh-relay",
@@ -4054,14 +4054,14 @@ dependencies = [
 
 [[package]]
 name = "moss-effects"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "moss-engine",
 ]
 
 [[package]]
 name = "moss-engine"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "cpal",
  "moss-model",
@@ -4071,7 +4071,7 @@ dependencies = [
 
 [[package]]
 name = "moss-host"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "futures-channel",
  "libc",
@@ -4088,7 +4088,7 @@ dependencies = [
 
 [[package]]
 name = "moss-instruments"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "moss-effects",
  "moss-engine",
@@ -4098,7 +4098,7 @@ dependencies = [
 
 [[package]]
 name = "moss-media"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "objc2-audio-toolbox",
  "objc2-core-audio-types",
@@ -4108,7 +4108,7 @@ dependencies = [
 
 [[package]]
 name = "moss-midi"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "libc",
  "objc2-core-foundation",
@@ -4117,7 +4117,7 @@ dependencies = [
 
 [[package]]
 name = "moss-model"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "postcard",
  "serde",
@@ -4127,7 +4127,7 @@ dependencies = [
 
 [[package]]
 name = "moss-session"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "moss-effects",
  "moss-engine",
@@ -4144,14 +4144,14 @@ dependencies = [
 
 [[package]]
 name = "moss-stretch"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "moss-sync"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "libc",
  "moss-direct",
