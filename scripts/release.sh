@@ -67,7 +67,7 @@ pack() {
 # Apple looks for malware in it. That takes a minute, and for the first version of
 # a new team it can take days. The ticket in the app lets it start on a Mac that is
 # offline. If Apple has accepted this build before, the ticket is there already.
-if ! xcrun stapler staple target/Moss.app 2>/dev/null; then
+if ! xcrun stapler staple target/Moss.app > /dev/null 2>&1; then
     pack
     id=$(xcrun notarytool submit "$zip" --keychain-profile "$notary" --output-format json |
         plutil -extract id raw -o - -) || stop "Apple did not get Moss."
