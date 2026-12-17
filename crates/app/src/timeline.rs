@@ -73,8 +73,6 @@ pub struct Timeline {
     pub gesture: Option<Gesture>,
     /// For what is under the pointer.
     pub cursor: Option<CursorStyle>,
-    /// A region whose loop handle is under the pointer there.
-    pub loop_edge: Option<(ClipId, Point<Pixels>)>,
 
     /// As in the session, see [`Workspace::session`].
     pub cycle: Cycle,
@@ -228,7 +226,6 @@ impl Timeline {
             hover: None,
             gesture: None,
             cursor: None,
-            loop_edge: None,
             cycle: Cycle::default(),
             grid: Grid::default(),
             catch: true,
@@ -584,7 +581,6 @@ impl Timeline {
         }
         self.focus.focus(window, cx);
         self.hover = None;
-        self.loop_edge = None;
         self.document.update(cx, Workspace::dismiss_notice);
         let position = event.position;
         let tick = self.tick_under(position);
@@ -728,13 +724,7 @@ impl Timeline {
             let hover = self
                 .clip_under(event.position, cx)
                 .map(|c| (c.id, event.position));
-            let loop_edge = self.loop_edge_under(event.position, cx);
-            let had_handle = self.loop_handle(cx);
-            self.loop_edge = loop_edge.map(|id| (id, event.position));
-            if cursor != self.cursor
-                || hover.map(|h| h.0) != self.hover.map(|h| h.0)
-                || loop_edge != had_handle
-            {
+            if cursor != self.cursor || hover.map(|h| h.0) != self.hover.map(|h| h.0) {
                 self.hover = hover;
                 self.cursor = cursor;
                 cx.notify();
@@ -763,7 +753,7 @@ impl Timeline {
         cx.notify();
     }
 
-    fn cursor_over(&self, position: Point<Pixels>, cx: &Context<Self>) -> Option<CursorStyle> {
+    pub fn cursor_over(&self, position: Point<Pixels>, cx: &Context<Self>) -> Option<CursorStyle> {
         if self.areas.cycle.contains(&position) {
             self.cycle_cursor(position)
         } else if self.areas.globals.contains(&position) {

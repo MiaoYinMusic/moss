@@ -619,6 +619,7 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
     };
     let opening = cx.open_window(options, move |window, cx| {
         macos::colour_title_bar(window, theme::bar());
+        macos::draw_loop_pointer();
         let is_demo = session.path().is_none();
         let document = cx.new(|_| {
             let mut workspace = match is_demo {

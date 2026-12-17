@@ -16,6 +16,11 @@ macro_rules! icons {
                 match self { $(Self::$name => stringify!($name)),* }
             }
 
+            /// To be drawn with lines, without what is around it.
+            fn body(self) -> &'static str {
+                match self { $(Self::$name => $body),* }
+            }
+
             pub fn svg(self) -> &'static str {
                 match self {
                     $(Self::$name => concat!(
@@ -29,6 +34,16 @@ macro_rules! icons {
             }
         }
     };
+}
+
+impl Icon {
+    /// As macOS draws the pointer: black, with a white edge that shows it on every colour.
+    pub fn pointer(self) -> String {
+        let body = self.body();
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><g stroke="#fff" stroke-width="4.4">{body}</g><g stroke="#000" stroke-width="2">{body}</g></svg>"##
+        )
+    }
 }
 
 icons! {

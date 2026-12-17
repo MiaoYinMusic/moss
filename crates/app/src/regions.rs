@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use crate::globals::Selected;
+use crate::macos::LOOP_POINTER;
 use crate::region_clipboard::Clipboard;
 use crate::timeline::{Gesture, OpenEditor, Timeline, Tool, passed_threshold};
 use crate::timeline_paint::clip_title_bottom;
@@ -196,7 +197,7 @@ impl RegionDrag {
         match self.part {
             Part::Curve { .. } | Part::Pitch(_) => CursorStyle::ResizeUpDown,
             Part::Move => CursorStyle::ClosedHand,
-            Part::Loop => CursorStyle::PointingHand,
+            Part::Loop => LOOP_POINTER,
             _ => CursorStyle::ResizeLeftRight,
         }
     }
@@ -668,26 +669,6 @@ impl Timeline {
         }
     }
 
-    /// The region that a drag from here would loop.
-    pub fn loop_edge_under(&self, p: Pt, cx: &Context<Self>) -> Option<ClipId> {
-        if self.tool == Tool::Scissors
-            || self.block_under(p, cx).is_some()
-            || self.curve_cursor(p, cx).is_some()
-            || self.take_cursor(p, cx).is_some()
-        {
-            return None;
-        }
-        let c = self.clip_under(p, cx)?;
-        (self.part(c, p, Modifiers::default(), cx) == Part::Loop).then_some(c.id)
-    }
-
-    /// Where to show that dragging loops a region: under the pointer, as long as
-    /// nothing was scrolled, zoomed or moved away from it.
-    pub fn loop_handle(&self, cx: &Context<Self>) -> Option<ClipId> {
-        let (id, p) = self.loop_edge?;
-        (self.loop_edge_under(p, cx) == Some(id)).then_some(id)
-    }
-
     /// Whole passes attract the end of a loop, also where they are not on the grid.
     fn loop_end(&self, c: &Clip, tick: f64, m: Modifiers, cx: &Context<Self>) -> Ticks {
         let passes = ((tick - c.start as f64) / c.length as f64).round().max(1.);
@@ -713,7 +694,7 @@ impl Timeline {
             return Some(CursorStyle::Crosshair);
         }
         Some(match self.part(c, p, Modifiers::default(), cx) {
-            Part::Loop => CursorStyle::PointingHand,
+            Part::Loop => LOOP_POINTER,
             Part::Curve { .. } | Part::Pitch(_) => CursorStyle::ResizeUpDown,
             Part::Move => CursorStyle::OpenHand,
             _ => CursorStyle::ResizeLeftRight,

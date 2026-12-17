@@ -2,10 +2,13 @@
 
 use std::ffi::{c_char, c_void};
 use std::ptr;
+use std::sync::OnceLock;
 use std::time::Duration;
 
-use gpui::{App, Hsla, Rgba, Task, Window};
+use gpui::{App, CursorStyle, Hsla, Rgba, Task, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+use crate::icons::Icon;
 
 type Object = *const c_void;
 
@@ -22,6 +25,11 @@ unsafe extern "C" {
     fn sel_registerName(name: *const c_char) -> Object;
     fn objc_retain(object: Object) -> Object;
     fn objc_release(object: Object);
+    fn class_getClassMethod(class: Object, selector: Object) -> *mut c_void;
+    fn method_setImplementation(
+        method: *mut c_void,
+        implementation: extern "C" fn(Object, Object) -> Object,
+    ) -> Object;
     // This function has the signature of the method that it calls, so it needs one
     // name here for each signature that is used.
     #[link_name = "objc_msgSend"]
@@ -42,6 +50,17 @@ unsafe extern "C" {
     fn send_bool(receiver: Object, selector: Object, argument: bool);
     #[link_name = "objc_msgSend"]
     fn send_rgba(receiver: Object, selector: Object, r: f64, g: f64, b: f64, a: f64) -> Object;
+    #[link_name = "objc_msgSend"]
+    fn send_bytes(receiver: Object, selector: Object, bytes: *const u8, length: usize) -> Object;
+    #[link_name = "objc_msgSend"]
+    fn send_at(receiver: Object, selector: Object, argument: Object, at: Place) -> Object;
+}
+
+/// An `NSPoint`.
+#[repr(C)]
+struct Place {
+    x: f64,
+    y: f64,
 }
 
 // ---- windows -------------------------------------------------------------------
@@ -86,6 +105,59 @@ pub fn colour_title_bar(window: &Window, color: Hsla) {
         set_object(native, selector(c"setBackgroundColor:"), color);
         send_bool(native, selector(c"setTitlebarAppearsTransparent:"), true);
     }
+}
+
+// ---- the pointer that loops -----------------------------------------------------
+
+/// Says that dragging from here loops a region, after [`draw_loop_pointer`]. GPUI only knows
+/// the pointers that macOS has, and none of them says that. Moss has no text that runs from
+/// top to bottom, so the pointer for that is free.
+pub const LOOP_POINTER: CursorStyle = CursorStyle::IBeamCursorForVerticalLayout;
+
+/// Gives [`LOOP_POINTER`] its picture, in this program only.
+pub fn draw_loop_pointer() {
+    static POINTER: OnceLock<usize> = OnceLock::new();
+    extern "C" fn pointer(_: Object, _: Object) -> Object {
+        POINTER.get().map_or(ptr::null(), |it| *it as Object)
+    }
+    POINTER.get_or_init(|| {
+        let picture = Icon::Cycle.pointer();
+        // SAFETY: the methods have the signatures that the names of the functions say. The
+        // data copies the bytes. The pointer is retained and never released, so the method
+        // that returns it, which has the signature of the one that it replaces, always has it.
+        unsafe {
+            let cursors = objc_getClass(c"NSCursor".as_ptr());
+            let data = send_bytes(
+                objc_getClass(c"NSData".as_ptr()),
+                sel_registerName(c"dataWithBytes:length:".as_ptr()),
+                picture.as_ptr(),
+                picture.len(),
+            );
+            let alloc = sel_registerName(c"alloc".as_ptr());
+            let image = send_object(
+                send(objc_getClass(c"NSImage".as_ptr()), alloc),
+                sel_registerName(c"initWithData:".as_ptr()),
+                data,
+            );
+            let mine = if image.is_null() {
+                // The hand that it was before.
+                let hand = sel_registerName(c"pointingHandCursor".as_ptr());
+                objc_retain(send(cursors, hand))
+            } else {
+                let init = sel_registerName(c"initWithImage:hotSpot:".as_ptr());
+                let middle = Place { x: 12., y: 12. };
+                let mine = send_at(send(cursors, alloc), init, image, middle);
+                objc_release(image);
+                mine
+            };
+            let replaced = sel_registerName(c"IBeamCursorForVerticalLayout".as_ptr());
+            let method = class_getClassMethod(cursors, replaced);
+            if !mine.is_null() && !method.is_null() {
+                method_setImplementation(method, pointer);
+            }
+            mine as usize
+        }
+    });
 }
 
 // ---- microphone ----------------------------------------------------------------
@@ -263,6 +335,27 @@ mod tests {
     #[test]
     fn a_program_that_does_not_say_what_for_never_asks() {
         assert!(!must_ask_for_microphone());
+    }
+
+    /// GPUI asks macOS for it by this name.
+    #[test]
+    fn the_pointer_that_loops_has_its_own_picture() {
+        draw_loop_pointer();
+        draw_loop_pointer();
+        // SAFETY: these methods take nothing and return objects that live on.
+        unsafe {
+            let get = |name: &std::ffi::CStr| {
+                send(
+                    objc_getClass(c"NSCursor".as_ptr()),
+                    sel_registerName(name.as_ptr()),
+                )
+            };
+            let mine = get(c"IBeamCursorForVerticalLayout");
+            assert!(!mine.is_null());
+            assert_eq!(mine, get(c"IBeamCursorForVerticalLayout"));
+            assert_ne!(mine, get(c"pointingHandCursor"), "the picture can be read");
+            assert!(!send(mine, sel_registerName(c"image".as_ptr())).is_null());
+        }
     }
 
     #[test]
