@@ -3,6 +3,8 @@
 use moss_model::{Clip, Loop};
 
 use super::*;
+use crate::macos::LOOP_POINTER;
+use crate::timeline::Gesture;
 
 /// The first row.
 const TRACK: TrackId = TrackId::from_raw(1);
@@ -27,14 +29,10 @@ fn edge(r: &mut Rig, tick: Ticks, part: f32) -> Point<Pixels> {
     r.at(tick, 0) + point(px(-3.), px(height * part - 40.))
 }
 
-fn hover(r: &mut Rig, at: Point<Pixels>) -> (Option<gpui::CursorStyle>, Option<ClipId>) {
+/// The pointer says what a drag from here does.
+fn hover(r: &mut Rig, at: Point<Pixels>) -> Option<gpui::CursorStyle> {
     r.cx.simulate_mouse_move(at, None, Modifiers::default());
-    let handle = handle(r);
-    (r.timeline(|t| t.cursor), handle)
-}
-
-fn handle(r: &mut Rig) -> Option<ClipId> {
-    (r.timeline.clone()).update(r.cx, |t, cx| t.loop_handle(cx))
+    r.timeline(|t| t.cursor)
 }
 
 fn starts(r: &mut Rig) -> Vec<Ticks> {
@@ -49,20 +47,20 @@ fn looped(r: &mut Rig, id: ClipId) -> (Loop, Ticks) {
 
 #[gpui::test]
 fn the_upper_half_of_the_right_edge_loops_and_the_lower_half_trims(cx: &mut TestAppContext) {
-    use gpui::CursorStyle::{OpenHand, PointingHand, ResizeLeftRight};
+    use gpui::CursorStyle::{OpenHand, ResizeLeftRight};
     let mut r = Rig::new(cx);
     let id = beat(&mut r, BAR);
-    for (part, cursor, handle) in [
-        (0.1, PointingHand, Some(id)),
-        (0.45, PointingHand, Some(id)),
-        (0.55, ResizeLeftRight, None),
-        (0.9, ResizeLeftRight, None),
+    for (part, cursor) in [
+        (0.1, LOOP_POINTER),
+        (0.45, LOOP_POINTER),
+        (0.55, ResizeLeftRight),
+        (0.9, ResizeLeftRight),
     ] {
         let at = edge(&mut r, 2 * BAR, part);
-        assert_eq!(hover(&mut r, at), (Some(cursor), handle), "{part}");
+        assert_eq!(hover(&mut r, at), Some(cursor), "{part}");
     }
     let middle = edge(&mut r, BAR * 3 / 2, 0.45);
-    assert_eq!(hover(&mut r, middle), (Some(OpenHand), None));
+    assert_eq!(hover(&mut r, middle), Some(OpenHand));
 
     let (from, to) = (edge(&mut r, 2 * BAR, 0.45), edge(&mut r, 5 * BAR, 0.45));
     r.drag(from, to);
@@ -71,7 +69,7 @@ fn the_upper_half_of_the_right_edge_loops_and_the_lower_half_trims(cx: &mut Test
     // The whole edge of the last repeat changes how often it repeats.
     for part in [0.1, 0.45, 0.9] {
         let at = edge(&mut r, 5 * BAR, part);
-        assert_eq!(hover(&mut r, at), (Some(PointingHand), Some(id)), "{part}");
+        assert_eq!(hover(&mut r, at), Some(LOOP_POINTER), "{part}");
     }
     let (from, to) = (edge(&mut r, 5 * BAR, 0.45), edge(&mut r, BAR * 3 / 2, 0.45));
     r.drag(from, to);
@@ -119,9 +117,9 @@ fn a_loop_snaps_to_whole_passes_that_are_not_on_the_grid(cx: &mut TestAppContext
     r.drag(from, to);
     let end = BAR + 3 * length;
     assert_eq!(looped(&mut r, id), (Loop::Until(end), end));
-    // Only the last pass has the handle.
+    // Only from the end of the last pass.
     let first = edge(&mut r, BAR + length, 0.1);
-    assert_eq!(hover(&mut r, first).1, None);
+    assert_ne!(hover(&mut r, first), Some(LOOP_POINTER));
     // Away from them, it snaps to the grid.
     let (from, to) = (edge(&mut r, end, 0.3), edge(&mut r, 5 * BAR / 2, 0.3));
     r.drag(from, to);
@@ -262,26 +260,22 @@ fn a_loop_without_an_end_is_pasted_in_a_row_too(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_loop_handle_leaves_with_the_region(cx: &mut TestAppContext) {
+fn the_pointer_stays_the_same_while_it_loops_and_changes_back(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let id = beat(&mut r, BAR);
     let at = edge(&mut r, 2 * BAR, 0.3);
-    assert_eq!(hover(&mut r, at).1, Some(id));
-    r.press("cmd-right", false);
-    r.cx.run_until_parked();
-    assert_eq!(handle(&mut r), None, "zoomed away from the pointer");
-    let at = edge(&mut r, 2 * BAR, 0.3);
-    assert_eq!(hover(&mut r, at).1, Some(id));
-    // Escape ends a drag, with the pointer elsewhere.
+    assert_eq!(hover(&mut r, at), Some(LOOP_POINTER));
     let to = edge(&mut r, 3 * BAR, 0.3);
     r.drag_moves(at, to, Modifiers::default());
+    let dragged = r.timeline(|t| match t.gesture {
+        Some(Gesture::Region(drag)) => Some(drag.cursor()),
+        _ => None,
+    });
+    assert_eq!(dragged, Some(LOOP_POINTER));
     r.press("escape", false);
     assert_eq!(looped(&mut r, id).0, Loop::Off);
-    assert_eq!(handle(&mut r), None, "dragged away");
-    assert_eq!(hover(&mut r, at).1, Some(id));
-    r.document
-        .update(r.cx, |w, cx| w.edit(cx, |e| e.delete_clips(&[id])));
-    assert_eq!(handle(&mut r), None);
+    assert_ne!(hover(&mut r, to), Some(LOOP_POINTER));
+    assert_eq!(hover(&mut r, at), Some(LOOP_POINTER));
 }
 
 #[gpui::test]

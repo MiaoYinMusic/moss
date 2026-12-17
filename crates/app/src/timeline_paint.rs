@@ -482,7 +482,6 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
                 paint_clip(timeline, w, clip, row, true, painter, cx);
             }
         }
-        paint_loop_handle(timeline, w, painter, cx);
         for peer in w
             .session()
             .people()
@@ -742,43 +741,6 @@ fn paint_clip(
     {
         takes_paint::lanes(t, w, c, folder, sections, row, (track, palette), p);
     }
-}
-
-/// Shows at the right edge of a region that dragging from here loops it.
-fn paint_loop_handle(t: &Timeline, w: &Workspace, p: &mut Painter, cx: &Context<Timeline>) {
-    let clip = match t.gesture {
-        Some(Gesture::Region(d)) if d.is_loop() => {
-            (t.preview.iter().find(|c| c.id == d.target())).or_else(|| w.project().clip(d.target()))
-        }
-        None => t.loop_handle(cx).and_then(|id| w.project().clip(id)),
-        _ => None,
-    };
-    let Some((clip, row)) = clip.and_then(|c| Some((c, t.row_of(c.track, cx)?))) else {
-        return;
-    };
-    let lane = t.lane_bounds(row);
-    let inset = px(clip_inset(t.viewport.track_height()));
-    let right = t.areas.lanes.left() + px(t.viewport.x_of(clip.repeats_until as f64));
-    let left = t.areas.lanes.left() + px(t.viewport.x_of(clip.start as f64));
-    let handle = Bounds::from_corners(
-        point((right - px(20.)).max(left), lane.top() + inset),
-        point(right, lane.top() + inset + px(CLIP_TITLE_HEIGHT)),
-    );
-    p.vertical_line(
-        right - px(1.),
-        handle.top(),
-        lane.top() + lane.size.height / 2.,
-        theme::text(),
-    );
-    p.cover_labels(handle);
-    p.rounded(handle, 3., theme::text());
-    p.icon(
-        Icon::Cycle,
-        handle.center(),
-        13.,
-        handle.intersect(&t.areas.lanes),
-        theme::window(),
-    );
 }
 
 fn paint_overview(
