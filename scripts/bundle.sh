@@ -52,6 +52,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSAppleEventsUsageDescription</key><string>Some plug-ins control other apps, for example to open a folder in the Finder.</string>
     <key>NSLocalNetworkUsageDescription</key><string>Moss connects directly to your sharing server when it is in the same network.</string>
     <key>NSMicrophoneUsageDescription</key><string>Moss records what you sing or play into the tracks that you arm.</string>
     <key>CFBundleDocumentTypes</key>

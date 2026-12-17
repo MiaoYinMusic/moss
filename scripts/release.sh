@@ -64,17 +64,25 @@ pack() {
     ditto -c -k --norsrc --noextattr --keepParent target/Moss.app "$zip"
 }
 
-# Apple looks for malware in it, which takes minutes, and the first time longer.
-# The ticket in the app lets it start on a Mac that is offline.
-pack
-answer=$(xcrun notarytool submit "$zip" --keychain-profile "$notary" --wait --output-format json) ||
-    stop "Apple did not get Moss. $answer"
-field() { printf '%s' "$answer" | plutil -extract "$1" raw -o - -; }
-if [ "$(field status)" != Accepted ]; then
-    xcrun notarytool log "$(field id)" --keychain-profile "$notary" >&2 || true
-    stop "Apple did not accept Moss: $(field status)."
+# Apple looks for malware in it. That takes a minute, and for the first version of
+# a new team it can take days. The ticket in the app lets it start on a Mac that is
+# offline. If Apple has accepted this build before, the ticket is there already.
+if ! xcrun stapler staple target/Moss.app 2>/dev/null; then
+    pack
+    id=$(xcrun notarytool submit "$zip" --keychain-profile "$notary" --output-format json |
+        plutil -extract id raw -o - -) || stop "Apple did not get Moss."
+    echo "Apple has Moss and calls it $id."
+    echo "If this takes hours, stop it, and run the script again when this says Accepted:"
+    echo "  xcrun notarytool info $id --keychain-profile $notary"
+    status=$(xcrun notarytool wait "$id" --keychain-profile "$notary" --output-format json |
+        plutil -extract status raw -o - -) || stop "Apple has not answered yet."
+    if [ "$status" != Accepted ]; then
+        xcrun notarytool log "$id" --keychain-profile "$notary" >&2 || true
+        stop "Apple did not accept Moss: $status."
+    fi
+    xcrun stapler staple target/Moss.app ||
+        stop "Apple accepted Moss, but the ticket is not there yet. Run the script again."
 fi
-xcrun stapler staple -q target/Moss.app
 pack
 
 # What arrives is what matters, so look at that.
@@ -82,7 +90,7 @@ check=$(mktemp -d)
 trap 'rm -rf "$check"' EXIT
 ditto -x -k "$zip" "$check"
 codesign --verify --deep --strict -R "$signer" "$check/Moss.app"
-xcrun stapler validate -q "$check/Moss.app"
+xcrun stapler validate "$check/Moss.app"
 spctl --assess --type execute "$check/Moss.app"
 said=$("$check/Moss.app/Contents/MacOS/moss" --version | head -1)
 [ "$said" = "Moss $version (${commit:0:7})" ] || stop "The app says that it is $said."

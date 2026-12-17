@@ -229,7 +229,7 @@ For scripted UI checks, see the [driver guide](docs/DRIVE.md). The script runs M
 
 After changing dependencies, run `python3 scripts/notices.py` to refresh [the third-party notices](THIRD_PARTY_NOTICES.md).
 
-To publish a version, raise `version` in `Cargo.toml`, commit and push, and write what is new into a file. `scripts/release.sh NOTES.md` builds and signs Moss, has Apple notarize it, checks the result and publishes it. It needs the Developer ID certificate and a stored password for the notary service; the top of the script says how to store it. **Moss installs only updates that were signed with this certificate’s team**, so a release from anybody else is ignored.
+To publish a version, raise `version` in `Cargo.toml`, commit and push, and write what is new into a file. `scripts/release.sh NOTES.md` builds and signs Moss, has Apple notarize it, checks the result and publishes it. It needs the Developer ID certificate and a stored password for the notary service; the top of the script says how to store it. **From 0.2.5 on, Moss installs only updates that were signed with this certificate’s team**, and refuses any other release. Version 0.2.4 and earlier install whatever is published here, so anyone who can publish a release can still change those copies.
 
 ## Credits
 

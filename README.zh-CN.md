@@ -229,7 +229,7 @@ MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-host
 
 更改依赖后，运行 `python3 scripts/notices.py` 更新[第三方许可声明](THIRD_PARTY_NOTICES.md)。
 
-发布新版本时，先调高 `Cargo.toml` 里的 `version`，提交并推送，再把更新内容写进一个文件。`scripts/release.sh NOTES.md` 会编译并签名 Moss，送 Apple 公证，检查结果并发布。这台 Mac 上需要有 Developer ID 证书和公证服务的密码，脚本开头写了怎样保存密码。**Moss 只安装用这个证书所属团队签名的更新**，其他人发布的版本会被忽略。
+发布新版本时，先调高 `Cargo.toml` 里的 `version`，提交并推送，再把更新内容写进一个文件。`scripts/release.sh NOTES.md` 会编译并签名 Moss，送 Apple 公证，检查结果并发布。这台 Mac 上需要有 Developer ID 证书和公证服务的密码，脚本开头写了怎样保存密码。**从 0.2.5 开始，Moss 只安装用这个证书所属团队签名的更新**，会拒绝其他人发布的版本。0.2.4 和更早的版本不检查是谁签的，所以有权发布新版本的人仍然能更换那些 Mac 上的 Moss。
 
 ## 致谢
 

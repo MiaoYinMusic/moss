@@ -240,7 +240,7 @@ Flex Pitch 轨道和显式请求才触发文件的单音分析。Files 在分析
 
 **谁能更换 Moss。** 更新必须满足 `updates/signer.txt` 里的要求：由 Apple 发给团队 4SXK77MBVA 的 Developer ID 证书签名。只有仓库的发布权限不够，还要有证书的私钥。证书到期后，同一个团队的新证书照样有效。换团队要分两步：先用旧证书发布一个两个团队都接受的版本，等大家更新后再用新证书签名，否则已经装好的 Moss 都不会接受新版本。0.2.4 和更早的版本只检查签名是否完整。
 
-**签名和公证。** `scripts/bundle.sh` 给所有构建打开 hardened runtime，权限在 `scripts/moss.entitlements`。插件进程和 Moss 是同一个程序，所以这些权限也要够插件用：加载别人签名的插件，运行插件自己生成的代码，使用麦克风。自己编译的只有 ad hoc 签名，权限相同，这样插件的问题不会到发布时才出现。`scripts/release.sh` 用证书签名，送 Apple 公证，再把公证结果钉在 app 上，所以离线的 Mac 也能打开。
+**签名和公证。** `scripts/bundle.sh` 给所有构建打开 hardened runtime，权限在 `scripts/moss.entitlements`。插件进程和 Moss 是同一个程序，所以这些权限也要够插件用：加载别人签名的插件，运行插件自己生成的代码，让插件请求控制别的 app，使用麦克风。自己编译的只有 ad hoc 签名，权限相同，这样插件的问题不会到发布时才出现。`scripts/release.sh` 用证书签名，送 Apple 公证，再把公证结果钉在 app 上，所以离线的 Mac 也能打开。
 
 ### 插件处理器的生命周期
 
