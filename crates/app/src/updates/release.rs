@@ -14,6 +14,11 @@ use sha2::{Digest, Sha256};
 
 pub const REPOSITORY: &str = "MiaoYinMusic/moss";
 
+/// Where a file of the repository can be read, as it is now.
+pub fn page(path: &str) -> String {
+    format!("https://github.com/{REPOSITORY}/blob/main/{path}")
+}
+
 /// The tag, the file for this kind of Mac, and the notes. See `scripts/release.sh`.
 const QUERY: &str = r#".tag_name,
     ([.assets[] | select(.name | test("^Moss-[0-9.]+-arm64\\.zip$"))

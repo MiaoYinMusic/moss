@@ -94,7 +94,9 @@ xcrun stapler validate "$check/Moss.app"
 spctl --assess --type execute "$check/Moss.app"
 said=$("$check/Moss.app/Contents/MacOS/moss" --version | head -1)
 [ "$said" = "Moss $version (${commit:0:7})" ] || stop "The app says that it is $said."
-[ "$(lipo -archs "$check/Moss.app/Contents/MacOS/moss")" = arm64 ] || stop "It is not for Apple silicon."
+for name in moss moss-server; do
+    [ "$(lipo -archs "$check/Moss.app/Contents/MacOS/$name")" = arm64 ] || stop "$name is not for Apple silicon."
+done
 
 gh release create "v$version" "$zip" -R "$repository" --target "$commit" \
     --title "Moss $version" --notes-file "$notes" ${draft[@]+"${draft[@]}"}

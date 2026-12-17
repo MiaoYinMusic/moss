@@ -152,6 +152,8 @@ pub(crate) enum Logged {
     /// Local bookkeeping. Older versions skip these records.
     Here(u64),
     Told(ChangeId),
+    /// The project has left its server. The numbers so far mean nothing any more.
+    Left,
 }
 
 pub(crate) struct Opened {
@@ -378,6 +380,11 @@ impl ProjectFolder {
         self.append_record(3, &through.to_bytes())
     }
 
+    /// The numbers so far are those of a server that the project has left.
+    pub(crate) fn append_left(&mut self) -> io::Result<()> {
+        self.append_record(4, &[])
+    }
+
     pub(crate) fn append_number(&mut self, id: ChangeId, number: u64) -> io::Result<()> {
         let mut bytes = id.to_bytes().to_vec();
         bytes.extend(number.to_le_bytes());
@@ -499,6 +506,7 @@ fn read_log(bytes: &[u8]) -> Result<(Vec<Logged>, usize), FolderError> {
                     records.push(Logged::Told(ChangeId::from_bytes(bytes)));
                 }
             }
+            [4] => records.push(Logged::Left),
             // A kind of record that a newer version has added. It stays.
             _ => {}
         }

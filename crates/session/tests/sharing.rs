@@ -2071,6 +2071,236 @@ fn a_remote_server_keeps_the_project_when_anna_closes() {
     assert!(!a.sharing().is_host);
 }
 
+/// Anna shares on her Mac with Ben, and there is a server that she can choose.
+fn together_beside_a_server() -> (
+    Rig,
+    Rig,
+    moss_sync::test_relay::Relay,
+    moss_sync::Server,
+    TempFolder,
+) {
+    let folder = TempFolder::new("relay");
+    let server = moss_sync::Server::start_with_key(folder.path(), 0, Some([0x12; 32])).unwrap();
+    let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+    let (a, b) = together();
+    a.profile.set_tls_options(relay.options());
+    b.profile.set_tls_options(relay.options());
+    (a, b, relay, server, folder)
+}
+
+fn choose(rig: &Rig, relay: &moss_sync::test_relay::Relay) {
+    let address = relay.address().to_string();
+    rig.profile.set_server(&address, &"12".repeat(32)).unwrap();
+}
+
+#[test]
+fn a_project_moves_from_this_mac_to_a_server() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    let take = record(&mut a, 1, 200_000);
+    add_track(&mut b, "Bass");
+    let gone = add_track(&mut a, "Gone");
+    a.edit(|editor| editor.delete_tracks(&[gone])).unwrap();
+    agree(&mut a, &mut b);
+    until([&mut a, &mut b], "Ben has the recording", |[_, b]| {
+        path_of(b, take).is_some()
+    });
+    let (song, local) = (a.song(), invite(&a));
+    assert!(a.is_shared_from_here() && !b.is_shared_from_here());
+    let steps: Vec<_> = a.history().iter().map(|change| change.id).collect();
+
+    // Nothing is chosen yet.
+    let refusal = a.move_to_server(true).unwrap_err().to_string();
+    assert!(refusal.contains("Settings → Sharing"), "{refusal}");
+    choose(&a, &relay);
+    choose(&b, &relay);
+    assert!(b.move_to_server(true).is_err(), "it is not his");
+    assert_eq!(invite(&a), local);
+    a.move_to_server(true).unwrap();
+    a.until("the server has everything", |a| {
+        is_connected(a) && a.sharing().unsent == 0 && a.sharing().uploads == Some(0)
+    });
+    let link = invite(&a);
+    assert!(link.starts_with(&format!("moss+tls://{}/", relay.address())));
+    assert!(!a.sharing().is_host && !a.is_shared_from_here());
+    assert_eq!(a.sharing().not_moved, None);
+    assert_eq!(a.song(), song, "the same folder");
+    let moved: Vec<_> = a.history().iter().map(|change| change.id).collect();
+    assert_eq!(moved, steps, "the same history");
+    a.until("listed", |a| a.sharing().listed == Some(true));
+
+    // Ben still has his copy, and work that Anna has not got.
+    b.until("Ben notices", is_offline);
+    add_track(&mut b, "Alone");
+    assert_eq!(track_names(&b), ["Alone", "Bass", "Voice"]);
+    b.close();
+
+    // Somebody new gets everything, also what can be undone.
+    let mut c = Rig::without_project("Cleo");
+    c.profile.set_tls_options(relay.options());
+    c.join(&link);
+    agree(&mut a, &mut c);
+    assert_eq!(track_names(&c), ["Bass", "Voice"]);
+    until([&mut a, &mut c], "Cleo has the recording", |[_, c]| {
+        path_of(c, take).is_some()
+    });
+    assert_same_file(&a, &c, take);
+    a.undo(UndoScope::Everything).unwrap();
+    agree(&mut a, &mut c);
+    assert_eq!(track_names(&c), ["Bass", "Gone", "Voice"]);
+
+    // It stays there, also when Anna is away, and after Stop Sharing.
+    a.close();
+    add_track(&mut c, "Guitar");
+    c.until("the server has it", |c| c.sharing().unsent == 0);
+    a.open();
+    agree(&mut a, &mut c);
+    assert_eq!(track_names(&a), ["Bass", "Gone", "Guitar", "Voice"]);
+    assert_eq!(invite(&a), link);
+    a.stop_sharing().unwrap();
+    a.share().unwrap();
+    assert_eq!(invite(&a), link);
+}
+
+#[test]
+fn ben_joins_again_after_the_project_has_moved() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    add_track(&mut b, "Bass");
+    agree(&mut a, &mut b);
+    b.close();
+    choose(&a, &relay);
+    a.move_to_server(false).unwrap();
+    a.until("moved", |a| is_connected(a) && a.sharing().unsent == 0);
+    assert_eq!(a.sharing().listed, Some(false), "by invitation only");
+    // His folder belongs to the old place. The window suggests another name.
+    let new = b.folder().join("Song 2.moss");
+    let copy = b.song();
+    let setup = || b.setup();
+    assert!(Session::join(&invite(&a), &copy, setup()).is_err());
+    let mut session = Session::join(&invite(&a), &new, setup()).unwrap();
+    let start = Instant::now();
+    while session.editor().document() != a.editor().document() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        session.tick();
+        a.tick();
+        thread::sleep(TICK);
+    }
+    // It is the same person, with the same right to undo.
+    b.open();
+    assert_eq!(session.editor().me(), b.editor().me());
+    assert_eq!(track_names(&b), ["Bass"], "his copy is still there");
+}
+
+#[test]
+fn a_project_stays_here_if_the_server_does_not_take_it() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let (mut a, mut b, relay, server, folder) = together_beside_a_server();
+    let local = invite(&a);
+    let address = relay.address().to_string();
+    for is_gone in [false, true] {
+        // Another key, and then no server at all.
+        let key = if is_gone { "12" } else { "ab" };
+        a.profile.set_server(&address, &key.repeat(32)).unwrap();
+        if is_gone {
+            break;
+        }
+        a.move_to_server(true).unwrap();
+        a.until("it is back", |a| a.sharing().not_moved.is_some());
+        let reason = a.sharing().not_moved.clone().unwrap();
+        assert!(reason.contains("server key"), "{reason}");
+        add_track(&mut b, "Bass");
+        agree(&mut a, &mut b);
+        assert_eq!(invite(&a), local);
+        assert!(a.sharing().is_host && a.is_shared_from_here());
+        assert!(a.sharing().not_moved.is_some(), "until somebody reads it");
+        a.forget_not_moved();
+        assert_eq!(a.sharing().not_moved, None);
+    }
+    drop(server);
+    a.move_to_server(true).unwrap();
+    a.until("it is back again", |a| a.sharing().not_moved.is_some());
+    add_track(&mut a, "Piano");
+    agree(&mut a, &mut b);
+    assert_eq!(track_names(&b), ["Bass", "Piano"]);
+    assert_eq!(invite(&a), local);
+    a.open();
+    agree(&mut a, &mut b);
+    assert_eq!(invite(&a), local);
+    assert!(
+        fs::read_dir(folder.path())
+            .unwrap()
+            .all(|entry| !entry.unwrap().path().is_dir())
+    );
+}
+
+#[test]
+fn share_goes_to_the_server_that_has_been_chosen_since() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    let local = invite(&a);
+    add_track(&mut b, "Bass");
+    agree(&mut a, &mut b);
+    b.close();
+    a.stop_sharing().unwrap();
+    choose(&a, &relay);
+    a.profile.set_server("", "").unwrap();
+    a.share().unwrap();
+    assert_eq!(invite(&a), local, "with This Mac, the same people go on");
+    a.stop_sharing().unwrap();
+    a.open();
+    choose(&a, &relay);
+    add_track(&mut a, "Piano");
+    assert!(a.is_shared_from_here());
+    a.share().unwrap();
+    let link = invite(&a);
+    assert!(link.starts_with("moss+tls://"));
+    assert!(!a.is_shared_from_here());
+    let mut c = Rig::without_project("Cleo");
+    c.profile.set_tls_options(relay.options());
+    c.join(&link);
+    agree(&mut a, &mut c);
+    assert_eq!(track_names(&c), ["Bass", "Piano"]);
+    // From now on, it belongs there.
+    a.stop_sharing().unwrap();
+    a.profile.set_server("", "").unwrap();
+    a.share().unwrap();
+    assert_eq!(invite(&a), link);
+}
+
+#[test]
+fn a_project_does_not_move_before_the_files_of_the_others_are_here() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    choose(&a, &relay);
+    let file = record(&mut b, 6, 1_000_000);
+    until([&mut a, &mut b], "Anna has the region", |[a, _]| {
+        a.project().clips().len() == 1
+    });
+    assert_eq!(path_of(&a, file), None);
+    let error = a.move_to_server(true).unwrap_err().to_string();
+    assert!(error.contains("One file has not arrived"), "{error}");
+    assert!(is_connected(&a) && a.sharing().is_host);
+    until([&mut a, &mut b], "Anna has the file", |[a, _]| {
+        a.files_on_their_way() == 0
+    });
+    a.move_to_server(true).unwrap();
+    a.until("moved", |a| {
+        is_connected(a) && a.sharing().uploads == Some(0) && a.sharing().unsent == 0
+    });
+    assert!(invite(&a).starts_with("moss+tls://"));
+}
+
 #[test]
 fn joining_playing_and_fetching_four_mib_over_a_slow_relay() {
     if !moss_sync::test_relay::available() {

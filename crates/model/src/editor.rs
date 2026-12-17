@@ -330,6 +330,10 @@ impl Editor {
                     }
                     editor.number(id, number);
                 }
+                Logged::Left => {
+                    newest = None;
+                    editor.forget_numbers();
+                }
             }
         }
         editor.look_again(told_at);
@@ -497,11 +501,36 @@ impl Editor {
             self.folder = original;
             return Err(FolderError::Io(path.to_owned(), io::Error::other(error)));
         }
+        self.forget_numbers();
+        Ok(())
+    }
+
+    /// The project goes to another server, which numbers the whole history again. The
+    /// folder stays the same. All changes are [`Self::unsent`] after this.
+    ///
+    /// Returns them in the order in which the new server should get them. Then each one
+    /// has the same number there, and what a change says about those that its author had
+    /// seen is still right.
+    ///
+    /// If Moss stops before the new server has them, the project can go back to the old
+    /// one: that knows the changes, and says their numbers again.
+    pub fn leave_server(&mut self) -> Result<Vec<Change>, EditError> {
+        assert!(self.draft.is_none(), "left the server within an edit");
+        if let Some(folder) = &mut self.folder {
+            folder.append_left().map_err(EditError::Disk)?;
+        }
+        let mut steps: Vec<_> = self.history.steps.iter().collect();
+        steps.sort_by_key(|step| step.number.unwrap_or(u64::MAX));
+        let changes = steps.into_iter().map(|step| step.change.clone()).collect();
+        self.forget_numbers();
+        Ok(changes)
+    }
+
+    fn forget_numbers(&mut self) {
         self.outgoing.clear();
         self.history.forget_numbers();
         self.seen = 0;
         self.ahead.clear();
-        Ok(())
     }
 
     // ---- sharing ---------------------------------------------------------

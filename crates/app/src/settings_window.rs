@@ -14,9 +14,12 @@ use moss_midi::{InputId, InputInfo, Message, MidiInput};
 use moss_model::InputChannels;
 use moss_session::SavedServer;
 
-const LINK_HINT: &str =
-    "Anyone with the link can see and join listed sessions and share new projects on this server.";
+const LINK_HINT: &str = "Copy Link is for people you trust. Anyone with the link can open the \
+    listed projects of that server and share new ones on it.";
+/// Short, and for everybody. It leads to the long one for a Linux server.
+const SERVER_GUIDE: &str = "docs/sharing-server.md";
 
+use crate::icons::{Icon, icon};
 use crate::macos::{self, MicrophoneAccess};
 use crate::piano_roll::key_name;
 use crate::plugins_tab::PluginsTab;
@@ -203,6 +206,10 @@ pub fn open(cx: &mut App) {
 pub(crate) fn open_agents(cx: &mut App) {
     open_tab(cx, Some(Tab::Agents));
 }
+/// Where a server is added and chosen.
+pub(crate) fn open_sharing(cx: &mut App) {
+    open_tab(cx, Some(Tab::Sharing));
+}
 fn open_tab(cx: &mut App, tab: Option<Tab>) {
     if let Some(handle) = cx
         .windows()
@@ -271,7 +278,7 @@ impl Tab {
             Self::Midi => 328.0,
             Self::Plugins => 504.0,
             Self::Agents => 464.,
-            Self::Sharing => 408.,
+            Self::Sharing => 472.,
         }
     }
 }
@@ -643,11 +650,19 @@ fn describe(message: Message) -> String {
 }
 
 fn section(title: &'static str) -> Div {
+    section_with(title, None::<Div>)
+}
+
+/// Something at the right end of the title.
+fn section_with(title: &'static str, more: Option<impl IntoElement>) -> Div {
     div().flex().flex_col().gap_2().child(
         div()
+            .flex()
+            .justify_between()
             .text_color(theme::text_dim())
             .text_xs()
             .child(title)
+            .children(more)
             .border_b_1()
             .border_color(theme::border())
             .pb_1(),
@@ -1228,14 +1243,16 @@ pub fn capture(args: &crate::args::Args, tab: &str) -> std::process::ExitCode {
         return ExitCode::FAILURE;
     }
     let folder = std::env::temp_dir().join(format!("moss-sharing-preview-{}", std::process::id()));
-    let profile = if tab == "sharing" {
+    let profile = if tab.starts_with("sharing") {
         let prepare = || -> Result<_, moss_session::SessionError> {
             std::fs::create_dir(&folder).map_err(|e| {
                 moss_session::SessionError::Io("Cannot create the preview folder", e)
             })?;
             let (profile, _) = moss_session::Profile::open(&folder)?;
-            profile.set_server("studio.moss.test:8443", &"ab".repeat(32))?;
-            profile.add_server(SavedServer::parse("band.moss.test:443", &"cd".repeat(32))?)?;
+            if matches!(tab, "sharing" | "sharing-form") {
+                profile.set_server("studio.moss.test:8443", &"ab".repeat(32))?;
+                profile.add_server(SavedServer::parse("band.moss.test:443", &"cd".repeat(32))?)?;
+            }
             Ok(profile)
         };
         match prepare() {
@@ -1255,6 +1272,7 @@ pub fn capture(args: &crate::args::Args, tab: &str) -> std::process::ExitCode {
     devices.inputs.borrow_mut().push(fixtures::keyboard());
     devices.denied.set(tab == "denied");
     let empty = tab == "library-empty";
+    let (form, added) = (tab.ends_with("-form"), tab == "sharing-added");
     let width = if tab == "library-narrow" {
         520.0
     } else {
@@ -1264,7 +1282,7 @@ pub fn capture(args: &crate::args::Args, tab: &str) -> std::process::ExitCode {
         "library" | "library-empty" | "library-narrow" => Tab::Plugins,
         "general" => Tab::General,
         "agents" => Tab::Agents,
-        "sharing" => Tab::Sharing,
+        _ if tab.starts_with("sharing") => Tab::Sharing,
         "midi" => Tab::Midi,
         _ => Tab::Audio,
     };
@@ -1296,6 +1314,10 @@ pub fn capture(args: &crate::args::Args, tab: &str) -> std::process::ExitCode {
             cx.new(|cx| {
                 let mut view = SettingsWindow::new(window, cx);
                 view.tab = tab;
+                view.adding = form;
+                if added && let Ok(server) = SavedServer::parse("studio.moss.test:8443", "") {
+                    view.save_server(server, cx);
+                }
                 view.refresh(true, cx);
                 view
             })
@@ -1339,8 +1361,20 @@ impl SettingsWindow {
         let Some(profile) = self.devices.profile() else {
             return;
         };
+        let address = server.address().to_string();
         match profile.add_server(server) {
-            Ok(()) => self.reset_server_form(cx),
+            Ok(()) => {
+                let is_chosen = profile.server_address() == address;
+                self.reset_server_form(cx);
+                self.server_message = Some(match is_chosen {
+                    true => format!(
+                        "Added {address}. To share a project, click Share in the project window."
+                    ),
+                    false => {
+                        format!("Added {address}. To use it for new projects, choose it above.")
+                    }
+                });
+            }
             Err(error) => self.server_message = Some(format!("Settings not saved. {error}")),
         }
         cx.notify();
@@ -1389,10 +1423,7 @@ impl SettingsWindow {
                     Ok(()) => {
                         let message = format!("Connected to {}.", server.address());
                         if add {
-                            this.save_server(server, cx);
-                            if this.adding {
-                                return;
-                            }
+                            return this.save_server(server, cx);
                         }
                         this.server_message = Some(message);
                     }
@@ -1524,77 +1555,112 @@ impl SettingsWindow {
             return hint("Open a Moss profile to change sharing settings.");
         };
         let servers = profile.servers();
-        let mut choices = vec![(String::new(), "This Mac".to_owned())];
+        let mut choices = vec![(String::new(), "This Mac only".to_owned())];
         choices.extend(servers.iter().map(|s| {
             let address = s.address().to_string();
             (address.clone(), address)
         }));
-        let menu = self.menu(
-            "share-through",
-            choices,
-            &profile.server_address(),
-            cx,
-            |this, address, cx| {
-                if let Some(profile) = this.devices.profile() {
-                    this.server_message =
-                        profile.choose_server(&address).err().map(|e| e.to_string());
-                    cx.notify();
-                }
-            },
-        );
+        // Without a server, there is nothing to choose.
+        let menu = (!servers.is_empty() || profile.server_unsaved()).then(|| {
+            let menu = self.menu(
+                "share-through",
+                choices,
+                &profile.server_address(),
+                cx,
+                |this, address, cx| {
+                    if let Some(profile) = this.devices.profile() {
+                        this.server_message =
+                            profile.choose_server(&address).err().map(|e| e.to_string());
+                        cx.notify();
+                    }
+                },
+            );
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child("Share new projects through")
+                        .child(div().w(px(332.)).child(menu)),
+                )
+                .child(hint(
+                    "Projects already shared keep their server, even if you remove it here.",
+                ))
+        });
         let keyed = servers.iter().any(|s| s.link().is_some());
+        let is_empty = servers.is_empty();
         let rows = servers
             .into_iter()
             .enumerate()
             .map(|(i, server)| self.server_row(i, server, cx));
+        let guide = div()
+            .id("server-guide")
+            .flex()
+            .items_center()
+            .gap_1()
+            .cursor_pointer()
+            .text_color(theme::accent())
+            .hover(|link| link.underline())
+            .child(icon(Icon::Help, 14.0, theme::accent()))
+            .child(ui::text("server-guide", "How to set up a sharing server"))
+            .tooltip(ui::tip("Opens the guide on GitHub"))
+            .on_click(|_, _, cx| cx.open_url(&crate::updates::page(SERVER_GUIDE)));
+        let own =
+            section_with("Your Servers", Some(guide))
+                .when(!self.adding, |page| {
+                    page.child(hint(
+                        "A sharing server keeps a copy of the projects that you share, so that \
+                     people on other computers can work on them with you.",
+                    ))
+                })
+                .when(is_empty && !self.adding, |page| {
+                    page.child(hint(
+                        "You can run one on a computer that stays on, also on this Mac. Or add the \
+                     link of a server that somebody has sent you.",
+                    ))
+                })
+                .when(self.adding, |page| page.child(self.server_form(cx)))
+                .children(
+                    self.server_message
+                        .clone()
+                        .map(|message| hint(message).text_color(theme::text())),
+                )
+                .children(rows)
+                .when(keyed && !self.adding, |page| page.child(hint(LINK_HINT)))
+                .when(!self.adding, |page| {
+                    let add = match is_empty {
+                        true => ui::primary("add-server", "Add Server…"),
+                        false => ui::button("add-server", "Add Server…"),
+                    };
+                    page.child(div().flex().child(add.on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.reset_server_form(cx);
+                            this.adding = true;
+                            this.address.focus_handle(cx).focus(window, cx);
+                            cx.notify();
+                        },
+                    ))))
+                });
+        let moss = section("Moss Server").child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_color(theme::text_dim())
+                .child("Share without a server of your own.")
+                .child(hint("Coming soon")),
+        );
         div()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child("Share new projects through")
-                    .child(div().w(px(332.)).child(menu)),
-            )
-            .child(hint(
-                "Projects already shared keep their server, even if you remove it here.",
-            ))
-            .child(
-                section("Servers")
-                    .when(self.adding, |page| page.child(self.server_form(cx)))
-                    .children(
-                        self.server_message
-                            .clone()
-                            .map(|message| hint(message).text_color(theme::text())),
-                    )
-                    .children(rows)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .py_1()
-                            .text_color(theme::text_dim())
-                            .child("Moss Server")
-                            .child(hint("Coming soon")),
-                    )
-                    .when(!self.adding, |page| {
-                        page.child(div().flex().child(
-                            ui::button("add-server", "Add Server…").on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.reset_server_form(cx);
-                                    this.adding = true;
-                                    this.address.focus_handle(cx).focus(window, cx);
-                                    cx.notify();
-                                },
-                            )),
-                        ))
-                    })
-                    .when(keyed, |page| page.child(hint(LINK_HINT).mt_1())),
-            )
+            .gap_4()
+            .children(menu)
+            .child(own)
+            .child(moss)
     }
 
     fn agents(&self, cx: &Context<Self>) -> Div {
@@ -1841,7 +1907,7 @@ mod tests {
             let message = rig
                 .cx
                 .read(|cx| rig.view.read(cx).server_message.clone().unwrap());
-            assert_eq!(message.contains("Connected to"), trusted, "{message}");
+            assert_eq!(message.contains("Added"), trusted, "{message}");
             assert_eq!(
                 message.contains("could not verify the certificate"),
                 !trusted,
@@ -2144,6 +2210,23 @@ mod tests {
         assert_eq!(rig.saved().disabled_midi[&-7], "Keys 2");
         rig.click("midi--7");
         assert_eq!(*rig.devices.disabled.borrow(), [42]);
+    }
+
+    #[gpui::test]
+    fn sharing_explains_how_to_get_a_server(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        // The window cannot change itself while this holds it.
+        rig.cx.update(|_, cx| cx.defer(open_sharing));
+        rig.cx.run_until_parked();
+        assert!(rig.cx.debug_bounds("add-server").is_some());
+        assert!(rig.cx.debug_bounds("share-through").is_none());
+        rig.click("server-guide");
+        assert_eq!(
+            rig.cx.opened_url().unwrap(),
+            "https://github.com/MiaoYinMusic/moss/blob/main/docs/sharing-server.md"
+        );
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(root.join(SERVER_GUIDE).is_file());
     }
 
     #[gpui::test]

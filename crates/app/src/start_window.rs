@@ -1128,6 +1128,7 @@ pub(crate) mod preview {
     use crate::people_panel::{PeopleData, PeoplePanel, PersonData, Transfer, TransferKind};
     use crate::share_dialog::{ShareData, ShareDialog, ShareState, share_button};
     use gpui::{AnyView, App, HeadlessAppContext, size};
+    use moss_session::ShareTarget;
     use std::{
         process::ExitCode,
         sync::Arc,
@@ -1170,9 +1171,8 @@ pub(crate) mod preview {
             "start-empty" | "start-narrow" | "join-error" => (380., 420.),
             "people" | "history" | "history-hover" => (280., 540.),
             "people-empty" | "history-empty" | "people-narrow" | "history-narrow" => (202., 400.),
-            "share" | "share-new" | "share-server" | "share-server-new" | "offline" | "refused" => {
-                (466., 480.)
-            }
+            "offline" | "refused" => (466., 480.),
+            _ if name.starts_with("share") => (466., 480.),
             "roll" => (920., 340.),
             "roll-empty" | "roll-narrow" => (470., 300.),
             "typing" => (670., 248.),
@@ -1441,7 +1441,10 @@ pub(crate) mod preview {
             "typing" | "typing-narrow" => cx.new(|cx| MusicalTyping::new(window, cx)).into(),
             _ => {
                 let state = match name {
-                    "share-new" | "share-server-new" => ShareState::NotShared,
+                    _ if name.ends_with("-new") => ShareState::NotShared,
+                    "share-failed" => ShareState::Refused {
+                        reason: "Could not reach studio.moss.test:8443. Check the server.".into(),
+                    },
                     "offline" => ShareState::Offline {
                         reason: "The host disconnected.".into(),
                     },
@@ -1451,8 +1454,23 @@ pub(crate) mod preview {
                     _ => ShareState::Connected,
                 };
                 let remote = name.starts_with("share-server");
-                let is_host = !remote && name != "refused";
-                let invite = is_host.then(|| {
+                let is_host = !remote
+                    && state != ShareState::NotShared
+                    && !matches!(name, "refused" | "share-guest" | "share-failed");
+                let target = match name {
+                    "share" | "share-new" | "offline" | "refused" => ShareTarget::NoServer,
+                    "share-here" | "share-here-new" => ShareTarget::ThisMac,
+                    "share-again-new" => ShareTarget::Again {
+                        address: "studio.moss.test:8443".into(),
+                    },
+                    _ => ShareTarget::Server {
+                        address: "studio.moss.test:8443".into(),
+                        has_list: true,
+                    },
+                };
+                let is_new = state == ShareState::NotShared || name == "share-failed";
+                let has_list = matches!(target, ShareTarget::Server { .. });
+                let invite = (is_host || name == "share-guest").then(|| {
                     format!(
                         "moss://127.0.0.1:4050/{}/{}",
                         "a".repeat(32),
@@ -1475,6 +1493,7 @@ pub(crate) mod preview {
                 });
                 cx.new(|cx| {
                     let mut dialog = ShareDialog::new(window, cx);
+                    let people = if is_new { vec![] } else { people };
                     dialog.set_data(
                         ShareData {
                             state,
@@ -1485,11 +1504,19 @@ pub(crate) mod preview {
                             people,
                             is_host,
                             route: remote.then_some(moss_sync::Route::Direct),
-                            listed: remote.then_some(true),
+                            listed: (remote || (is_new && has_list)).then_some(true),
                             listing_error: None,
+                            target,
+                            from_here: is_host || name == "share-moving-new",
+                            not_moved: (name == "share-not-moved").then(|| {
+                                "Could not reach studio.moss.test:8443. Check the server.".into()
+                            }),
                         },
                         cx,
                     );
+                    if name == "share-ask" {
+                        dialog.ask_to_move(cx);
+                    }
                     dialog
                 })
                 .into()

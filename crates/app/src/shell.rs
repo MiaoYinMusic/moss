@@ -13,7 +13,7 @@ use gpui::{
     StyleRefinement, Task, Window, div, prelude::*, px,
 };
 use moss_model::{Automated, SendId, SlotId, Ticks, TrackId, TrackKind};
-use moss_session::{Changed, Meters, Session, SharingStatus};
+use moss_session::{Changed, Meters, Session, ShareTarget, SharingStatus};
 
 use crate::audio_editor::{AudioEditor, AudioEvent};
 use crate::bench::Bench;
@@ -713,8 +713,14 @@ impl Shell {
     }
 
     fn share_event(&mut self, event: &ShareEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if *event == ShareEvent::ChooseServer {
+            // The dialog stays, and shows what is chosen there.
+            return cx.defer(crate::settings_window::open_sharing);
+        }
         if matches!(event, ShareEvent::Close | ShareEvent::Join) {
             self.share_dialog = None;
+            self.document
+                .update(cx, |w, _| w.session_mut().forget_not_moved());
             if *event == ShareEvent::Join {
                 cx.defer(program::join_with_invite);
             }
@@ -1125,6 +1131,14 @@ impl Shell {
         })
         .detach();
         self.share_dialog = Some(dialog);
+        let session = self.document.read(cx).session();
+        if session.sharing().status == SharingStatus::NotShared
+            && session.share_target() == ShareTarget::NoServer
+            && !session.is_shared_from_here()
+        {
+            // That comes first. The dialog waits behind the settings.
+            cx.defer(crate::settings_window::open_sharing);
+        }
         cx.notify();
     }
 
@@ -1612,6 +1626,59 @@ mod midi_tests {
         ] {
             assert_eq!(midi_path(Path::new(name)), Path::new(expected));
         }
+    }
+
+    #[gpui::test]
+    fn share_opens_the_settings_if_there_is_no_server(cx: &mut TestAppContext) {
+        use crate::settings_window::SettingsWindow;
+        let rig = support::Rig::without_project("share");
+        let session = Session::create(&rig.song(), rig.setup()).unwrap();
+        let document = cx.new(|_| Workspace::new(session));
+        let library = cx.update(|cx| {
+            commands::bind_keys(cx);
+            let devices = SessionDevices::new(rig.profile.clone(), rig.keyboards.clone());
+            devices.attach(&document);
+            crate::settings_window::install(rig.folder().into(), Rc::new(devices), cx);
+            Library::new(Rc::default(), cx)
+        });
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            Shell::new(document.clone(), &library, None, None, window, cx)
+        });
+        let settings = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|_, cx| (cx.windows().iter()).find_map(|w| w.downcast::<SettingsWindow>()))
+        };
+        let open = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| shell.update(cx, |s, cx| s.open_share(window, cx)));
+        };
+        let close = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                shell.update(cx, |s, cx| s.share_event(&ShareEvent::Close, window, cx))
+            });
+        };
+        assert!(settings(cx).is_none());
+        open(cx);
+        let window = settings(cx).unwrap();
+        // The dialog is still there for what comes after.
+        assert!(cx.read(|cx| shell.read(cx).share_dialog.is_some()));
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.share_event(&ShareEvent::ChooseServer, window, cx)
+            })
+        });
+        let window = settings(cx).unwrap();
+        assert!(cx.read(|cx| shell.read(cx).share_dialog.is_some()));
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        close(cx);
+
+        rig.profile.set_server("relay.moss.test:8443", "").unwrap();
+        open(cx);
+        assert!(settings(cx).is_none());
     }
 
     #[gpui::test]

@@ -15,21 +15,26 @@ export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 # Keep source locations in panics without naming the person who built Moss.
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~"
 cargo build --offline --locked --release -p moss
+# For those who share from this Mac: see docs/sharing-server.md. All its parts are in
+# Moss, too, so they are in the list of licences.
+cargo build --offline --locked --release -p moss-sync --bin moss-server
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 app=target/Moss.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-binary="$app/Contents/MacOS/moss"
-/bin/cp -f target/release/moss "$binary"
-# The Mach-O debug map contains absolute object paths. Keep it in the local
-# build and keep function symbols in both copies for crash reports.
-strip -S "$binary"
+for name in moss moss-server; do
+    binary="$app/Contents/MacOS/$name"
+    /bin/cp -f "target/release/$name" "$binary"
+    # The Mach-O debug map contains absolute object paths. Keep it in the local
+    # build and keep function symbols in both copies for crash reports.
+    strip -S "$binary"
 
-# Nothing that names the person who built it may ship.
-if LC_ALL=C grep -a -q '/Users/' "$binary"; then
-    echo "Moss still contains a /Users/ path. Check the build flags before distributing it." >&2
-    exit 1
-fi
+    # Nothing that names the person who built it may ship.
+    if LC_ALL=C grep -a -q '/Users/' "$binary"; then
+        echo "$name still contains a /Users/ path. Check the build flags before distributing it." >&2
+        exit 1
+    fi
+done
 
 # Include licences for the exact dependency tree built above.
 python3 scripts/notices.py --output "$app/Contents/Resources/THIRD_PARTY_NOTICES.md"
@@ -83,6 +88,9 @@ PLIST
 signer=${MOSS_SIGN_WITH:--}
 timestamp=--timestamp
 [ "$signer" = - ] && timestamp=--timestamp=none
+# The server needs no rights of its own.
+codesign --force --options runtime --identifier com.miaoyinmusic.moss-server \
+    "$timestamp" --sign "$signer" "$app/Contents/MacOS/moss-server"
 codesign --force --options runtime --entitlements scripts/moss.entitlements \
     "$timestamp" --sign "$signer" "$app"
 echo "$app"

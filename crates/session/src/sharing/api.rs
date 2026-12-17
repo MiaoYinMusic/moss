@@ -29,6 +29,27 @@ pub struct SharingState {
     pub uploads: Option<usize>,
     /// Failed or skipped files and scan errors for the Share dialog.
     pub upload_errors: Vec<String>,
+    /// Why the project is still shared on this Mac, after a server has not taken it.
+    pub not_moved: Option<String>,
+}
+
+/// Where Share takes a project. [`Session::is_shared_from_here`] says whether others may
+/// have an invitation for this Mac already.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ShareTarget {
+    /// No server has been added. Then only copies of Moss on this Mac can join.
+    #[default]
+    NoServer,
+    /// There are servers, but this Mac is chosen.
+    ThisMac,
+    Server {
+        address: String,
+        /// With its key, a project can be in the list of the server.
+        has_list: bool,
+    },
+    /// It was shared through this server before. It goes back there, with the same
+    /// invitation.
+    Again { address: String },
 }
 
 impl std::fmt::Debug for SharingState {
@@ -42,6 +63,7 @@ impl std::fmt::Debug for SharingState {
             .field("unsent", &self.unsent)
             .field("uploads", &self.uploads)
             .field("upload_errors", &self.upload_errors)
+            .field("not_moved", &self.not_moved)
             .finish_non_exhaustive()
     }
 }
@@ -143,7 +165,9 @@ impl Session {
     /// is in [`Session::sharing`] when this returns; files follow.
     ///
     /// A project that was shared before goes on with the same people and the same
-    /// invitation. Save As makes one that can be shared with others.
+    /// invitation. Save As makes one that can be shared with others. One that was shared
+    /// on this Mac goes to the chosen server, if there is one: see
+    /// [`Session::move_to_server`].
     pub fn share(&mut self) -> Result<(), SessionError> {
         self.sharing.share(&mut self.core)
     }
@@ -153,6 +177,44 @@ impl Session {
     /// When connected, retry failed uploads without reconnecting.
     pub fn begin_share(&mut self) -> Result<(), SessionError> {
         self.sharing.begin_share(&mut self.core)
+    }
+
+    /// Takes a project that is shared on this Mac to the chosen server. Like
+    /// [`Session::begin_share`], this goes on in the next ticks.
+    ///
+    /// The folder and the history stay, but the invitation is a new one. Those who joined
+    /// on this Mac need it, too, and what they have not sent yet stays in their copies.
+    /// If the server does not take the project, it is shared as before.
+    pub fn move_to_server(&mut self, listed: bool) -> Result<(), SessionError> {
+        self.sharing.move_to_server(&mut self.core, listed)
+    }
+
+    /// Whether the project is shared from this Mac, or was the last time. Then
+    /// [`Session::begin_share`] takes it to the chosen server, with a new invitation.
+    pub fn is_shared_from_here(&self) -> bool {
+        self.sharing.is_from_here(&self.core)
+    }
+
+    pub fn share_target(&self) -> ShareTarget {
+        if let Some(address) = self.sharing.belongs_to(&self.core) {
+            return ShareTarget::Again { address };
+        }
+        let profile = &self.core.profile;
+        match profile.chosen_server() {
+            Some(server) => ShareTarget::Server {
+                address: server.address().to_string(),
+                has_list: server.link().is_some(),
+            },
+            None if profile.servers().is_empty() || profile.server_unsaved() => {
+                ShareTarget::NoServer
+            }
+            None => ShareTarget::ThisMac,
+        }
+    }
+
+    /// The reason in [`SharingState::not_moved`] has been read.
+    pub fn forget_not_moved(&mut self) {
+        self.core.changed.sharing |= self.sharing.state.not_moved.take().is_some();
     }
 
     /// Choose before sharing, or change the listing for everybody.

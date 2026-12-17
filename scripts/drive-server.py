@@ -17,6 +17,7 @@ import wave
 
 SONG = "Daybreak"
 SECOND = "Moonrise"
+THIRD = "Nightfall"
 CONNECTED = "sharing Connected host false unsent 0"
 LISTED = "Everyone who has joined the server"
 PRIVATE = "Only people with the invitation"
@@ -131,13 +132,18 @@ def toggle_listing(hint):
     assert CONNECTED in ben.state()
 
 
-def first_visit(folder, address):
-    print("1  Anna adds the default server, imports audio and shares a listed song")
-    introduce(anna)
-    anna.do("click #Sharing", "click #add-server", "type " + address,
+def add_server(folder, address):
+    anna.do("click #add-server", "type " + address,
             "click #server-key", f"paste-file {folder}/key", "click #check-server",
             'wait-for "Copy Link"')
     assert controls(anna, "saved-server") == [address]
+
+
+def first_visit(folder, address):
+    print("1  Anna adds the default server, imports audio and shares a listed song")
+    introduce(anna)
+    anna.do("click #Sharing")
+    add_server(folder, address)
     assert controls(anna, "share-through") == [address]
     picture(anna, "settings-sharing")
     anna.do("key cmd-w")
@@ -191,7 +197,7 @@ def first_visit(folder, address):
     check_song()
 
 
-def return_visit():
+def return_visit(folder, address):
     print("6  Anna lists again, Ben leaves and rejoins the same local copy")
     toggle_listing(LISTED)
     ben.do("click #show-share", "click #leave-project", "click #confirm-stop")
@@ -214,11 +220,40 @@ def return_visit():
     settings(anna)
     anna.do("click #Sharing", "click #remove-server-0")
     assert not controls(anna, "saved-server")
-    assert controls(anna, "share-through") == ["This Mac"]
+    assert not controls(anna, "share-through")
     anna.do("key cmd-w", "window main")
     assert CONNECTED in anna.state()
     edit(anna, "Coda")
     check_song()
+
+    print("8  Anna shares a song without a server, adds one, and the song moves there")
+    anna.do("key cmd-n", "wait-idle")
+    create(anna, THIRD)
+    add_track(anna, "Cello")
+    anna.do("click #show-share", "wait-idle", "window settings", 'wait-for "How to set up"')
+    picture(anna, "settings-empty")
+    anna.do("key cmd-w", "window main")
+    picture(anna, "no-server")
+    anna.do("click #share")
+    anna.until("sharing Connected host true unsent 0")
+    anna.do('wait-for "works on this Mac only"')
+    picture(anna, "this-mac")
+    anna.do("click #choose-server", "wait-idle", "window settings")
+    add_server(folder, address)
+    anna.do("key cmd-w", "window main", "wait-for " + f'"through {address}"')
+    anna.do("click #move-to-server", f'wait-for "{LISTED}"')
+    picture(anna, "move")
+    anna.do("click #confirm-move")
+    anna.until(CONNECTED)
+    assert not controls(anna, "only-here") and not controls(anna, "not-moved")
+    picture(anna, "moved")
+    anna.do("click #share-close")
+    join_page(ben, [SONG, SECOND, THIRD])
+    ben.do(f'double "{THIRD}"', 'wait-for "Back"', "click #choose-project")
+    ben.until(CONNECTED)
+    ben.do("window main")
+    edit(ben, "Harp")
+    expect('"Cello" Audio')
 
 
 with tempfile.TemporaryDirectory(dir=anna.folder.parent) as directory:
@@ -241,4 +276,4 @@ with tempfile.TemporaryDirectory(dir=anna.folder.parent) as directory:
         expect('"Strings" Audio')
         join_page(anna, [SECOND])
         close_page(anna)
-        return_visit()
+        return_visit(folder, address)

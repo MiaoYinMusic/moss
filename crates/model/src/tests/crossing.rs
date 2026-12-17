@@ -1539,6 +1539,58 @@ fn a_copy_that_is_shared_again_takes_nothing_back() {
     assert_eq!(regions(&band.editors[0]), before);
 }
 
+/// The same project goes on with another server, in the same folder.
+#[test]
+fn a_project_that_moves_to_another_server_takes_nothing_back() {
+    for is_opened_again in [false, true] {
+        let scratch = Scratch::new("crossing-move");
+        let mut band = Band::new(2);
+        band.editors[1] = Editor::create(&scratch.project(), person(1)).unwrap();
+        let song = song(&mut band.editors[0]);
+        band.sync_all();
+        song.rearrange(&mut band.editors[0], 2);
+        band.sync(0);
+        song.rearrange(&mut band.editors[1], 1);
+        band.sync(1);
+        band.sync(1);
+        let mut ben = std::mem::replace(&mut band.editors[1], editor(1));
+        ben.settle_crossings().unwrap();
+        ben.rename_project("Not sent yet").unwrap();
+        let before = regions(&ben);
+        let mut expected = band.server;
+        expected.extend(ben.take_outgoing());
+
+        let changes = ben.leave_server().unwrap();
+        assert_eq!(changes, expected, "the numbers stay the same");
+        assert_eq!((ben.seen(), ben.unsent().count()), (0, changes.len()));
+        if is_opened_again {
+            drop(ben);
+            (ben, _) = Editor::open(&scratch.project(), person(1)).unwrap();
+            assert_eq!((ben.seen(), ben.unsent().count()), (0, changes.len()));
+        }
+        let mut band = Band::new(2);
+        band.server = changes;
+        assert!(ben.settle_crossings().unwrap().is_empty());
+        band.editors[1] = ben;
+        let way = Way {
+            order: vec![1, 0],
+            late: 0,
+        };
+        let told = way.settle(&mut band);
+        assert!(told.iter().all(Vec::is_empty), "{told:?}");
+        assert_eq!(regions(&band.editors[0]), before);
+        assert_eq!(regions(&band.editors[1]), before);
+        assert_eq!(band.editors[1].seen(), band.server.len() as u64);
+
+        // The next start counts only what the new server has said.
+        band.editors.pop();
+        let (ben, _) = Editor::open(&scratch.project(), person(1)).unwrap();
+        assert_eq!(ben.seen(), band.server.len() as u64);
+        assert_eq!(ben.unsent().count(), 0);
+        assert_eq!(regions(&ben), before);
+    }
+}
+
 // ---- joins --------------------------------------------------------------------
 
 /// The regions are joined into one with copies of their notes.

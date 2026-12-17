@@ -67,9 +67,9 @@ Press `R` to record and Space to stop and keep the performance. Moss saves edits
 
 ### Try two copies on one Mac
 
-To share across Macs, [set up a sharing server](docs/relay.md) so your collaborator can open the project even when Moss is closed on your Mac.
+To share across Macs, [set up a sharing server](docs/sharing-server.md). It can run on your own Mac. To try sharing with only one Mac:
 
-1. In the project window, click **Share** at the top right, then **Share** in the dialog. When the invite appears, click **Copy**.
+1. In the project window, click **Share** at the top right. Without a sharing server, Moss opens its settings. Close them, then click **Share on This Mac** in the dialog. When the invitation appears, click **Copy**.
 2. Leave the project open. From the repository root, start a second copy with its own settings.
 
    ```sh
@@ -185,7 +185,7 @@ If you have the same plug-in, you can **take over** the instrument. Right-click 
 
 | Stage | Scope |
 | --- | --- |
-| Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, Audio Units, VST3, arranging, tempo changes, markers, song sections, time and key signatures, chords, Flex Time and Flex Pitch, automation, buses, sends and side chains, groups and track stacks, built-in instruments, effects and MIDI effects, agents that edit the project over MCP, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place, and sharing between two copies on one Mac or between Macs through [a server of your own](docs/relay.md) |
+| Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, Audio Units, VST3, arranging, tempo changes, markers, song sections, time and key signatures, chords, Flex Time and Flex Pitch, automation, buses, sends and side chains, groups and track stacks, built-in instruments, effects and MIDI effects, agents that edit the project over MCP, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place, and sharing between two copies on one Mac or between Macs through [a server of your own](docs/sharing-server.md) |
 | Next | More tests of sharing between Macs in different networks |
 | Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
 | Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |

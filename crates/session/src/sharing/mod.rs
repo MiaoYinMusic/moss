@@ -32,7 +32,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use moss_model::{Change, ChangeError, ChangeId, FileHash, PersonId, Ticks, TrackId};
 use moss_sync::{Address, Client, ClientConfig, Event, Invite, MAX_CHANGE};
 
-pub use api::{FollowState, PersonState, PreparedJoin, SharedCopy, SharingState, SharingStatus};
+pub use api::{
+    FollowState, PersonState, PreparedJoin, ShareTarget, SharedCopy, SharingState, SharingStatus,
+};
 
 use crate::ownership::Belongings;
 use crate::state::{Core, media_hash};
@@ -59,6 +61,9 @@ const COLLECTING: Duration = Duration::from_millis(500);
 /// They are safe without that, too.
 const FAREWELL: Duration = Duration::from_millis(500);
 
+/// How long a server has to take a new project.
+const CREATION: Duration = Duration::from_secs(10);
+
 const LOCAL_START_FAILED: &str = "Moss could not start sharing on this Mac. Try again.";
 
 const UNREACHABLE: &str = "The copy of Moss that shares this project does not answer. You can \
@@ -69,6 +74,8 @@ pub(crate) struct Sharing {
     state: SharingState,
     // A former invitation must never pick up the default for a new share.
     previously_shared: bool,
+    /// The invitation from before, while the project is not shared.
+    former: Option<Invite>,
     invitation_only: bool,
     listed_on_server: bool,
     listing_wish: Option<bool>,
@@ -104,13 +111,21 @@ pub(crate) struct Sharing {
 }
 
 struct Creation {
+    /// It was shared on this Mac, so its history has numbers already.
+    moves: bool,
+    /// If the server does not take it, the project stays where it is.
+    back: Option<Invite>,
     until: Instant,
     arrived: Arc<OnceLock<Instant>>,
     queued: Vec<Event>,
 }
 
+/// A project that leaves the server on this Mac, with its invitation if it is shared there
+/// at the moment.
+struct From(Option<Invite>);
+
 impl Creation {
-    fn new(client: &Client, until: Instant) -> Self {
+    fn new(client: &Client, until: Instant, from: Option<From>) -> Self {
         let arrived = Arc::new(OnceLock::new());
         let first = arrived.clone();
         let ui = std::thread::current().id();
@@ -127,6 +142,8 @@ impl Creation {
             arrived.get_or_init(Instant::now);
         }
         Self {
+            moves: from.is_some(),
+            back: from.and_then(|From(invite)| invite),
             until,
             arrived,
             queued,
@@ -150,8 +167,8 @@ impl Sharing {
     /// Once, when the project is there. If it is shared, starts the server again
     /// if it ran here, and connects.
     pub fn open(&mut self, core: &mut Core) {
-        self.previously_shared =
-            core.editor.seen() > 0 || core.editor.folder().and_then(invite::last_known).is_some();
+        self.former = core.editor.folder().and_then(invite::last_known);
+        self.previously_shared = core.editor.seen() > 0 || self.former.is_some();
         self.new_listing(core);
         let invite = core.editor.folder().map(|folder| &folder.local().invite);
         let Some(Some(text)) = invite else { return };
@@ -170,7 +187,8 @@ impl Sharing {
     }
 
     fn new_listing(&mut self, core: &mut Core) {
-        if self.invite.is_none() && !self.previously_shared {
+        // On another server, a project that was shared on this Mac is a new one.
+        if self.invite.is_none() && (!self.previously_shared || self.would_move(core)) {
             let listed = core
                 .profile
                 .has_server_key()
@@ -274,10 +292,14 @@ impl Sharing {
     }
 
     fn catch_up(&mut self, core: &mut Core) {
+        let unsent = core.editor.unsent().cloned().collect();
+        self.send_all(core, unsent);
+    }
+
+    fn send_all(&mut self, core: &mut Core, unsent: Vec<Change>) {
         // The client keeps them until it is connected. Those that the next tick would
         // send are among them.
         drop(core.editor.take_outgoing());
-        let unsent: Vec<_> = core.editor.unsent().cloned().collect();
         self.unsent.clear();
         self.send_changes(core, unsent);
         self.state.unsent = self.unsent.len();
@@ -389,31 +411,55 @@ impl Sharing {
     }
 
     fn creation_failed(&mut self, core: &mut Core, reason: String) {
-        let invitation_only = self.invitation_only;
+        let back = self.creating.take().and_then(|creation| creation.back);
         *self = Self {
-            invitation_only,
+            invitation_only: self.invitation_only,
+            previously_shared: self.previously_shared,
+            former: self.former.take(),
             ..Self::default()
         };
+        core.changed.sharing = true;
+        if let Some(invite) = back {
+            self.state.not_moved = Some(reason);
+            self.invite = Some(invite);
+            return self.connect(core);
+        }
         self.new_listing(core);
         self.state.status = SharingStatus::Refused(reason);
-        core.changed.sharing = true;
+    }
+
+    /// The server has made room for the project. From now on, it belongs there. Returns
+    /// what the server has to get.
+    fn settle_in(&mut self, core: &mut Core) -> Result<Vec<Change>, SessionError> {
+        let moves = self.creating.as_ref().is_some_and(|it| it.moves);
+        if let Some(invite) = &self.invite {
+            core.profile.remember_connection(invite, true)?;
+        }
+        // If Moss stops between these two, the project is still shared on this Mac, and
+        // the server there says the numbers again.
+        let changes = match moves {
+            true => core.editor.leave_server()?,
+            false => core.editor.unsent().cloned().collect(),
+        };
+        if let (Some(folder), Some(invite)) = (core.editor.folder_mut(), &self.invite) {
+            invite::remember(folder, invite)?;
+            self.state.invite = Some(invite.to_string());
+        }
+        Ok(changes)
     }
 
     fn handle(&mut self, core: &mut Core, event: Event) {
         if self.creating.is_some() {
             match event {
                 Event::Connected => {
-                    if let (Some(folder), Some(invite)) = (core.editor.folder_mut(), &self.invite) {
-                        if let Err(error) = invite::remember(folder, invite)
-                            .and_then(|()| core.profile.remember_connection(invite, true))
-                        {
-                            return self.creation_failed(core, error.to_string());
-                        }
-                        self.state.invite = Some(invite.to_string());
-                    }
+                    let changes = match self.settle_in(core) {
+                        Ok(changes) => changes,
+                        Err(error) => return self.creation_failed(core, error.to_string()),
+                    };
                     self.previously_shared = true;
+                    self.former = None;
                     self.creating = None;
-                    self.catch_up(core);
+                    self.send_all(core, changes);
                     // Publish only after the invitation is safe on disk. The
                     // client waits for a snapshot before sending the request.
                     if self.listing_wish == Some(true)
@@ -678,7 +724,7 @@ impl Sharing {
     }
 
     pub fn begin_share(&mut self, core: &mut Core) -> Result<(), SessionError> {
-        self.begin_share_with_timeout(core, Duration::from_secs(10))
+        self.begin_share_with_timeout(core, CREATION)
     }
 
     fn begin_share_with_timeout(
@@ -705,7 +751,9 @@ impl Sharing {
                 "Save the project first. Then it can be shared.",
             ));
         };
+        let mut from = None;
         match invite::last_known(folder) {
+            Some(invite) if goes_to_server(core, &invite) => from = Some(From(None)),
             // The same people can go on with it.
             Some(invite) if core.profile.connection(&invite) != Some(true) => {
                 self.pending = Some(invite);
@@ -721,7 +769,83 @@ impl Sharing {
             }
             None => {}
         }
+        self.create(core, timeout, from)
+    }
 
+    /// A project that is shared on this Mac goes to the chosen server, in its folder and
+    /// with its history. The server gives it a new invitation. `listed` is whether
+    /// everybody with the server's link can see it.
+    ///
+    /// Until the server has taken it, nothing changes: if that fails, the project is
+    /// shared on this Mac as before, and [`SharingState::not_moved`] says why.
+    pub fn move_to_server(&mut self, core: &mut Core, listed: bool) -> Result<(), SessionError> {
+        let from_here = (self.invite.as_ref())
+            .filter(|_| self.creating.is_none())
+            .is_some_and(|invite| is_from_here(core, invite));
+        if !from_here {
+            return Err(SessionError::say("This project is not shared on this Mac."));
+        }
+        if core.profile.chosen_server().is_none() {
+            return Err(SessionError::say(
+                "Choose a server in Settings → Sharing first.",
+            ));
+        }
+        if core.transport.recording {
+            return Err(SessionError::say("Stop recording first."));
+        }
+        // What the others have sent last.
+        self.receive(core);
+        // Those that nobody can send any more are missing in any case.
+        let may_come = !self.people.online().is_empty() || !self.files.jobs().is_empty();
+        let missing = self.count_missing(core);
+        if missing > 0 && may_come {
+            let files = match missing {
+                1 => "One file has".to_owned(),
+                count => format!("{count} files have"),
+            };
+            return Err(SessionError::Say(format!(
+                "{files} not arrived from the others yet. Wait a moment, and try again."
+            )));
+        }
+        self.room.leave(core);
+        self.disconnect(core);
+        let invite = self.invite.take();
+        *self = Self {
+            previously_shared: true,
+            invitation_only: !listed,
+            ..Self::default()
+        };
+        let moved = self.create(core, CREATION, Some(From(invite.clone())));
+        if moved.is_err() {
+            self.invite = invite;
+            self.connect(core);
+        }
+        moved
+    }
+
+    /// Whether Share takes the project from this Mac to the chosen server.
+    fn would_move(&self, core: &Core) -> bool {
+        (self.former.as_ref()).is_some_and(|invite| goes_to_server(core, invite))
+    }
+
+    /// Whether it is shared from this Mac, or was the last time.
+    pub fn is_from_here(&self, core: &Core) -> bool {
+        (self.invite.as_ref().or(self.former.as_ref()))
+            .is_some_and(|invite| is_from_here(core, invite))
+    }
+
+    /// The server of a project that is not shared at the moment, unless that is this Mac.
+    pub fn belongs_to(&self, core: &Core) -> Option<String> {
+        let former = self.former.as_ref().filter(|_| self.invite.is_none())?;
+        (!is_from_here(core, former)).then(|| former.address.to_string())
+    }
+
+    fn create(
+        &mut self,
+        core: &mut Core,
+        timeout: Duration,
+        from: Option<From>,
+    ) -> Result<(), SessionError> {
         if core.profile.server_unsaved() {
             return Err(SessionError::say(
                 "Sharing settings are not saved. In Settings → Sharing, enter a valid server or select This Mac.",
@@ -747,6 +871,8 @@ impl Sharing {
         let client = Client::create_until(
             ClientConfig {
                 key,
+                // Nobody has seen anything of it there.
+                seen: 0,
                 ..Self::config(core, &invite)
             },
             until,
@@ -755,7 +881,7 @@ impl Sharing {
         self.listing_wish = (key.is_some() && !self.invitation_only).then_some(true);
         self.state.listed = None;
         self.start_files(core, &invite);
-        self.creating = Some(Creation::new(&client, until));
+        self.creating = Some(Creation::new(&client, until, from));
         self.client = Some(client);
         self.invite = Some(invite);
         self.state.is_host = self.host.is_some();
@@ -780,6 +906,8 @@ impl Sharing {
         self.take_waiting(core);
         self.room.leave(core);
         self.close(None);
+        // Not the invitation of a server that has not taken the project yet.
+        self.former = core.editor.folder().and_then(invite::last_known);
         self.previously_shared = true;
         core.changed.sharing = true;
         core.changed.jobs = true;
@@ -958,6 +1086,15 @@ impl Sharing {
             }
         }
     }
+}
+
+fn is_from_here(core: &Core, invite: &Invite) -> bool {
+    matches!(invite.address, Address::Local(_)) && host::is_host_of(&core.profile, &invite.project)
+}
+
+/// With This Mac chosen, or no server yet, it stays here.
+fn goes_to_server(core: &Core, invite: &Invite) -> bool {
+    core.profile.chosen_server().is_some() && is_from_here(core, invite)
 }
 
 fn listing_name(core: &Core) -> String {

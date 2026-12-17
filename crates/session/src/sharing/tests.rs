@@ -900,3 +900,39 @@ fn old_loops_are_left_alone_until_the_work_of_others_is_here() {
     rig.tick();
     assert!(!is_open(&rig));
 }
+
+/// Moss stops after the project has left this Mac, and before the new invitation is saved.
+#[test]
+fn a_crash_in_the_middle_of_a_move_changes_nothing() {
+    let mut anna = shared();
+    let mut ben = Rig::without_project("Ben");
+    let invite = anna.sharing().invite.clone().unwrap();
+    ben.join(&invite);
+    let agree = |anna: &mut Rig, ben: &mut Rig| {
+        crate::support::until([anna, ben], "the same project", |[anna, ben]| {
+            let is_done =
+                |s: &Rig| s.sharing().status == SharingStatus::Connected && s.sharing().unsent == 0;
+            is_done(anna)
+                && is_done(ben)
+                && anna.editor().document() == ben.editor().document()
+                && anna.editor().seen() == ben.editor().seen()
+        });
+    };
+    let add = |rig: &mut Rig, name: &str| {
+        rig.edit(|editor| editor.add_track(TrackKind::Audio, name, None))
+            .unwrap();
+    };
+    add(&mut ben, "Bass");
+    agree(&mut anna, &mut ben);
+    let (seen, steps) = (anna.editor().seen(), anna.history().len());
+    anna.core.editor.leave_server().unwrap();
+    assert_eq!(anna.editor().seen(), 0);
+    anna.open();
+    assert_eq!(anna.sharing().invite.as_ref(), Some(&invite));
+    add(&mut ben, "Drums");
+    add(&mut anna, "Piano");
+    agree(&mut anna, &mut ben);
+    assert_eq!(anna.history().len(), steps + 2, "nothing is there twice");
+    assert_eq!(anna.editor().seen(), seen + 2);
+    assert_eq!(anna.notices(), Vec::<String>::new());
+}
