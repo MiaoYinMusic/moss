@@ -26,7 +26,7 @@ pub use client::{
 };
 pub use connection::{Address, TlsOptions, UNENCRYPTED};
 pub use moss_direct::Route;
-pub use server::{ProjectLimits, Server};
+pub use server::{ClosedProject, ProjectLimits, Server, retire_project};
 
 pub type Id = [u8; 16];
 pub type Hash = [u8; 32];

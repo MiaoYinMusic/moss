@@ -219,7 +219,9 @@ def compare(name, may_ring=False):
 def join():
     anna.do("window main", "choose Song.moss", "key cmd-shift-s")
     anna.until('project "Song"')
-    anna.do("click #show-share", "click #share")
+    # Without a server, the settings open in front of the dialog.
+    anna.do("click #show-share", "wait-idle", "window settings", 'wait-for "How to set up"',
+            "key cmd-w", "window main", "click #share")
     anna.until("sharing Connected host true unsent 0")
     invite = anna._invite
     if not re.fullmatch(r"moss://127\.0\.0\.1:\d+/\S+", invite):

@@ -900,3 +900,207 @@ fn old_loops_are_left_alone_until_the_work_of_others_is_here() {
     rig.tick();
     assert!(!is_open(&rig));
 }
+
+/// Moss stops after the project has left this Mac, and before the new invitation is saved.
+#[test]
+fn a_crash_in_the_middle_of_a_move_changes_nothing() {
+    let mut anna = shared();
+    let mut ben = Rig::without_project("Ben");
+    let invite = anna.sharing().invite.clone().unwrap();
+    ben.join(&invite);
+    let agree = |anna: &mut Rig, ben: &mut Rig| {
+        crate::support::until([anna, ben], "the same project", |[anna, ben]| {
+            let is_done =
+                |s: &Rig| s.sharing().status == SharingStatus::Connected && s.sharing().unsent == 0;
+            is_done(anna)
+                && is_done(ben)
+                && anna.editor().document() == ben.editor().document()
+                && anna.editor().seen() == ben.editor().seen()
+        });
+    };
+    let add = |rig: &mut Rig, name: &str| {
+        rig.edit(|editor| editor.add_track(TrackKind::Audio, name, None))
+            .unwrap();
+    };
+    add(&mut ben, "Bass");
+    agree(&mut anna, &mut ben);
+    let (seen, steps) = (anna.editor().seen(), anna.history().len());
+    anna.core.editor.leave_server().unwrap();
+    assert_eq!(anna.editor().seen(), 0);
+    anna.open();
+    assert_eq!(anna.sharing().invite.as_ref(), Some(&invite));
+    add(&mut ben, "Drums");
+    add(&mut anna, "Piano");
+    agree(&mut anna, &mut ben);
+    assert_eq!(anna.history().len(), steps + 2, "nothing is there twice");
+    assert_eq!(anna.editor().seen(), seen + 2);
+    assert_eq!(anna.notices(), Vec::<String>::new());
+}
+
+/// Moss stops after the new invitation is saved, and before the server on this Mac knows.
+#[test]
+fn the_place_that_the_project_has_left_is_closed_at_the_next_start() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let (mut rig, _server, _relay) = on_server();
+    let local: moss_sync::Invite = {
+        let mut other = Session::create(&rig.folder().join("Other.moss"), rig.setup()).unwrap();
+        let chosen = rig.profile.chosen_server();
+        rig.profile.set_server("", "").unwrap();
+        other.share().unwrap();
+        assert!(chosen.is_some());
+        other.sharing().invite.clone().unwrap().parse().unwrap()
+    };
+    super::invite::keep_former(rig.core.editor.folder().unwrap(), &local).unwrap();
+    let place = super::host::folder_of(&rig.profile, &local.project);
+    assert!(place.join("key").exists());
+    let invite = rig.sharing().invite.clone();
+    rig.open();
+    assert!(!place.join("key").exists(), "nobody can join there");
+    assert!(place.join("changes").exists());
+    assert_eq!(rig.sharing().invite, invite);
+    let folder = rig.core.editor.folder().unwrap();
+    assert_eq!(super::invite::left_behind(folder), None);
+    rig.until("connected", |s| {
+        s.sharing().status == SharingStatus::Connected
+    });
+}
+
+/// Only Ben's Moss can take back what he has done, and it waits until he has recorded.
+#[test]
+fn a_project_does_not_move_before_crossed_edits_are_sorted_out() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    #[derive(Clone, Copy, PartialEq)]
+    enum Ben {
+        Records,
+        Leaves,
+        DoesNothing,
+    }
+    for what in [Ben::Records, Ben::Leaves, Ben::DoesNothing] {
+        let mut anna = shared();
+        let mut ben = Rig::without_project("Ben");
+        ben.join(&anna.sharing().invite.clone().unwrap());
+        let (track, _) = ben.add_instrument("Keys");
+        let parts = anna.edit(|e| {
+            let names = ["Intro", "Verse", "Chorus"];
+            (names.iter())
+                .map(|name| e.add_song_section(name, 4 * TICKS_PER_QUARTER))
+                .collect::<Result<Vec<_>, _>>()
+        });
+        let parts = parts.unwrap();
+        crate::support::until([&mut anna, &mut ben], "the same", |[anna, ben]| {
+            anna.sharing().unsent == 0
+                && ben.sharing().unsent == 0
+                && anna.editor().document() == ben.editor().document()
+        });
+        let server = moss_sync::Server::start(anna.folder().join("relay"), 0).unwrap();
+        let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+        anna.profile.set_tls_options(relay.options());
+        (anna.profile)
+            .set_server(&relay.address().to_string(), "")
+            .unwrap();
+
+        if what == Ben::Records {
+            ben.select_track(Some(track));
+            ben.record().unwrap();
+        } else {
+            ben.core.transport.recording = true;
+        }
+        anna.edit(|e| e.move_song_sections(&[parts[2]], Some(parts[0])))
+            .unwrap();
+        anna.until("the server has hers", |s| s.sharing().unsent == 0);
+        ben.edit(|e| e.move_song_sections(&[parts[0]], None))
+            .unwrap();
+        crate::support::until([&mut anna, &mut ben], "both are there", |[anna, ben]| {
+            ben.sharing().unsent == 0 && anna.editor().seen() == ben.editor().seen()
+        });
+        let order = |s: &Session| -> Vec<_> {
+            let sections = s.project().song_sections().iter();
+            sections.map(|section| section.name.clone()).collect()
+        };
+        anna.move_to_server(false, 0).unwrap();
+        for _ in 0..100 {
+            anna.tick();
+            ben.tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(anna.sharing().moving && anna.sharing().is_host, "it waits");
+        match what {
+            Ben::Records => {
+                anna.sharing.moving.as_mut().unwrap().until = Instant::now();
+                anna.until("it stays", |s| !s.sharing().moving);
+                let reason = anna.sharing().not_moved.clone().unwrap();
+                assert!(reason.contains("recording"), "{reason}");
+                anna.move_to_server(false, 0).unwrap();
+                ben.cancel_recording();
+                crate::support::until([&mut anna, &mut ben], "moved", |[anna, _]| {
+                    !anna.sharing().moving
+                });
+                assert_eq!(order(&anna), ["Chorus", "Intro", "Verse"]);
+            }
+            // What his Moss takes back later stays with him, so it is of no use to wait.
+            Ben::Leaves => {
+                ben.close();
+                anna.until("moved without him", |s| !s.sharing().moving);
+            }
+            // It would have done so by now.
+            Ben::DoesNothing => {
+                anna.sharing.moving.as_mut().unwrap().until = Instant::now();
+                anna.until("moved", |s| !s.sharing().moving);
+            }
+        }
+        assert_eq!(anna.sharing().not_moved, None);
+        assert!(!anna.sharing().is_host);
+    }
+}
+
+/// A server can close the connection and then refuse it, within one tick.
+#[test]
+fn what_a_server_says_after_it_has_failed_does_not_end_the_sharing_on_this_mac() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let mut rig = shared();
+    let invite = rig.sharing().invite.clone();
+    let server = moss_sync::Server::start(rig.folder().join("relay"), 0).unwrap();
+    let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+    rig.profile.set_tls_options(relay.options());
+    rig.profile
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+    // It is damaged, so it never arrives. She goes without it.
+    let project = rig.sharing.invite.as_ref().unwrap().project;
+    let place = super::host::folder_of(&rig.profile, &project);
+    fs::write(place.join("ab".repeat(32)), "not this").unwrap();
+    rig.move_to_server(false, 1).unwrap();
+    let session: &mut Session = &mut rig;
+    while session.sharing.creating.is_none() {
+        session.sharing.move_on(&mut session.core);
+    }
+    let reason = |text: &str| text.to_owned();
+    let events = vec![
+        Event::Refused {
+            reason: reason("Full."),
+        },
+        Event::Disconnected {
+            reason: reason("Gone."),
+        },
+        Event::Refused {
+            reason: reason("Not valid."),
+        },
+    ];
+    session.sharing.hear(&mut session.core, events);
+    let state = session.sharing();
+    assert_eq!(state.not_moved.as_deref(), Some("Full."));
+    assert_eq!(state.status, SharingStatus::Connecting);
+    assert!(!state.moving);
+    let missing = session.files_missing_to_move();
+    assert_eq!(missing, 1, "the next question says so, too");
+    rig.until("shared here as before", |s| {
+        s.sharing().status == SharingStatus::Connected
+    });
+    assert_eq!(rig.sharing().invite, invite);
+}

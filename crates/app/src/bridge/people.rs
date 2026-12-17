@@ -5,8 +5,8 @@ use std::time::{Duration, UNIX_EPOCH};
 use gpui::{App, Div, Entity, EntityId, Stateful, prelude::*, px};
 use moss_model::{ChangeId, ChangeKind, Project};
 use moss_session::{
-    Changed, FollowState, Job, JobKind, PersonState, Session, SessionError, SharingState,
-    SharingStatus,
+    Changed, FollowState, Job, JobKind, PersonState, Session, SessionError, ShareTarget,
+    SharingState, SharingStatus,
 };
 
 use crate::history_panel::{HistoryEvent, HistoryLine, HistoryPanel};
@@ -30,6 +30,7 @@ pub struct People {
     seen: u64,
     online: Vec<PersonData>,
     connection: String,
+    target: ShareTarget,
     tasks: HashMap<ChangeId, Vec<ChangeId>>,
 }
 
@@ -61,22 +62,27 @@ impl People {
         self.seen = seen;
         let panel_id = panel.map(|p| p.entity_id());
         let dialog_id = dialog.map(|d| d.entity_id());
+        // The settings can change it while the dialog is open.
+        let target = dialog.map(|_| session.share_target()).unwrap_or_default();
         let refresh = !self.initialized
             || self.panel != panel_id
             || self.dialog != dialog_id
+            || self.target != target
             || changed.sharing
             || changed.transport
             || changed.tracks
             || changed.jobs
+            || !changed.files.is_empty()
             || !changed.project.is_empty();
         self.initialized = true;
         self.panel = panel_id;
         self.dialog = dialog_id;
+        self.target.clone_from(&target);
         if !refresh {
             return agents_changed;
         }
 
-        let (data, share) = presence(
+        let (data, mut share) = presence(
             session.project(),
             session.sharing(),
             session.people(),
@@ -98,6 +104,12 @@ impl People {
             panel.update(cx, |p, cx| p.set_data(data, cx));
         }
         if let Some(dialog) = dialog {
+            share.target = target;
+            share.from_here = session.is_shared_from_here();
+            share.by_invitation = session.is_by_invitation();
+            if share.is_host && matches!(share.target, ShareTarget::Server { .. }) {
+                share.missing = session.files_missing_to_move();
+            }
             dialog.update(cx, |d, cx| d.set_data(share, cx));
         }
         redraw
@@ -193,7 +205,10 @@ impl People {
             ShareEvent::SetListed(listed) => session.set_listed(*listed),
             ShareEvent::Retry => session.begin_share(),
             ShareEvent::StopSharing => session.stop_sharing(),
-            ShareEvent::Close | ShareEvent::Join => Ok(()),
+            ShareEvent::MoveToServer { listed, without } => {
+                (session.save()).and_then(|()| session.move_to_server(*listed, *without))
+            }
+            ShareEvent::Close | ShareEvent::Join | ShareEvent::ChooseServer => Ok(()),
         }
         .map_err(|e| e.to_string())
     }
@@ -389,6 +404,9 @@ fn presence(
         is_host: sharing.is_host,
         listed: sharing.listed,
         listing_error: sharing.listing_error.clone(),
+        moving: sharing.moving,
+        not_moved: sharing.not_moved.clone(),
+        ..ShareData::default()
     };
     let total = jobs.iter().filter(|j| j.kind == JobKind::Rendering).count();
     let mut current = 0;

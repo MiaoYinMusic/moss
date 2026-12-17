@@ -8,6 +8,7 @@ use gpui::{
     ClipboardItem, Context, Div, EventEmitter, FocusHandle, MouseButton, Stateful, Window, div,
     prelude::*, px,
 };
+use moss_session::ShareTarget;
 
 #[derive(Default, Clone, PartialEq, Eq)]
 pub enum ShareState {
@@ -34,10 +35,57 @@ pub struct ShareData {
     pub people: Vec<PersonData>,
     pub is_host: bool,
     pub listed: Option<bool>,
+    /// The last choice for a project that goes to a server was that the list there does not
+    /// show it.
+    pub by_invitation: bool,
     pub listing_error: Option<String>,
+    /// Where Share takes the project, or could take it from this Mac.
+    pub target: ShareTarget,
+    /// It is shared from this Mac, or was the last time.
+    pub from_here: bool,
+    /// It is on its way from this Mac to the server.
+    pub moving: bool,
+    /// Why it has not got there.
+    pub not_moved: Option<String>,
+    /// Files that it needs, and that the others have not sent yet.
+    pub missing: usize,
 }
 
 impl ShareData {
+    /// Share makes an invitation, or takes the one from before.
+    fn can_share(&self) -> bool {
+        match self.state {
+            ShareState::NotShared => true,
+            ShareState::Refused { .. } => self.invite.is_none(),
+            _ => false,
+        }
+    }
+
+    /// The server in the settings to which a project can go that is shared on this Mac.
+    fn can_move_to(&self) -> Option<(&str, bool)> {
+        match &self.target {
+            ShareTarget::Server { address, has_list } if self.is_host && self.can_advise() => {
+                Some((address, *has_list))
+            }
+            _ => None,
+        }
+    }
+
+    /// While it connects, nothing has gone wrong, and this would come and go. And if even
+    /// this Mac does not let it in, a server does not help.
+    fn can_advise(&self) -> bool {
+        !self.moving
+            && matches!(
+                self.state,
+                ShareState::Connected | ShareState::Offline { .. }
+            )
+    }
+
+    /// Only copies of Moss on this Mac can open such a link.
+    fn is_for_this_mac(&self) -> bool {
+        (self.invite.as_deref()).is_some_and(|link| link.starts_with("moss://"))
+    }
+
     fn through_server(&self) -> bool {
         self.invite.is_some() && !self.is_host
     }
@@ -48,6 +96,7 @@ impl ShareData {
 
     fn can_retry(&self) -> bool {
         self.invite.is_some()
+            && !self.moving
             && match self.state {
                 ShareState::Offline { .. } | ShareState::Refused { .. } => true,
                 ShareState::Connected => !self.upload_errors.is_empty(),
@@ -57,6 +106,7 @@ impl ShareData {
 
     pub fn connection(&self) -> String {
         let status = match &self.state {
+            _ if self.moving => return "Moving to the server…".into(),
             ShareState::NotShared => return "Not shared".into(),
             ShareState::Connecting => "Connecting…".to_owned(),
             ShareState::Connected => "Connected".to_owned(),
@@ -89,7 +139,22 @@ pub enum ShareEvent {
     Retry,
     Join,
     StopSharing,
+    /// From this Mac to the server in the settings. `listed` is for everybody who has
+    /// joined that server.
+    MoveToServer {
+        listed: bool,
+        /// So many files may be missing there.
+        without: usize,
+    },
+    /// In the settings.
+    ChooseServer,
     Close,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Question {
+    Stop,
+    Move,
 }
 
 /// Attach the same click handler as File > Share. The faces or the icon are enough
@@ -125,7 +190,9 @@ pub struct ShareDialog {
     /// All edits and all files that can be sent have reached the server.
     is_complete: bool,
     copied: bool,
-    confirming: bool,
+    question: Option<Question>,
+    /// For a project that goes to a server: whether it will be in the list there.
+    will_list: bool,
 }
 
 impl EventEmitter<ShareEvent> for ShareDialog {}
@@ -139,7 +206,8 @@ impl ShareDialog {
             focus,
             is_complete: false,
             copied: false,
-            confirming: false,
+            question: None,
+            will_list: true,
         }
     }
 
@@ -149,7 +217,7 @@ impl ShareDialog {
         }
         if self.data.invite != data.invite || data.state == ShareState::NotShared {
             self.copied = false;
-            self.confirming = false;
+            self.question = None;
             self.is_complete = false;
         }
         // A reconnect can arrive in the same tick as the disconnect.
@@ -158,25 +226,207 @@ impl ShareDialog {
             self.is_complete = false;
             self.copied = false;
         }
+        // It gets another invitation, or the same one appears again.
+        if data.moving {
+            self.is_complete = false;
+            self.copied = false;
+        }
+        // The choice survives a move that has failed. A click in the question stays, too.
+        if self.data.by_invitation != data.by_invitation {
+            self.will_list = !data.by_invitation;
+        }
         self.is_complete |= data.state == ShareState::Connected
+            && !data.moving
             && data.unsent == 0
             && (!data.through_server() || data.uploads == Some(0));
-        self.confirming &= data.can_disconnect();
+        self.question = self.question.filter(|question| match question {
+            Question::Stop => data.can_disconnect(),
+            Question::Move => data.can_move_to().is_some(),
+        });
         self.data = data;
         cx.notify();
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
-        if self.confirming {
-            self.confirming = false;
+        if self.question.take().is_some() {
             cx.notify();
         } else {
             cx.emit(ShareEvent::Close);
         }
     }
 
+    fn ask(&mut self, question: Question, cx: &mut Context<Self>) {
+        self.question = Some(question);
+        cx.notify();
+    }
+
+    #[cfg(feature = "capture")]
+    pub fn ask_to_move(&mut self, cx: &mut Context<Self>) {
+        self.ask(Question::Move, cx);
+    }
+
+    fn choose_server(
+        &self,
+        button: fn(&'static str, &'static str) -> Stateful<Div>,
+        label: &'static str,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        button("choose-server", label)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ShareEvent::ChooseServer)))
+    }
+
+    /// Before the project is shared: where it goes, and who can join it there.
+    fn destination(&self, cx: &Context<Self>) -> Div {
+        let what = "Others can arrange and record. They hear your plug-ins as audio and cannot \
+                    change their settings.";
+        let body = div().flex().flex_col().gap_2();
+        let server = |name: String| {
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(div().text_color(theme::text_dim()).child("Server"))
+                .child(ui::text("share-server", name).flex_1().min_w_0().truncate())
+                .child(self.choose_server(ui::button, "Change…", cx))
+        };
+        match &self.data.target {
+            ShareTarget::NoServer => body
+                .child(
+                    "To work with people on other computers, set up a sharing server first, or \
+                     add the one that somebody has sent you.",
+                )
+                .child(small(
+                    "Without a server, only copies of Moss on this Mac can join.",
+                )),
+            ShareTarget::ThisMac => body
+                .child(what)
+                .child(server("This Mac only".into()))
+                .child(small("Only copies of Moss on this Mac can join.")),
+            ShareTarget::Server { address, .. } => {
+                let body = body.child(what).child(server(address.clone()));
+                body.when(self.data.from_here, |body| {
+                    body.child(small(
+                        "This project was shared on this Mac before. On the server it gets a new \
+                         invitation. Send it to everybody who had the old one.",
+                    ))
+                })
+            }
+            ShareTarget::Again { address } => body.child(what).child(small(format!(
+                "This project was shared through {address} before. It goes back there, with the \
+                 same people and the same invitation."
+            ))),
+            ShareTarget::AgainHere => body
+                .child(
+                    "Another copy of Moss on this Mac shared this project. It goes back there, \
+                     with the same people and the same invitation.",
+                )
+                .child(small(
+                    "To share it with people on other computers, choose File > Save As, and share \
+                     the new copy.",
+                )),
+            ShareTarget::Unsaved => body.child(
+                "Moss could not save the sharing settings. Choose again where to share your \
+                 projects.",
+            ),
+        }
+    }
+
+    /// Who can do something with an invitation for this Mac, and what helps the others.
+    fn only_here(&self, cx: &Context<Self>) -> Div {
+        let only = "The invitation works on this Mac only.";
+        if !self.data.is_host {
+            return small(only);
+        }
+        let note = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(theme::outline());
+        let (help, button) = match &self.data.target {
+            ShareTarget::Server { address, .. } => (
+                format!("share the project through {address}."),
+                ui::primary("move-to-server", "Share Through Server…")
+                    .on_click(cx.listener(|this, _, _, cx| this.ask(Question::Move, cx))),
+            ),
+            ShareTarget::ThisMac | ShareTarget::Unsaved => (
+                "choose a sharing server.".into(),
+                self.choose_server(ui::primary, "Choose Server…", cx),
+            ),
+            _ => (
+                "set up a sharing server.".into(),
+                self.choose_server(ui::primary, "Set Up Server…", cx),
+            ),
+        };
+        note.children(
+            self.data
+                .not_moved
+                .as_ref()
+                .map(|reason| ui::text("not-moved", not_moved(reason)).text_color(theme::alarm())),
+        )
+        .child(ui::text(
+            "only-here",
+            format!("{only} To invite people on other computers, {help}"),
+        ))
+        .child(button)
+    }
+
+    /// What happens if the answer is yes.
+    fn explain(&self, question: Question, cx: &Context<Self>) -> Div {
+        let body = div().flex().flex_col().gap_2();
+        let Some((address, has_list)) = self
+            .data
+            .can_move_to()
+            .filter(|_| question == Question::Move)
+        else {
+            return body.child(if self.data.is_host {
+                "Other windows will disconnect. They’ll keep their local copies."
+            } else {
+                "This copy will stop syncing. Others can keep working on the server. Choose Share \
+                 to reconnect."
+            });
+        };
+        let others = self.data.people.iter().any(|person| !person.you);
+        let missing = match self.data.missing {
+            0 => None,
+            1 => Some(
+                "One file has not arrived from the others yet. Wait a moment, or go on without \
+                 it. What uses it will be silent."
+                    .to_owned(),
+            ),
+            count => Some(format!(
+                "{count} files have not arrived from the others yet. Wait a moment, or go on \
+                 without them. What uses them will be silent."
+            )),
+        };
+        body.child(format!(
+            "Moss sends this project to {address} and makes a new invitation, which also works \
+             on other computers. The old one stops working."
+        ))
+        .when(others, |body| {
+            body.child(
+                "Those who have joined on this Mac need the new one, too. What they have not \
+                 sent yet stays only in their own copies.",
+            )
+        })
+        .children(missing.map(|text| ui::text("files-missing", text).text_color(theme::cycle())))
+        .when(has_list, |body| {
+            let listed = self.will_list;
+            body.child(listing(listed).on_click(cx.listener(move |this, _, _, cx| {
+                this.will_list = !listed;
+                cx.notify();
+            })))
+            .child(listing_hint(listed))
+        })
+    }
+
     fn shared(&self, cx: &Context<Self>) -> Div {
         let colour = match self.data.state {
+            _ if self.data.moving => theme::text(),
             ShareState::Connected => theme::accent(),
             ShareState::Connecting => theme::text(),
             ShareState::Offline { .. } => theme::cycle(),
@@ -286,46 +536,41 @@ impl ShareDialog {
                             )
                     }),
             )
-            .child(
-                div()
-                    .id("shared-people")
-                    .min_h_0()
-                    .max_h(px(156.))
-                    .overflow_y_scroll()
-                    .when(people.is_empty(), |list| {
-                        list.child(
-                            div()
-                                .text_color(theme::text_dim())
-                                .child("No one is here yet."),
-                        )
-                    })
-                    .children(people.iter().map(PersonData::row)),
+            .when(
+                self.data.is_for_this_mac() && self.data.can_advise(),
+                |shared| shared.child(self.only_here(cx)),
             )
+            .when(self.data.invite.is_some(), |shared| {
+                shared.child(
+                    div()
+                        .id("shared-people")
+                        .min_h_0()
+                        .max_h(px(156.))
+                        .overflow_y_scroll()
+                        .when(people.is_empty(), |list| {
+                            list.child(
+                                div()
+                                    .text_color(theme::text_dim())
+                                    .child("No one is here yet."),
+                            )
+                        })
+                        .children(people.iter().map(PersonData::row)),
+                )
+            })
     }
 
     fn listing(&self, listed: bool, cx: &Context<Self>) -> Div {
-        let hint = if listed {
-            "Everyone who has joined the server can open this project."
-        } else {
-            "Only people with the invitation can join."
-        };
         div()
             .flex_none()
             .flex()
             .flex_col()
             .gap_1()
             .child(
-                ui::checkbox("show-session", listed)
-                    .child("Show in the server's session list")
-                    .on_click(
-                        cx.listener(move |_, _, _, cx| cx.emit(ShareEvent::SetListed(!listed))),
-                    ),
+                listing(listed).on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(ShareEvent::SetListed(!listed))),
+                ),
             )
-            .child(
-                ui::text("listing-hint", hint)
-                    .text_xs()
-                    .text_color(theme::text_dim()),
-            )
+            .child(listing_hint(listed))
             .children(
                 self.data
                     .listing_error
@@ -338,31 +583,46 @@ impl ShareDialog {
         let row = div()
             .flex_none()
             .flex()
+            .flex_wrap()
             .gap_2()
             .items_center()
             .justify_end();
         let cancel = |label| {
             ui::button("share-close", label).on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
         };
-        if self.confirming {
-            return row.child(cancel("Cancel")).child(
-                ui::button(
-                    "confirm-stop",
-                    if self.data.is_host {
-                        "Stop Sharing"
-                    } else {
-                        "Leave"
-                    },
-                )
-                .text_color(theme::alarm())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if this.confirming && this.data.can_disconnect() {
-                        this.confirming = false;
-                        cx.emit(ShareEvent::StopSharing);
-                        cx.notify();
-                    }
-                })),
-            );
+        match self.question {
+            Some(Question::Stop) => {
+                let label = match self.data.is_host {
+                    true => "Stop Sharing",
+                    false => "Leave",
+                };
+                return row.child(cancel("Cancel")).child(
+                    ui::button("confirm-stop", label)
+                        .text_color(theme::alarm())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.question.take() == Some(Question::Stop) {
+                                cx.emit(ShareEvent::StopSharing);
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            Some(Question::Move) => {
+                return row.child(cancel("Cancel")).child(
+                    ui::primary("confirm-move", "Share Through Server").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            if this.question.take() == Some(Question::Move) {
+                                cx.emit(ShareEvent::MoveToServer {
+                                    listed: this.will_list,
+                                    without: this.data.missing,
+                                });
+                                cx.notify();
+                            }
+                        },
+                    )),
+                );
+            }
+            None => {}
         }
         let row = row
             .child(
@@ -370,13 +630,18 @@ impl ShareDialog {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ShareEvent::Join))),
             )
             .child(div().flex_1());
-        if self.data.state == ShareState::NotShared
-            || (matches!(self.data.state, ShareState::Refused { .. }) && self.data.invite.is_none())
-        {
-            return row.child(cancel("Cancel")).child(
-                ui::primary("share", "Share")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ShareEvent::Share))),
-            );
+        if self.data.can_share() {
+            let share = cx.listener(|_, _: &gpui::ClickEvent, _, cx| cx.emit(ShareEvent::Share));
+            let row = row.child(cancel("Cancel"));
+            return match self.data.target {
+                ShareTarget::NoServer => row
+                    .child(ui::button("share", "Share on This Mac").on_click(share))
+                    .child(self.choose_server(ui::primary, "Set Up Server…", cx)),
+                ShareTarget::Unsaved => {
+                    row.child(self.choose_server(ui::primary, "Choose Server…", cx))
+                }
+                _ => row.child(ui::primary("share", "Share").on_click(share)),
+            };
         }
         row.when(self.data.can_disconnect(), |row| {
             let (id, label) = if self.data.is_host {
@@ -385,26 +650,60 @@ impl ShareDialog {
                 ("leave-project", "Leave…")
             };
             row.child(
-                ui::button(id, label).on_click(cx.listener(|this, _, _, cx| {
-                    this.confirming = true;
-                    cx.notify();
-                })),
+                ui::button(id, label)
+                    .on_click(cx.listener(|this, _, _, cx| this.ask(Question::Stop, cx))),
             )
         })
         .child(cancel("Done"))
     }
 }
 
+pub fn not_moved(reason: &str) -> String {
+    format!("The project is still shared on this Mac. {reason}")
+}
+
+fn small(text: impl Into<gpui::SharedString>) -> Div {
+    div()
+        .text_xs()
+        .text_color(theme::text_dim())
+        .child(text.into())
+}
+
+fn listing(listed: bool) -> Stateful<Div> {
+    ui::checkbox("show-session", listed).child("Show in the server's session list")
+}
+
+fn listing_hint(listed: bool) -> Div {
+    let hint = match listed {
+        true => "Everyone who has joined the server can open this project.",
+        false => "Only people with the invitation can join.",
+    };
+    ui::text("listing-hint", hint)
+        .text_xs()
+        .text_color(theme::text_dim())
+}
+
 impl Render for ShareDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = match (self.confirming, self.data.is_host) {
-            (true, true) => "Stop Sharing?",
-            (true, false) => "Leave Shared Project?",
-            _ => "Share Project",
+        let title = match (self.question, self.data.is_host) {
+            (Some(Question::Move), _) => "Share Through Server?",
+            (Some(Question::Stop), true) => "Stop Sharing?",
+            (Some(Question::Stop), false) => "Leave Shared Project?",
+            (None, _) => "Share Project",
         };
-        let dialog = div().occlude().w(px(420.)).max_w_full().max_h_full()
-            .flex().flex_col().gap_3().p_4().floating()
-            .track_focus(&self.focus).key_context("TextField")
+        let data = &self.data;
+        let dialog = div()
+            .occlude()
+            .w(px(440.))
+            .max_w_full()
+            .max_h_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .floating()
+            .track_focus(&self.focus)
+            .key_context("TextField")
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" && !event.is_held {
                     this.cancel(cx);
@@ -412,22 +711,18 @@ impl Render for ShareDialog {
                 cx.stop_propagation();
             }))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .child(div().font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title))
-            .child(if self.confirming {
-                div().child(if self.data.is_host {
-                    "Other windows will disconnect. They’ll keep their local copies."
-                } else {
-                    "This copy will stop syncing. Others can keep working on the server. Choose Share to reconnect."
-                })
-            } else if self.data.state == ShareState::NotShared {
-                div().child("Others can arrange and record. They hear your plug-ins as audio and cannot change their settings.")
-            } else {
-                self.shared(cx)
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+            .map(|dialog| match self.question {
+                Some(question) => dialog.child(self.explain(question, cx)),
+                None => dialog
+                    .when(data.state != ShareState::NotShared, |dialog| {
+                        dialog.child(self.shared(cx))
+                    })
+                    .when(data.can_share(), |dialog| {
+                        dialog.child(self.destination(cx))
+                    })
+                    .children(data.listed.map(|listed| self.listing(listed, cx))),
             })
-            .when(!self.confirming && self.data.invite.as_deref().is_some_and(|link| link.starts_with("moss://")), |dialog| dialog.child(div().text_xs().text_color(theme::text_dim())
-                .child("This invite works on this Mac only.")))
-            .children(self.data.listed.filter(|_| !self.confirming).map(|listed| self.listing(listed, cx)))
             .child(self.actions(cx));
         div()
             .absolute()
@@ -608,5 +903,157 @@ mod tests {
             click(cx, "show-session");
             assert_eq!(events.try_recv().unwrap(), ShareEvent::SetListed(!listed));
         }
+    }
+
+    fn show(dialog: &gpui::Entity<ShareDialog>, data: &ShareData, cx: &mut VisualTestContext) {
+        dialog.update(cx, |dialog, cx| dialog.set_data(data.clone(), cx));
+        cx.run_until_parked();
+    }
+
+    fn server(has_list: bool) -> ShareTarget {
+        ShareTarget::Server {
+            address: "relay.moss.test:8443".into(),
+            has_list,
+        }
+    }
+
+    #[gpui::test]
+    fn share_says_where_the_project_goes_and_leads_to_the_settings(cx: &mut TestAppContext) {
+        let (dialog, cx) = cx.add_window_view(ShareDialog::new);
+        let mut events = cx.events(&dialog);
+        let again = ShareTarget::Again {
+            address: "relay.moss.test:8443".into(),
+        };
+        for (target, can_choose, names_place, can_share) in [
+            (ShareTarget::NoServer, true, false, true),
+            (ShareTarget::Unsaved, true, false, false),
+            (ShareTarget::ThisMac, true, true, true),
+            (server(false), true, true, true),
+            (again, false, false, true),
+            (ShareTarget::AgainHere, false, false, true),
+        ] {
+            let data = ShareData {
+                target,
+                ..Default::default()
+            };
+            show(&dialog, &data, cx);
+            assert_eq!(cx.debug_bounds("share-server").is_some(), names_place);
+            assert_eq!(cx.debug_bounds("choose-server").is_some(), can_choose);
+            if can_choose {
+                click(cx, "choose-server");
+                assert_eq!(events.try_recv().unwrap(), ShareEvent::ChooseServer);
+            }
+            assert_eq!(cx.debug_bounds("share").is_some(), can_share);
+            if can_share {
+                click(cx, "share");
+                assert_eq!(events.try_recv().unwrap(), ShareEvent::Share);
+            }
+            assert!(events.try_recv().is_err());
+        }
+    }
+
+    #[gpui::test]
+    fn a_local_invitation_says_that_it_works_only_here(cx: &mut TestAppContext) {
+        let (dialog, cx) = cx.add_window_view(ShareDialog::new);
+        let mut events = cx.events(&dialog);
+        let mut data = ShareData {
+            state: ShareState::Connected,
+            is_host: true,
+            invite: Some("moss://127.0.0.1:1234/example".into()),
+            ..Default::default()
+        };
+        for target in [ShareTarget::NoServer, ShareTarget::ThisMac] {
+            data.target = target;
+            show(&dialog, &data, cx);
+            assert!(cx.debug_bounds("only-here").is_some());
+            assert!(cx.debug_bounds("move-to-server").is_none());
+            click(cx, "choose-server");
+            assert_eq!(events.try_recv().unwrap(), ShareEvent::ChooseServer);
+        }
+        // A server has been added in the settings since.
+        data.target = server(false);
+        show(&dialog, &data, cx);
+        assert!(cx.debug_bounds("choose-server").is_none());
+        click(cx, "move-to-server");
+        assert!(cx.debug_bounds("show-session").is_none());
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("confirm-move").is_none());
+        assert!(events.try_recv().is_err());
+        click(cx, "move-to-server");
+        // It is gone again, so the question makes no sense any more.
+        data.target = ShareTarget::ThisMac;
+        show(&dialog, &data, cx);
+        assert!(cx.debug_bounds("confirm-move").is_none());
+
+        data.target = server(true);
+        data.not_moved = Some("The server is full.".into());
+        show(&dialog, &data, cx);
+        assert!(cx.debug_bounds("not-moved").is_some());
+        for (listed, without) in [(true, 0), (false, 2), (false, 0)] {
+            data.missing = without;
+            show(&dialog, &data, cx);
+            click(cx, "move-to-server");
+            if without > 0 {
+                // With the second failure, the choice is still there.
+                click(cx, "show-session");
+            }
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("files-missing").is_some(), without > 0);
+            click(cx, "confirm-move");
+            assert_eq!(
+                events.try_recv().unwrap(),
+                ShareEvent::MoveToServer { listed, without }
+            );
+        }
+        // If even this Mac refuses the project, the server does not get it either.
+        click(cx, "move-to-server");
+        assert!(cx.debug_bounds("confirm-move").is_some());
+        data.state = ShareState::Refused {
+            reason: "This invitation is not valid, or not any more.".into(),
+        };
+        show(&dialog, &data, cx);
+        for id in ["confirm-move", "move-to-server", "only-here", "not-moved"] {
+            assert!(cx.debug_bounds(id).is_none(), "{id}");
+        }
+        assert!(cx.debug_bounds("retry-share").is_some());
+        data.state = ShareState::Connected;
+        show(&dialog, &data, cx);
+
+        // While it is on its way, nobody needs the old invitation.
+        assert!(cx.debug_bounds("copy-invite").is_some());
+        data.not_moved = None;
+        for moving in [true, false] {
+            data.moving = moving;
+            show(&dialog, &data, cx);
+            assert_eq!(data.connection().contains("Moving"), moving);
+            for id in ["copy-invite", "only-here", "move-to-server"] {
+                assert_eq!(cx.debug_bounds(id).is_some(), !moving, "{id}");
+            }
+        }
+
+        // Before it was shared, she had switched the list off.
+        for by_invitation in [true, false] {
+            data.by_invitation = by_invitation;
+            show(&dialog, &data, cx);
+            click(cx, "move-to-server");
+            click(cx, "confirm-move");
+            let listed = !by_invitation;
+            let without = 0;
+            assert_eq!(
+                events.try_recv().unwrap(),
+                ShareEvent::MoveToServer { listed, without }
+            );
+        }
+
+        // Everybody can use an invitation of a server. Who has joined on this Mac cannot
+        // move the project, because it is not theirs.
+        data.is_host = false;
+        show(&dialog, &data, cx);
+        assert!(cx.debug_bounds("move-to-server").is_none());
+        data.uploads = Some(0);
+        data.invite = Some("moss+tls://relay.moss.test:8443/example".into());
+        show(&dialog, &data, cx);
+        assert!(cx.debug_bounds("copy-invite").is_some());
+        assert!(cx.debug_bounds("only-here").is_none());
     }
 }

@@ -52,6 +52,8 @@ pub(crate) struct Step {
     /// What each of its writes replaced, if it is one of mine.
     pub before: Vec<Option<Entry>>,
     pub number: Option<u64>,
+    /// The number from a server that the project has left.
+    pub former_number: Option<u64>,
     /// It came from the server, with its number.
     pub has_arrived: bool,
 }
@@ -171,7 +173,7 @@ impl History {
     pub fn forget_numbers(&mut self) {
         self.numbered.clear();
         for step in &mut self.steps {
-            step.number = None;
+            step.former_number = step.number.take().or(step.former_number);
             step.has_arrived = false;
         }
     }
@@ -382,7 +384,7 @@ impl History {
     /// got yet.
     fn in_order(&self) -> Vec<&Step> {
         let mut steps: Vec<_> = self.steps.iter().collect();
-        steps.sort_by_key(|step| step.number.unwrap_or(u64::MAX));
+        steps.sort_by_key(|step| step.number_here_or_before().unwrap_or(u64::MAX));
         steps
     }
 
@@ -553,11 +555,17 @@ impl Undone {
 }
 
 impl Step {
+    /// Until the new server has said it, the number from the one before. It is the same.
+    fn number_here_or_before(&self) -> Option<u64> {
+        self.number.or(self.former_number)
+    }
+
     pub fn new(change: Change, before: Vec<Option<Entry>>) -> Self {
         Self {
             change,
             before,
             number: None,
+            former_number: None,
             has_arrived: false,
         }
     }
@@ -2509,7 +2517,8 @@ impl Editor {
                 // They are in the order of the server, so the first one that the
                 // author knew ends the search.
                 for (other, value) in writers.iter().rev() {
-                    if other.number.is_some_and(|number| number <= change.seen) {
+                    let number = other.number_here_or_before();
+                    if number.is_some_and(|number| number <= change.seen) {
                         break;
                     }
                     if other.change.author.person != change.author.person && **value != write.value

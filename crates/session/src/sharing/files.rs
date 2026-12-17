@@ -6,7 +6,7 @@
 //! a long list. Another thread looks into the folder and puts there what has
 //! arrived, because both can take a while.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
@@ -76,6 +76,8 @@ pub(super) struct Files {
     sending: Option<Transfer>,
     /// What the project needs and is not here, the first one first.
     wanted: Vec<FileHash>,
+    /// What it does not need now, but should have before it leaves the server.
+    wanted_too: BTreeSet<FileHash>,
     /// What the client has been told to fetch and the store does not have yet.
     asked: HashMap<FileHash, Asked>,
     receiving: Option<Transfer>,
@@ -106,6 +108,16 @@ impl Files {
 
     pub fn project_changed(&mut self) {
         self.needs_downloads = true;
+    }
+
+    /// The server has them. They come after what the project needs.
+    pub fn fetch_too(&mut self, files: BTreeSet<FileHash>) {
+        self.wanted_too = files;
+    }
+
+    /// Those of them that have not arrived yet.
+    pub fn still_wanted(&self) -> BTreeSet<FileHash> {
+        self.wanted_too.clone()
     }
 
     /// The client resumes its active transfers, but a restored server can
@@ -183,6 +195,7 @@ impl Files {
             }
             let here = &self.here;
             self.wanted.retain(|file| !here.contains(file));
+            self.wanted_too.retain(|file| !here.contains(file));
             self.asked.retain(|file, _| !here.contains(file));
         }
     }
@@ -313,7 +326,8 @@ impl Files {
         // Until the folder has been read, a new file of this computer looks like one
         // that is missing.
         if self.receiving.is_none() && !self.is_stale && !self.is_looking {
-            let next = missing.iter().chain(&self.wanted).find(|file| {
+            let wanted = missing.iter().chain(&self.wanted).chain(&self.wanted_too);
+            let next = { wanted }.find(|file| {
                 !self.here.contains(file) && !self.asked.contains_key(file) && can_try(file)
             });
             if let Some(&file) = next {

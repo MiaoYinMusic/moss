@@ -119,6 +119,36 @@ pub(super) fn retire(folder: &mut ProjectFolder) -> Result<(), SessionError> {
         .map_err(|error| SessionError::Io(NOT_SAVED, error))
 }
 
+/// Before the project gets the invitation of another server: if Moss stops in between, the
+/// next start finds the place that it has left.
+pub(super) fn keep_former(folder: &ProjectFolder, invite: &Invite) -> Result<(), SessionError> {
+    project_file::write(&former(folder), invite.to_string())
+        .map_err(|error| SessionError::Io(NOT_SAVED, error))
+}
+
+/// After this, not even a power failure brings back the invitation from before. Without it,
+/// that can happen after the server there has been told, perhaps on another disk.
+pub(super) fn flush(folder: &ProjectFolder) -> std::io::Result<()> {
+    for path in [former(folder), folder.path().join("local")] {
+        project_file::open(&path)?.sync_all()?;
+    }
+    std::fs::File::open(folder.path())?.sync_all()
+}
+
+/// The server that the project has left for the one where it is now, if that has not been
+/// told yet.
+pub(super) fn left_behind(folder: &ProjectFolder) -> Option<Invite> {
+    let now = read(folder.local().invite.as_deref()?).ok()?;
+    let text = String::from_utf8(project_file::read(&former(folder)).ok()?).ok()?;
+    read(&text).ok().filter(|old| old.project != now.project)
+}
+
+/// That server has been told.
+pub(super) fn forget_former(folder: &ProjectFolder) {
+    // If this fails, it is told again at the next start.
+    let _ = std::fs::remove_file(former(folder));
+}
+
 /// The invitation with which this project is shared, or was the last time.
 pub(super) fn last_known(folder: &ProjectFolder) -> Option<Invite> {
     let former = || String::from_utf8(project_file::read(&former(folder)).ok()?).ok();

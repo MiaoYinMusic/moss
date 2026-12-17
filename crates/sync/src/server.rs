@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -53,6 +53,7 @@ impl ProjectLimits {
 
 pub struct Server {
     address: SocketAddr,
+    projects: Weak<Projects>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -234,23 +235,25 @@ impl Server {
         let address = listener.local_addr()?;
         listener.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
-        let stopping = stop.clone();
+        let projects = Arc::new(Projects {
+            project_connections: space.limited().then_some(project_connections),
+            space,
+            root,
+            key,
+            stop: stop.clone(),
+            ..Projects::default()
+        });
+        let weak = Arc::downgrade(&projects);
         let thread = thread::Builder::new()
             .name("Moss server".into())
             .spawn(move || {
                 let _guard = guard;
-                let projects = Projects {
-                    project_connections: space.limited().then_some(project_connections),
-                    space,
-                    root,
-                    key,
-                    stop: stopping,
-                    ..Projects::default()
-                };
                 accept(listener, &projects);
+                drop(projects);
             })?;
         Ok(Self {
             address,
+            projects: weak,
             stop,
             thread: Some(thread),
         })
@@ -263,6 +266,91 @@ impl Server {
 
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// How many changes a project has at the moment, if somebody works on it.
+    pub fn count_changes(&self, project: Id) -> Option<u64> {
+        self.projects.upgrade()?.count_published(project)
+    }
+
+    /// Disconnects everybody from one project, and lets nobody in until the result is
+    /// dropped. They try again by themselves. What they have sent is on the disk when this
+    /// returns, so it can be compared with a copy that is to go on elsewhere.
+    pub fn close_project(&self, project: Id) -> io::Result<ClosedProject> {
+        let projects = (self.projects.upgrade()).ok_or(io::ErrorKind::ConnectionAborted)?;
+        let mut clients = projects.clients.lock().expect("clients");
+        if !clients.closed.insert(project) {
+            return Err(io::ErrorKind::ResourceBusy.into());
+        }
+        // From here on, every return opens it again.
+        let mut closed = ClosedProject {
+            projects: self.projects.clone(),
+            project,
+            changes: 0,
+        };
+        for (socket, id) in &clients.active {
+            if *id == project {
+                let _ = socket.shutdown(Shutdown::Both);
+            }
+        }
+        // Each worker finishes what it is writing, and leaves the list.
+        let until = Instant::now() + CLOSING;
+        while clients.active.iter().any(|(_, id)| *id == project) {
+            drop(clients);
+            if Instant::now() >= until {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            thread::sleep(Duration::from_millis(1));
+            clients = projects.clients.lock().expect("clients");
+        }
+        drop(clients);
+        closed.changes = projects.count_changes(project)?;
+        Ok(closed)
+    }
+}
+
+/// See [`Server::close_project`].
+pub struct ClosedProject {
+    projects: Weak<Projects>,
+    project: Id,
+    changes: u64,
+}
+
+impl ClosedProject {
+    /// How many changes the server has.
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    /// The project goes on elsewhere. From now on, its invitation is refused here. The
+    /// data stays.
+    pub fn retire(self) -> io::Result<()> {
+        let projects = (self.projects.upgrade()).ok_or(io::ErrorKind::ConnectionAborted)?;
+        retire_project(&projects.root, self.project)?;
+        // It knows the key.
+        let mut registry = projects.registry.lock().expect("project registry");
+        registry.entries.remove(&self.project);
+        registry.checking.remove(&self.project);
+        Ok(())
+    }
+}
+
+impl Drop for ClosedProject {
+    fn drop(&mut self) {
+        if let Some(projects) = self.projects.upgrade() {
+            let mut clients = projects.clients.lock().expect("clients");
+            clients.closed.remove(&self.project);
+        }
+    }
+}
+
+/// As [`ClosedProject::retire`], in the folder of a server that does not run.
+pub fn retire_project(root: &Path, project: Id) -> io::Result<()> {
+    let folder = root.join(hex(&project));
+    // Without its key, nobody can join it or claim its files.
+    match fs::rename(folder.join("key"), folder.join("key.moved")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result.and_then(|()| File::open(folder)?.sync_all()),
     }
 }
 
@@ -277,6 +365,8 @@ impl Drop for Server {
 }
 
 const GREETING: Duration = Duration::from_secs(3);
+/// How long the workers of a project have to finish what they are writing.
+const CLOSING: Duration = Duration::from_secs(1);
 const MAX_PENDING: usize = 64;
 
 #[derive(Default)]
@@ -284,6 +374,8 @@ struct Clients {
     pending: VecDeque<Pending>,
     checking: Vec<Arc<TcpStream>>,
     active: Vec<(Arc<TcpStream>, Id)>,
+    /// See [`Server::close_project`].
+    closed: HashSet<Id>,
 }
 
 struct Pending {
@@ -340,6 +432,9 @@ impl Clients {
             .iter()
             .position(|s| Arc::ptr_eq(s, socket))
             .ok_or(io::ErrorKind::ConnectionAborted)?;
+        if self.closed.contains(&project) {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
         if limit
             .is_some_and(|max| self.active.iter().filter(|(_, id)| *id == project).count() >= max)
         {
@@ -620,6 +715,27 @@ impl Projects {
         });
         *entry = Some(project.clone());
         Ok(Ok(project))
+    }
+
+    fn count_published(&self, project: Id) -> Option<u64> {
+        let registry = self.registry.lock().expect("project registry");
+        let slot = registry.entries.get(&project).cloned()?;
+        drop(registry);
+        let project = slot.project.lock().expect("project slot");
+        Some(project.as_ref()?.published.load(Ordering::Acquire))
+    }
+
+    /// Only for a project that nobody can open at the moment.
+    fn count_changes(&self, project: Id) -> io::Result<u64> {
+        if let Some(count) = self.count_published(project) {
+            return Ok(count);
+        }
+        let changes = self.root.join(hex(&project)).join("changes");
+        match fs::metadata(&changes) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(e),
+            Ok(_) => Ok(Log::open_in(&changes, self.space.project(project))?.count()),
+        }
     }
 
     fn list(&self, wait: Duration) -> Result<Vec<ListedSession>, &'static str> {

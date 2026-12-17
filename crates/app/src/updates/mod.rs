@@ -19,7 +19,7 @@ use gpui::{App, AppContext, Global};
 
 use self::bundle::Bundle;
 use self::release::{Problem, SIGNER, Source, Staged};
-pub use self::release::{REPOSITORY, Version};
+pub use self::release::{REPOSITORY, Version, page};
 use crate::program;
 
 /// Where the program is inside of Moss.app.

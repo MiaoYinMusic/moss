@@ -3591,3 +3591,84 @@ fn listing_rejects_invalid_wire_names_and_a_full_server_can_still_unlist() {
 
 #[path = "../tests/relay/direct.rs"]
 mod direct;
+
+#[test]
+fn a_closed_project_counts_everything_and_lets_nobody_in() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let address = server.address();
+    let other_project = |n| ClientConfig {
+        project: [5; 16],
+        ..config(address, n)
+    };
+    let mut other = Guest::with(Client::create(other_project(5)));
+    let mut a = Guest::create(address, 1);
+    let mut b = Guest::join(address, 2);
+    a.client.send(change(1)).unwrap();
+    for guest in [&mut a, &mut b] {
+        guest.history(1);
+    }
+    // In the middle of a stream of changes, the count says what has been kept.
+    for n in 2..200 {
+        b.client.send(change(n)).unwrap();
+    }
+    let closed = server.close_project([1; 16]).unwrap();
+    assert!(closed.changes() >= 1);
+    assert!(server.close_project([1; 16]).is_err(), "only once");
+    for guest in [&mut a, &mut b] {
+        guest.wait(|e| matches!(e, Event::Disconnected { .. }));
+    }
+    let mut c = Guest::new(config(address, 3));
+    c.wait(|e| matches!(e, Event::Disconnected { .. }));
+    other.client.send(change(7)).unwrap();
+    other.history(1);
+    assert!(a.events.iter().all(|e| !matches!(e, Event::Connected)));
+    let log = fs::read(temp.folder().join("changes")).unwrap();
+    let count = closed.changes();
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(fs::read(temp.folder().join("changes")).unwrap(), log);
+
+    // They come back by themselves, and nothing is lost or there twice.
+    drop(closed);
+    // Ben has to read his answers to send the rest.
+    for guest in [&mut b, &mut a, &mut c] {
+        guest.until(|g| g.changes.len() == 199);
+    }
+    assert_eq!(a.changes, b.changes);
+    let same = a.changes.iter().zip(1..);
+    assert!(same.clone().all(|((number, _), n)| *number == n));
+    assert!((1..=199).contains(&count));
+
+    let closed = server.close_project([1; 16]).unwrap();
+    assert_eq!(closed.changes(), 199);
+    closed.retire().unwrap();
+    for guest in [&mut a, &mut b] {
+        guest.wait(|e| matches!(e, Event::Refused { reason } if reason.contains("invite")));
+    }
+    let mut late = Guest::with(Client::create(config(address, 4)));
+    late.wait(|e| matches!(e, Event::Refused { .. }));
+    assert!(temp.folder().join("changes").exists(), "the data stays");
+
+    // Nobody has opened this one since the server has started.
+    drop((other, server));
+    let server = temp.server();
+    let closed = server.close_project([5; 16]).unwrap();
+    assert_eq!(closed.changes(), 1);
+    assert_eq!(server.close_project([8; 16]).unwrap().changes(), 0);
+    drop(closed);
+    let address = server.address();
+    let mut other = Guest::new(ClientConfig {
+        project: [5; 16],
+        ..config(address, 5)
+    });
+    other.history(1);
+    drop((other, server));
+    retire_project(&temp.0.join("server"), [5; 16]).unwrap();
+    retire_project(&temp.0.join("server"), [8; 16]).unwrap();
+    let server = temp.server();
+    let mut other = Guest::new(ClientConfig {
+        project: [5; 16],
+        ..config(server.address(), 5)
+    });
+    other.wait(|e| matches!(e, Event::Refused { .. }));
+}

@@ -47,7 +47,7 @@ pub use recording::{
 };
 pub use session::{AgentEdit, Session, StackView};
 pub use sharing::{
-    FollowState, PersonState, PreparedJoin, SharedCopy, SharingState, SharingStatus,
+    FollowState, PersonState, PreparedJoin, ShareTarget, SharedCopy, SharingState, SharingStatus,
 };
 pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, Destination, ExportOptions, FileImport,

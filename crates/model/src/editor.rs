@@ -42,6 +42,9 @@ pub struct Editor {
     dirty: Dirty,
     outgoing: Vec<Change>,
     seen: u64,
+    /// The same on the server before. The new one gives the changes the same numbers again,
+    /// see [`Self::unsent`], but that takes a while.
+    former_seen: u64,
     /// Numbers that came before a smaller one was there.
     ahead: BTreeSet<u64>,
     pub(crate) looked: Looked,
@@ -282,6 +285,7 @@ impl Editor {
             dirty: Dirty::default(),
             outgoing: Vec::new(),
             seen: 0,
+            former_seen: 0,
             ahead: BTreeSet::new(),
             looked: Looked::default(),
             unset_copies: Vec::new(),
@@ -329,6 +333,10 @@ impl Editor {
                         editor.history.arrived(id);
                     }
                     editor.number(id, number);
+                }
+                Logged::Left => {
+                    newest = None;
+                    editor.forget_numbers();
                 }
             }
         }
@@ -497,11 +505,33 @@ impl Editor {
             self.folder = original;
             return Err(FolderError::Io(path.to_owned(), io::Error::other(error)));
         }
+        self.forget_numbers();
+        Ok(())
+    }
+
+    /// The project goes to another server, which numbers the whole history again. The
+    /// folder stays the same. All changes are [`Self::unsent`] after this.
+    ///
+    /// If Moss stops before the new server has them, the project can go back to the old
+    /// one: that knows the changes, and says their numbers again.
+    pub fn leave_server(&mut self) -> Result<(), EditError> {
+        assert!(self.draft.is_none(), "left the server within an edit");
+        if let Some(folder) = &mut self.folder {
+            // With the old numbers, Moss would think that the new server has everything.
+            // So this has to be on the disk before the new invitation is.
+            let written = folder.append_left().and_then(|()| folder.flush());
+            written.map_err(EditError::Disk)?;
+        }
+        self.forget_numbers();
+        Ok(())
+    }
+
+    fn forget_numbers(&mut self) {
         self.outgoing.clear();
         self.history.forget_numbers();
+        self.former_seen = self.knows_until();
         self.seen = 0;
         self.ahead.clear();
-        Ok(())
     }
 
     // ---- sharing ---------------------------------------------------------
@@ -514,9 +544,15 @@ impl Editor {
     /// Changes without a number from the server, in the order in which they were
     /// made. Send these when a connection is there for the first time; they
     /// include those of [`Self::take_outgoing`].
+    ///
+    /// Those that had a number on a server before come first, in the order of that server.
+    /// Then each one gets the same number again, and what a change says about those that
+    /// its author had seen is still right.
     pub fn unsent(&self) -> impl Iterator<Item = &Change> {
         let unsent = self.history.steps.iter().filter(|s| s.number.is_none());
-        unsent.map(|step| &step.change)
+        let mut unsent: Vec<_> = unsent.collect();
+        unsent.sort_by_key(|step| step.former_number.unwrap_or(u64::MAX));
+        unsent.into_iter().map(|step| &step.change)
     }
 
     /// All changes up to this number of the server are here. Not simply the
@@ -525,6 +561,18 @@ impl Editor {
     /// if the connection breaks in between.
     pub fn seen(&self) -> u64 {
         self.seen
+    }
+
+    /// What somebody who edits now has seen: what was here on the server before, too, even if
+    /// the new one has not numbered it yet.
+    pub(crate) fn knows_until(&self) -> u64 {
+        self.seen.max(self.former_seen)
+    }
+
+    /// The new server has not given back all the numbers from the one before. If somebody
+    /// else gets one of them now, the rest of the history does not say any more who knew what.
+    pub fn awaits_numbers(&self) -> bool {
+        self.seen < self.former_seen
     }
 
     /// Adds changes of others, with the numbers that the server gave them. Those
@@ -609,6 +657,11 @@ impl Editor {
     }
 
     fn number(&mut self, id: ChangeId, number: u64) {
+        let step = self.history.step(id);
+        if number <= self.former_seen && step.is_some_and(|it| it.former_number != Some(number)) {
+            // Something else has got it, and nobody here has seen that before.
+            self.former_seen = 0;
+        }
         self.history.set_number(id, number);
         self.looked.has_news = true;
         if number > self.seen {
@@ -671,7 +724,7 @@ impl Editor {
                 agent: self.agent.clone(),
             };
             let mut change = Change::new(id, author, kind, label);
-            change.seen = self.seen;
+            change.seen = self.knows_until();
             self.draft = Some(Draft {
                 change,
                 before: Vec::new(),
@@ -926,7 +979,7 @@ impl Editor {
         {
             return Ok(());
         }
-        change.finish(self.seen);
+        change.finish(self.knows_until());
         if self.rebuilds(&change, &before) {
             change.look_after();
         }
