@@ -2436,6 +2436,44 @@ fn a_project_moves_with_an_edit_that_is_too_large_to_be_shared() {
     a.undo(UndoScope::Edits).unwrap();
     a.move_to_server(true, 0).unwrap();
     a.until("moved", is_moved);
+    a.until("the invitation appears", |a| {
+        a.sharing().unsent == 0 && a.sharing().uploads == Some(0)
+    });
+    a.until("listed", |a| a.sharing().listed == Some(true));
+}
+
+/// Whoever opens it from the list could otherwise work on a half of it.
+#[test]
+fn a_project_is_in_the_list_when_the_server_has_its_history() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    for number in 0..400 {
+        add_track(&mut b, &format!("Ben {number}"));
+        b.tick();
+    }
+    agree(&mut a, &mut b);
+    let seen = a.editor().seen();
+    b.close();
+    choose(&a, &relay);
+    let link = moss_sync::ServerLink {
+        address: relay.address(),
+        key: [0x12; 32],
+    };
+    a.move_to_server(true, 0).unwrap();
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        a.tick();
+        let sessions = moss_sync::list_sessions(&link, &relay.options()).unwrap();
+        if let Some(session) = sessions.first() {
+            assert_eq!(session.name, "Song");
+            assert!(a.editor().seen() >= seen);
+            break;
+        }
+    }
+    a.until("listed", |a| a.sharing().listed == Some(true));
 }
 
 /// Whatever the server on this Mac has accepted goes along.

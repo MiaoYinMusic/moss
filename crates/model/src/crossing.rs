@@ -648,14 +648,15 @@ impl Editor {
         self.can_edit_by_itself() && !self.looked.has_news
     }
 
-    /// Whose Moss still has to take something back that does not fit together with the edit of
-    /// somebody else. Nobody can do it for them.
+    /// Whose Moss probably still has to take something back that does not fit together with the
+    /// edit of somebody else. Nobody can do it for them.
     pub fn awaited(&self) -> BTreeSet<PersonId> {
-        let steps = &self.history.steps;
-        let going = self.looked.going.keys();
-        going
-            .map(|place| steps[*place].change.author.person)
-            .collect()
+        let author = |place: usize| self.history.steps[place].change.author.person;
+        let going = self.looked.going.iter();
+        // What somebody has done before and after they started Moss again looks crossed when it
+        // comes at once. Their own copy knows better.
+        let going = going.filter(|(place, reason)| author(**place) != author(**reason));
+        going.map(|(place, _)| author(*place)).collect()
     }
 
     /// Looks at what has come from the others, and at what the server has got from here,

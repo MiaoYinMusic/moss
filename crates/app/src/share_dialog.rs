@@ -395,12 +395,12 @@ impl ShareDialog {
             0 => None,
             1 => Some(
                 "One file has not arrived from the others yet. Wait a moment, or go on without \
-                 it. Its regions will be silent."
+                 it. What uses it will be silent."
                     .to_owned(),
             ),
             count => Some(format!(
                 "{count} files have not arrived from the others yet. Wait a moment, or go on \
-                 without them. Their regions will be silent."
+                 without them. What uses them will be silent."
             )),
         };
         body.child(format!(

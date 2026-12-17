@@ -1613,23 +1613,76 @@ fn what_somebody_had_seen_before_the_move_they_still_know() {
         assert_eq!(seen, band.server.len() as u64);
         ben.leave_server().unwrap();
         ben.receive([(1, band.server[0].clone())]).unwrap();
+        assert!(ben.awaits_numbers());
         if is_opened_again {
             drop(ben);
             (ben, _) = Editor::open(&scratch.project(), person(1)).unwrap();
         }
         ben.rename_track(track, "Piano").unwrap();
+        assert!(ben.conflicts().is_empty(), "also before the server has it");
         assert_eq!(ben.seen(), 1, "the server is asked for the rest");
         let change = ben.take_outgoing().pop().unwrap();
         assert_eq!(change.seen, seen);
         band.server.push(change);
         let numbered = (1..).zip(band.server.iter().cloned());
         ben.receive(numbered.skip(1)).unwrap();
+        assert!(!ben.awaits_numbers());
         band.editors.push(ben);
         band.sync_all();
         for e in &band.editors {
             assert!(e.conflicts().is_empty(), "he knew that name");
         }
     }
+}
+
+/// Then the numbers from before do not say any more what somebody has seen.
+#[test]
+fn whoever_comes_before_the_history_is_complete_moves_its_numbers() {
+    let mut band = Band::new(3);
+    let anna = &mut band.editors[0];
+    let track = anna.add_track(TrackKind::Audio, "Keys", None).unwrap();
+    anna.rename_track(track, "Organ").unwrap();
+    band.sync_all();
+    let [anna, _, cleo] = band.editors.as_mut_slice() else {
+        unreachable!()
+    };
+    let old = band.server.clone();
+    anna.leave_server().unwrap();
+    cleo.leave_server().unwrap();
+    cleo.rename_track(track, "Piano").unwrap();
+    let hers = cleo.take_outgoing().pop().unwrap();
+    anna.receive([(1, old[0].clone()), (2, hers.clone())])
+        .unwrap();
+    assert!(!anna.awaits_numbers());
+    anna.add_marker(0, "Here").unwrap();
+    assert_eq!(anna.take_outgoing().pop().unwrap().seen, 2);
+}
+
+/// Ben was alone, and has started Moss again in between. Everything comes at once.
+#[test]
+fn nobody_takes_back_what_fits_together_in_the_copy_of_its_author() {
+    let scratch = Scratch::new("crossing-twice");
+    let mut band = Band::new(2);
+    band.editors[1] = Editor::create(&scratch.project(), person(1)).unwrap();
+    let song = song(&mut band.editors[0]);
+    band.sync_all();
+    song.rearrange(&mut band.editors[1], 2);
+    let ben = band.editors.pop().unwrap();
+    let first = ben.unsent().cloned().collect::<Vec<_>>();
+    drop(ben);
+    let (mut ben, _) = Editor::open(&scratch.project(), person(1)).unwrap();
+    song.rearrange(&mut ben, 1);
+    band.server.extend(first);
+    band.editors.push(ben);
+    for _ in 0..3 {
+        for who in [1, 0] {
+            band.sync(who);
+            assert!(band.editors[who].settle_crossings().unwrap().is_empty());
+        }
+    }
+    assert_eq!(band.editors[0].document(), band.editors[1].document());
+    assert_eq!(taken_back(&band.editors[0]), 0);
+    assert!(band.editors[0].awaited().is_empty());
 }
 
 // ---- joins --------------------------------------------------------------------

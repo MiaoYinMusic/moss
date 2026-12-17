@@ -106,6 +106,11 @@ impl People {
         self.others.keys().copied().collect()
     }
 
+    pub fn is_recording(&self, person: PersonId) -> bool {
+        let other = self.others.get(&person);
+        other.is_some_and(|other| other.status.recording.is_some())
+    }
+
     /// Somebody else is listening to what the room plays.
     pub fn somebody_follows(&self) -> bool {
         let mut others = self.others.values();

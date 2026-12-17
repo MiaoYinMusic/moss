@@ -75,9 +75,8 @@ const NOT_UP_TO_DATE: &str = "Not everything has arrived from the others yet. Wa
 
 const RECORDING: &str = "Stop recording first.";
 
-const STILL_CROSSED: &str = "Somebody else’s edit does not fit together with another one, and \
-    their Moss has not taken it back yet. If they are recording, wait until they stop, and try \
-    again.";
+const STILL_CROSSED: &str = "Somebody who is recording has made an edit that does not fit \
+    together with another one. Wait until they stop, and try again.";
 
 const NO_SERVER: &str = "Choose a server in Settings → Sharing first.";
 
@@ -98,6 +97,8 @@ pub(crate) struct Sharing {
     invitation_only: bool,
     listed_on_server: bool,
     listing_wish: Option<bool>,
+    /// That has not been sent yet for a new project, see [`Sharing::list_new`].
+    lists_soon: bool,
     route_at: Option<Instant>,
     // Only needed when Share Again replaces the client with a new one.
     retry_unlisting: bool,
@@ -252,6 +253,7 @@ impl Sharing {
             .set_listed(listed.then(|| listing_name(core)))
             .map_err(|e| SessionError::say(e.to_string()))?;
         self.retry_unlisting = false;
+        self.lists_soon = false;
         self.listing_wish = Some(listed);
         self.state.listed = Some(listed);
         self.state.listing_error = None;
@@ -451,6 +453,7 @@ impl Sharing {
         let from = self.creating.take().and_then(|creation| creation.from);
         // With this, the server on this Mac lets the others in again.
         let back = from.and_then(|from| from.was_shared.then_some(from.invite));
+        let still_wanted = self.files.still_wanted();
         *self = Self {
             invitation_only: self.invitation_only,
             previously_shared: self.previously_shared,
@@ -460,6 +463,7 @@ impl Sharing {
         core.changed.sharing = true;
         if let Some(invite) = back {
             self.invite = Some(invite);
+            self.files.fetch_too(still_wanted);
             self.connect(core);
             return self.stay(core, reason);
         }
@@ -487,6 +491,8 @@ impl Sharing {
             self.state.invite = Some(invite.to_string());
         }
         self.state.moving = false;
+        // What has been left behind is not there.
+        self.files.fetch_too(BTreeSet::new());
         let from = self.creating.take().and_then(|creation| creation.from);
         // If any of this fails, the next start does it.
         if let (Some(from), Some(folder)) = (from, core.editor.folder())
@@ -510,13 +516,7 @@ impl Sharing {
                     self.catch_up(core);
                     // Publish only after the invitation is safe on disk. The
                     // client waits for a snapshot before sending the request.
-                    if self.listing_wish == Some(true)
-                        && let Some(client) = &self.client
-                        && let Err(error) = client.set_initial_listing(listing_name(core))
-                    {
-                        self.listing_wish = None;
-                        self.state.listing_error = Some(error.to_string());
-                    }
+                    self.list_new(core);
                 }
                 Event::Disconnected { reason } if self.state.is_host => {
                     return self.creation_failed(core, format!("{LOCAL_START_FAILED} {reason}"));
@@ -705,6 +705,9 @@ impl Sharing {
                 self.send_changes(core, changes);
             }
         }
+        if self.creating.is_none() {
+            self.list_new(core);
+        }
         let client = connected(&self.client, &self.state);
         self.files.tick(core, client, Some(missing));
         if let Some(client) = client {
@@ -725,6 +728,24 @@ impl Sharing {
         }
     }
 
+    /// Puts a new project into the list of its server. One that was on a server before waits
+    /// until the new one has numbered what it had there. The invitation appears even later, so
+    /// nobody can work on it in between.
+    fn list_new(&mut self, core: &mut Core) {
+        if !self.lists_soon || core.editor.awaits_numbers() {
+            return;
+        }
+        self.lists_soon = false;
+        if self.listing_wish == Some(true)
+            && let Some(client) = &self.client
+            && let Err(error) = client.set_initial_listing(listing_name(core))
+        {
+            self.listing_wish = None;
+            self.state.listing_error = Some(error.to_string());
+            core.changed.sharing = true;
+        }
+    }
+
     fn send_changes(&mut self, core: &mut Core, changes: Vec<Change>) {
         for change in changes {
             self.unsent.insert(change.id);
@@ -737,6 +758,8 @@ impl Sharing {
                 bytes,
             });
             if sent.is_err() && size > MAX_CHANGE {
+                // Nobody has to wait for what will never go.
+                self.unsent.remove(&change.id);
                 core.notice(format!(
                     "“{}” is too large to be shared, so the others do not get it. Undo it, and \
                      do it again in several smaller steps.",
@@ -901,7 +924,7 @@ impl Sharing {
         let missing = missing_files(core, Some(invite));
         let count = missing.len();
         self.files.fetch_too(missing);
-        let reason = match self.waits_for(core, count.saturating_sub(without)) {
+        let reason = match self.waits_for(core, count.saturating_sub(without), is_late) {
             Some(reason) => reason,
             None => match close_here(core, invite) {
                 Ok(Some(closed)) => return self.leave(core, closed),
@@ -916,7 +939,7 @@ impl Sharing {
 
     /// Why this copy has not got everything yet that the others have sent. `missing` is how
     /// many files it waits for.
-    fn waits_for(&self, core: &Core, missing: usize) -> Option<String> {
+    fn waits_for(&self, core: &Core, missing: usize, is_late: bool) -> Option<String> {
         match &self.state.status {
             SharingStatus::Connected => {}
             SharingStatus::Offline(reason) | SharingStatus::Refused(reason) => {
@@ -935,8 +958,12 @@ impl Sharing {
         {
             return Some(NOT_UP_TO_DATE.into());
         }
-        // Who is not there now would do that only in the copy that they have.
-        if !core.editor.awaited().is_disjoint(&self.people.online()) {
+        // Who is not there now would do that only in the copy that they have. The others do it
+        // at once, or when they have recorded. If not, there is nothing to take back.
+        let online = self.people.online();
+        let is_busy = |person| !is_late || self.people.is_recording(person);
+        let mut awaited = core.editor.awaited().into_iter();
+        if awaited.any(|person| online.contains(&person) && is_busy(person)) {
             return Some(STILL_CROSSED.into());
         }
         match missing {
@@ -954,11 +981,13 @@ impl Sharing {
         };
         self.room.leave(core);
         self.disconnect(core);
+        let still_wanted = self.files.still_wanted();
         *self = Self {
             previously_shared: true,
             invitation_only: !it.listed,
             ..Self::default()
         };
+        self.files.fetch_too(still_wanted);
         let from = From {
             closed,
             invite: invite.clone(),
@@ -1037,7 +1066,8 @@ impl Sharing {
             until,
         );
         // Joining, resuming and reconnecting never inherit this default.
-        self.listing_wish = (key.is_some() && !self.invitation_only).then_some(true);
+        self.lists_soon = key.is_some() && !self.invitation_only;
+        self.listing_wish = self.lists_soon.then_some(true);
         self.state.listed = None;
         self.state.moving = from.is_some();
         self.start_files(core, &invite);

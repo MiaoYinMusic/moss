@@ -973,10 +973,17 @@ fn a_project_does_not_move_before_crossed_edits_are_sorted_out() {
     if !moss_sync::test_relay::available() {
         return;
     }
-    for does_ben_stay in [true, false] {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Ben {
+        Records,
+        Leaves,
+        DoesNothing,
+    }
+    for what in [Ben::Records, Ben::Leaves, Ben::DoesNothing] {
         let mut anna = shared();
         let mut ben = Rig::without_project("Ben");
         ben.join(&anna.sharing().invite.clone().unwrap());
+        let (track, _) = ben.add_instrument("Keys");
         let parts = anna.edit(|e| {
             let names = ["Intro", "Verse", "Chorus"];
             (names.iter())
@@ -985,7 +992,9 @@ fn a_project_does_not_move_before_crossed_edits_are_sorted_out() {
         });
         let parts = parts.unwrap();
         crate::support::until([&mut anna, &mut ben], "the same", |[anna, ben]| {
-            anna.sharing().unsent == 0 && anna.editor().document() == ben.editor().document()
+            anna.sharing().unsent == 0
+                && ben.sharing().unsent == 0
+                && anna.editor().document() == ben.editor().document()
         });
         let server = moss_sync::Server::start(anna.folder().join("relay"), 0).unwrap();
         let relay = moss_sync::test_relay::Relay::start(server.address(), false);
@@ -994,7 +1003,12 @@ fn a_project_does_not_move_before_crossed_edits_are_sorted_out() {
             .set_server(&relay.address().to_string(), "")
             .unwrap();
 
-        ben.core.transport.recording = true;
+        if what == Ben::Records {
+            ben.select_track(Some(track));
+            ben.record().unwrap();
+        } else {
+            ben.core.transport.recording = true;
+        }
         anna.edit(|e| e.move_song_sections(&[parts[2]], Some(parts[0])))
             .unwrap();
         anna.until("the server has hers", |s| s.sharing().unsent == 0);
@@ -1014,21 +1028,29 @@ fn a_project_does_not_move_before_crossed_edits_are_sorted_out() {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(anna.sharing().moving && anna.sharing().is_host, "it waits");
-        if does_ben_stay {
-            anna.sharing.moving.as_mut().unwrap().until = Instant::now();
-            anna.until("it stays", |s| !s.sharing().moving);
-            let reason = anna.sharing().not_moved.clone().unwrap();
-            assert!(reason.contains("recording"), "{reason}");
-            anna.move_to_server(false, 0).unwrap();
-            ben.core.transport.recording = false;
-            crate::support::until([&mut anna, &mut ben], "moved", |[anna, _]| {
-                !anna.sharing().moving
-            });
-            assert_eq!(order(&anna), ["Chorus", "Intro", "Verse"]);
-        } else {
+        match what {
+            Ben::Records => {
+                anna.sharing.moving.as_mut().unwrap().until = Instant::now();
+                anna.until("it stays", |s| !s.sharing().moving);
+                let reason = anna.sharing().not_moved.clone().unwrap();
+                assert!(reason.contains("recording"), "{reason}");
+                anna.move_to_server(false, 0).unwrap();
+                ben.cancel_recording();
+                crate::support::until([&mut anna, &mut ben], "moved", |[anna, _]| {
+                    !anna.sharing().moving
+                });
+                assert_eq!(order(&anna), ["Chorus", "Intro", "Verse"]);
+            }
             // What his Moss takes back later stays with him, so it is of no use to wait.
-            ben.close();
-            anna.until("moved without him", |s| !s.sharing().moving);
+            Ben::Leaves => {
+                ben.close();
+                anna.until("moved without him", |s| !s.sharing().moving);
+            }
+            // It would have done so by now.
+            Ben::DoesNothing => {
+                anna.sharing.moving.as_mut().unwrap().until = Instant::now();
+                anna.until("moved", |s| !s.sharing().moving);
+            }
         }
         assert_eq!(anna.sharing().not_moved, None);
         assert!(!anna.sharing().is_host);
@@ -1049,7 +1071,11 @@ fn what_a_server_says_after_it_has_failed_does_not_end_the_sharing_on_this_mac()
     rig.profile
         .set_server(&relay.address().to_string(), "")
         .unwrap();
-    rig.move_to_server(false, 0).unwrap();
+    // It is damaged, so it never arrives. She goes without it.
+    let project = rig.sharing.invite.as_ref().unwrap().project;
+    let place = super::host::folder_of(&rig.profile, &project);
+    fs::write(place.join("ab".repeat(32)), "not this").unwrap();
+    rig.move_to_server(false, 1).unwrap();
     let session: &mut Session = &mut rig;
     while session.sharing.creating.is_none() {
         session.sharing.move_on(&mut session.core);
@@ -1071,6 +1097,8 @@ fn what_a_server_says_after_it_has_failed_does_not_end_the_sharing_on_this_mac()
     assert_eq!(state.not_moved.as_deref(), Some("Full."));
     assert_eq!(state.status, SharingStatus::Connecting);
     assert!(!state.moving);
+    let missing = session.files_missing_to_move();
+    assert_eq!(missing, 1, "the next question says so, too");
     rig.until("shared here as before", |s| {
         s.sharing().status == SharingStatus::Connected
     });

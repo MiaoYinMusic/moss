@@ -115,8 +115,9 @@ impl Files {
         self.wanted_too = files;
     }
 
-    pub fn still_wanted(&self) -> impl Iterator<Item = FileHash> {
-        self.wanted_too.iter().copied()
+    /// Those of them that have not arrived yet.
+    pub fn still_wanted(&self) -> BTreeSet<FileHash> {
+        self.wanted_too.clone()
     }
 
     /// The client resumes its active transfers, but a restored server can

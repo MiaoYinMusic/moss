@@ -569,6 +569,12 @@ impl Editor {
         self.seen.max(self.former_seen)
     }
 
+    /// The new server has not given back all the numbers from the one before. If somebody
+    /// else gets one of them now, the rest of the history does not say any more who knew what.
+    pub fn awaits_numbers(&self) -> bool {
+        self.seen < self.former_seen
+    }
+
     /// Adds changes of others, with the numbers that the server gave them. Those
     /// that are known already, such as one's own, only get their number.
     ///
@@ -651,6 +657,11 @@ impl Editor {
     }
 
     fn number(&mut self, id: ChangeId, number: u64) {
+        let step = self.history.step(id);
+        if number <= self.former_seen && step.is_some_and(|it| it.former_number != Some(number)) {
+            // Something else has got it, and nobody here has seen that before.
+            self.former_seen = 0;
+        }
         self.history.set_number(id, number);
         self.looked.has_news = true;
         if number > self.seen {
