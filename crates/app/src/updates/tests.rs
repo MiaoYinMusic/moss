@@ -157,7 +157,9 @@ impl Place {
 
 /// What the app in this place says about itself.
 fn says(app: &Path) -> String {
+    // Without it, a real Moss would open.
     let output = std::process::Command::new(app.join(PROGRAM))
+        .arg("--version")
         .output()
         .unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
