@@ -131,6 +131,11 @@ impl Element for TimelineElement {
                 Some(Gesture::Box(drag)) => window.set_window_cursor_style(drag.cursor()),
                 Some(Gesture::Playhead { .. }) => {}
                 None => {
+                    // What is under the pointer also changes when the view scrolls.
+                    let pointer = window.mouse_position();
+                    if bounds.contains(&pointer) {
+                        timeline.cursor = timeline.cursor_over(pointer, cx);
+                    }
                     if let Some(cursor) = timeline.cursor {
                         window.set_cursor_style(cursor, hitbox);
                     }

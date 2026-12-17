@@ -276,6 +276,15 @@ fn the_pointer_stays_the_same_while_it_loops_and_changes_back(cx: &mut TestAppCo
     assert_eq!(looped(&mut r, id).0, Loop::Off);
     assert_ne!(hover(&mut r, to), Some(LOOP_POINTER));
     assert_eq!(hover(&mut r, at), Some(LOOP_POINTER));
+    // The region leaves, and the pointer stays where it is.
+    r.scroll(at, point(px(-60.), px(0.)), Modifiers::default());
+    r.cx.run_until_parked();
+    assert_ne!(r.timeline(|t| t.cursor), Some(LOOP_POINTER));
+    let at = edge(&mut r, 2 * BAR, 0.3);
+    assert_eq!(hover(&mut r, at), Some(LOOP_POINTER));
+    r.press("cmd-right", false);
+    r.cx.run_until_parked();
+    assert_ne!(r.timeline(|t| t.cursor), Some(LOOP_POINTER));
 }
 
 #[gpui::test]

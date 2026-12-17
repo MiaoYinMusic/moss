@@ -753,7 +753,7 @@ impl Timeline {
         cx.notify();
     }
 
-    fn cursor_over(&self, position: Point<Pixels>, cx: &Context<Self>) -> Option<CursorStyle> {
+    pub fn cursor_over(&self, position: Point<Pixels>, cx: &Context<Self>) -> Option<CursorStyle> {
         if self.areas.cycle.contains(&position) {
             self.cycle_cursor(position)
         } else if self.areas.globals.contains(&position) {
