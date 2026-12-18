@@ -41,6 +41,7 @@ use crate::plan::{Compiled, Facts, MAX_TRACKS, PlanTrack, TrackKey};
 use crate::playhead::{Anchor, Playhead, Run};
 use crate::processor::{AudioProcessor, MAX_BLOCK, MAX_LATENCY, Transport};
 use crate::track::{Block, Stereo, Track};
+use crate::voice::VoiceReader;
 
 /// How long to wait for one plugin before looking at the others again.
 const PATIENCE: Duration = Duration::from_micros(200);
@@ -162,6 +163,8 @@ pub(crate) struct Renderer {
     live: LiveReader,
     input: Option<Box<crate::monitor::Reader>>,
     monitored: Box<Stereo>,
+    /// It only travels along, to be wherever the output is.
+    voice: Option<VoiceReader>,
 
     state: State,
     /// Playback since the last jump, and how many frames of it are done.
@@ -272,6 +275,7 @@ impl Renderer {
             overflow: 0,
             input: None,
             monitored: silence(),
+            voice: None,
             live,
             state: State::Stopped,
             stretch: Stretch {
@@ -315,6 +319,19 @@ impl Renderer {
     pub fn with_lead_in(mut self) -> Self {
         self.leads_in = true;
         self
+    }
+
+    /// For an output. A file never has a call in it.
+    pub fn with_voice(mut self, voice: VoiceReader) -> Self {
+        self.voice = Some(voice);
+        self
+    }
+
+    /// Adds what is said in a call to what [`render`](Self::render) has made.
+    pub fn add_voice(&mut self, output: &mut [f32], channels: usize, now: u64) {
+        if let Some(voice) = &mut self.voice {
+            voice.add_to(output, channels, now);
+        }
     }
 
     /// Project time of the next frame, in ticks. Fractional, because frames do not

@@ -192,9 +192,8 @@ fn port(id: &str, scope: u32) -> Port {
 
 fn could_feed_back(input: Port, output: Port) -> bool {
     use objc2_core_audio::{
-        kAudioDeviceTransportTypeBuiltIn as BUILT_IN, kAudioStreamTerminalTypeHeadphones,
-        kAudioStreamTerminalTypeHeadsetMicrophone, kAudioStreamTerminalTypeLine,
-        kAudioStreamTerminalTypeSpeaker,
+        kAudioDeviceTransportTypeBuiltIn as BUILT_IN, kAudioStreamTerminalTypeHeadsetMicrophone,
+        kAudioStreamTerminalTypeLine,
     };
     // If the built-in route is ambiguous, wait for explicit permission.
     if [input.transport, output.transport]
@@ -209,15 +208,37 @@ fn could_feed_back(input: Port, output: Port) -> bool {
     {
         return false;
     }
-    if output.source == Some(u32::from_be_bytes(*b"ispk")) {
-        return true;
+    is_speaker(&output).unwrap_or(true)
+}
+
+/// `None` if the output does not say what is connected to it.
+fn is_speaker(output: &Port) -> Option<bool> {
+    use objc2_core_audio::{
+        kAudioStreamTerminalTypeHeadphones as HEADPHONES, kAudioStreamTerminalTypeLine as LINE,
+        kAudioStreamTerminalTypeSpeaker as SPEAKER,
+    };
+    match output.source.map(u32::to_be_bytes).as_ref() {
+        Some(b"ispk") => return Some(true),
+        Some(b"hdpn") => return Some(false),
+        _ => {}
     }
-    if output.source == Some(u32::from_be_bytes(*b"hdpn")) {
-        return false;
+    match output.terminal {
+        Some(SPEAKER) => Some(true),
+        Some(HEADPHONES | LINE) => Some(false),
+        _ => None,
     }
-    output.terminal == Some(kAudioStreamTerminalTypeSpeaker)
-        || (output.terminal != Some(kAudioStreamTerminalTypeHeadphones)
-            && output.terminal != Some(kAudioStreamTerminalTypeLine))
+}
+
+fn is_own_speaker(output: &Port) -> bool {
+    output.transport == Some(objc2_core_audio::kAudioDeviceTransportTypeBuiltIn)
+        && is_speaker(output) == Some(true)
+}
+
+/// Whether this output is known to be the Mac's own speakers. Then a microphone in
+/// the room also hears what is played, whatever microphone it is. No device is
+/// opened to find out.
+pub fn plays_on_speakers(output_id: &str) -> bool {
+    is_own_speaker(&port(output_id, kAudioObjectPropertyScopeOutput))
 }
 
 pub(crate) fn feedback_risk(input: &str, output: &str) -> bool {
@@ -276,4 +297,30 @@ fn only_the_mac_microphone_and_speakers_need_permission() {
     ));
     assert!(!could_feed_back(mic(), usb()));
     assert!(!could_feed_back(usb(), speakers()));
+}
+
+#[test]
+fn only_what_is_known_to_be_the_speakers_of_the_mac_plays_on_them() {
+    use objc2_core_audio::*;
+    let output = |transport, source: Option<&[u8; 4]>, terminal| {
+        is_own_speaker(&Port {
+            transport: Some(transport),
+            source: source.map(|source| u32::from_be_bytes(*source)),
+            terminal,
+        })
+    };
+    let built_in = kAudioDeviceTransportTypeBuiltIn;
+    let speaker = Some(kAudioStreamTerminalTypeSpeaker);
+    assert!(output(built_in, Some(b"ispk"), None));
+    assert!(output(built_in, None, speaker));
+    // Headphones in the same device.
+    assert!(!output(built_in, Some(b"hdpn"), speaker));
+    let headphones = Some(kAudioStreamTerminalTypeHeadphones);
+    assert!(!output(built_in, None, headphones));
+    assert!(!output(built_in, None, None));
+    assert!(!output(kAudioDeviceTransportTypeUSB, None, speaker));
+    assert!(!output(kAudioDeviceTransportTypeBluetooth, None, speaker));
+    // No device at all.
+    assert!(!plays_on_speakers(""));
+    assert!(!plays_on_speakers("Moss: no such device"));
 }

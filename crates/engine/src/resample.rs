@@ -61,6 +61,14 @@ impl Converter {
         }
     }
 
+    /// How many frames [`fill`](Self::fill) can give with only `frames` more from the
+    /// source.
+    pub fn frames_from(&self, frames: usize) -> usize {
+        // The filter also looks at what follows.
+        let end = (self.filled + frames) as f64 - self.half as f64;
+        ((end - self.position) / self.ratio).max(0.0) as usize
+    }
+
     /// Fills `output` with `channels` samples per frame.
     ///
     /// Calls `render(source, nanos)` for the stereo frames that it needs. The first

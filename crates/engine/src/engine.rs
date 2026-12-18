@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use cpal::Stream;
 use cpal::traits::StreamTrait;
-use moss_model::{Bars, Curve, MAX_TIME, Ticks};
+use moss_model::{Bars, Curve, MAX_TIME, SAMPLE_RATE, Ticks};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
 use crate::clock::{host_time_from_nanos, nanos_from_host, now_nanos};
@@ -21,6 +21,7 @@ use crate::playhead::Heard;
 use crate::processor::AudioProcessor;
 use crate::renderer::{Garbage, Message, Renderer, count_in_start};
 use crate::track::{PeakMeter, Track};
+use crate::voice::{self, VoiceOut};
 
 const QUEUE_CAPACITY: usize = 1024;
 
@@ -55,6 +56,8 @@ pub struct Engine {
     problem: Option<String>,
     retry_at: Instant,
     destinations: Destinations,
+    /// While nobody has it.
+    voice: Option<VoiceOut>,
     /// The tracks that the audio thread knows.
     tracks: HashMap<TrackKey, KnownTrack>,
     bars: Bars,
@@ -213,7 +216,9 @@ impl Engine {
             },
             sample_rate,
         );
-        let renderer = Renderer::new(sample_rate, nothing, inbox, garbage_in, live);
+        let (voice, voice_reader) = voice::connect();
+        let renderer =
+            Renderer::new(sample_rate, nothing, inbox, garbage_in, live).with_voice(voice_reader);
         let mut engine = Self {
             driver: driver(Box::new(renderer)),
             to_audio,
@@ -233,6 +238,8 @@ impl Engine {
             problem: None,
             retry_at: Instant::now(),
             destinations: Destinations::default(),
+            // Nothing converts it to the rate of another project.
+            voice: (sample_rate == SAMPLE_RATE).then_some(voice),
             tracks: HashMap::new(),
             bars: plan.bars.clone(),
             last_playhead: Cell::new(0.0),
@@ -627,6 +634,24 @@ impl Engine {
         latency: Duration,
     ) -> (AudioInput, OfflineInput) {
         input::open_offline(sample_rate, channels, latency, self.shared.playhead.clone())
+    }
+
+    // ---- the call ---------------------------------------------------------
+
+    /// Where to play what others say in a call, from any thread. It is heard in both
+    /// channels of whatever output there is, also while the transport is stopped. It
+    /// is in no meter, no recording and no file, and [`set_muted`](Self::set_muted)
+    /// silences it too.
+    ///
+    /// `None` while somebody has it, or if the engine does not run at 48 kHz. Give it
+    /// back with [`return_voice_output`](Self::return_voice_output).
+    pub fn take_voice_output(&mut self) -> Option<VoiceOut> {
+        self.voice.take()
+    }
+
+    /// For the next call.
+    pub fn return_voice_output(&mut self, voice: VoiceOut) {
+        self.voice = Some(voice);
     }
 
     // ---- status -----------------------------------------------------------
