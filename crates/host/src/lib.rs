@@ -1,4 +1,4 @@
-//! VST3 and Audio Unit hosting: scanning, lifecycle, state and editor windows.
+//! VST3, CLAP and Audio Unit hosting: scanning, lifecycle, state and editor windows.
 //!
 //! # Plugins are not trusted to behave
 //!
@@ -22,6 +22,7 @@
 
 mod au;
 mod child;
+mod clap;
 pub use au::registry::audio_units;
 mod com;
 mod editor;

@@ -453,8 +453,7 @@ pub struct PluginParams {
     pub text_to_value:
         Option<unsafe extern "C" fn(*const Plugin, id: u32, *const c_char, *mut f64) -> bool>,
     /// [audio if active, otherwise main] Never at the same time as `process`.
-    pub flush:
-        Option<unsafe extern "C" fn(*const Plugin, *const InputEvents, *const OutputEvents)>,
+    pub flush: Option<unsafe extern "C" fn(*const Plugin, *const InputEvents, *const OutputEvents)>,
 }
 
 pub const PARAM_RESCAN_VALUES: u32 = 1 << 0;

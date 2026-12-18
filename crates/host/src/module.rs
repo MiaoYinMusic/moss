@@ -66,6 +66,7 @@ pub fn load(path: &Path) -> Result<Factory, HostError> {
 /// after every plugin and processor is gone. A bundle that
 /// is still in use is skipped, because its code would crash afterwards.
 pub fn shutdown() {
+    crate::clap::bundle::shutdown();
     let unused: Vec<Module> = MODULES.with_borrow_mut(|modules| {
         modules
             .extract_if(|_, module| !module.factory.is_in_use())
@@ -86,22 +87,7 @@ pub fn shutdown() {
 impl Module {
     fn open(path: &Path) -> Result<Self, HostError> {
         let failed = |why: &str| HostError::Load(why.into());
-        let bundle = CFURL::from_directory_path(path)
-            .and_then(|url| CFBundle::new(None, Some(&url)))
-            .ok_or_else(|| failed("it is not a bundle"))?;
-
-        let mut error: *mut CFError = ptr::null_mut();
-        // SAFETY: `error` is a valid place for the result. Running the code in
-        // the bundle is what the caller asked for.
-        if !unsafe { bundle.load_executable_and_return_error(&mut error) } {
-            // SAFETY: the error is returned retained, if at all.
-            let error = NonNull::new(error).map(|error| unsafe { CFRetained::from_raw(error) });
-            let reason = error.and_then(|error| error.description());
-            return Err(HostError::Load(
-                reason.map_or("unknown error".into(), |reason| reason.to_string()),
-            ));
-        }
-
+        let bundle = open_bundle(path)?;
         let entry = function(&bundle, "bundleEntry").ok_or_else(|| failed("no bundleEntry"))?;
         let get_factory =
             function(&bundle, "GetPluginFactory").ok_or_else(|| failed("no GetPluginFactory"))?;
@@ -148,4 +134,25 @@ fn exit(bundle: &CFBundle) {
 
 fn function(bundle: &CFBundle, name: &'static str) -> Option<NonNull<c_void>> {
     NonNull::new(bundle.function_pointer_for_name(Some(&CFString::from_static_str(name))))
+}
+
+pub(crate) fn open_bundle(path: &Path) -> Result<CFRetained<CFBundle>, HostError> {
+    let failed = |why: &str| HostError::Load(why.into());
+    let bundle = CFURL::from_directory_path(path)
+        .and_then(|url| CFBundle::new(None, Some(&url)))
+        .ok_or_else(|| failed("it is not a bundle"))?;
+
+    let mut error: *mut CFError = ptr::null_mut();
+    // SAFETY: `error` is a valid place for the result. Running the code in
+    // the bundle is what the caller asked for.
+    if !unsafe { bundle.load_executable_and_return_error(&mut error) } {
+        // SAFETY: the error is returned retained, if at all.
+        let error = NonNull::new(error).map(|error| unsafe { CFRetained::from_raw(error) });
+        let reason = error.and_then(|error| error.description());
+        return Err(HostError::Load(
+            reason.map_or("unknown error".into(), |reason| reason.to_string()),
+        ));
+    }
+
+    Ok(bundle)
 }

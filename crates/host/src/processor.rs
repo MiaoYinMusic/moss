@@ -392,7 +392,7 @@ fn bus_buffers(channel_count: usize, channels: *mut *mut f32) -> AudioBusBuffers
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
 
@@ -424,7 +424,7 @@ mod tests {
     struct CountingAllocator;
 
     thread_local! {
-        static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+        pub(crate) static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
     }
 
     // SAFETY: passes everything on to the system allocator.

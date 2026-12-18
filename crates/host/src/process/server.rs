@@ -207,6 +207,9 @@ impl Server {
         let plugin = self.plugin.borrow().clone();
         if let Some(plugin) = plugin {
             plugin.idle(&self.shared.edits);
+            if plugin.needs_audio() {
+                self.shared.wake_plugin();
+            }
             self.publish(&*plugin);
         }
         while let Ok(request) = self.requests.try_recv() {
@@ -328,6 +331,9 @@ impl Server {
     /// Tells the app about the plugin.
     fn publish(&self, plugin: &dyn Hosted) {
         self.shared
+            .has_side_chain
+            .store(plugin.has_side_chain().into(), Ordering::Release);
+        self.shared
             .latency
             .store(plugin.latency(), Ordering::Release);
         self.shared
@@ -369,9 +375,7 @@ impl Server {
                     self.shared.output_mask(),
                 )
                 .map_err(|error| error.to_string())?;
-                self.shared
-                    .has_side_chain
-                    .store(plugin.has_side_chain().into(), Ordering::Release);
+                plugin.connect(&self.shared.keys);
                 self.publish(&*plugin);
                 let names = plugin.output_names().join("\n").into_bytes();
                 self.plugin.replace(Some(plugin));
@@ -521,6 +525,7 @@ impl AudioThread {
                         processor.flush();
                     }
                 }
+                processor.stop();
                 processor
             }
         });
