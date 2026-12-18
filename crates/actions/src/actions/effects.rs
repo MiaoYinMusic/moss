@@ -346,7 +346,7 @@ pub(super) fn apply(
     let Some(parameters) = moss_session::built_in_parameters(device) else {
         if knobs.is_some() {
             return Err(Problem::new(
-                "use set_parameter for one running plug-in parameter or write_automation",
+                "leave knobs out, they are for Moss's own. Add it, then use set_parameter for each value, or write_automation",
             ));
         }
         return Ok(vec![]);

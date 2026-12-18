@@ -11,6 +11,7 @@ xcrun --sdk macosx cc -std=c11 -O2 -Wall -fvisibility=hidden -arch arm64 -arch x
    -I clap/include -bundle -o Name.clap/Contents/MacOS/Name plugin.c
 codesign --force --sign - Name.clap
 ```
+Keep `xcrun --sdk macosx`: with plain `cc` or `clang` the linker can fail on the system libraries ("unknown architecture").
 (C++: `xcrun --sdk macosx c++ -std=c++20`, and `extern "C"` around clap_entry. Rust, Zig and others can export the same symbol.) Info.plist:
 
 ```xml
