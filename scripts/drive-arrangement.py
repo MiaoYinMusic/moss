@@ -85,7 +85,7 @@ project = agree()
 assert [line.split('"')[1] for line in starting(project, "section")] == ["Verse", "Chorus"], project
 (start, length), = regions(project)
 assert start == 0 and 2 * BAR < length < 3 * BAR, (start, length)
-ben.until("sound here Some(UpToDate)")
+ben.sounds()
 bounce("sung.wav")
 
 print("2  Ben lets the song slow down, and Anna's voice follows")
@@ -102,7 +102,7 @@ assert second.startswith(f"{2 * BAR} ") and 60 <= slow < 115, second
 ben.do(f"right {at(2, on_tempo(project, 120))}", "wait-idle", 'click "Ramp to Next Tempo"', "wait-idle", "shot ramp.png")
 assert starting(agree(), "tempo point")[0] == f"{BAR} 120 ramp 0.00"
 for player in (anna, ben):
-    player.until("sound here Some(UpToDate)")
+    player.sounds()
 bounce("slower.wav")
 _, end = heard_at(anna, "slower.wav")
 _, before = heard_at(anna, "sung.wav")
@@ -123,10 +123,12 @@ print("Sections", sections, "tempo", points, "markers", starting(project, "marke
 assert f"{14 * BAR} 120 ramp 0.00" in points and f"{15 * BAR} {second.split()[1]}" in points, points
 marker, = starting(project, "marker")
 for player in (anna, ben):
-    player.until("sound here Some(UpToDate)")
+    player.sounds()
 bounce("moved.wav")
 start, end = heard_at(ben, "moved.wav")
 print(f"The voice is heard from {start:.2f} to {end:.2f} s")
+# The chorus takes its slower tempo along to the front.
+assert abs(start - 13 * 4 * 60 / slow) < 0.1
 anna.do("shot moved.png")
 ben.do("shot moved.png")
 
@@ -144,4 +146,10 @@ together(f"drag {at(2, SECTIONS)} {at(15, SECTIONS)} 400",
 project = agree()
 print("Sections", starting(project, "section"), "the voice", regions(project))
 assert [line.split('"')[1] for line in starting(project, "section")] == ["Chorus", "Verse"]
+# If neither has seen the drag of the other, the later one decides about the region, and Moss
+# tells him when that is his. Otherwise both count, and the end of the verse can cut it.
+places = {start for start, _ in regions(project)}
+assert places & {BAR, 13 * BAR, 14 * BAR}, places
+if places == {BAR}:
+    ben.until("at the same moment as your “Move Regions”")
 bounce("both.wav")

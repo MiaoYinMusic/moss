@@ -227,18 +227,24 @@ Read the [Logic Pro key commands and differences](LOGIC.md), [collaboration desi
 
 ## Development
 
-If you installed rustup with Homebrew, run `export PATH="$(brew --prefix rustup)/bin:$PATH"` first. Enable `moss/drive` to include the script driver tests. Run the host tests separately.
+If you installed rustup with Homebrew, run `export PATH="$(brew --prefix rustup)/bin:$PATH"` first. One command runs everything that tests itself: format, clippy, the tests of all crates, and stories in which one or two hidden, muted copies of Moss are worked by a script.
+
+```sh
+scripts/test-all.sh
+```
+
+Every check gets one line, and the logs and pictures go to `target/test-all`. Names choose some of it, such as `scripts/test-all.sh tests` or `scripts/test-all.sh prints song`. To run only the tests of the crates by hand:
 
 ```sh
 cargo test --workspace --exclude moss-host --features moss/drive
 MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-host
 ```
 
-Quit Moss before you run the tests. The MIDI tests create virtual keyboards, and a running Moss would hear them.
+Quit Moss before you run the tests by hand. One of them plays a virtual MIDI keyboard, which a running Moss would hear. `scripts/test-all.sh` leaves it out when it finds Moss open.
 
 The [plug-in process test](crates/host/tests/plugin_process.rs) opens an editor for a test plug-in. It also sets `MOSS_TEST_HIDDEN_EDITOR=1` itself to keep the window off screen.
 
-For scripted UI checks, see the [driver guide](docs/DRIVE.md). The script runs Moss hidden and muted by default.
+The [driver guide](docs/DRIVE.md) explains the stories and how to write one.
 
 After changing dependencies, run `python3 scripts/notices.py` to refresh [the third-party notices](THIRD_PARTY_NOTICES.md).
 

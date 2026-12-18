@@ -1,11 +1,15 @@
-"""What Ben hears of a plug-in that only Anna has. The folder needs to have that effect:
+"""What Ben hears of a plug-in that only Anna has:
+
+scripts/drive-pair.sh target/prints scripts/drive-prints.py
+
+It is one of Apple's. For another one, which has to sound the same every time:
 
 MOSS_EFFECT="Some Effect" MOSS_DRIVE_PLUGINS_ANNA=... scripts/drive-pair.sh target/prints scripts/drive-prints.py
 """
 
 import os
 
-EFFECT = os.environ["MOSS_EFFECT"]
+EFFECT = os.getenv("MOSS_EFFECT", "AUDelay")
 
 
 def both(command):
@@ -55,8 +59,8 @@ assert db <= -90, "Bounces differ"
 print("1  Ben hears the effect that only Anna has")
 # The list can still be filling.
 anna.do("click " + anna.slot(1, "effect-slot"), "wait 1.5", "type " + EFFECT, "wait 0.5", "key enter")
-# The demo song calls her so. It has no settings before somebody changes one.
-slot = f'slot "{EFFECT}" of "Demo" settings none'
+# The demo song calls her so. Moss stores the settings that a plug-in has started with.
+slot = f'slot "{EFFECT}" of "Demo" settings kept'
 anna.until(slot)
 expect(slot)
 anna.until("here Ready, window open")
@@ -102,3 +106,5 @@ ben.until("sharing Offline")
 heard(ben, "UpToDate")
 alone, _, _, db = bounce("alone.wav")
 assert db <= -50, "It changed without her"
+assert len(alone) == len(cut) and max(abs(a - b) for a, b in zip(alone, cut)) < 0.003 * 2**23, (
+    "The effect is not back")

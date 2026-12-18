@@ -30,7 +30,7 @@ def starts(project):
 
 def bounce(name):
     for player in (anna, ben):
-        player.until("sound here Some(UpToDate)")
+        player.sounds()
     both("key cmd-b")
     both("choose " + name)
     both("click #bounce-ok")

@@ -37,7 +37,7 @@ with wave.open(str(anna.folder / "Pulse.wav"), "wb") as wav:
 anna.do("click 303,243", "choose Pulse.wav", "key cmd-shift-i", "wait-idle",
         "click 303,327", "choose Pulse.wav", "key cmd-shift-i", "wait-idle")
 for player in (anna, ben):
-    player.until(" here Ready")
+    player.files(2)
 both("key x")
 both("wait-idle")
 
@@ -73,6 +73,7 @@ assert abs(moved[1] - moved[2] - after[1] + after[2]) < 0.11
 assert slot(ben, 3)[0] == "Rhythm"
 ben.do("drag 363,740 363,729 300", "move 355,305", "shot linked.png")
 linked = levels(agree())
+assert linked[1] > moved[1] + 0.5, linked
 for i in (2, 3):
     assert abs(linked[i] - moved[i] - linked[1] + moved[1]) < 0.11, linked
 

@@ -81,7 +81,11 @@ class Player:
                    MOSS_DRIVE_SETTINGS=str(self.folder / "settings"),
                    MOSS_DRIVE_INCLUDE_INVITE="0" if server_story else "1")
         # One can have plug-ins that the other does not have.
-        env["MOSS_DRIVE_PLUGINS"] = os.getenv("MOSS_DRIVE_PLUGINS_" + self.name.upper(), "")
+        for what in ("MOSS_DRIVE_PLUGINS", "MOSS_DRIVE_APPLE_AU"):
+            env[what] = os.getenv(f"{what}_{self.name.upper()}", "")
+        # Every Mac has Apple's Audio Units, so these need no plug-in of others.
+        if Path(story).name in ("drive-prints.py", "drive-song.py") and self.name == "anna":
+            env["MOSS_DRIVE_APPLE_AU"] = env["MOSS_DRIVE_APPLE_AU"] or "1"
         if server_story or Path(story).name == "drive-everything.py":
             env.update(MOSS_DRIVE_PLUGINS="", MOSS_DRIVE_APPLE_AU="0")
         args = [os.path.abspath(binary), "--mute", "--drive-hidden", "--drive-strict",
@@ -149,6 +153,41 @@ class Player:
             time.sleep(.05)
         raise AssertionError(f"{self.name} never showed {text!r}. Check state.txt")
 
+    def files(self, count=1):
+        """Wait until the sounds of all regions are here, which are at least so many."""
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            found = re.findall("^    file .*$", self.state(deadline), re.M)
+            if len(found) >= count and all(line.endswith(" here Ready") for line in found):
+                return
+            time.sleep(.05)
+        raise AssertionError(f"{self.name} has {found} instead of {count} files")
+
+    def sounds(self, state="UpToDate", count=1):
+        """Wait until all regions sound like this here, and they are at least so many."""
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            found = re.findall("^    sound here (.*)$", self.state(deadline), re.M)
+            if len(found) >= count and set(found) == {f"Some({state})"}:
+                return
+            time.sleep(.05)
+        raise AssertionError(f"{self.name} hears {found} instead of {count} {state}")
+
+    def whole(self, name, remark=""):
+        """Wait for the report of this bounce or export. Moss adds to it what is left out, so it
+        must end there, or with the remark that the story expects, a regular expression."""
+        file = re.escape(Path(name).name)
+        done = rf"(?:Bounced to “{file}”|Exported “{file}”|Exported \d+ audio files)\."
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            # The newest one is the first.
+            text = re.search(f'^notice "({done}.*)"$', self.state(deadline), re.M)
+            if text:
+                assert re.fullmatch(done + remark, text[1]), f"{self.name}: {text[1]}"
+                return
+            time.sleep(.05)
+        raise AssertionError(f"{self.name} never reported {name}. Check state.txt")
+
 
 def together(first, second):
     anna.send(first)
@@ -194,11 +233,12 @@ def samples(data):
             for i in range(0, len(data), 3)]
 
 
-def compare(name, may_ring=False):
+def compare(name, may_ring=False, remark=""):
     """Both bounces of this name: their left and right samples, peak and the largest
     difference in dBFS. A plug-in can ring on inaudibly, which a file does not keep."""
     read = []
     for player in (anna, ben):
+        player.whole(name, remark)
         with wave.open(str(player.folder / name)) as file:
             assert file.getnchannels() == 2 and file.getsampwidth() == 3, file.getparams()
             assert file.getframerate() == 48_000, file.getparams()

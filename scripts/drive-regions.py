@@ -20,13 +20,13 @@ def make_tone(path):
         sound.writeframes(data)
 
 
-def bounce(name):
+def bounce(name, **options):
     together("key cmd-b", "key cmd-b")
     together("choose " + name, "choose " + name)
     together("click #bounce-ok", "click #bounce-ok")
     for player in (anna, ben):
         player.until(f"Bounced to “{name}”")
-    left, _, peak, db = compare(name)
+    left, _, peak, db = compare(name, **options)
     assert db == -math.inf and peak > 0.05
     assert (anna.folder / name).read_bytes() == (ben.folder / name).read_bytes()
     return left
@@ -36,7 +36,7 @@ together("size 1600,960", "size 1600,960")
 make_tone(anna.folder / "Tone.wav")
 anna.do("click 303,243", "choose Tone.wav", "key cmd-shift-i")
 for player in (anna, ben):
-    player.until(" here Ready")
+    player.files()
 
 print("1  Anna copies into the tail and crosses the overlap")
 anna.do("click #menu-drag", 'click "X-Fade"', "drag 590,261 750,261 alt", "shot cross.png")
@@ -51,12 +51,7 @@ project = expect('_bip" Audio')
 assert project.count('_bip" Audio') == 2, project
 ben.until('_bip" Audio')
 for player in (anna, ben):
-    for _ in range(150):
-        if player.state().count(" here Ready") >= 4:
-            break
-        player.do("wait 0.05")
-    else:
-        raise AssertionError("The bounced recordings did not arrive")
+    player.files(4)
 separate = bounce("separate.wav")
 assert len(before) == len(separate)
 assert max(abs(a - b) for a, b in zip(before, separate)) < 10
@@ -132,11 +127,13 @@ print("17  A changed effect keeps its last print over the reversed crossing")
 anna.until("sharing Connected host true unsent 0")
 # The python3 of macOS names an SDK that the linker of Xcode need not know.
 env = {k: v for k, v in os.environ.items() if k not in ("SDKROOT", "CPATH", "LIBRARY_PATH")}
-subprocess.run(["cargo", "test", "--offline", "-p", "moss-session", "--test", "prints",
+# The same choice of crates as in test-all.sh, so that nothing is compiled twice.
+subprocess.run(["cargo", "test", "--offline", "--workspace", "--exclude", "moss-host",
+                "--features", "moss/drive", "--test", "prints",
                 "drive_region_print_owner", "--", "--ignored", "--exact"],
                input=anna._invite + "\n", text=True, check=True, env=env)
 for player in (anna, ben):
-    player.until("sound here Some(Older)")
+    player.sounds("Older", 2)
 expect('slot "Fake Gain"')
-wet = bounce("older.wav")
+wet = bounce("older.wav", remark=" Not with the last edits, .*: “Tone”.")
 assert abs(max(wet) / max(dry) - 127 / 255) < 0.005

@@ -227,18 +227,24 @@ Moss 用 Rust 编写，界面用 GPUI。每个插件实例都在独立的进程�
 
 ## 开发
 
-如果用 Homebrew 装了 rustup，先运行 `export PATH="$(brew --prefix rustup)/bin:$PATH"`。运行工作区测试时加上 `moss/drive`，就能一起测试脚本驱动功能。插件宿主的测试单独跑。
+如果用 Homebrew 装了 rustup，先运行 `export PATH="$(brew --prefix rustup)/bin:$PATH"`。一条命令跑完所有能自动跑的检查：代码格式、clippy、全部 crate 的测试，以及用脚本操作一到两个隐藏、静音的 Moss 的故事。
+
+```sh
+scripts/test-all.sh
+```
+
+每项输出一行，日志和截图在 `target/test-all`。加上名字只跑其中几项，例如 `scripts/test-all.sh tests` 或 `scripts/test-all.sh prints song`。只想手动跑 crate 的测试时：
 
 ```sh
 cargo test --workspace --exclude moss-host --features moss/drive
 MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-host
 ```
 
-运行测试前先退出 Moss。MIDI 测试会创建虚拟键盘，开着的 Moss 会收到它们发出的音符。
+手动跑测试前先退出 Moss。其中一个测试会弹奏虚拟 MIDI 键盘，开着的 Moss 会收到。`scripts/test-all.sh` 发现 Moss 开着时会跳过它。
 
 [插件进程测试](crates/host/tests/plugin_process.rs)会打开测试插件的编辑器。测试本身也会设置 `MOSS_TEST_HIDDEN_EDITOR=1`，让窗口保持隐藏。
 
-要用脚本操作界面，见[脚本测试指南](docs/DRIVE.md)。脚本默认隐藏窗口并静音。
+这些故事是什么、怎样自己写一个，见[脚本测试指南](docs/DRIVE.md)。
 
 更改依赖后，运行 `python3 scripts/notices.py` 更新[第三方许可声明](THIRD_PARTY_NOTICES.md)。
 

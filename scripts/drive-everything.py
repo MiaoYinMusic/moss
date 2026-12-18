@@ -187,7 +187,9 @@ def wait_files():
             state = p.state()
             files = [line for line in state.splitlines()
                      if line.startswith(("    file ", "    here sample "))]
-            if files and all(line.endswith("Ready") for line in files):
+            # The sound of a comp follows after the files of its takes.
+            if (files and all(line.endswith("Ready") for line in files)
+                    and "    sound here Some(Loading)" not in state):
                 break
             time.sleep(.05)
         else:
@@ -394,7 +396,8 @@ def sampler():
     edit("Clear the unused demo tracks",
          dict(do="delete_track", tracks=["Strings", "Vocals", "FX"]))
     anna.do("click 267,159", "key enter", "choose Pulse.wav", "key cmd-shift-i", "wait-idle")
-    anna.until('region "Pulse"')
+    for p in players:
+        p.until('region "Pulse"')
     wait_files()
     clip = region("Pulse")
     sliced = edit("Play the hits on keys", dict(do="slice_region", region=clip))
@@ -516,6 +519,8 @@ def mix():
 
 
 def same_audio(name, minimum_seconds):
+    for p in players:
+        p.whole(name)
     # Compare whole interleaved PCM frames in blocks. Reading 64 bars into
     # Python lists of ints would cost over a gigabyte across the two windows.
     with wave.open(str(anna.folder / name)) as a, wave.open(str(ben.folder / name)) as b:
