@@ -16,7 +16,7 @@ use moss_host::{
     wait_for,
 };
 
-const USAGE: &str = "usage: plugin-probe [--editor] <bundle.vst3>...";
+const USAGE: &str = "usage: plugin-probe [--editor] <bundle.vst3|bundle.clap>...";
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
 const LOADING_TIMEOUT: Duration = Duration::from_secs(60);

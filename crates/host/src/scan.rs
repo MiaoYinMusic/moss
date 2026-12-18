@@ -41,7 +41,7 @@ pub fn default_plugin_dir() -> &'static Path {
     Path::new("/Library/Audio/Plug-Ins/VST3")
 }
 
-/// Lists all VST3 bundles below `root`, sorted by file name. Runs no plugin
+/// Lists VST3 and CLAP bundles below `root`, sorted by file name. Runs no plugin
 /// code. Folders that cannot be read are skipped. Any thread.
 pub fn find_bundles(root: &Path) -> Vec<PathBuf> {
     let mut bundles = Vec::new();
@@ -55,7 +55,7 @@ pub fn find_bundles(root: &Path) -> Vec<PathBuf> {
             let is_bundle = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("vst3"));
-            if is_bundle {
+            if is_bundle || is_clap(&path) {
                 if path.is_dir() {
                     bundles.push(path);
                 }
@@ -113,7 +113,31 @@ pub(crate) fn background_priority() {
     }
 }
 
+pub(crate) fn is_clap(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("clap"))
+}
+
 fn report_classes(bundle: &OsStr) {
+    if is_clap(Path::new(bundle)) {
+        match crate::clap::bundle::scan(Path::new(bundle)) {
+            Ok(plugins) => {
+                for p in plugins {
+                    child::report(&[
+                        "clap",
+                        &p.clap_id,
+                        &p.name,
+                        &p.vendor,
+                        &p.version,
+                        &p.categories,
+                    ]);
+                }
+                child::report(&["done"]);
+            }
+            Err(e) => child::report(&["failed", &e.to_string()]),
+        }
+        return;
+    }
     let classes = module::load(Path::new(bundle)).map(|module| module.audio_classes());
     match classes {
         Ok(classes) => {
@@ -151,6 +175,19 @@ fn interpret(path: &Path, outcome: Outcome) -> Result<Vec<PluginInfo>, ScanError
                     version: version.into(),
                     categories: categories.into(),
                 });
+            }
+            ["clap", id, name, vendor, version, categories]
+                if crate::clap::bundle::valid_id(id) =>
+            {
+                plugins.push(PluginInfo {
+                    path: path.to_owned(),
+                    id: crate::PluginId::clap(id),
+                    clap_id: id.into(),
+                    name: name.into(),
+                    vendor: vendor.into(),
+                    version: version.into(),
+                    categories: categories.into(),
+                })
             }
             ["failed", why] => return Err(ScanError::Failed(why.into())),
             // Crashing or hanging after this point, while the child shuts down,
@@ -251,13 +288,19 @@ mod tests {
             "Vendor/Deep/Alpha.VST3",
             "Vendor/gamma.vst3",
             "Empty",
+            "Vendor/Z.CLAP",
         ] {
             fs::create_dir_all(root.join(folder)).unwrap();
         }
         fs::write(root.join("file.vst3"), "").unwrap();
         std::os::unix::fs::symlink(root, root.join("Empty/cycle")).unwrap();
 
-        let expected = ["Vendor/Deep/Alpha.VST3", "beta.vst3", "Vendor/gamma.vst3"];
+        let expected = [
+            "Vendor/Deep/Alpha.VST3",
+            "beta.vst3",
+            "Vendor/gamma.vst3",
+            "Vendor/Z.CLAP",
+        ];
         assert_eq!(find_bundles(root), expected.map(|p| root.join(p)));
         assert!(find_bundles(&root.join("missing")).is_empty());
     }

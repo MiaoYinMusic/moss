@@ -16,7 +16,7 @@ use crate::strings::from_utf16;
 pub const MAX_PARAMETERS: usize = 20_000;
 const MAX_GROUPS: i32 = 10_000;
 
-/// A VST3 parameter. Use the id for automation, since the order can change.
+/// A plug-in parameter. Use the id for automation, since the order can change.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParameterInfo {
     pub id: u32,

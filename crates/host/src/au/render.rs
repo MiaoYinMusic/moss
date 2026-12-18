@@ -10,7 +10,7 @@ use super::{
     parameters::Ranges,
     property::{GLOBAL, set},
 };
-use crate::{HostError, main_thread::MainThreadDrop, processor::BLOCK_EVENTS};
+use crate::{HostError, main_thread::MainThreadDrop, midi::message, processor::BLOCK_EVENTS};
 
 pub(super) fn format(unit: AudioUnit, rate: f64, effect: bool) -> Result<u32, HostError> {
     HostError::check(
@@ -235,24 +235,6 @@ impl Processor {
             }
         }
     }
-}
-
-fn message(note: &NoteEvent) -> Option<(u32, u32, u32)> {
-    let key = u32::from(note.key & 127);
-    let seven = |v: f32| (v.clamp(0., 1.) * 127.).round() as u32;
-    Some(match note.kind {
-        NoteKind::On { velocity } => (0x90, key, seven(velocity).max(1)),
-        NoteKind::Off => (0x80, key, 0),
-        NoteKind::Control { controller, value } if controller < 128 => {
-            (0xb0, controller.into(), seven(value))
-        }
-        NoteKind::Pressure(v) => (0xd0, seven(v), 0),
-        NoteKind::PitchBend(v) => {
-            let bend = ((v.clamp(-1., 1.) + 1.) * 8192.).round().min(16383.) as u32;
-            (0xe0, bend & 127, bend >> 7)
-        }
-        _ => return None,
-    })
 }
 
 #[test]
