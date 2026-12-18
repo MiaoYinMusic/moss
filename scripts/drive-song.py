@@ -1,4 +1,8 @@
-"""Two people work on a song with notes and a voice. Anna needs a synthesizer:
+"""Two people work on a song with notes and a voice. Only Anna has the synthesizer:
+
+scripts/drive-pair.sh target/song scripts/drive-song.py
+
+It is Apple's. For another one:
 
 MOSS_INSTRUMENT="Some Instrument" MOSS_DRIVE_PLUGINS_ANNA=... scripts/drive-pair.sh target/song scripts/drive-song.py
 """
@@ -8,7 +12,7 @@ import os
 import struct
 import wave
 
-INSTRUMENT = os.environ["MOSS_INSTRUMENT"]
+INSTRUMENT = os.getenv("MOSS_INSTRUMENT", "DLSMusicDevice")
 BEAT = 15_360
 
 
@@ -43,7 +47,8 @@ def bounce(name):
     both("click #bounce-ok")
     for player in (anna, ben):
         player.until(f"Bounced to “{name}”")
-    return compare(name, may_ring=True)
+    return compare(name, may_ring=True,
+                   remark=" “Bass Line”: No instrument. Add one to hear the notes.")
 
 
 def loudness(player, name):
@@ -100,6 +105,9 @@ for player in (anna, ben):
             break
 written = [(player.folder / "again.mid").read_bytes() for player in (anna, ben)]
 assert written[0] == written[1] and written[0].startswith(b"MThd"), "Different files"
+# The lead in 960 parts of a beat: time, event, time, event...
+assert bytes.fromhex("00 B0407F 00 903C64 8360 E00050 8360 803C00 00 E00040 00 90435A"
+                     "8740 804300 00 B04000") in written[0], written[0].hex()
 
 print("3  Anna gives the lead a synthesizer that Ben does not have")
 # At 1600 x 960 the tracks begin at 130 and are 84 high. Lead is the ninth.
@@ -113,7 +121,7 @@ anna.until("here Ready, window open")
 assert '    here SomebodyElses("Demo")' in strip(ben.state(), "Lead"), "Ben has it, too"
 heard(ben, "Lead")
 together("click " + LEAD, "click " + LEAD)
-_, _, peak, db = bounce("lead.wav")
+straight, _, peak, db = bounce("lead.wav")
 assert peak > 0.01, "Silence"
 assert db <= -50, "Ben hears something else"
 
@@ -128,8 +136,9 @@ bends = [line for line in lines(strip(project, "Lead"), "control") if "PitchBend
 assert len(bends) > 3, bends
 heard(ben, "Lead")
 together("click " + LEAD, "click " + LEAD)
-_, _, peak, db = bounce("bend.wav")
+bent, _, peak, db = bounce("bend.wav")
 assert peak > 0.01 and db <= -50, "Ben hears something else"
+assert max(abs(a - b) for a, b in zip(straight, bent)) > 0.02 * 2**23, "The bend does nothing"
 
 print("5  She plays, with a bend and the pedal, and sings at the same time")
 anna.do("click 359,688", "microphone 330", "key enter", "key .", "key .", "key cmd-k", "key r")
@@ -156,7 +165,17 @@ bounce("both.wav")
 levels = [loudness(player, "both.wav") for player in (anna, ben)]
 for at, (x, y) in enumerate(zip(*levels)):
     assert abs(x - y) < 0.3 * max(x, y) + 0.001, f"At {at / 5} s: {x:.3f} and {y:.3f}"
-assert sum(x > 0.1 for x in levels[0]) > 15, "Too little to hear"
+# The voice alone has a level of 0.18. The notes of the file come before it.
+assert sum(x > 0.1 for x in levels[0]) >= 10, "Too little of the voice"
+assert max(levels[0][:10]) > 0.01, "Too little of the synthesizer"
+anna.do("click " + VOCALS, "key m")
+expect('"Vocals" Audio 0.0 dB pan 0.00 muted')
+bounce("keys.wav")
+# The notes of the file end after 1.2 s, and the take begins with bar 3.
+for player in (anna, ben):
+    assert max(loudness(player, "keys.wav")[24:], default=0) > 0.01, "The take is silent"
+anna.do("key m")
+assert " muted" not in agree()
 anna.do("key cmd-z")
 project = agree()
 assert "    file " not in project and len(strip(project, "Lead").split("  region ")) == 2, project

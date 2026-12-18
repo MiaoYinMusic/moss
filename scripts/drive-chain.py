@@ -50,7 +50,7 @@ make_tone("Bass.wav", False)
 anna.do("click 303,243", "choose Kick.wav", "key cmd-shift-i", "wait-idle",
         "click 303,327", "choose Bass.wav", "key cmd-shift-i", "wait-idle")
 for player in (anna, ben):
-    player.until(" here Ready")
+    player.files(2)
 agree()
 both("key x")
 anna.do("wait-idle", "shot before.png", "click " + anna.slot(1, "output-slot"), "shot menu.png", 'wait-for "No Output"', 'click "No Output"')

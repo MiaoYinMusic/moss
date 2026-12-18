@@ -1,5 +1,17 @@
 # 用脚本操作 Moss
 
+## 全部跑一遍
+
+```sh
+scripts/test-all.sh
+```
+
+依次跑代码格式、clippy、全部测试，以及 `scripts/` 里的每个 `drive-*.py` 和 `drive-*.txt`，每项一行 `PASS` 或 `FAIL`。有一项失败就返回 1，并显示失败的地方。新加的 `drive-*` 文件会自动算进去，所以它要能单独跑通，不能依赖别人的插件。加上名字只跑几项，例如 `scripts/test-all.sh prints song`，写错名字返回 2。日志在 `target/test-all/名字.log`，截图和并轨文件在旁边的 `target/test-all/名字/`，再跑同一项时会清空。设了 `CARGO_TARGET_DIR` 就放在那里面。
+
+为了每次测的都一样，它不理会手动试验留下的 `MOSS_*` 环境变量，只认 `MOSS_DRIVE_TIMEOUT`（每个故事最多多少秒，默认 300）。故事用的是它先编译好的发布版，编译不过就不跑故事。中途停掉时，正在跑的那一项也会一起结束。`.txt` 脚本只检查每条命令是否成功，写出的状态和截图要自己看。
+
+## 单独跑一个
+
 在仓库根目录运行。普通构建没有这些命令。两个进程各用一份脚本、一个输出目录。
 
 ```sh
@@ -65,9 +77,12 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 
 ```sh
 scripts/drive-agent.py target/agent
+scripts/drive-plugins.py target/plugins
 ```
 
 复用下面的双人脚本。Python 扮演客户端，向 Anna 的 `moss mcp --profile …` 发请求，不启动外部 agent。检查超长和损坏的消息、默认关闭、拒绝和允许、取消、同名连接之间的撤销限制、编曲、测量、撤销、两份并轨和断开。声音来自临时生成的脉冲文件，不录麦克风。运行目录的 `anna/` 有 `agents.png`、`question.png`、`connected.png`、`working.png`、`clients.png`。也可以用 `scripts/drive-pair.sh target/agent scripts/drive-agent.py`。
+
+`drive-plugins.py` 用给 agent 的说明里的例子和命令编译一个 CLAP，走一遍同意、检查、插入、换新版和拒绝坏版本，并比较两个人导出的声音。头文件默认用 `scripts/clap`，里面只有例子用到的部分，例子用到新的名字时要补上。`MOSS_CLAP_INCLUDE=…/clap/include` 换成官方的头文件。
 
 ## 通道条编组
 
@@ -101,7 +116,7 @@ scripts/drive-pair.sh target/mix scripts/drive-mixing.py
 
 只编译一次，启动两个隐藏、静音的 Moss。Anna 把空的演示工程另存后分享，Ben 在本机加入。每次运行都会在输出目录中新建一个文件夹，路径印在第一行。里面的 `anna/` 和 `ben/` 各有自己的设置、命令、日志、截图和并轨文件。脚本结束或出错时两个进程都会退出。
 
-自己写故事时，用 `anna.do("key x")` 操作窗口，`ben.state()` 读本机状态，`together(左边的命令, 右边的命令)` 同时操作。每步用 `agree()` 等两边工程一致，忽略 `here` 和从 `transport` 开始的本机状态（包括 `solo`），15 秒后仍不一致就列出差异。`expect(文字)` 还会检查两边的工程都含有这段文字。`anna.slot(1, "output-slot")` 给出调音台第二条通道上这个控件的位置，通道条多一行少一行都不用改脚本。`compare("mix.wav")` 比较两边同名的并轨文件，返回左右声道的采样、峰值和最大差别（dBFS）。
+自己写故事时，用 `anna.do("key x")` 操作窗口，`ben.state()` 读本机状态，`together(左边的命令, 右边的命令)` 同时操作。每步用 `agree()` 等两边工程一致，忽略 `here` 和从 `transport` 开始的本机状态（包括 `solo`），15 秒后仍不一致就列出差异。`expect(文字)` 还会检查两边的工程都含有这段文字。导入或录音后用 `player.files(2)` 等至少两个片段的录音都传到这台电脑，用 `player.sounds()` 等所有片段都按现在的样子发声。只等 `here Ready` 这样的文字，第一个到达时就会往下走。`anna.slot(1, "output-slot")` 给出调音台第二条通道上这个控件的位置，通道条多一行少一行都不用改脚本。`compare("mix.wav")` 比较两边同名的并轨文件，返回左右声道的采样、峰值和最大差别（dBFS）。Moss 说这次并轨少了什么时它会失败，因为两边少了同一条轨道时听起来仍然一样。故事里本来就该有的提示用 `remark=` 写明。
 
 检查自带乐器时，两边都留空插件目录。
 
@@ -123,16 +138,20 @@ scripts/drive-pair.sh target/midifx scripts/drive-midifx.py
 
 Anna 用 `#midi-fx-add` 插入琶音器并选预设。Ben 点 `#midi-fx-slot` 打开面板，用 `#knob-3001` 改速度，在钢琴卷帘加音。两边从和弦中间播放，检查 `middle.txt` 的播放位置，再比较整首并轨的每个采样。Anna 点 `#region-more` 查看量化参数，用 `#apply-midi-fx` 写回。脚本检查十六个音符的时间、长度、键号和力度，对比写回前后的 `shared.wav` 和 `written.wav`，然后撤销。看 `anna/Arpeggiator.png`、`anna/Chord.png`、`anna/mixer.png`、`anna/chain.png`、`anna/inspector.png` 和 `ben/notes.png`。
 
-两边默认都没有插件。只给一个人装插件，用 `MOSS_DRIVE_PLUGINS_ANNA` 或 `MOSS_DRIVE_PLUGINS_BEN` 指定文件夹。`scripts/drive-prints.py` 检查 Ben 没有装某个效果器时听到的是否和 Anna 一样，`MOSS_EFFECT` 写效果器的名字：
+两边默认都没有插件。只给一个人装插件，用 `MOSS_DRIVE_PLUGINS_ANNA` 或 `MOSS_DRIVE_PLUGINS_BEN` 指定文件夹。
+
+`scripts/drive-prints.py` 检查 Ben 没有装某个效果器时听到的是否和 Anna 一样，默认用苹果自带的 `AUDelay`。换成别的效果器时写出名字。它每次的声音要相同，带随机调制的混响不行：
 
 ```sh
+scripts/drive-pair.sh target/prints scripts/drive-prints.py
 MOSS_EFFECT="效果器名" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
     scripts/drive-pair.sh target/prints scripts/drive-prints.py
 ```
 
-`scripts/drive-song.py` 检查 MIDI 文件、弯音和踏板，以及同时录乐器和人声，乐器只有 Anna 有：
+`scripts/drive-song.py` 检查 MIDI 文件、弯音和踏板，以及同时录乐器和人声。乐器只有 Anna 有，默认是苹果自带的 `DLSMusicDevice`：
 
 ```sh
+scripts/drive-pair.sh target/song scripts/drive-song.py
 MOSS_INSTRUMENT="乐器名" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
     scripts/drive-pair.sh target/song scripts/drive-song.py
 ```

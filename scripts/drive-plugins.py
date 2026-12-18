@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Run directly or as a story for drive-pair.sh. MOSS_CLAP_INCLUDE is the folder with
-clap/clap.h. Builds the plug-in of the guide with the command of the guide, hands it to
-Moss like an agent, and checks that Ben, who does not have it, hears the same."""
+"""Run directly or as a story for drive-pair.sh. Builds the plug-in of the guide with
+the command of the guide, hands it to Moss like an agent, and checks that Ben, who does not
+have it, hears the same. MOSS_CLAP_INCLUDE=.../clap/include takes the official headers."""
 
 import json
 import os
@@ -39,7 +39,11 @@ def receive(key, fails=False):
     msg = json.loads(client.stdout.readline())
     assert msg.get("id") == key and "result" in msg, msg
     text = msg["result"]["content"][0]["text"]
-    assert bool(msg["result"].get("isError")) == fails, text
+    failed = bool(msg["result"].get("isError"))
+    # A job that is still running has not failed yet.
+    if fails and not failed and json.loads(text).get("finished") is False:
+        return None
+    assert failed == fails, text
     return text if fails else json.loads(text)
 
 
@@ -50,9 +54,9 @@ def tool(name, fails=False, **args):
 def complete(answer, fails=False):
     while True:
         state = tool("job", fails=fails, job=answer["job"])
-        if fails:
+        if fails and state:
             return state
-        if state["finished"]:
+        if not fails and state["finished"]:
             return state["result"]
 
 
@@ -103,7 +107,8 @@ def story():
     (work / "Name.clap/Contents").mkdir(parents=True)
     (work / "Name.clap/Contents/Info.plist").write_text(plist, encoding="utf8")
     (work / "clap").mkdir()
-    (work / "clap/include").symlink_to(Path(os.environ["MOSS_CLAP_INCLUDE"]).resolve())
+    headers = os.getenv("MOSS_CLAP_INCLUDE") or Path(__file__).with_name("clap")
+    (work / "clap/include").symlink_to(Path(headers).resolve())
     build(code, command)
     bundle = work / "Name.clap"
 

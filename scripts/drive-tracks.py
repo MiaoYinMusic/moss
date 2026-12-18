@@ -28,6 +28,12 @@ def bounce(name):
     assert peak > 0 and db == -math.inf
 
 
+def notes(project):
+    """How many each track with a synthesizer has."""
+    tracks = re.split(r"^track \d+ ", project, flags=re.M)
+    return [track.count("    note ") for track in tracks if track.startswith('"Synth" ')]
+
+
 both("size 1440,900")
 with wave.open(str(anna.folder / "Pulse.wav"), "wb") as wav:
     wav.setparams((1, 2, 48000, 0, "NONE", ""))
@@ -36,7 +42,7 @@ with wave.open(str(anna.folder / "Pulse.wav"), "wb") as wav:
 for y in (243, 327):
     anna.do(f"click 303,{y}", "choose Pulse.wav", "key cmd-shift-i", "wait-idle")
 for player in (anna, ben):
-    player.until(" here Ready")
+    player.files(2)
 assert agree().count("    file ") == 2
 anna.do("click 267,243", "click 267,327 shift", "shot selected.png")
 anna.until('regions ["Pulse", "Pulse"]')
@@ -103,6 +109,8 @@ anna.do("key ctrl-cmd-b", "wait-idle", "click #audio-Files-1", "shot place.png",
 anna.until('"Bass_bip" Audio')
 after = expect('"Bass_bip" Audio')
 assert '"Drums_bip" Audio' in after and after.count(" muted") == 2
+for player in (anna, ben):
+    player.files(4)
 anna.do("key cmd-z")
 assert "_bip" not in agree()
 
@@ -119,7 +127,7 @@ anna.until("recording true")
 anna.do("wait 2.6", "keydown a", "wait 0.2", "keyup a", "key space", "key cmd-k")
 anna.until("recording false")
 played = agree()
-assert played.count("    note ") == silent.count("    note ") + 2, played
+assert notes(played) == [n + 1 for n in notes(silent)], played
 ben.do("shot layers.png")
 bounce("layers.wav")
 anna.do("key cmd-z")

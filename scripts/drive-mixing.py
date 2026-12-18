@@ -14,6 +14,8 @@ def points(project):
 
 
 def output(project, name):
+    if "\n  No Output" in strip(project, name):
+        return "No Output"
     route = re.search(r'  output "(.+)"', strip(project, name))
     return route[1] if route else "Stereo Out"
 
@@ -45,7 +47,7 @@ anna.do("microphone 330", "key r")
 anna.until("recording true")
 anna.do("wait 7.6", "key space", "microphone off", "key enter")
 for player in (anna, ben):
-    player.until(" here Ready")
+    player.files()
 recording = strip(expect("    file "), "Drums")
 assert re.search(r'region .* start 0 length [1-9]', recording), recording
 

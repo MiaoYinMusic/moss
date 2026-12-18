@@ -28,7 +28,7 @@ together("size 1600,960", "size 1600,960")
 solo(anna.folder / "Solo.wav")
 anna.do("click 303,243", "choose Solo.wav", "key cmd-shift-i")
 for player in (anna, ben):
-    player.until(" here Ready")
+    player.files()
     player.do("click 560,260", "key e", "wait-idle")
 
 anna.do("click #audio-mode", 'click "Flex Pitch"')

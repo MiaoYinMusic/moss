@@ -56,7 +56,7 @@ anna.do("microphone 330", "key r")
 anna.until("recording true")
 anna.do("wait 3.4", "key space", "microphone off", "key enter")
 for player in (anna, ben):
-    player.until(" here Ready")
+    player.files()
 # The slider is in the header of the track. In the mixer Drums is the second strip of 112 px.
 both("key x")
 anna.do("click " + anna.slot(1, "effect-slot"), 'wait-for "Reverb"', 'click "Reverb"', "click #effect-close",
@@ -89,10 +89,8 @@ assert "0.0 dB" not in strip(after, "Bass").splitlines()[0], "Where is the chang
 fader = re.compile(r" Audio (\S+ dB) ")
 assert fader.search(strip(after, "Drums"))[1] == fader.search(strip(after, "Drums_bip"))[1]
 assert "muted" in strip(after, "Drums") and 'slot "Reverb"' not in strip(after, "Drums_bip")
-for _ in range(200):
-    if "here Ready" in strip(ben.state(), "Drums_bip"):
-        break
-    ben.do("wait 0.05")
+for player in (anna, ben):
+    player.files(2)
 mix("after.wav")
 for player in (anna, ben):
     same_sound(player, "before.wav", "after.wav")
@@ -110,7 +108,7 @@ ben.do("key ctrl-cmd-b", 'wait-for "Restore Defaults"', 'click "Replace"',
 ben.until('"Drums_bip" Audio')
 project = expect('"Drums_bip" Audio')
 assert "Drums" not in names(project), names(project)
-anna.until("here Ready")
+anna.files()
 mix("replaced.wav")
 for player in (anna, ben):
     same_sound(player, "before.wav", "replaced.wav")

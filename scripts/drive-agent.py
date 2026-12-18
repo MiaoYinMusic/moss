@@ -179,7 +179,7 @@ def story():
     pulse = complete(edit("Import the pulse", dict(do="import_audio", path=str(path), at="1")))
     audio, clip = pulse["tracks"][0], pulse["regions"][0]
     for person in (anna, ben):
-        person.until(" here Ready")
+        person.files()
     anna.do("key cmd-a")
     assert tool("read", kind="pointing")["regions"] == [clip]
     meter = complete(tool("measure", region=clip))
@@ -208,6 +208,8 @@ def story():
             wav.writeframes(frames)
     melody = complete(edit("Import the melody", dict(do="import_audio", path=str(path), at="1")))
     lead, voice_part = melody["tracks"][0], melody["regions"][0]
+    for person in (anna, ben):
+        person.files(2)
     edit("Tune the melody to A minor", dict(do="set_strip", track=lead, flex="pitch"),
          dict(do="correct_pitch", region=voice_part, scale="A minor", strength=100))
     notes = tool("read", kind="pitches", region=voice_part)["items"]

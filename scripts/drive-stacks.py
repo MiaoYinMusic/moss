@@ -69,7 +69,7 @@ with wave.open(str(anna.folder / "Pulse.wav"), "wb") as wav:
 for y in (243, 327):
     anna.do(f"click 303,{y}", "choose Pulse.wav", "key cmd-shift-i", "wait-idle")
 for player in (anna, ben):
-    player.until(" here Ready")
+    player.files(2)
 assert agree().count("    file ") == 2
 anna.do("key enter", "click 267,159", "wait-idle", "wait 0.3", "click #instrument-slot", "type Synth", "key enter",
         "wait-idle", "click #effect-close")
