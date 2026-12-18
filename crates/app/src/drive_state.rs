@@ -372,6 +372,25 @@ fn write_people(out: &mut String, session: &Session, include_invite: bool) -> st
         follow.is_following,
         (follow.leader).and_then(|id| Some(session.project().person(id)?.name.as_str()))
     )?;
+    let call = session.call();
+    if call.status != moss_session::CallStatus::NotShared {
+        let microphone = if call.microphone { "on" } else { "off" };
+        writeln!(out, "call {:?} microphone {microphone}", call.status)?;
+    }
+    let talking = session.talking();
+    for caller in &call.callers {
+        let name = session.project().person(caller.person).map(|it| &it.name);
+        let microphone = if caller.microphone { "on" } else { "off" };
+        let (name, db) = (name.map_or("", |it| it), caller.volume_db);
+        let talks = match talking.contains(&caller.person) {
+            true => " talking",
+            false => "",
+        };
+        writeln!(
+            out,
+            "caller {name:?} microphone {microphone} volume {db}{talks}"
+        )?;
+    }
     for person in session.people() {
         let recording = [person.recording, person.also_recording].into_iter();
         let recording = recording.filter_map(|track| session.project().track(track?));

@@ -11,7 +11,7 @@ use gpui::{
 use moss_model::{Bars, Bpm, MAX_TIME, Ticks, TimeSignature};
 use serde::{Deserialize, Serialize};
 
-use crate::bridge::people::TOGETHER;
+use crate::bridge::people::{MICROPHONE, TOGETHER};
 use crate::busy;
 use crate::channel_strip::{db_text, decibels, fraction};
 use crate::commands::{
@@ -24,7 +24,7 @@ use crate::layout::{CONTROL_BAR_HEIGHT, Lower, Side};
 use crate::menus::Popup;
 use crate::musical_time::{Position, time_text};
 use crate::shell::Shell;
-use crate::workspace;
+use crate::workspace::{self, Workspace};
 use crate::{theme, ui};
 
 /// Dragging a number by this much changes it by one.
@@ -35,6 +35,8 @@ const NEEDED: f32 = 1012.0;
 /// What each face in the share button needs. It shows three at most, and then how
 /// many more there are.
 const FACE: f32 = 20.0;
+/// What the share button gives back without its word.
+const WORD: f32 = 64.0;
 const SKIP: f32 = 2.0 * (ui::BAR_BUTTON + 1.0);
 const VOLUME: f32 = 136.0;
 const KEY: f32 = 62.0;
@@ -46,6 +48,8 @@ const STATUS: f32 = 150.0;
 struct Room {
     /// On the share button.
     word: bool,
+    /// It is also in the toolbar over the tracks.
+    division: bool,
     /// Rewind and forward.
     skip: bool,
     volume: bool,
@@ -69,10 +73,15 @@ struct Lcd {
 
 impl Room {
     /// What is used most gets its place first.
-    fn of(width: f32, faces: usize, is_shared: bool) -> Self {
-        let together = if is_shared { TOGETHER } else { 0.0 };
-        let mut left = width - NEEDED - FACE * faces.min(4) as f32 - together;
-        let word = left >= 0.0;
+    fn of(width: f32, faces: usize, together: f32) -> Self {
+        // With nobody online the invitation icon still takes a place.
+        let share = if together > 0.0 {
+            16.0 + FACE * faces.clamp(1, 4) as f32
+        } else {
+            0.0
+        };
+        let mut left = width - NEEDED - share - together;
+        let (word, division) = (left >= 0.0, left >= -WORD);
         let mut take = |wanted: f32| {
             let fits = left >= wanted;
             left -= if fits { wanted } else { 0.0 };
@@ -80,6 +89,7 @@ impl Room {
         };
         Self {
             word,
+            division,
             skip: take(SKIP),
             volume: take(VOLUME),
             load: take(LOAD),
@@ -157,7 +167,15 @@ impl Shell {
         let width = window.viewport_size().width.as_f32();
         let is_together = session.follow_state().is_following;
         let together = self.people.together_button(session);
-        let room = Room::of(width, self.people.online(), together.is_some());
+        let microphone = self.people.microphone_button(session);
+        // What people need to work together, beside the share button.
+        let wanted = if together.is_some() { TOGETHER } else { 0.0 }
+            + if microphone.is_some() {
+                MICROPHONE
+            } else {
+                0.0
+            };
+        let room = Room::of(width, self.people.online(), wanted);
         // These must be seen in every window: why there is no sound, and the only
         // job that was asked for and can be cancelled. They take the place of the
         // master volume, which is also in the inspector.
@@ -170,8 +188,8 @@ impl Shell {
         let lcd = Lcd {
             key: room.key,
             load: room.load || self.has_dropouts,
-            only_first: needs_place && !room.volume,
-            no_division: self.has_dropouts && !room.load,
+            only_first: needs_place && !room.volume || self.has_dropouts && !room.division,
+            no_division: !room.division || self.has_dropouts && !room.load,
         };
         let volume = has_volume.then(|| self.render_volume(window, cx));
         let click = ui::capsule()
@@ -193,9 +211,12 @@ impl Shell {
                 .tooltip(ui::tip(hint::<ToggleMetronome>()))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_metronome(cx))),
             );
+        // Leave the faces in People while the job needs this space.
+        let compact = needs_place && !room.word;
+        let gap = px(if compact { 5.0 } else { 10.0 });
         let share = self
             .people
-            .share_button(room.word)
+            .share_button(room.word, compact)
             .on_click(cx.listener(|this, _, window, cx| this.open_share(window, cx)));
         let together = together.map(|button| {
             button.on_click(cx.listener(move |this, _, _, cx| {
@@ -204,13 +225,18 @@ impl Shell {
                 });
             }))
         });
+        let microphone = microphone.map(|button| {
+            button.on_click(cx.listener(|this, _, _, cx| {
+                (this.document).update(cx, Workspace::toggle_call_microphone);
+            }))
+        });
         div()
             .flex_none()
             .h(px(CONTROL_BAR_HEIGHT))
-            .px(px(10.0))
+            .px(gap)
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(gap)
             .bg(theme::bar())
             .border_b_1()
             .border_color(theme::border())
@@ -222,7 +248,7 @@ impl Shell {
                     })
                     .flex()
                     .justify_between()
-                    .gap(px(10.0))
+                    .gap(gap)
                     .child(self.render_views(cx))
                     .child(self.render_transport(room.skip, cx)),
             )
@@ -233,7 +259,7 @@ impl Shell {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(gap)
                     .child(click)
                     .child(
                         div()
@@ -247,7 +273,12 @@ impl Shell {
                             .children(ring),
                     )
                     .children(volume)
-                    .child(ui::capsule().children(together).child(share))
+                    .child(
+                        ui::capsule()
+                            .children(microphone)
+                            .children(together)
+                            .child(share),
+                    )
                     .child(self.render_panels(cx)),
             )
     }
@@ -1057,15 +1088,16 @@ mod tests {
     fn a_narrow_window_keeps_what_is_used_most() {
         let all = Room {
             word: true,
+            division: true,
             skip: true,
             volume: true,
             key: true,
             load: true,
             status: true,
         };
-        assert_eq!(Room::of(1600.0, 0, false), all);
-        assert!(Room::of(1440.0, 0, false).key);
-        let shared = Room::of(1440.0, 2, true);
+        assert_eq!(Room::of(1600.0, 0, 0.0), all);
+        assert!(Room::of(1440.0, 0, 0.0).key);
+        let shared = Room::of(1440.0, 2, TOGETHER);
         assert_eq!(
             shared,
             Room {
@@ -1074,8 +1106,19 @@ mod tests {
                 ..all
             }
         );
-        let narrow = Room::of(1120.0, 0, false);
+        // The volume is also in the inspector, and the microphone is nowhere else.
+        let in_call = Room::of(1440.0, 2, TOGETHER + MICROPHONE);
+        assert!(in_call.skip && !in_call.key && !in_call.status);
+        let narrow = Room::of(1120.0, 0, 0.0);
         assert!(narrow.skip && !narrow.volume);
-        assert_eq!(Room::of(1120.0, 3, true), Room::default());
+        let one_more = Room::of(1120.0, 2, TOGETHER + MICROPHONE);
+        assert_eq!(one_more, Room::default());
+        assert_eq!(
+            Room::of(1120.0, 2, TOGETHER),
+            Room {
+                division: true,
+                ..one_more
+            }
+        );
     }
 }

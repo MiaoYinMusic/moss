@@ -119,6 +119,8 @@ pub struct Shell {
     title: String,
     intervals: u64,
     awake: Option<Awake>,
+    /// When the settings for calls have changed that are not on disk yet.
+    call_settings_at: Option<Instant>,
     /// The panel and the question of Save As, and then the wait for files.
     saving_as: Option<Task<()>>,
     import_errors: Vec<String>,
@@ -280,6 +282,7 @@ impl Shell {
             effects,
             notes: Notes::default(),
             people: People::default(),
+            call_settings_at: None,
             roll,
             audio,
             sounds: Audio::default(),
@@ -370,6 +373,10 @@ impl Shell {
         if !changed.project.is_empty() {
             self.refresh_title(window, cx);
         }
+        // A slider that is dragged changes them many times.
+        if (self.call_settings_at).is_some_and(|at| at.elapsed() >= SAVE_INTERVAL) {
+            self.save_call_settings(cx);
+        }
         // The view moves with the playhead. Where it stops is what counts.
         if self.saved_at.elapsed() >= SAVE_INTERVAL && !playing {
             self.save_window(window, cx);
@@ -421,6 +428,9 @@ impl Shell {
         }
         if changed.sharing && self.share_dialog.is_none() {
             self.tell_not_moved(cx);
+        }
+        if changed.sharing {
+            self.keep_call_settings(cx);
         }
         if changed.devices
             && let Some(Popup::Inputs { track, .. }) = self.open_popup
@@ -530,12 +540,30 @@ impl Shell {
         });
     }
 
+    fn keep_call_settings(&mut self, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| {
+            if crate::settings_window::keep_call_settings(cx, w.session().preferences()) {
+                self.call_settings_at = Some(Instant::now());
+            }
+        });
+    }
+
+    fn save_call_settings(&mut self, cx: &mut Context<Self>) {
+        if self.call_settings_at.take().is_some()
+            && let Err(problem) = crate::settings_window::save_settings(cx)
+        {
+            self.complain(problem, cx);
+        }
+    }
+
     /// Just before the project is closed.
     pub fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.read(cx).is_closed() {
             return;
         }
         self.save_window(window, cx);
+        self.keep_call_settings(cx);
+        self.save_call_settings(cx);
         self.document.update(cx, |w, cx| {
             let typing = self.typing.as_ref();
             (self.notes).release_all(w.session_mut(), &self.roll, typing, cx);

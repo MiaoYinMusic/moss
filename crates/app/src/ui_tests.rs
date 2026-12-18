@@ -3,6 +3,7 @@
 
 mod audio;
 mod automation;
+mod calls;
 mod fields;
 mod globals;
 mod loops;
@@ -2697,30 +2698,7 @@ fn a_narrow_window_has_a_place_for_what_is_urgent(cx: &mut TestAppContext) {
         });
     });
     rig.tick();
-    for width in [1120.0, 1200.0, 1300.0, 1440.0, 1800.0] {
-        rig.cx.simulate_resize(size(px(width), px(860.0)));
-        for people in [
-            &[][..],
-            &["Robin"],
-            &["Robin", "Kim"],
-            &["A", "B", "C", "D"],
-        ] {
-            pretend(&mut rig, people, None, false);
-            let mut all = [&CONTROL_BAR[..], &["play-together"]].concat();
-            lie_apart(&mut rig, width, &all);
-            pretend(&mut rig, people, None, true);
-            assert!(rig.cx.debug_bounds("load").is_some());
-            lie_apart(&mut rig, width, &all);
-            pretend(&mut rig, people, Some(JobKind::Rendering), true);
-            lie_apart(&mut rig, width, &[&all[..], &["busy"]].concat());
-            pretend(&mut rig, people, Some(JobKind::Bouncing), false);
-            all.extend(["status", "cancel-bounce"]);
-            let status = rig.cx.debug_bounds("status").unwrap().size.width;
-            assert!(status >= px(150.0), "{status:?} for {people:?} in {width}");
-            all.retain(|it| *it != "status"); // It has the other in it.
-            lie_apart(&mut rig, width, &all);
-        }
-    }
+    calls::check_bar(&mut rig, false);
 }
 
 #[gpui::test]

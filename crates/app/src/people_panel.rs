@@ -1,8 +1,15 @@
 //! Presence and transfers. Everyone who follows listens to the same room.
 
 use gpui::{Context, Div, EventEmitter, Hsla, Window, div, prelude::*, px};
+use moss_model::PersonId;
+use moss_session::MOST_VOLUME_DB;
+use std::collections::BTreeSet;
 
+use crate::icons::{Icon, icon};
 use crate::{theme, ui};
+
+/// The left end of the slider for a voice. There it is silent.
+pub const QUIETEST_DB: f32 = -36.0;
 
 #[derive(Clone, PartialEq)]
 pub struct PersonData {
@@ -14,6 +21,23 @@ pub struct PersonData {
     pub online: bool,
     /// Has switched on Play together.
     pub together: bool,
+    /// None is not in the call.
+    pub voice: Option<VoiceData>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct VoiceData {
+    pub microphone: bool,
+    pub talking: bool,
+    /// Minus infinity silences them on this Mac.
+    pub volume_db: f32,
+}
+
+/// The switch for the call in this project.
+#[derive(Clone, PartialEq)]
+pub struct CallData {
+    pub on: bool,
+    pub problem: Option<&'static str>,
 }
 
 #[derive(PartialEq)]
@@ -36,12 +60,16 @@ pub struct PeopleData {
     pub together: bool,
     pub started_by: Option<String>,
     pub connection: String,
+    /// None while there can be no call.
+    pub call: Option<CallData>,
     pub transfers: Vec<Transfer>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PeopleEvent {
     SetTogether(bool),
+    HearCall(bool),
+    SetVolume { person: [u8; 16], db: f32 },
 }
 
 #[derive(Default)]
@@ -59,12 +87,26 @@ impl PeoplePanel {
         }
     }
 
+    pub fn show_speakers(&mut self, talking: &BTreeSet<PersonId>, cx: &mut Context<Self>) {
+        for person in &mut self.data.people {
+            if let Some(voice) = &mut person.voice {
+                voice.talking = talking.contains(&PersonId::from_bytes(person.id));
+            }
+        }
+        cx.notify();
+    }
+
     pub fn data(&self) -> &PeopleData {
         &self.data
     }
 }
 
 impl PersonData {
+    /// Right now.
+    pub(crate) fn talks(&self) -> bool {
+        self.voice.is_some_and(|voice| voice.talking)
+    }
+
     pub(crate) fn badge(&self) -> Div {
         let mut words = self.name.split_whitespace();
         let first = words.next().and_then(|word| word.chars().next());
@@ -78,6 +120,9 @@ impl PersonData {
             .flex_none()
             .size(px(22.))
             .rounded_full()
+            .when(self.talks(), |badge| {
+                badge.border_2().border_color(theme::accent())
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -122,6 +167,67 @@ impl PersonData {
                         row.child(dim(detail).line_clamp(2))
                     }),
             )
+            .children(self.voice.map(|voice| {
+                let (shape, color) = match voice.microphone {
+                    true => (Icon::Microphone, theme::accent()),
+                    false => (Icon::MicrophoneOff, theme::text_dim()),
+                };
+                icon(shape, 16.0, color).flex_none()
+            }))
+    }
+
+    /// How loud they are here. It is below what they do.
+    fn volume(&self, window: &mut Window, cx: &mut Context<PeoplePanel>) -> Option<Div> {
+        let voice = self.voice.filter(|_| !self.you)?;
+        let (person, is_silent) = (self.id, voice.volume_db < QUIETEST_DB);
+        let name = u128::from_be_bytes(person);
+        let shape = if is_silent {
+            Icon::SpeakerOff
+        } else {
+            Icon::Speaker
+        };
+        let tip = match is_silent {
+            true => format!("Hear {}", self.name),
+            false => format!("Do not hear {}", self.name),
+        };
+        let silence = ui::icon_button(format!("silence-{name:x}"), tip.clone(), shape, is_silent)
+            .tooltip(ui::tip(tip))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                let db = if is_silent { 0.0 } else { f32::NEG_INFINITY };
+                cx.emit(PeopleEvent::SetVolume { person, db });
+            }));
+        let panel = cx.entity();
+        let range = MOST_VOLUME_DB - QUIETEST_DB;
+        let slider = ui::slider(
+            format!("voice-{name:x}"),
+            (voice.volume_db - QUIETEST_DB) / range,
+            window,
+            cx,
+            move |value, _, cx| {
+                let db = match (QUIETEST_DB + value * range).round() {
+                    QUIETEST_DB => f32::NEG_INFINITY,
+                    db => db,
+                };
+                panel.update(cx, |_, cx| cx.emit(PeopleEvent::SetVolume { person, db }));
+            },
+        );
+        let value = match is_silent {
+            true => "Silent".to_owned(),
+            false if voice.volume_db.abs() < 0.5 => "0 dB".to_owned(),
+            false => format!("{:+.0} dB", voice.volume_db),
+        };
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .pl(px(26.0))
+                .pb_1()
+                .child(silence)
+                .child(slider)
+                .child(dim(value)),
+        )
     }
 }
 
@@ -176,8 +282,26 @@ impl Transfer {
 }
 
 impl Render for PeoplePanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let data = &self.data;
+        let people: Vec<_> = (data.people.iter())
+            .map(|person| {
+                div()
+                    .child(person.row())
+                    .children(person.volume(window, cx))
+            })
+            .collect();
+        let call = data.call.as_ref().map(|call| {
+            let on = call.on;
+            let hears = ui::checkbox("hear-call", on)
+                .child("Hear the call")
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(PeopleEvent::HearCall(!on))));
+            div()
+                .px_3()
+                .pt_1()
+                .child(hears)
+                .children(call.problem.map(|problem| dim(problem).pt_1()))
+        });
         div()
             .w(px(280.))
             .max_w_full()
@@ -209,7 +333,8 @@ impl Render for PeoplePanel {
                         data.started_by
                             .as_ref()
                             .map(|name| dim(format!("Leading · {name}")).px_3().truncate()),
-                    ),
+                    )
+                    .children(call),
             )
             .child(
                 div()
@@ -222,7 +347,7 @@ impl Render for PeoplePanel {
                     .when(data.people.is_empty(), |list| {
                         list.child(dim("No one is here yet."))
                     })
-                    .children(data.people.iter().map(PersonData::row))
+                    .children(people)
                     .child(
                         div()
                             .mt_2()
@@ -250,6 +375,7 @@ pub(crate) fn person(id: u8) -> PersonData {
         status: String::new(),
         online: true,
         together: false,
+        voice: None,
     }
 }
 
@@ -287,6 +413,82 @@ mod tests {
         cx.simulate_click(p, Default::default());
         assert_eq!(events.try_recv().unwrap(), PeopleEvent::SetTogether(false));
         assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn each_voice_has_a_volume_and_the_call_a_switch(cx: &mut TestAppContext) {
+        let (panel, cx) = cx.add_window_view(|_, _| PeoplePanel::default());
+        let mut events = cx.events(&panel);
+        let voice = |volume_db| VoiceData {
+            microphone: true,
+            talking: true,
+            volume_db,
+        };
+        let data = |volume_db| PeopleData {
+            people: vec![
+                PersonData {
+                    voice: Some(voice(0.)),
+                    ..person(0)
+                },
+                PersonData {
+                    voice: Some(voice(volume_db)),
+                    ..person(1)
+                },
+                person(2),
+            ],
+            call: Some(CallData {
+                on: true,
+                problem: None,
+            }),
+            ..Default::default()
+        };
+        panel.update(cx, |panel, cx| panel.set_data(data(0.), cx));
+        cx.simulate_resize(size(px(280.), px(500.)));
+        let nobody = ["silence-0", "voice-0", "silence-2", "voice-2"];
+        assert!(nobody.iter().all(|id| cx.debug_bounds(id).is_none()));
+
+        let click = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+            let at = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(at, Default::default());
+        };
+        let one = person(1).id;
+        let volume = |db| PeopleEvent::SetVolume { person: one, db };
+        click(cx, "silence-1");
+        assert_eq!(events.try_recv().unwrap(), volume(f32::NEG_INFINITY));
+        click(cx, "voice-1");
+        assert_eq!(events.try_recv().unwrap(), volume(-12.));
+        // All the way to the left is silent as well.
+        let slider = cx.debug_bounds("voice-1").unwrap();
+        let left = gpui::point(slider.left() + px(1.), slider.center().y);
+        cx.simulate_click(left, Default::default());
+        assert_eq!(events.try_recv().unwrap(), volume(f32::NEG_INFINITY));
+        panel.update(cx, |p, cx| p.set_data(data(f32::NEG_INFINITY), cx));
+        cx.run_until_parked();
+        click(cx, "silence-1");
+        assert_eq!(events.try_recv().unwrap(), volume(0.));
+
+        // Somebody stops talking while the slider is held.
+        let at = |x: f32| gpui::point(slider.left() + slider.size.width * x, slider.center().y);
+        let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_down(at(0.5), left, none);
+        assert_eq!(events.try_recv().unwrap(), volume(-12.));
+        panel.update(cx, |p, cx| {
+            p.set_data(data(-12.), cx);
+            p.show_speakers(&BTreeSet::new(), cx);
+            assert!(!p.data().people[1].talks());
+        });
+        cx.run_until_parked();
+        cx.simulate_mouse_move(at(1.5), left, none);
+        assert_eq!(events.try_recv().unwrap(), volume(MOST_VOLUME_DB));
+        cx.simulate_mouse_up(at(1.5), left, none);
+        cx.simulate_mouse_move(at(0.5), None, none);
+        assert!(events.try_recv().is_err());
+
+        click(cx, "hear-call");
+        assert_eq!(events.try_recv().unwrap(), PeopleEvent::HearCall(false));
+        panel.update(cx, |p, cx| p.set_data(PeopleData::default(), cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("hear-call").is_none());
     }
 
     #[test]

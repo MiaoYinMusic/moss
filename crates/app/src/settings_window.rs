@@ -48,6 +48,8 @@ pub trait Devices {
         None
     }
 
+    fn read_listening(&self, _settings: &mut Settings, _: &App) {}
+
     fn apply_settings(&self, _settings: &Settings, _: &mut App) -> Result<(), String> {
         Ok(())
     }
@@ -170,21 +172,46 @@ pub fn change_settings(cx: &mut App, change: impl FnOnce(&mut Settings)) -> Resu
     let prefs = cx.global::<Preferences>();
     let (devices, current) = (prefs.devices.clone(), prefs.current.clone());
     let mut next = current.read(cx).clone();
+    // The last click in People may be newer than the last tick.
+    devices.read_listening(&mut next, cx);
     change(&mut next);
     devices.apply_settings(&next, cx)?;
     current.update(cx, |settings, cx| {
         *settings = next;
         cx.notify();
     });
-    let Some(folder) = &cx.global::<Preferences>().folder else {
+    save_settings(cx)
+}
+
+pub fn save_settings(cx: &App) -> Result<(), String> {
+    let prefs = cx.global::<Preferences>();
+    let Some(folder) = &prefs.folder else {
         return Ok(());
     };
-    current.read(cx).save(folder).map_err(|e| {
+    prefs.current.read(cx).save(folder).map_err(|e| {
         format!(
             "Cannot save settings. Check permissions on {}. {e}",
             folder.display()
         )
     })
+}
+
+/// What is chosen for calls in the project's window. Returns whether it is new, and then
+/// [`save_settings`] has to follow.
+pub fn keep_call_settings(cx: &mut App, preferences: &moss_session::Preferences) -> bool {
+    let Some(current) = cx.try_global::<Preferences>().map(|it| it.current.clone()) else {
+        return false;
+    };
+    let settings = current.read(cx);
+    if (settings.hears_call, &settings.voice_volumes)
+        == (preferences.hears_call, &preferences.voice_volumes)
+    {
+        return false;
+    }
+    current.update(cx, |settings, _| {
+        settings.set_listening(preferences);
+    });
+    true
 }
 
 fn disabled_ids(settings: &Settings) -> Vec<InputId> {
@@ -274,7 +301,7 @@ impl Tab {
     fn height(self) -> f32 {
         match self {
             Self::General => 344.0,
-            Self::Audio => 564.0,
+            Self::Audio => 600.0,
             Self::Midi => 328.0,
             Self::Plugins => 504.0,
             Self::Agents => 464.,
@@ -452,7 +479,13 @@ impl SettingsWindow {
         }
         match self.devices.clone().apply_audio(&audio, cx) {
             Ok(()) => {
-                self.change(cx, |s| s.audio = audio);
+                self.change(cx, |s| {
+                    // It is a channel of the device.
+                    if s.audio.input != audio.input {
+                        s.call_input = None;
+                    }
+                    s.audio = audio;
+                });
                 self.refresh(true, cx);
             }
             Err(error) => {
@@ -925,6 +958,16 @@ impl SettingsWindow {
                 this.apply(audio, cx);
             },
         );
+        let (single, pairs) = InputChannels::choices(self.input_channels(cx));
+        let mut calls = vec![(None, "Default Input".to_owned())];
+        calls.extend((single.into_iter().chain(pairs)).map(|it| (Some(it), it.to_string())));
+        let call_input = self.menu(
+            "call-input",
+            calls,
+            &settings.call_input,
+            cx,
+            |this, input, cx| this.change(cx, |s| s.call_input = input),
+        );
         let mut grids = vec![(None, "Off".into())];
         for n in [4, 8, 16, 32] {
             grids.push((Some(moss_model::TICKS_PER_WHOLE / n), format!("1/{n}")));
@@ -996,6 +1039,11 @@ impl SettingsWindow {
                         row("Default Input")
                             .child(div().w(px(150.)).child(input))
                             .child(hint("Tracks choose their own in the channel strip.")),
+                    )
+                    .child(
+                        row("Call Input")
+                            .child(div().w(px(150.)).child(call_input))
+                            .child(hint("Your voice, in shared projects.")),
                     )
                     .child(row("I/O Buffer Size").child(div().w(px(150.0)).child(buffer)))
                     .children(trip)
@@ -1149,6 +1197,8 @@ mod fixtures {
         pub audio: RefCell<AudioSettings>,
         pub tests: RefCell<Vec<bool>>,
         pub denied: Cell<bool>,
+        /// No audio device can be opened.
+        pub refuses: Cell<bool>,
         pub inputs: RefCell<Vec<InputInfo>>,
         pub disabled: RefCell<Vec<InputId>>,
     }
@@ -1196,7 +1246,7 @@ mod fixtures {
         }
 
         fn apply_audio(&self, audio: &AudioSettings, _: &mut App) -> Result<(), String> {
-            if audio.output.as_deref() == Some("two") {
+            if audio.output.as_deref() == Some("two") || self.refuses.get() {
                 return Err("Reconnect the USB interface.".into());
             }
             self.audio.replace(audio.clone());
@@ -2055,6 +2105,27 @@ mod tests {
         rig.click("scan-failed");
         assert_eq!(rig.cx.read(|cx| library.read(cx).progress().scanning), 3);
         settle(&mut rig);
+    }
+
+    #[gpui::test]
+    fn the_call_input_goes_only_with_its_device(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("Audio");
+        rig.click("call-input");
+        rig.click("call-input-2");
+        let second = Some(InputChannels {
+            first: 1,
+            stereo: false,
+        });
+        assert_eq!(rig.saved().call_input, second);
+        for refuses in [true, false] {
+            rig.devices.refuses.set(refuses);
+            rig.click("input");
+            rig.click("input-1");
+            let saved = rig.saved();
+            assert_eq!(saved.audio.input.is_none(), refuses);
+            assert_eq!(saved.call_input, second.filter(|_| refuses));
+        }
     }
 
     #[gpui::test]

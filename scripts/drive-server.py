@@ -197,8 +197,37 @@ def first_visit(folder, address):
     check_song()
 
 
+def calls():
+    """Both stay in the song. The microphones are tones, and nobody hears this."""
+    print("5  Anna and Ben talk, and Ben turns Anna down")
+    for player, other in ((anna, "Ben"), (ben, "Anna")):
+        player.until("call Ready microphone off")
+        player.until(f'caller "{other}" microphone off volume 0\n')
+        player.do("microphone 440")
+    anna.do("click #call-microphone")
+    anna.until("call Ready microphone on")
+    ben.until('caller "Anna" microphone on volume 0 talking')
+    assert "talking" not in anna.state()
+    ben.do("click #call-microphone")
+    anna.until('caller "Ben" microphone on volume 0 talking')
+    ben.do("click #side-people", "wait-idle")
+    picture(ben, "call")
+    ben.do('click "Do not hear Anna"')
+    ben.until('caller "Anna" microphone on volume -inf')
+    picture(ben, "silenced")
+    ben.do('click "Hear Anna"', "click #hear-call")
+    ben.until("call Left microphone off")
+    # Wait for the server to tell Anna. With no callers the people follow immediately.
+    anna.until("call Ready microphone on\nperson ")
+    ben.do("click #hear-call", "click #side-people")
+    ben.until('caller "Anna" microphone on volume 0 talking')
+    anna.do("click #call-microphone")
+    ben.until('caller "Anna" microphone off volume 0\n')
+    check_song()
+
+
 def return_visit(folder, address):
-    print("6  Anna lists again, Ben leaves and rejoins the same local copy")
+    print("7  Anna lists again, Ben leaves and rejoins the same local copy")
     toggle_listing(LISTED)
     ben.do("click #show-share", "click #leave-project", "click #confirm-stop")
     ben.until("sharing not shared")
@@ -216,7 +245,7 @@ def return_visit(folder, address):
     expect('"Solo" Audio')
     check_song()
 
-    print("7  Anna forgets the server, the open project still syncs")
+    print("8  Anna forgets the server, the open project still syncs")
     settings(anna)
     anna.do("click #Sharing", "click #remove-server-0")
     assert not controls(anna, "saved-server")
@@ -226,7 +255,7 @@ def return_visit(folder, address):
     edit(anna, "Coda")
     check_song()
 
-    print("8  Anna shares a song without a server, adds one, and the song moves there")
+    print("9  Anna shares a song without a server, adds one, and the song moves there")
     anna.do("key cmd-n", "wait-idle")
     create(anna, THIRD)
     add_track(anna, "Cello")
@@ -264,8 +293,9 @@ with tempfile.TemporaryDirectory(dir=anna.folder.parent) as directory:
     with server(folder) as address:
         (folder / "link").write_text(f"moss+server://{address}/{key}")
         first_visit(folder, address)
+        calls()
 
-    print("5  Server killed, Anna edits offline, both reconnect without a retry")
+    print("6  Server killed, Anna edits offline, both reconnect without a retry")
     for player in (anna, ben):
         player.until("sharing Offline")
     add_track(anna, "Strings")
