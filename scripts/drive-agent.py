@@ -132,7 +132,7 @@ def story():
     assert receive(number)["protocolVersion"] == "2025-06-18"
     send("notifications/initialized", {}, True)
     tools = receive(send("tools/list", {}))["tools"]
-    assert len(tools) == 8
+    assert len(tools) == 10
     read = next(t for t in tools if t["name"] == "read")
     assert {"keys", "chords"} <= set(read["inputSchema"]["properties"]["kind"]["enum"])
     key = send("tools/call", {"name": "look"})
