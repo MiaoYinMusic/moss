@@ -12,6 +12,22 @@ use moss_session::{AudioConfig, Health, KeyPress, LoadedPlugin, PluginHost, Repl
 pub struct WithoutWindows(pub Rc<dyn PluginHost>);
 
 impl PluginHost for WithoutWindows {
+    fn build(&self, plugin: &moss_model::Device) -> Option<([u8; 16], u64)> {
+        self.0.build(plugin)
+    }
+
+    fn stats_path(
+        &self,
+        id: moss_host::PluginId,
+        build: ([u8; 16], u64),
+    ) -> Option<std::path::PathBuf> {
+        self.0.stats_path(id, build)
+    }
+
+    fn revision(&self) -> u64 {
+        self.0.revision()
+    }
+
     fn installed(&self) -> Vec<moss_model::Device> {
         self.0.installed()
     }

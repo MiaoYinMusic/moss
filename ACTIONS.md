@@ -293,6 +293,7 @@ struct Quantize {
 | `measure` | 可选 `track` 或 `tracks`、`from`、`to`、`each`，默认整首混音。测轨道时包含片段的增益和渐变。给 `region` 时可用 `from` 和 `to` 缩小范围，只测相交部分。录音片段单独测，经过通道条之前取值，忽略片段增益和渐变，不含频谱。MIDI 片段或给了 `each` 时测所在轨道。片段和混音的结果含真峰值。`each:"hit"` 在录音的每个起音处测这条轨道。直接返回结果。超过 25 秒才返回任务号，改用 `job` 查询。`do` 里的 `measure` 仍返回任务号 |
 | `transport` | `action` 为 `play`（可给 `at`）、`stop`、`seek`（给 `at`）、`cycle`（给 `from` 和 `to`）、`cycle_off`。只在本机操作，录音和一起播放时拒绝 |
 | `call` | 工程里的语音通话。`action` 为 `look`、`mute_microphone`、`volume`（给 `person`，再给 `db` 或 `"silent":true`）。`db` 从 −36 到 12，0 是原来的音量。都返回 `status`、`my_microphone` 和 `people`，每人有 `name`、`microphone`、`talking`、`db` 和 `silent`。`status` 为 `ready` 时可以通话，其余是 `not_shared`、`connecting`、`left`（这台 Mac 关掉了 Hear the call）、`server_too_old` 和 `full`。能关本人的麦克风，不能打开，也没有别的操作能打开。音量只在本机生效，不进工程，不能撤销 |
+| `plugin` | agent 写的原生插件，见 [EXTENSIONS.md](EXTENSIONS.md) 第 0 节。`{"action":"guide"}` 返回说明，可给 `topic`：`start`、`clap`、`vst3`、`au`、`share`，没打开 Moss 也能读。`{"action":"add","path":"/…/Name.clap"}` 交一个编好的插件，马上返回任务号，用 `job` 等结果。这个 agent 第一次交这个路径时，Moss 在窗口里问本人，答应后才复制、检查和安装。一次检查一个，最多再排八个。结果里每个插件有名字、编号、最多 40 个参数、电平、延迟、用时、`problems`（不改就装不上）和 `remarks`（可以装，但值得看），崩溃时有 `ended`、`step` 和 `stderr`。`replaced` 是换成新版本的正在用的份数。`{"action":"look"}` 列出加过的插件，用在哪里，加进来以后崩过几次、迟了几块。`{"action":"remove","plugin":"Name"}` 把 Moss 里的那一份移到废纸篓。放到轨道上和拧旋钮，用 `do` 里同一套操作 |
 | `job` | `{"job":1}` 等结果，有了马上返回。从助手进程收到请求起等了 25 秒还没有就返回进度，再调用一次接着等。另给 `"cancel":true` 取消。工程打开期间任务号不重复，所有连接共用最多 32 个进行中的任务和最近 100 个完成结果。断线后任务继续，获准的同名 agent 可替同一人查询或取消。排队时返回 `queued:true`，失败时工具报错。编号不认识时只列出自己进行中的任务号 |
 
 共享工程没连上服务器时，`do`、`undo`、`look` 和 `read project` 的答复附 `"offline":true` 和 `unsent`（还没发到服务器的改动数，和分享窗口里的一样）。改动已保存在这台 Mac 上，重新连上就会发出，对方暂时看不到。`refused` 是服务器拒绝的原因和办法，这时不会自己再连，先告诉用户。连着但线路慢或服务器不再收时，只附 `unsent`。都发出去了或未共享的工程不附这两项。用同一个 `id` 重试也按答复时的连接状态算。
@@ -316,7 +317,7 @@ struct Quantize {
 
 在 Rust 里每个连接有自己的 `Desk`，用 `Desk::with_shared` 共用短编号。序号和 `others` 说到哪里都记在各自的 `Desk` 里。每发出一个答复，调用一次 `Desk::others`。
 
-没有打开工程也能列出工具。断开重连会得到新的 Desk，工程没关就能继续用原来的短编号。重新打开工程后，先用 `look` 取短编号。断开前发出的修改有可能已经完成，先查历史再决定是否重发。编写扩展的工具另见 EXTENSIONS.md。
+没有打开工程也能列出工具。断开重连会得到新的 Desk，工程没关就能继续用原来的短编号。重新打开工程后，先用 `look` 取短编号。断开前发出的修改有可能已经完成，先查历史再决定是否重发。
 
 ## 7. 怎样验收
 

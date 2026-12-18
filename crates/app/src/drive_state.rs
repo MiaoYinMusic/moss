@@ -172,6 +172,9 @@ fn write_track(
             if slot.state.is_some() { "kept" } else { "none" },
             if slot.bypassed { " bypassed" } else { "" },
         )?;
+        if let Some([a, b, c, d, ..]) = slot.plugin_build {
+            writeln!(out, "    build {a:02x}{b:02x}{c:02x}{d:02x}")?;
+        }
         if let Some(id) = slot.side_chain {
             writeln!(out, "    side chain {:?}", name(id))?;
         }
