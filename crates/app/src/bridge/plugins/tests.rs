@@ -30,18 +30,26 @@ fn only_bounded_bundles_outside_the_profile_are_copied() {
     symlink("binary", &link).unwrap();
     let stage = Stage::new(&home.root).unwrap();
     let dest = stage.0.join("Gain.clap");
-    let hash = files::bundle(&path, Some(&dest)).unwrap();
-    assert_eq!(hash, files::bundle(&dest, None).unwrap());
+    assert!(files::bundle(&path, Some(&dest), &AtomicBool::new(true)).is_err());
+    assert!(!dest.exists());
+    let hash = files::bundle(&path, Some(&dest), &AtomicBool::new(false)).unwrap();
+    assert_eq!(
+        hash,
+        files::bundle(&dest, None, &AtomicBool::new(false)).unwrap()
+    );
     assert_eq!(fs::read(dest.join("link")).unwrap(), b"first");
     fs::write(path.join("binary"), b"second").unwrap();
-    assert_ne!(files::bundle(&path, None).unwrap(), hash);
+    assert_ne!(
+        files::bundle(&path, None, &AtomicBool::new(false)).unwrap(),
+        hash
+    );
     symlink(&home.root, path.join("escape")).unwrap();
-    assert!(files::bundle(&path, None).is_err());
+    assert!(files::bundle(&path, None, &AtomicBool::new(false)).is_err());
     fs::File::create(dest.join("huge"))
         .unwrap()
         .set_len(500_000_001)
         .unwrap();
-    assert!(files::bundle(&dest, None).is_err());
+    assert!(files::bundle(&dest, None, &AtomicBool::new(false)).is_err());
 }
 
 #[test]
@@ -67,7 +75,7 @@ fn quarantine_follows_the_bundle_and_its_executable() {
         };
         assert_eq!(status, 0, "{}", io::Error::last_os_error());
     }
-    files::bundle(&path, Some(&dest)).unwrap();
+    files::bundle(&path, Some(&dest), &AtomicBool::new(false)).unwrap();
     for file in [&dest, &dest.join("binary")] {
         let name = CString::new(file.as_os_str().as_encoded_bytes()).unwrap();
         let mut bytes = [0; 64];
@@ -164,10 +172,12 @@ fn consent_is_serial_and_decline_prevents_another_prompt_until_reset(
         }
         assert!(queue.call(&rig, &a, "A", &other, cx).is_err());
         let q = queue.tick(&mut rig, cx).unwrap();
-        queue.access(3, true);
+        queue.access(3, true, cx);
         assert_eq!(queue.tick(&mut rig, cx), Some(q.clone()));
         assert_eq!(fs::read_dir(&cx.global::<Home>().root).unwrap().count(), 0);
-        queue.access(q.job, false);
+        assert!(!queue.has_declines());
+        queue.access(q.job, false, cx);
+        assert!(queue.has_declines());
         assert!(queue.tick(&mut rig, cx).is_none());
         assert!(queue.tick(&mut rig, cx).is_none());
         for id in 1..=2 {
@@ -179,13 +189,13 @@ fn consent_is_serial_and_decline_prevents_another_prompt_until_reset(
             )
         }
         assert_eq!(queue.tick(&mut rig, cx).unwrap().agent, "B");
-        queue.access(3, false);
+        queue.access(3, false, cx);
         queue.tick(&mut rig, cx);
         assert_eq!(queue.tick(&mut rig, cx).unwrap().path, second);
         queue.reconnect("A");
         assert_eq!(queue.refused.len(), 1);
         queue.retry();
-        assert!(queue.refused.is_empty());
+        assert!(!queue.has_declines());
     });
 }
 
@@ -229,7 +239,7 @@ fn only_an_approved_passing_build_reaches_the_catalogue(cx: &mut gpui::TestAppCo
             queue.call(&rig, &desk, "A", &args, cx).unwrap();
             if job == 1 {
                 let ask = queue.tick(&mut rig, cx).unwrap();
-                queue.access(ask.job, true);
+                queue.access(ask.job, true, cx);
             }
             let r = queue.requests.front_mut().unwrap();
             let stage = Stage::new(&cx.global::<Home>().root).unwrap();
@@ -259,4 +269,177 @@ fn only_an_approved_passing_build_reaches_the_catalogue(cx: &mut gpui::TestAppCo
             assert_eq!(cx.global::<Home>().look(&rig)["plugins"][0]["build"], 1);
         }
     });
+}
+
+#[test]
+fn replacements_must_keep_every_former_id() {
+    let (_dir, home, path) = folders();
+    let gain = record(&path, 1).infos(&home.root).remove(0);
+    let mut other = gain.clone();
+    other.id = PluginId::clap("org.echo");
+    other.clap_id = "org.echo".into();
+    let both = [gain, other];
+    for old in [&both[..1], &both[..]] {
+        let error = keep_ids(old, &both[1..]).unwrap_err().to_string();
+        assert!(error.contains("Gain (org.gain)") && error.contains("another path"));
+    }
+    keep_ids(&both[..1], &both).unwrap();
+}
+
+#[test]
+fn damaged_records_can_be_replaced_without_hiding_other_bundles() {
+    let (_dir, home, path) = folders();
+    let broken = record(&path, 1);
+    let dest = broken.folder(&home.root);
+    fs::create_dir(&dest).unwrap();
+    fs::write(dest.join("record.json"), []).unwrap();
+    let publish = |r: &Record| {
+        let stage = Stage::new(&home.root).unwrap();
+        fs::create_dir(stage.0.join(r.origin.file_name().unwrap())).unwrap();
+        fs::write(stage.0.join("record.json"), serde_json::to_vec(r).unwrap()).unwrap();
+        stage.publish(&r.folder(&home.root)).unwrap();
+    };
+    publish(&record(&path.with_file_name("Other.clap"), 1));
+    let reopened = Home::open(home.root.clone()).unwrap();
+    assert_eq!(reopened.records.len(), 1);
+    assert_eq!(reopened.skipped, [dest]);
+    publish(&broken);
+    let repaired = Home::open(home.root).unwrap();
+    assert_eq!(repaired.records.len(), 2);
+    assert!(repaired.skipped.is_empty());
+}
+
+#[test]
+fn an_installed_id_is_reserved_except_for_its_existing_profile_build() {
+    let (_dir, home, path) = folders();
+    let mut p = record(&path, 1).infos(&home.root).remove(0);
+    p.path = path.clone();
+    let id = p.id;
+    let mut lib = PluginLibrary::open_with_scanner(
+        home.root.join("cache"),
+        vec![path.parent().unwrap().into()],
+        move |_| Ok(vec![p.clone()]),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while lib.find(id).is_none() {
+        assert!(Instant::now() < deadline);
+        lib.poll();
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(reserved(&lib, &[]).contains(&id));
+    assert!(!reserved(&lib, &[id]).contains(&id));
+}
+
+#[gpui::test]
+fn consent_survives_a_failed_check_until_removal(cx: &mut gpui::TestAppContext) {
+    let (_dir, home, path) = folders();
+    let mut rig = Rig::new("Anna");
+    let desk = Desk::new("A");
+    let mut queue = Queue::default();
+    cx.update(|cx| {
+        cx.set_global(home);
+        let args = json!({"action":"add","path":path});
+        queue.call(&rig, &desk, "A", &args, cx).unwrap();
+        let q = queue.tick(&mut rig, cx).unwrap();
+        assert_eq!(
+            queue.requests[0].state.borrow()["waiting"],
+            "The person must allow this in the Moss window."
+        );
+        queue.access(q.job, true, cx);
+        // No library is open, so the first request fails before a record exists.
+        assert!(queue.tick(&mut rig, cx).is_none());
+        assert!(queue.requests.is_empty());
+        queue.call(&rig, &desk, "A", &args, cx).unwrap();
+        assert!(queue.tick(&mut rig, cx).is_none());
+        let home = cx.global_mut::<Home>();
+        assert!(home.allows(&q));
+        assert!(!home.allows(&Question {
+            agent: "B".into(),
+            ..q.clone()
+        }));
+        home.records.push(record(&path, 1));
+        home.forget(0);
+        assert!(!home.allows(&q));
+    });
+}
+
+#[test]
+fn recording_and_bounce_restart_the_settings_timeout() {
+    let mut state = json!({});
+    let mut start = Instant::now();
+    for (wait, message) in [
+        (BuildWait::Recording, "The recording has to end first."),
+        (BuildWait::Bounce, "A bounce has to end first."),
+    ] {
+        start -= Duration::from_secs(11);
+        assert_eq!(
+            prepare(&mut start, &mut state, |_| Err(wait)).unwrap(),
+            None
+        );
+        assert_eq!(state["waiting"], message);
+        assert_eq!(
+            prepare(&mut start, &mut state, |give_up| {
+                assert!(!give_up);
+                Err(BuildWait::Settings("Gain on Bass".into()))
+            })
+            .unwrap(),
+            None
+        );
+    }
+    start -= Duration::from_secs(11);
+    assert_eq!(
+        prepare(&mut start, &mut state, |give_up| {
+            assert!(give_up);
+            Ok(2)
+        })
+        .unwrap(),
+        Some(2)
+    );
+    let error = prepare(&mut start, &mut state, |_| {
+        Err(BuildWait::Settings("Gain on Bass".into()))
+    })
+    .unwrap_err();
+    assert!(error.contains("Gain on Bass") && error.contains("restart the plug-in in its slot"));
+}
+
+#[gpui::test]
+fn cancellation_signals_the_worker_before_releasing_the_queue(cx: &mut gpui::TestAppContext) {
+    let (_dir, home, path) = folders();
+    let mut rig = Rig::new("Anna");
+    let mut desk = Desk::new("A");
+    let mut queue = Queue::default();
+    cx.update(|cx| {
+        cx.set_global(home);
+        for _ in 0..2 {
+            queue
+                .call(&rig, &desk, "A", &json!({"action":"add","path":path}), cx)
+                .unwrap();
+        }
+        let (tx, rx) = mpsc::channel();
+        queue.requests[0].worker = Some(rx);
+        assert!(desk.cancel(&mut rig, 1));
+        assert!(queue.tick(&mut rig, cx).is_none());
+        assert!(queue.requests[0].cancelled.load(Ordering::Relaxed));
+        assert_eq!(queue.requests.len(), 2);
+        drop(tx);
+        queue.tick(&mut rig, cx);
+        assert_eq!(queue.tick(&mut rig, cx).unwrap().job, 2);
+    });
+}
+
+#[test]
+fn partial_sweeps_report_both_counts() {
+    let (_dir, home, path) = folders();
+    let p = record(&path, 1).infos(&home.root).remove(0);
+    let answer = result(
+        &p,
+        &moss_host::Check {
+            parameters_swept: 12,
+            parameters_eligible: 250,
+            ..Default::default()
+        },
+    );
+    assert_eq!(answer["parameters_swept"], 12);
+    assert_eq!(answer["parameters_eligible"], 250);
 }

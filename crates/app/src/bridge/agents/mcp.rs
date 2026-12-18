@@ -594,6 +594,20 @@ fn guide_topics_and_examples_work_without_a_project() {
         assert_eq!(v["topic"], topic);
         let guide = v["guide"].as_str().unwrap();
         assert!(!guide.is_empty() && guide.len() <= 16384);
+        if topic == "au" {
+            assert!(guide.contains("MusicDeviceBase") && !guide.contains("AUInstrumentBase"));
+        }
+        if topic == "start" {
+            for phrase in [
+                "Only instruments receive notes",
+                "aumf",
+                "bounces and renders",
+                "parameters_swept",
+                "parameters_eligible",
+            ] {
+                assert!(guide.contains(phrase), "{phrase}");
+            }
+        }
         if topic == "clap" {
             assert!(guide.contains("CLAP_EXPORT const clap_plugin_entry_t clap_entry"))
         }

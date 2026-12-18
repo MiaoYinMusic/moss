@@ -265,9 +265,9 @@ pub fn decode_value(bytes: &[u8]) -> Option<f64> {
     (0.0..=1.0).contains(&value).then_some(value)
 }
 
-pub fn encode_parameters(parameters: &[ParameterInfo]) -> Vec<u8> {
+pub fn encode_parameters(catalog: &crate::parameters::Catalog) -> Vec<u8> {
     let mut out = Vec::new();
-    for p in parameters {
+    for p in &catalog.parameters {
         out.extend_from_slice(&p.id.to_le_bytes());
         out.extend_from_slice(&p.step_count.to_le_bytes());
         out.extend_from_slice(&p.default_normalized.to_le_bytes());
@@ -276,7 +276,8 @@ pub fn encode_parameters(parameters: &[ParameterInfo]) -> Vec<u8> {
                 | (p.is_read_only as u8) << 1
                 | (p.is_hidden as u8) << 2
                 | (p.is_list as u8) << 3
-                | (p.is_bypass as u8) << 4,
+                | (p.is_bypass as u8) << 4
+                | (catalog.helpers.contains(&p.id) as u8) << 5,
         );
         for field in [&p.group, &p.title, &p.short_title, &p.units] {
             out.extend_from_slice(&(field.len() as u16).to_le_bytes());
@@ -286,7 +287,14 @@ pub fn encode_parameters(parameters: &[ParameterInfo]) -> Vec<u8> {
     out
 }
 
-pub fn decode_parameters(mut body: &[u8]) -> Option<Vec<ParameterInfo>> {
+pub fn decode_parameters(body: &[u8]) -> Option<Vec<ParameterInfo>> {
+    decode_catalog(body).map(|(parameters, _)| parameters)
+}
+
+pub fn decode_catalog(
+    mut body: &[u8],
+) -> Option<(Vec<ParameterInfo>, std::collections::HashSet<u32>)> {
+    let mut helpers = std::collections::HashSet::new();
     let mut parameters = Vec::new();
     while !body.is_empty() {
         if parameters.len() == MAX_PARAMETERS {
@@ -296,6 +304,9 @@ pub fn decode_parameters(mut body: &[u8]) -> Option<Vec<ParameterInfo>> {
         let step_count = u32::from_le_bytes(*body.split_off(..4)?.as_array()?);
         let default_normalized = decode_value(body.split_off(..8)?)?;
         let flags = *body.split_off_first()?;
+        if flags & 32 != 0 {
+            helpers.insert(id);
+        }
         let mut text = || {
             let len = u16::from_le_bytes(*body.split_off(..2)?.as_array()?) as usize;
             if len > MAX_TEXT {
@@ -318,7 +329,7 @@ pub fn decode_parameters(mut body: &[u8]) -> Option<Vec<ParameterInfo>> {
             is_bypass: flags & 16 != 0,
         });
     }
-    Some(parameters)
+    Some((parameters, helpers))
 }
 
 #[cfg(test)]
@@ -394,6 +405,17 @@ mod tests {
             let error = Request::read(&mut header.as_slice()).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData, "tag {tag}");
         }
+    }
+
+    #[test]
+    fn helper_flags_survive_the_parameter_reply() {
+        let mut body = vec![0; 25];
+        body[16] = 32;
+        let (params, helpers) = decode_catalog(&body).unwrap();
+        assert!(helpers.contains(&params[0].id));
+        let mut catalog = crate::parameters::Catalog::from_parameters(params);
+        catalog.helpers = helpers;
+        assert_eq!(encode_parameters(&catalog), body);
     }
 
     #[test]

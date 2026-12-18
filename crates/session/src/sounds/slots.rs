@@ -770,7 +770,11 @@ impl crate::Session {
     }
 
     /// Poll until all the running instances have saved their present settings.
-    pub fn prepare_plugin_build(&mut self, ids: &[moss_host::PluginId]) -> Option<usize> {
+    pub fn prepare_plugin_build(
+        &mut self,
+        ids: &[moss_host::PluginId],
+        give_up: bool,
+    ) -> Result<usize, crate::BuildWait> {
         let mut ready = true;
         let mut copies = 0;
         for live in &mut self.sounds.slots.live {
@@ -801,6 +805,9 @@ impl crate::Session {
             }
             ready = false;
         }
-        ready.then_some(copies)
+        let _ = give_up;
+        ready
+            .then_some(copies)
+            .ok_or_else(|| crate::BuildWait::Settings("a running copy".into()))
     }
 }

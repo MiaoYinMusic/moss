@@ -20,6 +20,7 @@ const WAIT_FOR_JOB: Duration = Duration::from_secs(25);
 #[derive(Default, Clone, PartialEq)]
 pub struct Status {
     pub plugin: Option<super::plugins::Question>,
+    pub declined_plugins: bool,
     pub connected: Vec<(u64, String)>,
     pub asking: Option<(u64, String)>,
     pub working: Option<String>,
@@ -134,6 +135,7 @@ impl Agents {
         self.problem = None;
         self.allowed.clear();
         self.shared.cancel_jobs(s, None);
+        self.plugins.cancel_active();
         for mut c in self.clients.drain(..) {
             c.close(
                 s,
@@ -274,6 +276,7 @@ impl Agents {
             }
         }
         status.plugin = self.plugins.tick(s, cx);
+        status.declined_plugins = self.plugins.has_declines();
         status.connected.sort();
         if cx.try_global::<Status>() != Some(&status) {
             cx.set_global(status);
@@ -552,7 +555,7 @@ impl Status {
                         && let Some(w) = crate::program::project(cx).cloned()
                     {
                         w.update(cx, |w, cx| {
-                            w.agents.plugins.access(job, yes);
+                            w.agents.plugins.access(job, yes, cx);
                             cx.notify()
                         });
                     }

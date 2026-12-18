@@ -51,6 +51,13 @@ pub use session::{AgentEdit, Session, StackView};
 pub use sharing::{
     FollowState, PersonState, PreparedJoin, ShareTarget, SharedCopy, SharingState, SharingStatus,
 };
+/// What a new build of a plug-in has to wait for.
+pub enum BuildWait {
+    Recording,
+    Bounce,
+    Settings(String),
+}
+
 pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, Destination, ExportOptions, FileImport,
     FileState, FilesPerBounce, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId, Late,

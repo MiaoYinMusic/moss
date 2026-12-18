@@ -4,7 +4,7 @@ use files::Stage;
 use gpui::{App, Global};
 use moss_actions::Desk;
 use moss_host::{PluginId, PluginInfo, PluginLibrary};
-use moss_session::{Session, SystemPlugins};
+use moss_session::{BuildWait, Session, SystemPlugins};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -14,7 +14,11 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -88,9 +92,24 @@ pub(crate) struct Home {
     pub(super) system: std::rc::Weak<SystemPlugins>,
     root: PathBuf,
     records: Vec<Record>,
+    grants: BTreeSet<(String, PathBuf)>,
+    pub(crate) skipped: Vec<PathBuf>,
 }
 impl Global for Home {}
 impl Home {
+    fn forget(&mut self, index: usize) {
+        let removed = self.records.remove(index);
+        self.grants.retain(|(_, path)| *path != removed.origin);
+    }
+
+    fn allows(&self, q: &Question) -> bool {
+        self.grants.contains(&(q.agent.clone(), q.path.clone()))
+            || self
+                .records
+                .iter()
+                .any(|r| r.origin == q.path && r.allowed.contains(&q.agent))
+    }
+
     pub fn refresh(&self, lib: &mut PluginLibrary) {
         lib.profile.clear();
         for r in &self.records {
@@ -168,7 +187,7 @@ pub(crate) fn remove(folder: &Path, cx: &mut App) -> Result<(), String> {
         .position(|r| r.folder(&home.root) == folder)
         .ok_or("Choose a plug-in from plugin look.")?;
     crate::macos::trash(folder)?;
-    home.records.remove(i);
+    home.forget(i);
     refresh(cx);
     Ok(())
 }
@@ -192,7 +211,7 @@ fn result(p: &PluginInfo, r: &moss_host::Check) -> Value {
         })
         .collect();
     json!({"name":p.name,"format":p.id.format.name(),"id":public_id(p),"version":p.version,
-        "parameters":params,"parameter_count":r.parameters.len(),"peak":r.peak,"rms":r.rms,"heard":r.heard,
+        "parameters":params,"parameter_count":r.parameters.len(),"parameters_swept":r.parameters_swept,"parameters_eligible":r.parameters_eligible,"peak":r.peak,"rms":r.rms,"heard":r.heard,
         "quiet":r.quiet,"repeatable":r.repeatable,"settings_match":r.settings_match,
         "latency_frames":r.latency,"tail_frames":r.tail,"outputs":r.outputs,"side_chain":r.side_chain,
         "blocks":r.blocks,"mean_block_fraction":r.mean,"worst_block_fraction":r.worst,
@@ -219,7 +238,7 @@ struct Add {
 }
 
 impl Add {
-    fn test(self, tx: &mpsc::Sender<Update>) -> io::Result<Tested> {
+    fn test(self, tx: &mpsc::Sender<Update>, cancelled: &AtomicBool) -> io::Result<Tested> {
         let Self {
             root,
             origin,
@@ -232,9 +251,9 @@ impl Add {
         }
         let stage = Stage::new(&root)?;
         let path = stage.0.join(origin.file_name().unwrap());
-        let hash = files::bundle(&origin, Some(&path))?;
+        let hash = files::bundle(&origin, Some(&path), cancelled)?;
         let verify = || -> io::Result<()> {
-            if files::bundle(&path, None)? != hash {
+            if files::bundle(&path, None, cancelled)? != hash {
                 return Err(io::Error::other(
                     "The bundle changed. Finish building before adding it.",
                 ));
@@ -242,20 +261,24 @@ impl Add {
             Ok(())
         };
         verify()?;
-        let _ = tx.send(Update::Progress(0.1));
+        if cancelled.load(Ordering::Relaxed) || tx.send(Update::Progress(0.1)).is_err() {
+            return Err(io::Error::other("Cancelled"));
+        }
         let mut infos =
-            moss_host::scan_build(&path, Duration::from_secs(15)).map_err(|(e, lines)| {
-                io::Error::other(format!(
-                    "Fix the scan failure and rebuild. {}\n{}",
-                    clean(&e.to_string()),
-                    lines.join("\n")
-                ))
-            })?;
+            moss_host::scan_build_until_cancelled(&path, Duration::from_secs(15), cancelled)
+                .map_err(|(e, lines)| {
+                    io::Error::other(format!(
+                        "Fix the scan failure and rebuild. {}\n{}",
+                        clean(&e.to_string()),
+                        lines.join("\n")
+                    ))
+                })?;
         validate(&infos, &reserved)?;
         let old = previous
             .as_ref()
             .map(|r| r.infos(&root))
             .unwrap_or_default();
+        keep_ids(&old, &infos)?;
         let build = previous.as_ref().map_or(1, |r| r.build + 1);
         let mut allowed = previous.map(|r| r.allowed).unwrap_or_default();
         allowed.insert(agent.clone());
@@ -264,9 +287,10 @@ impl Add {
         let mut failed = false;
         let count = infos.len();
         for (i, p) in infos.iter_mut().enumerate() {
-            if tx
-                .send(Update::Progress(0.2 + 0.7 * i as f32 / count as f32))
-                .is_err()
+            if cancelled.load(Ordering::Relaxed)
+                || tx
+                    .send(Update::Progress(0.2 + 0.7 * i as f32 / count as f32))
+                    .is_err()
             {
                 return Err(io::Error::other("Cancelled"));
             }
@@ -274,7 +298,11 @@ impl Add {
             p.vendor = clean(&p.vendor);
             p.version = clean(&p.version);
             p.categories = clean(&p.categories);
-            let report = moss_host::check(p, old.iter().find(|q| q.id == p.id));
+            let report =
+                moss_host::check_until_cancelled(p, old.iter().find(|q| q.id == p.id), cancelled);
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(io::Error::other("Cancelled"));
+            }
             failed |= !report.problems.is_empty();
             results.push(result(p, &report));
             classes.push(Class {
@@ -296,7 +324,9 @@ impl Add {
             sha256: hex(&hash),
             classes,
         };
-        serde_json::to_writer(fs::File::create_new(stage.0.join("record.json"))?, &record)?;
+        let file = fs::File::create_new(stage.0.join("record.json"))?;
+        serde_json::to_writer(&file, &record)?;
+        file.sync_all()?;
         let answer = json!({"build":build,"plugins":results,"replaced":0,"installed":!failed,"names_are_data":true});
         Ok(Tested {
             stage,
@@ -305,6 +335,19 @@ impl Add {
             failed,
         })
     }
+}
+
+fn keep_ids(old: &[PluginInfo], new: &[PluginInfo]) -> io::Result<()> {
+    for p in old {
+        if !new.iter().any(|q| q.id == p.id) {
+            return Err(io::Error::other(format!(
+                "This build no longer has {} ({}), which songs may use. Keep its id, build the new plug-in at another path, or remove the old one first.",
+                p.name,
+                public_id(p)
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn validate(infos: &[PluginInfo], reserved: &BTreeSet<PluginId>) -> io::Result<()> {
@@ -330,12 +373,8 @@ fn reserved(lib: &PluginLibrary, previous: &[PluginId]) -> BTreeSet<PluginId> {
         .iter()
         .flat_map(|b| b.classes())
         .map(|p| p.id)
-        .chain(
-            lib.profile
-                .iter()
-                .map(|(p, _, _)| p.id)
-                .filter(|id| !previous.contains(id)),
-        )
+        .chain(lib.profile.iter().map(|(p, _, _)| p.id))
+        .filter(|id| !previous.contains(id))
         .collect()
 }
 
@@ -349,7 +388,7 @@ pub(crate) struct Question {
 struct Request {
     question: Question,
     state: Rc<RefCell<Value>>,
-    allowed: bool,
+    cancelled: Arc<AtomicBool>,
     worker: Option<mpsc::Receiver<Update>>,
     tested: Option<(Tested, Instant)>,
     former: Vec<PluginId>,
@@ -362,22 +401,33 @@ pub(crate) struct Queue {
 }
 
 impl Queue {
+    pub fn cancel_active(&self) {
+        if let Some(request) = self.requests.front() {
+            request.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
     pub fn reconnect(&mut self, name: &str) {
         self.refused.retain(|(agent, _)| agent != name)
+    }
+    pub fn has_declines(&self) -> bool {
+        !self.refused.is_empty()
     }
     pub fn retry(&mut self) {
         self.refused.clear()
     }
-    pub fn access(&mut self, job: u64, yes: bool) {
-        let Some(r) = self
-            .requests
-            .front_mut()
-            .filter(|r| r.question.job == job && !r.allowed)
-        else {
+    pub fn access(&mut self, job: u64, yes: bool, cx: &mut App) {
+        let Some(r) = self.requests.front_mut().filter(|r| {
+            r.question.job == job
+                && r.state.borrow()["finished"] != true
+                && !cx.global::<Home>().allows(&r.question)
+        }) else {
             return;
         };
         if yes {
-            r.allowed = true
+            cx.global_mut::<Home>()
+                .grants
+                .insert((r.question.agent.clone(), r.question.path.clone()));
         } else {
             self.refused
                 .insert((r.question.agent.clone(), r.question.path.clone()));
@@ -420,7 +470,7 @@ impl Queue {
                 self.requests.push_back(Request {
                     question,
                     state,
-                    allowed: false,
+                    cancelled: Default::default(),
                     worker: None,
                     tested: None,
                     former: vec![],
@@ -435,6 +485,7 @@ impl Queue {
         let r = self.requests.front_mut()?;
         let q = &r.question;
         if r.state.borrow()["finished"] == true {
+            r.cancelled.store(true, Ordering::Relaxed);
             if let Some(worker) = &r.worker
                 && matches!(
                     worker.try_recv(),
@@ -450,15 +501,11 @@ impl Queue {
             Err("Declined. Ask the person before trying again.".into())
         } else {
             let home = cx.global::<Home>();
-            if !r.allowed
-                && !home
-                    .records
-                    .iter()
-                    .any(|v| v.origin == q.path && v.allowed.contains(&q.agent))
-            {
+            if r.worker.is_none() && r.tested.is_none() && !home.allows(q) {
+                r.state.borrow_mut()["waiting"] =
+                    "The person must allow this in the Moss window.".into();
                 return Some(q.clone());
             }
-            r.allowed = true;
             r.poll(s, cx)
         };
         let answer = match result {
@@ -470,6 +517,31 @@ impl Queue {
         self.requests.pop_front();
         None
     }
+}
+
+fn prepare(
+    start: &mut Instant,
+    state: &mut Value,
+    poll: impl FnOnce(bool) -> Result<usize, BuildWait>,
+) -> Result<Option<usize>, String> {
+    let give_up = start.elapsed() >= Duration::from_secs(10);
+    let reason = match poll(give_up) {
+        Ok(n) => return Ok(Some(n)),
+        Err(BuildWait::Recording) => "The recording has to end first.",
+        Err(BuildWait::Bounce) => "A bounce has to end first.",
+        Err(BuildWait::Settings(place)) => {
+            if give_up {
+                return Err(format!(
+                    "Could not save settings for {place}. The person can restart the plug-in in its slot and try again."
+                ));
+            }
+            state["waiting"] = format!("Saving settings for {place}.").into();
+            return Ok(None);
+        }
+    };
+    *start = Instant::now();
+    state["waiting"] = reason.into();
+    Ok(None)
 }
 
 impl Request {
@@ -491,10 +563,10 @@ impl Request {
                 let dest = tested.record.folder(&home.root);
                 let infos = tested.record.infos(&home.root);
                 validate(&infos, &reserved(lib.read(cx), &ids)).map_err(|e| e.to_string())?;
-                let Some(copies) = s.prepare_plugin_build(&ids) else {
-                    if start.elapsed() > Duration::from_secs(10) {
-                        return Err("Save the plug-in settings and try adding again.".into());
-                    }
+                let Some(copies) = prepare(start, &mut self.state.borrow_mut(), |give_up| {
+                    s.prepare_plugin_build(&ids, give_up)
+                })?
+                else {
                     return Ok(None);
                 };
                 tested
@@ -504,6 +576,11 @@ impl Request {
                 let home = cx.global_mut::<Home>();
                 home.records.retain(|r| &r.origin != path);
                 home.records.push(tested.record.clone());
+                if home.skipped.contains(&dest) {
+                    home.skipped.retain(|p| *p != dest);
+                    let skipped = home.skipped.clone();
+                    crate::plugins_tab::show_skipped(&skipped, cx);
+                }
                 refresh(cx);
                 tested.answer["replaced"] = copies.into();
             }
@@ -540,9 +617,10 @@ impl Request {
             };
             self.former = ids;
             let (tx, rx) = mpsc::channel();
+            let cancelled = self.cancelled.clone();
             thread::Builder::new()
                 .spawn(move || {
-                    let result = add.test(&tx);
+                    let result = add.test(&tx, &cancelled);
                     let _ = tx.send(Update::Done(Box::new(result)));
                 })
                 .map_err(|e| format!("Wait and try again. {e}"))?;

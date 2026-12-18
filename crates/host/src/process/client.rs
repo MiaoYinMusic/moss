@@ -331,6 +331,15 @@ impl PluginProcess {
         async move { protocol::decode_parameters(&reply.await?).ok_or_else(bad_parameter_reply) }
     }
 
+    pub(crate) fn check_parameters(
+        &self,
+    ) -> impl Future<
+        Output = Result<(Vec<ParameterInfo>, std::collections::HashSet<u32>), PluginError>,
+    > + use<> {
+        let reply = self.link.request(Request::Parameters);
+        async move { protocol::decode_catalog(&reply.await?).ok_or_else(bad_parameter_reply) }
+    }
+
     /// Current normalized values in request order. Unknown ids fail the request.
     pub fn parameter_values(
         &self,

@@ -405,7 +405,7 @@ impl Server {
                 self.publish(&*plugin);
                 Ok(Vec::new())
             }
-            Request::Parameters => Ok(protocol::encode_parameters(&plugin.catalog().parameters)),
+            Request::Parameters => Ok(protocol::encode_parameters(&plugin.catalog())),
             Request::Values(ids) => Ok(plugin
                 .values(&ids)?
                 .into_iter()

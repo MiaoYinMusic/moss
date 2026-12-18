@@ -1,4 +1,4 @@
-// A gain, as a complete CLAP plug-in. Change ID, NAME and the part named "sound".
+// A gain, as a complete CLAP plug-in. Choose ID and NAME before the first build. Keep ID on rebuilds.
 #include <clap/clap.h>
 #include <math.h>
 #include <stdatomic.h>
