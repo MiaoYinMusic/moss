@@ -75,6 +75,7 @@ pub fn load(p: &Plugin, id: PluginId, bytes: &[u8]) -> Result<(), HostError> {
     if input.len() as u64 > MemoryStream::MAX_SIZE {
         return Err(HostError::InvalidState("CLAP state too large"));
     }
+    let is_empty = input.is_empty();
     if let Some(state) = p.state() {
         let stream = InputStream {
             context: ptr::from_mut(&mut input).cast(),
@@ -87,7 +88,10 @@ pub fn load(p: &Plugin, id: PluginId, bytes: &[u8]) -> Result<(), HostError> {
         if unsafe { load(p, &stream) } {
             return Ok(());
         }
-    } else if input.is_empty() {
+    }
+    // JUCE's wrapper saves nothing for a plugin without settings and then
+    // refuses to read that.
+    if is_empty {
         return Ok(());
     }
     Err(HostError::InvalidState("could not load CLAP state"))

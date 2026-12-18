@@ -8,9 +8,10 @@ pub fn label(field: &[c_char]) -> Option<String> {
     let end = field.iter().position(|c| *c == 0)?;
     // SAFETY: c_char and u8 have the same size and alignment.
     let bytes = unsafe { std::slice::from_raw_parts(field.as_ptr().cast(), end) };
+    let text = std::str::from_utf8(bytes).ok()?;
     Some(
-        std::str::from_utf8(bytes)
-            .ok()?
+        // Protocol strings are bounded to 384 UTF-8 bytes.
+        text[..text.floor_char_boundary(384)]
             .trim()
             .chars()
             .filter(|c| !c.is_control())
@@ -40,9 +41,11 @@ impl Range {
         Some(if self.stepped { v.round() } else { v }.clamp(self.min, self.max))
     }
     pub fn normalized(self, v: f64) -> Option<f64> {
-        if !(self.min..=self.max).contains(&v) {
+        if v.is_nan() {
             return None;
         }
+        // Meters in particular leave their own range.
+        let v = v.clamp(self.min, self.max);
         if self.min == self.max {
             return Some(0.);
         }

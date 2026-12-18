@@ -4,6 +4,9 @@ use moss_engine::NoteKind;
 use std::ptr;
 use std::sync::atomic::Ordering::Relaxed;
 
+/// A block and what was missed before it.
+const LIMIT: usize = 2 * BLOCK_EVENTS;
+
 pub fn header<T>(kind: u16, time: u32) -> EventHeader {
     EventHeader {
         size: size_of::<T>() as u32,
@@ -42,9 +45,9 @@ pub struct Events {
 impl Events {
     pub fn new() -> Self {
         Self {
-            events: Vec::with_capacity(BLOCK_EVENTS + 1),
-            values: Vec::with_capacity(BLOCK_EVENTS + 1),
-            previous: Vec::with_capacity(BLOCK_EVENTS + 1),
+            events: Vec::with_capacity(LIMIT + 1),
+            values: Vec::with_capacity(LIMIT + 1),
+            previous: Vec::with_capacity(LIMIT + 1),
         }
     }
     pub fn clear(&mut self) {
@@ -82,14 +85,14 @@ impl Events {
 
     pub fn prepare(
         &mut self,
-        notes: &[moss_engine::NoteEvent],
+        notes: impl Iterator<Item = moss_engine::NoteEvent>,
         frames: u32,
         dialects: u32,
         ranges: &Ranges,
     ) {
         let clap = dialects & DIALECT_CLAP != 0;
         let midi = dialects & DIALECT_MIDI != 0;
-        for note in notes.iter().take(BLOCK_EVENTS) {
+        for note in notes.take(LIMIT) {
             let time = note.offset;
             if time >= frames {
                 continue;
@@ -122,7 +125,7 @@ impl Events {
                     }));
                 }
                 _ if midi => {
-                    if let Some((a, b, c)) = crate::midi::message(note) {
+                    if let Some((a, b, c)) = crate::midi::message(&note) {
                         self.push(Event::Midi(MidiEvent {
                             header: header::<MidiEvent>(EVENT_MIDI, time),
                             port_index: 0,
@@ -198,6 +201,7 @@ pub struct Output<'a> {
     ranges: &'a Ranges,
     input: &'a Events,
     frames: u32,
+    muted: bool,
     start: u64,
     rate: f64,
 }
@@ -208,6 +212,7 @@ impl<'a> Output<'a> {
         ranges: &'a Ranges,
         input: &'a Events,
         frames: u32,
+        muted: bool,
         rate: f64,
     ) -> Self {
         Self {
@@ -215,6 +220,7 @@ impl<'a> Output<'a> {
             ranges,
             input,
             frames,
+            muted,
             start: nanos_of(moss_engine::host_time()),
             rate,
         }
@@ -247,6 +253,7 @@ extern "C" fn push(list: *const OutputEvents, event: *const EventHeader) -> bool
     if h.space_id != CORE_EVENTS || h.time >= out.frames {
         return false;
     }
+    let muted = out.muted || out.requests.loaded.load(Relaxed);
     let edit = match h.kind {
         EVENT_PARAM_VALUE if h.size as usize == size_of::<ParamValueEvent>() => {
             // SAFETY: checked the core event kind and size.
@@ -259,7 +266,14 @@ extern "C" fn push(list: *const OutputEvents, event: *const EventHeader) -> bool
                 return false;
             }
             let id = e.param_id;
-            let Some(value) = out.ranges.get(&id).and_then(|r| r.normalized(e.value)) else {
+            let Some(range) = out.ranges.get(&id) else {
+                return false;
+            };
+            // A meter, or settings that were just loaded.
+            if range.readonly || muted {
+                return true;
+            }
+            let Some(value) = range.normalized(e.value) else {
                 return false;
             };
             out.requests.changes.fetch_add(1, Relaxed);
@@ -273,8 +287,12 @@ extern "C" fn push(list: *const OutputEvents, event: *const EventHeader) -> bool
         {
             // SAFETY: checked the core event kind and size.
             let id = unsafe { event.cast::<ParamGestureEvent>().read_unaligned() }.param_id;
-            if !out.ranges.contains_key(&id) {
+            let Some(range) = out.ranges.get(&id) else {
                 return false;
+            };
+            // The end passes, or a knob in the hand would stay there for good.
+            if range.readonly || (muted && h.kind == EVENT_PARAM_GESTURE_BEGIN) {
+                return true;
             }
             if h.kind == EVENT_PARAM_GESTURE_BEGIN {
                 ParameterEdit::Touched(id)

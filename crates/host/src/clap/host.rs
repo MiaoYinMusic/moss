@@ -34,7 +34,11 @@ pub struct Requests {
     pub process: AtomicBool,
     pub rescan: AtomicU32,
     pub changes: AtomicU32,
-    pub tail: AtomicBool,
+    /// The latency or the tail has changed.
+    pub timing: AtomicBool,
+    /// Until the next call on the audio thread, values from the plugin come from
+    /// settings that were just loaded, not from a person.
+    pub loaded: AtomicBool,
     pub setting: AtomicBool,
     pub refused: AtomicBool,
     pub edits: EditQueue,
@@ -79,7 +83,8 @@ impl Requests {
                 if t.next > now {
                     return None;
                 }
-                t.next = now + t.period;
+                // Keep the rate, although the run loop looks only every 10 ms.
+                t.next = (t.next + t.period).max(now);
                 Some(t.id)
             })
             .collect()
@@ -143,12 +148,12 @@ extern "C" fn dirty(h: *const Host) {
         r.changes.fetch_add(1, Relaxed);
     }
 }
-extern "C" fn tail(h: *const Host) {
+// CLAP wants a restart for a new latency. Several frameworks only call this.
+extern "C" fn timing(h: *const Host) {
     if let Some(r) = requests(h) {
-        r.tail.store(true, Release)
+        r.timing.store(true, Release)
     }
 }
-extern "C" fn latency(_: *const Host) {} // Read after every activation.
 extern "C" fn rescan(h: *const Host, flags: u32) {
     if let Some(r) = requests(h) {
         r.rescan.fetch_or(flags, Release);
@@ -295,10 +300,10 @@ extern "C" fn extension(_: *const Host, id: *const c_char) -> *const c_void {
             mark_dirty: Some(dirty),
         }),
         n if n == EXT_LATENCY => table(&HostLatency {
-            changed: Some(latency),
+            changed: Some(timing),
         }),
         n if n == EXT_TAIL => table(&HostTail {
-            changed: Some(tail),
+            changed: Some(timing),
         }),
         n if n == EXT_GUI => table(&HostGui {
             resize_hints_changed: Some(hints),

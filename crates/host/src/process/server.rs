@@ -207,6 +207,10 @@ impl Server {
         let plugin = self.plugin.borrow().clone();
         if let Some(plugin) = plugin {
             plugin.idle(&self.shared.edits);
+            if plugin.has_failed() {
+                // Better than silence that nobody can explain.
+                exit_now(1)
+            }
             if plugin.needs_audio() {
                 self.shared.wake_plugin();
             }
@@ -280,9 +284,11 @@ impl Server {
             };
             let settling = Settling::new(patience, self.usage());
             self.settling.replace(Some(settling));
-            if is_offline {
+            // Blocks follow the reply, so a restart for these settings comes first.
+            let restarts = self.plugin.borrow().as_ref().is_some_and(|p| p.setting());
+            if is_offline || restarts {
                 self.reply.replace(Some(reply));
-                return false;
+                return restarts;
             }
         }
         self.send(&reply)

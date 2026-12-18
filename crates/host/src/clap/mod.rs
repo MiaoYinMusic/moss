@@ -109,6 +109,8 @@ pub(crate) struct Main {
     stopped: RefCell<rtrb::Consumer<Layout>>,
     ready: RefCell<rtrb::Producer<Layout>>,
     failed: Cell<bool>,
+    /// The last activation itself asked for this one.
+    again: Cell<bool>,
     keys: Cell<Option<&'static KeyQueue>>,
     editor: RefCell<Option<Rc<editor::Editor>>>,
     instance: Shared,
@@ -189,13 +191,21 @@ fn create(
         stopped: RefCell::new(stopped),
         ready: RefCell::new(ready),
         failed: Cell::default(),
+        again: Cell::default(),
         keys: Cell::default(),
         editor: RefCell::default(),
         instance,
     };
     let layout = main.activate()?;
     main.names = layout.names();
-    let processor = Processor::new(main.instance.clone(), layout, ready_rx, stopped_tx, rx);
+    let processor = Processor::new(
+        main.instance.clone(),
+        layout,
+        offline,
+        ready_rx,
+        stopped_tx,
+        rx,
+    );
     Ok((main, Box::new(processor)))
 }
 
@@ -239,18 +249,20 @@ impl Main {
         }
         self.requests().active.store(true, Release);
         self.side_chain.set(layout.side_chain());
-        // SAFETY: latency is valid after activation.
-        self.latency.set(
-            p.latency()
-                .and_then(|a| a.get)
-                .map_or(0, |get| unsafe { get(p) }),
-        );
-        self.read_tail();
+        self.read_timing();
         Ok(layout)
     }
 
-    fn read_tail(&self) {
+    fn read_timing(&self) {
         let p = self.p();
+        if self.requests().active.load(Acquire) {
+            // SAFETY: main thread, active plugin.
+            self.latency.set(
+                p.latency()
+                    .and_then(|a| a.get)
+                    .map_or(0, |get| unsafe { get(p) }),
+            );
+        }
         // SAFETY: main thread, initialized plugin.
         let tail = p
             .tail()
@@ -284,17 +296,23 @@ impl Main {
         }
         let stopped = self.stopped.borrow_mut().pop().is_ok();
         if stopped {
-            r.restart.store(false, Release);
             self.instance.deactivate();
+            // What was asked for until now is met by this activation.
+            r.restart.store(false, Release);
             match self.activate() {
                 Ok(layout) => {
+                    // Some ask again in every activation and would never play.
+                    let asks = r.restart.load(Acquire);
+                    if asks && self.again.replace(!self.again.get()) {
+                        r.restart.store(false, Release)
+                    } else if !asks {
+                        self.again.set(false)
+                    }
                     r.resume.store(true, Release);
                     let _ = self.ready.borrow_mut().push(layout);
                 }
                 Err(e) => {
                     self.failed.set(true);
-                    r.refused.store(true, Relaxed);
-                    r.setting.store(false, Release);
                     let _ = std::io::Write::write_fmt(
                         &mut std::io::stderr(),
                         format_args!("CLAP restart failed: {e}\n"),
@@ -309,8 +327,8 @@ impl Main {
                 self.revision.set(self.revision.get().wrapping_add(1))
             }
         }
-        if r.tail.swap(false, Acquire) {
-            self.read_tail()
+        if r.timing.swap(false, Acquire) {
+            self.read_timing()
         }
     }
 }
@@ -318,6 +336,9 @@ impl Main {
 impl Hosted for Main {
     fn connect(&self, keys: &'static KeyQueue) {
         self.keys.set(Some(keys))
+    }
+    fn has_failed(&self) -> bool {
+        self.failed.get()
     }
     fn needs_audio(&self) -> bool {
         let r = self.requests();
@@ -397,9 +418,15 @@ impl Hosted for Main {
     }
     fn load_state(&self, bytes: &[u8], queue: &EditQueue) -> Result<(), HostError> {
         self.idle(queue);
-        state::load(self.p(), self.info.id, bytes)?;
+        let r = self.requests();
+        // Once more afterwards: a block can have used it up meanwhile.
+        r.loaded.store(true, Release);
+        let result = state::load(self.p(), self.info.id, bytes);
+        r.loaded.store(true, Release);
+        r.flush.store(true, Release);
+        result?;
         self.refresh();
-        self.read_tail();
+        self.read_timing();
         Ok(())
     }
     fn open_editor(&self, keys: &'static KeyQueue) -> Result<(), HostError> {
