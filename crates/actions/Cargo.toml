@@ -6,14 +6,14 @@ publish.workspace = true
 description = "What an agent, a script or the command search can do in an open project."
 
 [dependencies]
-moss-model.workspace = true
+moss-project-model.workspace = true
 moss-effects.workspace = true
-moss-session.workspace = true
+moss-project-session.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 schemars.workspace = true
 
 [dev-dependencies]
-moss-engine.workspace = true
-moss-host.workspace = true
-moss-media.workspace = true
+moss-audio-engine.workspace = true
+moss-plugin-host.workspace = true
+moss-media-files.workspace = true

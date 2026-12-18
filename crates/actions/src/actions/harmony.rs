@@ -2,11 +2,11 @@
 use super::{Act, Action, action};
 use crate::{
     Problem,
-    names::Thing,
-    stage::Stage,
-    words::{Length, Position, position},
+    action_context::ActionContext,
+    musical_input::{Length, Position, position},
+    short_ids::Thing,
 };
-use moss_model::{Chord, ChordSpan, KeySignature, MAX_TIME, Ticks};
+use moss_project_model::{Chord, ChordSpan, KeySignature, MAX_TIME, Ticks};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -46,7 +46,7 @@ struct Key {
     transpose_chords: bool,
 }
 impl Act for Key {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let at = self.at.read(s.bars())?;
         let key = if self.key == "remove" {
             None
@@ -100,7 +100,7 @@ fn symbol(text: &str) -> Result<Chord, Problem> {
         .ok_or_else(|| Problem::new(format!("Cannot read “{text}”. Try Am7, D7/F# or Bbmaj7.")))
 }
 
-fn chord(s: &Stage, name: &str) -> Result<ChordSpan, Problem> {
+fn chord(s: &ActionContext, name: &str) -> Result<ChordSpan, Problem> {
     if let Some(Thing::Chord(id)) = s.find(name)?
         && let Some(c) = s.project().chords().iter().find(|c| c.id == id)
     {
@@ -122,7 +122,7 @@ struct Add {
     r#as: Option<String>,
 }
 impl Act for Add {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let at = self.at.read(s.bars())?;
         let length = self.length.map(|l| l.read(at, s.project())).transpose()?;
         let id = s.editor.add_chord(at, length, symbol(&self.chord)?)?;
@@ -141,7 +141,7 @@ struct Change {
     length: Option<Length>,
 }
 impl Act for Change {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let c = chord(s, &self.chord)?;
         let at = self.at.map_or(Ok(c.start), |p| p.read(s.bars()))?;
         let length = self
@@ -175,7 +175,7 @@ struct Write {
     to: Option<Position>,
 }
 impl Act for Write {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let bars = s.bars();
         let from = self.from.read(bars)?;
         let mut rows = Vec::new();
@@ -225,7 +225,7 @@ impl Act for Write {
 }
 
 fn replace(
-    s: &mut Stage,
+    s: &mut ActionContext,
     span: Range<Ticks>,
     chords: &[(Ticks, Ticks, Chord)],
 ) -> Result<Value, Problem> {
@@ -237,7 +237,7 @@ fn replace(
     }))
 }
 
-fn range(s: &Stage, from: Position, to: Position) -> Result<Range<Ticks>, Problem> {
+fn range(s: &ActionContext, from: Position, to: Position) -> Result<Range<Ticks>, Problem> {
     let span = from.read(s.bars())?..to.read(s.bars())?;
     if span.is_empty() {
         return Err(Problem::new("Choose to after from."));
@@ -245,7 +245,7 @@ fn range(s: &Stage, from: Position, to: Position) -> Result<Range<Ticks>, Proble
     Ok(span)
 }
 
-fn inside<'a>(s: &'a Stage, span: &Range<Ticks>) -> &'a [ChordSpan] {
+fn inside<'a>(s: &'a ActionContext, span: &Range<Ticks>) -> &'a [ChordSpan] {
     let list = s.project().chords();
     &list[list.partition_point(|c| c.end() <= span.start)
         ..list.partition_point(|c| c.start < span.end)]
@@ -264,7 +264,7 @@ struct Copy {
     times: Option<u16>,
 }
 impl Act for Copy {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let span = range(s, self.from, self.to)?;
         let at = self.at.read(s.bars())?;
         let times = self.times.unwrap_or(1);
@@ -274,7 +274,9 @@ impl Act for Copy {
         let source = inside(s, &span);
         let length = span.end - span.start;
         let end = at + length * i64::from(times);
-        if end > MAX_TIME || source.len() * usize::from(times) > moss_session::MAX_CHANGE / 16 {
+        if end > MAX_TIME
+            || source.len() * usize::from(times) > moss_project_session::MAX_CHANGE / 16
+        {
             return Err(Problem::new("Copy a shorter span or make fewer copies."));
         }
         // Read once before replacing, since source and destination can overlap.
@@ -301,7 +303,7 @@ struct Delete {
     to: Option<Position>,
 }
 impl Act for Delete {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let count = match (self.chords, self.from, self.to) {
             (Some(names), None, None) if !names.is_empty() => {
                 let mut ids = names

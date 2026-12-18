@@ -1,3 +1,5 @@
+//! Process delay lines and feedback.
+
 use crate::{Dsp, Frame, Ramp, Settings, flush, pole};
 use std::f64::consts::TAU;
 

@@ -1,7 +1,7 @@
 //! Pack left and right into a single complex FFT. Adding the powers of
 //! opposite bins cancels the cross term, even with opposite channel polarity.
 use super::measure::{Plan, Window};
-use moss_session::{JobId, SAMPLE_RATE, Session, SessionError};
+use moss_project_session::{JobId, SAMPLE_RATE, Session, SessionError};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
@@ -12,7 +12,7 @@ const N: usize = 8192;
 const EDGES: [usize; 7] = [0, 60, 120, 500, 2000, 8000, 24000];
 
 struct Meter {
-    levels: moss_session::LevelMeter,
+    levels: moss_project_session::LevelMeter,
     count: usize,
     /// Half a block from before, then what is new.
     recent: Vec<(f64, f64)>,

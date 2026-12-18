@@ -2,11 +2,11 @@
 use super::{Act, Action, action};
 use crate::{
     Problem,
-    names::{Names, Thing},
-    stage::{Stage, TrackRef},
-    words::colour,
+    action_context::{ActionContext, TrackRef},
+    musical_input::colour,
+    short_ids::{ShortIds, Thing},
 };
-use moss_model::{Field, ObjectId, Project, TrackId};
+use moss_project_model::{Field, ObjectId, Project, TrackId};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -47,7 +47,7 @@ const LINKS: [(&str, Field); 17] = [
     ("send_8", Field::GROUP_SENDS[7]),
 ];
 
-pub(crate) fn describe(p: &Project, names: &mut Names, id: ObjectId) -> Value {
+pub(crate) fn describe(p: &Project, names: &mut ShortIds, id: ObjectId) -> Value {
     let Some(g) = p.group(id) else {
         return Value::Null;
     };
@@ -97,7 +97,7 @@ struct Remove {
     group: String,
 }
 
-fn group(s: &Stage, name: &str) -> Result<ObjectId, Problem> {
+fn group(s: &ActionContext, name: &str) -> Result<ObjectId, Problem> {
     match s.find(name)? {
         Some(Thing::Group(id)) => Ok(id),
         _ => Err(Problem::new("Read groups and choose a group such as g1.")),
@@ -106,7 +106,11 @@ fn group(s: &Stage, name: &str) -> Result<ObjectId, Problem> {
 fn rgb(value: &str) -> Result<u32, Problem> {
     colour(value)?.ok_or_else(|| Problem::new("Choose a group colour as #RRGGBB."))
 }
-fn settings(s: &mut Stage, id: ObjectId, settings: BTreeMap<String, bool>) -> Result<(), Problem> {
+fn settings(
+    s: &mut ActionContext,
+    id: ObjectId,
+    settings: BTreeMap<String, bool>,
+) -> Result<(), Problem> {
     for (key, on) in settings {
         let Some((_, field)) = LINKS.iter().find(|(name, _)| *name == key) else {
             return Err(Problem::new(format!(
@@ -119,7 +123,7 @@ fn settings(s: &mut Stage, id: ObjectId, settings: BTreeMap<String, bool>) -> Re
 }
 
 impl Act for Add {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let members = match self.tracks {
             Some(v) if !v.is_empty() => s.tracks(&v)?,
             _ => vec![],
@@ -139,7 +143,7 @@ impl Act for Add {
     }
 }
 impl Act for Set {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let id = group(s, &self.group)?;
         if self.tracks.is_none()
             && self.name.is_none()
@@ -169,7 +173,7 @@ impl Act for Set {
     }
 }
 impl Act for Remove {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let id = group(s, &self.group)?;
         s.editor.delete_group(id)?;
         Ok(json!({"removed":s.name_of(Thing::Group(id))}))
@@ -177,11 +181,11 @@ impl Act for Remove {
 }
 
 pub(crate) fn solo(
-    session: &mut moss_session::Session,
+    session: &mut moss_project_session::Session,
     tracks: &[TrackId],
     on: bool,
     linked: bool,
-    names: &mut Names,
+    names: &mut ShortIds,
     report: &mut Value,
 ) {
     let mut targets = std::collections::BTreeSet::new();

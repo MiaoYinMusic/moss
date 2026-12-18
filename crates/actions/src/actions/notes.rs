@@ -3,12 +3,12 @@ use super::events::VELOCITY;
 use super::{Act, Action, action};
 use crate::{
     Problem,
-    names::Thing,
-    numbers::List,
-    stage::{Stage, TrackRef},
-    words::{Length, Pitch, Position},
+    action_context::{ActionContext, TrackRef},
+    list_numbers::List,
+    musical_input::{Length, Pitch, Position},
+    short_ids::Thing,
 };
-use moss_model::{Bars, Clip, NewNote, Ticks, TrackKind};
+use moss_project_model::{Bars, Clip, NewNote, Ticks, TrackKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -100,7 +100,7 @@ fn read_entry(row: &Value) -> Result<Entry, Problem> {
 }
 
 impl Act for AddRegion {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let t = s.track(&self.track)?;
         if t.kind != TrackKind::Instrument {
             return Err(Problem::new("choose an instrument track for a MIDI region"));
@@ -141,7 +141,7 @@ impl Act for AddRegion {
             .collect();
         if !tails.is_empty() {
             // trim_right cannot cut a region shorter than one displayed tick.
-            if length < moss_model::TICKS_PER_SHOWN_TICK {
+            if length < moss_project_model::TICKS_PER_SHOWN_TICK {
                 return Err(Problem::new(
                     "give at least one tick for a region that cuts off a note",
                 ));
@@ -151,7 +151,7 @@ impl Act for AddRegion {
             let grown = s
                 .project()
                 .clip(id)
-                .ok_or(moss_model::EditError::NoSuchClip(id))?;
+                .ok_or(moss_project_model::EditError::NoSuchClip(id))?;
             let end = grown.to_timeline(c.source_end);
             s.editor.trim_right(&[(id, end)])?;
             answer["past_end"] = json!(s.tell(id, List::Note, &tails)?);
@@ -160,7 +160,7 @@ impl Act for AddRegion {
     }
 }
 impl Act for AddNotes {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let c = s.region(&self.region)?;
         let before = super::events::Linked::new(s, [c.id]);
         let name = s.name_of(Thing::Region(c.id));
@@ -178,7 +178,7 @@ impl Act for AddNotes {
 }
 
 impl Phrase {
-    fn write(self, s: &mut Stage, c: &Clip) -> Result<usize, Problem> {
+    fn write(self, s: &mut ActionContext, c: &Clip) -> Result<usize, Problem> {
         let project = s.project();
         let bars = project.bars();
         let first = bars.at(c.start);
@@ -212,7 +212,7 @@ impl Phrase {
                     return Err(Problem::new("give a velocity from 1 to 127"));
                 }
                 // Even the object id alone would exceed the sharing limit.
-                if notes.len() + count as usize > moss_session::MAX_CHANGE / 16 {
+                if notes.len() + count as usize > moss_project_session::MAX_CHANGE / 16 {
                     return Err(Problem::new(
                         "too large to share. Write fewer bars in several parts",
                     ));
@@ -235,7 +235,7 @@ impl Phrase {
                     }
                     let start = c.to_source(tick);
                     let length = duration.read(tick, project)?;
-                    if start < 0 || start + length > moss_model::MAX_TIME {
+                    if start < 0 || start + length > moss_project_model::MAX_TIME {
                         return Err(Problem::new("choose a note inside the source time limits"));
                     }
                     notes.push(NewNote {
@@ -275,12 +275,12 @@ impl Phrase {
         // Each beat is one of the time signature at its place.
         let is_in_beats = duration.0.contains("beat");
         let kit = matches!(project.instrument(c.sound_from).map(|slot| &slot.device),
-            Some(moss_model::Device::Instrument { number, .. })
-                if *number == moss_session::Instrument::Drums.number());
+            Some(moss_project_model::Device::Instrument { number, .. })
+                if *number == moss_project_session::Instrument::Drums.number());
         for (drum, pattern) in self.drums {
             let key = drum_key(&drum, kit)?;
             if kit
-                && !moss_session::PADS.iter().any(|(k, _)| *k == key)
+                && !moss_project_session::PADS.iter().any(|(k, _)| *k == key)
                 // General MIDI aliases also played by the built-in kit.
                 && !matches!(key, 35 | 43 | 47 | 48 | 53 | 57 | 59 | 70)
             {
@@ -321,7 +321,7 @@ impl Phrase {
 fn drum_key(name: &str, kit: bool) -> Result<u8, Problem> {
     // The built-in Low Tom pad is 41. General MIDI calls 45 Low Tom.
     let name = name.trim().to_lowercase().replace('-', " ");
-    let pad = moss_session::PADS
+    let pad = moss_project_session::PADS
         .iter()
         .find(|(_, pad)| pad.eq_ignore_ascii_case(&name))
         .map(|&(key, _)| key);

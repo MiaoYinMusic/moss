@@ -7,8 +7,8 @@ description = "Moss's built-in instruments: a synth, drums and a sampler."
 
 [dependencies]
 moss-effects.workspace = true
-moss-engine.workspace = true
-moss-model.workspace = true
+moss-audio-engine.workspace = true
+moss-project-model.workspace = true
 
 [dev-dependencies]
-moss-media.workspace = true
+moss-media-files.workspace = true

@@ -1,12 +1,14 @@
+//! Handle parameter drags and typed values.
+
 use super::*;
-use crate::icons::{Icon, icon};
+use crate::widgets::icons::{Icon, icon};
 use gpui::{
     FocusHandle, Focusable, FontWeight, MouseMoveEvent, MouseUpEvent, ScrollEvent, Stateful,
 };
 
 pub(super) struct Editing {
     id: u16,
-    editor: ui::Editor,
+    editor: widgets::Editor,
     previous: Option<FocusHandle>,
 }
 
@@ -62,7 +64,7 @@ impl Panel {
 
     fn edit(&mut self, p: Parameter, w: &mut Window, cx: &mut Context<Self>) {
         let previous = w.focused(cx);
-        let editor = ui::Editor::open(
+        let editor = widgets::Editor::open(
             p.text(self.value(p.id)),
             w,
             cx,
@@ -117,7 +119,7 @@ impl Panel {
         let Some(&p) = self.data.effect.parameter(id) else {
             return;
         };
-        if ui::wants_menu(e) {
+        if widgets::wants_menu(e) {
             cx.emit(PanelEvent::OpenMenu {
                 slot,
                 knob: id,
@@ -304,7 +306,7 @@ impl Panel {
             })
             .on_any_mouse_down(cx.listener(move |p, e, w, cx| p.press(target, e, w, cx)))
             .on_scroll(cx.listener(move |p, e, _, cx| p.wheel(wheel, e, cx)));
-        ui::findable(button, key, label)
+        widgets::findable(button, key, label)
     }
 
     fn editor(&self, id: u16, cx: &Context<Self>) -> Option<Div> {
@@ -480,7 +482,7 @@ impl Panel {
                     cx.notify();
                 }),
             );
-            menu = menu.child(ui::findable(item, format!("option-{i}"), name));
+            menu = menu.child(widgets::findable(item, format!("option-{i}"), name));
         }
         Some(menu)
     }
@@ -530,7 +532,7 @@ impl Panel {
             .px(px(8.))
             .border_b_1()
             .border_color(theme::outline())
-            .child(ui::findable(power, "effect-power", "Bypass"))
+            .child(widgets::findable(power, "effect-power", "Bypass"))
             .child(
                 div()
                     .flex_1()
@@ -583,10 +585,10 @@ impl Panel {
                                 });
                             }),
                         );
-                    header.child(ui::findable(menu, "side-chain", "Side Chain"))
+                    header.child(widgets::findable(menu, "side-chain", "Side Chain"))
                 },
             )
-            .child(ui::findable(close, "effect-close", "Close"))
+            .child(widgets::findable(close, "effect-close", "Close"))
     }
 }
 

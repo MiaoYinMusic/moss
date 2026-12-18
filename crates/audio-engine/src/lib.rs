@@ -1,0 +1,32 @@
+//! Audio thread, transport, mixing and plugin processing.
+
+mod bounce;
+mod devices;
+mod engine;
+mod processor;
+mod renderer;
+mod test_synth;
+mod voice_chat;
+
+pub use bounce::{LONGEST_TAIL_SECONDS, Rendered, render_offline};
+pub use devices::host_clock::{host_time, host_time_from_nanos};
+pub use devices::input::{
+    AudioInput, InputInfo, OfflineInput, Segment, Take, TakeHandle, TakeStatus,
+};
+pub use devices::latency::{has_input, input_delay, plays_on_speakers};
+pub use devices::{DeviceInfo, EngineError, input_devices, output_devices};
+pub use engine::playback_plan::{
+    Fade, MAX_SENDS, MAX_TRACKS, Plan, PlanAutomation, PlanClip, PlanControl, PlanNote,
+    PlanParameter, PlanPrints, PlanSend, PlanTrack, RemoteFader, Tap, TrackKey,
+};
+pub use engine::playhead::Heard;
+pub use engine::realtime::{AudioThreadGuard, CheckedAllocator, allocation_violations};
+pub use engine::{Engine, EngineOptions, Meters, OutputInfo};
+pub use processor::{
+    AudioProcessor, MAX_BLOCK, MAX_EVENTS, MAX_LATENCY, NoteEvent, NoteKind, Transport,
+};
+pub use renderer::clips::FRAME_EPSILON;
+pub use renderer::live_input::LiveInput;
+pub use renderer::track::MAX_SLOTS;
+pub use test_synth::TestSynth;
+pub use voice_chat::{VoiceIn, VoiceOut};

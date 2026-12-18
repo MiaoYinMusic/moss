@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use moss_model::{
+use moss_project_model::{
     Bars, Bpm, MAX_TIME, SAMPLE_RATE, TICKS_PER_SHOWN_TICK, TempoMap, Ticks, TimeSignature,
 };
 
@@ -139,7 +139,7 @@ pub fn parse_signature(text: &str) -> Option<TimeSignature> {
 mod tests {
     use super::*;
 
-    use moss_model::TICKS_PER_QUARTER;
+    use moss_project_model::TICKS_PER_QUARTER;
     const SIXTEENTH: Ticks = TICKS_PER_QUARTER / 4;
     const T: Ticks = TICKS_PER_SHOWN_TICK;
 

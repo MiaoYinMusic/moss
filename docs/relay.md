@@ -40,7 +40,7 @@ ssh '<ssh-host>' 'loginctl enable-linger "$(id -un)"'
 scripts/relay/install.sh '<ssh-host>' --funnel
 ```
 
-构建脚本只打包 `crates/sync`、`crates/direct`、精简工作区、工具链配置和锁定的依赖缓存。服务器第一次运行可能需要拉取对应版本的官方 Rust Docker 镜像。为兼容 Snap 版 Docker，脚本在服务器的 `~/moss-relay/build.XXXXXXXX` 下创建临时工作区，结束时清理。容器按 SSH 用户的 UID 和 GID 离线编译，二进制放在 `~/moss-relay/bin/moss-server`。若提示缺少缓存，请在有完整依赖缓存的 Mac 上重试。
+构建脚本只打包 `crates/sharing`、`crates/sharing-network`、精简工作区、工具链配置和锁定的依赖缓存。服务器第一次运行可能需要拉取对应版本的官方 Rust Docker 镜像。为兼容 Snap 版 Docker，脚本在服务器的 `~/moss-relay/build.XXXXXXXX` 下创建临时工作区，结束时清理。容器按 SSH 用户的 UID 和 GID 离线编译，二进制放在 `~/moss-relay/bin/moss-server`。若提示缺少缓存，请在有完整依赖缓存的 Mac 上重试。
 
 `moss-server` 用 `--key-file <文件>` 读取创建工程所需的密钥。服务默认限制数据目录总量为 50 GB（`--max-gb`），每个工程为 10 GB（`--project-gb`），并保留 5 GB 磁盘可用空间（`--reserve-gb`）。每个工程默认最多保存 1,000,000 条修改（`--project-changes <n>`）。如需调整，在 `scripts/relay/moss-relay.service` 的 `ExecStart` 行末加上对应选项和整数值，例如 `--project-gb 15`，再运行安装脚本。
 
@@ -180,4 +180,4 @@ scripts/relay/build-linux.sh --local
 python3 scripts/relay/test-local.py
 ```
 
-开发测试中，`state` 默认省略邀请。双人脚本需要完整邀请，请仅为这一次运行设置 `MOSS_DRIVE_INCLUDE_INVITE=1`，例如 `MOSS_DRIVE_INCLUDE_INVITE=1 scripts/drive-pair.sh target/pair scripts/drive-regions.py`。脚本读取邀请后会从状态文件里删掉这一行。请勿公开测试目录。
+开发测试中，`state` 默认省略邀请。双人脚本需要完整邀请，请仅为这一次运行设置 `MOSS_DRIVE_INCLUDE_INVITE=1`，例如 `MOSS_DRIVE_INCLUDE_INVITE=1 scripts/ui-tests/run-two-windows.sh target/pair scripts/ui-tests/regions.py`。脚本读取邀请后会从状态文件里删掉这一行。请勿公开测试目录。

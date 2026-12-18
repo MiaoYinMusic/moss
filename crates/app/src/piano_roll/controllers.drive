@@ -1,4 +1,4 @@
-# scripts/drive.sh target/roll crates/app/src/piano_roll/controllers.drive --demo --clips 8
+# scripts/ui-tests/run-one-window.sh target/roll crates/app/src/piano_roll/controllers.drive --demo --clips 8
 window main
 size 1180,780
 wait-idle

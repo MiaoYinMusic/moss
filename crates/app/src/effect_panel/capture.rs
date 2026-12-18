@@ -1,3 +1,5 @@
+//! Save pictures of example panels of Moss's own effects.
+
 use super::*;
 use gpui::HeadlessAppContext;
 use std::process::ExitCode;

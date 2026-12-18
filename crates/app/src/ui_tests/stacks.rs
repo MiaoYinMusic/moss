@@ -1,5 +1,7 @@
+//! Test stack selection and reordering.
+
 use super::*;
-use moss_model::StackKind;
+use moss_project_model::StackKind;
 
 #[gpui::test]
 fn stack_keys_and_disclosure_share_focus_with_the_mixer(cx: &mut TestAppContext) {
@@ -101,8 +103,8 @@ fn stack(r: &mut Rig, first: usize, last: usize) -> TrackId {
     r.selected_track()
 }
 
-fn ben_edits(r: &mut Rig, edit: impl FnOnce(&mut moss_model::Editor)) {
-    use moss_model::{Clock, Editor, Person, PersonId};
+fn ben_edits(r: &mut Rig, edit: impl FnOnce(&mut moss_project_model::Editor)) {
+    use moss_project_model::{Clock, Editor, Person, PersonId};
     let here: Vec<_> = r.cx.read(|cx| {
         r.document
             .read(cx)
@@ -190,7 +192,7 @@ fn a_drop_follows_the_track_above_when_ben_groups_the_pair(cx: &mut TestAppConte
 
 #[gpui::test]
 fn folding_repositions_takes_and_automation_before_the_next_click(cx: &mut TestAppContext) {
-    use moss_model::Automated;
+    use moss_project_model::Automated;
     let mut r = Rig::new(cx);
     let [guitar, keys] = [4, 5].map(TrackId::from_raw);
     let main = stack(&mut r, 1, 2);
@@ -321,7 +323,7 @@ fn delete_leaves_a_late_arrival_playing_outside_the_stack(cx: &mut TestAppContex
         e.move_tracks_to(&[vocals], Some(main), None).unwrap()
     });
     let named = r.timeline(|t| match &t.dialog {
-        Some(crate::track_dialogs::Dialog::Delete(ids)) => ids.clone(),
+        Some(crate::project_window::track_dialogs::Dialog::Delete(ids)) => ids.clone(),
         _ => panic!("the question disappeared"),
     });
     assert_eq!(named, [main, drums]);

@@ -85,7 +85,7 @@ scripts/bundle.sh --open
 
 打开工程，在 **Settings → Agents** 勾选 **Let agents on this Mac work in Moss**。复制对应客户端的命令，在终端运行，再重启客户端。命令里有这份 Moss 的实际路径和配置文件夹。从任意目录启动 Claude Code 都能连接。
 
-只给自己刚启动的客户端点 **Allow**。它能读取工程、编曲和导入文件，导入的文件会分享给合作者。可以在钢琴卷帘里选几个音符，让它把这几个音弹轻些。也可以让它把整首歌的鼓改成 56% 的摇摆，把一段吉他的起音对齐到拍子，给副歌加琶音，或者把各轨调到差不多响。它用的是 Moss 自己的功能，改完的音符、标记和曲线你都能接着改。点分享按钮旁的 **AI** 可以断开连接。用 **History** 撤销它的修改，⌘Z 仍只撤销自己的操作。智能体撤销时不能覆盖你后来手动做的修改，也不会占用你的重做。见[操作清单](ACTIONS.md)。
+只给自己刚启动的客户端点 **Allow**。它能读取工程、编曲和导入文件，导入的文件会分享给合作者。可以在钢琴卷帘里选几个音符，让它把这几个音弹轻些。也可以让它把整首歌的鼓改成 56% 的摇摆，把一段吉他的起音对齐到拍子，给副歌加琶音，或者把各轨调到差不多响。它用的是 Moss 自己的功能，改完的音符、标记和曲线你都能接着改。点分享按钮旁的 **AI** 可以断开连接。用 **History** 撤销它的修改，⌘Z 仍只撤销自己的操作。智能体撤销时不能覆盖你后来手动做的修改，也不会占用你的重做。见[操作清单](docs/agent-actions.md)。
 
 ## 报告问题
 
@@ -199,7 +199,7 @@ Moss 把编排和声音分开同步。拆分片段不会拆开音符。你改了
 | --- | --- |
 | 现在能用 | MIDI 文件导入和导出、MIDI 和麦克风录音、录音时经过轨道效果器监听输入、Audio Units、VST3、CLAP、编排、速度变化、标记、段落、拍号、调号和和弦、Flex Time 和 Flex Pitch、自动化、总线、发送和侧链、编组和轨道文件夹、自带乐器、效果器和 MIDI 效果、智能体通过 MCP 编辑工程和写插件、听到搭档的插件效果、并轨成 WAV、分轨和片段导出、原位并轨、共享工程（同一台 Mac 上的两个 Moss，或者几台 Mac 通过[自己的服务器](docs/sharing-server.zh-CN.md)，还可以语音通话） |
 | 接下来 | 在不同网络的 Mac 之间多测试共享 |
-| 只有设计 | 跟着工程走的插件，见 [EXTENSIONS.md](EXTENSIONS.md) |
+| 只有设计 | 跟着工程走的插件，见 [docs/extensions-and-mcp.md](docs/extensions-and-mcp.md) |
 | 不打算做 | 隔着网络实时合奏、杜比全景声、音色库、分轨拆分 |
 
 ## 程序结构
@@ -209,23 +209,25 @@ Moss 用 Rust 编写，界面用 GPUI。每个插件实例都在独立的进程�
 | Crate | 职责 |
 | --- | --- |
 | `moss`（位于 `crates/app`） | GPUI 窗口、编辑器和快捷键 |
-| `moss-session` | 把打开的工程和播放、录音、协作连起来 |
-| `moss-model` | 工程数据、合并修改、撤销和存盘格式 |
-| `moss-engine` | 音频处理、走带、混音和录音 |
-| `moss-host` | Audio Units 登记清单、VST3 和 CLAP 扫描、插件进程、编辑器窗口和设置的保存 |
-| `moss-media` | 读写音频文件、生成波形数据、按内容哈希存储文件 |
-| `moss-midi` | 通过 CoreMIDI 接收键盘和控制器输入 |
-| `moss-stretch` | 变速不变调，Flex 标记，找瞬态，音高分析和校音 |
+| `moss-project-session` | 把打开的工程和播放、录音、协作连起来 |
+| `moss-project-model` | 工程数据、合并修改、撤销和存盘格式 |
+| `moss-audio-engine` | 音频处理、走带、混音和录音 |
+| `moss-plugin-host` | Audio Units 登记清单、VST3 和 CLAP 扫描、插件进程、编辑器窗口和设置的保存 |
+| `moss-media-files` | 读写音频文件、生成波形数据、按内容哈希存储文件 |
+| `moss-midi-input` | 通过 CoreMIDI 接收键盘和控制器输入 |
+| `moss-time-stretch` | 变速不变调，Flex 标记，找瞬态，音高分析和校音 |
 | `moss-effects` | 自带的 EQ、压缩、噪声门、混响、延迟、限制器和增益 |
 | `moss-instruments` | 自带的 Synth、Drums 和 Sampler |
 | `moss-actions` | 智能体能做的操作，和窗口用同一套功能 |
-| `moss-sync` | 分享服务器和到它的连接：工程修改、文件、在线状态、一起播放和通话 |
-| `moss-direct` | 让 Moss 和分享服务器直接连接 |
-| `moss-voice` | 通话的声音：编码、判断有没有人说话、应付不稳定线路的缓冲 |
+| `moss-sharing` | 分享服务器和到它的连接：工程修改、文件、在线状态、一起播放和通话 |
+| `moss-sharing-network` | 让 Moss 和分享服务器直接连接 |
+| `moss-voice-chat` | 通话的声音：编码、判断有没有人说话、应付不稳定线路的缓冲 |
 
-详见 [Logic Pro 快捷键对照和差异](LOGIC.md)、[协作设计](COLLABORATION.md)、[混音设计](MIXING.md)、[轨道文件夹](STACKS.md)、[智能体的操作](ACTIONS.md)和[程序架构](ARCHITECTURE.md)。
+详见 [Logic Pro 快捷键对照和差异](docs/logic-pro-conventions.md)、[协作设计](docs/collaboration.md)、[混音设计](docs/mixing.md)、[轨道文件夹](docs/track-stacks.md)、[智能体的操作](docs/agent-actions.md)和[程序架构](docs/architecture.md)。
 
 ## 开发
+
+[代码导览](crates/README.md)介绍各个 crate 的用途和阅读入口。
 
 如果用 Homebrew 装了 rustup，先运行 `export PATH="$(brew --prefix rustup)/bin:$PATH"`。一条命令跑完所有能自动跑的检查：代码格式、clippy、全部 crate 的测试，以及用脚本操作一到两个隐藏、静音的 Moss 的故事。
 
@@ -236,15 +238,15 @@ scripts/test-all.sh
 每项输出一行，日志和截图在 `target/test-all`。加上名字只跑其中几项，例如 `scripts/test-all.sh tests` 或 `scripts/test-all.sh prints song`。只想手动跑 crate 的测试时：
 
 ```sh
-cargo test --workspace --exclude moss-host --features moss/drive
-MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-host
+cargo test --workspace --exclude moss-plugin-host --features moss/drive
+MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-plugin-host
 ```
 
 手动跑测试前先退出 Moss。其中一个测试会弹奏虚拟 MIDI 键盘，开着的 Moss 会收到。`scripts/test-all.sh` 发现 Moss 开着时会跳过它。
 
-[插件进程测试](crates/host/tests/plugin_process.rs)会打开测试插件的编辑器。测试本身也会设置 `MOSS_TEST_HIDDEN_EDITOR=1`，让窗口保持隐藏。
+[插件进程测试](crates/plugin-host/tests/plugin_process.rs)会打开测试插件的编辑器。测试本身也会设置 `MOSS_TEST_HIDDEN_EDITOR=1`，让窗口保持隐藏。
 
-这些故事是什么、怎样自己写一个，见[脚本测试指南](docs/DRIVE.md)。
+这些故事是什么、怎样自己写一个，见[脚本测试指南](docs/scripted-ui-tests.md)。
 
 更改依赖后，运行 `python3 scripts/notices.py` 更新[第三方许可声明](THIRD_PARTY_NOTICES.md)。
 

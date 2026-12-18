@@ -1,0 +1,830 @@
+//! The audio editor: the audio regions of one track, large enough to see and to
+//! move each hit. It owns the view and what is being dragged. The presenter applies
+//! the edits and supplies fresh content with `set_content`.
+
+pub(super) mod commands;
+
+mod pitch;
+pub use paint::mode_name;
+pub use pitch::PitchAction;
+mod paint;
+#[cfg(test)]
+mod tests;
+
+use std::ops::Range;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    App, Bounds, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, TouchPhase, Window,
+    point, prelude::*, px, size,
+};
+use moss_media_files::Peaks;
+use moss_project_model::{
+    Bars, Clip, ClipId, FlexMap, FlexMode, FlexPoint, Recording, TempoMap, Ticks, TrackId,
+    flex_room,
+};
+use moss_project_session::Analysis;
+
+use crate::menus::{OpenMenu, Popup};
+use crate::timeline::grid::{Grid, Snap};
+use crate::timeline::viewport::{Extent, Viewport};
+use crate::widgets;
+use crate::widgets::theme::TrackColors;
+
+type Pt = Point<Pixels>;
+type Rect = Bounds<Pixels>;
+
+/// One audio region, with what is known about its file so far.
+#[derive(Clone)]
+pub struct AudioRegion {
+    pub clip: Clip,
+    /// Sections repeat together, once per pass of their folder.
+    pub period: Ticks,
+    pub recording: Recording,
+    /// Also while Flex is off.
+    pub flex: FlexMap,
+    pub edges: (FlexPoint, FlexPoint),
+    pub analysis: Option<Arc<Analysis>>,
+    pub pitches: Option<Arc<moss_project_session::Pitches>>,
+    pub peaks: Option<Arc<Peaks>>,
+    /// The file itself in interleaved stereo, for a close look.
+    pub frames: Option<Arc<[f32]>>,
+    pub name: String,
+    pub colors: TrackColors,
+}
+
+#[derive(Clone)]
+pub struct AudioContent {
+    pub track: TrackId,
+    pub name: String,
+    pub mode: Option<FlexMode>,
+    /// From left to right.
+    pub regions: Vec<AudioRegion>,
+    pub bars: Bars,
+    pub tempo: TempoMap,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AudioEvent {
+    Select {
+        clip: ClipId,
+        extend: bool,
+    },
+    /// Puts markers there, or moves those that are on these frames.
+    Flex {
+        clip: ClipId,
+        points: Vec<FlexPoint>,
+        label: &'static str,
+    },
+    DeleteMarker {
+        clip: ClipId,
+        frame: i64,
+    },
+    /// As it was before it was switched off, or in the way that suits the sound.
+    ToggleFlex,
+    /// Moves the hits of the selected regions.
+    Quantize(Ticks),
+    SelectAll,
+    Pitch {
+        clip: ClipId,
+        notes: Vec<moss_project_model::PitchNote>,
+        action: PitchAction,
+    },
+    SetMode(FlexMode),
+    GoTo(Ticks),
+    Close,
+}
+
+impl EventEmitter<AudioEvent> for AudioEditor {}
+impl EventEmitter<OpenMenu> for AudioEditor {}
+
+impl Focusable for AudioEditor {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+const RULER: f32 = 32.0;
+/// The name of a region.
+const TITLE: f32 = 18.0;
+/// The pointer is on a marker or a hit if it is at most this far away.
+const NEAR: f32 = 5.0;
+/// How much higher than its file a waveform can be shown.
+const WAVE_ZOOM: Range<f32> = 1.0..16.0;
+
+impl AudioRegion {
+    /// When this frame of the file is heard, in the first pass of a loop.
+    fn tick_of(&self, map: &FlexMap, frame: i64) -> f64 {
+        let heard = map.heard_at(frame as f64);
+        self.clip.tick_of_frame(&self.recording, heard)
+    }
+
+    /// The frame that would be heard at this time without markers.
+    fn heard_at(&self, tick: f64) -> f64 {
+        self.clip.frame_of_tick(&self.recording, tick)
+    }
+
+    /// Where it ends, with what its loop repeats.
+    fn until(&self) -> Ticks {
+        self.clip.repeats_until.max(self.clip.end())
+    }
+
+    pub fn plays_at(&self, tick: f64) -> bool {
+        let start = self.clip.start as f64;
+        (start..self.until() as f64).contains(&tick)
+            && (tick - start) % (self.period as f64) < self.clip.length as f64
+    }
+
+    /// All of it, as [`Self::heard_at`] counts.
+    fn whole(&self) -> (f64, f64) {
+        let (first, last) = self.edges;
+        (first.heard_at as f64, last.heard_at as f64)
+    }
+
+    /// The markers that are heard in this part of the region. One on its edge only
+    /// holds the edge, and is not shown. A long recording has thousands, and each
+    /// of the pieces it was cut into only a few.
+    fn markers<'a>(&self, map: &'a FlexMap, part: (f64, f64)) -> &'a [FlexPoint] {
+        let (from, to) = self.inside(part);
+        let all = map.points();
+        let start = all.partition_point(|point| point.heard_at as f64 <= from);
+        let end = all.partition_point(|point| (point.heard_at as f64) < to);
+        &all[start.min(end)..end]
+    }
+
+    /// The hits that are heard in this part of the region.
+    fn hits(
+        &self,
+        map: &FlexMap,
+        part: (f64, f64),
+    ) -> impl DoubleEndedIterator<Item = i64> + use<'_> {
+        let analysis = self.analysis.as_ref();
+        let all = analysis.map_or(&[][..], |analysis| &analysis.transients);
+        let (from, to) = self.inside(part);
+        let (from, to) = (map.frame_at(from), map.frame_at(to));
+        let start = all.partition_point(|hit| hit.frame as f64 <= from);
+        let end = all.partition_point(|hit| (hit.frame as f64) < to);
+        all[start.min(end)..end].iter().map(|hit| hit.frame as i64)
+    }
+
+    fn inside(&self, (from, to): (f64, f64)) -> (f64, f64) {
+        let (first, last) = self.whole();
+        (from.min(to).max(first), from.max(to).min(last))
+    }
+
+    /// The lowest and the highest sample between two frames of the file.
+    fn range(&self, from: f64, to: f64) -> (f32, f32) {
+        const FINEST: f64 = 256.0;
+        let (from, to) = (from.min(to).max(0.), from.max(to).max(0.));
+        if let Some(samples) = self.frames.as_ref().filter(|_| to - from < FINEST) {
+            let last = samples.len() / 2;
+            let first = (from as usize).min(last);
+            // One more, so that neighbouring columns touch.
+            let end = (to.ceil() as usize + 1).clamp(first, last);
+            let part = &samples[first * 2..end * 2];
+            return part.iter().fold((0.0_f32, 0.0_f32), |(low, high), sample| {
+                (low.min(*sample), high.max(*sample))
+            });
+        }
+        let Some(peaks) = &self.peaks else {
+            return (0.0, 0.0);
+        };
+        // The peaks may have been made at another sample rate.
+        let rate = peaks.frames() as f64 / self.recording.frames.max(1) as f64;
+        let (from, to) = (from * rate, to * rate);
+        let level = peaks.level_for((to - from) as usize);
+        peaks.range(level, from as usize..to.ceil() as usize)
+    }
+}
+
+/// Markers that are being put somewhere or moved. The project changes when the
+/// button is released.
+#[derive(Clone)]
+struct Held {
+    clip: ClipId,
+    /// The marker under the pointer.
+    frame: i64,
+    /// With it, others that hold what lies around it.
+    points: Vec<FlexPoint>,
+    is_new: bool,
+    /// When it was heard before.
+    tick: f64,
+    /// Where it can go between its neighbours.
+    room: Option<(i64, i64)>,
+    /// All markers of the recording, as they are now.
+    map: FlexMap,
+}
+
+impl Held {
+    fn heard_at(&self) -> i64 {
+        let point = self.points.iter().find(|p| p.frame == self.frame);
+        point.map_or(self.frame, |point| point.heard_at)
+    }
+}
+
+enum Drag {
+    Seek(Ticks),
+    Marker(Held),
+}
+
+struct Gesture {
+    pressed: Pt,
+    now: Pt,
+    moved: bool,
+    drag: Drag,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Areas {
+    ruler: Rect,
+    /// Where the regions lie.
+    lane: Rect,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    Root,
+    Scale,
+    Mode,
+    Snap,
+}
+
+pub struct AudioEditor {
+    pitch: pitch::PitchState,
+    focus: FocusHandle,
+    content: Option<AudioContent>,
+    selected: Vec<ClipId>,
+    /// The marker that was pressed last.
+    marker: Option<(ClipId, i64)>,
+    /// The marker at the pointer when a double click began.
+    first_click: Option<(ClipId, i64)>,
+    viewport: Viewport,
+    areas: Areas,
+    fit_pending: bool,
+    wave_zoom: f32,
+    grid: Grid,
+    menu: Option<Menu>,
+    playhead: f64,
+    gesture: Option<Gesture>,
+    scroll_zoom: bool,
+    scrolled_at: Option<Instant>,
+    watching_focus: bool,
+    pointer_inside: bool,
+}
+
+impl AudioEditor {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            pitch: Default::default(),
+            focus: cx.focus_handle(),
+            content: None,
+            selected: Vec::new(),
+            marker: None,
+            first_click: None,
+            viewport: Viewport::default(),
+            areas: Areas::default(),
+            fit_pending: true,
+            wave_zoom: WAVE_ZOOM.start,
+            grid: Grid::default(),
+            menu: None,
+            playhead: 0.0,
+            gesture: None,
+            scroll_zoom: false,
+            scrolled_at: None,
+            watching_focus: false,
+            pointer_inside: false,
+        }
+    }
+
+    /// The view stays where it is, unless it would show nothing of what is
+    /// selected now.
+    pub fn set_content(
+        &mut self,
+        content: Option<AudioContent>,
+        selected: Vec<ClipId>,
+        cx: &mut Context<Self>,
+    ) {
+        let track = |content: &Option<AudioContent>| content.as_ref().map(|c| c.track);
+        let is_other = track(&self.content) != track(&content);
+        let was_selected = std::mem::replace(&mut self.selected, selected);
+        let mode_changed = self.pitch_mode()
+            != content
+                .as_ref()
+                .is_some_and(|c| c.mode == Some(FlexMode::Pitch));
+        self.content = content;
+        self.refresh_pitch(is_other || mode_changed);
+        self.fit_pending |= mode_changed;
+        if is_other {
+            self.fit_pending = true;
+        } else if was_selected != self.selected && !self.fit_pending {
+            let left = self.viewport.tick_at(0.0);
+            let right = self.viewport.tick_at(self.areas.lane.size.width.into());
+            let is_seen =
+                |r: &AudioRegion| (r.clip.start as f64) < right && r.clip.end() as f64 > left;
+            let has_some = self.selected_regions().next().is_some();
+            let is_out_of_sight = has_some && !self.selected_regions().any(is_seen);
+            self.fit_pending = is_out_of_sight;
+        }
+        // What is being dragged may be gone, or somebody else may have moved it.
+        if let Some(Drag::Marker(held)) = self.gesture.as_ref().map(|g| &g.drag) {
+            let again = self.region(held.clip).and_then(|region| {
+                let markers = (region.flex.points().iter())
+                    .filter(|p| held.points.iter().any(|h| h.frame == p.frame));
+                let is_same = held.is_new == (markers.count() == 0);
+                let is_ready = is_same && self.flex_is_on();
+                let map = is_ready.then(|| region.flex.with(region.edges, &held.points))??;
+                Some((map, region.tick_of(&region.flex, held.frame)))
+            });
+            match again {
+                Some((map, tick)) => {
+                    if let Some(Gesture {
+                        drag: Drag::Marker(held),
+                        ..
+                    }) = &mut self.gesture
+                    {
+                        // The region may have been moved, too.
+                        (held.map, held.tick) = (map, tick);
+                    }
+                }
+                None => self.gesture = None,
+            }
+        }
+        if !self.marker.is_some_and(|marker| self.can_delete(marker)) {
+            self.marker = None;
+        }
+        cx.notify();
+    }
+
+    /// Whether ⌫ means this marker, and not the selected regions.
+    fn can_delete(&self, (clip, frame): (ClipId, i64)) -> bool {
+        if let Some(Drag::Marker(held)) = self.gesture.as_ref().map(|g| &g.drag)
+            && (held.clip, held.frame) == (clip, frame)
+        {
+            // It may not be in the project yet.
+            return true;
+        }
+        let has_it = |r: &AudioRegion| {
+            let points = r.flex.points();
+            points.binary_search_by_key(&frame, |p| p.frame).is_ok()
+        };
+        self.flex_is_on() && self.is_selected(clip) && self.region(clip).is_some_and(has_it)
+    }
+
+    /// The lines are those of the tracks area.
+    pub fn set_division(&mut self, division: u8, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.grid.division, division) != division {
+            cx.notify();
+        }
+    }
+
+    /// The owner drives the redraw together with the transport.
+    pub fn set_playhead(&mut self, tick: f64) -> bool {
+        std::mem::replace(&mut self.playhead, tick) != tick
+    }
+
+    #[cfg(test)]
+    pub fn playhead(&self) -> f64 {
+        self.playhead
+    }
+
+    /// Where this frame of a file is heard, in window coordinates.
+    #[cfg(test)]
+    pub fn place_of(&self, clip: ClipId, frame: i64) -> Option<Pt> {
+        let region = self.region(clip)?;
+        let x = self.x(region.tick_of(&self.map(region), frame));
+        Some(point(x, self.waves().center().y))
+    }
+
+    pub fn regions(&self) -> &[AudioRegion] {
+        self.content.as_ref().map_or(&[], |c| &c.regions)
+    }
+
+    fn region(&self, clip: ClipId) -> Option<&AudioRegion> {
+        self.regions().iter().find(|r| r.clip.id == clip)
+    }
+
+    fn is_selected(&self, clip: ClipId) -> bool {
+        self.selected.contains(&clip)
+    }
+
+    fn selected_regions(&self) -> impl Iterator<Item = &AudioRegion> {
+        self.regions()
+            .iter()
+            .filter(|r| self.is_selected(r.clip.id))
+    }
+
+    fn flex_is_on(&self) -> bool {
+        self.content.as_ref().is_some_and(|c| c.mode.is_some())
+    }
+
+    /// The markers as they are heard, with those that are being dragged.
+    fn map(&self, region: &AudioRegion) -> FlexMap {
+        match self.gesture.as_ref().map(|g| &g.drag) {
+            Some(Drag::Marker(held)) if held.clip == region.clip.id => held.map.clone(),
+            _ if self.flex_is_on() => region.flex.clone(),
+            _ => FlexMap::default(),
+        }
+    }
+
+    // ---- where things are --------------------------------------------------
+
+    fn extent(&self) -> Extent {
+        let ends = self.regions().iter();
+        Extent {
+            width: self.areas.lane.size.width.into(),
+            height: self.areas.lane.size.height.into(),
+            end: ends.map(AudioRegion::until).max().unwrap_or(0),
+            tracks: 1,
+            between: 0.0,
+        }
+    }
+
+    fn prepare(&mut self, bounds: Rect) {
+        let mut bounds = bounds;
+        if self.pitch_mode() {
+            let width = px(50.).min(bounds.size.width);
+            bounds.origin.x += width;
+            bounds.size.width -= width;
+        }
+        let ruler = Rect::new(bounds.origin, size(bounds.size.width, px(RULER)));
+        let lane = Rect::from_corners(ruler.bottom_left(), bounds.bottom_right());
+        self.areas = Areas { ruler, lane };
+        let extent = self.extent();
+        if self.fit_pending && extent.width > 1.0 {
+            self.fit();
+        }
+        self.viewport.clamp(extent);
+    }
+
+    /// Shows what is selected, or everything.
+    fn fit(&mut self) {
+        let is_selected = self.selected_regions().next().is_some();
+        let regions = || {
+            let regions = self.regions().iter();
+            regions.filter(|r| !is_selected || self.is_selected(r.clip.id))
+        };
+        let start = regions().map(|r| r.clip.start).min();
+        let end = regions().map(|r| r.clip.end()).max();
+        let (Some(start), Some(end)) = (start, end) else {
+            return;
+        };
+        self.fit_pending = false;
+        let extent = self.extent();
+        self.viewport.fit(start..end, 0..1, 0.0..0.0, extent);
+    }
+
+    fn tick(&self, x: Pixels) -> f64 {
+        let x = x - self.areas.lane.left();
+        self.viewport.tick_at(x.into())
+    }
+
+    fn x(&self, tick: f64) -> Pixels {
+        self.areas.lane.left() + px(self.viewport.x_of(tick))
+    }
+
+    /// Where the waveforms are.
+    fn waves(&self) -> Rect {
+        let lane = self.areas.lane;
+        let top = (lane.top() + px(TITLE)).min(lane.bottom());
+        Rect::from_corners(point(lane.left(), top), lane.bottom_right())
+    }
+
+    /// The region there, also in what it repeats. Of those that overlap, it is the
+    /// one that is heard.
+    fn region_at(&self, p: Pt) -> Option<&AudioRegion> {
+        if !self.areas.lane.contains(&p) {
+            return None;
+        }
+        let tick = self.tick(p.x);
+        self.regions().iter().rfind(|r| r.plays_at(tick))
+    }
+
+    /// The closest of these frames that is heard right at the pointer.
+    fn nearest(
+        &self,
+        region: &AudioRegion,
+        map: &FlexMap,
+        x: Pixels,
+        frames: impl Iterator<Item = i64>,
+    ) -> Option<i64> {
+        let away = |frame: i64| (self.x(region.tick_of(map, frame)) - x).abs();
+        frames
+            .filter(|frame| away(*frame) <= px(NEAR))
+            .min_by(|a, b| f32::from(away(*a)).total_cmp(&away(*b).into()))
+    }
+
+    fn marker_at(&self, region: &AudioRegion, p: Pt) -> Option<i64> {
+        if !self.flex_is_on() || !self.waves().contains(&p) {
+            return None;
+        }
+        let markers = region.markers(&region.flex, region.whole());
+        let markers = markers.iter().map(|point| point.frame);
+        self.nearest(region, &region.flex, p.x, markers)
+    }
+
+    fn hit_at(&self, region: &AudioRegion, p: Pt) -> Option<i64> {
+        let map = self.map(region);
+        self.nearest(region, &map, p.x, region.hits(&map, region.whole()))
+    }
+
+    /// What a press there takes hold of: the marker at the pointer, or else a new
+    /// one. As in Logic, one that is made in the lower half comes with two more,
+    /// on the hits before and after it, which keep everything else in its place.
+    /// While several regions are selected, a press chooses one of them first.
+    fn hold(&self, p: Pt) -> Option<Held> {
+        let region = self.region_at(p)?;
+        let (clip, map) = (region.clip.id, &region.flex);
+        let is_ready = self.flex_is_on() && self.is_selected(clip) && self.waves().contains(&p);
+        // In what a loop repeats, there is nothing to take hold of.
+        if !is_ready || self.tick(p.x) >= region.clip.end() as f64 {
+            return None;
+        }
+        let there = self.marker_at(region, p);
+        if there.is_none() && self.selected.len() > 1 {
+            return None;
+        }
+        let frame = there
+            .or_else(|| self.hit_at(region, p))
+            .unwrap_or_else(|| map.frame_at(region.heard_at(self.tick(p.x))).round() as i64);
+        let pin = there.is_none() && p.y > self.waves().center().y;
+        let hits = pin.then(|| map.hit_frames(region.edges, region.hits(map, region.whole())));
+        let hits = hits.into_iter().flatten();
+        let (points, [before, after]) = map.hold_marker(region.edges, frame, hits);
+        Some(Held {
+            clip,
+            frame,
+            is_new: there.is_none(),
+            tick: region.tick_of(map, frame),
+            room: flex_room(frame, before, after),
+            map: map.with(region.edges, &points)?,
+            points,
+        })
+    }
+
+    // ---- the pointer -------------------------------------------------------
+
+    /// As in the tracks area.
+    pub fn press_for_menu(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let at = event.position;
+        if !widgets::wants_menu(event) || self.gesture.is_some() {
+            return false;
+        }
+        if self.pitch_mode() && self.pitch_press(at, event.modifiers, true, window, cx) {
+            return true;
+        }
+        let Some(region) = self.region_at(at) else {
+            return false;
+        };
+        let clip = region.clip.id;
+        let marker = self.marker_at(region, at).map(|frame| (clip, frame));
+        let hit = self.hit_at(region, at).map(|frame| (clip, frame));
+        self.focus.focus(window, cx);
+        self.marker = marker;
+        if !self.is_selected(clip) {
+            cx.emit(AudioEvent::Select {
+                clip,
+                extend: false,
+            });
+        }
+        let popup = Popup::Audio { marker, hit };
+        cx.emit(OpenMenu { popup, at });
+        cx.notify();
+        true
+    }
+
+    fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.press_for_menu(event, window, cx) || event.button != MouseButton::Left {
+            return;
+        }
+        self.focus.focus(window, cx);
+        self.cancel(cx);
+        let (p, m) = (event.position, event.modifiers);
+        if self.pitch_mode() && self.waves().contains(&p) {
+            self.pitch_press(p, m, false, window, cx);
+            return;
+        }
+        let drag = if self.areas.ruler.contains(&p) {
+            self.seek(p, m).map(Drag::Seek)
+        } else if let Some(region) = self.region_at(p) {
+            let clip = region.clip.id;
+            let marker = self.marker_at(region, p).map(|frame| (clip, frame));
+            let is_first = event.click_count == 1;
+            if is_first {
+                self.first_click = marker;
+            }
+            if m.shift || !self.is_selected(clip) {
+                // The first press only says which region is meant.
+                self.marker = None;
+                let extend = m.shift;
+                return cx.emit(AudioEvent::Select { clip, extend });
+            }
+            if let (Some((clip, frame)), false) = (marker, is_first)
+                && self.first_click.take() == marker
+            {
+                return cx.emit(AudioEvent::DeleteMarker { clip, frame });
+            }
+            // Who double-clicks next to a marker does not want one more.
+            let held = self.hold(p).filter(|held| is_first || !held.is_new);
+            self.marker = held.as_ref().map(|held| (held.clip, held.frame));
+            if held.is_none() && self.selected.len() > 1 {
+                let extend = false;
+                return cx.emit(AudioEvent::Select { clip, extend });
+            }
+            held.map(Drag::Marker)
+        } else {
+            self.marker = None;
+            None
+        };
+        self.gesture = drag.map(|drag| Gesture {
+            pressed: p,
+            now: p,
+            moved: false,
+            drag,
+        });
+        cx.notify();
+    }
+
+    fn seek(&self, p: Pt, modifiers: Modifiers) -> Option<Ticks> {
+        let bars = &self.content.as_ref()?.bars;
+        let scale = self.viewport.ticks_per_px();
+        Some(self.grid.snap(self.tick(p.x), bars, scale, modifiers))
+    }
+
+    fn moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.pitch.drag.is_some() {
+            if event.pressed_button == Some(MouseButton::Left) {
+                self.pitch_move(event, cx)
+            } else {
+                self.release(cx)
+            }
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) && self.gesture.is_some() {
+            self.release(cx);
+        }
+        let (p, m) = (event.position, event.modifiers);
+        let Some(mut gesture) = self.gesture.take() else {
+            // It shows what a press would do.
+            let inside = self.areas.lane.contains(&p);
+            if self.content.is_some() && (inside || self.pointer_inside) {
+                cx.notify();
+            }
+            self.pointer_inside = inside;
+            return;
+        };
+        gesture.now = p;
+        // The same three pixels as in the tracks area.
+        gesture.moved |= (p - gesture.pressed).magnitude() > 3.0;
+        match &mut gesture.drag {
+            Drag::Seek(tick) => *tick = self.seek(p, m).unwrap_or(*tick),
+            Drag::Marker(held) if gesture.moved => self.drag_marker(held, gesture.pressed, p, m),
+            Drag::Marker(_) => {}
+        }
+        self.gesture = Some(gesture);
+        cx.notify();
+    }
+
+    fn drag_marker(&self, held: &mut Held, from: Pt, to: Pt, modifiers: Modifiers) {
+        let (Some(c), Some(region), Some((low, high))) =
+            (&self.content, self.region(held.clip), held.room)
+        else {
+            return;
+        };
+        let wanted = held.tick + self.tick(to.x) - self.tick(from.x);
+        let scale = self.viewport.ticks_per_px();
+        let tick = self.grid.snap(wanted, &c.bars, scale, modifiers);
+        let heard_at = region.heard_at(tick as f64).round() as i64;
+        let mut points = held.points.clone();
+        for point in points.iter_mut().filter(|p| p.frame == held.frame) {
+            point.heard_at = heard_at.clamp(low, high);
+        }
+        if let Some(map) = region.flex.with(region.edges, &points) {
+            (held.points, held.map) = (points, map);
+        }
+    }
+
+    pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.pitch.drag = None;
+        self.gesture = None;
+        self.menu = None;
+        cx.notify();
+    }
+
+    fn release(&mut self, cx: &mut Context<Self>) {
+        if self.pitch.drag.is_some() {
+            return self.pitch_release(cx);
+        }
+        let Some(gesture) = self.gesture.take() else {
+            return;
+        };
+        cx.notify();
+        match gesture.drag {
+            Drag::Seek(tick) => cx.emit(AudioEvent::GoTo(tick)),
+            Drag::Marker(held) => {
+                let region = self.region(held.clip);
+                let before = region.map(|r| r.flex.heard_at(held.frame as f64).round() as i64);
+                let is_moved = before != Some(held.heard_at());
+                if is_moved || held.is_new {
+                    cx.emit(AudioEvent::Flex {
+                        clip: held.clip,
+                        label: match (is_moved, held.points.len()) {
+                            (true, _) => "Move Flex Marker",
+                            (false, 1) => "Add Flex Marker",
+                            (false, _) => "Add Flex Markers",
+                        },
+                        points: held.points,
+                    });
+                }
+            }
+        }
+    }
+
+    // ---- the keyboard and the view -----------------------------------------
+
+    /// To the grid that was chosen here, and to the finest lines if none was.
+    fn quantize(&mut self, cx: &mut Context<Self>) {
+        let Some(c) = &self.content else { return };
+        let start = self.selected_regions().next().map(|r| r.clip.start);
+        let signature = c.bars.at(start.unwrap_or(0).max(0)).signature;
+        let grid = match self.grid.snap {
+            Snap::Smart => self.grid.division_length(),
+            _ => self.grid.step(signature, self.viewport.ticks_per_px()),
+        };
+        cx.emit(AudioEvent::Quantize(grid));
+    }
+
+    fn delete_marker(&mut self, cx: &mut Context<Self>) {
+        if let Some((clip, frame)) = self.marker.take() {
+            cx.emit(AudioEvent::DeleteMarker { clip, frame });
+        }
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.pitch_mode() && self.pitch_key(&event.keystroke.key, event.keystroke.modifiers, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if event.keystroke.key == "escape" && (self.gesture.is_some() || self.menu.is_some()) {
+            self.cancel(cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// Around the playhead if it can be seen.
+    fn zoom_by(&mut self, factor: f64, cx: &mut Context<Self>) {
+        let extent = self.extent();
+        let playhead = self.viewport.x_of(self.playhead);
+        let is_seen = (0.0..=extent.width).contains(&playhead);
+        let x = if is_seen {
+            playhead
+        } else {
+            extent.width / 2.0
+        };
+        self.viewport.zoom_at(x, factor, extent);
+        cx.notify();
+    }
+
+    fn zoom_waves_by(&mut self, factor: f32, cx: &mut Context<Self>) {
+        self.wave_zoom = (self.wave_zoom * factor).clamp(WAVE_ZOOM.start, WAVE_ZOOM.end);
+        cx.notify();
+    }
+
+    fn zoom_at(&mut self, p: Pt, factor: f64, cx: &mut Context<Self>) {
+        let x = (p.x - self.areas.lane.left()).into();
+        self.viewport.zoom_at(x, factor, self.extent());
+        cx.notify();
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        if self.gesture.is_some() {
+            return;
+        }
+        let paused = self
+            .scrolled_at
+            .is_none_or(|at| at.elapsed() > Duration::from_millis(150));
+        if paused || event.touch_phase == TouchPhase::Started {
+            self.scroll_zoom = event.modifiers.control && event.modifiers.alt;
+        }
+        self.scrolled_at = Some(Instant::now());
+        let delta = event.delta.pixel_delta(px(20.0));
+        if self.scroll_zoom {
+            let factor = (f64::from(f32::from(delta.y)) * 0.01).exp();
+            self.zoom_at(event.position, factor, cx);
+        } else {
+            if self.pitch_mode() {
+                self.pitch.centre =
+                    (self.pitch.centre - f32::from(delta.y) / self.pitch_height()).clamp(0., 127.);
+            }
+            self.viewport.pan(delta.x.into(), 0.0, self.extent());
+            cx.notify();
+        }
+    }
+}

@@ -1,9 +1,9 @@
-//! Take folders in the tracks area.
+//! Check how the tracks area shows and edits take folders, and how takes are chosen and combined.
 
-use moss_model::{Choice, Clip, FileHash, NewTake, NewTakes, TakeId};
+use moss_project_model::{Choice, Clip, FileHash, NewTake, NewTakes, TakeId};
 
 use super::*;
-use crate::takes::{Button, TAKE_HEIGHT};
+use crate::timeline::takes::{Button, TAKE_HEIGHT};
 
 const BEAT: Ticks = TICKS_PER_QUARTER;
 const BAR: Ticks = 4 * BEAT;
@@ -139,7 +139,7 @@ impl<'a> Folder<'a> {
                 point(x(clip.start), lane.top()),
                 point(x(clip.end()), lane.top() + px(16.0)),
             );
-            let mut buttons = crate::takes::buttons(title).into_iter();
+            let mut buttons = crate::timeline::takes::buttons(title).into_iter();
             buttons.find(|it| it.0 == button).unwrap().1.center()
         });
         self.rig.click(at);
@@ -604,7 +604,7 @@ fn a_loop_repeat_never_has_a_triangle_even_at_the_left_of_the_window(cx: &mut Te
     let end = f.start + 2 * BAR;
     f.rig.document.update(f.rig.cx, |w, cx| {
         w.edit(cx, |e| {
-            e.loop_clips(&[f.clip], moss_model::Loop::Until(end + 6 * BAR))
+            e.loop_clips(&[f.clip], moss_project_model::Loop::Until(end + 6 * BAR))
         })
         .unwrap();
     });
@@ -751,7 +751,7 @@ fn the_audio_editor_repeats_a_comp_in_folder_time(cx: &mut TestAppContext) {
     let until = f.start + 3 * BAR;
     f.rig.document.update(f.rig.cx, |w, cx| {
         w.edit(cx, |e| {
-            e.loop_clips(&[f.clip], moss_model::Loop::Until(until))
+            e.loop_clips(&[f.clip], moss_project_model::Loop::Until(until))
         })
         .unwrap();
     });
@@ -812,8 +812,10 @@ fn a_swipe_keeps_its_start_when_the_view_scrolls_at_a_new_tempo(cx: &mut TestApp
     f.rig.document.update(f.rig.cx, |w, cx| {
         w.edit(cx, |e| e.set_follow_tempo(&[f.clip], false))
             .unwrap();
-        w.edit(cx, |e| e.set_bpm(moss_model::Bpm::new(180.).unwrap()))
-            .unwrap();
+        w.edit(cx, |e| {
+            e.set_bpm(moss_project_model::Bpm::new(180.).unwrap())
+        })
+        .unwrap();
     });
     f.rig.frames();
     let (from, to) = (f.in_lane(1, 3.), f.in_lane(1, 6.));
@@ -860,7 +862,7 @@ fn holding_a_short_take_previews_the_silence_after_it(cx: &mut TestAppContext) {
         let t = f.rig.timeline.read(cx);
         let w = t.document.read(cx);
         let clip = w.project().clip(f.clip).unwrap();
-        crate::takes_paint::sections(t, w, clip, cx)
+        crate::timeline::takes::paint::sections(t, w, clip, cx)
     });
     assert_eq!(f.played(), [(0, 8, 3)]);
     f.rig
@@ -878,7 +880,7 @@ fn moving_a_seam_uses_the_current_neighbour(cx: &mut TestAppContext) {
     let (from, to) = (f.in_lane(1, 2.), f.in_lane(1, 3.));
     f.rig.drag_moves(from, to, Modifiers::default());
     // The other person has chosen take 2 up to the seam we are moving.
-    let stroke = moss_model::Stroke {
+    let stroke = moss_project_model::Stroke {
         start: 0,
         end: 2 * BEAT,
         take: Some(f.take_ids()[1]),
@@ -898,7 +900,7 @@ fn a_part_stays_under_the_pointer_in_another_tempo(cx: &mut TestAppContext) {
     let faster = (f.start + 2 * BEAT, f.rig.project(|p| p.bpm().get()) * 2.0);
     f.rig.document.update(f.rig.cx, |w, cx| {
         w.edit(cx, |e| {
-            e.add_points(moss_model::Automated::Tempo, &[faster])
+            e.add_points(moss_project_model::Automated::Tempo, &[faster])
         })
         .unwrap();
     });

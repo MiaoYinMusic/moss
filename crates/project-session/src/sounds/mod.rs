@@ -1,0 +1,449 @@
+//! Part A: where sound comes from. Files in memory, the plugins in the slots,
+//! renders for the others, the bounce and the import.
+//!
+//! The project says what there should be, and every tick goes a step towards it.
+//! Nothing waits: what takes time is a [`background_task`] or the answer of a plugin.
+//!
+//! * `controls.rs`: what the window calls.
+//! * `plugins/mod.rs`: the interface to plugins, and the real ones.
+//! * `plugins/slots.rs`: which plugins run here, and where in the engine. `plugins/live_instance.rs` is one
+//!   of them, `plugins/processor_connection.rs` the way of its processor into the engine and out again,
+//!   and `plugins/state_saver.rs` puts its settings into the project.
+//! * `plugins/built_in_effects.rs`: Moss's own effects, which need no plugin.
+//! * `audio_cache.rs`: audio files, from the disk into memory.
+//! * `shared_renders.rs` makes files for collaborators. `export/mod.rs` queues mixes, stems
+//!   and in-place audio for `export/bounce.rs`. Both use copies from `export/offline_plugins.rs`.
+//! * `import.rs`: audio files, from anywhere into the project.
+
+mod availability;
+mod controls;
+pub use availability::UnavailableAudio;
+pub(crate) use export::bounce::remove_old_measurements;
+mod audio_cache;
+mod export;
+mod import;
+mod plugins;
+mod sampler;
+mod shared_renders;
+pub use sampler::{SampleTarget, SliceAt};
+mod background_task;
+mod temporary_file;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use moss_media_files::Peaks;
+use moss_project_model::{Dirty, FileHash, PersonId, Project, Slot, SlotId, TrackId};
+
+pub use audio_cache::{Analysis, Pitches};
+pub use controls::{BounceRange, FileState, SlotState, SlotStatus};
+pub use export::levels::*;
+pub(crate) use plugins::parameter_recording::RecordedAutomation;
+pub use plugins::{LoadedPlugin, PluginHost, Reply, SystemPlugins};
+
+use crate::playback_plan::{Material, Need, Samples, Shape};
+use crate::state::Core;
+use crate::{Job, SessionError};
+use audio_cache::Files;
+use controls::Import;
+use export::bounce::Bouncing;
+pub use export::*;
+pub use import::FileImport;
+use import::Imports;
+pub use plugins::slots::BuildWait;
+use plugins::slots::Slots;
+use shared_renders::Renders;
+
+/// What a [`Sounds::tick`] has to know from elsewhere.
+pub(crate) struct Surroundings<'a> {
+    /// What edits have changed since the last tick.
+    pub dirty: &'a Dirty,
+    /// The files that the plan uses, those that are heard next first.
+    pub needs: &'a [Need],
+    /// Files that have just arrived from the others and are in the store.
+    pub arrived: &'a [FileHash],
+    /// Render for the others only if there are others.
+    pub is_shared: bool,
+    pub sharing: &'a crate::sharing::Sharing,
+    /// Who is there now, without me.
+    pub online: &'a BTreeSet<PersonId>,
+}
+
+/// What the plan has to take into account now.
+#[derive(Debug, Default)]
+pub(crate) struct News {
+    /// Files that are in memory now.
+    pub files: Vec<FileHash>,
+    /// Tracks with plugins that have begun or ceased to play, or that the user has
+    /// taken in hand or let go.
+    pub tracks: Vec<TrackId>,
+}
+
+#[derive(Default)]
+pub(crate) struct Sounds {
+    files: Files,
+    slots: Slots,
+    last_touched: Option<(SlotId, u32)>,
+    renders: Renders,
+    bouncing: std::collections::VecDeque<Bouncing>,
+    /// The last bounce did not want to go on without a sound, see [`Late::Wait`].
+    was_refused: bool,
+    next_job: u64,
+    measurements: export::levels::Measurements,
+    finished: Vec<(JobId, Result<BounceResult, String>)>,
+    imports: Imports,
+    /// What the window was told.
+    shown: Vec<Job>,
+}
+
+/// How long a project that closes waits for the last settings of its plugins, and
+/// for an import.
+const LAST_WORDS: Duration = Duration::from_secs(2);
+
+impl Sounds {
+    /// Once, when the project is there.
+    pub fn open(&mut self, core: &mut Core) {
+        // An old project can have settings missing even for a plug-in that
+        // never rendered anything. Just looking at it must not make an edit.
+        let project = core.editor.project();
+        self.slots.unset_at_open = project
+            .strips_in_order()
+            .iter()
+            .flat_map(|track| project.slots(track.id))
+            .filter(|slot| slot.device.plugin().is_some() && slot.state.is_none())
+            .map(|slot| slot.id)
+            .collect();
+        self.files.look_into(&core.store);
+        self.imports.open(core);
+        export::bounce::report_interrupted(core);
+    }
+
+    /// Makes plugins and files fit the project, and collects what threads have
+    /// done. The engine is told about processors here; `Session::tick` sends the
+    /// plan afterwards.
+    pub fn tick(&mut self, core: &mut Core, around: &Surroundings) -> News {
+        let has_edits = !around.dirty.tracks.is_empty();
+
+        let project = core.editor.project();
+        for &track in &around.dirty.tracks {
+            if project
+                .track(track)
+                .is_some_and(|t| t.flex == Some(moss_project_model::FlexMode::Pitch))
+            {
+                for clip in project.clips_on(track) {
+                    for section in project.sections(clip) {
+                        if let Some(rec) = project.recording(section.source) {
+                            self.files.request_pitch(rec.file);
+                        }
+                    }
+                }
+            }
+        }
+        let mut files = Vec::new();
+        if let Some((file, sound)) = self.imports.tick(core) {
+            self.files.insert(file, sound);
+            files.push(file);
+        }
+        let urgent = self.bouncing.front().map_or(&[][..], Bouncing::needs);
+        let needs = urgent.iter().chain(around.needs);
+        let needs = needs
+            .chain(self.renders.needs())
+            .chain(self.measurements.needs())
+            .cloned();
+        files.extend(self.files.tick(core, needs, around.arrived));
+
+        let changed = self.slots.revision != core.plugins.revision();
+        if changed {
+            self.slots.revision = core.plugins.revision();
+            self.slots.finish_rides(core);
+            self.renders.build_changed(Instant::now());
+        }
+        let tracks = self.slots.tick(
+            core,
+            changed || has_edits || !files.is_empty(),
+            around.is_shared,
+            around.arrived,
+            &self.files,
+            &plugins::slots::NeedFirst {
+                tracks: &self.renders.wait_for_first,
+                bounce: !self.bouncing.is_empty(),
+            },
+        );
+        self.tick_parameters(core, false);
+        if around.is_shared {
+            self.share_parameter_names(core, around.dirty);
+        }
+        // A recording gets all the power that there is.
+        let is_busy = !self.bouncing.is_empty() || core.transport.recording;
+        let mut renders = std::mem::take(&mut self.renders);
+        renders.tick(core, self, around, is_busy);
+        for file in renders.made.drain(..) {
+            self.files.add_to_store(file);
+        }
+        self.renders = renders;
+        if !self.bouncing.is_empty() && self.slots.knows_all() {
+            for job in &mut self.bouncing {
+                job.settled(core);
+            }
+        }
+        if let Some(mut bouncing) = self.bouncing.pop_front() {
+            if let Some(result) = bouncing.tick(core, self, around.sharing) {
+                if let Ok(result) = &result {
+                    for &hash in &result.recordings {
+                        self.files.add_to_store(hash);
+                    }
+                }
+                core.changed.jobs = true;
+                self.was_refused |= *bouncing.late() == Late::Wait && result.is_err();
+                self.finished.push((bouncing.id, result));
+            } else {
+                self.bouncing.push_front(bouncing);
+            }
+        }
+        self.tick_levels(core, around.sharing);
+        self.tell_jobs(core);
+        News { files, tracks }
+    }
+
+    /// Says when a progress display has to be drawn again.
+    fn tell_jobs(&mut self, core: &mut Core) {
+        let mut jobs = self.jobs(core.editor.project());
+        for fraction in jobs.iter_mut().filter_map(|job| job.fraction.as_mut()) {
+            *fraction = (*fraction * 100.0).round();
+        }
+        if jobs != self.shown {
+            self.shown = jobs;
+            core.changed.jobs = true;
+        }
+    }
+
+    /// Files that the project needs and the store does not have, the most urgent
+    /// first. The other part downloads them.
+    pub fn missing(&self) -> Vec<FileHash> {
+        // Settings are small, and nothing sounds without them.
+        let settings = self.slots.missing().chain(self.renders.missing());
+        let heard = settings.chain(self.files.missing());
+        heard.chain(self.renders.inputs()).collect()
+    }
+
+    pub fn peaks(&self, file: FileHash) -> Option<Arc<Peaks>> {
+        self.files.peaks(file)
+    }
+
+    pub fn analysis(&self, file: FileHash) -> Option<Arc<Analysis>> {
+        self.files.analysis(file)
+    }
+
+    pub fn slot_state(&self, core: &Core, slot: SlotId) -> SlotState {
+        self.slots.state(core, slot)
+    }
+
+    /// Why a plug-in that does not run here is not heard, and whether that will change.
+    /// Only for one that is not in what is played.
+    pub fn why_not_heard(&self, core: &Core, slot: &Slot) -> String {
+        let project = core.editor.project();
+        let name = slot.device.name();
+        if slot.bypassed {
+            return format!("“{name}” is bypassed.");
+        }
+        if slot.device.needs_update() {
+            return format!("“{name}” needs a newer Moss.");
+        }
+        if let SlotStatus::Crashed(why) = self.slot_state(core, slot.id).status {
+            return format!("“{name}” failed. {why}");
+        }
+        let gone = format!("“{name}” is missing here and cannot be heard on this Mac.");
+        let Some(owner) = slot.owner.filter(|owner| *owner != core.editor.me()) else {
+            return gone;
+        };
+        let segments = project.segments(slot.track);
+        let has_files = project
+            .first_segment(slot.track)
+            .iter()
+            .any(|other| other.id == slot.id)
+            || segments.iter().any(|it| it.through.contains(&slot.id));
+        if !has_files {
+            return format!(
+                "{gone} Moss sends the sound of plug-ins on tracks to the others, but not of \
+                 those on buses and Stereo Out."
+            );
+        }
+        match self.renders.online().contains(&owner) {
+            true => format!(
+                "“{name}” is not heard yet. Its sound is on its way, try again in a few seconds."
+            ),
+            false => format!(
+                "“{name}” is not heard here. Its sound comes from {}, who is not connected.",
+                core.editor.name_of(owner)
+            ),
+        }
+    }
+
+    /// The knobs and levels of one of Moss's own effects, while it runs.
+    pub fn controls(&self, slot: SlotId) -> Option<&moss_effects::Controls> {
+        self.slots.controls(slot)
+    }
+
+    /// Opens the window of a plugin or brings it to the front.
+    pub fn open_window(&mut self, core: &mut Core, slot: SlotId) -> Result<(), SessionError> {
+        self.slots.open_window(core, slot)
+    }
+
+    pub fn close_window(&mut self, slot: SlotId) {
+        self.slots.close_window(slot);
+    }
+
+    /// Starts a plugin again that has crashed, with its newest known settings.
+    pub fn restart(&mut self, core: &mut Core, slot: SlotId) -> Result<(), SessionError> {
+        self.slots.restart(core, slot)
+    }
+
+    /// Renders the regions of a track now, also in a project that is not shared.
+    pub fn render(&mut self, core: &mut Core, track: TrackId) -> Result<(), SessionError> {
+        self.renders.ask(core, track)?;
+        self.slots.hurry();
+        Ok(())
+    }
+
+    /// Puts a file into the project and a region on `track` at `at`.
+    pub fn import(&mut self, core: &mut Core, import: Import) -> Result<(), SessionError> {
+        self.imports.add(core, import)
+    }
+
+    fn reserved(&self, path: &std::path::Path) -> bool {
+        self.bouncing.iter().any(|job| job.reserved(path))
+    }
+
+    fn enqueue(&mut self, core: &Core, request: Request) -> Result<JobId, SessionError> {
+        if request
+            .pieces
+            .iter()
+            .filter_map(|p| p.path.as_deref())
+            .any(|p| self.reserved(p))
+        {
+            return Err(SessionError::say(
+                "Moss is already writing that file. Choose another name.",
+            ));
+        }
+        self.slots.hurry();
+        self.next_job += 1;
+        let id = JobId(self.next_job);
+        let mut bouncing = Bouncing::new(id, core, self, request);
+        // The owner can be there without the plug-in, so asking again has to work.
+        if std::mem::take(&mut self.was_refused) {
+            *bouncing.late() = Late::GoOn;
+        }
+        self.bouncing.push_back(bouncing);
+        Ok(id)
+    }
+
+    fn cancel(&mut self, core: &mut Core, id: JobId) -> bool {
+        if self.measurements.cancel(id) {
+            core.changed.jobs = true;
+            return true;
+        }
+        let Some(index) = self.bouncing.iter().position(|job| job.id == id) else {
+            return false;
+        };
+        let name = self.bouncing[index].job().name;
+        self.bouncing.remove(index);
+        core.changed.jobs = true;
+        let text = format!("Cancelled “{name}”.");
+        core.notice(&text);
+        self.finished.push((id, Err(text)));
+        true
+    }
+
+    /// Loading, importing, rendering and bouncing.
+    pub fn jobs(&self, project: &Project) -> Vec<Job> {
+        let mut jobs: Vec<_> = self.bouncing.iter().map(Bouncing::job).collect();
+        jobs.extend(self.measurements.jobs());
+        jobs.extend(self.imports.jobs());
+        jobs.extend(self.renders.jobs(project));
+        jobs.extend(self.files.jobs());
+        jobs
+    }
+
+    /// The project goes on in another folder, with copies of all files that were
+    /// complete. What is under way has to come into that one.
+    pub fn store_changed(&mut self, core: &Core) {
+        self.files.store_changed(&core.store);
+        self.slots.store_changed();
+        self.renders.store_changed();
+        self.imports.store_changed(core);
+        for bounce in &mut self.bouncing {
+            bounce.store_changed(core);
+        }
+    }
+}
+
+impl crate::Session {
+    /// The project closes. Fetches settings that a plugin has not told yet, for a
+    /// second or two at most, and writes them into the project. Returns what could
+    /// not be imported any more, nor be kept for the next time.
+    pub(crate) fn close_sounds(&mut self) -> Vec<String> {
+        self.sounds.bouncing.clear();
+        self.sounds.tick_parameters(&mut self.core, true);
+        self.sounds.renders = Renders::default();
+        self.sounds.files = Files::default();
+        self.finish_settings(true);
+        self.sounds.slots.save_stats(&self.core);
+        self.sounds.slots = Slots::default();
+        std::mem::take(&mut self.sounds.imports).close(&self.core)
+    }
+
+    /// Before a disconnect question, capture the same settings as Close.
+    /// Leave imports and live gestures alone in case the user cancels.
+    pub(crate) fn finish_settings(&mut self, closing: bool) -> bool {
+        self.sounds.slots.hurry();
+        let mut changed = false;
+        let start = Instant::now();
+        while (!self.sounds.slots.is_saved() || (closing && !self.sounds.imports.is_empty()))
+            && start.elapsed() < LAST_WORDS
+        {
+            if self.sounds.slots.is_setting() {
+                self.sounds.tick_parameters(&mut self.core, closing);
+                // The usual session ticks stop while closing. Send the next knob
+                // as soon as the previous snapshot has reached the project.
+                self.turn_waiting_parameters();
+            }
+            changed |= self.sounds.slots.save(&mut self.core);
+            if closing {
+                self.sounds.imports.tick(&mut self.core);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        changed || !self.sounds.slots.is_saved()
+    }
+}
+
+impl Material for Sounds {
+    fn samples(&self, file: FileHash, shape: &Shape) -> Option<Samples> {
+        self.files.samples(file, shape)
+    }
+
+    fn plays_live(&self, track: TrackId) -> bool {
+        self.slots.plays_live(track)
+    }
+
+    fn file_state(&self, file: FileHash) -> FileState {
+        self.files.state(file)
+    }
+
+    fn is_here(&self, file: FileHash) -> bool {
+        self.files.is_here(file)
+    }
+
+    fn place_of(&self, slot: SlotId) -> Option<usize> {
+        self.slots.place_of(slot)
+    }
+
+    fn is_in_hand(&self, slot: SlotId) -> bool {
+        self.slots.is_in_hand(slot)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,749 @@
+//! Listening together. The server passes on one command at a time: what is played,
+//! from which beat, and since when. Every computer works out from that and from the
+//! clock of the server where it has to be, and plays by itself.
+//!
+//! ```text
+//!  play ──► command, at least 0.3 s ahead ──► server ──► everybody, also me ──► start
+//! ```
+
+use std::time::{Duration, Instant};
+
+use moss_project_model::{MAX_TIME, PersonId, Project, TICKS_PER_QUARTER, TempoMap, Ticks};
+use moss_sharing::{Client, PlaybackCommand as Command};
+
+use crate::SAMPLE_RATE;
+use crate::state::Core;
+
+/// Time for a command to reach everybody, in microseconds.
+const AHEAD: i64 = 300_000;
+/// Half of the time between two ticks of the session.
+const NOW: i64 = 5_000;
+/// Allow a slightly late start so nobody misses the first note.
+const LIMIT: f64 = 30_000.0;
+/// Two listeners can drift in opposite directions. Keep each within 10 ms.
+const DRIFT: f64 = 10_000.0;
+/// With more than this, people talk about different places. That cannot wait for a
+/// good moment.
+const FAR: f64 = 250_000.0;
+/// Minimum wait for a Play echo before starting alone.
+const NO_ANSWER: Duration = Duration::from_secs(1);
+
+fn lead_time(client: &Client) -> i64 {
+    if !client.is_remote() {
+        return AHEAD;
+    }
+    // Before the first clean ping, allow for a 400 ms internet round trip.
+    // Leave some time for a listener with a longer route than the leader.
+    (2 * client.rtt_us().unwrap_or(400_000) + 100_000).clamp(400_000, 2_000_000)
+}
+
+type Cycle = Option<(Ticks, Ticks)>;
+
+#[derive(Default)]
+pub(super) struct SharedPlayback {
+    is_following: bool,
+    /// When the recording ends.
+    pub comes_back: bool,
+    /// The last one, also if nobody follows it here.
+    pub command: Option<Command>,
+    /// This computer does what the command says.
+    is_in_step: bool,
+    start: Option<Start>,
+    /// Only the latest command matters. The server can drop earlier echoes.
+    pending: Option<Pending>,
+    /// Since when the position or the tempo here is another one.
+    wrong_since: Option<Instant>,
+    /// Comes back after leaving the room.
+    own_cycle: Option<(Cycle, bool)>,
+    /// The tempo that somebody else has set. They tell the room about it.
+    tempo_of_others: Option<TempoMap>,
+    playing_tempo: Option<TempoMap>,
+    needs_anchor: bool,
+}
+
+struct Pending {
+    server_time_us: i64,
+    until: Instant,
+    play: Option<Ticks>,
+}
+
+/// Playing begins at `tick` when the clock of the server is at `at`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Start {
+    tick: Ticks,
+    at: i64,
+    /// Plays already, and has drifted away.
+    is_correction: bool,
+}
+
+impl SharedPlayback {
+    pub fn is_following(&self) -> bool {
+        self.is_following
+    }
+
+    /// Who has given the last command.
+    pub fn leader(&self) -> Option<PersonId> {
+        let command = self.command.as_ref()?;
+        Some(PersonId::from_bytes(command.controller))
+    }
+
+    /// Enters or leaves the room. If somebody plays there, so does this computer
+    /// then; otherwise what I play goes to the room.
+    pub fn follow(&mut self, core: &mut Core, client: Option<&Client>, others: bool, on: bool) {
+        if on == self.is_following || (on && core.transport.recording) {
+            return;
+        }
+        core.changed.sharing = true;
+        if !on {
+            if let Some(client) = client {
+                client.set_in_room(false);
+            }
+            let own = self.own_cycle;
+            self.leave(core);
+            if let Some((cycle, is_on)) = own {
+                core.set_cycle(cycle, is_on);
+            }
+            return;
+        }
+        self.is_following = true;
+        let Some(client) = client else { return };
+        // The command stays on the server when everybody who played is gone. Whether
+        // somebody plays is only known a moment after it.
+        // The server also repeats it to who has just connected, so the time when it was
+        // given counts.
+        let now = client.server_time_us();
+        let plays = |it: Command| {
+            it.playing && (others || now.saturating_sub(it.server_time_us) < 1_000_000)
+        };
+        if self.command.is_some_and(plays) {
+            self.obey(core, now);
+        } else if core.transport.playing {
+            self.go_on(core, client);
+        }
+        client.set_in_room(self.needs_priority());
+    }
+
+    fn needs_priority(&self) -> bool {
+        self.pending.is_some()
+            || (self.is_in_step && self.command.is_some_and(|command| command.playing))
+    }
+
+    /// Enters the room, but does nothing until somebody gives the next command.
+    pub fn wait(&mut self, core: &mut Core) {
+        self.is_following = true;
+        core.changed.sharing = true;
+    }
+
+    /// Plays on alone. The cycle stays as it is on the screen, because a recording
+    /// that begins now uses it.
+    pub fn leave(&mut self, core: &mut Core) {
+        let start = self.start.filter(|start| !start.is_correction);
+        let start = start.map(|start| start.tick);
+        let asked = self.pending.as_ref().and_then(|pending| pending.play);
+        if let Some(tick) = start.or(asked) {
+            core.play_from(tick);
+        }
+        if self.is_following {
+            core.changed.sharing = true;
+        }
+        *self = Self {
+            command: self.command,
+            tempo_of_others: self.tempo_of_others.clone(),
+            ..Self::default()
+        };
+    }
+
+    // ---- what I do ----------------------------------------------------------
+
+    /// These return `false` if this computer has to do it alone.
+    pub fn play(&mut self, core: &Core, client: Option<&Client>, from: Ticks) -> bool {
+        self.tell(core, client, true, from)
+    }
+
+    pub fn stop(&mut self, core: &mut Core, client: Option<&Client>) -> bool {
+        let here = core.engine.playhead().max(0.0).round() as Ticks;
+        let is_told = self.tell(core, client, false, here);
+        if is_told {
+            // There is no reason to wait.
+            self.start = None;
+            core.stop_playing();
+        }
+        is_told
+    }
+
+    pub fn seek(&mut self, core: &mut Core, client: Option<&Client>, tick: Ticks) -> bool {
+        let playing = core.transport.playing;
+        // The others play, and I have not begun yet. They do not have to stop.
+        let others_play = self.command.is_some_and(|it| it.playing) && !self.is_in_step;
+        if !playing && others_play {
+            return false;
+        }
+        let is_told = self.tell(core, client, playing, tick);
+        if is_told && !playing {
+            core.seek(tick);
+        }
+        is_told
+    }
+
+    fn tell(&mut self, core: &Core, client: Option<&Client>, playing: bool, tick: Ticks) -> bool {
+        let client = client.filter(|_| self.is_following && !core.transport.recording);
+        if let Some(client) = client {
+            let wait = if playing { lead_time(client) } else { 0 };
+            let at = client.server_time_us().saturating_add(wait);
+            if client.set_room(command(core, playing, tick, at)).is_ok() {
+                let timeout = if playing {
+                    NO_ANSWER.max(Duration::from_micros(wait as u64) + Duration::from_millis(100))
+                } else {
+                    2 * NO_ANSWER
+                };
+                self.pending = Some(Pending {
+                    server_time_us: at,
+                    until: Instant::now() + timeout,
+                    play: playing.then_some(tick),
+                });
+                return true;
+            }
+        }
+        (self.start, self.is_in_step) = (None, false);
+        false
+    }
+
+    /// The tempo or the cycle are different. Whoever has changed them tells the room.
+    /// Otherwise everybody would count on from the old start with the new tempo.
+    pub fn song_changed(&mut self, core: &mut Core, client: Option<&Client>) {
+        let Some(command) = self.command.filter(|_| self.is_in_step) else {
+            return;
+        };
+        let tempo = core.editor.project().tempo();
+        let has_tempo = self.playing_tempo.as_ref() == Some(tempo)
+            || self.tempo_of_others.as_ref() == Some(tempo);
+        let has_cycle = core.transport.active_cycle() == cycle_of(&command);
+        if !has_cycle {
+            self.own_cycle = Some((core.transport.cycle, core.transport.cycle_is_on));
+        }
+        if let Some(client) = client
+            && !(has_tempo && has_cycle)
+        {
+            self.go_on(core, client);
+        }
+    }
+
+    /// Changes of others have arrived, and with them this tempo.
+    pub fn others_have_set(&mut self, old: &TempoMap, tempo: TempoMap, now: Option<i64>) {
+        // A change ahead of us is harmless. An edit behind us can move
+        // the room clock even when the command's opening BPM still fits.
+        if let (Some(command), Some(now)) = (self.command, now)
+            && self.is_in_step
+            && command.playing
+            && now > command.server_time_us
+            && ahead(&command, position(&command, now, old), now, &tempo).abs() > NOW as f64
+        {
+            self.needs_anchor = true;
+        }
+        self.tempo_of_others = Some(tempo);
+    }
+
+    /// Makes what this computer does the command of the room, without a jump here.
+    fn go_on(&mut self, core: &Core, client: &Client) {
+        let playing = core.transport.playing;
+        let here = core.engine.playhead().max(0.0);
+        let tick = match self.start {
+            Some(start) if !start.is_correction => start.tick,
+            _ if playing => {
+                let now = command(core, true, here as Ticks, 0);
+                position(&now, lead_time(client), core.editor.project().tempo()).round() as Ticks
+            }
+            _ => here.round() as Ticks,
+        };
+        self.tell(core, Some(client), playing, tick);
+    }
+
+    // ---- what the room does -------------------------------------------------
+
+    /// A command from the server, also each of mine.
+    pub fn handle(&mut self, core: &mut Core, client: &Client, command: Command) {
+        // After an interruption, the server repeats the last one. Meanwhile I may
+        // have stopped, for example.
+        if self.command == Some(command) {
+            return;
+        }
+        let is_mine = PersonId::from_bytes(command.controller) == core.editor.me();
+        self.command = Some(command);
+        core.changed.sharing = true;
+        if is_mine
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.server_time_us != command.server_time_us)
+        {
+            // An earlier echo may still be on its way when I press Stop.
+            return;
+        }
+        self.pending = None;
+        if self.is_following && !core.transport.recording {
+            self.obey(core, client.server_time_us());
+        }
+    }
+
+    fn obey(&mut self, core: &mut Core, now: i64) {
+        let Some(command) = self.command else { return };
+        self.needs_anchor = false;
+        self.playing_tempo = Some(core.editor.project().tempo().clone());
+        (self.is_in_step, self.wrong_since) = (true, None);
+        let own = (core.transport.cycle, core.transport.cycle_is_on);
+        self.own_cycle.get_or_insert(own);
+        let cycle = cycle_of(&command);
+        if core.transport.active_cycle() != cycle {
+            // The range stays in the ruler if it is only switched off.
+            core.set_cycle(cycle.or(own.0), cycle.is_some());
+        }
+        if !command.playing {
+            self.start = None;
+            if core.transport.playing {
+                core.stop_playing();
+            }
+            core.seek(ticks(command.beat));
+            return;
+        }
+        let plays = core.transport.playing && self.start.is_none();
+        if plays
+            && ahead(
+                &command,
+                core.engine.playhead(),
+                now,
+                core.editor.project().tempo(),
+            )
+            .abs()
+                <= LIMIT
+        {
+            return;
+        }
+        self.start = Some(Start {
+            tick: ticks(command.beat),
+            at: command.server_time_us,
+            is_correction: false,
+        });
+        core.transport.playing = true;
+        core.changed.transport = true;
+    }
+
+    /// In every tick, also without a connection: the clock goes on, and nobody has
+    /// pressed stop.
+    pub fn tick(&mut self, core: &mut Core, client: Option<&Client>, is_connected: bool) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| Instant::now() >= p.until)
+        {
+            self.connection_lost(core);
+        }
+        let Some(client) = client else {
+            if let Some(start) = self.start.take().filter(|start| !start.is_correction) {
+                core.play_from(start.tick);
+            }
+            return;
+        };
+        // Also covers leaving to record, waiting and a replacement client.
+        client.set_in_room(self.needs_priority());
+        self.tick_at(
+            core,
+            client.server_time_us(),
+            is_connected.then_some(client),
+        );
+    }
+
+    fn tick_at(&mut self, core: &mut Core, now: i64, connected: Option<&Client>) {
+        // Until Stop comes back, correcting against the old Play would start us again.
+        if self.pending.as_ref().is_some_and(|p| p.play.is_none()) {
+            return;
+        }
+        let Some(command) = self.command.filter(|it| self.is_in_step && it.playing) else {
+            return;
+        };
+        let heard = now + lead(core);
+        let tempo = core.editor.project().tempo();
+        let has_tempo =
+            !self.needs_anchor && tempo.bpm_at(ticks(command.beat) as f64).get() == command.bpm;
+        if let Some(start) = self.start
+            && has_tempo
+        {
+            if heard < start.at - NOW {
+                return;
+            }
+            self.start = None;
+            // A late correction must catch up, or it can leave a permanent gap.
+            // Keep the longer grace period for the first note of a song.
+            let grace = if start.is_correction {
+                NOW as f64
+            } else {
+                LIMIT
+            };
+            let is_late = (heard - start.at) as f64 > grace;
+            let tick = match is_late {
+                true => position(&command, heard, core.editor.project().tempo()).round() as Ticks,
+                false => start.tick,
+            };
+            core.play_from(tick);
+            return;
+        }
+        let error = ahead(
+            &command,
+            core.engine.playhead(),
+            now,
+            core.editor.project().tempo(),
+        )
+        .abs();
+        if has_tempo && error <= DRIFT {
+            self.wrong_since = None;
+            return;
+        }
+        let since = self.wrong_since.get_or_insert_with(Instant::now).elapsed();
+        if !has_tempo {
+            // Somebody who is not in the room has changed it. The leader has to say
+            // so, or if there is none any more, anybody.
+            let is_mine = self.leader() == Some(core.editor.me());
+            let patience = if is_mine { 500 } else { 1_500 };
+            if let Some(client) = connected
+                && since > Duration::from_millis(patience)
+            {
+                self.wrong_since = None;
+                self.go_on(core, client);
+            }
+        } else if since > Duration::from_millis(200) {
+            if error > FAR {
+                core.play_from(
+                    position(&command, heard, core.editor.project().tempo()).round() as Ticks,
+                );
+                self.wrong_since = None;
+            } else {
+                self.start = Some(next_seam(&command, core.editor.project(), now));
+            }
+        }
+    }
+
+    /// What was sent last may be lost. Then this computer does it alone.
+    pub fn connection_lost(&mut self, core: &mut Core) {
+        if let Some(pending) = self.pending.take() {
+            (self.start, self.is_in_step) = (None, false);
+            if let Some(tick) = pending.play {
+                core.play_from(tick);
+            }
+        }
+    }
+}
+
+/// From `play` until it is heard, in microseconds.
+fn lead(core: &Core) -> i64 {
+    let output = core.engine.output();
+    // The next callback comes after half a buffer, on average.
+    let wait = 0.5 * f64::from(output.buffer_frames) / output.device_rate;
+    let plugins = f64::from(core.engine.plugin_latency()) / SAMPLE_RATE;
+    ((output.latency.as_secs_f64() + plugins + wait) * 1e6) as i64
+}
+
+fn command(core: &Core, playing: bool, tick: Ticks, at: i64) -> Command {
+    let beat = |tick: Ticks| tick as f64 / TICKS_PER_QUARTER as f64;
+    let cycle = core.transport.active_cycle();
+    Command {
+        controller: core.editor.me().to_bytes(),
+        playing,
+        beat: beat(tick),
+        server_time_us: at,
+        bpm: core.editor.project().tempo().bpm_at(tick as f64).get(),
+        cycle: cycle.map(|(start, end)| (beat(start), beat(end))),
+        // The server counts.
+        number: 0,
+    }
+}
+
+// ---- where the room is --------------------------------------------------------
+
+fn ticks(beat: f64) -> Ticks {
+    let tick = (beat * TICKS_PER_QUARTER as f64).round();
+    tick.clamp(0.0, MAX_TIME as f64) as Ticks
+}
+
+/// Whoever sends nonsense does not stop the others.
+fn cycle_of(command: &Command) -> Cycle {
+    let (start, end) = command.cycle?;
+    let (start, end) = (ticks(start), ticks(end));
+    (start < end).then_some((start, end))
+}
+
+/// The position in ticks that everybody hears `at` a time. Before the start, as if
+/// it had been playing already.
+fn position(command: &Command, at: i64, tempo: &TempoMap) -> f64 {
+    let start = tempo.frames_at(ticks(command.beat) as f64);
+    let elapsed = at.saturating_sub(command.server_time_us) as f64;
+    let tick = start + elapsed * SAMPLE_RATE / 1e6;
+    let tick = match cycle_of(command) {
+        // As in the engine: what starts behind the cycle plays on.
+        Some((from, to))
+            if start < tempo.frames_at(to as f64) && tick >= tempo.frames_at(to as f64) =>
+        {
+            let from = tempo.frames_at(from as f64);
+            from + (tick - from) % (tempo.frames_at(to as f64) - from)
+        }
+        _ => tick,
+    };
+    tempo.tick_at(tick).clamp(0.0, MAX_TIME as f64)
+}
+
+/// How far somebody who hears `tick` is ahead of the room, in microseconds.
+fn ahead(command: &Command, tick: f64, at: i64, tempo: &TempoMap) -> f64 {
+    let here = position(command, at, tempo);
+    let mut difference = tempo.frames_at(tick) - tempo.frames_at(here);
+    if let Some((from, to)) = cycle_of(command) {
+        let range = from as f64..to as f64;
+        let start = command.beat * TICKS_PER_QUARTER as f64;
+        // One of the two has jumped back already and the other one will.
+        if range.contains(&tick) && (range.contains(&here) || range.contains(&start)) {
+            let length = tempo.frames_between(from, to);
+            difference -= length * (difference / length).round();
+        }
+    }
+    difference * 1e6 / SAMPLE_RATE
+}
+
+/// The next place where a correction is heard least: where the cycle jumps anyway, or
+/// else a bar line.
+fn next_seam(command: &Command, project: &Project, now: i64) -> Start {
+    // Look past the scheduling margin first. Otherwise a cycle shorter than
+    // the margin would always be too close to its next jump.
+    let earliest = now.saturating_add(100_000);
+    let here = position(command, earliest, project.tempo());
+    let (seam, tick) = match cycle_of(command) {
+        Some((from, to)) if here < to as f64 => (to, from),
+        _ => {
+            let line = project.bars().at(here as Ticks).end;
+            (line, line)
+        }
+    };
+    let wait = (project.tempo().frames_at(seam as f64) - project.tempo().frames_at(here)) * 1e6
+        / SAMPLE_RATE;
+    Start {
+        tick,
+        at: earliest.saturating_add(wait.round() as i64),
+        is_correction: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BEAT: f64 = TICKS_PER_QUARTER as f64;
+    const SECOND: i64 = 1_000_000;
+
+    /// 120 BPM, so two beats a second, from beat 4 on at 10 s.
+    fn playing(cycle: Option<(f64, f64)>) -> Command {
+        Command {
+            controller: [1; 16],
+            playing: true,
+            beat: 4.0,
+            server_time_us: 10 * SECOND,
+            bpm: 120.0,
+            cycle,
+            number: 1,
+        }
+    }
+
+    fn beat_at(command: &Command, second: f64) -> f64 {
+        position(command, (second * 1e6) as i64, &TempoMap::default()) / BEAT
+    }
+
+    #[test]
+    fn a_missing_seek_echo_cannot_keep_transfers_slow() {
+        let mut rig = crate::support::Rig::new("Ben");
+        rig.share().unwrap();
+        let session: &mut crate::Session = &mut rig;
+        let client = session.sharing.client.as_ref().unwrap();
+        let mut room = SharedPlayback::default();
+        room.wait(&mut session.core);
+        assert!(room.seek(&mut session.core, Some(client), ticks(2.)));
+        // The server dropped our echo in favour of the next person's Stop.
+        room.handle(
+            &mut session.core,
+            client,
+            Command {
+                playing: false,
+                ..playing(None)
+            },
+        );
+        assert!(room.pending.is_none());
+        assert!(room.seek(&mut session.core, Some(client), ticks(3.)));
+        let pending = room.pending.as_mut().unwrap();
+        assert!(pending.until <= Instant::now() + 2 * NO_ANSWER);
+        pending.until = Instant::now();
+        room.tick(&mut session.core, Some(client), true);
+        assert!(room.pending.is_none());
+    }
+
+    #[test]
+    fn the_position_follows_from_the_clock() {
+        let command = playing(None);
+        assert_eq!(beat_at(&command, 10.0), 4.0);
+        assert_eq!(beat_at(&command, 11.5), 7.0);
+        assert_eq!(beat_at(&command, 9.5), 3.0);
+        assert_eq!(beat_at(&command, 0.0), 0.0);
+    }
+
+    #[test]
+    fn the_cycle_jumps_as_in_the_engine() {
+        let inside = playing(Some((3.0, 6.0)));
+        assert_eq!(beat_at(&inside, 10.5), 5.0);
+        assert_eq!(beat_at(&inside, 11.0), 3.0);
+        assert_eq!(beat_at(&inside, 13.0), 4.0);
+        let before = playing(Some((8.0, 10.0)));
+        assert_eq!(beat_at(&before, 11.0), 6.0);
+        assert_eq!(beat_at(&before, 13.25), 8.5);
+        let behind = playing(Some((0.0, 4.0)));
+        assert_eq!(beat_at(&behind, 12.0), 8.0);
+    }
+
+    #[test]
+    fn cycles_repeat_in_seconds_across_a_tempo_change() {
+        let command = playing(Some((4., 6.)));
+        let tempo = TempoMap::new(
+            moss_project_model::Bpm::default(),
+            [(
+                5 * TICKS_PER_QUARTER,
+                moss_project_model::Bpm::new(60.).unwrap(),
+                None,
+            )],
+        );
+        let at = |us| position(&command, command.server_time_us + us, &tempo) / BEAT;
+        assert_eq!(at(SECOND), 5.5);
+        assert_eq!(at(1_500_000), 4.);
+        assert_eq!(at(4_000_000), 5.5);
+    }
+
+    #[test]
+    fn a_distance_knows_the_jump() {
+        let command = playing(Some((3.0, 6.0)));
+        let ahead = |beat: f64, second: f64| {
+            let at = (second * 1e6) as i64;
+            (ahead(&command, beat * BEAT, at, &TempoMap::default()) / 1e3).round()
+        };
+        assert_eq!(ahead(5.1, 10.5), 50.0);
+        // The room has jumped to 3.0, and this one is still at 5.9.
+        assert_eq!(ahead(5.9, 11.0), -50.0);
+        assert_eq!(ahead(3.1, 10.99), 60.0);
+        // A command that goes on right behind the jump, 0.3 s ahead of time.
+        let command = Command {
+            beat: 3.2,
+            ..command
+        };
+        let before = super::ahead(
+            &command,
+            5.6 * BEAT,
+            10 * SECOND - 300_000,
+            &TempoMap::default(),
+        );
+        assert!(before.abs() < 1.0, "{before}");
+    }
+
+    #[test]
+    fn corrections_wait_for_the_jump_or_a_bar_line() {
+        let project = Project::default();
+        let at = |second: f64| (second * 1e6) as i64;
+        let seam = |command: &Command, second| next_seam(command, &project, at(second));
+        let start = |beat: f64, second| Start {
+            tick: ticks(beat),
+            at: at(second),
+            is_correction: true,
+        };
+        assert_eq!(seam(&playing(None), 10.5), start(8.0, 12.0));
+        assert_eq!(seam(&playing(Some((3.0, 6.0))), 10.5), start(3.0, 11.0));
+        assert_eq!(seam(&playing(Some((3.0, 6.0))), 10.95), start(3.0, 12.5));
+    }
+
+    #[test]
+    fn an_outside_tempo_edit_behind_the_playhead_waits_for_the_leader() {
+        let mut rig = crate::support::Rig::new("Ben");
+        let command = Command {
+            beat: 0.,
+            ..playing(None)
+        };
+        let mut room = SharedPlayback {
+            command: Some(command),
+            is_in_step: true,
+            ..SharedPlayback::default()
+        };
+        let now = command.server_time_us + 32 * SECOND;
+        rig.core.play_from(ticks(64.));
+        rig.edit(|e| e.add_points(moss_project_model::Automated::Tempo, &[(ticks(16.), 60.)]))
+            .unwrap();
+        room.others_have_set(
+            &TempoMap::default(),
+            rig.project().tempo().clone(),
+            Some(now),
+        );
+        room.wrong_since = Some(Instant::now() - Duration::from_millis(300));
+        room.tick_at(&mut rig.core, now, None);
+        assert_eq!(rig.playhead(), 64. * BEAT);
+        assert!(room.needs_anchor);
+        room.obey(&mut rig.core, command.server_time_us);
+        assert!(!room.needs_anchor);
+        for elapsed in [-AHEAD, SECOND] {
+            room.others_have_set(
+                &TempoMap::default(),
+                rig.project().tempo().clone(),
+                Some(command.server_time_us + elapsed),
+            );
+            assert!(!room.needs_anchor);
+        }
+    }
+
+    #[test]
+    fn a_late_correction_does_not_leave_a_permanent_gap() {
+        let mut rig = crate::support::Rig::new("Ben");
+        let command = playing(Some((4.0, 5.0)));
+        let mut room = SharedPlayback {
+            command: Some(command),
+            is_in_step: true,
+            ..SharedPlayback::default()
+        };
+        let now = command.server_time_us;
+        rig.core.set_cycle(cycle_of(&command), true);
+        rig.core.play_from(ticks(4.05)); // 25 ms ahead.
+        room.wrong_since = Some(Instant::now() - Duration::from_secs(1));
+        room.tick_at(&mut rig.core, now, None);
+        let seam = room.start.unwrap();
+        // A busy main thread misses the scheduled jump by 25 ms.
+        let heard = seam.at + 25_000;
+        let at = heard - lead(&rig.core);
+        room.tick_at(&mut rig.core, at, None);
+        let gap = ahead(&command, rig.playhead(), heard, &TempoMap::default());
+        assert!(gap.abs() < 1_000.0, "{gap} us");
+    }
+
+    #[test]
+    fn even_a_short_cycle_has_a_correction_point() {
+        let project = Project::default();
+        // At 120 bpm this loop takes 80 ms. A listener can be 40 ms out.
+        let command = playing(Some((4.0, 4.16)));
+        let now = command.server_time_us;
+        let start = next_seam(&command, &project, now);
+        assert_eq!(start.tick, ticks(4.0));
+        assert!((100_000..=180_000).contains(&(start.at - now)));
+    }
+
+    #[test]
+    fn nonsense_from_others_is_harmless() {
+        let command = Command {
+            beat: -1e300,
+            server_time_us: i64::MIN,
+            bpm: 1e-300,
+            cycle: Some((f64::MAX, f64::INFINITY)),
+            ..playing(None)
+        };
+        assert_eq!(cycle_of(&command), None);
+        assert!((0.0..=MAX_TIME as f64).contains(&position(
+            &command,
+            i64::MAX,
+            &TempoMap::default()
+        )));
+        assert_eq!(ticks(command.beat), 0);
+    }
+}

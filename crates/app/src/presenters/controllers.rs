@@ -1,0 +1,72 @@
+//! Writes what somebody has done to the controllers of a region in the Piano Roll.
+
+use std::collections::BTreeSet;
+
+use moss_project_model::{Clip, ControlId, ControlKind, EditError, Editor, NewControl};
+
+use crate::piano_roll::ControlEdit;
+use crate::piano_roll::controllers::name;
+
+/// How far apart two values may be that thinning out takes for the same, of the whole
+/// travel. A wheel that trembles by one step does not.
+const REDUNDANT: f64 = 0.01;
+
+/// Returns the events that are selected afterwards.
+pub fn edit(
+    editor: &mut Editor,
+    clip: &Clip,
+    verb: &str,
+    kind: ControlKind,
+    edit: &ControlEdit,
+) -> Result<Vec<ControlId>, EditError> {
+    let source = clip.source;
+    let label = format!("{verb} {}", name(kind));
+    let is_inside = |tick: i64| (clip.source_start..clip.source_end).contains(&tick);
+    let check = |tick| match is_inside(tick) {
+        true => Ok(()),
+        false => Err(EditError::Impossible(
+            "this is outside of the region. Move the playhead into it, or choose an earlier place",
+        )),
+    };
+    editor.group(&label, |editor| match edit {
+        ControlEdit::Add(new) => {
+            let Some((first, last)) = new.first().zip(new.last()) else {
+                return Ok(Vec::new());
+            };
+            check(first.tick)?;
+            check(last.tick)?;
+            let replaced: Vec<_> = (editor.project().controls(source).iter())
+                .filter(|c| c.kind == kind && (first.tick..=last.tick).contains(&c.tick))
+                .map(|c| c.id)
+                .collect();
+            editor.delete_controls(source, &replaced)?;
+            editor.add_controls(source, new)
+        }
+        ControlEdit::Place(controls) => {
+            editor.place_controls(source, controls, &label)?;
+            Ok(controls.iter().map(|c| c.id).collect())
+        }
+        ControlEdit::Draw { range, steps } => {
+            check(range.start)?;
+            let ids = |editor: &Editor| -> BTreeSet<_> {
+                let controls = editor.project().controls(source);
+                controls.iter().map(|c| c.id).collect()
+            };
+            let old = ids(editor);
+            editor.draw_controls(source, kind, range.clone(), steps)?;
+            Ok(ids(editor).difference(&old).copied().collect())
+        }
+        ControlEdit::Delete { ids, up } => {
+            editor.delete_controls(source, ids)?;
+            if let Some(tick) = *up {
+                let amount = 0.0;
+                editor.add_controls(source, &[NewControl { tick, kind, amount }])?;
+            }
+            Ok(Vec::new())
+        }
+        ControlEdit::ThinOut(range) => {
+            editor.thin_controls_in(source, kind, range.clone(), REDUNDANT)?;
+            Ok(Vec::new())
+        }
+    })
+}

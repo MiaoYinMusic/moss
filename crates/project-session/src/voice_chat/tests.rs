@@ -1,0 +1,356 @@
+//! Check what happens when a call loses its microphone or stops receiving audio.
+//!
+//! What cannot be brought about from outside. `tests/calls.rs` has the rest.
+
+use std::time::{Duration, Instant, SystemTime};
+
+use super::*;
+use crate::support::Rig;
+
+/// Anna with a microphone that is on, in a project that she shares on this Mac.
+fn talking() -> (Rig, moss_audio_engine::OfflineInput) {
+    let mut rig = Rig::new("Anna");
+    let microphone = rig.use_offline_input(1);
+    rig.share().unwrap();
+    rig.until("the call is there", |s| {
+        s.call().status == CallStatus::Ready
+    });
+    rig.set_microphone(true).unwrap();
+    rig.tick();
+    assert!(rig.call().microphone);
+    (rig, microphone)
+}
+
+fn mic(session: &Session) -> MutexGuard<'_, Microphone> {
+    lock(&session.call.line.as_ref().unwrap().shared.microphone)
+}
+
+fn is_off_because(rig: &mut Rig, reason: &str) {
+    let changed = rig.tick();
+    assert_eq!(changed.notices, [reason]);
+    assert!(changed.sharing);
+    assert!(!rig.call().microphone);
+    assert_eq!(rig.recording.talks_on(), None);
+    assert!(rig.tick().notices.is_empty(), "it says so once");
+}
+
+#[test]
+fn nobody_is_heard_after_a_sleep() {
+    let (mut rig, _microphone) = talking();
+    let an_hour_ago = SystemTime::now() - Duration::from_secs(3600);
+    mic(&rig).looked = Some((Instant::now(), an_hour_ago));
+    is_off_because(&mut rig, OFF_AFTER_SLEEP);
+    // The clock that was set back is no sleep, and neither is a busy window.
+    rig.set_microphone(true).unwrap();
+    let later = SystemTime::now() + Duration::from_secs(3600);
+    mic(&rig).looked = Some((Instant::now(), later));
+    rig.tick();
+    let seconds = Duration::from_secs(20);
+    let before = (Instant::now() - seconds, SystemTime::now() - seconds);
+    mic(&rig).looked = Some(before);
+    rig.tick();
+    assert!(rig.call().microphone);
+}
+
+#[test]
+fn a_short_interruption_is_nothing_and_a_long_one_ends_it() {
+    let (mut rig, _microphone) = talking();
+    // As if the line were away. The tick that finds it there forgets this.
+    mic(&rig).without_line = Some(Instant::now() - LINE_GAP / 2);
+    rig.tick();
+    assert!(rig.call().microphone);
+    assert_eq!(mic(&rig).without_line, None);
+    // Another client can have other listeners.
+    rig.sharing.client_number += 1_000;
+    is_off_because(&mut rig, OFF_AFTER_GAP);
+    rig.until("there is a new call", |s| {
+        s.call().status == CallStatus::Ready
+    });
+}
+
+#[test]
+fn another_microphone_never_takes_over() {
+    let (mut rig, mut microphone) = talking();
+    microphone.disconnect();
+    rig.until("it has noticed", |s| mic(s).without_input.is_some());
+    assert!(rig.call().microphone, "it may come back");
+    mic(&rig).without_input = Some(Instant::now() - INPUT_GAP - Duration::from_millis(1));
+    is_off_because(&mut rig, OFF_WITHOUT_INPUT);
+}
+
+#[test]
+fn the_call_keeps_the_input_open_beside_a_recording() {
+    let (mut rig, _microphone) = talking();
+    let add = rig.edit(|e| e.add_track(moss_project_model::TrackKind::Audio, "Voice", None));
+    let track = add.unwrap();
+    rig.arm_track(track, true);
+    rig.arm_track(track, false);
+    rig.tick();
+    assert!(rig.call().microphone);
+    assert_eq!(rig.recording.talks_on(), Some(InputChannels::default()));
+    // Another channel of the same input, from the settings.
+    let second = InputChannels {
+        first: 1,
+        stereo: false,
+    };
+    let mut preferences = rig.preferences().clone();
+    preferences.call_input = Some(second);
+    rig.set_preferences(preferences).unwrap();
+    is_off_because(&mut rig, OFF_WITHOUT_INPUT);
+}
+
+#[test]
+fn what_was_said_about_the_old_input_does_not_end_the_new_one() {
+    let (mut rig, mut microphone) = talking();
+    microphone.disconnect();
+    rig.until("it has noticed", |s| mic(s).without_input.is_some());
+    let _microphone = rig.use_offline_input(1);
+    let input = rig.recording.take_voice().unwrap();
+    {
+        // An old loss must not win over a replacement the thread has yet to take.
+        let mut mic = mic(&rig);
+        mic.replace_input(input);
+        mic.lost_input();
+    }
+    assert_eq!(mic(&rig).without_input, None);
+    rig.tick();
+    assert_eq!(mic(&rig).without_input, None);
+    assert!(rig.call().microphone);
+}
+
+#[test]
+fn the_end_of_the_call_opens_no_other_microphone_for_an_armed_track() {
+    let (mut rig, mut microphone) = talking();
+    let add = rig.edit(|e| e.add_track(moss_project_model::TrackKind::Audio, "Voice", None));
+    rig.arm_track(add.unwrap(), true);
+    microphone.disconnect();
+    rig.tick();
+    // It would have to open one, and there is none here.
+    let session = &mut *rig;
+    let ended = session.recording.set_talking(&mut session.core, None);
+    ended.unwrap();
+}
+
+#[test]
+fn a_call_that_has_failed_says_so_and_sends_nothing_unnoticed() {
+    let (mut rig, _microphone) = talking();
+    let line = rig.call.line.as_ref().unwrap();
+    // As after a panic, the thread is not there any more.
+    line.shared.stop.store(true, Release);
+    line.shared.voice.wake();
+    let start = Instant::now();
+    while !line.thread.is_finished() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    is_off_because(&mut rig, FAILED);
+    let error = rig.set_microphone(true).unwrap_err();
+    assert_eq!(error.to_string(), FAILED);
+}
+
+#[test]
+fn nobody_talks_when_nothing_comes_from_the_microphone() {
+    let (mut rig, mut microphone) = talking();
+    let voice: Vec<_> = (0..480).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+    let me = rig.editor().me();
+    rig.until("she talks", |s| {
+        microphone.feed(&voice, s.host_time());
+        s.talking().contains(&me)
+    });
+    // The device says nothing about it.
+    rig.until("nothing comes any more", |s| s.talking().is_empty());
+    assert!(rig.call().microphone);
+}
+
+#[test]
+fn a_late_replacement_cannot_turn_the_microphone_back_on() {
+    let (mut rig, mut microphone) = talking();
+    microphone.disconnect();
+    rig.until("it has noticed", |s| mic(s).without_input.is_some());
+    mic(&rig).without_input = Some(Instant::now() - INPUT_GAP - BUSY);
+    let _back = rig.use_offline_input(1);
+    is_off_because(&mut rig, OFF_WITHOUT_INPUT);
+}
+
+#[test]
+fn switching_back_on_replaces_the_input_before_the_next_tick() {
+    let (mut rig, _microphone) = talking();
+    rig.set_microphone(false).unwrap();
+    rig.set_microphone(true).unwrap();
+    assert!(rig.recording.take_voice().is_none());
+    assert!(rig.talking().is_empty());
+}
+
+#[test]
+fn a_failed_attempt_to_talk_does_not_rejoin_the_call() {
+    let (mut rig, _microphone) = talking();
+    rig.set_hears_call(false);
+    let mut preferences = rig.preferences().clone();
+    preferences.call_input = Some(InputChannels {
+        first: 1,
+        stereo: false,
+    });
+    rig.set_preferences(preferences).unwrap();
+    assert!(rig.set_microphone(true).is_err());
+    assert!(!rig.preferences().hears_call);
+    assert!(rig.call.line.is_none());
+    assert_eq!(rig.call().status, CallStatus::Left);
+}
+
+#[test]
+fn a_copy_has_no_call_even_before_the_next_tick() {
+    let (mut rig, _microphone) = talking();
+    rig.until("sent", |s| s.sharing().unsent == 0);
+    let copy = rig.folder().join("Copy.moss");
+    rig.save_as(&copy).unwrap();
+    assert_eq!(rig.call(), &CallState::default());
+    assert!(rig.recording.talks_on().is_none());
+}
+
+#[test]
+fn invalid_volumes_never_boost_a_caller_or_keep_the_window_changing() {
+    let mut rig = Rig::new("Anna");
+    let id = rig.editor().me();
+    for (db, expected) in [
+        (f32::NAN, None),
+        (f32::INFINITY, Some(MOST_VOLUME_DB)),
+        (f32::NEG_INFINITY, Some(f32::NEG_INFINITY)),
+    ] {
+        let mut preferences = rig.preferences().clone();
+        preferences.voice_volumes.insert(id, db);
+        rig.set_preferences(preferences).unwrap();
+        assert_eq!(rig.preferences().voice_volumes.get(&id).copied(), expected);
+    }
+    assert_eq!(gains(&rig.preferences().voice_volumes)[&id], 0.);
+}
+
+fn offline_talk(
+    rig: &Rig,
+) -> (
+    Arc<Shared>,
+    Talk,
+    moss_audio_engine::AudioInput,
+    moss_audio_engine::OfflineInput,
+) {
+    let shared = rig.call.line.as_ref().unwrap().shared.clone();
+    mic(rig).input.take();
+    let mut engine = moss_audio_engine::Engine::offline(Default::default(), 48_000.);
+    let mut talk = Talk::new(Arc::new(Mutex::new(engine.take_voice_output().unwrap())));
+    let (mut input, feed) = engine.open_offline_input(48_000., 1, Duration::ZERO);
+    talk.input = input.start_voice(InputChannels::default());
+    (shared, talk, input, feed)
+}
+
+#[test]
+fn a_skip_of_four_frames_is_counted_before_the_next_word() {
+    let (rig, _microphone) = talking();
+    let (shared, mut talk, _input, mut feed) = offline_talk(&rig);
+    for i in 0..4 {
+        feed.feed(
+            &[0.; FRAME],
+            moss_audio_engine::host_time_from_nanos(i * 20_000_000),
+        );
+    }
+    feed.feed(
+        &[0.; FRAME + 128],
+        moss_audio_engine::host_time_from_nanos(80_000_000),
+    );
+    talk.begun = Instant::now() - Duration::from_millis(100);
+    talk.send(&shared);
+    assert!(talk.number >= 5);
+}
+
+#[test]
+fn muting_clears_the_speaking_light_even_before_the_thread_runs() {
+    let (mut rig, _microphone) = talking();
+    let me = rig.editor().me();
+    let shared = rig.call.line.as_ref().unwrap().shared.clone();
+    rig.set_microphone(false).unwrap();
+    lock(&shared.talking).insert(me);
+    assert!(!rig.talking().contains(&me));
+}
+
+#[test]
+fn a_long_break_is_not_forgotten_when_the_line_comes_back() {
+    let (mut rig, _microphone) = talking();
+    mic(&rig).without_line = Some(Instant::now() - LINE_GAP - BUSY);
+    is_off_because(&mut rig, OFF_AFTER_GAP);
+}
+
+#[test]
+fn the_voice_thread_mutes_after_sleep_without_a_window_tick() {
+    let (mut rig, _microphone) = talking();
+    let shared = rig.call.line.as_ref().unwrap().shared.clone();
+    mic(&rig).looked = Some((
+        Instant::now(),
+        SystemTime::now() - Duration::from_secs(3600),
+    ));
+    shared.voice.wake();
+    let start = Instant::now();
+    while mic(&rig).looked.is_some() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(BUSY);
+    }
+    assert!(mic(&rig).looked.is_none());
+    is_off_because(&mut rig, OFF_AFTER_SLEEP);
+}
+
+#[test]
+fn leaving_never_joins_a_busy_call_thread() {
+    let (mut rig, _microphone) = talking();
+    let (done, wait) = std::sync::mpsc::channel();
+    let line = rig.call.line.as_mut().unwrap();
+    line.thread = std::thread::spawn(move || {
+        let _ = wait.recv_timeout(Duration::from_secs(1));
+    });
+    rig.set_hears_call(false);
+    assert!(done.send(()).is_ok());
+    assert!(!rig.call().microphone);
+}
+
+#[test]
+fn a_stopped_output_pulls_fifty_frames_a_second_and_never_catches_up_in_a_burst() {
+    let mut engine = moss_audio_engine::Engine::offline(Default::default(), 48_000.);
+    let mut output = engine.take_voice_output().unwrap();
+    let now = Instant::now();
+    let mut next = now;
+    assert!(time_to_pull(&mut next, output.wanted() > 0, now));
+    output.push(&[0.; FRAME]);
+    assert_eq!(output.wanted(), 0);
+    assert!(!time_to_pull(&mut next, false, now + FRAME_TIME));
+    let pulls = (0..200).filter(|i| {
+        time_to_pull(
+            &mut next,
+            output.wanted() > 0,
+            now + 5 * FRAME_TIME + *i * BUSY,
+        )
+    });
+    assert_eq!(pulls.count(), 50);
+    let later = now + Duration::from_secs(60);
+    assert!(time_to_pull(&mut next, false, later));
+    assert!(!time_to_pull(&mut next, false, later));
+    assert!(time_to_pull(&mut next, true, later));
+}
+
+#[test]
+fn a_missing_encoder_is_reported_when_someone_tries_to_speak() {
+    let (mut rig, _microphone) = talking();
+    let (shared, mut talk, _input, mut feed) = offline_talk(&rig);
+    let voice: Vec<_> = (0..3 * FRAME)
+        .map(|i| (i as f32 * 0.05).sin() * 0.3)
+        .collect();
+    feed.feed(&voice, 0);
+    talk.send(&shared);
+    assert_eq!(rig.tick().notices, [CANNOT_SEND]);
+    assert!(rig.tick().notices.is_empty());
+}
+
+#[test]
+fn whoever_stops_sharing_is_heard_no_longer_while_the_last_edits_go_out() {
+    let (mut rig, _microphone) = talking();
+    let shared = rig.call.line.as_ref().unwrap().shared.clone();
+    rig.stop_sharing().unwrap();
+    assert!(shared.stop.load(Acquire));
+    assert!(!rig.call().microphone && rig.recording.talks_on().is_none());
+    let notices = rig.notices().len();
+    rig.tick();
+    assert_eq!(rig.notices().len(), notices, "she knows why");
+}

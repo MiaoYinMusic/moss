@@ -1,6 +1,6 @@
 //! Looping a region at its edge, and pasting regions one after the other.
 
-use moss_model::{Clip, Loop};
+use moss_project_model::{Clip, Loop};
 
 use super::*;
 use crate::macos::LOOP_POINTER;
@@ -333,8 +333,9 @@ fn the_first_copy_is_not_pasted_onto_the_original(cx: &mut TestAppContext) {
     r.click(at);
     r.press("cmd-c", false);
     let track = r.document.update(r.cx, |w, cx| {
-        let add =
-            |e: &mut moss_model::Editor| e.add_track(TrackKind::Instrument, "Shaker", Some(TRACK));
+        let add = |e: &mut moss_project_model::Editor| {
+            e.add_track(TrackKind::Instrument, "Shaker", Some(TRACK))
+        };
         let track = w.edit(cx, add).unwrap();
         w.select(Some(track), vec![], cx);
         track

@@ -1,7 +1,9 @@
+//! Parse startup options and restart arguments.
+
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use moss_model::demo;
+use moss_project_model::demo;
 
 const USAGE: &str = "\
 usage: moss [options] [PROJECT.moss]
@@ -75,7 +77,7 @@ impl Args {
                         text.to_str().and_then(|s| s.split_once('=')).ok_or(error)?;
                     let dest = dest.parse::<std::net::SocketAddr>().map_err(|_| error)?;
                     format!("{host}:{}", dest.port())
-                        .parse::<moss_sync::Address>()
+                        .parse::<moss_sharing::Address>()
                         .map_err(|_| error)?;
                     parsed.server_resolve = Some((host.into(), dest));
                 }

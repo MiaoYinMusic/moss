@@ -1,8 +1,8 @@
 //! Resolve positions, tracks and hits against the same project as the render.
-use super::{Act, BounceRange, Position, Problem, Stage, Thing, TrackRef, Work, range};
-use crate::words::{Length, position};
-use moss_model::{AudioSpan, Bars, FileHash, TempoMap, TrackId, TrackKind};
-use moss_session::{Analysis, FileState, SAMPLE_RATE, UnavailableAudio};
+use super::{Act, ActionContext, BounceRange, Position, Problem, Thing, TrackRef, Work, range};
+use crate::musical_input::{Length, position};
+use moss_project_model::{AudioSpan, Bars, FileHash, TempoMap, TrackId, TrackKind};
+use moss_project_session::{Analysis, FileState, SAMPLE_RATE, UnavailableAudio};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -52,7 +52,7 @@ pub(super) struct Window {
 }
 
 impl Act for Measure {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let table = self.tracks.is_some() || self.each.is_some();
         let mut remarks = std::collections::BTreeMap::<String, Vec<String>>::new();
         let clip = self.region.as_deref().map(|r| s.region(r)).transpose()?;
@@ -99,7 +99,9 @@ impl Act for Measure {
         let names = s.track_names(&tracks);
         let p = s.editor.project();
         for (&id, name) in tracks.iter().zip(&names) {
-            if id == TrackId::OUTPUT || p.stack_kind(id) == Some(moss_model::StackKind::Folder) {
+            if id == TrackId::OUTPUT
+                || p.stack_kind(id) == Some(moss_project_model::StackKind::Folder)
+            {
                 continue;
             }
             if let Some((blocked, reason)) = p.silent_path(id, (from, to)) {
@@ -209,7 +211,7 @@ struct Hits {
 impl Plan {
     pub(super) fn resolve_hits(
         &mut self,
-        editor: &moss_model::Editor,
+        editor: &moss_project_model::Editor,
         analysis: impl Fn(FileHash) -> Result<Arc<Analysis>, FileState>,
     ) -> Result<bool, Problem> {
         let Some(request) = &self.hits else {

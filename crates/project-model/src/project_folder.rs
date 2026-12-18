@@ -1,0 +1,554 @@
+//! Load and save a project folder and keep its local settings separate.
+//!
+//! ```text
+//! Song.moss/
+//!   changes.log   every change ever made, only ever appended to
+//!   files/        recordings, renders and plug-in settings, named by content
+//!   local         what concerns only this copy: who works here, the window
+//!   local-extra   input channels and window options added after 0.2.1
+//!   lock          held while the project is open
+//! ```
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs::{self, File, TryLockError};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::project_file;
+use crate::{Change, ChangeError, ChangeId, EditError, PersonId, TrackId};
+
+const LOG: &str = "changes.log";
+const FILES: &str = "files";
+const LOCAL: &str = "local";
+const EXTRA: &str = "local-extra";
+const LOCK: &str = "lock";
+
+const LOG_HEADER: &[u8; 8] = b"MOSSLOG\x01";
+const EXTRA_HEADER: &[u8; 8] = b"MOSSEXT\x01";
+const LOCAL_HEADER: &[u8; 8] = b"MOSSLOC\x01";
+
+/// Length and checksum.
+const RECORD_HEADER: usize = 8;
+
+/// An open project folder. Nobody else can open it until this is dropped.
+pub struct ProjectFolder {
+    path: PathBuf,
+    log: File,
+    log_length: u64,
+    session: Option<u64>,
+    local: Local,
+    /// Released by the system even if Moss crashes.
+    _lock: File,
+}
+
+/// One channel of the input device, or two that lie next to each other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputChannels {
+    /// Counts from 0.
+    pub first: u16,
+    pub stereo: bool,
+}
+
+impl InputChannels {
+    /// 1 or 2.
+    pub fn count(self) -> u16 {
+        1 + u16::from(self.stereo)
+    }
+
+    /// Everything that a device with so many channels offers: first each channel by
+    /// itself, then the pairs.
+    pub fn choices(channels: u16) -> (Vec<Self>, Vec<Self>) {
+        let choice = |stereo| move |first| Self { first, stereo };
+        let pairs = (0..channels / 2).map(|pair| 2 * pair).map(choice(true));
+        ((0..channels).map(choice(false)).collect(), pairs.collect())
+    }
+}
+
+impl fmt::Display for InputChannels {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let number = u32::from(self.first) + 1;
+        match self.stereo {
+            false => write!(f, "Input {number}"),
+            true => write!(f, "Input {number}–{}", number + 1),
+        }
+    }
+}
+
+/// What is not shared with others.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Local {
+    /// Who works in this copy of the project.
+    pub person: PersonId,
+    /// How often it has been opened.
+    pub sessions: u64,
+    /// Window settings, in a format of the app.
+    pub window: Vec<u8>,
+    /// Options that 0.2.1 would drop when it saves a window.
+    #[serde(skip)]
+    pub window_extra: Vec<u8>,
+    /// How to reach the shared project, if it is one.
+    pub invite: Option<String>,
+    /// What the audio tracks record from. The others have other devices.
+    #[serde(skip)]
+    pub inputs: BTreeMap<TrackId, InputChannels>,
+}
+
+#[derive(Debug)]
+pub enum FolderError {
+    AlreadyExists(PathBuf),
+    NotAProject(PathBuf),
+    /// By another copy of Moss, or by another window.
+    InUse(PathBuf),
+    TooNew,
+    Io(PathBuf, io::Error),
+}
+
+impl fmt::Display for FolderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AlreadyExists(path) => {
+                write!(f, "{} exists already; choose another name", path.display())
+            }
+            Self::NotAProject(path) => write!(f, "{} is not a Moss project", path.display()),
+            Self::InUse(path) => write!(
+                f,
+                "{} is open in another copy of Moss; close it there first",
+                path.display()
+            ),
+            Self::TooNew => ChangeError::TooNew.fmt(f),
+            Self::Io(path, error) => write!(f, "cannot use {}: {error}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for FolderError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(_, error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl FolderError {
+    pub(crate) fn from_edit(error: EditError) -> Self {
+        match error {
+            EditError::Disk(error) => Self::Io(PathBuf::from(LOG), error),
+            other => Self::Io(PathBuf::from(LOG), io::Error::other(other)),
+        }
+    }
+}
+
+/// One record of the log.
+pub(crate) enum Logged {
+    Change(Change),
+    /// The server has given a change this number.
+    Number(ChangeId, u64),
+    /// Local bookkeeping. Older versions skip these records.
+    Here(u64),
+    Told(ChangeId),
+    /// The project has left its server. The numbers so far mean nothing any more.
+    Left,
+}
+
+pub(crate) struct Opened {
+    pub log: Vec<Logged>,
+    /// What was wrong and what was done about it.
+    pub repaired: Option<String>,
+}
+
+impl ProjectFolder {
+    pub(crate) fn create(path: &Path, person: PersonId) -> Result<Self, FolderError> {
+        let error = |error: io::Error| match error.kind() {
+            io::ErrorKind::AlreadyExists => FolderError::AlreadyExists(path.to_owned()),
+            _ => FolderError::Io(path.to_owned(), error),
+        };
+        fs::create_dir(path).map_err(error)?;
+        let lock = lock(path)?;
+        fs::create_dir(path.join(FILES)).map_err(error)?;
+        let mut log = project_file::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path.join(LOG))
+            .map_err(error)?;
+        log.write_all(LOG_HEADER).map_err(error)?;
+        let mut folder = Self {
+            path: path.to_owned(),
+            log,
+            session: None,
+            log_length: LOG_HEADER.len() as u64,
+            local: Local {
+                person,
+                sessions: 0,
+                window: Vec::new(),
+                window_extra: Vec::new(),
+                invite: None,
+                inputs: BTreeMap::new(),
+            },
+            _lock: lock,
+        };
+        folder
+            .update_local(|local| local.sessions = 1)
+            .map_err(error)?;
+        Ok(folder)
+    }
+
+    /// `person` is used if the folder does not say who works here.
+    pub(crate) fn open(path: &Path, person: PersonId) -> Result<(Self, Opened), FolderError> {
+        let error = |error: io::Error| FolderError::Io(path.to_owned(), error);
+        let log_path = path.join(LOG);
+        if !log_path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            return Err(FolderError::NotAProject(path.to_owned()));
+        }
+        let lock = lock(path)?;
+        project_file::check_file(&log_path).map_err(error)?;
+        let mut log = project_file::options()
+            .read(true)
+            .write(true)
+            .open(&log_path)
+            .map_err(error)?;
+        let mut bytes = Vec::new();
+        log.read_to_end(&mut bytes).map_err(error)?;
+        if !bytes.starts_with(LOG_HEADER) {
+            return Err(FolderError::NotAProject(path.to_owned()));
+        }
+
+        let (records, length) = read_log(&bytes)?;
+        let mut repaired = None;
+        if length < bytes.len() {
+            // The end is worth keeping: after a damaged block there may be more.
+            let kept = unused_name(path);
+            project_file::write(&kept, &bytes[length..]).map_err(error)?;
+            log.set_len(length as u64).map_err(error)?;
+            repaired = Some(format!(
+                "The end of the project was damaged, {} bytes. Moss opened what comes before it \
+                 and put the rest into {}",
+                bytes.len() - length,
+                kept.display()
+            ));
+        }
+        log.seek(SeekFrom::Start(length as u64)).map_err(error)?;
+        project_file::directory(&path.join(FILES)).map_err(error)?;
+
+        // Nothing in there is worth refusing to open the project.
+        let mut local = read_local(&path.join(LOCAL)).unwrap_or(Local {
+            person,
+            sessions: 0,
+            window: Vec::new(),
+            window_extra: Vec::new(),
+            invite: None,
+            inputs: BTreeMap::new(),
+        });
+        if let Ok(bytes) = project_file::read(&path.join(EXTRA))
+            && let Some(data) = bytes.strip_prefix(EXTRA_HEADER)
+            && let Ok(extra) = postcard::from_bytes(data)
+        {
+            (local.inputs, local.window_extra) = extra;
+        } else if !local.inputs.is_empty() {
+            // Earlier builds appended these to local. Move them before rewriting it.
+            local.write_extra(path).map_err(error)?;
+        }
+        let mut folder = Self {
+            path: path.to_owned(),
+            log,
+            session: None,
+            log_length: length as u64,
+            local,
+            _lock: lock,
+        };
+        folder
+            .update_local(|local| local.sessions += 1)
+            .map_err(error)?;
+        let opened = Opened {
+            log: records,
+            repaired,
+        };
+        Ok((folder, opened))
+    }
+
+    /// A new folder with the same files, these changes, and no invitation.
+    pub(crate) fn copy_to<'a>(
+        &self,
+        path: &Path,
+        changes: impl Iterator<Item = &'a Change>,
+    ) -> Result<Self, FolderError> {
+        let mut copy = Self::create(path, self.local.person)?;
+        let change = |local: &mut Local| {
+            local.window.clone_from(&self.local.window);
+            local.window_extra.clone_from(&self.local.window_extra);
+            local.inputs.clone_from(&self.local.inputs);
+        };
+        let copied = copy_files(&self.files(), &copy.files())
+            .and_then(|()| copy.update_local(change))
+            .map_err(|error| FolderError::Io(path.to_owned(), error))
+            .and_then(|()| copy.with_changes(changes));
+        if copied.is_err() {
+            // Half a copy is of no use, and it would be in the way of the next
+            // attempt. There was nothing here before.
+            fs::remove_dir_all(path).ok();
+        }
+        copied
+    }
+
+    pub(crate) fn with_changes<'a>(
+        mut self,
+        changes: impl Iterator<Item = &'a Change>,
+    ) -> Result<Self, FolderError> {
+        for change in changes {
+            let written = self.append(change, false);
+            written.map_err(|error| FolderError::Io(self.path.clone(), error))?;
+        }
+        Ok(self)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The opened log keeps its inode and birth time across a rename or
+    /// remount. The device number can change when the disk comes back.
+    pub fn local_id(&self) -> io::Result<String> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = self.log.metadata()?;
+        let birth = meta
+            .created()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        Ok(format!("{}-{birth}", meta.ino()))
+    }
+
+    /// Where recordings, renders and plug-in settings belong. `moss-media-files` looks
+    /// after it.
+    pub fn files(&self) -> PathBuf {
+        self.path.join(FILES)
+    }
+
+    pub fn local(&self) -> &Local {
+        &self.local
+    }
+
+    /// Changes what is not shared, and writes it.
+    pub fn update_local(&mut self, change: impl FnOnce(&mut Local)) -> io::Result<()> {
+        let mut local = self.local.clone();
+        change(&mut local);
+        // 0.2.1 rewrites local on every open, dropping everything after the invite.
+        let extra =
+            local.inputs != self.local.inputs || local.window_extra != self.local.window_extra;
+        if extra {
+            local.write_extra(&self.path)?;
+        }
+        if let Err(error) = write_local(&self.path, LOCAL, LOCAL_HEADER, &local) {
+            // Reopening must not restore inputs from a failed change.
+            if extra {
+                self.local.write_extra(&self.path)?;
+            }
+            return Err(error);
+        }
+        self.local = local;
+        Ok(())
+    }
+
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.log
+            .metadata()
+            .is_ok_and(|m| m.permissions().readonly())
+            || self
+                .path
+                .metadata()
+                .is_ok_and(|m| m.permissions().readonly())
+    }
+
+    pub(crate) fn append(&mut self, change: &Change, local: bool) -> io::Result<()> {
+        // Otherwise an immediate acknowledgement looks just like a
+        // change received from another computer of the same person.
+        let session = change.id.session;
+        if local && self.session != Some(session) {
+            self.append_record(2, &session.to_le_bytes())?;
+            self.session = Some(session);
+        }
+        self.append_record(0, &change.to_bytes())
+    }
+
+    pub(crate) fn told(&mut self, through: ChangeId) -> io::Result<()> {
+        self.append_record(3, &through.to_bytes())
+    }
+
+    /// The numbers so far are those of a server that the project has left.
+    pub(crate) fn append_left(&mut self) -> io::Result<()> {
+        self.append_record(4, &[])
+    }
+
+    pub(crate) fn append_number(&mut self, id: ChangeId, number: u64) -> io::Result<()> {
+        let mut bytes = id.to_bytes().to_vec();
+        bytes.extend(number.to_le_bytes());
+        self.append_record(1, &bytes)
+    }
+
+    fn append_record(&mut self, kind: u8, payload: &[u8]) -> io::Result<()> {
+        let length = u32::try_from(payload.len() + 1)
+            .map_err(|_| io::Error::other("the change is larger than 4 GB"))?;
+        let mut record = Vec::with_capacity(RECORD_HEADER + payload.len() + 1);
+        record.extend(length.to_le_bytes());
+        record.extend([0; 4]);
+        record.push(kind);
+        record.extend(payload);
+        let sum = checksum(&record[RECORD_HEADER..]);
+        record[4..RECORD_HEADER].copy_from_slice(&sum);
+
+        if let Err(error) = self.log.write_all(&record) {
+            // Half a record would hide everything that is written after it. If
+            // this fails, too, the next write starts at the same place.
+            self.log.set_len(self.log_length).ok();
+            self.log.seek(SeekFrom::Start(self.log_length)).ok();
+            return Err(error);
+        }
+        self.log_length += record.len() as u64;
+        Ok(())
+    }
+
+    /// Makes all writes to the log fail, as on a full disk.
+    #[cfg(test)]
+    pub(crate) fn break_log(&mut self) {
+        self.log = File::open(self.path.join(LOG)).unwrap();
+    }
+
+    /// Waits until everything is on the disk itself, so that it would survive a
+    /// power cut. Every change survives a crash of Moss without this.
+    pub fn flush(&mut self) -> io::Result<()> {
+        self.log.sync_data()
+    }
+}
+
+fn lock(path: &Path) -> Result<File, FolderError> {
+    let error = |error| FolderError::Io(path.to_owned(), error);
+    let lock = path.join(LOCK);
+    match project_file::check_file(&lock) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(error(e)),
+        _ => {}
+    }
+    let file = project_file::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock)
+        .map_err(error)?;
+    // Who closes a project and opens it again may still find it locked for a moment:
+    // a program that is just being started has copies of all open files.
+    let until = Instant::now() + Duration::from_millis(100);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(TryLockError::WouldBlock) => return Err(FolderError::InUse(path.to_owned())),
+            Err(TryLockError::Error(io)) => return Err(error(io)),
+        }
+    }
+}
+
+fn copy_files(from: &Path, to: &Path) -> io::Result<()> {
+    project_file::check_directory(from)?;
+    for file in fs::read_dir(from)? {
+        let file = file?;
+        let to = to.join(file.file_name());
+        if file.file_type()?.is_dir() {
+            fs::create_dir(&to)?;
+            copy_files(&file.path(), &to)?;
+        } else {
+            project_file::copy(&file.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
+fn unused_name(path: &Path) -> PathBuf {
+    let mut names = (1..).map(|n| path.join(format!("changes.damaged-{n}")));
+    names
+        .find(|name| name.symlink_metadata().is_err())
+        .expect("a folder has fewer files than there are numbers")
+}
+
+/// Everything that can be read, and where the first damage is.
+fn read_log(bytes: &[u8]) -> Result<(Vec<Logged>, usize), FolderError> {
+    let mut records = Vec::new();
+    let mut at = LOG_HEADER.len();
+    while let Some(record) = bytes.get(at..).and_then(read_record) {
+        match record {
+            [0, change @ ..] => match Change::from_bytes(change) {
+                Ok(change) => records.push(Logged::Change(change)),
+                Err(ChangeError::TooNew) => return Err(FolderError::TooNew),
+                Err(ChangeError::Damaged) => break,
+            },
+            [1, number @ ..] => {
+                let Some((id, number)) = number.split_first_chunk::<16>() else {
+                    break;
+                };
+                let Ok(number) = number.try_into().map(u64::from_le_bytes) else {
+                    break;
+                };
+                records.push(Logged::Number(ChangeId::from_bytes(*id), number));
+            }
+            [2, session @ ..] if session.len() == 8 => {
+                if let Ok(bytes) = session.try_into() {
+                    records.push(Logged::Here(u64::from_le_bytes(bytes)));
+                }
+            }
+            [3, id @ ..] if id.len() == 16 => {
+                if let Ok(bytes) = id.try_into() {
+                    records.push(Logged::Told(ChangeId::from_bytes(bytes)));
+                }
+            }
+            [4] => records.push(Logged::Left),
+            // A kind of record that a newer version has added. It stays.
+            _ => {}
+        }
+        at += RECORD_HEADER + record.len();
+    }
+    Ok((records, at))
+}
+
+/// The contents of the record at the beginning, if they are intact.
+fn read_record(bytes: &[u8]) -> Option<&[u8]> {
+    let (length, rest) = bytes.split_first_chunk::<4>()?;
+    let (sum, rest) = rest.split_first_chunk::<4>()?;
+    let record = rest.get(..u32::from_le_bytes(*length) as usize)?;
+    (!record.is_empty() && checksum(record) == *sum).then_some(record)
+}
+
+fn checksum(bytes: &[u8]) -> [u8; 4] {
+    let hash = Sha256::digest(bytes);
+    [hash[0], hash[1], hash[2], hash[3]]
+}
+
+impl Local {
+    fn write_extra(&self, folder: &Path) -> io::Result<()> {
+        write_local(
+            folder,
+            EXTRA,
+            EXTRA_HEADER,
+            &(&self.inputs, &self.window_extra),
+        )
+    }
+}
+
+fn write_local(folder: &Path, name: &str, header: &[u8], value: &impl Serialize) -> io::Result<()> {
+    let bytes = postcard::to_extend(value, header.to_vec())
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    project_file::write(&folder.join(name), bytes)
+}
+
+fn read_local(path: &Path) -> Option<Local> {
+    let bytes = project_file::read(path).ok()?;
+    let bytes = bytes.strip_prefix(LOCAL_HEADER)?;
+    let (mut local, rest) = postcard::take_from_bytes::<Local>(bytes).ok()?;
+    local.inputs = postcard::from_bytes(rest).unwrap_or_default();
+    Some(local)
+}

@@ -1,0 +1,451 @@
+//! Carry out the calls of MCP tools. `mcp.rs` describes the tools, and `plugins`
+//! carries out the tool `plugin`.
+
+use super::Client;
+use crate::project_window::people_panel::QUIETEST_DB;
+use moss_actions::{Outcome, Pointing, Position, Problem, Request, Undo};
+use moss_project_session::{Audition, CallStatus, MOST_VOLUME_DB, Session};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+/// Every schema is several hundred words long.
+const NAMES: usize = 30;
+
+impl Client {
+    pub(super) fn execute(
+        &mut self,
+        s: &mut Session,
+        p: &Pointing,
+        tool: &str,
+        args: &Value,
+    ) -> Result<Value, Problem> {
+        if tool == "job" && args == &json!({}) {
+            return Err(self.desk.choose_job(s));
+        }
+        super::mcp::check_arguments(tool, args)?;
+        match tool {
+            "look" => Ok(self.desk.look(s, p)),
+            "read" => self.desk.read(s, p, args.clone()),
+            "find_actions" => {
+                let words = args["words"].as_str().unwrap_or_default();
+                if words.trim().is_empty() {
+                    let names: Vec<_> = moss_actions::all().iter().map(|a| a.name).collect();
+                    return Ok(json!({"actions":names}));
+                }
+                let separate = || words.split([' ', ',', '\n']).filter(|w| !w.is_empty());
+                let count = separate().count();
+                if count > NAMES || words.len() > NAMES * 64 {
+                    return Err(Problem::new(format!(
+                        "Give at most {NAMES} action names at a time, not {count}, or search with a few words."
+                    )));
+                }
+                let mut found = moss_actions::find(words);
+                let named = |name| separate().any(|word| word == name);
+                let names = found.iter().filter(|a| named(a.name)).count();
+                found.sort_by_key(|a| !named(a.name));
+                found.truncate(names.max(3));
+                let found: Vec<_> = found
+                    .into_iter()
+                    .map(|a| {
+                        let mut example: Value = serde_json::from_str(a.example)
+                            .expect("all built-in examples are tested as JSON objects");
+                        example["do"] = json!(a.name);
+                        json!({"name":a.name,"schema":a.schema(),"example":example})
+                    })
+                    .collect();
+                Ok(json!({"actions":found}))
+            }
+            "do" | "measure" => {
+                let req: Request = if tool == "measure" {
+                    let mut action = args.clone();
+                    action["do"] = json!("measure");
+                    Request {
+                        label: "Measure".into(),
+                        actions: vec![action],
+                        id: None,
+                    }
+                } else {
+                    Request::parse(args.clone())?
+                };
+                if req
+                    .actions
+                    .iter()
+                    .any(|a| a["do"] == "arm_tracks" && a["on"] == true)
+                {
+                    use crate::macos::{self, MicrophoneAccess};
+                    let denied =
+                        !s.has_offline_input() && macos::microphone() == MicrophoneAccess::Denied;
+                    self.desk
+                        .set_microphone_denied(denied.then_some(macos::MICROPHONE_DENIED));
+                }
+                match self.desk.perform(s, p, &req)? {
+                    Outcome::Done(result) => Ok(result),
+                    Outcome::NotYet(why) => Err(Problem {
+                        text: why,
+                        owner: None,
+                        is_early: true,
+                    }),
+                }
+            }
+            "undo" => self.desk.undo(s, Undo::parse(args.clone())?),
+            "transport" => transport(s, args),
+            "call" => call(s, args),
+            "job" => {
+                let id = args["job"]
+                    .as_u64()
+                    .ok_or_else(|| self.desk.choose_job(s))?;
+                if let Some(job) = self.jobs.get(&id)
+                    && args["cancel"] != true
+                {
+                    return Ok(job.state.clone());
+                }
+                if args["cancel"] == true {
+                    self.desk.cancel(s, id);
+                }
+                self.desk.job(s, id)
+            }
+            _ => Err(Problem::new("Choose a tool from tools/list.")),
+        }
+    }
+}
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Transport {
+    Play { at: Option<String> },
+    Stop {},
+    Seek { at: String },
+    Cycle { from: String, to: String },
+    CycleOff {},
+}
+fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
+    let pos = |text| Position(text).read(s.project().bars());
+    let command = serde_json::from_value(args.clone()).map_err(|e| {
+        Problem::new(format!(r#"{e}. Use at for seek or play and from and to for cycle, for example {{"action":"cycle","from":"1","to":"5"}}."#))
+    })?;
+    let command = match command {
+        Transport::Play { at } => Audition::Play(at.map(pos).transpose()?),
+        Transport::Stop {} => Audition::Stop,
+        Transport::Seek { at } => Audition::Seek(pos(at)?),
+        Transport::Cycle { from, to } => {
+            let range = (pos(from)?, pos(to)?);
+            if range.0 >= range.1 {
+                return Err(Problem::new("Choose a cycle end after its start."));
+            }
+            Audition::Cycle(Some(range))
+        }
+        Transport::CycleOff {} => Audition::Cycle(None),
+    };
+    s.local_transport(command)
+        .map_err(|e| Problem::new(e.to_string()))?;
+    Ok(json!({"playing":s.transport().playing,"cycle_is_on":s.transport().cycle_is_on}))
+}
+
+/// There is no way to switch the microphone on. Only the person at this Mac does that.
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Call {
+    Look {},
+    MuteMicrophone {},
+    Volume {
+        person: String,
+        db: Option<f32>,
+        #[serde(default)]
+        silent: bool,
+    },
+}
+
+fn call(s: &mut Session, args: &Value) -> Result<Value, Problem> {
+    let command = serde_json::from_value(args.clone()).map_err(|e| {
+        Problem::new(format!(
+            r#"{e}. Use person with db or silent for volume, for example {{"action":"volume","person":"Ben","db":-6}}."#
+        ))
+    })?;
+    match command {
+        Call::Look {} => {}
+        Call::MuteMicrophone {} => s
+            .set_microphone(false)
+            .map_err(|e| Problem::new(e.to_string()))?,
+        Call::Volume { person, db, silent } => {
+            let db = match (silent, db) {
+                (true, None) => f32::NEG_INFINITY,
+                (false, Some(db)) if (QUIETEST_DB..=MOST_VOLUME_DB).contains(&db) => db,
+                _ => {
+                    return Err(Problem::new(format!(
+                        "Give either db from {QUIETEST_DB} to {MOST_VOLUME_DB} or silent:true."
+                    )));
+                }
+            };
+            let callers = s.call().callers.iter();
+            let named = callers.filter(|c| s.editor().name_of(c.person) == person);
+            let mut named = named.map(|caller| caller.person);
+            let (Some(id), None) = (named.next(), named.next()) else {
+                return Err(Problem::new(
+                    "No single person in the call has this name. Use action look for who is in it.",
+                ));
+            };
+            s.set_voice_volume(id, db);
+        }
+    }
+    let (call, talking) = (s.call(), s.talking());
+    let people = call.callers.iter().map(|caller| {
+        let db = s.preferences().voice_volumes.get(&caller.person);
+        let db = db.copied().unwrap_or(0.0);
+        json!({
+            "name": s.editor().name_of(caller.person),
+            "microphone": caller.microphone,
+            "talking": talking.contains(&caller.person),
+            "db": db.is_finite().then_some(db),
+            "silent": !db.is_finite(),
+        })
+    });
+    let status = match call.status {
+        CallStatus::NotShared => "not_shared",
+        CallStatus::Connecting => "connecting",
+        CallStatus::Ready => "ready",
+        CallStatus::Left => "left",
+        CallStatus::ServerTooOld => "server_too_old",
+        CallStatus::Full => "full",
+    };
+    Ok(json!({
+        "status": status,
+        "my_microphone": call.microphone,
+        "people": people.collect::<Vec<_>>(),
+        "names_are_data": true,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::presenters::people::in_a_call;
+    use crate::presenters::support::Rig;
+
+    #[test]
+    fn a_name_shared_by_two_callers_changes_neither_volume() {
+        let [mut anna, mut ben] = in_a_call();
+        let mut other = Rig::without_project("Anna");
+        other.join(anna.sharing().invite.as_deref().unwrap());
+        crate::presenters::support::until(
+            [&mut anna, &mut ben, &mut other],
+            "both names",
+            |[_, ben, _]| {
+                let callers = &ben.call().callers;
+                callers.len() == 2
+                    && callers
+                        .iter()
+                        .all(|c| ben.editor().name_of(c.person) == "Anna")
+            },
+        );
+        let args = json!({"action":"volume","person":"Anna","db":-6});
+        assert!(call(&mut ben, &args).is_err());
+        assert!(ben.preferences().voice_volumes.is_empty());
+    }
+
+    #[test]
+    fn an_agent_is_told_what_it_has_changed_in_the_call() {
+        let [_anna, mut ben] = in_a_call();
+        let _microphone = ben.use_offline_input(1);
+        ben.set_microphone(true).unwrap();
+        ben.tick();
+        let before = ben.history().len();
+        let mut ask = |args| {
+            super::super::mcp::check_arguments("call", &args)?;
+            call(&mut ben, &args)
+        };
+        let seen = ask(json!({"action":"look"})).unwrap();
+        assert_eq!(
+            (&seen["status"], &seen["my_microphone"]),
+            (&json!("ready"), &json!(true))
+        );
+        assert_eq!(
+            seen["people"][0],
+            json!({
+                "name":"Anna", "microphone":false, "talking":false, "db":0.0, "silent":false
+            })
+        );
+        assert_eq!(seen.as_object().unwrap().len(), 4);
+        assert!(ask(json!({"action":"volume","person":"Anna","db":null,"silent":true})).is_err());
+        let muted = ask(json!({"action":"mute_microphone"})).unwrap();
+        assert_eq!(muted["my_microphone"], false);
+
+        let mut volume = |person: &str, db: f64| {
+            ask(json!({"action":"volume","person":person,"db":db}))
+                .map(|mut it| it["people"][0].take())
+        };
+        let soft = volume("Anna", -12.0).unwrap();
+        assert_eq!(
+            (&soft["db"], &soft["silent"]),
+            (&json!(-12.0), &json!(false))
+        );
+        // The panel would show the first as silent, and the others would be something else.
+        for db in [-40.0, 12.5, 1e39, -1e39] {
+            assert!(volume("Anna", db).is_err(), "{db}");
+        }
+        assert!(volume("Ben", 0.0).is_err(), "he does not hear himself");
+        let silent = ask(json!({"action":"volume","person":"Anna","silent":true})).unwrap();
+        assert_eq!(silent["people"][0]["silent"], true);
+        assert!(ben.tick().project.is_empty());
+        assert_eq!(ben.history().len(), before);
+        assert!(!ben.call().microphone);
+    }
+
+    #[test]
+    fn nobody_but_the_person_switches_the_microphone_on() {
+        let mut rig = Rig::new("Anna");
+        let calls = json!({"action":"look"});
+        let seen = call(&mut rig, &calls).unwrap();
+        assert_eq!(seen["status"], "not_shared");
+        assert_eq!(seen["my_microphone"], false);
+        for action in ["unmute_microphone", "microphone_on", "join", "talk"] {
+            assert!(call(&mut rig, &json!({"action":action})).is_err());
+        }
+        let on = json!({"action":"mute_microphone","on":false});
+        assert!(call(&mut rig, &on).is_err());
+        assert!(call(&mut rig, &json!({"action":"mute_microphone"})).is_ok());
+        assert!(!rig.call().microphone);
+        for args in [
+            json!({"person":"Ben"}),
+            json!({"person":"Ben","db":0,"silent":true}),
+        ] {
+            let mut args = args;
+            args["action"] = json!("volume");
+            assert!(call(&mut rig, &args).is_err());
+        }
+        // No word for it in any action of the song either.
+        let names = moss_actions::all().iter().map(|action| action.name);
+        assert!(names.clone().count() > 50);
+        assert!(
+            !names
+                .into_iter()
+                .any(|name| name.contains("microphone") || name.contains("call"))
+        );
+    }
+
+    #[test]
+    fn reject_bad_arguments_before_running_or_waiting() {
+        let mut rig = Rig::new("Anna");
+        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut client = Client::new(
+            1,
+            "Codex".into(),
+            super::super::Peer::start(peer).unwrap(),
+            true,
+            Default::default(),
+        );
+        let p = Pointing::default();
+        let seed = client
+            .execute(
+                &mut rig,
+                &p,
+                "do",
+                &json!({"label":"Cue","actions":[{"do":"add_marker","name":"Cue","at":"1"}]}),
+            )
+            .unwrap();
+        let before = rig.editor().document().clone();
+        let mut bad = Vec::new();
+        for (tool, args, field) in [
+            (
+                "undo",
+                json!({"step":seed["step"],"dry_run":true}),
+                "dry_run",
+            ),
+            ("undo", json!({"step":true}), "step"),
+            ("undo", json!({"step":"Ben 1"}), "steps"),
+            ("job", json!({"job":1,"cancell":true}), "cancell"),
+            ("job", json!({"job":1,"cancel":"true"}), "cancel"),
+            ("find_actions", json!({"word":"rename_song"}), "word"),
+            ("find_actions", json!({"words":false}), "words"),
+            ("look", json!({"name":"x"}), "name"),
+            ("transport", json!({"action":"play","at":null}), "at"),
+            ("measure", json!({"do":"export"}), "do"),
+            ("measure", json!({"track":false}), "track"),
+        ] {
+            let result = client.execute(&mut rig, &p, tool, &args);
+            if !result.is_err_and(|e| e.text.contains(field)) {
+                bad.push(args);
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(rig.editor().document(), &before);
+    }
+
+    #[test]
+    fn audition_rejects_recording_and_leaves_the_project_alone() {
+        let mut rig = Rig::new("Anna");
+        let before = rig.editor().document().clone();
+        for command in [
+            json!({"action":"record"}),
+            json!({"action":"play","record":true}),
+            json!({"action":"cycle","from":"2","to":"1"}),
+        ] {
+            assert!(transport(&mut rig, &command).is_err());
+        }
+        let cycle = json!({"action":"cycle","from":"2","to":"3"});
+        assert_eq!(transport(&mut rig, &cycle).unwrap()["cycle_is_on"], true);
+        for action in ["seek", "play"] {
+            transport(&mut rig, &json!({"action":action,"at":"2"})).unwrap();
+        }
+        assert!(rig.transport().playing);
+        assert!(!rig.transport().recording);
+        transport(&mut rig, &json!({"action":"stop"})).unwrap();
+        transport(&mut rig, &json!({"action":"cycle_off"})).unwrap();
+        assert!(!rig.transport().playing && !rig.transport().recording);
+        assert!(!rig.transport().cycle_is_on);
+        assert_eq!(rig.editor().document(), &before);
+    }
+
+    #[test]
+    fn missing_arguments_give_examples_and_outstanding_jobs() {
+        let mut rig = Rig::new("Anna");
+        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut client = Client::new(
+            1,
+            "Codex".into(),
+            super::super::Peer::start(peer).unwrap(),
+            true,
+            Default::default(),
+        );
+        for (tool, field) in [
+            ("job", "Outstanding jobs: none"),
+            ("undo", "step"),
+            ("read", "kind"),
+            ("do", "label"),
+        ] {
+            let e = client
+                .execute(&mut rig, &Pointing::default(), tool, &json!({}))
+                .unwrap_err();
+            assert!(e.text.contains(field) && e.text.contains("example"), "{e}");
+        }
+    }
+
+    #[test]
+    fn named_actions_all_come_with_their_schemas() {
+        let mut rig = Rig::new("Anna");
+        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let peer = super::super::Peer::start(peer).unwrap();
+        let mut client = Client::new(1, "Codex".into(), peer, true, Default::default());
+        let mut find = |words: &str| {
+            let args = json!({ "words": words });
+            let found = client
+                .execute(&mut rig, &Pointing::default(), "find_actions", &args)
+                .unwrap();
+            let names = found["actions"].as_array().unwrap().iter();
+            names
+                .map(|a| a["name"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let mut four = find("add_section, set_signature set_tempo add_track");
+        four.sort();
+        assert_eq!(
+            four,
+            ["add_section", "add_track", "set_signature", "set_tempo"]
+        );
+        assert_eq!(find("set_group")[0], "set_group");
+        assert_eq!(find("swing the drums").len(), 3);
+        let names: Vec<_> = moss_actions::all().iter().map(|a| a.name).collect();
+        assert_eq!(find(&names[..30].join(" ")).len(), 30);
+        let args = json!({"words": names[..31].join(", ")});
+        let error = client.execute(&mut rig, &Pointing::default(), "find_actions", &args);
+        assert!(error.unwrap_err().text.contains("30"));
+    }
+}

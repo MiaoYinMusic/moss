@@ -1,0 +1,38 @@
+[package]
+name = "moss-plugin-host"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "VST3, Audio Unit and CLAP plugin scanning, lifecycle, state and editor windows."
+
+[dependencies]
+moss-audio-engine.workspace = true
+rtrb.workspace = true
+libc.workspace = true
+sha2.workspace = true
+futures-channel.workspace = true
+vst3.workspace = true
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-foundation.workspace = true
+objc2-core-foundation.workspace = true
+objc2-audio-toolbox.workspace = true
+objc2-core-audio-types.workspace = true
+
+# A plugin bundle for the tests below. `cargo test` builds it first.
+[[example]]
+name = "misbehaving"
+crate-type = ["cdylib"]
+
+# Starts itself as a plugin process, so it needs a `main` of its own.
+[[test]]
+name = "plugin_process"
+harness = false
+
+[[example]]
+name = "clap_fixture"
+crate-type = ["cdylib"]
+
+[[test]]
+name = "clap_process"
+harness = false

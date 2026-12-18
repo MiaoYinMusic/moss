@@ -1,5 +1,7 @@
+//! Draw meters and dynamics curves.
+
 use super::*;
-use crate::editor_paint::{label, rect, vertical};
+use crate::widgets::editor_paint::{label, rect, vertical};
 use gpui::{PathBuilder, fill};
 use moss_effects::compressor_curve;
 

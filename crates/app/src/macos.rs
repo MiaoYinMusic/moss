@@ -8,7 +8,7 @@ use std::time::Duration;
 use gpui::{App, CursorStyle, Hsla, Rgba, Task, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::icons::Icon;
+use crate::widgets::icons::Icon;
 
 type Object = *const c_void;
 

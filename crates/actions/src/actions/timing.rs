@@ -1,6 +1,6 @@
 //! When things begin: the same for notes and for hits in recordings.
 
-use moss_model::{Anchors, Groove, Moves, Onset, SwingGrid, Ticks};
+use moss_project_model::{Anchors, Groove, Moves, Onset, SwingGrid, Ticks};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -8,10 +8,10 @@ use serde_json::{Value, json};
 use super::events::{Choose, Linked, no_match};
 use super::{Act, Action, action};
 use crate::Problem;
-use crate::names::Thing;
-use crate::stage::{Chosen, Regions, Stage};
-use crate::words::Length;
-use moss_model::{ClipId, FlexMap, FlexMode, TrackId};
+use crate::action_context::{ActionContext, Chosen, Regions};
+use crate::musical_input::Length;
+use crate::short_ids::Thing;
+use moss_project_model::{ClipId, FlexMap, FlexMode, TrackId};
 use std::collections::{BTreeMap, BTreeSet};
 
 const GROUP: &str = "Timing";
@@ -130,7 +130,7 @@ struct ApplyGroove {
     /// The step, such as "1/16".
     grid: Length,
     /// How many bars the groove has until it repeats, 1 to 16. The default is 1.
-    #[schemars(range(min = 1, max = moss_model::Groove::MAX_BARS))]
+    #[schemars(range(min = 1, max = moss_project_model::Groove::MAX_BARS))]
     bars: Option<i64>,
     /// How much of its timing, in percent. The default is 100.
     #[schemars(range(min = PERCENT.0, max = PERCENT.1))]
@@ -158,16 +158,16 @@ struct Humanize {
 }
 
 impl Act for Quantize {
-    fn act(self, stage: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, stage: &mut ActionContext) -> Result<Value, Problem> {
         let step = step(stage, &self.grid)?;
         let range = self.range.unwrap_or(0);
         if !(-Q_RANGE..=Q_RANGE).contains(&range) {
             return Err(Problem::new("Choose Q-Range between -960 and 960 ticks."));
         }
-        let options = moss_model::QuantizeOptions {
+        let options = moss_project_model::QuantizeOptions {
             swing: within("swing", self.swing, 50., Q_SWING.0, Q_SWING.1)? / 100.,
             strength: percent("strength", self.strength, 100.)?,
-            range: range * moss_model::TICKS_PER_SHOWN_TICK,
+            range: range * moss_project_model::TICKS_PER_SHOWN_TICK,
         };
         let grid = meter_grid(&self.grid, options.grid(step)?)?;
         let bars = stage.bars().clone();
@@ -188,7 +188,7 @@ impl Act for Quantize {
                 &|_, onset| {
                     let line = grid.nearest(&bars, onset.at);
                     if (tempo.frames_at(onset.at) - tempo.frames_at(line)).abs()
-                        < min * moss_model::SAMPLE_RATE / 1000.
+                        < min * moss_project_model::SAMPLE_RATE / 1000.
                     {
                         onset
                     } else {
@@ -257,7 +257,7 @@ impl Act for Quantize {
 }
 
 impl Act for Swing {
-    fn act(self, stage: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, stage: &mut ActionContext) -> Result<Value, Problem> {
         let now = swing_grid(stage, &self.grid, "now", self.now)?;
         let grid = swing_grid(stage, &self.grid, "amount", Some(self.amount))?;
         let bars = stage.bars().clone();
@@ -276,7 +276,7 @@ impl Act for Swing {
 }
 
 impl Act for Align {
-    fn act(self, stage: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, stage: &mut ActionContext) -> Result<Value, Problem> {
         let within = self.within.unwrap_or_else(|| Length("1/32".into()));
         within.read(0, stage.project())?;
         let strength = percent("strength", self.strength, 100.0)?;
@@ -300,7 +300,7 @@ impl Act for Align {
             let partners = stage.partners(c.id)?;
             if let Some(reference) = references.clips.iter().find(|other| {
                 let p = stage.project();
-                let reactivates = other.kind == moss_model::TrackKind::Audio
+                let reactivates = other.kind == moss_project_model::TrackKind::Audio
                     && p.track(other.track).is_some_and(|t| t.flex.is_none())
                     && p.flex(other.source)
                         .points()
@@ -312,11 +312,11 @@ impl Act for Align {
                             .any(|&id| p.clip(id).is_some_and(|mic| mic.track == other.track)));
                 reactivates
                     || partners.contains(&other.id)
-                    || ((c.kind == moss_model::TrackKind::Instrument || c.chosen.is_some())
+                    || ((c.kind == moss_project_model::TrackKind::Instrument || c.chosen.is_some())
                         && other.source == c.source)
             }) {
                 let name = stage.name_of(Thing::Region(reference.id));
-                let advice = if c.kind == moss_model::TrackKind::Instrument {
+                let advice = if c.kind == moss_project_model::TrackKind::Instrument {
                     "Use make_independent on the target first."
                 } else {
                     "Choose a different, independent reference."
@@ -390,7 +390,7 @@ impl Act for Align {
 }
 
 impl Act for ApplyGroove {
-    fn act(self, stage: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, stage: &mut ActionContext) -> Result<Value, Problem> {
         let step = step(stage, &self.grid)?;
         let (timing, loudness) = (
             percent("timing", self.timing, 100.0)?,
@@ -447,7 +447,7 @@ impl Act for ApplyGroove {
 }
 
 impl Act for Humanize {
-    fn act(self, stage: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, stage: &mut ActionContext) -> Result<Value, Problem> {
         let timing = within("timing_ms", self.timing_ms, 0.0, 0.0, MAX_MS)?;
         let velocity = within("velocity", self.velocity, 0.0, 0.0, MAX_VELOCITY)?;
         if timing == 0. && velocity == 0. {
@@ -456,7 +456,7 @@ impl Act for Humanize {
             ));
         }
         let tempo = stage.project().tempo().clone();
-        let frames = timing * moss_model::SAMPLE_RATE / 1000.;
+        let frames = timing * moss_project_model::SAMPLE_RATE / 1000.;
         let seed = self.seed.unwrap_or(0);
         retime(
             stage,
@@ -489,12 +489,12 @@ fn random(seed: u64) -> f64 {
 }
 
 fn retime(
-    stage: &mut Stage,
+    stage: &mut ActionContext,
     regions: &Regions,
     choose: Option<Choose>,
     moves: Moves,
     label: &str,
-    to: &dyn Fn(&moss_model::Clip, Onset) -> Onset,
+    to: &dyn Fn(&moss_project_model::Clip, Onset) -> Onset,
 ) -> Result<Value, Problem> {
     let chosen = stage.regions(regions)?;
     let regions = stage.retimings(&chosen)?;
@@ -502,18 +502,18 @@ fn retime(
 }
 
 fn pick_hits(
-    stage: &mut Stage,
+    stage: &mut ActionContext,
     q: &Choose,
-    c: &moss_model::Clip,
-    r: &moss_model::Retiming,
+    c: &moss_project_model::Clip,
+    r: &moss_project_model::Retiming,
     count: usize,
 ) -> Result<Vec<(i64, f64)>, Problem> {
-    let matches = q.matching(stage, c, count, crate::numbers::List::Hit)?;
+    let matches = q.matching(stage, c, count, crate::list_numbers::List::Hit)?;
     let p = stage.project();
     let rec = p
         .recording(c.source)
         .ok_or_else(|| Problem::new("Choose a recording."))?;
-    let frames = super::markers::hits(p, c, r.transients.iter().copied());
+    let frames = super::flex_markers::hits(p, c, r.transients.iter().copied());
     let map = p.flex(c.source);
     Ok(frames
         .into_iter()
@@ -526,7 +526,7 @@ fn pick_hits(
             }
             if markers_rest(p, c) {
                 // The attack is heard where it was recorded.
-                let near = |t: &&i64| t.abs_diff(frame) <= moss_model::SAME_HIT as u64;
+                let near = |t: &&i64| t.abs_diff(frame) <= moss_project_model::SAME_HIT as u64;
                 let attacks = r.transients.iter().filter(near);
                 let frame = *attacks.min_by_key(|t| t.abs_diff(frame))?;
                 return Some((frame, c.tick_of_frame(rec, frame as f64)));
@@ -537,15 +537,15 @@ fn pick_hits(
 }
 
 /// With Flex off, a recording keeps its markers and plays as if it had none.
-fn markers_rest(p: &moss_model::Project, c: &moss_model::Clip) -> bool {
+fn markers_rest(p: &moss_project_model::Project, c: &moss_project_model::Clip) -> bool {
     p.track(c.track).is_some_and(|t| t.flex.is_none())
 }
 
 /// What only the other microphones of a pass hear must also stay, unless it is chosen
 /// there. What is near a hit of this one is the same hit and moves along.
 fn add_partners(
-    stage: &mut Stage,
-    r: &mut moss_model::Retiming,
+    stage: &mut ActionContext,
+    r: &mut moss_project_model::Retiming,
     chosen: &mut BTreeSet<(ClipId, i64)>,
 ) -> Result<(), Problem> {
     let Some(c) = stage.project().clip(r.clip).cloned() else {
@@ -554,7 +554,7 @@ fn add_partners(
     let p = stage.project();
     let own = match markers_rest(p, &c) {
         true => r.transients.clone(),
-        false => super::markers::hits(p, &c, r.transients.iter().copied()),
+        false => super::flex_markers::hits(p, &c, r.transients.iter().copied()),
     };
     let mut all: BTreeSet<_> = own.into_iter().collect();
     for id in stage.partners(c.id)? {
@@ -562,7 +562,7 @@ fn add_partners(
             continue;
         };
         for (frame, _) in stage.transients(mic)? {
-            let near = frame - moss_model::SAME_HIT..=frame + moss_model::SAME_HIT;
+            let near = frame - moss_project_model::SAME_HIT..=frame + moss_project_model::SAME_HIT;
             if all.range(near).next().is_some() {
                 continue;
             }
@@ -578,12 +578,12 @@ fn add_partners(
 }
 
 fn move_regions(
-    stage: &mut Stage,
-    regions: &[moss_model::Retiming],
+    stage: &mut ActionContext,
+    regions: &[moss_project_model::Retiming],
     choose: Option<Choose>,
     moves: Moves,
     label: &str,
-    to: &dyn Fn(&moss_model::Clip, Onset) -> Onset,
+    to: &dyn Fn(&moss_project_model::Clip, Onset) -> Onset,
 ) -> Result<Value, Problem> {
     let mut without_match = Vec::new();
     let mut selected = choose.as_ref().map(|_| BTreeSet::new());
@@ -610,9 +610,9 @@ fn move_regions(
                 continue;
             }
         }
-        let can_share = c.kind == moss_model::TrackKind::Instrument || c.chosen.is_some();
+        let can_share = c.kind == moss_project_model::TrackKind::Instrument || c.chosen.is_some();
         if (can_share && !seen.insert(c.source)) || c.repeats_until > c.end() {
-            shared.push(stage.name_of(crate::names::Thing::Region(r.clip)));
+            shared.push(stage.name_of(crate::short_ids::Thing::Region(r.clip)));
         }
     }
     if selected_hits.is_empty() && selected.as_ref().is_some_and(BTreeSet::is_empty) {
@@ -669,19 +669,20 @@ pub(super) struct FlexChanges {
 }
 
 impl FlexChanges {
-    fn maps(p: &moss_model::Project, c: &moss_model::Clip) -> Vec<FlexMap> {
+    fn maps(p: &moss_project_model::Project, c: &moss_project_model::Clip) -> Vec<FlexMap> {
         match p.takes_of(c) {
             Some(f) => f.takes.iter().map(|t| p.flex(t.source)).collect(),
             None => vec![p.flex(c.source)],
         }
     }
 
-    pub(super) fn pitch(s: &mut Stage, c: &moss_model::Clip) -> Self {
+    pub(super) fn pitch(s: &mut ActionContext, c: &moss_project_model::Clip) -> Self {
         let mut before = Self::new(s, [c.id]);
         if c.chosen.is_some() {
             // A partner playing a comp can receive markers in an unchosen take.
             let p = s.project();
-            for track in p.linked_tracks(c.track, moss_model::Field::GROUP_QUANTIZE_LOCKED) {
+            for track in p.linked_tracks(c.track, moss_project_model::Field::GROUP_QUANTIZE_LOCKED)
+            {
                 for other in p.clips_on(track).filter(|v| v.id != c.id) {
                     before.partners.insert(other.id, Self::maps(p, other));
                 }
@@ -690,7 +691,7 @@ impl FlexChanges {
         before
     }
 
-    pub(super) fn new(s: &mut Stage, ids: impl IntoIterator<Item = ClipId>) -> Self {
+    pub(super) fn new(s: &mut ActionContext, ids: impl IntoIterator<Item = ClipId>) -> Self {
         let selected: BTreeSet<_> = ids.into_iter().collect();
         let mut targets = selected.clone();
         for &id in &selected {
@@ -705,7 +706,7 @@ impl FlexChanges {
         for id in targets {
             let Some(c) = p.clip(id) else { continue };
             // Locked tracks have one mode, also those that have no region here.
-            for id in p.linked_tracks(c.track, moss_model::Field::GROUP_QUANTIZE_LOCKED) {
+            for id in p.linked_tracks(c.track, moss_project_model::Field::GROUP_QUANTIZE_LOCKED) {
                 if let Some(track) = p.track(id) {
                     modes.insert(id, track.flex);
                 }
@@ -728,7 +729,7 @@ impl FlexChanges {
         }
     }
 
-    pub(super) fn report(self, s: &mut Stage, answer: &mut Value) {
+    pub(super) fn report(self, s: &mut ActionContext, answer: &mut Value) {
         let p = s.project();
         let (mut enabled, mut sliced) = (Vec::new(), Vec::new());
         for (id, old) in self.modes {
@@ -775,10 +776,10 @@ impl FlexChanges {
     }
 }
 
-fn reference_onsets(stage: &mut Stage, chosen: &Chosen) -> Result<Vec<Onset>, Problem> {
+fn reference_onsets(stage: &mut ActionContext, chosen: &Chosen) -> Result<Vec<Onset>, Problem> {
     let mut all = Vec::new();
     for clip in &chosen.clips {
-        let first = match crate::stage::onsets(stage.project(), stage.hits, clip) {
+        let first = match crate::action_context::onsets(stage.project(), stage.hits, clip) {
             Ok(first) => first,
             Err(e) if e.is_early => return Err(e),
             Err(e) => {
@@ -812,7 +813,7 @@ fn reference_onsets(stage: &mut Stage, chosen: &Chosen) -> Result<Vec<Onset>, Pr
     Ok(all)
 }
 
-fn step(stage: &Stage, length: &Length) -> Result<Ticks, Problem> {
+fn step(stage: &ActionContext, length: &Length) -> Result<Ticks, Problem> {
     if length.is_time() {
         return Err(Problem::new(format!(
             "“{}” is no grid. Write a note value such as “1/16”",
@@ -823,7 +824,7 @@ fn step(stage: &Stage, length: &Length) -> Result<Ticks, Problem> {
 }
 
 fn swing_grid(
-    stage: &Stage,
+    stage: &ActionContext,
     step: &Length,
     field: &str,
     swing: Option<f64>,
@@ -868,9 +869,9 @@ fn within(
     }
 }
 
-fn milliseconds(tempo: &moss_model::TempoMap, from: f64, to: f64) -> f64 {
+fn milliseconds(tempo: &moss_project_model::TempoMap, from: f64, to: f64) -> f64 {
     tempo.frames_between(from.round() as Ticks, to.round() as Ticks) * 1000.
-        / moss_model::SAMPLE_RATE
+        / moss_project_model::SAMPLE_RATE
 }
 fn median_ms(values: &mut [f64]) -> f64 {
     if values.is_empty() {

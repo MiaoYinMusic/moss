@@ -17,7 +17,7 @@ export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~"
 cargo build --offline --locked --release -p moss
 # For those who share from this Mac: see docs/sharing-server.md. All its parts are in
 # Moss, too, so they are in the list of licences.
-cargo build --offline --locked --release -p moss-sync --bin moss-server
+cargo build --offline --locked --release -p moss-sharing --bin moss-server
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 app=target/Moss.app
 rm -rf "$app"

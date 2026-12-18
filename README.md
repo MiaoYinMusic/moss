@@ -85,7 +85,7 @@ The second profile starts out as **Second**. Change its name in **Settings → G
 
 Open a project. In **Settings → Agents**, turn on **Let agents on this Mac work in Moss**. Copy the command for your client, run it in Terminal and restart the client. The command uses this copy of Moss and its profile. Claude Code connects from any folder.
 
-Choose **Allow** in the project window only for a client you started. It can read the project, edit the song and import files that will be shared with collaborators. Try selecting notes and asking it to soften them. Or ask it to give all drums a 56% swing, line up the attacks of a guitar with the beat, arpeggiate the chorus or bring the tracks to a similar loudness. It uses Moss's own features, so you can go on editing the notes, markers and curves that it leaves behind. Click **AI** beside Share to disconnect. Use **History** to undo an agent edit. ⌘Z still undoes your own work. The agent cannot undo over your edits or replace your Redo. [Available actions](ACTIONS.md)
+Choose **Allow** in the project window only for a client you started. It can read the project, edit the song and import files that will be shared with collaborators. Try selecting notes and asking it to soften them. Or ask it to give all drums a 56% swing, line up the attacks of a guitar with the beat, arpeggiate the chorus or bring the tracks to a similar loudness. It uses Moss's own features, so you can go on editing the notes, markers and curves that it leaves behind. Click **AI** beside Share to disconnect. Use **History** to undo an agent edit. ⌘Z still undoes your own work. The agent cannot undo over your edits or replace your Redo. [Available actions](docs/agent-actions.md)
 
 ## Report a problem
 
@@ -199,7 +199,7 @@ Calls need a version of Moss newer than 0.2.6, for everybody and on the server. 
 | --- | --- |
 | Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, Audio Units, VST3, CLAP, arranging, tempo changes, markers, song sections, time and key signatures, chords, Flex Time and Flex Pitch, automation, buses, sends and side chains, groups and track stacks, built-in instruments, effects and MIDI effects, agents that edit the project over MCP and write plug-ins for it, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place, and sharing between two copies on one Mac or between Macs through [a server of your own](docs/sharing-server.md), with voice calls |
 | Next | More tests of sharing between Macs in different networks |
-| Design only | Plug-ins that travel with the song, see [EXTENSIONS.md](EXTENSIONS.md) |
+| Design only | Plug-ins that travel with the song, see [docs/extensions-and-mcp.md](docs/extensions-and-mcp.md) |
 | Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |
 
 ## Under the hood
@@ -209,23 +209,25 @@ Moss is written in Rust with GPUI. Each plug-in instance runs in its own process
 | Crate | Role |
 | --- | --- |
 | `moss` (in `crates/app`) | GPUI windows, editors and key commands |
-| `moss-session` | Connects an open project to playback, recording and sharing |
-| `moss-model` | Project data, merging edits, undo and disk format |
-| `moss-engine` | Audio processing, transport, mixing and recording |
-| `moss-host` | Audio Unit discovery, VST3 and CLAP scanning, processes, editors and saved settings |
-| `moss-media` | Audio files, waveform data and storage by content hash |
-| `moss-midi` | CoreMIDI keyboard and controller input |
-| `moss-stretch` | Time stretching without changing pitch, flex markers, transient detection, pitch analysis and tuning |
+| `moss-project-session` | Connects an open project to playback, recording and sharing |
+| `moss-project-model` | Project data, merging edits, undo and disk format |
+| `moss-audio-engine` | Audio processing, transport, mixing and recording |
+| `moss-plugin-host` | Audio Unit discovery, VST3 and CLAP scanning, processes, editors and saved settings |
+| `moss-media-files` | Audio files, waveform data and storage by content hash |
+| `moss-midi-input` | CoreMIDI keyboard and controller input |
+| `moss-time-stretch` | Time stretching without changing pitch, flex markers, transient detection, pitch analysis and tuning |
 | `moss-effects` | The built-in EQ, compressor, gate, reverb, delay, limiter and gain |
 | `moss-instruments` | The built-in Synth, Drums and Sampler |
 | `moss-actions` | What agents can do, with the same features as the window |
-| `moss-sync` | The sharing server and the connection to it: project edits, files, presence, shared playback and calls |
-| `moss-direct` | Direct connections between Moss and a sharing server |
-| `moss-voice` | The sound of calls: encoding, finding out whether somebody speaks, and a buffer for unsteady lines |
+| `moss-sharing` | The sharing server and the connection to it: project edits, files, presence, shared playback and calls |
+| `moss-sharing-network` | Direct connections between Moss and a sharing server |
+| `moss-voice-chat` | The sound of calls: encoding, finding out whether somebody speaks, and a buffer for unsteady lines |
 
-Read the [Logic Pro key commands and differences](LOGIC.md), [collaboration design](COLLABORATION.md), [mixing design](MIXING.md), [track stacks](STACKS.md), [agent actions](ACTIONS.md) and [architecture](ARCHITECTURE.md) in Chinese.
+Read the [Logic Pro key commands and differences](docs/logic-pro-conventions.md), [collaboration design](docs/collaboration.md), [mixing design](docs/mixing.md), [track stacks](docs/track-stacks.md), [agent actions](docs/agent-actions.md) and [architecture](docs/architecture.md) in Chinese.
 
 ## Development
+
+The [crate guide](crates/README.md) shows where to start reading each part of Moss.
 
 If you installed rustup with Homebrew, run `export PATH="$(brew --prefix rustup)/bin:$PATH"` first. One command runs everything that tests itself: format, clippy, the tests of all crates, and stories in which one or two hidden, muted copies of Moss are worked by a script.
 
@@ -236,15 +238,15 @@ scripts/test-all.sh
 Every check gets one line, and the logs and pictures go to `target/test-all`. Names choose some of it, such as `scripts/test-all.sh tests` or `scripts/test-all.sh prints song`. To run only the tests of the crates by hand:
 
 ```sh
-cargo test --workspace --exclude moss-host --features moss/drive
-MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-host
+cargo test --workspace --exclude moss-plugin-host --features moss/drive
+MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-plugin-host
 ```
 
 Quit Moss before you run the tests by hand. One of them plays a virtual MIDI keyboard, which a running Moss would hear. `scripts/test-all.sh` leaves it out when it finds Moss open.
 
-The [plug-in process test](crates/host/tests/plugin_process.rs) opens an editor for a test plug-in. It also sets `MOSS_TEST_HIDDEN_EDITOR=1` itself to keep the window off screen.
+The [plug-in process test](crates/plugin-host/tests/plugin_process.rs) opens an editor for a test plug-in. It also sets `MOSS_TEST_HIDDEN_EDITOR=1` itself to keep the window off screen.
 
-The [driver guide](docs/DRIVE.md) explains the stories and how to write one.
+The [driver guide](docs/scripted-ui-tests.md) explains the stories and how to write one.
 
 After changing dependencies, run `python3 scripts/notices.py` to refresh [the third-party notices](THIRD_PARTY_NOTICES.md).
 

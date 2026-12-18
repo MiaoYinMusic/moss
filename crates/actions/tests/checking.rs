@@ -1,20 +1,20 @@
 //! `read check`: what an arranger looks for before a song is handed over.
-#[path = "../../session/tests/support.rs"]
+#[path = "../../project-session/tests/support.rs"]
 mod support;
 
-use moss_actions::{Desk, Outcome, Pointing, Problem, Request};
-use moss_model::{NewNote, TICKS_PER_QUARTER as BEAT};
+use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
+use moss_project_model::{NewNote, TICKS_PER_QUARTER as BEAT};
 use serde_json::{Value, json};
 use support::Rig;
 
 struct Band {
-    desk: Desk,
+    desk: ActionRunner,
     rig: Rig,
 }
 
 impl Band {
     fn new() -> Self {
-        let (desk, rig) = (Desk::new("Band"), Rig::new("Anna"));
+        let (desk, rig) = (ActionRunner::new("Band"), Rig::new("Anna"));
         Self { desk, rig }
     }
 
@@ -414,7 +414,7 @@ fn solo_and_plug_ins_that_are_not_here() {
     band.rig.until("crash", |s| {
         matches!(
             s.slot_state(organ).status,
-            moss_session::SlotStatus::Crashed(_)
+            moss_project_session::SlotStatus::Crashed(_)
         )
     });
     let answer = band.check();
@@ -431,7 +431,14 @@ fn recordings_that_are_not_here() {
     let mut band = Band::new();
     let path = band.rig.folder().join("Voice.wav");
     let sound = [0.5; 4800];
-    moss_media::write_wav(&path, &sound, 48000., 1, moss_session::Format::Float32).unwrap();
+    moss_media_files::write_wav(
+        &path,
+        &sound,
+        48000.,
+        1,
+        moss_project_session::Format::Float32,
+    )
+    .unwrap();
     let job = band.act(json!([{"do":"import_audio","path":path,"at":"1"}]))["job"]
         .as_u64()
         .unwrap();
@@ -440,8 +447,8 @@ fn recordings_that_are_not_here() {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     assert_eq!(keys(&band.check()), Vec::<&str>::new());
-    let file = moss_model::FileHash([73; 32]);
-    let lost = moss_model::NewRecording {
+    let file = moss_project_model::FileHash([73; 32]);
+    let lost = moss_project_model::NewRecording {
         file,
         frames: 48000,
         beat_zero: 0,
@@ -454,7 +461,10 @@ fn recordings_that_are_not_here() {
     });
     edit.unwrap();
     band.rig.until("checking the disk", |s| {
-        matches!(s.file_state(file), moss_session::FileState::Loading(_))
+        matches!(
+            s.file_state(file),
+            moss_project_session::FileState::Loading(_)
+        )
     });
     let reading = band.check();
     let row = &reading["unavailable_audio"]["rows"][0];
@@ -465,7 +475,7 @@ fn recordings_that_are_not_here() {
     assert_eq!(details["percent"], 0);
     assert_eq!(row[5], details["percent"]);
     band.rig.until("missing recording", |s| {
-        s.file_state(file) == moss_session::FileState::Missing
+        s.file_state(file) == moss_project_session::FileState::Missing
     });
     let answer = band.check();
     let row = &answer["not_heard"]["rows"][0];

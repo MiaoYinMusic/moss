@@ -1,0 +1,40 @@
+# MOSS_DRIVE_APPLE_AU=1 MOSS_TEST_HIDDEN_EDITOR=1 scripts/ui-tests/run-one-window.sh target/au scripts/ui-tests/au.txt --demo --clips 0
+window main
+size 1440,900
+wait-idle
+choose Unit.moss
+key cmd-shift-s
+wait 1
+key alt-cmd-s
+wait-idle
+click "Instrument"
+type DLSMusicDevice
+wait-for "DLSMusicDevice"
+shot search.png
+key enter
+wait 1
+state inserted.txt
+key cmd-k
+key space
+keydown a
+wait 0.4
+shot playing.png
+keyup a
+key cmd-k
+key space
+key v
+wait 0.4
+state closed.txt
+key cmd-s
+wait 0.5
+key cmd-w
+wait 0.7
+window start
+choose Unit.moss
+key cmd-o
+wait 1
+window main
+wait-idle
+state reopened.txt
+shot reopened.png
+quit

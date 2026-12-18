@@ -1,10 +1,10 @@
 //! The menus of channel strips and of the lanes of automation.
 
-use moss_model::{Automated, SendId, SlotId, Tap};
-use moss_session::AutomationMode;
+use moss_project_model::{Automated, SendId, SlotId, Tap};
+use moss_project_session::AutomationMode;
 
 use super::*;
-use crate::text_field::TextFieldEvent;
+use crate::widgets::text_field::TextFieldEvent;
 
 // Nothing carries it out, so that its line is dimmed.
 gpui::actions!(daw, [MoreToFind]);
@@ -32,7 +32,7 @@ fn further(label: impl Into<SharedString>, checked: bool, popup: Popup) -> Item 
     }
 }
 
-impl Shell {
+impl ProjectWindow {
     /// The buses that a track can go to without going round in circles.
     fn buses_for(&self, track: TrackId, cx: &Context<Self>) -> Vec<(TrackId, String)> {
         let project = self.document.read(cx).project();
@@ -124,7 +124,7 @@ impl Shell {
             .strips_in_order()
             .into_iter()
             .filter(|t| {
-                t.kind != moss_model::TrackKind::Folder
+                t.kind != moss_project_model::TrackKind::Folder
                     && t.id != TrackId::OUTPUT
                     && !project.would_cycle(t.id, current.track)
             })

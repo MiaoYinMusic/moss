@@ -1,0 +1,3091 @@
+//! Two people put their own plug-ins on the same tracks. Both hear everything,
+//! although each of them has only half of it.
+
+mod support;
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use moss_media_files::{Sound, Store, write_wav};
+use moss_project_model::{
+    Automated, ClipId, ClipTarget, FileHash, NewNote, NewRecording, Plugin, Project, SlotId,
+    TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
+};
+use moss_project_session::{
+    BounceRange, BounceSource, Destination, Effect, ExportOptions, FileState, FilesPerBounce,
+    Format, InPlaceOptions, JobKind, Late, Normalize, RegionSound, Session, SharingStatus,
+    SlotStatus, SourceAction,
+};
+use support::{Rig, difference, effect, instrument, peak, until};
+
+const BAR: Ticks = 4 * BEAT;
+
+// ---- helpers ------------------------------------------------------------------
+
+/// Only Ben has it.
+fn bens_effect() -> Plugin {
+    Plugin {
+        format: moss_project_model::PluginFormat::Vst3,
+        id: String::new(),
+        class_id: [4; 16],
+        name: "Ben's Gain".into(),
+        ..effect()
+    }
+}
+
+/// Higher and higher for this many bars at 120 BPM, so that no moment sounds like
+/// another one, and the two sides are different.
+fn sing(rig: &mut Rig, bars: u64) -> (TrackId, ClipId) {
+    sing_frames(rig, bars * 96_000)
+}
+
+fn sing_frames(rig: &mut Rig, frames: u64) -> (TrackId, ClipId) {
+    let samples = (0..frames).flat_map(|frame| {
+        let time = frame as f64 / 48_000.0;
+        let turns = 220.0 * time + 10.0 * time * time;
+        let wave = (turns.fract() * std::f64::consts::TAU).sin() as f32;
+        [0.4 * wave, 0.2 * wave]
+    });
+    let path = rig.folder().join("voice.wav");
+    let samples: Vec<_> = samples.collect();
+    write_wav(&path, &samples, 48_000.0, 2, Format::Float32).unwrap();
+    let store = Store::open(rig.song().join("files")).unwrap();
+    let file = FileHash(store.put_file(&path).unwrap().0);
+    let recording = NewRecording {
+        file,
+        frames,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    let added = rig.edit(|editor| {
+        editor.group("Record", |editor| {
+            let track = editor.add_track(TrackKind::Audio, "Voice", None)?;
+            let clip = editor.add_recording(track, recording, 0, 0, "Voice")?;
+            Ok((track, clip))
+        })
+    });
+    rig.until("the voice is there", |session| {
+        session.file_state(file) == FileState::Ready
+    });
+    added.unwrap()
+}
+
+fn play_notes(rig: &mut Rig, track: TrackId, start: Ticks, keys: &[u8]) -> ClipId {
+    let notes = keys.iter().zip(0..).map(|(key, beat)| NewNote {
+        start: beat * BEAT,
+        length: BEAT / 2,
+        key: *key,
+        velocity: 100,
+    });
+    let notes: Vec<_> = notes.collect();
+    let added = rig.edit(|editor| {
+        editor.group("New Region", |editor| {
+            let clip = editor.add_midi_clip(track, start, BAR, "Line")?;
+            let source = editor.project().clip(clip).unwrap().source;
+            editor.add_notes(source, &notes)?;
+            Ok(clip)
+        })
+    });
+    added.unwrap()
+}
+
+/// Puts an effect on a track, and turns its knob.
+fn add_effect(rig: &mut Rig, track: TrackId, plugin: Plugin, knob: u8) -> SlotId {
+    let slot = rig.insert_plugin(track, plugin, None).unwrap();
+    rig.until("the effect is ready", |rig| {
+        rig.slot_state(slot).status == SlotStatus::Ready
+    });
+    if knob > 0 {
+        turn(rig, slot, knob);
+    }
+    slot
+}
+
+/// The newest plug-in is the one in this slot.
+fn turn(rig: &mut Rig, slot: SlotId, knob: u8) {
+    let before = rig.project().slot(slot).unwrap().state;
+    rig.plugin().turn_knob(knob);
+    rig.until("the settings are in the project", |rig| {
+        rig.project().slot(slot).unwrap().state != before
+    });
+}
+
+/// Anna shares, and Ben joins. She has only `effect`, and he has only
+/// `bens_effect`. Both have no instrument of the other.
+fn share(anna: &mut Rig) -> Rig {
+    anna.plugins.uninstall(&bens_effect());
+    anna.share().unwrap();
+    anna.until("Anna can copy the invitation", |anna| {
+        anna.sharing().status == SharingStatus::Connected && anna.sharing().unsent == 0
+    });
+    let mut ben = Rig::without_project("Ben");
+    ben.plugins.uninstall(&instrument());
+    ben.plugins.uninstall(&effect());
+    ben.join(&anna.sharing().invite.clone().unwrap());
+    ben
+}
+
+fn in_order(project: &Project, track: TrackId) -> Vec<ClipId> {
+    let mut clips: Vec<_> = project.clips_on(track).collect();
+    clips.sort_by_key(|clip| clip.start);
+    clips.into_iter().map(|clip| clip.id).collect()
+}
+
+fn to(clip: ClipId, track: TrackId, start: Ticks) -> ClipTarget {
+    ClipTarget { clip, track, start }
+}
+
+fn have_the_same(a: &Session, b: &Session) -> bool {
+    let is_done = |session: &Session| {
+        session.sharing().status == SharingStatus::Connected && session.sharing().unsent == 0
+    };
+    is_done(a) && is_done(b) && a.editor().document() == b.editor().document()
+}
+
+#[track_caller]
+fn agree(a: &mut Rig, b: &mut Rig) {
+    let same = |rigs: &mut [&mut Rig; 2]| have_the_same(rigs[0], rigs[1]);
+    until([a, b], "both have the same project", same);
+    for _ in 0..3 {
+        a.tick();
+        b.tick();
+    }
+    // A new plug-in can have told meanwhile how it has started.
+    until([a, b], "both have the same project", same);
+    assert_eq!(a.project(), b.project());
+}
+
+fn is_complete(session: &Session) -> bool {
+    let mut clips = session.project().clips();
+    session.jobs().is_empty()
+        && clips.all(|clip| session.region_sound(clip.id) == Some(RegionSound::UpToDate))
+}
+
+fn bounce(rig: &mut Rig) -> Vec<f32> {
+    bounce_with(rig, None)
+}
+
+/// While the sound of somebody else is on its way: the bounce is refused, unless the
+/// user wants to have what is heard now.
+#[track_caller]
+fn bounce_early(rig: &mut Rig) -> Vec<f32> {
+    let path = rig.folder().join("Early.wav");
+    let job = rig.bounce(&path, BounceRange::Song, Format::Float32);
+    rig.until("the bounce was refused", |s| {
+        s.bounce_jobs().next().is_none()
+    });
+    let why = rig.take_finished_job(job.unwrap()).unwrap().unwrap_err();
+    assert!(why.contains("on its way"), "{why}");
+    assert!(!path.exists());
+    bounce_with(rig, Some(Late::GoOn))
+}
+
+fn bounce_with(rig: &mut Rig, late: Option<Late>) -> Vec<f32> {
+    let path = rig.folder().join("Bounce.wav");
+    // A bounce that fails must not look like the last one.
+    let _ = std::fs::remove_file(&path);
+    let job = rig
+        .bounce(&path, BounceRange::Song, Format::Float32)
+        .unwrap();
+    if let Some(late) = late {
+        rig.set_late(job, late);
+    }
+    rig.until("the bounce is done", |session| {
+        !(session.jobs().iter()).any(|job| job.kind == JobKind::Bouncing)
+    });
+    read(&path)
+}
+
+fn read(path: &Path) -> Vec<f32> {
+    let sound = Sound::load(path, 48_000.0, |_| true).unwrap();
+    sound.samples.to_vec()
+}
+
+#[track_caller]
+fn assert_same_sound(a: &[f32], b: &[f32]) {
+    let length = a.len().min(b.len());
+    // Files have 24 bits.
+    let most = difference(&a[..length], &b[..length]);
+    if most > 1e-5 {
+        let first = (0..length).find(|i| (a[*i] - b[*i]).abs() > 1e-5).unwrap();
+        panic!(
+            "they differ by {most}, first in frame {}: {} and {}",
+            first / 2,
+            a[first],
+            b[first]
+        );
+    }
+    let rest = peak(&a[length..]).max(peak(&b[length..]));
+    assert!(rest < 1e-3, "one of them goes on: {rest}");
+}
+
+/// Waits until everything has been printed, and returns what both hear.
+#[track_caller]
+fn hear_the_same(a: &mut Rig, b: &mut Rig) -> Vec<f32> {
+    until([a, b], "both hear everything", |[a, b]| {
+        have_the_same(a, b) && is_complete(a) && is_complete(b)
+    });
+    let (first, second) = (bounce(a), bounce(b));
+    assert_same_sound(&first, &second);
+    first
+}
+
+/// The loudest sample from one beat to another, at 120 BPM.
+fn loudness(sound: &[f32], from: usize, to: usize) -> f32 {
+    peak(&sound[from * 48_000..to * 48_000])
+}
+
+#[track_caller]
+fn assert_loud(sound: &[f32], from: usize, to: usize, expected: f32) {
+    let found = loudness(sound, from, to);
+    assert!((found - expected).abs() < 0.005, "{found}, not {expected}");
+}
+
+const fn left(knob: u8) -> f32 {
+    1.0 - knob as f32 / 255.0
+}
+
+// ---- tests --------------------------------------------------------------------
+
+#[test]
+fn only_i_hear_my_input_and_only_through_my_own_inserts() {
+    let mut anna = Rig::new("Anna");
+    let (track, _) = sing(&mut anna, 1);
+    add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    add_effect(&mut ben, track, bens_effect(), 64);
+    agree(&mut anna, &mut ben);
+    let mut mic = ben.use_offline_input(1);
+    let edits = ben.history().len();
+    ben.set_monitoring(track, true).unwrap();
+    let mut heard = Vec::new();
+    for _ in 0..12 {
+        anna.tick();
+        ben.tick();
+        mic.feed(&[0.25; 256], ben.host_time());
+        heard = ben.advance(std::time::Duration::from_millis(5));
+    }
+    let expected = 0.25 * left(64);
+    assert!((heard[0] - expected).abs() < 0.001, "{}", heard[0]);
+    let told = |ben: &Rig| {
+        let is_it = |text: &&String| text.contains("monitor this input without");
+        ben.notices().iter().filter(is_it).count()
+    };
+    assert_eq!(told(&ben), 1);
+    assert!(!anna.track_state(track).monitoring);
+    assert_eq!(ben.history().len(), edits);
+    assert!(have_the_same(&anna, &ben));
+
+    // Once is enough. While the regions are heard, their prints are, too.
+    ben.set_monitoring(track, false).unwrap();
+    ben.tick();
+    ben.play();
+    ben.tick();
+    ben.arm_track(track, true);
+    ben.tick();
+    assert_eq!(told(&ben), 1);
+    ben.stop();
+    ben.tick();
+    assert_eq!(told(&ben), 2);
+    ben.play();
+    ben.tick();
+    ben.stop();
+    ben.tick();
+    assert_eq!(told(&ben), 2);
+}
+
+#[test]
+fn both_hear_the_effects_of_the_other_on_audio() {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 2);
+    let first = add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    assert!(matches!(
+        ben.slot_state(first).status,
+        SlotStatus::SomebodyElses(name) if name == "Anna"
+    ));
+    until(
+        [&mut anna, &mut ben],
+        "Ben has the recording",
+        |[_, ben]| {
+            ben.files_on_their_way() == 0
+                && ben.region_sound(clip) == Some(RegionSound::WithoutEffects)
+        },
+    );
+    assert_eq!(ben.missing_effects(clip), [first]);
+    assert_eq!(
+        anna.region_sound(clip),
+        Some(RegionSound::UpToDate),
+        "she has it"
+    );
+    assert_loud(&bounce_early(&mut ben), 0, 8, 0.4);
+    let said = ben.notices().pop().unwrap();
+    assert!(said.contains("Without these effects"), "{said}");
+
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert_loud(&sound, 0, 8, 0.4 * left(128));
+    assert!(ben.missing_effects(clip).is_empty());
+
+    // His own goes behind hers, and a third one of hers behind that.
+    let second = add_effect(&mut ben, track, bens_effect(), 64);
+    agree(&mut anna, &mut ben);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert_loud(&sound, 0, 8, 0.4 * left(128) * left(64));
+    let third = anna.insert_plugin(track, effect(), None).unwrap();
+    agree(&mut anna, &mut ben);
+    anna.until("it is ready", |anna| {
+        anna.slot_state(third).status == SlotStatus::Ready
+    });
+    turn(&mut anna, third, 32);
+    agree(&mut anna, &mut ben);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert_loud(&sound, 0, 8, 0.4 * left(128) * left(64) * left(32));
+
+    // What anybody switches off is gone for both.
+    anna.edit(|editor| editor.bypass_slot(second, true))
+        .unwrap();
+    agree(&mut anna, &mut ben);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert_loud(&sound, 0, 8, 0.4 * left(128) * left(32));
+}
+
+#[test]
+fn a_region_that_is_cut_plays_the_old_print_until_the_new_one_is_there() {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 2);
+    let slot = add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    let whole = hear_the_same(&mut anna, &mut ben);
+
+    // Nobody sees any change of Ben until he is done.
+    ben.edit(|editor| {
+        editor.group("Cut", |editor| {
+            editor.split_clips(&[clip], BAR)?;
+            let clips = in_order(editor.project(), track);
+            editor.trim_left(&[(clips[0], BEAT)])?;
+            editor.set_clip_gain(&clips[1..], -6.0)
+        })
+    })
+    .unwrap();
+    ben.tick();
+    let clips = in_order(ben.project(), track);
+    assert_eq!(clips.len(), 2);
+    for clip in &clips {
+        assert_eq!(ben.region_sound(*clip), Some(RegionSound::Older));
+    }
+    // The old one has all of it. Only how loud it was before the effect is not
+    // certain.
+    let quieter = 10f32.powf(-6.0 / 20.0);
+    let expected: Vec<_> = (whole.iter().enumerate())
+        .map(|(i, sample)| match i / 2 {
+            ..24_000 => 0.0,
+            24_000..96_000 => *sample,
+            _ => sample * quieter,
+        })
+        .collect();
+    // Where a region begins or ends in the middle, the engine fades a little.
+    let without_edges = |mut sound: Vec<f32>| {
+        for edge in [24_000, 96_000] {
+            sound[2 * (edge - 500)..2 * (edge + 500)].fill(0.0);
+        }
+        sound
+    };
+    let expected = without_edges(expected);
+    assert_same_sound(&without_edges(bounce_early(&mut ben)), &expected);
+    let said = ben.notices().pop().unwrap();
+    assert!(said.contains("Not with the last edits"), "{said}");
+
+    agree(&mut anna, &mut ben);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert_same_sound(&without_edges(sound), &expected);
+
+    // Another setting is heard as it was until it is printed.
+    turn(&mut anna, slot, 200);
+    agree(&mut anna, &mut ben);
+    until([&mut anna, &mut ben], "he hears the old one", |[_, ben]| {
+        ben.region_sound(clips[0]) == Some(RegionSound::Older)
+    });
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert_loud(&sound, 1, 4, 0.4 * left(200));
+}
+
+#[test]
+fn what_is_printed_is_heard_without_its_owner() {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 1);
+    add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    anna.close();
+
+    // Nobody has to print a copy, if it lies in the same way in its bar.
+    ben.edit(|editor| editor.copy_clips(&[to(clip, track, 4 * BAR)], false))
+        .unwrap();
+    ben.tick();
+    let clips = in_order(ben.project(), track);
+    for clip in clips {
+        assert_eq!(ben.region_sound(clip), Some(RegionSound::UpToDate));
+    }
+    let twice = bounce(&mut ben);
+    assert_same_sound(&twice[..192_000], &sound[..192_000]);
+    assert_same_sound(&twice[4 * 192_000..][..192_000], &sound[..192_000]);
+
+    // A recording that she has never heard plays as it is.
+    let (_, other) = sing(&mut ben, 2);
+    let its_own = ben.project().clip(other).unwrap().track;
+    ben.edit(|editor| editor.move_clips(&[to(other, track, 8 * BAR)]))
+        .unwrap();
+    ben.tick();
+    assert_eq!(ben.region_sound(other), Some(RegionSound::WithoutEffects));
+    assert!(ben.project().clips_on(its_own).next().is_none());
+    ben.until("he is alone", |ben| {
+        ben.sharing().status != SharingStatus::Connected
+    });
+    assert_loud(&bounce(&mut ben), 32, 40, 0.4);
+}
+
+#[test]
+fn effects_of_another_person_behind_my_instrument() {
+    let mut anna = Rig::new("Anna");
+    let (track, organ) = anna.add_instrument("Organ");
+    anna.until("the organ is ready", |anna| {
+        anna.slot_state(organ).status == SlotStatus::Ready
+    });
+    let clip = play_notes(&mut anna, track, 0, &[60, 64, 67]);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    let dry = hear_the_same(&mut anna, &mut ben);
+    let slot = add_effect(&mut ben, track, bens_effect(), 128);
+    agree(&mut anna, &mut ben);
+    let wet = hear_the_same(&mut anna, &mut ben);
+    let expected: Vec<_> = dry.iter().map(|sample| sample * left(128)).collect();
+    assert_same_sound(&wet, &expected);
+
+    // Her organ is heard live while its window is open, without his effect.
+    anna.open_plugin_window(organ).unwrap();
+    anna.until("the window is open", |anna| {
+        anna.slot_state(organ).window_is_open
+    });
+    anna.tick();
+    assert_eq!(anna.region_sound(clip), Some(RegionSound::WithoutEffects));
+    assert_eq!(anna.missing_effects(clip), [slot]);
+    assert_same_sound(&bounce(&mut anna), &dry);
+    anna.close_plugin_window(organ);
+    anna.until("his effect is back", |anna| {
+        anna.region_sound(clip) == Some(RegionSound::UpToDate)
+    });
+
+    // And so are notes that he has not heard yet.
+    play_notes(&mut anna, track, 2 * BAR, &[72]);
+    anna.tick();
+    let clips = in_order(anna.project(), track);
+    assert_eq!(anna.region_sound(clips[0]), Some(RegionSound::UpToDate));
+    assert_eq!(
+        anna.region_sound(clips[1]),
+        Some(RegionSound::WithoutEffects)
+    );
+    assert!(loudness(&bounce_early(&mut anna), 8, 9) > 0.05);
+    agree(&mut anna, &mut ben);
+    hear_the_same(&mut anna, &mut ben);
+}
+
+#[test]
+fn an_effect_on_a_bus_runs_wherever_it_is_installed() {
+    let mut anna = Rig::new("Anna");
+    let (track, _) = sing(&mut anna, 1);
+    let bus = (anna.edit(|editor| editor.group_into_bus(&[track], "Bus"))).unwrap();
+    let slot = add_effect(&mut anna, bus, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    until(
+        [&mut anna, &mut ben],
+        "Ben has the recording",
+        |[_, ben]| ben.files_on_their_way() == 0 && is_complete(ben),
+    );
+    assert_eq!(ben.slot_state(slot).status, SlotStatus::NotInstalled);
+    assert_loud(&bounce(&mut ben), 0, 4, 0.4);
+    let said = ben.notices().pop().unwrap();
+    assert!(said.contains("Without these effects"), "{said}");
+
+    // Clara has the same one.
+    let mut clara = Rig::without_project("Clara");
+    clara.join(&anna.sharing().invite.clone().unwrap());
+    until(
+        [&mut anna, &mut clara],
+        "it plays for Clara, too",
+        |[a, clara]| {
+            have_the_same(a, clara)
+                && clara.files_on_their_way() == 0
+                && clara.slot_state(slot).status == SlotStatus::Ready
+                && clara.plugins.running().iter().any(|it| it.knob() == 128)
+        },
+    );
+    assert_same_sound(&bounce(&mut anna), &bounce(&mut clara));
+    let error = clara.open_plugin_window(slot).unwrap_err().to_string();
+    assert!(error.contains("belongs to Anna"), "{error}");
+
+    // She follows, and cannot change anything.
+    turn(&mut anna, slot, 32);
+    until([&mut anna, &mut clara], "it follows", |[a, clara]| {
+        have_the_same(a, clara) && clara.plugin().knob() == 32
+    });
+    let before = clara.project().slot(slot).unwrap().state;
+    clara.plugin().turn_knob(250);
+    for _ in 0..200 {
+        clara.tick();
+        clara.let_pass(support::TICK);
+        std::thread::sleep(support::TICK);
+    }
+    assert_eq!(clara.project().slot(slot).unwrap().state, before);
+}
+
+#[test]
+fn render_for_others_says_what_there_is_to_do() {
+    let mut anna = Rig::new("Anna");
+    let (track, _) = sing(&mut anna, 1);
+    let error = anna.render_track(track).unwrap_err().to_string();
+    assert!(error.contains("Everybody hears “Voice” already"), "{error}");
+    let slot = add_effect(&mut anna, track, effect(), 128);
+    let count = |anna: &Rig| anna.editor().document().clone();
+    let before = count(&anna);
+    anna.render_track(track).unwrap();
+    anna.until("it is printed", |anna| anna.jobs().is_empty());
+    let said = anna.notices().pop().unwrap();
+    assert_eq!(said, "“Voice” is rendered.");
+    let printed = count(&anna);
+    assert_ne!(printed, before);
+    // Once more, since some plug-ins sound different each time.
+    anna.render_track(track).unwrap();
+    anna.until("it is printed again", |anna| anna.jobs().is_empty());
+    assert_ne!(count(&anna), printed);
+
+    anna.close();
+    anna.plugins.uninstall(&effect());
+    anna.open();
+    let error = anna.render_track(track).unwrap_err().to_string();
+    assert!(error.contains("not installed"), "{error}");
+    assert_eq!(anna.slot_state(slot).status, SlotStatus::NotInstalled);
+}
+
+#[test]
+fn a_pinned_render_does_not_go_through_its_effects_again() {
+    let mut anna = Rig::new("Anna");
+    let (track, organ) = anna.add_instrument("Organ");
+    add_effect(&mut anna, track, effect(), 128);
+    let clip = play_notes(&mut anna, track, 0, &[60, 64, 67]);
+    let live = bounce(&mut anna);
+    anna.render_track(track).unwrap();
+    anna.until("it is rendered", |anna| anna.jobs().is_empty());
+    let source = anna.project().clip(clip).unwrap().source;
+    let version = anna.project().versions_of(source).next().unwrap().id;
+    anna.edit(|editor| editor.pin_version(clip, Some(version)))
+        .unwrap();
+    anna.until("the file is there", |anna| {
+        anna.region_sound(clip) == Some(RegionSound::Pinned) && anna.jobs().is_empty()
+    });
+    assert_eq!(
+        anna.slot_state(organ).status,
+        SlotStatus::Ready,
+        "it plays the rest"
+    );
+    assert_same_sound(&bounce(&mut anna), &live);
+}
+
+#[test]
+fn a_curve_in_a_region_moves_an_effect_behind_a_file() {
+    let mut anna = Rig::new("Anna");
+    let (track, _) = anna.add_instrument("Organ");
+    let clip = play_notes(&mut anna, track, 0, &[60, 60, 60, 60]);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    hear_the_same(&mut anna, &mut ben);
+    let slot = add_effect(&mut ben, track, bens_effect(), 0);
+    agree(&mut anna, &mut ben);
+    // The second half of the bar is silent. What moves during her notes is hers to
+    // say, also for his effect.
+    let knob = Automated::Parameter(slot, 7);
+    let points = [(0, 0.0), (2 * BEAT - 1, 0.0), (2 * BEAT, 1.0)];
+    assert!(ben.edit(|editor| editor.add_points(knob, &points)).is_err());
+    anna.edit(|editor| editor.add_points(knob, &points))
+        .unwrap();
+    agree(&mut anna, &mut ben);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert!(loudness(&sound, 0, 2) > 0.05);
+    assert!(loudness(&sound, 2, 4) < 1e-4, "{}", loudness(&sound, 2, 4));
+    assert_eq!(anna.region_sound(clip), Some(RegionSound::UpToDate));
+}
+
+#[test]
+fn who_has_the_effect_prints_for_an_owner_who_is_away() {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 1);
+    add_effect(&mut anna, track, effect(), 128);
+    anna.share().unwrap();
+    anna.until("Anna can copy the invitation", |anna| {
+        anna.sharing().status == SharingStatus::Connected && anna.sharing().unsent == 0
+    });
+    let mut ben = Rig::without_project("Ben");
+    ben.join(&anna.sharing().invite.clone().unwrap());
+    agree(&mut anna, &mut ben);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    anna.close();
+    ben.until("he is alone", |ben| {
+        ben.sharing().status != SharingStatus::Connected
+    });
+    ben.edit(|editor| editor.set_clip_gain(&[clip], -6.0))
+        .unwrap();
+    ben.tick();
+    assert_eq!(ben.region_sound(clip), Some(RegionSound::Older));
+    ben.until("he has printed it", |ben| {
+        ben.region_sound(clip) == Some(RegionSound::UpToDate)
+    });
+    let quieter = 10f32.powf(-6.0 / 20.0);
+    let expected: Vec<_> = sound.iter().map(|sample| sample * quieter).collect();
+    assert_same_sound(&bounce(&mut ben), &expected);
+}
+
+/// Anna turns a knob and quits before the print, perhaps for days.
+#[test]
+fn an_absent_owner_stops_neither_the_music_nor_a_bounce() {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 1);
+    let slot = add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    let before = hear_the_same(&mut anna, &mut ben);
+    turn(&mut anna, slot, 200);
+    agree(&mut anna, &mut ben);
+    anna.close();
+    ben.until("he is alone", |ben| {
+        ben.sharing().status != SharingStatus::Connected
+    });
+    assert_eq!(ben.region_sound(clip), Some(RegionSound::Older));
+    assert_same_sound(&bounce(&mut ben), &before);
+    let said = ben.notices().pop().unwrap();
+    assert!(said.contains("Not with the last edits"), "{said}");
+
+    // Neither does what Ben does to the region.
+    ben.edit(|e| e.move_clips(&[to(clip, track, BEAT)]))
+        .unwrap();
+    ben.tick();
+    assert_eq!(ben.region_sound(clip), Some(RegionSound::Older));
+    assert_loud(&bounce(&mut ben), 2, 4, 0.4 * left(128));
+
+    // But the region outlives a print with a sound that is not the last one, and it
+    // does not play twice.
+    let options = InPlaceOptions {
+        source: SourceAction::Delete,
+        ..Default::default()
+    };
+    ben.bounce_in_place(BounceSource::Tracks(vec![track]), options)
+        .unwrap();
+    done(&mut ben);
+    let (_, result) = ben.take_finished().pop().unwrap();
+    let said = result.unwrap().remarks.join(" ");
+    assert!(said.contains("Not with the last edits"), "{said}");
+    assert!(said.contains("Muted the sources instead"), "{said}");
+    assert!(ben.project().clip(clip).unwrap().muted);
+    assert_loud(&bounce(&mut ben), 2, 4, 0.4 * left(128));
+}
+
+/// Anna is there, but the Mac that she works at today does not have her plug-in.
+#[test]
+fn an_owner_who_cannot_print_does_not_stop_a_bounce_for_ever() {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 1);
+    add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    hear_the_same(&mut anna, &mut ben);
+    anna.close();
+    anna.plugins.uninstall(&effect());
+    anna.open();
+    ben.edit(|e| e.set_clip_gain(&[clip], -6.)).unwrap();
+    until(
+        [&mut anna, &mut ben],
+        "both have the edit",
+        |[anna, ben]| {
+            anna.editor().document() == ben.editor().document()
+                && ben.people().iter().all(|p| p.is_online)
+        },
+    );
+    for _ in 0..2 {
+        let path = ben.folder().join("Song.wav");
+        let job = ben.bounce(&path, BounceRange::Song, Format::Float32);
+        done(&mut ben);
+        let why = ben.take_finished_job(job.unwrap()).unwrap().unwrap_err();
+        assert!(why.contains("try again"), "{why}");
+        // The volume of a region needs no new print.
+        let level = 0.4 * 10f32.powf(-6. / 20.) * left(128);
+        assert_loud(&bounce(&mut ben), 0, 4, level);
+        let said = ben.notices().pop().unwrap();
+        assert!(said.contains("Not with the last edits"), "{said}");
+    }
+}
+
+/// Its effect runs on Anna's Mac only, and Ben prints what he hears.
+#[test]
+fn a_stack_outlives_a_print_without_its_effect() {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 1);
+    let stack = anna
+        .create_track_stack(&[track], moss_project_model::StackKind::Summing, "Pair")
+        .unwrap();
+    add_effect(&mut anna, stack, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    until([&mut anna, &mut ben], "the recording", |[_, ben]| {
+        ben.files_on_their_way() == 0 && is_complete(ben)
+    });
+    let options = InPlaceOptions {
+        source: SourceAction::Delete,
+        ..Default::default()
+    };
+    ben.bounce_in_place(BounceSource::Tracks(vec![stack]), options)
+        .unwrap();
+    done(&mut ben);
+    let said = ben.take_finished().pop().unwrap().1.unwrap().remarks;
+    let said = said.concat();
+    assert!(said.contains("Without these effects"), "{said}");
+    assert!(said.contains("Muted the sources instead"), "{said}");
+    assert!(ben.project().track(stack).is_some());
+    assert!(ben.project().clip(clip).unwrap().muted);
+    assert_loud(&bounce(&mut ben), 0, 4, 0.4);
+    agree(&mut anna, &mut ben);
+    assert_loud(&bounce(&mut anna), 0, 4, 0.4);
+}
+
+#[test]
+fn an_edit_goes_through_effects_that_take_turns() {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 1);
+    add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    add_effect(&mut ben, track, bens_effect(), 64);
+    agree(&mut anna, &mut ben);
+    add_effect(&mut anna, track, effect(), 32);
+    agree(&mut anna, &mut ben);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    let chain = left(128) * left(64) * left(32);
+    assert_loud(&sound, 0, 4, 0.4 * chain);
+
+    // Hers, his and hers again have to be printed one after the other. Both have the
+    // old print of all three until then.
+    anna.edit(|editor| editor.set_clip_gain(&[clip], -6.0))
+        .unwrap();
+    agree(&mut anna, &mut ben);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert_loud(&sound, 0, 4, 0.4 * 10f32.powf(-6.0 / 20.0) * chain);
+}
+
+#[test]
+fn a_print_that_arrives_after_the_next_setting_is_heard_until_there_is_a_newer_one() {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 1);
+    let slot = add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    // Ben has a slow connection. Anna has printed and gone on before he gets anything.
+    anna.render_track(track).unwrap();
+    anna.until("Anna has sent the print", |anna| {
+        let project = anna.project();
+        let passages = project.passages(track);
+        let segments = project.segments(track);
+        (passages.iter()).any(|it| project.exact_print(it, &segments[0]).is_some())
+            && anna.sharing().unsent == 0
+            && anna.jobs().is_empty()
+    });
+    turn(&mut anna, slot, 200);
+    anna.until("Anna has sent the setting", |anna| {
+        anna.sharing().unsent == 0
+    });
+    // Nothing happens at her end from here on, so there is no newer print.
+    ben.until("he hears the old one", |ben| {
+        ben.region_sound(clip) == Some(RegionSound::Older)
+    });
+    assert_loud(&bounce_early(&mut ben), 0, 2, 0.4 * left(128));
+}
+
+#[test]
+fn what_rings_on_behind_a_region_rings_on_for_the_other() {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 1);
+    let delay = anna.insert_effect(track, Effect::Delay, None).unwrap();
+    add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    assert!(anna.project().slot(delay).is_some());
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert!(loudness(&sound, 4, 5) > 0.02);
+    assert!(ben.region_sound(clip) == Some(RegionSound::UpToDate));
+}
+
+#[test]
+fn the_last_frame_of_a_recording_is_as_loud_for_the_other() {
+    let mut anna = Rig::new("Anna");
+    // A recording stops at any frame, its region on a tick before that.
+    let (track, clip) = sing_frames(&mut anna, 108_001);
+    let end = BAR + BEAT / 2;
+    anna.edit(|e| e.trim_right(&[(clip, end)])).unwrap();
+    add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert!(sound[2 * 108_000].abs() > 0.05, "the last frame is there");
+}
+
+#[test]
+fn ben_rearranges_annas_song_without_her_instrument() {
+    let mut anna = Rig::new("Anna");
+    let (keys, _) = anna.add_instrument("Organ");
+    let (voice, _) = sing(&mut anna, 2);
+    let (verse, chorus) = anna
+        .edit(|e| {
+            e.add_points(Automated::Tempo, &[(BAR, 96.)])?;
+            e.add_points(Automated::Pan(voice), &[(0, -0.8), (2 * BAR, 0.8)])?;
+            let verse = e.add_song_section("Verse", BAR)?;
+            let chorus = e.add_song_section("Chorus", BAR)?;
+            Ok((verse, chorus))
+        })
+        .unwrap();
+    play_notes(&mut anna, keys, 0, &[60, 62]);
+    play_notes(&mut anna, keys, BAR, &[72, 69, 65]);
+    let mut ben = share(&mut anna);
+    let original = hear_the_same(&mut anna, &mut ben);
+    let versions = |rig: &Rig| {
+        let p = rig.project();
+        let mut files: Vec<_> = p
+            .clips_on(keys)
+            .map(|c| {
+                let (v, fit) = p.version_for(c).unwrap();
+                assert_eq!(fit, moss_project_model::Fit::Exact);
+                v.id
+            })
+            .collect();
+        files.sort_unstable();
+        files.dedup();
+        files
+    };
+    let renders = versions(&ben);
+    assert_eq!(renders.len(), 2);
+    let history = anna.history().len();
+    ben.edit(|e| e.move_song_sections(&[chorus], Some(verse)))
+        .unwrap();
+    agree(&mut anna, &mut ben);
+    let moved = hear_the_same(&mut anna, &mut ben);
+    assert_eq!(versions(&ben), renders);
+    assert_eq!(ben.project().bpm().get(), 96.);
+    assert_eq!(ben.project().audio_spans(voice)[0].first_frame, 96_000);
+    assert_same_sound(
+        &original[192_000 + 2048..192_000 + 90_000],
+        &moved[2048..90_000],
+    );
+
+    anna.edit(|e| e.rename_song_section(verse, "First verse"))
+        .unwrap();
+    ben.edit(|e| e.copy_song_sections(&[chorus], None)).unwrap();
+    anna.undo(moss_project_model::UndoScope::Edits).unwrap();
+    agree(&mut anna, &mut ben);
+    let copied = hear_the_same(&mut anna, &mut ben);
+    let names: Vec<_> = anna
+        .project()
+        .song_sections()
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(names, ["Chorus", "Verse", "Chorus"]);
+    assert_same_sound(
+        &copied[2048..90_000],
+        &copied[432_000 + 2048..432_000 + 90_000],
+    );
+    assert_eq!(versions(&anna), renders);
+    assert!(
+        !anna.history()[history..]
+            .iter()
+            .any(|h| h.label.starts_with("Render "))
+    );
+}
+
+// ---- export and bounce in place --------------------------------------------
+
+fn done(rig: &mut Rig) {
+    rig.until("all bounces finished", |s| s.bounce_jobs().next().is_none());
+}
+
+#[test]
+fn exported_tracks_add_up_even_if_muted_or_sent_to_a_bus() {
+    let mut rig = Rig::new("Anna");
+    let (voice, _) = sing(&mut rig, 1);
+    let (keys, _) = rig.add_instrument("Voi:ce");
+    play_notes(&mut rig, keys, BEAT, &[60, 64]);
+    add_effect(&mut rig, keys, effect(), 95);
+    let bus = rig
+        .edit(|e| {
+            e.rename_track(voice, "Voi/ce")?;
+            e.add_points(Automated::Pan(voice), &[(0, -0.8), (BAR, 0.7)])?;
+            e.add_points(Automated::Mute(voice), &[(0, 0.), (3 * BEAT, 1.)])?;
+            e.set_volume(keys, -4.)?;
+            e.group_into_bus(&[voice], "Bus")
+        })
+        .unwrap();
+    let reference = bounce(&mut rig);
+    rig.take_finished();
+    rig.edit(|e| {
+        e.set_volume(bus, -20.)?;
+        e.set_volume(TrackId::OUTPUT, -12.)?;
+        e.mute_tracks(&[keys], true)?;
+        let send = e.add_send(keys, bus)?;
+        e.set_send_level(send, 0.)
+    })
+    .unwrap();
+    rig.solo_tracks(&[voice], true);
+    let folder = rig.folder().to_owned();
+    std::fs::write(folder.join("Voi-ce.wav"), b"keep").unwrap();
+    let mut options = ExportOptions {
+        format: Format::Float32,
+        ..ExportOptions::default()
+    };
+    options.render.include_volume_pan = true;
+    let job = rig.export_tracks(&[voice, keys], &folder, options).unwrap();
+    let queued = rig.export_tracks(&[voice], &folder, options).unwrap();
+    assert_ne!(job, queued);
+    assert_eq!(rig.bounce_jobs().next().unwrap().0, job);
+    rig.edit(|e| e.delete_tracks(&[keys, voice])).unwrap();
+    done(&mut rig);
+    let mut finished = rig.take_finished().into_iter();
+    let (id, result) = finished.next().unwrap();
+    assert_eq!(id, job);
+    let result = result.unwrap();
+    assert_eq!(result.absent, [(keys, keys, "muted")]);
+    let paths = result.files;
+    assert_eq!(
+        paths,
+        [folder.join("Voi-ce 2.wav"), folder.join("Voi-ce 3.wav")]
+    );
+    assert_eq!(std::fs::read(folder.join("Voi-ce.wav")).unwrap(), b"keep");
+    let a = read(&paths[0]);
+    let b = read(&paths[1]);
+    assert_eq!(peak(&b[..48000]), 0.);
+    assert!(peak(&b) > 0.01);
+    let sum: Vec<_> = a.iter().zip(b).map(|(a, b)| a + b).collect();
+    assert_same_sound(&reference, &sum);
+    let (id, result) = finished.next().unwrap();
+    assert_eq!(id, queued);
+    assert_eq!(read(&result.unwrap().files[0]), a);
+}
+
+fn with_tails() -> ExportOptions {
+    let mut options = ExportOptions::default();
+    options.render.include_tail = true;
+    options.render.include_volume_pan = true;
+    options
+}
+
+#[test]
+fn stems_need_only_the_sound_of_their_own_tracks() {
+    let mut anna = Rig::new("Anna");
+    let (voice, _) = sing(&mut anna, 2);
+    add_effect(&mut anna, voice, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    let mine = ["Lead", "Bass"].map(|name| {
+        let track = ben.edit(|e| e.add_track(TrackKind::Instrument, name, None));
+        let track = track.unwrap();
+        ben.insert_instrument(track, moss_project_session::Instrument::Synth)
+            .unwrap();
+        play_notes(&mut ben, track, 0, &[60, 62, 64, 65]);
+        track
+    });
+    // Nobody here can render what Anna's effect does to her voice.
+    let folder = ben.folder().to_owned();
+    let mut export = |tracks: &[TrackId]| {
+        let job = ben.export_tracks(tracks, &folder, with_tails()).unwrap();
+        done(&mut ben);
+        ben.take_finished_job(job).unwrap()
+    };
+    for tracks in [&mine[..], &mine[..1]] {
+        let files = export(tracks).unwrap().files;
+        assert_eq!(files.len(), tracks.len());
+        for file in files {
+            let sound = read(&file);
+            assert!(peak(&sound) > 0.01);
+            assert!(peak(&sound[sound.len() - 960..]) < 1e-3, "it rings out");
+        }
+    }
+    let why = export(&[mine[0], voice]).unwrap_err();
+    assert!(why.contains("“Voice.wav” was not exported"), "{why}");
+}
+
+#[test]
+fn a_stem_rings_out_where_the_mix_is_silent_already() {
+    let mut rig = Rig::new("Anna");
+    let (muted, _) = sing(&mut rig, 1);
+    let (faded, _) = sing(&mut rig, 1);
+    for track in [muted, faded] {
+        rig.insert_effect(track, Effect::Reverb, None).unwrap();
+    }
+    rig.edit(|e| {
+        e.mute_tracks(&[muted], true)?;
+        let end = [(BAR / 2, 0.), (BAR - 1, moss_project_model::MIN_VOLUME_DB)];
+        let main = Automated::Volume(TrackId::OUTPUT);
+        e.write_automation_holding(main, BAR / 2..BAR, &end, 0.)
+    })
+    .unwrap();
+    assert!(bounce(&mut rig).len() < 2 * 110_000);
+    rig.take_finished();
+    let folder = rig.folder().to_owned();
+    let job = rig.export_tracks(&[muted, faded], &folder, with_tails());
+    done(&mut rig);
+    let result = rig.take_finished_job(job.unwrap()).unwrap().unwrap();
+    assert_eq!(result.absent, [(muted, muted, "muted")]);
+    for file in result.files {
+        let sound = read(&file);
+        assert!(sound.len() > 2 * 150_000);
+        assert!(peak(&sound[sound.len() - 960..]) < 2e-3);
+    }
+}
+
+#[test]
+fn in_place_keeps_the_mix_and_undo_restores_the_sources() {
+    use moss_project_model::{Loop, UndoScope};
+    for baked in [false, true] {
+        let mut rig = Rig::new("Anna");
+        let (voice, clip) = sing(&mut rig, 1);
+        let (keys, _) = rig.add_instrument("Keys");
+        let line = play_notes(&mut rig, keys, BEAT, &[60, 64, 67]);
+        add_effect(&mut rig, keys, effect(), 84);
+        rig.edit(|e| {
+            e.trim_left(&[(clip, BEAT)])?;
+            e.trim_right(&[(clip, 3 * BEAT)])?;
+            e.loop_clips(&[clip], Loop::Until(5 * BEAT))?;
+            e.set_clip_fades(&[clip], 10., 20.)?;
+            let bus = e.group_into_bus(&[keys], "Group")?;
+            e.set_volume(bus, -5.)?;
+            let send = e.add_send(voice, bus)?;
+            e.add_points(Automated::Level(send), &[(0, -14.), (BAR, -5.)])?;
+            for track in [voice, keys] {
+                e.set_pan(track, -0.3)?;
+                e.set_volume(track, -4.)?;
+                e.add_points(Automated::Volume(track), &[(0, -7.), (BAR, -1.)])?;
+                e.add_points(Automated::Pan(track), &[(0, 0.2), (BAR, -0.6)])?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let reference = bounce(&mut rig);
+        rig.take_finished();
+        let before = rig.project().clone();
+        let mut options = InPlaceOptions {
+            files: FilesPerBounce::Track,
+            ..InPlaceOptions::default()
+        };
+        options.render.include_volume_pan = baked;
+        rig.bounce_in_place(BounceSource::Tracks(vec![voice, keys]), options)
+            .unwrap();
+        done(&mut rig);
+        let result = rig.take_finished().pop().unwrap().1.unwrap();
+        assert_eq!(result.regions.len(), 2);
+        assert!(rig.project().clip(clip).unwrap().muted);
+        assert!(rig.project().clip(line).unwrap().muted);
+        let first = result.tracks[0];
+        assert_eq!(rig.project().tracks_in_order()[1].id, first);
+        let track = rig.project().track(first).unwrap();
+        assert_eq!(
+            (track.volume_db, track.pan),
+            if baked { (0., 0.) } else { (-4., -0.3) }
+        );
+        assert_eq!(
+            rig.project().points(Automated::Volume(first)).is_empty(),
+            baked
+        );
+        let new = rig.project().clip(result.regions[0]).unwrap();
+        assert!(new.follow_tempo);
+        assert_eq!(new.start, BEAT);
+        assert_eq!(
+            rig.project().recording(new.source).unwrap().bpm,
+            before.bpm()
+        );
+        assert_same_sound(&reference, &bounce(&mut rig));
+        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Bounce in Place");
+        assert_eq!(rig.project().clips().count(), before.clips().count());
+        assert!(!rig.project().clip(clip).unwrap().muted);
+        rig.redo(UndoScope::Edits).unwrap();
+        assert_same_sound(&reference, &bounce(&mut rig));
+    }
+}
+
+#[test]
+fn a_bounce_across_a_ramp_keeps_its_place_in_every_tempo() {
+    let mut rig = Rig::new("Anna");
+    let (voice, clip) = sing(&mut rig, 2);
+    let (keys, _) = rig.add_instrument("Keys");
+    let line = play_notes(&mut rig, keys, BAR, &[60, 64, 67]);
+    add_effect(&mut rig, keys, effect(), 84);
+    let bpm = |value| moss_project_model::Bpm::new(value).unwrap();
+    rig.edit(|e| {
+        e.trim_left(&[(clip, BEAT)])?;
+        e.write_tempo(&[(BAR, bpm(120.), Some(0.3)), (2 * BAR, bpm(75.), None)])
+    })
+    .unwrap();
+    let reference = bounce(&mut rig);
+    rig.take_finished();
+    let tempo = rig.project().tempo().clone();
+    let seconds = tempo.frames_at((2 * BAR) as f64) / 48_000.;
+    assert!(seconds > 4.2, "{seconds} s");
+
+    let options = InPlaceOptions {
+        files: FilesPerBounce::Track,
+        ..InPlaceOptions::default()
+    };
+    rig.bounce_in_place(BounceSource::Tracks(vec![voice, keys]), options)
+        .unwrap();
+    // The tempo changes under the running bounce, and back again.
+    let slower = rig.edit(|e| e.set_tempo_at(2 * BAR, bpm(60.)));
+    slower.unwrap();
+    done(&mut rig);
+    let result = rig.take_finished().pop().unwrap().1.unwrap();
+    for (clip, start) in result.regions.iter().zip([BEAT, BAR]) {
+        let project = rig.project();
+        let clip = project.clip(*clip).unwrap();
+        assert_eq!((clip.start, clip.follow_tempo), (start, true));
+        let recording = project.recording(clip.source).unwrap();
+        assert_eq!(
+            recording.tempo,
+            tempo.from(start, moss_project_model::MAX_TIME)
+        );
+        // What was on a beat is on that beat, only later.
+        assert!(project.audio_spans(clip.track)[0].flex.is_some());
+    }
+    rig.edit(|e| e.set_tempo_at(2 * BAR, bpm(75.))).unwrap();
+    for clip in &result.regions {
+        let project = rig.project();
+        let track = project.clip(*clip).unwrap().track;
+        assert!(project.audio_spans(track)[0].flex.is_none());
+    }
+    assert!(rig.project().clip(line).unwrap().muted);
+    let after = bounce(&mut rig);
+    // Regions end on ticks, so the very last frame of the voice can be cut a little.
+    let last = 2 * 191_999;
+    assert_same_sound(&reference[..last], &after[..last]);
+    assert_same_sound(&reference[last + 2..], &after[last + 2..]);
+}
+
+#[test]
+fn export_cycle_bypass_normalize_and_cancel() {
+    let mut rig = Rig::new("Anna");
+    let (track, clip) = sing(&mut rig, 1);
+    add_effect(&mut rig, track, effect(), 128);
+    let folder = rig.folder().join("Exports");
+    std::fs::create_dir(&folder).unwrap();
+    let mut options = ExportOptions {
+        range: BounceRange::Cycle,
+        ..ExportOptions::default()
+    };
+    assert!(rig.export_tracks(&[track], &folder, options).is_err());
+    rig.set_cycle(Some((BEAT, 2 * BEAT)), true);
+    options.render.normalize = Normalize::OverloadProtection;
+    rig.export_regions(&[clip], &folder, options).unwrap();
+    options.render.bypass_effects = true;
+    rig.export_regions(&[clip], &folder, options).unwrap();
+    options.render.normalize = Normalize::On;
+    rig.export_regions(&[clip], &folder, options).unwrap();
+    let id = rig.export_tracks(&[track], &folder, options).unwrap();
+    assert!(rig.cancel(id));
+    assert!(!rig.cancel(id));
+    done(&mut rig);
+    let results = rig.take_finished();
+    assert!(results.iter().any(|(job, r)| *job == id && r.is_err()));
+    let peaks: Vec<_> = results
+        .into_iter()
+        .filter_map(|(_, r)| r.ok())
+        .map(|r| {
+            let samples = read(&r.files[0]);
+            assert_eq!(samples.len(), 48000);
+            peak(&samples)
+        })
+        .collect();
+    for (actual, wanted) in peaks.iter().zip([0.4 * left(128), 0.4, 1.0]) {
+        assert!((actual - wanted).abs() < 1e-5);
+    }
+    assert_eq!(peaks.len(), 3);
+    assert!(!folder.join("Voice 4.wav").exists());
+}
+
+#[test]
+fn tails_can_stay_hidden_and_replacement_spares_new_edits() {
+    let mut rig = Rig::new("Anna");
+    let (track, clip) = sing(&mut rig, 1);
+    rig.insert_effect(track, Effect::Delay, None).unwrap();
+    let options = InPlaceOptions {
+        destination: Destination::Replace,
+        tail_in_region: false,
+        ..InPlaceOptions::default()
+    };
+    let source = BounceSource::Tracks(vec![track]);
+    rig.bounce_in_place(source, options).unwrap();
+    rig.edit(|e| e.rename_clips(&[clip], "Changed")).unwrap();
+    done(&mut rig);
+    let result = rig.take_finished().pop().unwrap().1.unwrap();
+    let new = rig.project().clip(result.regions[0]).unwrap();
+    assert_eq!(new.end(), BAR);
+    assert!(rig.project().recording(new.source).unwrap().frames > 96000);
+    assert_eq!(rig.project().clip(clip).unwrap().name, "Changed");
+    assert!(!result.remarks.is_empty());
+}
+
+#[test]
+fn bounce_a_partners_print_even_if_the_track_disappears() {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 1);
+    add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    let reference = hear_the_same(&mut anna, &mut ben);
+    ben.take_finished();
+    let source = BounceSource::Regions(vec![clip]);
+    ben.bounce_in_place(source, InPlaceOptions::default())
+        .unwrap();
+    anna.edit(|e| e.delete_tracks(&[track])).unwrap();
+    anna.until("deletion sent", |s| s.sharing().unsent == 0);
+    until([&mut anna, &mut ben], "audio shared", |[a, b]| {
+        have_the_same(a, b)
+            && a.project().track(track).is_none()
+            && a.project().clips().len() == 1
+            && is_complete(a)
+            && is_complete(b)
+    });
+    let result = ben.take_finished().pop().unwrap().1.unwrap();
+    assert!(result.remarks.is_empty(), "{:?}", result.remarks);
+    assert_eq!(
+        anna.project().tracks_in_order().last().unwrap().id,
+        result.tracks[0]
+    );
+    assert_same_sound(&reference, &bounce(&mut anna));
+    assert_same_sound(&reference, &bounce(&mut ben));
+}
+
+#[test]
+fn a_split_recording_exports_both_halves_and_can_replace_just_one() {
+    let mut rig = Rig::new("Anna");
+    let (track, first) = sing(&mut rig, 1);
+    let last = rig.edit(|e| e.split_clips(&[first], BAR / 2)).unwrap()[0];
+    let folder = rig.folder().join("Halves");
+    std::fs::create_dir(&folder).unwrap();
+    rig.export_regions(&[first, last], &folder, ExportOptions::default())
+        .unwrap();
+    done(&mut rig);
+    let files = rig.take_finished().pop().unwrap().1.unwrap().files;
+    assert_eq!(files.len(), 2);
+    for path in &files {
+        let samples = read(path);
+        assert_eq!(samples.len(), 96_000);
+        assert_loud(&samples, 0, 2, 0.4);
+    }
+    let options = InPlaceOptions {
+        destination: Destination::Replace,
+        ..InPlaceOptions::default()
+    };
+    rig.bounce_in_place(BounceSource::Regions(vec![last]), options)
+        .unwrap();
+    done(&mut rig);
+    let result = rig.take_finished().pop().unwrap().1.unwrap();
+    assert!(rig.project().clip(last).is_none());
+    assert_eq!(rig.project().clip(first).unwrap().track, track);
+    assert_eq!(
+        rig.project().clip(result.regions[0]).unwrap().start,
+        BAR / 2
+    );
+}
+
+#[test]
+fn cancelling_a_batch_or_closing_midway_publishes_nothing() {
+    let mut rig = Rig::new("Anna");
+    let (track, first) = sing(&mut rig, 1);
+    let last = rig.edit(|e| e.split_clips(&[first], BEAT)).unwrap()[0];
+    let options = InPlaceOptions {
+        files: FilesPerBounce::Region,
+        source: SourceAction::Delete,
+        ..InPlaceOptions::default()
+    };
+    let id = rig
+        .bounce_in_place(BounceSource::Tracks(vec![track]), options)
+        .unwrap();
+    rig.until("one recording staged", |s| {
+        s.bounce_jobs()
+            .any(|(_, job)| job.fraction.is_some_and(|f| f >= 0.5))
+    });
+    assert!(rig.cancel(id));
+    assert_eq!(rig.project().clips().len(), 2);
+    assert!(rig.project().clip(first).is_some());
+    let folder = rig.folder().join("Batch");
+    std::fs::create_dir(&folder).unwrap();
+    rig.export_regions(&[first, last], &folder, ExportOptions::default())
+        .unwrap();
+    rig.until("one WAV staged", |s| {
+        s.bounce_jobs()
+            .any(|(_, job)| job.fraction.is_some_and(|f| f >= 0.5))
+    });
+    rig.close();
+    assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
+    rig.open();
+    assert_eq!(rig.project().clips().len(), 2);
+}
+
+#[test]
+fn a_file_created_during_export_is_left_alone_and_the_error_has_the_job_id() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = sing(&mut rig, 1);
+    let folder = rig.folder().join("Race");
+    std::fs::create_dir(&folder).unwrap();
+    let id = rig
+        .export_tracks(&[track], &folder, ExportOptions::default())
+        .unwrap();
+    let path = folder.join("Voice.wav");
+    std::fs::write(&path, b"keep me").unwrap();
+    done(&mut rig);
+    assert_eq!(std::fs::read(&path).unwrap(), b"keep me");
+    let (completed, error) = rig.take_finished().pop().unwrap();
+    assert_eq!(id, completed);
+    assert!(error.is_err());
+    assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
+}
+
+#[test]
+fn bouncing_two_of_three_adjacent_regions_leaves_out_the_first() {
+    let mut rig = Rig::new("Anna");
+    let (_, first) = sing(&mut rig, 1);
+    let middle = rig.edit(|e| e.split_clips(&[first], BEAT)).unwrap()[0];
+    let last = rig.edit(|e| e.split_clips(&[middle], 2 * BEAT)).unwrap()[0];
+    let source = BounceSource::Regions(vec![middle, last]);
+    rig.bounce_in_place(source, InPlaceOptions::default())
+        .unwrap();
+    done(&mut rig);
+    let result = rig.take_finished().pop().unwrap().1.unwrap();
+    assert_eq!(result.regions.len(), 1);
+    assert_eq!(rig.project().clip(result.regions[0]).unwrap().start, BEAT);
+    assert!(!rig.project().clip(first).unwrap().muted);
+    assert!(rig.project().clip(middle).unwrap().muted);
+    assert!(rig.project().clip(last).unwrap().muted);
+    let samples = bounce(&mut rig);
+    assert_loud(&samples, 1, 2, 0.4);
+    assert_loud(&samples, 3, 4, 0.4);
+}
+
+#[test]
+fn last_parameter_change_belongs_to_the_bounce() {
+    let mut rig = Rig::new("Anna");
+    let (track, clip) = sing(&mut rig, 1);
+    let slot = add_effect(&mut rig, track, effect(), 0);
+    let old = rig.project().slot(slot).unwrap().state;
+    rig.set_plugin_parameter(slot, 7, 0.4).unwrap();
+    rig.bounce_in_place(BounceSource::Regions(vec![clip]), InPlaceOptions::default())
+        .unwrap();
+    done(&mut rig);
+    let result = rig.take_finished().pop().unwrap().1.unwrap();
+    assert_ne!(rig.project().slot(slot).unwrap().state, old);
+    assert!(
+        rig.project().clip(clip).unwrap().muted,
+        "{:?}",
+        result.remarks
+    );
+    assert_loud(&bounce(&mut rig), 0, 2, 0.4 * left(102));
+}
+
+#[test]
+fn a_tail_and_a_deleted_region_do_not_extend_loops() {
+    use moss_project_model::{Loop, UndoScope};
+    let mut rig = Rig::new("Anna");
+    let (_, drums) = sing(&mut rig, 1);
+    let (_, intro) = sing(&mut rig, 2);
+    let last = rig
+        .edit(|e| {
+            e.trim_right(&[(drums, BEAT), (intro, BAR)])?;
+            let last = e.split_clips(&[intro], 2 * BEAT)?[0];
+            e.loop_clips(&[drums, intro], Loop::UntilNext)?;
+            Ok(last)
+        })
+        .unwrap();
+    let options = InPlaceOptions {
+        source: SourceAction::Delete,
+        ..Default::default()
+    };
+    rig.bounce_in_place(BounceSource::Regions(vec![last]), options)
+        .unwrap();
+    done(&mut rig);
+    assert!(rig.project().end() > BAR);
+    assert!(rig.project().clip(last).is_none());
+    for (id, end) in [(drums, BAR), (intro, 2 * BEAT)] {
+        assert_eq!(rig.project().clip(id).unwrap().repeats_until, end);
+    }
+    rig.undo(UndoScope::Edits).unwrap();
+    assert!(rig.project().clip(last).is_some());
+    assert_eq!(rig.project().clip(drums).unwrap().looped, Loop::UntilNext);
+}
+
+#[test]
+fn partner_mix_and_queued_loop_survive_a_bounce() {
+    use moss_project_model::Loop;
+    let mut anna = Rig::new("Anna");
+    let (voice, clip) = sing(&mut anna, 2);
+    let (_, drums) = sing(&mut anna, 1);
+    let slot = add_effect(&mut anna, voice, effect(), 0);
+    anna.edit(|e| {
+        e.trim_right(&[(clip, BAR), (drums, BEAT)])?;
+        e.loop_clips(&[drums], Loop::UntilNext)
+    })
+    .unwrap();
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    anna.set_plugin_parameter(slot, 7, 0.4).unwrap();
+    for id in [clip, drums] {
+        anna.bounce_in_place(BounceSource::Regions(vec![id]), InPlaceOptions::default())
+            .unwrap();
+    }
+    ben.edit(|e| {
+        e.rename_track(voice, "Lead")?;
+        e.set_volume(voice, -6.)
+    })
+    .unwrap();
+    ben.until("Ben sent his edits", |s| s.sharing().unsent == 0);
+    done(&mut anna);
+    agree(&mut anna, &mut ben);
+    let finished = anna.take_finished();
+    let first = finished[0].1.as_ref().unwrap();
+    assert_eq!(ben.project().track(voice).unwrap().name, "Lead");
+    assert_eq!(ben.project().track(first.tracks[0]).unwrap().volume_db, -6.);
+    for id in [clip, drums] {
+        assert!(ben.project().clip(id).unwrap().muted);
+    }
+    assert_eq!(ben.project().clip(drums).unwrap().repeats_until, BAR);
+}
+
+#[test]
+fn only_the_heard_parts_go_in_place_and_uncovered_sound_is_named() {
+    for top in [false, true] {
+        let mut rig = Rig::new("Anna");
+        let (track, a) = sing(&mut rig, 1);
+        let b = rig
+            .edit(|e| {
+                let b = e.copy_clips(&[to(a, track, BEAT)], false)?[0];
+                e.trim_right(&[(b, 2 * BEAT)])?;
+                e.rename_clips(&[a], "Underneath")?;
+                Ok(b)
+            })
+            .unwrap();
+        let source = BounceSource::Regions(vec![if top { b } else { a }]);
+        rig.bounce_in_place(source, InPlaceOptions::default())
+            .unwrap();
+        done(&mut rig);
+        let result = rig.take_finished().pop().unwrap().1.unwrap();
+        if top {
+            assert!(result.remarks.iter().any(|r| r.contains("Underneath")));
+            assert!(!rig.project().clip(a).unwrap().muted);
+        } else {
+            let path = Store::open(rig.song().join("files"))
+                .unwrap()
+                .path(&moss_media_files::Hash(result.recordings[0].0))
+                .unwrap();
+            let audio = read(&path);
+            assert_eq!(peak(&audio[50_000..94_000]), 0.);
+            assert_loud(&audio, 2, 3, 0.4);
+        }
+    }
+}
+
+#[test]
+fn an_effect_that_fails_while_settling_is_skipped() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = sing(&mut rig, 1);
+    let slot = add_effect(&mut rig, track, effect(), 0);
+    let folder = rig.folder().to_owned();
+    rig.export_tracks(&[track], &folder, ExportOptions::default())
+        .unwrap();
+    rig.plugin().crash();
+    done(&mut rig);
+    assert!(matches!(
+        rig.slot_state(slot).status,
+        SlotStatus::Crashed(_)
+    ));
+    let result = rig.take_finished().pop().unwrap().1.unwrap();
+    assert!(result.remarks.join(" ").contains("Fake Gain"));
+    assert_loud(&read(&result.files[0]), 0, 2, 0.4);
+}
+
+#[test]
+fn combined_regions_keep_each_tracks_mix() {
+    for muted in [0, 1, 2] {
+        let mut rig = Rig::new("Anna");
+        let (a, first) = sing(&mut rig, 1);
+        let (b, second) = sing(&mut rig, 1);
+        rig.edit(|e| {
+            e.set_volume(a, -18.)?;
+            e.set_pan(a, -0.5)?;
+            e.add_points(Automated::Pan(b), &[(0, 0.2), (BAR, 0.9)])?;
+            e.add_points(Automated::Volume(b), &[(0, -12.), (BAR, -3.)])?;
+            if muted > 0 {
+                e.mute_tracks(&[a, b][..muted], true)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let reference = bounce(&mut rig);
+        rig.take_finished();
+        rig.bounce_in_place(
+            BounceSource::Regions(vec![first, second]),
+            InPlaceOptions::default(),
+        )
+        .unwrap();
+        done(&mut rig);
+        let result = rig.take_finished().pop().unwrap().1.unwrap();
+        let track = rig.project().track(result.tracks[0]).unwrap();
+        assert_eq!(
+            (track.volume_db, track.pan, track.muted),
+            (0., 0., muted == 2)
+        );
+        assert!(rig.project().clip(first).unwrap().muted);
+        assert_same_sound(&reference, &bounce(&mut rig));
+    }
+}
+
+#[test]
+fn cycle_ignores_a_failed_stretch_after_it() {
+    use moss_project_model::Bpm;
+    let mut rig = Rig::new("Anna");
+    let (track, clip) = sing(&mut rig, 1);
+    let rec = (rig.project())
+        .recording(rig.project().clip(clip).unwrap().source)
+        .unwrap()
+        .clone();
+    rig.edit(|e| {
+        e.set_bpm(Bpm::new(250.).unwrap())?;
+        e.add_recording(
+            track,
+            NewRecording {
+                file: rec.file,
+                frames: rec.frames,
+                beat_zero: 0,
+                bpm: Bpm::new(60.),
+                follow_tempo: true,
+            },
+            40 * BAR,
+            40 * BAR,
+            "Late",
+        )
+    })
+    .unwrap();
+    rig.set_cycle(Some((0, BEAT)), true);
+    let folder = rig.folder().to_owned();
+    rig.export_tracks(&[track], &folder, ExportOptions::default())
+        .unwrap();
+    rig.bounce(
+        &folder.join("Cycle.wav"),
+        BounceRange::Cycle,
+        Format::Float32,
+    )
+    .unwrap();
+    rig.export_tracks(
+        &[track],
+        &folder,
+        ExportOptions {
+            range: BounceRange::Cycle,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    done(&mut rig);
+    let mut results = rig.take_finished().into_iter();
+    assert!(results.next().unwrap().1.unwrap_err().contains("stretch"));
+    for (_, result) in results {
+        assert!(peak(&read(&result.unwrap().files[0])) > 0.1);
+    }
+}
+
+#[test]
+fn queued_names_share_case_and_unicode_reservations() {
+    let mut rig = Rig::new("Anna");
+    let (a, _) = sing(&mut rig, 1);
+    let (b, _) = sing(&mut rig, 1);
+    let folder = rig.folder().join("Stems");
+    std::fs::create_dir(&folder).unwrap();
+    rig.export_tracks(&[a], &folder, ExportOptions::default())
+        .unwrap();
+    rig.edit(|e| e.rename_track(a, "voice")).unwrap();
+    rig.export_tracks(&[a], &folder, ExportOptions::default())
+        .unwrap();
+    rig.edit(|e| {
+        e.rename_track(a, "Café")?;
+        e.rename_track(b, "Cafe\u{301}")
+    })
+    .unwrap();
+    rig.export_tracks(&[a, b], &folder, ExportOptions::default())
+        .unwrap();
+    done(&mut rig);
+    let files: Vec<_> = rig
+        .take_finished()
+        .into_iter()
+        .flat_map(|(_, r)| r.unwrap().files)
+        .collect();
+    assert_eq!(files[1], folder.join("voice 2.wav"));
+    assert_eq!(files[3], folder.join("Cafe\u{301} 2.wav"));
+}
+
+#[test]
+fn muted_regions_are_omitted_or_refused() {
+    let mut rig = Rig::new("Anna");
+    let (_, a) = sing(&mut rig, 1);
+    let b = rig.edit(|e| e.split_clips(&[a], BEAT)).unwrap()[0];
+    rig.edit(|e| e.mute_clips(&[a], true)).unwrap();
+    let folder = rig.folder().to_owned();
+    let options = InPlaceOptions {
+        destination: Destination::Replace,
+        ..Default::default()
+    };
+    let message = "The selected regions are muted. Unmute them first.";
+    assert_eq!(
+        rig.export_regions(&[a], &folder, ExportOptions::default())
+            .unwrap_err()
+            .to_string(),
+        message
+    );
+    assert_eq!(
+        rig.bounce_in_place(BounceSource::Regions(vec![a]), options.clone())
+            .unwrap_err()
+            .to_string(),
+        message
+    );
+    rig.export_regions(&[a, b], &folder, ExportOptions::default())
+        .unwrap();
+    rig.bounce_in_place(BounceSource::Regions(vec![a, b]), options)
+        .unwrap();
+    done(&mut rig);
+    for (_, result) in rig.take_finished() {
+        let result = result.unwrap();
+        assert!(result.remarks.join(" ").to_lowercase().contains("muted"));
+        assert_eq!(result.files.len() + result.regions.len(), 1);
+    }
+    assert!(rig.project().clip(a).unwrap().muted);
+    assert!(rig.project().clip(b).is_none());
+}
+
+#[test]
+fn silence_never_costs_a_source() {
+    let mut rig = Rig::new("Anna");
+    let (a, clip) = sing(&mut rig, 1);
+    let (b, loud) = sing(&mut rig, 1);
+    add_effect(&mut rig, a, effect(), 255);
+    let folder = rig.folder().to_owned();
+    rig.export_regions(&[clip], &folder, ExportOptions::default())
+        .unwrap();
+    for action in [SourceAction::Mute, SourceAction::Delete] {
+        let options = InPlaceOptions {
+            source: action,
+            ..Default::default()
+        };
+        rig.bounce_in_place(BounceSource::Regions(vec![clip]), options)
+            .unwrap();
+    }
+    let options = InPlaceOptions {
+        destination: Destination::Replace,
+        files: FilesPerBounce::Track,
+        ..Default::default()
+    };
+    rig.bounce_in_place(BounceSource::Tracks(vec![a, b]), options)
+        .unwrap();
+    done(&mut rig);
+    assert!(!rig.project().clip(clip).unwrap().muted);
+    assert!(rig.project().clip(loud).is_none());
+    for (_, result) in rig.take_finished() {
+        assert!(result.unwrap().remarks.join(" ").contains("no sound"));
+    }
+}
+
+#[test]
+fn later_failure_names_the_right_track_and_discards_the_batch() {
+    let mut rig = Rig::new("Anna");
+    let (a, _) = sing(&mut rig, 1);
+    let (b, _) = sing(&mut rig, 1);
+    rig.edit(|e| e.rename_track(b, "Bass")).unwrap();
+    add_effect(&mut rig, b, effect(), 0);
+    let folder = rig.folder().join("Stems");
+    std::fs::create_dir(&folder).unwrap();
+    rig.export_tracks(&[a, b], &folder, ExportOptions::default())
+        .unwrap();
+    rig.plugins.is_broken.set(true);
+    done(&mut rig);
+    let error = rig.take_finished().pop().unwrap().1.unwrap_err();
+    assert!(
+        error.contains("Bass") && error.contains("No files were exported"),
+        "{error}"
+    );
+    assert!(rig.notices().contains(&error));
+    assert!(!folder.join("Voice.wav").exists());
+}
+
+#[test]
+fn missing_effects_identify_the_files() {
+    let mut rig = Rig::new("Anna");
+    let (a, _) = sing(&mut rig, 1);
+    let (b, _) = sing(&mut rig, 1);
+    rig.edit(|e| e.rename_track(b, "Bass")).unwrap();
+    for track in [a, b] {
+        let slot = add_effect(&mut rig, track, effect(), 0);
+        rig.plugin().crash();
+        rig.until("the effect stopped", |s| {
+            matches!(s.slot_state(slot).status, SlotStatus::Crashed(_))
+        });
+    }
+    let folder = rig.folder().to_owned();
+    rig.export_tracks(&[a, b], &folder, ExportOptions::default())
+        .unwrap();
+    done(&mut rig);
+    let result = rig.take_finished().pop().unwrap().1.unwrap();
+    for name in ["Voice", "Bass"] {
+        assert!(
+            result
+                .remarks
+                .iter()
+                .any(|r| r.contains(name) && r.contains("Fake Gain")),
+            "{:?}",
+            result.remarks
+        );
+    }
+}
+
+#[test]
+fn a_partners_print_keeps_the_gap_under_another_region() {
+    let mut anna = Rig::new("Anna");
+    let (track, a) = sing(&mut anna, 1);
+    anna.edit(|e| {
+        let b = e.copy_clips(&[to(a, track, BEAT)], false)?[0];
+        e.trim_right(&[(b, 2 * BEAT)])
+    })
+    .unwrap();
+    add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    hear_the_same(&mut anna, &mut ben);
+    ben.take_finished();
+    ben.bounce_in_place(BounceSource::Regions(vec![a]), InPlaceOptions::default())
+        .unwrap();
+    done(&mut ben);
+    let result = ben.take_finished().pop().unwrap().1.unwrap();
+    assert!(result.remarks.is_empty(), "{:?}", result.remarks);
+    let path = Store::open(ben.song().join("files"))
+        .unwrap()
+        .path(&moss_media_files::Hash(result.recordings[0].0))
+        .unwrap();
+    let audio = read(&path);
+    assert_eq!(peak(&audio[50_000..94_000]), 0.);
+    assert_loud(&audio, 2, 3, 0.4 * left(128));
+}
+
+#[test]
+fn a_later_slot_edit_still_protects_the_region() {
+    let mut rig = Rig::new("Anna");
+    let (track, clip) = sing(&mut rig, 1);
+    let slot = add_effect(&mut rig, track, effect(), 0);
+    rig.set_plugin_parameter(slot, 7, 0.4).unwrap();
+    rig.bounce_in_place(BounceSource::Regions(vec![clip]), InPlaceOptions::default())
+        .unwrap();
+    rig.until("the render has started", |s| {
+        s.bounce_jobs().any(|(_, j)| j.fraction.is_some())
+    });
+    rig.bypass_plugin(slot, true).unwrap();
+    done(&mut rig);
+    let result = rig.take_finished().pop().unwrap().1.unwrap();
+    assert!(result.remarks.join(" ").contains("edited"));
+    assert!(!rig.project().clip(clip).unwrap().muted);
+}
+
+/// The instrument gets a new file then, which the effect has not heard yet.
+#[test]
+fn an_effect_is_heard_while_a_region_that_was_cut_is_rendered_again() {
+    let mut anna = Rig::new("Anna");
+    let mut ben = share(&mut anna);
+    let (track, _) = anna.add_instrument("Organ");
+    let clip = play_notes(&mut anna, track, 0, &[60, 64]);
+    let source = anna.project().clip(clip).unwrap().source;
+    let long = NewNote {
+        start: 2 * BEAT,
+        length: 3 * BEAT / 2,
+        key: 67,
+        velocity: 100,
+    };
+    anna.edit(|e| e.add_notes(source, &[long])).unwrap();
+    agree(&mut anna, &mut ben);
+    add_effect(&mut ben, track, bens_effect(), 128);
+    let whole = hear_the_same(&mut anna, &mut ben);
+    anna.edit(|e| e.trim_right(&[(clip, 3 * BEAT)])).unwrap();
+    until([&mut anna, &mut ben], "it is rendered", |[a, b]| {
+        for rig in [&*a, &*b] {
+            let sound = rig.region_sound(clip);
+            assert_ne!(sound, Some(RegionSound::WithoutEffects));
+        }
+        have_the_same(a, b) && is_complete(a) && is_complete(b)
+    });
+    let version = ben.project().version_for(ben.project().clip(clip).unwrap());
+    assert_eq!(version.unwrap().1, moss_project_model::Fit::Exact);
+    let cut = hear_the_same(&mut anna, &mut ben);
+    // Half as loud as without the effect, and the release of the long note is there.
+    let after = 2 * 72_000;
+    let release = |sound: &[f32]| peak(&sound[after + 500..after + 2_000]);
+    assert!(release(&cut) > 0.005, "{}", release(&cut));
+    assert!(release(&cut) < release(&whole));
+}
+
+#[test]
+fn sampler_is_shared_even_when_the_next_effect_is_owned() {
+    use moss_project_model::{UndoScope, Zone};
+    use moss_project_session::{Instrument, SampleTarget};
+    let mut anna = Rig::new("Anna");
+    let mut ben = share(&mut anna);
+    let track = anna
+        .edit(|e| e.add_track(TrackKind::Instrument, "Samples", None))
+        .unwrap();
+    let slot = anna.insert_instrument(track, Instrument::Sampler).unwrap();
+    let clip = play_notes(&mut anna, track, 0, &[60]);
+    let source = anna.project().clip(clip).unwrap().source;
+    // The only copy of the recording is still on another machine.
+    let mut c = Rig::new("Cleo");
+    let (_, original) = sing(&mut c, 1);
+    let recording = c
+        .project()
+        .recording(c.project().clip(original).unwrap().source)
+        .unwrap();
+    let file = recording.file;
+    let mut z = Zone::new(file, recording.frames);
+    let zone = anna.add_zone(slot, z).unwrap();
+    agree(&mut anna, &mut ben);
+    assert_eq!(ben.editor().slot_locked_by(slot), None);
+    assert_eq!(peak(&bounce(&mut ben)), 0.);
+    let note = NewNote {
+        start: BEAT,
+        length: BEAT,
+        key: 60,
+        velocity: 127,
+    };
+    anna.turn_knobs(slot, &[(2014, Some(-6.))]).unwrap();
+    ben.edit(|e| e.add_notes(source, &[note])).unwrap();
+    z.reverse = true;
+    ben.change_zone(zone, z).unwrap();
+    ben.turn_knobs(slot, &[(2006, Some(2.))]).unwrap();
+    agree(&mut anna, &mut ben);
+    assert_eq!(anna.zones(slot).next(), Some((zone, &z)));
+    assert_eq!(ben.region_sound(clip), Some(RegionSound::UpToDate));
+    let path = c.song().join("files").join(format!("{file}.wav"));
+    anna.add_zone_from_file(SampleTarget::Slot(slot), &path)
+        .unwrap();
+    until([&mut anna, &mut ben], "the sample arrives", |[a, b]| {
+        a.zones(slot).count() == 2
+            && b.file_state(file) == FileState::Ready
+            && a.file_state(file) == FileState::Ready
+    });
+    let other = anna.zones(slot).find(|(id, _)| *id != zone).unwrap().0;
+    anna.remove_zone(other).unwrap();
+    agree(&mut anna, &mut ben);
+    let dry = bounce(&mut anna);
+    assert!(loudness(&dry, 1, 2) > 0.05);
+    assert!(dry == bounce(&mut ben));
+    let fx = add_effect(&mut anna, track, effect(), 128);
+    agree(&mut anna, &mut ben);
+    assert_eq!(ben.missing_effects(clip), [fx]);
+    assert!(dry == bounce_early(&mut ben));
+    let wet = hear_the_same(&mut anna, &mut ben);
+    assert!(difference(&wet, &dry) > 0.01);
+    ben.edit(|e| {
+        e.add_notes(
+            source,
+            &[NewNote {
+                start: 2 * BEAT,
+                ..note
+            }],
+        )
+    })
+    .unwrap();
+    agree(&mut anna, &mut ben);
+    assert_eq!(ben.region_sound(clip), Some(RegionSound::WithoutEffects));
+    ben.undo(UndoScope::Edits).unwrap();
+    agree(&mut anna, &mut ben);
+    assert_same_sound(&wet, &hear_the_same(&mut anna, &mut ben));
+    anna.insert_plugin(track, instrument(), None).unwrap();
+    agree(&mut anna, &mut ben);
+    assert!(ben.edit(|e| e.add_notes(source, &[note])).is_err());
+    anna.undo(UndoScope::Edits).unwrap();
+    agree(&mut anna, &mut ben);
+    assert_eq!(ben.zones(slot).next(), Some((zone, &z)));
+    ben.edit(|e| e.add_notes(source, &[note])).unwrap();
+}
+
+#[test]
+fn sampler_conversion_keeps_the_audio_and_undo_restores_the_source() {
+    use moss_project_model::{FlexPoint, UndoScope};
+    use moss_project_session::{Instrument, SliceAt};
+    let mut rig = Rig::new("Anna");
+    let (_, clip) = sing(&mut rig, 1);
+    rig.edit(|e| {
+        e.flex(
+            clip,
+            &[FlexPoint {
+                frame: 24000,
+                heard_at: 24000,
+            }],
+            "Marker",
+        )
+    })
+    .unwrap();
+    let before = bounce(&mut rig);
+    rig.take_finished();
+    rig.slice_region(clip, SliceAt::Flex).unwrap();
+    rig.until("sliced", |s| s.bounce_jobs().next().is_none());
+    let result = rig.take_finished().pop().unwrap().1.unwrap();
+    let track = result.tracks[0];
+    let slot = rig.project().instrument(track).unwrap().id;
+    assert_eq!(rig.instrument(slot), Some(Instrument::Sampler));
+    assert!(rig.project().clip(clip).unwrap().muted);
+    let zones: Vec<_> = rig
+        .zones(slot)
+        .map(|(_, z)| (z.keys, z.start, z.end))
+        .collect();
+    assert_eq!(zones, [((36, 36), 0, 24000), ((37, 37), 24000, 96000)]);
+    assert_same_sound(&before, &bounce(&mut rig));
+    let (first, &current_zone) = rig.zones(slot).next().unwrap();
+    let mut trim = current_zone;
+    trim.end = 20000;
+    rig.change_zone(first, trim).unwrap();
+    assert_eq!(rig.zones(slot).nth(1).unwrap().1.start, trim.end);
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(rig.zones(slot).nth(1).unwrap().1.start, 24000);
+    rig.undo(UndoScope::Edits).unwrap();
+    assert!(rig.project().track(track).is_none());
+    assert!(!rig.project().clip(clip).unwrap().muted);
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let slot = rig.insert_instrument(track, Instrument::Sampler).unwrap();
+    let source = rig.project().clip(clip).unwrap().source;
+    let id = rig.add_zone_from_recording(slot, source).unwrap();
+    assert!(rig.map_zones(slot, 128).is_err());
+    rig.map_zones(slot, 48).unwrap();
+    let mut zone = *rig.project().zone(id).unwrap().1;
+    assert_eq!(zone.keys, (48, 48));
+    zone.sustain = Some((6, 8));
+    zone.crossfade = 2;
+    assert!(rig.change_zone(id, zone).is_err());
+    rig.load_preset(slot, 1).unwrap();
+    assert!(rig.load_preset(slot, 9).is_err());
+}
+
+#[test]
+fn side_chain_print_changes_only_with_what_the_detector_hears() {
+    let mut anna = Rig::new("Anna");
+    let (main, _) = sing(&mut anna, 1);
+    let (key, _) = sing(&mut anna, 1);
+    let compressor = anna.insert_effect(main, Effect::Compressor, None).unwrap();
+    let _gain = add_effect(&mut anna, main, effect(), 64);
+    anna.edit(|e| {
+        e.set_output(&[key], None)?;
+        e.set_side_chain(&[compressor], Some(key))
+    })
+    .unwrap();
+    let mut ben = share(&mut anna);
+    let ducked = hear_the_same(&mut anna, &mut ben);
+    let printed = |s: &Session| {
+        let p = s.project();
+        p.exact_print(&p.passages(main)[0], &p.segments(main)[0])
+            .unwrap()
+            .id
+    };
+    let original = printed(&ben);
+    ben.edit(|e| e.set_volume(key, -36.)).unwrap();
+    agree(&mut anna, &mut ben);
+    assert_eq!(printed(&anna), original);
+    ben.edit(|e| e.mute_tracks(&[key], true)).unwrap();
+    agree(&mut anna, &mut ben);
+    let dry = hear_the_same(&mut anna, &mut ben);
+    assert_ne!(printed(&ben), original);
+    assert!(peak(&ducked[48000..]) < peak(&dry[48000..]) * 0.8);
+    ben.undo(moss_project_model::UndoScope::Everything).unwrap();
+    agree(&mut anna, &mut ben);
+    assert_eq!(printed(&ben), original);
+    assert_same_sound(&ducked, &hear_the_same(&mut anna, &mut ben));
+}
+
+#[test]
+fn side_chain_solo_export_and_bounce_in_place_keep_the_detector_private() {
+    let mut rig = Rig::new("Anna");
+    let (main, clip) = sing(&mut rig, 1);
+    let (key, _) = sing(&mut rig, 1);
+    let gate = rig.insert_effect(main, Effect::Gate, None).unwrap();
+    rig.edit(|e| {
+        e.set_side_chain(&[gate], Some(key))?;
+        e.set_output(&[key], None)
+    })
+    .unwrap();
+    let reference = bounce(&mut rig);
+    assert!((peak(&reference) - 0.4).abs() < 0.001);
+    rig.edit(|e| e.set_output(&[key], TrackId::OUTPUT)).unwrap();
+    rig.solo_tracks(&[main], true);
+    assert_same_sound(&reference, &bounce(&mut rig));
+    rig.solo_nothing();
+    rig.take_finished();
+    let folder = rig.folder().join("Stems");
+    std::fs::create_dir(&folder).unwrap();
+    rig.export_tracks(&[main], &folder, ExportOptions::default())
+        .unwrap();
+    done(&mut rig);
+    let result = rig.take_finished().pop().unwrap().1.unwrap();
+    assert_same_sound(&reference, &read(&result.files[0]));
+    rig.bounce_in_place(BounceSource::Regions(vec![clip]), InPlaceOptions::default())
+        .unwrap();
+    done(&mut rig);
+    let result = rig.take_finished().pop().unwrap().1.unwrap();
+    assert!(!result.regions.is_empty());
+    rig.undo(moss_project_model::UndoScope::Edits).unwrap();
+    rig.edit(|e| e.mute_tracks(&[key], true)).unwrap();
+    assert!(peak(&bounce(&mut rig)) < 0.0001);
+}
+
+#[test]
+fn side_chain_effect_after_an_instrument_is_printed_separately() {
+    let mut anna = Rig::new("Anna");
+    let (track, organ) = anna.add_instrument("Organ");
+    let (key, _) = sing(&mut anna, 1);
+    play_notes(&mut anna, track, 0, &[60, 62]);
+    let fx = add_effect(&mut anna, track, effect(), 64);
+    anna.edit(|e| e.set_side_chain(&[fx], Some(key))).unwrap();
+    assert_eq!(
+        anna.project()
+            .first_segment(track)
+            .iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        [organ]
+    );
+    assert_eq!(anna.project().segments(track)[0].through, [fx]);
+    let mut ben = share(&mut anna);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert!(peak(&sound) > 0.1);
+}
+
+#[test]
+fn side_chains_and_output_pairs_are_heard_while_playing() {
+    let mut anna = Rig::new("Anna");
+    anna.plugins
+        .outputs
+        .replace(vec!["Main".into(), "Room".into()]);
+    let (kit, slot) = anna.add_instrument("Kit");
+    anna.until("output names", |s| {
+        s.project()
+            .slot(slot)
+            .is_some_and(|s| s.output_names.len() == 2)
+    });
+    let room = anna.edit(|e| e.add_output_bus(kit)).unwrap();
+    play_notes(&mut anna, kit, 0, &[60; 4]);
+    let (voice, _) = sing(&mut anna, 1);
+    let second = Duration::from_secs(1);
+    let listen = |rig: &mut Rig| {
+        // Another routing starts a plug-in again.
+        rig.tick();
+        rig.until("the plug-ins are ready", |s| {
+            let slots = [kit, voice].map(|track| s.project().slots(track).to_vec());
+            let mut slots = slots.iter().flatten();
+            slots.all(|slot| s.slot_state(slot.id).status == SlotStatus::Ready)
+        });
+        // The faders of the last change have come to rest.
+        rig.play_for(second);
+        rig.seek(0);
+        rig.play();
+        let heard = rig.play_for(second);
+        rig.stop();
+        peak(&heard)
+    };
+    anna.solo_tracks(&[kit], true);
+    let main = listen(&mut anna);
+    assert!(main > 0.05);
+    anna.solo_nothing();
+    anna.solo_tracks(&[room], true);
+    let pair = listen(&mut anna);
+    assert!((pair - 0.25 * main).abs() < 0.005, "{pair} of {main}");
+    anna.solo_nothing();
+    anna.solo_tracks(&[voice], true);
+    assert!((listen(&mut anna) - 0.4).abs() < 0.005);
+    let gain = add_effect(&mut anna, voice, effect(), 0);
+    anna.edit(|e| e.set_side_chain(&[gain], Some(room)))
+        .unwrap();
+    let keyed = listen(&mut anna);
+    assert!(keyed > 0.2 * 0.25 * main && keyed < 0.41 * 0.25 * main);
+}
+
+#[test]
+fn a_built_in_instrument_steers_an_owned_effect_for_everybody() {
+    use moss_project_session::Instrument;
+    for (kind, level) in [(Instrument::Synth, 2014), (Instrument::Drums, 2103)] {
+        let mut anna = Rig::new("Anna");
+        let (voice, _) = sing(&mut anna, 1);
+        let key = anna
+            .edit(|e| e.add_track(TrackKind::Instrument, "Key", None))
+            .unwrap();
+        let slot = anna.insert_instrument(key, kind).unwrap();
+        let clip = play_notes(&mut anna, key, 0, &[36, 36]);
+        let gain = add_effect(&mut anna, voice, effect(), 0);
+        anna.edit(|e| {
+            e.set_output(&[key], None)?;
+            e.set_side_chain(&[gain], Some(key))
+        })
+        .unwrap();
+        let mut ben = share(&mut anna);
+        let sound = hear_the_same(&mut anna, &mut ben);
+        assert!(loudness(&sound, 0, 1) > 0.01);
+        let printed = |s: &Session| {
+            let p = s.project();
+            let print = p.exact_print(&p.passages(voice)[0], &p.segments(voice)[0]);
+            print.unwrap().id
+        };
+        let first = printed(&ben);
+        // Ben plays the trigger, too: its notes and its knobs are his as well.
+        let source = ben.project().clip(clip).unwrap().source;
+        let note = NewNote {
+            start: 3 * BEAT,
+            length: BEAT / 2,
+            key: 36,
+            velocity: 127,
+        };
+        ben.edit(|e| e.add_notes(source, &[note])).unwrap();
+        agree(&mut anna, &mut ben);
+        let more = hear_the_same(&mut anna, &mut ben);
+        let second = printed(&ben);
+        assert_ne!(first, second);
+        assert!(loudness(&more, 3, 4) > 2. * loudness(&sound, 3, 4) + 0.001);
+        ben.turn_knobs(slot, &[(level, Some(-30.))]).unwrap();
+        agree(&mut anna, &mut ben);
+        let quiet = hear_the_same(&mut anna, &mut ben);
+        assert_ne!(printed(&ben), second);
+        assert!(peak(&quiet) < 0.5 * peak(&more));
+    }
+}
+
+#[test]
+fn a_sampler_steers_an_owned_effect_only_when_its_samples_are_there() {
+    use moss_project_model::Zone;
+    use moss_project_session::Instrument;
+    let mut anna = Rig::new("Anna");
+    let (voice, clip) = sing(&mut anna, 1);
+    let recording = anna.project().clip(clip).unwrap().source;
+    let recording = anna.project().recording(recording).unwrap();
+    let (file, frames) = (recording.file, recording.frames);
+    let key = anna
+        .edit(|e| e.add_track(TrackKind::Instrument, "Key", None))
+        .unwrap();
+    let slot = anna.insert_instrument(key, Instrument::Sampler).unwrap();
+    anna.add_zone(slot, Zone::new(file, frames)).unwrap();
+    play_notes(&mut anna, key, 0, &[60, 62]);
+    let gain = add_effect(&mut anna, voice, effect(), 0);
+    anna.edit(|e| {
+        e.set_output(&[key], None)?;
+        e.set_side_chain(&[gain], Some(key))
+    })
+    .unwrap();
+    let mut ben = share(&mut anna);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert!(loudness(&sound, 1, 2) > 0.01);
+    // A sample that nobody has must not become silence in a print.
+    let missing = Zone::new(FileHash([9; 32]), frames);
+    anna.add_zone(slot, missing).unwrap();
+    agree(&mut anna, &mut ben);
+    anna.play_for(Duration::from_secs(8));
+    let p = anna.project();
+    assert!(
+        p.exact_print(&p.passages(voice)[0], &p.segments(voice)[0])
+            .is_none()
+    );
+}
+
+#[test]
+fn a_built_in_instrument_goes_through_a_steered_effect() {
+    use moss_project_session::Instrument;
+    let mut anna = Rig::new("Anna");
+    let track = anna
+        .edit(|e| e.add_track(TrackKind::Instrument, "Pad", None))
+        .unwrap();
+    anna.insert_instrument(track, Instrument::Synth).unwrap();
+    play_notes(&mut anna, track, 0, &[60, 62, 64, 65]);
+    let (key, voice) = sing(&mut anna, 1);
+    // The key is there in the second half only.
+    anna.edit(|e| e.move_clips(&[to(voice, key, 2 * BEAT)]))
+        .unwrap();
+    let gain = add_effect(&mut anna, track, effect(), 0);
+    anna.edit(|e| {
+        e.set_output(&[key], None)?;
+        e.set_side_chain(&[gain], Some(key))
+    })
+    .unwrap();
+    let mut ben = share(&mut anna);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert!(loudness(&sound, 0, 2) < 1e-4);
+    assert!(loudness(&sound, 2, 4) > 0.01);
+}
+
+#[test]
+fn nobody_prints_what_is_steered_through_an_effect_that_is_missing() {
+    let mut anna = Rig::new("Anna");
+    let (voice, _) = sing(&mut anna, 1);
+    let (key, _) = sing(&mut anna, 1);
+    let bus = anna
+        .edit(|e| {
+            let bus = e.add_track(TrackKind::Bus, "Keys", None)?;
+            e.set_output(&[key], Some(bus))?;
+            Ok(bus)
+        })
+        .unwrap();
+    let gain = add_effect(&mut anna, voice, effect(), 0);
+    let other = add_effect(&mut anna, bus, bens_effect(), 0);
+    anna.edit(|e| {
+        e.set_output(&[bus], None)?;
+        e.set_side_chain(&[gain], Some(bus))
+    })
+    .unwrap();
+    anna.plugins.uninstall(&bens_effect());
+    let mut ben = share(&mut anna);
+    until([&mut anna, &mut ben], "Anna is told", |[anna, ben]| {
+        have_the_same(anna, ben) && anna.jobs().is_empty()
+    });
+    let end = Instant::now() + Duration::from_secs(4);
+    until([&mut anna, &mut ben], "time passes", |_| {
+        Instant::now() > end
+    });
+    let p = anna.project();
+    let has_print = |p: &Project| {
+        p.exact_print(&p.passages(voice)[0], &p.segments(voice)[0])
+            .is_some()
+    };
+    assert!(!has_print(p));
+    let told = anna.notices();
+    let told: Vec<_> = told.iter().filter(|n| n.contains("Ben's Gain")).collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    anna.edit(|e| e.bypass_slot(other, true)).unwrap();
+    agree(&mut anna, &mut ben);
+    assert!(peak(&hear_the_same(&mut anna, &mut ben)) > 0.1);
+}
+
+#[test]
+fn bounced_regions_hear_all_of_the_track_that_steers_them() {
+    for through_a_bus in [false, true] {
+        let mut rig = Rig::new("Anna");
+        let (voice, long) = sing(&mut rig, 2);
+        let (key, first) = sing(&mut rig, 1);
+        let gate = rig.insert_effect(voice, Effect::Gate, None).unwrap();
+        rig.edit(|e| {
+            e.copy_clips(&[to(first, key, BAR)], false)?;
+            // It goes on long after what is bounced.
+            e.copy_clips(&[to(first, key, 20 * BAR)], false)?;
+            let mut source = key;
+            if through_a_bus {
+                source = e.add_track(TrackKind::Bus, "Keys", None)?;
+                e.set_output(&[key], Some(source))?;
+                e.set_output(&[source], None)?;
+            }
+            e.set_side_chain(&[gate], Some(source))
+        })
+        .unwrap();
+        rig.bounce_in_place(
+            BounceSource::Regions(vec![long, first]),
+            InPlaceOptions::default(),
+        )
+        .unwrap();
+        done(&mut rig);
+        let result = rig.take_finished().pop().unwrap().1.unwrap();
+        let clip = rig.project().clip(result.regions[0]).unwrap();
+        let file = rig.project().recording(clip.source).unwrap().file;
+        let path = rig.song().join("files").join(format!("{file}.wav"));
+        let sound = read(&path);
+        // Both begin with the same wave. Then the voice goes on alone, while the
+        // region of the key that was not chosen keeps the gate open.
+        assert_loud(&sound, 1, 3, 0.8);
+        assert_loud(&sound, 5, 7, 0.4);
+        let frames = sound.len() as f64 / 2.;
+        let bars = frames / rig.project().tempo().frames_at(BAR as f64);
+        assert!(bars < 4., "{through_a_bus}: {bars} bars");
+    }
+}
+
+#[test]
+fn arming_a_group_leaves_out_the_instrument_of_somebody_else() {
+    let mut anna = Rig::new("Anna");
+    let (organ, _) = anna.add_instrument("Organ");
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    let (keys, _) = ben.add_instrument("Keys");
+    let voice = ben
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    let group = ben
+        .edit(|e| e.add_group("All", 1, &[voice, organ]))
+        .unwrap();
+    ben.edit(|e| e.set_group_setting(group, moss_project_model::Field::GROUP_RECORD_ENABLE, true))
+        .unwrap();
+    agree(&mut anna, &mut ben);
+    ben.arm_track(keys, true);
+    ben.arm_track(voice, true);
+    ben.tick();
+    assert!(ben.track_state(voice).armed && ben.track_state(keys).armed);
+    assert!(!ben.track_state(organ).armed);
+}
+
+#[test]
+fn output_pairs_share_one_version_and_switch_together() {
+    let mut anna = Rig::new("Anna");
+    anna.plugins
+        .outputs
+        .replace(vec!["Main".into(), "Room".into(), "Overheads".into()]);
+    let (track, slot) = anna.add_instrument("Organ");
+    let clip = play_notes(&mut anna, track, 0, &[60, 64]);
+    let mut ben = share(&mut anna);
+    let first = hear_the_same(&mut anna, &mut ben);
+    let version = |s: &Session| {
+        s.project()
+            .version_for(s.project().clip(clip).unwrap())
+            .unwrap()
+            .0
+            .clone()
+    };
+    let old = version(&ben);
+    assert!(old.outputs.is_empty());
+    assert!(ben.project().slot(slot).unwrap().output_names.len() > 1);
+    let room = ben.edit(|e| e.add_output_bus(track)).unwrap();
+    let overheads = ben.edit(|e| e.add_output_bus(track)).unwrap();
+    assert!(ben.edit(|e| e.add_output_bus(track)).is_err());
+    assert_eq!(ben.project().track(room).unwrap().name, "Room");
+    assert_eq!(
+        ben.project().track(overheads).unwrap().input,
+        Some((track, 2))
+    );
+    agree(&mut anna, &mut ben);
+    let full = hear_the_same(&mut anna, &mut ben);
+    let all = version(&ben);
+    assert_ne!(old.recipe, all.recipe);
+    assert_eq!(all.outputs.len(), 2);
+    assert!(all.files().all(|f| ben.file_state(f) == FileState::Ready));
+    assert_same_sound(
+        &full,
+        &first
+            .iter()
+            .enumerate()
+            .map(|(i, x)| x * if i % 2 == 0 { 1.75 } else { 0.25 })
+            .collect::<Vec<_>>(),
+    );
+    for (bus, scale) in [(room, 0.25), (overheads, 0.5)] {
+        anna.solo_tracks(&[bus], true);
+        ben.solo_tracks(&[bus], true);
+        let pair = hear_the_same(&mut anna, &mut ben);
+        assert!((peak(&pair) - scale * peak(&first)).abs() < 1e-5);
+        anna.solo_nothing();
+        ben.solo_nothing();
+    }
+    anna.edit(|e| e.set_output(&[track], None)).unwrap();
+    agree(&mut anna, &mut ben);
+    let extras = hear_the_same(&mut anna, &mut ben);
+    assert!((peak(&extras) - 0.75 * peak(&first)).abs() < 1e-5);
+    assert_eq!(version(&ben).id, all.id);
+    ben.edit(|e| e.remove_output_bus(track)).unwrap();
+    agree(&mut anna, &mut ben);
+    let one = hear_the_same(&mut anna, &mut ben);
+    assert!((peak(&one) - 0.25 * peak(&first)).abs() < 1e-5);
+    ben.undo(moss_project_model::UndoScope::Edits).unwrap();
+    agree(&mut anna, &mut ben);
+    assert_same_sound(&extras, &hear_the_same(&mut anna, &mut ben));
+    assert_eq!(version(&ben).id, all.id);
+    anna.render_track(track).unwrap();
+    until(
+        [&mut anna, &mut ben],
+        "new render has all pairs",
+        |[a, b]| have_the_same(a, b) && version(b).id != all.id && is_complete(b),
+    );
+    assert_eq!(version(&ben).outputs, all.outputs);
+    assert_same_sound(&extras, &hear_the_same(&mut anna, &mut ben));
+}
+
+#[test]
+fn a_side_chain_can_listen_to_an_instrument_output_with_no_main_mix() {
+    let mut anna = Rig::new("Anna");
+    anna.plugins
+        .outputs
+        .replace(vec!["Main".into(), "Room".into()]);
+    let (instrument, slot) = anna.add_instrument("Kit");
+    anna.until("output names", |s| {
+        s.project()
+            .slot(slot)
+            .is_some_and(|s| s.output_names.len() == 2)
+    });
+    let bus = anna.edit(|e| e.add_output_bus(instrument)).unwrap();
+    play_notes(&mut anna, instrument, 0, &[60, 64]);
+    let (track, _) = sing(&mut anna, 1);
+    let gain = add_effect(&mut anna, track, effect(), 0);
+    anna.edit(|e| {
+        e.set_output(&[instrument, bus], None)?;
+        e.set_side_chain(&[gain], Some(bus))
+    })
+    .unwrap();
+    let mut ben = share(&mut anna);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert!(peak(&sound) > 0.001 && peak(&sound) < 0.1);
+    assert!(peak(&sound[96000..]) < 0.0001);
+}
+
+/// The two hidden apps have no plug-ins. Supply an old print from the
+/// in-memory test host, then go offline before it can be replaced.
+#[test]
+#[ignore = "scripts/ui-tests/regions.py provides a temporary loopback project"]
+fn drive_region_print_owner() {
+    let mut invite = String::new();
+    std::io::stdin().read_line(&mut invite).unwrap();
+    let invite = invite.trim();
+    assert!(invite.starts_with("moss://127.0.0.1:"));
+    let mut owner = Rig::without_project("Print owner");
+    owner.join(invite);
+    owner.until("the reversed region and its recording", |s| {
+        s.project()
+            .clips()
+            .any(|c| c.reversed && s.region_sound(c.id) == Some(RegionSound::UpToDate))
+    });
+    let track = owner.project().clips().find(|c| c.reversed).unwrap().track;
+    let slot = add_effect(&mut owner, track, effect(), 128);
+    owner.render_track(track).unwrap();
+    owner.until("the shared print", |s| {
+        let p = s.project();
+        let passages = p.passages(track);
+        let segments = p.segments(track);
+        !passages.is_empty()
+            && passages
+                .iter()
+                .all(|passage| p.exact_print(passage, &segments[0]).is_some())
+            && s.sharing().unsent == 0
+            && s.jobs().is_empty()
+    });
+    turn(&mut owner, slot, 64);
+    owner.until("the new settings", |s| {
+        s.sharing().unsent == 0 && s.jobs().is_empty()
+    });
+    owner.close();
+}
+
+#[test]
+fn midi_fx_shared_synth_apply_and_undo() {
+    use moss_project_model::{ControlKind, MidiEffect, NewControl, UndoScope};
+    let mut anna = Rig::new("Anna");
+    let mut ben = share(&mut anna);
+    let track = anna
+        .edit(|e| e.add_track(TrackKind::Instrument, "Pulse", None))
+        .unwrap();
+    anna.insert_instrument(track, moss_project_session::Instrument::Synth)
+        .unwrap();
+    let clip = play_notes(&mut anna, track, 0, &[60, 62, 65]);
+    let source = anna.project().clip(clip).unwrap().source;
+    let arp = anna
+        .insert_midi_effect(track, MidiEffect::Arpeggiator, None)
+        .unwrap();
+    agree(&mut anna, &mut ben);
+    anna.turn_knobs(arp, &[(3003, Some(60.))]).unwrap();
+    ben.edit(|e| {
+        e.group("Change pulse", |e| {
+            e.turn_knobs(arp, &[(3001, Some(10.))])?;
+            e.add_notes(
+                source,
+                &[NewNote {
+                    start: 0,
+                    length: BEAT,
+                    key: 67,
+                    velocity: 97,
+                }],
+            )?;
+            e.add_controls(
+                source,
+                &[
+                    NewControl {
+                        tick: 0,
+                        kind: ControlKind::Controller(1),
+                        amount: 0.2,
+                    },
+                    NewControl {
+                        tick: 0,
+                        kind: ControlKind::Controller(64),
+                        amount: 1.,
+                    },
+                    NewControl {
+                        tick: 3 * BEAT,
+                        kind: ControlKind::Controller(64),
+                        amount: 0.,
+                    },
+                ],
+            )?;
+            Ok(())
+        })
+    })
+    .unwrap();
+    agree(&mut anna, &mut ben);
+    let before = anna.project().performance(track);
+    assert_eq!(before.notes.len(), 24);
+    assert_eq!(before.notes[1].key, 67);
+    let sound = bounce(&mut anna);
+    assert!(peak(&sound) > 0.001);
+    assert!(sound == bounce(&mut ben));
+    ben.apply_midi_effects(&[clip]).unwrap();
+    agree(&mut anna, &mut ben);
+    assert!(anna.project().slot(arp).unwrap().bypassed);
+    assert_eq!(anna.project().performance(track), before);
+    assert!(sound == bounce(&mut anna));
+    ben.undo(UndoScope::Edits).unwrap();
+    agree(&mut anna, &mut ben);
+    assert!(!anna.project().slot(arp).unwrap().bypassed);
+    assert_eq!(anna.project().notes(source).len(), 4);
+    assert_eq!(anna.project().controls(source).len(), 3);
+    assert_eq!(anna.project().performance(track), before);
+
+    // A shared instrument feeding Anna's effect is printed for Ben. His
+    // MIDI edit must invalidate that print just like a change to the notes.
+    let effect = add_effect(&mut anna, track, effect(), 128);
+    let printed = hear_the_same(&mut anna, &mut ben);
+    assert!(peak(&printed) > 0.001);
+    ben.turn_knobs(arp, &[(3001, Some(4.))]).unwrap();
+    ben.tick();
+    assert_eq!(ben.missing_effects(clip), [effect]);
+    let slower = hear_the_same(&mut anna, &mut ben);
+    let length = printed.len().min(slower.len());
+    assert!(difference(&printed[..length], &slower[..length]) > 0.001);
+}
+
+#[test]
+fn midi_fx_are_in_annas_instrument_version_and_locked_like_the_notes() {
+    use moss_project_model::MidiEffect;
+    let mut anna = Rig::new("Anna");
+    let mut ben = share(&mut anna);
+    let (track, _) = anna.add_instrument("Keys");
+    let clip = play_notes(&mut anna, track, 0, &[60, 64]);
+    let arp = anna
+        .insert_midi_effect(track, MidiEffect::Arpeggiator, None)
+        .unwrap();
+    let wet = hear_the_same(&mut anna, &mut ben);
+    assert!(peak(&wet) > 0.001);
+    let recipe = |s: &Session| {
+        s.project()
+            .recipe_for(s.project().clip(clip).unwrap())
+            .unwrap()
+    };
+    let original = recipe(&ben);
+    assert!(ben.apply_midi_effects(&[clip]).is_err());
+    assert!(ben.turn_knobs(arp, &[(3001, Some(1.))]).is_err());
+    assert!(ben.bypass_plugin(arp, true).is_err());
+    assert!(ben.remove_plugin(arp).is_err());
+    assert!(
+        ben.edit(|e| e.add_points(Automated::Knob(arp, 3001), &[(0, 0.)]))
+            .is_err()
+    );
+    anna.edit(|e| e.add_points(Automated::Knob(arp, 3001), &[(0, 10. / 11.)]))
+        .unwrap();
+    agree(&mut anna, &mut ben);
+    assert_ne!(recipe(&ben), original);
+    assert_eq!(ben.region_sound(clip), Some(RegionSound::Older));
+    let fast = hear_the_same(&mut anna, &mut ben);
+    // Changing the last gate also changes the length of the rendered tail.
+    let common = wet.len().min(fast.len());
+    assert!(difference(&wet[..common], &fast[..common]) > 0.005);
+}
+
+fn check_slices(start: Ticks, end: Ticks, frame: i64) {
+    let mut rig = Rig::new("Anna");
+    let (track, clip) = sing(&mut rig, 1);
+    rig.edit(|e| {
+        e.move_clips(&[to(clip, track, start)])?;
+        if end > start + BAR {
+            e.loop_clips(&[clip], moss_project_model::Loop::Until(end))?;
+        }
+        e.flex(
+            clip,
+            &[moss_project_model::FlexPoint {
+                frame,
+                heard_at: frame,
+            }],
+            "Marker",
+        )
+    })
+    .unwrap();
+    let before = bounce(&mut rig);
+    rig.take_finished();
+    rig.slice_region(clip, moss_project_session::SliceAt::Flex)
+        .unwrap();
+    done(&mut rig);
+    let result = rig.take_finished().pop().unwrap().1.unwrap();
+    let new = rig.project().clip(result.regions[0]).unwrap();
+    assert_eq!((new.start, new.repeats_until), (start, end));
+    assert_same_sound(&before, &bounce(&mut rig));
+}
+
+#[test]
+fn slices_start_on_beat_two() {
+    check_slices(BEAT, BEAT + BAR, 24000);
+}
+
+#[test]
+fn slices_keep_repeats() {
+    check_slices(0, 3 * BAR, 24000);
+}
+
+#[test]
+fn slices_share_the_note_frame() {
+    check_slices(0, BAR, 24005);
+}
+
+#[test]
+fn missing_sampler_layer_is_reported_and_kept() {
+    let mut rig = Rig::new("Anna");
+    let (_, audio) = sing(&mut rig, 1);
+    let source = rig.project().clip(audio).unwrap().source;
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Layers", None))
+        .unwrap();
+    let slot = rig
+        .insert_instrument(track, moss_project_session::Instrument::Sampler)
+        .unwrap();
+    rig.add_zone_from_recording(slot, source).unwrap();
+    let clip = play_notes(&mut rig, track, 0, &[60]);
+    let mut layer = moss_project_model::Zone::new(FileHash([81; 32]), 48000);
+    layer.keys = (61, 61);
+    let id = rig.add_zone(slot, layer).unwrap();
+    bounce(&mut rig);
+    let remarks = rig
+        .take_finished()
+        .pop()
+        .unwrap()
+        .1
+        .unwrap()
+        .remarks
+        .join(" ");
+    assert!(!remarks.contains("missing"), "{remarks}");
+    layer.keys = (60, 60);
+    rig.change_zone(id, layer).unwrap();
+    rig.bounce_in_place(BounceSource::Regions(vec![clip]), InPlaceOptions::default())
+        .unwrap();
+    done(&mut rig);
+    let remarks = rig
+        .take_finished()
+        .pop()
+        .unwrap()
+        .1
+        .unwrap()
+        .remarks
+        .join(" ");
+    assert!(
+        remarks.contains("missing") && remarks.contains("Line"),
+        "{remarks}"
+    );
+    assert!(!rig.project().clip(clip).unwrap().muted);
+}
+
+#[test]
+fn stack_exports_follow_remote_faders_and_capture_a_single_bus() {
+    let mut rig = Rig::new("Anna");
+    let (a, _) = sing(&mut rig, 1);
+    let (b, _) = sing(&mut rig, 1);
+    let f = rig
+        .create_track_stack(&[a, b], moss_project_model::StackKind::Folder, "Pair")
+        .unwrap();
+    rig.edit(|e| e.set_volume(f, -9.)).unwrap();
+    let reference = bounce(&mut rig);
+    assert!(peak(&reference) > 0.01);
+    rig.take_finished();
+    rig.toggle_stack(f, false, false);
+    let folder = rig.folder().to_owned();
+    let mut options = ExportOptions {
+        format: Format::Float32,
+        ..Default::default()
+    };
+    options.render.include_volume_pan = true;
+    rig.export_tracks(&[f], &folder, options).unwrap();
+    done(&mut rig);
+    let files = rig.take_finished().pop().unwrap().1.unwrap().files;
+    assert_eq!(files.len(), 2);
+    let sum: Vec<_> = read(&files[0])
+        .iter()
+        .zip(read(&files[1]))
+        .map(|(a, b)| a + b)
+        .collect();
+    assert_same_sound(&reference, &sum);
+    let bus = rig.convert_folder_stack(f).unwrap();
+    rig.export_tracks(&[bus], &folder, options).unwrap();
+    done(&mut rig);
+    let files = rig.take_finished().pop().unwrap().1.unwrap().files;
+    assert_eq!(files.len(), 1);
+    assert_same_sound(&reference, &read(&files[0]));
+    let outer = rig
+        .create_track_stack(&[bus], moss_project_model::StackKind::Folder, "Outer")
+        .unwrap();
+    rig.edit(|e| e.set_volume(outer, -3.)).unwrap();
+    let before = bounce(&mut rig);
+    rig.take_finished();
+    rig.bounce_in_place(BounceSource::Tracks(vec![bus]), InPlaceOptions::default())
+        .unwrap();
+    done(&mut rig);
+    let result = rig.take_finished().pop().unwrap().1.unwrap();
+    assert_eq!(result.tracks.len(), 1);
+    assert_eq!(
+        rig.project().track(result.tracks[0]).unwrap().stack,
+        Some(outer)
+    );
+    assert_same_sound(&before, &bounce(&mut rig));
+}
+
+#[test]
+fn stack_flatten_keeps_one_folder_gain_on_each_output_and_send() {
+    let mut rig = Rig::new("Anna");
+    let (a, _) = sing(&mut rig, 1);
+    let sum = rig
+        .create_track_stack(&[a], moss_project_model::StackKind::Summing, "Sum")
+        .unwrap();
+    let f = rig
+        .create_track_stack(&[sum], moss_project_model::StackKind::Folder, "F")
+        .unwrap();
+    rig.edit(|e| {
+        e.set_volume(sum, -1.)?;
+        e.add_points(Automated::Volume(f), &[(0, -6.), (BAR, -12.)])?;
+        Ok(())
+    })
+    .unwrap();
+    let before = bounce(&mut rig);
+    rig.flatten_track_stack(sum).unwrap();
+    assert_same_sound(&before, &bounce(&mut rig));
+    rig.edit(|e| {
+        let mid = e.add_track(TrackKind::Bus, "Bridge", None)?;
+        e.set_output(&[a], mid)?;
+        e.set_output(&[mid], sum)?;
+        let hall = e.add_track(TrackKind::Bus, "Hall", None)?;
+        let post = e.add_send(a, hall)?;
+        e.set_send_level(post, -1.)
+    })
+    .unwrap();
+    let twice: Vec<_> = before.iter().map(|v| v * 2.).collect();
+    assert_same_sound(&twice, &bounce(&mut rig));
+    rig.edit(|e| {
+        let pre = e.project().sends(a)[0].id;
+        e.set_send_tap(pre, moss_project_model::Tap::PreFader)?;
+        e.mute_tracks(&[f], true)
+    })
+    .unwrap();
+    assert_eq!(peak(&bounce(&mut rig)), 0.);
+}
+
+#[test]
+fn stack_combined_bounce_prints_only_unshared_folder_controls() {
+    for (first_inside, mute) in [(false, false), (true, false), (false, true)] {
+        let mut rig = Rig::new("Anna");
+        let (a, _) = sing(&mut rig, 1);
+        let (b, _) = sing(&mut rig, 1);
+        let g = rig
+            .create_track_stack(
+                &[if first_inside { a } else { b }],
+                moss_project_model::StackKind::Folder,
+                "G",
+            )
+            .unwrap();
+        let f = rig
+            .create_track_stack(
+                &[if first_inside { b } else { a }, g],
+                moss_project_model::StackKind::Folder,
+                "F",
+            )
+            .unwrap();
+        rig.edit(|e| {
+            e.set_volume(f, -3.)?;
+            if mute {
+                e.mute_tracks(&[g], true)?;
+            } else {
+                e.add_points(Automated::Volume(g), &[(0, -10.), (BAR, -5.)])?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let before = bounce(&mut rig);
+        rig.take_finished();
+        rig.bounce_in_place(BounceSource::Tracks(vec![f]), InPlaceOptions::default())
+            .unwrap();
+        done(&mut rig);
+        let result = rig.take_finished().pop().unwrap().1.unwrap();
+        assert_eq!(
+            rig.project().track(result.tracks[0]).unwrap().stack,
+            Some(f)
+        );
+        assert_same_sound(&before, &bounce(&mut rig));
+    }
+}
+
+#[test]
+fn converting_a_folder_keeps_dry_and_wet_levels() {
+    for (tap, dry) in [
+        (moss_project_model::Tap::PostPan, true),
+        (moss_project_model::Tap::PreFader, true),
+        (moss_project_model::Tap::PostPan, false),
+    ] {
+        let mut rig = Rig::new("Anna");
+        let (a, _) = sing(&mut rig, 1);
+        let f = rig
+            .create_track_stack(&[a], moss_project_model::StackKind::Folder, "Vox")
+            .unwrap();
+        let room = rig
+            .edit(|e| {
+                let room = e.add_track(TrackKind::Bus, "Room", None)?;
+                let send = e.add_send(a, room)?;
+                e.set_send_tap(send, tap)?;
+                e.set_send_level(send, 0.)?;
+                e.set_volume(f, -8.)?;
+                if !dry {
+                    e.set_output(&[a], None)?;
+                }
+                Ok(room)
+            })
+            .unwrap();
+        rig.insert_effect(room, Effect::Reverb, None).unwrap();
+        let before = bounce(&mut rig);
+        rig.convert_folder_stack(f).unwrap();
+        assert_same_sound(&before, &bounce(&mut rig));
+    }
+}
+
+#[test]
+fn a_send_that_nobody_has_opened_does_not_stop_a_stack_bounce() {
+    let mut rig = Rig::new("Anna");
+    let (voice, clip) = sing(&mut rig, 1);
+    let choir = rig
+        .create_track_stack(&[voice], moss_project_model::StackKind::Summing, "Choir")
+        .unwrap();
+    rig.edit(|e| {
+        let hall = e.add_track(TrackKind::Bus, "Hall", None)?;
+        e.add_send(voice, hall)
+    })
+    .unwrap();
+    let before = bounce(&mut rig);
+    let source = BounceSource::Tracks(vec![choir]);
+    rig.bounce_in_place(source, InPlaceOptions::default())
+        .unwrap();
+    done(&mut rig);
+    assert!(rig.project().clip(clip).unwrap().muted);
+    assert_same_sound(&before, &bounce(&mut rig));
+}
+
+#[test]
+fn two_bounces_of_one_sound_at_the_same_moment_leave_one() {
+    #[derive(Clone, Copy, Debug)]
+    enum What {
+        Region,
+        Track,
+        Stack,
+    }
+    use What::*;
+    for (first, later) in [
+        (Track, Track),
+        (Track, Region),
+        (Region, Track),
+        (Stack, Track),
+        (Region, Stack),
+    ] {
+        let mut anna = Rig::new("Anna");
+        let (voice, clip) = sing(&mut anna, 2);
+        let choir = anna
+            .create_track_stack(&[voice], moss_project_model::StackKind::Summing, "Choir")
+            .unwrap();
+        let mut ben = share(&mut anna);
+        agree(&mut anna, &mut ben);
+        until([&mut anna, &mut ben], "Ben has the voice", |[_, ben]| {
+            ben.region_sound(clip) == Some(RegionSound::UpToDate)
+        });
+        let before = bounce(&mut anna);
+        let print = |rig: &mut Rig, what| {
+            let source = match what {
+                Region => BounceSource::Regions(vec![clip]),
+                Track => BounceSource::Tracks(vec![voice]),
+                Stack => BounceSource::Tracks(vec![choir]),
+            };
+            rig.bounce_in_place(source, InPlaceOptions::default())
+                .unwrap();
+            done(rig);
+        };
+        // Ben is away, and Anna's print is on the server when he comes back.
+        anna.close();
+        ben.until("the server is gone", |ben| {
+            matches!(ben.sharing().status, SharingStatus::Offline(_))
+        });
+        print(&mut ben, later);
+        ben.close();
+        anna.open();
+        print(&mut anna, first);
+        anna.until("the server has it", |anna| anna.sharing().unsent == 0);
+        ben.open();
+        agree(&mut anna, &mut ben);
+        until([&mut anna, &mut ben], "only one is left", |[a, b]| {
+            have_the_same(a, b) && a.project().clips().filter(|c| !c.muted).count() == 1
+        });
+        assert!(
+            ben.notices().iter().any(|n| n.contains("two bounces")),
+            "{first:?} {later:?}"
+        );
+        assert_same_sound(&before, &bounce(&mut anna));
+    }
+}
+
+#[test]
+fn stack_bounce_never_doubles_sources_with_outside_sends() {
+    for source in [
+        SourceAction::Mute,
+        SourceAction::Delete,
+        SourceAction::Leave,
+    ] {
+        let mut rig = Rig::new("Anna");
+        let (a, clip) = sing(&mut rig, 1);
+        let choir = rig
+            .create_track_stack(&[a], moss_project_model::StackKind::Summing, "Choir")
+            .unwrap();
+        rig.edit(|e| {
+            let hall = e.add_track(TrackKind::Bus, "Hall", None)?;
+            let send = e.add_send(a, hall)?;
+            e.set_send_level(send, 0.)
+        })
+        .unwrap();
+        let before = bounce(&mut rig);
+        rig.take_finished();
+        let job = rig.bounce_in_place(
+            BounceSource::Tracks(vec![choir]),
+            InPlaceOptions {
+                source,
+                ..Default::default()
+            },
+        );
+        if source == SourceAction::Leave {
+            job.unwrap();
+            done(&mut rig);
+            let result = rig.take_finished().pop().unwrap().1.unwrap();
+            assert!(result.remarks.iter().any(|r| r.contains("Hall")));
+            assert!(rig.project().clip(result.regions[0]).unwrap().muted);
+        } else {
+            assert!(job.unwrap_err().to_string().contains("Hall"));
+            assert_eq!(rig.bounce_jobs().count(), 0);
+        }
+        assert!(!rig.project().clip(clip).unwrap().muted);
+        assert_same_sound(&before, &bounce(&mut rig));
+    }
+}
+
+#[test]
+fn stack_duplicates_ignore_hidden_buses_after_the_last_row() {
+    let mut rig = Rig::new("Anna");
+    let (b, c) = rig
+        .edit(|e| {
+            let a = e.add_track(TrackKind::Audio, "A", None)?;
+            let bus = e.add_track(TrackKind::Bus, "Bus 1", None)?;
+            e.add_send(a, bus)?;
+            Ok((
+                e.add_track(TrackKind::Audio, "B", None)?,
+                e.add_track(TrackKind::Audio, "C", None)?,
+            ))
+        })
+        .unwrap();
+    let copies = rig.duplicate_tracks(&[b, c]).unwrap();
+    let rows: Vec<_> = rig
+        .project()
+        .tracks_in_order()
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(rows[rows.len() - 4..], [b, c, copies[0], copies[1]]);
+}
+
+#[test]
+fn a_future_insert_cannot_be_opened_rendered_or_skipped_in_a_bounce() {
+    for (unknown, notes) in [(false, false), (true, false), (false, true)] {
+        let mut rig = Rig::new("Anna");
+        let (track, clip) = if notes {
+            let (track, _) = rig.add_instrument("Organ");
+            (track, play_notes(&mut rig, track, 0, &[60]))
+        } else {
+            sing(&mut rig, 1)
+        };
+        let slot = support::future_slot(&mut rig, track, unknown);
+        rig.tick();
+        assert_eq!(rig.slot_state(slot).status, SlotStatus::NeedsUpdate);
+        if notes {
+            assert!(
+                rig.project()
+                    .first_segment(track)
+                    .iter()
+                    .any(|s| s.id == slot)
+            );
+        } else {
+            assert!(rig.missing_effects(clip).contains(&slot));
+        }
+        assert!(
+            rig.open_plugin_window(slot)
+                .unwrap_err()
+                .to_string()
+                .contains("newer Moss")
+        );
+        assert!(
+            rig.render_track(track)
+                .unwrap_err()
+                .to_string()
+                .contains("newer Moss")
+        );
+        let path = rig.folder().join("Incomplete.wav");
+        let job = rig
+            .bounce(&path, BounceRange::Song, Format::Float32)
+            .unwrap();
+        rig.set_late(job, Late::GoOn);
+        rig.until("the bounce was refused", |s| {
+            s.bounce_jobs().next().is_none()
+        });
+        let why = rig.take_finished_job(job).unwrap().unwrap_err();
+        assert!(why.contains("newer Moss"), "{why}");
+        assert!(!path.exists());
+    }
+}
+
+/// Ben has another build of Anna's effect, or none. It is in her file.
+#[test]
+fn my_effect_behind_a_build_that_only_the_other_has_is_printed() {
+    let mut anna = Rig::new("Anna");
+    let (track, _) = sing(&mut anna, 1);
+    anna.plugins.build.set(1);
+    let slot = add_effect(&mut anna, track, effect(), 128);
+    assert_eq!(
+        anna.project().slot(slot).unwrap().plugin_build,
+        Some([1; 16])
+    );
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    add_effect(&mut ben, track, bens_effect(), 100);
+    agree(&mut anna, &mut ben);
+    hear_the_same(&mut anna, &mut ben);
+}
+
+/// The sound is the same one. Only its mark has come while the file was made.
+#[test]
+fn a_build_entered_during_a_bounce_in_place_is_no_edit_of_the_source() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot) = rig.add_instrument("Keys");
+    let clip = play_notes(&mut rig, track, 0, &[60, 64]);
+    rig.until("it is ready", |rig| {
+        rig.slot_state(slot).status == SlotStatus::Ready
+    });
+    let options = InPlaceOptions {
+        source: SourceAction::Delete,
+        ..Default::default()
+    };
+    rig.bounce_in_place(BounceSource::Tracks(vec![track]), options)
+        .unwrap();
+    rig.tick();
+    rig.edit(|e| e.set_plugin_build(slot, Some([9; 16])))
+        .unwrap();
+    done(&mut rig);
+    let (_, result) = rig.take_finished().pop().unwrap();
+    let said = result.unwrap().remarks.join(" ");
+    assert!(!said.contains("edited"), "{said}");
+    assert!(rig.project().clip(clip).is_none(), "{said}");
+}
