@@ -21,7 +21,7 @@ use crate::{
     scan_bundle,
 };
 
-use crate::{PluginId, au::registry};
+use crate::{Format, PluginId, au::registry};
 type Outcome = Result<Vec<PluginInfo>, ScanError>;
 type Scanner = dyn Fn(&Path) -> Outcome + Send + Sync;
 
@@ -62,10 +62,8 @@ pub struct Bundle {
 
 impl Bundle {
     fn unit(&self) -> Option<[u8; 16]> {
-        match self.classes().first()?.id() {
-            PluginId::AudioUnit(id) => Some(id),
-            _ => None,
-        }
+        let id = self.classes().first()?.id;
+        (id.format == Format::AudioUnit).then_some(id.class)
     }
 
     pub fn state(&self) -> &BundleState {
@@ -195,14 +193,13 @@ impl PluginLibrary {
         self.cache.bundles.retain(|b| b.unit().is_none());
         let mut seen = HashSet::new();
         for info in units {
-            if (self.apple_only && &info.class_id[8..12] != b"appl") || !seen.insert(info.class_id)
-            {
+            if (self.apple_only && &info.id.class[8..12] != b"appl") || !seen.insert(info.id) {
                 continue;
             }
             self.cache.bundles.push(Bundle {
                 path: info.path.clone(),
                 stamp: [0; 6],
-                enabled: !self.cache.disabled_units.contains(&info.class_id),
+                enabled: !self.cache.disabled_units.contains(&info.id.class),
                 state: Ready(vec![info]),
                 needs_load: false,
                 requested: false,
@@ -250,7 +247,7 @@ impl PluginLibrary {
         let mut ids = HashSet::new();
         let mut plugins: Vec<_> = self
             .available()
-            .filter(|p| ids.insert(p.id()))
+            .filter(|p| ids.insert(p.id))
             .cloned()
             .collect();
         plugins.sort_by_cached_key(|p| p.name.to_lowercase());
@@ -267,7 +264,7 @@ impl PluginLibrary {
 
     pub fn find(&self, id: impl Into<PluginId>) -> Option<&PluginInfo> {
         let id = id.into();
-        self.available().find(|p| p.id() == id)
+        self.available().find(|p| p.id == id)
     }
 
     pub fn recent(&self) -> Vec<PluginInfo> {
@@ -670,17 +667,18 @@ impl Cache {
         // Old caches have only VST3 ids. Store AU preferences, never a
         // snapshot of the system registry.
         let extended = !self.disabled_units.is_empty()
-            || self
-                .recent
-                .iter()
-                .any(|id| matches!(id, PluginId::AudioUnit(_)));
+            || self.recent.iter().any(|id| id.format != Format::Vst3);
         out.push(self.recent.len() as u8 | (u8::from(extended) << 7));
         for id in &self.recent {
             if extended {
-                out.push(u8::from(matches!(id, PluginId::AudioUnit(_))));
+                // To a Moss without CLAP, 2 is an Audio Unit that is not installed.
+                out.push(match id.format {
+                    Format::Vst3 => 0,
+                    Format::AudioUnit => 1,
+                    Format::Clap => 2,
+                });
             }
-            let (PluginId::AudioUnit(bytes) | PluginId::Vst3(bytes)) = id;
-            out.extend_from_slice(bytes);
+            out.extend_from_slice(&id.class);
         }
         if extended {
             out.extend_from_slice(&(self.disabled_units.len() as u32).to_le_bytes());
@@ -702,8 +700,15 @@ impl Cache {
                     out.push(b'R');
                     out.extend_from_slice(&(plugins.len() as u64).to_le_bytes());
                     for p in plugins {
-                        out.extend_from_slice(&p.class_id);
-                        for value in [&p.name, &p.vendor, &p.version, &p.categories] {
+                        out.extend_from_slice(&p.id.class);
+                        // A Moss without CLAP must be able to read past this. If
+                        // it threw the list away, it would load every plug-in
+                        // again, and some open a licence window then.
+                        let categories = match p.id.format {
+                            Format::Clap => &format!("{}\0{}", p.categories, p.clap_id),
+                            _ => &p.categories,
+                        };
+                        for value in [&p.name, &p.vendor, &p.version, categories] {
                             put(&mut out, value.as_bytes());
                         }
                     }
@@ -744,13 +749,14 @@ impl Cache {
         }
         let mut recent = Vec::new();
         for _ in 0..count {
-            let au = extended && *input.split_off_first()? != 0;
-            let id = input.split_off(..16)?.try_into().ok()?;
-            recent.push(if au {
-                PluginId::AudioUnit(id)
-            } else {
-                PluginId::Vst3(id)
-            });
+            let format = match extended.then(|| input.split_off_first()).flatten() {
+                None if extended => return None,
+                None | Some(0) => Format::Vst3,
+                Some(1) => Format::AudioUnit,
+                Some(_) => Format::Clap,
+            };
+            let class = input.split_off(..16)?.try_into().ok()?;
+            recent.push(PluginId { format, class });
         }
         let mut disabled_units = std::collections::BTreeSet::new();
         if extended {
@@ -776,14 +782,22 @@ impl Cache {
                     }
                     let mut plugins = Vec::new();
                     for _ in 0..count {
-                        plugins.push(PluginInfo {
+                        let class: [u8; 16] = input.split_off(..16)?.try_into().ok()?;
+                        let mut plugin = PluginInfo {
                             path: path.clone(),
-                            class_id: input.split_off(..16)?.try_into().ok()?,
+                            id: class.into(),
+                            clap_id: String::new(),
                             name: string(&mut input)?,
                             vendor: string(&mut input)?,
                             version: string(&mut input)?,
                             categories: string(&mut input)?,
-                        });
+                        };
+                        if let Some((categories, id)) = plugin.categories.split_once('\0') {
+                            plugin.id = PluginId::clap(id);
+                            plugin.clap_id = id.into();
+                            plugin.categories = categories.into();
+                        }
+                        plugins.push(plugin);
                     }
                     Ready(plugins)
                 }
@@ -907,7 +921,8 @@ fn module_info(path: &Path) -> Option<Vec<PluginInfo>> {
             }
             plugins.push(PluginInfo {
                 path: path.to_owned(),
-                class_id,
+                id: class_id.into(),
+                clap_id: String::new(),
                 name: field(class, "Name")?,
                 vendor: field(class, "Vendor").or_else(|| {
                     field(factory.as_ref()?.downcast_ref::<NSDictionary>()?, "Vendor")
@@ -987,7 +1002,8 @@ mod tests {
                     "multi" => Ok((0..12)
                         .map(|i| PluginInfo {
                             path: path.to_owned(),
-                            class_id: [i; 16],
+                            id: [i; 16].into(),
+                            clap_id: String::new(),
                             name: format!("Class {i}"),
                             vendor: "Ab\tc\n音".into(),
                             version: "1".into(),
@@ -1026,12 +1042,13 @@ mod tests {
         let vst = library.plugins()[0].clone();
         let unit = PluginInfo {
             path: "au:fixture".into(),
+            id: PluginId::audio_unit(vst.id.class),
             ..vst.clone()
         };
         library.replace_units(vec![unit.clone()]);
         assert_eq!(library.plugins().len(), 3);
-        library.used(vst.id()).unwrap();
-        library.used(unit.id()).unwrap();
+        library.used(vst.id).unwrap();
+        library.used(unit.id).unwrap();
         library.set_enabled(&unit.path, false).unwrap();
         let mut library = rig.open();
         library.replace_units(vec![unit.clone()]);
@@ -1091,7 +1108,7 @@ mod tests {
         assert_eq!(recent.len(), 10);
         assert_eq!(recent[0].vendor, "Ab\tc\n音");
         assert_eq!(
-            recent.iter().map(|p| p.class_id[0]).collect::<Vec<_>>(),
+            recent.iter().map(|p| p.id.class[0]).collect::<Vec<_>>(),
             [7, 11, 10, 9, 8, 6, 5, 4, 3, 2]
         );
         library.set_enabled(&path, false).unwrap();

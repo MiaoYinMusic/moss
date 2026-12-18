@@ -12,7 +12,7 @@ use objc2_core_foundation::{
     CFDictionary, CFNotificationCenter, CFNotificationSuspensionBehavior, CFRetained, CFString,
 };
 
-use crate::{HostError, PluginInfo};
+use crate::{HostError, PluginId, PluginInfo};
 
 pub const INSTRUMENT: u32 = u32::from_be_bytes(*b"aumu");
 pub const MUSIC_EFFECT: u32 = u32::from_be_bytes(*b"aumf");
@@ -116,7 +116,8 @@ pub fn audio_units() -> Vec<PluginInfo> {
             let id = class(&desc);
             found.push(PluginInfo {
                 path: format!("au:{:032x}", u128::from_be_bytes(id)).into(),
-                class_id: id,
+                id: PluginId::audio_unit(id),
+                clap_id: String::new(),
                 name: title.trim().to_owned(),
                 vendor: vendor.trim().to_owned(),
                 version: format!(

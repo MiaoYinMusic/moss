@@ -70,7 +70,7 @@ impl Plugin {
     ) -> Result<(Plugin, Box<Processor>), HostError> {
         let main_thread = MainThreadMarker::new().ok_or(HostError::NotMainThread)?;
         let factory = module::load(&info.path)?;
-        let mut instance = Instance::new(factory, &info.class_id)?;
+        let mut instance = Instance::new(factory, &info.id.class)?;
         let buses = instance.activate_with(config.sample_rate, offline, side_chain, outputs)?;
         let output_names = instance.output_names();
         let has_side_chain = buses.inputs.auxiliary.is_some();
@@ -357,14 +357,14 @@ impl crate::hosted::Hosted for Plugin {
 
     /// Returns the plugin's settings for [`load_state`](Self::load_state).
     fn save_state(&self) -> Result<Vec<u8>, HostError> {
-        self.instance.save_state(&self.info.class_id)
+        self.instance.save_state(&self.info.id.class)
     }
 
     /// Restores settings saved by the same plugin, on any machine.
     ///
     /// Damaged data and data of other plugins is rejected.
     fn load_state(&self, state: &[u8], queue: &EditQueue) -> Result<(), HostError> {
-        let state = State::decode(state, &self.info.class_id)?;
+        let state = State::decode(state, &self.info.id.class)?;
         // Preserve gesture boundaries for the app even when the newly loaded
         // state supersedes the values waiting for the processor.
         self.forward_edits(queue);

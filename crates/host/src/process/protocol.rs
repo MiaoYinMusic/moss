@@ -9,7 +9,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 
 use crate::com::MemoryStream;
-use crate::{AudioConfig, MAX_PARAMETERS, ParameterInfo, PluginInfo};
+use crate::{AudioConfig, Format, MAX_PARAMETERS, ParameterInfo, PluginId, PluginInfo};
 
 const MAX_TEXT: usize = 128 * 3;
 
@@ -103,8 +103,8 @@ impl Request {
         let (tag, length) = read_header(from)?;
         // Reject impossible headers before waiting for a body that may never come.
         match tag {
-            // Sample rate, block size, class id and five field lengths.
-            0 | 5 if length >= 8 + 4 + 16 + 5 * 8 => {}
+            // Sample rate, block size, format, class and six field lengths.
+            0 | 5 if length >= 8 + 4 + 1 + 16 + 6 * 8 => {}
             1..=3 | 6 if length == 0 => {}
             4 if length <= MAX_STATE => {}
             7 if length.is_multiple_of(4) && length <= (4 * MAX_PARAMETERS) as u64 => {}
@@ -210,9 +210,15 @@ fn encode_load(info: &PluginInfo, config: &AudioConfig) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend_from_slice(&config.sample_rate.to_le_bytes());
     body.extend_from_slice(&config.buffer_frames.to_le_bytes());
-    body.extend_from_slice(&info.class_id);
+    body.push(match info.id.format {
+        Format::Vst3 => 0,
+        Format::AudioUnit => 1,
+        Format::Clap => 2,
+    });
+    body.extend_from_slice(&info.id.class);
     for field in [
         info.path.as_os_str().as_bytes(),
+        info.clap_id.as_bytes(),
         info.name.as_bytes(),
         info.vendor.as_bytes(),
         info.version.as_bytes(),
@@ -229,7 +235,13 @@ fn decode_load(mut body: &[u8]) -> Option<(PluginInfo, AudioConfig)> {
         sample_rate: f64::from_le_bytes(*body.split_off(..8)?.as_array()?),
         buffer_frames: u32::from_le_bytes(*body.split_off(..4)?.as_array()?),
     };
-    let class_id = *body.split_off(..16)?.as_array()?;
+    let format = match *body.split_off_first()? {
+        0 => Format::Vst3,
+        1 => Format::AudioUnit,
+        2 => Format::Clap,
+        _ => return None,
+    };
+    let class = *body.split_off(..16)?.as_array()?;
     let mut field = || {
         let length = u64::from_le_bytes(*body.split_off(..8)?.as_array()?);
         body.split_off(..usize::try_from(length).ok()?)
@@ -238,7 +250,8 @@ fn decode_load(mut body: &[u8]) -> Option<(PluginInfo, AudioConfig)> {
     let mut text = || String::from_utf8(field()?.to_vec()).ok();
     let info = PluginInfo {
         path,
-        class_id,
+        id: PluginId { format, class },
+        clap_id: text()?,
         name: text()?,
         vendor: text()?,
         version: text()?,
@@ -315,7 +328,8 @@ mod tests {
     fn info() -> PluginInfo {
         PluginInfo {
             path: OsStr::from_bytes(b"/not \xff text.vst3").into(),
-            class_id: [7; 16],
+            id: [7; 16].into(),
+            clap_id: String::new(),
             name: "Überhall 音源".into(),
             vendor: String::new(),
             version: "1.0".into(),

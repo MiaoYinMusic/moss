@@ -51,7 +51,7 @@ mod window;
 use error::HostError;
 
 pub use gestures::{ParameterEdit, TimedEdit};
-pub use info::{AudioConfig, PluginId, PluginInfo, PluginKind};
+pub use info::{AudioConfig, Format, PluginId, PluginInfo, PluginKind};
 pub use library::{Bundle, BundleState, PluginLibrary, ScanProgress, default_plugin_dirs};
 pub use parameters::{MAX_PARAMETERS, ParameterInfo};
 pub use process::{

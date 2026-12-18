@@ -330,7 +330,8 @@ fn the_version_of_an_installed_plugin_is_compared() {
     assert!(!plugins.has_same_version(&device));
     let info = |version: &str| moss_host::PluginInfo {
         path: PathBuf::new(),
-        class_id: plugin.class_id,
+        id: plugin.class_id.into(),
+        clap_id: String::new(),
         name: plugin.name.clone(),
         vendor: plugin.vendor.clone(),
         version: version.into(),

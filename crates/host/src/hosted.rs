@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::gestures::EditQueue;
 use crate::parameters::Catalog;
-use crate::{AudioConfig, HostError, PluginId, PluginInfo};
+use crate::{AudioConfig, Format, HostError, PluginInfo};
 
 pub(crate) trait Hosted {
     fn parameter_revision(&self) -> u32;
@@ -59,13 +59,14 @@ pub(crate) fn load(
     side_chain: bool,
     outputs: u16,
 ) -> Result<Loaded, HostError> {
-    match info.id() {
-        PluginId::Vst3(_) => {
+    match info.id.format {
+        Format::Vst3 => {
             let (plugin, processor) =
                 crate::plugin::Plugin::load(info, config, offline, side_chain, outputs)?;
             Ok((Rc::new(plugin), processor))
         }
-        PluginId::AudioUnit(_) => {
+        Format::Clap => Err(HostError::Unsupported("CLAP")),
+        Format::AudioUnit => {
             let (plugin, processor) = crate::au::Plugin::load(info, config, offline)?;
             Ok((Rc::new(plugin), processor))
         }

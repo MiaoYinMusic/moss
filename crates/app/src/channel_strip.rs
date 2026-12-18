@@ -1139,13 +1139,8 @@ impl Controls {
             let Some(library) = crate::plugins_tab::library(cx) else {
                 return false;
             };
-            let au = choice.key.strip_prefix("au:");
-            let Ok(class) = u128::from_str_radix(au.unwrap_or(&choice.key), 16) else {
+            let Ok(plugin) = choice.key.parse::<moss_host::PluginId>() else {
                 return false;
-            };
-            let plugin = match au {
-                Some(_) => moss_host::PluginId::AudioUnit(class.to_be_bytes()),
-                None => moss_host::PluginId::Vst3(class.to_be_bytes()),
             };
             let Some(info) = library.read(cx).find(plugin).filter(|p| !p.is_instrument()) else {
                 return false;

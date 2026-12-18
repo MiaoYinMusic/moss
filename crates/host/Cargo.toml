@@ -9,6 +9,7 @@ description = "VST3 plugin scanning, lifecycle, state and editor windows."
 moss-engine.workspace = true
 rtrb.workspace = true
 libc.workspace = true
+sha2.workspace = true
 futures-channel.workspace = true
 vst3.workspace = true
 objc2.workspace = true

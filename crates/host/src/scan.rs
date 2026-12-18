@@ -144,7 +144,8 @@ fn interpret(path: &Path, outcome: Outcome) -> Result<Vec<PluginInfo>, ScanError
                 };
                 plugins.push(PluginInfo {
                     path: path.to_owned(),
-                    class_id,
+                    id: class_id.into(),
+                    clap_id: String::new(),
                     name: name.into(),
                     vendor: vendor.into(),
                     version: version.into(),
@@ -214,7 +215,7 @@ mod tests {
         for status in [Some(0), Some(11), None] {
             let plugins = scan(complete.clone(), status).unwrap();
             assert_eq!(plugins.len(), 1);
-            assert_eq!(plugins[0].class_id, CLASS_ID);
+            assert_eq!(plugins[0].id, CLASS_ID.into());
             assert_eq!(plugins[0].name, "Synth");
         }
     }

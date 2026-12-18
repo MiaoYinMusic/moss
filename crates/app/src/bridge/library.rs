@@ -1,5 +1,6 @@
 //! One catalogue per app. The Settings tab already drives the scanner.
 
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use gpui::{App, Entity, Subscription, prelude::*};
@@ -45,12 +46,7 @@ impl Library {
 }
 
 fn key(info: &PluginInfo) -> String {
-    let prefix = if matches!(info.id(), PluginId::AudioUnit(_)) {
-        "au:"
-    } else {
-        ""
-    };
-    format!("{prefix}{:032x}", u128::from_be_bytes(info.class_id))
+    info.id.to_string()
 }
 
 fn choice(info: &PluginInfo) -> PluginChoice {
@@ -78,23 +74,19 @@ fn choice(info: &PluginInfo) -> PluginChoice {
 }
 
 fn choices(plugins: &[PluginInfo]) -> Vec<PluginChoice> {
-    let mut names = std::collections::HashMap::new();
+    let mut names = HashMap::new();
     for p in plugins {
-        let flag = if matches!(p.id(), PluginId::AudioUnit(_)) {
-            1
-        } else {
-            2
-        };
-        *names
+        names
             .entry((p.name.to_lowercase(), p.is_instrument()))
-            .or_insert(0) |= flag;
+            .or_insert_with(BTreeSet::new)
+            .insert(p.id.format);
     }
     plugins
         .iter()
         .map(|info| {
             let mut item = choice(info);
-            if names[&(info.name.to_lowercase(), info.is_instrument())] == 3 {
-                item.name = format!("{} ({})", info.name, info.format_name());
+            if names[&(info.name.to_lowercase(), info.is_instrument())].len() > 1 {
+                item.name = format!("{} ({})", info.name, info.id.format.name());
             }
             item
         })
@@ -125,15 +117,7 @@ pub(super) fn choose(
     let unavailable =
         || "This plug-in is unavailable. Check Plug-ins in Settings and try again.".to_owned();
     let library = plugins_tab::library(cx).ok_or_else(unavailable)?;
-    let au = choice.key.strip_prefix("au:");
-    let id = u128::from_str_radix(au.unwrap_or(&choice.key), 16)
-        .map_err(|_| unavailable())?
-        .to_be_bytes();
-    let id = if au.is_some() {
-        PluginId::AudioUnit(id)
-    } else {
-        PluginId::Vst3(id)
-    };
+    let id: PluginId = choice.key.parse().map_err(|()| unavailable())?;
     let info = library
         .read(cx)
         .find(id)
@@ -196,10 +180,11 @@ mod tests {
     }
 
     #[test]
-    fn format_is_shown_only_when_both_formats_are_offered() {
+    fn the_format_is_shown_only_when_there_is_a_choice() {
         let vst = PluginInfo {
             path: "Keys.vst3".into(),
-            class_id: [0; 16],
+            id: [0; 16].into(),
+            clap_id: String::new(),
             name: "Keys".into(),
             vendor: "Test".into(),
             version: "1".into(),
@@ -207,19 +192,28 @@ mod tests {
         };
         let au = PluginInfo {
             path: "au:fixture".into(),
+            id: PluginId::audio_unit([0; 16]),
             ..vst.clone()
         };
         assert_eq!(choices(std::slice::from_ref(&au))[0].name, "Keys");
-        let both = choices(&[au, vst]);
-        assert_ne!(both[0].key, both[1].key);
-        assert_eq!(both[0].name, "Keys (Audio Units)");
-        assert_eq!(both[1].name, "Keys (VST3)");
+        let clap = PluginInfo {
+            path: "Keys.clap".into(),
+            id: PluginId::clap("org.test.keys"),
+            clap_id: "org.test.keys".into(),
+            ..vst.clone()
+        };
+        let all = choices(&[au, vst, clap]);
+        let names: Vec<_> = all.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Keys (Audio Units)", "Keys (VST3)", "Keys (CLAP)"]);
+        let keys: BTreeSet<_> = all.iter().map(|c| &c.key).collect();
+        assert_eq!(keys.len(), 3);
     }
 
     #[test]
     fn class_ids_and_categories_distinguish_same_named_instruments_and_effects() {
         let mut info = PluginInfo {
-            class_id: [17; 16],
+            id: [17; 16].into(),
+            clap_id: String::new(),
             name: "Space".into(),
             categories: "Fx|Stereo|Reverb".into(),
             vendor: "Cloud".into(),
@@ -227,7 +221,7 @@ mod tests {
             version: "1".into(),
         };
         let effect = choice(&info);
-        info.class_id[0] = 0;
+        info.id.class[0] = 0;
         info.categories = "Instrument|Synth".into();
         let instrument = choice(&info);
         assert_ne!(instrument.key, effect.key);

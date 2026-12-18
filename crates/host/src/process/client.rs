@@ -25,7 +25,7 @@ use super::shared::{QUIT, SharedMemory};
 use super::{CLOSING_TIME, KeyPress, VARIABLE};
 use crate::parameters::normalized;
 use crate::state::State;
-use crate::{AudioConfig, MAX_PARAMETERS, ParameterInfo, PluginInfo, TimedEdit};
+use crate::{AudioConfig, Format, MAX_PARAMETERS, ParameterInfo, PluginInfo, TimedEdit};
 
 const OFFLINE_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -121,7 +121,7 @@ impl PluginProcess {
         side_chain: bool,
         outputs: u16,
     ) -> Result<(Self, Box<dyn AudioProcessor>), PluginError> {
-        let link = Link::start(info.id(), outputs)
+        let link = Link::start(info.id.format, outputs)
             .map_err(|error| PluginError::NotStarted(error.to_string()))?;
         let link = Arc::new(link);
         link.process
@@ -364,7 +364,7 @@ impl PluginProcess {
     /// Two saves of the same settings can differ, so do not compare the bytes.
     pub fn save_state(&self) -> impl Future<Output = Result<Vec<u8>, PluginError>> + use<> {
         let reply = self.link.request(Request::SaveState);
-        let id = self.info.id();
+        let id = self.info.id;
         async move {
             let bytes = reply.await?;
             // Both the recovery copy and the user's file may depend on this reply.
@@ -497,7 +497,7 @@ pub struct Link {
 }
 
 impl Link {
-    fn start(id: crate::PluginId, outputs: u16) -> io::Result<Self> {
+    fn start(format: Format, outputs: u16) -> io::Result<Self> {
         if env::var_os(VARIABLE).is_some() {
             // Without this check, a program that forgets the call in `main` would
             // start copies of itself without end.
@@ -516,9 +516,9 @@ impl Link {
             // A child can register process-local Audio Units before entering main's event loop.
             .env(
                 VARIABLE,
-                match id {
-                    crate::PluginId::AudioUnit(_) => "au",
-                    crate::PluginId::Vst3(_) => "1",
+                match format {
+                    Format::AudioUnit => "au",
+                    Format::Vst3 | Format::Clap => "1",
                 },
             )
             .stdin(OwnedFd::from(theirs))
@@ -753,7 +753,8 @@ mod tests {
             output_names: vec![],
             info: PluginInfo {
                 path: Default::default(),
-                class_id: [7; 16],
+                id: [7; 16].into(),
+                clap_id: String::new(),
                 name: String::new(),
                 vendor: String::new(),
                 version: String::new(),
@@ -911,7 +912,7 @@ mod tests {
             component: b"hello",
             controller: b"",
         };
-        let good = state.encode(&plugin.info.class_id);
+        let good = state.encode(&plugin.info.id.class);
         let save = |body| {
             let request = plugin.save_state();
             let (_, sender) = plugin.link.process.pending().pop_front().unwrap();

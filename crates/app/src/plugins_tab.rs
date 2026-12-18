@@ -124,7 +124,7 @@ fn rows(library: &PluginLibrary, query: &str) -> Vec<Row> {
                 Some(_) => "Audio FX",
                 None => "—",
             };
-            let format = class.map_or("VST3", |p| p.format_name());
+            let format = class.map_or("VST3", |p| p.id.format.name());
             let text = format!("{name} {maker} {file} {kind} {state} {format}").to_lowercase();
             if !query.split_whitespace().all(|word| text.contains(word)) {
                 continue;

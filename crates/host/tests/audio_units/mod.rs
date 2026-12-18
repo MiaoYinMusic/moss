@@ -4,11 +4,11 @@ mod component;
 pub(super) use component::register;
 
 fn load(info: &PluginInfo, offline: bool) -> Rig {
-    assert!(matches!(info.id(), moss_host::PluginId::AudioUnit(_)));
-    if &info.class_id[8..12] != b"appl" {
+    assert!(info.id.format == moss_host::Format::AudioUnit);
+    if &info.id.class[8..12] != b"appl" {
         assert_eq!(
-            info.class_id,
-            component::id(info.class_id[4..8].try_into().unwrap()),
+            info.id.class,
+            component::id(info.id.class[4..8].try_into().unwrap()),
             "never instantiate a third-party unit"
         );
     }
@@ -31,7 +31,7 @@ pub(super) fn apple(_: &Plugins) {
     for code in [b"aumudls ", b"aufxdely", b"aufxdcmp", b"aufxnbeq"] {
         let info = units
             .iter()
-            .find(|p| &p.class_id[..8] == code && &p.class_id[8..12] == b"appl")
+            .find(|p| &p.id.class[..8] == code && &p.id.class[8..12] == b"appl")
             .expect("required Apple unit");
         let mut live = load(info, false);
         let list = wait_for(live.process.parameters(), LONG).unwrap().unwrap();
@@ -105,7 +105,8 @@ pub(super) fn apple(_: &Plugins) {
 
 fn fixture_unit(code: [u8; 4]) -> PluginInfo {
     PluginInfo {
-        class_id: component::id(code),
+        id: moss_host::PluginId::audio_unit(component::id(code)),
+        clap_id: String::new(),
         path: "au:fixture".into(),
         name: "Fixture".into(),
         vendor: "Moss".into(),

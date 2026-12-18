@@ -49,7 +49,8 @@ fn hiding_windows_does_not_make_another_version_a_match() {
     use moss_session::{PluginInfo, SystemPlugins};
 
     let info = PluginInfo {
-        class_id: [1; 16],
+        id: [1; 16].into(),
+        clap_id: String::new(),
         name: "Keys".into(),
         categories: "Instrument".into(),
         vendor: "Test".into(),

@@ -6,8 +6,8 @@ use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
 use moss_engine::AudioProcessor;
-use moss_host::PluginId;
 use moss_host::{AudioConfig, Health, KeyPress, PluginError, PluginInfo, PluginProcess, Timing};
+use moss_host::{Format, PluginId};
 use moss_host::{ParameterInfo, TimedEdit};
 use moss_model::{Device, Plugin};
 
@@ -197,7 +197,7 @@ pub struct SystemPlugins {
 impl SystemPlugins {
     /// Adds what a bundle contains. A plugin that is known already is replaced.
     pub fn add(&self, found: impl IntoIterator<Item = PluginInfo>) {
-        let found = found.into_iter().map(|info| (info.id(), info));
+        let found = found.into_iter().map(|info| (info.id, info));
         self.installed.borrow_mut().extend(found);
     }
 
@@ -210,23 +210,23 @@ impl SystemPlugins {
     /// As a project remembers it.
     pub fn describe(info: &PluginInfo) -> Device {
         let plugin = Plugin {
-            class_id: info.class_id,
+            class_id: info.id.class,
             name: info.name.clone(),
             vendor: info.vendor.clone(),
             version: info.version.clone(),
             is_instrument: info.is_instrument(),
         };
-        match info.id() {
-            PluginId::AudioUnit(_) => Device::AudioUnit(plugin),
-            PluginId::Vst3(_) => Device::Vst3(plugin),
+        match info.id.format {
+            Format::AudioUnit => Device::AudioUnit(plugin),
+            Format::Vst3 | Format::Clap => Device::Vst3(plugin),
         }
     }
 }
 
 fn identity(device: &Device) -> Option<PluginId> {
     match device {
-        Device::Vst3(p) => Some(PluginId::Vst3(p.class_id)),
-        Device::AudioUnit(p) => Some(PluginId::AudioUnit(p.class_id)),
+        Device::Vst3(p) => Some(PluginId::vst3(p.class_id)),
+        Device::AudioUnit(p) => Some(PluginId::audio_unit(p.class_id)),
         Device::BuiltIn(_) | Device::MidiFx(_) | Device::Instrument { .. } => None,
     }
 }
@@ -286,7 +286,8 @@ impl PluginHost for SystemPlugins {
 fn take_over_requires_the_installed_format_even_when_name_and_class_match() {
     let info = PluginInfo {
         path: "Keys.vst3".into(),
-        class_id: *b"aumukeysMssT\0\0\0\0",
+        id: (*b"aumukeysMssT\0\0\0\0").into(),
+        clap_id: String::new(),
         name: "Keys".into(),
         vendor: "Test".into(),
         version: "1".into(),
@@ -294,6 +295,7 @@ fn take_over_requires_the_installed_format_even_when_name_and_class_match() {
     };
     let unit = PluginInfo {
         path: "au:fixture".into(),
+        id: PluginId::audio_unit(info.id.class),
         ..info.clone()
     };
     let vst = SystemPlugins::describe(&info);
