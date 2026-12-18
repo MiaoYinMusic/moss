@@ -2,13 +2,13 @@
 
 Moss for macOS runs native CLAP, VST3 and Audio Unit plug-ins, each in a process of its own: a crash stops only the plug-in. You write and build it with your own tools in a folder of the person, and hand the finished bundle to Moss with the tool `plugin`.
 
-Before you write one, check whether what Moss has is enough: its own effects and instruments, curves, regions and MIDI effects reach every collaborator at once. A plug-in runs only where it is installed. The others hear a rendered file of it.
+Before you write one, check whether what Moss has is enough: its own effects and instruments, curves, regions and MIDI effects reach every collaborator at once. A plug-in runs only where it is installed. Others hear a render on instrument and audio tracks. On buses and Stereo Out they need the plug-in too.
 
 Which format:
 - CLAP, if nobody asked for another. One C interface without an SDK to link, MIT licence. Topic clap has a complete plug-in in one file.
 - VST3 or AU, if the person also wants it in another program, such as Logic Pro (AU only). The shortest way is a CLAP that clap-wrapper turns into both. Topics vst3 and au.
 
-Only instruments receive notes in Moss. Effects in every format, including `aumf` Audio Units, get no notes.
+Instruments and Audio Unit music effects (`aumf`) on instrument tracks receive notes. Other effects do not.
 
 ## Build and try it
 1. Agree on the sound, controls, name and folder. Ask before installing compilers or SDKs. Choose a unique plug-in id before the first add and keep it on every rebuild.

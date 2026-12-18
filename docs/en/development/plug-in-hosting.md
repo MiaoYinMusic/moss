@@ -1,0 +1,114 @@
+# Plug-in processes
+
+[中文](../../zh/development/plug-in-hosting.md)
+
+```text
+  App                                         Plug-in process
+  Main thread   PluginProcess ─── socket ────► Main thread   Plug-in, editor window
+  Audio thread  RemoteProcessor ─ shared RAM ► Audio thread  Processor
+```
+
+Moss starts the same executable again with the environment variable `MOSS_PLUGIN_PROCESS`. That is why `moss_plugin_host::run_child_if_requested()` must be the first call in `main()`.
+
+If the executable changes while the app runs, for example after a rebuild, Moss refuses to load more plug-ins and asks you to reopen the app. The two versions might misread each other’s data.
+
+- **Requests** to load a plug-in, open an editor or save and restore state travel over a socket. Each reply is a future. The app’s main thread never waits for it. Before reading the body, the app checks for a matching request and verifies the reply type and length. Component and controller state can each occupy up to 1 GiB.
+- **Audio** travels through shared memory. The app’s audio thread writes a block, wakes the plug-in audio thread and waits for the result in the same callback. This adds no latency. The app keeps its own record of the block number it sent. When the callback frame count changes by more than one eighth, the plug-in process adjusts its real-time audio scheduling period to the new count. Above 512 frames the engine splits the callback into blocks and uses a period of 512 frames.
+- **The deadline** falls at 75% of the callback duration. If no result arrives by then, the block plays silence. Later blocks skip the wait while the plug-in stays busy. Moss tracks key presses and releases during the gap and catches up when the plug-in is free. Notes cannot stick. Long notes start late.
+
+  Only short notes that start and end inside the gap disappear. Instruments and effects share one deadline. If the instrument uses all the time, the effect gets no block and produces no sound. Only the instrument counts as late. The effect runs normally on the next block. Before passing instrument output to effects, Moss replaces NaNs, infinities and samples with an absolute value over one million with zero. Otherwise an effect with feedback could stay corrupted indefinitely.
+- **Hangs.** The main thread of the plug-in process updates a heartbeat every 10 ms. If the heartbeat or audio stalls for 3 seconds, the slot tooltip says “Crashed. It does not respond. Wait, or start it again with its last settings.” Choose Restart to restart the instance. The warning clears automatically if the plug-in recovers.
+- **Crashes.** The app detects a closed socket. It also checks the process itself while reading replies, every 100 ms when no data arrives. A forked process might still hold a copy of the socket, so the app reads for at most another 100 ms after detecting that the original process exited.
+
+  The slot retains the plug-in, shows the reason and offers a restart with the last autosaved settings. If those settings caused the crash, reload the plug-in from the list. A failed restart leaves its reason in the slot where other messages cannot obscure it.
+- **Saving.** Plug-ins can miss change notifications, so closing an editor counts as a change too. After changed settings stay stable for 1 second, Moss writes them to `files/` in the project and points the slot at the new file. This ordinary edit syncs to collaborators and supports undo. During continuous changes Moss saves every 10 seconds. After a failure it retries in 2 seconds and doubles the interval after each further failure up to 1 minute.
+
+  Before writing, the app checks the format, version, class ID and lengths that the plug-in sent. If nobody has opened the editor since the last save, the state must differ from the known state and match across two consecutive reads. Some plug-ins report changes on their own or return different bytes every time. Without these checks, opening the project could change it. Agent parameter edits skip the second read.
+- **Background loading.** Many plug-ins load sounds on their own threads without telling the host when they start or finish. They stay silent during loading. Some, such as Vapor Keys, can crash if they receive new settings then. The plug-in process monitors its CPU use and disk reads, excluding the audio thread. It treats 150 ms of continuous inactivity as completion. See `settling.rs`.
+
+  Moss waits for the previous load before passing settings to a plug-in. During real-time playback it waits up to 3 seconds. During offline rendering the process waits for loading to finish before replying to the app, up to 10 seconds because some plug-ins continually scan their libraries.
+- **Exceptions.** If a plug-in throws an Objective-C exception during a host call, the process exits immediately. Moss handles this as a crash. Otherwise AppKit could catch the exception and leave a process that looks healthy but never answers another request.
+- **Shutdown.** When the app closes the socket or disappears, the plug-in process shuts down the plug-in and exits. After 5 seconds Moss forces it to exit.
+
+The plug-in process owns the editor window and has no Dock icon. Cmd-Q in the window quits the whole app. The app honors the quit request only if a running plug-in process writes the expected value. Windows that plug-ins open themselves, such as license prompts during loading, would normally hide behind the app. While the app is in front, Moss brings those windows forward, even above the plug-in editor.
+
+- **The project also stores initial plug-in settings.** Some plug-ins, such as Repro-5, sound different on each launch. Moss saves the first instance’s settings as soon as it starts. Other instances, duplicated tracks and every render load those settings. This adds no History entry or undo step.
+
+  If the user already undid the insertion, Moss skips the save. Rendering waits for the save. For older projects with missing initial settings, Moss waits until the first render, export or parameter edit to save them. Opening the project alone leaves it unchanged.
+
+- **Plug-in windows** run in another process. The code accepts Space, ⇧Space, Return, comma, period, C, K, R, V, ⌘S and `⌘.` from these windows. Hidden mode simulates opening and closing windows by default. `scripts/ui-tests/au.txt` exercised the hidden DLSMusicDevice editor. Key forwarding from a real window remains untested.
+
+## Plug-in processor lifecycle
+
+At load time the child process chooses an implementation by the format in `PluginInfo::id`. It then uses `Hosted` and `HostedProcessor` for requests and audio. All three formats share the same memory transport, watchdog and offline rendering path.
+
+### Audio Units
+
+macOS registers Audio Units. At startup and on registration changes the main process reads only descriptions, names and versions. Each instance runs in a separate Moss child process. For AUv3 the system also loads the unit asynchronously out of process. The child’s main thread sets the floating-point format, maximum block size, input and transport callbacks and, for offline work, OfflineRender. It then initializes the unit.
+
+The audio thread calls AudioUnitRender with a continuous sample clock. Callbacks supply the transport position separately. Moss splits blocks at automation points so a plug-in cannot apply a value early at the start of a block.
+
+The main thread listens for gestures and changes to parameter lists, presets, tails and latency. It releases the instance only after the audio thread returns the processor.
+
+Moss supports AUv2 and AUv3 instruments, effects and MIDI-controlled effects. An `aumf` effect can receive the same notes as the instrument on its channel strip. The inventory excludes AU MIDI processors.
+
+### Component startup and shutdown
+
+The VST3 child process follows this sequence.
+
+1. The main thread creates the component, configures buses and calls `setupProcessing` and `setActive(true)`.
+2. It hands the processor to the audio thread. From here on only the audio thread calls `process`.
+3. At shutdown the audio thread hands the processor back to the main thread.
+4. The main thread calls `setProcessing(false)`, `setActive(false)` and then `terminate`.
+
+The main thread must get the processor back before deactivation, so deactivation can never overlap `process`.
+
+### CLAP
+
+`clap/abi.rs` contains handwritten declarations from the official CLAP 1.2.11 headers. We checked sizes and offsets with a C compiler. The main and audio threads of the plug-in process serve as the corresponding CLAP threads.
+
+A plug-in can request a restart after latency, port or parameter list changes. At a block boundary the audio thread stops processing and hands all port buffers to the main thread. The main thread deactivates the plug-in, reads the configuration again, activates it and returns the buffers. During playback the gap is silent. Neither thread waits for the other. Moss holds key releases and automation for delivery after restart.
+
+Offline rendering waits for restart so the file has no gaps. An idle `flush` delivers pending parameters so newly set values can go straight into saved state. Unused ports receive silence. Moss ignores or reports malformed replies about ports, parameters, events and state.
+
+Moss caps infinite tails at 30 seconds so a bounce can finish.
+
+### Installation and replacement
+
+Code for **plug-ins written by agents** lives in `app/src/agents/plugins`. See `plugin-host/src/plugin_check.rs` for validation. A background thread copies the plug-in to `Plug-ins/.stage-…`. Only a child process loads it.
+
+Moss hashes the files before and after validation and refuses installation if they change. The main thread polls `prepare_plugin_build` until the active instances have saved their settings. While it waits, `BuildWait` identifies a recording, an export or the instance whose settings are pending.
+
+Moss uses `renamex_np` to swap the whole directory, including the record and plug-in, with the old version. `Slots` (`project-session/src/sounds/plugins/slots.rs`) then stops the running instances and loads them again with the new version. Startup clears unfinished `.stage-…` directories.
+
+The child process registers an Audio Unit with `AudioComponentRegister` without changing the system list. Copying, scanning and validation share one cancellation flag. The next job waits for the child process to exit.
+
+A plug-in can run its own event loop during any call, for example to show a dialog. Its heartbeat continues, so the host does not report a hang. The host makes no further calls into that plug-in until the call returns. New requests and window closure wait too.
+
+The app’s audio thread uses `RemoteProcessor`. Normally the connection closes once both it and `PluginProcess` drop. After an audio stream error, callbacks may never resume. The app then closes connections for removed or replaced plug-ins itself.
+
+Scanning reads class information without creating instances. A plug-in that passes can still hang during loading. To stop loading it, choose **No Plug-in** or another plug-in in the slot.
+
+To **check a plug-in on its own**, use `plugin-probe`. It loads VST3 or CLAP plug-ins in a child process as the app does and prints one line for each, with latency, peak level, overhead per block and whether its settings can be saved and restored. A crash or hang affects only that line. The tool makes no sound. You can pass several plug-ins. `--editor` also opens their editors.
+
+```sh
+cargo run --release -p moss-plugin-host --bin plugin-probe -- --editor "/path/to/Example.vst3"
+```
+
+## Plug-in identity and settings
+
+The project stores plug-in state under `files/` by content hash. The slot records the hash. Moss saves AU ClassInfo as a binary property list wrapped with the format and class ID. The ID consists of four-character codes for type, subtype and manufacturer in that order, followed by four zero bytes. Devices, region parameters, takeover checks and render recipes distinguish formats. Existing project encodings and recipes stay unchanged.
+
+**Plug-in identity.** VST3 and Audio Units use 16-byte IDs. A CLAP ID is text such as `com.u-he.diva`. The project stores the format name and text. Readers derive the 16 bytes from the start of `SHA-256("clap" + 0 + text)` and recompute them on read instead of trusting an external value.
+
+All formats use `Device::Plugin` in memory. Adding another format requires no change to `project-model`. On disk VST3 and Audio Units retain exactly the same bytes. Other formats share a new tag.
+
+Changes with this tag or a build identifier for an agent’s plug-in use format 3. Versions 0.2.2 through 0.2.6 stop at the first such change and ask for an update.
+
+**A slot that needs a newer Moss** stays in place with an update message. Nobody can edit, copy or open it. Only its owner can remove it. Anyone can remove an unowned slot. This Mac cannot render or bounce audio through it. It can still play another person’s render.
+
+For Audio Units, Moss caches only disabled and recently used IDs. It stores VST3 and CLAP lists in `plugins.cache` in the profile. Older versions can read the cache. Path, size and modification time determine whether a bundle needs another scan. Moss remembers and skips bundles that crash or hang during scanning. Settings shows the reason under Plug-ins.
+
+## What remains unverified
+
+- Check loading and editor behavior with a real AUv3 extension. System components and test components registered in process do not cover this case.

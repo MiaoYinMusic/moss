@@ -17,7 +17,7 @@ use moss_project_session::SavedServer;
 const LINK_HINT: &str = "Copy Link is for people you trust. Anyone with the link can open the \
     listed projects of that server and share new ones on it.";
 /// Short, and for everybody. It leads to the long one for a Linux server.
-const SERVER_GUIDE: &str = "docs/sharing-server.md";
+const SERVER_GUIDE: &str = "docs/en/guide/sharing-server.md";
 
 use crate::macos::{self, MicrophoneAccess};
 use crate::piano_roll::key_name;
@@ -2339,7 +2339,7 @@ mod tests {
         rig.click("server-guide");
         assert_eq!(
             rig.cx.opened_url().unwrap(),
-            "https://github.com/MiaoYinMusic/moss/blob/main/docs/sharing-server.md"
+            "https://github.com/MiaoYinMusic/moss/blob/main/docs/en/guide/sharing-server.md"
         );
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         assert!(root.join(SERVER_GUIDE).is_file());

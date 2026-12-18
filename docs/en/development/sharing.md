@@ -1,0 +1,114 @@
+# Sharing
+
+[中文](../../zh/development/sharing.md)
+
+[Measured] marks results from an M1 Max. [Source] marks information from documentation or source code.
+
+The small server in `crates/sharing` is `moss-server`. You can run it on [your Mac](../guide/sharing-server.md). Others can connect only while the Mac is on, awake and logged in. On an [always-on Linux machine](../guide/sharing-server-linux.md), once the project syncs, A can turn off their computer and B can still open the project. For tests on one Mac you can also use the server inside Moss.
+
+## Entry point, rendezvous and direct connections
+
+Each person connects to the server. Clients never connect to one another. With `--direct` the server uses three layers.
+
+| Layer | Responsible party | Role |
+| --- | --- | --- |
+| Entry point | Server operator | Routes public HTTPS to the server. Tailscale Funnel, a domain with dynamic DNS or another tunnel all work the same way for Moss |
+| Rendezvous | Network process of `moss-server` (`crates/sharing-network`) | Checks the invitation or server key, tells both ends how to connect directly and relays traffic if they cannot |
+| Project and audio | Project process of `moss-server` (`crates/sharing`) | Stores changes and audio and forwards them to people online |
+
+1. Moss sends `GET /.well-known/moss` through the entry point with the invitation or server key. A valid key gets the server’s public key and a relay token.
+2. The two ends use [iroh](https://github.com/n0-computer/iroh) to establish an encrypted QUIC connection. They start on the server’s own relay and try hole punching in parallel. Once they switch to a direct connection, changes and audio bypass the entry point and can keep flowing if it goes down.
+3. If iroh cannot connect, Moss falls back to the 0.2.2 method. Everything goes through the entry point. Older clients always connect this way.
+
+By default both ends use UDP to ask iroh’s public servers for their own public addresses. The server starts these lookups at launch. The Mac starts them when it first receives direct connection details. Each end keeps at most one IPv4 and one IPv6 lookup connection. It repeats the lookup and replaces connections about every five minutes or after a significant network change.
+
+These connections can stay open while the server is idle or after the Mac closes the project. They can last until the service stops or Moss quits. The lookup service can see the public IP, port, connection time and QUIC connection ID. Queries omit the server’s and Mac’s Moss public keys, invitations, server keys and relay tokens.
+
+Projects and audio never travel through iroh’s public relays. `--direct-lookup none` disables lookup only on the server side.
+
+The network process sees plaintext and invitations on the connection. On Linux, isolation rules restrict its direct access to project files. The project process can read and write projects. On Linux it cannot initiate connections to other services.
+
+The public server option in Settings shows **Coming soon**. Choose your own server or this Mac when sharing.
+
+## Server links and listings
+
+A `moss+server://` link includes the server key. People who join the server can see listed projects and online members and open projects directly. New shares appear in the list by default. You can switch to invitation only. **A pending request to list a project expires on disconnect. Moss does not retry it. A listing the server has saved persists. Moss retries removal until the server confirms it.** When in doubt, Moss leaves the project off the list.
+
+Projects on the server’s disk are unencrypted. See [Host a sharing server](../guide/sharing-server-linux.md) for deployment and permissions.
+
+## What the server does
+
+The server has six jobs.
+
+1. Store groups of changes in order and send new ones to people online. On reconnect, send only missing changes.
+2. Store audio files and plug-in settings.
+3. Check the server key when someone creates a project or opens the session list. Check the project key in the invitation when someone joins an existing project. Anyone with an invitation can edit that project.
+4. Forward room state and temporary information such as cursor positions and recording status.
+5. Synchronize clocks.
+6. Relay call audio without storing it.
+
+Each Mac merges documents and renders audio locally.
+
+## Changes and files
+
+**Offline editing works.** Each computer has the full document and the audio it has used. Edits queue while offline and merge automatically on reconnect. A project starts as a local folder. Uploads start only when you share it.
+
+### File transfers
+
+- A file’s SHA-256 content hash is its name. Moss uploads small chunks and resumes with only the missing chunks after a disconnect.
+- Moss fetches plug-in settings and samples first, then works in region start order. It keeps playing an older local version until the new download finishes. Only regions with no local version fall silent. They show progress without holding up others.
+- The server keeps completed files so you can return to earlier sounds in History. Disk usage for those files only grows. See [Build and install](../guide/sharing-server-linux.md#build-and-install) for storage limits.
+
+## Listening together
+
+The server forwards room state outside the document. The last command wins.
+
+```text
+{ controller, play or stop, start beat, server time, BPM, cycle range, sequence number }
+```
+
+- A local server allows 300 ms of lead time. A remote server allows twice the round-trip time plus 100 ms, with a minimum of 400 ms and a maximum of 2 seconds. Until the first measurement, Moss assumes a round trip of 400 ms. Each computer derives the playback position from server time and its own output latency.
+- Audio device clocks drift apart. If the error stays above 10 ms for more than 200 ms, Moss seeks immediately for errors over 250 ms. Otherwise it schedules the correction for the point where the cycle jumps back, or for the next bar line if there is none.
+
+`PlaybackCommand` carries a start beat, server time and BPM. Recipients advance from that beat using **their own tempo map**. `bpm` gives the tempo at that beat. A mismatch means the two sides have yet to receive the same edit. Moss waits for sync and resends the command if necessary. Cycle playback wraps using the received range and locally elapsed seconds.
+
+## Voice calls
+
+```text
+AudioInput ─► VoiceIn ─► Gate ─► Encoder ─► VoiceConnection::say ═══► Server Hub ═══► VoiceConnection::hear
+  (same input as recording)                                                                       │
+  End of output callback ◄─ VoiceOut ◄─ Mix ◄─ RemoteVoice (jitter buffer and decoder per link) ◄─┘
+```
+
+- `Call` in `Session` tracks the `Sharing` client on each tick. A client change ends the call and rejoins with the microphone off. The `moss call` thread keeps sending and receiving even if the window stalls. On sleep, prolonged disconnection or input removal, the thread stops sending first. The window explains why later.
+- Voice uses its own connection. It requests one with the reserved `wire::VOICE` value in `Hello.seen`. Older servers reject this under their existing rules. Only that exact reply means the server is too old.
+- Packet numbers advance with the speaker’s clock even during silence. The listener uses them to estimate each packet’s delay and decide how long to wait.
+- `VoiceOut` enters the output after metering and limiting. It stays out of mixes, renders and measurements. `VoiceIn` has its own recording input slot, leaving all 64 recording slots available.
+- Only `Session::set_microphone(true)` can turn on the microphone. Only the button and menu command reach it. `moss-actions` has no such action. The MCP `call` tool can only turn the microphone off.
+
+**Talking.** Join the project and turn on the microphone. Calls run through the project’s sharing server with no extra installation. We evaluated LiveKit and ruled it out. Its server required open UDP ports and a trusted certificate. It could not use an entry point with only one TCP port [Source]. The build downloaded 272 MB without verification [Source]. Feeding it samples ourselves also left us without echo cancellation [Source].
+
+- **Use a separate connection.** Voice travels on a separate stream from edits and audio files. On a shared stream, talking during uploads added 1–11 seconds of delay [Measured]. A reserved value in `Hello` requests the new connection. Old servers reject it normally without affecting the project.
+- **Poor connections can make conversation impossible.** Voice uses a reliable TCP or QUIC stream. If one packet goes missing, later packets wait for retransmission. On a typical home connection (50 ms latency and 2% loss), the slowest 1% arrived about 350 ms late [Measured].
+
+  On an international route with 16% loss and a 192 ms round trip, speech arrived 0.9 seconds late on average. The slowest 5% arrived 2.5 seconds late. Conversation was impossible [Measured].
+- **Drop old audio to keep delay down.** For each listener the server queues up to 100 ms per speaker. When full it drops the oldest packet. This neither disconnects the listener nor slows anyone else down.
+- **The system Opus codec** handles one packet every 20 ms at 48 kHz mono. It targets 32 kbit/s. Measurements showed about 36 kbit/s and less than 0.3 ms per packet to encode and decode combined [Measured]. The decoder conceals lost packets and fades out after several consecutive losses.
+- **Uploads and downloads yield to speech.** They slow down to one chunk at a time and return to full speed 2 seconds after speech ends. Otherwise data queued in routers adds 200–500 ms of voice delay [Measured].
+- **Wear headphones.** Otherwise collaborators hear their own echo and the song from your speakers. Moss avoids system echo cancellation because it ducks other sounds and can lower normal recordings on the same microphone by more than 25 dB [Source].
+- When listening on Bluetooth headphones, avoid their microphone. Opening it lowers music quality and volume [Source]. Choose another input in Settings. Moss does not switch automatically.
+
+**Outside the scope of calls.** Playing together live over the network becomes unstable above about 25–30 ms of one-way latency [Source]. Ordinary home networks rarely sustain that.
+
+## What remains unverified
+
+- Test Funnel with two Macs and a separate Linux computer. Check the certificate and machine name, rejection of invalid creation keys and invitations, and whether someone outside the tailnet can join by invitation.
+- Once audio transfers finish, quit Moss on the owner’s Mac. Check that the other person can open, play and edit. Test resumed transfers and merges after SSH logout, server restart and alternating disconnections.
+- Test direct connectivity, throughput, edit latency and playback skew between two Macs on different networks, such as a phone hotspot. Tests on one LAN are complete.
+- Check connection stability and call clarity with a collaborator in mainland China on the chosen server.
+- Test calls with Bluetooth headphones.
+
+## Work still to do
+
+- Try QUIC datagrams for direct calls to reduce retransmission delays. Try AEC3 for echo cancellation on the call signal alone. Other options to assess include video, read-only members, end-to-end encryption and object storage.
+- Evaluate Loro separately if several people need to edit long text at once.

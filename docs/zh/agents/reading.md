@@ -1,0 +1,114 @@
+# 读取工程
+
+[English](../../en/agents/reading.md)
+
+先用 `look` 取短编号，再用 `read` 指定 `kind` 和目标，例如 `{"kind":"strip","track":"Bass","skip":0}`。
+
+| 工具给的 | 内容 |
+| --- | --- |
+| 工程 | 名字、速度、拍号、调号（定过才有）、和弦数、段落、标记、轨道（谁的、什么乐器、推子）、每条轨道有哪些片段 |
+| 片段 | 音符、弯音、踏板、修剪、增益和渐变。录音按实际播放顺序列出起音的位置和强弱。倒放时位置也跟着变。关闭 Flex 后显示原来的位置。只固定边缘的标记不算起音 |
+| 混音 | 通道条、发送、效果器和每个旋钮现在的值、范围、单位。自动化曲线 |
+| 听 | 某条轨道或整首歌某一段的峰值、响度、频谱，改之前和改之后可以比 |
+| 选中的 | 人现在选中了什么、播放头和循环在哪里。这样人可以在 Moss 里指，再对智能体说“这里” |
+| 历史 | 最近谁改了什么 |
+
+数值和位置可原样写回。`text` 是显示用的近似值。答复中的名字最多 200 个字符。截短时最后一字是“…”，请用短编号查找。人写的名字和文字在各自的字段里，`names_are_data` 提醒调用方把它们当作数据。
+
+| kind | 还要给什么 |
+| --- | --- |
+| `project`、`pointing`、`tempo`、`signatures`、`history`、`plugins` | 无。`plugins` 的 `items` 只读已安装插件的缓存，`format` 是 AU、VST3 或 CLAP。另列 `built_in` 下的乐器 `instruments`、音频效果 `effects` 和 MIDI 效果 `midi_effects` |
+| `keys`、`chords` | 无。调号按位置列出，如 `["1","Am"]`。没人定过调时是空的，从某处起又没有调时写 `not set`。和弦有短编号、位置、和弦符号、长度和组成音，指定的低音排在最前面 |
+| `markers`、`sections` | 无。选过颜色的给出 `colour`。段落里有和弦时给出 `chords`，每小节一格，用 `\|` 隔开。写这一小节开始的和弦，第一格也写从前面延续过来的和弦。只有延续的和弦写 `%`，整小节没有和弦写 `N.C.`。超过 64 小节，后面用 `…` 代替 |
+| `check` | 可选 `from` 和 `to`。交出整首歌之前的检查，见下文 |
+| `groups` | 无。给出每组的名称、颜色、成员和所有联动开关 |
+| `automation` | 不给 `track` 时按曲线分页，每项有通道条 `track`、控件（`control`、`send` 或插槽和旋钮、参数）、点数 `points`、首尾位置 `from` 和 `to`。给了 `track` 就逐点列出。速度另读 `tempo` |
+| `strip` | `track`，如 `"t1"`。通道条列出组、Flex 模式、MIDI 效果、乐器和音频效果、侧链来源、输出对及对应通道条。Drums 的 `pads` 把鼓名映射到音名 |
+| `knobs`、`parameters`、`presets` | `slot`，如 `"s1"`。`knobs` 和 `presets` 也可在插入前给自带效果器或乐器名，例如 `{"kind":"knobs","slot":"EQ"}`。每行依次是旋钮名、范围或选项、默认值、数值的单位。Limiter 另有 `ceiling` 说明真峰值余量。Chord 的 `voice_off` 说明 `25 st` 关闭该声部，已插入的 Chord 另列逐键和弦。AU、VST3 和 CLAP 的参数值来自运行中的实例。只有共享的自动化参数名可用时，列出编号和名字。`knobs` 和 `parameters` 也可以给 `track`（这条轨道的全部 MIDI 效果、乐器和音频效果）或 `slots`（编号列表），只列拧过的旋钮，见下文 |
+| `zones` | Sampler 的 `slot`。列出源录音的编号 `recording`、文件名（无原文件名时用片段名或 `recording`）、根音、键域、力度范围、起止与循环时间、交叉渐变、增益、声像、音分、互斥组和倒放 |
+| `pitches` | 开了 Flex Pitch 的录音片段 `region`。分析没完会提示稍等。列出音名、偏差音分、位置、长度、电平和逐音调整，片段移调前的值。给 `take` 只看那一遍，不切换播放。合成省略 `take` 按听到的顺序列，位置和长度截在合成的切口。每行的 `take` 和该遍里的 `number` 可一起用来改音 |
+| `region`、`details`、`takes`、`flex` | `region`，如 `"r1"`。`details` 也能用和 `region` 一样的 `regions`，每页最多 100 个片段，按 `more` 和 `skip` 续读，省略的字段同样列在 `defaults` |
+
+[轨道文件夹](editing.md#同时改几条通道条)的主轨和子轨可用 `read project` 查看。每条轨道有 `stack`，主轨有 `stack_kind` 和 `subtracks`，Folder 里的轨道另给 `effective_volume_db`。
+
+## 历史
+
+`read history` 默认 20 行，可给 `limit`（1 到 100）和 `skip`。`undoable` 就是现在用 `undo` 撤销整步会不会成功，是真的试过的。
+
+每页最多试 50 毫秒左右，来不及试的没有这个字段。智能体的撤销也有步骤编号。重做后原步骤重新生效。人在窗口里的编辑没有步骤编号。给 `{"kind":"history","step":12}` 可查当前用户的第 12 步写了什么。
+
+别人的步骤带名字，如 `"乙 12"`，同名会加序号，照抄就能查。按类列出短编号和 `fields`。片段另列音符增改删数，曲线列出写入点的起止位置。曲线用 `target` 指明，速度点、拍号和调号用 `at`，没有编号。
+
+每类最多 100 项，各类共用 `skip`。加上 `region`，如 `{"kind":"history","step":12,"region":"r1"}`，单看这一步前后片段里的 MIDI 音符。
+
+`before`、`after` 各列当时可见的起点、长度、音高、力度，顺序同 `read region`，各 100 行，共用 `skip`。以后改过或撤销了仍能查。
+
+## 起音和速度
+
+`read flex` 的 `items` 列出标记和源文件帧号。分析完成后，`hits` 列出第一遍的起音，从 1 编号。和量化一样，标记连同它前后 20 毫秒内的起音算一个。两列共用 `skip`，各页最多 100 项，余数分别看 `more` 和 `more_hits`。
+
+`look` 和 `read project` 的 `bpm` 是开头的速度。有多处速度时，另给播放头处的 `bpm_at_playhead`。拍号写成 `[小节, 拍号]`。变拍截短了前一小节时另写实际长度，如 `["3","3/4",{"previous_bar_length":"2 beats"}]`。
+
+`read signatures` 也这样写。
+
+## 片段和分页
+
+`read region` 也能用 `regions` 代替 `region`，选法见[对象和编号](actions.md#对象和编号)。例如 `{"kind":"region","regions":{"track":"Bass"}}`。
+
+没有匹配的片段时，读返回空列表，改才报错。`items` 每页最多 100 个片段、共 1500 个事件。`more` 是还没读完的片段数。只要大于零，下次就把答复里的 `skip` 原样传回，接着读。
+
+同一片段可能跨页。批量读时，各片段省略的字段和值列在 `defaults`，单读时给全。`shares_notes_with` 列出共用音符的其他片段。单读片段时可分页读全，其他地方只列前四个，余数在 `more_aliases`。
+
+大工程的 `look` 标有 `compact:true`，片段只保留编号、位置、长度和共用音符的关系，插件和发送可能只给数量。用 `read strip` 和 `read region` 取详情。
+
+除历史列表外，长列表每页 100 项，单读一个片段时，音符、控制器和起音各自每页 500 个。`skip` 从 0 开始。并列的列表共用一个 `skip`，`more` 是各列表剩余数的最大值。
+
+概况没读完用 `read project` 续读，轨道里的片段没读完用该轨的 `read strip` 续读。片段的 `notes` 只统计起点在修剪范围内的音符，按读出的顺序从 1 编号，控制器另计。
+
+文件还没到时，`read details` 在知道进度时给出 `percent`（0 到 100）。一个片段缺好几份文件时，`percent_by_recording` 按录音编号给出各自的进度。
+
+`read details` 的 `hidden_left` 和 `hidden_right` 分别给出两边裁掉的音符数和控制器事件数。`read region` 给 `hidden:true` 会一并列出这些事件。
+
+隐藏事件末尾附有 `hidden`（`left` 或 `right`）和离源开头的 `source_ticks`，不占可见音符的编号。`initial_controllers` 列出开头继承的控制器值。
+
+`rings_in` 列出在左边缘之前开始、延续进来的音，格式同 `events`，位置是真正的起点。这些音没有编号，要到露出起点的片段里改。只选到这种音时，报错会写出是哪个片段。
+
+## 自动化和旋钮
+
+`look`、`read project` 和 `read strip` 里，跟着曲线走的控件记在通道条的 `automated` 里，如 `["volume","pan",{"send":"b1"}]`。
+
+没有这样的控件时省略 `automated`。自动化默认开着，关掉时只写 `"automation":false`。
+
+`read knobs` 给 `track` 或 `slots` 时，每个效果一项，有侧链时用 `side_chain` 列出来源。`knobs` 写成 `{"Threshold":"−30 dB"}`。
+
+`knobs` 只列与默认值不同的旋钮。有 `preset` 时，列的是与这个预置不同的旋钮。工程不记载入过哪个预置，只有比默认设置需要改的旋钮更少时才给出 `preset`，选的是要改的旋钮最少的那一个。有自动化曲线的旋钮只在 `automated` 里列名字。
+
+自带乐器和效果器的 `preset` 和 `knobs` 可以原样交给 `set_effect`，数值按显示的精度取整。外部插件用 `set_parameter` 改参数。AU、VST3 和 CLAP 每个插槽最多列 100 个旋钮，余数在 `more_knobs`。没有在本机运行时，`unknown` 写明原因，属于别人时 `owner` 是主人。
+
+## read check
+
+`read check` 一次查完机械的错误，不用再把整首歌读一遍。例如 `{"kind":"check","from":"9","to":"17"}`。它按实际弹出的音来查：算上循环、共用音符的片段和修剪，拆分的片段里延续的音不算截断。
+
+每张表有 `columns` 和 `rows`，按位置排序（`not_heard` 和 `effects_not_heard` 按混音器里的轨道顺序），最多 50 行，余数在 `more`。按位置排列的表可把 `from` 设为最后一行的位置再查，同一位置的行可能重复，超过 50 行时不一定能看全。没有问题的表不出现。
+
+- `empty_regions`、`empty_muted_regions`：没有音符的 MIDI 片段。`controllers` 大于零时里面还有控制器或自动化，不要随手删掉。
+- `overlaps`：同一轨上叠在一起的片段。静音的片段不算。录音把听得到的那一个写在前面，和实际播放用同一条规则。
+- `out_of_step`：Quantize Locked 的轨道上，同一遍录音不再一致的两个片段。`what` 是 `take`（选的遍不同）、`markers`（Flex 标记不同）、`flex`（Flex 模式不同）、`timing`（位置、拉伸、循环或跟随速度不同，按量化时的容差判断）或 `crossfade`（交叉渐变不同）。
+
+  `at` 是出问题的那一截的开头或交叉渐变的接缝。`apart_ms` 是相差的毫秒数，越走越远时取这一截里最大的差，交叉渐变比长度，只有类型或曲线不同时是 0。长度只差不到 50 毫秒、类型和曲线又相同时不列。
+
+  一支话筒和其余几支都错开时，每处只列一行，对的是其余里的一支。`set_tempo`、`write_tempo`、`edit_change`、`move_regions`、`trim_region`、`split_regions` 和 `set_region`（包括 `stretch_percent`）也在自己的答复里列出新出现或距离变了的行。
+- `cut_by_sections`：段落边界切过的片段。弱起的片段也会列出，不一定是错。
+- `unavailable_audio`：范围内还没到或读不出的声音。同一轨上的同一份文件只列一行，给出轨道、录音编号、名字、种类、状态、已到的百分数（不详时为 `null`）和用到它的片段编号。
+
+  种类有 `recording`、`sample`（只算实际触发的采样区）和 `plug-in sound`（别人的插件渲染好的声音，有旧版本顶着时不列）。`downloading` 表示还在传，`loading` 表示正从本机读取，`missing` 表示眼下没人能传，`damaged` 表示文件损坏。
+- `not_heard`：有片段却听不到的轨道和原因：静音、全程静音自动化、推子到底、`No Output` 又没有打开的发送、后面的总线静音、没有乐器、乐器旁通、Sampler 没有采样、录音还在下载或缺失、插件缺失或出错。只影响一部分片段时另列片段。独奏写在 `remarks` 里，只影响本机。
+- `effects_not_heard`：本机听不到的效果器和原因。`read strip` 在这个插件的 `not_heard` 里写同一句。
+- `unmapped_notes`：自带 Drums 没有对应鼓垫或 Sampler 没有匹配音高和力度的采样区。按轨列出第一次的位置、次数和音名，算上循环和 MIDI 效果。已列在 `not_heard` 里的片段不算。
+- `cut_notes`：超出片段末尾而被截断的音。`note` 是 `read region` 里的序号，片段左边界之前开始的音没有序号。
+- `struck_again`：同一条轨道上，前一个音还没停就又弹了同一个音高。后一个音会截断前一个。同一片段里的用 `remove_overlaps` 修，同时起音的选出来用 `join_notes` 合并。
+- `semitones`：相差半音、小九度或再加几个八度的两个音，同时响至少三分之一拍且不少于 200 毫秒。只查听得到的 MIDI 轨道，不含鼓。这只是提示，不一定是错，要听了再决定。
+
+`cut_notes`、`cut_by_sections` 和 `struck_again` 忽略短于 1/64 音符的越界或重叠。同一个音在循环和共用音符的片段里反复出现时只列第一处，次数在 `times`。
+
+`semitones` 算上 MIDI 效果，`cut_notes` 和 `struck_again` 不算，`remarks` 会写出是哪些轨道。延音踏板和音色的余音都不考虑。

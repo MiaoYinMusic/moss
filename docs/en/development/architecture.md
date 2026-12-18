@@ -1,0 +1,205 @@
+# Moss architecture
+
+[中文](../../zh/development/architecture.md)
+
+If this is your first change to Moss, start with the [crate guide](../../../crates/README.md). Follow an edit through the code to see how it becomes sound and reaches other computers.
+
+Moss uses GPUI 0.3 for the UI. We left out `gpui-component` because its dependency `gpui-pre` has types incompatible with official `gpui`. Moss hosts VST3, Audio Units and CLAP plug-ins. It compiles Metal shaders at startup (`runtime_shaders`), so building Moss does not require the full Xcode installation.
+
+- [Project model](project-model.md) covers objects, merging changes and undo.
+- [Rendering](rendering.md) follows notes and recordings through mixing, bouncing and measurement.
+- [Recording](recording.md) covers input, monitoring, takes and recovery.
+- [Sharing](sharing.md) covers server connections, file transfer, shared playback and calls.
+- [Plug-in hosting](plug-in-hosting.md) covers plug-in processes, processors and settings.
+- [Updates](updates.md) covers builds, signing, notarization and installation.
+
+## Crate dependencies
+
+The diagram shows the main dependencies. The restrictions in the table apply to workspace crates.
+
+```text
+app ──► actions ──► project-session ──► project-model
+ │                       ├──► audio-engine ──► project-model
+ └──► project-session    ├──► plugin-host ──► audio-engine
+                         ├──► effects ──► audio-engine
+                         ├──► instruments ──► effects, audio-engine, project-model
+                         ├──► media-files, midi-input, time-stretch
+                         ├──► voice-chat
+                         └──► sharing ──► sharing-network
+```
+
+| Crate | Responsibility | Must not depend on |
+| --- | --- | --- |
+| `app` | Provides windows for arranging, recording and mixing. Lets agents work on the project. | |
+| `actions` | Lets agents query the project, apply edits as a group and undo the group. | GPUI, specific plug-in formats |
+| `midi-input` | Receives notes, pedal events and knob movements from keyboards and controllers. | Other crates |
+| `project-session` | Connects an open project to playback, recording, plug-ins, export and collaboration. | GPUI |
+| `project-model` | Stores the song and its history so collaborators can merge and undo edits after working offline. | UI, audio |
+| `media-files` | Stores recordings in the project, supplies waveform data and exchanges audio and MIDI files with other software. | Other crates |
+| `time-stretch` | Matches recordings to the project tempo and adjusts the pitch of individual notes. | Other crates |
+| `audio-engine` | Mixes tracks for playback, receives recording input and renders offline. | UI, specific plug-in formats |
+| `instruments` | Plays MIDI notes with the built-in synth, drum machine and sampler. | UI |
+| `effects` | Shapes tone, dynamics, space and loudness with built-in effects. | UI, project |
+| `plugin-host` | Finds, loads and controls external plug-ins. Reloads individual plug-ins after a crash. | GPUI |
+| `voice-chat` | Keeps voices playing through variations in network delay. | Other crates |
+| `sharing` | Synchronizes edits, transfers files and supports shared playback and calls across computers. | Any crate except `sharing-network` |
+| `sharing-network` | Connects Moss to a sharing server across networks, directly or through a relay when needed. | Other crates |
+
+The only plug-in interface `audio-engine` knows is the `AudioProcessor` trait. Adding CLAP meant adding an implementation in `plugin-host`. It required no changes to `audio-engine`.
+
+## From edit to sound
+
+```text
+Editor ── one gesture ──► Change ──► Document ──► Project ──► UI, engine
+                            │        (merged      (view everyone
+                            │         tables)      reads)
+                            └──► disk, other computers
+```
+
+- All project edits go through `Editor`. Each gesture has one function and produces one `Change`. Moss saves that same record to disk and sends it to collaborators.
+- `Document` merges changes. Computers that receive the same changes get the same document in any delivery order. Everyone reads the `Project` view that Moss derives from the document.
+- Undo targets your own edits and creates a new change. History lets you go back to any point.
+
+```text
+Changes ──► Project document (CRDT) ──► Arrangement ──► Playback plan ──► Audio thread
+            Stores what goes where      Pure function   Pure function + local files
+                    ▲
+                    │ One entry only: "Recipe rendered, file = <hash>"
+            Background rendering and recording ──► Audio files (immutable, named by content hash)
+```
+
+## Threads
+
+| Thread | Responsibilities | Restrictions |
+| --- | --- | --- |
+| App main thread | Runs GPUI and `Session`, sends requests to plug-in processes and reclaims old objects | Never runs plug-in code or waits for plug-ins. Waits for the audio thread only when starting or stopping audio (about 10–70 ms with the default buffer) |
+| App audio thread (CoreAudio callback) | Renders audio tracks, passes blocks to plug-in processes, waits for results and publishes playback position | Never allocates or frees memory, takes locks, logs or waits past a plug-in deadline |
+| Plug-in process main thread | Handles creation, activation, parameters, state and editor windows for all three formats | |
+| Plug-in process audio thread | Calls the plug-in’s `process` | Same restrictions as the app audio thread, for our own code only |
+| App call thread (`moss call`) | Encodes local speech, decodes and mixes incoming speech. Waits up to 5 ms with local input or incoming activity and up to 0.5 seconds when idle | Never waits for the network or accesses the project |
+| Scan subprocess | Reads plug-in class information | |
+
+Each loaded plug-in has its own process. The host cannot control what the plug-in does inside it. A crash or hang takes out only that plug-in.
+
+### Data flow
+
+```text
+          Gesture                       Plan, transport messages
+  UI ─────────────────► Project ───────────────────────────────────► Audio thread
+   ▲                                    rtrb (lock-free ring)           │    ▲
+   │                                                                    │    │ Shared memory
+   ├──────── Position, meters, load (atomics) ◄─────────────────────────┤    ▼
+   └──────── Spent snapshots and processors (rtrb, freed on main) ◄─────┘   Plug-in
+                                                                            audio thread
+  Inside the plug-in process:
+  Plug-in editor ── performEdit ──► Parameter queue (rtrb) ──► Parameter input to process()
+```
+
+- The audio thread never reads `Project`. After each edit, `Planner` in `project-session` compiles it into an immutable `Plan` and sends it through a ring buffer. Unchanged tracks reuse data from the previous plan.
+- When the audio thread replaces an object, it returns the old one through a second queue. The main thread frees it. The audio thread never calls `free`.
+- The audio thread schedules cycle boundaries and metronome clicks to the sample. `Engine::offline` runs the same code without an audio device. Tests use it to check the position of every click.
+- The audio clock drives the onscreen playhead. The callback publishes a position and timestamp. The UI interpolates from the timestamp and subtracts output latency.
+
+## Windows
+
+```text
+application             App-wide profile, keyboard, plug-in list, start window, current project
+   └ project_window     Project window layout, menu commands, 10 ms tick
+        ├ workspace     Session, selection, indexes by track and time, messages
+        ├ timeline      Tracks area
+        ├ presenters/*  Convert Session data to view data and view events to Session calls
+        └ Mixer, inspector, Piano Roll, Audio Editor, People, History, Share, etc.
+          Each view knows only its own data.
+```
+
+- **`application`** opens one project at a time. It closes the old project first because only one project can hold the keyboard, audio device and folder lock. A project given at launch, the `File` menu and double-clicks in Finder all go through `application::perform`. A launch without one uses `projects::startup`, which opens the last project or the start window.
+
+  Check for failures before closing the current project. Open the keyboard before any plug-in (see `midi-input`). Moss exits without running Rust destructors (`Drop`), so call cleanup code from `on_app_quit`.
+- **`ProjectWindow::tick`** calls `Session::tick` every 10 ms. The returned `Changed` tells presenters which views to update.
+
+  The window redraws every display frame during playback. Otherwise it redraws only on changes. The mixer, inspector, Piano Roll and right panel each cache their layout and skip layout work when unchanged.
+- **Commands** share one table in `commands/mod.rs` across menus, shortcuts, pop-up menus and keys forwarded by plug-in windows. GPUI key bindings repeat when held and can fire while typing, so Moss handles single-character shortcuts separately. Plug-in windows can trigger only a small subset of commands because plug-ins sometimes forward keys they already used.
+- **Messages** from `workspace.complain` and `Session` appear in a banner for a few seconds and remain in Messages on the right.
+- **Local settings** for each project include window layout, zoom, cycle range and master volume. The profile stores audio devices, count-in, name and color. It defaults to `~/Library/Application Support/Moss`. Use `--profile` to run two independent copies on one Mac.
+- **File dialogs** all go through `file_dialogs.rs` so scripts can choose files for the user. See [UI tests](ui-tests.md).
+- **Icons** are custom drawings in `widgets/icons.rs`.
+- **Colors** live in `widgets/theme.rs`.
+
+### Selection and linked controls
+
+- Track headers and the mixer share the local selection in `Session`. `selected_track()` returns the focus. `selected_tracks()` lists selected tracks in Tracks area order, with hidden strips last.
+- The window uses the row order of the view where the gesture starts to compute ranges. It calls `select_tracks` once, then uses `Workspace::with_partners` to select regions. `Pointing` lists the focus first for agents.
+- During a drag, the window follows tracks by ID and drops any that disappear or become hidden. On release, the window passes the current order to `Session::move_tracks_to` in one call. That calls `Editor::move_tracks_to`.
+
+The project stores [channel strip groups](project-model.md#channel-strip-groups). Temporary selections and the following gestures stay local.
+
+- `Session::move_faders(of, value, take_along, finished)` starts with direct group members, the temporary selection and the audible values at mouse-down. Overlapping groups count each track once.
+- Sends match by slot. Changes to destination, tap point and bypass, as well as removal, apply together. Adding a send fills only the next free slot at the matching position. A drag updates the held value at each address. Release sends all values to Editor together. Each track applies its own automation read or write mode. History classifies changes to static volume, pan or mute alone under Mixer.
+- Session keeps solo, record enable, automation mode and the global group switch. When tracks compete for an input, the clicked track takes priority.
+
+## Timeline rendering
+
+- The timeline is a custom GPUI `Element`. It draws only visible regions.
+- Moss precomputes several levels of waveform minima and maxima (a mipmap). It picks a level with at least one peak per pixel. At maximum zoom it uses the finest level, where a peak can span several pixels. Screen width determines the drawing cost regardless of zoom or region length.
+- `Workspace` keeps a time-sorted index per track so each frame visits only visible regions. Drawing a visible MIDI region still visits all its notes.
+- Zoom keeps the time under the pointer at the same pixel unless that would scroll past either end of the project.
+
+## Measurements
+
+| Method | Includes | Excludes |
+| --- | --- | --- |
+| `--bench` | Frame intervals and drawing time in a real window | GPUI produces no frames when the screen locks or another window completely covers Moss, so measurement stops |
+| `--bench-offscreen` (requires `--features offscreen`) | Layout, painting, text and GPU time for the same UI at a simulated 120 Hz | Handing frames to the window server and waiting for display refresh |
+
+Measure with a release build. Both options print the result and quit. `--clips` sets the number of regions in the demo project. The default is 200.
+
+```sh
+cargo run --release -p moss -- --bench --clips 1000
+cargo run --release -p moss --features offscreen -- --bench-offscreen --clips 1000
+```
+
+Debug builds count allocations on the audio thread and print the count on exit. See [Prototype measurements](prototype.md).
+
+## Action layer
+
+Each connection to an open project has a `moss_actions::ActionRunner`. It tracks the sequence numbers it has seen and where `others` left off. All connections share short IDs, jobs and recent replies through `SharedRunnerState` (`ActionRunner::with_shared`). Call `ActionRunner::others` once per reply.
+
+`all` and `find` get descriptions, JSON schemas and runnable examples from the same Rust types.
+
+`ActionRunner::look` returns an overview and short IDs. In `ActionRunner::read(session, pointing, what)`, `what` is JSON such as `{"kind":"strip","track":"Bass","skip":0}`. Plug-in information comes only from the cached inventory and running instances. The window supplies the selection through `Pointing`.
+
+`Session::edit_with_analysis` and `Editor::group_within` turn synchronous edits into one change with the agent’s name, subject to the sync size limit. If onset or pitch analysis is incomplete, the whole group exits for a later retry.
+
+Asynchronous file imports, sample slicing and plug-in state saves retain the initiating agent and job ID. Bounces, exports and measurements use the Session render queue.
+
+[Measurement and analysis](rendering.md#bounce-export-and-measurement) run outside the audio thread. See [Actions](../agents/actions.md) for the interface and known limits.
+
+If `ActionRunner::perform` returns `NotYet`, retry the original request after Session advances. On `Done`, `done` contains individual results. Only actual edits get an undo ID (`step`).
+
+Send each bounce, import, sample file import, slice to Sampler, normalization, export or measurement on its own. Once you have a `job`, poll `ActionRunner::job` after `Session::tick` and before the window calls `take_finished`. `SharedRunnerState::collect` continues collecting results when no connection polls. Use `ActionRunner::cancel` to cancel.
+
+### Requirements for new actions
+
+Every feature in Moss must work in a project shared by two people and have an action that agents can call directly. See [Permission limits](../agents/mcp.md#permission-limits) for the few things agents cannot do.
+
+Users must still be able to adjust flex markers, quantization and automation points after an agent edit. Keep musical rules and calculations outside the window so gestures and `actions` can share them. The window calls `Session` and `Editor` methods directly. For example, both paths quantize with `QuantizeOptions` from `project-model`.
+
+| Requirement | What to check |
+| --- | --- |
+| Explicit targets | The action receives region IDs and time ranges. The window or agent interface resolves “selected” before the action runs |
+| Musical units | Use bars and beats, dB, Hz and percentages. Keep pixels and internal units out of the interface |
+| Read before editing | Agents can read what users see, including notes, recording onsets, curves, loudness and spectra |
+| Concrete results | Report how many items changed, which did not and why |
+| One step per task | Ten actions can make one undoable History entry. All succeed or none apply |
+| No window required | The action runs without a UI. Each action has at least one test that sends JSON instead of Rust types. Every example from `find_actions` must work. `crates/actions/tests/requests.rs` runs every example except `take_over`, which needs a second person |
+| Shareable edits | Collaborators see an ordinary change attributed to the person who asked the agent |
+
+### Local agents
+
+`main` branches to `moss mcp` before creating GPUI or starting audio. The helper handles MCP over standard input and output and tracks concurrent request IDs. `app/src/agents/wire.rs` defines local protocol v2. In the profile, `Agents/` has mode 0700 and `moss.sock` has mode 0600. Both ends check ownership, permissions and the peer’s effective user.
+
+Long paths use a thread-local working directory. Moss opens no network port for agents.
+
+The profile stores the enable switch. Closing the project drops connections and revokes access. Clients supply their own names. Treat them only as labels. I/O threads pass requests to `Workspace` through bounded queues. After user approval, connections take turns. Each tick runs one request or retry for one connection.
+
+The window reads selections from the Piano Roll and timeline. Jobs retain an `AgentEdit` and set the author only at commit time so user gestures during the wait keep their own attribution. The window collects completed results from each `ActionRunner` before handling other work.

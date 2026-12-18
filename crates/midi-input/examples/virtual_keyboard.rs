@@ -1,4 +1,4 @@
-//! A scriptable MIDI 1.0 source. See docs/scripted-ui-tests.md for the start signal.
+//! A scriptable MIDI 1.0 source. See “Virtual MIDI keyboard” in docs/en/development/ui-tests.md.
 use std::io::{self, BufRead, Write};
 use std::ptr::{self, NonNull};
 use std::time::Duration;

@@ -1,0 +1,106 @@
+# Built-in instruments, MIDI effects, side chains, multiple outputs, Audio Units and groups
+
+[中文](../../zh/features/instruments-and-routing.md)
+
+New software instrument tracks start empty. Click an empty Instrument or Audio FX slot to search. On an occupied slot, click the left side to switch the plug-in on or off, the middle to open its window or the right side to replace or remove it. The menu lists Moss’s own plug-ins first, then recent choices, categories and manufacturers. Type to search all of them. Audio Units, VST3 or CLAP appears only when the same name has several formats. Scan or disable plug-ins in Settings → Plug-ins.
+
+Different formats of the same plug-in cannot share settings. Take Over requires the same format. MIDI-controlled Audio Units effects can receive notes from the instrument track.
+
+## Play from a keyboard
+
+**One keyboard can play several instrument tracks at once.** A MIDI keyboard, Musical Typing and the keys on the left of the Piano Roll all play the instrument tracks with R on. Selecting another track with R off leaves that track silent. If no instrument tracks have R on, the keyboard plays the selected instrument track. Held keys and pedals release on their original tracks.
+
+## Built-in instruments
+
+Only the owner of a third-party instrument can edit its notes and settings. Others hear a rendered file. **Built-in instruments have no owner.** Each Mac generates the sound locally. Both people can edit notes, turn knobs and hear changes immediately. Start with these instruments when writing together or asking an agent to arrange music.
+
+| Instrument | What it does |
+| --- | --- |
+| Sampler | Plays audio files. Use one file as in Logic’s Quick Sampler, or map several files to pitch and velocity zones as in Sampler |
+| Synth | Uses subtractive synthesis with two oscillators, noise, a filter, two envelopes and one LFO. Presets include bass, pad, electric piano, pluck and lead sounds |
+| Drums | Synthesizes kicks, snares, claps, hi-hats, toms and percussion on General MIDI keys. Each sound has pitch, length, tone, volume and pan controls |
+
+Synth and Drums generate sound in real time without samples. You can play immediately in an empty project without finding or licensing samples.
+
+When you stop, jump or cycle back, Synth and Sampler’s Classic mode release keys. Drums decay naturally. One Shot and Slice fade briefly. Playback restores the modulation wheel at the starting position. Starting midway through held notes brings them in, except for drums, One Shot and Slice.
+
+### Use Sampler
+
+- Drag an audio file or a whole audio region to the Sampler panel, to an empty instrument track header or one with Sampler, or to the empty space below the headers to create a track. Each drop adds one zone. Dragging a region includes its track effects and leaves the original untouched.
+- In the region menu, choose Convert to New Sampler Track · Hits or Convert to New Sampler Track · Flex Markers. Moss slices at transients or flex markers, creates a track and writes a MIDI region that plays the slices in their original order and timing. It keeps the original start and loop end. Cuts and notes line up to the frame. Above 92 slices, Moss asks you to split the region first. The original stays muted.
+- Open the panel to see the waveform, handles for start, end and loop, zone positions on the keyboard and a pad view.
+
+Classic plays while you hold a key and can loop. One Shot plays to the end. Slice maps one zone per transient up from C1. When you switch back to Classic, notes you already released stay out of the loop.
+
+Files stay silent on your collaborator’s Mac until they arrive. Zones show progress. Export and measurement list regions with missing samples, checking only zones in use. Bounce in place keeps those source regions.
+
+### Third-party effects after a built-in instrument
+
+Anyone can edit the notes. The effect owner renders the built-in instrument and effects together for collaborators. Until the render arrives, they hear the dry sound. See [How collaborators hear third-party effects](mixing.md#how-collaborators-hear-third-party-effects).
+
+## MIDI effects
+
+Only Moss’s built-in MIDI effects can go before an instrument, up to eight of them. They run from top to bottom. Only people who can edit the instrument’s notes can edit, bypass or remove these effects. Regions record notes before processing.
+
+| Effect | What it does |
+| --- | --- |
+| Arpeggiator | Choose order (up, down, up and down, random or as played), rate (1/4 to 1/32 including triplets and dotted values), octaves, length, Swing and Latch |
+| Chord | Play a chord with one key and transpose it as a unit, or store a different chord for each key |
+| Transposer | Transpose up to ±24 semitones, then fit notes to a scale |
+| Velocity | Scale velocity, set a fixed value or limits, or vary it by pitch |
+| Note Repeater | Create echoes with controls for repeat count, interval and successive velocity and pitch changes |
+| Randomizer | Randomize pitch, velocity and timing with a seed |
+
+Apply MIDI Effects to Region writes the result as ordinary notes for further editing and bypasses the effects. The arpeggiator uses the sustain pedal to hold the input chord. When applying it, Moss removes pedal events inside the region so they won’t sustain every step.
+
+Without an active arpeggiator, pedal events stay. Other controllers always stay. One undo restores notes, pedal events and effects. Turn loops into independent regions first. You can apply effects to overlapping regions together.
+
+**The same notes in the same positions always give the same result** so both people hear the same music. Random values depend only on the seed, note position and pitch. Play count makes no difference. Arpeggio steps align with the song’s bar lines. Starting midway through a loop or region lands on the same step.
+
+A key plays only once per tick at the last velocity. Region notes and live keys form one arpeggio. A key held by both counts once. Live playing and region playback each have independent key releases and pedal events. The end of a region clears only its notes.
+
+With Latch on, release all keys and lift the pedal on one side. The next key replaces only that side’s latched chord, regardless of what the other side holds. Live keys, pedal state and latched chords survive jumps, cycle returns and knob changes. Switching tracks releases only live keys. Stopping playback releases everything.
+
+## Side chains
+
+Use the Side Chain menu in the Compressor or Gate panel header. For VST3 and CLAP effects, choose Side Chain in the channel strip’s effect slot menu. Choose a track, a bus or None.
+
+- The signal comes **after effects and before the fader**. Fader level and volume automation leave it unchanged. As with sends, muting the source cuts the signal, including through mute automation.
+- **Solo leaves the side chain active.** When you solo the bass, the kick still triggers compression on it. You hear only the bass, with the same compression as before.
+- Choose No Output to silence the trigger track while keeping its sends and side chains active.
+- As with sends, routing cannot form a loop. Delay compensation aligns the side chain with the audio entering that slot.
+- The built-in Compressor and Gate both support side chains. Each has Filter for low or high cut and Listen to hear only the filtered trigger. VST3 and CLAP effects with a side chain input also work.
+
+Moving or copying an effect carries its side chain along. Replacing it with Compressor, Gate or a third-party effect keeps the connection. Other built-in replacements disconnect it. Moss can check a third-party effect for a side chain input only after loading it. Deleting the source track disconnects it. Undo restores it.
+
+A side chain after a third-party instrument separates the following effects from the instrument render. A trigger change requires a new render. Exporting only the receiving track or bouncing it in place leaves the trigger out of the file. See [Mixing](mixing.md#how-collaborators-hear-third-party-effects).
+
+## Multiple outputs from one instrument
+
+Click **+** beside the instrument slot to create a bus named by the plug-in and connect the first free extra output pair. Click **−** to delete the bus on the highest connected pair. Flatten it first if it has subtracks. The bus can also receive sends.
+
+An instrument can have up to 16 output pairs. The first stays on its own channel strip. Each extra pair can feed at most one bus. The bus shows the source track and output pair. Unconnected pairs stay silent.
+
+- Renders for others include one file per connected extra pair. The files belong to one version and switch together. Older Moss versions play only the first pair.
+- Export and bounce in place count only the first pair on the instrument track. The other pairs belong to their buses.
+
+Replacing the instrument or deleting the track leaves the buses disconnected. Undo reconnects them. Duplicating a track alone leaves the original buses on the original instrument. Duplicating a whole stack reconnects copied instruments to their copied buses. If two people claim one pair together, the first connection wins and the other bus stays empty.
+
+## Groups
+
+Drag one channel strip’s fader to move others in the group while preserving their differences.
+
+- Each group has a name and switches for volume, mute, pan, sends 1–8, color, region selection, linked quantization, solo, record enable and automation mode. Volume, mute and region selection start on.
+- If two people each add a track at the same time, both tracks stay. A track can belong to several groups.
+- Faders move by the same number of decibels. Pan moves by the same offset. Faders can reach −∞. If you hit a limit and drag back, Moss remembers the differences until you release the mouse.
+- Each track writes its own automation curve. Curves survive ungrouping.
+- Solo, record enable and automation mode are personal settings. Linking them affects only you.
+- **Quantize Locked** keeps drum tracks from the same performance in phase. They share the first track’s transients and move by the same amount. For recorded or imported regions that play together, Moss compares their positions in the source recordings. They must stay less than 50 ms apart at both ends of the overlap, with no more than 1 ms of drift. Moss ignores overlaps shorter than both 50 ms and half the shorter passage.
+- The Slicing algorithm in Flex also cuts at each file’s own transients alongside the shared markers. These extra cuts can differ across tracks.
+- ⇧G temporarily disables all groups for you alone.
+
+If two locked groups share a microphone, take selection, comp edits, Flex mode and timing changes link across both groups. Trims can differ. If tempo or loops disagree, the whole performance stays put. Quantization preserves Flex Pitch and ignores markers that anchor only note ends when finding starts.
+
+## Current limitations
+
+- Audio Units effects cannot use side chain inputs.

@@ -23,7 +23,7 @@ edition = "2024"
 publish = false
 
 # Versions below were the current crates.io releases on 2026-12-12; the API of
-# each was read from source before use. See docs/architecture.md for the notes.
+# each was read from source before use. See docs/en/development/architecture.md for the notes.
 [workspace.dependencies]
 moss-project-model = { path = "crates/project-model" }
 moss-audio-engine = { path = "crates/audio-engine" }

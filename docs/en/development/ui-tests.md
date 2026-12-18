@@ -1,0 +1,233 @@
+# Driving Moss with scripts
+
+[中文](../../zh/development/ui-tests.md)
+
+Use this guide when changing Moss or adding tests. Pick checks by name, then reproduce window interactions with a script.
+
+## Run everything
+
+```sh
+scripts/test-all.sh
+```
+
+The script runs formatting checks, documentation checks, Clippy, the test suites and every `*.py` and `*.txt` in `scripts/ui-tests/` in order. Each gets one `PASS` or `FAIL` line. If anything fails, the script shows where and exits with status 1. It skips the virtual MIDI keyboard test if Moss may be open.
+
+The runner picks up new `*.py` and `*.txt` files automatically. Each must run on its own without third-party plug-ins.
+
+Pass names to run a subset, for example `scripts/test-all.sh prints song`. An unknown name gives status 2.
+
+We call these scripts stories. A story’s name is its filename without the extension. Names must be unique across `*.py` and `*.txt` files. The runner reserves `format`, `docs`, `clippy`, `tests`, `host` and `build`. A conflict gives status 2.
+
+Find logs in `target/test-all/name.log` and screenshots and bounces in `target/test-all/name/`. Rerunning a check clears its previous output. If you set `CARGO_TARGET_DIR`, the runner uses that directory in place of `target`.
+
+For repeatable runs, the runner ignores `MOSS_*` variables left over from manual tests except `MOSS_DRIVE_TIMEOUT` (seconds per story, default 300). It builds a release binary before running stories. If the build fails, it skips the stories.
+
+Interrupting the runner stops the current check too. A `.txt` story checks only that each command succeeds. Inspect its state files and screenshots yourself.
+
+## Run one story
+
+Run from the repository root. Ordinary builds omit these commands. Give each process its own script and output directory.
+
+```sh
+export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+scripts/ui-tests/run-one-window.sh target/a a.txt --demo
+```
+
+Arguments from the third onward go to Moss. With no options you get the start window. `--demo` opens the demo project. `Song.moss` opens a project.
+
+The script file must exist but can be empty. The launcher builds in release mode offline. By default it mutes audio, hides the window and stops on errors. Relative paths in the script start at the output directory, which contains `stdout.log`, `stderr.log` and a separate `settings/`.
+
+After 120 seconds by default the launcher kills only the Moss process it started and exits with status 124. Set `MOSS_DRIVE_TIMEOUT=300`, `MOSS_DRIVE_VISIBLE=1` or `MOSS_DRIVE_STRICT=0` to change these defaults. Set `MOSS_DRIVE_BUILD=0` to skip rebuilding, for example when starting two copies together.
+
+You can also run `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict` directly. Omit `--drive-hidden` for a real window.
+
+Direct runs use a temporary profile unless you set `--profile` or `MOSS_DRIVE_SETTINGS`. New projects default to `Projects/` inside that profile, leaving `~/Music` alone.
+
+By default no plug-ins appear. List plug-in folders in `MOSS_DRIVE_PLUGINS`, separated by colons. Apple’s Audio Units appear only with `MOSS_DRIVE_APPLE_AU=1`, which the `au` story needs. For two people, add `_ANNA` or `_BEN` to either variable name.
+
+Both the launcher and direct runs use GPUI to dispatch input and draw screenshots. Neither needs Accessibility or Screen Recording permission.
+
+Scripted Moss never opens the microphone. Its 8 inputs record silence until `microphone 440` supplies a 440 Hz sine wave. Each successive input is a little quieter. `microphone 0` restores silence. `microphone off` stops the signal entirely, as if the device were closed.
+
+Hidden mode keeps plug-in windows offscreen. `state` reports `window open`.
+
+## Example
+
+For a Piano Roll example, see [notes.drive](../../../crates/app/src/piano_roll/notes.drive). Start with `--demo --clips 8`.
+
+```text
+# Start with --demo and drag the first Drums region to Guitar
+windows
+window main
+text controls.txt
+click #play
+wait 0.5
+clock playing.txt
+key space
+state before.txt
+drag 521,250 581,418 120
+state moved.txt
+shot moved.png
+key cmd-z
+state after.txt
+key cmd-,
+wait-idle
+window settings
+wait-for "General"
+click #text-field
+key cmd-a
+type Moss Studio
+shot name.png
+quit
+```
+
+Use UTF-8 and end each command with a newline. Moss skips blank lines and comments starting with `#`. You can write one line, wait for a reply and **append to the same file**. Moss waits at end of file. It flushes standard output after each reply, either `ok number original-command` or `failed number original-command: reason`. For `type`, the reply shows `type [private]` instead of the text. Numbers start at 1. Strict mode exits with status 1 on the first failure. Otherwise the script continues.
+
+- `windows` lists windows on one line. `window 2` selects by list number. You can also use part of a title, `main`, `settings` or `start`. The window must already be open. When the current window closes, for example when opening a project from the start window, Moss switches to the new one automatically. It waits up to 15 seconds if none is available.
+- `choose path-or-button` answers the next macOS file dialog or prompt. Put it before or after the command that triggers the dialog. Scripts cannot see these dialogs.
+- `size 1120,620` resizes the content area.
+- `key cmd-t`, `keydown a` and `keyup a` use GPUI key names. Click a text field first, then use `type some text` to insert the whole string through the input method interface. Use `paste-file file` to paste a file’s contents without showing them in the script or reply. This works only in hidden mode.
+- `pinch target 0.25` zooms in like a trackpad gesture. A negative number zooms out.
+- `project file` writes the complete project model, including what `state` rounds or leaves out.
+- Give `click`, `double`, `right`, `move`, `down` and `up` a target. Use `drag start end [modifiers] [milliseconds]` for a drag (default 160 ms). `scroll target dx dy` uses logical pixels. Modifiers include `cmd-shift`, `alt` and `ctrl`.
+- Targets include coordinates from the window’s top left (`162,250`), IDs (`#play`) and text (`"General"` in Settings). IDs and text target the center. Add an offset as in `#play+3,-2`. `text file` lists registered controls, text, left, top, width and height. Use coordinates for unregistered areas such as the custom timeline. Divide Retina screenshot coordinates by the scale factor.
+- `wait 0.5` waits half a second. `wait-for "text" [seconds]` and `wait-gone "text" [seconds]` wait until registered text contains or stops containing a string. Both default to 5 seconds. `wait-idle` waits up to 5 seconds for keys to finish processing and for windows and controls to match across two successive frames. Check background jobs separately.
+- `shot file.png` includes the pointer. `state file` writes the current project one line at a time in a fixed format. First come the project name, tempo and time signatures, keys, chords, tempo points, markers, arrangement sections, tracks (buses and main output last), routing, sends, automation curves, plug-ins, built-in effect controls, regions, notes and controllers such as pitch bend and pedal. The `transport` line starts local state. This includes automation modes other than Read (`mode`), selections, audio devices, sharing status, calls (`call` and `caller`), people online, work in progress and recent messages. Only `MOSS_DRIVE_INCLUDE_INVITE=1` includes the invitation. The two-window runner removes it after reading.
+
+  For two copies of the same project, only fields marked `here` can differ in the first part.
+- `clock file` writes local monotonic time in nanoseconds, the playhead position in ticks and playback status. `quit` exits directly. Use `key cmd-q` to see any prompts before quitting.
+- To check a narrow panel on its own, run `target/release/moss --mute --show controls --capture controls.png 0`.
+
+## Two people
+
+Run from the repository root with Python 3. The runner uses only the standard library.
+
+```sh
+scripts/ui-tests/run-two-windows.sh target/mix scripts/ui-tests/mixing.py
+```
+
+The runner builds once and starts two hidden, muted copies of Moss. Except for `server.py`, which sets up its own connections, the first player (`anna`) saves a copy of the empty demo project and shares it. The second (`ben`) joins locally. Each run creates a new folder inside the output directory and prints its path on the first line. The `anna/` and `ben/` subdirectories each hold settings, commands, logs, screenshots and bounces. Both processes exit on completion or error.
+
+In a story, use `anna.do("key x")` to operate one window, `ben.state()` to read the other player’s local state and `together(first_command, second_command)` to act at the same time. After each step, call `agree()` to wait for matching projects. It ignores `here` and local state from `transport` onward, including `solo`. After 15 seconds it reports any remaining differences.
+
+`expect(text)` also checks that both projects contain the text. After import or recording, `player.files(2)` waits for at least two `file` entries and for every listed file to arrive on that computer. `player.sounds()` waits for all regions to sound up to date.
+
+A wait for text such as `here Ready` ends at the first match. `anna.slot(1, "output-slot")` finds that control on the second mixer strip, even when a strip gains or loses a row.
+
+`compare("mix.wav")` compares bounces with the same name. It returns left and right samples, peak and maximum difference in dBFS. It fails if Moss reports an omission. Two bounces can sound identical when both lack the same track. Specify expected notices with `remark=`.
+
+### Finding controls and state
+
+Try `scripts/ui-tests/run-two-windows.sh target/chain scripts/ui-tests/chain.py` for side chains or `scripts/ui-tests/run-two-windows.sh target/flexpitch scripts/ui-tests/flexpitch.py` for pitch correction.
+
+Use `click #side-chain` for the panel menu. In the state dump the source track name follows `side chain`.
+
+Multi-output instruments have `#add-output-bus` and `#remove-output-bus` buttons. In bus state, `input "Kit" pair 2` means the second output pair of Kit.
+
+For a two-person test without installed plug-ins, run `cargo test --offline --locked -p moss-project-session --test track_renders output_pairs`.
+
+Wait for `here pitch notes 8`, then use `#pitch-note-2` and `#pitch-2-Gain` to edit the third note.
+
+Run `scripts/ui-tests/run-two-windows.sh target/groups scripts/ui-tests/groups.py` from the repository root. Both hidden, muted copies use 1440×900 project windows.
+
+Use `text strips.txt` to find the text and position of each `#group-slot`. The menu contains `#new-group`, `#group-settings` and `#groups-active`. In the settings panel `#group-member-0` is the first strip, `#group-send-0` is send 1 and `#close-groups` closes the panel.
+
+### Instruments and plug-ins
+
+Leave both plug-in directories empty when checking built-in instruments.
+
+```sh
+scripts/ui-tests/run-two-windows.sh target/instruments/pair scripts/ui-tests/instruments.py
+```
+
+In the state dump, `everybody` owns the `slot`. After `zone` come the file hash, root note, frame range and reverse switch. `here sample Ready` means the file has arrived locally.
+
+- `#instrument-slot` opens the panel. `#instrument-presets` shows presets. `#preset-0` is the first.
+- `#pad-38` selects and auditions the snare. Drag `#knob-2001` to change cutoff.
+- `#zone-0` selects the first zone. `#sample-0` through `#sample-4` control start, end, loop start, loop end and crossfade length in order. Click `#sampler-Loop` first for the last three. Drag `#zone-field-0` through `#zone-field-8` vertically to adjust the fields below the zone in left-to-right order.
+
+```sh
+scripts/ui-tests/run-two-windows.sh target/midifx scripts/ui-tests/midifx.py
+```
+
+Use `#midi-fx-add` to insert an effect, `#midi-fx-slot` to open its panel, `#knob-3001` to change rate, `#region-more` to see quantization settings and `#apply-midi-fx` to write the results to the region.
+
+Both players start without plug-ins by default. Set `MOSS_DRIVE_PLUGINS_ANNA` or `MOSS_DRIVE_PLUGINS_BEN` to a directory to give plug-ins to just one player. `prints.py` and `song.py` also enable Apple Audio Units for the first player by default. `server.py` and `everything.py` disable external plug-ins and Apple Audio Units for both.
+
+`scripts/ui-tests/prints.py` checks that the second player hears the same result without the first player’s effect. It uses Apple’s `AUDelay` by default. To substitute another effect, supply its name. It must sound identical on every run. A reverb with random modulation will fail.
+
+```sh
+scripts/ui-tests/run-two-windows.sh target/prints scripts/ui-tests/prints.py
+MOSS_EFFECT="Effect name" MOSS_DRIVE_PLUGINS_ANNA=plugin-folder \
+    scripts/ui-tests/run-two-windows.sh target/prints scripts/ui-tests/prints.py
+```
+
+`scripts/ui-tests/song.py` checks MIDI files, pitch bend, pedal and simultaneous instrument and vocal recording. Only the first player has the instrument, Apple’s `DLSMusicDevice` by default.
+
+```sh
+scripts/ui-tests/run-two-windows.sh target/song scripts/ui-tests/song.py
+MOSS_INSTRUMENT="Instrument name" MOSS_DRIVE_PLUGINS_ANNA=plugin-folder \
+    scripts/ui-tests/run-two-windows.sh target/song scripts/ui-tests/song.py
+```
+
+## Arranging through MCP
+
+```sh
+scripts/ui-tests/agent.py target/agent
+python3 scripts/ui-tests/plugins.py target/plugins
+```
+
+Python simulates a client through the first player’s `moss mcp --profile …`. No external agent runs. `agent.py` generates temporary pulse and melody files. You can also use `scripts/ui-tests/run-two-windows.sh target/agent scripts/ui-tests/agent.py`.
+
+The headers in `scripts/ui-tests/clap` cover only what the example uses. Extend them when the example uses new names. Set `MOSS_CLAP_INCLUDE=…/clap/include` to use official headers instead.
+
+## Virtual MIDI keyboard
+
+```sh
+export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "Keys A" --pattern 120 4
+```
+
+When you see `ready Keys A`, check that the receiver has connected, then press Return. This plays four bars with velocity changes and sustain pedal. Replace `--pattern 120 4` with a filename to play an event list. Omit the filename or use `-` to read standard input and start playback at EOF.
+
+Write one event per line in time order. Give milliseconds from the start, the status byte and two data bytes in decimal or `0x` hexadecimal. These events are 500 ms apart.
+
+```text
+0 0x90 60 96
+500 0x80 60 0
+```
+
+## Maintaining both languages
+
+Update both editions together. `scripts/test-all.sh docs` runs `python3 scripts/check-docs.py --self-test` followed by `python3 scripts/check-docs.py`.
+
+The checker compares files, heading levels, code block languages, table row counts, list item counts and image counts. It checks relative links, anchors, cross-language links, English body text, the action list and document paths in source code. It also checks for paired bold markers within paragraphs and blank lines before headings and code blocks.
+
+## Stories and screenshots
+
+Run one story with `scripts/test-all.sh story-name`. For two-player stories, look in each player’s directory.
+
+| Story | What it checks | Screenshots to inspect |
+| --- | --- | --- |
+| `agent` | MCP message length and errors, default off, denial, approval, cancellation, undo across connections with the same name, arranging, measurement, two bounces and disconnection | anna/agents.png, question.png, connected.png, working.png, clients.png |
+| `arrangement` | A records and picks takes. B draws a tempo ramp, sets markers and moves sections. Compare exports | ramp.png, moved.png |
+| `au` | Search, playback and reopening the hidden DLSMusicDevice editor | search.png, playing.png, reopened.png |
+| `chain` | Import synthetic kick and bass. Compare bounces with No Output, side-chain compression, solo and Gate | menu.png, compressor.png, solo.png, gate.png |
+| `chords` | Write chords together and check positions after moving sections | chords.png |
+| `everything` | Arrange, correct pitch, choose takes, mix and export with built-in instruments only. Compare wide and narrow windows | arp-1440.png, pitch-1120.png, comp-1120.png, mixer-1440.png, export-1120.png |
+| `export` | Compare track files, edit during a bounce and check that the sound stays the same afterward | dialog.png, bounced.png |
+| `flexpitch` | Synthesize a monophonic melody. Edit pitch and gain together. Test undo, six handles, moves, trims, split and join, correction, MIDI conversion and whole-region transposition. Compare sample by sample | Both editor.png files for selection and handles, anna/menu.png for the context menu, anna/tracks.png for taller tracks and the region inspector |
+| `groups` | A selects a range, creates and renames a group and adds a member while B drags a fader. Check linked region selection and ⇧G, then compare synthetic tones sample by sample | settings.png, membership.png, drag.png, suspended.png |
+| `instruments` | A imports MIDI, opens all three instruments and drags a region to a track header. B edits a filter and adds notes. Both shared.wav files contain sound and match sample by sample | anna/Synth.png, anna/Drums.png, anna/Sampler.png, ben/notes.png |
+| `loops` | Drag a region edge to loop it while the collaborator pastes repeatedly | handle.png, looped.png, pasted.png |
+| `midifx` | A inserts an arpeggiator and selects a preset. B changes rate and adds notes. Start inside a chord, check middle.txt and compare bounces sample by sample. After applying effects, check timing, length, key and velocity of 16 notes, compare shared.wav and written.wav, then undo | anna/Arpeggiator.png, Chord.png, mixer.png, chain.png, inspector.png, ben/notes.png |
+| `mixing` | Buses, sends, effects, solo and automation curves | eq.png, reverb.png, solo.png, curve.png |
+| `monitor` | Simulate input and check monitoring in the track header, strip and settings | header.png, strip.png, settings.png |
+| `plugins` | Build the guide’s CLAP example, approve, check, insert, replace, reject a bad build and compare exports | agents.png, question.png, plugins.png |
+| `prints` | Only A has the effect. Compare playback and bounces before and after B receives the new sound | older.png, printed.png |
+| `regions` | Crossfades, curves, reverse, stretch and normalization | cross.png, curve.png, reverse.png, stretch.png, normalize.png |
+| `server` | Local server key validation, joining, calls, muting, reconnection and migration | settings-sharing.png, join.png, call.png, silenced.png, rejoin.png, moved.png |
+| `song` | Only A has the instrument. Import MIDI and check pitch bend, pedal and simultaneous instrument and vocal recording | imported.png, bend.png, playing.png, watching.png |
+| `stacks` | Creation, nesting, collapse, expansion, mixer and agent actions | dialog.png, nested.png, closed.png, expanded.png, mixer.png, agent.png |
+| `takes` | Recording, take menu, folder overlap, final pass waveform and punch-in | during.png, menu.png, overlap.png, loop.png, punched.png |
+| `tracks` | Multiple selection, moves, linked faders, routing, record enable and export | selected.png, moved.png, faders.png, routed.png, armed.png, export.png |

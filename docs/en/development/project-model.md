@@ -1,0 +1,298 @@
+# Project model
+
+[中文](../../zh/development/project-model.md)
+
+[Measured] marks results from an M1 Max. [Source] marks information from documentation or source code.
+
+A project is a folder such as `Song.moss`. Moss only appends to `changes.log`. The `files/` directory stores recordings, renders and plug-in settings by content hash. `local` holds the local identity and window information. `local-extra` holds input channels and other window options. Moss holds `lock` while the project is open. It writes changes to disk immediately. Cmd-S adds a marker in History.
+
+- **Audio files** never change after the writer finishes. Rewriting audio, recording again or changing a sound creates a new file.
+- **The project document** stores only the arrangement and references. Audio stays outside it. Only the document uses a CRDT to merge changes.
+- **Every computer** derives the same arrangement from the same document. A BPM edit writes one value. Moss derives note timing and whether to stretch audio. If each object rewrote itself on receiving an event, both computers would make the change and overwrite each other.
+- When Moss renders a version or saves plug-in settings, it writes a file reference into the project. For multiple versions of one recipe, it uses the newer version.
+
+**Change formats.** Every change in `changes.log` carries a format number. If Moss does not recognize it, it stops at that change and asks for an upgrade. The project stays intact.
+
+Changes that 0.2.1 understands keep format 1 so old and new versions can work together. Other changes normally use format 2. For example, 0.2.1 stops at the first track stack. Versions 0.2.2 through 0.2.6 accept format 2 and preserve unknown values. They stop at format 3, used for CLAP plug-ins and build identifiers for plug-ins written by agents.
+
+If an older version could damage a new field or value when editing the project, raise the format number for that change in `Change::finish` in `change.rs`.
+
+## Data model
+
+| Object | Contents |
+| --- | --- |
+| Project | BPM, time signature and sample rate (fixed at 48 kHz) |
+| Track | Kind (audio, software instrument, bus or Folder), name, color, parent stack, sibling order, volume, pan (except Folder) and mute |
+| Plug-in slot | Track, position, plug-in ID and version, on/off state and settings. Each slot for an installed plug-in has an owner |
+| Region | Sound choice (one value, see below), placement, left and right edges, loop, name, color, mute and gain. Audio also has fades, tempo following, transpose, fine tune, reverse and stretch. MIDI quantization, transposition and velocity edits change notes directly |
+| MIDI source | Notes, controllers (sustain pedal, pitch bend, modulation wheel and aftertouch), total length, time signature at creation and source copied from |
+| Audio source | File, recorded tempo and performer, fixed once written. Each **flex marker** and Flex Pitch note is a separate object |
+| Take folder | BPM. Each **take** has a name and refers to a range of one recording. Each **comp** has a name and strokes that select takes for ranges. Later strokes cover earlier ones |
+| Version | Output of a rendered segment of a plug-in chain. Records source, slots, recipe, file hash, gain, start sample, length, tempo and start of tail. Only the name can change |
+
+- The edit entry point checks permissions such as plug-in ownership. Merging skips those checks.
+- Solo, headphone volume, audio device and record enable stay on the local computer outside the document.
+
+### Regions
+
+- **One MIDI passage is one source.** A track can contain many sources.
+- **Sound choice.** A MIDI region follows the latest sound or pins a version of the first render stage. An audio region references a recording directly or selects a take or comp in a take folder. It has no “latest” option.
+- **Placement is one value.** It contains the track, the track supplying the sound, a source beat, the timeline beat where it lands and the layer. The **left and right edges** are separate values in source beats. For forward playback without stretch and with matching beat lengths, visible start = timeline beat + left edge − source beat. Stretch multiplies the beat difference by the duration factor. Reverse uses the right edge and measures the difference in the opposite direction.
+- Two people can trim opposite ends at once. Both cuts survive and the sound stays aligned. Even if A switches versions or the project BPM changes, the cuts still select the same content.
+- **With Follow Tempo off**, an audio beat can differ from a timeline beat. At constant tempos multiply (left edge − source beat) by current BPM ÷ recording BPM. A left trim or split also anchors the placement to the cut in the same change. Later BPM edits leave the cut in place.
+- **The right edge can mean “end of source.”** Untrimmed regions use this setting. If A extends the MIDI source, the region grows too. A pinned region ends at the end of its version.
+- **Splitting** creates two windows onto the same source without changing notes or prompting. A note crossing the cut keeps sounding on the right, as in an audio edit. Open either half in the Piano Roll. It highlights only that range and dims other notes. Shorten or split the note there.
+- **Copying** follows Logic Pro. Option-drag makes an independent copy. For MIDI this creates a new source that remembers the original. Option-Shift-drag makes an **alias**, another window onto the same source. Edits to the original appear in the alias. Put it on another instrument track to play the same notes with a different sound.
+- A recording file stays intact. A copy opens another window onto it. An independent copy also duplicates the comp if there is one. Aliases and split halves share the comp. The copied comp belongs to the copied region. Deleting or flattening that region removes the copied comp if nothing else uses it and nobody named it. The original folder stays intact.
+- **Stretching.** Option-drag the lower right corner, or either lower corner for MIDI. Audio stores a duration factor (25%–400%) on the region. Each computer computes the same sound without a new source or file. MIDI scales positions and lengths of notes and controller events directly. Only someone who can edit those notes can do this. If other regions share the notes, Moss first gives this region its own copy.
+- **Looping** has three settings. Turn it off, repeat to the next region or repeat to a specified beat. Moss derives repeats without creating objects for them.
+- **Overlaps** work as in Logic Pro. An audio track plays one region at a time. The region that starts later wins regardless of when someone put it there. Ties go to the higher layer, then the later source start, then the greater region ID. Playback, the window and `read check` all use `Clip::height`.
+- Trimming or extending the left edge recalculates start and stacking order. After a cut inside a loop, later repeats remember the original start to preserve stacking. Moving, copying or splitting stacked regions together preserves their relative order. Overlapping MIDI regions on an instrument track play together. Two perfectly aligned windows onto one source play their overlap only once. Otherwise two people splitting the same region at once would double the sound.
+
+## Audio regions
+
+`Editor` writes separate document values for the two fade curves, fade-out type, reverse and stretch ratio. The drag overlap mode stays in the local profile. Moves and cuts sync as one edit. `playback/track_renders.rs` appends bytes to the existing recipe only when the new settings are in use.
+
+## Channel strips and automation
+
+| | |
+| --- | --- |
+| Track kinds | Instrument (`Instrument`), audio (`Audio`), bus (`Bus`) and the main track of a Folder Stack (`Folder`). Stereo Out has a fixed ID |
+| Track | `OUTPUT` (absent means follow the default route), nestable `STACK`, `SHOWN` (visibility of ordinary buses and Stereo Out in the Tracks area, since buses in stacks and main tracks always have rows) and `IGNORES_AUTOMATION` |
+| Send | A separate object with source track, destination, level, tap point and bypass state |
+| Automation point | A separate object with parent track, send or plug-in slot, control or parameter, time and value |
+| Built-in effect parameter | A slot value with field number 1000 plus the parameter ID. Absence means the default |
+| Region automation | A controller event in the region with plug-in identity, position and parameter number |
+
+Built-in effects run inside Moss. They need no installation and have no owner. Each parameter has its own project value in familiar units (Hz, dB, ms or %). Never change the number or meaning of a released parameter. Doing so changes the sound of old songs. The same applies to algorithms. Add a new one when a change is necessary.
+
+- `Device::Instrument` IDs 0, 1 and 2 mean Synth, Drums and Sampler respectively. Slots have no owner. Parameter IDs start at 2000. Curves use `Automated::Knob` on the track. Replacing the instrument and changing note permissions form one edit.
+- Each `ZoneId` refers to a slot. Boundaries, velocities, root note and other zone settings merge as one value so concurrent trims cannot put the loop outside the zone. Key and velocity ranges include both ends. Frame ranges at 48 kHz exclude the right endpoint. `Files` retrieves samples by recording hash. Zones stay silent until their files arrive.
+- **Each zone is a separate object.** It stores slot, file, root note, key and velocity ranges, start and end, loop start and end, crossfade length, reverse, volume, pan, fine tune and choke group. Concurrent changes to different zones both survive.
+- Global controls (mode, filter, envelope, velocity sensitivity and polyphony) each have a slot value, just like built-in effects.
+- The slot’s `SIDE_CHAIN` stores a track ID. Deleting the track acts like None. Undo restores the connection.
+- A bus stores the source track and output pair in `INPUT` and the instrument in `INPUT_SLOT`.
+
+## Track stacks
+
+- The main track of a Folder Stack has its own kind, `TrackKind::Folder`. It supports only name, color, order, volume, mute, automation and groups.
+- A track’s `STACK` identifies its parent. The parent can be a Folder or any bus. A bus with children appears as a Summing Stack. Without children it becomes an ordinary bus. When the parent disappears, children move up one level in their original order.
+- `ORDER` compares only siblings. The Tracks area walks the tree from top to bottom, listing children immediately after their parent. Concurrent moves cannot break up a stack. A bus in a stack relationship always has a row.
+- A track’s **default route** is the first Summing Stack bus going outward, or Stereo Out if none exists. An absent `OUTPUT` follows this route. Concurrent hierarchy changes, undoing moves and deleting buses all use the resulting hierarchy.
+- `OUTPUT` stores an explicit choice, including Stereo Out inside a Summing Stack. Selecting the default clears the field. If the chosen bus disappears, the track follows the default until undo restores the bus. No Output keeps the output disconnected.
+- Moss connects explicit outputs, sends, side chains and instrument output pairs first. It then connects default routes in internal track ID order. If a level would create a cycle, Moss tries the next level out and finally Stereo Out.
+- Both the window and agents go through `Editor` and `Session`. Each operation takes one History row and one undo step. Use ⌘Z for manual edits and History for individual agent edits.
+- Flattening a Folder Stack combines parent and child volume curves using all points from both. Below −20 dB, Moss interpolates by fader travel, so the sum in dB can curve. Moss adds points wherever sampling a segment shows an error over 0.01 dB, down to one tick. The fader floor limits very low levels.
+
+## Channel strip groups
+
+- Each group is a `Birth::Group` with the common name and color fields. Switches occupy fields 100 through 116 and merge independently. Volume, mute and region selection default to on. Write `Value::Flag(false)` explicitly to turn them off.
+- Each member has a separate `Birth::Membership`. Concatenate the group and track IDs as two little-endian 128-bit values. The first 16 bytes of their SHA-256 digest form the membership ID. Deleting the group or track hides the relationship. Undo reveals it again.
+
+[The window and Session](architecture.md#selection-and-linked-controls) handle temporary links. [Multitrack recording](recording.md#linking-multitrack-recordings) also checks timing and recording origin to identify regions from one performance.
+
+## How Moss stores tempo
+
+- Every object has a stable ID. Outside `project-model` use IDs instead of indexes. Time uses integer ticks (15360 per quarter note, displayed as 960 as in Logic Pro) to avoid differences from floating-point rounding.
+- Time signatures only determine bar lines. `Bars` computes them. Changing a time signature leaves content in place.
+- Project `Field::BPM` stores the initial tempo. Tempo changes are automation points at `Automated::Tempo` with values in BPM. They use the existing `add_points`, `change_points`, `move_points`, `delete_points`, copy, paste, undo and sharing operations. Agents learn one interface.
+- At a shared position the tempo point with the greatest ID wins. `TempoMap` precomputes cumulative frame counts at 48 kHz and uses binary search in both directions.
+- Point field 65 (`Field::BEND`) controls the transition. With no value the tempo holds and jumps at the next point. A value from −1 to 1 gives a ramp to the next point. Zero gives a straight line.
+- Internally ramps use small steps, one per sixteenth note, as in Logic Pro. **Tempo is always piecewise constant.** Conversion takes only addition, subtraction, multiplication and division. Two Macs get identical numbers. Avoid functions such as `ln` and `powf` whose results can vary across system versions.
+- Points at or before position 0 do not count. `BPM` determines the initial tempo. `set_bpm` changes that tempo. `set_tempo_at(tick, bpm)` changes the tempo in effect at the specified position.
+
+`Project::bpm()` returns only the initial tempo. `Project::tempo()` returns the `TempoMap`. Constant-tempo projects keep their original recipes so opening one avoids a full recomputation.
+
+| Conversion | Result |
+| --- | --- |
+| `frames_at(tick)`, `tick_at(frames)` | Convert between ticks and frames from zero. Positions before zero are negative. Both sides use `f64` |
+| `bpm_at(tick)` | BPM at that position |
+| `steady(start, end)` | Returns `Some(bpm)` only for a constant tempo throughout the range |
+| `from(start, end)` | Extracts a tempo map with `start` as zero |
+
+## Arrangement sections and markers
+
+- Markers use `Birth::Marker { tick, author }`. Moves write `START`. Markers sort by time and then ID. `NAME` holds the name. Blank names display as “Marker 1”, “Marker 2” and so on in current order, counting named markers too.
+- Sections use `Birth::SongSection { length }`. `RIGHT` and `LEFT` store edge offsets from their initial positions. Length equals initial length plus `RIGHT` minus `LEFT`. `NAME` and `ORDER` hold name and order.
+- `COLOUR` stores `0xRRGGBB`. Copies and splits retain it.
+- Moves, copies and removals share `rearrange`. It lists original time ranges in their new order and appends everything after the sections. Ranges include their left edge. The right edge belongs to the next range. Ranges that stay adjacent merge before cutting. Dropping in place creates no History entry. Multiple selections insert in song order.
+- Both sides of a cut share a source. A loop split mid-pass finishes that pass before resuming full repeats. A recording with Follow Tempo off uses the old tempo map to locate the cut and plays from that cut at the new position. If the cut falls between source ticks, Moss stores the frame difference separately.
+- A tempo change inside a loop preserves the beat spacing between repeats. For a fade crossing a cut, Moss records elapsed milliseconds. Copies work like Option-dragging regions. Notes and comps can change independently. Matching recipes reuse the original render.
+- Track automation adds points on either side of a join as needed. The left value comes from one tick before the cut and the right from the cut itself. Empty curves stay empty. Instrument parameter curves stay in the source.
+- A tempo ramp moved whole retains editable curvature. A split ramp or one whose start moves to zero becomes points at the steps of `TempoMap`. `BPM` stores the tempo at zero. Time signatures, key signatures, markers and chords travel with sections. A chord crossing a cut splits in two.
+- One undo reverses the whole operation. Concurrent additions stay at their original times. For concurrent moves of one region, the later placement by change ID wins. When sharing, wrap the operation in `Editor::group_within(moss_sharing::MAX_CHANGE, …)` to roll back the whole step if the change or its undo is too large.
+
+### Global track operations
+
+| Operation | Purpose |
+| --- | --- |
+| `set_bpm(bpm)`, `set_tempo_at(tick, bpm)`, `set_tempo_of(id, bpm)` | Set the initial tempo, the tempo in effect at a position or a specific tempo point |
+| `add_tempo_point(tick, bpm)` | Update an existing point or add one. Split a ramp to pass through the point. With `None` for `bpm`, use the existing tempo there |
+| `clear_tempo_from(tick)` | Remove tempo changes from here on. Preserve the sound before this point |
+| `add_points(Automated::Tempo, …)` and related methods | Add, change, move and delete tempo points |
+| `bend_points(of, ids, bend)`, `bend_tempo_start(bend)` | Choose a ramp or jump. The second method handles the initial tempo |
+| `write_tempo(changes)` | Replace points in a range with time, BPM and ramp at each position in one operation. Zero means initial tempo. `write_automation` rejects tempo and refers callers here |
+| `Project::tempo_points()`, `tempo_point_at(tick)` | Read tempo points including the initial tempo |
+| `Project::markers()`, `Project::song_sections()` | Read markers and sections in time order |
+| `add_marker(tick, name)`, `rename_marker(id, name)`, `move_markers(ids, by)`, `delete_markers(ids)` | Edit markers. Moves take a signed tick offset |
+| `colour_markers(ids, colour)`, `colour_song_sections(ids, colour)` | Set color. `None` means default |
+| `add_song_section(name, length)`, `rename_song_section(id, name)` | Append a section or rename one |
+| `resize_song_section(id, length)`, `split_song_section(id, at)` | Change length or split at a song tick and return the right half’s ID |
+| `move_song_sections(ids, before)`, `copy_song_sections(ids, before)` | Insert sections and contents before the specified section or at the end for `None`. Copy returns new section IDs |
+| `Project::song_section_has_content(id)` | Check for an overlapping region on any track |
+| `clear_song_sections(ids)`, `remove_song_sections(ids)` | Clear regions or remove the whole time span |
+| `Project::keys()`, `set_key(at, key, transposes)`, `move_key(from, to)` | Read, add, change, delete and move key signatures |
+| `Project::chords()`, `chord_at(tick)` | Read chords in time order |
+| `add_chord(at, length, chord)`, `set_chord(id, chord)` | Add or change a chord. `None` gives it one bar at most, stopping at the next chord |
+| `move_chords(ids, by)`, `copy_chords(ids, by)`, `resize_chord(id, start, end)`, `delete_chords(ids)` | Move, copy, drag edges and delete |
+| `move_and_resize_chord(id, start, length)` | Change position and length together. Cover only the final destination |
+| `write_chords(range, chords)` | Replace chords across a range in one operation |
+
+## Key signatures
+
+- `KeySignature { fifths, is_minor }` spans seven flats to seven sharps in major or minor. Position 0 always has a key signature. The window shows C major if nobody set one. You can change it but cannot delete it.
+- **An unspecified key differs from an explicit C major.** `Keys::at` gives the display key. `Keys::chosen_at` returns an explicit choice or `None`. Agents, pitch correction and MIDI export use the latter.
+- When an unkeyed section moves after a keyed section, Moss writes “no key from here” at its start (`Flag(false)` in `Field::KEY_SIGNATURE`). The preceding key stops there.
+- As with time signatures, time determines the object ID. Key signatures use a separate field, `Field::KEY_SIGNATURE`, on the same ID (`ObjectId::signature_at`). Concurrent changes at one position use the later write and History flags the conflict. Time and key signatures can change independently at any position. Older Moss versions pass this field through unchanged.
+- MIDI file import and export include key signatures (meta event 0x59).
+
+## Chords
+
+- `Chord { root, kind, extensions, bass }` preserves spelling (C♯ differs from D♭). `Chord::parse` reads Logic Pro notation and common forms such as `maj7`, `M7`, `Δ`, `-7`, `ø`, `°7`, `♭` and `♯`. `Display` uses one canonical spelling that parses back to the same chord.
+- `Chord::pitch_classes()` returns the chord tones.
+- Each chord starts as a separate `Birth::Chord { start, length, chord, author }`. Its origin `START` begins at `start`. Edge offsets `LEFT` and `RIGHT` begin at 0 and `length`.
+- `LEFT` can be negative. Adding each offset to the origin gives start and end. Only the part within the song appears. If the edges meet or cross, the chord disappears. Gaps between chords are valid.
+- Moving writes only `START`. Dragging an edge writes only that edge. Editing the symbol writes only `CHORD`. Concurrent edits to opposite ends both count, as do a move and a trim. Rewriting a sequence reuses IDs and skips writes for chords whose position, length and symbol stay the same.
+- Concurrent writes can still overlap. `refresh_chords` sorts by start and limits each chord to the next start without writing back. Only moving the next chord away to leave a gap commits the previous chord’s right edge. At identical starts the newer chord shows and the other hides. Moving, changing the start of or deleting the visible chord also removes the hidden chord. Editing the symbol leaves it hidden.
+- If one step creates a chord and moves or trims an existing one, a later move or trim of that existing chord by another person blocks undo and redo of the step. Undo also fails if a restored chord would cover or shorten one someone else added later. Symbol edits alone do not interfere.
+
+## Flex markers and notes
+
+- **A flex marker** records two frame numbers. One identifies the frame in the file. The other identifies the frame that would play at that moment without Flex. Audio between markers stretches or shrinks proportionally. Untouched sections still play sample for sample. Markers belong to the audio source. Moss derives `FlexMap` from the document and filters out markers that cross or coincide after a merge. Regions, waveforms, editors and renders all use that map for conversions. Keep the calculation in one place.
+- The track stores the algorithm. If several regions share a source, editing markers first copies the source while keeping the file shared. Regions using the same take in one folder change together. Concurrent edits keep compatible markers in file order. If Follow Tempo is off, the first marker turns it on only when the project tempo matches the recording throughout the region. This keeps the sound unchanged.
+- **Flex Pitch** writes only edited notes to the document. Each computer analyzes unedited notes locally. The recording ID and start frame determine the row ID. Initial values include the range and original pitch. Six adjustments merge independently. Splits and joins preserve boundaries even without tuning. At each boundary `Project::pitch_notes` gives priority to the saved note with the latest start.
+
+| | |
+| --- | --- |
+| `from`, `to` | Start and end in file frames. Splits and joins update these |
+| `heard` | Detected pitch in cents (key 60 = 6000). Fixed at creation |
+| `shift` | Pitch offset in cents, ±2400 |
+| `drift_in`, `drift_out` | Additional offset at each end in cents, tapering toward the middle, ±1200 |
+| `vibrato` | Percentage. 100 keeps the original depth (1×), 0 removes it and 400 is the maximum (4×) |
+| `gain` | Tenths of a dB, −600 to +120 (−60 to +12 dB) |
+| `formant` | Formant shift in cents, ±1200. Zero preserves timbre |
+
+- Each setting has its own field. The recording and `from` determine the ID. If one person edits pitch and the other edits gain on the same note, both changes survive.
+- **Split** creates two rows. The left keeps only the initial drift and the right only the final drift. **Join** extends the first note’s row, keeps its settings and deletes the other rows. It can cross a breath but cannot skip another note. **Reset** deletes the row to reveal the analyzed note again.
+- If overlapping edits mean that deleting a row would reveal another correction underneath, Moss writes settings for the original sound instead. If an edit covers the middle of a note, the exposed start and end become separate notes. Editing the start leaves the end alone. Drift stays only at the original outer edges.
+- Moving a note also places markers at both ends of the preceding and following notes. A marker that anchors only a note end has `PITCH_END`. It does not count as an onset, take a number in `read flex` or snap to the grid. After onsets move, note ends keep their relative positions between adjacent onsets. Moss removes them only if they no longer fit.
+- A note ending exactly at the next note’s start counts as one onset. Copies of recordings and transfers to other microphone tracks retain this distinction. Older projects treat markers without the field as regular markers. The next note move on that recording fills in the field from detected notes.
+- If any microphone linked by Quantize Locked uses Flex Pitch, quantizing, swing, humanize, groove and alignment put the whole group in Flex Pitch, including tracks that used another mode. Pitch corrections elsewhere remain audible.
+- Flex Pitch uses mode 3. Older versions play it as Polyphonic. Switching away keeps corrections but suspends them.
+- The first independent edit of a tail exposed by an overlap retains its current values. Horizontal drags write flex markers. They skip endpoints outside the trim range.
+
+### Flex Pitch operations
+
+| Operation | Purpose |
+| --- | --- |
+| `Session::pitches(file)` | Read notes (start, end, pitch and deviation in cents) and the pitch curve |
+| `Editor::tune_notes(clip, notes, edit)` | Transpose, fine-tune or adjust vibrato, drift at either end, gain and formant |
+| `Editor::restore_pitch(clip, notes)` | Paste corrections and splits into a new recording, including those outside the trim range. Flex can be off on the destination track |
+| `Editor::move_pitch_notes(clip, notes, all, left, right)` | Move or stretch selected notes using left and right offsets in audible frames and the full note list |
+| `Editor::correct_pitch(clip, notes, scale, strength)` | Move toward the nearest semitone or scale tone |
+| `Editor::split_pitch_note`, `join_pitch_notes`, `reset_pitch` | Split, join or reset |
+| `Editor::notes_from_audio(clip, notes, optional_instrument_track)` | Write notes from the recording into a MIDI region |
+
+- Edits require explicit regions and notes. Each operation takes one History row.
+- If multiple recordings use the same file, read a specific recording with `Session::pitches_for(source)`. It does not start the analysis. Unless the track uses Flex Pitch, call `Session::pitches(file)` first. Both return `None` until the analysis is ready. Pass `Editor` a `PitchNote` with file frames `from` and `to` and pitch `heard` in cents.
+- Set only the fields you want to change in `PitchEdit`. Vibrato uses percent, gain uses 0.1 dB and the other fields use cents. For relative transposition of a group, use `Editor::shift_pitch(clip, notes, cents)`.
+- Pass region ID lists to `Editor::set_region_transpose` (±24 semitones) and `Editor::set_region_fine_tune` (±100 cents).
+
+## Concurrent editing and undo
+
+### Why Moss implements its own CRDT
+
+The document is a flat table, `(object ID, field) → value`. Each value carries a timestamp. The later one wins. Session IDs break ties. Opening a project generates a random session ID and records the author alongside it, so even one person on two computers gets a consistent order. This simple CRDT is a last-writer-wins map (LWW-Map).
+
+Moss implements this table itself without Loro, Automerge or Yrs.
+
+- We need only a table. The most complex features of those libraries handle collaborative text and movable lists.
+- Undo, permissions and identifying the last editor all need timestamps. Our format exposes them directly.
+- We also had concerns about library version changes, snapshot compatibility and undo overwriting other people’s work.
+
+A prototype of about 170 lines [Measured] converged in all 2,000 randomized four-person sessions, including long offline periods, out-of-order delivery and duplicates. Deliberately breaking the merge rule made the tests fail. Merging 100,000 notes (300,000 values) took 55–62 ms. Compact encoding took 3.3 MB.
+
+The cost is implementing storage and sync ourselves. Moss uses no snapshots or compression. Opening a project reads the entire change log, which History needs anyway. Reading and merging one million values took about 0.2 seconds [Measured]. Watch for out-of-order delivery, duplicates on reconnect and version upgrades.
+
+### When two people edit at once
+
+If you have already received a collaborator’s move into a stack, undoing stack creation tells you who moved which track.
+
+| A and B act at the same time | Result |
+| --- | --- |
+| Drag one region to different places | The later placement wins. A single placement value prevents a combination neither chose |
+| Trim opposite ends | Both trims survive |
+| Drag and change gain | Both edits survive |
+| Delete and edit | Deletion wins. Undoing it reveals the edit |
+| A deletes a track and B adds a region to it | The region hides with the track and returns when the track returns |
+| Split one region at different places | Both cuts survive. The computer that made the later cut repeats it on the remaining part to avoid overlaps. For an agent, Moss takes back the cut and alerts the agent because it still has the old region ID |
+| A splits or joins regions (a section move can also split them). B moves a whole region, trims it or changes gain, fades or looping | Both edits survive. B’s changes apply to the resulting parts as if A had cut afterward. Parts move together. Trims and fades land on the appropriate parts. B’s computer supplies the edits as B’s step |
+| Cut while the other person moves a section or drags the region away | Both survive. If they cannot merge, Moss repeats a human editor’s cut at the music’s current position |
+| Split the same region or note at the same point, join the same regions or flatten the same take folder | Both computers derive the same ID, so the result appears once. It stays until both people undo. Later moves, trims, gain edits or deletions still count. A late duplicate writes only the initial state and cannot reset those changes |
+| Both copy the same region | Both copies stay, as intended |
+| Both rearrange sections by moving, removing or copying | The first change to reach the server stands. The later one is taken back as described below |
+| One joins regions while the other joins one of them elsewhere or splits it | The same rule applies |
+| One flattens a take folder while the other chooses a take, edits a comp or joins the folder to its other split half | The same rule applies. Subsequent edits to the new comp go back with it |
+| A joins two regions and B adds, deletes or moves notes or edits velocity or controllers in one | Both survive. Joining copies notes into a new region. B’s computer reapplies B’s edit there as B’s step and follows further joins or splits by A |
+| Both join the same regions, then each edits notes or records MIDI into the result | One new region contains both sets of notes. If one person undoes the join, the region uses the other person’s copied notes and carries new notes along. Different spacing makes the joins distinct, so the later one goes back. This can happen after a move or trim or when only one person knows an intervening section was removed |
+| A joins two regions and B changes the gain, position or length of one or deletes it | The join stands. B’s change drops out of the song and Moss tells B. If B moved all the joined regions by the same distance, the result moves too |
+| A converts an alias to an independent copy while B edits its notes | The copy contains the notes from before B’s edit. Moss tells B |
+| One rearranges sections while the other adds something later in the song, including markers, chords or time or key signatures, or records there | Both survive. The addition stays put. Moss tells the contributor which section now contains it. A performer sees the notice after recording |
+| One rearranges sections and the other edits an existing chord in a section | When the section moves, the edited chord goes with it. If the section disappears, Moss tells the chord editor that the change did not survive |
+| Both edit the same bar’s key or time signature | The later edit wins. History flags it |
+| One edits a key or time signature and the other moves a different section there slightly later | The incoming section supplies its signature. Moss tells the earlier editor that their change has no effect. Undoing the arrangement change restores it |
+| One changes the key inside a section and the other moves another section after it | The key applies until the next key signature, including the incoming section if it has no key of its own. Neither person gets a notice. Doing so would require extra signature writes or many notifications on every move |
+| Both add chords at the same place | Both remain in the document. Each lasts only until the next starts. At equal starts the newer chord appears |
+| One deletes a region or track or joins regions while the other records into them | The recording survives and plays once. Moss restores deleted items and reverses joins. If no part shows it after a split or a take-back removes its region, it gets a region of its own. A later deletion or join by the performer or someone who has received the recording stands |
+| Write automation for the same control or tempo | Separate ranges both survive. For overlapping or touching ranges the first to reach the server wins. Deletes and pastes count as writes. Individual drags of different points both survive |
+| Bounce the same material or make two connections that together form a feedback loop | The first to reach the server stands. Moss takes back the entire later step. A track, its regions and its enclosing Summing Stack count as the same material |
+| Connect the same instrument output pair | The first connection wins. The other bus stays empty |
+| Record onto one region | Both takes stay. The last to finish plays. First swipes create separate comps. Strokes on an existing comp merge |
+| Edit pitch and gain of one note or edit different sample zones | Both edits survive |
+| Put two stacks inside each other | Moss breaks one link using the output cycle rule |
+
+**Timestamps** combine server-corrected time with a counter and never fall below the highest time seen. An inaccurate clock affects which change wins. All copies still converge.
+
+**View repairs never write back to the document.** A merged document can contain inconsistencies, such as a region on a deleted track. The arrangement view handles these with fixed rules and leaves the document alone. An early openDAW approach let each client roll back independently. Copies silently diverged. A later prototype used rules that depend only on the final document [Source].
+
+### Taking back and reapplying edits
+
+**When two changes cannot merge, the author’s computer takes back the later one.** Two section moves cannot merge field by field. Forcing them together can separate music from its section or play it twice. Moss uses these rules.
+
+1. The first change to reach the server stands. All computers see that order.
+2. Only the later author’s computer takes back the later change. A take-back is an ordinary new group of changes in History (“Take Back …”), like undo. The log alone still determines every copy, so copies cannot diverge. Dependent changes go back with it.
+3. The take-back timestamp falls immediately after the original change. It overrides that change without overwriting later work by others. If Moss takes back an undo, it carries notes the author edited in the restored region after undo into the joined region. It tells the author if that fails. It also fills in missing notes in copies others made between the undo and the take-back.
+
+   Moss saves take-backs immediately like any change. After a crash it can see which ones already ran, so it neither repeats nor misses them.
+4. If someone else has already built on the change, both edits stand (“Keep …”). Moss tells both people what to check.
+5. Moss never takes back recordings.
+6. A notice tells the author who did what at the same time and what happened to their step. Agents also receive notice about their own steps.
+7. Where possible, the author’s computer reapplies cuts, note edits and changes to regions someone else split or joined. It makes an ordinary edit on the current regions. Humans need no notice because no action is necessary. Agents remember note IDs, so Moss tells them when IDs change. If reapplication fails, for example because both edited the same note, Moss leaves things alone and tells the author.
+
+Versions 0.2.3 and earlier never initiate a take-back but understand one from a newer version. If the older client’s change arrives later, it stays. The newer version tells the first editor what to check. Opening an old project rewrites nothing.
+
+### Undo and history
+
+- Ordinary undo applies only to your own operations and handles each group as a whole. Moss refuses if someone later changes, moves or deletes an affected value or any region the step split or created. It also refuses if a surviving region needs a track, source, take or comp the step created, or if a region would return to a deleted track. Moss explains who changed what.
+
+  Redo uses the same checks. Redoing a join restores only the notes copied at the time, so new notes from someone else after undo block redo. Press ⌘Z again to leave a blocked step alone and undo your preceding step. A partial reversal could lose audio. If A splits a region and B trims the first half, a partial undo by A could remove the second half from the song.
+- Undoing a deletion puts the object where it would be today if it had stayed in the song. It follows its section to the same relative position. If the section is gone, it returns to the original time and the window explains why. Key and time signatures stay at their original times, also with an explanation.
+- If both people delete the same region, note, plug-in or send, both must undo to bring it back. Undoing creation counts as deletion. An undo or redo that Moss takes back counts as if it never happened.
+- Someone else may use an object just as its creator undoes creation, for example by sending to a bus, turning a knob or adding a sample zone. Moss tells that person. Redo restores both people’s work.
+- Alongside its timestamp each value records **which operation originally wrote it**. Without that information, the first of two consecutive undos changes the timestamp and the second mistakes it for someone else’s edit. This happened in the prototype.
+- Use History to undo static mixer volume, pan, mute and plug-in changes, including adding or removing plug-ins. ⌘Z does undo Take Over and sample changes in Sampler. It also undoes instrument replacement if either instrument is built in.
+- The person who approved an agent can undo its step in History together with their own later changes that depend on it. Other members’ work stays protected. When the agent itself undoes, it must also protect later edits by the person who approved it. For one step, `partly: true` undoes only independent parts and lists what stays in `left_out`. See [MCP undo rules](../agents/mcp.md#undo-and-redo).
+- One gesture makes one group of changes. Moss writes it on release. During the drag, others see positions only as temporary information.
+- See [what users can undo](../features/collaboration.md#undo-and-history).
+- History contains every group of changes, with author, time and contents. It uses server arrival order for shared projects and local log order otherwise. It flags values both people changed while disconnected, even if they later undid those changes.
+- Go Back to Here restores the state after group n, including other people’s notes and plug-in settings. Moss writes the difference as one **new** group without erasing any history. You can undo the return itself. Matching recipes bring back the audio files from that point too.
