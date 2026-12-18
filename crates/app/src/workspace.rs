@@ -13,6 +13,7 @@ use moss_model::{
 };
 use moss_session::{Changed, RecordingPreview, RegionSound, Session, SessionError};
 
+use crate::bridge::people::call_problem;
 use crate::macos::{self, MicrophoneAccess};
 use crate::notices::Notices;
 use crate::theme;
@@ -667,6 +668,39 @@ impl Workspace {
         .detach();
     }
 
+    /// Whether the others in the project hear this person. Only a click or a key press may
+    /// lead here.
+    pub fn toggle_call_microphone(&mut self, cx: &mut Context<Self>) {
+        if self.session().call().microphone {
+            let _ = self.with_session(cx, |session| session.set_microphone(false));
+            return;
+        }
+        // Before macOS asks for something that would be of no use.
+        if let Some(problem) = call_problem(self.session()) {
+            return self.complain(problem, cx);
+        }
+        self.with_microphone(cx, self.when_allowed_to_talk());
+    }
+
+    fn when_allowed_to_talk(&self) -> impl FnOnce(&mut Self, &mut Context<Self>) + use<> {
+        let invite = self.session().sharing().invite.clone();
+        let heard = self.session().preferences().hears_call;
+        move |this, cx| {
+            // The person might have left the call or changed projects while macOS asked.
+            let Some(session) = &this.session else { return };
+            if session.sharing().invite != invite
+                || session.preferences().hears_call != heard
+                || call_problem(session).is_some()
+            {
+                return;
+            }
+            let result = this.with_session(cx, |session| session.set_microphone(true));
+            if let Err(error) = result {
+                this.complain(error.to_string(), cx);
+            }
+        }
+    }
+
     pub fn toggle_monitor(&mut self, track: TrackId, cx: &mut Context<Self>) {
         let tracks = self
             .session()
@@ -1046,6 +1080,32 @@ pub fn person_colour(project: &Project, id: PersonId, chosen: Option<u32>) -> Hs
         taken[index] = true;
     }
     theme::track(wish(id)).wave
+}
+
+#[gpui::test]
+fn late_permission_does_not_rejoin_a_call(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+    let [_anna, mut ben] = crate::bridge::people::in_a_call();
+    ben.close();
+    let (mut session, _) = Session::open(&ben.song(), ben.setup()).unwrap();
+    let _input = session.use_offline_input(1);
+    let document = cx.new(|_| Workspace::new(session));
+    document.update(cx, |w, cx| {
+        w.session_mut().tick();
+        let allowed = w.when_allowed_to_talk();
+        w.session_mut().set_hears_call(false);
+        allowed(w, cx);
+        assert!(!w.session().preferences().hears_call);
+        assert!(!w.session().call().microphone);
+
+        let allowed = w.when_allowed_to_talk();
+        w.session_mut().stop_sharing().unwrap();
+        allowed(w, cx);
+        assert!(!w.session().preferences().hears_call);
+        let allowed = w.when_allowed_to_talk();
+        w.close().unwrap();
+        allowed(w, cx);
+    });
 }
 
 #[gpui::test]

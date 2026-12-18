@@ -35,9 +35,19 @@ pub enum Route {
 pub struct Link {
     pub stream: UnixStream,
     conn: Connection,
-    _runtime: Arc<Runtime>,
+    ep: Endpoint,
+    runtime: Arc<Runtime>,
 }
 impl Link {
+    /// Open another stream on the same connection before the deadline. It needs no new
+    /// offer, takes the same path, and does not wait for what this one sends.
+    pub fn open(&self, until: Instant) -> io::Result<Self> {
+        let (conn, ep) = (self.conn.clone(), self.ep.clone());
+        wait_for(&self.runtime, until, async move {
+            attach(open(&conn).await?, conn, ep)
+        })
+    }
+
     /// The selected path can change while a transfer is in progress.
     pub fn route(&self) -> Route {
         if super::direct(&self.conn) {
@@ -122,25 +132,38 @@ impl Dialer {
                 "Too many pending connections. Try again shortly.",
             )
         })?;
-        let (send, recv) = mpsc::sync_channel(1);
         let state = self.0.state.clone();
         let ip = self.0.ip;
-        rt.spawn(async move {
+        wait_for(rt, until, async move {
             let _slot = slot;
-            let result = timeout_at(until.into(), dial(state, options, ip, relay, target))
-                .await
-                .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
-            let _ = send.send(result);
-        });
-        let (stream, conn) = recv
-            .recv_timeout(until.saturating_duration_since(Instant::now()))
-            .map_err(|_| io::ErrorKind::TimedOut)??;
-        Ok(Link {
-            stream,
-            conn,
-            _runtime: rt.clone(),
+            dial(state, options, ip, relay, target).await
         })
     }
+}
+
+type Attached = (UnixStream, Connection, Endpoint);
+
+fn wait_for(
+    runtime: &Arc<Runtime>,
+    until: Instant,
+    opening: impl Future<Output = io::Result<Attached>> + Send + 'static,
+) -> io::Result<Link> {
+    let (send, recv) = mpsc::sync_channel(1);
+    runtime.spawn(async move {
+        let result = timeout_at(until.into(), opening)
+            .await
+            .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
+        let _ = send.send(result);
+    });
+    let (stream, conn, ep) = recv
+        .recv_timeout(until.saturating_duration_since(Instant::now()))
+        .map_err(|_| io::ErrorKind::TimedOut)??;
+    Ok(Link {
+        stream,
+        conn,
+        ep,
+        runtime: runtime.clone(),
+    })
 }
 
 async fn dial(
@@ -149,7 +172,7 @@ async fn dial(
     ip: bool,
     relay: RelayConfig,
     target: EndpointAddr,
-) -> io::Result<(UnixStream, Connection)> {
+) -> io::Result<Attached> {
     let mut cache = cache.lock().await;
     // A running relay actor retains its original token, even if its map
     // entry changes. A new offer after a restart needs a fresh actor.
@@ -197,11 +220,7 @@ async fn open(conn: &Connection) -> io::Result<Option<Stream>> {
     Ok((rx.read_u8().await? == 1).then_some((tx, rx)))
 }
 
-fn attach(
-    stream: Option<Stream>,
-    conn: Connection,
-    ep: Endpoint,
-) -> io::Result<(UnixStream, Connection)> {
+fn attach(stream: Option<Stream>, conn: Connection, ep: Endpoint) -> io::Result<Attached> {
     let stream = stream.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::ConnectionRefused,
@@ -211,12 +230,12 @@ fn attach(
     let (socket, other) = UnixStream::pair()?;
     other.set_nonblocking(true)?;
     let other = tokio::net::UnixStream::from_std(other)?;
-    let session = conn.clone();
+    let (session, endpoint) = (conn.clone(), ep.clone());
     tokio::spawn(async move {
-        let _ep = ep;
+        let _ep = endpoint;
         let _ = bridge(other, stream, session).await;
     });
-    Ok((socket, conn))
+    Ok((socket, conn, ep))
 }
 
 #[cfg(test)]

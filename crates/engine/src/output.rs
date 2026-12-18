@@ -70,6 +70,8 @@ impl Shared {
         self.plugin_latency
             .store(renderer.latency() as u32, Relaxed);
         self.live_delay.store(renderer.live_delay_nanos(), Relaxed);
+        // Behind the meters: a call is not a part of the song.
+        renderer.add_voice(output, channels, now);
         if self.muted.load(Relaxed) {
             output.fill(0.0);
         }

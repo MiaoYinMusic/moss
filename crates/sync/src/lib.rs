@@ -12,6 +12,7 @@ mod log;
 mod server;
 mod space;
 mod transfers;
+mod voice;
 mod wire;
 
 use std::fmt::{self, Write};
@@ -27,6 +28,7 @@ pub use client::{
 pub use connection::{Address, TlsOptions, UNENCRYPTED};
 pub use moss_direct::Route;
 pub use server::{ClosedProject, ProjectLimits, Server, retire_project};
+pub use voice::{MAX_PACKET, Spoken, Talker, Voice, VoiceState};
 
 pub type Id = [u8; 16];
 pub type Hash = [u8; 32];

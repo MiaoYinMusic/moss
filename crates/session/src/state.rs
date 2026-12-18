@@ -8,7 +8,8 @@ use moss_engine::{Engine, TrackKey};
 use moss_host::KeyPress;
 use moss_media::Store;
 use moss_model::{
-    Automated, Dirty, Editor, FileHash, InputChannels, Project, SlotId, Ticks, TrackId, TrackKind,
+    Automated, Dirty, Editor, FileHash, InputChannels, PersonId, Project, SlotId, Ticks, TrackId,
+    TrackKind,
 };
 
 use crate::{AutomationMode, Keyboards, PluginHost, Profile, SessionError, Transport};
@@ -45,6 +46,13 @@ pub struct Preferences {
     pub input: Option<String>,
     /// For audio tracks without an input of their own.
     pub default_input: InputChannels,
+    /// What the others hear while the microphone of the call is on. `None` is the same as
+    /// `default_input`.
+    pub call_input: Option<InputChannels>,
+    /// Whether this Mac takes part in the calls of shared projects at all.
+    pub hears_call: bool,
+    /// How loud the others are in calls, in dB. Minus infinity silences somebody.
+    pub voice_volumes: BTreeMap<PersonId, f32>,
     /// 0 switches it off.
     pub count_in_bars: u32,
     /// Besides the switch for the metronome, which also counts while playing.
@@ -53,6 +61,18 @@ pub struct Preferences {
     pub recording_delay: i32,
     /// Recorded notes snap to this grid. `None` keeps them as they were played.
     pub input_quantize: Option<Ticks>,
+}
+
+impl Preferences {
+    pub(crate) fn check_voice_volumes(&mut self) {
+        self.voice_volumes.retain(|_, db| {
+            if db.is_nan() || *db == 0.0 {
+                return false;
+            }
+            *db = db.min(crate::MOST_VOLUME_DB);
+            true
+        });
+    }
 }
 
 impl Default for Preferences {
@@ -64,6 +84,9 @@ impl Default for Preferences {
             auto_input_monitoring: true,
             input: None,
             default_input: InputChannels::default(),
+            call_input: None,
+            hears_call: true,
+            voice_volumes: BTreeMap::new(),
             count_in_bars: 1,
             metronome_while_recording: true,
             recording_delay: 0,

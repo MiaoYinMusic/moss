@@ -22,6 +22,9 @@ impl Settings {
             metronome_while_recording: self.metronome_while_recording,
             recording_delay: self.recording_delay,
             input_quantize: self.input_quantize,
+            hears_call: self.hears_call,
+            call_input: self.call_input,
+            voice_volumes: self.voice_volumes.clone(),
             ..Preferences::default()
         };
         self.audio.apply_to(&mut preferences);
@@ -43,6 +46,13 @@ impl Settings {
         self.metronome_while_recording = preferences.metronome_while_recording;
         self.recording_delay = preferences.recording_delay;
         self.input_quantize = preferences.input_quantize;
+        self.call_input = preferences.call_input;
+        self.set_listening(preferences);
+    }
+
+    pub fn set_listening(&mut self, preferences: &Preferences) {
+        self.hears_call = preferences.hears_call;
+        self.voice_volumes.clone_from(&preferences.voice_volumes);
     }
 }
 
@@ -148,6 +158,12 @@ impl Devices for SessionDevices {
             .map_err(|e| e.to_string())
     }
 
+    fn read_listening(&self, settings: &mut Settings, cx: &App) {
+        if let Some(project) = self.project(cx) {
+            settings.set_listening(project.read(cx).session().preferences());
+        }
+    }
+
     fn apply_settings(&self, settings: &Settings, cx: &mut App) -> Result<(), String> {
         let colour = settings.color.map(theme::person);
         let identity_changed = {
@@ -238,6 +254,16 @@ mod tests {
             count_in_bars: 2,
             metronome_while_recording: false,
             input_quantize: Some(moss_model::TICKS_PER_QUARTER / 4),
+            call_input: Some(InputChannels {
+                first: 3,
+                stereo: false,
+            }),
+            hears_call: false,
+            voice_volumes: [
+                (moss_model::PersonId::generate(), -7.5),
+                (moss_model::PersonId::generate(), f32::NEG_INFINITY),
+            ]
+            .into(),
         };
         settings.set_preferences(&preferences);
         settings.save(rig.folder()).unwrap();

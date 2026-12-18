@@ -1,0 +1,235 @@
+//! Two people talk while they work on one project. The server runs inside the session
+//! that shares, and everything goes over 127.0.0.1. No sound card takes part.
+
+mod support;
+
+use std::f32::consts::TAU;
+use std::time::Duration;
+
+use moss_model::PersonId;
+use moss_session::{CallStatus, OfflineInput, Session, SharingStatus};
+use support::{Rig, TICK, peak, until};
+
+/// Anna shares her project, and Ben has joined it. Both have a microphone, and can talk.
+fn in_a_call() -> ([Rig; 2], [OfflineInput; 2]) {
+    let (mut a, mut b) = (Rig::new("Anna"), Rig::without_project("Ben"));
+    a.share().unwrap();
+    a.until("Anna can copy the invitation", |a| {
+        a.sharing().status == SharingStatus::Connected && a.sharing().unsent == 0
+    });
+    let invite = a.sharing().invite.clone().unwrap();
+    b.join(&invite);
+    let inputs = [a.use_offline_input(1), b.use_offline_input(1)];
+    until([&mut a, &mut b], "both are in the call", |[a, b]| {
+        let sees_the_other = |rig: &Rig| {
+            let call = rig.call();
+            call.status == CallStatus::Ready && call.callers.len() == 1
+        };
+        sees_the_other(a) && sees_the_other(b)
+    });
+    ([a, b], inputs)
+}
+
+fn me(session: &Session) -> PersonId {
+    session.editor().me()
+}
+
+/// What both hear while `time` passes, and Anna says something.
+fn talk(
+    rigs: &mut [Rig; 2],
+    inputs: &mut [OfflineInput; 2],
+    time: Duration,
+    mut look: impl FnMut(&[Rig; 2]),
+) -> [Vec<f32>; 2] {
+    let mut heard = [Vec::new(), Vec::new()];
+    let mut phase = 0.0_f32;
+    for _ in 0..time.as_millis() / TICK.as_millis() {
+        for (index, rig) in rigs.iter_mut().enumerate() {
+            rig.tick();
+            let at = rig.host_time();
+            let sound = rig.let_pass(TICK);
+            let voice = (0..sound.len() / 2).map(|_| {
+                phase += 180.0 / 48_000.0;
+                // A tone with overtones, which comes and goes like syllables.
+                let tone = (1..6).map(|n| (TAU * phase * n as f32).sin() / n as f32);
+                let syllable = 0.5 + 0.5 * (TAU * phase / 45.0).sin();
+                0.25 * syllable * tone.sum::<f32>()
+            });
+            let voice: Vec<f32> = match index {
+                0 => voice.collect(),
+                _ => vec![0.0; sound.len() / 2],
+            };
+            inputs[index].feed(&voice, at);
+            heard[index].extend(sound);
+        }
+        look(rigs);
+        // The voices go through the server in real time.
+        std::thread::sleep(TICK);
+    }
+    heard
+}
+
+const SECOND: Duration = Duration::from_secs(1);
+
+#[test]
+fn one_hears_what_the_other_says_and_nobody_hears_a_microphone_that_is_off() {
+    let (mut rigs, mut inputs) = in_a_call();
+    assert!(rigs.iter().all(|rig| !rig.call().microphone));
+    let heard = talk(&mut rigs, &mut inputs, SECOND, |rigs| {
+        assert!(rigs.iter().all(|rig| rig.talking().is_empty()));
+    });
+    assert_eq!(heard.each_ref().map(|it| peak(it)), [0.0; 2]);
+
+    rigs[0].set_microphone(true).unwrap();
+    let anna = me(&rigs[0]);
+    let mut seen = [0; 2];
+    let heard = talk(&mut rigs, &mut inputs, 2 * SECOND, |rigs| {
+        for (seen, rig) in seen.iter_mut().zip(rigs) {
+            *seen += usize::from(rig.talking().contains(&anna));
+        }
+    });
+    assert!(peak(&heard[1]) > 0.1, "{}", peak(&heard[1]));
+    assert_eq!(peak(&heard[0]), 0.0, "she does not hear herself");
+    assert!(seen.iter().all(|ticks| *ticks > 50), "{seen:?}");
+    assert!(rigs[1].call().callers[0].microphone);
+    assert!(!rigs[0].call().callers[0].microphone);
+
+    // It is in no meter, so it is also in nothing that is made of the mix.
+    assert_eq!(rigs[1].take_meters().levels, [0.0; 2]);
+
+    rigs[0].set_microphone(false).unwrap();
+    talk(&mut rigs, &mut inputs, SECOND, |_| ());
+    let heard = talk(&mut rigs, &mut inputs, SECOND / 2, |_| ());
+    assert_eq!(peak(&heard[1]), 0.0);
+    assert!(!rigs[1].call().callers[0].microphone);
+    assert!(rigs[1].talking().is_empty());
+}
+
+#[test]
+fn each_person_has_a_volume_here() {
+    let (mut rigs, mut inputs) = in_a_call();
+    let anna = me(&rigs[0]);
+    rigs[0].set_microphone(true).unwrap();
+    talk(&mut rigs, &mut inputs, SECOND, |_| ());
+    let loud = talk(&mut rigs, &mut inputs, SECOND, |_| ());
+    rigs[1].set_voice_volume(anna, -20.0);
+    talk(&mut rigs, &mut inputs, SECOND / 2, |_| ());
+    let soft = talk(&mut rigs, &mut inputs, SECOND, |_| ());
+    let ratio = peak(&soft[1]) / peak(&loud[1]);
+    assert!((0.05..0.2).contains(&ratio), "{ratio}");
+    assert_eq!(rigs[1].call().callers[0].volume_db, -20.0);
+
+    rigs[1].set_voice_volume(anna, f32::NEG_INFINITY);
+    talk(&mut rigs, &mut inputs, SECOND / 2, |_| ());
+    let nothing = talk(&mut rigs, &mut inputs, SECOND / 2, |_| ());
+    assert_eq!(peak(&nothing[1]), 0.0);
+    rigs[1].set_voice_volume(anna, 0.0);
+    assert!(rigs[1].preferences().voice_volumes.is_empty());
+}
+
+#[test]
+fn who_leaves_the_call_is_gone_from_it_and_stays_in_the_project() {
+    let ([mut a, mut b], _inputs) = in_a_call();
+    b.set_microphone(true).unwrap();
+    until([&mut a, &mut b], "Anna sees it", |[a, _]| {
+        a.call().callers.iter().any(|caller| caller.microphone)
+    });
+    b.set_hears_call(false);
+    until([&mut a, &mut b], "Ben is away", |[a, b]| {
+        a.call().callers.is_empty() && b.call().status == CallStatus::Left
+    });
+    assert!(!b.call().microphone);
+    assert!(a.people().iter().all(|person| person.is_online));
+    // Talking is a way back.
+    b.set_microphone(true).unwrap();
+    until([&mut a, &mut b], "Ben is back", |[a, _]| {
+        a.call().callers.iter().any(|caller| caller.microphone)
+    });
+    assert!(b.preferences().hears_call);
+
+    b.close();
+    a.until("Ben has closed the project", |a| {
+        a.call().callers.is_empty()
+    });
+}
+
+#[test]
+fn the_microphone_is_off_whenever_a_project_opens() {
+    let ([mut a, mut b], _inputs) = in_a_call();
+    a.set_microphone(true).unwrap();
+    until([&mut a, &mut b], "it is on", |[a, _]| a.call().microphone);
+    a.close();
+    a.open();
+    assert!(!a.call().microphone);
+    until([&mut a, &mut b], "the call is there again", |[a, _]| {
+        a.call().status == CallStatus::Ready
+    });
+    assert!(!a.call().microphone);
+    assert!(a.talking().is_empty());
+
+    let notices = a.notices().len();
+    a.use_offline_input(1);
+    a.set_microphone(true).unwrap();
+    a.stop_sharing().unwrap();
+    a.tick();
+    assert_eq!(a.call().status, CallStatus::NotShared);
+    assert!(!a.call().microphone);
+    assert_eq!(a.notices().len(), notices, "she knows why");
+    assert!(a.set_microphone(true).is_err());
+}
+
+#[test]
+fn the_microphone_is_seen_on_and_off_at_once() {
+    let ([mut a, _b], _inputs) = in_a_call();
+    // A second click can come before the next tick, and an agent asks at once.
+    a.set_microphone(true).unwrap();
+    assert!(a.call().microphone);
+    a.set_microphone(false).unwrap();
+    assert!(!a.call().microphone);
+}
+
+#[test]
+fn without_sharing_there_is_no_call_to_join_or_leave() {
+    let mut rig = Rig::new("Anna");
+    rig.set_hears_call(false);
+    rig.tick();
+    assert_eq!(rig.call().status, CallStatus::NotShared);
+    assert!(rig.set_microphone(true).is_err());
+    assert!(!rig.preferences().hears_call, "that was no way back");
+}
+
+#[test]
+fn without_an_output_the_listener_still_sees_who_speaks() {
+    let ([mut a, mut b], [mut microphone, _]) = in_a_call();
+    let anna = me(&a);
+    a.set_microphone(true).unwrap();
+    let voice: Vec<_> = (0..480).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+    for _ in 0..150 {
+        a.tick();
+        b.tick();
+        microphone.feed(&voice, a.host_time());
+        a.let_pass(TICK);
+        std::thread::sleep(TICK);
+    }
+    assert!(b.talking().contains(&anna));
+}
+
+#[test]
+fn sharing_again_never_reopens_the_microphone_or_changes_another_project() {
+    let mut projects = [Rig::new("Anna"), Rig::new("Ben")];
+    let mut inputs = Vec::new();
+    for rig in &mut projects {
+        rig.share().unwrap();
+        rig.until("ready", |s| s.call().status == CallStatus::Ready);
+        inputs.push(rig.use_offline_input(1));
+        rig.set_microphone(true).unwrap();
+    }
+    let [a, b] = &mut projects;
+    a.stop_sharing().unwrap();
+    a.share().unwrap();
+    a.until("back", |s| s.call().status == CallStatus::Ready);
+    b.tick();
+    assert!(!a.call().microphone);
+    assert!(b.call().microphone);
+    assert!(projects.iter().all(|s| s.call().callers.is_empty()));
+}

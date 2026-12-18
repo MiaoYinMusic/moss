@@ -86,6 +86,11 @@ icons! {
     Folder = r##"<path d="M3 7V5h7l2 3h9v11H3V7zm0 4h18"/>"##;
     TriangleRight = r##"<path fill="#000" stroke-width="2" d="M8.5 5.5v13l9-6.5z"/>"##;
     TriangleDown = r##"<path fill="#000" stroke-width="2" d="M5.5 8.5h13l-6.5 9z"/>"##;
+    // Calls.
+    Microphone = r##"<rect x="9" y="3.5" width="6" height="10.5" rx="3"/><path d="M5.8 11.5a6.2 6.2 0 0 0 12.4 0M12 17.7v2.8M9 20.5h6"/>"##;
+    MicrophoneOff = r##"<path d="M9 9.2V6.5a3 3 0 0 1 6 0v4.7M14 13.5a3 3 0 0 1-5-1.7M5.8 11.5a6.2 6.2 0 0 0 9.9 5M18.2 11.5c0 .9-.2 1.7-.5 2.5M12 17.7v2.8M9 20.5h6M4.5 4.5l15 15"/>"##;
+    Speaker = r##"<path fill="#000" stroke-width="1.4" d="M4 9.5h3.2L11.5 6v12l-4.3-3.5H4z"/><path d="M14.8 9.2a4 4 0 0 1 0 5.6M17.4 6.8a7.4 7.4 0 0 1 0 10.4"/>"##;
+    SpeakerOff = r##"<path fill="#000" stroke-width="1.4" d="M4 9.5h3.2L11.5 6v12l-4.3-3.5H4z"/><path d="M15 9.5l5 5M20 9.5l-5 5"/>"##;
     // Parts of two takes.
     Swipe = r##"<path stroke-width="1.6" d="M3 8h18M3 16h18"/><path stroke-width="5" d="M5.5 8h5.5M13 16h5.5"/>"##;
     Check = r##"<path stroke-width="2.4" d="M5.5 12.5l4.3 4.3L18.5 8"/>"##;

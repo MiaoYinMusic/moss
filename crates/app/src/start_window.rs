@@ -922,6 +922,7 @@ fn online_person(person: &moss_sync::Person) -> PersonData {
         you: false,
         online: true,
         together: false,
+        voice: None,
         status: String::new(),
     }
 }
@@ -1125,7 +1126,9 @@ pub(crate) mod preview {
     use crate::args::Args;
     use crate::history_panel::{HistoryLine, HistoryPanel};
     use crate::musical_typing::MusicalTyping;
-    use crate::people_panel::{PeopleData, PeoplePanel, PersonData, Transfer, TransferKind};
+    use crate::people_panel::{
+        CallData, PeopleData, PeoplePanel, PersonData, Transfer, TransferKind, VoiceData,
+    };
     use crate::share_dialog::{ShareData, ShareDialog, ShareState, share_button};
     use gpui::{AnyView, App, HeadlessAppContext, size};
     use moss_session::ShareTarget;
@@ -1244,6 +1247,7 @@ pub(crate) mod preview {
             you: i == 0,
             online: i != 2,
             together: false,
+            voice: None,
             status: status.into(),
         })
         .collect();
@@ -1347,10 +1351,22 @@ pub(crate) mod preview {
                 .new(|cx| {
                     let mut view = PeoplePanel::default();
                     if name != "people-empty" {
+                        let mut people = people;
+                        for (i, person) in people.iter_mut().enumerate().take(2) {
+                            person.voice = Some(VoiceData {
+                                microphone: true,
+                                talking: i == 1,
+                                volume_db: 0.,
+                            });
+                        }
                         view.set_data(
                             PeopleData {
                                 people,
                                 together: true,
+                                call: Some(CallData {
+                                    on: true,
+                                    problem: None,
+                                }),
                                 started_by: Some("Jamie Rivera".into()),
                                 connection: "Connected · All changes sent".into(),
                                 transfers: vec![

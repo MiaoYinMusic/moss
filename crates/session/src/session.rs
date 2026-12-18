@@ -14,6 +14,7 @@ use moss_model::{
 };
 
 use crate::automation::Automation;
+use crate::call::Call;
 use crate::plan::{Need, Overlay, Planner};
 use crate::recording::Recording;
 use crate::sharing::Sharing;
@@ -43,6 +44,7 @@ pub struct Session {
     pub(crate) sounds: Sounds,
     pub(crate) recording: Recording,
     pub(crate) sharing: Sharing,
+    pub(crate) call: Call,
     pub(crate) planner: Planner,
     /// See [`Planner::needs`], and the playhead for which it was computed.
     needs: (Vec<Need>, Ticks),
@@ -223,7 +225,8 @@ impl Session {
         Self::new(editor, setup)
     }
 
-    fn new(mut editor: Editor, setup: Setup) -> Result<Self, SessionError> {
+    fn new(mut editor: Editor, mut setup: Setup) -> Result<Self, SessionError> {
+        setup.preferences.check_voice_volumes();
         editor.set_combined_undo_limit(moss_sync::MAX_CHANGE);
         let temporary = editor.folder().is_none().then(temporary_folder);
         let store = open_store(&editor, temporary.as_deref())?;
@@ -273,6 +276,7 @@ impl Session {
             sounds: Sounds::default(),
             recording: Recording::default(),
             sharing: Sharing::default(),
+            call: Call::default(),
             planner: Planner::default(),
             needs: Default::default(),
             overlay: None,
@@ -381,6 +385,7 @@ impl Session {
             self.core.notice(error.to_string());
         }
         self.sounds.store_changed(&self.core);
+        self.call.close(&mut self.core, &mut self.recording);
         self.sharing.follow(&mut self.core, false);
         self.sharing.close(None);
         self.sharing.open(&mut self.core);
@@ -406,6 +411,8 @@ impl Session {
         if std::mem::replace(&mut self.is_closed, true) {
             return Ok(());
         }
+        // Nobody is heard any more while the rest takes its time.
+        self.call.close(&mut self.core, &mut self.recording);
         self.sounds.end_note_rides(&mut self.core);
         self.recording.close(&mut self.core);
         self.automation.close(&mut self.core);
@@ -1400,7 +1407,8 @@ impl Session {
     }
 
     /// Uses other settings at once. If a device cannot be opened, the old ones stay.
-    pub fn set_preferences(&mut self, new: Preferences) -> Result<(), SessionError> {
+    pub fn set_preferences(&mut self, mut new: Preferences) -> Result<(), SessionError> {
+        new.check_voice_volumes();
         self.recording.check_preferences(&self.core, &new)?;
         let old = self.core.preferences.clone();
         if (&new.output, new.buffer_frames) != (&old.output, old.buffer_frames)
@@ -1415,6 +1423,10 @@ impl Session {
             self.core.preferences = old;
         }
         self.core.update_metronome();
+        if !self.core.preferences.hears_call {
+            self.call.close(&mut self.core, &mut self.recording);
+        }
+        self.call.preferences_changed(&self.core);
         self.core.changed.devices = true;
         result
     }
@@ -1451,6 +1463,7 @@ impl Session {
         let core = &mut self.core;
         let arrived = self.sharing.take_arrived();
         self.recording.tick(core, &mut self.sounds);
+        self.call.tick(core, &self.sharing, &mut self.recording);
         self.automation.tick(core);
 
         let mut dirty = core.editor.take_dirty();

@@ -77,6 +77,7 @@ actions!(
         ToggleInspector,
         ToggleMixer,
         TogglePeople,
+        ToggleCallMicrophone,
         ToggleMessages,
         TogglePluginWindows,
         TogglePianoRoll,
@@ -246,6 +247,7 @@ pub const COMMANDS: &[Command] = &[
     command::<ToggleInspector>("Show/Hide Inspector", "i"),
     command::<ToggleMixer>("Show/Hide Mixer", "x"),
     command::<TogglePeople>("People", ""),
+    command::<ToggleCallMicrophone>("Microphone On/Off in Call", ""),
     command::<ToggleMessages>("Messages", ""),
     command::<TogglePluginWindows>("Show/Hide All Plug-in Windows", "v"),
     command::<ToggleUndoHistory>("Undo History", "ctrl-alt-cmd-z"),
@@ -581,6 +583,7 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
             item::<SaveAs>(),
             line(),
             item::<Share>(),
+            item::<ToggleCallMicrophone>(),
             line(),
             MenuItem::submenu(Menu::new("Import").items([
                 MenuItem::action("Audio File…", ImportAudio),

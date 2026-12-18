@@ -20,11 +20,16 @@ use crate::devices::{EngineError, allowed_buffer, find, id_of, name_of};
 use crate::latency::{self, Direction};
 use crate::playhead::{Anchor, Playhead, Run};
 use crate::realtime::AudioThreadGuard;
+use crate::voice::VoiceIn;
 
 /// How long the writer of a file may be held up.
 const RING_SECONDS: f64 = 10.0;
 /// Takes of one input at the same time. Enough for a large interface.
 const MAX_TAKES: usize = 64;
+/// A call has a place of its own beside them. The second one is for the moment when
+/// another microphone takes over, until the callback has let go of the first.
+const MAX_VOICES: usize = 2;
+const PLACES: usize = MAX_TAKES + MAX_VOICES;
 /// Jumps of the transport that can wait for the reader.
 const MAX_SEGMENTS: usize = 1024;
 /// Jumps of the transport within one callback that are told apart.
@@ -60,6 +65,8 @@ pub struct AudioInput {
     finished: Consumer<Recording>,
     /// Includes takes still waiting for their first callback.
     outstanding: usize,
+    /// The same for calls.
+    voices: usize,
     shared: Arc<Shared>,
     info: InputInfo,
 }
@@ -140,10 +147,37 @@ impl AudioInput {
 
     /// How many takes can start together now, including room freed since the last start.
     pub fn available_takes(&mut self) -> usize {
-        while self.finished.pop().is_ok() {
-            self.outstanding -= 1;
-        }
+        self.free_finished();
         MAX_TAKES.saturating_sub(self.outstanding)
+    }
+
+    fn free_finished(&mut self) {
+        while let Ok(recording) = self.finished.pop() {
+            match recording.is_voice {
+                true => self.voices -= 1,
+                false => self.outstanding -= 1,
+            }
+        }
+    }
+
+    /// Listens to these channels for a call, from the next buffer on. This is no
+    /// recording: it takes none of the places for takes, and they do not change.
+    ///
+    /// `None` if the input has no such channel. Drop the old one before you ask for
+    /// another: with more than two there is no place either.
+    pub fn start_voice(&mut self, channels: InputChannels) -> Option<VoiceIn> {
+        self.free_finished();
+        let places = places(channels, self.info.channels).ok()?;
+        if self.voices == MAX_VOICES {
+            return None;
+        }
+        let pass = Arc::new(AtomicU64::new(u64::MAX));
+        // A single channel twice. So there is only one case from here on.
+        let (mut recording, take) = self.new_take(places, 2, pass);
+        recording.is_voice = true;
+        self.to_callback.push(recording).ok()?;
+        self.voices += 1;
+        Some(VoiceIn::new(take))
     }
 
     /// Starts to record these channels with the next buffer, each into a take of its
@@ -194,6 +228,7 @@ impl AudioInput {
             samples: samples_in,
             segments: segments_in,
             state: state.clone(),
+            is_voice: false,
             places,
             channels: channels.into(),
             frames: 0,
@@ -254,6 +289,8 @@ struct TakeState {
     stop_at: AtomicU64,
     is_done: AtomicBool,
     frames: AtomicU64,
+    /// Frames of the last buffer alone.
+    last_buffer: AtomicU64,
     lost: AtomicU64,
     /// The bits of an `f64`, or zero while it is not known.
     rate: AtomicU64,
@@ -266,6 +303,7 @@ impl TakeState {
             stop_at: AtomicU64::new(u64::MAX),
             is_done: AtomicBool::new(false),
             frames: AtomicU64::new(0),
+            last_buffer: AtomicU64::new(0),
             lost: AtomicU64::new(0),
             rate: AtomicU64::new(0),
         }
@@ -418,6 +456,25 @@ impl Take {
         count
     }
 
+    /// Whole frames that can be read now.
+    pub(crate) fn waiting(&self) -> usize {
+        self.samples.slots() / usize::from(self.channels)
+    }
+
+    /// How many of them came together, at the end.
+    pub(crate) fn last_buffer(&self) -> usize {
+        self.handle.state.last_buffer.load(Relaxed) as usize
+    }
+
+    /// Throws away the oldest frames.
+    pub(crate) fn skip(&mut self, frames: usize) {
+        let count = frames * usize::from(self.channels);
+        if let Ok(chunk) = self.samples.read_chunk(count) {
+            chunk.commit_all();
+            self.read_frames += frames as u64;
+        }
+    }
+
     /// What was heard during the take, in order of time, as far as it is known now.
     /// A count-in and the music after it are one segment, and each pass of the cycle
     /// is one.
@@ -448,6 +505,7 @@ struct Recording {
     samples: Producer<f32>,
     segments: Producer<Segment>,
     state: Arc<TakeState>,
+    is_voice: bool,
     /// Of its channels in a frame of the device.
     places: [usize; 2],
     channels: usize,
@@ -483,6 +541,8 @@ impl Recording {
         let frames = buffer.frames();
         self.find_segments(at, frames, rate, playhead);
 
+        // Before the samples, so that whoever sees them also knows how many came.
+        self.state.last_buffer.store(frames as u64, Relaxed);
         self.pay();
         let length = frames * self.channels;
         match self.samples.write_chunk_uninit(length) {
@@ -508,6 +568,10 @@ impl Recording {
     /// Goes on as if `frames` frames of silence had been recorded.
     fn lose(&mut self, frames: u64) {
         self.owed += frames;
+        if self.is_voice {
+            // Nobody waits for minutes of silence. Go on with what is said next.
+            self.owed = self.owed.min(MOST_SILENCE as u64);
+        }
         self.frames += frames;
         self.state.lost.fetch_add(frames, Relaxed);
     }
@@ -688,14 +752,14 @@ fn connect(info: InputInfo, playhead: Arc<Playhead>, is_offline: bool) -> (Audio
         correction: AtomicI64::new(0),
         offline_until: is_offline.then(AtomicU64::default),
     });
-    let (to_callback, inbox) = RingBuffer::new(MAX_TAKES);
-    let (finished_in, finished) = RingBuffer::new(4 * MAX_TAKES);
+    let (to_callback, inbox) = RingBuffer::new(PLACES);
+    let (finished_in, finished) = RingBuffer::new(4 * PLACES);
     let (monitor, reader) = crate::monitor::connect(info.sample_rate, info.channels);
     let capture = Capture {
         monitor,
         inbox,
         finished: finished_in,
-        recordings: Vec::with_capacity(MAX_TAKES),
+        recordings: Vec::with_capacity(PLACES),
         peaks: vec![0.0; info.channels.into()].into(),
         shared: shared.clone(),
         sample_rate: info.sample_rate,
@@ -708,6 +772,7 @@ fn connect(info: InputInfo, playhead: Arc<Playhead>, is_offline: bool) -> (Audio
         to_callback,
         finished,
         outstanding: 0,
+        voices: 0,
         shared,
         info,
     };

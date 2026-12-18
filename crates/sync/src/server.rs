@@ -14,6 +14,7 @@ use subtle::ConstantTimeEq;
 
 use crate::log::{self, Log};
 use crate::space::{self, Space};
+use crate::voice;
 use crate::wire::{self, BAD_INVITE, Hello, Reply, Request, invalid};
 use crate::{
     Id, ListedSession, MAX_CHANGE, MAX_NAME, MAX_STATUS, Person, Room, files, hex, valid_listing,
@@ -288,14 +289,14 @@ impl Server {
             project,
             changes: 0,
         };
-        for (socket, id) in &clients.active {
+        for (socket, id) in clients.active.iter().chain(&clients.voices) {
             if *id == project {
                 let _ = socket.shutdown(Shutdown::Both);
             }
         }
         // Each worker finishes what it is writing, and leaves the list.
         let until = Instant::now() + CLOSING;
-        while clients.active.iter().any(|(_, id)| *id == project) {
+        while (clients.active.iter().chain(&clients.voices)).any(|(_, id)| *id == project) {
             drop(clients);
             if Instant::now() >= until {
                 return Err(io::ErrorKind::TimedOut.into());
@@ -374,6 +375,8 @@ struct Clients {
     pending: VecDeque<Pending>,
     checking: Vec<Arc<TcpStream>>,
     active: Vec<(Arc<TcpStream>, Id)>,
+    /// They take no place away from somebody who wants to open a project.
+    voices: Vec<(Arc<TcpStream>, Id)>,
     /// See [`Server::close_project`].
     closed: HashSet<Id>,
 }
@@ -426,6 +429,7 @@ impl Clients {
         socket: &Arc<TcpStream>,
         project: Id,
         limit: Option<usize>,
+        voice: bool,
     ) -> io::Result<()> {
         let pos = self
             .checking
@@ -435,16 +439,22 @@ impl Clients {
         if self.closed.contains(&project) {
             return Err(io::ErrorKind::ConnectionAborted.into());
         }
-        if limit
-            .is_some_and(|max| self.active.iter().filter(|(_, id)| *id == project).count() >= max)
-        {
-            return Err(io::ErrorKind::ConnectionRefused.into());
-        }
-        if self.active.len() >= wire::MAX_CLIENTS {
-            return Err(io::ErrorKind::ConnectionAborted.into());
+        if voice {
+            // Track workers through shutdown. The hub limits calls by live project
+            // connections, so both limits still hold during a replacement.
+            self.voices.push((socket.clone(), project));
+        } else {
+            if limit.is_some_and(|max| {
+                self.active.iter().filter(|(_, id)| *id == project).count() >= max
+            }) {
+                return Err(io::ErrorKind::ConnectionRefused.into());
+            }
+            if self.active.len() >= wire::MAX_CLIENTS {
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+            self.active.push((socket.clone(), project));
         }
         self.checking.swap_remove(pos);
-        self.active.push((socket.clone(), project));
         Ok(())
     }
 
@@ -452,6 +462,7 @@ impl Clients {
         self.pending.retain(|p| !Arc::ptr_eq(&p.socket, socket));
         self.checking.retain(|s| !Arc::ptr_eq(s, socket));
         self.active.retain(|(s, _)| !Arc::ptr_eq(s, socket));
+        self.voices.retain(|(s, _)| !Arc::ptr_eq(s, socket));
     }
 }
 
@@ -483,7 +494,7 @@ fn accept(listener: TcpListener, projects: &Projects) {
             // Eviction wakes a worker, but it may not have returned yet.
             // Bound the actual thread count even during rapid churn.
             workers.retain(|worker| !worker.is_finished());
-            while workers.len() >= MAX_PENDING + wire::MAX_CLIENTS
+            while workers.len() >= MAX_PENDING + 2 * wire::MAX_CLIENTS
                 && !projects.stop.load(Ordering::Acquire)
             {
                 thread::park_timeout(Duration::from_millis(1));
@@ -512,7 +523,7 @@ fn accept(listener: TcpListener, projects: &Projects) {
             .iter()
             .map(|p| &p.socket)
             .chain(&clients.checking)
-            .chain(clients.active.iter().map(|(s, _)| s))
+            .chain(clients.active.iter().chain(&clients.voices).map(|(s, _)| s))
         {
             let _ = socket.shutdown(Shutdown::Both);
         }
@@ -712,6 +723,7 @@ impl Projects {
             files: files::Store::open(folder.clone(), self.stop.clone(), space),
             folder,
             live: slot.live.clone(),
+            voice: voice::Hub::default(),
         });
         *entry = Some(project.clone());
         Ok(Ok(project))
@@ -908,6 +920,7 @@ struct Project {
     published: AtomicU64,
     files: files::Store,
     live: Arc<Mutex<Live>>,
+    voice: voice::Hub,
 }
 
 impl Project {
@@ -1062,6 +1075,13 @@ impl Live {
         }
     }
 
+    fn connections(&self, person: Id) -> usize {
+        self.peers
+            .iter()
+            .filter(|peer| peer.person.id == person)
+            .count()
+    }
+
     fn people(&self) -> impl Iterator<Item = &Person> {
         // One row per person. Keep every connection subscribed and fall
         // back to its previous status if the most active copy leaves.
@@ -1203,6 +1223,7 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
             socket,
             hello.project,
             projects.project_connections,
+            hello.seen == wire::VOICE,
         )
     }) {
         Ok(Ok(project)) => project,
@@ -1216,8 +1237,11 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
     if hello.seen == wire::CHECK_INVITE {
         return wire::write(socket.as_ref(), &Reply::Checked);
     }
+    if hello.seen == wire::VOICE {
+        return serve_voice(socket, &project, hello.person.id, &prefix);
+    }
     let Some(offset) = project.log.lock().expect("change log").offset(hello.seen) else {
-        return deny("The server is missing changes. Check the project and server backup.");
+        return deny(wire::MISSING_CHANGES);
     };
     let mut file = File::open(project.folder.join("changes"))?;
     file.seek(SeekFrom::Start(offset))?;
@@ -1276,10 +1300,37 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
         let mut live = project.live.lock().expect("room");
         live.peers.retain(|p| !Arc::ptr_eq(&p.socket, socket));
         live.presence();
+        let person = hello.person.id;
+        project.voice.trim(person, live.connections(person));
         drop(tx);
     });
     report(format!("{prefix} left"));
     Ok(())
+}
+
+/// Count and update under the room lock, always before the voice lock.
+fn serve_voice(
+    socket: &Arc<TcpStream>,
+    project: &Project,
+    person: Id,
+    prefix: &str,
+) -> io::Result<()> {
+    let line = {
+        let live = project.live.lock().expect("room");
+        let count = live.connections(person);
+        (count > 0).then(|| project.voice.join(person, socket.clone(), count))
+    };
+    let Some(line) = line.transpose()? else {
+        // The Welcome of the project can be out before the person is in the list.
+        return wire::write(
+            socket.as_ref(),
+            &Reply::Refused(wire::NOT_IN_PROJECT.into()),
+        );
+    };
+    report(format!("{prefix} joined the call"));
+    let result = project.voice.serve(&line);
+    report(format!("{prefix} left the call"));
+    result
 }
 
 fn enqueue(tx: &Outbox, reply: Reply) -> io::Result<()> {
@@ -1610,15 +1661,24 @@ mod tests {
             let s = Arc::new(socket.try_clone().unwrap());
             clients.add(s.clone());
             assert!(clients.complete(&s));
-            clients.admit(&s, [0; 16], None).unwrap();
+            clients.admit(&s, [0; 16], None, false).unwrap();
             active.push(s);
         }
         let next = Arc::new(socket);
         clients.add(next.clone());
         assert!(clients.complete(&next));
-        assert!(clients.admit(&next, [0; 16], None).is_err());
+        assert!(clients.admit(&next, [0; 16], None, false).is_err());
         clients.remove(&active[0]);
-        clients.admit(&next, [0; 16], None).unwrap();
+        clients.admit(&next, [0; 16], None, false).unwrap();
+
+        let voice = Arc::new(next.try_clone().unwrap());
+        clients.add(voice.clone());
+        assert!(clients.complete(&voice));
+        clients.admit(&voice, [0; 16], Some(1), true).unwrap();
+        assert_eq!(clients.voices.len(), 1);
+        clients.remove(&voice);
+        assert!(clients.voices.is_empty());
+        assert_eq!(clients.active.len(), wire::MAX_CLIENTS);
     }
 
     #[test]

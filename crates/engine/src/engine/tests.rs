@@ -222,6 +222,35 @@ fn the_renderer_survives_its_stream() {
 }
 
 #[test]
+fn a_call_goes_on_at_another_output() {
+    let mut engine = Engine::offline(Plan::default(), RATE);
+    let mut voice = engine.take_voice_output().unwrap();
+    engine.advance(millis(5));
+    voice.push(&vec![0.5; voice.wanted()]);
+    let Driver::Offline { renderer, .. } = std::mem::replace(&mut engine.driver, Driver::Changing)
+    else {
+        panic!("it is offline");
+    };
+    // The old output closes, there is none for a while, and then another one opens.
+    engine.driver = Driver::None(RendererCell::new(renderer).take().unwrap());
+    engine.retry_at = Instant::now() + Duration::from_secs(3_600);
+    drop(engine.poll());
+    // It stays full meanwhile, and nothing waits.
+    assert_eq!(voice.wanted(), 0);
+    let Driver::None(renderer) = std::mem::replace(&mut engine.driver, Driver::Changing) else {
+        panic!("there is no device");
+    };
+    let cell = RendererCell::new(renderer);
+    let mut output = [0.0; 2 * 512];
+    cell.borrow(|renderer| {
+        (engine.shared).callback(renderer, &mut output, 2, RATE, 1, 1);
+    });
+    assert_eq!(output[2 * 300..], [0.5; 2 * 212]);
+    assert!(voice.wanted() > 0);
+    assert!(voice.push(&[0.5; 100]) == 100);
+}
+
+#[test]
 fn the_playhead_shows_the_count_in_and_then_the_destination_of_a_seek() {
     let mut engine = Engine::offline(Plan::default(), RATE);
     let beats = |engine: &Engine| engine.playhead() / BEAT as f64;

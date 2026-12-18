@@ -13,12 +13,17 @@ use crate::grid::Snap;
 use crate::layout::{Lower, Side};
 use crate::shell::Shell;
 use crate::timeline::Timeline;
+use crate::workspace::Workspace;
 
 /// One press of a zoom key.
 const ZOOM_STEP: f64 = 1.25;
 
 impl Shell {
     pub fn with_actions(&self, root: Div, window: &Window, cx: &Context<Self>) -> Div {
+        // Nothing that is open may keep somebody from going off the air.
+        let root = root.on_action(in_shell::<ToggleCallMicrophone>(cx, |this, cx| {
+            (this.document).update(cx, Workspace::toggle_call_microphone);
+        }));
         if self.timeline.read(cx).dialog.is_some()
             || self.entry.is_some()
             || self.bounce_dialog.is_some()

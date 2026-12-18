@@ -4138,6 +4138,7 @@ dependencies = [
  "moss-model",
  "moss-stretch",
  "moss-sync",
+ "moss-voice",
  "postcard",
  "serde",
 ]
@@ -4162,6 +4163,14 @@ dependencies = [
  "sha2",
  "subtle",
  "webpki-roots",
+]
+
+[[package]]
+name = "moss-voice"
+version = "0.2.6"
+dependencies = [
+ "objc2-audio-toolbox",
+ "objc2-core-audio-types",
 ]
 
 [[package]]

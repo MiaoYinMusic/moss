@@ -179,6 +179,104 @@ fn relay_only() {
     sharing(Route::Entrance);
 }
 
+/// Two people talk while one of them uploads a recording.
+fn call_beside_an_upload(route: Route) {
+    let temp = Temp::new();
+    let server = temp.server();
+    let address = server.address();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let entrance = Entrance::start(listener.local_addr().unwrap());
+    let checks = Arc::new(AtomicUsize::new(0));
+    let count = checks.clone();
+    let options = DoorOptions {
+        server: address,
+        listener,
+        key: [6; 32],
+        lookup: Lookup::None,
+        check: Box::new(move |auth| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Server::check_access(address, auth)
+        }),
+    };
+    let _door = match route {
+        Route::Direct => Door::start(options),
+        Route::Entrance => Door::relay_only(options),
+    }
+    .unwrap();
+    let ann = Client::create(connect_to(&entrance, 1));
+    let mut ann = connected(Guest::with(ann), route);
+    let ben = connected(Guest::new(connect_to(&entrance, 2)), route);
+    let before = checks.load(Ordering::SeqCst);
+    let voices = [&ann, &ben].map(|guest| guest.client.join_voice());
+    for voice in &voices {
+        voice.set_microphone(true);
+    }
+    let until = Instant::now() + LIMIT;
+    while !voices
+        .iter()
+        .all(|voice| voice.others().iter().any(|t| t.microphone))
+    {
+        assert!(Instant::now() < until, "no call");
+        thread::sleep(Duration::from_millis(2));
+    }
+    // Both calls are on the connections that are there already. Those need no entrance.
+    assert_eq!(checks.load(Ordering::SeqCst), before);
+
+    let source = temp.0.join("recording");
+    let data: Vec<_> = (0..60_000_000u32).map(|i| (i / 13) as u8).collect();
+    fs::write(&source, &data).unwrap();
+    let hash: Hash = Sha256::digest(&data).into();
+    ann.client.upload(hash, &source);
+    let start = Instant::now();
+    let mut said = Vec::new();
+    let mut late = [vec![], vec![]];
+    let mut uploaded = None;
+    while uploaded.is_none() || said.len() < 100 {
+        assert!(start.elapsed() < Duration::from_secs(40), "upload stalled");
+        let now = Instant::now();
+        for voice in &voices {
+            voice.say(said.len() as u32, vec![1; 90]);
+        }
+        said.push(now);
+        while now.elapsed() < Duration::from_millis(20) {
+            voices[0].wait(Duration::from_millis(1));
+            for (voice, late) in voices.iter().zip(&mut late) {
+                while let Some(spoken) = voice.hear() {
+                    late.push(spoken.arrived - said[spoken.number as usize]);
+                }
+            }
+        }
+        ann.collect();
+        let done = ann.events.contains(&Event::Uploaded { hash });
+        uploaded = uploaded.or(done.then(|| start.elapsed()));
+    }
+    for late in &mut late {
+        assert!(late.len() > said.len() * 9 / 10, "{} heard", late.len());
+        late.sort();
+        let (median, worst) = (late[late.len() / 2], late[late.len() - 1]);
+        eprintln!(
+            "{route:?} call beside 60 MB in {uploaded:?}: median {median:?}, worst {worst:?}, {} of {}",
+            late.len(),
+            said.len()
+        );
+        // A busy machine can delay some of them. Waiting behind the file would delay all.
+        assert!(median < Duration::from_millis(30), "{median:?}");
+    }
+    for guest in [&ann, &ben] {
+        assert_eq!(guest.client.route(), Some(route));
+    }
+}
+
+#[test]
+fn a_direct_call_does_not_wait_for_an_upload() {
+    call_beside_an_upload(Route::Direct);
+}
+
+#[test]
+fn a_call_through_the_relay_does_not_wait_for_an_upload() {
+    call_beside_an_upload(Route::Entrance);
+}
+
 #[test]
 fn legacy_join_time_and_route() {
     let temp = Temp::new();

@@ -506,7 +506,36 @@ fn standalone_server_checks_and_syncs() {
         |e| matches!(e, Event::ChangesPaused { reason } if reason.contains("change limit")),
     );
 
+    check_call(&sender, &receiver);
     check_busy_room(address, &sender, &receiver, config(address, 3));
+}
+
+fn check_call(sender: &Client, receiver: &Client) {
+    let voices = [sender, receiver].map(Client::join_voice);
+    for voice in &voices {
+        voice.set_microphone(true);
+    }
+    let deadline = Instant::now() + WAIT;
+    let wait = || {
+        assert!(Instant::now() < deadline, "no call");
+        thread::sleep(Duration::from_millis(2));
+    };
+    while !voices
+        .iter()
+        .all(|v| v.others().iter().any(|t| t.microphone))
+    {
+        wait();
+    }
+    for (speaker, listener) in [(0, 1), (1, 0)] {
+        voices[speaker].say(1, vec![7; 90]);
+        let heard = loop {
+            match voices[listener].hear() {
+                Some(heard) => break heard,
+                None => wait(),
+            }
+        };
+        assert_eq!((heard.number, heard.packet), (1, vec![7; 90]));
+    }
 }
 
 fn check_busy_room(address: SocketAddr, sender: &Client, receiver: &Client, extra: ClientConfig) {

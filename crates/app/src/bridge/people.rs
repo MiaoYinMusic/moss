@@ -1,17 +1,18 @@
 //! Presence changes often. Only read the log when history is open and stale.
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, UNIX_EPOCH};
 
 use gpui::{App, Div, Entity, EntityId, Stateful, prelude::*, px};
-use moss_model::{ChangeId, ChangeKind, Project};
+use moss_model::{ChangeId, ChangeKind, PersonId, Project};
 use moss_session::{
-    Changed, FollowState, Job, JobKind, PersonState, Session, SessionError, ShareTarget,
-    SharingState, SharingStatus,
+    CallState, CallStatus, Changed, FollowState, Job, JobKind, PersonState, Session, SessionError,
+    ShareTarget, SharingState, SharingStatus,
 };
 
 use crate::history_panel::{HistoryEvent, HistoryLine, HistoryPanel};
+use crate::icons::Icon;
 use crate::people_panel::{
-    PeopleData, PeopleEvent, PeoplePanel, PersonData, Transfer, TransferKind,
+    CallData, PeopleData, PeopleEvent, PeoplePanel, PersonData, Transfer, TransferKind, VoiceData,
 };
 use crate::share_dialog::{self, ShareData, ShareDialog, ShareEvent, ShareState};
 use crate::workspace::person_colour;
@@ -19,6 +20,10 @@ use crate::{theme, ui};
 
 /// The button that switches Play together on takes no more than this.
 pub const TOGETHER: f32 = 116.0;
+/// The button for the microphone, with the gap beside it.
+pub const MICROPHONE: f32 = ui::BAR_BUTTON + 1.0;
+const ONLY_HERE: &str = "This project is shared on this Mac only. To talk with people on other \
+    computers, click Share and share it through a server.";
 
 #[derive(Default)]
 pub struct People {
@@ -31,6 +36,9 @@ pub struct People {
     online: Vec<PersonData>,
     connection: String,
     target: ShareTarget,
+    call: Option<CallState>,
+    /// Who talks right now. This changes without anything else.
+    talking: BTreeSet<PersonId>,
     tasks: HashMap<ChangeId, Vec<ChangeId>>,
 }
 
@@ -64,6 +72,8 @@ impl People {
         let dialog_id = dialog.map(|d| d.entity_id());
         // The settings can change it while the dialog is open.
         let target = dialog.map(|_| session.share_target()).unwrap_or_default();
+        // Only the panel shows it.
+        let talking = panel.map(|_| session.talking()).unwrap_or_default();
         let refresh = !self.initialized
             || self.panel != panel_id
             || self.dialog != dialog_id
@@ -79,26 +89,47 @@ impl People {
         self.dialog = dialog_id;
         self.target.clone_from(&target);
         if !refresh {
+            if let Some(panel) = panel
+                && talking != self.talking
+            {
+                panel.update(cx, |p, cx| p.show_speakers(&talking, cx));
+                self.talking = talking;
+            }
             return agents_changed;
         }
+        self.talking = talking;
 
-        let (data, mut share) = presence(
+        let (mut data, mut share) = presence(
             session.project(),
             session.sharing(),
             session.people(),
             session.follow_state(),
             session.jobs(),
         );
+        let call = call(session);
+        if let Some(call) = call {
+            for person in &mut data.people {
+                person.voice = voice(call, &self.talking, person);
+            }
+            data.call = Some(CallData {
+                on: call.status != CallStatus::Left,
+                problem: call.status.problem(),
+            });
+        }
         let online = share
             .people
             .iter()
             .filter(|p| p.online && share.state != ShareState::NotShared)
             .cloned()
             .collect::<Vec<_>>();
-        let redraw = agents_changed || online != self.online || self.connection != data.connection;
+        let redraw = agents_changed
+            || online != self.online
+            || self.connection != data.connection
+            || self.call.as_ref() != call;
         if redraw {
             self.online = online;
             self.connection.clone_from(&data.connection);
+            self.call = call.cloned();
         }
         if let Some(panel) = panel {
             panel.update(cx, |p, cx| p.set_data(data, cx));
@@ -162,6 +193,33 @@ impl People {
         Some(button)
     }
 
+    /// Beside the button for playing together, if people elsewhere can be in the project.
+    pub fn microphone_button(&self, session: &Session) -> Option<Stateful<Div>> {
+        let call = call(session)?;
+        let is_on = call.microphone;
+        let tip = match call.status.problem() {
+            Some(problem) => problem,
+            None if is_on && call.status == CallStatus::Connecting => {
+                "Connecting. The others do not hear you yet"
+            }
+            None if is_on && call.callers.is_empty() => {
+                "Your microphone is on, but nobody else is in the call"
+            }
+            None if is_on => "The others hear you. Click to switch your microphone off",
+            None => "Talk with the others. Wear headphones. Your microphone is off",
+        };
+        let (shape, color) = match is_on {
+            true => (Icon::Microphone, theme::text()),
+            false => (Icon::MicrophoneOff, theme::text_dim()),
+        };
+        let lit = is_on.then(|| match call.status {
+            CallStatus::Ready => theme::accent(),
+            _ => theme::cycle(),
+        });
+        let button = ui::bar_icon("call-microphone", "Microphone", shape, color, lit);
+        Some(button.tooltip(ui::tip(tip)))
+    }
+
     /// How many people the share button has to show.
     #[cfg(test)]
     pub fn pretend_online(&mut self, names: &[&str]) {
@@ -173,6 +231,7 @@ impl People {
             status: String::new(),
             online: true,
             together: true,
+            voice: None,
         };
         self.online = names.iter().map(person).collect();
     }
@@ -181,10 +240,11 @@ impl People {
         self.online.len()
     }
 
-    pub fn share_button(&self, has_word: bool) -> Stateful<Div> {
+    pub fn share_button(&self, has_word: bool, compact: bool) -> Stateful<Div> {
         let tip = self.connection.clone();
         let sign = self.agents.sign();
-        share_dialog::share_button(&self.online, has_word && sign.is_none())
+        let faces = if compact { &[][..] } else { &self.online };
+        share_dialog::share_button(faces, has_word && sign.is_none())
             .relative()
             .children(sign)
             .children(self.agents.popup())
@@ -192,8 +252,13 @@ impl People {
     }
 
     pub fn people_event(&self, session: &mut Session, event: &PeopleEvent) {
-        let &PeopleEvent::SetTogether(on) = event;
-        session.follow(on);
+        match *event {
+            PeopleEvent::SetTogether(on) => session.follow(on),
+            PeopleEvent::HearCall(on) => session.set_hears_call(on),
+            PeopleEvent::SetVolume { person, db } => {
+                session.set_voice_volume(PersonId::from_bytes(person), db);
+            }
+        }
     }
 
     /// Close is handled by the window. Copy stays in the dialog so a stale
@@ -298,6 +363,7 @@ impl People {
                     status: String::new(),
                     online: false,
                     together: false,
+                    voice: None,
                 },
                 label: match entry.label.as_str() {
                     _ if saved => "Saved Project".into(),
@@ -358,7 +424,44 @@ fn person(project: &Project, state: PersonState) -> PersonData {
         status,
         online: state.is_online,
         together: state.is_following,
+        voice: None,
     }
+}
+
+/// The call, if people elsewhere can be in the project. On one Mac, they sit beside each
+/// other.
+pub fn call(session: &Session) -> Option<&CallState> {
+    let call = session.call();
+    (session.sharing().invite.is_some()
+        && session.sharing_through_server()
+        && call.status != CallStatus::NotShared)
+        .then_some(call)
+}
+
+pub fn call_problem(session: &Session) -> Option<&'static str> {
+    match call(session) {
+        Some(call) => call.status.problem(),
+        None if session.sharing().is_host => Some(ONLY_HERE),
+        None => CallStatus::NotShared.problem(),
+    }
+}
+
+fn voice(call: &CallState, talking: &BTreeSet<PersonId>, person: &PersonData) -> Option<VoiceData> {
+    if !person.online {
+        return None;
+    }
+    let id = PersonId::from_bytes(person.id);
+    let (microphone, volume_db) = if person.you {
+        (call.status == CallStatus::Ready).then_some((call.microphone, 0.0))
+    } else {
+        let caller = call.callers.iter().find(|caller| caller.person == id);
+        caller.map(|caller| (caller.microphone, caller.volume_db))
+    }?;
+    Some(VoiceData {
+        microphone,
+        talking: talking.contains(&id),
+        volume_db,
+    })
 }
 
 fn presence(
@@ -435,10 +538,27 @@ fn presence(
             together: follow.is_following,
             started_by,
             connection: share.connection(),
+            call: None,
             transfers,
         },
         share,
     )
+}
+
+/// Anna shares a project, and Ben is in the call with her. For her, the project is only on
+/// this Mac.
+#[cfg(test)]
+pub(crate) fn in_a_call() -> [super::support::Rig; 2] {
+    use super::support::{Rig, until};
+    let (mut anna, mut ben) = (Rig::new("Anna"), Rig::without_project("Ben"));
+    anna.share().unwrap();
+    anna.until("the invitation", |s| s.sharing().unsent == 0);
+    let invite = anna.sharing().invite.clone().unwrap();
+    ben.join(&invite);
+    until([&mut anna, &mut ben], "Ben sees Anna", |[_, ben]| {
+        ben.call().status == CallStatus::Ready && ben.call().callers.len() == 1
+    });
+    [anna, ben]
 }
 
 #[cfg(test)]
@@ -450,12 +570,76 @@ mod tests {
     use moss_model::{Agent, Editor, Person, PersonId, TrackKind};
 
     #[test]
+    fn offline_people_and_older_clients_have_no_voice_controls() {
+        let mut person = crate::people_panel::person(1);
+        let id = PersonId::from_bytes(person.id);
+        let mut call = CallState {
+            status: CallStatus::Ready,
+            ..Default::default()
+        };
+        let talking = BTreeSet::from([id]);
+        assert!(voice(&call, &talking, &person).is_none());
+        call.callers.push(moss_session::Caller {
+            person: id,
+            microphone: true,
+            volume_db: -6.,
+        });
+        assert!(voice(&call, &talking, &person).unwrap().talking);
+        person.online = false;
+        assert!(voice(&call, &talking, &person).is_none());
+    }
+
+    #[test]
     fn a_long_name_still_fits_into_the_button() {
         assert_eq!(short("Anna B."), "Anna");
         assert_eq!(short("妙音"), "妙音");
         assert_eq!(short("Bartholomew"), "Bartholomew");
         assert_eq!(short("Bartholomews"), "Bartholomew…");
         assert_eq!(short(""), "");
+    }
+
+    #[gpui::test]
+    fn the_bar_is_drawn_again_for_its_microphone_and_not_for_every_word(cx: &mut TestAppContext) {
+        use crate::bridge::support::{LIMIT, TICK};
+        let [mut anna, mut ben] = in_a_call();
+        let [mut her_voice, _his] = [&mut anna, &mut ben].map(|it| it.use_offline_input(1));
+        let mut bridge = People::default();
+        let mut redraws = |ben: &Rig, changed: &Changed| {
+            cx.update(|cx| bridge.changed(ben, changed, None, None, None, cx))
+        };
+        let news = || Changed {
+            sharing: true,
+            ..Changed::default()
+        };
+        anna.set_microphone(true).unwrap();
+        ben.until("Ben sees it", |s| s.call().callers[0].microphone);
+        assert!(redraws(&ben, &news()));
+        let started = std::time::Instant::now();
+        while ben.talking().is_empty() {
+            assert!(started.elapsed() < LIMIT);
+            anna.tick();
+            let at = anna.host_time();
+            let frames = anna.let_pass(TICK).len() / 2;
+            let tone = (0..frames).map(|i| (i as f32 * 0.02).sin() * 0.3);
+            her_voice.feed(&tone.collect::<Vec<_>>(), at);
+            ben.tick();
+            ben.let_pass(TICK);
+            std::thread::sleep(TICK);
+        }
+        assert!(!redraws(&ben, &Changed::default()));
+
+        // While the line is away, nothing else tells that the microphone is on.
+        anna.close();
+        ben.until("Anna is away", |s| {
+            s.call().status == CallStatus::Connecting
+        });
+        redraws(&ben, &news());
+        for on in [true, false] {
+            ben.set_microphone(on).unwrap();
+            let changed = ben.tick();
+            assert_eq!(ben.call().microphone, on);
+            assert!(redraws(&ben, &changed), "{on}");
+        }
     }
 
     #[gpui::test]

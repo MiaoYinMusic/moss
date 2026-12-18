@@ -11,6 +11,7 @@ members = [
     "crates/direct",
     "crates/sync",
     "crates/stretch",
+    "crates/voice",
     "crates/session",
     "crates/actions",
     "crates/app",
@@ -34,6 +35,7 @@ moss-midi = { path = "crates/midi" }
 moss-direct = { path = "crates/direct" }
 moss-sync = { path = "crates/sync" }
 moss-stretch = { path = "crates/stretch" }
+moss-voice = { path = "crates/voice" }
 moss-session = { path = "crates/session" }
 moss-actions = { path = "crates/actions" }
 

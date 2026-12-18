@@ -17,8 +17,9 @@ MemoryDenyWriteExecute=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
-# 64 greetings, 32 clients with three threads each, shared workers and the door.
-TasksMax=224
+# 64 greetings, 32 clients with three threads each, 32 voice connections with two each,
+# shared workers and the door.
+TasksMax=288
 # 32 clients with 4 MiB outboxes, 2 MiB upload queues and frame buffers.
 # Leave room for history indexes and thread stacks.
 MemoryMax=2G

@@ -53,6 +53,7 @@ fn tool_list() -> Value {
         tool("undo",r#"Give step or an atomic list of your steps. Undo the returned step to redo. With partly:true on one step, later work stays and is listed in left_out."#,json!({"step":2}),json!({"step":{"anyOf":[number,string]},"steps":{"type":"array","minItems":1,"items":{"anyOf":[number,string]}},"partly":{"type":"boolean"}}),&[]),
         tool("measure",r#"Measure LUFS, peak, true peak (dBTP, not in rows), RMS and bands after pan. An audio region measures the recording alone before gain, fades and strip, without bands. A MIDI region or each measures its track. Use from and to to narrow a region. Use tracks or each (1 beat, 1 bar, section, hit) for up to 500 rows. Each hit measures the track at each recording attack. Check remarks. After 25 seconds use the returned job number."#,json!({"from":"1","to":"5","track":"t2"}),json!({"from":string,"to":string,"track":string,"tracks":{"type":"array","items":string,"minItems":1},"region":string,"each":string}),&[]),
         tool("transport",r#"Local playback only. Give at for seek, from and to for cycle, in bars."#,json!({"action":"play","at":"2.3"}),json!({"action":{"type":"string","enum":["play","stop","seek","cycle","cycle_off"]},"at":string,"from":string,"to":string}),&["action"]),
+        tool("call",r#"The voice call of a shared project: who is in it, whose microphone is on, and who talks now. You can switch the person's microphone off but never on, and set how loud somebody is on this Mac (0 dB is normal, silent:true for nothing)."#,json!({"action":"look"}),json!({"action":{"type":"string","enum":["look","mute_microphone","volume"]},"person":string,"db":{"type":"number","minimum":-36,"maximum":12},"silent":{"type":"boolean"}}),&["action"]),
         tool("job",r#"Wait for a result. The last 100 results can be read again. After 25 seconds it gives the progress (0 to 1) instead. Or request cancellation."#,json!({"job":1}),json!({"job":number,"cancel":{"type":"boolean"}}),&["job"])
     ]})
 }
@@ -480,7 +481,7 @@ mod tests {
             assert_eq!(h.name.as_deref(), Some("Codex"));
             let list = h.request(rpc(3, "tools/list", json!({}))).unwrap();
             let tools = list["result"]["tools"].as_array().unwrap();
-            assert_eq!(tools.len(), 8);
+            assert_eq!(tools.len(), 9);
             let job = tools.iter().find(|t| t["name"] == "job").unwrap();
             assert_eq!(job["inputSchema"]["examples"][0], json!({"job":1}));
             assert_eq!(

@@ -409,7 +409,7 @@ pub(crate) fn frame(id: impl Into<SharedString>, label: impl Into<SharedString>)
 
 /// A horizontal slider for a value from 0 to 1. Call while rendering a view.
 pub fn slider(
-    id: &'static str,
+    id: impl Into<SharedString>,
     value: f32,
     window: &mut Window,
     cx: &mut App,
@@ -420,14 +420,17 @@ pub fn slider(
 
 /// A volume has a wide groove, which shows its `levels`.
 pub fn slider_with(
-    id: &'static str,
+    id: impl Into<SharedString>,
     value: f32,
     levels: Option<[f32; 2]>,
     window: &mut Window,
     cx: &mut App,
     on_change: impl Fn(f32, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    let is_dragged = window.use_keyed_state(id, cx, |_, _| false);
+    let id: SharedString = id.into();
+    let is_dragged = window.use_keyed_state(id.clone(), cx, |_, _| false);
+    #[cfg(feature = "drive")]
+    let mark = id.clone();
     let value_at = |x: Pixels, bounds: Bounds<Pixels>| {
         let usable = bounds.size.width - px(KNOB_WIDTH);
         ((x - bounds.left() - px(KNOB_WIDTH / 2.0)) / usable).clamp(0.0, 1.0)
@@ -436,7 +439,7 @@ pub fn slider_with(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |bounds, hitbox, window, _cx| {
             #[cfg(feature = "drive")]
-            note(id.into(), "".into(), bounds, window, _cx);
+            note(mark.clone(), "".into(), bounds, window, _cx);
             let middle = bounds.center().y;
             let usable = bounds.size.width - px(KNOB_WIDTH);
             let travel = usable * value.clamp(0.0, 1.0);
@@ -482,7 +485,7 @@ pub fn slider_with(
     )
     .size_full();
     div()
-        .debug_selector(|| id.to_owned())
+        .debug_selector(|| id.to_string())
         .flex_none()
         .w(px(SLIDER_WIDTH))
         .h(px(20.0))

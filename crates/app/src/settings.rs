@@ -8,6 +8,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use moss_midi::InputId;
+use moss_model::{InputChannels, PersonId};
+use moss_session::MOST_VOLUME_DB;
 
 pub const BUFFER_SIZES: [u32; 6] = [32, 64, 128, 256, 512, 1024];
 pub const COLORS: usize = crate::theme::TRACK_COLOURS;
@@ -36,7 +38,7 @@ impl Default for AudioSettings {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub audio: AudioSettings,
     pub software_monitoring: bool,
@@ -47,6 +49,11 @@ pub struct Settings {
     /// Samples, signed.
     pub recording_delay: i32,
     pub disabled_midi: BTreeMap<InputId, String>,
+    pub hears_call: bool,
+    /// None is the same as the input of recordings.
+    pub call_input: Option<InputChannels>,
+    /// In dB. Minus infinity silences somebody.
+    pub voice_volumes: BTreeMap<PersonId, f32>,
     pub name: String,
     /// Without one, everybody in a project gets a different colour.
     pub color: Option<usize>,
@@ -66,6 +73,9 @@ impl Default for Settings {
             metronome_while_recording: true,
             recording_delay: 0,
             disabled_midi: BTreeMap::new(),
+            hears_call: true,
+            call_input: None,
+            voice_volumes: BTreeMap::new(),
             name: first_name(),
             color: None,
             agents: false,
@@ -191,11 +201,19 @@ impl Settings {
             format!("recording.count_in_bars = {}", self.count_in_bars),
             format!("recording.metronome = {}", self.metronome_while_recording),
             format!("recording.delay = {}", self.recording_delay),
+            format!("call.hear = {}", self.hears_call),
             format!("me.name = {}", quote(&self.name)),
             format!("agents.enabled = {}", self.agents),
             format!("updates.automatic = {}", self.update_by_itself),
         ];
         lines.extend(self.color.map(|color| format!("me.color = {color}")));
+        if let Some(input) = self.call_input {
+            let kind = if input.stereo { "stereo" } else { "mono" };
+            lines.push(format!("call.input = {} {kind}", input.first));
+        }
+        for (id, db) in &self.voice_volumes {
+            lines.push(format!("call.volume.{:032x} = {db}", id.raw()));
+        }
         for (id, name) in &self.disabled_midi {
             lines.push(format!("midi.disabled.{id} = {}", quote(name)));
         }
@@ -239,6 +257,9 @@ impl Settings {
                 "recording.count_in_bars" => settings.count_in_bars = value.parse().ok()?,
                 "recording.metronome" => settings.metronome_while_recording = value.parse().ok()?,
                 "recording.delay" => settings.recording_delay = value.parse().ok()?,
+                // A later version may write these in another way. That is no damage.
+                "call.hear" => settings.hears_call = value.parse().unwrap_or(true),
+                "call.input" => settings.call_input = input_channels(value),
                 "me.name" => settings.name = unquote(value)?,
                 "agents.enabled" => settings.agents = value.parse().ok()?,
                 "updates.automatic" => settings.update_by_itself = value.parse().ok()?,
@@ -248,6 +269,8 @@ impl Settings {
                         settings
                             .disabled_midi
                             .insert(id.parse().ok()?, unquote(value)?);
+                    } else if let Some(id) = key.strip_prefix("call.volume.") {
+                        (settings.voice_volumes).extend(voice_volume(id, value));
                     } else {
                         settings.unknown.push(line.to_owned());
                     }
@@ -256,6 +279,27 @@ impl Settings {
         }
         (!seen.is_empty() && settings.valid()).then_some(settings)
     }
+}
+
+fn input_channels(value: &str) -> Option<InputChannels> {
+    let (first, kind) = value.split_once(' ')?;
+    Some(InputChannels {
+        first: first.parse().ok()?,
+        stereo: match kind {
+            "stereo" => true,
+            "mono" => false,
+            _ => return None,
+        },
+    })
+}
+
+fn voice_volume(id: &str, value: &str) -> Option<(PersonId, f32)> {
+    let id = u128::from_str_radix(id, 16).ok()?;
+    let db = value
+        .parse::<f32>()
+        .ok()
+        .filter(|db| db.is_finite() || *db == f32::NEG_INFINITY)?;
+    Some((PersonId::from_raw(id), db.min(MOST_VOLUME_DB)))
 }
 
 fn unique_suffix() -> String {
@@ -299,10 +343,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn damaged_call_values_do_not_select_a_channel_or_boost_a_voice() {
+        let settings = Settings::parse(
+            "call.input = 7 future
+call.volume.1 = inf
+call.volume.2 = NaN
+call.volume.3 = -inf
+call.hear = false",
+        )
+        .unwrap();
+        assert_eq!(settings.call_input, None);
+        assert!(!settings.hears_call);
+        assert_eq!(settings.voice_volumes.len(), 1);
+        assert_eq!(
+            settings.voice_volumes[&PersonId::from_raw(3)],
+            f32::NEG_INFINITY
+        );
+        assert_eq!(Settings::parse(&settings.encode()), Some(settings));
+    }
+
+    #[test]
     fn settings_from_0_2_1_keep_the_input_and_disabled_keyboards() {
         let old = include_str!("../../session/tests/fixtures/0.2.1/settings.txt");
         let settings = Settings::parse(old).unwrap();
         assert_eq!(settings.name, "Nova");
+        assert!(
+            settings.hears_call
+                && settings.call_input.is_none()
+                && settings.voice_volumes.is_empty()
+        );
         assert_eq!(settings.audio.input_channel, 6);
         assert!(settings.audio.input_is_stereo);
         assert_eq!(settings.recording_delay, -371);

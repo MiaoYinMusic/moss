@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -109,6 +109,8 @@ pub(crate) struct Connection {
     tls: Option<Mutex<ClientConnection>>,
     // Arrived from the socket, but not yet taken by TLS. Only the reader uses it.
     received: Mutex<VecDeque<u8>>,
+    // They end with this one.
+    others: Mutex<Vec<Weak<Connection>>>,
 }
 
 fn remaining(until: Instant) -> io::Result<Duration> {
@@ -270,6 +272,54 @@ impl Connection {
             Socket::Tcp(socket) => socket.shutdown(Shutdown::Both),
             Socket::Link(link) => link.stream.shutdown(Shutdown::Both),
         };
+        for other in self.others.lock().expect("connections").drain(..) {
+            if let Some(other) = other.upgrade() {
+                other.close();
+            }
+        }
+    }
+
+    /// Another connection to the same server, on the same path. It does not ask for a
+    /// direct connection again: that takes a place in the project for a moment, which a
+    /// full project does not have. It closes with this one.
+    pub fn second(
+        &self,
+        address: &Address,
+        options: &TlsOptions,
+        until: Instant,
+    ) -> io::Result<Arc<Self>> {
+        let second = match (&self.socket, address) {
+            (Socket::Link(link), _) => Self::link(link.open(until)?)?,
+            (Socket::Tcp(socket), address) => {
+                let server = socket.peer_addr()?;
+                let socket = TcpStream::connect_timeout(&server, remaining(until)?)?;
+                match address {
+                    Address::Local(_) => Self::plain(socket)?,
+                    Address::Tls { host, .. } => Self::tls(socket, host, options, until)?,
+                }
+            }
+        };
+        let mut others = self.others.lock().expect("connections");
+        others.retain(|other| other.strong_count() > 0);
+        others.push(Arc::downgrade(&second));
+        drop(others);
+        // Closed while we were connecting.
+        if self.closed.load(Ordering::Acquire) {
+            second.close();
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        Ok(second)
+    }
+
+    fn plain(socket: TcpStream) -> io::Result<Arc<Self>> {
+        socket.set_nodelay(true)?;
+        socket.set_write_timeout(Some(wire::WRITE_WAIT))?;
+        Ok(Self::new(Socket::Tcp(socket), None))
+    }
+
+    fn link(link: Link) -> io::Result<Arc<Self>> {
+        link.stream.set_write_timeout(Some(wire::WRITE_WAIT))?;
+        Ok(Self::new(Socket::Link(link), None))
     }
 
     pub fn route(&self) -> Route {
@@ -285,6 +335,7 @@ impl Connection {
             tls: tls.map(Mutex::new),
             received: Default::default(),
             closed: Default::default(),
+            others: Default::default(),
         })
     }
 
@@ -302,9 +353,7 @@ impl Connection {
                     addr,
                     remaining(until)?.min(Duration::from_secs(2)),
                 )?;
-                socket.set_nodelay(true)?;
-                socket.set_write_timeout(Some(wire::WRITE_WAIT))?;
-                return Ok(Opening::Connected(Self::new(Socket::Tcp(socket), None)));
+                return Self::plain(socket).map(Opening::Connected);
             }
             Address::Tls { host, port } => (host, *port),
         };
@@ -354,8 +403,7 @@ impl Connection {
                         .dialer(options)
                         .connect(host, port, &offer, deadline)
                     {
-                        link.stream.set_write_timeout(Some(wire::WRITE_WAIT))?;
-                        return Ok(Opening::Connected(Self::new(Socket::Link(link), None)));
+                        return Self::link(link).map(Opening::Connected);
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::Unsupported => {

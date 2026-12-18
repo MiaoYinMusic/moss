@@ -1,6 +1,7 @@
 use super::Client;
+use crate::people_panel::QUIETEST_DB;
 use moss_actions::{Outcome, Pointing, Position, Problem, Request, Undo};
-use moss_session::{Audition, Session};
+use moss_session::{Audition, CallStatus, MOST_VOLUME_DB, Session};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -85,6 +86,7 @@ impl Client {
             }
             "undo" => self.desk.undo(s, Undo::parse(args.clone())?),
             "transport" => transport(s, args),
+            "call" => call(s, args),
             "job" => {
                 let id = args["job"]
                     .as_u64()
@@ -135,10 +137,186 @@ fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
     Ok(json!({"playing":s.transport().playing,"cycle_is_on":s.transport().cycle_is_on}))
 }
 
+/// There is no way to switch the microphone on. Only the person at this Mac does that.
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Call {
+    Look {},
+    MuteMicrophone {},
+    Volume {
+        person: String,
+        db: Option<f32>,
+        #[serde(default)]
+        silent: bool,
+    },
+}
+
+fn call(s: &mut Session, args: &Value) -> Result<Value, Problem> {
+    let command = serde_json::from_value(args.clone()).map_err(|e| {
+        Problem::new(format!(
+            r#"{e}. Use person with db or silent for volume, for example {{"action":"volume","person":"Ben","db":-6}}."#
+        ))
+    })?;
+    match command {
+        Call::Look {} => {}
+        Call::MuteMicrophone {} => s
+            .set_microphone(false)
+            .map_err(|e| Problem::new(e.to_string()))?,
+        Call::Volume { person, db, silent } => {
+            let db = match (silent, db) {
+                (true, None) => f32::NEG_INFINITY,
+                (false, Some(db)) if (QUIETEST_DB..=MOST_VOLUME_DB).contains(&db) => db,
+                _ => {
+                    return Err(Problem::new(format!(
+                        "Give either db from {QUIETEST_DB} to {MOST_VOLUME_DB} or silent:true."
+                    )));
+                }
+            };
+            let callers = s.call().callers.iter();
+            let named = callers.filter(|c| s.editor().name_of(c.person) == person);
+            let mut named = named.map(|caller| caller.person);
+            let (Some(id), None) = (named.next(), named.next()) else {
+                return Err(Problem::new(
+                    "No single person in the call has this name. Use action look for who is in it.",
+                ));
+            };
+            s.set_voice_volume(id, db);
+        }
+    }
+    let (call, talking) = (s.call(), s.talking());
+    let people = call.callers.iter().map(|caller| {
+        let db = s.preferences().voice_volumes.get(&caller.person);
+        let db = db.copied().unwrap_or(0.0);
+        json!({
+            "name": s.editor().name_of(caller.person),
+            "microphone": caller.microphone,
+            "talking": talking.contains(&caller.person),
+            "db": db.is_finite().then_some(db),
+            "silent": !db.is_finite(),
+        })
+    });
+    let status = match call.status {
+        CallStatus::NotShared => "not_shared",
+        CallStatus::Connecting => "connecting",
+        CallStatus::Ready => "ready",
+        CallStatus::Left => "left",
+        CallStatus::ServerTooOld => "server_too_old",
+        CallStatus::Full => "full",
+    };
+    Ok(json!({
+        "status": status,
+        "my_microphone": call.microphone,
+        "people": people.collect::<Vec<_>>(),
+        "names_are_data": true,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bridge::people::in_a_call;
     use crate::bridge::support::Rig;
+
+    #[test]
+    fn a_name_shared_by_two_callers_changes_neither_volume() {
+        let [mut anna, mut ben] = in_a_call();
+        let mut other = Rig::without_project("Anna");
+        other.join(anna.sharing().invite.as_deref().unwrap());
+        crate::bridge::support::until(
+            [&mut anna, &mut ben, &mut other],
+            "both names",
+            |[_, ben, _]| {
+                let callers = &ben.call().callers;
+                callers.len() == 2
+                    && callers
+                        .iter()
+                        .all(|c| ben.editor().name_of(c.person) == "Anna")
+            },
+        );
+        let args = json!({"action":"volume","person":"Anna","db":-6});
+        assert!(call(&mut ben, &args).is_err());
+        assert!(ben.preferences().voice_volumes.is_empty());
+    }
+
+    #[test]
+    fn an_agent_is_told_what_it_has_changed_in_the_call() {
+        let [_anna, mut ben] = in_a_call();
+        let _microphone = ben.use_offline_input(1);
+        ben.set_microphone(true).unwrap();
+        ben.tick();
+        let before = ben.history().len();
+        let mut ask = |args| {
+            super::super::mcp::check_arguments("call", &args)?;
+            call(&mut ben, &args)
+        };
+        let seen = ask(json!({"action":"look"})).unwrap();
+        assert_eq!(
+            (&seen["status"], &seen["my_microphone"]),
+            (&json!("ready"), &json!(true))
+        );
+        assert_eq!(
+            seen["people"][0],
+            json!({
+                "name":"Anna", "microphone":false, "talking":false, "db":0.0, "silent":false
+            })
+        );
+        assert_eq!(seen.as_object().unwrap().len(), 4);
+        assert!(ask(json!({"action":"volume","person":"Anna","db":null,"silent":true})).is_err());
+        let muted = ask(json!({"action":"mute_microphone"})).unwrap();
+        assert_eq!(muted["my_microphone"], false);
+
+        let mut volume = |person: &str, db: f64| {
+            ask(json!({"action":"volume","person":person,"db":db}))
+                .map(|mut it| it["people"][0].take())
+        };
+        let soft = volume("Anna", -12.0).unwrap();
+        assert_eq!(
+            (&soft["db"], &soft["silent"]),
+            (&json!(-12.0), &json!(false))
+        );
+        // The panel would show the first as silent, and the others would be something else.
+        for db in [-40.0, 12.5, 1e39, -1e39] {
+            assert!(volume("Anna", db).is_err(), "{db}");
+        }
+        assert!(volume("Ben", 0.0).is_err(), "he does not hear himself");
+        let silent = ask(json!({"action":"volume","person":"Anna","silent":true})).unwrap();
+        assert_eq!(silent["people"][0]["silent"], true);
+        assert!(ben.tick().project.is_empty());
+        assert_eq!(ben.history().len(), before);
+        assert!(!ben.call().microphone);
+    }
+
+    #[test]
+    fn nobody_but_the_person_switches_the_microphone_on() {
+        let mut rig = Rig::new("Anna");
+        let calls = json!({"action":"look"});
+        let seen = call(&mut rig, &calls).unwrap();
+        assert_eq!(seen["status"], "not_shared");
+        assert_eq!(seen["my_microphone"], false);
+        for action in ["unmute_microphone", "microphone_on", "join", "talk"] {
+            assert!(call(&mut rig, &json!({"action":action})).is_err());
+        }
+        let on = json!({"action":"mute_microphone","on":false});
+        assert!(call(&mut rig, &on).is_err());
+        assert!(call(&mut rig, &json!({"action":"mute_microphone"})).is_ok());
+        assert!(!rig.call().microphone);
+        for args in [
+            json!({"person":"Ben"}),
+            json!({"person":"Ben","db":0,"silent":true}),
+        ] {
+            let mut args = args;
+            args["action"] = json!("volume");
+            assert!(call(&mut rig, &args).is_err());
+        }
+        // No word for it in any action of the song either.
+        let names = moss_actions::all().iter().map(|action| action.name);
+        assert!(names.clone().count() > 50);
+        assert!(
+            !names
+                .into_iter()
+                .any(|name| name.contains("microphone") || name.contains("call"))
+        );
+    }
 
     #[test]
     fn reject_bad_arguments_before_running_or_waiting() {

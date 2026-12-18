@@ -2,13 +2,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::connection::{Connection, Opening, Resolver};
 use crate::space;
 use crate::transfers::{Job, Transfers};
+use crate::voice::Voice;
 use crate::wire::{self, Hello, Reply, Request, SILENCE, invalid, now};
 use crate::{Address, ListedSession, ServerLink, TlsOptions, valid_listing};
 use crate::{Change, Hash, Id, MAX_CHANGE, MAX_NAME, MAX_STATUS, Person, Room};
@@ -301,22 +302,102 @@ struct ListingWish {
 }
 
 #[derive(Default)]
-struct Shared {
+pub(crate) struct Shared {
     waker: Mutex<Option<Waker>>,
     stop: Arc<AtomicBool>,
     socket: Mutex<Option<Arc<Connection>>>,
+    // The generation has changed, or somebody who waits for it has stopped.
+    changed: Condvar,
     status: Mutex<Option<Vec<u8>>>,
     can_list: AtomicBool,
     listing: Mutex<Option<ListingWish>>,
     offset: AtomicI64,
     rtt: AtomicI64,
     in_room: AtomicBool,
+    // The last voice frame in either direction, in the time of wire::now().
+    spoke: AtomicI64,
     // Odd while connected. Room commands expire with the connection.
     generation: AtomicU64,
 }
 
+impl Shared {
+    /// The connection of the project with its generation, after the welcome.
+    fn connection(&self) -> Option<(u64, Arc<Connection>)> {
+        let socket = self.socket.lock().expect("connection");
+        self.welcomed(&socket)
+    }
+
+    fn welcomed(&self, socket: &Option<Arc<Connection>>) -> Option<(u64, Arc<Connection>)> {
+        let generation = self.generation.load(Ordering::Acquire);
+        if generation.is_multiple_of(2) {
+            return None;
+        }
+        Some((generation, socket.clone()?))
+    }
+
+    /// None when the client or the caller has stopped.
+    pub fn wait_for_connection(
+        &self,
+        stopped: impl Fn() -> bool,
+    ) -> Option<(u64, Arc<Connection>)> {
+        let mut socket = self.socket.lock().expect("connection");
+        while !stopped() && !self.stop.load(Ordering::Acquire) {
+            if let Some(connection) = self.welcomed(&socket) {
+                return Some(connection);
+            }
+            socket = self.changed.wait(socket).expect("connection");
+        }
+        None
+    }
+
+    /// Waits while this connection is there, `at_most` so long. True when it is lost, or
+    /// when the client or the caller has stopped.
+    pub fn is_lost_within(
+        &self,
+        generation: u64,
+        at_most: Option<Duration>,
+        stopped: impl Fn() -> bool,
+    ) -> bool {
+        let is_there = || {
+            !stopped()
+                && !self.stop.load(Ordering::Acquire)
+                && self.generation.load(Ordering::Acquire) == generation
+        };
+        let until = at_most.map(|time| Instant::now() + time);
+        let mut socket = self.socket.lock().expect("connection");
+        while is_there() {
+            let left = until.map_or(SILENCE, |at| at.saturating_duration_since(Instant::now()));
+            if left.is_zero() {
+                return false;
+            }
+            (socket, _) = (self.changed.wait_timeout(socket, left)).expect("connection");
+        }
+        true
+    }
+
+    /// Those who wait look again. Taking the lock first means that none of them is just
+    /// about to wait.
+    pub fn wake(&self) {
+        drop(self.socket.lock().expect("connection"));
+        self.changed.notify_all();
+    }
+
+    /// A voice frame was sent or received.
+    pub fn spoke(&self) {
+        self.spoke.store(now(), Ordering::Relaxed);
+    }
+
+    fn is_talking(&self) -> bool {
+        now() - self.spoke.load(Ordering::Relaxed) < AFTER_TALKING
+    }
+}
+
+/// Microseconds. Transfers wait through the pauses between sentences.
+const AFTER_TALKING: i64 = 2_000_000;
+
 pub struct Client {
     remote: bool,
+    config: ClientConfig,
     rooms: mpsc::Sender<(u64, Room)>,
     commands: mpsc::Sender<Command>,
     events: mpsc::Receiver<Event>,
@@ -354,6 +435,10 @@ impl Client {
         let (commands, input) = mpsc::channel();
         let (output, events) = mpsc::sync_channel(128);
         let shared = Arc::new(Shared::default());
+        let without_key = ClientConfig {
+            key: None,
+            ..config.clone()
+        };
         let mut state = Worker {
             resolver,
             create_until,
@@ -371,6 +456,7 @@ impl Client {
         let worker = thread::spawn(move || state.run());
         Self {
             remote,
+            config: without_key,
             rooms,
             commands,
             events,
@@ -470,12 +556,14 @@ impl Client {
         if !self.remote {
             return None;
         }
-        let socket = self.shared.socket.lock().expect("connection");
-        let generation = self.shared.generation.load(Ordering::Acquire);
-        if generation.is_multiple_of(2) {
-            return None;
-        }
-        socket.as_ref().map(|s| s.route())
+        let (_, socket) = self.shared.connection()?;
+        Some(socket.route())
+    }
+
+    /// Takes part in the call of the project until the result is dropped. The microphone
+    /// is off at first. Without voice on the server, the project goes on as always.
+    pub fn join_voice(&self) -> Voice {
+        Voice::join(self.shared.clone(), self.config.clone())
     }
 
     /// True after the first Listed event on this connection.
@@ -562,6 +650,7 @@ impl Drop for Client {
         if let Some(socket) = self.shared.socket.lock().expect("connection").take() {
             socket.close();
         }
+        self.shared.wake();
         self.worker.thread().unpark();
     }
 }
@@ -689,11 +778,11 @@ struct Window {
 
 const CHANGE_WINDOW: usize = 64;
 
-fn next_delay(delay: Duration) -> Duration {
+pub(crate) fn next_delay(delay: Duration) -> Duration {
     (delay * 2).min(Duration::from_secs(5))
 }
 
-const BACKOFF: Duration = Duration::from_millis(200);
+pub(crate) const BACKOFF: Duration = Duration::from_millis(200);
 const PING: Duration = Duration::from_secs(1);
 
 fn track_ping(outstanding: &mut VecDeque<i64>, t0: i64) -> io::Result<()> {
@@ -903,6 +992,7 @@ impl Worker {
                 .update(Ordering::Release, Ordering::Relaxed, |n| {
                     n.next_multiple_of(2)
                 });
+            self.shared.wake();
             socket.close();
             result
         })
@@ -1008,6 +1098,7 @@ impl Worker {
         let mut awaiting_room = None;
         let mut room_number = 0;
         let generation = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.shared.wake();
         self.emit(Event::Connected);
         let mut sent = Window::default();
         let mut retry_at = None;
@@ -1150,6 +1241,7 @@ impl Worker {
             }
             let in_room = awaiting_room.is_some() || self.shared.in_room.load(Ordering::Relaxed);
             self.transfers.set_room(in_room);
+            self.transfers.set_call(self.shared.is_talking());
             if (!remote || clock.hold_until.is_none_or(|until| Instant::now() >= until))
                 && let Some(request) = self.transfers.request()
             {
@@ -1187,6 +1279,7 @@ mod tests {
         let (commands, input) = mpsc::channel();
         let (output, events) = mpsc::sync_channel(128);
         let shared = Arc::new(Shared::default());
+        let same = config.clone();
         let mut transfers = Transfers::new(shared.stop.clone());
         let (started, writing) = mpsc::channel();
         let (release, wait) = mpsc::channel();
@@ -1211,6 +1304,7 @@ mod tests {
         };
         let client = Client {
             remote,
+            config: same,
             rooms,
             commands,
             events,
