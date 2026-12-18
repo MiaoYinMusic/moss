@@ -356,3 +356,20 @@ fn details_and_step_notes_advance_by_a_hundred_rows() {
         assert!(err.text.contains(kind), "{err}");
     }
 }
+
+#[test]
+fn look_and_read_explain_slots_that_need_a_newer_moss() {
+    let (mut d, mut s) = start();
+    let track = s.project().tracks_in_order()[0].id;
+    for unknown in [false, true] {
+        support::future_slot(&mut s, track, unknown);
+    }
+    for answer in [
+        d.look(&s, &Pointing::default()),
+        read(&mut d, &mut s, json!({"kind":"strip","track":"Keys"})),
+    ] {
+        let text = answer.to_string();
+        assert_eq!(text.matches("Needs a newer Moss").count(), 2, "{text}");
+        assert!(text.contains("next") && text.contains("Fake Gain"));
+    }
+}

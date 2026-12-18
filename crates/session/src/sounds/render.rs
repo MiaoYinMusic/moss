@@ -322,14 +322,22 @@ impl Renders {
         let (project, me) = (core.editor.project(), core.editor.me());
         let is_installed = |device: &Device| runs_here(core, device);
         let has_same_version = |device: &Device| match device {
+            Device::Unknown => false,
             Device::MidiFx(_) => true,
-            Device::Vst3(_) | Device::AudioUnit(_) => core.plugins.has_same_version(device),
+            Device::Plugin(_) => !device.needs_update() && core.plugins.has_same_version(device),
             Device::BuiltIn(effect) => effect_of(effect).is_some(),
             Device::Instrument { number, .. } => crate::Instrument::from_number(*number).is_some(),
         };
         let is_online = |person| self.online.contains(&person);
         let asked = self.asked.iter().filter(|(_, asked)| asked.has_notes);
-        let mut notes: Vec<_> = asked.flat_map(|(id, it)| again(project, *id, it)).collect();
+        let mut notes: Vec<_> = asked
+            .flat_map(|(id, it)| again(project, *id, it))
+            .filter(|job| {
+                job.slots
+                    .iter()
+                    .all(|id| project.slot(*id).is_some_and(|s| is_installed(&s.device)))
+            })
+            .collect();
         // My own plug-ins have been updated, and I know it. The sound of somebody else
         // must not change because they are away.
         notes.extend(project.render_jobs(me, is_installed, |_| true));
@@ -562,6 +570,16 @@ impl Renders {
         let Some(found) = project.track(track) else {
             return Err(SessionError::say("This track has been deleted."));
         };
+        if let Some(slot) = project
+            .slots(track)
+            .iter()
+            .find(|s| !s.bypassed && s.device.needs_update())
+        {
+            return Err(SessionError::Say(format!(
+                "“{}” needs a newer Moss.",
+                slot.device.name()
+            )));
+        }
         let name = &found.name;
         let of_notes = project.first_segment(track);
         let of_notes: Vec<_> = of_notes.iter().map(|slot| slot.id).collect();
@@ -871,8 +889,9 @@ fn again(project: &Project, track: TrackId, asked: &Asked) -> Vec<RenderJob> {
 
 fn runs_here(core: &Core, device: &Device) -> bool {
     match device {
+        Device::Unknown => false,
         Device::MidiFx(_) => true,
-        Device::Vst3(_) | Device::AudioUnit(_) => core.plugins.is_installed(device),
+        Device::Plugin(_) => !device.needs_update() && core.plugins.is_installed(device),
         Device::BuiltIn(effect) => effect_of(effect).is_some(),
         Device::Instrument { number, .. } => crate::Instrument::from_number(*number).is_some(),
     }

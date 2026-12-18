@@ -94,12 +94,12 @@ impl Catalog {
                 let Some(p) = device.plugin() else {
                     return false;
                 };
-                let format = if device.is_audio_unit() { "AU" } else { "VST3" };
+                let format = p.format.name();
                 let full = format!("{} {}", p.vendor, p.name);
                 [&p.name, &full].into_iter().any(|known| {
                     known.eq_ignore_ascii_case(name)
                         || format!("{known} ({format})").eq_ignore_ascii_case(name)
-                        || device.is_audio_unit()
+                        || p.format == moss_model::PluginFormat::AudioUnit
                             && format!("{known} (Audio Units)").eq_ignore_ascii_case(name)
                 })
             })
@@ -123,7 +123,7 @@ impl Catalog {
                     .iter()
                     .filter_map(|d| {
                         let p = d.plugin()?;
-                        let format = if d.is_audio_unit() { "AU" } else { "VST3" };
+                        let format = p.format.name();
                         Some(format!("{} {} ({format})", p.vendor, p.name))
                     })
                     .collect::<Vec<_>>();
@@ -346,7 +346,7 @@ pub(super) fn apply(
     let Some(parameters) = moss_session::built_in_parameters(device) else {
         if knobs.is_some() {
             return Err(Problem::new(
-                "use set_parameter for one running AU or VST3 parameter or write_automation",
+                "use set_parameter for one running plug-in parameter or write_automation",
             ));
         }
         return Ok(vec![]);
@@ -444,7 +444,7 @@ fn index(
     }
 }
 
-/// Insert Gain, EQ, Compressor, Gate, Reverb, Delay, Limiter, Synth, Drums, Sampler or an installed plug-in by name (append AU or VST3 in parentheses to distinguish formats).
+/// Insert Gain, EQ, Compressor, Gate, Reverb, Delay, Limiter, Synth, Drums, Sampler or an installed plug-in by name (append the format from read plugins in parentheses to distinguish formats).
 /// MIDI effects go before the instrument. Choose Arpeggiator, Chord, Transposer, Velocity, Note Repeater or Randomizer.
 /// An instrument takes the place of the current instrument.
 /// Returns supplied knobs by slot, or all knobs with a preset. Read knobs with slot set to a built-in name for defaults before inserting.
@@ -679,7 +679,7 @@ impl Param {
             .catalog
             .parameters
             .get(&id)
-            .ok_or_else(|| Problem::new("read parameters of a running AU or VST3 first"))?;
+            .ok_or_else(|| Problem::new("read parameters of a running plug-in first"))?;
         let named = |n: &str| {
             let is_it = |p: &&ParameterInfo| param_name(p).eq_ignore_ascii_case(n);
             list.iter().filter(is_it).collect::<Vec<_>>()
@@ -708,7 +708,7 @@ impl Param {
     }
 }
 
-/// Ask a running AU or VST3 to set writable parameters (0 to 1): one with parameter and
+/// Ask a running plug-in to set writable parameters (0 to 1): one with parameter and
 /// value, or up to 32 with parameters, by name or id. Send alone. The plug-in confirms
 /// asynchronously. Undo pending_step only after read history says that it is finished.
 #[derive(Deserialize, JsonSchema)]
@@ -885,8 +885,10 @@ impl Act for Bake {
 mod tests {
     use super::*;
     #[test]
-    fn both_formats_are_listed_and_selectable_even_with_identical_class_bytes() {
+    fn all_formats_are_listed_and_selectable_even_with_identical_class_bytes() {
         let p = moss_model::Plugin {
+            format: moss_model::PluginFormat::Vst3,
+            id: String::new(),
             class_id: [0; 16],
             vendor: "Maker".into(),
             name: "Echo".into(),
@@ -894,14 +896,29 @@ mod tests {
             is_instrument: false,
         };
         let catalog = Catalog {
-            plugins: vec![Device::AudioUnit(p.clone()), Device::Vst3(p)],
+            plugins: vec![
+                Device::Plugin(moss_model::Plugin {
+                    format: moss_model::PluginFormat::AudioUnit,
+                    ..p.clone()
+                }),
+                Device::Plugin(p.clone()),
+                Device::Plugin(moss_model::Plugin {
+                    format: moss_model::PluginFormat::Clap,
+                    id: "test.echo".into(),
+                    ..p
+                }),
+            ],
             ..Default::default()
         };
         for query in ["Echo", "Maker Echo"] {
             let why = catalog.device(query).unwrap_err();
-            for (i, format) in ["AU", "VST3"].iter().enumerate() {
+            for (i, format) in ["AU", "VST3", "CLAP"].iter().enumerate() {
                 let name = format!("Maker Echo ({format})");
                 assert!(why.text.contains(&name));
+                assert_eq!(
+                    catalog.device(&format!("{query} ({format})")).unwrap(),
+                    catalog.plugins[i]
+                );
                 assert_eq!(catalog.device(&name).unwrap(), catalog.plugins[i]);
             }
         }

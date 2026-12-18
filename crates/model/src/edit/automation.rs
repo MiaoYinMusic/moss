@@ -508,7 +508,7 @@ impl Editor {
                 }
                 if !found.device.has_knobs() {
                     return Err(EditError::WrongKind(
-                        "choose an Audio Unit or VST3 parameter for this plug-in. Knobs belong to built-in effects",
+                        "choose a plug-in parameter for this plug-in. Knobs belong to built-in effects",
                     ));
                 }
             }

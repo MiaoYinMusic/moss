@@ -541,7 +541,7 @@ fn built_in_knobs_and_plugin_parameters_have_distinct_addresses() {
     let error = e
         .add_points(Automated::Knob(slot, 1), &[(0, 0.0)])
         .unwrap_err();
-    assert!(error.to_string().contains("VST3 parameter"), "{error}");
+    assert!(error.to_string().contains("plug-in parameter"), "{error}");
     let built_in = e.add_slot(track, effect("EQ"), None, None).unwrap();
     let error = e
         .add_points(Automated::Parameter(built_in, 1), &[(0, 0.0)])

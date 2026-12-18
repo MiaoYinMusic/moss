@@ -25,6 +25,8 @@ const BAR: Ticks = 4 * BEAT;
 /// Only Ben has it.
 fn bens_effect() -> Plugin {
     Plugin {
+        format: moss_model::PluginFormat::Vst3,
+        id: String::new(),
         class_id: [4; 16],
         name: "Ben's Gain".into(),
         ..effect()
@@ -2990,4 +2992,53 @@ fn stack_duplicates_ignore_hidden_buses_after_the_last_row() {
         .map(|t| t.id)
         .collect();
     assert_eq!(rows[rows.len() - 4..], [b, c, copies[0], copies[1]]);
+}
+
+#[test]
+fn a_future_insert_cannot_be_opened_rendered_or_skipped_in_a_bounce() {
+    for (unknown, notes) in [(false, false), (true, false), (false, true)] {
+        let mut rig = Rig::new("Anna");
+        let (track, clip) = if notes {
+            let (track, _) = rig.add_instrument("Organ");
+            (track, play_notes(&mut rig, track, 0, &[60]))
+        } else {
+            sing(&mut rig, 1)
+        };
+        let slot = support::future_slot(&mut rig, track, unknown);
+        rig.tick();
+        assert_eq!(rig.slot_state(slot).status, SlotStatus::NeedsUpdate);
+        if notes {
+            assert!(
+                rig.project()
+                    .first_segment(track)
+                    .iter()
+                    .any(|s| s.id == slot)
+            );
+        } else {
+            assert!(rig.missing_effects(clip).contains(&slot));
+        }
+        assert!(
+            rig.open_plugin_window(slot)
+                .unwrap_err()
+                .to_string()
+                .contains("newer Moss")
+        );
+        assert!(
+            rig.render_track(track)
+                .unwrap_err()
+                .to_string()
+                .contains("newer Moss")
+        );
+        let path = rig.folder().join("Incomplete.wav");
+        let job = rig
+            .bounce(&path, BounceRange::Song, Format::Float32)
+            .unwrap();
+        rig.set_late(job, Late::GoOn);
+        rig.until("the bounce was refused", |s| {
+            s.bounce_jobs().next().is_none()
+        });
+        let why = rig.take_finished_job(job).unwrap().unwrap_err();
+        assert!(why.contains("newer Moss"), "{why}");
+        assert!(!path.exists());
+    }
 }

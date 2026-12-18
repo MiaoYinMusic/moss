@@ -126,7 +126,9 @@ pub(super) struct MidiTracks(BTreeMap<TrackKey, Weak<Notes>>);
 impl MidiTracks {
     pub fn connect(&mut self, track: TrackKey, device: &Device) -> Midi {
         let instrument = device.is_instrument();
-        if !instrument && !matches!(device,Device::AudioUnit(p) if &p.class_id[..4]==b"aumf") {
+        let hears_notes = matches!(device.plugin_key(),
+            Some(moss_model::PluginKey::AudioUnit(class)) if &class[..4] == b"aumf");
+        if !instrument && !hears_notes {
             return Midi::None;
         }
         self.0.retain(|_, bus| bus.strong_count() != 0);
@@ -371,17 +373,22 @@ mod tests {
     fn music_effects_hear_only_this_strips_midi_and_their_own_automation() {
         let mut tracks = MidiTracks::default();
         let mut plugin = moss_model::Plugin {
+            format: moss_model::PluginFormat::Vst3,
+            id: String::new(),
             class_id: *b"aumftestMssT\0\0\0\0",
             name: "Test".into(),
             vendor: "Moss".into(),
             version: "1".into(),
             is_instrument: false,
         };
-        let effect = Device::AudioUnit(plugin.clone());
+        let effect = Device::Plugin(moss_model::Plugin {
+            format: moss_model::PluginFormat::AudioUnit,
+            ..plugin.clone()
+        });
         let mut receive = tracks.connect(1, &effect);
         let mut other = tracks.connect(2, &effect);
         plugin.is_instrument = true;
-        let mut send = tracks.connect(1, &Device::Vst3(plugin));
+        let mut send = tracks.connect(1, &Device::Plugin(plugin));
         let mut t = Transport {
             playing: true,
             bpm: 120.,

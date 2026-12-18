@@ -213,6 +213,12 @@ impl PluginMenu {
     fn items(&self, query: &str) -> Vec<Row> {
         let mut rows = Vec::new();
         if let Some(slot) = &self.target.slot {
+            if slot.state == SlotState::NeedsUpdate {
+                if slot.locked_by.is_none() {
+                    rows.push(Row::Remove)
+                }
+                return rows;
+            }
             if slot.locked_by.is_some() {
                 rows.push(Row::TakeOver);
                 // It runs here if it is on a bus.
@@ -453,12 +459,10 @@ fn matches_query(choice: &PluginChoice, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
-    let format = if choice.built_in.is_some() {
-        ""
-    } else if choice.key.starts_with("au:") {
-        "Audio Units AU"
-    } else {
-        "VST3"
+    let format = match choice.key.parse::<moss_host::PluginId>() {
+        Ok(id) if id.format == moss_host::Format::AudioUnit => "Audio Units AU",
+        Ok(id) => id.format.name(),
+        Err(()) => "",
     };
     let text = format!(
         "{} {} {} {format}",
@@ -468,6 +472,22 @@ fn matches_query(choice: &PluginChoice, query: &str) -> bool {
     )
     .to_lowercase();
     query.split_whitespace().all(|part| text.contains(part))
+}
+
+#[test]
+fn a_clap_menu_item_is_found_by_its_format() {
+    let item = PluginChoice {
+        key: moss_host::PluginId::clap("org.test.echo").to_string(),
+        name: "Echo".into(),
+        vendor: "Maker".into(),
+        category: "Delay".into(),
+        instrument: false,
+        built_in: None,
+        native: None,
+        midi: None,
+    };
+    assert!(matches_query(&item, "echo clap"));
+    assert!(!matches_query(&item, "vst3"));
 }
 
 impl Render for PluginMenu {

@@ -254,6 +254,9 @@ impl Sounds {
         if slot.bypassed {
             return format!("“{name}” is bypassed.");
         }
+        if slot.device.needs_update() {
+            return format!("“{name}” needs a newer Moss.");
+        }
         if let SlotStatus::Crashed(why) = self.slot_state(core, slot.id).status {
             return format!("“{name}” failed. {why}");
         }

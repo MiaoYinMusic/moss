@@ -1635,7 +1635,12 @@ fn track_record_enable_leaves_a_locked_instrument_to_its_owner(cx: &mut TestAppC
     let _interface = r.document.update(r.cx, |w, cx| {
         w.edit(cx, |e| {
             e.introduce(&kim)?;
-            let id = e.add_slot(instrument, Device::Vst3(support::instrument()), None, None)?;
+            let id = e.add_slot(
+                instrument,
+                Device::Plugin(support::instrument()),
+                None,
+                None,
+            )?;
             e.hand_over_slot(id, kim.id)
         })
         .unwrap();
@@ -2321,7 +2326,9 @@ fn an_instrument_owner_locks_notes_but_the_region_can_still_move(cx: &mut TestAp
             e.introduce(&owner)?;
             let slot = e.add_slot(
                 track,
-                Device::Vst3(Plugin {
+                Device::Plugin(Plugin {
+                    format: moss_model::PluginFormat::Vst3,
+                    id: String::new(),
                     class_id: [1; 16],
                     name: "Test Piano".into(),
                     version: "1".into(),
@@ -3234,7 +3241,7 @@ fn take_over_is_in_the_menus_and_in_the_piano_roll(cx: &mut TestAppContext) {
     r.document.update(r.cx, |w, cx| {
         w.edit(cx, |e| {
             e.introduce(&kim)?;
-            let organ = Device::Vst3(support::instrument());
+            let organ = Device::Plugin(support::instrument());
             let slot = e.add_slot(track, organ, None, None)?;
             e.hand_over_slot(slot, kim.id)
         })

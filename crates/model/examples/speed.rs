@@ -65,7 +65,9 @@ fn fill(editor: &mut Editor, notes_per_clip: i64) -> (Vec<TrackId>, Vec<ClipId>)
             };
             let track = editor.add_track(kind, "", tracks.last().copied())?;
             if i % 2 == 0 {
-                let device = Device::Vst3(Plugin {
+                let device = Device::Plugin(Plugin {
+                    format: moss_model::PluginFormat::Vst3,
+                    id: String::new(),
                     class_id: [i; 16],
                     name: "Synth".into(),
                     vendor: "Vendor".into(),

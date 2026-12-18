@@ -27,9 +27,7 @@ pub fn name(kind: ControlKind) -> String {
         ControlKind::Controller(11) => "Expression".into(),
         ControlKind::Controller(64) => "Sustain".into(),
         ControlKind::Controller(number) => format!("Controller {number}"),
-        ControlKind::Parameter { .. } | ControlKind::AudioUnitParameter { .. } => {
-            "Plug-in Parameter".into()
-        }
+        ControlKind::Parameter { .. } => "Plug-in Parameter".into(),
     }
 }
 

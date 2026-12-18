@@ -190,6 +190,10 @@ impl Snapshot {
         let (mut silent, mut in_hand) = (BTreeMap::new(), BTreeSet::new());
         let mut theirs = BTreeMap::new();
         for track in project.strips_in_order() {
+            let needs_file = project
+                .first_segment(track.id)
+                .iter()
+                .any(|s| s.device.needs_update());
             let mut place = 0;
             for slot in project.slots(track.id) {
                 // It is about to be known how it has started, see `Keeper::first`.
@@ -199,6 +203,7 @@ impl Snapshot {
                 if matches!(
                     sounds.slot_state(core, slot.id).status,
                     SlotStatus::Crashed(_)
+                        | SlotStatus::NeedsUpdate
                         | SlotStatus::NotInstalled
                         | SlotStatus::SomebodyElses(_)
                 ) {
@@ -209,6 +214,9 @@ impl Snapshot {
                     continue;
                 }
                 if slot.device.is_instrument() {
+                    if needs_file {
+                        continue;
+                    }
                     live.insert(track.id);
                     places.insert(slot.id, 0);
                 } else {
@@ -796,6 +804,30 @@ fn remarks<'a>(
                 continue;
             }
             let behind = planner.behind(clip);
+            if clip.kind == TrackKind::Instrument
+                && clip.pinned.is_none()
+                && !behind.is_some_and(|b| b.is_printed)
+                && let Some(slot) = project
+                    .first_segment(clip.sound_from)
+                    .into_iter()
+                    .filter(|s| s.device.needs_update())
+                    .find(|slot| {
+                        !passes_in(project, clip, &sounds.range())
+                            .into_iter()
+                            .all(|pass| {
+                                project.version_at(clip, pass).is_some_and(|(v, fit)| {
+                                    (fit.is_right() || v.slots.contains(&slot.id))
+                                        && v.files()
+                                            .all(|f| sounds.file_state(f) == FileState::Ready)
+                                })
+                            })
+                    })
+            {
+                return Err(SessionError::Say(format!(
+                    "“{}” needs a newer Moss.",
+                    slot.device.name()
+                )));
+            }
             let slots = late_slots(sounds, clip, behind);
             if !slots.is_empty()
                 && (sounds.role != Role::Mix || project.needed_in_mix(clip.track, (start, end)))
@@ -876,6 +908,12 @@ fn remarks<'a>(
             }
             effects.extend(silent);
         }
+    }
+    if let Some((_, slot)) = effects.iter().find(|(_, slot)| slot.device.needs_update()) {
+        return Err(SessionError::Say(format!(
+            "“{}” needs a newer Moss.",
+            slot.device.name()
+        )));
     }
     let effects = if let Some(measured) = measured {
         for (track, slot) in effects {

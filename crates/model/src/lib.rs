@@ -93,7 +93,8 @@ pub use time::{
 };
 pub(crate) use value::Placement;
 pub use value::{
-    Automated, BuiltIn, ControlKind, Device, Field, Loop, Plugin, Tap, TrackKind, Value,
+    Automated, BuiltIn, ControlKind, Device, Field, Loop, Plugin, PluginFormat, PluginKey, Tap,
+    TrackKind, Value,
 };
 
 #[cfg(test)]

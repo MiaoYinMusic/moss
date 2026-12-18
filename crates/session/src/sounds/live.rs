@@ -33,7 +33,7 @@ pub(super) struct Live {
     /// `None` if the track has too many effects.
     pub place: Option<usize>,
     pub bypassed: bool,
-    /// An effect that is in the files of the track. See `Project::first_segment`.
+    /// Bypassed when playing the instrument file. See `Project::first_segment`.
     pub is_in_files: bool,
     pub settings: Option<FileHash>,
     /// The project has no settings and needs them now. Others of an older project

@@ -402,6 +402,8 @@ fn carry(mut from: TcpStream, mut to: TcpStream, is_slow: &AtomicBool) {
 /// The instrument that only Ben has.
 fn synth() -> Plugin {
     Plugin {
+        format: moss_model::PluginFormat::Vst3,
+        id: String::new(),
         class_id: [3; 16],
         name: "Ben's Synth".into(),
         ..instrument()
@@ -1121,16 +1123,36 @@ fn another_tempo_is_heard_and_bounced_without_anna() {
 
 #[test]
 fn an_audio_unit_owned_by_anna_reaches_ben_as_audio() {
+    let device = moss_model::Device::Plugin(Plugin {
+        format: moss_model::PluginFormat::AudioUnit,
+        id: String::new(),
+        class_id: *b"aumudls appl\0\0\0\0",
+        ..instrument()
+    });
+    share_instrument(device);
+}
+
+#[test]
+fn clap_is_shared_and_can_be_taken_over_after_installation() {
+    let id = "test.organ";
+    share_instrument(
+        Plugin {
+            format: moss_model::PluginFormat::Clap,
+            id: id.into(),
+            class_id: moss_host::PluginId::clap(id).class,
+            ..instrument()
+        }
+        .into(),
+    );
+}
+
+fn share_instrument(device: moss_model::Device) {
     let mut anna = Rig::new("Anna");
     let track = anna
         .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
         .unwrap();
-    let device = moss_model::Device::AudioUnit(Plugin {
-        class_id: *b"aumudls appl\0\0\0\0",
-        ..instrument()
-    });
     let slot = anna.insert_plugin(track, device.clone(), None).unwrap();
-    anna.until("Audio Unit ready", |s| is_ready(s, slot));
+    anna.until("instrument ready", |s| is_ready(s, slot));
     let clip = add_region(&mut anna, track, 0, BAR, "Keys", &[(0, 69), (2, 72)]);
     let (mut ben, _cable) = share(&mut anna);
     ben.plugins.uninstall(device.plugin().unwrap());
@@ -1146,6 +1168,12 @@ fn an_audio_unit_owned_by_anna_reaches_ben_as_audio() {
             .unwrap_err()
             .to_string()
             .contains("not installed")
+    );
+    ben.plugins.install(device.plugin().unwrap());
+    ben.take_over_plugins(&[slot]).unwrap();
+    assert_eq!(
+        ben.project().slot(slot).unwrap().owner,
+        Some(ben.editor().me())
     );
 }
 
@@ -2190,7 +2218,7 @@ fn region_parameters_reach_the_same_frame_live_in_a_bounce_and_for_ben() {
     );
     let source = clip(&anna, region).source;
     let kind = ControlKind::Parameter {
-        device: effect().class_id,
+        plugin: moss_model::PluginKey::Vst3(effect().class_id),
         nth: 1,
         parameter: 7,
     };

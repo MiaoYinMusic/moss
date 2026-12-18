@@ -2572,6 +2572,7 @@ impl Editor {
             match record.birth() {
                 // Renders are never wrong, and people stay who they are.
                 Some(Birth::Version(_) | Birth::Print(_) | Birth::Person) => continue,
+                Some(Birth::Slot(d)) if d.needs_update() => continue,
                 Some(_) if past.entry(object, Field::BIRTH).is_none() => {
                     values.push((object, Field::DELETED, Value::Flag(true)));
                     continue;
@@ -2775,7 +2776,9 @@ mod tests {
     fn what_a_plug_in_has_started_with_is_no_step_of_its_own() {
         let hash = |byte| crate::FileHash([byte; 32]);
         let device = || {
-            crate::Device::Vst3(crate::Plugin {
+            crate::Device::Plugin(crate::Plugin {
+                format: crate::PluginFormat::Vst3,
+                id: String::new(),
                 class_id: [5; 16],
                 name: "Repro-5".into(),
                 vendor: "u-he".into(),

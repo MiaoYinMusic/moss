@@ -459,8 +459,11 @@ impl TrackKind {
 
 /// What sits in a slot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "WireDevice", try_from = "WireDevice")]
 pub enum Device {
-    Vst3(Plugin),
+    Plugin(Plugin),
+    /// A strip position whose birth only a newer Moss can read.
+    Unknown,
     /// Belongs to nobody: it runs on every computer, so everybody hears it and
     /// may change it.
     BuiltIn(BuiltIn),
@@ -468,39 +471,40 @@ pub enum Device {
         number: u16,
         name: String,
     },
-    AudioUnit(Plugin),
+
     MidiFx(crate::MidiEffect),
 }
 
 impl From<Plugin> for Device {
     fn from(plugin: Plugin) -> Self {
-        Self::Vst3(plugin)
+        Self::Plugin(plugin)
     }
 }
 
 impl Device {
-    pub fn is_audio_unit(&self) -> bool {
-        matches!(self, Self::AudioUnit(_))
+    pub fn needs_update(&self) -> bool {
+        matches!(
+            self,
+            Self::Unknown
+                | Self::Plugin(Plugin {
+                    format: PluginFormat::Other(_),
+                    ..
+                })
+        )
     }
 
-    pub fn vst3(&self) -> Option<&Plugin> {
-        if let Self::Vst3(plugin) = self {
-            Some(plugin)
-        } else {
-            None
-        }
-    }
     pub fn is_instrument(&self) -> bool {
         match self {
-            Self::Vst3(plugin) | Self::AudioUnit(plugin) => plugin.is_instrument,
-            Self::BuiltIn(_) | Self::MidiFx(_) => false,
+            Self::Plugin(plugin) => plugin.is_instrument,
+            Self::Unknown | Self::BuiltIn(_) | Self::MidiFx(_) => false,
             Self::Instrument { .. } => true,
         }
     }
 
     pub fn name(&self) -> &str {
         match self {
-            Self::Vst3(plugin) | Self::AudioUnit(plugin) => &plugin.name,
+            Self::Plugin(plugin) => &plugin.name,
+            Self::Unknown => "Unknown device",
             Self::BuiltIn(effect) => &effect.name,
             Self::MidiFx(effect) => effect.name(),
             Self::Instrument { name, .. } => name,
@@ -525,19 +529,19 @@ impl Device {
     pub fn built_in(&self) -> Option<&BuiltIn> {
         match self {
             Self::BuiltIn(effect) => Some(effect),
-            Self::Vst3(_) | Self::AudioUnit(_) | Self::MidiFx(_) | Self::Instrument { .. } => None,
+            _ => None,
         }
     }
 
     /// Which plug-in it is, whatever its version. The formats count apart.
-    pub fn class(&self) -> Option<(bool, [u8; 16])> {
-        Some((self.is_audio_unit(), self.plugin()?.class_id))
+    pub fn plugin_key(&self) -> Option<PluginKey> {
+        self.plugin().map(Plugin::key)
     }
 
     pub fn plugin(&self) -> Option<&Plugin> {
         match self {
-            Self::Vst3(plugin) | Self::AudioUnit(plugin) => Some(plugin),
-            Self::BuiltIn(_) | Self::MidiFx(_) | Self::Instrument { .. } => None,
+            Self::Plugin(plugin) => Some(plugin),
+            _ => None,
         }
     }
 }
@@ -551,10 +555,54 @@ pub struct BuiltIn {
     pub name: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginFormat {
+    Vst3,
+    AudioUnit,
+    Clap,
+    Other(String),
+}
+
+impl PluginFormat {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Vst3 => "VST3",
+            Self::AudioUnit => "AU",
+            Self::Clap => "CLAP",
+            Self::Other(name) => name,
+        }
+    }
+
+    fn tag(&self) -> &str {
+        match self {
+            Self::Clap => "clap",
+            Self::Other(name) => name,
+            _ => unreachable!("only text identities have a format tag"),
+        }
+    }
+
+    fn class_id(&self, id: &str) -> [u8; 16] {
+        use sha2::{Digest, Sha256};
+        let hash = Sha256::new()
+            .chain_update(self.tag())
+            .chain_update([0])
+            .chain_update(id);
+        *hash.finalize().first_chunk().expect("32 bytes")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PluginKey {
+    Vst3([u8; 16]),
+    AudioUnit([u8; 16]),
+    Other([u8; 16]),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plugin {
-    /// Raw VST3 class or AU type, subtype and manufacturer in byte order as
-    /// written, followed by four zero bytes. The device supplies the format.
+    pub format: PluginFormat,
+    pub id: String,
+    /// Raw VST3 or AU class, or the hash of the format and public id.
     pub class_id: [u8; 16],
     pub name: String,
     pub vendor: String,
@@ -562,8 +610,44 @@ pub struct Plugin {
     pub is_instrument: bool,
 }
 
+impl Plugin {
+    pub(crate) fn normalize(&mut self) -> Result<(), &'static str> {
+        if [&self.id, &self.name, &self.vendor, &self.version]
+            .iter()
+            .any(|s| s.len() > 65536)
+        {
+            return Err("plug-in description too long");
+        }
+        if let Some((tag, id)) = self.text_identity() {
+            if tag.is_empty() || tag.contains('\0') || tag.len() > 256 || id.is_empty() {
+                return Err("invalid plug-in identity");
+            }
+            self.class_id = self.format.class_id(id);
+        } else {
+            self.id.clear();
+        }
+        Ok(())
+    }
+
+    pub fn key(&self) -> PluginKey {
+        match self.format {
+            PluginFormat::Vst3 => PluginKey::Vst3(self.class_id),
+            PluginFormat::AudioUnit => PluginKey::AudioUnit(self.class_id),
+            _ => PluginKey::Other(self.class_id),
+        }
+    }
+
+    pub(crate) fn text_identity(&self) -> Option<(&str, &str)> {
+        match self.format {
+            PluginFormat::Vst3 | PluginFormat::AudioUnit => None,
+            _ => Some((self.format.tag(), &self.id)),
+        }
+    }
+}
+
 /// A kind of controller event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(into = "WireControl", from = "WireControl")]
 pub enum ControlKind {
     /// A MIDI controller, 0 to 127. Its amount is 0 to 1.
     Controller(u8),
@@ -571,32 +655,153 @@ pub enum ControlKind {
     PitchBend,
     /// Channel pressure, 0 to 1.
     Pressure,
-    /// Normalized VST3 value, 0 to 1. Count matching classes from zero,
+    /// Normalized plug-in value, 0 to 1. Count matching classes from zero,
     /// including bypassed slots, so that a copy can use its own plug-ins.
     Parameter {
-        device: [u8; 16],
-        nth: u8,
-        parameter: u32,
-    },
-    /// The same address in the Audio Units namespace. Class bytes can coincide.
-    AudioUnitParameter {
-        device: [u8; 16],
+        plugin: PluginKey,
         nth: u8,
         parameter: u32,
     },
 }
 
+// Tags on disk. Never reorder these.
+#[derive(Serialize, Deserialize)]
+enum WireDevice {
+    Vst3([u8; 16], Description),
+    BuiltIn(BuiltIn),
+    Instrument { number: u16, name: String },
+    AudioUnit([u8; 16], Description),
+    MidiFx(crate::MidiEffect),
+    Plugin(String, String, Description),
+}
+
+#[derive(Serialize, Deserialize)]
+struct Description {
+    name: String,
+    vendor: String,
+    version: String,
+    is_instrument: bool,
+}
+
+impl From<Device> for WireDevice {
+    fn from(device: Device) -> Self {
+        match device {
+            Device::Plugin(p) => {
+                let info = Description {
+                    name: p.name,
+                    vendor: p.vendor,
+                    version: p.version,
+                    is_instrument: p.is_instrument,
+                };
+                match p.format {
+                    PluginFormat::Vst3 => Self::Vst3(p.class_id, info),
+                    PluginFormat::AudioUnit => Self::AudioUnit(p.class_id, info),
+                    format => Self::Plugin(format.tag().to_owned(), p.id, info),
+                }
+            }
+            Device::BuiltIn(effect) => Self::BuiltIn(effect),
+            Device::Instrument { number, name } => Self::Instrument { number, name },
+            Device::MidiFx(effect) => Self::MidiFx(effect),
+            Device::Unknown => unreachable!("unknown births stay in the table as raw bytes"),
+        }
+    }
+}
+
+impl TryFrom<WireDevice> for Device {
+    type Error = &'static str;
+
+    fn try_from(device: WireDevice) -> Result<Self, Self::Error> {
+        use WireDevice::*;
+        let (format, id, class_id, info) = match device {
+            BuiltIn(effect) => return Ok(Self::BuiltIn(effect)),
+            Instrument { number, name } => return Ok(Self::Instrument { number, name }),
+            MidiFx(effect) => return Ok(Self::MidiFx(effect)),
+            Vst3(class, info) => (PluginFormat::Vst3, String::new(), class, info),
+            AudioUnit(class, info) => (PluginFormat::AudioUnit, String::new(), class, info),
+            Plugin(tag, id, info) => {
+                let format = match tag.as_str() {
+                    "clap" => PluginFormat::Clap,
+                    _ => PluginFormat::Other(tag),
+                };
+                (format, id, [0; 16], info)
+            }
+        };
+        let Description {
+            name,
+            vendor,
+            version,
+            is_instrument,
+        } = info;
+        let mut plugin = crate::Plugin {
+            format,
+            id,
+            class_id,
+            name,
+            vendor,
+            version,
+            is_instrument,
+        };
+        plugin.normalize()?;
+        Ok(Self::Plugin(plugin))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+enum WireControl {
+    Controller(u8),
+    PitchBend,
+    Pressure,
+    Vst3([u8; 16], u8, u32),
+    AudioUnit([u8; 16], u8, u32),
+    Other([u8; 16], u8, u32),
+}
+
+impl From<ControlKind> for WireControl {
+    fn from(kind: ControlKind) -> Self {
+        match kind {
+            ControlKind::Controller(n) => Self::Controller(n),
+            ControlKind::PitchBend => Self::PitchBend,
+            ControlKind::Pressure => Self::Pressure,
+            ControlKind::Parameter {
+                plugin,
+                nth,
+                parameter,
+            } => match plugin {
+                PluginKey::Vst3(class) => Self::Vst3(class, nth, parameter),
+                PluginKey::AudioUnit(class) => Self::AudioUnit(class, nth, parameter),
+                PluginKey::Other(class) => Self::Other(class, nth, parameter),
+            },
+        }
+    }
+}
+
+impl From<WireControl> for ControlKind {
+    fn from(kind: WireControl) -> Self {
+        use WireControl::*;
+        let (plugin, nth, parameter) = match kind {
+            Controller(n) => return Self::Controller(n),
+            PitchBend => return Self::PitchBend,
+            Pressure => return Self::Pressure,
+            Vst3(c, n, p) => (PluginKey::Vst3(c), n, p),
+            AudioUnit(c, n, p) => (PluginKey::AudioUnit(c), n, p),
+            Other(c, n, p) => (PluginKey::Other(c), n, p),
+        };
+        Self::Parameter {
+            plugin,
+            nth,
+            parameter,
+        }
+    }
+}
+
 impl ControlKind {
     pub fn is_parameter(self) -> bool {
-        matches!(
-            self,
-            Self::Parameter { .. } | Self::AudioUnitParameter { .. }
-        )
+        matches!(self, Self::Parameter { .. })
     }
 
     pub fn motion(self) -> Motion {
         match self {
-            Self::Parameter { .. } | Self::AudioUnitParameter { .. } => Motion::Straight,
+            Self::Parameter { .. } => Motion::Straight,
             Self::Controller(_) | Self::PitchBend | Self::Pressure => Motion::Step,
         }
     }
@@ -766,6 +971,8 @@ mod tests {
     #[test]
     fn audio_unit_is_appended_and_unknown_slot_formats_round_trip() {
         let plugin = Plugin {
+            format: crate::PluginFormat::Vst3,
+            id: String::new(),
             class_id: *b"aumidls appl\0\0\0\0",
             name: "Keys".into(),
             vendor: "Maker".into(),
@@ -773,14 +980,51 @@ mod tests {
             is_instrument: true,
         };
         let bytes = |d| Value::Birth(Birth::Slot(Box::new(d))).to_bytes();
-        let mut au = bytes(Device::AudioUnit(plugin.clone()));
-        let vst = bytes(Device::Vst3(plugin));
+        let mut au = bytes(Device::Plugin(crate::Plugin {
+            format: crate::PluginFormat::AudioUnit,
+            ..plugin.clone()
+        }));
+        let vst = bytes(Device::Plugin(plugin));
         let tag = au.iter().zip(&vst).position(|(a, b)| a != b).unwrap();
         assert_eq!((vst[tag], au[tag]), (0, 3));
         assert_eq!(Value::from_bytes(&au).to_bytes(), au);
         au[tag] = 9;
         assert_eq!(Value::from_bytes(&au), Value::Raw(au.clone().into()));
         assert_eq!(Value::from_bytes(&au).to_bytes(), au);
+    }
+
+    #[test]
+    fn text_ids_are_namespaced_and_unreadable_descriptions_stay_opaque() {
+        let slot = |format, id: &str| {
+            let p = Plugin {
+                format,
+                id: id.into(),
+                class_id: [42; 16],
+                name: "Echo".into(),
+                vendor: "Maker".into(),
+                version: "1".into(),
+                is_instrument: false,
+            };
+            Value::Birth(Birth::Slot(Box::new(p.into()))).to_bytes()
+        };
+        let read = |format, id| {
+            let bytes = slot(format, id);
+            assert_eq!(&bytes[..3], &[11, 1, 5]);
+            let value = Value::from_bytes(&bytes);
+            assert_eq!(value.to_bytes(), bytes);
+            let Value::Birth(Birth::Slot(device)) = value else {
+                panic!()
+            };
+            let p = device.plugin().unwrap();
+            assert_ne!(p.class_id, [42; 16]);
+            assert_eq!(p.id, id);
+            p.key()
+        };
+        let clap = read(PluginFormat::Clap, "test.echo");
+        assert_ne!(clap, read(PluginFormat::Other("next".into()), "test.echo"));
+        assert_ne!(clap, read(PluginFormat::Clap, "test.delay"));
+        let oversized = slot(PluginFormat::Clap, &"x".repeat(65537));
+        assert_eq!(Value::from_bytes(&oversized), Value::Raw(oversized.into()));
     }
 
     #[test]

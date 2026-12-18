@@ -454,19 +454,26 @@ impl Act for DuplicateTrack {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let ids = s.targets(self.track, self.tracks)?;
         let installed = |d: &moss_model::Device| {
-            d.class().is_none()
-                || s.catalog
-                    .plugins
-                    .iter()
-                    .any(|known| known.class() == d.class())
+            !d.needs_update()
+                && d.plugin_key().is_none_or(|key| {
+                    s.catalog
+                        .plugins
+                        .iter()
+                        .any(|known| known.plugin_key() == Some(key))
+                })
         };
         let mut roots = s.project().track_roots(&ids);
         roots.sort_by_key(|id| ids.iter().position(|t| t == id));
         let originals = s.project().with_subtracks(&roots);
         for slot in originals.iter().flat_map(|&t| s.editor.project().slots(t)) {
             if !installed(&slot.device) {
+                let reason = if slot.device.needs_update() {
+                    "This slot needs a newer Moss."
+                } else {
+                    "Plug-in unavailable on this Mac."
+                };
                 s.left_out.push(json!({
-                    "slot":s.names.of(Thing::Slot(slot.id)), "reason":"Plug-in unavailable on this Mac."
+                    "slot":s.names.of(Thing::Slot(slot.id)), "reason":reason
                 }));
             }
         }

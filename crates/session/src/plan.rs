@@ -1323,7 +1323,7 @@ pub(crate) fn plan_controls(performance: &Performance) -> Arc<[PlanControl]> {
 /// As the engine and plugins get it.
 pub(crate) fn note_kind(kind: ControlKind, value: f32) -> Option<NoteKind> {
     Some(match kind {
-        ControlKind::Parameter { .. } | ControlKind::AudioUnitParameter { .. } => return None,
+        ControlKind::Parameter { .. } => return None,
         ControlKind::Controller(controller) => NoteKind::Control { controller, value },
         ControlKind::PitchBend => NoteKind::PitchBend(value),
         ControlKind::Pressure => NoteKind::Pressure(value),
@@ -1427,7 +1427,7 @@ mod tempo_tests {
         let mut rig = Rig::new("Mo");
         let e = &mut rig.core.editor;
         let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
-        e.add_slot(track, Device::Vst3(effect()), None, None)
+        e.add_slot(track, Device::Plugin(effect()), None, None)
             .unwrap();
         let clip = e.add_midi_clip(track, 4 * Q, 16 * Q, "").unwrap();
         let frames = 384_000 + 6 * 48_000;

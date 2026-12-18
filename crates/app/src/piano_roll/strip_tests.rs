@@ -147,7 +147,7 @@ fn the_menu_marks_what_the_region_has_and_the_choice_stays(cx: &mut TestAppConte
     let mut r = Rig::new(cx);
     let other = ControlKind::Controller(74);
     let parameter = ControlKind::Parameter {
-        device: [1; 16],
+        plugin: moss_model::PluginKey::Vst3([1; 16]),
         nth: 0,
         parameter: 2,
     };

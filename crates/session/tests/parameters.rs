@@ -15,7 +15,7 @@ use std::time::Duration;
 use support::Rig;
 
 const KNOB: ControlKind = ControlKind::Parameter {
-    device: [1; 16],
+    plugin: moss_model::PluginKey::Vst3([1; 16]),
     nth: 0,
     parameter: 7,
 };
@@ -683,7 +683,7 @@ fn cycle_recording_merges_both_plugins_and_keeps_the_last_pass_on_close() {
     let played = rig.project().performance(track);
     assert!(!played.notes.is_empty());
     let gain = ControlKind::Parameter {
-        device: [2; 16],
+        plugin: moss_model::PluginKey::Vst3([2; 16]),
         nth: 0,
         parameter: 7,
     };

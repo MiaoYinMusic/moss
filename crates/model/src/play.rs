@@ -1351,7 +1351,7 @@ impl ControlKind {
     /// go of it there, so each region begins with it at rest.
     pub fn is_held(self) -> bool {
         match self {
-            Self::Parameter { .. } | Self::AudioUnitParameter { .. } => false,
+            Self::Parameter { .. } => false,
             Self::PitchBend | Self::Pressure => true,
             // Modulation wheel and pedals.
             Self::Controller(number) => number == 1 || (64..=69).contains(&number),

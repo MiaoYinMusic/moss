@@ -99,6 +99,7 @@ fn one(s: &Session, names: &mut Names, slot: &Slot) -> Result<Value, Problem> {
             SlotStatus::Ready | SlotStatus::Late => None,
             SlotStatus::Loading => Some("It is starting. Read it again in a moment.".into()),
             SlotStatus::Crashed(why) => Some(why),
+            SlotStatus::NeedsUpdate => Some("This slot needs a newer Moss.".into()),
             SlotStatus::NotInstalled => Some("It is not installed on this Mac.".into()),
             SlotStatus::SomebodyElses(owner) => Some(format!("It runs only at {owner}.")),
         };

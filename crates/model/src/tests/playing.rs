@@ -254,7 +254,7 @@ fn looped_audio_starts_again_and_keeps_its_seconds() {
 }
 
 const KNOB: ControlKind = ControlKind::Parameter {
-    device: [7; 16],
+    plugin: crate::PluginKey::Vst3([7; 16]),
     nth: 0,
     parameter: 42,
 };
@@ -327,15 +327,24 @@ fn matching_class_bytes_in_different_formats_do_not_share_a_recipe_or_lane() {
     let track = e.synth_track("Keys");
     let clip = clip_with(&mut e, track, 0, &[]);
     let source = e.project().clip(clip).unwrap().source;
-    let Device::Vst3(p) = plugin("Echo", false) else {
+    let Device::Plugin(p) = plugin("Echo", false) else {
         panic!()
     };
     let id = e
-        .add_slot(track, Device::Vst3(p.clone()), None, None)
+        .add_slot(track, Device::Plugin(p.clone()), None, None)
         .unwrap();
     let vst = e.project().recipe(source, track).unwrap();
     let kind = e.project().parameter_kind(id, 7).unwrap();
-    let au = e.replace_slot(id, Device::AudioUnit(p), None).unwrap();
+    let au = e
+        .replace_slot(
+            id,
+            Device::Plugin(crate::Plugin {
+                format: crate::PluginFormat::AudioUnit,
+                ..p
+            }),
+            None,
+        )
+        .unwrap();
     assert_ne!(e.project().recipe(source, track).unwrap(), vst);
     assert_eq!(e.project().resolve_parameter(track, kind), None);
     let kind = e.project().parameter_kind(au, 7).unwrap();
@@ -363,7 +372,7 @@ fn parameter_addresses_count_bypassed_slots_and_survive_duplication() {
     let c = clip_with(&mut e, track, 0, &[]);
     let source = e.project().clip(c).unwrap().source;
     let kind = ControlKind::Parameter {
-        device,
+        plugin: device,
         nth,
         parameter: 42,
     };
@@ -489,11 +498,25 @@ fn concurrent_parameter_edits_merge_and_older_readers_keep_the_other_events() {
                 assert!(matches!(
                     crate::Value::from_bytes(&future),
                     crate::Value::Birth(crate::value::Birth::Control {
-                        kind: ControlKind::AudioUnitParameter { .. },
+                        kind: ControlKind::Parameter {
+                            plugin: crate::PluginKey::AudioUnit(_),
+                            ..
+                        },
                         ..
                     })
                 ));
                 future[tag] = 5;
+                assert!(matches!(
+                    crate::Value::from_bytes(&future),
+                    crate::Value::Birth(crate::value::Birth::Control {
+                        kind: ControlKind::Parameter {
+                            plugin: crate::PluginKey::Other(_),
+                            ..
+                        },
+                        ..
+                    })
+                ));
+                future[tag] = 6;
                 assert!(matches!(
                     crate::Value::from_bytes(&future),
                     crate::Value::Raw(_)
@@ -564,7 +587,7 @@ fn a_later_region_takes_over_only_its_own_parameter() {
     let source = e.project().clip(a).unwrap().source;
     let second = e.project().clip(b).unwrap().source;
     let other = ControlKind::Parameter {
-        device: [7; 16],
+        plugin: crate::PluginKey::Vst3([7; 16]),
         nth: 0,
         parameter: 43,
     };
@@ -1381,5 +1404,40 @@ fn splitting_either_handle_keeps_the_original_crossing_clock() {
             let s = e.project().audio_spans(t);
             assert_eq!((s[2].fade_out_ms, s[3].fade_in_ms), (ms, ms));
         }
+    }
+}
+
+#[test]
+fn recipe_bytes_stay_compatible() {
+    let expected = [
+        "8f9ac414b3a0494fbc45c6c07bc47f9bb86186f1c822775a19ea86c14c2513ce",
+        "5467085f5cbd658552684c94d0115bdc1a808cc5d5740459b12c85ac9286751c",
+    ];
+
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = clip_with(&mut e, track, 0, &[]);
+    let source = e.project().clip(clip).unwrap().source;
+    let Device::Plugin(p) = plugin("Echo", false) else {
+        panic!()
+    };
+    for (d, expected) in [
+        Device::Plugin(p.clone()),
+        Device::Plugin(crate::Plugin {
+            format: crate::PluginFormat::AudioUnit,
+            ..p
+        }),
+    ]
+    .into_iter()
+    .zip(expected)
+    {
+        let slot = e.add_slot(track, d, None, None).unwrap();
+        e.add_points(crate::Automated::Parameter(slot, 7), &[(0, 0.5)])
+            .unwrap();
+        assert_eq!(
+            FileHash(e.project().recipe(source, track).unwrap().full).to_string(),
+            expected
+        );
+        e.remove_slot(slot).unwrap();
     }
 }

@@ -123,15 +123,16 @@ impl Member {
     fn start(&mut self, core: &Core, files: &super::Files) -> Result<(), Problem> {
         self.since = Instant::now();
         self.step = match &self.part.device {
-            device @ (Device::Vst3(_) | Device::AudioUnit(_)) => {
-                Step::Starting(core.plugins.load_routed(
-                    device,
-                    config(core),
-                    true,
-                    self.part.side_chain,
-                    self.part.outputs,
-                ))
+            device if device.needs_update() => {
+                return Err(Problem::Failed("This slot needs a newer Moss.".into()));
             }
+            device @ Device::Plugin(_) => Step::Starting(core.plugins.load_routed(
+                device,
+                config(core),
+                true,
+                self.part.side_chain,
+                self.part.outputs,
+            )),
             device => {
                 let loaded = own::load(
                     device,

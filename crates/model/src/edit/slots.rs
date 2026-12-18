@@ -12,6 +12,22 @@ pub(crate) const FIRST_STATE: &str = "Plug-in Settings";
 /// An event of a region on this track, and the parameter that it moves.
 type RegionParameter = (TrackId, crate::SourceId, crate::Control, SlotId, u32);
 
+impl Device {
+    fn for_insert(mut self) -> Result<Self, EditError> {
+        self.check_supported()?;
+        if let Self::Plugin(p) = &mut self {
+            p.normalize().map_err(EditError::Impossible)?;
+        }
+        Ok(self)
+    }
+
+    pub(super) fn check_supported(&self) -> Result<(), EditError> {
+        if self.needs_update() {
+            return Err(EditError::Impossible("this slot needs a newer Moss"));
+        }
+        Ok(())
+    }
+}
 impl Editor {
     /// Audio inserts behind the optional instrument.
     pub const MAX_AUDIO_EFFECTS: usize = 8;
@@ -26,6 +42,7 @@ impl Editor {
         index: Option<usize>,
         state: Option<FileHash>,
     ) -> Result<SlotId, EditError> {
+        let device = device.for_insert()?;
         let label = format!("Add {}", device.name());
         self.edit(ChangeKind::Plugin, &label, |editor| {
             let kind = editor.audio_path(track)?.kind;
@@ -65,9 +82,8 @@ impl Editor {
         index: Option<usize>,
         device: &Device,
     ) -> Result<(), EditError> {
-        if device.class().is_none() {
-            self.order_effect(slot, track, index, device.midi_effect().is_some());
-            return Ok(());
+        if device.plugin_key().is_none() {
+            return self.order_effect(slot, track, index, device.midi_effect().is_some());
         }
         let from = self.project.slot(slot).map(|old| old.track);
         let crossing = from.is_some_and(|old| old != track);
@@ -87,7 +103,7 @@ impl Editor {
         if crossing && events.iter().any(|(.., id, _)| *id == slot) {
             return Err(stranded);
         }
-        self.order_effect(slot, track, index, false);
+        self.order_effect(slot, track, index, false)?;
         self.restore_parameters(events)
     }
 
@@ -104,7 +120,7 @@ impl Editor {
                     .project
                     .slots(t)
                     .iter()
-                    .any(|s| s.device.class().is_some())
+                    .any(|s| s.device.plugin_key().is_some())
             {
                 continue;
             }
@@ -175,7 +191,13 @@ impl Editor {
         Ok(())
     }
 
-    fn order_effect(&mut self, slot: SlotId, track: TrackId, index: Option<usize>, midi: bool) {
+    fn order_effect(
+        &mut self,
+        slot: SlotId,
+        track: TrackId,
+        index: Option<usize>,
+        midi: bool,
+    ) -> Result<(), EditError> {
         let rack = if midi {
             self.project.midi_slots(track)
         } else {
@@ -190,14 +212,31 @@ impl Editor {
         let after = effects.get(index).map(|effect| effect.1);
         if let Some(keys) = keys_between(before, after, 1) {
             self.put(slot, Field::STRIP, Value::Strip(track, keys[0]));
-            return;
+            return Ok(());
         }
-        let mut all: Vec<_> = effects.iter().map(|(id, _)| *id).collect();
-        all.insert(index, slot);
-        let keys = keys_between(None, None, all.len()).unwrap_or_default();
+        // Renumber only between the nearest slots that must not move.
+        let fixed = |(id, _): &(SlotId, i64)| {
+            self.project
+                .slot(*id)
+                .is_some_and(|s| s.device.needs_update())
+        };
+        let left = effects[..index].iter().rposition(fixed);
+        let right = effects[index..].iter().position(fixed).map(|n| index + n);
+        let range = left.map_or(0, |i| i + 1)..right.unwrap_or(effects.len());
+        let mut all: Vec<_> = effects[range.clone()].iter().map(|e| e.0).collect();
+        all.insert(index - range.start, slot);
+        let keys = keys_between(
+            left.map(|i| effects[i].1),
+            right.map(|i| effects[i].1),
+            all.len(),
+        )
+        .ok_or(EditError::Impossible(
+            "there is no space between these slots",
+        ))?;
         for (slot, key) in all.into_iter().zip(keys) {
             self.put(slot, Field::STRIP, Value::Strip(track, key));
         }
+        Ok(())
     }
 
     /// Puts another plug-in in the place of one that is mine. An instrument
@@ -208,6 +247,7 @@ impl Editor {
         device: Device,
         state: Option<FileHash>,
     ) -> Result<SlotId, EditError> {
+        let device = device.for_insert()?;
         let label = format!("Replace with {}", device.name());
         let kind = if device.is_instrument()
             && (device.has_knobs() || self.find_slot(slot)?.device.has_knobs())
@@ -230,11 +270,12 @@ impl Editor {
                 ));
             }
             // Replacing an insert can renumber both its old class and its new one.
-            let events = if !device.is_instrument() && device.class() != old.device.class() {
-                editor.region_parameters([old.track])
-            } else {
-                Vec::new()
-            };
+            let events =
+                if !device.is_instrument() && device.plugin_key() != old.device.plugin_key() {
+                    editor.region_parameters([old.track])
+                } else {
+                    Vec::new()
+                };
             editor.put(slot, Field::DELETED, true);
             let new = SlotId(editor.new_id());
             if device.plugin().is_some() {
@@ -345,7 +386,7 @@ impl Editor {
         })
     }
 
-    /// Effects can be removed by everybody, an instrument only by its owner.
+    /// Only the owner may remove an instrument or a slot this version cannot read.
     pub fn remove_slot(&mut self, slot: SlotId) -> Result<(), EditError> {
         let old = self.find_slot(slot)?;
         let label = format!("Remove {}", old.device.name());
@@ -353,7 +394,7 @@ impl Editor {
             editor.check_slot_removal(&old)?;
             let tracks = old
                 .device
-                .class()
+                .plugin_key()
                 .filter(|_| !old.device.is_instrument())
                 .map(|_| old.track);
             let events = editor.region_parameters(tracks);
@@ -362,9 +403,10 @@ impl Editor {
         })
     }
 
-    /// The same people may do this as may remove it.
+    /// Everybody may bypass a known audio effect.
     pub fn bypass_slot(&mut self, slot: SlotId, bypassed: bool) -> Result<(), EditError> {
         let old = self.find_slot(slot)?;
+        old.device.check_supported()?;
         let verb = if bypassed { "Bypass" } else { "Turn On" };
         let label = format!("{verb} {}", old.device.name());
         self.edit(ChangeKind::Plugin, &label, |editor| {
@@ -444,6 +486,7 @@ impl Editor {
         let Some(found) = self.project.slot(slot) else {
             return Ok(());
         };
+        found.device.check_supported()?;
         if found.state.is_some() || self.is_foreign(found) || found.device.plugin().is_none() {
             return Ok(());
         }
@@ -561,6 +604,9 @@ impl Editor {
     pub fn take_over_slots(&mut self, slots: &[SlotId]) -> Result<(), EditError> {
         let slots = slots.iter().map(|id| self.find_slot(*id));
         let mut slots = slots.collect::<Result<Vec<_>, _>>()?;
+        for slot in &slots {
+            slot.device.check_supported()?;
+        }
         slots.retain(|slot| self.is_foreign(slot));
         let is_instrument = |slot: &&Slot| slot.device.is_instrument();
         let Some(first) = slots.iter().find(is_instrument).or(slots.first()) else {
@@ -610,7 +656,9 @@ mod tests {
         )
     }
     fn echo() -> Device {
-        Device::AudioUnit(Plugin {
+        Device::Plugin(Plugin {
+            format: crate::PluginFormat::AudioUnit,
+            id: String::new(),
             class_id: [2; 16],
             vendor: "Maker".into(),
             name: "Echo".into(),
@@ -651,7 +699,9 @@ mod tests {
     #[test]
     fn the_last_instance_goes_although_its_curve_is_in_a_region_of_somebody_else() {
         let (mut e, t, a, b) = twins();
-        let organ = Device::AudioUnit(Plugin {
+        let organ = Device::Plugin(Plugin {
+            format: crate::PluginFormat::AudioUnit,
+            id: String::new(),
             class_id: [4; 16],
             vendor: "Maker".into(),
             name: "Organ".into(),
@@ -677,11 +727,11 @@ mod tests {
     fn replacing_the_first_twin_preserves_the_other_curve() {
         let (mut e, _, a, b) = twins();
         let lane = |s| Automated::Parameter(s, 7);
-        let Device::AudioUnit(mut other) = echo() else {
+        let Device::Plugin(mut other) = echo() else {
             unreachable!()
         };
         other.class_id = [3; 16];
-        e.replace_slot(a, Device::AudioUnit(other), None).unwrap();
+        e.replace_slot(a, Device::Plugin(other), None).unwrap();
         assert_eq!(e.project().curve(lane(b)).unwrap().at(1.), 0.75);
     }
 

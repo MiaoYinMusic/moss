@@ -9,7 +9,7 @@ use moss_engine::AudioProcessor;
 use moss_host::{AudioConfig, Health, KeyPress, PluginError, PluginInfo, PluginProcess, Timing};
 use moss_host::{Format, PluginId};
 use moss_host::{ParameterInfo, TimedEdit};
-use moss_model::{Device, Plugin};
+use moss_model::{Device, Plugin, PluginFormat};
 
 /// What a plugin will answer. The request is under way already or starts with the
 /// first poll; a session polls it in each tick. Dropping it cancels nothing but
@@ -209,25 +209,34 @@ impl SystemPlugins {
 
     /// As a project remembers it.
     pub fn describe(info: &PluginInfo) -> Device {
-        let plugin = Plugin {
-            class_id: info.id.class,
+        let (format, id, class_id) = match info.id.format {
+            Format::AudioUnit => (PluginFormat::AudioUnit, String::new(), info.id.class),
+            Format::Vst3 => (PluginFormat::Vst3, String::new(), info.id.class),
+            Format::Clap => (
+                PluginFormat::Clap,
+                info.clap_id.clone(),
+                PluginId::clap(&info.clap_id).class,
+            ),
+        };
+        Device::Plugin(Plugin {
+            format,
+            id,
+            class_id,
             name: info.name.clone(),
             vendor: info.vendor.clone(),
             version: info.version.clone(),
             is_instrument: info.is_instrument(),
-        };
-        match info.id.format {
-            Format::AudioUnit => Device::AudioUnit(plugin),
-            Format::Vst3 | Format::Clap => Device::Vst3(plugin),
-        }
+        })
     }
 }
 
 fn identity(device: &Device) -> Option<PluginId> {
-    match device {
-        Device::Vst3(p) => Some(PluginId::vst3(p.class_id)),
-        Device::AudioUnit(p) => Some(PluginId::audio_unit(p.class_id)),
-        Device::BuiltIn(_) | Device::MidiFx(_) | Device::Instrument { .. } => None,
+    let p = device.plugin()?;
+    match p.format {
+        PluginFormat::Vst3 => Some(PluginId::vst3(p.class_id)),
+        PluginFormat::AudioUnit => Some(PluginId::audio_unit(p.class_id)),
+        PluginFormat::Clap => Some(PluginId::clap(&p.id)),
+        PluginFormat::Other(_) => None,
     }
 }
 
@@ -308,4 +317,34 @@ fn take_over_requires_the_installed_format_even_when_name_and_class_match() {
     host.refresh([unit]);
     assert!(host.has_same_version(&au));
     assert!(!host.is_installed(&vst));
+}
+
+#[test]
+fn clap_identity_comes_from_the_public_id_on_both_sides() {
+    let id = "com.u-he.diva";
+    let expected = PluginId::clap(id);
+    let mut info = PluginInfo {
+        path: "Diva.clap".into(),
+        id: expected,
+        clap_id: id.into(),
+        name: "Diva".into(),
+        vendor: "u-he".into(),
+        version: "1".into(),
+        categories: "Instrument".into(),
+    };
+    info.id.class = [0; 16];
+    let mut device = SystemPlugins::describe(&info);
+    assert_eq!(identity(&device), Some(expected));
+    let Device::Plugin(p) = &mut device else {
+        panic!()
+    };
+    assert_eq!(p.class_id, expected.class);
+    p.class_id = [1; 16];
+    let bytes = postcard::to_stdvec(&device).unwrap();
+    let read: Device = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!(read.plugin().unwrap().class_id, expected.class);
+    let host = SystemPlugins::default();
+    info.id = expected;
+    host.add([info]);
+    assert!(host.has_same_version(&read));
 }

@@ -34,6 +34,7 @@ pub enum SlotStatus {
     Crashed(String),
     /// Mine, but not installed on this Mac.
     NotInstalled,
+    NeedsUpdate,
     /// Another person's plugin, so that its sound comes as a file. The name.
     SomebodyElses(String),
 }
@@ -73,19 +74,21 @@ impl Session {
     /// The local catalog, including installed devices known to the open project.
     pub fn installed_plugins(&self) -> Vec<Device> {
         let mut list = self.core.plugins.installed();
+        list.retain(|d| !d.needs_update());
         for track in self.project().strips_in_order() {
             for slot in self.project().slots(track.id) {
-                if slot.device.class().is_some()
+                if !slot.device.needs_update()
+                    && slot.device.plugin_key().is_some()
                     && !list
                         .iter()
-                        .any(|known| known.class() == slot.device.class())
+                        .any(|known| known.plugin_key() == slot.device.plugin_key())
                     && self.core.plugins.is_installed(&slot.device)
                 {
                     list.push(slot.device.clone());
                 }
             }
         }
-        list.sort_by_cached_key(|device| (device.name().to_owned(), device.class()));
+        list.sort_by_cached_key(|device| (device.name().to_owned(), device.plugin_key()));
         list
     }
 
@@ -282,6 +285,7 @@ impl Session {
                     && matches!(
                         self.slot_state(slot.id).status,
                         SlotStatus::Crashed(_)
+                            | SlotStatus::NeedsUpdate
                             | SlotStatus::NotInstalled
                             | SlotStatus::SomebodyElses(_)
                     )

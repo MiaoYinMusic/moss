@@ -88,9 +88,9 @@ impl Project {
         let effects = effects.take_while(|slot| {
             slot.side_chain.is_none()
                 && match &slot.device {
-                    Device::Vst3(_) | Device::AudioUnit(_) => slot.owner == instrument.owner,
+                    Device::Plugin(_) => slot.owner == instrument.owner,
                     Device::BuiltIn(_) => is_still(slot),
-                    Device::MidiFx(_) | Device::Instrument { .. } => false,
+                    Device::Unknown | Device::MidiFx(_) | Device::Instrument { .. } => false,
                 }
         });
         let mut segment: Vec<_> = std::iter::once(instrument).chain(effects).collect();
@@ -286,10 +286,8 @@ impl Project {
             signature: (signature.beats(), signature.unit()),
             plugins: (segment.iter())
                 .map(|slot| match &slot.device {
-                    Device::Vst3(plugin) | Device::AudioUnit(plugin) => {
-                        (plugin.class_id, slot.state)
-                    }
-                    Device::MidiFx(_) | Device::Instrument { .. } => {
+                    Device::Plugin(plugin) => (plugin.class_id, slot.state),
+                    Device::Unknown | Device::MidiFx(_) | Device::Instrument { .. } => {
                         unreachable!("only plug-ins have versions")
                     }
                     Device::BuiltIn(effect) => {
@@ -317,10 +315,23 @@ impl Project {
             hash.update(b"moss recipe 2\0");
             hash.update(&music);
             // Leave existing recipes untouched, even when a VST3 class looks like an AU.
-            if segment.iter().any(|s| s.device.is_audio_unit()) {
+            let au = |slot: &&Slot| {
+                matches!(
+                    slot.device.plugin_key(),
+                    Some(crate::PluginKey::AudioUnit(_))
+                )
+            };
+            if segment.iter().any(au) {
                 hash.update(b"Audio Units\0");
                 for slot in &segment {
-                    hash.update([u8::from(slot.device.is_audio_unit())]);
+                    hash.update([u8::from(au(slot))]);
+                }
+            }
+            for (index, slot) in segment.iter().enumerate() {
+                if let Some(identity) = slot.device.plugin().and_then(crate::Plugin::text_identity)
+                {
+                    hash.update(b"plug-in\0");
+                    hash.update(postcard::to_stdvec(&(index, identity)).expect("plug-in identity"));
                 }
             }
             if outputs != 0 {
@@ -511,7 +522,9 @@ impl Project {
             let owner = segment.first().and_then(|slot| slot.owner);
             !segment.is_empty()
                 && owner.is_none_or(|owner| owner == me || !is_online(owner))
-                && segment.iter().all(|slot| can_run(&slot.device))
+                && segment
+                    .iter()
+                    .all(|slot| !slot.device.needs_update() && can_run(&slot.device))
         };
         let mut clips: Vec<_> = (self.clips())
             .filter(|clip| clip.kind == TrackKind::Instrument && clip.pinned.is_none())

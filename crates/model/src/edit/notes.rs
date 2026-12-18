@@ -518,9 +518,7 @@ impl Editor {
         // MIDI input has always been clipped to its physical limits.
         if matches!(
             control.kind,
-            ControlKind::Parameter { .. }
-                | ControlKind::AudioUnitParameter { .. }
-                | ControlKind::Controller(128..)
+            ControlKind::Parameter { .. } | ControlKind::Controller(128..)
         ) {
             check_amount(control.kind, f64::from(control.amount))?;
         }

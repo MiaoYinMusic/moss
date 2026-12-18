@@ -102,7 +102,11 @@ fn compact_tracks(tracks: &mut [Value]) -> bool {
         for rack in ["plug_ins", "midi_effects"] {
             if let Some(slots) = t.get_mut(rack).and_then(Value::as_array_mut) {
                 for slot in slots {
-                    *slot = json!({"id":slot["id"],"name":slot["name"]});
+                    if let Some(fields) = slot.as_object_mut() {
+                        fields.retain(|k, _| {
+                            matches!(k.as_str(), "id" | "name" | "status" | "format")
+                        });
+                    }
                 }
             }
         }
@@ -760,12 +764,11 @@ fn strip(
                 "instrument":slot.device.is_instrument(),
                 "owner":slot.owner.and_then(|id|project.person(id)).map(|p|&p.name),
             });
+            if slot.device.needs_update() {
+                about["status"] = json!("Needs a newer Moss");
+            }
             if let Some(plugin) = slot.device.plugin() {
-                about["format"] = json!(if slot.device.is_audio_unit() {
-                    "AU"
-                } else {
-                    "VST3"
-                });
+                about["format"] = json!(plugin.format.name());
                 about["vendor"] = json!(plugin.vendor);
             }
             if let Some(source) = slot.side_chain {
@@ -909,8 +912,7 @@ fn controller(kind: ControlKind) -> String {
         ControlKind::Controller(1) => "modulation".into(),
         ControlKind::Controller(64) => "sustain pedal".into(),
         ControlKind::Controller(number) => format!("controller {number}"),
-        ControlKind::Parameter { parameter, .. }
-        | ControlKind::AudioUnitParameter { parameter, .. } => {
+        ControlKind::Parameter { parameter, .. } => {
             format!("plug-in parameter {parameter}")
         }
     }
@@ -1380,7 +1382,7 @@ impl Desk {
                     skip,
                     installed.iter().filter_map(|device| {
                         let v = device.plugin()?;
-                        let format = if device.is_audio_unit() { "AU" } else { "VST3" };
+                        let format = v.format.name();
                         Some(json!({
                             "name":v.name, "vendor":v.vendor, "format":format,
                             "instrument":v.is_instrument, "version":v.version
@@ -1703,6 +1705,12 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
                 .collect();
         }
         return Ok(result);
+    }
+    if s.project()
+        .slot(id)
+        .is_some_and(|slot| slot.device.needs_update())
+    {
+        return Err(Problem::new("This slot needs a newer Moss."));
     }
     let Some(list) = s.plugin_parameters(id) else {
         let names = s.editor().parameter_names(id);

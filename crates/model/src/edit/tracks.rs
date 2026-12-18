@@ -183,6 +183,15 @@ impl Editor {
         track: TrackId,
         can_run: impl Fn(&Device) -> bool,
     ) -> Result<TrackId, EditError> {
+        self.duplicate_track_with_slots(track, |_, s| can_run(&s.device))
+    }
+
+    /// Two instances of the same plug-in can have different owners.
+    pub fn duplicate_track_with_slots(
+        &mut self,
+        track: TrackId,
+        can_run: impl Fn(&Editor, &crate::Slot) -> bool,
+    ) -> Result<TrackId, EditError> {
         self.edit(ChangeKind::Edit, "Duplicate Track", |editor| {
             editor.find_track(track)?;
             let all = editor.project.with_subtracks(&[track]);
@@ -218,7 +227,7 @@ impl Editor {
         root: TrackId,
         copies: &BTreeMap<TrackId, TrackId>,
         instruments: &mut BTreeMap<TrackId, SlotId>,
-        can_run: &impl Fn(&Device) -> bool,
+        can_run: &impl Fn(&Editor, &crate::Slot) -> bool,
     ) -> Result<(), EditError> {
         let editor = self;
         let old = editor.find_track(track)?.clone();
@@ -249,7 +258,9 @@ impl Editor {
             .cloned()
             .collect();
         for slot in slots {
-            if slot.device.midi_effect().is_none() && !can_run(&slot.device) {
+            if slot.device.needs_update()
+                || slot.device.midi_effect().is_none() && !can_run(editor, &slot)
+            {
                 continue;
             }
             let copy = SlotId(editor.new_id());

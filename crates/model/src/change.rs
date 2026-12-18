@@ -127,6 +127,27 @@ impl Change {
 
 const ORIGINAL: u8 = 1;
 const EXTENDED: u8 = 2;
+const PLUGINS: u8 = 3;
+
+impl Value {
+    pub(crate) fn needs_format_three(&self) -> bool {
+        use crate::{ControlKind, PluginKey, value::Birth};
+        match self {
+            Self::Birth(Birth::Slot(device)) => {
+                matches!(device.plugin_key(), Some(PluginKey::Other(_)))
+            }
+            Self::Birth(Birth::Control {
+                kind:
+                    ControlKind::Parameter {
+                        plugin: PluginKey::Other(_),
+                        ..
+                    },
+                ..
+            }) => true,
+            _ => false,
+        }
+    }
+}
 
 impl Write {
     /// What the table has if this write of a change wins.
@@ -147,7 +168,7 @@ impl Write {
     // on disk and in a live session. Ordinary edits still travel both ways.
     fn fits_original(&self) -> bool {
         use crate::value::Birth;
-        use crate::{ControlKind, Device, TrackId, TrackKind};
+        use crate::{ControlKind, TrackId, TrackKind};
 
         if self.object == TrackId::OUTPUT.into()
             || !matches!(self.field.0, 0..=3 | 10..=11 | 20..=24 | 30..=33 | 40..=49 | 60..=64)
@@ -155,7 +176,9 @@ impl Write {
             return false;
         }
         match &self.value {
-            Value::Birth(Birth::Slot(device)) => matches!(**device, Device::Vst3(_)),
+            Value::Birth(Birth::Slot(device)) => {
+                matches!(device.plugin_key(), Some(crate::PluginKey::Vst3(_)))
+            }
             Value::Birth(birth) => matches!(
                 birth,
                 Birth::Track(TrackKind::Instrument | TrackKind::Audio)
@@ -263,9 +286,17 @@ impl Change {
 
     // Decide once when the author finishes the gesture. Forwarding a change
     // must never raise or lower the version chosen by another writer.
-    pub(crate) fn finish(&mut self, seen: u64) {
+    pub(crate) fn finish(&mut self, seen: u64, document: &crate::Document) {
         self.seen = seen;
-        if !self.writes.iter().all(Write::fits_original) {
+        // Undo and history restore a birth by clearing its deletion flag.
+        if self.writes.iter().any(|w| {
+            w.value.needs_format_three()
+                || w.field == Field::DELETED
+                    && !w.deletes()
+                    && document.value(w.object, Field::BIRTH).needs_format_three()
+        }) {
+            self.format = PLUGINS;
+        } else if !self.writes.iter().all(Write::fits_original) {
             self.format = EXTENDED;
         }
     }
@@ -309,7 +340,7 @@ impl Change {
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChangeError> {
         let (&format, bytes) = bytes.split_first().ok_or(ChangeError::Damaged)?;
-        if !matches!(format, ORIGINAL | EXTENDED) {
+        if !matches!(format, ORIGINAL | EXTENDED | PLUGINS) {
             return Err(ChangeError::TooNew);
         }
         let (wire, rest) =
@@ -439,7 +470,7 @@ mod tests {
         let mut bytes = newer.to_bytes();
         bytes.extend([7, 7, 7]);
 
-        for format in [ORIGINAL, EXTENDED] {
+        for format in [ORIGINAL, EXTENDED, PLUGINS] {
             bytes[0] = format;
             let read = Change::from_bytes(&bytes).unwrap();
             assert_eq!(read.kind, newer.kind);
@@ -484,7 +515,7 @@ mod tests {
                 origin: None,
             });
         }
-        change.finish(1);
+        change.finish(1, &crate::Document::default());
         let bytes = change.to_bytes();
         assert_eq!(bytes[0], EXTENDED);
         let mut old = change.clone();
@@ -521,7 +552,7 @@ mod tests {
             assert!(Change::from_bytes(&good[..length]).is_err(), "{length}");
         }
         let mut newer = good.clone();
-        newer[0] = EXTENDED + 1;
+        newer[0] = PLUGINS + 1;
         assert_eq!(Change::from_bytes(&newer), Err(ChangeError::TooNew));
 
         // A clock at the end of time would stop all others.
@@ -531,5 +562,51 @@ mod tests {
             Change::from_bytes(&late.to_bytes()),
             Err(ChangeError::Damaged)
         );
+    }
+
+    #[test]
+    fn change_bytes_stay_compatible() {
+        let expected = [
+            "0180800c090004010306436c617564650302808004098080080912556e646f2052656e616d6520526567696f6e0c014d01001a0b010001010101010101010101010101010101015001560131000180800409",
+            "0280800c090004010306436c617564650302808004098080080912556e646f2052656e616d6520526567696f6e0c014d01001a0b010301010101010101010101010101010101015001560131000180800409",
+            "0280800c090004010306436c617564650302808004098080080912556e646f2052656e616d6520526567696f6e0c014d0100070b0101010245510180800409",
+        ];
+
+        use crate::{BuiltIn, Device, Plugin, value::Birth};
+        let p = Plugin {
+            format: crate::PluginFormat::Vst3,
+            id: String::new(),
+            class_id: [1; 16],
+            name: "P".into(),
+            vendor: "V".into(),
+            version: "1".into(),
+            is_instrument: false,
+        };
+        for (device, expected) in [
+            Device::Plugin(p.clone()),
+            Device::Plugin(crate::Plugin {
+                format: crate::PluginFormat::AudioUnit,
+                ..p
+            }),
+            Device::BuiltIn(BuiltIn {
+                effect: 1,
+                name: "EQ".into(),
+            }),
+        ]
+        .into_iter()
+        .zip(expected)
+        {
+            let mut c = change();
+            c.writes.truncate(1);
+            c.writes[0].field = Field::BIRTH;
+            c.writes[0].value = Value::Birth(Birth::Slot(Box::new(device)));
+            c.finish(12, &crate::Document::default());
+            let bytes: Vec<_> = (0..expected.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&expected[i..i + 2], 16).unwrap())
+                .collect();
+            assert_eq!(c.to_bytes(), bytes);
+            assert_eq!(Change::from_bytes(&bytes).unwrap(), c);
+        }
     }
 }

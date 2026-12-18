@@ -122,8 +122,10 @@ impl Slots {
             } else {
                 0
             };
-            let reroute = live.device.vst3().is_some()
-                && (connected != live.side_chain || outputs != live.outputs)
+            let reroute = matches!(
+                live.device.plugin_key(),
+                Some(moss_model::PluginKey::Vst3(_))
+            ) && (connected != live.side_chain || outputs != live.outputs)
                 && !live.keeper().is_some_and(Keeper::is_unsaved)
                 && !live.running().is_some_and(|r| r.parameters.is_setting());
             if reroute {
@@ -149,7 +151,7 @@ impl Slots {
         self.seat(&mut core.engine, now);
         self.turn_knobs(core, has_edits, now);
         let playing = self.live.iter().filter(|live| live.device.is_instrument());
-        let playing = playing.filter(|live| live.is_playing());
+        let playing = playing.filter(|live| !live.is_in_files && live.is_playing());
         let playing: BTreeSet<_> = playing.map(|live| live.track).collect();
         self.playing = playing;
         self.bypass(&mut core.engine);
@@ -175,11 +177,17 @@ impl Slots {
         self.to_open.retain(|slot| project.slot(*slot).is_some());
         for track in project.strips_in_order() {
             let first = self.live.len();
-            let in_files: BTreeSet<_> = (project.first_segment(track.id).iter())
+            let segment = project.first_segment(track.id);
+            // Use the instrument file when a later insert in it cannot run here.
+            let needs_file = segment.iter().any(|slot| slot.device.needs_update());
+            let in_files: BTreeSet<_> = (segment.iter())
                 .filter(|slot| !slot.device.is_instrument())
                 .map(|slot| slot.id)
                 .collect();
             for slot in project.slots(track.id) {
+                if slot.device.needs_update() {
+                    continue;
+                }
                 let is_mine = slot.owner.is_none_or(|owner| owner == me);
                 // The others hear a file of it. So I hear that, too, even if I have
                 // the same plugin. There are no files of buses.
@@ -207,7 +215,8 @@ impl Slots {
                 }
                 live.is_mine = is_mine;
                 live.bypassed = slot.bypassed;
-                live.is_in_files = in_files.contains(&slot.id);
+                live.is_in_files =
+                    in_files.contains(&slot.id) || needs_file && slot.device.is_instrument();
                 live.settings = slot.state;
                 live.first_is_due |= plugin.is_some()
                     && slot.state.is_none()
@@ -383,6 +392,7 @@ impl Slots {
         let status = match why_not_here(core, slot) {
             Some(WhyNot::SomebodyElses { owner, .. }) => SlotStatus::SomebodyElses(owner),
             Some(WhyNot::NotInstalled { .. }) => SlotStatus::NotInstalled,
+            Some(WhyNot::NeedsUpdate) => SlotStatus::NeedsUpdate,
             Some(WhyNot::Removed) | None => SlotStatus::Loading,
         };
         SlotState {
@@ -593,6 +603,7 @@ pub(super) fn config(core: &Core) -> AudioConfig {
 pub(super) enum WhyNot {
     SomebodyElses { owner: String, plugin: String },
     NotInstalled { plugin: String },
+    NeedsUpdate,
     Removed,
 }
 
@@ -601,7 +612,9 @@ pub(super) fn why_not_here(core: &Core, slot: SlotId) -> Option<WhyNot> {
     let Some(slot) = project.slot(slot) else {
         return Some(WhyNot::Removed);
     };
-    // Moss's own effects run everywhere.
+    if slot.device.needs_update() {
+        return Some(WhyNot::NeedsUpdate);
+    }
     let plugin = slot.device.plugin()?;
     let track = project.track(slot.track);
     if track.is_none_or(|track| track.kind.has_clips())
@@ -618,6 +631,9 @@ pub(super) fn why_not_here(core: &Core, slot: SlotId) -> Option<WhyNot> {
 fn why_not_mine(core: &Core, slot: SlotId) -> Option<WhyNot> {
     let project = core.editor.project();
     let slot = project.slot(slot)?;
+    if slot.device.needs_update() {
+        return Some(WhyNot::NeedsUpdate);
+    }
     let plugin = slot.device.plugin()?;
     let owner = slot.owner.filter(|owner| *owner != core.editor.me())?;
     let name = project.person(owner).map(|person| person.name.clone());
@@ -639,6 +655,7 @@ pub(super) fn check_is_mine(core: &Core, slot: SlotId) -> Result<(), SessionErro
 impl From<WhyNot> for SessionError {
     fn from(why: WhyNot) -> Self {
         Self::Say(match why {
+            WhyNot::NeedsUpdate => "This slot needs a newer Moss.".to_owned(),
             WhyNot::Removed => "This plug-in has been removed.".to_owned(),
             WhyNot::SomebodyElses { owner, plugin } => format!(
                 "“{plugin}” belongs to {owner}, who sets it on their computer. Choose Take Over \

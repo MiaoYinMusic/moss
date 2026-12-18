@@ -323,10 +323,36 @@ fn another_version_of_a_plugin_does_not_stand_in() {
 }
 
 #[test]
+fn clap_side_chain_changes_do_not_restart_the_plugin() {
+    let mut rig = Rig::new("Anna");
+    let voice = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    let key = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Key", None))
+        .unwrap();
+    let p = moss_model::Plugin {
+        format: moss_model::PluginFormat::Clap,
+        id: "test.gain".into(),
+        ..effect()
+    };
+    let slot = rig.insert_plugin(voice, p, None).unwrap();
+    rig.until("ready", |s| is_ready(s, slot) && state(s, slot).is_some());
+    let first = rig.plugin();
+    for from in [Some(key), None] {
+        rig.edit(|e| e.set_side_chain(&[slot], from)).unwrap();
+        rig.tick();
+        assert_eq!(rig.project().slot(slot).unwrap().side_chain, from);
+        assert!(Rc::ptr_eq(&first, &rig.plugin()));
+        assert_eq!(rig.plugins.loads.get(), 1);
+    }
+}
+
+#[test]
 fn the_version_of_an_installed_plugin_is_compared() {
     let plugins = SystemPlugins::default();
     let plugin = instrument();
-    let device = Device::Vst3(plugin.clone());
+    let device = Device::Plugin(plugin.clone());
     assert!(!plugins.has_same_version(&device));
     let info = |version: &str| moss_host::PluginInfo {
         path: PathBuf::new(),
@@ -340,7 +366,10 @@ fn the_version_of_an_installed_plugin_is_compared() {
     plugins.add([info("1.1")]);
     assert!(plugins.is_installed(&device) && !plugins.has_same_version(&device));
     plugins.add([info(&plugin.version)]);
-    assert!(!plugins.is_installed(&Device::AudioUnit(plugin.clone())));
+    assert!(!plugins.is_installed(&Device::Plugin(moss_model::Plugin {
+        format: moss_model::PluginFormat::AudioUnit,
+        ..plugin.clone()
+    })));
     assert!(plugins.has_same_version(&device));
 }
 

@@ -124,6 +124,7 @@ pub enum SlotState {
     Ready,
     Crashed(String),
     Missing(String),
+    NeedsUpdate,
     Late,
 }
 
@@ -1310,7 +1311,8 @@ impl Controls {
         let instrument = target.instrument;
         let slot_id = slot.id;
         let bypassed = slot.bypassed;
-        let can_bypass = !locked || !(instrument || slot.midi);
+        let can_bypass =
+            slot.state != SlotState::NeedsUpdate && (!locked || !(instrument || slot.midi));
         let can_open = !locked && matches!(slot.state, SlotState::Ready | SlotState::Late);
         let bypass = move |cx: &mut Context<Self>| {
             cx.emit(StripEvent::BypassPlugin {
@@ -1341,7 +1343,9 @@ impl Controls {
                     .child(div().min_w_0().truncate().child(label)),
             );
         if !can_bypass {
-            // Take Over is all that can be done with it.
+            if locked && slot.state == SlotState::NeedsUpdate {
+                return row;
+            }
             return row.on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                 this.show_menu(target.clone(), e.position(), w, cx);
             }));
@@ -1832,7 +1836,9 @@ impl SlotData {
     fn color(&self) -> Hsla {
         if matches!(self.state, SlotState::Crashed(_)) {
             rgb(0xb0403a).into()
-        } else if matches!(self.state, SlotState::Missing(_)) && !self.bypassed {
+        } else if matches!(self.state, SlotState::Missing(_) | SlotState::NeedsUpdate)
+            && !self.bypassed
+        {
             rgb(0x685337).into()
         } else if self.locked_by.is_some() {
             theme::control_hover()
@@ -1853,6 +1859,7 @@ impl SlotData {
             None => self.name.clone(),
         };
         match self.state {
+            SlotState::NeedsUpdate => format!("Update Moss · {name}"),
             SlotState::Loading => format!("… {name}"),
             SlotState::Crashed(_) => format!("! {name}"),
             SlotState::Missing(_) => format!("? {name}"),
@@ -1872,6 +1879,7 @@ impl SlotData {
         match &self.state {
             SlotState::Crashed(reason) => tip.push_str(&format!(" · Crashed. {reason}")),
             SlotState::Missing(reason) => tip.push_str(&format!(" · Missing. {reason}")),
+            SlotState::NeedsUpdate => tip.push_str(" · Needs a newer Moss"),
             SlotState::Loading => tip.push_str(" · Loading…"),
             SlotState::Late => tip.push_str(" · Late audio blocks"),
             SlotState::Ready => {}
@@ -2567,6 +2575,27 @@ mod tests {
                 StripEvent::InstrumentOutput { track, add }
             );
         }
+    }
+
+    #[gpui::test]
+    fn a_future_slot_explains_why_only_removal_is_available(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 0);
+        let mut data = strip(0);
+        let slot = &mut data.slots[2];
+        slot.state = SlotState::NeedsUpdate;
+        assert!(slot.label().contains("Update Moss"));
+        assert!(slot.tip().contains("newer Moss"));
+        view.update(cx, |v, cx| v.set_data(data, cx));
+        cx.run_until_parked();
+        let mut events = cx.events(&view);
+        click(cx, "slot-3");
+        assert!(cx.debug_bounds("menu-Bypass").is_none());
+        assert!(cx.debug_bounds("menu-Take Over").is_none());
+        click(cx, "menu-No Plug-in");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::RemovePlugin { slot: 3 }
+        );
     }
 
     #[gpui::test]

@@ -492,6 +492,8 @@ fn strange_rig(host: &Rc<StrangeHost>) -> Rig {
 /// `+1` adds a constant, `x2` doubles what comes.
 fn arithmetic(id: u8, name: &str) -> Plugin {
     Plugin {
+        format: moss_model::PluginFormat::Vst3,
+        id: String::new(),
         class_id: [id; 16],
         name: name.into(),
         ..effect()

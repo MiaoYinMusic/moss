@@ -23,9 +23,10 @@ fn no_region() -> EditError {
 impl RegionLane {
     pub fn of(editor: &Editor, slot: SlotId, parameter: u32) -> Result<Option<Self>, EditError> {
         let found = editor.find_slot(slot)?;
+        found.device.check_supported()?;
         if found.device.plugin().is_none() {
             return Err(EditError::WrongKind(
-                "choose a knob of this built-in effect. Parameters belong to VST3 plug-ins and Audio Units",
+                "choose a knob of this built-in effect. Parameters belong to external plug-ins",
             ));
         }
         let track = found.track;
