@@ -501,6 +501,7 @@ mod tests {
         position_beats: 6.5,
         time_signature: (7, 8),
         bar_start_beats: 3.5,
+        bar: 0,
         position_samples: 208_000,
         continuous_samples: 5,
         loop_beats: Some((4.0, 8.0)),

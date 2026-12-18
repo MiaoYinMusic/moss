@@ -12,6 +12,7 @@ const T: Transport = Transport {
     position_beats: 0.,
     time_signature: (4, 4),
     bar_start_beats: 0.,
+    bar: 0,
     position_samples: 0,
     continuous_samples: 0,
     loop_beats: None,

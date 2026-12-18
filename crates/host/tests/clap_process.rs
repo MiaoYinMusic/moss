@@ -17,6 +17,7 @@ const CLOCK: Transport = Transport {
     continuous_samples: 0,
     position_beats: 0.,
     bar_start_beats: 0.,
+    bar: 0,
     loop_beats: None,
     time_signature: (4, 4),
 };

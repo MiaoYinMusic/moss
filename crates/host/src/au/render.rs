@@ -317,6 +317,7 @@ impl Processor {
             let bar = f64::from(t.time_signature.0) * 4. / f64::from(t.time_signature.1);
             if t.position_beats >= t.bar_start_beats + bar {
                 t.bar_start_beats += bar;
+                t.bar += 1;
             }
         }
         block.changed = block.transport.is_none_or(|old| {

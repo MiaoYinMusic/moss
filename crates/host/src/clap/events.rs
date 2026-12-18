@@ -341,8 +341,7 @@ pub fn transport(t: &moss_engine::Transport, rate: f64) -> Transport {
         loop_start_seconds: seconds(start),
         loop_end_seconds: seconds(end),
         bar_start: fixed(t.bar_start_beats),
-        bar_number: (t.bar_start_beats * f64::from(den) / (4. * f64::from(num.max(1)))).round()
-            as i32,
+        bar_number: t.bar,
         time_signature_numerator: num.into(),
         time_signature_denominator: den.into(),
     }
