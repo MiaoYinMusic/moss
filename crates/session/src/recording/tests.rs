@@ -642,3 +642,57 @@ fn punch_out_keeps_playing_the_notes_until_the_audio_lands() {
     assert!(rig.recording.repeated.is_empty());
     assert_eq!(rig.project().clips().len(), 2);
 }
+
+#[test]
+fn muting_a_call_leaves_recording_monitoring_and_the_input_test_alone() {
+    let (mut rig, track, mut microphone) = singer();
+    rig.share().unwrap();
+    rig.until("ready", |s| s.call().status == crate::CallStatus::Ready);
+    rig.test_input(true).unwrap();
+    rig.set_monitoring(track, true).unwrap();
+    rig.record().unwrap();
+    rig.set_microphone(true).unwrap();
+    sing(&mut rig, &mut microphone, BAR_TIME);
+    rig.set_microphone(false).unwrap();
+    sing(&mut rig, &mut microphone, BAR_TIME);
+    rig.stop();
+    sing(&mut rig, &mut microphone, Duration::from_millis(50));
+    rig.until("recorded", |s| !s.recording.is_finishing());
+    assert_eq!(rig.project().clips_on(track).count(), 1);
+    rig.disarm_tracks();
+    assert!(rig.recording.has_monitors());
+    rig.set_monitoring(track, false).unwrap();
+    assert!(rig.recording.is_testing);
+    rig.test_input(false).unwrap();
+    assert!(!rig.recording.needs_input(&rig.core));
+}
+
+#[test]
+fn a_new_sample_rate_restarts_only_the_call_input() {
+    let mut rig = Rig::new("Anna");
+    rig.share().unwrap();
+    rig.until("ready", |s| s.call().status == crate::CallStatus::Ready);
+    assert!(rig.recording.input.is_none());
+    let mut old = rig.use_offline_input(2);
+    rig.set_microphone(true).unwrap();
+    old.disconnect();
+    rig.tick();
+    let session = &mut *rig;
+    let (input, _feed) = session
+        .core
+        .engine
+        .open_offline_input(44_100., 2, Duration::ZERO);
+    session.recording.use_input(&mut session.core, input);
+    rig.tick();
+    assert!(rig.call().microphone);
+    assert!(rig.recording.take_voice().is_none());
+    let mut preferences = rig.preferences().clone();
+    let second = InputChannels {
+        first: 1,
+        stereo: false,
+    };
+    preferences.call_input = Some(second);
+    rig.set_preferences(preferences).unwrap();
+    rig.tick();
+    assert_eq!(rig.recording.talks_on(), Some(second));
+}

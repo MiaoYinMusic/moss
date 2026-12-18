@@ -38,7 +38,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use moss_engine::{
-    AudioInput, EngineError, Heard, LiveInput, NoteKind, OfflineInput, host_time_from_nanos,
+    AudioInput, EngineError, Heard, LiveInput, NoteKind, OfflineInput, VoiceIn,
+    host_time_from_nanos,
 };
 use moss_model::{
     EditError, InputChannels, NewControl, NewNote, Ticks, TrackId, TrackKind, UndoScope,
@@ -69,6 +70,8 @@ const RETRY_NANOS: u64 = 1_000_000_000;
 const KEPT: &str = " It is kept as an interrupted recording, so you can try again.";
 const NO_INPUT: &str = "Nothing comes from the input. Check whether the \
                         microphone is switched on, or choose another input in the settings.";
+const NO_CALL_INPUT: &str = "The input for calls is not on this device. Choose another one in \
+                             Settings → Audio.";
 
 #[derive(Default)]
 pub(crate) struct Recording {
@@ -91,6 +94,7 @@ pub(crate) struct Recording {
     /// selection change must never open a replacement microphone.
     lost: Option<Lost>,
     is_testing: bool,
+    talking: Option<Talking>,
     /// The highest levels of the armed tracks, until somebody asks for them.
     levels: RefCell<BTreeMap<TrackId, [f32; 2]>>,
     /// The same for each channel of the input.
@@ -121,6 +125,15 @@ pub(crate) struct Recording {
 struct Takes {
     notes: Vec<NoteTake>,
     audio: Vec<AudioTake>,
+}
+
+/// The microphone of the call is on.
+struct Talking {
+    channels: InputChannels,
+    /// The device that the person has agreed to. A call never moves to another one.
+    device: Option<String>,
+    /// For the thread of the call, until it takes it.
+    voice: Option<VoiceIn>,
 }
 
 /// See [`NoteTake::repeated`].
@@ -1019,6 +1032,7 @@ impl Recording {
         self.has_monitors()
             || !core.mix.armed.is_empty()
             || self.is_testing
+            || self.talking.is_some()
             || self.is_recording_audio()
     }
 
@@ -1075,8 +1089,10 @@ impl Recording {
         let is_recording = !self.running.audio.is_empty() || !self.finishing.audio.is_empty();
         let is_needed = self.is_testing || self.has_monitors() || !core.mix.armed.is_empty();
         self.is_testing = false;
-        // With another sample rate, a device is lost for a moment only.
-        if is_recording || (is_needed && self.bring_back(core, find_input)) {
+        // With another sample rate, a device is lost for a moment only. The call says by
+        // itself when it has ended.
+        let is_wanted = is_needed || self.talking.is_some();
+        if is_recording || (is_wanted && self.bring_back(core, find_input)) {
             // The writer says it if something was being recorded.
             return true;
         }
@@ -1111,6 +1127,65 @@ impl Recording {
         self.clear_levels();
         correct(&mut input, &core.preferences);
         self.input = Some(input);
+        self.listen_to_talk();
+    }
+
+    /// Opens the input for the call, or ends that. A recording goes on either way.
+    pub fn set_talking(
+        &mut self,
+        core: &mut Core,
+        channels: Option<InputChannels>,
+    ) -> Result<(), SessionError> {
+        let device = self.talking.take().and_then(|talking| talking.device);
+        if let Some(channels) = channels {
+            self.talking = Some(Talking {
+                channels,
+                device,
+                voice: None,
+            });
+            if let Err(error) = self.fit_input(core) {
+                self.talking = None;
+                return Err(error);
+            }
+            // Unless the input has just been opened.
+            if self.talking.as_ref().is_some_and(|it| it.voice.is_none()) {
+                self.listen_to_talk();
+            }
+            if self.talking.as_ref().is_some_and(|it| it.voice.is_none()) {
+                self.talking = None;
+                self.close_unused_input(core);
+                return Err(SessionError::say(NO_CALL_INPUT));
+            }
+        } else {
+            self.close_unused_input(core);
+        }
+        core.changed.devices = true;
+        Ok(())
+    }
+
+    fn close_unused_input(&mut self, core: &Core) {
+        if !self.needs_input(core) && !core.is_offline && !self.input_is_fed {
+            self.input = None;
+        }
+    }
+
+    fn listen_to_talk(&mut self) {
+        let (Some(talking), Some(input)) = (&mut self.talking, &mut self.input) else {
+            return;
+        };
+        let id = &input.info().id;
+        talking.voice = None;
+        if *talking.device.get_or_insert_with(|| id.clone()) == *id {
+            talking.voice = input.start_voice(talking.channels);
+        }
+    }
+
+    pub fn talks_on(&self) -> Option<InputChannels> {
+        self.talking.as_ref().map(|talking| talking.channels)
+    }
+
+    pub fn take_voice(&mut self) -> Option<VoiceIn> {
+        self.talking.as_mut()?.voice.take()
     }
 
     // ---- after a crash -------------------------------------------------------

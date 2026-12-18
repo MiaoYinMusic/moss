@@ -26,6 +26,7 @@ mod room;
 mod uploads;
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -114,6 +115,8 @@ pub(crate) struct Sharing {
     host: Option<Arc<Host>>,
     /// It connects again by itself after an interruption.
     client: Option<Client>,
+    /// Another one for each client, see [`Sharing::calls_through`].
+    pub(crate) client_number: u64,
     /// When to make another client, after an error.
     retry_at: Option<Instant>,
     /// When it connected, or the last change of others came in.
@@ -308,6 +311,7 @@ impl Sharing {
 
         self.retry_unlisting = self.listing_wish == Some(false);
         self.client = Some(Client::join(Self::config(core, &invite)));
+        self.client_number = next_number();
         self.start_files(core, &invite);
         self.catch_up(core);
         Ok(())
@@ -362,6 +366,13 @@ impl Sharing {
     fn give_up(&mut self, core: &mut Core, status: SharingStatus) {
         self.disconnect(core);
         self.state.status = status;
+    }
+
+    /// The client for the call, with a number that tells it from the ones before. Not for a
+    /// project that the server has not accepted yet.
+    pub fn calls_through(&self) -> Option<(u64, &Client)> {
+        let client = self.client.as_ref().filter(|_| self.creating.is_none())?;
+        Some((self.client_number, client))
     }
 
     fn is_connected(&self) -> bool {
@@ -1084,6 +1095,7 @@ impl Sharing {
         self.start_files(core, &invite);
         self.creating = Some(Creation::new(&client, until, from));
         self.client = Some(client);
+        self.client_number = next_number();
         self.invite = Some(invite);
         self.state.is_host = self.host.is_some();
         self.state.status = SharingStatus::Connecting;
@@ -1356,6 +1368,11 @@ fn listing_name(core: &Core) -> String {
     } else {
         clean.into()
     }
+}
+
+fn next_number() -> u64 {
+    static NUMBERS: AtomicU64 = AtomicU64::new(1);
+    NUMBERS.fetch_add(1, Ordering::Relaxed)
 }
 
 /// The client, if what it is told now arrives now. Commands for the room that it

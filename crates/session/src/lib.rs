@@ -20,6 +20,7 @@
 //! for another.
 
 mod automation;
+mod call;
 mod effects;
 pub use effects::{
     midi_parameters, parameter as built_in_parameter, parameters as built_in_parameters,
@@ -38,6 +39,7 @@ mod state;
 mod transport;
 
 pub use automation::{AutomationMode, Movable};
+pub use call::{CallState, CallStatus, Caller, MOST_VOLUME_DB};
 pub use error::SessionError;
 pub use moss_instruments::{Instrument, PADS};
 pub use plan::RegionSound;
