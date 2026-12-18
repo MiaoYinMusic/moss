@@ -143,6 +143,13 @@ fn main() {
             _ => assert!(check.problems[0].contains("parameter")),
         }
     }
+    // Only with a save its values become known. That is no fault.
+    fs::write(&fault, [6]).unwrap();
+    let check = moss_host::check(fx, None);
+    assert!(
+        check.problems.is_empty() && check.settings_match,
+        "{check:?}"
+    );
     fs::write(fault, []).unwrap();
     for info in [fx, synth] {
         let check = moss_host::check(info, Some(info));

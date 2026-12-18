@@ -412,8 +412,9 @@ impl Test<'_> {
         }
         .into();
         self.mix(&a.plugin, &controls, 2)?;
-        let before = self.wait(a.plugin.parameter_values(&ids))?;
         let bytes = self.wait(a.plugin.save_state())?;
+        // Some know the new values on the main thread only after saving.
+        let before = self.wait(a.plugin.parameter_values(&ids))?;
         let sound = if old {
             None
         } else {

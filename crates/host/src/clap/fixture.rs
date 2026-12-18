@@ -90,6 +90,8 @@ struct Data {
     instrument: bool,
     trace: Arc<Trace>,
     values: [AtomicU64; 3],
+    /// Fault 6: what the main thread has heard of them so far, as in Six Sines.
+    known: [AtomicU64; 3],
     latency: AtomicU32,
     offline: AtomicU32,
     voice: AtomicU32,
@@ -124,6 +126,11 @@ impl Data {
             }
         }
     }
+    fn tell(&self) {
+        for (known, v) in self.known.iter().zip(&self.values) {
+            known.store(v.load(Relaxed), Relaxed)
+        }
+    }
     fn has(&self, habit: u32) -> bool {
         self.trace.habits.load(Relaxed) & habit != 0
     }
@@ -152,6 +159,7 @@ extern "C" fn create(
         instrument: ptr::eq(d, &DESCRIPTORS.0[1]),
         trace,
         values: [1f64, 0., 0.].map(|v| AtomicU64::new(v.to_bits())),
+        known: [1f64, 0., 0.].map(|v| AtomicU64::new(v.to_bits())),
         latency: AtomicU32::default(),
         offline: AtomicU32::default(),
         voice: AtomicU32::default(),
@@ -346,8 +354,13 @@ extern "C" fn value(p: *const Plugin, id: u32, out: *mut f64) -> bool {
     if id >= 3 {
         return false;
     }
+    let v = if FAULT.load(Relaxed) == 6 {
+        f64::from_bits(d.known[id as usize].load(Relaxed))
+    } else {
+        d.value(id as usize)
+    };
     // SAFETY: writable result.
-    unsafe { *out = d.value(id as usize) }
+    unsafe { *out = v }
     true
 }
 extern "C" fn text(_: *const Plugin, _: u32, v: f64, out: *mut c_char, n: u32) -> bool {
@@ -374,6 +387,7 @@ extern "C" fn parse(_: *const Plugin, _: u32, s: *const c_char, out: *mut f64) -
 extern "C" fn save(p: *const Plugin, s: *const OutputStream) -> bool {
     let d = data(p);
     d.check(13, false, 14);
+    d.tell();
     if d.has(NO_SETTINGS) {
         return true;
     }
@@ -408,6 +422,7 @@ extern "C" fn load(p: *const Plugin, s: *const InputStream) -> bool {
         }
         v.store(u64::from_le_bytes(bytes), Relaxed);
     }
+    d.tell();
     let new = d.value(1) as u32 * 16;
     if latency(p) != new {
         // SAFETY: host and its tables live until destroy.

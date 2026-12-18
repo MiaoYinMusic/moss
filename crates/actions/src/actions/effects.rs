@@ -667,9 +667,7 @@ pub(super) enum Param {
     Name(String),
     Id(u32),
 }
-pub(crate) fn param_name(p: &ParameterInfo) -> String {
-    format!("{} {}", p.group, p.title).trim().into()
-}
+pub(crate) use moss_session::parameter_title as param_name;
 impl Param {
     pub fn resolve<'a>(&self, s: &'a Stage, id: SlotId) -> Result<&'a ParameterInfo, Problem> {
         if let Some(problem) = somebody_elses(s.editor, id) {

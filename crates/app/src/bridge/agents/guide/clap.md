@@ -48,7 +48,8 @@ EXAMPLE
 - Latency: `CLAP_EXT_LATENCY`. It may change only in `activate`, so call `host->request_restart` first.
 - A parameter that the plug-in itself moves: push `GESTURE_BEGIN`, `PARAM_VALUE` and `GESTURE_END` to `out_events`. Use stable ids so Moss can track the edit.
 - A window: `CLAP_EXT_GUI` with `CLAP_WINDOW_API_COCOA`. `set_parent` gets an `NSView`, and sizes are in points. Names of Objective-C classes must be unique to your plug-in. Without a window Moss and you can still set writable controls. Begin without one.
+- If your plug-in changes its own values, for example because it loads settings or a preset, call `rescan` with `CLAP_PARAM_RESCAN_VALUES` on the main thread. `get_value` must return the new ones at once.
 - Samples and presets go into `Contents/Resources`. The path in `entry_init` is that of the bundle. Read them in `init` or `activate`, never in `process`.
 
 ## More tests
-`clap-validator validate Name.clap --only-failed` (github.com/free-audio/clap-validator, releases) finds violations of the interface. Build once with `-fsanitize=address,undefined` in a small program of your own that calls `clap_entry`, as such a build does not load into Moss.
+`clap-validator validate Name.clap --only-failed` (github.com/free-audio/clap-validator, releases) finds violations of the interface. The example fails none of its tests. Build once with `-fsanitize=address,undefined` in a small program of your own that calls `clap_entry`, as such a build does not load into Moss.

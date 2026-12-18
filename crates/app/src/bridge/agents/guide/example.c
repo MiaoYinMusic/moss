@@ -119,6 +119,10 @@ static bool load(const clap_plugin_t *p, const clap_istream_t *stream) {
    }
    if (data.layout != 1) return false;
    atomic_store(&self(p)->gain_db, clamp(data.gain_db));
+   // Hosts show the old values until they are told.
+   const clap_host_t *host = self(p)->host;
+   const clap_host_params_t *shown = host->get_extension(host, CLAP_EXT_PARAMS);
+   if (shown) shown->rescan(host, CLAP_PARAM_RESCAN_VALUES);
    return true;
 }
 static const clap_plugin_state_t state = {save, load};

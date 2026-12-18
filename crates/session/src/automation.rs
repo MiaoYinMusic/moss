@@ -479,7 +479,7 @@ fn plugin_items(
         for info in list.iter() {
             known.insert(info.id);
             if info.can_automate && !info.is_read_only {
-                items.push((Automated::Parameter(slot, info.id), title(info)));
+                items.push((Automated::Parameter(slot, info.id), parameter_title(info)));
             }
         }
     }
@@ -494,7 +494,8 @@ fn plugin_items(
     items
 }
 
-pub(crate) fn title(info: &ParameterInfo) -> String {
+/// With its group, unless the plug-in says that already: "Main" and "Main Attack".
+pub fn parameter_title(info: &ParameterInfo) -> String {
     let (group, title) = (&info.group, &info.title);
     match title.is_empty() {
         true => format!("Parameter {}", info.id),
@@ -548,7 +549,7 @@ impl Session {
             let plugin = project.slot(slot)?.device.plugin()?;
             let list = self.plugin_parameters(slot);
             let info = (list.as_ref()).and_then(|list| list.iter().find(|info| info.id == id));
-            let name = info.map_or_else(|| self.parameter_name(slot, id), title);
+            let name = info.map_or_else(|| self.parameter_name(slot, id), parameter_title);
             return Some((Some(format!("{} {}", place + 1, plugin.name)), name));
         }
         self.movables(track).into_iter().find_map(|group| {
@@ -975,4 +976,28 @@ fn a_fader_that_cannot_follow_does_not_write_over_automation() {
     s.release(Volume(a)).unwrap();
     s.stop();
     assert_eq!(&*s.project().points(Volume(b)), before.as_slice());
+}
+
+#[test]
+fn a_group_is_named_once() {
+    let name = |group: &str, title: &str| {
+        parameter_title(&ParameterInfo {
+            id: 7,
+            group: group.into(),
+            title: title.into(),
+            short_title: String::new(),
+            units: String::new(),
+            step_count: 0,
+            default_normalized: 0.,
+            can_automate: true,
+            is_read_only: false,
+            is_hidden: false,
+            is_list: false,
+            is_bypass: false,
+        })
+    };
+    assert_eq!(name("Main", "Attack"), "Main Attack");
+    assert_eq!(name("Main", "Main Attack"), "Main Attack");
+    assert_eq!(name("", "Attack"), "Attack");
+    assert_eq!(name("Main", ""), "Parameter 7");
 }

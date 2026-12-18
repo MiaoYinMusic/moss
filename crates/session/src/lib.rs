@@ -38,7 +38,7 @@ mod sounds;
 mod state;
 mod transport;
 
-pub use automation::{AutomationMode, Movable};
+pub use automation::{AutomationMode, Movable, parameter_title};
 pub use call::{CallState, CallStatus, Caller, MOST_VOLUME_DB};
 pub use error::SessionError;
 pub use moss_instruments::{Instrument, PADS};
