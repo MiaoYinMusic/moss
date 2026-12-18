@@ -452,6 +452,7 @@ impl Test {
             continuous_samples: a.position as _,
             position_beats: beats,
             bar_start_beats: beats - beats % 4.,
+            bar: (beats / 4.) as i32,
             loop_beats: None,
             time_signature: (4, 4),
         };

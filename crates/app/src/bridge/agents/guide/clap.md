@@ -7,11 +7,11 @@ A `.clap` on macOS is a folder: `Name.clap/Contents/Info.plist` and `Name.clap/C
 
 ```sh
 mkdir -p Name.clap/Contents/MacOS
-cc -std=c11 -O2 -Wall -fvisibility=hidden -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 \
+xcrun --sdk macosx cc -std=c11 -O2 -Wall -fvisibility=hidden -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 \
    -I clap/include -bundle -o Name.clap/Contents/MacOS/Name plugin.c
 codesign --force --sign - Name.clap
 ```
-(C++: `c++ -std=c++20`, and `extern "C"` around clap_entry. Rust, Zig and others can export the same symbol.) Info.plist:
+(C++: `xcrun --sdk macosx c++ -std=c++20`, and `extern "C"` around clap_entry. Rust, Zig and others can export the same symbol.) Info.plist:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
