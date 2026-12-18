@@ -1,18 +1,18 @@
 //! Agents that work in one song at the same time: what their numbers mean, what they
 //! hear of each other, and what they can take back.
 
-#[path = "../../session/tests/support.rs"]
+#[path = "../../project-session/tests/support.rs"]
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use moss_actions::{Desk, Outcome, Pointing, Problem, Request, Undo};
-use moss_model::{Choice, Clip, UndoScope};
-use moss_session::{Session, SharingStatus};
+use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, Undo};
+use moss_project_model::{Choice, Clip, UndoScope};
+use moss_project_session::{Session, SharingStatus};
 use serde_json::{Value, json};
 use support::Rig;
 
-fn send(d: &mut Desk, r: &mut Rig, actions: Value) -> Result<Value, Problem> {
+fn send(d: &mut ActionRunner, r: &mut Rig, actions: Value) -> Result<Value, Problem> {
     let request = Request::parse(json!({"label":"Arrange","actions":actions}))?;
     for _ in 0..2000 {
         match d.perform(r, &Pointing::default(), &request)? {
@@ -24,13 +24,13 @@ fn send(d: &mut Desk, r: &mut Rig, actions: Value) -> Result<Value, Problem> {
     panic!("analysis did not finish")
 }
 
-fn one(d: &mut Desk, r: &mut Rig, action: Value) -> Value {
+fn one(d: &mut ActionRunner, r: &mut Rig, action: Value) -> Value {
     let answer = send(d, r, json!([action])).unwrap();
     answer["done"][0].clone()
 }
 
 /// What an agent does not get, and that nothing has changed.
-fn refused(d: &mut Desk, r: &mut Rig, action: Value, words: &[&str]) {
+fn refused(d: &mut ActionRunner, r: &mut Rig, action: Value, words: &[&str]) {
     let before = r.editor().document().clone();
     let error = send(d, r, json!([action])).unwrap_err().text;
     assert_eq!(r.editor().document(), &before);
@@ -39,15 +39,15 @@ fn refused(d: &mut Desk, r: &mut Rig, action: Value, words: &[&str]) {
     }
 }
 
-fn read(d: &mut Desk, r: &mut Rig, what: Value) -> Value {
+fn read(d: &mut ActionRunner, r: &mut Rig, what: Value) -> Value {
     d.read(r, &Pointing::default(), what).unwrap()
 }
 
 /// A region r1 with these notes, and two connections of one person.
-fn notes(keys: &[&str]) -> (Rig, Desk, Desk) {
+fn notes(keys: &[&str]) -> (Rig, ActionRunner, ActionRunner) {
     let mut r = Rig::new("Anna");
-    let mut a = Desk::new("Band");
-    let b = Desk::with_shared("Band", a.shared());
+    let mut a = ActionRunner::new("Band");
+    let b = ActionRunner::with_shared("Band", a.shared());
     let notes: Vec<_> = (keys.iter().enumerate())
         .map(|(i, key)| json!([format!("1.{}", i + 1), "1/8", key, 80]))
         .collect();
@@ -67,8 +67,8 @@ fn change(number: usize, pitch: &str) -> Value {
     json!({"do":"change_notes","regions":"r1","choose":{"numbers":[number]},"pitch":pitch})
 }
 
-fn keys(d: &mut Desk, r: &mut Rig, region: &str) -> Vec<String> {
-    let mut other = Desk::with_shared("Reader", d.shared());
+fn keys(d: &mut ActionRunner, r: &mut Rig, region: &str) -> Vec<String> {
+    let mut other = ActionRunner::with_shared("Reader", d.shared());
     let events = other.read_region(r, region, 0).unwrap()["events"].take();
     let events = events.as_array().unwrap().iter();
     events.map(|e| e[2].as_str().unwrap().to_owned()).collect()
@@ -95,7 +95,7 @@ fn a_number_means_what_this_connection_was_told() {
     // Somebody who comes back has read nothing.
     one(&mut a, &mut r, delete(1));
     drop(a);
-    let mut c = Desk::with_shared("Band", b.shared());
+    let mut c = ActionRunner::with_shared("Band", b.shared());
     refused(&mut c, &mut r, change(1, "B3"), &["read the region again"]);
     c.read_region(&r, "r1", 0).unwrap();
     one(&mut c, &mut r, change(1, "B3"));
@@ -247,17 +247,17 @@ fn numbers_in_the_answer_of_an_action_count() {
     one(&mut b, &mut r, short(2));
     let clip = r.project().clips().max_by_key(|c| c.start).unwrap();
     let notes = r.project().notes(clip.source);
-    assert_eq!(notes[0].length, moss_model::TICKS_PER_QUARTER);
+    assert_eq!(notes[0].length, moss_project_model::TICKS_PER_QUARTER);
     refused(&mut b, &mut r, short(3), &["Read r2 again"]);
 }
 
 /// Four hits, in as many recordings of the same pass.
-fn recordings(count: usize) -> (Rig, Desk, Desk) {
+fn recordings(count: usize) -> (Rig, ActionRunner, ActionRunner) {
     microphones(&vec![&[360, 30_500, 61_500, 98_600][..]; count])
 }
 
 /// Recordings of the same pass on tracks of their own, each with its hits.
-fn microphones(hits: &[&[usize]]) -> (Rig, Desk, Desk) {
+fn microphones(hits: &[&[usize]]) -> (Rig, ActionRunner, ActionRunner) {
     let mut r = Rig::new("Anna");
     for (i, hits) in hits.iter().enumerate() {
         let mut samples = vec![0.0f32; 192_000];
@@ -267,7 +267,14 @@ fn microphones(hits: &[&[usize]]) -> (Rig, Desk, Desk) {
             }
         }
         let path = r.folder().join(format!("Hits {i}.wav"));
-        moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32).unwrap();
+        moss_media_files::write_wav(
+            &path,
+            &samples,
+            48000.,
+            1,
+            moss_project_session::Format::Float32,
+        )
+        .unwrap();
         r.import_audio(&path, None, 0).unwrap();
         // The regions get their ids in this order.
         r.until("the import", |s| s.project().clips().count() == i + 1);
@@ -277,13 +284,13 @@ fn microphones(hits: &[&[usize]]) -> (Rig, Desk, Desk) {
         let p = s.project();
         p.clips().all(|c| s.analysis(file(c)).is_some())
     });
-    let mut a = Desk::new("Kit");
+    let mut a = ActionRunner::new("Kit");
     a.look(&r, &Pointing::default());
-    let b = Desk::with_shared("Kit", a.shared());
+    let b = ActionRunner::with_shared("Kit", a.shared());
     (r, a, b)
 }
 
-fn flex(d: &mut Desk, r: &mut Rig, region: &str) -> Value {
+fn flex(d: &mut ActionRunner, r: &mut Rig, region: &str) -> Value {
     read(d, r, json!({"kind":"flex","region":region}))["hits"].take()
 }
 
@@ -326,7 +333,7 @@ fn a_new_marker_does_not_renumber_the_next_hit() {
         assert_eq!(answer["frame"], hits[3]["frame"], "{count}");
         let shared = a.shared();
         drop(a);
-        let mut next = Desk::with_shared("Kit", shared);
+        let mut next = ActionRunner::with_shared("Kit", shared);
         let hit = json!({"do":"flex_marker","region":last,"hit":2});
         refused(&mut next, &mut r, hit, &["read the region again"]);
         flex(&mut next, &mut r, &last);
@@ -382,13 +389,13 @@ fn takes_and_comps_keep_their_numbers() {
     assert!(parts.iter().any(|part| part.take == folder.takes[1].id));
 
     // Another take is recorded, which nobody has told it.
-    let new = moss_model::NewTakes {
-        file: moss_model::FileHash([9; 32]),
+    let new = moss_project_model::NewTakes {
+        file: moss_project_model::FileHash([9; 32]),
         frames: 96_000,
         bpm: r.project().bpm(),
-        takes: vec![moss_model::NewTake {
+        takes: vec![moss_project_model::NewTake {
             start: clip.start,
-            end: clip.start + 4 * moss_model::TICKS_PER_QUARTER,
+            end: clip.start + 4 * moss_project_model::TICKS_PER_QUARTER,
             frame: 0.0,
         }],
     };
@@ -408,7 +415,7 @@ fn takes_and_comps_keep_their_numbers() {
     assert_eq!(plays(&r), Choice::Take(folder.takes[1].id));
     let shared = b.shared();
     drop(b);
-    let mut next = Desk::with_shared("Kit", shared);
+    let mut next = ActionRunner::with_shared("Kit", shared);
     refused(
         &mut next,
         &mut r,
@@ -419,7 +426,7 @@ fn takes_and_comps_keep_their_numbers() {
     one(&mut next, &mut r, choose("take", 2));
 }
 
-fn melody() -> (Rig, Desk, Desk) {
+fn melody() -> (Rig, ActionRunner, ActionRunner) {
     let mut r = Rig::new("Anna");
     let path = r.folder().join("Melody.wav");
     let samples: Vec<f32> = (0..144_000)
@@ -431,10 +438,17 @@ fn melody() -> (Rig, Desk, Desk) {
             (0.4 * level * (t * frequency * std::f64::consts::TAU).sin()) as f32
         })
         .collect();
-    moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32).unwrap();
+    moss_media_files::write_wav(
+        &path,
+        &samples,
+        48000.,
+        1,
+        moss_project_session::Format::Float32,
+    )
+    .unwrap();
     r.import_audio(&path, None, 0).unwrap();
     r.until("the import", |s| s.project().clips().len() == 1);
-    let mut a = Desk::new("Tune");
+    let mut a = ActionRunner::new("Tune");
     a.look(&r, &Pointing::default());
     one(
         &mut a,
@@ -445,7 +459,7 @@ fn melody() -> (Rig, Desk, Desk) {
     let file = r.project().recording(source).unwrap().file;
     r.pitches(file);
     r.until("the pitches", |s| s.pitches_for(source).is_some());
-    let b = Desk::with_shared("Tune", a.shared());
+    let b = ActionRunner::with_shared("Tune", a.shared());
     (r, a, b)
 }
 
@@ -469,7 +483,7 @@ fn a_split_does_not_renumber_the_pitches_of_another_reader() {
     let quiet = |n: usize| json!({"do":"set_pitch","region":"r1","numbers":[n],"gain_db":-3});
     one(&mut b, &mut r, quiet(3));
     let mut gains = || -> Vec<f64> {
-        let mut c = Desk::with_shared("Reader", b.shared());
+        let mut c = ActionRunner::with_shared("Reader", b.shared());
         let rows = read(&mut c, &mut r, all.clone())["items"].take();
         let gain = |row: &Value| row["gain_db"].as_f64().unwrap();
         rows.as_array().unwrap().iter().map(gain).collect()
@@ -483,7 +497,7 @@ fn a_split_does_not_renumber_the_pitches_of_another_reader() {
 }
 
 /// What a connection hears with its next answer, as who and what, and how much more.
-fn news(d: &mut Desk, r: &mut Rig) -> (Vec<(String, String)>, u64) {
+fn news(d: &mut ActionRunner, r: &mut Rig) -> (Vec<(String, String)>, u64) {
     let Some(others) = d.others(r) else {
         return Default::default();
     };
@@ -493,7 +507,7 @@ fn news(d: &mut Desk, r: &mut Rig) -> (Vec<(String, String)>, u64) {
     (rows, others["more"].as_u64().unwrap())
 }
 
-fn labelled(d: &mut Desk, r: &mut Rig, label: &str, action: Value) -> Value {
+fn labelled(d: &mut ActionRunner, r: &mut Rig, label: &str, action: Value) -> Value {
     let request = Request::parse(json!({"label":label,"actions":[action]})).unwrap();
     match d.perform(r, &Pointing::default(), &request).unwrap() {
         Outcome::Done(answer) => answer,
@@ -607,7 +621,14 @@ fn a_finished_job_is_news_only_for_the_others() {
     let (mut r, mut a, mut b) = notes(&["C3"]);
     let path = r.folder().join("Tone.wav");
     let samples: Vec<f32> = (0..48_000).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
-    moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32).unwrap();
+    moss_media_files::write_wav(
+        &path,
+        &samples,
+        48000.,
+        1,
+        moss_project_session::Format::Float32,
+    )
+    .unwrap();
     assert!(a.others(&mut r).is_none() && b.others(&mut r).is_none());
     let import = json!({"do":"import_audio","path":path,"at":"1"});
     let job = labelled(&mut a, &mut r, "Import", import)["job"]
@@ -659,7 +680,7 @@ fn a_step_of_somebody_else_has_their_name() {
         };
         agree(&mut anna, &mut ben);
         assert!(a.others(&mut anna).is_none());
-        let mut b = Desk::new("Horns");
+        let mut b = ActionRunner::new("Horns");
         let pan = json!({"do":"set_strip","track":"Keys","pan":20});
         let step = labelled(&mut b, &mut ben, "Aside", pan)["step"]
             .as_u64()
@@ -717,7 +738,7 @@ fn a_blocked_undo_can_keep_what_somebody_goes_on_with() {
     let third = json!({"do":"change_notes","regions":"r3","choose":{"numbers":[1]},"pitch":"G4"});
     labelled(&mut b, &mut r, "Third", third);
 
-    let history = |a: &mut Desk, r: &mut Rig| {
+    let history = |a: &mut ActionRunner, r: &mut Rig| {
         let page = read(a, r, json!({"kind":"history"}))["items"].take();
         let rows = page.as_array().unwrap().iter();
         rows.map(|row| {
@@ -1090,7 +1111,7 @@ fn the_millisecond_threshold_precedes_strength_for_audio_and_midi() {
 
 #[test]
 fn a_partners_take_can_be_tuned_but_only_they_can_delete_it() {
-    use moss_model::{FlexMode, NewTake, NewTakes, TICKS_PER_QUARTER as BEAT, TrackKind};
+    use moss_project_model::{FlexMode, NewTake, NewTakes, TICKS_PER_QUARTER as BEAT, TrackKind};
     let (mut anna, mut a, _) = melody();
     // Both computers have this recording. Ben's two passes occupy different
     // frames of the file, so reusing the first pass's numbers would fail.
@@ -1123,7 +1144,7 @@ fn a_partners_take_can_be_tuned_but_only_they_can_delete_it() {
         e.set_track_flex(track, Some(FlexMode::Pitch))
     })
     .unwrap();
-    let mut b = Desk::new("Tune");
+    let mut b = ActionRunner::new("Tune");
     b.look(&ben, &Pointing::default());
     let step=send(&mut b,&mut ben,json!([
         {"do":"choose_take","region":"r1","take":1},
@@ -1398,7 +1419,7 @@ fn copies_that_play_a_tuned_take_are_named() {
         // The copy plays the second one.
         for (take, linked) in [(1, Value::Null), (2, json!([copy]))] {
             other["take"] = json!(take);
-            let heard = |d: &mut Desk, r: &mut Rig| {
+            let heard = |d: &mut ActionRunner, r: &mut Rig| {
                 read(d, r, json!({"kind":"pitches","region":copy}))["items"].take()
             };
             let before = heard(&mut b, &mut r);
@@ -1494,7 +1515,7 @@ fn random_choices_of_hits_move_no_others() {
                     && !has("except").unwrap_or(false)
                     && range.contains(&tick(&hits[mic][i]["at"], 0))
             };
-            let is_same = |a: i64, b: i64| (a - b).abs() <= moss_model::SAME_HIT;
+            let is_same = |a: i64, b: i64| (a - b).abs() <= moss_project_model::SAME_HIT;
             // With Flex off a marker is only another name for the attack next to it.
             let places: Vec<Vec<_>> = (p.clips().zip(&hits))
                 .map(|(c, hits)| {

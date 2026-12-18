@@ -1,0 +1,12 @@
+[package]
+name = "moss-audio-engine"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Audio thread, transport, mixing and plugin processing."
+
+[dependencies]
+moss-project-model.workspace = true
+cpal.workspace = true
+rtrb.workspace = true
+objc2-core-audio.workspace = true

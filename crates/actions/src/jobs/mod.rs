@@ -1,0 +1,1139 @@
+//! Session owns the render queue. Job numbers belong to one open project.
+use crate::{
+    ActionRunner, Problem,
+    action_context::{ActionContext, Regions, TrackRef},
+    actions::{Act, Action, action},
+    musical_input::Position,
+    short_ids::Thing,
+};
+use moss_project_model::{ClipId, SlotId, TrackId, TrackKind};
+use moss_project_session::{AgentEdit, FileImport, GainMethod, GainProcess, GainTarget};
+use moss_project_session::{
+    BounceRange, BounceSource, ExportOptions, FilesPerBounce, Format, InPlaceOptions, JobId, Late,
+    Session, SourceAction,
+};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+mod measure;
+mod meter;
+use measure::Measure;
+
+pub(crate) const ACTIONS: &[Action] = &[
+    action::<Slice>("slice_region", "Sampler", r#"{"region":"r3","at":"hits"}"#),
+    action::<Normalize>(
+        "normalize_regions",
+        "Regions",
+        r#"{"regions":"r3","peak_dbfs":-3}"#,
+    ),
+    action::<Audio>(
+        "import_audio",
+        "Files",
+        r#"{"path":"/path/to/Clicks.wav","at":"1"}"#,
+    ),
+    action::<Midi>(
+        "import_midi",
+        "Files",
+        r#"{"path":"/path/to/Keys.mid","at":"1"}"#,
+    ),
+    action::<Bounce>(
+        "bounce_in_place",
+        "Files",
+        r#"{"regions":"r3","name":"Printed"}"#,
+    ),
+    action::<Export>("export", "Files", r#"{"from":"1","to":"2"}"#),
+    action::<Measure>("measure", "Files", r#"{"from":"1","to":"2"}"#),
+];
+pub(crate) enum Local {
+    Solo { on: bool, linked: bool },
+    Arm { on: bool, linked: bool },
+    Inputs(moss_project_model::InputChannels),
+}
+
+impl Local {
+    pub fn apply(
+        self,
+        s: &mut Session,
+        tracks: &[TrackId],
+        names: &mut crate::short_ids::ShortIds,
+        report: &mut Value,
+    ) -> Result<(), Problem> {
+        let armed = |session: &Session| {
+            session
+                .project()
+                .strips_in_order()
+                .into_iter()
+                .filter(|t| session.track_state(t.id).armed)
+                .map(|t| t.id)
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let before = armed(s);
+        match self {
+            Self::Solo { on, linked } => {
+                crate::actions::groups::solo(s, tracks, on, linked, names, report);
+                return Ok(());
+            }
+            Self::Arm { on, linked } => {
+                let active = s.groups_active();
+                s.set_groups_active(linked);
+                let result = s.arm_for_recording(tracks, tracks[0], on, false);
+                s.set_groups_active(active);
+                result
+            }
+            Self::Inputs(input) => s.set_track_inputs(tracks, input),
+        }
+        .map_err(|e| {
+            let ids = tracks
+                .iter()
+                .map(|&id| names.of(Thing::Track(id)))
+                .collect::<Vec<_>>();
+            Problem::new(format!("{} — {e}", ids.join(", ")))
+        })?;
+        let after = armed(s);
+        report["tracks"] = tracks
+            .iter()
+            .map(|&id| {
+                let mut state =
+                    json!({"track":names.of(Thing::Track(id)),"armed":after.contains(&id)});
+                if s.project()
+                    .track(id)
+                    .is_some_and(|t| t.kind == TrackKind::Audio)
+                {
+                    let input = s.track_input(id);
+                    state["first"] = json!(input.first + 1);
+                    state["stereo"] = json!(input.stereo);
+                }
+                state
+            })
+            .collect();
+        report["moved_with"] = before
+            .symmetric_difference(&after)
+            .filter(|id| !tracks.contains(id))
+            .map(|&id| json!({"track":names.of(Thing::Track(id)),"armed":after.contains(&id)}))
+            .collect();
+        Ok(())
+    }
+}
+
+pub(crate) enum Work {
+    Slice(ClipId, moss_project_session::SliceAt, bool),
+    Sample(PathBuf, SlotId),
+    Import(Vec<PathBuf>, Option<TrackId>, i64, bool),
+    Normalize(Vec<ClipId>, GainTarget),
+    Levels(ClipId, std::ops::Range<i64>),
+    Parameters(SlotId, Vec<(u32, f64)>),
+    TakeOver(Vec<SlotId>),
+    Local(Vec<TrackId>, Local),
+    Place(BounceSource, InPlaceOptions, bool),
+    Export(Option<BounceSource>, BounceRange, bool),
+    Measure(Box<measure::Plan>),
+}
+
+/// Import audio at a song position. Give path with an optional track, or paths
+/// for 1 to 64 new tracks in order, all together in one step.
+/// Give an absolute path supplied by the person. Send alone and poll job.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Audio {
+    path: Option<PathBuf>,
+    paths: Option<Vec<PathBuf>>,
+    at: Position,
+    track: Option<TrackRef>,
+}
+
+/// Import a MIDI file on new tracks, using its tempo and meter only in an empty song.
+/// Give an absolute path supplied by the person. Send alone and poll job.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Midi {
+    path: PathBuf,
+    at: Position,
+}
+
+impl Act for Audio {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        let paths = match (self.path, self.paths) {
+            (Some(path), None) => vec![path],
+            (None, Some(paths)) if self.track.is_none() && (1..=64).contains(&paths.len()) => paths,
+            _ => {
+                return Err(Problem::new(
+                    "Give path with an optional track, or paths with 1 to 64 files and no track.",
+                ));
+            }
+        };
+        let track = self.track.map(|t| s.track(&t)).transpose()?;
+        if let Some(t) = &track
+            && t.kind != TrackKind::Audio
+        {
+            let name = s.name_of(Thing::Track(t.id));
+            return Err(Problem::new(format!(
+                "{name} cannot hold recordings. Choose an audio track or omit track to create one."
+            )));
+        }
+        import(s, paths, self.at, track.map(|t| t.id), false)
+    }
+}
+impl Act for Midi {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        import(s, vec![self.path], self.at, None, true)
+    }
+}
+fn import(
+    s: &mut ActionContext,
+    paths: Vec<PathBuf>,
+    at: Position,
+    track: Option<TrackId>,
+    midi: bool,
+) -> Result<Value, Problem> {
+    for path in &paths {
+        check_path(path)?;
+    }
+    *s.work = Some(Work::Import(paths, track, at.read(s.bars())?, midi));
+    Ok(json!({"queued":true}))
+}
+
+pub(crate) fn check_path(path: &std::path::Path) -> Result<(), Problem> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|p| p.as_os_str().as_encoded_bytes().starts_with(b"."))
+    {
+        return Err(Problem::new(
+            "Give the absolute path to a file outside hidden folders.",
+        ));
+    }
+    if !path.exists() {
+        return Err(Problem::new(format!(
+            "file not found at {}. Give the full path of an existing file.",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Cuts {
+    Hits,
+    Flex,
+}
+
+/// Render an unmuted recording with effects onto a new Sampler track. Map up to 92 slices from C1 and write matching notes. Mute the original. Send alone and poll job.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Slice {
+    /// Allow missing, downloading or outdated audio. Default false.
+    #[serde(default)]
+    without_missing: bool,
+    region: String,
+    /// Default hits. Use flex to cut at existing Flex markers.
+    at: Option<Cuts>,
+}
+impl Act for Slice {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        let clip = s.region(&self.region)?;
+        if clip.kind != TrackKind::Audio || clip.muted {
+            return Err(Problem::new(format!(
+                "{} — Choose an unmuted audio region.",
+                self.region
+            )));
+        }
+        let at = match self.at.unwrap_or(Cuts::Hits) {
+            Cuts::Hits => moss_project_session::SliceAt::Hits,
+            Cuts::Flex => moss_project_session::SliceAt::Flex,
+        };
+        *s.work = Some(Work::Slice(clip.id, at, self.without_missing));
+        Ok(json!({"queued":true}))
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Group {
+    All,
+    PerTrack,
+    Individually,
+}
+/// Replace region gains by peak in dBFS or integrated loudness in LUFS.
+/// Choose one target. The default group "all" gives every region the same gain,
+/// replacing the previous balance. Send alone and poll job.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Normalize {
+    regions: Regions,
+    peak_dbfs: Option<f64>,
+    loudness_lufs: Option<f64>,
+    group: Option<Group>,
+}
+impl Act for Normalize {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        let (method, level) = match (self.peak_dbfs, self.loudness_lufs) {
+            (Some(v), None) => (GainMethod::Peak, v),
+            (None, Some(v)) => (GainMethod::Loudness, v),
+            _ => return Err(Problem::new("Give either peak_dbfs or loudness_lufs.")),
+        };
+        let process = match self.group.unwrap_or(Group::All) {
+            Group::All => GainProcess::AllEqually,
+            Group::PerTrack => GainProcess::PerTrackEqually,
+            Group::Individually => GainProcess::Individually,
+        };
+        let chosen = s.regions(&self.regions)?;
+        let mut ids = vec![];
+        for c in &chosen.clips {
+            if c.kind == TrackKind::Audio {
+                ids.push(c.id)
+            } else {
+                s.leave_out(&chosen, c, "Choose audio regions for normalization.".into())?;
+            }
+        }
+        if ids.is_empty() {
+            return Err(Problem::new("Choose audio regions for normalization."));
+        }
+        *s.work = Some(Work::Normalize(
+            ids,
+            GainTarget {
+                method,
+                level,
+                process,
+            },
+        ));
+        Ok(json!({"queued":true}))
+    }
+}
+
+fn source(
+    s: &mut ActionContext,
+    tracks: Option<Vec<TrackRef>>,
+    regions: Option<Regions>,
+    range: Option<(i64, i64)>,
+) -> Result<Option<BounceSource>, Problem> {
+    match (tracks, regions) {
+        (Some(tracks), None) => Ok(Some(BounceSource::Tracks(s.tracks(&tracks)?))),
+        (None, Some(regions)) => {
+            let chosen = s.regions(&regions)?;
+            let mut ids = vec![];
+            for c in &chosen.clips {
+                if c.muted {
+                    s.leave_out(&chosen, c, "unmute this region to render it".into())?;
+                } else if range.is_some_and(|(from, to)| c.start >= to || c.repeats_until <= from) {
+                    s.leave_out(
+                        &chosen,
+                        c,
+                        "Outside the export range. Adjust from or to to include this region."
+                            .into(),
+                    )?;
+                } else {
+                    ids.push(c.id);
+                }
+            }
+            if ids.is_empty() {
+                return Err(Problem::new("choose unmuted regions in the render range"));
+            }
+            Ok(Some(BounceSource::Regions(ids)))
+        }
+        (None, None) => Ok(None),
+        _ => Err(Problem::new("choose tracks or regions, not both")),
+    }
+}
+fn range(
+    s: &ActionContext,
+    from: Option<Position>,
+    to: Option<Position>,
+) -> Result<(i64, i64), Problem> {
+    let a = from.map_or(Ok(0), |p| p.read(s.bars()))?;
+    let b = to.map_or(Ok(s.project().end()), |p| p.read(s.bars()))?;
+    if b <= a {
+        return Err(Problem::new("choose a range with its end after its start"));
+    }
+    Ok((a, b))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Original {
+    Mute,
+    Leave,
+    Delete,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Per {
+    One,
+    Track,
+    Region,
+}
+/// Bounce tracks or regions in place to new audio tracks. Send alone. The job completes after ticks.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Bounce {
+    /// Allow missing, downloading or outdated audio. Default false.
+    #[serde(default)]
+    without_missing: bool,
+    tracks: Option<Vec<TrackRef>>,
+    regions: Option<Regions>,
+    name: Option<String>,
+    /// Default mute.
+    original: Option<Original>,
+    /// Default one combined file.
+    files: Option<Per>,
+    include_volume_pan: Option<bool>,
+    include_tail: Option<bool>,
+    bypass_effects: Option<bool>,
+}
+impl Act for Bounce {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        let src = source(s, self.tracks, self.regions, None)?
+            .ok_or_else(|| Problem::new("choose tracks or regions to bounce"))?;
+        let mut options = InPlaceOptions {
+            name: self.name.unwrap_or_default(),
+            source: match self.original.unwrap_or(Original::Mute) {
+                Original::Leave => SourceAction::Leave,
+                Original::Mute => SourceAction::Mute,
+                Original::Delete => SourceAction::Delete,
+            },
+            files: match self.files.unwrap_or(Per::One) {
+                Per::One => FilesPerBounce::One,
+                Per::Track => FilesPerBounce::Track,
+                Per::Region => FilesPerBounce::Region,
+            },
+            ..Default::default()
+        };
+        options.render.include_volume_pan = self.include_volume_pan.unwrap_or(false);
+        options.render.include_tail = self.include_tail.unwrap_or(true);
+        options.render.bypass_effects = self.bypass_effects.unwrap_or(false);
+        *s.work = Some(Work::Place(src, options, self.without_missing));
+        Ok(json!({"queued":true}))
+    }
+}
+
+/// Export WAV files in the project. Track stems include faders and the mix tail, even with from/to.
+/// Choose strips feeding Stereo Out, including returns. Muted strips export alone. Send alone.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Export {
+    /// Allow missing, downloading or outdated audio. Default false.
+    #[serde(default)]
+    without_missing: bool,
+    tracks: Option<Vec<TrackRef>>,
+    regions: Option<Regions>,
+    from: Option<Position>,
+    to: Option<Position>,
+}
+impl Act for Export {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        let (a, b) = range(s, self.from, self.to)?;
+        *s.work = Some(Work::Export(
+            source(s, self.tracks, self.regions, Some((a, b)))?,
+            BounceRange::Ticks(a, b),
+            self.without_missing,
+        ));
+        Ok(json!({"queued":true}))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Jobs {
+    next: u64,
+    owners: BTreeMap<u64, (moss_project_model::PersonId, String)>,
+    microphone_denied: Option<&'static str>,
+    finished: std::collections::VecDeque<(u64, Value)>,
+    pending: BTreeMap<u64, Pending>,
+}
+enum Pending {
+    Plugin(std::rc::Rc<std::cell::RefCell<Value>>),
+    Sample(Box<FileImport>, SlotId, u64),
+    Import(Box<FileImport>, u64, Option<TrackId>),
+    Cancelled,
+    Levels(JobId, Option<u64>, String),
+    Rendering(
+        JobId,
+        Option<Box<meter::Results>>,
+        Option<u64>,
+        String,
+        RenderNotes,
+    ),
+}
+const SOLO: &str = "The mix follows local solo.";
+const ANYWAY: &str = r#"To render anyway, set "without_missing":true."#;
+
+#[derive(Default)]
+struct RenderNotes {
+    remarks: Vec<String>,
+    // Only warn about side chains if the print actually replaced their source.
+    sources: BTreeMap<TrackId, Vec<ClipId>>,
+    listeners: Vec<(TrackId, SlotId, TrackId)>,
+}
+
+impl RenderNotes {
+    fn bounce(
+        p: &moss_project_model::Project,
+        src: &BounceSource,
+        options: &InPlaceOptions,
+        names: &mut crate::short_ids::ShortIds,
+    ) -> Self {
+        let mut notes = Self::default();
+        let mut selected = BTreeSet::new();
+        let mut tracks = BTreeSet::new();
+        match src {
+            BounceSource::Regions(ids) => {
+                selected.extend(ids.iter().copied());
+                tracks.extend(ids.iter().filter_map(|&id| p.clip(id).map(|c| c.track)));
+            }
+            BounceSource::Tracks(ids) => {
+                tracks.extend(p.with_subtracks(ids));
+                selected.extend(tracks.iter().flat_map(|&t| p.clips_on(t).map(|c| c.id)));
+            }
+        }
+        if options.source != SourceAction::Leave {
+            // The print of a listener already has what its side chain did.
+            let is_printed = |id| {
+                let mut clips = p.clips_on(id);
+                tracks.contains(&id) && clips.all(|c| c.muted || selected.contains(&c.id))
+            };
+            for track in p.strips_in_order() {
+                if is_printed(track.id) {
+                    continue;
+                }
+                for slot in p.slots(track.id) {
+                    if let Some(source) = slot.side_chain.filter(|id| tracks.contains(id)) {
+                        notes.listeners.push((track.id, slot.id, source));
+                        notes.sources.entry(source).or_insert_with(|| {
+                            p.with_subtracks(&[source])
+                                .into_iter()
+                                .flat_map(|t| p.clips_on(t))
+                                .filter(|c| !c.muted && selected.contains(&c.id))
+                                .map(|c| c.id)
+                                .collect()
+                        });
+                    }
+                }
+            }
+        }
+        if options.files == FilesPerBounce::Region || matches!(src, BounceSource::Regions(_)) {
+            notes.split_notes(p, &selected, options.files, names);
+        }
+        notes
+    }
+
+    fn split_notes(
+        &mut self,
+        p: &moss_project_model::Project,
+        selected: &BTreeSet<ClipId>,
+        files: FilesPerBounce,
+        names: &mut crate::short_ids::ShortIds,
+    ) {
+        let mut ends = BTreeMap::new();
+        let midi = || {
+            p.clips()
+                .filter(|c| !c.muted && c.kind == TrackKind::Instrument)
+        };
+        let key = |c: &moss_project_model::Clip, edge| {
+            (
+                c.track,
+                c.source,
+                c.midi_origin(),
+                c.sound_from,
+                c.pinned,
+                edge,
+            )
+        };
+        for left in midi() {
+            ends.insert(key(left, left.end()), left);
+        }
+        let mut held = Vec::new();
+        for right in midi() {
+            let Some(left) = ends.get(&key(right, right.start)) else {
+                continue;
+            };
+            let (a, b) = (selected.contains(&left.id), selected.contains(&right.id));
+            if !(a || b) || (a && b && files != FilesPerBounce::Region) {
+                continue;
+            }
+            let edge = right.source_start;
+            if p.notes(left.source)
+                .iter()
+                .any(|n| n.start < edge && n.end() > edge)
+            {
+                held.push((right.start, left.id, right.id));
+            }
+        }
+        if held.is_empty() {
+            return;
+        }
+        held.sort();
+        let mut pairs: Vec<_> = (held.iter().take(8))
+            .map(|&(_, a, b)| {
+                let (a, b) = (names.of(Thing::Region(a)), names.of(Thing::Region(b)));
+                format!("from {a} into {b}")
+            })
+            .collect();
+        if held.len() > pairs.len() {
+            pairs.push(format!("{} more", held.len() - pairs.len()));
+        }
+        self.remarks.push(format!(
+            r#"Notes are held {}. Releases may overlap. Bounce both sides together with files "one" to keep the sound."#,
+            pairs.join(", ")
+        ));
+    }
+
+    fn finish(
+        mut self,
+        p: &moss_project_model::Project,
+        names: &mut crate::short_ids::ShortIds,
+    ) -> Vec<String> {
+        for (track, slot, source) in self.listeners {
+            if p.slot(slot).is_some()
+                && (p.track(source).is_none()
+                    || self.sources[&source]
+                        .iter()
+                        .any(|&id| p.clip(id).is_none_or(|c| c.muted)))
+            {
+                let (track, slot, source) = (
+                    names.of(Thing::Track(track)),
+                    names.of(Thing::Slot(slot)),
+                    names.of(Thing::Track(source)),
+                );
+                self.remarks.push(format!(
+                    "{track} {slot} lost side chain audio from {source}."
+                ));
+            }
+        }
+        self.remarks
+    }
+}
+
+// A new directory keeps both mix paths and names chosen by export_tracks private.
+fn folder(base: PathBuf, prefix: &str) -> Result<PathBuf, Problem> {
+    for number in 1.. {
+        let path = base.join(format!("{prefix} {number}"));
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(Problem::new(format!("choose a writable folder. {e}"))),
+        }
+    }
+    Err(Problem::new("choose a new folder"))
+}
+fn render(
+    s: &mut Session,
+    path: &std::path::Path,
+    src: Option<BounceSource>,
+    range: BounceRange,
+) -> Result<JobId, moss_project_session::SessionError> {
+    let mut options = ExportOptions {
+        format: Format::Float32,
+        range,
+        ..Default::default()
+    };
+    options.render.include_volume_pan = true;
+    options.render.include_tail = matches!(src, Some(BounceSource::Tracks(_)));
+    match src {
+        Some(BounceSource::Tracks(ids)) => s.export_tracks(&ids, path, options),
+        Some(BounceSource::Regions(ids)) => s.export_regions(&ids, path, options),
+        None => s.bounce(&path.join("Mix.wav"), range, options.format),
+    }
+}
+impl Jobs {
+    pub fn start(
+        &mut self,
+        s: &mut Session,
+        work: Work,
+        by: AgentEdit,
+        names: &mut crate::short_ids::ShortIds,
+        report: &mut Value,
+    ) -> Result<Option<u64>, Problem> {
+        let owner = (s.editor().me(), by.agent.name.clone());
+        if self.pending.len() >= 32 && !matches!(work, Work::Local(..) | Work::Parameters(..)) {
+            return Err(Problem::new(
+                "Wait for a job to finish before starting another.",
+            ));
+        }
+        let step = by.agent.task;
+        let mut place = None;
+        let targets = match &work {
+            Work::Slice(id, ..) | Work::Levels(id, _) => vec![Thing::Region(*id)],
+            Work::Normalize(ids, _) => ids.iter().copied().map(Thing::Region).collect(),
+            Work::Place(src, ..) | Work::Export(Some(src), ..) => match src {
+                BounceSource::Tracks(ids) => ids.iter().copied().map(Thing::Track).collect(),
+                BounceSource::Regions(ids) => ids.iter().copied().map(Thing::Region).collect(),
+            },
+            _ => vec![],
+        };
+        let prefix = if targets.is_empty() {
+            String::new()
+        } else {
+            let more = match targets.len() {
+                n @ 9.. => format!(" and {} more", n - 8),
+                _ => String::new(),
+            };
+            let ids: Vec<_> = (targets.into_iter().take(8))
+                .map(|id| names.of(id))
+                .collect();
+            format!("{}{more} — ", ids.join(", "))
+        };
+        let mut missing = match &work {
+            Work::Place(src, options, false) => {
+                s.unavailable_for_render(Some(src), BounceRange::Song, Some(options))
+            }
+            Work::Export(src, range, false) => s.unavailable_for_render(src.as_ref(), *range, None),
+            Work::Slice(id, _, false) => s.unavailable_for_render(
+                Some(&BounceSource::Regions(vec![*id])),
+                BounceRange::Song,
+                None,
+            ),
+            _ => Ok(Vec::new()),
+        }
+        .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
+        if let Work::Export(None, BounceRange::Ticks(from, to), _) = work {
+            missing.retain(|(track, _)| s.project().needed_in_mix(*track, (from, to)));
+        }
+        let late = match &work {
+            Work::Place(_, _, true) | Work::Export(_, _, true) | Work::Slice(_, _, true) => {
+                Some(Late::GoOn)
+            }
+            Work::Place(..) | Work::Export(..) | Work::Slice(..) => Some(Late::Refuse(ANYWAY)),
+            _ => None,
+        };
+        // First what no waiting brings.
+        missing.sort_by_key(|(_, audio)| audio.percent().is_some());
+        if let Some((_, audio)) = missing.first() {
+            let files: BTreeSet<_> = missing.iter().map(|(_, audio)| audio.file).collect();
+            let more = match files.len() {
+                1 => String::new(),
+                all => format!(" {all} files are not here, see read check."),
+            };
+            return Err(Problem::new(format!(
+                "{prefix}{}{more} {ANYWAY}",
+                audio.message()
+            )));
+        }
+        let mut measurements = None;
+        let mut notes = RenderNotes::default();
+        let solo = || {
+            s.project()
+                .strips_in_order()
+                .iter()
+                .any(|track| s.track_state(track.id).soloed)
+        };
+        let job = match work {
+            Work::Local(tracks, action) => {
+                if let Local::Arm { on: true, linked } = action
+                    && let Some(reason) = self.microphone_denied
+                {
+                    let inputs = s
+                        .recording_inputs(&tracks, tracks[0], linked)
+                        .map_err(|e| Problem::new(e.to_string()))?;
+                    if !inputs.is_empty() {
+                        return Err(Problem::new(format!(
+                            "{} — {reason}",
+                            inputs
+                                .into_iter()
+                                .map(|id| names.of(Thing::Track(id)))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )));
+                    }
+                }
+                action.apply(s, &tracks, names, report)?;
+                return Ok(None);
+            }
+            Work::Parameters(id, values) => {
+                s.set_plugin_parameters_for(id, &values, by)
+                    .map_err(|e| Problem::new(e.to_string()))?;
+                return Ok(None);
+            }
+            Work::TakeOver(slots) => {
+                s.take_over_plugins_for(&slots, Some(by))
+                    .map_err(|e| Problem::new(e.to_string()))?;
+                return Ok(None);
+            }
+            Work::Slice(clip, at, _) => {
+                place = Some(step);
+                s.slice_region_for(clip, at, Some(by))
+            }
+            Work::Sample(path, slot) => {
+                let job = FileImport::start(s, path, None, 0, false, by);
+                return Ok(self.queue(owner, Pending::Sample(Box::new(job), slot, step)));
+            }
+            Work::Import(paths, track, at, midi) => {
+                let job = FileImport::start_many(s, paths, track, at, midi, by);
+                return Ok(self.queue(owner, Pending::Import(Box::new(job), step, track)));
+            }
+            Work::Levels(clip, range) => {
+                let id = s
+                    .levels_in(clip, range)
+                    .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
+                return Ok(self.queue(owner, Pending::Levels(id, None, prefix)));
+            }
+            Work::Normalize(ids, target) => {
+                let id = s
+                    .normalize_regions_for(&ids, target, Some(by))
+                    .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
+                return Ok(self.queue(owner, Pending::Levels(id, Some(step), prefix)));
+            }
+            Work::Place(src, options, _) => {
+                place = Some(step);
+                notes = RenderNotes::bounce(s.project(), &src, &options, names);
+                s.bounce_in_place_for(src, options, Some(by))
+            }
+            Work::Export(src, range, _) => {
+                if src.is_none() && solo() {
+                    notes.remarks.push(SOLO.into());
+                }
+                let base = s
+                    .path()
+                    .ok_or_else(|| Problem::new("save the project before exporting"))?;
+                let dest = folder(base, "Export")?;
+                let result = render(s, &dest, src, range);
+                if let Ok(id) = result {
+                    s.remove_empty_render_folder(id, dest);
+                } else {
+                    let _ = std::fs::remove_dir(dest);
+                }
+                result
+            }
+            Work::Measure(mut plan) => {
+                if plan.tracks.contains(&TrackId::OUTPUT) && solo() {
+                    plan.remarks
+                        .insert(SOLO.into(), vec![names.of(Thing::Track(TrackId::OUTPUT))]);
+                }
+                meter::start(s, plan).map(|(id, results)| {
+                    measurements = Some(Box::new(results));
+                    id
+                })
+            }
+        }
+        .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
+        if let Some(late) = late {
+            s.set_late(job, late);
+        }
+        Ok(self.queue(
+            owner,
+            Pending::Rendering(job, measurements, place, prefix, notes),
+        ))
+    }
+    fn queue(
+        &mut self,
+        owner: (moss_project_model::PersonId, String),
+        pending: Pending,
+    ) -> Option<u64> {
+        self.next += 1;
+        self.owners.insert(self.next, owner);
+        self.pending.insert(self.next, pending);
+        Some(self.next)
+    }
+}
+
+impl ActionRunner {
+    pub fn plugin_job(
+        &self,
+        s: &Session,
+        state: std::rc::Rc<std::cell::RefCell<Value>>,
+    ) -> Result<u64, Problem> {
+        let mut jobs = self.shared.jobs.borrow_mut();
+        if jobs.pending.len() >= 32 {
+            return Err(Problem::new("Wait for a job to finish."));
+        }
+        Ok(jobs
+            .queue(
+                (s.editor().me(), self.agent.clone()),
+                Pending::Plugin(state),
+            )
+            .unwrap())
+    }
+    /// Supply the window's decision for live audio. Offline inputs need no permission.
+    pub fn set_microphone_denied(&mut self, reason: Option<&'static str>) {
+        self.shared.jobs.borrow_mut().microphone_denied = reason;
+    }
+
+    /// For a job number that is missing or unknown.
+    pub fn choose_job(&self, s: &Session) -> Problem {
+        let jobs: Vec<_> = self
+            .shared
+            .jobs
+            .borrow()
+            .pending
+            .keys()
+            .filter(|&&n| self.owns(s, n))
+            .map(u64::to_string)
+            .collect();
+        let list = if jobs.is_empty() {
+            "none".into()
+        } else {
+            jobs.join(", ")
+        };
+        Problem::new(format!(
+            r#"Give a job number from do or measure, for example {{"job":1}}. Outstanding jobs: {list}."#
+        ))
+    }
+
+    /// After Session::tick, poll one job. Keep the last 100 completions, including failures.
+    pub fn job(&mut self, s: &mut Session, number: u64) -> Result<Value, Problem> {
+        if self.owns(s, number)
+            && let Some(answer) =
+                self.shared
+                    .jobs
+                    .borrow_mut()
+                    .poll(&mut self.shared.names.borrow_mut(), s, number)
+        {
+            return Ok(answer);
+        }
+        Err(self.choose_job(s))
+    }
+
+    fn owns(&self, s: &Session, number: u64) -> bool {
+        self.shared
+            .jobs
+            .borrow()
+            .owners
+            .get(&number)
+            .is_some_and(|(person, name)| *person == s.editor().me() && *name == self.agent)
+    }
+
+    pub fn cancel(&mut self, s: &mut Session, number: u64) -> bool {
+        self.owns(s, number) && self.shared.jobs.borrow_mut().cancel(s, number)
+    }
+}
+
+impl crate::SharedRunnerState {
+    /// After every Session::tick, so that jobs go on when nobody asks for them.
+    pub fn collect(&self, s: &mut Session) {
+        let mut jobs = self.jobs.borrow_mut();
+        let pending: Vec<_> = jobs.pending.keys().copied().collect();
+        for n in pending {
+            jobs.poll(&mut self.names.borrow_mut(), s, n);
+        }
+    }
+
+    pub fn cancel_jobs(&self, s: &mut Session, agent: Option<&str>) {
+        let mut jobs = self.jobs.borrow_mut();
+        let pending: Vec<_> = jobs
+            .pending
+            .keys()
+            .copied()
+            .filter(|n| agent.is_none_or(|name| jobs.owners[n].1 == name))
+            .collect();
+        for n in pending {
+            jobs.cancel(s, n);
+        }
+    }
+}
+
+impl Jobs {
+    fn poll(
+        &mut self,
+        names: &mut crate::short_ids::ShortIds,
+        s: &mut Session,
+        number: u64,
+    ) -> Option<Value> {
+        if let Some((_, answer)) = self.finished.iter().find(|(id, _)| *id == number) {
+            return Some(answer.clone());
+        }
+        let pending = self.pending.remove(&number)?;
+        let mut answer = self
+            .poll_job(names, s, number, pending)
+            .unwrap_or_else(|e| json!({"job":number,"finished":true,"result":null,"error":e.text}));
+        if answer["finished"] == true {
+            crate::tidy_reply(&mut answer);
+            if self.finished.len() == 100
+                && let Some((old, _)) = self.finished.pop_front()
+            {
+                self.owners.remove(&old);
+            }
+            self.finished.push_back((number, answer.clone()));
+        }
+        Some(answer)
+    }
+
+    fn poll_job(
+        &mut self,
+        names: &mut crate::short_ids::ShortIds,
+        s: &mut Session,
+        number: u64,
+        pending: Pending,
+    ) -> Result<Value, Problem> {
+        let running = |fraction: Option<f32>| match fraction {
+            Some(value) => json!({"job":number,"progress":value,"finished":false}),
+            None => json!({"job":number,"queued":true,"finished":false}),
+        };
+        let done = |result: Result<Value, String>| {
+            json!({
+                "job":number, "finished":true,
+                "result":result.as_ref().ok(), "error":result.as_ref().err()
+            })
+        };
+        match pending {
+            Pending::Plugin(state) => {
+                let mut reply = state.borrow().clone();
+                reply["job"] = number.into();
+                if reply["finished"] != true {
+                    self.pending.insert(number, Pending::Plugin(state));
+                }
+                Ok(reply)
+            }
+            Pending::Cancelled => Ok(done(Err("Cancelled".into()))),
+            Pending::Sample(task, slot, step) => {
+                let Some(result) = task.poll_zone(s, slot) else {
+                    let progress = task.progress();
+                    self.pending
+                        .insert(number, Pending::Sample(task, slot, step));
+                    return Ok(running(Some(progress)));
+                };
+                let answer = result.map(|id| {
+                    json!({"step":step, "zone":names.of(Thing::Zone(id)),
+                           "slot":names.of(Thing::Slot(slot))})
+                });
+                Ok(done(answer.map_err(|e| e.to_string())))
+            }
+            Pending::Import(task, step, track) => {
+                let mut remarks = Vec::new();
+                let Some(result) = task.poll_with_remarks(s, &mut remarks) else {
+                    let progress = task.progress();
+                    self.pending
+                        .insert(number, Pending::Import(task, step, track));
+                    return Ok(running(Some(progress)));
+                };
+                Ok(done(
+                    result
+                        .map(|ids| {
+                            let tracks = ids
+                                .iter()
+                                .filter_map(|id| s.project().clip(*id))
+                                .map(|c| names.of(Thing::Track(c.track)))
+                                .collect::<Vec<_>>();
+                            let regions = ids
+                                .into_iter()
+                                .map(|id| names.of(Thing::Region(id)))
+                                .collect::<Vec<_>>();
+                            if let Some(id) = track && s.project().track(id).is_none()
+                                && let (Some(new), Some(region)) = (tracks.first(),regions.first()) {
+                                let old = names.of(Thing::Track(id));
+                                remarks.push(format!("{old} was deleted during import. Recording {region} is on new track {new}."));
+                            }
+                            json!({"step":step,"tracks":tracks,"regions":regions,"remarks":remarks})
+                        })
+                        .map_err(|e| e.to_string()),
+                ))
+            }
+            Pending::Levels(id, step, prefix) => {
+                let Some(result) = s.take_level_job(id) else {
+                    self.pending
+                        .insert(number, Pending::Levels(id, step, prefix));
+                    return Ok(running(s.level_progress(id)));
+                };
+                Ok(done(result.map_err(|e| format!("{prefix}{e}")).map(
+                    |levels| {
+                        let Some(step) = step else {
+                            // Session::levels measures exactly one region.
+                            let (&clip, level) = levels
+                                .regions
+                                .first_key_value()
+                                .expect("every completed single-region measurement has a level");
+                            let db = |v: f64| v.is_finite().then(|| (v * 10.).round() / 10.);
+                            return json!({
+                                "region":names.of(Thing::Region(clip)),
+                                "peak_dbfs":db(level.peak_dbfs),
+                                "true_peak_dbtp":db(level.true_peak_dbtp),
+                                "rms_dbfs":db(20.*level.rms.log10()),
+                                "loudness_lufs":db(level.loudness_lufs)
+                            });
+                        };
+                        let gains = levels
+                            .gain_db
+                            .into_iter()
+                            .map(|(id, db)| (names.of(Thing::Region(id)), db))
+                            .collect::<BTreeMap<_, _>>();
+                        let mut region_names = |ids: Vec<ClipId>| {
+                            ids.into_iter()
+                                .map(|id| names.of(Thing::Region(id)))
+                                .collect::<Vec<_>>()
+                        };
+                        let changed = s.history().iter().any(|h| {
+                            h.author.person == s.editor().me()
+                                && h.author.agent.as_ref().is_some_and(|a| a.task == step)
+                        });
+                        json!({
+                            "step":changed.then_some(step),
+                            "gain_db":gains, "limited":region_names(levels.limited),
+                            "skipped":region_names(levels.skipped),
+                            "measured":levels.regions.len()
+                        })
+                    },
+                )))
+            }
+            Pending::Rendering(id, measurements, step, prefix, notes) => {
+                if let Some((_, job)) = s.bounce_jobs().find(|(other, _)| *other == id) {
+                    self.pending.insert(
+                        number,
+                        Pending::Rendering(id, measurements, step, prefix, notes),
+                    );
+                    return Ok(running(job.fraction));
+                }
+                let result = s.take_finished_job(id).ok_or_else(|| {
+                    Problem::new("the session result has already been collected. Poll Desk before take_finished")
+                })?;
+                let result = match result {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return Ok(done(Err(format!("{prefix}{e}"))));
+                    }
+                };
+                if let Some(mut results) = measurements {
+                    for (track, text) in result.track_remarks {
+                        let name = names.of(Thing::Track(track));
+                        let ids = results.remarks.entry(text).or_default();
+                        if !ids.contains(&name) {
+                            ids.push(name);
+                        }
+                    }
+                    return Ok(done(results.finish()));
+                }
+                let mut remarks = result.remarks;
+                for (track, blocked, reason) in result.absent {
+                    let strip = names.of(Thing::Track(blocked));
+                    let name = names.of(Thing::Track(track));
+                    remarks.push(format!(
+                        "{name} exported alone. Absent from the mix ({strip}: {reason})."
+                    ));
+                }
+                remarks.extend(notes.finish(s.project(), names));
+                let tracks: Vec<_> = result
+                    .tracks
+                    .iter()
+                    .map(|id| names.of(Thing::Track(*id)))
+                    .collect();
+                let regions: Vec<_> = result
+                    .regions
+                    .iter()
+                    .map(|id| names.of(Thing::Region(*id)))
+                    .collect();
+                Ok(done(Ok(json!({
+                    "step":step, "tracks":tracks, "regions":regions, "files":result.files,
+                    "remarks":remarks,
+                    "recordings":result.recordings.iter().map(ToString::to_string).collect::<Vec<_>>()
+                }))))
+            }
+        }
+    }
+    fn cancel(&mut self, s: &mut Session, number: u64) -> bool {
+        match self.pending.get(&number) {
+            Some(Pending::Plugin(state)) => {
+                if state.borrow()["finished"] == true {
+                    return false;
+                }
+                state.replace(json!({"finished":true,"error":"Cancelled"}));
+                true
+            }
+            Some(Pending::Import(..) | Pending::Sample(..)) => {
+                self.pending.insert(number, Pending::Cancelled);
+                true
+            }
+            Some(Pending::Cancelled) => false,
+            Some(Pending::Levels(id, ..) | Pending::Rendering(id, ..)) => s.cancel(*id),
+            None => false,
+        }
+    }
+}

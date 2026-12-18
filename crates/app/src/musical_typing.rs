@@ -1,8 +1,8 @@
 //! The play surface lives inside the project window. Call key on both edges
 //! before handling plain key commands when the project itself has focus.
 
-use crate::ui::Floating;
-use crate::{theme, ui};
+use crate::widgets::Floating;
+use crate::{widgets, widgets::theme};
 use gpui::{
     Context, EventEmitter, FocusHandle, KeyDownEvent, KeyEvent, KeyUpEvent, MouseButton, Window,
     div, prelude::*, px, relative,
@@ -217,12 +217,12 @@ impl MusicalTyping {
     fn control(&self, key: char, label: String, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
         let id = format!("typing-{key}");
         let button = if NOTES.contains(key) {
-            ui::frame(id, label)
+            widgets::frame(id, label)
                 .cursor_pointer()
                 .bg(theme::accent())
                 .text_color(theme::on(theme::accent()))
         } else {
-            ui::toggle(id, label, self.active(key))
+            widgets::toggle(id, label, self.active(key))
         };
         button.on_mouse_down(
             MouseButton::Left,
@@ -354,14 +354,14 @@ impl Render for MusicalTyping {
                     .justify_center()
                     .h(px(22.))
                     .child("Musical Typing")
-                    .child(ui::close("close-typing").absolute().left_0().on_click(
+                    .child(widgets::close("close-typing").absolute().left_0().on_click(
                         cx.listener(|this, _, window, cx| this.set_visible(false, window, cx)),
                     )),
             )
             .child(self.controls(cx))
             .child(keys)
             .when(self.held.iter().any(|p| p.mouse), |panel| {
-                panel.child(ui::pointer_tracker(move |position, _, cx| {
+                panel.child(widgets::pointer_tracker(move |position, _, cx| {
                     if position.is_none() {
                         let _ = view.update(cx, |this, cx| this.release_mouse(cx));
                     }

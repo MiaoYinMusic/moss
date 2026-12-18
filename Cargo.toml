@@ -1,18 +1,18 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/model",
-    "crates/engine",
+    "crates/project-model",
+    "crates/audio-engine",
     "crates/effects",
     "crates/instruments",
-    "crates/host",
-    "crates/media",
-    "crates/midi",
-    "crates/direct",
-    "crates/sync",
-    "crates/stretch",
-    "crates/voice",
-    "crates/session",
+    "crates/plugin-host",
+    "crates/media-files",
+    "crates/midi-input",
+    "crates/sharing-network",
+    "crates/sharing",
+    "crates/time-stretch",
+    "crates/voice-chat",
+    "crates/project-session",
     "crates/actions",
     "crates/app",
 ]
@@ -23,20 +23,20 @@ edition = "2024"
 publish = false
 
 # Versions below were the current crates.io releases on 2026-12-12; the API of
-# each was read from source before use. See ARCHITECTURE.md for the notes.
+# each was read from source before use. See docs/architecture.md for the notes.
 [workspace.dependencies]
-moss-model = { path = "crates/model" }
-moss-engine = { path = "crates/engine" }
+moss-project-model = { path = "crates/project-model" }
+moss-audio-engine = { path = "crates/audio-engine" }
 moss-effects = { path = "crates/effects" }
 moss-instruments = { path = "crates/instruments" }
-moss-host = { path = "crates/host" }
-moss-media = { path = "crates/media" }
-moss-midi = { path = "crates/midi" }
-moss-direct = { path = "crates/direct" }
-moss-sync = { path = "crates/sync" }
-moss-stretch = { path = "crates/stretch" }
-moss-voice = { path = "crates/voice" }
-moss-session = { path = "crates/session" }
+moss-plugin-host = { path = "crates/plugin-host" }
+moss-media-files = { path = "crates/media-files" }
+moss-midi-input = { path = "crates/midi-input" }
+moss-sharing-network = { path = "crates/sharing-network" }
+moss-sharing = { path = "crates/sharing" }
+moss-time-stretch = { path = "crates/time-stretch" }
+moss-voice-chat = { path = "crates/voice-chat" }
+moss-project-session = { path = "crates/project-session" }
 moss-actions = { path = "crates/actions" }
 
 # UI. `runtime_shaders` compiles Metal shaders at startup, so the separate
@@ -64,8 +64,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 webpki-roots = "1.0.12"
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 
-# Direct connections to a sharing server through home routers. Only `moss-direct`
-# uses these three. The relay runs inside the server, see crates/direct.
+# Direct connections to a sharing server through home routers. Only `moss-sharing-network`
+# uses these three. The relay runs inside the server, see crates/sharing-network.
 iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring", "fast-apple-datapath"] }
 iroh-relay = { version = "=1.7.0", default-features = false, features = ["server"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
@@ -84,7 +84,7 @@ objc2 = "0.6.5"
 objc2-app-kit = "0.3.2"          # plugin editor windows
 objc2-foundation = "0.3.2"
 objc2-core-foundation = "0.3.2"  # CFBundle, to load VST3 bundles
-objc2-core-audio = "0.3.2"       # output latency; see engine/src/latency.rs
+objc2-core-audio = "0.3.2"       # output latency; see audio-engine/src/devices/latency.rs
 objc2-core-audio-types = "0.3.2"
 objc2-audio-toolbox = "0.3.2"    # reads audio files of every format macOS knows
 objc2-core-midi = "0.3.2"        # MIDI keyboards

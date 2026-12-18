@@ -1,0 +1,383 @@
+//! Test engine setup and device changes.
+
+use std::sync::Mutex;
+
+use moss_project_model::TICKS_PER_QUARTER as BEAT;
+
+use super::*;
+use crate::engine::playback_plan::{Fade, PlanNote, PlanTrack};
+use crate::processor::{NoteEvent, NoteKind, Transport};
+use crate::renderer::track::MAX_SLOTS;
+use crate::test_synth::TestSynth;
+
+const RATE: f64 = 48_000.0;
+
+fn millis(millis: u64) -> Duration {
+    Duration::from_millis(millis)
+}
+
+/// Instrument tracks that hold a note for eight beats.
+fn song(keys: &[TrackKey]) -> Plan {
+    let tracks = keys.iter().map(|key| PlanTrack {
+        key: *key,
+        is_instrument: true,
+        notes: PlanNote::sorted([PlanNote {
+            start: 0,
+            end: 8 * BEAT,
+            key: 60,
+            velocity: 1.0,
+        }]),
+        ..PlanTrack::default()
+    });
+    Plan {
+        tracks: tracks.collect(),
+        ..Plan::default()
+    }
+}
+
+fn synth() -> Option<Box<dyn AudioProcessor>> {
+    Some(Box::new(TestSynth::new(RATE)))
+}
+
+/// Counts how many of them are alive, and checks where they are dropped.
+struct Counted(Arc<Mutex<i32>>, std::thread::ThreadId);
+
+impl Counted {
+    fn boxed(alive: &Arc<Mutex<i32>>) -> Option<Box<dyn AudioProcessor>> {
+        *alive.lock().unwrap() += 1;
+        let here = std::thread::current().id();
+        Some(Box::new(Self(alive.clone(), here)))
+    }
+}
+
+impl AudioProcessor for Counted {
+    fn process(
+        &mut self,
+        _: &Transport,
+        _: &[NoteEvent],
+        _: Instant,
+        _: &mut [f32],
+        _: &mut [f32],
+    ) {
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        assert_eq!(std::thread::current().id(), self.1);
+        *self.0.lock().unwrap() -= 1;
+    }
+}
+
+#[test]
+fn tracks_have_their_own_processors_and_meters() {
+    let mut engine = Engine::offline(song(&[1, 2]), RATE);
+    engine.set_processor(1, 0, synth());
+    engine.play();
+    let audio = engine.advance(millis(200));
+    assert!(audio.iter().any(|sample| sample.abs() > 0.1));
+    assert!(engine.take_track_levels(1)[0] > 0.1);
+    // No instrument, no sound.
+    assert_eq!(engine.take_track_levels(2), [0.0; 2]);
+    assert_eq!(engine.take_track_levels(99), [0.0; 2]);
+    assert!(engine.take_meters().levels[1] > 0.1);
+    engine.set_bypass(1, 0, true);
+    engine.advance(millis(100));
+    engine.take_track_levels(1);
+    engine.advance(millis(100));
+    assert_eq!(engine.take_track_levels(1), [0.0; 2]);
+}
+
+#[test]
+fn processors_come_back_when_they_are_replaced_or_their_track_is_gone() {
+    let alive = Arc::default();
+    let mut engine = Engine::offline(song(&[1]), RATE);
+    engine.set_processor(1, 0, Counted::boxed(&alive));
+    engine.set_processor(1, MAX_SLOTS - 1, Counted::boxed(&alive));
+    // Before the plan knows the track.
+    engine.set_processor(2, 0, Counted::boxed(&alive));
+    engine.advance(millis(50));
+    assert!(engine.poll().is_empty());
+    engine.set_processor(1, 0, None);
+    engine.set_processor(1, MAX_SLOTS, Counted::boxed(&alive));
+    engine.advance(millis(50));
+    let returned = engine.poll();
+    assert_eq!((returned.len(), *alive.lock().unwrap()), (2, 4));
+    drop(returned);
+
+    engine.set_plan(song(&[2]));
+    engine.advance(millis(50));
+    assert_eq!(engine.poll().len(), 1);
+    engine.set_plan(song(&[]));
+    engine.advance(millis(50));
+    assert_eq!(engine.poll().len(), 1);
+    assert_eq!(*alive.lock().unwrap(), 0);
+
+    engine.set_processor(3, 0, Counted::boxed(&alive));
+    engine.advance(millis(50));
+    drop(engine);
+    assert_eq!(*alive.lock().unwrap(), 0);
+}
+
+#[test]
+fn plans_do_not_pile_up_when_audio_has_stopped() {
+    let mut engine = Engine::offline(song(&[1]), RATE);
+    engine.set_processor(1, 0, synth());
+    for _ in 0..5_000 {
+        engine.set_plan(song(&[1]));
+    }
+    assert!(engine.outbox.len() <= 1);
+    // The last one wins once it goes on.
+    engine.set_plan(song(&[]));
+    engine.play();
+    for _ in 0..20 {
+        engine.advance(millis(20));
+        drop(engine.poll());
+    }
+    let audio = engine.advance(millis(20));
+    assert!(audio.iter().all(|sample| *sample == 0.0));
+}
+
+#[test]
+fn clips_that_stay_the_same_are_recognised_although_they_were_built_again() {
+    let samples: Arc<[f32]> = [0.5; 200_000].into();
+    let build = |gain: f32| {
+        let clip = PlanClip {
+            reversed: false,
+            start: 0,
+            end: 4 * BEAT,
+            samples: samples.clone(),
+            first_frame: 0,
+            gain,
+            fade_in: Fade::default(),
+            fade_out: Fade::default(),
+        };
+        let mut plan = song(&[1]);
+        plan.tracks[0].clips = [clip].into();
+        plan
+    };
+    let mut engine = Engine::offline(build(1.0), RATE);
+    let first = engine.tracks[&1].clips.clone();
+    engine.play();
+    engine.set_plan(build(1.0));
+    assert!(Arc::ptr_eq(&engine.tracks[&1].clips, &first));
+    assert_eq!(engine.advance(millis(50)).last(), Some(&0.5));
+    engine.set_plan(build(0.5));
+    assert!(!Arc::ptr_eq(&engine.tracks[&1].clips, &first));
+    assert_eq!(engine.advance(millis(50)).last(), Some(&0.25));
+}
+
+/// What happens while there is no device to play on.
+fn without_device(plan: Plan) -> Engine {
+    let mut engine = Engine::new(plan, RATE, Arc::default(), Driver::None);
+    engine.problem = Some("There is no audio output.".to_owned());
+    engine.retry_at = Instant::now() + Duration::from_secs(3_600);
+    engine
+}
+
+#[test]
+fn without_a_device_processors_still_come_back() {
+    let alive = Arc::default();
+    let mut engine = without_device(song(&[1]));
+    assert!(engine.has_failed());
+    engine.set_processor(1, 0, Counted::boxed(&alive));
+    engine.set_processor(1, 0, Counted::boxed(&alive));
+    let returned = engine.poll();
+    assert_eq!(returned.len(), 1);
+    drop(returned);
+    engine.set_plan(song(&[]));
+    drop(engine.poll());
+    assert_eq!(*alive.lock().unwrap(), 0);
+    engine.seek(3 * BEAT);
+    assert_eq!(engine.playhead(), (3 * BEAT) as f64);
+    assert!(engine.advance(millis(10)).is_empty());
+}
+
+#[test]
+fn the_renderer_survives_its_stream() {
+    let alive = Arc::default();
+    let mut engine = without_device(song(&[1]));
+    engine.set_processor(1, 0, Counted::boxed(&alive));
+    drop(engine.poll());
+    let Driver::None(renderer) = std::mem::replace(&mut engine.driver, Driver::Changing) else {
+        panic!("there is no device");
+    };
+    // A callback that is at work when the stream has to go.
+    let cell = RendererCell::new(renderer);
+    std::thread::scope(|scope| {
+        let (started, wait) = std::sync::mpsc::channel();
+        let cell = &cell;
+        scope.spawn(move || {
+            cell.borrow(|_| {
+                started.send(()).unwrap();
+                std::thread::sleep(millis(30));
+            });
+        });
+        wait.recv().unwrap();
+        engine.driver = Driver::None(cell.take().unwrap());
+    });
+    // A late one finds nothing.
+    cell.borrow(|_| panic!("the renderer was taken"));
+    assert_eq!(*alive.lock().unwrap(), 1);
+    drop(engine);
+    assert_eq!(*alive.lock().unwrap(), 0);
+}
+
+#[test]
+fn a_call_goes_on_at_another_output() {
+    let mut engine = Engine::offline(Plan::default(), RATE);
+    let mut voice = engine.take_voice_output().unwrap();
+    engine.advance(millis(5));
+    voice.push(&vec![0.5; voice.wanted()]);
+    let Driver::Offline { renderer, .. } = std::mem::replace(&mut engine.driver, Driver::Changing)
+    else {
+        panic!("it is offline");
+    };
+    // The old output closes, there is none for a while, and then another one opens.
+    engine.driver = Driver::None(RendererCell::new(renderer).take().unwrap());
+    engine.retry_at = Instant::now() + Duration::from_secs(3_600);
+    drop(engine.poll());
+    // It stays full meanwhile, and nothing waits.
+    assert_eq!(voice.wanted(), 0);
+    let Driver::None(renderer) = std::mem::replace(&mut engine.driver, Driver::Changing) else {
+        panic!("there is no device");
+    };
+    let cell = RendererCell::new(renderer);
+    let mut output = [0.0; 2 * 512];
+    cell.borrow(|renderer| {
+        (engine.shared).callback(renderer, &mut output, 2, RATE, 1, 1);
+    });
+    assert_eq!(output[2 * 300..], [0.5; 2 * 212]);
+    assert!(voice.wanted() > 0);
+    assert!(voice.push(&[0.5; 100]) == 100);
+}
+
+#[test]
+fn the_playhead_shows_the_count_in_and_then_the_destination_of_a_seek() {
+    let mut engine = Engine::offline(Plan::default(), RATE);
+    let beats = |engine: &Engine| engine.playhead() / BEAT as f64;
+    engine.record(0, 2);
+    assert_eq!(beats(&engine), -8.0);
+    // Two beats per second.
+    engine.advance(millis(1_000));
+    assert!((beats(&engine) + 6.0).abs() < 0.02);
+    engine.advance(millis(3_500));
+    assert!((beats(&engine) - 1.0).abs() < 0.02);
+    engine.seek(BEAT);
+    engine.seek(2 * BEAT);
+    // At once, although nothing was rendered.
+    assert_eq!(beats(&engine), 2.0);
+}
+
+#[test]
+fn a_live_note_is_heard_after_the_latency_that_is_reported() {
+    let mut engine = Engine::offline(Plan::default(), RATE);
+    engine.set_processor(7, 0, synth());
+    engine.set_plan(song(&[7]));
+    engine.set_live_track(Some(7));
+    engine.advance(millis(100));
+    let on = NoteKind::On { velocity: 1.0 };
+    assert!(engine.live_input().push(engine.host_time(), on, 64));
+    let audio = engine.advance(millis(100));
+    let first = audio.iter().position(|sample| *sample != 0.0).unwrap() / 2;
+    let expected = engine.live_latency().as_secs_f64() * RATE;
+    // The sine starts at zero, so its second sample is the first to be seen.
+    assert!((first as f64 - expected).abs() < 2.0, "{first} {expected}");
+}
+
+#[test]
+fn muting_silences_the_speakers_but_not_the_meters() {
+    let mut engine = Engine::offline(song(&[1]), RATE);
+    engine.set_processor(1, 0, synth());
+    engine.set_muted(true);
+    engine.play();
+    let audio = engine.advance(millis(100));
+    assert!(audio.iter().all(|sample| *sample == 0.0));
+    let meters = engine.take_meters();
+    assert!(meters.levels[0] > 0.1 && meters.load > 0.0);
+}
+
+/// Opens the real output, muted. Run it with
+/// `cargo test -p moss-audio-engine -- --ignored --nocapture real_output`.
+#[test]
+#[ignore = "needs a sound card"]
+fn the_real_output_plays_at_the_right_speed_and_can_be_changed() {
+    println!("{:#?}", crate::output_devices());
+    for (rate, buffer_frames) in [(48_000.0, 256), (44_100.0, 128)] {
+        let options = EngineOptions {
+            sample_rate: rate,
+            buffer_frames,
+            output: None,
+            muted: true,
+        };
+        let mut engine = Engine::start(song(&[1]), options);
+        assert_eq!(engine.problem(), None);
+        engine.set_processor(1, 0, synth());
+        engine.play();
+        for (change, id) in [(512, None), (64, Some(engine.output().id.clone()))] {
+            std::thread::sleep(millis(500));
+            let (before, at) = (engine.playhead(), crate::host_time());
+            let heard = engine.heard_at(at).unwrap();
+            std::thread::sleep(millis(500));
+            let beats = (engine.playhead() - before) / BEAT as f64;
+            println!(
+                "{}, live {:.1?}, {beats:.3} beats in half a second, {heard:?}, {:?}",
+                engine.output(),
+                engine.live_latency(),
+                engine.take_meters(),
+            );
+            assert!((beats - 1.0).abs() < 0.05);
+            assert!(engine.poll().is_empty());
+            engine.set_output(id, change).unwrap();
+        }
+        let error = engine.set_output(Some("nonsense".to_owned()), 256);
+        println!("{}", error.unwrap_err());
+        // The old one goes on.
+        assert!(!engine.has_failed());
+        assert_eq!(engine.output().buffer_frames, 64);
+        // What a device does that is unplugged.
+        let before = engine.playhead();
+        engine.shared.failed.store(true, Relaxed);
+        assert!(engine.poll().is_empty());
+        std::thread::sleep(millis(300));
+        assert!(!engine.has_failed() && engine.playhead() > before + BEAT as f64 / 4.0);
+    }
+    assert_eq!(crate::allocation_violations(), 0);
+}
+
+#[test]
+fn rebuilt_mixer_curves_reach_the_audio_thread_with_the_same_points() {
+    use moss_project_model::{Curve, Motion};
+    let build = || {
+        let mut plan = song(&[1, 2]);
+        let curve = Curve::new(Motion::Fader, [(0, -6.), (BEAT, 0.)]);
+        plan.tracks[0].automation.volume = curve.clone();
+        plan.tracks[0].sends = [crate::PlanSend {
+            to: 2,
+            tap: crate::Tap::PostPan,
+            gain: 1.,
+            curve,
+            is_off: false,
+        }]
+        .into();
+        plan
+    };
+    let plan = build();
+    let first = plan.tracks[0].automation.volume.clone().unwrap();
+    let mut engine = Engine::offline(plan, RATE);
+    engine.set_plan(build());
+    engine.advance(millis(10));
+    drop(engine.poll());
+    engine.set_plan(song(&[1, 2]));
+    engine.advance(millis(10));
+    let Ok(Garbage::Plan(old)) = engine.garbage.pop() else {
+        panic!("missing old plan")
+    };
+    let t = &old.plan.tracks[0];
+    for curve in [&t.automation.volume, &t.sends[0].curve] {
+        assert!(std::ptr::eq(
+            curve.as_ref().unwrap().points(),
+            first.points()
+        ));
+    }
+}

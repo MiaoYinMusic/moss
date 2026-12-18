@@ -1,0 +1,19 @@
+[package]
+name = "moss-sharing-network"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Connect to a sharing server directly or through a relay."
+
+[features]
+test-relay = []
+
+[dependencies]
+iroh = { workspace = true }
+iroh-relay = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+subtle = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }

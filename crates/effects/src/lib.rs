@@ -12,7 +12,7 @@ pub use dynamics::{TRUE_PEAK_PHASES, compressor_curve};
 pub use eq::eq_response;
 pub use parameter::{Effect, Kind, Parameter, Unit};
 
-use moss_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
+use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use std::sync::{
     Arc,
     atomic::{
@@ -41,7 +41,7 @@ struct Knob {
 
 const HISTORY: usize = 16384;
 // Keep a whole unpublished block outside the reader's window.
-const RING: usize = HISTORY + moss_engine::MAX_BLOCK;
+const RING: usize = HISTORY + moss_audio_engine::MAX_BLOCK;
 
 struct Shared {
     effect: Effect,
@@ -200,7 +200,7 @@ struct Processor<D> {
     settings: Settings,
     capture: usize,
     quiet: usize,
-    detector: Option<Box<[[f32; moss_engine::MAX_BLOCK]; 2]>>,
+    detector: Option<Box<[[f32; moss_audio_engine::MAX_BLOCK]; 2]>>,
     connected: bool,
     dsp: D,
 }
@@ -220,7 +220,7 @@ fn processor<D: Dsp + 'static>(shared: &Arc<Shared>, rate: f64, dsp: D) -> Box<d
             glide: 0,
         },
         detector: matches!(shared.effect, Effect::Compressor | Effect::Gate)
-            .then(|| Box::new([[0.; moss_engine::MAX_BLOCK]; 2])),
+            .then(|| Box::new([[0.; moss_audio_engine::MAX_BLOCK]; 2])),
         connected: false,
         capture: 0,
         quiet: 0,

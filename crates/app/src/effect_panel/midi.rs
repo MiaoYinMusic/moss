@@ -1,3 +1,5 @@
+//! Edit MIDI effect settings.
+
 use super::*;
 use crate::piano_roll::key_name;
 use MidiEffect::*;
@@ -40,7 +42,7 @@ impl Panel {
 
     fn arpeggio(&self) -> Div {
         let mut chart = area(12., 46., 552., 94.).bg(theme::lcd()).rounded(px(7.));
-        let notes = moss_model::MidiChain::arpeggio_preview(&self.data.values);
+        let notes = moss_project_model::MidiChain::arpeggio_preview(&self.data.values);
         let scale = 528. / notes[16].start as f32;
         let range = 12. * self.value(3002).round() as f32 - 1.;
         for (i, note) in notes.iter().take(16).enumerate() {
@@ -78,14 +80,17 @@ impl Panel {
             if delta == 1 {
                 group = group.child(centered().w(px(48.)).child(key_name(key)));
             }
-            group = group.child(ui::button(id, label).w(px(38.)).justify_center().on_click(
-                cx.listener(move |p, _, _, cx| {
-                    p.selection.input = Some((i32::from(key) + delta).clamp(0, 127) as u8);
-                    cx.notify();
-                }),
-            ));
+            group = group.child(
+                widgets::button(id, label)
+                    .w(px(38.))
+                    .justify_center()
+                    .on_click(cx.listener(move |p, _, _, cx| {
+                        p.selection.input = Some((i32::from(key) + delta).clamp(0, 127) as u8);
+                        cx.notify();
+                    })),
+            );
         }
-        let first = moss_model::chord_start(key);
+        let first = moss_project_model::chord_start(key);
         let pitches: Vec<_> = (3011..=3016)
             .filter_map(|id| {
                 let v = self.value(id).round() as i32;
@@ -107,11 +112,13 @@ impl Panel {
             .map(key_name)
             .collect::<Vec<_>>()
             .join("  ");
-        group = group.child(ui::button("store-chord", "Store for Key").px_2().on_click(
-            cx.listener(move |p, _, _, cx| {
-                cx.emit(PanelEvent::Chord(p.data.slot, key, pitches.clone()));
-            }),
-        ));
+        group = group.child(
+            widgets::button("store-chord", "Store for Key")
+                .px_2()
+                .on_click(cx.listener(move |p, _, _, cx| {
+                    cx.emit(PanelEvent::Chord(p.data.slot, key, pitches.clone()));
+                })),
+        );
         let notes = if label.is_empty() { "Silent" } else { &label };
         let display = area(12., 204., 588., 78.)
             .bg(theme::lcd())

@@ -1,0 +1,2252 @@
+//! The open project: its life, its edits, and the order in which the parts work.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use moss_audio_engine::{Engine, EngineOptions, Meters, OutputInfo, Plan};
+use moss_media_files::Store;
+use moss_project_model::{
+    ClipId, Device, Dirty, EditConflict, EditError, Editor, Field, FileHash, HistoryEntry,
+    InputChannels, Outcome, Project, SlotId, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind, UndoScope,
+};
+
+use crate::automation::Automation;
+use crate::playback_plan::{Need, Overlay, Planner};
+use crate::recording::Recording;
+use crate::sharing::Sharing;
+use crate::sounds::{Analysis, News, Sounds, Surroundings};
+use crate::state::{Changed, Core, Mix, Output, Preferences, Setup, TrackState, key_of};
+use crate::voice_chat::Call;
+use crate::{SAMPLE_RATE, SessionError, Transport};
+
+type AddedSends = (TrackId, Vec<(TrackId, moss_project_model::SendId)>);
+
+/// Fold state belongs to this window, never to shared history.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct StackView {
+    closed: BTreeSet<TrackId>,
+    mixer_closed: BTreeSet<TrackId>,
+    independent: bool,
+}
+
+/// An open project with everything that makes it sound. See the
+/// [crate](crate)'s introduction.
+///
+/// Keep it on the main thread and call [`tick`](Self::tick) about 100 times a
+/// second, also while nothing plays. Dropping it is like [`close`](Self::close),
+/// without the errors.
+pub struct Session {
+    pub(crate) core: Core,
+    pub(crate) automation: Automation,
+    pub(crate) sounds: Sounds,
+    pub(crate) recording: Recording,
+    pub(crate) sharing: Sharing,
+    pub(crate) call: Call,
+    pub(crate) planner: Planner,
+    /// See [`Planner::needs`], and the playhead for which it was computed.
+    needs: (Vec<Need>, Ticks),
+    overlay: Option<BTreeMap<TrackId, Overlay>>,
+    /// Edits that `sounds` has not seen: it makes some itself.
+    unseen: Dirty,
+    /// What the plan does not contain yet. Grows during a recording.
+    unplanned: (Dirty, News),
+    /// Where the files of a project are that is not on disk.
+    temporary: Option<PathBuf>,
+    last_agent_task: u64,
+    agent_seen: Option<u64>,
+    /// What agents have not been told yet. See [`Session::take_crossings`].
+    crossings: Vec<EditConflict>,
+    groups_active: bool,
+    /// Their edges cannot be saved. Do not try again in every tick.
+    loops_failed: bool,
+    pub stack_view: StackView,
+    pub(crate) strip_selection: BTreeSet<TrackId>,
+    // A bus selected in the mixer may never have had a row in the tracks area.
+    hidden_strips: BTreeSet<TrackId>,
+    is_closed: bool,
+}
+
+/// How many edits of one agent that others have crossed the window tells one by one.
+const SHOWN_CROSSINGS: usize = 3;
+
+/// Kept with a job until its one edit is ready to commit.
+#[derive(Clone)]
+pub struct AgentEdit {
+    pub agent: moss_project_model::Agent,
+    pub label: String,
+}
+
+pub(crate) fn job_edit<R>(
+    editor: &mut Editor,
+    by: Option<&AgentEdit>,
+    label: &str,
+    edit: impl FnOnce(&mut Editor) -> Result<R, EditError>,
+) -> Result<R, EditError> {
+    let Some(by) = by else {
+        return editor.group_within(moss_sharing::MAX_CHANGE, label, edit);
+    };
+    editor.set_agent(Some(by.agent.clone()));
+    let result = editor.group_within(moss_sharing::MAX_CHANGE, &by.label, edit);
+    editor.set_agent(None);
+    result
+}
+
+impl Session {
+    /// Reserve before starting work. Two queued jobs can finish in either order.
+    pub fn agent_edit(&mut self, name: &str, label: &str) -> AgentEdit {
+        // Only opening or receiving shared history can bring in another task.
+        // Retrying while a file loads should not copy and sort the whole history.
+        let seen = self.editor().seen();
+        if self.agent_seen != Some(seen) {
+            let me = self.editor().me();
+            let last = self
+                .history()
+                .into_iter()
+                .filter(|h| h.author.person == me)
+                .filter_map(|h| h.author.agent.map(|a| a.task))
+                .max()
+                .unwrap_or(0);
+            self.last_agent_task = self.last_agent_task.max(last);
+            self.agent_seen = Some(seen);
+        }
+        self.last_agent_task = self.last_agent_task.wrapping_add(1);
+        AgentEdit {
+            agent: moss_project_model::Agent {
+                name: name.into(),
+                task: self.last_agent_task,
+            },
+            label: label.into(),
+        }
+    }
+
+    /// What these agents should know about their edits that crossed one of somebody else,
+    /// such as that one was taken back, the oldest first. Each is returned once, and at
+    /// most `count` at a time. The second value says how many are left.
+    pub fn take_crossings(
+        &mut self,
+        count: usize,
+        is_for: impl Fn(&moss_project_model::Agent) -> bool,
+    ) -> (Vec<EditConflict>, usize) {
+        let is_for = |crossing: &EditConflict| crossing.author.agent.as_ref().is_some_and(&is_for);
+        let crossings = self.crossings.extract_if(.., |crossing| is_for(crossing));
+        let taken = crossings.take(count).collect();
+        let left = self.crossings.iter().filter(|it| is_for(it)).count();
+        (taken, left)
+    }
+
+    /// Takes back what does not fit together with what others did at the same time. Tells
+    /// the person in the window, and keeps it for the agent that has done it.
+    fn settle_crossings(&mut self) {
+        // Nothing that is recorded over may move, and the recording itself is compared with
+        // what has come meanwhile. And not in the middle of a gesture, but the editor sees
+        // to that.
+        if self.core.transport.recording || self.recording.is_finishing() {
+            return;
+        }
+        match self.core.editor.settle_crossings() {
+            Ok(crossings) => {
+                // An agent can have made hundreds of steps without a connection.
+                let mut of_agents = BTreeMap::<String, usize>::new();
+                for crossing in crossings {
+                    let Some(agent) = &crossing.author.agent else {
+                        self.core.notice(crossing.text);
+                        continue;
+                    };
+                    // That notes have other ids is of no interest to a person.
+                    if crossing.outcome != Outcome::MadeAgain {
+                        let count = of_agents.entry(agent.name.clone()).or_default();
+                        *count += 1;
+                        if *count <= SHOWN_CROSSINGS {
+                            let text = format!("For {}: {}", agent.name, crossing.text);
+                            self.core.notice(text);
+                        }
+                    }
+                    self.crossings.push(crossing);
+                }
+                for (name, count) in of_agents {
+                    if count > SHOWN_CROSSINGS {
+                        self.core.notice(format!(
+                            "For {name}: This has happened to {count} of its edits in all. \
+                             {name} gets the whole list when it goes on."
+                        ));
+                    }
+                }
+            }
+            Err(error) => self.core.notice(format!(
+                "Somebody else has edited the song at the same moment as you, and Moss could \
+                 not put both together: {error}. Check that the music is where it belongs."
+            )),
+        }
+    }
+
+    // ---- life -------------------------------------------------------------
+
+    /// Makes a project in a new folder, such as `Song.moss`, which gives it its
+    /// name.
+    pub fn create(path: &Path, setup: Setup) -> Result<Self, SessionError> {
+        let me = setup.profile.me().clone();
+        let mut editor = Editor::create(path, me)?;
+        if let Some(name) = path.file_stem().and_then(|name| name.to_str()) {
+            editor.rename_project(name)?;
+        }
+        Self::new(editor, setup)
+    }
+
+    /// Opens a project. The string tells the user what had to be repaired. Takes
+    /// some 100 ms for a large one.
+    pub fn open(path: &Path, setup: Setup) -> Result<(Self, Option<String>), SessionError> {
+        let me = setup.profile.me().clone();
+        let (editor, repaired) = Self::prepare_open(path, me)?;
+        Ok((Self::new(editor, setup)?, repaired))
+    }
+
+    /// Load and lock a project on a worker before calling [`Self::with_editor`].
+    pub fn prepare_open(
+        path: &Path,
+        me: moss_project_model::Person,
+    ) -> Result<(Editor, Option<String>), SessionError> {
+        // Editor::open creates the media directory if it seems to be missing.
+        check_media_folder(&path.join("files"))?;
+        let (mut editor, repaired) = Editor::open(path, me.clone())?;
+        crate::sounds::remove_old_measurements(path);
+        // The folder remembers its person. The name and the colour may be new.
+        if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
+            editor.introduce(&me)?;
+        }
+        Ok((editor, repaired))
+    }
+
+    /// A project that is not on disk, such as the demo. Its files are in a
+    /// temporary folder.
+    pub fn with_editor(editor: Editor, setup: Setup) -> Result<Self, SessionError> {
+        Self::new(editor, setup)
+    }
+
+    fn new(mut editor: Editor, mut setup: Setup) -> Result<Self, SessionError> {
+        setup.preferences.check_voice_volumes();
+        editor.set_combined_undo_limit(moss_sharing::MAX_CHANGE);
+        let temporary = editor.folder().is_none().then(temporary_folder);
+        let store = open_store(&editor, temporary.as_deref())?;
+        let is_offline = setup.output == Output::Offline;
+        let engine = match setup.output {
+            Output::Offline => Engine::offline(Plan::default(), SAMPLE_RATE),
+            Output::Device { muted } => {
+                let options = EngineOptions {
+                    sample_rate: SAMPLE_RATE,
+                    buffer_frames: setup.preferences.buffer_frames,
+                    output: setup.preferences.output.clone(),
+                    muted,
+                };
+                Engine::start(Plan::default(), options)
+            }
+        };
+        let everything = Dirty {
+            tracks: (editor.project().strips_in_order().iter())
+                .map(|track| track.id)
+                .collect(),
+            time: true,
+            other: true,
+        };
+        let local = editor.folder().map(|folder| folder.local().inputs.clone());
+        let inputs = local.unwrap_or_default();
+        let mut session = Self {
+            core: Core {
+                editor,
+                engine,
+                is_offline,
+                store,
+                profile: setup.profile,
+                plugins: setup.plugins,
+                keyboards: setup.keyboards,
+                preferences: setup.preferences,
+                note_rides: Default::default(),
+                transport: Transport::default(),
+                mix: Mix {
+                    is_new: true,
+                    inputs,
+                    ..Mix::default()
+                },
+                jumps: 0,
+                changed: Changed::default(),
+            },
+            automation: Automation::default(),
+            sounds: Sounds::default(),
+            recording: Recording::default(),
+            sharing: Sharing::default(),
+            call: Call::default(),
+            planner: Planner::default(),
+            needs: Default::default(),
+            overlay: None,
+            unseen: everything,
+            unplanned: Default::default(),
+            temporary,
+            last_agent_task: 0,
+            agent_seen: None,
+            crossings: Vec::new(),
+            groups_active: true,
+            loops_failed: false,
+            stack_view: StackView::default(),
+            strip_selection: BTreeSet::new(),
+            hidden_strips: BTreeSet::new(),
+            is_closed: false,
+        };
+        session.recording.open(&mut session.core);
+        session.sounds.open(&mut session.core);
+        session.sharing.open(&mut session.core);
+        Ok(session)
+    }
+
+    /// Writes a copy with all files and the history, and goes on with that. The
+    /// copy is not shared. Blocks while it copies.
+    ///
+    /// Refuses while files of the others are on their way, or disconnecting
+    /// would interrupt work for the original on the sharing server.
+    pub fn save_as(&mut self, path: &Path) -> Result<(), SessionError> {
+        self.check_incoming()?;
+        self.save_as_it_is(path)
+    }
+
+    fn check_incoming(&self) -> Result<(), SessionError> {
+        let waits_for = match self.files_on_their_way() {
+            0 => return Ok(()),
+            1 => "One file of this project has".to_owned(),
+            count => format!("{count} files of this project have"),
+        };
+        Err(SessionError::Say(format!(
+            "{waits_for} not arrived from the others yet, and would be missing in the copy. \
+             Wait until everything is here, and save the copy then."
+        )))
+    }
+
+    /// How many recordings, renders and settings of a shared project are not on this
+    /// computer yet. Reads the folder: do not ask in every frame.
+    pub fn files_on_their_way(&self) -> usize {
+        self.sharing.count_missing(&self.core)
+    }
+
+    /// Like [`save_as`](Self::save_as), also if files have not arrived: their
+    /// regions stay silent in the copy. For somebody who does not want to wait, or if
+    /// nobody is there who has them. Still protects outgoing work.
+    pub fn save_as_it_is(&mut self, path: &Path) -> Result<(), SessionError> {
+        if let Some(reason) = self.prepare_to_disconnect() {
+            return Err(SessionError::say(format!(
+                "{reason} Wait for sharing to finish before saving a copy."
+            )));
+        }
+        self.save_as_confirmed(path, true)
+    }
+
+    /// Call only after asking about [`prepare_to_disconnect`](Self::prepare_to_disconnect).
+    /// Consent to leave the original is separate from accepting missing files.
+    pub fn save_as_confirmed(
+        &mut self,
+        path: &Path,
+        allow_missing: bool,
+    ) -> Result<(), SessionError> {
+        if !allow_missing {
+            self.check_incoming()?;
+        }
+        if self.core.transport.recording {
+            return Err(SessionError::say("Stop recording first."));
+        }
+        // One that the disk refuses lands in the copy.
+        if self.recording.is_being_written() {
+            return Err(SessionError::say(
+                "The last recording is still being written. Try again in a moment.",
+            ));
+        }
+        if self.recording.is_recovering() {
+            return Err(SessionError::say(
+                "A recording is being recovered. Try again in a moment.",
+            ));
+        }
+        // The model copies the whole tree, including files outside the store index.
+        if let Some(folder) = self.core.editor.folder() {
+            check_media_tree(&folder.files())?;
+        }
+        self.core.editor.save_as(path)?;
+        let store = open_store(&self.core.editor, None)?;
+        if let Some(temporary) = self.temporary.take() {
+            // The editor knows only the files of a folder of its own.
+            for file in self.core.store.list()? {
+                if let Some(path) = self.core.store.path(&file) {
+                    store.put_file(path)?;
+                }
+            }
+            remove_temporary(&temporary);
+        }
+        self.core.store = store;
+        self.recording.project_moved(&self.core);
+        // Of a project that was on no disk, they are only here.
+        if let Err(error) = self.core.remember_inputs() {
+            self.core.notice(error.to_string());
+        }
+        self.sounds.store_changed(&self.core);
+        self.call.close(&mut self.core, &mut self.recording);
+        self.sharing.follow(&mut self.core, false);
+        self.sharing.close(None);
+        self.sharing.open(&mut self.core);
+        self.core.changed.sharing = true;
+        self.unseen.other = true;
+        Ok(())
+    }
+
+    /// Cmd-S. Everything is on disk already; this marks the state in the history
+    /// and waits for the disk.
+    pub fn save(&mut self) -> Result<(), SessionError> {
+        Ok(self.core.editor.save()?)
+    }
+
+    /// Ends a recording and keeps it, stops the sound, closes the plugins. Can take
+    /// a second or two. Files that are still being imported go on with that when the
+    /// project is opened again.
+    pub fn close(mut self) -> Result<(), SessionError> {
+        self.shut_down()
+    }
+
+    fn shut_down(&mut self) -> Result<(), SessionError> {
+        if std::mem::replace(&mut self.is_closed, true) {
+            return Ok(());
+        }
+        // Nobody is heard any more while the rest takes its time.
+        self.call.close(&mut self.core, &mut self.recording);
+        self.sounds.end_note_rides(&mut self.core);
+        self.recording.close(&mut self.core);
+        self.automation.close(&mut self.core);
+        self.core.engine.stop();
+        let mut lost = self.recording.lost();
+        lost.extend(self.close_sounds());
+        let changes = self.core.editor.take_outgoing();
+        self.sharing.send(&mut self.core, changes, &[]);
+        self.sharing.close(Some(&mut self.core));
+        if let Some(temporary) = self.temporary.take() {
+            remove_temporary(&temporary);
+        }
+        if let Some(folder) = self.core.editor.folder_mut() {
+            let flushed = folder.flush();
+            flushed.map_err(|error| SessionError::Io("The project could not be saved", error))?;
+        }
+        match lost.is_empty() {
+            true => Ok(()),
+            false => Err(SessionError::Say(format!(
+                "This could not be saved, because the disk refuses it: {}.",
+                lost.join(", ")
+            ))),
+        }
+    }
+
+    /// The folder of the project. `None` if it is not on disk.
+    pub fn path(&self) -> Option<PathBuf> {
+        Some(self.core.editor.folder()?.path().to_owned())
+    }
+
+    /// A local preference, shared by windows on this computer.
+    pub fn drag_mode(&self) -> moss_project_model::DragMode {
+        match std::fs::read(self.core.profile.folder().join("drag-mode")).as_deref() {
+            Ok(b"trim") => moss_project_model::DragMode::NoOverlap,
+            Ok(b"cross") => moss_project_model::DragMode::XFade,
+            _ => moss_project_model::DragMode::Overlap,
+        }
+    }
+
+    pub fn set_drag_mode(&self, mode: moss_project_model::DragMode) -> Result<(), SessionError> {
+        let name = match mode {
+            moss_project_model::DragMode::Overlap => "overlap",
+            moss_project_model::DragMode::NoOverlap => "trim",
+            moss_project_model::DragMode::XFade => "cross",
+        };
+        std::fs::write(self.core.profile.folder().join("drag-mode"), name)
+            .map_err(|e| SessionError::Io("Could not remember Drag mode", e))
+    }
+
+    /// What the window has put into [`set_window_state`](Self::set_window_state).
+    pub fn window_state(&self) -> &[u8] {
+        let folder = self.core.editor.folder();
+        folder.map_or(&[], |folder| &folder.local().window)
+    }
+
+    /// Additional window options that older versions do not know.
+    pub fn window_extra(&self) -> &[u8] {
+        self.core
+            .editor
+            .folder()
+            .map_or(&[], |folder| &folder.local().window_extra)
+    }
+
+    /// Keeps this with the project, only on this computer.
+    pub fn set_window_state(&mut self, state: Vec<u8>) -> Result<(), SessionError> {
+        self.set_window_state_with_extra(state, self.window_extra().to_vec())
+    }
+
+    pub fn set_window_state_with_extra(
+        &mut self,
+        state: Vec<u8>,
+        extra: Vec<u8>,
+    ) -> Result<(), SessionError> {
+        let Some(folder) = self.core.editor.folder_mut() else {
+            return Ok(());
+        };
+        let saved = folder.update_local(|local| {
+            local.window = state;
+            local.window_extra = extra;
+        });
+        saved.map_err(|error| SessionError::Io("The window could not be remembered", error))
+    }
+
+    // ---- editing ----------------------------------------------------------
+
+    pub fn project(&self) -> &Project {
+        self.core.editor.project()
+    }
+
+    /// Carries out one gesture. It is on disk when this returns, and is heard and
+    /// sent with the next tick. Do not undo or receive changes in here.
+    pub fn edit<R>(
+        &mut self,
+        gesture: impl FnOnce(&mut Editor) -> Result<R, EditError>,
+    ) -> Result<R, EditError> {
+        self.core
+            .editor
+            .with_groups(self.groups_active, &self.strip_selection, gesture)
+    }
+
+    /// The same for gestures that depend on the hits in recordings. The second
+    /// argument gives the analysis or the file state while it is unavailable.
+    pub fn edit_with_hits<R>(
+        &mut self,
+        gesture: impl FnOnce(
+            &mut Editor,
+            &dyn Fn(FileHash) -> Result<Arc<Analysis>, crate::FileState>,
+        ) -> Result<R, EditError>,
+    ) -> Result<R, EditError> {
+        let sounds = &self.sounds;
+        gesture(&mut self.core.editor, &|file| {
+            sounds
+                .analysis(file)
+                .ok_or_else(|| crate::playback_plan::Material::file_state(sounds, file))
+        })
+    }
+
+    /// For questions such as `slot_locked_by`, `undo_label`, `conflicts`, `me` and
+    /// `author_name`.
+    pub fn editor(&self) -> &Editor {
+        &self.core.editor
+    }
+
+    /// Returns what was undone. A recording that still runs, or whose file is not
+    /// complete, is what goes first.
+    pub fn undo(&mut self, scope: UndoScope) -> Result<String, EditError> {
+        if self.core.transport.recording {
+            self.cancel_recording();
+            return Ok("Record".into());
+        }
+        if self.recording.undo(&mut self.core) {
+            return Ok("Record".into());
+        }
+        let (label, reasons) = self.core.editor.undo_with_reasons(scope)?;
+        for why in reasons {
+            self.core.notice(format!("Undo {label}: {why}"));
+        }
+        Ok(label)
+    }
+
+    /// Undoes single changes from the history window.
+    pub fn undo_changes(&mut self, ids: &[moss_project_model::ChangeId]) -> Result<(), EditError> {
+        for why in self.core.editor.undo_changes(ids)? {
+            self.core.notice(why);
+        }
+        Ok(())
+    }
+
+    pub fn redo(&mut self, scope: UndoScope) -> Result<String, EditError> {
+        if self.recording.redo(&mut self.core) {
+            return Ok("Record".into());
+        }
+        self.core.editor.redo(scope)
+    }
+
+    /// All changes, the oldest first. Reads the whole history: ask after a change,
+    /// not in every frame.
+    pub fn history(&self) -> Vec<HistoryEntry> {
+        self.core.editor.history()
+    }
+
+    /// After a change in the settings. Also tells the others.
+    pub fn set_me(&mut self, name: &str, colour: Option<u32>) -> Result<(), SessionError> {
+        self.core.profile.set_me(name, colour)?;
+        let mut me = self.core.profile.me().clone();
+        me.id = self.core.editor.me();
+        if self.project().person(me.id) != Some(&me) {
+            self.core.editor.introduce(&me)?;
+        }
+        Ok(())
+    }
+
+    // ---- mixer ------------------------------------------------------------
+
+    /// This switch never goes into the project or the local settings file.
+    pub fn groups_active(&self) -> bool {
+        self.groups_active
+    }
+
+    pub fn set_groups_active(&mut self, active: bool) {
+        self.groups_active = active;
+        self.core.changed.tracks = true;
+    }
+
+    /// Keep the current focus if possible. An empty list ends a range.
+    pub fn select_strips(&mut self, tracks: &[TrackId]) {
+        let focus = self
+            .selected_track()
+            .filter(|t| tracks.is_empty() || tracks.contains(t));
+        self.select_tracks(focus, tracks);
+    }
+
+    /// Set focus and membership together so the live instrument only changes once.
+    pub fn select_tracks(&mut self, focus: Option<TrackId>, tracks: &[TrackId]) {
+        let exists = |t: &TrackId| self.project().track(*t).is_some();
+        let focus = focus
+            .filter(exists)
+            .or_else(|| tracks.iter().copied().find(exists));
+        let ids: BTreeSet<_> = tracks.iter().copied().chain(focus).filter(exists).collect();
+        self.select_track(focus);
+        self.hidden_strips = ids
+            .iter()
+            .copied()
+            .filter(|id| self.project().track(*id).is_some_and(|t| !t.is_shown))
+            .collect();
+        self.strip_selection = ids;
+        self.core.changed.tracks = true;
+    }
+
+    /// A move keeps the selection. A row that disappears leaves the others intact.
+    pub fn reconcile_tracks(&mut self) {
+        if let Some(focus) = self.selected_track() {
+            let visible = self.visible_parent(focus, false);
+            if visible != focus && self.visible_parent(focus, true) != focus {
+                let selected: Vec<_> = self
+                    .selected_tracks()
+                    .into_iter()
+                    .map(|id| self.visible_parent(id, false))
+                    .collect();
+                self.select_tracks(Some(visible), &selected);
+            }
+        }
+        let project = self.core.editor.project();
+        self.hidden_strips
+            .retain(|id| project.track(*id).is_some_and(|t| !t.is_shown));
+        let before = self.strip_selection.len();
+        self.strip_selection.retain(|id| {
+            project
+                .track(*id)
+                .is_some_and(|t| t.is_shown || self.hidden_strips.contains(id))
+        });
+        if before == self.strip_selection.len()
+            && self
+                .selected_track()
+                .is_none_or(|id| project.track(id).is_some())
+        {
+            return;
+        }
+        let focus = self
+            .selected_track()
+            .filter(|id| self.strip_selection.contains(id))
+            .or_else(|| {
+                project
+                    .tracks_in_order()
+                    .into_iter()
+                    .chain(project.strips_in_order())
+                    .find(|t| self.strip_selection.contains(&t.id))
+                    .map(|t| t.id)
+            });
+        let remaining = std::mem::take(&mut self.strip_selection);
+        self.select_track(focus);
+        self.strip_selection = remaining;
+        self.core.changed.tracks = true;
+    }
+
+    pub fn follows_stacks(&self) -> bool {
+        !self.stack_view.independent
+    }
+
+    pub fn follow_stacks(&mut self, follow: bool) {
+        self.stack_view.independent = !follow;
+        self.core.changed.tracks = true;
+    }
+
+    pub fn closed(&self, id: TrackId, mixer: bool) -> bool {
+        let view = &self.stack_view;
+        let closed = if mixer && view.independent {
+            &view.mixer_closed
+        } else {
+            &view.closed
+        };
+        closed.contains(&id) && self.project().stack_kind(id).is_some()
+    }
+
+    pub fn visible_parent(&self, id: TrackId, mixer: bool) -> TrackId {
+        self.project()
+            .ancestors(id)
+            .filter(|&p| self.closed(p, mixer))
+            .last()
+            .unwrap_or(id)
+    }
+
+    pub fn visible_tracks(&self, mixer: bool) -> Vec<&moss_project_model::Track> {
+        let mut rows = if mixer {
+            self.project().strips_in_order()
+        } else {
+            self.project().tracks_in_order()
+        };
+        rows.retain(|t| self.visible_parent(t.id, mixer) == t.id);
+        rows
+    }
+
+    pub fn toggle_stack(&mut self, id: TrackId, mixer: bool, all: bool) {
+        let close = !self.closed(id, mixer);
+        let ids = if all {
+            self.project()
+                .strips_in_order()
+                .into_iter()
+                .filter(|t| self.project().stack_kind(t.id).is_some())
+                .map(|t| t.id)
+                .collect()
+        } else {
+            vec![id]
+        };
+        let view = &mut self.stack_view;
+        let closed = if mixer && view.independent {
+            &mut view.mixer_closed
+        } else {
+            &mut view.closed
+        };
+        for id in ids {
+            if close {
+                closed.insert(id);
+            } else {
+                closed.remove(&id);
+            }
+        }
+        if close && let Some(focus) = self.selected_track() {
+            let next = self.visible_parent(focus, mixer);
+            let mut selected: Vec<_> = self
+                .selected_tracks()
+                .into_iter()
+                .filter(|&t| self.visible_parent(t, mixer) == t)
+                .collect();
+            selected.push(next);
+            self.select_tracks(Some(next), &selected);
+        }
+        self.core.changed.tracks = true;
+    }
+
+    pub fn selected_tracks(&self) -> Vec<TrackId> {
+        let Some(focus) = self.selected_track() else {
+            return Vec::new();
+        };
+        if self.strip_selection.len() <= 1 {
+            return vec![focus];
+        }
+        self.project()
+            .track_order()
+            .into_iter()
+            .map(|t| t.id)
+            .filter(|id| self.strip_selection.contains(id))
+            .collect()
+    }
+
+    pub fn create_track_stack(
+        &mut self,
+        ids: &[TrackId],
+        kind: moss_project_model::StackKind,
+        name: &str,
+    ) -> Result<TrackId, EditError> {
+        self.edit(|e| {
+            e.group_within(moss_sharing::MAX_CHANGE, "Create Track Stack", |e| {
+                e.create_track_stack(ids, kind, name)
+            })
+        })
+    }
+    pub fn convert_folder_stack(&mut self, id: TrackId) -> Result<TrackId, EditError> {
+        self.edit(|e| {
+            e.group_within(
+                moss_sharing::MAX_CHANGE,
+                "Convert Folder Stack to Summing Stack",
+                |e| e.convert_folder_stack(id),
+            )
+        })
+    }
+    pub fn flatten_track_stack(&mut self, id: TrackId) -> Result<Vec<TrackId>, EditError> {
+        self.edit(|e| {
+            e.group_within(moss_sharing::MAX_CHANGE, "Flatten Track Stack", |e| {
+                e.flatten_track_stack(id)
+            })
+        })
+    }
+    /// Paste relative to the top copied row, counting folded tracks too.
+    /// A stack containing a source stands for the original selection.
+    pub fn paste_tracks(
+        project: &Project,
+        track: TrackId,
+        rows: &[(TrackId, usize)],
+    ) -> Result<Vec<Option<TrackId>>, EditError> {
+        let top = rows.iter().map(|r| r.1).min().unwrap_or_default();
+        let tracks = project.tracks_in_order();
+        let back_home = rows
+            .iter()
+            .any(|(source, _)| project.ancestors(*source).any(|id| id == track));
+        let row = tracks
+            .iter()
+            .position(|t| t.id == track)
+            .ok_or(EditError::NoSuchTrack(track))?;
+        Ok(rows
+            .iter()
+            .map(|&(source, i)| {
+                if back_home {
+                    Some(source)
+                } else {
+                    tracks.get(row + i - top).map(|t| t.id)
+                }
+            })
+            .collect())
+    }
+
+    pub fn move_tracks_to(
+        &mut self,
+        ids: &[TrackId],
+        stack: Option<TrackId>,
+        below: Option<TrackId>,
+    ) -> Result<(), EditError> {
+        self.edit(|e| e.move_tracks_to(ids, stack, below))
+    }
+
+    pub fn strip_selected(&self, track: TrackId) -> bool {
+        if self.strip_selection.is_empty() {
+            self.selected_track() == Some(track)
+        } else {
+            self.strip_selection.contains(&track)
+        }
+    }
+
+    pub fn selected_strips(&self, track: TrackId) -> Vec<TrackId> {
+        if self.strip_selection.len() > 1 && self.strip_selection.contains(&track) {
+            self.project()
+                .strips_in_order()
+                .into_iter()
+                .map(|t| t.id)
+                .filter(|id| self.strip_selection.contains(id))
+                .collect()
+        } else {
+            vec![track]
+        }
+    }
+
+    pub(crate) fn linked(&self, track: TrackId, setting: Field) -> BTreeSet<TrackId> {
+        let mut result = if self.groups_active {
+            self.project().linked_tracks(track, setting)
+        } else {
+            BTreeSet::from([track])
+        };
+        if self.strip_selection.contains(&track) {
+            result.extend(
+                self.strip_selection
+                    .iter()
+                    .copied()
+                    .filter(|id| self.project().track(*id).is_some()),
+            );
+        }
+        result
+    }
+
+    pub fn rename_tracks(&mut self, tracks: &[TrackId], name: &str) -> Result<(), EditError> {
+        self.edit(|e| Self::rename_tracks_in(e, tracks, name))
+    }
+
+    /// Also used inside a larger agent edit, where names refer to the draft.
+    pub fn rename_tracks_in(
+        e: &mut Editor,
+        tracks: &[TrackId],
+        name: &str,
+    ) -> Result<(), EditError> {
+        let label = if tracks.len() == 1 {
+            "Rename Track"
+        } else {
+            "Rename Tracks"
+        };
+        e.group_within(moss_sharing::MAX_CHANGE, label, |e| {
+            let mut found = false;
+            for &id in tracks {
+                if id != TrackId::OUTPUT && e.project().track(id).is_some() {
+                    e.rename_track(id, name)?;
+                    found = true;
+                }
+            }
+            if !found {
+                return Err(EditError::WrongKind("select a track to rename"));
+            }
+            Ok(())
+        })
+    }
+
+    /// Copy settings together below the last original, in the supplied order.
+    pub fn duplicate_tracks(&mut self, tracks: &[TrackId]) -> Result<Vec<TrackId>, EditError> {
+        let tracks: Vec<_> = tracks
+            .iter()
+            .copied()
+            .filter(|&t| t != TrackId::OUTPUT && self.project().track(t).is_some())
+            .collect();
+        self.edit(|e| {
+            Self::duplicate_tracks_in(e, &tracks, |editor, slot| {
+                editor.slot_locked_by(slot.id).is_none()
+            })
+        })
+    }
+
+    pub fn duplicate_tracks_in(
+        e: &mut Editor,
+        tracks: &[TrackId],
+        available: impl Fn(&Editor, &moss_project_model::Slot) -> bool,
+    ) -> Result<Vec<TrackId>, EditError> {
+        // A stack takes its subtracks along.
+        let mut roots = e.project().track_roots(tracks);
+        roots.sort_by_key(|id| tracks.iter().position(|t| t == id));
+        let Some(&last) = roots.last() else {
+            return Err(EditError::WrongKind("select a track to duplicate"));
+        };
+        let parent = e.project().track(last).and_then(|t| t.stack);
+        let below = e.track_below(last);
+        let label = if roots.len() == 1 {
+            "Duplicate Track"
+        } else {
+            "Duplicate Tracks"
+        };
+        e.group_within(moss_sharing::MAX_CHANGE, label, |e| {
+            let mut copies = Vec::new();
+            for &id in &roots {
+                copies.push(e.duplicate_track_with_slots(id, &available)?);
+            }
+            if copies.len() > 1 {
+                e.move_tracks_to(&copies, parent, below)?;
+            }
+            Ok(copies)
+        })
+    }
+
+    pub fn render_tracks(&mut self, tracks: &[TrackId]) -> Result<(), SessionError> {
+        let mut requested = false;
+        let mut problem = None;
+        for &track in tracks {
+            match self.render_track(track) {
+                Ok(()) => requested = true,
+                Err(error) => problem = Some(error),
+            }
+        }
+        if requested {
+            Ok(())
+        } else {
+            Err(problem.unwrap_or_else(|| SessionError::say("Select a track to render.")))
+        }
+    }
+
+    pub fn audio_tracks(&self, ids: &[TrackId]) -> Vec<TrackId> {
+        self.project()
+            .tracks_in_order()
+            .into_iter()
+            .filter(|t| t.kind == TrackKind::Audio && ids.contains(&t.id))
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// Check the whole run before changing any input. During a swap, do not let
+    /// a temporary collision disarm a track that will have its own input.
+    pub fn set_track_inputs(
+        &mut self,
+        tracks: &[TrackId],
+        input: InputChannels,
+    ) -> Result<(), SessionError> {
+        let ids = self.audio_tracks(tracks);
+        if ids.is_empty() {
+            return Err(SessionError::say(
+                "Select audio tracks to choose their inputs.",
+            ));
+        }
+        if ids.iter().any(|t| self.core.mix.recorded.contains(t)) {
+            return Err(SessionError::say("Stop recording before changing inputs."));
+        }
+        let room = self.input_channels().saturating_sub(input.first) / input.count();
+        if ids.len() > usize::from(room) {
+            return Err(SessionError::say(
+                "There are too few inputs. Choose a lower input or select fewer audio tracks.",
+            ));
+        }
+        let previous = self.core.mix.inputs.clone();
+        let mut changed = Vec::new();
+        let mut first = input.first;
+        let mut assigned = Vec::new();
+        for &id in &ids {
+            let channels = InputChannels { first, ..input };
+            if self.track_input(id) != channels {
+                changed.push(id);
+                self.core.mix.inputs.insert(id, channels);
+            }
+            if self.core.mix.armed.contains(&id) {
+                assigned.push(channels);
+            }
+            first += input.count();
+        }
+        // Do not change monitoring, meters or arms until the settings are safe.
+        if let Err(error) = self.core.remember_inputs() {
+            self.core.mix.inputs = previous;
+            return Err(error);
+        }
+        for id in changed {
+            self.recording.take_input_level(&self.core, id);
+        }
+        let mut armed = std::mem::take(&mut self.core.mix.armed);
+        armed.retain(|&id| ids.contains(&id) || !assigned.contains(&self.track_input(id)));
+        self.core.mix.armed = armed;
+        self.core.changed.tracks = true;
+        self.recording.track_changed(&mut self.core);
+        Ok(())
+    }
+
+    /// Keep the original targets while macOS asks for microphone permission.
+    /// Option-click disarms the other tracks, including group members.
+    pub fn arm_for_recording(
+        &mut self,
+        ids: &[TrackId],
+        lead: TrackId,
+        on: bool,
+        exclusive: bool,
+    ) -> Result<(), SessionError> {
+        let (members, ids, lead) =
+            self.recording_selection(ids, lead, !exclusive && self.groups_active)?;
+        if exclusive {
+            self.arm_track_exclusively(lead, on);
+            if on && ids.len() > 1 {
+                for id in ids {
+                    self.arm_one(id, true);
+                }
+                self.recording.track_changed(&mut self.core);
+            }
+        } else {
+            let selection = std::mem::replace(&mut self.strip_selection, ids);
+            self.arm_linked(lead, on, &members);
+            self.strip_selection = selection;
+        }
+        Ok(())
+    }
+
+    pub fn monitor_tracks(&mut self, tracks: &[TrackId], on: bool) -> Result<(), SessionError> {
+        let audio = self.audio_tracks(tracks);
+        if audio.is_empty() {
+            return Err(SessionError::say(
+                "Select an audio track to monitor its input.",
+            ));
+        }
+        for track in audio {
+            self.set_monitoring(track, on)?;
+        }
+        Ok(())
+    }
+
+    pub fn set_flex_modes(
+        &mut self,
+        tracks: &[(TrackId, Option<moss_project_model::FlexMode>)],
+    ) -> Result<(), EditError> {
+        self.edit(|e| Self::set_flex_modes_in(e, tracks))
+    }
+
+    pub fn set_flex_modes_in(
+        e: &mut Editor,
+        tracks: &[(TrackId, Option<moss_project_model::FlexMode>)],
+    ) -> Result<(), EditError> {
+        e.group("Change Flex Mode", |e| {
+            let mut found = false;
+            for &(id, mode) in tracks {
+                if e.project()
+                    .track(id)
+                    .is_some_and(|t| t.kind == TrackKind::Audio)
+                {
+                    e.set_track_flex(id, mode)?;
+                    found = true;
+                }
+            }
+            if !found {
+                return Err(EditError::WrongKind(
+                    "select an audio track to change Flex mode",
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    /// The strip where the user chose the effect determines its initial mix,
+    /// even when the other strips have different routing.
+    pub fn insert_effects(
+        &mut self,
+        tracks: &[TrackId],
+        device: Device,
+        index: Option<usize>,
+    ) -> Result<Vec<SlotId>, EditError> {
+        self.edit(|e| Self::insert_effects_in(e, tracks, device, index))
+    }
+
+    pub fn insert_effects_in(
+        e: &mut Editor,
+        tracks: &[TrackId],
+        device: Device,
+        index: Option<usize>,
+    ) -> Result<Vec<SlotId>, EditError> {
+        if device.is_instrument() {
+            return Err(EditError::WrongKind("choose an effect"));
+        }
+        let defaults = match (&device, tracks.first()) {
+            (Device::BuiltIn(d), Some(&track)) => crate::effects::effect_of(d)
+                .map(|effect| Self::effect_defaults(e.project(), track, effect))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let label = format!("Add {}", device.name());
+        e.group_for_plugins(&label, |e| {
+            let (mut slots, mut locked) = (Vec::new(), None);
+            for &id in tracks {
+                let Some(track) = e.project().track(id) else {
+                    continue;
+                };
+                if track.kind == TrackKind::Folder {
+                    continue;
+                }
+                if device.midi_effect().is_some() {
+                    if track.kind != TrackKind::Instrument
+                        || e.project().midi_slots(id).len() >= moss_project_model::MAX_MIDI_FX
+                    {
+                        continue;
+                    }
+                    let instrument = e.project().instrument(id).map(|slot| slot.id);
+                    if instrument.is_some_and(|id| e.slot_locked_by(id).is_some()) {
+                        // It is refused, with the name of the owner.
+                        locked = e.add_slot(id, device.clone(), index, None).err();
+                        continue;
+                    }
+                } else if e
+                    .project()
+                    .slots(id)
+                    .iter()
+                    .filter(|s| !s.device.is_instrument())
+                    .count()
+                    >= moss_audio_engine::MAX_SLOTS - 1
+                {
+                    continue;
+                }
+                let slot = e.add_slot(id, device.clone(), index, None)?;
+                if !defaults.is_empty() {
+                    e.turn_knobs(slot, &defaults)?;
+                }
+                slots.push(slot);
+            }
+            if slots.is_empty() {
+                return Err(locked.unwrap_or(EditError::WrongKind(
+                    "choose a compatible, unlocked track with room for an effect",
+                )));
+            }
+            Ok(slots)
+        })
+    }
+
+    pub fn insert_builtin_effects(
+        &mut self,
+        tracks: &[TrackId],
+        effect: crate::Effect,
+        index: Option<usize>,
+    ) -> Result<Vec<SlotId>, EditError> {
+        self.insert_effects(tracks, crate::effects::device_of(effect), index)
+    }
+
+    /// Add one send per selected strip, regardless of how many sends it already
+    /// has. Additional group members follow only at the same slot as the lead.
+    pub fn add_sends(
+        &mut self,
+        tracks: &[TrackId],
+        bus: Option<TrackId>,
+    ) -> Result<TrackId, EditError> {
+        Self::add_sends_in(&mut self.core.editor, tracks, bus, self.groups_active)
+            .map(|(bus, _)| bus)
+    }
+
+    /// The first requested strip leads the group. Return new sends in request
+    /// order, followed by the extra strips, so callers can initialise just these.
+    pub fn add_sends_in(
+        e: &mut Editor,
+        tracks: &[TrackId],
+        bus: Option<TrackId>,
+        linked: bool,
+    ) -> Result<AddedSends, EditError> {
+        let mut seen = BTreeSet::new();
+        let mut ids: Vec<_> = tracks
+            .iter()
+            .copied()
+            .filter(|&id| seen.insert(id))
+            .collect();
+        if linked && let Some(&lead) = tracks.first() {
+            let slot = e.project().sends(lead).len();
+            if let Some(&field) = Field::GROUP_SENDS.get(slot) {
+                ids.extend(
+                    e.project()
+                        .linked_tracks(lead, field)
+                        .into_iter()
+                        .filter(|&id| e.project().sends(id).len() == slot && seen.insert(id)),
+                );
+            }
+        }
+        ids.retain(|&id| {
+            e.project()
+                .track(id)
+                .is_some_and(|t| t.kind != TrackKind::Folder)
+                && id != TrackId::OUTPUT
+                && e.project().sends(id).len() < moss_project_model::MAX_SENDS
+                && bus.is_none_or(|b| id != b && !e.project().would_cycle(id, b))
+        });
+        if ids.is_empty() {
+            return Err(EditError::WrongKind(
+                "choose a track with room for a send that can reach this bus",
+            ));
+        }
+        // Membership is already resolved, so a nested add_send must not expand it again.
+        e.with_groups(false, &BTreeSet::new(), |e| {
+            e.group("Add Send", |e| {
+                let bus = match bus {
+                    Some(id) => id,
+                    None => e.add_track(TrackKind::Bus, "", None)?,
+                };
+                let mut sends = Vec::new();
+                for id in ids {
+                    sends.push((id, e.add_send(id, bus)?));
+                }
+                Ok((bus, sends))
+            })
+        })
+    }
+
+    pub fn set_track_outputs(
+        &mut self,
+        tracks: &[TrackId],
+        to: Option<TrackId>,
+    ) -> Result<(), EditError> {
+        self.edit(|e| Self::set_track_outputs_in(e, tracks, to))
+    }
+
+    pub fn set_track_outputs_in(
+        e: &mut Editor,
+        tracks: &[TrackId],
+        to: Option<TrackId>,
+    ) -> Result<(), EditError> {
+        let tracks: Vec<_> = tracks
+            .iter()
+            .copied()
+            .filter(|&id| {
+                id != TrackId::OUTPUT
+                    && e.project()
+                        .track(id)
+                        .is_some_and(|t| t.kind != TrackKind::Folder)
+                    && to.is_none_or(|b| id != b && !e.project().would_cycle(id, b))
+            })
+            .collect();
+        if tracks.is_empty() {
+            return Err(EditError::WrongKind(
+                "choose an output that does not feed back into the selected tracks",
+            ));
+        }
+        e.set_output(&tracks, to)
+    }
+
+    pub fn set_track_colour(
+        &mut self,
+        track: TrackId,
+        colour: Option<u32>,
+    ) -> Result<(), EditError> {
+        let tracks = self.linked(track, Field::GROUP_COLOUR);
+        self.edit(|e| {
+            e.group("Change Track Colour", |e| {
+                for id in tracks {
+                    e.set_track_colour(id, colour)?;
+                }
+                Ok(())
+            })
+        })
+    }
+
+    /// Regions that begin and end together. No other layer of the original
+    /// track is selected by a click.
+    pub fn grouped_regions(&self, id: ClipId) -> Vec<ClipId> {
+        let project = self.project();
+        let Some(clip) = project.clip(id) else {
+            return Vec::new();
+        };
+        let mut ids = vec![id];
+        if self.groups_active {
+            for track in project.linked_tracks(clip.track, Field::GROUP_REGION_SELECTION) {
+                if track != clip.track {
+                    ids.extend(
+                        project
+                            .clips_on(track)
+                            .filter(|c| (c.start, c.length) == (clip.start, clip.length))
+                            .map(|c| c.id),
+                    );
+                }
+            }
+        }
+        ids
+    }
+
+    pub fn track_state(&self, track: TrackId) -> TrackState {
+        let mix = &self.core.mix;
+        TrackState {
+            monitoring: self.recording.explicit(track),
+            input_monitoring: self.recording.monitoring(&self.core, track),
+            selected: mix.selected == Some(track),
+            soloed: mix.soloed.contains(&track),
+            armed: if self.project().stack_kind(track).is_some() {
+                let mut candidates = self
+                    .project()
+                    .descendants(track)
+                    .filter(|&id| self.can_arm(id))
+                    .peekable();
+                candidates.peek().is_some()
+                    && candidates.all(|id| match self.core.track_kind(id) {
+                        Some(TrackKind::Audio) => mix.armed.iter().any(|&other| {
+                            self.core.input_of(other) == self.core.input_of(id)
+                                && self
+                                    .project()
+                                    .ancestors(other)
+                                    .any(|parent| parent == track)
+                        }),
+                        _ => mix.armed_instruments.contains(&id),
+                    })
+            } else {
+                mix.armed_instruments.contains(&track) || mix.armed.contains(&track)
+            },
+            silenced_by_solo: mix.solo.silences(track)
+                && (self.project().stack_kind(track)
+                    != Some(moss_project_model::StackKind::Folder)
+                    || self
+                        .project()
+                        .controlled_strips(track)
+                        .iter()
+                        .all(|&id| mix.solo.silences(id))),
+        }
+    }
+
+    /// Only for this computer, as everything that is in [`TrackState`].
+    pub fn solo_tracks(&mut self, tracks: &[TrackId], on: bool) {
+        let tracks: BTreeSet<_> = tracks
+            .iter()
+            .flat_map(|&t| self.linked(t, Field::GROUP_SOLO))
+            .filter(|&id| id != TrackId::OUTPUT)
+            .collect();
+        self.solo_strips(&tracks, on);
+    }
+
+    /// The caller has already resolved groups. Ignore mixer selection.
+    pub fn solo_strips(&mut self, tracks: &BTreeSet<TrackId>, on: bool) {
+        for track in tracks {
+            if *track == TrackId::OUTPUT || self.project().track(*track).is_none() {
+                continue;
+            }
+            match on {
+                true => self.core.mix.soloed.insert(*track),
+                false => self.core.mix.soloed.remove(track),
+            };
+        }
+        self.core.mix.update_solo(self.core.editor.project());
+        self.core.changed.tracks = true;
+    }
+
+    pub fn solo_nothing(&mut self) {
+        let all: Vec<_> = self.core.mix.soloed.iter().copied().collect();
+        self.solo_tracks(&all, false);
+    }
+
+    /// How loud this computer plays. A bounce does not depend on it. In dB, -96 is
+    /// silence.
+    pub fn set_master_volume(&mut self, db: f64) {
+        let db = db.clamp(
+            moss_project_model::MIN_VOLUME_DB,
+            moss_project_model::MAX_VOLUME_DB,
+        );
+        self.core.mix.master_db = db;
+        self.core.mix.is_new = true;
+        self.core.changed.tracks = true;
+    }
+
+    pub fn master_volume(&self) -> f64 {
+        self.core.mix.master_db
+    }
+
+    /// The peaks of the mix since the last call, and how busy audio is.
+    pub fn take_meters(&self) -> Meters {
+        self.core.engine.take_meters()
+    }
+
+    /// The peaks of a track since the last call, after its fader. 1.0 is 0 dB.
+    pub fn take_track_levels(&self, track: TrackId) -> [f32; 2] {
+        self.core.engine.take_track_levels(key_of(track))
+    }
+
+    // ---- devices ----------------------------------------------------------
+
+    pub fn preferences(&self) -> &Preferences {
+        &self.core.preferences
+    }
+
+    /// Uses other settings at once. If a device cannot be opened, the old ones stay.
+    pub fn set_preferences(&mut self, mut new: Preferences) -> Result<(), SessionError> {
+        new.check_voice_volumes();
+        self.recording.check_preferences(&self.core, &new)?;
+        let old = self.core.preferences.clone();
+        if (&new.output, new.buffer_frames) != (&old.output, old.buffer_frames)
+            && !self.core.is_offline
+        {
+            let output = new.output.clone();
+            self.core.engine.set_output(output, new.buffer_frames)?;
+        }
+        self.core.preferences = new;
+        let result = self.recording.preferences_changed(&mut self.core, &old);
+        if result.is_err() {
+            self.core.preferences = old;
+        }
+        self.core.update_metronome();
+        if !self.core.preferences.hears_call {
+            self.call.close(&mut self.core, &mut self.recording);
+        }
+        self.call.preferences_changed(&self.core);
+        self.core.changed.devices = true;
+        result
+    }
+
+    /// The output that plays now, with its latency.
+    pub fn output(&self) -> &OutputInfo {
+        self.core.engine.output()
+    }
+
+    /// Why nothing is heard, as a sentence.
+    pub fn output_problem(&self) -> Option<&str> {
+        self.core.engine.problem()
+    }
+
+    /// Silences the speakers only.
+    pub fn set_muted(&mut self, muted: bool) {
+        self.core.engine.set_muted(muted);
+    }
+
+    // ---- time -------------------------------------------------------------
+
+    /// Carries on with everything that takes time. Never waits.
+    ///
+    /// The order matters: what comes in is in the project before plugins and files
+    /// are made to fit it, and the plan is computed from the result, once.
+    pub fn tick(&mut self) -> Changed {
+        let core = &mut self.core;
+        let problem = core.engine.problem().map(str::to_owned);
+
+        // Somebody else may stop the room.
+        self.recording.hear(core);
+        self.sharing.receive(core);
+        self.settle_crossings();
+        let core = &mut self.core;
+        let arrived = self.sharing.take_arrived();
+        self.recording.tick(core, &mut self.sounds);
+        self.call.tick(core, &self.sharing, &mut self.recording);
+        self.automation.tick(core);
+
+        let mut dirty = core.editor.take_dirty();
+        // Loops of 0.2.3 are there from the start, come from others or with undo.
+        // They sound right without this until somebody edits their notes.
+        if !core.transport.recording && !self.loops_failed && self.sharing.is_quiet() {
+            if let Err(error) = core.editor.save_loop_edges() {
+                self.loops_failed = true;
+                core.notice(format!(
+                    "Moss could not save the MIDI loop lengths. {error}. \
+                     Reopen the project before editing the looped notes."
+                ));
+            }
+            add(&mut dirty, &core.editor.take_dirty());
+        }
+        add(&mut self.unseen, &dirty);
+        let before = std::mem::take(&mut self.unseen);
+        let playhead = core.engine.playhead() as Ticks;
+        if (playhead - self.needs.1).abs() > TICKS_PER_WHOLE {
+            self.needs = (self.planner.needs(playhead), playhead);
+        }
+        let online = self.sharing.online();
+        let around = Surroundings {
+            dirty: &before,
+            needs: &self.needs.0,
+            arrived: &arrived,
+            is_shared: self.sharing.is_shared(),
+            sharing: &self.sharing,
+            online: &online,
+        };
+        let news = self.sounds.tick(core, &around);
+        self.turn_waiting_parameters();
+        let core = &mut self.core;
+        self.unseen = core.editor.take_dirty();
+        add(&mut dirty, &self.unseen);
+
+        if dirty.time {
+            self.sharing.song_changed(core);
+        }
+        let changes = core.editor.take_outgoing();
+        let missing = self.sounds.missing();
+        self.sharing.show_recording(self.recording.main_tracks());
+        self.sharing.send(core, changes, &missing);
+
+        if !dirty.tracks.is_empty() {
+            self.reconcile_tracks();
+        }
+        let core = &mut self.core;
+        let changed = core.tidy_up(&dirty);
+        if self.recording.tidy_monitors(core) || changed {
+            self.recording.track_changed(core);
+        } else if !dirty.tracks.is_empty() {
+            self.recording.update_keyboard(core);
+        }
+        add(&mut self.unplanned.0, &dirty);
+        self.unplanned.1.files.extend(&news.files);
+        self.unplanned.1.tracks.extend(news.tracks);
+        self.update_plan();
+
+        // The plugins that come back close here, on the main thread.
+        drop(self.core.engine.poll());
+
+        let mut changed = std::mem::take(&mut self.core.changed);
+        changed.devices |= self.core.engine.problem() != problem.as_deref();
+        changed.files.extend(news.files);
+        changed.files.extend(arrived);
+        add(&mut changed.project, &dirty);
+        changed
+    }
+
+    /// Tells the engine what to play, if that is different now.
+    ///
+    /// During a recording, nothing that others do may change what is heard.
+    fn update_plan(&mut self) {
+        let is_held = self.core.transport.recording;
+        let overlay = self.recording.take_overlay();
+        let (dirty, news) = &self.unplanned;
+        let has_news = !(dirty.is_empty() && news.files.is_empty() && news.tracks.is_empty());
+        if !self.core.mix.is_new && overlay.is_none() && (is_held || !has_news) {
+            return;
+        }
+        if let Some(overlay) = overlay {
+            self.overlay = (!overlay.is_empty()).then_some(overlay);
+        }
+        if !is_held {
+            self.planner.forget(dirty, &news.files, &news.tracks);
+            self.unplanned = Default::default();
+        }
+        let project = self.core.editor.project();
+        let (mix, overlay) = (&self.core.mix, self.overlay.as_ref());
+        let plan = (self.planner).plan(project, &self.sounds, mix, overlay, is_held);
+        self.core.engine.set_plan(plan);
+        let playhead = self.core.engine.playhead() as Ticks;
+        self.needs = (self.planner.needs(playhead), playhead);
+        self.core.mix.is_new = false;
+    }
+
+    /// Plays on for at least this long, in blocks of 256 frames, and returns what is
+    /// heard, in stereo at [`SAMPLE_RATE`](crate::SAMPLE_RATE). Only with
+    /// [`Output::Offline`](crate::Output::Offline), where time stands still
+    /// otherwise.
+    pub fn advance(&mut self, time: Duration) -> Vec<f32> {
+        self.core.engine.advance(time)
+    }
+
+    /// The time on the clock of MIDI events, for tests.
+    #[doc(hidden)]
+    pub fn host_time(&self) -> u64 {
+        self.core.engine.host_time()
+    }
+}
+
+impl Core {
+    /// Forgets what this computer has set on tracks that are gone. Returns whether
+    /// there was something.
+    fn tidy_up(&mut self, dirty: &Dirty) -> bool {
+        let project = self.editor.project();
+        let mix = &mut self.mix;
+        mix.is_new |= !dirty.tracks.is_empty();
+        let is_there = |track: &TrackId| project.track(*track).is_some();
+        let soloed: BTreeSet<_> = mix.soloed.iter().copied().filter(is_there).collect();
+        let is_audio = |track: &TrackId| {
+            let found = project.track(*track);
+            found.is_some_and(|track| track.kind == TrackKind::Audio)
+        };
+        let armed: BTreeSet<_> = mix.armed.iter().copied().filter(is_audio).collect();
+        // Somebody else can take the instrument over. Then it cannot be played here.
+        let before = mix.armed_instruments.len();
+        mix.armed_instruments.retain(|id| {
+            let slot = project.instrument(*id);
+            let is_mine = slot.is_none_or(|slot| self.editor.slot_locked_by(slot.id).is_none());
+            let track = project.track(*id);
+            track.is_some_and(|track| track.kind == TrackKind::Instrument) && is_mine
+        });
+        let selected = mix.selected.filter(is_there);
+        mix.modes.retain(|track, _| is_there(track));
+        let is_same = before == mix.armed_instruments.len()
+            && (&soloed, &armed, selected) == (&mix.soloed, &mix.armed, mix.selected);
+        (mix.soloed, mix.armed, mix.selected) = (soloed, armed, selected);
+        if !dirty.tracks.is_empty() {
+            mix.update_solo(project);
+        }
+        if is_same {
+            return false;
+        }
+        mix.is_new = true;
+        self.changed.tracks = true;
+        true
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Who wants to know about errors calls `close`.
+        let _ = self.shut_down();
+    }
+}
+
+fn check_media_tree(folder: &Path) -> Result<(), SessionError> {
+    let error = |why| SessionError::Io("Moss could not check the media folder", why);
+    check_media_folder(folder)?;
+    for entry in std::fs::read_dir(folder).map_err(error)? {
+        let entry = entry.map_err(error)?;
+        let kind = entry.file_type().map_err(error)?;
+        if kind.is_symlink() {
+            return Err(SessionError::say(
+                "Remove symbolic links from the media folder before copying this project.",
+            ));
+        }
+        if kind.is_dir() {
+            check_media_tree(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn open_store(editor: &Editor, temporary: Option<&Path>) -> Result<Store, SessionError> {
+    let folder = editor.folder().map(|folder| folder.files());
+    let folder = folder.or(temporary.map(Path::to_owned));
+    let folder = folder.unwrap_or_else(temporary_folder);
+    check_media_folder(&folder)?;
+    Ok(Store::open(folder)?)
+}
+
+pub(crate) fn check_media_folder(folder: &Path) -> Result<(), SessionError> {
+    match folder.symlink_metadata() {
+        Ok(entry) if entry.is_symlink() => Err(SessionError::say(
+            "The media folder is a symbolic link. Replace it with a real files folder and reopen the project.",
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(SessionError::Io(
+            "Moss could not check the media folder",
+            error,
+        )),
+    }
+}
+
+fn temporary_folder() -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("moss-untitled-{}-{number}", std::process::id()))
+}
+
+fn remove_temporary(folder: &Path) {
+    // What is left there does no harm; macOS clears it some day.
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+fn add(to: &mut Dirty, more: &Dirty) {
+    to.tracks.extend(&more.tracks);
+    to.time |= more.time;
+    to.other |= more.other;
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+    use crate::{AutomationMode, support::Rig};
+    use moss_project_model::{
+        Automated::*, FileHash, InputChannels, MIN_VOLUME_DB, NewRecording, ObjectId,
+        TICKS_PER_QUARTER,
+    };
+
+    fn kit() -> (Rig, ObjectId, TrackId, TrackId) {
+        let mut rig = Rig::new("Anna");
+        let [a, b] = ["Snare", "Room"].map(|name| {
+            rig.edit(|e| e.add_track(TrackKind::Audio, name, None))
+                .unwrap()
+        });
+        let g = rig.edit(|e| e.add_group("Kit", 1, &[a, b])).unwrap();
+        (rig, g, a, b)
+    }
+
+    #[test]
+    fn track_selection_survives_reorder_hide_and_deletion() {
+        let (mut s, _, a, b) = kit();
+        let bus = s
+            .edit(|e| e.add_track(TrackKind::Bus, "Room", None))
+            .unwrap();
+        s.edit(|e| e.show_in_tracks(&[bus], true)).unwrap();
+        s.select_tracks(Some(bus), &[a, b, bus]);
+        s.edit(|e| e.move_tracks(&[bus], Some(b))).unwrap();
+        s.tick();
+        assert_eq!(s.selected_tracks(), [a, bus, b]);
+        s.edit(|e| e.show_in_tracks(&[bus], false)).unwrap();
+        s.tick();
+        assert_eq!(s.selected_tracks(), [a, b]);
+        assert_eq!(s.selected_track(), Some(a));
+        s.edit(|e| e.delete_tracks(&[a])).unwrap();
+        s.tick();
+        assert_eq!(s.selected_track(), Some(b));
+        assert_eq!(s.selected_tracks(), [b]);
+        s.select_strips(&[bus, b]);
+        s.edit(|e| e.rename_track(b, "Room mic")).unwrap();
+        s.tick();
+        assert!(
+            s.strip_selected(bus),
+            "the mixer can still select hidden buses"
+        );
+        s.select_track(Some(bus));
+        assert_eq!(s.selected_tracks(), [bus]);
+    }
+
+    #[test]
+    fn track_batches_skip_unavailable_strips_and_undo_once() {
+        let (mut s, _, a, b) = kit();
+        let output = TrackId::OUTPUT;
+        s.select_tracks(Some(b), &[a, b]);
+        s.set_groups_active(false);
+        let n = s.history().len();
+        s.rename_tracks(&[a, b, output], "Drums").unwrap();
+        assert_eq!(s.history().len(), n + 1);
+        for id in [a, b] {
+            assert_eq!(s.project().track(id).unwrap().name, "Drums");
+        }
+        s.undo(UndoScope::Edits).unwrap();
+        assert_eq!(s.project().track(a).unwrap().name, "Snare");
+        assert_eq!(s.project().track(b).unwrap().name, "Room");
+        let copies = s.duplicate_tracks(&[a, b, output]).unwrap();
+        assert_eq!(copies.len(), 2);
+        let rows = s.project().tracks_in_order();
+        assert_eq!(
+            rows.iter().map(|t| t.id).collect::<Vec<_>>(),
+            [a, b, copies[0], copies[1]]
+        );
+        assert_eq!(rows[2].name, "Snare");
+        assert_eq!(rows[3].name, "Room");
+        s.undo(UndoScope::Edits).unwrap();
+        assert_eq!(s.project().track_count(), 2);
+        assert!(s.duplicate_tracks(&[output]).is_err());
+        let bus = s.add_sends(&[a, output], None).unwrap();
+        s.add_sends(&[a, b, bus, output], Some(bus)).unwrap();
+        assert_eq!([a, b, bus].map(|t| s.project().sends(t).len()), [2, 1, 0]);
+        s.undo(UndoScope::Edits).unwrap();
+        assert_eq!([a, b].map(|t| s.project().sends(t).len()), [1, 0]);
+        s.set_track_outputs(&[a, b, bus, output], Some(bus))
+            .unwrap();
+        for id in [a, b] {
+            assert_eq!(s.project().track(id).unwrap().output, Some(bus));
+        }
+        s.undo(UndoScope::Edits).unwrap();
+        for id in [a, b] {
+            assert_eq!(s.project().track(id).unwrap().output, Some(output));
+        }
+        let fx = s
+            .insert_builtin_effects(&[bus, a, b], crate::Effect::Reverb, None)
+            .unwrap();
+        assert_eq!(fx.len(), 3);
+        let wet = crate::Effect::Reverb
+            .parameters()
+            .iter()
+            .find(|k| k.name == "Wet")
+            .unwrap()
+            .id;
+        for id in fx {
+            assert_eq!(s.value_of(Knob(id, wet)), Some(1.));
+        }
+        s.undo(UndoScope::Everything).unwrap();
+        for id in [a, b, bus] {
+            assert!(s.project().slots(id).is_empty());
+        }
+        assert!(
+            s.insert_effects(&[a, b], Device::MidiFx(crate::MidiEffect::ALL[0]), None)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn selected_sum_layers_owned_instruments_and_folding_is_local() {
+        let (mut s, _, _, _) = kit();
+        let [a, b, c] = ["Pad", "Piano", "Solo"].map(|name| {
+            s.edit(|e| e.add_track(TrackKind::Instrument, name, None))
+                .unwrap()
+        });
+        let f = s
+            .create_track_stack(&[a, b], moss_project_model::StackKind::Folder, "")
+            .unwrap();
+        let bus = s
+            .create_track_stack(&[f], moss_project_model::StackKind::Summing, "")
+            .unwrap();
+        s.solo_tracks(&[f], true);
+        assert!(!s.track_state(a).silenced_by_solo);
+        assert!(!s.track_state(bus).silenced_by_solo);
+        assert!(!s.track_state(f).silenced_by_solo);
+        assert!(s.track_state(c).silenced_by_solo);
+        s.solo_nothing();
+        s.select_track(Some(bus));
+        let mut pair = [a, b];
+        pair.sort();
+        assert_eq!(s.live_tracks(), pair);
+        s.arm_track(c, true);
+        assert_eq!(s.live_tracks(), [c]);
+        s.arm_for_recording(&[bus], bus, true, true).unwrap();
+        assert_eq!(s.live_tracks(), pair);
+        assert!(s.track_state(bus).armed);
+        s.select_track(Some(a));
+        let before = s.history().len();
+        s.follow_stacks(false);
+        s.toggle_stack(bus, false, false);
+        assert_eq!(s.selected_track(), Some(bus));
+        assert_eq!(s.visible_parent(a, false), bus);
+        assert_eq!(s.visible_parent(a, true), a);
+        s.follow_stacks(true);
+        assert_eq!(s.visible_parent(a, true), bus);
+        assert_eq!(s.history().len(), before);
+    }
+
+    #[test]
+    fn selected_instruments_are_armed_together_and_a_name_they_have_is_no_step() {
+        let (mut s, _, a, _) = kit();
+        let mut instrument = |name| {
+            s.edit(|e| e.add_track(TrackKind::Instrument, name, None))
+                .unwrap()
+        };
+        let [keys, pad, bass] = ["Keys", "Pad", "Bass"].map(&mut instrument);
+        s.select_tracks(Some(pad), &[a, keys, pad]);
+        s.set_groups_active(false);
+        s.arm_for_recording(&[a, keys, pad], pad, true, false)
+            .unwrap();
+        assert!([a, keys, pad].iter().all(|&t| s.track_state(t).armed));
+        assert!(!s.track_state(bass).armed);
+        let mut both = [keys, pad];
+        both.sort();
+        assert_eq!(s.live_tracks(), both);
+        assert_eq!(s.selected_tracks(), [a, keys, pad], "still selected");
+
+        s.arm_for_recording(&[bass], bass, true, true).unwrap();
+        assert_eq!(s.live_tracks(), [bass]);
+        assert!(!s.track_state(a).armed);
+        assert_eq!(s.selected_tracks(), [a, keys, pad]);
+
+        let n = s.history().len();
+        s.rename_tracks(&[keys], "Keys").unwrap();
+        assert_eq!(s.history().len(), n);
+        s.rename_tracks(&[keys, pad], "Keys").unwrap();
+        assert_eq!(s.history().len(), n + 1);
+        assert_eq!(s.project().track(pad).unwrap().name, "Keys");
+    }
+
+    #[test]
+    fn the_lead_and_then_the_first_strip_win_each_input() {
+        let (mut s, _, a, b) = kit();
+        let _input = s.use_offline_input(2);
+        let c = s
+            .edit(|e| e.add_track(TrackKind::Audio, "Other", None))
+            .unwrap();
+        let mono = InputChannels {
+            first: 0,
+            stereo: false,
+        };
+        s.set_track_inputs(&[a, b], mono).unwrap();
+        s.set_track_inputs(&[c], InputChannels { first: 1, ..mono })
+            .unwrap();
+        s.set_groups_active(false);
+        for (first, last) in [(b, c), (c, b)] {
+            s.arm_for_recording(&[a, first, last], a, true, false)
+                .unwrap();
+            assert!(s.track_state(a).armed && s.track_state(first).armed);
+            assert!(!s.track_state(last).armed);
+        }
+    }
+
+    #[test]
+    fn consecutive_inputs_are_checked_before_any_change() {
+        let (mut s, _, a, b) = kit();
+        let _input = s.use_offline_input(5);
+        let instrument = s
+            .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        let tracks = [b, instrument, a];
+        let pair = InputChannels {
+            first: 0,
+            stereo: true,
+        };
+        s.set_track_inputs(&tracks, pair).unwrap();
+        assert_eq!(s.track_input(b).first, 2);
+        s.select_strips(&tracks);
+        s.set_groups_active(false);
+        s.arm_track(b, true);
+        s.monitor_tracks(&tracks, true).unwrap();
+        for id in [a, b] {
+            assert!(s.track_state(id).armed);
+            assert!(s.track_state(id).monitoring);
+        }
+        assert!(!s.track_state(instrument).monitoring);
+        assert!(
+            s.set_track_inputs(&tracks, InputChannels { first: 2, ..pair })
+                .is_err()
+        );
+        assert_eq!(s.track_input(a), pair);
+        assert_eq!(s.track_input(b), InputChannels { first: 2, ..pair });
+        s.set_track_inputs(
+            &tracks,
+            InputChannels {
+                first: 2,
+                stereo: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(s.track_input(a).first, 2);
+        assert_eq!(s.track_input(b).first, 3);
+        assert!(s.track_state(a).armed && s.track_state(b).armed);
+        assert!(s.set_track_inputs(&[instrument], pair).is_err());
+        assert!(s.monitor_tracks(&[instrument], true).is_err());
+    }
+
+    #[test]
+    fn group_travel_is_from_the_press_even_at_the_limits() {
+        let (mut s, g, a, b) = kit();
+        s.edit(|e| e.set_volume(a, -10.)).unwrap();
+        let n = s.history().len();
+        s.hold(Volume(a), 5.);
+        assert_eq!(s.value_of(Volume(b)), Some(6.));
+        s.hold(Volume(a), f64::NEG_INFINITY);
+        assert_eq!(s.value_of(Volume(b)), Some(MIN_VOLUME_DB));
+        s.hold(Volume(a), -13.);
+        assert_eq!(s.value_of(Volume(b)), Some(-3.));
+        s.release(Volume(a)).unwrap();
+        assert_eq!(s.history().len(), n + 1);
+        s.undo(UndoScope::Everything).unwrap();
+        assert_eq!(s.value_of(Volume(b)), Some(0.));
+        assert_eq!(s.move_faders(Volume(a), -14., false, true).unwrap(), [a]);
+        assert_eq!(s.value_of(Volume(b)), Some(0.));
+        s.edit(|e| e.set_group_setting(g, Field::GROUP_PAN, true))
+            .unwrap();
+        s.edit(|e| e.set_pan(b, 0.5)).unwrap();
+        s.hold(Pan(a), 0.9);
+        assert_eq!(s.value_of(Pan(b)), Some(1.0));
+        s.hold(Pan(a), -0.25);
+        s.release(Pan(a)).unwrap();
+        s.undo(UndoScope::Edits).unwrap();
+        assert_eq!(s.value_of(Pan(b)), Some(0.25));
+        assert_eq!(s.value_of(Pan(a)), Some(-0.25));
+        s.set_groups_active(false);
+        s.set_value(Mute(a), 1.).unwrap();
+        assert_eq!(s.value_of(Mute(b)), Some(0.));
+        s.select_strips(&[a, b]);
+        s.set_value(Pan(a), 0.).unwrap();
+        assert_eq!(s.value_of(Pan(b)), Some(0.5));
+        s.set_groups_active(true);
+        s.edit(|e| e.set_group_setting(g, Field::GROUP_PAN, false))
+            .unwrap();
+        s.set_value(Pan(a), 0.25).unwrap();
+        assert_eq!(s.value_of(Pan(b)), Some(0.75));
+        assert!(s.move_faders(Pan(a), f64::NAN, true, true).is_err());
+    }
+
+    #[test]
+    fn silence_is_no_level_that_a_group_could_travel_from() {
+        let (mut s, g, a, b) = kit();
+        let bus = s
+            .edit(|e| e.add_track(TrackKind::Bus, "Room", None))
+            .unwrap();
+        let [x, y] = [a, b].map(|track| s.edit(|e| e.add_send(track, bus)).unwrap());
+        s.edit(|e| e.set_group_setting(g, Field::GROUP_SENDS[0], true))
+            .unwrap();
+        for (lead, other) in [(Volume(a), Volume(b)), (Level(x), Level(y))] {
+            let mut put = |of, value| {
+                s.set_groups_active(false);
+                s.set_value(of, value).unwrap();
+                s.set_groups_active(true);
+            };
+            put(lead, MIN_VOLUME_DB);
+            put(other, -10.);
+            s.hold(lead, -70.);
+            s.hold(lead, 3.);
+            s.release(lead).unwrap();
+            assert_eq!(s.value_of(other), Some(-10.));
+            let mut put = |of, value| {
+                s.set_groups_active(false);
+                s.set_value(of, value).unwrap();
+                s.set_groups_active(true);
+            };
+            put(lead, MIN_VOLUME_DB);
+            s.set_value(lead, 0.).unwrap();
+            assert_eq!(s.value_of(other), Some(-10.));
+            // The other way round: a silent one stays silent.
+            s.set_groups_active(false);
+            s.set_value(lead, -40.).unwrap();
+            s.set_value(other, MIN_VOLUME_DB).unwrap();
+            s.set_groups_active(true);
+            s.set_value(lead, 6.).unwrap();
+            assert_eq!(s.value_of(other), Some(MIN_VOLUME_DB));
+            // All together come out of silence together.
+            s.set_value(lead, MIN_VOLUME_DB).unwrap();
+            s.set_value(lead, -12.).unwrap();
+            assert_eq!(s.value_of(other), Some(-12.));
+        }
+    }
+
+    #[test]
+    fn group_sends_follow_the_slot_and_a_drag_keeps_its_members() {
+        let (mut s, g, a, b) = kit();
+        let c = s
+            .edit(|e| e.add_track(TrackKind::Audio, "Kick", None))
+            .unwrap();
+        let bus = s
+            .edit(|e| e.add_track(TrackKind::Bus, "Room", None))
+            .unwrap();
+        let [x, y, z] = [a, b, b].map(|track| s.edit(|e| e.add_send(track, bus)).unwrap());
+        for (send, level) in [(x, -12.), (y, -9.), (z, -5.)] {
+            s.edit(|e| e.set_send_level(send, level)).unwrap();
+        }
+        s.edit(|e| e.set_group_setting(g, Field::GROUP_SENDS[0], true))
+            .unwrap();
+        s.set_value(Level(x), -6.).unwrap();
+        assert_eq!(s.value_of(Level(y)), Some(-3.));
+        assert_eq!(s.value_of(Level(z)), Some(-5.));
+        s.undo(UndoScope::Edits).unwrap();
+        assert_eq!(s.value_of(Level(y)), Some(-9.));
+        s.hold(Volume(a), -2.);
+        s.edit(|e| e.set_group_membership(g, &[c], true)).unwrap();
+        s.edit(|e| e.delete_group(g)).unwrap();
+        s.tick();
+        assert_eq!(s.move_faders(Volume(a), -8., true, true).unwrap(), [a, b]);
+        assert_eq!(s.value_of(Volume(b)), Some(-8.));
+        assert_eq!(s.value_of(Volume(c)), Some(0.));
+        s.set_value(Volume(a), 0.).unwrap();
+        assert_eq!(s.value_of(Volume(b)), Some(-8.));
+    }
+
+    #[test]
+    fn group_send_menu_follows_one_slot_and_rejects_feedback_atomically() {
+        let (mut s, g, a, b) = kit();
+        let bus = s
+            .edit(|e| e.add_track(TrackKind::Bus, "Bus", None))
+            .unwrap();
+        s.edit(|e| e.set_group_setting(g, Field::GROUP_SENDS[0], true))
+            .unwrap();
+        s.edit(|e| e.set_group_membership(g, &[bus], true)).unwrap();
+        assert!(s.edit(|e| e.add_send(a, bus)).is_err());
+        assert!(s.project().sends(a).is_empty());
+        s.edit(|e| e.set_group_membership(g, &[bus], false))
+            .unwrap();
+        let x = s.edit(|e| e.add_send(a, bus)).unwrap();
+        let y = s.project().sends(b)[0].id;
+        s.edit(|e| e.set_send_tap(x, moss_project_model::Tap::PreFader))
+            .unwrap();
+        assert_eq!(
+            s.project().send(y).unwrap().tap,
+            moss_project_model::Tap::PreFader
+        );
+        s.edit(|e| e.bypass_send(y, true)).unwrap();
+        assert!(s.project().send(x).unwrap().bypassed);
+        s.set_groups_active(false);
+        s.edit(|e| e.bypass_send(x, false)).unwrap();
+        assert!(s.project().send(y).unwrap().bypassed);
+        s.set_groups_active(true);
+        s.edit(|e| e.remove_send(x)).unwrap();
+        assert!(s.project().sends(b).is_empty());
+        s.undo(UndoScope::Edits).unwrap();
+        assert!(s.project().send(x).is_some() && s.project().send(y).is_some());
+    }
+
+    #[test]
+    fn group_touch_writes_separate_curves_in_one_undo() {
+        let (mut s, g, a, b) = kit();
+        s.edit(|e| e.set_group_setting(g, Field::GROUP_AUTOMATION_MODE, true))
+            .unwrap();
+        s.set_automation_mode(&[a], AutomationMode::Touch);
+        assert_eq!(s.automation_mode(b), AutomationMode::Touch);
+        s.edit(|e| e.set_volume(b, -2.)).unwrap();
+        let before = s.history().len();
+        s.play();
+        s.play_for(Duration::from_millis(100));
+        s.hold(Volume(a), -5.);
+        s.play_for(Duration::from_millis(100));
+        s.hold(Volume(a), -8.);
+        s.play_for(Duration::from_millis(100));
+        s.release(Volume(a)).unwrap();
+        s.stop();
+        assert_eq!(s.history().len(), before + 1);
+        for (t, db) in [(a, -8.), (b, -10.)] {
+            assert!(s.project().points(Volume(t)).iter().any(|p| p.value == db));
+        }
+        s.undo(UndoScope::Edits).unwrap();
+        assert!(
+            [a, b]
+                .iter()
+                .all(|&t| s.project().curve(Volume(t)).is_none())
+        );
+        s.set_automation_mode(&[a], AutomationMode::Read);
+        s.edit(|e| e.add_points(Volume(a), &[(0, -5.)])).unwrap();
+        s.hold(Volume(a), -9.);
+        assert_eq!(s.value_of(Volume(b)), Some(-6.));
+        s.release(Volume(a)).unwrap();
+        assert_eq!(s.value_of(Volume(a)), Some(-5.));
+        assert_eq!(s.value_of(Volume(b)), Some(-6.));
+        assert!(s.project().curve(Volume(b)).is_none());
+    }
+
+    #[test]
+    fn group_latch_can_be_cancelled_after_the_group_is_gone() {
+        let (mut s, g, a, b) = kit();
+        s.set_automation_mode(&[a, b], AutomationMode::Latch);
+        s.play();
+        s.tick();
+        s.hold(Volume(a), -5.);
+        s.release(Volume(a)).unwrap();
+        s.play_for(Duration::from_millis(100));
+        s.edit(|e| e.delete_group(g)).unwrap();
+        assert!(s.is_writing(Volume(b)));
+        s.cancel_hold(Volume(a));
+        for t in [a, b] {
+            assert!(!s.is_writing(Volume(t)));
+            assert!(!s.held_tracks().contains(&t));
+            assert!(s.project().points(Volume(t)).iter().any(|p| p.value == -5.));
+        }
+    }
+
+    #[test]
+    fn group_local_controls_do_not_share_inputs_or_survive_reopening() {
+        let (mut s, g, a, b) = kit();
+        for switch in [
+            Field::GROUP_SOLO,
+            Field::GROUP_RECORD_ENABLE,
+            Field::GROUP_COLOUR,
+        ] {
+            s.edit(|e| e.set_group_setting(g, switch, true)).unwrap();
+        }
+        s.arm_track(a, true);
+        assert!(s.track_state(a).armed && !s.track_state(b).armed);
+        s.set_track_input(
+            b,
+            InputChannels {
+                first: 1,
+                stereo: false,
+            },
+        )
+        .unwrap();
+        s.arm_track(a, true);
+        assert!(s.track_state(a).armed && s.track_state(b).armed);
+        s.solo_tracks(&[a], true);
+        assert!(s.track_state(b).soloed);
+        s.edit(|e| e.set_group_colour(g, 0x123123)).unwrap();
+        assert_eq!(s.project().track(b).unwrap().colour, Some(0x123123));
+        s.set_track_colour(a, Some(0x123456)).unwrap();
+        s.set_groups_active(false);
+        s.open();
+        assert!(s.groups_active());
+        assert_eq!(s.project().group_members(g).count(), 2);
+        assert!(s.project().group(g).unwrap().links(Field::GROUP_SOLO));
+        assert!(!s.track_state(b).soloed && !s.track_state(a).armed);
+        assert_eq!(s.project().track(b).unwrap().colour, Some(0x123456));
+    }
+
+    #[test]
+    fn group_quantize_preserves_the_delay_between_microphones() {
+        let (mut s, g, a, b) = kit();
+        let mic = |e: &mut Editor, track, file| {
+            e.add_recording(
+                track,
+                NewRecording {
+                    file: FileHash([file; 32]),
+                    frames: 48000,
+                    beat_zero: 0,
+                    bpm: None,
+                    follow_tempo: false,
+                },
+                0,
+                0,
+                "",
+            )
+        };
+        let (x, y) = s
+            .edit(|e| e.group("Record", |e| Ok((mic(e, a, 1)?, mic(e, b, 2)?))))
+            .unwrap();
+        let later = s.edit(|e| mic(e, b, 3)).unwrap();
+        assert!(s.grouped_regions(x).contains(&y));
+        s.edit(|e| e.set_group_setting(g, Field::GROUP_QUANTIZE_LOCKED, true))
+            .unwrap();
+        // Whatever lies at the same place on a locked track goes along.
+        assert_eq!(s.editor().quantize_partners(x).unwrap(), [y, later]);
+        let grid = TICKS_PER_QUARTER / 4;
+        s.edit(|e| {
+            e.group("Quantize", |e| {
+                e.quantize_audio(x, &[5780, 12150], grid, 1.)?;
+                e.quantize_audio(y, &[5789, 12159], grid, 1.)
+            })
+        })
+        .unwrap();
+        let map = |id| s.project().flex(s.project().clip(id).unwrap().source);
+        let reference = map(x);
+        assert_eq!(reference, map(y));
+        assert_eq!(reference, map(later));
+        assert_eq!(reference.heard_at(5780.), 6000.);
+        // Run the same warp used by the worker, with an actual nine-frame
+        // offset. Independently snapping the two impulses would erase it.
+        let render = |id, delay: usize| {
+            let points: Vec<_> = map(id)
+                .points()
+                .iter()
+                .map(|p| moss_time_stretch::Point {
+                    frame: p.frame,
+                    heard_at: p.heard_at,
+                })
+                .collect();
+            let mut samples = vec![0.; 96000];
+            samples[(5780 + delay) * 2] = 1.;
+            let audio = moss_time_stretch::warp(
+                &samples,
+                &points,
+                1.,
+                moss_time_stretch::Method::Slicing,
+                |_| true,
+            )
+            .unwrap();
+            audio
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .position(|pair| pair[0] > 0.9)
+                .unwrap()
+        };
+        assert_eq!(render(y, 9) - render(x, 0), 9);
+        s.undo(UndoScope::Edits).unwrap();
+        s.set_groups_active(false);
+        assert_eq!(s.grouped_regions(x), [x]);
+        s.edit(|e| e.quantize_audio(x, &[5780], grid, 1.)).unwrap();
+        assert!(
+            s.project()
+                .flex(s.project().clip(y).unwrap().source)
+                .is_empty()
+        );
+    }
+}

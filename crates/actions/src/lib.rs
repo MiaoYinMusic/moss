@@ -1,31 +1,31 @@
 //! What an agent, a script or the command search can do in an open project.
 //!
 //! Every [`Action`] is a piece of data with a name, a description and parameters in
-//! the words of musicians. [`Desk::perform`] carries out several of them as one
+//! the words of musicians. [`ActionRunner::perform`] carries out several of them as one
 //! gesture, shared and undone as one edit. Renders are sent alone and polled
-//! with [`Desk::job`]. Live parameter requests also go alone. No window is needed. See `ACTIONS.md`.
+//! with [`ActionRunner::job`]. Live parameter requests also go alone. No window is needed. See `docs/agent-actions.md`.
 //!
 //! An action names its targets. What somebody has selected reaches it only as
 //! [`Pointing`], and only if the request says "selected".
 
+mod action_context;
+mod action_runner;
 mod actions;
-mod desk;
+mod collaborator_changes;
 mod jobs;
-mod look;
-mod names;
-mod numbers;
-mod others;
-mod stage;
-mod words;
+mod list_numbers;
+mod musical_input;
+mod queries;
+mod short_ids;
 
 use std::fmt;
 
+pub use action_context::Pointing;
+pub use action_runner::{ActionRunner, Outcome, Request, SharedRunnerState, Undo};
 pub use actions::{Action, all, check_tool_arguments, find};
-pub use desk::{Desk, Outcome, Request, SharedDesks, Undo};
-pub use look::StepNumber;
-pub use others::with_sharing;
-pub use stage::Pointing;
-pub use words::Position;
+pub use collaborator_changes::with_sharing;
+pub use musical_input::Position;
+pub use queries::StepNumber;
 
 /// Largest serialized reply that the local MCP helper can receive.
 pub const MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
@@ -65,10 +65,10 @@ impl fmt::Display for Problem {
 
 impl std::error::Error for Problem {}
 
-impl From<moss_model::EditError> for Problem {
-    fn from(error: moss_model::EditError) -> Self {
+impl From<moss_project_model::EditError> for Problem {
+    fn from(error: moss_project_model::EditError) -> Self {
         let owner = match &error {
-            moss_model::EditError::Locked { owner_name, .. } => Some(owner_name.clone()),
+            moss_project_model::EditError::Locked { owner_name, .. } => Some(owner_name.clone()),
             _ => None,
         };
         let mut text = error.to_string();
@@ -89,7 +89,7 @@ fn tidy_reply(value: &mut serde_json::Value) {
     match value {
         Value::Number(n) if n.is_f64() => {
             if let Some(v) = n.as_f64() {
-                *value = Value::from(words::tidy(v));
+                *value = Value::from(musical_input::tidy(v));
             }
         }
         Value::Array(rows) => rows.iter_mut().for_each(tidy_reply),

@@ -23,7 +23,7 @@ name = match[1]
 cmd = ['openssl', 's_client', '-connect', sys.argv[1], '-servername', name,
        '-verify_return_error', '-verify_hostname', name, '-brief', '-ign_eof']
 
-# Protocol 2 postcard Hello, as in moss_sync::check_server. Empty project,
+# Protocol 2 postcard Hello, as in moss_sharing::check_server. Empty project,
 # secret, person (id, name, colour, status), CHECK_SERVER as LEB128,
 # create=false and no key. This public probe can go with the preface.
 hello = bytes(16 + 32 + 16 + 3) + b'\xfe' + b'\xff' * 8 + b'\x01\x00\x00'

@@ -23,15 +23,15 @@ root=$PWD
 work=$(mktemp -d "${TMPDIR:-/tmp}/moss-build.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/crates"
-/bin/cp -R crates/sync crates/direct "$work/crates/"
+/bin/cp -R crates/sharing crates/sharing-network "$work/crates/"
 /bin/cp Cargo.lock rust-toolchain.toml "$work/"
 awk '
-    BEGIN { print "[workspace]\nresolver = \"3\"\nmembers = [\"crates/sync\", \"crates/direct\"]" }
+    BEGIN { print "[workspace]\nresolver = \"3\"\nmembers = [\"crates/sharing\", \"crates/sharing-network\"]" }
     /^\[/ { section = $0 }
     section == "[workspace.package]" && !/^#/ { print }
     $0 == "[workspace.dependencies]" { print }
     section == "[workspace.dependencies]" &&
-        /^(moss-direct|iroh|iroh-relay|tokio|serde_json|libc|serde|postcard|subtle|sha2|rustls|webpki-roots|rustls-pki-types)[[:space:]]*=/ { print }
+        /^(moss-sharing-network|iroh|iroh-relay|tokio|serde_json|libc|serde|postcard|subtle|sha2|rustls|webpki-roots|rustls-pki-types)[[:space:]]*=/ { print }
 ' Cargo.toml > "$work/Cargo.toml"
 
 cd "$work"
@@ -78,7 +78,7 @@ if $local_build; then
     export CARGO_HOME="$work/cargo"
     cargo fetch --offline --locked --target x86_64-unknown-linux-gnu
     # test-local.py also needs the UDP endpoints confined to loopback.
-    cargo build --offline --locked --release -p moss-sync --features test-relay --bin moss-server --target-dir "$root/target/relay"
+    cargo build --offline --locked --release -p moss-sharing --features test-relay --bin moss-server --target-dir "$root/target/relay"
     echo "$root/target/relay/release/moss-server"
     exit 0
 fi
@@ -99,7 +99,7 @@ COPYFILE_DISABLE=1 tar -czf - . | ssh "$1" "channel=$channel;" '
     docker run --rm --network none --user "$(id -u):$(id -g)" \
         -e CARGO_HOME=/work/cargo -e RUSTUP_TOOLCHAIN="$channel" \
         -v "$work:/work" -w /work "rust:${channel}-bookworm" \
-        cargo build --offline --locked --release -p moss-sync --bin moss-server
+        cargo build --offline --locked --release -p moss-sharing --bin moss-server
     server="$HOME/moss-relay/bin/moss-server"
     install -m 755 "$work/target/release/moss-server" "$work/server"
     if ! "$work/server" 2>&1 | grep -q "Landlock and seccomp"; then

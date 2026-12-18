@@ -1,15 +1,15 @@
 //! The key signatures and chords of the song: how agents set and read them, and what
 //! else knows of them.
 
-#[path = "../../session/tests/support.rs"]
+#[path = "../../project-session/tests/support.rs"]
 mod support;
 
-use moss_actions::{Desk, Outcome, Pointing, Problem, Request, Undo};
-use moss_model::TICKS_PER_QUARTER as BEAT;
+use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, Undo};
+use moss_project_model::TICKS_PER_QUARTER as BEAT;
 use serde_json::{Value, json};
 use support::Rig;
 
-fn send(d: &mut Desk, r: &mut Rig, actions: Value) -> Result<Value, Problem> {
+fn send(d: &mut ActionRunner, r: &mut Rig, actions: Value) -> Result<Value, Problem> {
     let request = Request::parse(json!({"label":"Write Harmony","actions":actions}))?;
     for _ in 0..2000 {
         match d.perform(r, &Pointing::default(), &request)? {
@@ -21,13 +21,13 @@ fn send(d: &mut Desk, r: &mut Rig, actions: Value) -> Result<Value, Problem> {
     panic!("analysis did not finish")
 }
 
-fn one(d: &mut Desk, r: &mut Rig, action: Value) -> Value {
+fn one(d: &mut ActionRunner, r: &mut Rig, action: Value) -> Value {
     let answer = send(d, r, json!([action])).unwrap();
     answer["done"][0].clone()
 }
 
 /// What an agent does not get, and that nothing has changed.
-fn refused(d: &mut Desk, r: &mut Rig, action: Value, words: &[&str]) {
+fn refused(d: &mut ActionRunner, r: &mut Rig, action: Value, words: &[&str]) {
     let before = r.editor().document().clone();
     let error = send(d, r, json!([action])).unwrap_err().text;
     assert_eq!(r.editor().document(), &before);
@@ -36,12 +36,12 @@ fn refused(d: &mut Desk, r: &mut Rig, action: Value, words: &[&str]) {
     }
 }
 
-fn read(d: &mut Desk, r: &mut Rig, what: Value) -> Value {
+fn read(d: &mut ActionRunner, r: &mut Rig, what: Value) -> Value {
     d.read(r, &Pointing::default(), what).unwrap()
 }
 
-fn song() -> (Desk, Rig) {
-    (Desk::new("Band"), Rig::new("Mo"))
+fn song() -> (ActionRunner, Rig) {
+    (ActionRunner::new("Band"), Rig::new("Mo"))
 }
 
 #[test]
@@ -391,7 +391,7 @@ fn history_and_undo_know_keys_and_chords_by_themselves() {
     assert_eq!(ids, ["h1", "h2", "h3", "h4"]);
 
     // Somebody else goes on with two of them, so only the others can go.
-    let mut other = Desk::with_shared("Partner", d.shared());
+    let mut other = ActionRunner::with_shared("Partner", d.shared());
     other.others(&mut r);
     send(
         &mut other,
@@ -440,7 +440,7 @@ fn an_undone_key_is_not_set_again() {
 }
 
 /// A recording r1 of one A, on a track with Flex Pitch.
-fn melody() -> (Desk, Rig) {
+fn melody() -> (ActionRunner, Rig) {
     let (mut d, mut r) = song();
     let path = r.folder().join("Melody.wav");
     let samples: Vec<_> = (0..144_000)
@@ -450,7 +450,14 @@ fn melody() -> (Desk, Rig) {
             (0.4 * envelope * (std::f64::consts::TAU * t * 220.).sin()) as f32
         })
         .collect();
-    moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32).unwrap();
+    moss_media_files::write_wav(
+        &path,
+        &samples,
+        48000.,
+        1,
+        moss_project_session::Format::Float32,
+    )
+    .unwrap();
     r.import_audio(&path, None, 0).unwrap();
     r.until("the recording", |s| {
         s.project().clips().len() == 1 && s.jobs().is_empty()
@@ -468,7 +475,7 @@ fn melody() -> (Desk, Rig) {
 fn pitch_correction_takes_the_key_of_the_song() {
     let (mut d, mut r) = melody();
     let correct = json!({"do":"correct_pitch","region":"r1"});
-    let heard = |d: &mut Desk, r: &mut Rig| {
+    let heard = |d: &mut ActionRunner, r: &mut Rig| {
         let pitches = read(d, r, json!({"kind":"pitches","region":"r1"}));
         pitches["items"][0]["pitch"].as_str().unwrap().to_owned()
     };
@@ -514,7 +521,7 @@ fn scale_steps_take_the_key_of_the_song() {
         json!({"do":"transpose","regions":"r1","semitones":2}),
         &["set_region", "transpose"],
     );
-    let heard = |d: &mut Desk, r: &mut Rig| {
+    let heard = |d: &mut ActionRunner, r: &mut Rig| {
         let pitches = read(d, r, json!({"kind":"pitches","region":"r1"}));
         pitches["items"][0]["pitch"].as_str().unwrap().to_owned()
     };

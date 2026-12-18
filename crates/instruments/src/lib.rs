@@ -4,9 +4,9 @@ mod drums;
 mod parameters;
 mod sample;
 mod synth;
+use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_effects::{Kind, Parameter};
-use moss_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
-use moss_model::Zone;
+use moss_project_model::Zone;
 pub use parameters::{Instrument, PADS};
 use std::{
     sync::{

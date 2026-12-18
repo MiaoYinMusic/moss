@@ -1,0 +1,23 @@
+[package]
+name = "moss-project-session"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "An open project without its window: engine, plugins, recording, rendering and sharing."
+
+[dependencies]
+moss-project-model.workspace = true
+moss-audio-engine.workspace = true
+moss-effects.workspace = true
+moss-instruments.workspace = true
+moss-plugin-host.workspace = true
+moss-media-files.workspace = true
+moss-midi-input.workspace = true
+moss-sharing.workspace = true
+moss-time-stretch.workspace = true
+moss-voice-chat.workspace = true
+serde.workspace = true
+postcard.workspace = true
+
+[dev-dependencies]
+moss-sharing = { workspace = true, features = ["test-relay"] }

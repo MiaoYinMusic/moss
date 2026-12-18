@@ -1,7 +1,7 @@
 //! Note gestures hold their own snapshot until mouse-up. Only the field
 //! being dragged is sent, so a remote change to another control survives.
 use super::*;
-use moss_model::{EditError, Editor, PitchEdit, PitchNote, PitchScale};
+use moss_project_model::{EditError, Editor, PitchEdit, PitchNote, PitchScale};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq)]

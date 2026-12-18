@@ -1,3 +1,5 @@
+//! Process compression, gating and limiting.
+
 use crate::{Dsp, Effect, Frame, Ramp, Settings, db, flush, pole};
 use std::f64::consts::PI;
 

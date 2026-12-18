@@ -5,12 +5,12 @@ use super::{
 };
 use crate::{
     Problem,
-    names::Thing,
-    stage::{Stage, TrackRef},
-    words::{Position, check, percent, position},
+    action_context::{ActionContext, TrackRef},
+    musical_input::{Position, check, percent, position},
+    short_ids::Thing,
 };
 use moss_effects::Parameter;
-use moss_model::{Automated, MAX_VOLUME_DB, MIN_VOLUME_DB, Point, Ticks, TrackKind};
+use moss_project_model::{Automated, MAX_VOLUME_DB, MIN_VOLUME_DB, Point, Ticks, TrackKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -57,10 +57,10 @@ enum Target {
 struct Lane {
     of: Automated,
     fixed: f64,
-    knob: Option<(moss_model::Device, &'static Parameter)>,
+    knob: Option<(moss_project_model::Device, &'static Parameter)>,
 }
 impl Target {
-    fn lane(self, s: &mut Stage) -> Result<Lane, Problem> {
+    fn lane(self, s: &mut ActionContext) -> Result<Lane, Problem> {
         let of = match self {
             Target::Strip { track, control } => {
                 let id = s.track(&track)?.id;
@@ -133,7 +133,7 @@ impl Target {
     }
 }
 impl Lane {
-    fn plain(&self, s: &Stage, value: f64) -> Value {
+    fn plain(&self, s: &ActionContext, value: f64) -> Value {
         if let Some((_, knob)) = &self.knob
             && knob.has_numeric_choices()
         {
@@ -147,7 +147,7 @@ impl Lane {
         match self.of {
             Automated::Pan(_) => json!(percent(value)),
             Automated::Mute(_) => json!(value >= 0.5),
-            Automated::Knob(slot, id) => json!(moss_session::Session::knob_in(
+            Automated::Knob(slot, id) => json!(moss_project_session::Session::knob_in(
                 s.project(),
                 slot,
                 id,
@@ -161,7 +161,7 @@ impl Lane {
     // The previous write may already have put both guards there.
     fn release(
         &self,
-        s: &mut Stage,
+        s: &mut ActionContext,
         old: &[Point],
         range: std::ops::Range<Ticks>,
     ) -> Result<(), Problem> {
@@ -189,7 +189,8 @@ impl Lane {
             Automated::Mute(id) => s.editor.mute_tracks(&[id], value >= 0.5)?,
             Automated::Level(id) => s.editor.set_send_level(id, value)?,
             Automated::Knob(slot, id) => {
-                let plain = moss_session::Session::knob_in(s.project(), slot, id, Some(value));
+                let plain =
+                    moss_project_session::Session::knob_in(s.project(), slot, id, Some(value));
                 s.editor.turn_knobs(slot, &[(id, plain)])?;
             }
         }
@@ -241,7 +242,7 @@ impl Lane {
 
 // Region parameters are source events. A bounded song edit must never
 // change another pass, even if the request starts in the second pass.
-fn check_repeats(s: &mut Stage, of: Automated, a: Ticks, b: Ticks) -> Result<(), Problem> {
+fn check_repeats(s: &mut ActionContext, of: Automated, a: Ticks, b: Ticks) -> Result<(), Problem> {
     if let Automated::Parameter(slot, _) = of
         && let Some(t) = s.project().track_of(of)
         && s.project()
@@ -288,7 +289,7 @@ struct Write {
     hold: Option<Value>,
 }
 impl Act for Write {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let lane = self.target.lane(s)?;
         let (a, b) = (self.from.read(s.bars())?, self.to.read(s.bars())?);
         if b <= a {
@@ -395,7 +396,7 @@ struct Delete {
     to: Option<Position>,
 }
 impl Act for Delete {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let lane = self.target.lane(s)?;
         let of = lane.of;
         let range = match (self.from, self.to) {
@@ -466,7 +467,7 @@ struct Thin {
     tolerance: f64,
 }
 impl Act for Thin {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let of = self.target.lane(s)?.of;
         check(self.tolerance, 0., 100., "tolerance in percent")?;
         let removed = s.editor.thin_automation(&[of], self.tolerance / 100.)?;

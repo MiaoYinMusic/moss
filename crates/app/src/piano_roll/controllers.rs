@@ -1,7 +1,7 @@
 //! The MIDI controllers of a region, as people know them: their names, and their
 //! values as the numbers that MIDI has for them.
 
-use moss_model::{ControlKind, Motion};
+use moss_project_model::{ControlKind, Motion};
 
 pub const PEDAL: ControlKind = ControlKind::Controller(64);
 const PAN: ControlKind = ControlKind::Controller(10);

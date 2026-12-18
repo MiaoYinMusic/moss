@@ -2,13 +2,13 @@
 use super::{Act, Action, action};
 use crate::{
     Problem,
+    action_context::ActionContext,
     jobs::{Work, check_path},
-    names::Thing,
-    stage::Stage,
-    words::{Pitch, check, pitch, seconds},
+    musical_input::{Pitch, check, pitch, seconds},
+    short_ids::Thing,
 };
-use moss_model::{Device, FileHash, Zone, ZoneId};
-use moss_session::{Instrument, SAMPLE_RATE, Session};
+use moss_project_model::{Device, FileHash, Zone, ZoneId};
+use moss_project_session::{Instrument, SAMPLE_RATE, Session};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -41,7 +41,7 @@ struct Add {
     r#as: Option<String>,
 }
 impl Act for Add {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let slot = s.slot(&self.slot)?;
         if !matches!(slot.device,Device::Instrument{number,..} if number==Instrument::Sampler.number())
         {
@@ -84,7 +84,7 @@ pub(crate) fn recording_id(file: FileHash) -> String {
     id
 }
 
-fn recording(s: &Stage, target: &str, wanted: &str) -> Result<(Zone, String), Problem> {
+fn recording(s: &ActionContext, target: &str, wanted: &str) -> Result<(Zone, String), Problem> {
     let unknown = || {
         Problem::new(format!(
             "{target}: choose a project recording from read zones or give an audio region."
@@ -118,7 +118,7 @@ fn recording(s: &Stage, target: &str, wanted: &str) -> Result<(Zone, String), Pr
     ))
 }
 
-fn zone(s: &Stage, name: &str) -> Result<ZoneId, Problem> {
+fn zone(s: &ActionContext, name: &str) -> Result<ZoneId, Problem> {
     match s.find(name)? {
         Some(Thing::Zone(id)) => Ok(id),
         _ => Err(Problem::new("Read zones and choose a sample such as z1.")),
@@ -161,7 +161,7 @@ struct Set {
     choke: Option<u8>,
 }
 impl Act for Set {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let id = zone(s, &self.zone)?;
         let (slot, &original) = s
             .project()
@@ -260,7 +260,7 @@ struct Remove {
     zone: String,
 }
 impl Act for Remove {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let id = zone(s, &self.zone)?;
         s.editor.remove_zone(id)?;
         Ok(json!({"removed":s.name_of(Thing::Zone(id))}))
@@ -275,7 +275,7 @@ struct Map {
     first: Pitch,
 }
 impl Act for Map {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let slot = s.slot(&self.slot)?.id;
         Session::map_zones_in(s.editor, slot, self.first.read()?)?;
         let keys = s

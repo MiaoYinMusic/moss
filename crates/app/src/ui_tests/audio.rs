@@ -2,14 +2,14 @@
 
 use std::time::Instant;
 
-use moss_media::{Format, write_wav};
-use moss_model::{
+use moss_media_files::{Format, write_wav};
+use moss_project_model::{
     FileHash, FlexMode, FlexPoint, NewNote, NewRecording, SAMPLE_RATE, TICKS_PER_WHOLE,
 };
 
 use super::*;
-use crate::bridge::audio;
-use crate::layout::Lower;
+use crate::presenters::audio;
+use crate::project_window::layout::Lower;
 
 /// Half a beat apart, but the third one is late.
 const HITS: [usize; 7] = [12_000, 24_000, 38_000, 48_000, 60_000, 72_000, 84_000];
@@ -350,7 +350,7 @@ fn audio_is_shown_as_long_as_it_will_be_in_another_tempo(cx: &mut TestAppContext
     rig.document.update(rig.cx, |w, cx| {
         w.edit(cx, |e| {
             e.set_follow_tempo(&[clip], false)?;
-            e.add_points(moss_model::Automated::Tempo, &[(2 * BAR, 240.0)])
+            e.add_points(moss_project_model::Automated::Tempo, &[(2 * BAR, 240.0)])
         })
         .unwrap();
     });
@@ -387,7 +387,7 @@ fn option_drag_across_a_tempo_step_ends_at_the_preview(cx: &mut TestAppContext) 
     let (mut r, id) = drums(cx);
     r.document.update(r.cx, |w, cx| {
         w.edit(cx, |e| {
-            e.write_tempo(&[(BAR, moss_model::Bpm::new(60.).unwrap(), None)])
+            e.write_tempo(&[(BAR, moss_project_model::Bpm::new(60.).unwrap(), None)])
         })
         .unwrap();
     });
@@ -426,7 +426,7 @@ fn crossed(cx: &mut TestAppContext) -> (Rig<'_>, ClipId, ClipId) {
                 }],
                 false,
             )?[0];
-            e.set_fade_type(&[a], moss_model::FadeType::X)?;
+            e.set_fade_type(&[a], moss_project_model::FadeType::X)?;
             e.set_fade_length(&[a], false, 1000.)?;
             Ok(b)
         })

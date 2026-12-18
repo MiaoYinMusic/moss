@@ -1,17 +1,17 @@
 //! Exercise the render queue through the same requests agents send.
-#[path = "../../session/tests/support.rs"]
+#[path = "../../project-session/tests/support.rs"]
 mod support;
-use moss_actions::{Desk, Outcome, Pointing, Problem, Request};
-use moss_model::TICKS_PER_QUARTER as BEAT;
-use moss_session::{BounceSource, Destination, FilesPerBounce, InPlaceOptions};
+use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
+use moss_project_model::TICKS_PER_QUARTER as BEAT;
+use moss_project_session::{BounceSource, Destination, FilesPerBounce, InPlaceOptions};
 use serde_json::{Value, json};
 use support::Rig;
 
-struct Song(Desk, Rig);
+struct Song(ActionRunner, Rig);
 
 impl Song {
     fn new() -> Self {
-        let mut song = Self(Desk::new("Band"), Rig::new("Anna"));
+        let mut song = Self(ActionRunner::new("Band"), Rig::new("Anna"));
         song.edit(json!([
             {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Pad"},
             {"do":"add_region","track":"Pad","at":"1","length":"4 bars","notes":[["1","4 bars","C3",96]]}
@@ -65,9 +65,9 @@ impl Song {
 
 fn samples(result: Value) -> Vec<f32> {
     let mut samples = vec![];
-    moss_media::read_chunks(
+    moss_media_files::read_chunks(
         result["files"][0].as_str().unwrap(),
-        moss_session::SAMPLE_RATE,
+        moss_project_session::SAMPLE_RATE,
         |s, _| {
             samples.extend_from_slice(s);
             true
@@ -398,7 +398,8 @@ fn a_print_keeps_every_frame_of_a_recording() {
     let mut song = Song::new();
     let path = song.1.folder().join("Ramp.wav");
     let ramp: Vec<f32> = (0..4800).map(|i| 0.1 + i as f32 / 10000.).collect();
-    moss_media::write_wav(&path, &ramp, 48000., 1, moss_media::Format::Float32).unwrap();
+    moss_media_files::write_wav(&path, &ramp, 48000., 1, moss_media_files::Format::Float32)
+        .unwrap();
     song.render(json!({"do":"import_audio","path":path,"at":"1"}));
     song.edit(json!([
         {"do":"add_effect","track":"Ramp","effect":"Gain"},
@@ -500,7 +501,8 @@ fn a_slice_does_not_start_late() {
     let mut song = Song::new();
     let path = song.1.folder().join("Loop.wav");
     let wave: Vec<f32> = (0..384000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
-    moss_media::write_wav(&path, &wave, 48000., 1, moss_media::Format::Float32).unwrap();
+    moss_media_files::write_wav(&path, &wave, 48000., 1, moss_media_files::Format::Float32)
+        .unwrap();
     song.edit(json!({"do":"delete_regions","regions":"r1"}))
         .unwrap();
     song.render(json!({"do":"import_audio","path":path,"at":"1"}));
@@ -621,7 +623,7 @@ fn measured_alone_reports_a_muted_folder_or_bus() {
     }
 }
 
-/// What is rendered against [`moss_model::Clip::height`], which the window and `read
+/// What is rendered against [`moss_project_model::Clip::height`], which the window and `read
 /// check` ask too. Each file has a level of its own that grows a little from frame to
 /// frame, so every sample says which region is heard, and which part of it.
 #[test]
@@ -631,15 +633,21 @@ fn overlapping_recordings_sound_in_the_order_of_their_height() {
     let seeds = std::env::var("MOSS_SEEDS").map_or(4, |s| s.parse().unwrap());
     let mut compared = 0;
     for seed in 0..seeds {
-        let mut song = Song(Desk::new("Band"), Rig::new("Anna"));
-        let mut rng = moss_model::demo::SplitMix64(seed);
+        let mut song = Song(ActionRunner::new("Band"), Rig::new("Anna"));
+        let mut rng = moss_project_model::demo::SplitMix64(seed);
         let mut pick = |n: usize| rng.below(n as u64) as usize;
         for file in 0..3 {
             let level = |i| (LEVEL * f64::from(file + 1) + f64::from(i) * SLOPE) as f32;
             let samples: Vec<_> = (0..144_000).map(level).collect();
             let path = song.1.folder().join(format!("Level {file}.wav"));
-            moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32)
-                .unwrap();
+            moss_media_files::write_wav(
+                &path,
+                &samples,
+                48000.,
+                1,
+                moss_project_session::Format::Float32,
+            )
+            .unwrap();
             let track = song.1.project().clips().next().map(|c| c.track);
             song.1
                 .import_audio(&path, track, i64::from(file) * 2 * BEAT)
@@ -682,7 +690,7 @@ fn overlapping_recordings_sound_in_the_order_of_their_height() {
         // Both channels have the same.
         for (i, frame) in heard.as_chunks::<2>().0.iter().enumerate().step_by(997) {
             let tick = i as f64 / per_tick;
-            let near = |edge: moss_model::Ticks, ms: f64| {
+            let near = |edge: moss_project_model::Ticks, ms: f64| {
                 (edge as f64 - tick).abs() * per_tick < (ms + 12.) * 48.
             };
             // Every pass of a loop fades, and any edge does a little.
@@ -742,11 +750,11 @@ fn overlapping_recordings_sound_in_the_order_of_their_height() {
 /// As somebody found it: the loud one was put on top of a quiet copy again.
 #[test]
 fn a_stack_of_recordings_keeps_its_order_when_all_of_it_goes_somewhere() {
-    let mut song = Song(Desk::new("Band"), Rig::new("Anna"));
+    let mut song = Song(ActionRunner::new("Band"), Rig::new("Anna"));
     let path = song.1.folder().join("Loop.wav");
     let samples_of_it = vec![0.5_f32; 96_000];
-    let format = moss_session::Format::Float32;
-    moss_media::write_wav(&path, &samples_of_it, 48000., 1, format).unwrap();
+    let format = moss_project_session::Format::Float32;
+    moss_media_files::write_wav(&path, &samples_of_it, 48000., 1, format).unwrap();
     song.1.import_audio(&path, None, 0).unwrap();
     song.1.until("import", |s| {
         s.project().clips().len() == 1 && s.jobs().is_empty()
@@ -802,11 +810,11 @@ fn a_stack_of_recordings_keeps_its_order_when_all_of_it_goes_somewhere() {
 /// the regions that come out of it meet in one as long.
 #[test]
 fn a_flattened_comp_keeps_its_crossfades() {
-    let mut song = Song(Desk::new("Band"), Rig::new("Anna"));
+    let mut song = Song(ActionRunner::new("Band"), Rig::new("Anna"));
     for (i, level) in [0.2_f32, 0.6].into_iter().enumerate() {
         let path = song.1.folder().join(format!("Take {i}.wav"));
-        let format = moss_session::Format::Float32;
-        moss_media::write_wav(&path, &vec![level; 96_000], 48000., 1, format).unwrap();
+        let format = moss_project_session::Format::Float32;
+        moss_media_files::write_wav(&path, &vec![level; 96_000], 48000., 1, format).unwrap();
         let track = song.1.project().clips().next().map(|c| c.track);
         song.1.import_audio(&path, track, 0).unwrap();
         song.1.until("import", |s| {

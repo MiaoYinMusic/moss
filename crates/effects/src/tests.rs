@@ -1,5 +1,7 @@
+//! Check effect responses and side chains.
+
 use super::*;
-use moss_engine::{AudioThreadGuard, CheckedAllocator, allocation_violations};
+use moss_audio_engine::{AudioThreadGuard, CheckedAllocator, allocation_violations};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 #[global_allocator]
@@ -826,7 +828,7 @@ fn a_silenced_effect_plays_like_a_fresh_one_but_keeps_its_knobs() {
 
 #[test]
 fn a_dotted_whole_note_on_a_wet_bus_survives_the_silence_before_it() {
-    use moss_engine::{Plan, PlanClip, PlanTrack, render_offline};
+    use moss_audio_engine::{Plan, PlanClip, PlanTrack, render_offline};
     let clip = PlanClip {
         reversed: false,
         start: 0,

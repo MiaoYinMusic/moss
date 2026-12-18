@@ -1,3 +1,5 @@
+//! Interpolate samples for pitched playback.
+
 use super::{Frame, Sample, Voice, balance, db, octaves, sine};
 const HALF: usize = 24;
 const STEPS: usize = 1024;

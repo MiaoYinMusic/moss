@@ -1,0 +1,1012 @@
+//! Presence changes often. Only read the log when history is open and stale.
+use std::collections::{BTreeSet, HashMap};
+use std::time::{Duration, UNIX_EPOCH};
+
+use gpui::{App, Div, Entity, EntityId, Stateful, prelude::*, px};
+use moss_project_model::{ChangeId, ChangeKind, PersonId, Project};
+use moss_project_session::{
+    CallState, CallStatus, Changed, FollowState, Job, JobKind, PersonState, Session, SessionError,
+    ShareTarget, SharingState, SharingStatus,
+};
+
+use crate::project_window::history_panel::{HistoryEvent, HistoryLine, HistoryPanel};
+use crate::project_window::people_panel::{
+    CallData, PeopleData, PeopleEvent, PeoplePanel, PersonData, Transfer, TransferKind, VoiceData,
+};
+use crate::project_window::share_dialog::{self, ShareData, ShareDialog, ShareEvent, ShareState};
+use crate::project_window::workspace::person_colour;
+use crate::widgets::icons::Icon;
+use crate::{widgets, widgets::theme};
+
+/// The button that switches Play together on takes no more than this.
+pub const TOGETHER: f32 = 116.0;
+/// The button for the microphone, with the gap beside it.
+pub const MICROPHONE: f32 = widgets::BAR_BUTTON + 1.0;
+const ONLY_HERE: &str = "This project is shared on this Mac only. To talk with people on other \
+    computers, click Share and share it through a server.";
+
+#[derive(Default)]
+pub struct People {
+    initialized: bool,
+    agents: crate::agents::Status,
+    panel: Option<EntityId>,
+    dialog: Option<EntityId>,
+    history: Option<EntityId>,
+    seen: u64,
+    online: Vec<PersonData>,
+    connection: String,
+    target: ShareTarget,
+    call: Option<CallState>,
+    /// Who talks right now. This changes without anything else.
+    talking: BTreeSet<PersonId>,
+    tasks: HashMap<ChangeId, Vec<ChangeId>>,
+}
+
+impl People {
+    /// Pass None for closed panels. Returns true when the bar needs redrawing.
+    pub fn changed(
+        &mut self,
+        session: &Session,
+        changed: &Changed,
+        panel: Option<&Entity<PeoplePanel>>,
+        history: Option<&Entity<HistoryPanel>>,
+        dialog: Option<&Entity<ShareDialog>>,
+        cx: &mut App,
+    ) -> bool {
+        let agents = cx.try_global::<crate::agents::Status>();
+        let agents_changed = agents.is_some_and(|s| s != &self.agents);
+        if let Some(s) = agents.filter(|_| agents_changed) {
+            self.agents = s.clone();
+        }
+        let history_id = history.map(|h| h.entity_id());
+        let seen = session.editor().seen();
+        if let Some(view) = history
+            && (history_id != self.history || !changed.project.is_empty() || seen != self.seen)
+        {
+            let lines = self.history_lines(session);
+            view.update(cx, |p, cx| p.set_data(lines, cx));
+        }
+        self.history = history_id;
+        self.seen = seen;
+        let panel_id = panel.map(|p| p.entity_id());
+        let dialog_id = dialog.map(|d| d.entity_id());
+        // The settings can change it while the dialog is open.
+        let target = dialog.map(|_| session.share_target()).unwrap_or_default();
+        // Only the panel shows it.
+        let talking = panel.map(|_| session.talking()).unwrap_or_default();
+        let refresh = !self.initialized
+            || self.panel != panel_id
+            || self.dialog != dialog_id
+            || self.target != target
+            || changed.sharing
+            || changed.transport
+            || changed.tracks
+            || changed.jobs
+            || !changed.files.is_empty()
+            || !changed.project.is_empty();
+        self.initialized = true;
+        self.panel = panel_id;
+        self.dialog = dialog_id;
+        self.target.clone_from(&target);
+        if !refresh {
+            if let Some(panel) = panel
+                && talking != self.talking
+            {
+                panel.update(cx, |p, cx| p.show_speakers(&talking, cx));
+                self.talking = talking;
+            }
+            return agents_changed;
+        }
+        self.talking = talking;
+
+        let (mut data, mut share) = presence(
+            session.project(),
+            session.sharing(),
+            session.people(),
+            session.follow_state(),
+            session.jobs(),
+        );
+        let call = call(session);
+        if let Some(call) = call {
+            for person in &mut data.people {
+                person.voice = voice(call, &self.talking, person);
+            }
+            data.call = Some(CallData {
+                on: call.status != CallStatus::Left,
+                problem: call.status.problem(),
+            });
+        }
+        let online = share
+            .people
+            .iter()
+            .filter(|p| p.online && share.state != ShareState::NotShared)
+            .cloned()
+            .collect::<Vec<_>>();
+        let redraw = agents_changed
+            || online != self.online
+            || self.connection != data.connection
+            || self.call.as_ref() != call;
+        if redraw {
+            self.online = online;
+            self.connection.clone_from(&data.connection);
+            self.call = call.cloned();
+        }
+        if let Some(panel) = panel {
+            panel.update(cx, |p, cx| p.set_data(data, cx));
+        }
+        if let Some(dialog) = dialog {
+            share.target = target;
+            share.from_here = session.is_shared_from_here();
+            share.by_invitation = session.is_by_invitation();
+            if share.is_host && matches!(share.target, ShareTarget::Server { .. }) {
+                share.missing = session.files_missing_to_move();
+            }
+            dialog.update(cx, |d, cx| d.set_data(share, cx));
+        }
+        redraw
+    }
+
+    /// Beside the share button, if the project is shared. Those who play together
+    /// are invited to be joined by name.
+    pub fn together_button(&self, session: &Session) -> Option<Stateful<Div>> {
+        session.sharing().invite.as_ref()?;
+        let is_on = session.follow_state().is_following;
+        let other = self.online.iter().find(|p| p.together && !p.you);
+        let is_invited = other.is_some() && !is_on;
+        let follow = session.follow_state();
+        let leader = match follow.leader {
+            Some(id) if id == session.editor().me() => "You started it. ".to_owned(),
+            Some(id) => session
+                .project()
+                .person(id)
+                .map_or_else(String::new, |leader| {
+                    format!("{} started it. ", leader.name)
+                }),
+            None => String::new(),
+        };
+        let (label, tip) = match (other, is_on) {
+            (Some(other), false) => (
+                format!("Join {}", short(&other.name)),
+                format!("Play what {} plays", other.name),
+            ),
+            (Some(_), true) => (
+                "Play together".to_owned(),
+                format!(
+                    "{leader}Whoever presses Play or Stop does it for everybody. \
+                    Click to play alone"
+                ),
+            ),
+            (None, true) => (
+                "Play together".to_owned(),
+                "Nobody else plays together with you at the moment".to_owned(),
+            ),
+            (None, false) => (
+                "Play together".to_owned(),
+                "Everybody in this project hears what any of you plays".to_owned(),
+            ),
+        };
+        let button = widgets::bar_text("play-together", label, is_on.then(theme::accent))
+            .max_w(px(TOGETHER))
+            .overflow_hidden()
+            .when(is_invited, |button| button.text_color(theme::accent()))
+            .tooltip(widgets::tip(tip));
+        Some(button)
+    }
+
+    /// Beside the button for playing together, if people elsewhere can be in the project.
+    pub fn microphone_button(&self, session: &Session) -> Option<Stateful<Div>> {
+        let call = call(session)?;
+        let is_on = call.microphone;
+        let tip = match call.status.problem() {
+            Some(problem) => problem,
+            None if is_on && call.status == CallStatus::Connecting => {
+                "Connecting. The others do not hear you yet"
+            }
+            None if is_on && call.callers.is_empty() => {
+                "Your microphone is on, but nobody else is in the call"
+            }
+            None if is_on => "The others hear you. Click to switch your microphone off",
+            None => "Talk with the others. Wear headphones. Your microphone is off",
+        };
+        let (shape, color) = match is_on {
+            true => (Icon::Microphone, theme::text()),
+            false => (Icon::MicrophoneOff, theme::text_dim()),
+        };
+        let lit = is_on.then(|| match call.status {
+            CallStatus::Ready => theme::accent(),
+            _ => theme::cycle(),
+        });
+        let button = widgets::bar_icon("call-microphone", "Microphone", shape, color, lit);
+        Some(button.tooltip(widgets::tip(tip)))
+    }
+
+    /// How many people the share button has to show.
+    #[cfg(test)]
+    pub fn pretend_online(&mut self, names: &[&str]) {
+        let person = |name: &&str| PersonData {
+            id: [0; 16],
+            name: (*name).to_owned(),
+            colour: theme::accent(),
+            you: false,
+            status: String::new(),
+            online: true,
+            together: true,
+            voice: None,
+        };
+        self.online = names.iter().map(person).collect();
+    }
+
+    pub fn online(&self) -> usize {
+        self.online.len()
+    }
+
+    pub fn share_button(&self, has_word: bool, compact: bool) -> Stateful<Div> {
+        let tip = self.connection.clone();
+        let sign = self.agents.sign();
+        let faces = if compact { &[][..] } else { &self.online };
+        share_dialog::share_button(faces, has_word && sign.is_none())
+            .relative()
+            .children(sign)
+            .children(self.agents.popup())
+            .tooltip(widgets::tip(tip))
+    }
+
+    pub fn people_event(&self, session: &mut Session, event: &PeopleEvent) {
+        match *event {
+            PeopleEvent::SetTogether(on) => session.follow(on),
+            PeopleEvent::HearCall(on) => session.set_hears_call(on),
+            PeopleEvent::SetVolume { person, db } => {
+                session.set_voice_volume(PersonId::from_bytes(person), db);
+            }
+        }
+    }
+
+    /// Close is handled by the window. Copy stays in the dialog so a stale
+    /// invitation never has to be stored by the window.
+    pub fn share_event(&self, session: &mut Session, event: &ShareEvent) -> Result<(), String> {
+        match event {
+            // The others get the sounds of the plugins as they are saved.
+            ShareEvent::Share => session.save().and_then(|()| session.begin_share()),
+            ShareEvent::SetListed(listed) => session.set_listed(*listed),
+            ShareEvent::Retry => session.begin_share(),
+            ShareEvent::StopSharing => session.stop_sharing(),
+            ShareEvent::MoveToServer { listed, without } => {
+                (session.save()).and_then(|()| session.move_to_server(*listed, *without))
+            }
+            ShareEvent::Close | ShareEvent::Join | ShareEvent::ChooseServer => Ok(()),
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    /// Save makes a log entry without changing any track. Call this after
+    /// Cmd-S, then changed even if the next tick has no dirty flags.
+    pub fn saved(&mut self) {
+        self.history = None;
+    }
+
+    pub fn history_event(
+        &mut self,
+        session: &mut Session,
+        event: &HistoryEvent,
+    ) -> Result<(), String> {
+        match *event {
+            HistoryEvent::GoBackTo { id } => {
+                session.edit(|e| e.go_back_to(ChangeId::from_bytes(id)))
+            }
+            HistoryEvent::Undo { id } => {
+                let id = ChangeId::from_bytes(id);
+                let ids = self
+                    .tasks
+                    .get(&id)
+                    .map_or(std::slice::from_ref(&id), Vec::as_slice);
+                session.undo_changes(ids)
+            }
+        }
+        .map_err(|e| SessionError::from(e).to_string())?;
+        self.history = None;
+        Ok(())
+    }
+
+    fn history_lines(&mut self, session: &Session) -> Vec<HistoryLine> {
+        self.tasks.clear();
+        let editor = session.editor();
+        let history = session.history();
+        let conflicts = if history.iter().any(|e| e.author.person != editor.me()) {
+            editor.conflicts()
+        } else {
+            Default::default()
+        };
+        let mut lines: Vec<HistoryLine> = Vec::with_capacity(history.len());
+        let mut groups: HashMap<_, usize> = HashMap::new();
+        // Reverse server order, including changes made in the same millisecond.
+        for entry in history.into_iter().rev() {
+            let id = entry.author.person;
+            let you = id == editor.me();
+            let conflict = conflicts.contains(&entry.id);
+            let edit = matches!(
+                entry.kind,
+                ChangeKind::Edit | ChangeKind::Mixer | ChangeKind::Plugin | ChangeKind::GoBack(_)
+            );
+            let undoable = you && !entry.is_undone && edit;
+            if let Some(agent) = &entry.author.agent
+                && edit
+            {
+                let key = (id, agent.name.clone(), agent.task);
+                if let Some(&index) = groups.get(&key) {
+                    let line = &mut lines[index];
+                    line.conflict |= conflict;
+                    line.undone &= entry.is_undone;
+                    line.can_undo |= undoable;
+                    if undoable {
+                        self.tasks
+                            .entry(ChangeId::from_bytes(line.id))
+                            .or_default()
+                            .push(entry.id);
+                    }
+                    continue;
+                }
+                groups.insert(key, lines.len());
+                if undoable {
+                    self.tasks.insert(entry.id, vec![entry.id]);
+                }
+            }
+            let chosen = session.project().person(id).and_then(|p| p.colour);
+            let colour = person_colour(session.project(), id, chosen);
+            let saved = entry.kind == ChangeKind::Save;
+            lines.push(HistoryLine {
+                id: entry.id.to_bytes(),
+                person: PersonData {
+                    id: id.to_bytes(),
+                    name: editor.author_name(&entry.author),
+                    colour,
+                    you,
+                    status: String::new(),
+                    online: false,
+                    together: false,
+                    voice: None,
+                },
+                label: match entry.label.as_str() {
+                    _ if saved => "Saved Project".into(),
+                    "Introduce" => "Set Name and Color".into(),
+                    _ => entry.label,
+                },
+                time: UNIX_EPOCH + Duration::from_millis(entry.unix_ms),
+                undone: entry.is_undone,
+                conflict,
+                saved,
+                can_undo: undoable,
+            });
+        }
+        lines
+    }
+}
+
+/// The first name, for a button.
+fn short(name: &str) -> String {
+    let first = name.split_whitespace().next().unwrap_or("");
+    match first.char_indices().nth(11) {
+        Some((end, _)) => format!("{}…", &first[..end]),
+        None => first.to_owned(),
+    }
+}
+
+fn person(project: &Project, state: PersonState) -> PersonData {
+    let name = |id| {
+        project
+            .track(id)
+            .map(|t| t.name.as_str())
+            .unwrap_or("a track")
+    };
+    let mut status = match (state.recording, state.is_playing, state.is_following) {
+        (Some(track), ..) => match state.also_recording {
+            Some(other) => format!("Recording on {} and {}", name(track), name(other)),
+            None => format!("Recording on {}", name(track)),
+        },
+        (_, true, true) => "Playing together".to_owned(),
+        (_, true, false) => "Playing alone".to_owned(),
+        (_, false, true) => "Play together is on".to_owned(),
+        (_, false, false) => String::new(),
+    };
+    if let Some(track) = state.selected_track
+        && state.recording != Some(track)
+    {
+        if !status.is_empty() {
+            status.push_str(" · ");
+        }
+        status.push_str(name(track));
+        status.push_str(" selected");
+    }
+    PersonData {
+        id: state.id.to_bytes(),
+        name: state.name,
+        colour: person_colour(project, state.id, state.colour),
+        you: state.is_me,
+        status,
+        online: state.is_online,
+        together: state.is_following,
+        voice: None,
+    }
+}
+
+/// The call, if people elsewhere can be in the project. On one Mac, they sit beside each
+/// other.
+pub fn call(session: &Session) -> Option<&CallState> {
+    let call = session.call();
+    (session.sharing().invite.is_some()
+        && session.sharing_through_server()
+        && call.status != CallStatus::NotShared)
+        .then_some(call)
+}
+
+pub fn call_problem(session: &Session) -> Option<&'static str> {
+    match call(session) {
+        Some(call) => call.status.problem(),
+        None if session.sharing().is_host => Some(ONLY_HERE),
+        None => CallStatus::NotShared.problem(),
+    }
+}
+
+fn voice(call: &CallState, talking: &BTreeSet<PersonId>, person: &PersonData) -> Option<VoiceData> {
+    if !person.online {
+        return None;
+    }
+    let id = PersonId::from_bytes(person.id);
+    let (microphone, volume_db) = if person.you {
+        (call.status == CallStatus::Ready).then_some((call.microphone, 0.0))
+    } else {
+        let caller = call.callers.iter().find(|caller| caller.person == id);
+        caller.map(|caller| (caller.microphone, caller.volume_db))
+    }?;
+    Some(VoiceData {
+        microphone,
+        talking: talking.contains(&id),
+        volume_db,
+    })
+}
+
+fn presence(
+    project: &Project,
+    sharing: &SharingState,
+    people: Vec<PersonState>,
+    follow: FollowState,
+    jobs: Vec<Job>,
+) -> (PeopleData, ShareData) {
+    let state = match &sharing.status {
+        SharingStatus::NotShared => ShareState::NotShared,
+        SharingStatus::Connecting => ShareState::Connecting,
+        SharingStatus::Connected => ShareState::Connected,
+        SharingStatus::Offline(reason) => ShareState::Offline {
+            reason: reason.clone(),
+        },
+        SharingStatus::Refused(reason) => ShareState::Refused {
+            reason: reason.clone(),
+        },
+    };
+    let started_by = follow
+        .leader
+        .filter(|_| follow.is_following)
+        .and_then(|id| {
+            people
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.name.clone())
+                .or_else(|| project.person(id).map(|p| p.name.clone()))
+        });
+    let people = people
+        .into_iter()
+        .map(|p| person(project, p))
+        .collect::<Vec<_>>();
+    let share = ShareData {
+        state,
+        route: sharing.route,
+        unsent: sharing.unsent,
+        uploads: sharing.uploads,
+        upload_errors: sharing.upload_errors.clone(),
+        invite: sharing.invite.clone(),
+        people: people.clone(),
+        is_host: sharing.is_host,
+        listed: sharing.listed,
+        listing_error: sharing.listing_error.clone(),
+        moving: sharing.moving,
+        not_moved: sharing.not_moved.clone(),
+        ..ShareData::default()
+    };
+    let total = jobs.iter().filter(|j| j.kind == JobKind::Rendering).count();
+    let mut current = 0;
+    let transfers = jobs
+        .into_iter()
+        .filter_map(|job| {
+            let kind = match job.kind {
+                JobKind::Sending => TransferKind::Sending,
+                JobKind::Receiving => TransferKind::Receiving,
+                JobKind::Rendering => {
+                    current += 1;
+                    TransferKind::Rendering { current, total }
+                }
+                _ => return None,
+            };
+            Some(Transfer {
+                kind,
+                name: job.name,
+                fraction: job.fraction,
+            })
+        })
+        .collect();
+    (
+        PeopleData {
+            people,
+            together: follow.is_following,
+            started_by,
+            connection: share.connection(),
+            call: None,
+            transfers,
+        },
+        share,
+    )
+}
+
+/// Anna shares a project, and Ben is in the call with her. For her, the project is only on
+/// this Mac.
+#[cfg(test)]
+pub(crate) fn in_a_call() -> [super::support::Rig; 2] {
+    use super::support::{Rig, until};
+    let (mut anna, mut ben) = (Rig::new("Anna"), Rig::without_project("Ben"));
+    anna.share().unwrap();
+    anna.until("the invitation", |s| s.sharing().unsent == 0);
+    let invite = anna.sharing().invite.clone().unwrap();
+    ben.join(&invite);
+    until([&mut anna, &mut ben], "Ben sees Anna", |[_, ben]| {
+        ben.call().status == CallStatus::Ready && ben.call().callers.len() == 1
+    });
+    [anna, ben]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::presenters::support::Rig;
+    use crate::widgets::theme;
+    use gpui::{Hsla, TestAppContext, px, rgb, size};
+    use moss_project_model::{Agent, Editor, Person, PersonId, TrackKind};
+
+    #[test]
+    fn offline_people_and_older_clients_have_no_voice_controls() {
+        let mut person = crate::project_window::people_panel::person(1);
+        let id = PersonId::from_bytes(person.id);
+        let mut call = CallState {
+            status: CallStatus::Ready,
+            ..Default::default()
+        };
+        let talking = BTreeSet::from([id]);
+        assert!(voice(&call, &talking, &person).is_none());
+        call.callers.push(moss_project_session::Caller {
+            person: id,
+            microphone: true,
+            volume_db: -6.,
+        });
+        assert!(voice(&call, &talking, &person).unwrap().talking);
+        person.online = false;
+        assert!(voice(&call, &talking, &person).is_none());
+    }
+
+    #[test]
+    fn a_long_name_still_fits_into_the_button() {
+        assert_eq!(short("Anna B."), "Anna");
+        assert_eq!(short("妙音"), "妙音");
+        assert_eq!(short("Bartholomew"), "Bartholomew");
+        assert_eq!(short("Bartholomews"), "Bartholomew…");
+        assert_eq!(short(""), "");
+    }
+
+    #[gpui::test]
+    fn the_bar_is_drawn_again_for_its_microphone_and_not_for_every_word(cx: &mut TestAppContext) {
+        use crate::presenters::support::{LIMIT, TICK};
+        let [mut anna, mut ben] = in_a_call();
+        let [mut her_voice, _his] = [&mut anna, &mut ben].map(|it| it.use_offline_input(1));
+        let mut bridge = People::default();
+        let mut redraws = |ben: &Rig, changed: &Changed| {
+            cx.update(|cx| bridge.changed(ben, changed, None, None, None, cx))
+        };
+        let news = || Changed {
+            sharing: true,
+            ..Changed::default()
+        };
+        anna.set_microphone(true).unwrap();
+        ben.until("Ben sees it", |s| s.call().callers[0].microphone);
+        assert!(redraws(&ben, &news()));
+        let started = std::time::Instant::now();
+        while ben.talking().is_empty() {
+            assert!(started.elapsed() < LIMIT);
+            anna.tick();
+            let at = anna.host_time();
+            let frames = anna.let_pass(TICK).len() / 2;
+            let tone = (0..frames).map(|i| (i as f32 * 0.02).sin() * 0.3);
+            her_voice.feed(&tone.collect::<Vec<_>>(), at);
+            ben.tick();
+            ben.let_pass(TICK);
+            std::thread::sleep(TICK);
+        }
+        assert!(!redraws(&ben, &Changed::default()));
+
+        // While the line is away, nothing else tells that the microphone is on.
+        anna.close();
+        ben.until("Anna is away", |s| {
+            s.call().status == CallStatus::Connecting
+        });
+        redraws(&ben, &news());
+        for on in [true, false] {
+            ben.set_microphone(on).unwrap();
+            let changed = ben.tick();
+            assert_eq!(ben.call().microphone, on);
+            assert!(redraws(&ben, &changed), "{on}");
+        }
+    }
+
+    #[gpui::test]
+    fn undo_one_edit_then_restore_a_saved_state(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Anna");
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        rig.save().unwrap();
+        rig.edit(|e| e.rename_track(track, "Synth")).unwrap();
+        let mut bridge = People::default();
+        let (view, cx) = cx.add_window_view(|_, _| HistoryPanel::default());
+        let mut events = cx.events(&view);
+        let changed = rig.tick();
+        cx.update(|_, cx| bridge.changed(&rig, &changed, None, Some(&view), None, cx));
+        cx.simulate_resize(size(px(265.), px(600.)));
+        assert!(cx.read(|cx| view.read(cx).lines()[1].saved));
+        let row = cx.debug_bounds("edit-0").unwrap();
+        cx.simulate_mouse_move(row.center(), None, Default::default());
+        let button = cx.debug_bounds("undo-edit-0").unwrap().center();
+        cx.simulate_click(button, Default::default());
+        bridge
+            .history_event(&mut rig, &events.try_recv().unwrap())
+            .unwrap();
+        assert_eq!(rig.project().track(track).unwrap().name, "Keys");
+        let changed = rig.tick();
+        cx.update(|_, cx| bridge.changed(&rig, &changed, None, Some(&view), None, cx));
+        assert!(cx.read(|cx| view.read(cx).lines()[1].undone));
+        rig.edit(|e| e.rename_track(track, "Rhodes")).unwrap();
+        let changed = rig.tick();
+        cx.update(|_, cx| bridge.changed(&rig, &changed, None, Some(&view), None, cx));
+        cx.run_until_parked();
+        let row = cx.debug_bounds("edit-3").unwrap();
+        cx.simulate_mouse_move(row.center(), None, Default::default());
+        let button = cx.debug_bounds("restore-3").unwrap().center();
+        cx.simulate_click(button, Default::default());
+        bridge
+            .history_event(&mut rig, &events.try_recv().unwrap())
+            .unwrap();
+        assert_eq!(rig.project().track(track).unwrap().name, "Keys");
+        assert!(matches!(
+            rig.history().last().unwrap().kind,
+            ChangeKind::GoBack(_)
+        ));
+        rig.tick();
+        rig.save().unwrap();
+        bridge.saved();
+        let changed = rig.tick();
+        cx.update(|_, cx| bridge.changed(&rig, &changed, None, Some(&view), None, cx));
+        assert!(cx.read(|cx| view.read(cx).lines()[0].saved));
+    }
+
+    #[test]
+    fn people_without_a_colour_get_different_ones() {
+        let mut rig = Rig::new("Lee");
+        for number in 1..theme::TRACK_COLOURS {
+            let person = Person {
+                id: PersonId::from_raw(number as _),
+                name: "Anna".into(),
+                // Number 3 would get this one if it were free.
+                colour: (number == 7).then(|| theme::person(3)),
+            };
+            rig.edit(|e| e.introduce(&person)).unwrap();
+        }
+        let project = rig.project();
+        assert_eq!(project.people().len(), theme::TRACK_COLOURS);
+        let colours: Vec<_> = (project.people())
+            .map(|p| person_colour(project, p.id, p.colour).to_rgb())
+            .map(|c| u32::from(c) >> 8)
+            .collect();
+        for (i, colour) in colours.iter().enumerate() {
+            assert!(!colours[..i].contains(colour), "{colours:?}");
+        }
+        let third = person_colour(project, PersonId::from_raw(3), None);
+        assert_ne!(third, theme::track(3).wave);
+    }
+
+    fn relay_project() -> (Rig, moss_sharing::Server, moss_sharing::test_relay::Relay) {
+        let mut rig = Rig::new("Lee");
+        let server = moss_sharing::Server::start(rig.folder().join("relay"), 0).unwrap();
+        let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
+        rig.profile.set_tls_options(relay.options());
+        rig.profile
+            .set_server(&relay.address().to_string(), "")
+            .unwrap();
+        rig.share().unwrap();
+        rig.until("edits sent", |s| s.sharing().unsent == 0);
+        rig.close();
+        (rig, server, relay)
+    }
+
+    #[gpui::test]
+    fn try_again_reconnects_without_writing_history(cx: &mut TestAppContext) {
+        if !moss_sharing::test_relay::available() {
+            return;
+        }
+        let (mut rig, _server, relay) = relay_project();
+        let mut untrusted = relay.options();
+        untrusted.extra_root_pem = None;
+        rig.profile.set_tls_options(untrusted);
+        rig.open();
+        rig.until("refused", |s| {
+            matches!(s.sharing().status, SharingStatus::Refused(_))
+        });
+        rig.profile.set_tls_options(relay.options());
+        let before = rig.history().len();
+        let (dialog, cx) = cx.add_window_view(ShareDialog::new);
+        let mut events = cx.events(&dialog);
+        let mut bridge = People::default();
+        cx.update(|_, cx| bridge.changed(&rig, &Changed::default(), None, None, Some(&dialog), cx));
+        cx.run_until_parked();
+        let button = cx.debug_bounds("retry-share").unwrap().center();
+        cx.simulate_click(button, Default::default());
+        bridge
+            .share_event(&mut rig, &events.try_recv().unwrap())
+            .unwrap();
+        assert_eq!(rig.history().len(), before);
+        rig.until("reconnected", |s| {
+            s.sharing().status == SharingStatus::Connected
+        });
+    }
+
+    #[gpui::test]
+    fn relay_invite_waits_for_the_scan_and_both_uploads(cx: &mut TestAppContext) {
+        if !moss_sharing::test_relay::available() {
+            return;
+        }
+        use moss_media_files::{Format, write_wav};
+        use std::fs;
+
+        let (mut rig, _server, _relay) = relay_project();
+        let store = moss_media_files::Store::open(rig.song().join("files")).unwrap();
+        let recordings = [12_000, 48_000].map(|frames| {
+            let path = rig.folder().join(format!("{frames}.wav"));
+            write_wav(&path, &vec![0.25; frames], 48_000., 1, Format::Float32).unwrap();
+            (store.put_file(&path).unwrap(), path)
+        });
+        let project = fs::read_dir(rig.folder().join("relay"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.is_dir())
+            .unwrap();
+        rig.open();
+        assert_eq!(rig.sharing().unsent, 0);
+        let (dialog, cx) = cx.add_window_view(ShareDialog::new);
+        let mut bridge = People::default();
+        let mut refresh = |rig: &Rig| {
+            let changed = rig.changes.last().unwrap();
+            cx.update(|_, cx| bridge.changed(rig, changed, None, None, Some(&dialog), cx));
+            cx.run_until_parked();
+            cx.debug_bounds("copy-invite").is_some()
+        };
+        assert_eq!(rig.sharing().uploads, None);
+        assert!(!refresh(&rig), "the first scan has not returned");
+        let mut remaining = Vec::new();
+        crate::presenters::support::until([&mut rig], "Copy", |[rig]| {
+            let visible = refresh(rig);
+            if rig.jobs().iter().any(|job| job.kind == JobKind::Sending) {
+                remaining.push(rig.sharing().uploads.unwrap());
+                assert!(!visible);
+            }
+            if visible {
+                for (hash, path) in &recordings {
+                    let published = fs::read(project.join(hash.to_string())).unwrap();
+                    assert!(published == fs::read(path).unwrap());
+                }
+            }
+            visible
+        });
+        remaining.dedup();
+        assert_eq!(remaining, [2, 1]);
+        assert_eq!(rig.sharing().uploads, Some(0));
+    }
+
+    #[gpui::test]
+    fn copy_remains_available_with_an_explanation_for_a_refused_file(cx: &mut TestAppContext) {
+        if !moss_sharing::test_relay::available() {
+            return;
+        }
+        let (mut rig, _server, _relay) = relay_project();
+        let store = moss_media_files::Store::open(rig.song().join("files")).unwrap();
+        let hash = store.put_bytes(b"original", "wav").unwrap();
+        let file = format!("{hash}.wav");
+        let path = store.path(&hash).unwrap();
+        std::fs::write(&path, b"damaged").unwrap();
+        rig.open();
+        crate::presenters::support::until([&mut rig], "checksum refusal", |[rig]| {
+            rig.notices().concat().contains("checksum")
+        });
+        let (dialog, cx) = cx.add_window_view(ShareDialog::new);
+        let mut bridge = People::default();
+        cx.update(|_, cx| bridge.changed(&rig, &Changed::default(), None, None, Some(&dialog), cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("copy-invite").is_some());
+        assert!(cx.debug_bounds("upload-errors").is_some());
+        let errors = rig.sharing().upload_errors.join(" ");
+        assert!(
+            errors.contains(&file) && errors.contains("checksum"),
+            "{errors}"
+        );
+        std::fs::write(path, b"original").unwrap();
+        let before = rig.history().len();
+        let mut events = cx.events(&dialog);
+        let button = cx.debug_bounds("retry-share").unwrap().center();
+        cx.simulate_click(button, Default::default());
+        bridge
+            .share_event(&mut rig, &events.try_recv().unwrap())
+            .unwrap();
+        assert_ne!(rig.sharing().uploads, Some(0));
+        rig.until("corrected file sent", |s| {
+            assert_eq!(s.sharing().status, SharingStatus::Connected);
+            s.sharing().uploads == Some(0) && s.sharing().upload_errors.is_empty()
+        });
+        assert_eq!(rig.history().len(), before);
+    }
+
+    #[test]
+    fn sharing_saves_first() {
+        let mut rig = Rig::new("Lee");
+        let is_saved = |rig: &Rig| rig.history().iter().any(|e| e.kind == ChangeKind::Save);
+        assert!(!is_saved(&rig));
+        let people = People::default();
+        people.share_event(&mut rig, &ShareEvent::Share).unwrap();
+        assert!(is_saved(&rig) && rig.sharing().is_host);
+        people
+            .share_event(&mut rig, &ShareEvent::StopSharing)
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn remote_agent_and_concurrent_change_marked_in_history(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Lee");
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        let mut remote = Editor::in_memory(Person {
+            id: PersonId::generate(),
+            name: "Anna".into(),
+            colour: Some(0x3399ff),
+        });
+        let base: Vec<_> = (1..).zip(rig.editor().unsent().cloned()).collect();
+        remote.receive(base.clone()).unwrap();
+        rig.edit(|e| e.receive(base)).unwrap();
+        remote.set_agent(Some(Agent {
+            task: 17,
+            name: "Claude".into(),
+        }));
+        remote.rename_track(track, "Remote").unwrap();
+        remote.set_pan(track, 0.6).unwrap();
+        let mut bridge = People::default();
+        let (view, cx) = cx.add_window_view(|_, _| HistoryPanel::default());
+        let changed = rig.tick();
+        cx.update(|_, cx| bridge.changed(&rig, &changed, None, Some(&view), None, cx));
+        rig.edit(|e| e.rename_track(track, "Local")).unwrap();
+        rig.edit(|e| e.receive((10..).zip(remote.take_outgoing())))
+            .unwrap();
+        let changed = rig.tick();
+        cx.update(|_, cx| bridge.changed(&rig, &changed, None, Some(&view), None, cx));
+        let lines = cx.read(|cx| view.read(cx).lines().to_vec());
+        let agents: Vec<_> = lines
+            .iter()
+            .filter(|l| l.person.name == "Claude, for Anna")
+            .collect();
+        assert_eq!(agents.len(), 1);
+        assert!(agents[0].conflict && !agents[0].can_undo);
+        assert_eq!(lines.iter().filter(|l| l.conflict).count(), 2);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.person.you && l.label == "Rename Track" && l.conflict)
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.label != "Set Name and Color" || !l.conflict)
+        );
+        let error = bridge
+            .history_event(&mut rig, &HistoryEvent::Undo { id: agents[0].id })
+            .unwrap_err();
+        assert!(error.contains("own changes"));
+    }
+
+    #[test]
+    fn one_agent_request_is_one_undo_even_with_two_edits() {
+        let mut rig = Rig::new("Anna");
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        rig.edit(|e| {
+            e.set_agent(Some(Agent {
+                task: 1,
+                name: "Claude".into(),
+            }));
+            e.rename_track(track, "Lead")?;
+            e.set_pan(track, -0.8)?;
+            e.set_agent(None);
+            Ok(())
+        })
+        .unwrap();
+        let mut bridge = People::default();
+        let lines = bridge.history_lines(&rig);
+        assert_eq!(lines[0].person.name, "Claude, for You");
+        bridge
+            .history_event(&mut rig, &HistoryEvent::Undo { id: lines[0].id })
+            .unwrap();
+        let result = rig.project().track(track).unwrap();
+        assert_eq!((result.name.as_str(), result.pan), ("Keys", 0.));
+    }
+
+    #[gpui::test]
+    fn room_data_and_one_switch(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Sam");
+        let vocals = rig
+            .edit(|e| e.add_track(TrackKind::Audio, "Vocals", None))
+            .unwrap();
+        let keys = rig
+            .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        let id = PersonId::generate();
+        let state = SharingState {
+            status: SharingStatus::Offline("The host left.".into()),
+            invite: Some("moss://loopback".into()),
+            is_host: false,
+            unsent: 2,
+            ..SharingState::default()
+        };
+        let person = PersonState {
+            id,
+            name: "Anna".into(),
+            colour: Some(0x123456),
+            is_me: false,
+            is_online: true,
+            selected_track: Some(keys),
+            recording: Some(vocals),
+            also_recording: None,
+            is_playing: true,
+            is_following: false,
+            playhead: Some(20.),
+        };
+        let (data, share) = presence(
+            rig.project(),
+            &state,
+            vec![person.clone()],
+            FollowState {
+                is_following: true,
+                leader: Some(id),
+            },
+            vec![],
+        );
+        assert_eq!(data.started_by.as_deref(), Some("Anna"));
+        assert_eq!(data.people[0].status, "Recording on Vocals · Keys selected");
+        let both = PersonState {
+            recording: Some(keys),
+            also_recording: Some(vocals),
+            ..person
+        };
+        let both = super::person(rig.project(), both);
+        assert_eq!(both.status, "Recording on Keys and Vocals");
+        assert_eq!(data.people[0].colour, Hsla::from(rgb(0x123456)));
+        assert_eq!(data.connection, share.connection());
+        assert!(data.connection.contains("2 changes waiting"));
+        let (view, cx) = cx.add_window_view(|_, _| PeoplePanel::default());
+        let mut events = cx.events(&view);
+        view.update(cx, |v, cx| v.set_data(data, cx));
+        cx.run_until_parked();
+        let button = cx.debug_bounds("together").unwrap().center();
+        cx.simulate_click(button, Default::default());
+        assert_eq!(events.try_recv().unwrap(), PeopleEvent::SetTogether(false));
+    }
+}

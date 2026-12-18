@@ -4007,14 +4007,14 @@ dependencies = [
  "image",
  "libc",
  "moss-actions",
+ "moss-audio-engine",
  "moss-effects",
- "moss-engine",
- "moss-host",
- "moss-media",
- "moss-midi",
- "moss-model",
- "moss-session",
- "moss-sync",
+ "moss-media-files",
+ "moss-midi-input",
+ "moss-plugin-host",
+ "moss-project-model",
+ "moss-project-session",
+ "moss-sharing",
  "postcard",
  "raw-window-handle",
  "serde",
@@ -4027,19 +4027,126 @@ dependencies = [
 name = "moss-actions"
 version = "0.2.6"
 dependencies = [
+ "moss-audio-engine",
  "moss-effects",
- "moss-engine",
- "moss-host",
- "moss-media",
- "moss-model",
- "moss-session",
+ "moss-media-files",
+ "moss-plugin-host",
+ "moss-project-model",
+ "moss-project-session",
  "schemars",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "moss-direct"
+name = "moss-audio-engine"
+version = "0.2.6"
+dependencies = [
+ "cpal",
+ "moss-project-model",
+ "objc2-core-audio",
+ "rtrb",
+]
+
+[[package]]
+name = "moss-effects"
+version = "0.2.6"
+dependencies = [
+ "moss-audio-engine",
+]
+
+[[package]]
+name = "moss-instruments"
+version = "0.2.6"
+dependencies = [
+ "moss-audio-engine",
+ "moss-effects",
+ "moss-media-files",
+ "moss-project-model",
+]
+
+[[package]]
+name = "moss-media-files"
+version = "0.2.6"
+dependencies = [
+ "objc2-audio-toolbox",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "sha2",
+]
+
+[[package]]
+name = "moss-midi-input"
+version = "0.2.6"
+dependencies = [
+ "libc",
+ "objc2-core-foundation",
+ "objc2-core-midi",
+]
+
+[[package]]
+name = "moss-plugin-host"
+version = "0.2.6"
+dependencies = [
+ "futures-channel",
+ "libc",
+ "moss-audio-engine",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-audio-toolbox",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "rtrb",
+ "sha2",
+ "vst3",
+]
+
+[[package]]
+name = "moss-project-model"
+version = "0.2.6"
+dependencies = [
+ "postcard",
+ "serde",
+ "sha2",
+ "ulid",
+]
+
+[[package]]
+name = "moss-project-session"
+version = "0.2.6"
+dependencies = [
+ "moss-audio-engine",
+ "moss-effects",
+ "moss-instruments",
+ "moss-media-files",
+ "moss-midi-input",
+ "moss-plugin-host",
+ "moss-project-model",
+ "moss-sharing",
+ "moss-time-stretch",
+ "moss-voice-chat",
+ "postcard",
+ "serde",
+]
+
+[[package]]
+name = "moss-sharing"
+version = "0.2.6"
+dependencies = [
+ "libc",
+ "moss-sharing-network",
+ "postcard",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "sha2",
+ "subtle",
+ "webpki-roots",
+]
+
+[[package]]
+name = "moss-sharing-network"
 version = "0.2.6"
 dependencies = [
  "iroh",
@@ -4053,121 +4160,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "moss-effects"
-version = "0.2.6"
-dependencies = [
- "moss-engine",
-]
-
-[[package]]
-name = "moss-engine"
-version = "0.2.6"
-dependencies = [
- "cpal",
- "moss-model",
- "objc2-core-audio",
- "rtrb",
-]
-
-[[package]]
-name = "moss-host"
-version = "0.2.6"
-dependencies = [
- "futures-channel",
- "libc",
- "moss-engine",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-audio-toolbox",
- "objc2-core-audio-types",
- "objc2-core-foundation",
- "objc2-foundation 0.3.2",
- "rtrb",
- "sha2",
- "vst3",
-]
-
-[[package]]
-name = "moss-instruments"
-version = "0.2.6"
-dependencies = [
- "moss-effects",
- "moss-engine",
- "moss-media",
- "moss-model",
-]
-
-[[package]]
-name = "moss-media"
-version = "0.2.6"
-dependencies = [
- "objc2-audio-toolbox",
- "objc2-core-audio-types",
- "objc2-core-foundation",
- "sha2",
-]
-
-[[package]]
-name = "moss-midi"
-version = "0.2.6"
-dependencies = [
- "libc",
- "objc2-core-foundation",
- "objc2-core-midi",
-]
-
-[[package]]
-name = "moss-model"
-version = "0.2.6"
-dependencies = [
- "postcard",
- "serde",
- "sha2",
- "ulid",
-]
-
-[[package]]
-name = "moss-session"
-version = "0.2.6"
-dependencies = [
- "moss-effects",
- "moss-engine",
- "moss-host",
- "moss-instruments",
- "moss-media",
- "moss-midi",
- "moss-model",
- "moss-stretch",
- "moss-sync",
- "moss-voice",
- "postcard",
- "serde",
-]
-
-[[package]]
-name = "moss-stretch"
+name = "moss-time-stretch"
 version = "0.2.6"
 dependencies = [
  "cc",
 ]
 
 [[package]]
-name = "moss-sync"
-version = "0.2.6"
-dependencies = [
- "libc",
- "moss-direct",
- "postcard",
- "rustls",
- "rustls-pki-types",
- "serde",
- "sha2",
- "subtle",
- "webpki-roots",
-]
-
-[[package]]
-name = "moss-voice"
+name = "moss-voice-chat"
 version = "0.2.6"
 dependencies = [
  "objc2-audio-toolbox",

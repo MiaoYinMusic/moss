@@ -1,13 +1,13 @@
 //! Jobs from an agent's point of view. All audio stays in the offline rig.
-#[path = "../../session/tests/support.rs"]
+#[path = "../../project-session/tests/support.rs"]
 mod support;
 
-use moss_actions::{Desk, Outcome, Pointing, Problem, Request};
-use moss_session::Format;
+use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
+use moss_project_session::Format;
 use serde_json::{Value, json};
 use support::Rig;
 
-fn perform(d: &mut Desk, s: &mut Rig, actions: Value) -> Result<Value, Problem> {
+fn perform(d: &mut ActionRunner, s: &mut Rig, actions: Value) -> Result<Value, Problem> {
     let actions = if actions.is_array() {
         actions
     } else {
@@ -23,10 +23,10 @@ fn perform(d: &mut Desk, s: &mut Rig, actions: Value) -> Result<Value, Problem> 
     }
     panic!("still waiting for analysis")
 }
-fn start(d: &mut Desk, s: &mut Rig, a: Value) -> u64 {
+fn start(d: &mut ActionRunner, s: &mut Rig, a: Value) -> u64 {
     perform(d, s, a).unwrap()["job"].as_u64().unwrap()
 }
-fn finish(d: &mut Desk, s: &mut Rig, n: u64) -> Value {
+fn finish(d: &mut ActionRunner, s: &mut Rig, n: u64) -> Value {
     for _ in 0..4000 {
         s.tick();
         let job = d.job(s, n).unwrap();
@@ -37,7 +37,7 @@ fn finish(d: &mut Desk, s: &mut Rig, n: u64) -> Value {
     }
     panic!("job {n} stalled")
 }
-fn job(d: &mut Desk, s: &mut Rig, a: Value) -> Value {
+fn job(d: &mut ActionRunner, s: &mut Rig, a: Value) -> Value {
     let n = start(d, s, a);
     let answer = finish(d, s, n);
     assert!(answer["error"].is_null(), "{answer}");
@@ -51,11 +51,11 @@ fn clicks(s: &Rig, name: &str) -> std::path::PathBuf {
         samples[2400 + i] = x;
         samples[26400 + i] = x / 2.;
     }
-    moss_media::write_wav(&path, &samples, 48000., 1, Format::Float32).unwrap();
+    moss_media_files::write_wav(&path, &samples, 48000., 1, Format::Float32).unwrap();
     path
 }
-fn audio() -> (Desk, Rig) {
-    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+fn audio() -> (ActionRunner, Rig) {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     let path = clicks(&s, "Kit.wav");
     job(
         &mut d,
@@ -64,8 +64,8 @@ fn audio() -> (Desk, Rig) {
     );
     (d, s)
 }
-fn chord() -> (Desk, Rig) {
-    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+fn chord() -> (ActionRunner, Rig) {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     perform(&mut d,&mut s,json!([
         {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Pad"},
         {"do":"add_region","track":"Pad","at":"1","length":"3 bars","notes":[["1","3 bars","C3",100]]}
@@ -131,7 +131,7 @@ fn measuring_together_matches_individual_rows_without_scratch_files() {
     let tracks = ["Empty", "Pad", "Stereo Out"];
     let measure = |tracks: &[&str]| json!({"do":"measure","tracks":tracks,"each":"1 beat","from":"2","to":"2.3"});
     let n = start(&mut d, &mut s, measure(&tracks));
-    let check = |s: &moss_session::Session| {
+    let check = |s: &moss_project_session::Session| {
         assert!(!std::fs::read_dir(s.path().unwrap()).unwrap().any(|e| {
             e.unwrap()
                 .file_name()
@@ -208,9 +208,9 @@ fn one_table_in_request_order_with_clipped_sections() {
 }
 #[test]
 fn beat_rows_keep_filter_history() {
-    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     let path = s.folder().join("Constant.wav");
-    moss_media::write_wav(&path, &vec![0.5; 48000], 48000., 1, Format::Float32).unwrap();
+    moss_media_files::write_wav(&path, &vec![0.5; 48000], 48000., 1, Format::Float32).unwrap();
     job(
         &mut d,
         &mut s,
@@ -262,7 +262,7 @@ fn collected_results_are_repeatable_and_unknown_jobs_list_pending_numbers() {
 }
 #[test]
 fn many_paths_are_one_edit_or_none() {
-    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     let a = clicks(&s, "Z.wav");
     let b = clicks(&s, "A.wav");
     let missing = s.folder().join("missing.wav");
@@ -288,7 +288,7 @@ fn many_paths_are_one_edit_or_none() {
     assert!(
         s.project()
             .clips()
-            .all(|c| c.start == 4 * moss_model::TICKS_PER_QUARTER)
+            .all(|c| c.start == 4 * moss_project_model::TICKS_PER_QUARTER)
     );
     d.undo(&mut s, r["step"].as_u64().unwrap()).unwrap();
     assert!(s.project().tracks_in_order().is_empty());
@@ -312,7 +312,7 @@ fn disappearing_destination_is_named() {
 }
 #[test]
 fn midi_import_reports_program_changes() {
-    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     let path = s.folder().join("Phrase.mid");
     std::fs::write(&path,b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x0f\0\xc0\x03\0\x90\x3c\x40\x60\x80\x3c\0\0\xff\x2f\0").unwrap();
     let r = job(
@@ -393,8 +393,8 @@ fn cancelled_export_releases_the_folder() {
     assert!(finish(&mut d, &mut s, n)["error"].is_string());
     assert!(!s.song().join("Export 1").exists());
 }
-fn inputs() -> (Desk, Rig) {
-    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+fn inputs() -> (ActionRunner, Rig) {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     s.use_offline_input(2);
     perform(
         &mut d,
@@ -555,7 +555,7 @@ fn starting_playback_in_the_middle_chases_the_held_chord() {
     let (_, mut s) = chord();
     let duration = std::time::Duration::from_millis(200);
     s.tick();
-    s.play_from(8 * moss_model::TICKS_PER_QUARTER);
+    s.play_from(8 * moss_project_model::TICKS_PER_QUARTER);
     assert!(s.play_for(duration).iter().any(|x| x.abs() > 0.01));
     s.stop();
     s.play_from(0);
@@ -675,7 +675,7 @@ fn a_region_range_measures_only_the_requested_part() {
 
 #[test]
 fn silent_rows_and_missing_instruments_are_named_once() {
-    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     perform(&mut d,&mut s,json!([
         {"do":"add_track","kind":"instrument","name":"Keys"},
         {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1","1 beat","C3",90]]},
@@ -705,7 +705,7 @@ fn silent_rows_and_missing_instruments_are_named_once() {
 
 #[test]
 fn permission_follows_the_armed_member_of_a_stack() {
-    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     perform(&mut d,&mut s,json!([
         {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Keys"},
         {"do":"add_track","kind":"audio","name":"Mic"},
@@ -767,7 +767,7 @@ fn a_changed_side_chain_cancels_slicing() {
 
 #[test]
 fn a_clipped_attack_is_named_and_the_lead_in_is_not_counted() {
-    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     perform(&mut d,&mut s,json!([
         {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Long"},
         {"do":"add_region","track":"Long","at":"1","length":"33 bars","notes":[["1","33 bars","C3",90]]}
@@ -786,7 +786,7 @@ fn a_clipped_attack_is_named_and_the_lead_in_is_not_counted() {
 
 #[test]
 fn unattended_import_finishes_once_and_is_replayable_after_reconnect() {
-    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     let shared = d.shared();
     let path = clicks(&s, "Bridge.wav");
     let request=Request::parse(json!({"id":"import","label":"Import","actions":[{"do":"import_audio","path":path,"at":"1"}]})).unwrap();
@@ -799,7 +799,7 @@ fn unattended_import_finishes_once_and_is_replayable_after_reconnect() {
         shared.collect(s);
         s.project().clips().len() == 1
     });
-    let mut next = Desk::with_shared("Band", shared);
+    let mut next = ActionRunner::with_shared("Band", shared);
     let Outcome::Done(replay) = next.perform(&mut s, &p, &request).unwrap() else {
         panic!("expected the result")
     };

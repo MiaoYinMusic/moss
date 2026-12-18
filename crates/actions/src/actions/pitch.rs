@@ -2,16 +2,16 @@
 use super::{Act, Action, action};
 use crate::{
     Problem,
-    names::Thing,
-    numbers::List,
-    stage::Stage,
-    words::{Length, Pitch, Position, check, length, pitch, position},
+    action_context::ActionContext,
+    list_numbers::List,
+    musical_input::{Length, Pitch, Position, check, length, pitch, position},
+    short_ids::Thing,
 };
-use moss_model::{
+use moss_project_model::{
     Choice, Clip, ClipId, FlexMode, PitchEdit, PitchNote, PitchScale, PitchTarget, Project,
     Recording, Ticks,
 };
-use moss_session::{FileState, Pitches};
+use moss_project_session::{FileState, Pitches};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -53,7 +53,7 @@ pub(crate) fn recording<'a>(
     c: &Clip,
     region: &str,
 ) -> Result<&'a Recording, Problem> {
-    if c.kind == moss_model::TrackKind::Instrument {
+    if c.kind == moss_project_model::TrackKind::Instrument {
         return Err(Problem::new(format!(
             "{region} is MIDI. Use change_notes or transpose, or choose an audio recording for Flex Pitch."
         )));
@@ -65,7 +65,7 @@ pub(crate) fn recording<'a>(
     }
     if matches!(
         c.chosen.map(|x| x.choice),
-        Some(moss_model::Choice::Comp(_))
+        Some(moss_project_model::Choice::Comp(_))
     ) {
         return Err(Problem::new(
             "Give take from read takes to edit a comp, or choose a single take first.",
@@ -126,7 +126,7 @@ pub(super) struct Selection {
     places: Vec<usize>,
 }
 pub(super) fn choose(
-    s: &mut Stage,
+    s: &mut ActionContext,
     region: &str,
     take: Option<usize>,
     numbers: Option<&[usize]>,
@@ -192,7 +192,7 @@ pub(super) fn choose(
 }
 
 /// Other regions that play this take. They are copies of one folder and change with it.
-pub(super) fn copies(s: &Stage, target: PitchTarget) -> Vec<ClipId> {
+pub(super) fn copies(s: &ActionContext, target: PitchTarget) -> Vec<ClipId> {
     let p = s.project();
     let folder = p.clip(target.0).and_then(|c| p.takes_of(c));
     let Some((folder, take)) = folder.zip(target.1) else {
@@ -206,7 +206,7 @@ pub(super) fn copies(s: &Stage, target: PitchTarget) -> Vec<ClipId> {
     p.clips().filter(plays).map(|c| c.id).collect()
 }
 
-fn with_copies(s: &mut Stage, target: PitchTarget, mut answer: Value) -> Value {
+fn with_copies(s: &mut ActionContext, target: PitchTarget, mut answer: Value) -> Value {
     let copies = copies(s, target);
     if !copies.is_empty() {
         answer["linked_regions"] = json!(s.region_names(&copies));
@@ -215,7 +215,7 @@ fn with_copies(s: &mut Stage, target: PitchTarget, mut answer: Value) -> Value {
 }
 
 pub(super) fn scale(name: &str) -> Result<PitchScale, Problem> {
-    if let Some(key) = moss_model::KeySignature::parse(name) {
+    if let Some(key) = moss_project_model::KeySignature::parse(name) {
         return Ok(key.scale());
     }
     let name = name.trim().to_lowercase();
@@ -291,7 +291,7 @@ struct Correct {
     strength: Option<f64>,
 }
 impl Act for Correct {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let wanted = self.scale.as_deref().map(scale).transpose()?;
         let strength = check(self.strength.unwrap_or(100.), 0., 100., "strength")? / 100.;
         let unknown = |at: &str| {
@@ -365,7 +365,7 @@ struct Set {
     formant: Option<i32>,
 }
 impl Act for Set {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let key = self.pitch.map(|v| v.read()).transpose()?;
         if key.is_some() && self.shift_cents.is_some() {
             return Err(Problem::new("Choose pitch or shift_cents."));
@@ -418,7 +418,7 @@ struct Move {
     length: Option<Length>,
 }
 impl Act for Move {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let q = choose(s, &self.region, self.take, Some(&self.numbers))?;
         let c = &q.clip;
         let r = recording(s.project(), c, &self.region)?;
@@ -438,7 +438,7 @@ impl Act for Move {
                 "Move within the region. Stretch one note at a time.",
             ));
         }
-        let frame = |t| super::markers::frame_at(c, r, t);
+        let frame = |t| super::flex_markers::frame_at(c, r, t);
         let left = frame(start) - frame(a);
         let right = if let Some(l) = self.length {
             let end = start + l.read(start, s.project())?;
@@ -495,7 +495,7 @@ struct Split {
     at: Position,
 }
 impl Act for Split {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let q = choose(s, &self.region, self.take, Some(&[self.number]))?;
         let c = &q.clip;
         let at = self.at.read(s.bars())?;
@@ -532,7 +532,7 @@ struct Join {
     numbers: Vec<usize>,
 }
 impl Act for Join {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let q = choose(s, &self.region, self.take, Some(&self.numbers))?;
         if q.places.windows(2).any(|w| w[1] != w[0] + 1) {
             return Err(Problem::new(
@@ -560,7 +560,7 @@ struct Reset {
     numbers: Option<Vec<usize>>,
 }
 impl Act for Reset {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let q = choose(s, &self.region, self.take, self.numbers.as_deref())?;
         s.editor.reset_pitch(q.target, &q.notes)?;
         // A saved half still divides the original analysis at its edge.
@@ -592,11 +592,11 @@ struct Midi {
     #[schemars(length(min = 1))]
     numbers: Option<Vec<usize>>,
     /// Existing instrument track. Omit for a new Synth track.
-    track: Option<crate::stage::TrackRef>,
+    track: Option<crate::action_context::TrackRef>,
     r#as: Option<String>,
 }
 impl Act for Midi {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let q = choose(s, &self.region, self.take, self.numbers.as_deref())?;
         let track = self.track.map(|t| s.track(&t).map(|t| t.id)).transpose()?;
         let id = s.editor.notes_from_audio(q.target, &q.notes, track)?;

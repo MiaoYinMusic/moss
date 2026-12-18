@@ -1,8 +1,10 @@
+//! Edit instruments and samples, and choose presets.
+
 use super::*;
-use crate::editor_paint::{rect, vertical};
 use crate::piano_roll::key_name;
-use moss_model::{Zone, ZoneId};
-use moss_session::{FileState, PADS, SAMPLE_RATE};
+use crate::widgets::editor_paint::{rect, vertical};
+use moss_project_model::{Zone, ZoneId};
+use moss_project_session::{FileState, PADS, SAMPLE_RATE};
 
 #[derive(Default)]
 pub(super) struct Selection {
@@ -56,7 +58,7 @@ impl Panel {
             .copied()
             .unwrap_or("Presets");
         Some(
-            ui::findable(
+            widgets::findable(
                 button(format!("{name}   ▾"), self.selection.menu).relative(),
                 "instrument-presets",
                 name,
@@ -107,7 +109,7 @@ impl Panel {
                 cx.notify();
             }))
             .children(names.into_iter().enumerate().map(|(i, name)| {
-                ui::findable(div().relative(), format!("preset-{i}"), name)
+                widgets::findable(div().relative(), format!("preset-{i}"), name)
                     .w_full()
                     .h(px(26.))
                     .pl(px(10.))
@@ -158,7 +160,7 @@ impl Panel {
             Instrument::Drums => {
                 let mut body = body;
                 for (i, (key, name)) in PADS.into_iter().enumerate() {
-                    let pad = ui::findable(
+                    let pad = widgets::findable(
                         button(name, self.selection.pad == i).relative(),
                         format!("pad-{key}"),
                         name,
@@ -325,7 +327,7 @@ impl Panel {
                 x
             };
             wave = wave.child(area(x, 0., 1., 163.).bg(color)).child(
-                ui::findable(
+                widgets::findable(
                     area(left.clamp(0., 818.), y, 60., 21.),
                     format!("sample-{handle}"),
                     label,
@@ -370,7 +372,7 @@ impl Panel {
             let zone = s.id;
             body = body.child(
                 area(45. + (i - first) as f32 * 81., 217., 76., 52.).child(
-                    ui::findable(
+                    widgets::findable(
                         button(name, i == current).relative(),
                         format!("zone-{i}"),
                         format!("Key {}", key_name(key)),
@@ -425,7 +427,7 @@ impl Panel {
             };
             body = body.child(
                 area(10. + 112. * i as f32, 280., 105., 28.).child(
-                    ui::findable(
+                    widgets::findable(
                         button(label, lit).relative(),
                         format!("sampler-{label}"),
                         label,
@@ -476,7 +478,7 @@ impl Panel {
         for (i, label) in fields.into_iter().enumerate() {
             body = body.child(
                 area(10. + 98. * i as f32, 317., 93., 29.).child(
-                    ui::findable(
+                    widgets::findable(
                         button(label.clone(), false).relative(),
                         format!("zone-field-{i}"),
                         label,
@@ -510,7 +512,7 @@ impl Panel {
             return None;
         }
         let view = cx.weak_entity();
-        Some(ui::pointer_tracker(move |pos, _, cx| {
+        Some(widgets::pointer_tracker(move |pos, _, cx| {
             let _ = view.update(cx, |p, cx| {
                 if let Some(pos) = pos {
                     if let Some(t) = p.selection.trim.as_mut() {

@@ -1,9 +1,9 @@
 //! Tracks and their strips in the mixer.
 
-use crate::words::{check, colour};
-use moss_model::{Automated, Field, FlexMode, SendId, TrackId};
-use moss_model::{ClipTarget, MAX_VOLUME_DB, MIN_VOLUME_DB, Tap, TrackKind};
-use moss_session::{Instrument, Session};
+use crate::musical_input::{check, colour};
+use moss_project_model::{Automated, Field, FlexMode, SendId, TrackId};
+use moss_project_model::{ClipTarget, MAX_VOLUME_DB, MIN_VOLUME_DB, Tap, TrackKind};
+use moss_project_session::{Instrument, Session};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Act, Action, action};
 use crate::Problem;
-use crate::names::Thing;
-use crate::stage::{Stage, TrackRef};
+use crate::action_context::{ActionContext, TrackRef};
+use crate::short_ids::Thing;
 
 const GROUP: &str = "Tracks and mixer";
 
@@ -134,7 +134,7 @@ struct SetStrip {
 }
 
 impl Act for AddTrack {
-    fn act(self, stage: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, stage: &mut ActionContext) -> Result<Value, Problem> {
         let kind = match self.kind {
             Kind::Instrument => TrackKind::Instrument,
             Kind::Audio => TrackKind::Audio,
@@ -152,7 +152,7 @@ impl Act for AddTrack {
                     "Choose Synth, Drums or Sampler. For an installed instrument use add_effect.",
                 ));
             };
-            let device = moss_model::Device::Instrument {
+            let device = moss_project_model::Device::Instrument {
                 number: kind.number(),
                 name: kind.name().into(),
             };
@@ -175,7 +175,7 @@ impl Act for AddTrack {
 }
 
 impl Act for SetStrip {
-    fn act(self, stage: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, stage: &mut ActionContext) -> Result<Value, Problem> {
         let tracks = stage.targets(self.track, self.tracks)?;
         let linked = link(self.alone, self.take_along)?;
         let mut moved = BTreeSet::new();
@@ -253,7 +253,7 @@ impl Act for SetStrip {
                 return Err(Problem::new("Choose audio tracks for Flex."));
             }
             let modes = tracks.iter().map(|&id| (id, mode)).collect::<Vec<_>>();
-            let now = |p: &moss_model::Project| -> Vec<_> {
+            let now = |p: &moss_project_model::Project| -> Vec<_> {
                 p.strips_in_order().iter().map(|t| (t.id, t.flex)).collect()
             };
             let before = now(stage.project());
@@ -349,7 +349,9 @@ impl Act for SetStrip {
         if single || pan.is_some() {
             result["pan"] = values(
                 &ids,
-                after.iter().map(|t| json!(crate::words::percent(t.pan))),
+                after
+                    .iter()
+                    .map(|t| json!(crate::musical_input::percent(t.pan))),
             );
         }
         if single || self.mute.is_some() {
@@ -374,7 +376,7 @@ struct DeleteTrack {
     tracks: Option<Vec<TrackRef>>,
 }
 impl Act for DeleteTrack {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let tracks = s.targets(self.track, self.tracks)?;
         let mut names = s.track_names(&tracks);
         for name in affected(s, &tracks) {
@@ -451,9 +453,9 @@ struct DuplicateTrack {
     r#as: Option<String>,
 }
 impl Act for DuplicateTrack {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let ids = s.targets(self.track, self.tracks)?;
-        let installed = |d: &moss_model::Device| {
+        let installed = |d: &moss_project_model::Device| {
             !d.needs_update()
                 && d.plugin_key().is_none_or(|key| {
                     s.catalog
@@ -509,7 +511,7 @@ impl Act for DuplicateTrack {
     }
 }
 
-fn affected(s: &mut Stage, ids: &[TrackId]) -> Vec<String> {
+fn affected(s: &mut ActionContext, ids: &[TrackId]) -> Vec<String> {
     s.project()
         .with_subtracks(ids)
         .into_iter()
@@ -535,11 +537,11 @@ struct CreateStack {
     r#as: Option<String>,
 }
 impl Act for CreateStack {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let ids = s.tracks(&self.tracks)?;
         let kind = match self.kind {
-            Stack::Folder => moss_model::StackKind::Folder,
-            Stack::Summing => moss_model::StackKind::Summing,
+            Stack::Folder => moss_project_model::StackKind::Folder,
+            Stack::Summing => moss_project_model::StackKind::Summing,
         };
         let id =
             s.editor
@@ -557,7 +559,7 @@ struct FlattenStack {
     track: TrackRef,
 }
 impl Act for FlattenStack {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let id = s.track(&self.track)?.id;
         let affected = affected(s, &[id]);
         s.editor.flatten_track_stack(id)?;
@@ -574,7 +576,7 @@ struct ConvertStack {
     r#as: Option<String>,
 }
 impl Act for ConvertStack {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let id = s.track(&self.track)?.id;
         let bus = s.editor.convert_folder_stack(id)?;
         Ok(
@@ -583,7 +585,7 @@ impl Act for ConvertStack {
     }
 }
 
-fn route(s: &mut Stage, tracks: &[TrackId], to: Option<TrackId>) -> Result<(), Problem> {
+fn route(s: &mut ActionContext, tracks: &[TrackId], to: Option<TrackId>) -> Result<(), Problem> {
     if tracks.iter().any(|&id| {
         id == TrackId::OUTPUT
             || s.project()
@@ -598,7 +600,7 @@ fn route(s: &mut Stage, tracks: &[TrackId], to: Option<TrackId>) -> Result<(), P
     Ok(Session::set_track_outputs_in(s.editor, tracks, to)?)
 }
 
-fn destination(s: &mut Stage, to: TrackRef) -> Result<Option<TrackId>, Problem> {
+fn destination(s: &mut ActionContext, to: TrackRef) -> Result<Option<TrackId>, Problem> {
     if to.0.eq_ignore_ascii_case("No Output") {
         Ok(None)
     } else {
@@ -616,7 +618,7 @@ struct SetOutput {
     to: TrackRef,
 }
 impl Act for SetOutput {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let tracks = s.targets(self.track, self.tracks)?;
         let to = destination(s, self.to)?;
         route(s, &tracks, to)?;
@@ -637,7 +639,7 @@ struct Solo {
     alone: bool,
 }
 impl Act for Solo {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let tracks = match self.tracks {
             Some(tracks) => s.tracks(&tracks)?,
             None if !self.on => Vec::new(),
@@ -677,7 +679,7 @@ struct Arm {
 }
 
 impl Act for Arm {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let tracks = s.tracks(&self.tracks)?;
         for &id in &tracks {
             if s.project().stack_kind(id).is_some() {
@@ -717,7 +719,7 @@ struct Inputs {
 }
 
 impl Act for Inputs {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let tracks = s.tracks(&self.tracks)?;
         if tracks.iter().any(|&id| {
             s.project()
@@ -732,7 +734,7 @@ impl Act for Inputs {
             .ok_or_else(|| Problem::new("Inputs start at 1."))?;
         *s.work = Some(crate::jobs::Work::Local(
             tracks,
-            crate::jobs::Local::Inputs(moss_model::InputChannels {
+            crate::jobs::Local::Inputs(moss_project_model::InputChannels {
                 first,
                 stereo: self.stereo,
             }),
@@ -753,7 +755,7 @@ struct MoveTracks {
     before: Option<TrackRef>,
 }
 impl Act for MoveTracks {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let ids = s.tracks(&self.tracks)?;
         let before = self.before.map(|t| s.track(&t)).transpose()?.map(|t| t.id);
         if let Some(parent) = self.stack {
@@ -776,7 +778,7 @@ struct Group {
     r#as: Option<String>,
 }
 impl Act for Group {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let ids = s.tracks(&self.tracks)?;
         let bus = s.editor.group_into_bus(&ids, &self.name)?;
         Ok(json!({"track":s.made(Thing::Track(bus),self.r#as.as_deref())?,"routed":ids.len()}))
@@ -822,7 +824,7 @@ struct AddSend {
     alone: bool,
 }
 impl Act for AddSend {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let tracks = s.targets(self.track, self.tracks)?;
         let linked = link(self.alone, self.take_along)?;
         let to = s.track(&self.to)?.id;
@@ -886,7 +888,7 @@ impl Act for AddSend {
     }
 }
 
-fn check_send(s: &Stage, track: TrackId, to: TrackId) -> Result<(), Problem> {
+fn check_send(s: &ActionContext, track: TrackId, to: TrackId) -> Result<(), Problem> {
     if track == to || s.project().would_cycle(track, to) {
         return Err(Problem::new(
             "This send would cause feedback. Choose another bus.",
@@ -895,7 +897,7 @@ fn check_send(s: &Stage, track: TrackId, to: TrackId) -> Result<(), Problem> {
     Ok(())
 }
 
-fn send_report(s: &mut Stage, ids: &[SendId], moved: &[TrackId]) -> Result<Value, Problem> {
+fn send_report(s: &mut ActionContext, ids: &[SendId], moved: &[TrackId]) -> Result<Value, Problem> {
     let mut names = Vec::new();
     let mut sends = Vec::new();
     let mut buses = Vec::new();
@@ -943,7 +945,7 @@ struct SetSend {
     alone: bool,
 }
 fn named_sends(
-    s: &mut Stage,
+    s: &mut ActionContext,
     send: Option<String>,
     sends: Option<Vec<String>>,
     tracks: Option<Vec<TrackRef>>,
@@ -989,7 +991,7 @@ fn named_sends(
 }
 
 impl Act for SetSend {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let mut ids = named_sends(s, self.send, self.sends, self.tracks)?;
         let linked = link(self.alone, self.take_along)?;
         let to = self.to.map(|t| s.track(&t).map(|t| t.id)).transpose()?;
@@ -1065,13 +1067,13 @@ struct RemoveSend {
     alone: bool,
 }
 impl Act for RemoveSend {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let id = s.send(&self.send)?;
         let linked = link(self.alone, self.take_along)?;
         let sends = s.editor.with_groups(linked, &BTreeSet::new(), |e| {
             let sends = e.linked_sends(id)?;
             e.remove_send(id)?;
-            Ok::<_, moss_model::EditError>(sends)
+            Ok::<_, moss_project_model::EditError>(sends)
         })?;
         let moved = sends[1..].iter().map(|s| s.track).collect::<Vec<_>>();
         Ok(json!({"removed":s.name_of(Thing::Send(id)),"moved_with":s.track_names(&moved)}))
@@ -1142,7 +1144,7 @@ impl Change {
 // Reserve every named strip before following links. For overlapping groups
 // the first named member wins, and a follower never relays a move.
 fn strips(
-    s: &Stage,
+    s: &ActionContext,
     tracks: &[TrackId],
     setting: Field,
     linked: bool,
@@ -1159,7 +1161,7 @@ fn strips(
 }
 
 fn faders(
-    s: &mut Stage,
+    s: &mut ActionContext,
     tracks: &[TrackId],
     control: fn(TrackId) -> Automated,
     setting: Field,
@@ -1226,7 +1228,7 @@ struct Output {
     r#as: Option<String>,
 }
 impl Act for Output {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         if self.all && self.pair.is_some() {
             return Err(Problem::new("Give pair or all, not both."));
         }
@@ -1276,7 +1278,7 @@ struct RemoveOutput {
     all: bool,
 }
 impl Act for RemoveOutput {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         if self.all && self.pair.is_some() {
             return Err(Problem::new("Give pair or all, not both."));
         }

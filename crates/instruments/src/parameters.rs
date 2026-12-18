@@ -1,3 +1,5 @@
+//! Define instrument patches, parameters and presets.
+
 use moss_effects::{
     Kind, Parameter,
     Unit::{self, *},
