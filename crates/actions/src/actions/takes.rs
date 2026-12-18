@@ -2,11 +2,11 @@
 use super::{Act, Action, action};
 use crate::{
     Problem,
-    names::Thing,
-    numbers::List,
-    stage::{Regions, Stage, TrackRef},
+    action_context::{ActionContext, Regions, TrackRef},
+    list_numbers::List,
+    short_ids::Thing,
 };
-use moss_model::{Choice, Clip, ClipTarget, TrackKind};
+use moss_project_model::{Choice, Clip, ClipTarget, TrackKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -37,7 +37,7 @@ struct Pack {
 }
 
 impl Act for Pack {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let chosen = s.regions(&self.regions)?;
         let track = self.track.map(|t| s.track(&t)).transpose()?;
         let mut ids = Vec::new();
@@ -127,7 +127,7 @@ struct Unpack {
     new_tracks: bool,
 }
 impl Act for Unpack {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let mut tracks = Vec::new();
         let mut answer = super::regions::each(s, &self.regions, |s, c| {
             if c.chosen.is_none() {
@@ -148,7 +148,7 @@ impl Act for Unpack {
 }
 
 pub(super) fn choice(
-    s: &mut Stage,
+    s: &mut ActionContext,
     c: &Clip,
     take: Option<usize>,
     comp: Option<usize>,
@@ -191,7 +191,7 @@ struct Edit {
     delete: bool,
 }
 impl Act for Edit {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let c = s.region(&self.region)?;
         let id = s.name_of(Thing::Region(c.id));
         let target = choice(s, &c, self.take, self.comp)?;
@@ -214,7 +214,7 @@ impl Act for Edit {
         };
         edit.map_err(|e| {
             let mut problem = Problem::new(format!("{id}: {e}"));
-            if let moss_model::EditError::Locked { owner_name, .. } = e {
+            if let moss_project_model::EditError::Locked { owner_name, .. } = e {
                 problem.owner = Some(owner_name);
             }
             problem

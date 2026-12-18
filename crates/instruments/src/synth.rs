@@ -1,3 +1,5 @@
+//! Generate bandlimited synthesizer waveforms.
+
 use super::{Frame, Voice, octaves, sine};
 
 // Polynomial corrections to each step (and the integral for triangle corners).

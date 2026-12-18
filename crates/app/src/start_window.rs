@@ -7,12 +7,12 @@ use gpui::{
 };
 use std::path::{Path, PathBuf};
 
-use crate::bridge::projects::ProjectStore;
-use crate::people_panel::PersonData;
-use crate::text_field::{TextField, TextFieldEvent};
-use crate::{theme, ui};
-use moss_session::{Profile, SavedServer, SharedCopy};
-use moss_sync::{Invite, ListedSession, ServerLink};
+use crate::presenters::projects::ProjectStore;
+use crate::project_window::people_panel::PersonData;
+use crate::widgets::text_field::{TextField, TextFieldEvent};
+use crate::{widgets, widgets::theme};
+use moss_project_session::{Profile, SavedServer, SharedCopy};
+use moss_sharing::{Invite, ListedSession, ServerLink};
 use std::rc::Rc;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -97,7 +97,7 @@ pub enum StartPage {
     Join,
 }
 
-type SessionKey = (String, moss_sync::Id);
+type SessionKey = (String, moss_sharing::Id);
 
 struct Group {
     server: SavedServer,
@@ -344,7 +344,7 @@ impl StartWindow {
                 Err(reason) => {
                     // The next paste replaces the rejected invite.
                     self.invite.focus_handle(cx).dispatch_action(
-                        &crate::text_field::SelectAll,
+                        &crate::widgets::text_field::SelectAll,
                         window,
                         cx,
                     );
@@ -441,7 +441,7 @@ impl StartWindow {
             .id((gpui::SharedString::from(path.display().to_string()), i))
             .debug_selector(move || format!("recent-{i}"))
             .relative();
-        ui::findable(row, "recent", recent.name.clone())
+        widgets::findable(row, "recent", recent.name.clone())
             .flex()
             .items_center()
             .gap_2()
@@ -482,7 +482,7 @@ impl StartWindow {
             )
             .when(recent.missing, |row| {
                 row.child(
-                    ui::button(format!("forget-{i}"), "Remove from List")
+                    widgets::button(format!("forget-{i}"), "Remove from List")
                         .text_xs()
                         .text_color(theme::text())
                         .on_click(cx.listener(move |_, _, _, cx| {
@@ -545,9 +545,15 @@ impl StartWindow {
                         .gap_2()
                         .child(dim(hint).min_w_0().flex_1())
                         .when(!asking, |row| {
-                            row.child(ui::button("project-folder", "Choose…").text_xs().on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(StartEvent::ChooseFolder)),
-                            ))
+                            row.child(
+                                widgets::button("project-folder", "Choose…")
+                                    .text_xs()
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| {
+                                            cx.emit(StartEvent::ChooseFolder)
+                                        }),
+                                    ),
+                            )
                         }),
                 )
             })
@@ -569,9 +575,11 @@ impl StartWindow {
         if self.checking.is_some() {
             return;
         }
-        self.invite
-            .focus_handle(cx)
-            .dispatch_action(&crate::text_field::SelectAll, window, cx);
+        self.invite.focus_handle(cx).dispatch_action(
+            &crate::widgets::text_field::SelectAll,
+            window,
+            cx,
+        );
         let link = match link {
             Ok(link) => link,
             Err(reason) => return self.set_error(reason, cx),
@@ -641,7 +649,7 @@ impl StartWindow {
         let worker = std::thread::Builder::new()
             .name("Moss sessions".into())
             .spawn(move || {
-                let result = moss_sync::list_sessions(&link, &tls).map_err(|e| e.to_string());
+                let result = moss_sharing::list_sessions(&link, &tls).map_err(|e| e.to_string());
                 let _ = send.send(result);
             });
         if let Err(error) = worker {
@@ -807,7 +815,7 @@ impl StartWindow {
                                 .child(reason.clone()),
                         )
                         .child(
-                            ui::button(format!("retry-sessions-{i}"), "Try Again")
+                            widgets::button(format!("retry-sessions-{i}"), "Try Again")
                                 .on_click(cx.listener(move |this, _, _, cx| this.fetch(i, cx))),
                         ),
                 );
@@ -853,7 +861,7 @@ impl StartWindow {
         let mut detail = div().flex().items_center().gap_1().min_w_0();
         if song.people.is_empty() {
             if let Some(time) = UNIX_EPOCH.checked_add(Duration::from_secs(song.changed)) {
-                let (day, clock) = crate::history_panel::local_time(time);
+                let (day, clock) = crate::project_window::history_panel::local_time(time);
                 detail = detail.child(dim(format!("{day} · {clock}")));
             }
         } else {
@@ -877,7 +885,7 @@ impl StartWindow {
             )))
             .debug_selector(move || format!("session-{i}"))
             .relative();
-        ui::findable(row, "session", song.name.clone())
+        widgets::findable(row, "session", song.name.clone())
             .flex()
             .items_center()
             .gap_2()
@@ -906,10 +914,11 @@ impl StartWindow {
     }
 }
 
-fn online_person(person: &moss_sync::Person) -> PersonData {
+fn online_person(person: &moss_sharing::Person) -> PersonData {
     let colour = if person.colour == 0 {
         theme::track(
-            moss_model::PersonId::from_bytes(person.id).raw() as usize % theme::TRACK_COLOURS,
+            moss_project_model::PersonId::from_bytes(person.id).raw() as usize
+                % theme::TRACK_COLOURS,
         )
         .wave
     } else {
@@ -929,7 +938,7 @@ fn online_person(person: &moss_sync::Person) -> PersonData {
 
 fn session_detail(_id: &'static str, text: String) -> Div {
     #[cfg(feature = "drive")]
-    return ui::findable(dim(text.clone()).relative(), _id, text);
+    return widgets::findable(dim(text.clone()).relative(), _id, text);
     #[cfg(not(feature = "drive"))]
     dim(text)
 }
@@ -952,13 +961,13 @@ fn shown(folder: &Path) -> String {
 }
 
 pub(crate) fn check_invite(text: &str) -> Result<(), &'static str> {
-    text.trim().parse::<moss_sync::Invite>().map(|_| ())
+    text.trim().parse::<moss_sharing::Invite>().map(|_| ())
 }
 
 impl Render for StartWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = |page, id: &'static str, label: &'static str| {
-            ui::toggle(id, label, self.page == page && self.selected.is_none()).on_click(
+            widgets::toggle(id, label, self.page == page && self.selected.is_none()).on_click(
                 cx.listener(move |this, _, window, cx| {
                     this.select(page, window, cx);
                     if page == StartPage::Open {
@@ -983,9 +992,11 @@ impl Render for StartWindow {
         };
         let missing = self.selected.is_some_and(|i| self.data.recents[i].missing);
         let update = crate::updates::ready(cx).map(|version| {
-            ui::button("update", format!("Update to Moss {version}…")).on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(crate::commands::CheckForUpdates), cx);
-            })
+            widgets::button("update", format!("Update to Moss {version}…")).on_click(
+                |_, window, cx| {
+                    window.dispatch_action(Box::new(crate::commands::CheckForUpdates), cx);
+                },
+            )
         });
         let chooser = div()
             .size_full()
@@ -1023,7 +1034,7 @@ impl Render for StartWindow {
                     .child(self.session_list(cx))
                     .when(rejoin, |chooser| {
                         chooser.child(
-                            ui::text(
+                            widgets::text(
                                 "rejoin-warning",
                                 "Rejoining will send changes made since you left to everyone.",
                             )
@@ -1047,7 +1058,7 @@ impl Render for StartWindow {
                             .gap_1()
                             .child("Recent Projects")
                             .child(
-                                ui::toggle(
+                                widgets::toggle(
                                     "reopen-last",
                                     "Reopen Last Project",
                                     self.data.reopen_last,
@@ -1085,24 +1096,26 @@ impl Render for StartWindow {
                     .gap_2()
                     .items_center()
                     .when(self.naming_copy, |row| {
-                        row.child(ui::button("back-to-invite", "Back").on_click(cx.listener(
-                            |this, _, window, cx| this.select(StartPage::Join, window, cx),
-                        )))
+                        row.child(
+                            widgets::button("back-to-invite", "Back").on_click(cx.listener(
+                                |this, _, window, cx| this.select(StartPage::Join, window, cx),
+                            )),
+                        )
                     })
                     .children(update)
                     .child(div().flex_1())
                     .when(self.project_open, |row| {
                         row.child(
-                            ui::button("cancel-start", "Cancel")
+                            widgets::button("cancel-start", "Cancel")
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::Close))),
                         )
                     })
                     .when(missing, |row| {
-                        row.child(ui::placeholder("missing-project", "Missing"))
+                        row.child(widgets::placeholder("missing-project", "Missing"))
                     })
                     .when(!missing, |row| {
                         row.child(
-                            ui::primary("choose-project", label)
+                            widgets::primary("choose-project", label)
                                 .min_w(px(80.))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.confirm(window, cx)),
@@ -1124,14 +1137,14 @@ impl Render for StartWindow {
 pub(crate) mod preview {
     use super::*;
     use crate::args::Args;
-    use crate::history_panel::{HistoryLine, HistoryPanel};
     use crate::musical_typing::MusicalTyping;
-    use crate::people_panel::{
+    use crate::project_window::history_panel::{HistoryLine, HistoryPanel};
+    use crate::project_window::people_panel::{
         CallData, PeopleData, PeoplePanel, PersonData, Transfer, TransferKind, VoiceData,
     };
-    use crate::share_dialog::{ShareData, ShareDialog, ShareState, share_button};
+    use crate::project_window::share_dialog::{ShareData, ShareDialog, ShareState, share_button};
     use gpui::{AnyView, App, HeadlessAppContext, size};
-    use moss_session::ShareTarget;
+    use moss_project_session::ShareTarget;
     use std::{
         process::ExitCode,
         sync::Arc,
@@ -1254,7 +1267,7 @@ pub(crate) mod preview {
         let mut bar = None;
         let view: AnyView = match name {
             "field" | "field-selection" | "field-narrow" => {
-                crate::text_field::preview(name, window, cx)
+                crate::widgets::text_field::preview(name, window, cx)
             }
             "start" | "start-empty" | "start-narrow" | "join" | "join-empty" | "join-failed"
             | "join-error" => {
@@ -1313,7 +1326,7 @@ pub(crate) mod preview {
                                 people: names
                                     .iter()
                                     .enumerate()
-                                    .map(|(i, name)| moss_sync::Person {
+                                    .map(|(i, name)| moss_sharing::Person {
                                         id: [i as u8; 16],
                                         name: (*name).into(),
                                         colour: theme::person(i + id as usize),
@@ -1422,7 +1435,7 @@ pub(crate) mod preview {
             "roll" | "roll-empty" | "roll-narrow" => cx
                 .new(|cx| {
                     use crate::piano_roll::{PianoRoll, RollContent, RollNote};
-                    use moss_model::TICKS_PER_QUARTER as Q;
+                    use moss_project_model::TICKS_PER_QUARTER as Q;
                     let mut roll = PianoRoll::new(cx);
                     if name != "roll-empty" {
                         roll.set_content(
@@ -1521,7 +1534,7 @@ pub(crate) mod preview {
                             invite,
                             people,
                             is_host,
-                            route: remote.then_some(moss_sync::Route::Direct),
+                            route: remote.then_some(moss_sharing::Route::Direct),
                             listed: (remote || (is_new && has_list)).then_some(true),
                             by_invitation: false,
                             listing_error: None,
@@ -1683,8 +1696,8 @@ mod tests {
 #[cfg(test)]
 mod session_tests {
     use super::*;
-    use crate::bridge::projects::{self, Outcome, ProjectStore};
-    use crate::bridge::support::Rig;
+    use crate::presenters::projects::{self, Outcome, ProjectStore};
+    use crate::presenters::support::Rig;
     use gpui::{ClipboardItem, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext};
     use std::time::Instant;
 
@@ -1728,7 +1741,7 @@ mod session_tests {
     ) {
         let mut owner = Rig::new("Jo");
         let server =
-            moss_sync::Server::start_with_key(owner.folder().join("server"), 0, Some([7; 32]))
+            moss_sharing::Server::start_with_key(owner.folder().join("server"), 0, Some([7; 32]))
                 .unwrap();
         let link = ServerLink {
             address: server.address().into(),
@@ -1739,7 +1752,7 @@ mod session_tests {
         owner.until("listed", |s| {
             s.sharing().listed == Some(true)
                 && s.sharing().unsent == 0
-                && !moss_sync::list_sessions(&link, &Default::default())
+                && !moss_sharing::list_sessions(&link, &Default::default())
                     .unwrap()
                     .is_empty()
         });

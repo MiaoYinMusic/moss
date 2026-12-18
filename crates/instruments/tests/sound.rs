@@ -1,7 +1,9 @@
-use moss_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
-use moss_engine::{AudioThreadGuard, CheckedAllocator, allocation_violations};
+//! Check instrument sound and note release.
+
+use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
+use moss_audio_engine::{AudioThreadGuard, CheckedAllocator, allocation_violations};
 use moss_instruments::*;
-use moss_model::Zone;
+use moss_project_model::Zone;
 use std::f64::consts::TAU;
 use std::{sync::Arc, time::Instant};
 #[global_allocator]
@@ -26,7 +28,7 @@ fn on(offset: u32, key: u8) -> NoteEvent {
     }
 }
 fn tone(hz: f64) -> Sample {
-    let z = Zone::new(moss_model::FileHash([1; 32]), 48000);
+    let z = Zone::new(moss_project_model::FileHash([1; 32]), 48000);
     (
         z,
         (0..48000)
@@ -184,7 +186,7 @@ fn fifth_semitone_has_low_images() {
 }
 #[test]
 fn loop_reverse_velocity_one_shot_and_release() {
-    let mut z = Zone::new(moss_model::FileHash([0; 32]), 8);
+    let mut z = Zone::new(moss_project_model::FileHash([0; 32]), 8);
     z.reverse = true;
     z.sustain = Some((1, 7));
     z.crossfade = 2;
@@ -280,12 +282,12 @@ fn examples() {
                 .flat_map(|(l, r)| [l, r])
                 .collect();
             assert!(rms(&x) > 0.001);
-            moss_media::write_wav(
+            moss_media_files::write_wav(
                 dir.join(format!("{} - {name}.wav", kind.name())),
                 &x,
                 RATE,
                 2,
-                moss_media::Format::Pcm24,
+                moss_media_files::Format::Pcm24,
             )
             .unwrap();
         }

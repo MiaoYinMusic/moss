@@ -1,0 +1,381 @@
+//! How a complete file becomes regions, next to those that are there.
+
+use moss_audio_engine::{Engine, Plan};
+use moss_project_model::{
+    Bpm, Choice, Clip, ClipId, NewRecording, Person, PersonId, TICKS_PER_QUARTER,
+};
+
+use super::*;
+use crate::support::{LIMIT, TempFolder};
+
+const BAR: Ticks = 4 * TICKS_PER_QUARTER;
+/// Of a bar at 120 bpm.
+const BAR_FRAMES: u64 = 96_000;
+
+fn editor() -> (Editor, TrackId) {
+    let me = Person {
+        id: PersonId::generate(),
+        name: "Anna".into(),
+        colour: None,
+    };
+    let mut editor = Editor::in_memory(me);
+    let track = editor.add_track(TrackKind::Audio, "Voice", None);
+    (editor, track.unwrap())
+}
+
+/// Recorded from `from` on, without a count-in.
+fn written(track: TrackId, from: Ticks, frames: u64) -> Written {
+    let mut facts = Facts::of_lost_file(48_000.0, Bpm::default());
+    facts.track = track;
+    facts.from = from;
+    facts.segments[0].tick = from as f64;
+    Written {
+        file: FileHash([7; 32]),
+        frames,
+        facts,
+        lost: 0,
+        was_unplugged: false,
+    }
+}
+
+/// An older recording.
+fn add_old(editor: &mut Editor, track: TrackId, start: Ticks, bars: u64) -> ClipId {
+    let recording = NewRecording {
+        file: FileHash([1; 32]),
+        frames: bars * BAR_FRAMES,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    (editor.add_recording(track, recording, start, start, "Old")).unwrap()
+}
+
+fn clip(editor: &Editor, id: ClipId) -> Clip {
+    editor.project().clip(id).unwrap().clone()
+}
+
+/// What is heard on the track: from, to, and whether it is new.
+fn heard(editor: &Editor, track: TrackId) -> Vec<(Ticks, Ticks, bool)> {
+    let spans = editor.project().audio_spans(track).into_iter();
+    spans
+        .map(|span| (span.start, span.end, span.file.0[0] == 7))
+        .collect()
+}
+
+#[test]
+fn the_new_recording_is_heard_where_it_covers_old_ones() {
+    let (mut editor, track) = editor();
+    let before = add_old(&mut editor, track, 0, 2);
+    let inside = add_old(&mut editor, track, 2 * BAR, 1);
+    let beyond = add_old(&mut editor, track, 3 * BAR, 4);
+    let is_there = land(&mut editor, &written(track, BAR, 4 * BAR_FRAMES));
+    assert!(is_there.unwrap());
+    let expected = [
+        (0, BAR, false),
+        (BAR, 5 * BAR, true),
+        (5 * BAR, 7 * BAR, false),
+    ];
+    assert_eq!(heard(&editor, track), expected);
+    // All of them have it, and what they played before.
+    for old in [before, inside, beyond] {
+        let region = clip(&editor, old);
+        let folder = editor.project().takes_of(&region).unwrap().clone();
+        assert!(!region.muted && folder.takes.len() == 2);
+        (editor.choose_take(old, Choice::Take(folder.takes[0].id))).unwrap();
+    }
+    let expected = [(0, 2), (2, 3), (3, 7)].map(|(from, to)| (from * BAR, to * BAR, false));
+    assert_eq!(heard(&editor, track), expected);
+}
+
+#[test]
+fn stopping_a_little_late_does_not_cut_the_next_region() {
+    let (mut editor, track) = editor();
+    let next = add_old(&mut editor, track, 2 * BAR, 2);
+    land(&mut editor, &written(track, 0, 2 * BAR_FRAMES + 30_000)).unwrap();
+    assert_eq!(clip(&editor, next).length, 2 * BAR);
+    let expected = [(0, 2 * BAR, true), (2 * BAR, 4 * BAR, false)];
+    assert_eq!(heard(&editor, track), expected);
+}
+
+#[test]
+fn a_region_that_ends_where_the_recording_does_is_not_split() {
+    let (mut editor, track) = editor();
+    let old = add_old(&mut editor, track, BAR, 1);
+    // Some frames less than the old one.
+    land(&mut editor, &written(track, 0, 2 * BAR_FRAMES - 10)).unwrap();
+    assert_eq!(editor.project().clips_on(track).count(), 1);
+    let region = clip(&editor, old);
+    assert_eq!((region.start, region.end()), (0, 2 * BAR));
+    let chosen = region.chosen.unwrap().choice;
+    assert!(matches!(chosen, Choice::Take(_)), "no comp for some frames");
+}
+
+#[test]
+fn a_loop_under_a_recording_is_silent() {
+    let (mut editor, track) = editor();
+    let old = add_old(&mut editor, track, BAR, 1);
+    let until = moss_project_model::Loop::Until(6 * BAR);
+    editor.loop_clips(&[old], until).unwrap();
+    land(&mut editor, &written(track, 0, 4 * BAR_FRAMES)).unwrap();
+    assert_eq!(heard(&editor, track), [(0, 4 * BAR, true)]);
+    editor.undo(moss_project_model::UndoScope::Edits).unwrap();
+    assert_eq!(editor.project().clips_on(track).count(), 1);
+    assert!(!clip(&editor, old).muted);
+}
+
+#[test]
+fn a_dropout_in_a_pass_makes_no_takes() {
+    let (mut editor, track) = editor();
+    let mut written = written(track, 0, 4 * BAR_FRAMES);
+    let first = written.facts.segments[0];
+    // The music has gone on for a beat, or comes back by a moment.
+    for shift in [24_000.0, -480.0] {
+        let tick = (2 * BAR) as f64 + shift * first.ticks_per_frame;
+        let frame = 2 * BAR_FRAMES;
+        written.facts.segments = vec![
+            first,
+            moss_audio_engine::Segment {
+                frame,
+                tick,
+                ..first
+            },
+        ];
+        land(&mut editor, &written).unwrap();
+        let clips: Vec<_> = editor.project().clips_on(track).cloned().collect();
+        assert_eq!(clips.len(), 2);
+        assert!(clips.iter().all(|clip| clip.chosen.is_none()));
+        editor.undo(moss_project_model::UndoScope::Edits).unwrap();
+    }
+}
+
+#[test]
+fn a_file_without_music_changes_nothing() {
+    let (mut editor, track) = editor();
+    let mut written = written(track, BAR, BAR_FRAMES / 2);
+    // Only half of the count-in.
+    written.facts.segments[0].tick = 0.0;
+    assert!(!land(&mut editor, &written).unwrap());
+    assert_eq!(editor.project().clips_on(track).count(), 0);
+}
+
+/// A take of which nobody looks at the previews, and its microphone.
+struct Forgotten {
+    take: AudioTake,
+    _input: moss_audio_engine::AudioInput,
+    microphone: moss_audio_engine::OfflineInput,
+    engine: moss_audio_engine::Engine,
+    // Last, because the take writes into it.
+    _folder: TempFolder,
+}
+
+impl Forgotten {
+    fn new() -> Self {
+        let engine = Engine::offline(Plan::default(), 48_000.0);
+        let open = engine.open_offline_input(48_000.0, 1, Duration::ZERO);
+        let (mut input, microphone) = open;
+        let folder = TempFolder::new("take");
+        let store = Store::open(folder.path().join("files")).unwrap();
+        let facts = Facts::of_lost_file(48_000.0, Bpm::default());
+        let take = AudioTake::start(folder.path(), vec![facts], &store, || {
+            input.start_takes(&[moss_project_model::InputChannels::default()])
+        });
+        Self {
+            take: take.unwrap().remove(0),
+            _input: input,
+            microphone,
+            engine,
+            _folder: folder,
+        }
+    }
+
+    /// Sings for a moment, and waits longer than from one preview to the next.
+    fn sing(&mut self) {
+        (self.microphone).feed(&[0.1; 480], self.engine.host_time());
+        std::thread::sleep(PREVIEW + Duration::from_millis(40));
+    }
+}
+
+/// Waits for the thread of the take.
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < LIMIT, "waited for too long: {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn only_one_preview_waits_while_nobody_looks() {
+    let mut forgotten = Forgotten::new();
+    forgotten.sing();
+    let waiting = |it: &Forgotten| lock(&it.take.preview).as_ref().map(|it| it.0.clone());
+    until("there is a preview", || waiting(&forgotten).is_some());
+    let first = waiting(&forgotten).unwrap();
+    for _ in 0..4 {
+        forgotten.sing();
+    }
+    let second = waiting(&forgotten).unwrap();
+    assert!(Arc::ptr_eq(&first, &second), "another copy for nobody");
+
+    // The next one has everything.
+    let take = &mut forgotten.take;
+    take.look();
+    let frames = |take: &AudioTake| take.peaks.as_ref().unwrap().frames();
+    assert_eq!(frames(take), 480);
+    until("all of it is shown", || {
+        take.look();
+        frames(take) == 5 * 480
+    });
+    // And when nothing is new, there is none.
+    std::thread::sleep(2 * PREVIEW);
+    assert!(waiting(&forgotten).is_none());
+}
+
+#[test]
+fn a_callback_between_stop_requests_cannot_split_a_pass() {
+    let engine = Engine::offline(Plan::default(), 48_000.0);
+    let (mut input, mut feed) = engine.open_offline_input(48_000.0, 2, Duration::ZERO);
+    let folder = TempFolder::new("stop");
+    let store = Store::open(folder.path().join("files")).unwrap();
+    let facts = Facts::of_lost_file(48_000.0, Bpm::default());
+    let channels = [0, 1].map(|first| moss_project_model::InputChannels {
+        first,
+        stereo: false,
+    });
+    let mut takes = AudioTake::start(folder.path(), vec![facts; 2], &store, || {
+        input.start_takes(&channels)
+    })
+    .unwrap();
+    let mut buffer = |n: u64| {
+        feed.feed(
+            &[0.1; 960],
+            moss_audio_engine::host_time_from_nanos(n * 10_000_000_u64),
+        )
+    };
+    buffer(0);
+    // The main thread is preempted in the loop in Recording::stop.
+    takes[0].stop(None);
+    buffer(1);
+    takes[1].stop(None);
+    buffer(2);
+    let end = Instant::now() + LIMIT;
+    let frames: Vec<_> = takes
+        .iter_mut()
+        .map(|take| {
+            assert!(take.wait(end));
+            take.take_result().unwrap().unwrap().frames
+        })
+        .collect();
+    assert_eq!(frames, [960, 960]);
+}
+
+#[test]
+fn a_slow_writer_gets_the_last_silence_even_after_disconnect() {
+    let engine = Engine::offline(Plan::default(), 48_000.0);
+    let (mut input, mut feed) = engine.open_offline_input(1000.0, 2, Duration::ZERO);
+    let channels =
+        [false, true].map(|stereo| moss_project_model::InputChannels { first: 0, stereo });
+    let mut takes = input.start_takes(&channels).unwrap();
+    let mut samples = [0.0; 2000];
+    let mut fast = 0;
+    for n in 0..12 {
+        feed.feed(
+            &[0.25; 2000],
+            moss_audio_engine::host_time_from_nanos(n * 1_000_000_000),
+        );
+        fast += takes[0].read(&mut samples);
+    }
+    feed.disconnect();
+    let slow = &mut takes[1];
+    assert_eq!(slow.handle().lost_frames(), 2000);
+    let mut read = 0;
+    loop {
+        let count = slow.read(&mut samples);
+        if count == 0 {
+            break;
+        }
+        if read >= 10_000 {
+            assert!(samples[..count].iter().all(|sample| *sample == 0.0));
+        }
+        read += count / 2;
+    }
+    assert_eq!(read, fast);
+}
+
+#[test]
+fn a_writer_that_dies_cannot_hold_up_the_other_files() {
+    let mut forgotten = Forgotten::new();
+    forgotten.microphone.disconnect();
+    let take = &mut forgotten.take;
+    assert!(take.wait(Instant::now() + LIMIT));
+    // As if the thread exited after closing the file but before sending the result.
+    take.result = None;
+    take.done = mpsc::channel().1;
+    assert!(take.look());
+    assert!(take.look());
+    assert!(take.take_result().unwrap().is_err());
+    assert!(take.wait(Instant::now()));
+    assert!(take.take_result().unwrap().is_err());
+}
+
+#[test]
+fn a_failed_create_does_not_remove_somebody_elses_file() {
+    let folder = TempFolder::new("collision");
+    let store = Store::open(folder.path().join("files")).unwrap();
+    let engine = Engine::offline(Plan::default(), 48_000.0);
+    let (mut input, _feed) = engine.open_offline_input(48_000.0, 2, Duration::ZERO);
+    let facts = Facts::of_lost_file(48_000.0, Bpm::default());
+    let mut occupied = PathBuf::new();
+    let result = AudioTake::start(folder.path(), vec![facts; 2], &store, || {
+        let notes = fs::read_dir(folder.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path());
+        let note = notes
+            .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
+            .max()
+            .unwrap();
+        occupied = note.with_extension("caf");
+        fs::write(&occupied, b"another take").unwrap();
+        input.start_takes(&[moss_project_model::InputChannels::default(); 2])
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(occupied).unwrap(), b"another take");
+}
+
+#[test]
+fn a_take_shorter_than_one_tick_after_a_tempo_change_is_empty() {
+    let (mut editor, track) = editor();
+    let take = written(track, 0, 30);
+    editor.set_bpm(Bpm::new(60.0).unwrap()).unwrap();
+    assert!(!land(&mut editor, &take).unwrap());
+    assert!(editor.project().clips().next().is_none());
+}
+
+#[test]
+fn a_count_in_before_bar_one_is_kept_out_of_the_comp() {
+    let (mut editor, track) = editor();
+    add_old(&mut editor, track, 0, 2);
+    let mut take = written(track, 0, 2 * BAR_FRAMES);
+    take.facts.segments[0].tick = -BAR as f64;
+    assert!(land(&mut editor, &take).unwrap());
+    let spans = editor.project().audio_spans(track);
+    assert_eq!(
+        (spans[0].start, spans[0].end, spans[0].first_frame),
+        (0, BAR, BAR_FRAMES)
+    );
+    assert_eq!(spans[1].file, FileHash([1; 32]));
+}
+
+#[test]
+fn recording_notes_never_follow_a_stale_link() {
+    let folder = TempFolder::new("take-links");
+    let path = folder.path().join("voice.caf");
+    let outside = folder.path().join("private");
+    fs::write(&outside, "unchanged").unwrap();
+    std::os::unix::fs::symlink(&outside, path.with_extension("new")).unwrap();
+    let facts = Facts::of_lost_file(48_000.0, Bpm::default());
+    write_note(&path, &facts).unwrap();
+    assert_eq!(fs::read(outside).unwrap(), b"unchanged");
+    assert!(note_of(&path).symlink_metadata().unwrap().is_file());
+}

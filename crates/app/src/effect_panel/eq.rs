@@ -1,6 +1,8 @@
+//! Draw and edit equalizer bands.
+
 use super::controls::Target;
 use super::*;
-use crate::editor_paint::{label, vertical};
+use crate::widgets::editor_paint::{label, vertical};
 use moss_effects::eq_response;
 use std::rc::Rc;
 

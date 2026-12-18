@@ -1,0 +1,20 @@
+# Moss 的代码
+
+从一次编辑开始，沿着工程、声音和协作的顺序阅读。每个包的说明都列出了入口和相关文件。
+
+| 包 | 用途 |
+| --- | --- |
+| [moss](app/README.md) | 在窗口里编曲、录音、混音，也可以让智能体操作工程。 |
+| [moss-actions](actions/README.md) | 让智能体查询工程、执行一组编辑，再把这一组一起撤销。 |
+| [moss-midi-input](midi-input/README.md) | 让外接键盘和控制器把音符、踏板和旋钮动作送进 Moss。 |
+| [moss-project-session](project-session/README.md) | 把打开的工程和播放、录音、插件、导出及协作连起来。 |
+| [moss-project-model](project-model/README.md) | 保存歌曲及其修改记录，让多人离线编辑后仍能合并和撤销。 |
+| [moss-media-files](media-files/README.md) | 把录音存进工程，生成波形数据，并在 Moss 与其他软件之间交换音频和 MIDI 文件。 |
+| [moss-time-stretch](time-stretch/README.md) | 让录音跟上工程速度，并能单独调整一个音的音高。 |
+| [moss-audio-engine](audio-engine/README.md) | 把轨道混成听得到的声音，接收录音输入，也能离线渲染。 |
+| [moss-instruments](instruments/README.md) | 用内置合成器、鼓机和采样器演奏 MIDI 音符。 |
+| [moss-effects](effects/README.md) | 用内置效果器调整音色、动态、空间感和响度。 |
+| [moss-plugin-host](plugin-host/README.md) | 让用户查找、加载和操作外部插件，单个插件崩溃后可以重新加载。 |
+| [moss-voice-chat](voice-chat/README.md) | 在网络延迟不稳定时也能连续听到协作者说话。 |
+| [moss-sharing](sharing/README.md) | 让多台电脑同步编辑、交换文件、一起播放和通话。 |
+| [moss-sharing-network](sharing-network/README.md) | 让不同网络里的 Moss 直接连到分享服务器，必要时通过中继连接。 |

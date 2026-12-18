@@ -20,7 +20,7 @@ use gpui::{App, AppContext, Global};
 use self::bundle::Bundle;
 use self::release::{Problem, SIGNER, Source, Staged};
 pub use self::release::{REPOSITORY, Version, page};
-use crate::program;
+use crate::application;
 
 /// Where the program is inside of Moss.app.
 const PROGRAM: &str = "Contents/MacOS/moss";
@@ -138,7 +138,7 @@ pub fn install(profile: &Path, cx: &mut App) {
         cx.background_executor().timer(FIRST_LOOK).await;
         loop {
             cx.update(|cx| {
-                if program::updates_by_itself(cx) {
+                if application::updates_by_itself(cx) {
                     look(cx);
                 }
             });
@@ -169,7 +169,7 @@ pub fn check(cx: &mut App) {
              github.com/{REPOSITORY}/releases."
         );
         let message = format!("This is Moss {}.", Version::current());
-        return program::tell_in_dialog(&message, &detail, cx);
+        return application::tell_in_dialog(&message, &detail, cx);
     }
     if ready(cx).is_some() {
         return offer(cx);
@@ -230,7 +230,7 @@ fn finish(result: Result<Option<Staged>, Problem>, cx: &mut App) {
             show_what_is_ready(cx);
             if is_awaited {
                 offer(cx);
-            } else if is_new && program::updates_by_itself(cx) {
+            } else if is_new && application::updates_by_itself(cx) {
                 let text = format!(
                     "Moss {version} is ready. You get it when you quit, or at once with \
                      Moss > Update to Moss {version}."
@@ -247,7 +247,7 @@ fn finish(result: Result<Option<Staged>, Problem>, cx: &mut App) {
             }
             if is_awaited {
                 let message = format!("Moss {} is the newest version.", Version::current());
-                program::tell_in_dialog(&message, "", cx);
+                application::tell_in_dialog(&message, "", cx);
             }
         }
         Err(problem) => {
@@ -255,7 +255,7 @@ fn finish(result: Result<Option<Staged>, Problem>, cx: &mut App) {
             let is_new = updates.problem.as_ref() != Some(&text);
             if is_awaited {
                 updates.problem = Some(text.clone());
-                program::tell_in_dialog("Moss could not be updated.", &text, cx);
+                application::tell_in_dialog("Moss could not be updated.", &text, cx);
             } else if is_new && matches!(problem, Problem::Lasting(_)) {
                 updates.problem = Some(text.clone());
                 say(text, cx);
@@ -266,13 +266,13 @@ fn finish(result: Result<Option<Staged>, Problem>, cx: &mut App) {
 
 /// In the menu and in the start window.
 fn show_what_is_ready(cx: &mut App) {
-    program::refresh_recent(cx);
+    application::refresh_recent(cx);
     cx.refresh_windows();
 }
 
 /// In the project, or in the next one that is opened.
 fn say(text: String, cx: &mut App) {
-    match program::project(cx).cloned() {
+    match application::project(cx).cloned() {
         Some(workspace) => workspace.update(cx, |workspace, cx| {
             workspace.notices.tell(text);
             cx.notify();
@@ -287,11 +287,11 @@ fn offer(cx: &mut App) {
     };
     let message = format!("Moss {} is ready.", staged.version);
     let notes = shorten(&staged.notes);
-    let answer = program::ask(&message, &notes, &["Restart Now", "When I Quit"], cx);
+    let answer = application::ask(&message, &notes, &["Restart Now", "When I Quit"], cx);
     cx.spawn(async move |cx| {
         let answer = answer.await;
         cx.update(|cx| match answer {
-            Some(0) => program::restart(cx),
+            Some(0) => application::restart(cx),
             Some(_) => cx.global_mut::<Updates>().is_wanted = true,
             None => {}
         });
@@ -312,7 +312,7 @@ pub fn at_quit(cx: &App) {
         return;
     };
     if let Some(staged) = &updates.ready
-        && (updates.is_wanted || program::updates_by_itself(cx))
+        && (updates.is_wanted || application::updates_by_itself(cx))
         && let Err(problem) = updates.change_places(staged)
     {
         let problem = format!("Moss {} could not be installed. {problem}", staged.version);

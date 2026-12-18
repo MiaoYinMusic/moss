@@ -1,96 +1,58 @@
+//! Choose between the desktop app, the MCP helper and scripted runs.
+//!
 //! Moss, a digital audio workstation for macOS on which people work together.
 
+pub(crate) mod agents;
+
+mod application;
 mod args;
-mod audio_commands;
 pub mod audio_editor;
-mod automation_lanes;
-mod automation_paint;
-mod bench;
-mod bounce_dialog;
-pub mod bridge;
-mod busy;
-mod carry_out;
-pub mod channel_strip;
+mod benchmark;
 mod commands;
-mod control_bar;
 #[cfg(feature = "drive")]
 mod drive;
-#[cfg(feature = "drive")]
-mod drive_plugins;
-#[cfg(feature = "drive")]
-mod drive_state;
-mod editor_paint;
 pub mod effect_panel;
-mod entry;
-mod frame_stats;
-mod globals;
-mod grid;
-pub mod history_panel;
-mod icons;
-pub mod inspector;
-mod layout;
+mod file_dialogs;
+mod issue_report;
 mod macos;
 mod menus;
 pub mod mixer;
 mod musical_time;
 pub mod musical_typing;
-mod notices;
 #[cfg(any(feature = "capture", feature = "offscreen"))]
-mod offline;
-#[cfg(feature = "offscreen")]
-mod offscreen;
-mod panels;
-mod peaks;
-pub mod people_panel;
+mod offline_session;
 pub mod piano_roll;
-pub mod plugin_menu;
-mod plugins_tab;
-mod program;
-mod region_clipboard;
-mod regions;
-mod report;
-mod ruler;
+pub mod presenters;
+mod project_window;
 mod settings;
+// Keep the private fields of Settings out of the window.
+#[path = "settings/window.rs"]
 mod settings_window;
-pub mod share_dialog;
-mod shell;
-mod side_panel;
 pub mod start_window;
-mod takes;
-mod takes_paint;
-mod text_field;
-mod theme;
 pub mod timeline;
-mod timeline_paint;
-mod track_dialogs;
-mod track_header;
-#[cfg(feature = "capture")]
-mod tracks_capture;
-mod ui;
 #[cfg(test)]
 mod ui_tests;
 mod updates;
-mod viewport;
-pub mod workspace;
+mod widgets;
 
 use std::process::ExitCode;
 
 use gpui::QuitMode;
 
+use crate::application::{OpenRequests, Parts};
 use crate::args::Args;
-use crate::program::{OpenRequests, Parts};
 
 /// Reports allocations made on the audio thread. Debug builds only.
 #[cfg(debug_assertions)]
 #[global_allocator]
-static ALLOCATOR: moss_engine::CheckedAllocator = moss_engine::CheckedAllocator;
+static ALLOCATOR: moss_audio_engine::CheckedAllocator = moss_audio_engine::CheckedAllocator;
 
 fn main() -> ExitCode {
     // Scanning and loading plugins start this same executable as a child process.
-    moss_host::run_child_if_requested();
+    moss_plugin_host::run_child_if_requested();
 
     if std::env::args_os().nth(1).is_some_and(|a| a == "mcp") {
-        return bridge::agents::mcp::run();
+        return agents::mcp::run();
     }
 
     // An update is asked this before it takes the place of this program.
@@ -98,7 +60,7 @@ fn main() -> ExitCode {
         .nth(1)
         .is_some_and(|arg| arg == "--version")
     {
-        println!("{}", report::about());
+        println!("{}", issue_report::about());
         return ExitCode::SUCCESS;
     }
 
@@ -138,10 +100,10 @@ fn main() -> ExitCode {
             return effect_panel::capture(&show, &args);
         }
         if show == "controls" {
-            return ui::capture_controls(&args);
+            return widgets::capture_controls(&args);
         }
         if show.starts_with("tracks") {
-            return match tracks_capture::capture(&show, &args) {
+            return match timeline::capture::capture(&show, &args) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("Capture failed. {error}");
@@ -162,7 +124,7 @@ fn main() -> ExitCode {
     }
     #[cfg(feature = "offscreen")]
     if args.bench_offscreen {
-        return match offscreen::run(&args) {
+        return match benchmark::offscreen::run(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("{error}");
@@ -177,7 +139,7 @@ fn main() -> ExitCode {
         Ok(parts) => parts,
         Err(error) => {
             eprintln!("{error}");
-            program::explain(error);
+            application::explain(error);
             return ExitCode::FAILURE;
         }
     };
@@ -189,9 +151,9 @@ fn main() -> ExitCode {
     });
     app.run(move |cx| {
         let profile = parts.store.profile.clone();
-        program::install(args, parts, cx);
+        application::install(args, parts, cx);
         updates::install(&profile, cx);
-        program::start(requests, notice, cx);
+        application::start(requests, notice, cx);
         cx.activate(true);
     });
     ExitCode::SUCCESS

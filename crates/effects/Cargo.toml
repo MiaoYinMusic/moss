@@ -6,4 +6,4 @@ publish.workspace = true
 description = "Moss's built-in stereo effects."
 
 [dependencies]
-moss-engine.workspace = true
+moss-audio-engine.workspace = true

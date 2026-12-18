@@ -24,14 +24,14 @@ offscreen = [
 [dependencies]
 moss-actions.workspace = true
 serde_json.workspace = true
-moss-model.workspace = true
-moss-engine.workspace = true
+moss-project-model.workspace = true
+moss-audio-engine.workspace = true
 moss-effects.workspace = true
-moss-host.workspace = true
-moss-media.workspace = true
-moss-midi.workspace = true
-moss-session.workspace = true
-moss-sync.workspace = true
+moss-plugin-host.workspace = true
+moss-media-files.workspace = true
+moss-midi-input.workspace = true
+moss-project-session.workspace = true
+moss-sharing.workspace = true
 serde.workspace = true
 postcard.workspace = true
 gpui.workspace = true
@@ -46,5 +46,5 @@ anyhow = { version = "1", optional = true }
 image = { version = "0.25", optional = true, default-features = false }
 
 [dev-dependencies]
-moss-sync = { workspace = true, features = ["test-relay"] }
+moss-sharing = { workspace = true, features = ["test-relay"] }
 gpui = { workspace = true, features = ["test-support"] }

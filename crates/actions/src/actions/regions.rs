@@ -4,12 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Act, Action, action};
 use crate::{
     Problem,
-    names::Thing,
-    numbers::List,
-    stage::{Regions, Stage, TrackRef},
-    words::{Length, Position, check, colour, position},
+    action_context::{ActionContext, Regions, TrackRef},
+    list_numbers::List,
+    musical_input::{Length, Position, check, colour, position},
+    short_ids::Thing,
 };
-use moss_model::{
+use moss_project_model::{
     Choice, Clip, ClipId, ClipTarget, DragMode, EditError, Editor, Loop, MAX_CLIP_GAIN_DB,
     MAX_FADE_MS, Stroke, Ticks, TrackKind,
 };
@@ -67,9 +67,9 @@ pub(super) const ACTIONS: &[Action] = &[
 
 /// Keep all settings of one region together even when only that region fails.
 pub(super) fn each(
-    s: &mut Stage,
+    s: &mut ActionContext,
     wanted: &Regions,
-    mut edit: impl FnMut(&mut Stage, &Clip) -> Result<Vec<ClipId>, Problem>,
+    mut edit: impl FnMut(&mut ActionContext, &Clip) -> Result<Vec<ClipId>, Problem>,
 ) -> Result<Value, Problem> {
     let chosen = s.regions(wanted)?;
     let mut done = Vec::new();
@@ -121,7 +121,11 @@ struct Move {
     overlap: Overlap,
 }
 impl Move {
-    fn targets(self, s: &mut Stage, copying: bool) -> Result<(Ticks, Vec<ClipTarget>), Problem> {
+    fn targets(
+        self,
+        s: &mut ActionContext,
+        copying: bool,
+    ) -> Result<(Ticks, Vec<ClipTarget>), Problem> {
         let chosen = s.regions(&self.regions)?;
         let t = self.track.map(|t| s.track(&t)).transpose()?;
         let first = chosen.clips[0].start;
@@ -158,12 +162,14 @@ impl Move {
                     Ok((c.track, row))
                 })
                 .collect::<Result<Vec<_>, EditError>>()?;
-            moss_session::Session::paste_tracks(s.project(), target.id, &rows).map_err(|_| {
-                Problem::new(format!(
-                    "{}: choose a track in the tracks area.",
-                    s.name_of(Thing::Track(target.id))
-                ))
-            })?
+            moss_project_session::Session::paste_tracks(s.project(), target.id, &rows).map_err(
+                |_| {
+                    Problem::new(format!(
+                        "{}: choose a track in the tracks area.",
+                        s.name_of(Thing::Track(target.id))
+                    ))
+                },
+            )?
         } else {
             chosen.clips.iter().map(|c| Some(c.track)).collect()
         };
@@ -180,7 +186,7 @@ impl Move {
                 )?;
                 continue;
             };
-            if start < 0 || start + c.length > moss_model::MAX_TIME {
+            if start < 0 || start + c.length > moss_project_model::MAX_TIME {
                 s.leave_out(&chosen, c, "Choose a position inside the song.".into())?;
                 continue;
             }
@@ -194,7 +200,7 @@ impl Move {
     }
 }
 impl Act for Move {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let mode = self.overlap.mode();
         let (_, targets) = self.targets(s, false)?;
         drop_regions(s, &targets, mode, |e| match targets.is_empty() {
@@ -227,7 +233,7 @@ struct Copy {
     r#as: Option<String>,
 }
 impl Act for Copy {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let automatic = self.to.is_none();
         let (at, originals) = Move {
             regions: self.regions,
@@ -270,7 +276,7 @@ impl Act for Copy {
                     multiple = first_multiple(minimum, distance);
                 }
                 let by = distance(multiple);
-                if by > moss_model::MAX_TIME - at {
+                if by > moss_project_model::MAX_TIME - at {
                     return Err(no_room());
                 }
                 for (t, original) in targets.iter_mut().zip(&originals) {
@@ -313,7 +319,7 @@ impl Act for Copy {
 /// Puts regions down and says what gave way, also of these themselves. `targets` are
 /// the places that were asked for. A crossfade meets in the middle of an overlap.
 fn drop_regions(
-    s: &mut Stage,
+    s: &mut ActionContext,
     targets: &[ClipTarget],
     mode: DragMode,
     put: impl FnOnce(&mut Editor) -> Result<(), EditError>,
@@ -406,7 +412,7 @@ fn drop_regions(
 }
 
 /// Who plays these regions, where that is an instrument of somebody else.
-fn played_by_others(s: &Stage, ids: &[ClipId]) -> Vec<Value> {
+fn played_by_others(s: &ActionContext, ids: &[ClipId]) -> Vec<Value> {
     let clips = ids.iter().filter_map(|id| s.project().clip(*id));
     let slots: BTreeSet<_> = clips
         .filter(|clip| clip.kind == TrackKind::Instrument)
@@ -453,7 +459,10 @@ fn first_multiple(minimum: Ticks, distance: impl Fn(i64) -> Ticks) -> i64 {
 }
 
 /// How far the whole group has to move to clear the current overlaps.
-fn occupied(project: &moss_model::Project, targets: &[ClipTarget]) -> Result<Ticks, Problem> {
+fn occupied(
+    project: &moss_project_model::Project,
+    targets: &[ClipTarget],
+) -> Result<Ticks, Problem> {
     let mut skip = 0;
     for t in targets {
         let c = project.clip(t.clip).ok_or(EditError::NoSuchClip(t.clip))?;
@@ -463,7 +472,7 @@ fn occupied(project: &moss_model::Project, targets: &[ClipTarget]) -> Result<Tic
             _ => pass,
         };
         let end = t.start + length;
-        if end > moss_model::MAX_TIME {
+        if end > moss_project_model::MAX_TIME {
             return Err(no_room());
         }
         for other in project.clips_on(t.track) {
@@ -488,7 +497,7 @@ struct Stretch {
     left: bool,
 }
 impl Act for Stretch {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         if self.length.is_some() == self.ratio.is_some() {
             return Err(Problem::new("Give length or ratio."));
         }
@@ -513,7 +522,9 @@ impl Act for Stretch {
             } else {
                 self.ratio.unwrap_or_default()
             };
-            if !(1.0..=moss_model::MAX_TIME as f64).contains(&(ratio * c.length as f64).round()) {
+            if !(1.0..=moss_project_model::MAX_TIME as f64)
+                .contains(&(ratio * c.length as f64).round())
+            {
                 s.leave_out(
                     &chosen,
                     c,
@@ -527,7 +538,7 @@ impl Act for Stretch {
             }
             s.keep_numbers(c);
             let new = s.project().clip(c.id).ok_or(EditError::NoSuchClip(c.id))?;
-            changes.push(json!({"from":position(new.start,s.bars()),"to":position(new.end(),s.bars()),"length":crate::words::length(new.length,new.start,s.bars()),"detached":new.source!=c.source}));
+            changes.push(json!({"from":position(new.start,s.bars()),"to":position(new.end(),s.bars()),"length":crate::musical_input::length(new.length,new.start,s.bars()),"detached":new.source!=c.source}));
             done.push(c.id);
         }
         Ok(json!({"regions":s.region_names(&done),"changes":changes}))
@@ -541,7 +552,7 @@ struct Delete {
     regions: Regions,
 }
 impl Act for Delete {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let ids: Vec<_> = s
             .regions(&self.regions)?
             .clips
@@ -554,9 +565,9 @@ impl Act for Delete {
 }
 
 fn cut(
-    s: &mut Stage,
+    s: &mut ActionContext,
     regions: &Regions,
-    mut split: impl FnMut(&mut Stage, &Clip) -> Result<Vec<ClipId>, Problem>,
+    mut split: impl FnMut(&mut ActionContext, &Clip) -> Result<Vec<ClipId>, Problem>,
 ) -> Result<Value, Problem> {
     let mut repeats = serde_json::Map::new();
     let mut result = each(s, regions, |s, c| {
@@ -590,7 +601,7 @@ struct Split {
     at: Vec<Position>,
 }
 impl Act for Split {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let mut cuts = self
             .at
             .iter()
@@ -630,7 +641,7 @@ struct Join {
     r#as: Option<String>,
 }
 impl Act for Join {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let chosen = s.regions(&self.regions)?;
         let mut groups = BTreeMap::new();
         for c in &chosen.clips {
@@ -680,7 +691,7 @@ struct Trim {
     to: Option<Position>,
 }
 impl Act for Trim {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let c = s.region(&self.region)?;
         let a = self.from.map_or(Ok(c.start), |p| p.read(s.bars()))?;
         let b = self.to.map_or(Ok(c.end()), |p| p.read(s.bars()))?;
@@ -753,7 +764,7 @@ struct Set {
     fine_tune: Option<i32>,
 }
 impl Act for Set {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let colour = self.colour.as_deref().map(colour).transpose()?;
         let looped = match self.loop_until.as_deref() {
             None => None,
@@ -833,7 +844,7 @@ impl Act for Set {
                 setting = Some(Loop::Until(end));
             }
             if self.reverse == Some(true)
-                && !moss_model::FlexMode::allows_reverse(
+                && !moss_project_model::FlexMode::allows_reverse(
                     s.project().track(c.track).and_then(|track| track.flex),
                 )
             {
@@ -871,7 +882,7 @@ impl Act for Set {
                     }
                 }
                 if let Some(v) = self.fade_type {
-                    use moss_model::FadeType;
+                    use moss_project_model::FadeType;
                     e.set_fade_type(
                         ids,
                         match v {
@@ -939,7 +950,7 @@ struct Independent {
     regions: Regions,
 }
 impl Act for Independent {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         each(s, &self.regions, |s, c| {
             if c.kind != TrackKind::Instrument {
                 return Err(Problem::new("choose a MIDI alias"));
@@ -962,7 +973,7 @@ struct Part {
     at: Position,
 }
 impl Act for Part {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let tracks = s.tracks(&self.tracks)?;
         let (a, b, at) = (
             self.from.read(s.bars())?,
@@ -992,7 +1003,7 @@ struct Choose {
     comp: Option<usize>,
 }
 impl Act for Choose {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let c = s.region(&self.region)?;
         let choice = super::takes::choice(s, &c, self.take, self.comp)?;
         let before = Played::new(s);
@@ -1003,17 +1014,17 @@ impl Act for Choose {
 }
 
 /// What every take folder plays, to tell which ones go along with an edit.
-pub(super) struct Played(BTreeMap<ClipId, Vec<moss_model::Section>>);
+pub(super) struct Played(BTreeMap<ClipId, Vec<moss_project_model::Section>>);
 
 impl Played {
-    pub(super) fn new(s: &Stage) -> Self {
+    pub(super) fn new(s: &ActionContext) -> Self {
         let p = s.project();
         let folders = p.clips().filter(|c| c.chosen.is_some());
         Self(folders.map(|c| (c.id, p.sections(c))).collect())
     }
 
     /// Include the other halves of a split on the named track too.
-    pub(super) fn moved_with(self, s: &mut Stage, edited: &Clip) -> Vec<String> {
+    pub(super) fn moved_with(self, s: &mut ActionContext, edited: &Clip) -> Vec<String> {
         let Self(now) = Self::new(s);
         let is_other = |id: &ClipId| *id != edited.id;
         let moved = now
@@ -1043,7 +1054,7 @@ struct Comp {
     new: bool,
 }
 impl Act for Comp {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let c = s.region(&self.region)?;
         let id = s.name_of(Thing::Region(c.id));
         let invalid = || {
@@ -1153,7 +1164,7 @@ struct Flatten {
     regions: Regions,
 }
 impl Act for Flatten {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         each(s, &self.regions, |s, c| {
             if c.chosen.is_none() {
                 return Err(folder());
@@ -1173,7 +1184,7 @@ struct Slice {
     strength: Option<f64>,
 }
 impl Act for Slice {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let min = check(self.strength.unwrap_or(0.), 0., 1., "strength")?;
         cut(s, &self.regions, |s, c| {
             if c.kind != TrackKind::Audio {
@@ -1186,7 +1197,8 @@ impl Act for Slice {
                 .map(|h| h.0)
                 .collect();
             let parts = s.editor.slice_clip(c.id, &hits);
-            if matches!(parts, Err(EditError::Impossible(why)) if why == moss_model::NO_CUT) {
+            if matches!(parts, Err(EditError::Impossible(why)) if why == moss_project_model::NO_CUT)
+            {
                 let id = s.name_of(Thing::Region(c.id));
                 let weaker = if min > 0. {
                     "Try a lower strength or read"
@@ -1209,7 +1221,7 @@ struct Reset {
     regions: Regions,
 }
 impl Act for Reset {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let chosen = s.regions(&self.regions)?;
         let before = super::timing::FlexChanges::new(
             s,

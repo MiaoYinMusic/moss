@@ -1,11 +1,13 @@
-#[path = "../../session/tests/support.rs"]
+//! Verify mixer routing and automation edits.
+
+#[path = "../../project-session/tests/support.rs"]
 mod support;
-use moss_actions::{Desk, Outcome, Pointing, Problem, Request, find};
-use moss_model::{Automated, TICKS_PER_QUARTER as BEAT, TrackId};
+use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, find};
+use moss_project_model::{Automated, TICKS_PER_QUARTER as BEAT, TrackId};
 use serde_json::{Value, json};
 use support::Rig;
 
-fn run(d: &mut Desk, s: &mut Rig, actions: Value) -> Result<Value, Problem> {
+fn run(d: &mut ActionRunner, s: &mut Rig, actions: Value) -> Result<Value, Problem> {
     let request: Request =
         serde_json::from_value(json!({"label":"Mix","actions":actions})).unwrap();
     for _ in 0..2000 {
@@ -17,17 +19,17 @@ fn run(d: &mut Desk, s: &mut Rig, actions: Value) -> Result<Value, Problem> {
     }
     panic!("analysis stalled")
 }
-fn read(d: &mut Desk, s: &mut Rig, q: Value) -> Value {
+fn read(d: &mut ActionRunner, s: &mut Rig, q: Value) -> Value {
     d.read(s, &Pointing::default(), q).unwrap()
 }
-fn refused(d: &mut Desk, s: &mut Rig, actions: Value) -> String {
+fn refused(d: &mut ActionRunner, s: &mut Rig, actions: Value) -> String {
     let before = s.editor().document().clone();
     let why = run(d, s, actions).unwrap_err();
     assert_eq!(s.editor().document(), &before);
     why.text
 }
-fn setup() -> (Desk, Rig) {
-    (Desk::new("Band"), Rig::new("Anna"))
+fn setup() -> (ActionRunner, Rig) {
+    (ActionRunner::new("Band"), Rig::new("Anna"))
 }
 
 #[test]
@@ -95,7 +97,7 @@ fn two_values_at_a_position_are_a_jump() {
         assert_eq!(c.at((4 * BEAT) as f64), 0.);
     }
 }
-fn keys() -> (Desk, Rig) {
+fn keys() -> (ActionRunner, Rig) {
     let (mut d, mut s) = setup();
     let (_, slot) = s.add_instrument("Keys");
     s.until("fake parameters", |s| s.plugin_parameters(slot).is_some());
@@ -123,7 +125,7 @@ fn a_single_pass_cannot_overwrite_another() {
 }
 #[test]
 fn locked_portion_names_its_owner() {
-    use moss_model::{ClipTarget, Person, PersonId};
+    use moss_project_model::{ClipTarget, Person, PersonId};
     let (mut d, mut s) = keys();
     run(
         &mut d,
@@ -441,7 +443,7 @@ fn pitch_numbers_start_at_one() {
         assert_eq!(number["minimum"].as_f64(), Some(1.), "{name} {schema}");
     }
 }
-fn melody() -> (Desk, Rig) {
+fn melody() -> (ActionRunner, Rig) {
     let (mut d, mut s) = setup();
     let path = s.folder().join("Melody.wav");
     let samples: Vec<_> = (0..288000)
@@ -451,7 +453,14 @@ fn melody() -> (Desk, Rig) {
             (0.4 * envelope * (std::f64::consts::TAU * t * 220.).sin()) as f32
         })
         .collect();
-    moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32).unwrap();
+    moss_media_files::write_wav(
+        &path,
+        &samples,
+        48000.,
+        1,
+        moss_project_session::Format::Float32,
+    )
+    .unwrap();
     s.import_audio(&path, None, 0).unwrap();
     s.until("melody", |s| {
         s.project().clips().len() == 1 && s.jobs().is_empty()
@@ -459,7 +468,7 @@ fn melody() -> (Desk, Rig) {
     d.look(&s, &Pointing::default());
     (d, s)
 }
-fn vocal() -> (Desk, Rig) {
+fn vocal() -> (ActionRunner, Rig) {
     let (mut d, mut s) = melody();
     run(
         &mut d,
@@ -536,7 +545,7 @@ fn reset_reports_when_the_other_half_keeps_a_split() {
     .unwrap();
     assert_ne!(r["done"][0]["split_kept"], true);
 }
-fn sampler() -> (Desk, Rig) {
+fn sampler() -> (ActionRunner, Rig) {
     let (mut d, mut s) = melody();
     run(
         &mut d,
@@ -666,7 +675,7 @@ fn region_parameters_can_jump_and_hold_until_a_later_point() {
 fn moving_a_plugin_keeps_its_instance_and_refuses_a_change_of_storage() {
     let (mut d, mut s) = setup();
     let a = s
-        .edit(|e| e.add_track(moss_model::TrackKind::Instrument, "Keys", None))
+        .edit(|e| e.add_track(moss_project_model::TrackKind::Instrument, "Keys", None))
         .unwrap();
     let first = s.insert_plugin(a, support::effect(), None).unwrap();
     s.insert_plugin(a, support::effect(), None).unwrap();
@@ -1631,7 +1640,7 @@ fn the_song_pages_curves_instead_of_points() {
     let (mut d, mut s) = setup();
     s.edit(|e| {
         for i in 0..101 {
-            let id = e.add_track(moss_model::TrackKind::Audio, &i.to_string(), None)?;
+            let id = e.add_track(moss_project_model::TrackKind::Audio, &i.to_string(), None)?;
             e.add_points(Automated::Volume(id), &[(0, -6.), (BEAT, -3.)])?;
         }
         Ok(())

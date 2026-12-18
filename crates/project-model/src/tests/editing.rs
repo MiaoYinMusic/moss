@@ -1,0 +1,705 @@
+//! The edits of one person: tracks, regions, notes, the mixer, plug-ins and time signatures.
+
+use super::*;
+use crate::{
+    Bpm, ClipTarget, ControlKind, EditError, Loop, MAX_TIME, NewControl, Note, NoteId,
+    TimeSignature, UndoScope,
+};
+
+fn names(editor: &Editor) -> Vec<String> {
+    let tracks = editor.project().tracks_in_order();
+    tracks.iter().map(|track| track.name.clone()).collect()
+}
+
+/// `(start, length, key)`
+fn notes(editor: &Editor, clip: ClipId) -> Vec<(Ticks, Ticks, u8)> {
+    let source = editor.project().clip(clip).unwrap().source;
+    let notes = editor.project().notes(source);
+    notes.iter().map(|n| (n.start, n.length, n.key)).collect()
+}
+
+fn ids(editor: &Editor, clip: ClipId) -> Vec<NoteId> {
+    let source = editor.project().clip(clip).unwrap().source;
+    let notes = editor.project().notes(source);
+    notes.iter().map(|note| note.id).collect()
+}
+
+#[test]
+fn tracks_can_be_put_in_any_order() {
+    let mut e = editor(0);
+    let tracks: Vec<_> = (0..3).map(|_| e.audio_track()).collect();
+    assert_eq!(names(&e), ["Audio 1", "Audio 2", "Audio 3"]);
+    let between = e
+        .add_track(TrackKind::Instrument, " Lead ", Some(tracks[0]))
+        .unwrap();
+    assert_eq!(names(&e), ["Audio 1", "Lead", "Audio 2", "Audio 3"]);
+    e.move_tracks(&[tracks[2], between], Some(tracks[0]))
+        .unwrap();
+    assert_eq!(names(&e), ["Audio 3", "Lead", "Audio 1", "Audio 2"]);
+    e.move_tracks(&[tracks[2]], None).unwrap();
+    assert_eq!(names(&e), ["Lead", "Audio 1", "Audio 2", "Audio 3"]);
+    // Dropped where they were.
+    e.move_tracks(&[between], Some(between)).unwrap();
+    e.move_tracks(&tracks[..2], Some(tracks[1])).unwrap();
+    assert_eq!(names(&e), ["Lead", "Audio 1", "Audio 2", "Audio 3"]);
+    e.rename_track(between, "主旋律").unwrap();
+    e.delete_tracks(&[tracks[0], tracks[1]]).unwrap();
+    assert_eq!(names(&e), ["主旋律", "Audio 3"]);
+    assert!(matches!(
+        e.rename_track(tracks[0], "x"),
+        Err(EditError::NoSuchTrack(_))
+    ));
+    check(&e);
+}
+
+#[test]
+fn there_is_always_room_between_two_tracks() {
+    let mut e = editor(0);
+    let first = e.audio_track();
+    let mut expected = vec![e.audio_track()];
+    for _ in 0..100 {
+        expected.push(e.add_track(TrackKind::Audio, "", Some(first)).unwrap());
+    }
+    expected.push(first);
+    expected.reverse();
+    let order: Vec<_> = e.project().tracks_in_order().iter().map(|t| t.id).collect();
+    assert_eq!(order, expected);
+}
+
+#[test]
+fn the_mixer_keeps_to_its_limits() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    e.set_volume(track, 100.0).unwrap();
+    e.set_pan(track, -7.0).unwrap();
+    e.mute_tracks(&[track], true).unwrap();
+    let mixed = e.project().track(track).unwrap().clone();
+    assert_eq!((mixed.volume_db, mixed.pan, mixed.muted), (6.0, -1.0, true));
+    e.set_volume(track, f64::NEG_INFINITY).unwrap();
+    assert_eq!(e.project().track(track).unwrap().volume_db, -96.0);
+    assert!(e.set_volume(track, f64::NAN).is_err());
+}
+
+#[test]
+fn a_strip_has_one_instrument_and_then_effects() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let eq = e.add_slot(track, plugin("EQ", false), None, None).unwrap();
+    let delay = e
+        .add_slot(track, plugin("Delay", false), None, Some(hash(1)))
+        .unwrap();
+    e.add_slot(track, plugin("Comp", false), Some(1), None)
+        .unwrap();
+    let strip = |e: &Editor| -> Vec<String> {
+        let slots = e.project().slots(track).iter();
+        slots.map(|slot| slot.device.name().to_owned()).collect()
+    };
+    assert_eq!(strip(&e), ["Serum", "EQ", "Comp", "Delay"]);
+    e.move_slot(delay, track, 0).unwrap();
+    e.add_slot(track, plugin("Diva", true), None, None).unwrap();
+    assert_eq!(strip(&e), ["Diva", "Delay", "EQ", "Comp"]);
+
+    let tape = e
+        .replace_slot(delay, plugin("Tape", false), Some(hash(2)))
+        .unwrap();
+    assert_eq!(strip(&e), ["Diva", "Tape", "EQ", "Comp"]);
+    assert_eq!(e.project().slot(tape).unwrap().state, Some(hash(2)));
+    e.remove_slot(eq).unwrap();
+    e.bypass_slot(tape, true).unwrap();
+    e.set_slot_state(tape, hash(3)).unwrap();
+    assert_eq!(strip(&e), ["Diva", "Tape", "Comp"]);
+    let slot = e.project().slot(tape).unwrap();
+    assert_eq!((slot.bypassed, slot.state), (true, Some(hash(3))));
+
+    let audio = e.audio_track();
+    assert!(e.add_slot(audio, plugin("Diva", true), None, None).is_err());
+    assert!(e.replace_slot(tape, plugin("Diva", true), None).is_err());
+    let copy = e
+        .duplicate_track(track, |device| device.name() != "Comp")
+        .unwrap();
+    let copied = e.project().slots(copy);
+    assert_eq!(copied.len(), 2);
+    assert_eq!((copied[1].bypassed, copied[1].state), (true, Some(hash(3))));
+    assert_ne!(copied[1].id, tape);
+    check(&e);
+}
+
+#[test]
+fn a_new_region_begins_on_a_bar_of_its_source() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    e.set_signature(BAR, TimeSignature::new(3, 4)).unwrap();
+    let clip = e
+        .add_midi_clip(track, BAR + 4 * BEAT, 2 * BEAT, "")
+        .unwrap();
+    let shown = e.project().clip(clip).unwrap();
+    assert_eq!((shown.start, shown.length), (BAR + 4 * BEAT, 2 * BEAT));
+    assert_eq!((shown.source_start, shown.source_end), (BEAT, 3 * BEAT));
+    assert_eq!(shown.name, "Inst 1");
+
+    let audio = e.audio_track();
+    for (track, start, length) in [
+        (audio, 0, BAR),
+        (track, -1, BAR),
+        (track, 0, 0),
+        (track, MAX_TIME, 1),
+        (track, Ticks::MAX, Ticks::MAX),
+    ] {
+        assert!(e.add_midi_clip(track, start, length, "").is_err());
+    }
+}
+
+#[test]
+fn a_region_grows_with_its_notes_until_somebody_trims_it() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, BAR, BAR);
+    let source = e.project().clip(clip).unwrap().source;
+    e.add_notes(source, &[note(BAR + BEAT, BEAT, 70)]).unwrap();
+    assert_eq!(e.span(clip), (BAR, 3 * BAR));
+    e.trim_right(&[(clip, 2 * BAR)]).unwrap();
+    e.add_notes(source, &[note(5 * BAR, BEAT, 70)]).unwrap();
+    assert_eq!(e.span(clip), (BAR, 2 * BAR));
+}
+
+#[test]
+fn trimming_leaves_the_content_where_it_is() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, BAR, 2 * BAR);
+    e.trim_left(&[(clip, BAR + BEAT)]).unwrap();
+    e.trim_right(&[(clip, 2 * BAR)]).unwrap();
+    assert_eq!(e.span(clip), (BAR + BEAT, 2 * BAR));
+    assert_eq!(e.project().clip(clip).unwrap().source_start, BEAT);
+    // Back out, beyond the beginning even: notes may have silence before them.
+    e.trim_left(&[(clip, BAR - BEAT)]).unwrap();
+    assert_eq!(e.span(clip), (BAR - BEAT, 2 * BAR));
+    // An edge cannot cross the other one.
+    e.trim_left(&[(clip, 9 * BAR)]).unwrap();
+    let (start, end) = e.span(clip);
+    assert!(start < end && end == 2 * BAR);
+}
+
+#[test]
+fn a_recording_can_be_pulled_out_only_as_far_as_it_goes() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let recording = NewRecording {
+        beat_zero: 24_000,
+        ..two_bars(1)
+    };
+    // Recorded from one beat before bar 2, shown from bar 2.
+    let clip = e.add_recording(track, recording, BAR, BAR, "Take").unwrap();
+    assert_eq!(e.span(clip), (BAR, 3 * BAR - BEAT));
+    e.trim_left(&[(clip, 0)]).unwrap();
+    e.trim_right(&[(clip, 9 * BAR)]).unwrap();
+    assert_eq!(e.span(clip), (BAR - BEAT, 3 * BAR - BEAT));
+    e.trim_left(&[(clip, 2 * BAR)]).unwrap();
+    assert_eq!(e.span(clip), (2 * BAR, 3 * BAR - BEAT));
+}
+
+/// Recorded at the beginning of the song, with a bar of count-in before it.
+#[test]
+fn a_count_in_stays_hidden_wherever_the_region_goes() {
+    for follow_tempo in [false, true] {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let take = NewRecording {
+            frames: 3 * 96_000,
+            beat_zero: 96_000,
+            follow_tempo,
+            ..two_bars(1)
+        };
+        let clip = e.add_recording(track, take, 0, 0, "Take").unwrap();
+        assert_eq!(e.span(clip), (0, 2 * BAR));
+        let at = |start| ClipTarget { clip, track, start };
+        e.move_clips(&[at(4 * BAR)]).unwrap();
+        let copy = e.copy_clips(&[at(8 * BAR)], false).unwrap()[0];
+        assert_eq!(e.span(clip), (4 * BAR, 6 * BAR));
+        assert_eq!(e.span(copy), (8 * BAR, 10 * BAR));
+        assert_eq!(e.project().audio_spans(track)[0].first_frame, 96_000);
+        // But it can still be pulled out.
+        e.trim_left(&[(clip, 0)]).unwrap();
+        assert_eq!(e.span(clip), (3 * BAR, 6 * BAR));
+        check(&e);
+    }
+
+    // A slower song has more room before beat zero.
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let take = NewRecording {
+        frames: 4 * 96_000,
+        beat_zero: 2 * 96_000,
+        ..two_bars(1)
+    };
+    e.add_recording(track, take, BAR, 0, "Take").unwrap();
+    e.set_bpm(Bpm::new(60.0).unwrap()).unwrap();
+    assert_eq!(e.project().audio_spans(track)[0].first_frame, 96_000);
+}
+
+#[test]
+fn audio_keeps_its_seconds_and_its_cuts_when_the_tempo_changes() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let fixed = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    let right = e.split_clips(&[fixed], BAR).unwrap()[0];
+    let recording = NewRecording {
+        follow_tempo: true,
+        ..two_bars(2)
+    };
+    let following = e
+        .add_recording(track, recording, 4 * BAR, 4 * BAR, "")
+        .unwrap();
+    let trimmed = e
+        .add_recording(track, two_bars(3), 8 * BAR, 8 * BAR, "")
+        .unwrap();
+    e.trim_left(&[(trimmed, 9 * BAR)]).unwrap();
+    e.set_bpm(Bpm::new(60.0).unwrap()).unwrap();
+    assert_eq!(e.span(trimmed), (9 * BAR, 9 * BAR + BAR / 2));
+    // At half the tempo, the same seconds are half as many beats.
+    assert_eq!(e.span(fixed), (0, BAR / 2));
+    assert_eq!(e.span(right), (BAR, BAR + BAR / 2));
+    assert_eq!(e.span(following), (4 * BAR, 6 * BAR));
+    e.set_follow_tempo(&[right], true).unwrap();
+    assert_eq!(e.span(right), (BAR, 2 * BAR));
+    check(&e);
+}
+
+#[test]
+fn split_halves_show_the_same_notes_and_join_again() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, 0, 2 * BAR);
+    e.set_clip_fades(&[clip], 5.0, 7.0).unwrap();
+    e.mute_clips(&[clip], true).unwrap();
+    let before = e.project().clone();
+    let right = e.split_clips(&[clip], BAR).unwrap()[0];
+    let (l, r) = (
+        e.project().clip(clip).unwrap(),
+        e.project().clip(right).unwrap(),
+    );
+    assert_eq!((e.span(clip), e.span(right)), ((0, BAR), (BAR, 2 * BAR)));
+    assert_eq!(l.source, r.source);
+    assert_eq!((l.fade_in_ms, l.fade_out_ms), (5.0, 0.0));
+    assert_eq!((r.fade_in_ms, r.fade_out_ms, r.muted), (0.0, 7.0, true));
+    assert!(e.split_clips(&[clip], BAR).is_err(), "on the edge");
+
+    assert_eq!(e.join_clips(&[right, clip]).unwrap(), clip);
+    assert_eq!(*e.project(), before);
+}
+
+#[test]
+fn joining_different_regions_makes_one_with_all_their_notes() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let first = e.chords(track, BAR, BAR);
+    let second = e.chords(track, 3 * BAR, BAR);
+    e.trim_right(&[(first, BAR + 3 * BEAT / 2)]).unwrap();
+    e.loop_clips(&[second], Loop::Until(5 * BAR)).unwrap();
+    let joined = e.join_clips(&[first, second]).unwrap();
+    assert_eq!(e.span(joined), (BAR, 5 * BAR));
+    let notes = notes(&e, joined);
+    assert_eq!(notes.len(), 2 + 8);
+    assert_eq!(notes[1], (BEAT, BEAT / 2, 61), "cut at the edge");
+    assert_eq!(notes[2], (2 * BAR, BEAT, 60));
+    assert!(e.project().clip(first).is_none());
+
+    let audio = e.audio_track();
+    let a = e.add_recording(audio, two_bars(1), 0, 0, "").unwrap();
+    let b = e.add_recording(audio, two_bars(2), 2 * BAR, 0, "").unwrap();
+    assert!(e.join_clips(&[a, b]).is_err());
+    assert!(e.join_clips(&[a, joined]).is_err());
+    assert!(e.join_clips(&[a]).is_err());
+}
+
+#[test]
+fn a_copy_has_its_own_notes_and_an_alias_does_not() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, 0, BAR);
+    let other = e.synth_track("Diva");
+    let to = |track, start| ClipTarget { clip, track, start };
+    let copy = e.copy_clips(&[to(track, BAR)], false).unwrap()[0];
+    let alias = e.copy_clips(&[to(other, BAR)], true).unwrap()[0];
+    let source = e.project().clip(clip).unwrap().source;
+    let first = ids(&e, clip)[0];
+    e.delete_notes(source, &[first]).unwrap();
+    assert_eq!(notes(&e, clip).len(), 3);
+    assert_eq!(notes(&e, alias).len(), 3);
+    assert_eq!(notes(&e, copy).len(), 4);
+    assert_eq!(e.project().clip(alias).unwrap().sound_from, other);
+
+    e.make_independent(&[alias]).unwrap();
+    e.delete_notes(source, &ids(&e, clip)).unwrap();
+    assert_eq!(notes(&e, alias).len(), 3);
+    check(&e);
+}
+
+#[test]
+fn halves_that_are_copied_together_still_share_their_notes() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let left = e.chords(track, 0, 2 * BAR);
+    let right = e.split_clips(&[left], BAR).unwrap()[0];
+    let target = |clip, start| ClipTarget { clip, track, start };
+    let copies = e
+        .copy_clips(&[target(left, 4 * BAR), target(right, 5 * BAR)], false)
+        .unwrap();
+    let source = |clip| e.project().clip(clip).unwrap().source;
+    assert_eq!(source(copies[0]), source(copies[1]));
+    assert_ne!(source(copies[0]), source(left));
+}
+
+#[test]
+fn moving_keeps_identity_and_refuses_impossible_places() {
+    let mut e = editor(0);
+    let synth = e.synth_track("Serum");
+    let audio = e.audio_track();
+    let clip = e.chords(synth, 0, BAR);
+    let second = e.chords(synth, BAR, BAR);
+    let to = |clip, track, start| ClipTarget { clip, track, start };
+    e.loop_clips(&[clip], Loop::Until(4 * BAR)).unwrap();
+    e.move_clips(&[to(clip, synth, 2 * BAR)]).unwrap();
+    let moved = e.project().clip(clip).unwrap();
+    assert_eq!((moved.start, moved.repeats_until), (2 * BAR, 6 * BAR));
+    let before = e.project().clone();
+    let history = e.history().len();
+    for bad in [
+        to(clip, audio, 0),
+        to(clip, synth, -1),
+        to(clip, synth, Ticks::MAX),
+    ] {
+        // The first one is fine, and must not move alone.
+        assert!(e.move_clips(&[to(second, synth, 0), bad]).is_err());
+        assert_eq!(*e.project(), before);
+    }
+    e.move_clips(&[to(clip, synth, MAX_TIME - BAR)]).unwrap();
+    assert_eq!(e.span(clip).1, MAX_TIME);
+    assert_eq!(e.history().len(), history + 1);
+}
+
+#[test]
+fn an_edit_that_changes_nothing_leaves_no_trace() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, 0, BAR);
+    e.take_outgoing();
+    let history = e.history().len();
+    let source = e.project().clip(clip).unwrap().source;
+    let notes: Vec<Note> = e.project().notes(source).to_vec();
+    e.change_notes(source, &notes, "Nothing").unwrap();
+    e.move_clips(&[ClipTarget {
+        clip,
+        track,
+        start: 0,
+    }])
+    .unwrap();
+    e.mute_clips(&[clip], false).unwrap();
+    e.set_bpm(Bpm::default()).unwrap();
+    e.set_signature(0, Some(TimeSignature::default())).unwrap();
+    e.group("There and Back", |e| {
+        e.mute_clips(&[clip], true)?;
+        e.mute_clips(&[clip], false)
+    })
+    .unwrap();
+    assert_eq!(e.history().len(), history);
+    assert_eq!(e.take_outgoing(), []);
+    check(&e);
+}
+
+#[test]
+fn notes_move_together_and_stop_at_the_limits() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, 0, BAR);
+    let source = e.project().clip(clip).unwrap().source;
+    let all = ids(&e, clip);
+    e.move_notes(source, &all, BEAT, 12).unwrap();
+    assert_eq!(notes(&e, clip)[0], (BEAT, BEAT, 72));
+    e.move_notes(source, &all, -9 * BAR, -100).unwrap();
+    let keys: Vec<_> = notes(&e, clip).iter().map(|n| n.2).collect();
+    assert_eq!(notes(&e, clip)[0], (0, BEAT, 0));
+    assert_eq!(keys, [0, 1, 2, 3], "the chord keeps its shape");
+
+    e.resize_notes(source, &all[..1], -9 * BEAT).unwrap();
+    assert!(notes(&e, clip)[0].1 > 0);
+    e.change_velocity(source, &all, 100).unwrap();
+    e.set_velocity(source, &all[..1], 0).unwrap();
+    let velocities: Vec<_> = (e.project().notes(source).iter())
+        .map(|note| note.velocity)
+        .collect();
+    assert_eq!(velocities, [1, 127, 127, 127]);
+    check(&e);
+}
+
+#[test]
+fn a_note_at_the_end_of_time_can_be_resized() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let source = e.project().clip(clip).unwrap().source;
+    let last = e.add_notes(source, &[note(MAX_TIME - 4, 2, 60)]).unwrap();
+    e.resize_notes(source, &last, 100).unwrap();
+    assert_eq!(notes(&e, clip), [(MAX_TIME - 4, 4, 60)]);
+}
+
+#[test]
+fn quantizing_moves_starts_to_the_grid() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let source = e.project().clip(clip).unwrap().source;
+    let sixteenth = BEAT / 4;
+    e.add_notes(
+        source,
+        &[
+            note(100, BEAT, 60),
+            note(BEAT - 200, BEAT, 61),
+            note(BEAT + sixteenth, 50, 62),
+        ],
+    )
+    .unwrap();
+    let all = ids(&e, clip);
+    e.quantize_notes(source, &all, sixteenth, 0.5).unwrap();
+    assert_eq!(
+        notes(&e, clip),
+        [
+            (50, BEAT, 60),
+            (BEAT - 100, BEAT, 61),
+            (BEAT + sixteenth, 50, 62)
+        ]
+    );
+    e.quantize_notes(source, &all, sixteenth, 1.0).unwrap();
+    let starts: Vec<_> = notes(&e, clip).iter().map(|n| n.0).collect();
+    assert_eq!(starts, [0, BEAT, BEAT + sixteenth]);
+    assert!(e.quantize_notes(source, &all, 0, 1.0).is_err());
+}
+
+#[test]
+fn impossible_notes_are_refused() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, 0, BAR);
+    let source = e.project().clip(clip).unwrap().source;
+    let before = e.project().clone();
+    let good = note(0, BEAT, 60);
+    for bad in [
+        note(0, BEAT, 128),
+        note(-1, BEAT, 60),
+        note(0, 0, 60),
+        note(1, Ticks::MAX, 60),
+        NewNote {
+            velocity: 0,
+            ..good
+        },
+        NewNote {
+            velocity: 128,
+            ..good
+        },
+    ] {
+        assert!(e.add_notes(source, &[good, bad]).is_err(), "{bad:?}");
+        assert_eq!(*e.project(), before);
+    }
+    let audio = e.audio_track();
+    let recording = e.add_recording(audio, two_bars(1), 0, 0, "").unwrap();
+    let recording = e.project().clip(recording).unwrap().source;
+    assert!(e.add_notes(recording, &[good]).is_err());
+}
+
+#[test]
+fn recorded_notes_make_a_region_or_go_into_one() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let pedal = NewControl {
+        tick: BAR + BEAT,
+        kind: ControlKind::Controller(64),
+        amount: 1.0,
+    };
+    let clip = e
+        .record_midi(
+            track,
+            None,
+            BAR + BEAT,
+            2 * BAR + 50,
+            &[note(BAR + BEAT, BEAT, 60), note(2 * BAR, 50, 62)],
+            &[pedal],
+        )
+        .unwrap();
+    assert_eq!(e.span(clip), (BAR, 3 * BAR), "from bar line to bar line");
+    assert_eq!(notes(&e, clip), [(BEAT, BEAT, 60), (BAR, 50, 62)]);
+    let source = e.project().clip(clip).unwrap().source;
+    assert_eq!(e.project().controls(source)[0].tick, BEAT);
+
+    e.record_midi(
+        track,
+        Some(clip),
+        2 * BAR,
+        4 * BAR,
+        &[note(3 * BAR, BAR, 64)],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(e.span(clip), (BAR, 4 * BAR));
+    assert_eq!(notes(&e, clip)[2], (2 * BAR, BAR, 64));
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.span(clip), (BAR, 3 * BAR));
+    check(&e);
+}
+
+#[test]
+fn time_signatures_move_bar_lines_but_not_regions() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, 4 * BAR, BAR);
+    let seven_eight = TimeSignature::new(7, 8);
+    e.set_signature(BAR, seven_eight).unwrap();
+    assert_eq!(e.project().bars().get(2).start, BAR + 7 * BEAT / 2);
+    e.move_signature(BAR, 2 * BAR).unwrap();
+    assert_eq!(e.project().bars().signature_at(BAR), None);
+    assert_eq!(e.project().bars().signature_at(2 * BAR), seven_eight);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.project().bars().signature_at(BAR), seven_eight);
+    assert_eq!(e.span(clip), (4 * BAR, 5 * BAR));
+    for start in [-1, 0, Ticks::MAX] {
+        assert!(e.set_signature(start, None).is_err(), "{start}");
+    }
+    assert!(e.move_signature(5, 10).is_err());
+    check(&e);
+}
+
+#[test]
+fn a_failed_group_takes_everything_back() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, 0, BAR);
+    let before = e.project().clone();
+    let document = e.document().clone();
+    let result = e.group("Build", |e| {
+        let track = e.synth_track("Diva");
+        e.chords(track, 0, BAR);
+        e.delete_clips(&[clip])?;
+        // A part of a group that fails is taken back alone, too.
+        let inner = e.group("Part", |e| {
+            e.rename_track(track, "wrong")?;
+            e.delete_clips(&[clip])
+        });
+        assert!(inner.is_err());
+        assert_ne!(e.project().track(track).unwrap().name, "wrong");
+        e.set_signature(0, None)
+    });
+    assert!(result.is_err());
+    assert_eq!(*e.project(), before);
+    assert_eq!(*e.document(), document);
+}
+
+#[test]
+fn edits_say_which_tracks_they_changed() {
+    let mut e = editor(0);
+    let first = e.synth_track("Serum");
+    let second = e.synth_track("Diva");
+    let clip = e.chords(first, 0, BAR);
+    e.take_dirty();
+    e.move_clips(&[ClipTarget {
+        clip,
+        track: second,
+        start: 0,
+    }])
+    .unwrap();
+    assert_eq!(e.take_dirty().tracks, [first, second].into());
+    let source = e.project().clip(clip).unwrap().source;
+    e.add_notes(source, &[note(0, 10, 1)]).unwrap();
+    let dirty = e.take_dirty();
+    assert_eq!(dirty.tracks, [second].into());
+    assert!(!dirty.time && !dirty.other);
+    e.set_bpm(Bpm::new(90.0).unwrap()).unwrap();
+    assert!(e.take_dirty().time);
+    assert!(e.take_dirty().is_empty());
+}
+
+#[test]
+fn loops_end_at_the_next_region_or_with_the_song() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let other = e.synth_track("Diva");
+    let clip = e.chords(track, 0, BAR);
+    let next = e.chords(track, 3 * BAR, BAR);
+    e.chords(other, 7 * BAR, BAR);
+    e.loop_clips(&[clip, next], Loop::UntilNext).unwrap();
+    let until = |e: &Editor, clip| e.project().clip(clip).unwrap().repeats_until;
+    assert_eq!(until(&e, clip), 3 * BAR);
+    assert_eq!(until(&e, next), 8 * BAR);
+    e.delete_clips(&[next]).unwrap();
+    assert_eq!(until(&e, clip), 8 * BAR);
+    e.loop_clips(&[clip], Loop::Until(10 * BAR)).unwrap();
+    assert_eq!(e.project().end(), 10 * BAR);
+    e.loop_clips(&[clip], Loop::Off).unwrap();
+    assert_eq!(until(&e, clip), BAR);
+    check(&e);
+}
+
+#[test]
+fn what_is_recorded_before_a_region_keeps_its_time() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.add_midi_clip(track, 4 * BAR, BAR, "").unwrap();
+    let pedal = |tick, amount| NewControl {
+        tick,
+        kind: ControlKind::Controller(64),
+        amount,
+    };
+    let played = [
+        note(2 * BAR + BEAT, BEAT, 60),
+        // Held until after the region begins.
+        note(3 * BAR, 5 * BEAT, 62),
+        // A little early for the region.
+        note(4 * BAR - 100, BEAT, 64),
+        note(5 * BAR, BEAT, 65),
+    ];
+    let pedals = [
+        pedal(2 * BAR + BEAT, 0.5),
+        pedal(3 * BAR, 1.0),
+        pedal(4 * BAR + BEAT, 0.0),
+    ];
+    let into = e.record_midi(track, Some(clip), 2 * BAR, 6 * BAR, &played, &pedals);
+    assert_eq!(into.unwrap(), clip);
+    assert_eq!(e.span(clip), (4 * BAR, 6 * BAR));
+    let performance = e.project().performance(track);
+    let heard: Vec<_> = (performance.notes.iter())
+        .map(|note| (note.start, note.end, note.key))
+        .collect();
+    assert_eq!(
+        heard,
+        [
+            (2 * BAR + BEAT, 2 * BAR + 2 * BEAT, 60),
+            (3 * BAR, 4 * BAR + BEAT, 62),
+            (4 * BAR, 4 * BAR + BEAT - 100, 64),
+            (5 * BAR, 5 * BAR + BEAT, 65),
+        ]
+    );
+    // The pedal stays down where the old region begins, until it was released.
+    let amounts = performance.controls.iter().map(|c| (c.tick, c.amount));
+    assert_eq!(
+        amounts.collect::<Vec<_>>(),
+        [
+            (2 * BAR + BEAT, 0.5),
+            (3 * BAR, 1.0),
+            (4 * BAR, 1.0),
+            (4 * BAR + BEAT, 0.0),
+            // The new region ends here, because of the note that was held.
+            (5 * BAR, 0.0),
+        ]
+    );
+    assert_eq!(e.undo(UndoScope::Edits).unwrap(), "Record");
+    assert_eq!(e.project().clips().len(), 1);
+    check(&e);
+
+    // A region whose beginning was cut off gets it back.
+    let notes = [note(0, BEAT, 60)];
+    let clip = e.record_midi(track, None, 8 * BAR, 10 * BAR, &notes, &[]);
+    let clip = clip.unwrap();
+    e.trim_left(&[(clip, 9 * BAR)]).unwrap();
+    let notes = [note(8 * BAR + BEAT, BEAT, 70)];
+    e.record_midi(track, Some(clip), 8 * BAR, 9 * BAR, &notes, &[])
+        .unwrap();
+    assert_eq!(e.span(clip), (8 * BAR + BEAT, 10 * BAR));
+}

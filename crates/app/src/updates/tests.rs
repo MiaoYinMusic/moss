@@ -1,4 +1,4 @@
-//! With a `gh` that is a script, and apps whose program is one.
+//! Test downloading and replacing Moss, with a `gh` that is a script and apps whose program is one.
 
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use gpui::TestAppContext;
 
 use super::*;
-use crate::bridge::support::Rig;
+use crate::presenters::support::Rig;
 
 const NEW: &str = "99.1.0";
 /// The apps here are signed ad hoc, so only their name can be asked for.
@@ -408,7 +408,7 @@ fn downloading_must_leave_projects_in_a_preexisting_updates_folder_alone() {
     source.folder = rig.profile.folder().join("Updates");
     fs::create_dir(&source.folder).unwrap();
     let song = source.folder.join("Song.moss");
-    moss_session::Session::create(&song, rig.setup())
+    moss_project_session::Session::create(&song, rig.setup())
         .unwrap()
         .close()
         .unwrap();
@@ -420,7 +420,7 @@ fn downloading_must_leave_projects_in_a_preexisting_updates_folder_alone() {
         song.join("changes.log").is_file(),
         "the project was deleted"
     );
-    moss_session::Session::open(&song, rig.setup()).unwrap();
+    moss_project_session::Session::open(&song, rig.setup()).unwrap();
 }
 
 #[gpui::test]

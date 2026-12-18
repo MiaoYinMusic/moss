@@ -5,13 +5,13 @@ use std::rc::Rc;
 use super::{Act, Action, action};
 use crate::{
     Problem,
-    names::Thing,
-    stage::{Stage, TrackRef},
-    words::check,
+    action_context::{ActionContext, TrackRef},
+    musical_input::check,
+    short_ids::Thing,
 };
 use moss_effects::{Effect, Kind, Parameter, Unit};
-use moss_model::{Automated, BuiltIn, Device, MidiEffect, SlotId, TrackId};
-use moss_session::{Instrument, ParameterInfo, Session};
+use moss_project_model::{Automated, BuiltIn, Device, MidiEffect, SlotId, TrackId};
+use moss_project_session::{Instrument, ParameterInfo, Session};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -99,7 +99,7 @@ impl Catalog {
                 [&p.name, &full].into_iter().any(|known| {
                     known.eq_ignore_ascii_case(name)
                         || format!("{known} ({format})").eq_ignore_ascii_case(name)
-                        || p.format == moss_model::PluginFormat::AudioUnit
+                        || p.format == moss_project_model::PluginFormat::AudioUnit
                             && format!("{known} (Audio Units)").eq_ignore_ascii_case(name)
                 })
             })
@@ -215,7 +215,7 @@ fn nearest(name: &str, names: impl Iterator<Item = String>) -> String {
 }
 
 /// Nobody but the owner can turn its knobs. `None` if it is not somebody else's.
-pub(crate) fn somebody_elses(editor: &moss_model::Editor, id: SlotId) -> Option<Problem> {
+pub(crate) fn somebody_elses(editor: &moss_project_model::Editor, id: SlotId) -> Option<Problem> {
     let owner = editor.name_of(editor.slot_locked_by(id)?);
     Some(Problem {
         text: format!(
@@ -227,7 +227,7 @@ pub(crate) fn somebody_elses(editor: &moss_model::Editor, id: SlotId) -> Option<
 }
 
 pub(super) fn knob(device: &Device, name: &str) -> Result<&'static Parameter, Problem> {
-    let list = moss_session::built_in_parameters(device).ok_or_else(|| {
+    let list = moss_project_session::built_in_parameters(device).ok_or_else(|| {
         Problem::new("Choose a built-in instrument or effect, or use parameter for a plug-in.")
     })?;
     list.iter()
@@ -301,7 +301,7 @@ pub(super) fn plain(device: &Device, p: &Parameter, value: &Value) -> Result<f64
         })
 }
 
-pub(super) fn heard(s: &Stage, id: SlotId, knob: u16) -> Option<f64> {
+pub(super) fn heard(s: &ActionContext, id: SlotId, knob: u16) -> Option<f64> {
     let of = Automated::Knob(id, knob);
     let position = s.catalog.held.get(&of).copied().or_else(|| {
         s.project()
@@ -313,7 +313,7 @@ pub(super) fn heard(s: &Stage, id: SlotId, knob: u16) -> Option<f64> {
 
 pub(super) type Knobs = BTreeMap<String, Value>;
 pub(super) fn apply(
-    s: &mut Stage,
+    s: &mut ActionContext,
     id: SlotId,
     preset: Option<&str>,
     knobs: Option<&Knobs>,
@@ -343,7 +343,7 @@ pub(super) fn apply(
         .slot(id)
         .ok_or_else(|| Problem::new("choose a slot from look"))?;
     let device = &slot.device;
-    let Some(parameters) = moss_session::built_in_parameters(device) else {
+    let Some(parameters) = moss_project_session::built_in_parameters(device) else {
         if knobs.is_some() {
             return Err(Problem::new(
                 "leave knobs out, they are for Moss's own. Add it, then use set_parameter for each value, or write_automation",
@@ -387,7 +387,7 @@ pub(super) fn apply(
 }
 
 fn settings(
-    s: &mut Stage,
+    s: &mut ActionContext,
     slots: &[SlotId],
     preset: Option<String>,
     knobs: Option<Knobs>,
@@ -420,7 +420,7 @@ fn settings(
 }
 
 fn index(
-    s: &Stage,
+    s: &ActionContext,
     track: TrackId,
     place: usize,
     exclude: Option<SlotId>,
@@ -467,7 +467,7 @@ struct Add {
     r#as: Option<String>,
 }
 impl Act for Add {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let tracks = s.targets(self.track, self.tracks)?;
         let device = s.catalog.device(&self.effect)?;
         if let Some(n) = self.position {
@@ -515,7 +515,7 @@ struct Set {
     knobs: Option<Knobs>,
 }
 impl Act for Set {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let names = match (self.slot, self.slots) {
             (Some(name), None) => vec![name],
             (None, Some(names)) if !names.is_empty() => names,
@@ -581,7 +581,7 @@ struct Move {
     position: usize,
 }
 impl Act for Move {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let old = s.slot(&self.slot)?.clone();
         let to = self
             .track
@@ -622,7 +622,7 @@ struct Replace {
     r#as: Option<String>,
 }
 impl Act for Replace {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let slot = s.slot(&self.slot)?;
         let (old, track, chain) = (slot.id, slot.track, slot.side_chain);
         let id = s
@@ -647,7 +647,7 @@ struct Remove {
     slot: String,
 }
 impl Act for Remove {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let id = s.slot(&self.slot)?.id;
         let name = s.name_of(Thing::Slot(id));
         s.editor.remove_slot(id).map_err(|e| {
@@ -667,9 +667,13 @@ pub(super) enum Param {
     Name(String),
     Id(u32),
 }
-pub(crate) use moss_session::parameter_title as param_name;
+pub(crate) use moss_project_session::parameter_title as param_name;
 impl Param {
-    pub fn resolve<'a>(&self, s: &'a Stage, id: SlotId) -> Result<&'a ParameterInfo, Problem> {
+    pub fn resolve<'a>(
+        &self,
+        s: &'a ActionContext,
+        id: SlotId,
+    ) -> Result<&'a ParameterInfo, Problem> {
         if let Some(problem) = somebody_elses(s.editor, id) {
             return Err(problem);
         }
@@ -720,7 +724,7 @@ struct SetParameter {
     parameters: Option<BTreeMap<String, f64>>,
 }
 impl Act for SetParameter {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let slot = s.slot(&self.slot)?;
         if slot.device.plugin().is_none() {
             return Err(Problem::new(
@@ -772,7 +776,7 @@ struct TakeOver {
     slots: Vec<String>,
 }
 impl Act for TakeOver {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let mut slots = Vec::new();
         for name in &self.slots {
             let id = s.slot(name)?.id;
@@ -807,13 +811,13 @@ pub(crate) fn presets(device: &Device) -> Vec<&'static str> {
 #[serde(deny_unknown_fields)]
 struct Chord {
     slot: String,
-    key: crate::words::Pitch,
+    key: crate::musical_input::Pitch,
     #[schemars(length(max = 6))]
-    notes: Vec<crate::words::Pitch>,
+    notes: Vec<crate::musical_input::Pitch>,
 }
 impl Act for Chord {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        use crate::words::pitch;
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        use crate::musical_input::pitch;
         let slot = s.slot(&self.slot)?.id;
         let key = self.key.read()?;
         let notes = self
@@ -832,10 +836,10 @@ impl Act for Chord {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Bake {
-    regions: crate::stage::Regions,
+    regions: crate::action_context::Regions,
 }
 impl Act for Bake {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let chosen = s.regions(&self.regions)?;
         let mut tracks = BTreeMap::<_, Vec<_>>::new();
         for c in &chosen.clips {
@@ -884,8 +888,8 @@ mod tests {
     use super::*;
     #[test]
     fn all_formats_are_listed_and_selectable_even_with_identical_class_bytes() {
-        let p = moss_model::Plugin {
-            format: moss_model::PluginFormat::Vst3,
+        let p = moss_project_model::Plugin {
+            format: moss_project_model::PluginFormat::Vst3,
             id: String::new(),
             class_id: [0; 16],
             vendor: "Maker".into(),
@@ -895,13 +899,13 @@ mod tests {
         };
         let catalog = Catalog {
             plugins: vec![
-                Device::Plugin(moss_model::Plugin {
-                    format: moss_model::PluginFormat::AudioUnit,
+                Device::Plugin(moss_project_model::Plugin {
+                    format: moss_project_model::PluginFormat::AudioUnit,
                     ..p.clone()
                 }),
                 Device::Plugin(p.clone()),
-                Device::Plugin(moss_model::Plugin {
-                    format: moss_model::PluginFormat::Clap,
+                Device::Plugin(moss_project_model::Plugin {
+                    format: moss_project_model::PluginFormat::Clap,
                     id: "test.echo".into(),
                     ..p
                 }),

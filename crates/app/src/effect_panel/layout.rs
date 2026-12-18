@@ -1,5 +1,7 @@
+//! Arrange controls and draw effect diagrams.
+
 use super::*;
-use crate::editor_paint::{label, rect, vertical};
+use crate::widgets::editor_paint::{label, rect, vertical};
 
 impl Panel {
     pub(super) fn row(&self, frame: Div, ids: &[u16], cx: &Context<Self>) -> Div {

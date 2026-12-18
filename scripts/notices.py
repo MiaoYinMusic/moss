@@ -9,7 +9,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "aarch64-apple-darwin"
-VENDOR = ROOT / "crates/stretch/vendor"
+VENDOR = ROOT / "crates/time-stretch/vendor"
 
 
 def cargo(command, *args):

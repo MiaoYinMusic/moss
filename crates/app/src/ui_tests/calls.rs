@@ -1,11 +1,11 @@
-//! The microphone for talking with the others. `bridge/people.rs` and `people_panel.rs`
-//! have the rest.
+//! The microphone for talking with the others. `presenters/people.rs` and
+//! `project_window/people_panel.rs` have the rest.
 
-use moss_session::{CallStatus, OfflineInput};
+use moss_project_session::{CallStatus, OfflineInput};
 
 use super::*;
-use crate::bridge::people::in_a_call;
 use crate::commands::{GoToPosition, ToggleCallMicrophone};
+use crate::presenters::people::in_a_call;
 
 /// The window of Ben, who is in a call with Anna.
 fn window(cx: &mut TestAppContext) -> (support::Rig, Rig<'_>, OfflineInput) {
@@ -24,7 +24,7 @@ fn window(cx: &mut TestAppContext) -> (support::Rig, Rig<'_>, OfflineInput) {
 }
 
 impl Rig<'_> {
-    fn call(&self) -> moss_session::CallState {
+    fn call(&self) -> moss_project_session::CallState {
         self.cx
             .read(|cx| self.document.read(cx).session().call().clone())
     }
@@ -118,7 +118,7 @@ pub(super) fn check_bar(rig: &mut Rig, microphone: bool) {
                     if microphone {
                         assert_eq!(
                             rig.cx.debug_bounds("call-microphone").unwrap().size.width,
-                            px(crate::ui::BAR_BUTTON)
+                            px(crate::widgets::BAR_BUTTON)
                         );
                     }
                     match job {

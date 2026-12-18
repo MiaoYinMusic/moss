@@ -1,3 +1,5 @@
+//! Define effect parameters, units and conversions.
+
 use Unit::*;
 
 /// The numbers are in project files: append only, never change a meaning.

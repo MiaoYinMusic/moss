@@ -1,12 +1,12 @@
 //! Requests as an agent sends them, in JSON, to a project without a window that two
 //! people share.
 
-#[path = "../../session/tests/support.rs"]
+#[path = "../../project-session/tests/support.rs"]
 mod support;
 
-use moss_actions::{Desk, Outcome, Pointing, Problem, Request, all, find};
-use moss_model::{ClipId, TICKS_PER_QUARTER, Ticks};
-use moss_session::{Format, SharingStatus};
+use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, all, find};
+use moss_project_model::{ClipId, TICKS_PER_QUARTER, Ticks};
+use moss_project_session::{Format, SharingStatus};
 use serde_json::{Value, json};
 use support::{Rig, until};
 
@@ -17,7 +17,7 @@ fn request(actions: Value) -> Request {
 }
 
 /// Carries it out, and waits for what has to be loaded.
-fn perform(desk: &mut Desk, rig: &mut Rig, request: &Request) -> Result<Value, Problem> {
+fn perform(desk: &mut ActionRunner, rig: &mut Rig, request: &Request) -> Result<Value, Problem> {
     for _ in 0..2_000 {
         match desk.perform(rig, &Pointing::default(), request)? {
             Outcome::Done(answer) => return Ok(answer),
@@ -59,7 +59,7 @@ fn import_clicks(rig: &mut Rig) -> ClipId {
         }
     }
     let path = rig.folder().join("Clicks.wav");
-    moss_media::write_wav(&path, &samples, 48_000.0, 1, Format::Float32).unwrap();
+    moss_media_files::write_wav(&path, &samples, 48_000.0, 1, Format::Float32).unwrap();
     rig.import_audio(&path, None, 0).unwrap();
     rig.until("it is imported", |session| {
         session.project().clips().len() == 1 && session.jobs().is_empty()
@@ -84,14 +84,14 @@ fn the_whole_song_swings_and_what_belongs_to_somebody_else_is_told() {
     anna.add_instrument("Hats");
     agree(&mut anna, &mut ben);
     ben.add_instrument("Piano");
-    let mut bens = Desk::new("Claude");
+    let mut bens = ActionRunner::new("Claude");
     perform(
         &mut bens,
         &mut ben,
         &request(json!([eighths("Piano", "Theirs")])),
     )
     .unwrap();
-    let mut desk = Desk::new("Claude");
+    let mut desk = ActionRunner::new("Claude");
     perform(
         &mut desk,
         &mut anna,
@@ -157,7 +157,7 @@ fn the_whole_song_swings_and_what_belongs_to_somebody_else_is_told() {
 #[test]
 fn all_actions_of_a_request_happen_or_none() {
     let mut anna = Rig::new("Anna");
-    let mut desk = Desk::new("Claude");
+    let mut desk = ActionRunner::new("Claude");
     let before = anna.editor().document().clone();
     let wrong = request(json!([
         { "do": "add_track", "kind": "instrument", "name": "Pad", "as": "pad" },
@@ -197,7 +197,7 @@ fn all_actions_of_a_request_happen_or_none() {
 #[test]
 fn a_request_that_comes_twice_is_carried_out_once() {
     let mut anna = Rig::new("Anna");
-    let mut desk = Desk::new("Codex");
+    let mut desk = ActionRunner::new("Codex");
     let mut add = request(json!([{ "do": "add_track", "kind": "audio", "name": "Voice" }]));
     add.id = Some("17".into());
     let first = perform(&mut desk, &mut anna, &add).unwrap();
@@ -210,13 +210,13 @@ fn a_request_that_comes_twice_is_carried_out_once() {
     assert_eq!(anna.project().tracks_in_order().len(), 1);
     // A person can have several agents, and Moss can be opened again.
     add.id = None;
-    let second = perform(&mut Desk::new("Claude"), &mut anna, &add).unwrap();
+    let second = perform(&mut ActionRunner::new("Claude"), &mut anna, &add).unwrap();
     assert_ne!(first["step"], second["step"]);
 }
 
 #[test]
 fn replies_follow_the_connection_even_on_retry() {
-    let mut desk = Desk::new("Codex");
+    let mut desk = ActionRunner::new("Codex");
     let p = Pointing::default();
     let online = |v: Value| {
         assert!(
@@ -278,7 +278,7 @@ fn replies_follow_the_connection_even_on_retry() {
 #[test]
 fn problems_tell_what_to_do() {
     let mut anna = Rig::new("Anna");
-    let mut desk = Desk::new("Claude");
+    let mut desk = ActionRunner::new("Claude");
     for (action, text) in [
         (
             json!({ "do": "swings" }),
@@ -345,10 +345,10 @@ fn every_action_is_described_and_can_be_found() {
     assert!(find("zzz").is_empty());
 }
 
-fn prepare() -> (Desk, Rig) {
+fn prepare() -> (ActionRunner, Rig) {
     let mut rig = Rig::new("Anna");
     let clicks = import_clicks(&mut rig);
-    let mut desk = Desk::new("Band");
+    let mut desk = ActionRunner::new("Band");
     let setup = request(json!([
         {"do":"add_track","kind":"instrument","name":"Bass"},
         {"do":"add_region","track":"Bass","at":"1","length":"1 bar","notes":[["1.1.1.31","1/8","D1",100],["1.1.3.31","1/8","E1",70],["1.2.1.31","1/8","F1",80]]},
@@ -370,15 +370,15 @@ fn prepare() -> (Desk, Rig) {
         .unwrap()
         .file;
     rig.edit(|e| {
-        let id = e.add_track(moss_model::TrackKind::Audio, "Takes", None)?;
-        let pass = |frame| moss_model::NewTake {
+        let id = e.add_track(moss_project_model::TrackKind::Audio, "Takes", None)?;
+        let pass = |frame| moss_project_model::NewTake {
             start: 0,
             end: 4 * BEAT,
             frame,
         };
         e.record_takes(
             id,
-            &moss_model::NewTakes {
+            &moss_project_model::NewTakes {
                 file,
                 frames: 192000,
                 bpm: Default::default(),
@@ -398,7 +398,7 @@ fn prepare() -> (Desk, Rig) {
     (desk, rig)
 }
 
-fn finish(d: &mut Desk, s: &mut Rig, n: u64) -> Value {
+fn finish(d: &mut ActionRunner, s: &mut Rig, n: u64) -> Value {
     for _ in 0..2000 {
         s.tick();
         let job = d.job(s, n).unwrap();
@@ -451,7 +451,7 @@ fn agents_read_nested_levels_and_move_back_to_the_root() {
     assert!(organ.get("effective_volume_db").is_none());
 }
 
-fn examples() -> (Desk, Rig) {
+fn examples() -> (ActionRunner, Rig) {
     let (mut d, mut rig) = prepare();
     let organ = rig
         .project()
@@ -475,7 +475,7 @@ fn examples() -> (Desk, Rig) {
             (env * (0.3 * phase.sin() + 0.15 * (2. * phase).sin())) as f32
         })
         .collect::<Vec<_>>();
-    moss_media::write_wav(&path, &samples, 48000., 1, Format::Float32).unwrap();
+    moss_media_files::write_wav(&path, &samples, 48000., 1, Format::Float32).unwrap();
     let job = perform(
         &mut d,
         &mut rig,
@@ -513,7 +513,7 @@ fn run_every_example_twice_and_restore_the_song() {
     let _input = rig.use_offline_input(4);
     let mut actions = all().iter().collect::<Vec<_>>();
     actions.sort_by_key(|action| action.name == "set_parameter");
-    // It needs another person, see somebody_elses.rs.
+    // It needs another person, see plugin_ownership.rs.
     actions.retain(|action| action.name != "take_over");
     for action in actions {
         // The live parameter belongs to a running instance. Keep its later state
@@ -527,7 +527,7 @@ fn run_every_example_twice_and_restore_the_song() {
             let clip = rig
                 .project()
                 .clips()
-                .find(|c| c.kind == moss_model::TrackKind::Instrument)
+                .find(|c| c.kind == moss_project_model::TrackKind::Instrument)
                 .unwrap()
                 .id;
             rig.export_midi_file(&[clip], &path).unwrap();
@@ -537,7 +537,7 @@ fn run_every_example_twice_and_restore_the_song() {
         let request = request(json!([example]));
         for _ in 0..2 {
             // Read the list used by this example on the new connection.
-            d = Desk::with_shared("Band", d.shared());
+            d = ActionRunner::with_shared("Band", d.shared());
             let example = &request.actions[0];
             if !example["choose"]["numbers"].is_null() {
                 d.read_region(&rig, "r1", 0).unwrap();
@@ -628,8 +628,8 @@ fn run_every_example_twice_and_restore_the_song() {
     }
 }
 
-fn personal_undo(rig: &mut Rig, id: moss_model::ObjectId) {
-    rig.undo(moss_model::UndoScope::Edits).unwrap();
+fn personal_undo(rig: &mut Rig, id: moss_project_model::ObjectId) {
+    rig.undo(moss_project_model::UndoScope::Edits).unwrap();
     assert!(rig.project().group(id).is_none());
 }
 
@@ -796,7 +796,7 @@ fn everyday_phrases_find_an_action_in_the_first_three() {
 
 #[test]
 fn chord_drums_repeat_read_and_edit_by_number() {
-    let mut d = Desk::new("Anna's arranger");
+    let mut d = ActionRunner::new("Anna's arranger");
     let mut rig = Rig::new("Anna");
     let written = perform(&mut d, &mut rig, &request(json!([
         {"do":"add_track","kind":"instrument","name":"Kit","as":"kit"},
@@ -850,7 +850,7 @@ fn chord_drums_repeat_read_and_edit_by_number() {
 
 #[test]
 fn large_phrase_pages_and_refuses_an_oversized_change() {
-    let mut d = Desk::new("Composer");
+    let mut d = ActionRunner::new("Composer");
     let mut rig = Rig::new("Anna");
     let notes = vec![json!(["1", "1/16", 60, 100]); 5000];
     let result = perform(
@@ -882,7 +882,7 @@ fn large_phrase_pages_and_refuses_an_oversized_change() {
 
 #[test]
 fn align_bass_to_kick_across_a_tempo_change() {
-    let mut d = Desk::new("Timing");
+    let mut d = ActionRunner::new("Timing");
     let mut rig = Rig::new("Anna");
     import_clicks(&mut rig);
     d.look(&rig, &Pointing::default());
@@ -908,7 +908,7 @@ fn align_bass_to_kick_across_a_tempo_change() {
     let p = rig.project();
     let c = p
         .clips()
-        .find(|c| c.kind == moss_model::TrackKind::Instrument)
+        .find(|c| c.kind == moss_project_model::TrackKind::Instrument)
         .unwrap();
     let notes = p.notes(c.source);
     let ms = notes
@@ -930,13 +930,13 @@ fn concurrent_partner_keeps_his_notes_and_edits() {
     let (mut anna, mut ben) = together();
     let (piano, _) = ben.add_instrument("Piano");
     perform(
-        &mut Desk::new("Ben's assistant"),
+        &mut ActionRunner::new("Ben's assistant"),
         &mut ben,
         &request(json!([eighths("Piano", "Ben's notes")])),
     )
     .unwrap();
     anna.add_instrument("Bass");
-    let mut d = Desk::new("Anna's assistant");
+    let mut d = ActionRunner::new("Anna's assistant");
     perform(
         &mut d,
         &mut anna,
@@ -990,7 +990,7 @@ fn concurrent_partner_keeps_his_notes_and_edits() {
 
 // Undo retains source records and take membership for redo and remote aliases.
 // Compare all tracks, clips and reachable musical data, including identities.
-fn same_song(a: &moss_model::Project, b: &moss_model::Project, action: &str) {
+fn same_song(a: &moss_project_model::Project, b: &moss_project_model::Project, action: &str) {
     assert_eq!(
         a.groups().collect::<Vec<_>>(),
         b.groups().collect::<Vec<_>>(),
@@ -1053,7 +1053,7 @@ fn same_song(a: &moss_model::Project, b: &moss_model::Project, action: &str) {
 #[test]
 fn song_examples_work_before_there_are_tracks() {
     let mut rig = Rig::new("Mo");
-    let mut d = Desk::new("Band");
+    let mut d = ActionRunner::new("Band");
     let setup = request(json!([
         {"do":"add_section","name":"Verse","length":"2 bars"},
         {"do":"add_section","name":"Bridge","length":"2 bars"},
@@ -1178,15 +1178,16 @@ fn job_cancellation_and_measurement_leave_the_other_callers_answer() {
     let other = rig
         .bounce(
             &path,
-            moss_session::BounceRange::Ticks(0, BEAT),
+            moss_project_session::BounceRange::Ticks(0, BEAT),
             Format::Float32,
         )
         .unwrap();
     let mut job = request(json!([{"do":"measure","track":"rubbish","from":"1","to":"1.2"}]));
     assert!(perform(&mut d, &mut rig, &job).is_err());
     job.actions[0]["track"] = json!("Clicks");
-    let send =
-        |d: &mut Desk, rig: &mut Rig| perform(d, rig, &job).unwrap()["job"].as_u64().unwrap();
+    let send = |d: &mut ActionRunner, rig: &mut Rig| {
+        perform(d, rig, &job).unwrap()["job"].as_u64().unwrap()
+    };
     let n = send(&mut d, &mut rig);
     let cancelled = send(&mut d, &mut rig);
     assert!(d.cancel(&mut rig, cancelled));
@@ -1264,7 +1265,11 @@ fn reading_installed_plugins_does_not_start_them_and_undo_is_per_agent() {
             .any(|p| p["id"] == *slot && p["instrument"] == true)
     );
     let step = answer["step"].as_u64().unwrap();
-    assert!(Desk::new("Another agent").undo(&mut rig, step).is_err());
+    assert!(
+        ActionRunner::new("Another agent")
+            .undo(&mut rig, step)
+            .is_err()
+    );
     desk.undo(&mut rig, step).unwrap();
 }
 
@@ -1358,7 +1363,7 @@ fn pointing_numbers_match_read_and_include_the_selected_curve() {
         .find(|c| s.project().notes(c.source).len() == 3)
         .unwrap();
     let notes = s.project().notes(clip.source);
-    let lane = moss_model::Automated::Pan(clip.track);
+    let lane = moss_project_model::Automated::Pan(clip.track);
     let points = s.project().points(lane);
     let p = Pointing {
         tracks: vec![clip.track],
@@ -1397,7 +1402,7 @@ fn pending_bounce_reserves_a_step_before_another_desk_edits() {
     )
     .unwrap();
     let other = perform(
-        &mut Desk::new("Second"),
+        &mut ActionRunner::new("Second"),
         &mut s,
         &request(json!([{"do":"add_marker","at":"2","name":"Keep"}])),
     )
@@ -1405,9 +1410,9 @@ fn pending_bounce_reserves_a_step_before_another_desk_edits() {
     let done = finish(&mut d, &mut s, job["job"].as_u64().unwrap());
     let step = done["result"]["step"].as_u64().unwrap();
     assert_ne!(other["step"], step);
-    assert!(Desk::new("Second").undo(&mut s, step).is_err());
+    assert!(ActionRunner::new("Second").undo(&mut s, step).is_err());
     assert!(
-        Desk::with_shared("Band", d.shared())
+        ActionRunner::with_shared("Band", d.shared())
             .undo(&mut s, step)
             .is_err()
     );
@@ -1443,7 +1448,7 @@ fn measuring_one_region_returns_its_levels_without_an_edit() {
 fn agent_cannot_undo_over_a_person_or_another_desk() {
     let mut rig = Rig::new("Anna");
     let (track, _) = rig.add_instrument("Bass");
-    let mut desk = Desk::new("Claude");
+    let mut desk = ActionRunner::new("Claude");
     let volume = |v| request(json!([{"do":"set_strip","track":"Bass","volume_db":v}]));
     let step = perform(&mut desk, &mut rig, &volume(-20)).unwrap()["step"]
         .as_u64()
@@ -1453,7 +1458,7 @@ fn agent_cannot_undo_over_a_person_or_another_desk() {
     assert!(problem.text.contains("Anna"), "{problem}");
     assert_eq!(rig.project().track(track).unwrap().volume_db, -6.);
     // A later agent step can hide Anna's edit. Taking back the first step
-    // must not jump over hers, even if the fader now belongs to this desk.
+    // must not jump over hers, even if the fader now belongs to this runner.
     let later = perform(&mut desk, &mut rig, &volume(-8)).unwrap()["step"]
         .as_u64()
         .unwrap();
@@ -1464,7 +1469,7 @@ fn agent_cannot_undo_over_a_person_or_another_desk() {
     let step = perform(&mut desk, &mut rig, &add).unwrap()["step"]
         .as_u64()
         .unwrap();
-    let mut other = Desk::new("Claude");
+    let mut other = ActionRunner::new("Claude");
     other.look(&rig, &Pointing::default());
     perform(
         &mut other,
@@ -1480,7 +1485,7 @@ fn agent_cannot_undo_over_a_person_or_another_desk() {
 fn agent_undo_preserves_personal_redo() {
     let mut rig = Rig::new("Anna");
     let (track, _) = rig.add_instrument("Bass");
-    let mut desk = Desk::new("Claude");
+    let mut desk = ActionRunner::new("Claude");
     let answer = perform(
         &mut desk,
         &mut rig,
@@ -1488,7 +1493,7 @@ fn agent_undo_preserves_personal_redo() {
     )
     .unwrap();
     rig.edit(|e| e.rename_track(track, "Low")).unwrap();
-    let scope = moss_model::UndoScope::Edits;
+    let scope = moss_project_model::UndoScope::Edits;
     let label = rig.undo(scope).unwrap();
     let step = answer["step"].as_u64().unwrap();
     desk.undo(&mut rig, step).unwrap();
@@ -1503,7 +1508,7 @@ fn agent_undo_preserves_personal_redo() {
 #[test]
 fn retry_id_requires_a_fresh_id_after_undo() {
     let mut rig = Rig::new("Anna");
-    let mut desk = Desk::new("Claude");
+    let mut desk = ActionRunner::new("Claude");
     let mut add = request(json!([{"do":"add_track","kind":"audio","name":"A"}]));
     add.id = Some("one".into());
     let first = perform(&mut desk, &mut rig, &add).unwrap();
@@ -1526,7 +1531,7 @@ fn ambiguous_track_ids_survive_failure() {
     rig.add_instrument("Drums");
     let (bass, _) = rig.add_instrument("Bass");
     rig.add_instrument("Bass");
-    let mut desk = Desk::new("Claude");
+    let mut desk = ActionRunner::new("Claude");
     let set = |name: &str| request(json!([{"do":"set_strip","track":name,"volume_db":-6}]));
     let problem = perform(&mut desk, &mut rig, &set("Bass")).unwrap_err();
     let id = problem
@@ -1549,7 +1554,7 @@ fn instrument_knobs_and_curves_use_their_units() {
         ("Sampler", "Level"),
     ] {
         let mut rig = Rig::new("Anna");
-        let mut desk = Desk::new("Claude");
+        let mut desk = ActionRunner::new("Claude");
         perform(&mut desk,&mut rig,&request(json!([
             {"do":"add_track","kind":"instrument","name":"Band"},
             {"do":"add_effect","track":"Band","effect":device,"knobs":{(knob):"-9 dB"}},
@@ -1584,12 +1589,12 @@ fn instrument_knobs_and_curves_use_their_units() {
 }
 
 fn missing_recording(rig: &mut Rig) {
-    let file = moss_model::FileHash([73; 32]);
+    let file = moss_project_model::FileHash([73; 32]);
     rig.edit(|e| {
-        let track = e.add_track(moss_model::TrackKind::Audio, "Missing", None)?;
+        let track = e.add_track(moss_project_model::TrackKind::Audio, "Missing", None)?;
         e.add_recording(
             track,
-            moss_model::NewRecording {
+            moss_project_model::NewRecording {
                 file,
                 frames: 48000,
                 beat_zero: 0,
@@ -1606,7 +1611,8 @@ fn missing_recording(rig: &mut Rig) {
     rig.until("recording checked", |s| {
         matches!(
             s.file_state(file),
-            moss_session::FileState::Missing | moss_session::FileState::Downloading(_)
+            moss_project_session::FileState::Missing
+                | moss_project_session::FileState::Downloading(_)
         )
     });
 }
@@ -1616,7 +1622,7 @@ fn missing_audio_is_skipped_or_refused_immediately() {
     let mut rig = Rig::new("Anna");
     missing_recording(&mut rig);
     rig.add_instrument("Keys");
-    let mut desk = Desk::new("Claude");
+    let mut desk = ActionRunner::new("Claude");
     desk.look(&rig, &Pointing::default());
     perform(
         &mut desk,
@@ -1642,7 +1648,7 @@ fn missing_audio_is_skipped_or_refused_immediately() {
     );
 }
 
-fn check_measurements(rig: &mut Rig, desk: &mut Desk, expected: &str) {
+fn check_measurements(rig: &mut Rig, desk: &mut ActionRunner, expected: &str) {
     for mut action in [
         json!({"track":"Missing"}),
         json!({}),
@@ -1677,7 +1683,7 @@ fn check_measurements(rig: &mut Rig, desk: &mut Desk, expected: &str) {
 fn measurement_reports_missing_sound_without_export_notice() {
     let mut rig = Rig::new("Anna");
     missing_recording(&mut rig);
-    let mut desk = Desk::new("Claude");
+    let mut desk = ActionRunner::new("Claude");
     desk.look(&rig, &Pointing::default());
     check_measurements(&mut rig, &mut desk, "missing");
     let hits = request(json!([{"do":"measure","track":"Missing","each":"hit"}]));
@@ -1692,13 +1698,18 @@ fn measurement_reports_missing_sound_without_export_notice() {
 fn a_recording_waiting_for_upload_is_downloading_until_the_sender_leaves() {
     let (mut anna, mut ben) = together();
     missing_recording(&mut anna);
-    let file = moss_model::FileHash([73; 32]);
+    let file = moss_project_model::FileHash([73; 32]);
     until(
         [&mut anna, &mut ben],
         "Ben is waiting for the recording",
-        |[_, b]| matches!(b.file_state(file), moss_session::FileState::Downloading(_)),
+        |[_, b]| {
+            matches!(
+                b.file_state(file),
+                moss_project_session::FileState::Downloading(_)
+            )
+        },
     );
-    let mut desk = Desk::new("Claude");
+    let mut desk = ActionRunner::new("Claude");
     let p = Pointing::default();
     desk.look(&ben, &p);
     let check = desk.read(&mut ben, &p, json!({"kind":"check"})).unwrap();
@@ -1718,7 +1729,7 @@ fn a_recording_waiting_for_upload_is_downloading_until_the_sender_leaves() {
     check_measurements(&mut ben, &mut desk, "downloading (0%)");
     anna.close();
     ben.until("the recording is missing", |s| {
-        s.file_state(file) == moss_session::FileState::Missing
+        s.file_state(file) == moss_project_session::FileState::Missing
     });
     check_measurements(&mut ben, &mut desk, "missing");
 }
@@ -1727,7 +1738,7 @@ fn a_recording_waiting_for_upload_is_downloading_until_the_sender_leaves() {
 fn renders_check_every_file_before_writing_and_allow_an_explicit_omission() {
     let mut rig = Rig::new("Anna");
     let id = import_clicks(&mut rig);
-    let mut desk = Desk::new("Claude");
+    let mut desk = ActionRunner::new("Claude");
     desk.look(&rig, &Pointing::default());
     missing_recording(&mut rig);
     desk.look(&rig, &Pointing::default());
@@ -1770,7 +1781,7 @@ fn renders_check_every_file_before_writing_and_allow_an_explicit_omission() {
 #[test]
 fn an_export_needs_only_what_is_heard_in_it() {
     let mut rig = Rig::new("Anna");
-    let mut desk = Desk::new("Claude");
+    let mut desk = ActionRunner::new("Claude");
     import_clicks(&mut rig);
     missing_recording(&mut rig);
     desk.look(&rig, &Pointing::default());
@@ -1856,9 +1867,9 @@ fn a_recording_deleted_while_moss_runs_is_told() {
     }
     rig.tick();
     rig.until("Moss has looked for it", |s| {
-        s.file_state(file) == moss_session::FileState::Missing
+        s.file_state(file) == moss_project_session::FileState::Missing
     });
-    let mut desk = Desk::new("Claude");
+    let mut desk = ActionRunner::new("Claude");
     let check = json!({"kind":"check"});
     let check = desk.read(&mut rig, &Pointing::default(), check).unwrap();
     assert_eq!(check["not_heard"]["rows"][0][1], "recording missing here");
@@ -1869,25 +1880,25 @@ fn a_recording_deleted_while_moss_runs_is_told() {
 #[test]
 fn only_triggered_samples_in_range_are_required() {
     let mut rig = Rig::new("Anna");
-    let mut desk = Desk::new("Claude");
+    let mut desk = ActionRunner::new("Claude");
     perform(&mut desk, &mut rig, &request(json!([
         {"do":"add_track","kind":"instrument","instrument":"Sampler","name":"Kit"},
         {"do":"add_region","track":"Kit","at":"1","length":"1 bar","notes":[["1","1/8","C3",90],["1.3","1/8","D3",90]]}
     ]))).unwrap();
-    let file = moss_model::FileHash([76; 32]);
+    let file = moss_project_model::FileHash([76; 32]);
     rig.edit(|e| {
         let track = e.project().clips().next().unwrap().track;
         let slot = e.project().instrument(track).unwrap().id;
-        let mut zone = moss_model::Zone::new(file, 48000);
+        let mut zone = moss_project_model::Zone::new(file, 48000);
         zone.keys = (62, 62);
         e.add_named_zone(slot, zone, "Snare.wav")
     })
     .unwrap();
     rig.tick();
     rig.until("missing sample", |s| {
-        s.file_state(file) == moss_session::FileState::Missing
+        s.file_state(file) == moss_project_session::FileState::Missing
     });
-    let read = |d: &mut Desk, s: &mut Rig, to: &str| {
+    let read = |d: &mut ActionRunner, s: &mut Rig, to: &str| {
         d.read(s, &Pointing::default(), json!({"kind":"check","to":to}))
             .unwrap()
     };
@@ -1925,7 +1936,7 @@ fn swing_enables_flex_and_preserves_reverse() {
     let id = import_clicks(&mut rig);
     let track = rig.project().clip(id).unwrap().track;
     let before = rig.project().audio_spans(track);
-    let mut desk = Desk::new("Claude");
+    let mut desk = ActionRunner::new("Claude");
     desk.look(&rig, &Pointing::default());
     let swing = request(json!([{"do":"swing","regions":"all","grid":"1/8","amount":60}]));
     let answer = perform(&mut desk, &mut rig, &swing).unwrap();
@@ -1934,13 +1945,13 @@ fn swing_enables_flex_and_preserves_reverse() {
     let job = rig
         .bounce(
             &path,
-            moss_session::BounceRange::Ticks(0, BEAT),
+            moss_project_session::BounceRange::Ticks(0, BEAT),
             Format::Float32,
         )
         .unwrap();
     rig.until("the swung recording", |s| s.bounce_jobs().next().is_none());
     rig.take_finished_job(job).unwrap().unwrap();
-    let audio = moss_media::Sound::load(&path, 48000., |_| true).unwrap();
+    let audio = moss_media_files::Sound::load(&path, 48000., |_| true).unwrap();
     let attack = |frame: usize| support::peak(&audio.samples[2 * (frame - 300)..2 * (frame + 900)]);
     assert!(
         attack(14400) > 0.2 && attack(12000) < 0.05,
@@ -1966,7 +1977,7 @@ fn swing_enables_flex_and_preserves_reverse() {
 fn alias_pedal_swings_once() {
     let mut rig = Rig::new("Anna");
     rig.add_instrument("Keys");
-    perform(&mut Desk::new("Claude"),&mut rig,&request(json!([
+    perform(&mut ActionRunner::new("Claude"),&mut rig,&request(json!([
         eighths("Keys","Keys"),
         {"do":"write_controller","region":"r1","controller":"pedal","from":"1","to":"2","points":[["1.1.3",1.0]]},
         {"do":"copy_regions","regions":"r1","to":"2","alias":true},
@@ -2024,7 +2035,7 @@ fn align_hears_loop_repeats() {
          "notes":[["1.2.1.21","1/8","D1",90],["2.2.1.31","1/8","D1",90],["2.3","1/8","D1",90]]},
         {"do":"align","regions":"r2","to":"r1"}
     ]));
-    let answer = perform(&mut Desk::new("Claude"), &mut rig, &edit).unwrap();
+    let answer = perform(&mut ActionRunner::new("Claude"), &mut rig, &edit).unwrap();
     assert_eq!(answer["done"][3]["with_counterpart"], 2);
 }
 
@@ -2060,9 +2071,9 @@ fn damaged_audio_is_not_pending_analysis() {
     .unwrap();
     rig.open();
     rig.until("damaged", |s| {
-        s.file_state(file) == moss_session::FileState::Damaged
+        s.file_state(file) == moss_project_session::FileState::Damaged
     });
-    let mut desk = Desk::new("Claude");
+    let mut desk = ActionRunner::new("Claude");
     let p = Pointing::default();
     for action in [
         json!({"do":"slice_at_hits","regions":"all"}),
@@ -2088,7 +2099,7 @@ fn damaged_audio_is_not_pending_analysis() {
 fn manual_notes_survive_agent_undo_but_history_can_remove_the_region() {
     let mut rig = Rig::new("Anna");
     rig.add_instrument("Keys");
-    let mut desk = Desk::new("Claude");
+    let mut desk = ActionRunner::new("Claude");
     let answer = perform(
         &mut desk,
         &mut rig,
@@ -2100,7 +2111,7 @@ fn manual_notes_survive_agent_undo_but_history_can_remove_the_region() {
     rig.edit(|e| {
         e.add_notes(
             source,
-            &[moss_model::NewNote {
+            &[moss_project_model::NewNote {
                 start: BEAT,
                 length: BEAT,
                 key: 60,
@@ -2120,14 +2131,14 @@ fn manual_notes_survive_agent_undo_but_history_can_remove_the_region() {
     assert!(rig.history().last().unwrap().author.agent.is_none());
 }
 
-fn read(d: &mut Desk, s: &mut Rig, what: Value) -> Value {
+fn read(d: &mut ActionRunner, s: &mut Rig, what: Value) -> Value {
     d.read(s, &Pointing::default(), what).unwrap()
 }
 
 #[test]
 fn dense_song_fits_in_thirty_kilobytes() {
     let mut rig = Rig::new("Anna");
-    let mut d = Desk::new("Band");
+    let mut d = ActionRunner::new("Band");
     let mut mix = vec![json!({"do":"add_track","name":"Room","kind":"bus"})];
     let mut clips = vec![];
     for i in 0..40 {
@@ -2181,7 +2192,7 @@ fn dense_song_fits_in_thirty_kilobytes() {
 #[test]
 fn linked_faders_ignore_local_switch_and_selection() {
     let mut rig = Rig::new("Anna");
-    let mut d = Desk::new("Band");
+    let mut d = ActionRunner::new("Band");
     perform(&mut d,&mut rig,&request(json!([
         {"do":"add_track","name":"A","kind":"audio"},
         {"do":"add_track","name":"B","kind":"audio"},
@@ -2226,7 +2237,7 @@ fn linked_faders_ignore_local_switch_and_selection() {
 #[test]
 fn a_fader_with_automation_says_why_it_stays() {
     let mut rig = Rig::new("Anna");
-    let mut d = Desk::new("Band");
+    let mut d = ActionRunner::new("Band");
     perform(
         &mut d,
         &mut rig,
@@ -2247,8 +2258,8 @@ fn a_fader_with_automation_says_why_it_stays() {
 #[test]
 fn all_drum_pad_names_play_the_keys_in_read_strip() {
     let mut rig = Rig::new("Anna");
-    let mut d = Desk::new("Band");
-    let drums = moss_session::PADS
+    let mut d = ActionRunner::new("Band");
+    let drums = moss_project_session::PADS
         .into_iter()
         .enumerate()
         .map(|(i, (_, name))| (name.to_lowercase(), json!(format!("{}x", ".".repeat(i)))))
@@ -2275,7 +2286,7 @@ fn all_drum_pad_names_play_the_keys_in_read_strip() {
         .is_err()
     );
     let part = read(&mut d, &mut rig, json!({"kind":"region","region":"r1"}));
-    for (i, (_, name)) in moss_session::PADS.into_iter().enumerate() {
+    for (i, (_, name)) in moss_project_session::PADS.into_iter().enumerate() {
         let name = name.to_lowercase();
         assert_eq!(part["events"][i][4], name);
         assert_eq!(part["events"][i][2], kit["pads"][&name]);
@@ -2437,7 +2448,7 @@ fn pitch_changes_are_readable_and_become_midi_on_an_existing_track() {
 #[test]
 fn quantize_matches_the_window_off_the_bar_line() {
     let mut rig = Rig::new("Anna");
-    let mut d = Desk::new("Band");
+    let mut d = ActionRunner::new("Band");
     for track in ["Keys", "Bass"] {
         perform(&mut d,&mut rig,&request(json!([
             {"do":"add_track","kind":"instrument","name":track},
@@ -2462,10 +2473,10 @@ fn quantize_matches_the_window_off_the_bar_line() {
             source,
             &ids,
             BEAT / 4,
-            moss_model::QuantizeOptions {
+            moss_project_model::QuantizeOptions {
                 swing: 0.63,
                 strength: 0.41,
-                range: 80 * moss_model::TICKS_PER_SHOWN_TICK,
+                range: 80 * moss_project_model::TICKS_PER_SHOWN_TICK,
             },
         )
     })
@@ -2499,10 +2510,10 @@ fn locked_microphones_follow_one_analysis() {
             e.group("Record", |e| {
                 let mut ids = vec![];
                 for name in ["Left", "Right", "Third"] {
-                    let t = e.add_track(moss_model::TrackKind::Audio, name, None)?;
+                    let t = e.add_track(moss_project_model::TrackKind::Audio, name, None)?;
                     ids.push(e.add_recording(
                         t,
-                        moss_model::NewRecording {
+                        moss_project_model::NewRecording {
                             file,
                             frames: 192000,
                             beat_zero: 0,
@@ -2518,7 +2529,7 @@ fn locked_microphones_follow_one_analysis() {
             })
         })
         .unwrap();
-    let mut d = Desk::new("Band");
+    let mut d = ActionRunner::new("Band");
     rig.set_groups_active(false);
     let project = d.look(&rig, &Pointing::default());
     let part = |name: &str| {
@@ -2551,7 +2562,7 @@ fn locked_microphones_follow_one_analysis() {
 #[test]
 fn midi_inserts_use_the_same_names_for_curves_chords_and_notes() {
     let mut rig = Rig::new("Anna");
-    let mut d = Desk::new("Band");
+    let mut d = ActionRunner::new("Band");
     perform(&mut d,&mut rig,&request(json!([
         {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Keys","preset":"Warm Pulse Pad"},
         {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1","1 beat","A2",100]]},
@@ -2628,8 +2639,9 @@ fn stale_sample_destination_and_cancel_do_not_make_another_track() {
     let (mut d, mut rig) = examples();
     let load =
         request(json!([{"do":"add_zone","slot":"s5","path":rig.folder().join("Clicks.wav")}]));
-    let start =
-        |d: &mut Desk, rig: &mut Rig| perform(d, rig, &load).unwrap()["job"].as_u64().unwrap();
+    let start = |d: &mut ActionRunner, rig: &mut Rig| {
+        perform(d, rig, &load).unwrap()["job"].as_u64().unwrap()
+    };
     let job = start(&mut d, &mut rig);
     assert!(d.cancel(&mut rig, job));
     assert!(finish(&mut d, &mut rig, job)["error"].is_string());
@@ -2648,7 +2660,7 @@ fn stale_sample_destination_and_cancel_do_not_make_another_track() {
 #[test]
 fn every_builtin_knob_and_choice_is_addressable_by_its_display_name() {
     let mut rig = Rig::new("Anna");
-    let mut desk = Desk::new("Arranger");
+    let mut desk = ActionRunner::new("Arranger");
     perform(
         &mut desk,
         &mut rig,
@@ -2657,10 +2669,14 @@ fn every_builtin_knob_and_choice_is_addressable_by_its_display_name() {
         ])),
     )
     .unwrap();
-    for name in moss_session::Instrument::ALL
+    for name in moss_project_session::Instrument::ALL
         .into_iter()
         .map(|i| i.name())
-        .chain(moss_model::MidiEffect::ALL.into_iter().map(|fx| fx.name()))
+        .chain(
+            moss_project_model::MidiEffect::ALL
+                .into_iter()
+                .map(|fx| fx.name()),
+        )
         .chain(moss_effects::Effect::ALL.iter().map(|fx| fx.name()))
     {
         let result = perform(
@@ -2727,15 +2743,15 @@ fn one_take_in_two_regions_moves_once() {
     let late = BEAT * 8 / 100;
     let a = rig
         .edit(|e| {
-            let track = e.add_track(moss_model::TrackKind::Audio, "Takes", None)?;
-            let pass = |frame| moss_model::NewTake {
+            let track = e.add_track(moss_project_model::TrackKind::Audio, "Takes", None)?;
+            let pass = |frame| moss_project_model::NewTake {
                 start: 16 * BEAT,
                 end: 20 * BEAT,
                 frame,
             };
             let a = e.record_takes(
                 track,
-                &moss_model::NewTakes {
+                &moss_project_model::NewTakes {
                     file,
                     frames: 192_000,
                     bpm: Default::default(),
@@ -2743,7 +2759,7 @@ fn one_take_in_two_regions_moves_once() {
                 },
                 "Voice",
             )?[0];
-            let to = |start| moss_model::ClipTarget {
+            let to = |start| moss_project_model::ClipTarget {
                 clip: a,
                 track,
                 start,
@@ -2753,7 +2769,7 @@ fn one_take_in_two_regions_moves_once() {
             Ok(a)
         })
         .unwrap();
-    let mut desk = Desk::new("Band");
+    let mut desk = ActionRunner::new("Band");
     let answer = perform(
         &mut desk,
         &mut rig,
@@ -2779,7 +2795,7 @@ fn one_take_in_two_regions_moves_once() {
 
 #[test]
 fn slicing_refuses_to_mute_a_region_ben_just_edited() {
-    use moss_model::{FlexMode, FlexPoint, PitchNote};
+    use moss_project_model::{FlexMode, FlexPoint, PitchNote};
     for pitch in [false, true] {
         let (mut anna, mut ben) = together();
         let id = import_clicks(&mut anna);
@@ -2807,7 +2823,7 @@ fn slicing_refuses_to_mute_a_region_ben_just_edited() {
         })
         .unwrap();
         agree(&mut anna, &mut ben);
-        let mut desk = Desk::new("Band");
+        let mut desk = ActionRunner::new("Band");
         desk.look(&anna, &Pointing::default());
         let result = perform(
             &mut desk,
@@ -2849,7 +2865,7 @@ fn slicing_refuses_to_mute_a_region_ben_just_edited() {
 #[test]
 fn linked_sends_go_along() {
     let (mut rig, mut ben) = together();
-    let mut desk = Desk::new("Band");
+    let mut desk = ActionRunner::new("Band");
     let setup = request(json!([
         {"do":"add_track","kind":"audio","name":"Kick"},
         {"do":"add_track","kind":"audio","name":"Snare"},
@@ -2878,7 +2894,7 @@ fn linked_sends_go_along() {
     let (a, b) = (tracks[0].id, tracks[1].id);
     let sends = ben.project().sends(b);
     assert_eq!(sends[0].level_db, -3.);
-    assert_eq!(sends[0].tap, moss_model::Tap::PreFader);
+    assert_eq!(sends[0].tap, moss_project_model::Tap::PreFader);
     assert!(sends[0].bypassed);
     assert_eq!(ben.project().track(sends[0].to).unwrap().name, "Hall");
     assert_eq!(sends[1].level_db, -11.);
@@ -2921,22 +2937,22 @@ fn linked_sends_go_along() {
         .unwrap();
     rig.set_groups_active(true);
     let id = rig.project().sends(a)[0].id;
-    rig.move_faders(moss_model::Automated::Level(id), -6., true, true)
+    rig.move_faders(moss_project_model::Automated::Level(id), -6., true, true)
         .unwrap();
     assert_eq!(rig.project().sends(b)[0].level_db, -3.);
 }
 
-fn organ() -> (Desk, Rig, Rig, moss_model::SlotId) {
+fn organ() -> (ActionRunner, Rig, Rig, moss_project_model::SlotId) {
     let (mut anna, mut ben) = together();
     let (_, slot) = anna.add_instrument("Organ");
     anna.until("the organ runs", |s| s.plugin_parameters(slot).is_some());
     agree(&mut anna, &mut ben);
-    let mut desk = Desk::new("Band");
+    let mut desk = ActionRunner::new("Band");
     desk.look(&anna, &Pointing::default());
     (desk, anna, ben, slot)
 }
 
-fn set_knob(desk: &mut Desk, rig: &mut Rig, value: f64) -> u64 {
+fn set_knob(desk: &mut ActionRunner, rig: &mut Rig, value: f64) -> u64 {
     let mut req = request(json!([{"do":"set_parameter","slot":"s1","parameter":7,"value":value}]));
     req.label = format!("Resonance {value}");
     perform(desk, rig, &req).unwrap()["pending_step"]
@@ -2944,7 +2960,7 @@ fn set_knob(desk: &mut Desk, rig: &mut Rig, value: f64) -> u64 {
         .unwrap()
 }
 
-fn steps(s: &moss_session::Session) -> Vec<u64> {
+fn steps(s: &moss_project_session::Session) -> Vec<u64> {
     s.history()
         .into_iter()
         .filter_map(|h| h.author.agent.map(|a| a.task))
@@ -3014,10 +3030,10 @@ fn a_manual_turn_is_saved_before_the_agent_redoes_its_own() {
 }
 
 /// The organ has a second knob then, and one that the plug-in refuses.
-fn two_knobs(rig: &mut Rig, slot: moss_model::SlotId) {
+fn two_knobs(rig: &mut Rig, slot: moss_project_model::SlotId) {
     let plugin = rig.plugin();
     let first = rig.plugin_parameters(slot).unwrap()[0].clone();
-    let knob = |id, title: &str| moss_session::ParameterInfo {
+    let knob = |id, title: &str| moss_project_session::ParameterInfo {
         id,
         title: title.into(),
         ..first.clone()
@@ -3049,7 +3065,7 @@ fn several_parameters_are_one_request_that_is_undone_together() {
         let step = perform(&mut desk, &mut anna, &set).unwrap()["pending_step"]
             .as_u64()
             .unwrap();
-        let says = |desk: &mut Desk, rig: &mut Rig| {
+        let says = |desk: &mut ActionRunner, rig: &mut Rig| {
             read(desk, rig, json!({"kind":"history"}))["parameter_steps"][0]["finished"].clone()
         };
         assert_eq!(says(&mut desk, &mut anna), false);
@@ -3131,7 +3147,7 @@ fn a_late_refusal_answers_the_pending_step() {
     let plugin = anna.plugin();
     plugin.delay_set.set(true);
     let step = set_knob(&mut desk, &mut anna, 0.8);
-    let status = |desk: &mut Desk, rig: &mut Rig| {
+    let status = |desk: &mut ActionRunner, rig: &mut Rig| {
         read(desk, rig, json!({"kind":"history"}))["parameter_steps"][0].clone()
     };
     assert_eq!(
@@ -3184,7 +3200,8 @@ fn a_turn_after_the_agent_cannot_be_undone_by_the_agent() {
     });
     agree(&mut anna, &mut ben);
     assert!(desk.undo(&mut anna, step).is_err());
-    anna.undo(moss_model::UndoScope::Everything).unwrap();
+    anna.undo(moss_project_model::UndoScope::Everything)
+        .unwrap();
     anna.until("the agent's value remains", |_| plugin.other() == 0);
     assert_eq!(plugin.knob(), 204);
     agree(&mut anna, &mut ben);
@@ -3194,7 +3211,7 @@ fn a_turn_after_the_agent_cannot_be_undone_by_the_agent() {
 #[test]
 fn track_lists_work_in_one_shared_step_and_named_failures_roll_it_back() {
     let (mut anna, mut ben) = together();
-    let mut desk = Desk::new("Band");
+    let mut desk = ActionRunner::new("Band");
     let setup=perform(&mut desk,&mut anna,&request(json!([
         {"do":"add_track","kind":"audio","name":"L","as":"left"},
         {"do":"add_track","kind":"audio","name":"R","as":"right"},
@@ -3219,7 +3236,7 @@ fn track_lists_work_in_one_shared_step_and_named_failures_roll_it_back() {
         assert_eq!(t.name, "Choir");
         assert_eq!(t.output, Some(bus));
         assert_eq!(t.colour, Some(0x225588));
-        assert_eq!(t.flex, Some(moss_model::FlexMode::Slicing));
+        assert_eq!(t.flex, Some(moss_project_model::FlexMode::Slicing));
         assert_eq!(ben.project().sends(t.id)[0].level_db, -12.);
         assert_eq!(ben.project().slots(t.id).len(), 1);
     }
@@ -3275,7 +3292,7 @@ fn track_lists_work_in_one_shared_step_and_named_failures_roll_it_back() {
 #[test]
 fn consecutive_inputs_and_record_enable_stay_on_this_mac() {
     let (mut anna, mut ben) = together();
-    let mut desk = Desk::new("Band");
+    let mut desk = ActionRunner::new("Band");
     let _input = anna.use_offline_input(4);
     perform(
         &mut desk,
@@ -3341,7 +3358,7 @@ fn consecutive_inputs_and_record_enable_stay_on_this_mac() {
 #[test]
 fn quantize_uses_the_alias_named_by_the_agent() {
     let (mut anna, mut ben) = together();
-    let mut desk = Desk::new("Band");
+    let mut desk = ActionRunner::new("Band");
     perform(&mut desk,&mut anna,&request(json!([
         {"do":"add_track","kind":"instrument","name":"Keys"},
         {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1.2","1/8","C3",80]]}
@@ -3349,7 +3366,7 @@ fn quantize_uses_the_alias_named_by_the_agent() {
     let clip = anna.project().clips().next().unwrap().clone();
     anna.edit(|e| {
         e.copy_clips(
-            &[moss_model::ClipTarget {
+            &[moss_project_model::ClipTarget {
                 clip: clip.id,
                 track: clip.track,
                 start: 8 * BEAT + BEAT / 4,
@@ -3407,14 +3424,14 @@ fn stack_output_removal_refuses_the_same_subtracks_as_the_window() {
 #[test]
 fn stack_measurement_sums_strips_and_removes_the_render() {
     let mut rig = Rig::new("Anna");
-    let mut d = Desk::new("Band");
+    let mut d = ActionRunner::new("Band");
     let clip = import_clicks(&mut rig);
     let a = rig.project().clip(clip).unwrap().track;
     let (b, folder) = rig
         .edit(|e| {
             let b = e.duplicate_track(a, |_| true)?;
             e.copy_clips(
-                &[moss_model::ClipTarget {
+                &[moss_project_model::ClipTarget {
                     clip,
                     track: b,
                     start: 0,
@@ -3422,7 +3439,8 @@ fn stack_measurement_sums_strips_and_removes_the_render() {
                 false,
             )?;
             e.rename_track(b, "Double")?;
-            let f = e.create_track_stack(&[a, b], moss_model::StackKind::Folder, "Vocals")?;
+            let f =
+                e.create_track_stack(&[a, b], moss_project_model::StackKind::Folder, "Vocals")?;
             e.set_volume(f, -9.)?;
             Ok((b, f))
         })
@@ -3444,7 +3462,7 @@ fn stack_measurement_sums_strips_and_removes_the_render() {
     assert_eq!(measure(&mut rig, "Vocals"), one);
     // The retained bus and its source are both members, but form one path.
     let sum = rig
-        .create_track_stack(&[a], moss_model::StackKind::Summing, "Submix")
+        .create_track_stack(&[a], moss_project_model::StackKind::Summing, "Submix")
         .unwrap();
     rig.edit(|e| e.set_volume(sum, -3.)).unwrap();
     let submix = measure(&mut rig, "Vocals");
@@ -3475,7 +3493,7 @@ fn stack_selection_at_completion_does_not_steer_agent_midi_import() {
     let clip = rig
         .project()
         .clips()
-        .find(|c| c.kind == moss_model::TrackKind::Instrument)
+        .find(|c| c.kind == moss_project_model::TrackKind::Instrument)
         .unwrap()
         .id;
     rig.export_midi_file(&[clip], &path).unwrap();
@@ -3486,7 +3504,7 @@ fn stack_selection_at_completion_does_not_steer_agent_midi_import() {
         .find(|t| t.name == "Clicks")
         .unwrap()
         .id;
-    rig.create_track_stack(&[clicks], moss_model::StackKind::Summing, "Drums")
+    rig.create_track_stack(&[clicks], moss_project_model::StackKind::Summing, "Drums")
         .unwrap();
     let before = rig.project().clone();
     let job = perform(
@@ -3505,13 +3523,13 @@ fn stack_selection_at_completion_does_not_steer_agent_midi_import() {
         .find(|t| before.track(t.id).is_none())
         .unwrap();
     assert_eq!(new.stack, None);
-    assert_eq!(new.output, Some(moss_model::TrackId::OUTPUT));
+    assert_eq!(new.output, Some(moss_project_model::TrackId::OUTPUT));
 }
 
-fn piano(actions: Value) -> (Desk, Rig) {
+fn piano(actions: Value) -> (ActionRunner, Rig) {
     let mut rig = Rig::new("Anna");
     rig.add_instrument("Keys");
-    let mut d = Desk::new("Arranger");
+    let mut d = ActionRunner::new("Arranger");
     perform(&mut d, &mut rig, &request(actions)).unwrap();
     (d, rig)
 }
@@ -3676,7 +3694,7 @@ fn read_counts_only_visible_notes() {
 
 #[test]
 fn plugins_list_built_ins_separately() {
-    let mut d = Desk::new("Arranger");
+    let mut d = ActionRunner::new("Arranger");
     let mut rig = Rig::new("Anna");
     let list = read(&mut d, &mut rig, json!({"kind":"plugins"}));
     for (kind, name) in [
@@ -3696,7 +3714,9 @@ fn plugins_list_built_ins_separately() {
 #[test]
 fn job_points_to_an_available_tool() {
     let mut rig = Rig::new("Anna");
-    let why = Desk::new("Arranger").job(&mut rig, 999).unwrap_err();
+    let why = ActionRunner::new("Arranger")
+        .job(&mut rig, 999)
+        .unwrap_err();
     assert!(why.text.contains("measure") && !why.text.contains("perform"));
 }
 
@@ -3765,7 +3785,7 @@ fn repeated_whole_bar_notes_end_on_each_new_bar_line() {
 fn add_region_keeps_the_requested_length_only_closing_an_overhang() {
     let mut rig = Rig::new("Anna");
     rig.add_instrument("Keys");
-    let mut d = Desk::new("Arranger");
+    let mut d = ActionRunner::new("Arranger");
     let result = perform(
         &mut d,
         &mut rig,
@@ -3866,7 +3886,7 @@ fn an_overhang_cannot_push_a_new_region_back_from_the_project_limit() {
 fn an_overhang_cannot_silently_round_up_a_fraction_of_a_tick() {
     let mut rig = Rig::new("Anna");
     rig.add_instrument("Keys");
-    let mut d = Desk::new("Arranger");
+    let mut d = ActionRunner::new("Arranger");
     let action = request(json!([{"do":"add_region","track":"Keys","at":"1",
         "length":"0.5 ticks","notes":[["1","1 tick",60,90]]}]));
     let why = perform(&mut d, &mut rig, &action).unwrap_err();
@@ -3875,7 +3895,7 @@ fn an_overhang_cannot_silently_round_up_a_fraction_of_a_tick() {
 }
 
 /// What an agent hears about its own steps with the next answer.
-fn yours(desk: &mut Desk, session: &mut moss_session::Session) -> Vec<Value> {
+fn yours(desk: &mut ActionRunner, session: &mut moss_project_session::Session) -> Vec<Value> {
     let others = desk.others(session).unwrap_or_default();
     others["yours"].as_array().cloned().unwrap_or_default()
 }
@@ -3890,8 +3910,8 @@ fn an_agent_hears_once_that_its_step_was_taken_back() {
     }
     agree(&mut a, &mut b);
 
-    let mut desk = Desk::new("Band");
-    let mut other = Desk::with_shared("Band", desk.shared());
+    let mut desk = ActionRunner::new("Band");
+    let mut other = ActionRunner::with_shared("Band", desk.shared());
     let sections: Vec<_> = a.project().song_sections().iter().map(|s| s.id).collect();
     a.edit(|e| e.move_song_sections(&[sections[2]], Some(sections[0])))
         .unwrap();
@@ -3933,15 +3953,15 @@ fn an_agent_hears_once_that_its_step_was_taken_back() {
 #[test]
 fn three_agents_at_the_same_moment_hear_of_their_own_steps_only() {
     let (mut a, mut b) = together();
-    a.edit(|e| e.add_track(moss_model::TrackKind::Instrument, "Keys", None))
+    a.edit(|e| e.add_track(moss_project_model::TrackKind::Instrument, "Keys", None))
         .unwrap();
     for name in ["Intro", "Verse", "Chorus"] {
         a.edit(|e| e.add_song_section(name, 16 * BEAT)).unwrap();
     }
     agree(&mut a, &mut b);
-    let mut of_anna = Desk::new("Band");
-    let mut first = Desk::new("Band");
-    let mut second = Desk::with_shared("Band", first.shared());
+    let mut of_anna = ActionRunner::new("Band");
+    let mut first = ActionRunner::new("Band");
+    let mut second = ActionRunner::with_shared("Band", first.shared());
     of_anna.others(&mut a);
     first.others(&mut b);
     second.others(&mut b);
@@ -3986,7 +4006,7 @@ fn three_agents_at_the_same_moment_hear_of_their_own_steps_only() {
 fn an_agent_hears_of_each_of_many_steps() {
     const STEPS: usize = 130;
     let (mut a, mut b) = together();
-    let mut desk = Desk::new("Band");
+    let mut desk = ActionRunner::new("Band");
     let song = request(json!([
         {"do":"add_track","kind":"instrument","name":"J"},
         {"do":"add_region","track":"J","at":"1","length":"2 bars"},
@@ -4044,7 +4064,7 @@ fn an_agent_hears_of_each_of_many_steps() {
 fn a_note_is_in_the_region_that_somebody_else_has_joined_meanwhile() {
     for anna_is_first in [true, false] {
         let (mut a, mut b) = together();
-        let [mut of_anna, mut of_ben] = [(); 2].map(|()| Desk::new("Band"));
+        let [mut of_anna, mut of_ben] = [(); 2].map(|()| ActionRunner::new("Band"));
         let song = request(json!([
             {"do":"add_track","kind":"instrument","name":"J"},
             {"do":"add_region","track":"J","at":"1","length":"2 bars","notes":[["1","1 beat","C3",80]]},
@@ -4103,7 +4123,7 @@ fn closing_immediately_saves_every_parameter_in_the_request() {
         s.plugin_parameters(slot).is_some() && s.project().slot(slot).unwrap().state.is_some()
     });
     two_knobs(&mut rig, slot);
-    let mut desk = Desk::new("Band");
+    let mut desk = ActionRunner::new("Band");
     desk.look(&rig, &Pointing::default());
     let req = request(json!([{"do":"set_parameter","slot":"s1","parameters":{"7":0.8,"8":0.2}}]));
     let task = perform(&mut desk, &mut rig, &req).unwrap()["pending_step"]
@@ -4119,7 +4139,7 @@ fn closing_immediately_saves_every_parameter_in_the_request() {
         "{history}"
     );
     rig.until("the settings are restored", |s| {
-        s.slot_state(slot).status == moss_session::SlotStatus::Ready
+        s.slot_state(slot).status == moss_project_session::SlotStatus::Ready
     });
     assert_eq!((rig.plugin().knob(), rig.plugin().other()), (204, 51));
 }
@@ -4129,7 +4149,7 @@ fn a_pending_parameter_read_and_undo_say_to_try_again() {
     let mut rig = Rig::new("Anna");
     let (_, slot) = rig.add_instrument("Organ");
     rig.until("catalog", |s| s.plugin_parameters(slot).is_some());
-    let mut desk = Desk::new("Band");
+    let mut desk = ActionRunner::new("Band");
     desk.look(&rig, &Pointing::default());
     let value = read(
         &mut desk,

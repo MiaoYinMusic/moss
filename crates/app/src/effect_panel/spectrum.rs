@@ -1,3 +1,5 @@
+//! Calculate frequency spectra for display.
+
 use super::*;
 use std::{
     f64::consts::TAU,

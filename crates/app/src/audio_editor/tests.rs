@@ -1,8 +1,10 @@
+//! Exercise audio editor input.
+
 use super::*;
 use crate::commands::{DeleteSelection, SliceAtTransients, ZoomIn};
 use gpui::{Entity, MouseUpEvent, Render, TestAppContext, VisualTestContext, div};
-use moss_model::{ClipTarget, Editor, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, demo};
-use moss_session::Transient;
+use moss_project_model::{ClipTarget, Editor, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, demo};
+use moss_project_session::Transient;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -98,23 +100,23 @@ impl<'a> Rig<'a> {
                 recording: project.recording(clip.source).unwrap().clone(),
                 flex: project.flex(clip.source),
                 edges: project.flex_edges(clip).unwrap(),
-                pitches: Some(Arc::new(moss_session::Pitches {
+                pitches: Some(Arc::new(moss_project_session::Pitches {
                     source: Some(clip.source),
                     notes: vec![
-                        moss_model::PitchNote::new(12_000, 36_000, 6000),
-                        moss_model::PitchNote {
+                        moss_project_model::PitchNote::new(12_000, 36_000, 6000),
+                        moss_project_model::PitchNote {
                             shift: -45,
-                            ..moss_model::PitchNote::new(36000, 60000, 6200)
+                            ..moss_project_model::PitchNote::new(36000, 60000, 6200)
                         },
                     ],
                     curve: Arc::from([]),
-                    version: moss_model::PITCH_VERSION,
+                    version: moss_project_model::PITCH_VERSION,
                 })),
                 analysis: Some(analysis.clone()),
                 peaks: None,
                 frames: None,
                 name: clip.name.clone(),
-                colors: crate::theme::track(0),
+                colors: crate::widgets::theme::track(0),
             })
             .collect();
         regions.sort_by_key(|region| region.clip.start);
@@ -344,7 +346,7 @@ fn the_ruler_moves_the_playhead_on_the_grid(cx: &mut TestAppContext) {
     let in_ruler = point(at.x + px(2.0), rig.read(|e| e.areas.ruler.center().y));
     rig.click(in_ruler, 1);
     let start = rig.project.project().clip(DRUMS).unwrap().start;
-    let half_a_bar = moss_model::TICKS_PER_WHOLE / 2;
+    let half_a_bar = moss_project_model::TICKS_PER_WHOLE / 2;
     assert_eq!(rig.take(), [AudioEvent::GoTo(start + half_a_bar)]);
 }
 
@@ -518,7 +520,7 @@ fn q_takes_the_grid_that_was_chosen(cx: &mut TestAppContext) {
     rig.click(at, 1);
     rig.apply();
     rig.cx.dispatch_action(crate::commands::Quantize);
-    let division = moss_model::TICKS_PER_WHOLE / 12;
+    let division = moss_project_model::TICKS_PER_WHOLE / 12;
     assert_eq!(rig.take(), [AudioEvent::Quantize(division)]);
     rig.editor
         .update(rig.cx, |editor, _| editor.grid.snap = Snap::Beat);

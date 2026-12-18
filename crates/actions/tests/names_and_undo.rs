@@ -1,8 +1,10 @@
-#[path = "../../session/tests/support.rs"]
+//! Check object names, aliases and undo.
+
+#[path = "../../project-session/tests/support.rs"]
 mod support;
 
-use moss_actions::{Desk, Outcome, Pointing, Problem, Request, StepNumber, Undo};
-use moss_model::{
+use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, StepNumber, Undo};
+use moss_project_model::{
     Automated, Bpm, Clip, FileHash, FlexPoint, NewNote, NewRecording, NewTake, NewTakes, Note,
     Project, TICKS_PER_WHOLE, TrackId, TrackKind, UndoScope,
 };
@@ -10,7 +12,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use support::Rig;
 
-fn send(d: &mut Desk, s: &mut Rig, actions: Value) -> Result<Value, Problem> {
+fn send(d: &mut ActionRunner, s: &mut Rig, actions: Value) -> Result<Value, Problem> {
     let req: Request =
         serde_json::from_value(json!({"label":"Arrange","actions":actions})).unwrap();
     match d.perform(s, &Pointing::default(), &req)? {
@@ -20,16 +22,16 @@ fn send(d: &mut Desk, s: &mut Rig, actions: Value) -> Result<Value, Problem> {
 }
 
 /// The plug-in runs, and the project knows how it has started.
-fn runs(s: &moss_session::Session, slot: moss_model::SlotId) -> bool {
+fn runs(s: &moss_project_session::Session, slot: moss_project_model::SlotId) -> bool {
     s.plugin_parameters(slot).is_some() && s.project().slot(slot).unwrap().state.is_some()
 }
 
-fn step(d: &mut Desk, s: &mut Rig, actions: Value) -> u64 {
+fn step(d: &mut ActionRunner, s: &mut Rig, actions: Value) -> u64 {
     send(d, s, actions).unwrap()["step"].as_u64().unwrap()
 }
 
-fn song() -> (Desk, Rig) {
-    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+fn song() -> (ActionRunner, Rig) {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     step(
         &mut d,
         &mut s,
@@ -100,7 +102,7 @@ fn stale_ids_never_choose_a_namesake_and_revive_after_undo() {
             "m1",
         ),
     ] {
-        let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+        let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
         step(&mut d, &mut s, add);
         let removed = step(&mut d, &mut s, json!([delete]));
         let before = s.editor().document().clone();
@@ -148,7 +150,7 @@ fn reconnect_keeps_short_ids_and_only_live_connections_own_steps() {
         &mut s,
         json!([{"do":"add_track","kind":"audio","name":"First"}]),
     );
-    let mut next = Desk::with_shared("Band", first.shared());
+    let mut next = ActionRunner::with_shared("Band", first.shared());
     let other = send(
         &mut next,
         &mut s,
@@ -181,14 +183,14 @@ fn restart_keeps_undo_and_step_numbers() {
     );
     drop(d);
     s.open();
-    let mut next = Desk::new("Band");
+    let mut next = ActionRunner::new("Band");
     let new = step(
         &mut next,
         &mut s,
         json!([{"do":"add_marker","at":"2","name":"New"}]),
     );
     assert!(new > old);
-    assert!(Desk::new("Someone").undo(&mut s, old).is_err());
+    assert!(ActionRunner::new("Someone").undo(&mut s, old).is_err());
     next.undo(&mut s, old).unwrap();
     assert_eq!(s.project().markers()[0].name, "New");
 }
@@ -198,7 +200,7 @@ fn reconnect_checks_unsaved_knob_changes() {
     let mut s = Rig::new("Anna");
     let (_, slot) = s.add_instrument("Organ");
     s.until("running", |s| runs(s, slot));
-    let mut d = Desk::new("Band");
+    let mut d = ActionRunner::new("Band");
     d.look(&s, &Pointing::default());
     let id = send(
         &mut d,
@@ -214,19 +216,19 @@ fn reconnect_checks_unsaved_knob_changes() {
             .iter()
             .any(|h| h.author.agent.as_ref().is_some_and(|a| a.task == id))
     });
-    let mut next = Desk::new("Band");
+    let mut next = ActionRunner::new("Band");
     s.plugin().turn_other(100);
     assert!(next.undo(&mut s, id).is_err());
     s.until("manual change", |s| {
         s.history().last().unwrap().author.agent.is_none()
     });
-    s.undo(moss_model::UndoScope::Everything).unwrap();
+    s.undo(moss_project_model::UndoScope::Everything).unwrap();
     let plugin = s.plugin();
     s.until("the manual change is gone", |_| plugin.other() == 0);
     next.undo(&mut s, id).unwrap();
 }
 
-fn blocked(d: &mut Desk, s: &mut Rig, early: u64, later: u64) {
+fn blocked(d: &mut ActionRunner, s: &mut Rig, early: u64, later: u64) {
     let before = s.editor().document().clone();
     let err = d.undo(s, early).unwrap_err();
     assert!(err.text.contains(&format!("step {later}")), "{err}");
@@ -511,7 +513,7 @@ fn parameter_history_survives_reopening() {
     let mut s = Rig::new("Anna");
     let (_, slot) = s.add_instrument("Organ");
     s.until("running", |s| runs(s, slot));
-    let mut d = Desk::new("Band");
+    let mut d = ActionRunner::new("Band");
     d.look(&s, &Pointing::default());
     let id = send(
         &mut d,
@@ -528,7 +530,7 @@ fn parameter_history_survives_reopening() {
     });
     drop(d);
     s.open();
-    let mut next = Desk::new("Band");
+    let mut next = ActionRunner::new("Band");
     let history = next
         .read(&mut s, &Pointing::default(), json!({"kind":"history"}))
         .unwrap();
@@ -858,7 +860,7 @@ fn selector_help_explains_edges() {
 }
 
 /// Two recordings of two bars on Vox, r2 at bar 1 and r3 at bar 5. r3 follows the tempo.
-fn add_voices(d: &mut Desk, s: &mut Rig) -> TrackId {
+fn add_voices(d: &mut ActionRunner, s: &mut Rig) -> TrackId {
     step(
         d,
         s,
@@ -1021,7 +1023,7 @@ fn a_later_parameter_curve_stays_with_its_plug_in() {
             .iter()
             .all(|slot| s.plugin_parameters(slot.id).is_some())
     });
-    let mut d = Desk::new("Band");
+    let mut d = ActionRunner::new("Band");
     d.look(&s, &Pointing::default());
     step(
         &mut d,
@@ -1188,7 +1190,7 @@ fn selective_undo_preserves_later_music() {
         );
         let clip = s.project().clips().next().unwrap().clone();
         let vox = add_voices(&mut first, &mut s);
-        let second = Desk::with_shared("Partner", first.shared());
+        let second = ActionRunner::with_shared("Partner", first.shared());
         let mut desks = [first, second];
         let pan = Automated::Pan(clip.track);
         let original = s.project().clone();
@@ -1449,7 +1451,7 @@ fn parameter_range_names_value() {
     let mut s = Rig::new("Anna");
     let (_, slot) = s.add_instrument("Keys");
     s.until("running", |s| runs(s, slot));
-    let mut d = Desk::new("Band");
+    let mut d = ActionRunner::new("Band");
     d.look(&s, &Pointing::default());
     let e = send(
         &mut d,
@@ -1616,7 +1618,7 @@ fn reconnect_replays_content_but_can_reuse_an_id_for_a_new_request() {
     let shared = d.shared();
     drop(d);
     let before = s.editor().document().clone();
-    let again = |d: &mut Desk, s: &mut Rig| {
+    let again = |d: &mut ActionRunner, s: &mut Rig| {
         let Outcome::Done(mut answer) = d.perform(s, &p, &req(1)).unwrap() else {
             panic!("it was done before")
         };
@@ -1625,17 +1627,20 @@ fn reconnect_replays_content_but_can_reuse_an_id_for_a_new_request() {
         assert!(note.as_str().unwrap().contains("new id"));
         assert_eq!(Outcome::Done(answer), first);
     };
-    let mut next = Desk::with_shared("Band", shared.clone());
+    let mut next = ActionRunner::with_shared("Band", shared.clone());
     again(&mut next, &mut s);
     assert!(next.perform(&mut s, &p, &req(2)).is_err());
     assert_eq!(s.editor().document(), &before);
-    let mut other = Desk::with_shared("Band", shared.clone());
+    let mut other = ActionRunner::with_shared("Band", shared.clone());
     assert_ne!(other.perform(&mut s, &p, &req(2)).unwrap(), first);
     assert!(other.perform(&mut s, &p, &req(1)).is_err());
-    again(&mut Desk::with_shared("Band", shared.clone()), &mut s);
+    again(
+        &mut ActionRunner::with_shared("Band", shared.clone()),
+        &mut s,
+    );
     // The same words of another agent are its own request.
     let steps = s.history().len();
-    let mut partner = Desk::with_shared("Partner", shared);
+    let mut partner = ActionRunner::with_shared("Partner", shared);
     assert_ne!(partner.perform(&mut s, &p, &req(1)).unwrap(), first);
     assert_eq!(s.history().len(), steps + 1);
 }
@@ -1649,10 +1654,10 @@ fn reconnect_can_collect_only_its_own_job_and_numbers_keep_increasing() {
         .unwrap();
     let shared = d.shared();
     drop(d);
-    let mut other = Desk::with_shared("Other", shared.clone());
+    let mut other = ActionRunner::with_shared("Other", shared.clone());
     assert!(other.job(&mut s, n).is_err());
     assert!(!other.cancel(&mut s, n));
-    let mut next = Desk::with_shared("Band", shared);
+    let mut next = ActionRunner::with_shared("Band", shared);
     support::until([&mut s], "reconnected job", |[s]| {
         next.job(s, n).unwrap()["finished"] == true
     });
@@ -1746,7 +1751,7 @@ fn a_restored_track_follows_its_section_with_loops_and_automation() {
         &mut s,
         json!([{"do":"move_sections","sections":["a2"],"before":"a1"}]),
     );
-    let check = |d: &mut Desk, s: &mut Rig, start: &str, end: &str, note: &str| {
+    let check = |d: &mut ActionRunner, s: &mut Rig, start: &str, end: &str, note: &str| {
         let region = d
             .read(
                 s,
@@ -1926,13 +1931,13 @@ fn undo_lists_dependencies_then_takes_them_back_together() {
 fn several_steps_come_back_without_what_ben_has_taken_back_since() {
     let (mut d, mut s) = song();
     let keys = s.project().tracks_in_order()[0].id;
-    let mut ben = moss_model::Editor::in_memory(moss_model::Person {
-        id: moss_model::PersonId::generate(),
+    let mut ben = moss_project_model::Editor::in_memory(moss_project_model::Person {
+        id: moss_project_model::PersonId::generate(),
         name: "Ben".into(),
         colour: None,
     });
     let mut number = 0;
-    let mut sync = |s: &mut Rig, ben: &mut moss_model::Editor| {
+    let mut sync = |s: &mut Rig, ben: &mut moss_project_model::Editor| {
         let mut changes: Vec<_> = s.editor().unsent().cloned().collect();
         changes.extend(ben.take_outgoing());
         let numbered = changes.into_iter().map(|change| {
@@ -2148,7 +2153,7 @@ fn redo_checks_later_notes_and_survives_reopening() {
     d.undo(&mut s, added).unwrap();
     drop(d);
     s.open();
-    let mut d = Desk::new("Band");
+    let mut d = ActionRunner::new("Band");
     d.undo(&mut s, receipt).unwrap();
     assert_eq!(s.project().clips().len(), 0);
     d.undo(&mut s, remove).unwrap();
@@ -2230,7 +2235,7 @@ fn a_namesake_added_between_requests_also_gets_a_usable_id() {
     let (mut d, mut s) = song();
     s.edit(|e| e.add_track(TrackKind::Audio, "t1", None))
         .unwrap();
-    let read = |d: &mut Desk, s: &mut Rig| {
+    let read = |d: &mut ActionRunner, s: &mut Rig| {
         d.read(
             s,
             &Pointing::default(),
@@ -2339,7 +2344,7 @@ fn a_partly_restored_delete_survives_reopening() {
         assert_eq!(s.project().markers().len(), 1);
         drop(d);
         s.open();
-        let mut d = Desk::new("Band");
+        let mut d = ActionRunner::new("Band");
         if redo {
             d.undo(&mut s, answer["step"].as_u64().unwrap()).unwrap();
         }
@@ -2412,7 +2417,7 @@ fn after_a_reconnect_the_numbers_of_selected_notes_count() {
     d.read(&mut s, &Pointing::default(), region).unwrap();
     let shared = d.shared();
     drop(d);
-    let mut next = Desk::with_shared("Band", shared);
+    let mut next = ActionRunner::with_shared("Band", shared);
     let up = json!([{"do":"transpose","regions":"r1","semitones":1,"choose":{"numbers":[1]}}]);
     let error = send(&mut next, &mut s, up.clone()).unwrap_err().text;
     assert!(error.contains("earlier connection"), "{error}");

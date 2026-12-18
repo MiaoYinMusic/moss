@@ -1,13 +1,13 @@
 //! Edits as sent by agents, including what the next read or edit sees.
-#[path = "../../session/tests/support.rs"]
+#[path = "../../project-session/tests/support.rs"]
 mod support;
 
-use moss_actions::{Desk, Outcome, Pointing, Problem, Request};
-use moss_model::{FileHash, TICKS_PER_QUARTER as BEAT, TrackKind};
+use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
+use moss_project_model::{FileHash, TICKS_PER_QUARTER as BEAT, TrackKind};
 use serde_json::{Value, json};
 use support::Rig;
 
-fn perform(d: &mut Desk, r: &mut Rig, actions: Value) -> Result<Value, Problem> {
+fn perform(d: &mut ActionRunner, r: &mut Rig, actions: Value) -> Result<Value, Problem> {
     let req: Request = serde_json::from_value(json!({"label":"Edit","actions":actions})).unwrap();
     for _ in 0..2000 {
         match d.perform(r, &Pointing::default(), &req)? {
@@ -18,7 +18,7 @@ fn perform(d: &mut Desk, r: &mut Rig, actions: Value) -> Result<Value, Problem> 
     }
     panic!("analysis did not finish")
 }
-fn refused(d: &mut Desk, r: &mut Rig, action: Value, words: &[&str]) {
+fn refused(d: &mut ActionRunner, r: &mut Rig, action: Value, words: &[&str]) {
     let before = r.project().clone();
     let error = perform(d, r, json!([action])).unwrap_err().text;
     assert_eq!(r.project(), &before);
@@ -26,8 +26,8 @@ fn refused(d: &mut Desk, r: &mut Rig, action: Value, words: &[&str]) {
         assert!(error.contains(w), "{error} lacks {w}");
     }
 }
-fn keys() -> (Desk, Rig) {
-    let mut d = Desk::new("Agent");
+fn keys() -> (ActionRunner, Rig) {
+    let mut d = ActionRunner::new("Agent");
     let mut r = Rig::new("Anna");
     perform(&mut d,&mut r,json!([
         {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Keys"},
@@ -35,7 +35,7 @@ fn keys() -> (Desk, Rig) {
     ])).unwrap();
     (d, r)
 }
-fn audio() -> (Desk, Rig) {
+fn audio() -> (ActionRunner, Rig) {
     let mut r = Rig::new("Anna");
     let mut samples = vec![0.0f32; 192000];
     for at in [360, 30500, 61500, 98600] {
@@ -44,7 +44,14 @@ fn audio() -> (Desk, Rig) {
         }
     }
     let path = r.folder().join("Hits.wav");
-    moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32).unwrap();
+    moss_media_files::write_wav(
+        &path,
+        &samples,
+        48000.,
+        1,
+        moss_project_session::Format::Float32,
+    )
+    .unwrap();
     r.import_audio(&path, None, 0).unwrap();
     r.until("analysis", |s| {
         s.project().clips().any(|c| {
@@ -52,7 +59,7 @@ fn audio() -> (Desk, Rig) {
                 .is_some()
         })
     });
-    let mut d = Desk::new("Agent");
+    let mut d = ActionRunner::new("Agent");
     d.look(&r, &Pointing::default());
     (d, r)
 }
@@ -296,23 +303,23 @@ fn audio_join_explains_the_mismatch() {
         );
     }
 }
-fn takes() -> (Desk, Rig) {
+fn takes() -> (ActionRunner, Rig) {
     let mut r = Rig::new("Anna");
     r.edit(|e| {
         let t = e.add_track(TrackKind::Audio, "Vocal", None)?;
         e.record_takes(
             t,
-            &moss_model::NewTakes {
+            &moss_project_model::NewTakes {
                 file: FileHash([18; 32]),
                 frames: 192000,
                 bpm: Default::default(),
                 takes: vec![
-                    moss_model::NewTake {
+                    moss_project_model::NewTake {
                         start: 0,
                         end: 4 * BEAT,
                         frame: 0.,
                     },
-                    moss_model::NewTake {
+                    moss_project_model::NewTake {
                         start: BEAT,
                         end: 2 * BEAT,
                         frame: 96000.,
@@ -323,7 +330,7 @@ fn takes() -> (Desk, Rig) {
         )
     })
     .unwrap();
-    let mut d = Desk::new("Agent");
+    let mut d = ActionRunner::new("Agent");
     d.look(&r, &Pointing::default());
     perform(
         &mut d,
@@ -382,7 +389,7 @@ fn missing_partner_keeps_both_microphones_untouched() {
                 let t = e.add_track(TrackKind::Audio, name, None)?;
                 e.add_recording(
                     t,
-                    moss_model::NewRecording {
+                    moss_project_model::NewRecording {
                         file,
                         frames: 192000,
                         beat_zero: 0,
@@ -400,7 +407,8 @@ fn missing_partner_keeps_both_microphones_untouched() {
     .unwrap();
     r.open();
     r.until("only Left arrived", |s| {
-        s.analysis(file).is_some() && s.file_state(missing) == moss_session::FileState::Missing
+        s.analysis(file).is_some()
+            && s.file_state(missing) == moss_project_session::FileState::Missing
     });
     d.look(&r, &Pointing::default());
     perform(&mut d,&mut r,json!([{"do":"add_group","name":"Pair","tracks":["Left","Right"],"settings":{"quantize_locked":true}}])).unwrap();
@@ -677,7 +685,7 @@ fn empty_bulk_edit_names_the_owner_without_a_network_session() {
     let mut ben = Rig::new("Ben");
     ben.add_instrument("Keys");
     perform(
-        &mut Desk::new("Agent"),
+        &mut ActionRunner::new("Agent"),
         &mut ben,
         json!([
             {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1","1/8",60,80]]}
@@ -687,7 +695,7 @@ fn empty_bulk_edit_names_the_owner_without_a_network_session() {
     let changes = ben.edit(|e| Ok(e.take_outgoing())).unwrap();
     let mut anna = Rig::new("Anna");
     anna.edit(|e| e.receive((1..).zip(changes))).unwrap();
-    let mut d = Desk::new("Agent");
+    let mut d = ActionRunner::new("Agent");
     d.look(&anna, &Pointing::default());
     refused(
         &mut d,
@@ -770,7 +778,7 @@ fn humanize_respects_every_edge_of_aliases_loops_and_splits() {
         .unwrap();
     r.edit(|e| e.trim_left(&[(alias, at + BEAT)])).unwrap();
     r.edit(|e| e.trim_right(&[(alias, at + 5 * BEAT)])).unwrap();
-    r.edit(|e| e.loop_clips(&[alias], moss_model::Loop::Until(60 * BEAT)))
+    r.edit(|e| e.loop_clips(&[alias], moss_project_model::Loop::Until(60 * BEAT)))
         .unwrap();
     let source = r.project().clip(alias).unwrap().source;
     let clips: Vec<_> = r.project().clips().cloned().collect();
@@ -791,7 +799,8 @@ fn humanize_respects_every_edge_of_aliases_loops_and_splits() {
         let after = r.project().notes(source);
         for old in before.iter() {
             let new = after.iter().find(|n| n.id == old.id).unwrap();
-            let holds = |w: &std::ops::Range<_>, n: &moss_model::Note| w.contains(&(n.end() - 1));
+            let holds =
+                |w: &std::ops::Range<_>, n: &moss_project_model::Note| w.contains(&(n.end() - 1));
             for w in windows.iter().filter(|w| w.contains(&old.start)) {
                 assert!(w.contains(&new.start), "{seed}: {old:?} {new:?}");
                 assert!(!holds(w, old) || holds(w, new), "{seed}: {old:?} {new:?}");
@@ -1342,7 +1351,7 @@ fn a_copy_of_a_short_final_pass_does_not_fade() {
     assert_eq!(copy.fade_out_ms, 0.);
 }
 
-fn locked_pair() -> (Desk, Rig) {
+fn locked_pair() -> (ActionRunner, Rig) {
     let (mut d, mut r) = audio();
     perform(&mut d,&mut r,json!([
         {"do":"duplicate_track","track":"t1","name":"Room","content":true},
@@ -1380,12 +1389,12 @@ fn a_take_copied_to_another_track_is_quantized_there_too() {
     let file = r.project().recording(clip.source).unwrap().file;
     r.edit(|e| {
         let track = e.add_track(TrackKind::Audio, "Takes", None)?;
-        let take = |frame| moss_model::NewTake {
+        let take = |frame| moss_project_model::NewTake {
             start: 0,
             end: 4 * BEAT,
             frame,
         };
-        let takes = moss_model::NewTakes {
+        let takes = moss_project_model::NewTakes {
             file,
             frames: 192000,
             bpm: Default::default(),
@@ -1544,13 +1553,20 @@ fn imported_stems_of_different_length_stay_in_phase() {
             }
         }
         let path = r.folder().join(format!("Stem {stem}.wav"));
-        moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32).unwrap();
+        moss_media_files::write_wav(
+            &path,
+            &samples,
+            48000.,
+            1,
+            moss_project_session::Format::Float32,
+        )
+        .unwrap();
         r.import_audio(&path, None, 0).unwrap();
         r.until("import", |s| {
             s.project().clips().len() == stem + 1 && s.jobs().is_empty()
         });
     }
-    let mut d = Desk::new("Agent");
+    let mut d = ActionRunner::new("Agent");
     d.look(&r, &Pointing::default());
     perform(&mut d,&mut r,json!([
         {"do":"add_group","name":"Drums","tracks":["Stem 0","Stem 1","Stem 2"],"settings":{"quantize_locked":true}},
@@ -1562,7 +1578,7 @@ fn imported_stems_of_different_length_stay_in_phase() {
             .iter()
             .map(|&length| {
                 let p = r.project();
-                let frames = |c: &moss_model::Clip| Some(p.recording(c.source)?.frames);
+                let frames = |c: &moss_project_model::Clip| Some(p.recording(c.source)?.frames);
                 let clip = p.clips().find(|c| frames(c) == Some(length as u64));
                 p.flex(clip.unwrap().source)
             })
@@ -1679,12 +1695,19 @@ fn moving_pitch_notes_also_reports_locked_markers() {
             (0.4 * envelope * (std::f64::consts::TAU * t * 220.).sin()) as f32
         })
         .collect();
-    moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32).unwrap();
+    moss_media_files::write_wav(
+        &path,
+        &samples,
+        48000.,
+        1,
+        moss_project_session::Format::Float32,
+    )
+    .unwrap();
     r.import_audio(&path, None, 0).unwrap();
     r.until("voice", |r| {
         r.project().clips().len() == 1 && r.jobs().is_empty()
     });
-    let mut d = Desk::new("Agent");
+    let mut d = ActionRunner::new("Agent");
     d.look(&r, &Pointing::default());
     let a=perform(&mut d,&mut r,json!([
         {"do":"duplicate_track","track":"t1","name":"Room","content":true},
@@ -1705,7 +1728,8 @@ fn moving_pitch_notes_also_reports_locked_markers() {
     assert!(
         r.project()
             .clips()
-            .all(|c| r.project().track(c.track).unwrap().flex == Some(moss_model::FlexMode::Pitch))
+            .all(|c| r.project().track(c.track).unwrap().flex
+                == Some(moss_project_model::FlexMode::Pitch))
     );
     assert!(a[1]["switched_to_slicing"].is_null());
 }
@@ -1801,12 +1825,19 @@ fn read_flex_and_numbered_moves_skip_the_ends_of_pitch_notes() {
                 as f32
         })
         .collect();
-    moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32).unwrap();
+    moss_media_files::write_wav(
+        &path,
+        &samples,
+        48000.,
+        1,
+        moss_project_session::Format::Float32,
+    )
+    .unwrap();
     r.import_audio(&path, None, 0).unwrap();
     r.until("voice", |r| {
         r.project().clips().len() == 1 && r.jobs().is_empty()
     });
-    let mut d = Desk::new("Agent");
+    let mut d = ActionRunner::new("Agent");
     d.look(&r, &Pointing::default());
     perform(
         &mut d,

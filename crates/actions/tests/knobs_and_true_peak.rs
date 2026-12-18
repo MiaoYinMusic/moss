@@ -1,13 +1,13 @@
 //! The knobs of several effects at once, and the level between the samples.
-#[path = "../../session/tests/support.rs"]
+#[path = "../../project-session/tests/support.rs"]
 mod support;
 
-use moss_actions::{Desk, Outcome, Pointing, Problem, Request};
-use moss_session::Format;
+use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
+use moss_project_session::Format;
 use serde_json::{Value, json};
 use support::Rig;
 
-fn act(d: &mut Desk, s: &mut Rig, actions: Value) -> Value {
+fn act(d: &mut ActionRunner, s: &mut Rig, actions: Value) -> Value {
     let request: Request =
         serde_json::from_value(json!({"label":"Test","actions":actions})).unwrap();
     for _ in 0..2000 {
@@ -21,7 +21,7 @@ fn act(d: &mut Desk, s: &mut Rig, actions: Value) -> Value {
     panic!("the request stalled")
 }
 
-fn job(d: &mut Desk, s: &mut Rig, action: Value) -> Value {
+fn job(d: &mut ActionRunner, s: &mut Rig, action: Value) -> Value {
     let number = act(d, s, json!([action]))["job"].as_u64().unwrap();
     for _ in 0..4000 {
         s.tick();
@@ -35,13 +35,13 @@ fn job(d: &mut Desk, s: &mut Rig, action: Value) -> Value {
     panic!("the job stalled")
 }
 
-fn try_knobs(d: &mut Desk, s: &mut Rig, mut what: Value) -> Result<Value, Problem> {
+fn try_knobs(d: &mut ActionRunner, s: &mut Rig, mut what: Value) -> Result<Value, Problem> {
     what["kind"] = json!("knobs");
     d.read(s, &Pointing::default(), what)
 }
 
 /// As the window does it: an early question is asked again.
-fn knobs(d: &mut Desk, s: &mut Rig, what: Value) -> Value {
+fn knobs(d: &mut ActionRunner, s: &mut Rig, what: Value) -> Value {
     for _ in 0..2000 {
         match try_knobs(d, s, what.clone()) {
             Ok(answer) => return answer,
@@ -55,7 +55,7 @@ fn knobs(d: &mut Desk, s: &mut Rig, what: Value) -> Value {
 
 #[test]
 fn only_turned_knobs_of_a_whole_track() {
-    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     act(
         &mut d,
         &mut s,
@@ -117,13 +117,14 @@ fn only_turned_knobs_of_a_whole_track() {
 
 #[test]
 fn a_preset_says_more_than_its_knobs() {
-    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     act(
         &mut d,
         &mut s,
         json!([{"do":"add_track","kind":"instrument","instrument":"Synth","name":"Pad","as":"pad"}]),
     );
-    let read = |d: &mut Desk, s: &mut Rig| knobs(d, s, json!({"track":"Pad"}))["items"][0].clone();
+    let read =
+        |d: &mut ActionRunner, s: &mut Rig| knobs(d, s, json!({"track":"Pad"}))["items"][0].clone();
     let fresh = read(&mut d, &mut s);
     let slot = fresh["slot"].clone();
     assert_eq!(
@@ -173,7 +174,7 @@ fn a_preset_says_more_than_its_knobs() {
 
 #[test]
 fn a_knob_with_a_curve_is_named_without_a_value() {
-    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     act(
         &mut d,
         &mut s,
@@ -191,7 +192,7 @@ fn a_knob_with_a_curve_is_named_without_a_value() {
 
 #[test]
 fn a_plug_in_is_asked_until_it_has_answered() {
-    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     let (_, organ) = s.add_instrument("Organ");
     s.until("catalog", |s| s.plugin_parameters(organ).is_some());
     let what = json!({"track":"Organ"});
@@ -210,7 +211,7 @@ fn a_plug_in_is_asked_until_it_has_answered() {
     s.until("crash", |s| {
         matches!(
             s.slot_state(organ).status,
-            moss_session::SlotStatus::Crashed(_)
+            moss_project_session::SlotStatus::Crashed(_)
         )
     });
     let answer = try_knobs(&mut d, &mut s, what).unwrap();
@@ -220,13 +221,13 @@ fn a_plug_in_is_asked_until_it_has_answered() {
 
 #[test]
 fn tops_between_the_samples_are_measured() {
-    let (mut d, mut s) = (Desk::new("Band"), Rig::new("Anna"));
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     // A quarter of the rate, 45 degrees late: every sample is 3 dB under the top.
     let path = s.folder().join("Tone.wav");
     let tone: Vec<f32> = (0..48000 * 4)
         .map(|i| (std::f64::consts::FRAC_PI_4 * (2 * i + 1) as f64).sin() as f32)
         .collect();
-    moss_media::write_wav(&path, &tone, 48000., 1, Format::Float32).unwrap();
+    moss_media_files::write_wav(&path, &tone, 48000., 1, Format::Float32).unwrap();
     job(
         &mut d,
         &mut s,

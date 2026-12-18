@@ -1,3 +1,5 @@
+//! Exercise effect panel gestures.
+
 use super::*;
 use gpui::{FocusHandle, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
 use std::{cell::Cell, rc::Rc};
@@ -408,10 +410,10 @@ fn every_parameter_has_a_label_and_separate_space_at_minimum_size(cx: &mut TestA
         let (_, cx) = cx.add_window_view(|_, cx| capture::example(effect, cx));
         cx.simulate_resize(size(px(1120.), px(480.)));
         let controls = cx.update(|w, cx| {
-            cx.set_global(ui::Registry::default());
+            cx.set_global(widgets::Registry::default());
             w.refresh();
             w.draw(cx).clear(cx);
-            cx.remove_global::<ui::Registry>().0
+            cx.remove_global::<widgets::Registry>().0
         });
         let frame = cx.debug_bounds("effect-1").unwrap();
         let screen = Rect::new(Pos::default(), size(px(1120.), px(480.)));

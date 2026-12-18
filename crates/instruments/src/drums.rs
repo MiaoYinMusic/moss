@@ -1,3 +1,5 @@
+//! Synthesize drum pad sounds.
+
 use super::{Frame, PADS, Voice, balance, db, octaves, sine};
 
 impl super::Instrument {

@@ -1,0 +1,12 @@
+[package]
+name = "moss-project-model"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Project data model: tracks, clips, tempo, commands. No UI or audio dependencies."
+
+[dependencies]
+ulid.workspace = true
+serde.workspace = true
+postcard.workspace = true
+sha2.workspace = true

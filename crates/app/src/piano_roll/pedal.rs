@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use moss_model::{Control, ControlKind, TICKS_PER_SHOWN_TICK, Ticks};
+use moss_project_model::{Control, ControlKind, TICKS_PER_SHOWN_TICK, Ticks};
 
 /// Times are those of the source.
 #[derive(Clone, Debug, PartialEq)]
@@ -153,7 +153,7 @@ pub fn room(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moss_model::ControlId;
+    use moss_project_model::ControlId;
 
     fn events(list: &[(Ticks, i32)]) -> Vec<Control> {
         let events = list.iter().enumerate();

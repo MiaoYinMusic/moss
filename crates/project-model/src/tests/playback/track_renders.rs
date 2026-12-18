@@ -1,0 +1,712 @@
+//! Effects that only one person has, on tracks that everybody hears.
+
+use crate::tests::*;
+use crate::{
+    Automated, Bpm, BuiltIn, ClipTarget, Fit, Loop, NewPrint, NewTake, NewTakes, Passage,
+    PassageSound, PrintId, PrintJob, Printed, SAMPLE_RATE, SlotId,
+};
+
+const ANYTHING: fn(&Device) -> bool = |_| true;
+
+fn equalizer() -> Device {
+    Device::BuiltIn(BuiltIn {
+        effect: 1,
+        name: "Channel EQ".to_owned(),
+    })
+}
+
+fn jobs(editor: &Editor) -> Vec<PrintJob> {
+    let project = editor.project();
+    project.print_jobs(editor.me(), ANYTHING, |_| true, |_, _| false)
+}
+
+/// Prints everything that this person should, into files with the number `file`,
+/// each with a tail of one second.
+fn print(editor: &mut Editor, file: u8) -> usize {
+    let jobs = jobs(editor);
+    for job in &jobs {
+        let bpm = editor.project().bpm();
+        let length = (job.passage.end - job.passage.start) as f64;
+        let new = NewPrint {
+            job: job.clone(),
+            file: hash(file),
+            gain: 1.0,
+            bpm,
+            frames: (length * bpm.samples_per_tick(SAMPLE_RATE) + SAMPLE_RATE) as u64,
+        };
+        editor.publish_print(&new).unwrap();
+    }
+    check(editor);
+    jobs.len()
+}
+
+/// The numbers of the files that the passages of a track play behind its last
+/// segment. 0 is none.
+fn exact(editor: &Editor, track: TrackId) -> Vec<u8> {
+    let project = editor.project();
+    let segments = project.segments(track);
+    let last = segments.last().expect("somebody's effects");
+    let file = |passage: &Passage| {
+        let print = project.exact_print(passage, last);
+        print.map_or(0, |print| print.file.0[0])
+    };
+    project.passages(track).iter().map(file).collect()
+}
+
+/// What stands in for the only passage of a track, if my own plug-ins must fit.
+fn older(editor: &Editor, track: TrackId) -> Option<Vec<Printed>> {
+    let project = editor.project();
+    let segments = project.segments(track);
+    let passages = project.passages(track);
+    let [passage] = &passages[..] else {
+        panic!("{passages:?}")
+    };
+    let is_mine = |slot: SlotId| {
+        let slot = project.slot(slot).unwrap();
+        slot.owner.is_none_or(|owner| owner == editor.me())
+    };
+    project.older_print(passage, segments.last()?, is_mine, |_| true)
+}
+
+/// Anna has recorded two bars, and Ben has put his compressor behind them.
+fn duet() -> (Band, TrackId, ClipId, SlotId) {
+    let mut band = Band::new(2);
+    let track = band.editors[0].audio_track();
+    let clip = band.editors[0].add_recording(track, two_bars(1), BAR, 0, "Voice");
+    let clip = clip.unwrap();
+    band.sync_all();
+    let slot = band.editors[1].add_slot(track, plugin("Comp", false), None, Some(hash(50)));
+    let slot = slot.unwrap();
+    band.sync_all();
+    (band, track, clip, slot)
+}
+
+#[test]
+fn the_owner_of_an_effect_prints_the_recordings_of_others() {
+    let (mut band, track, clip, slot) = duet();
+    assert_eq!(jobs(&band.editors[0]), [], "it belongs to Ben");
+    let todo = jobs(&band.editors[1]);
+    assert_eq!(todo.len(), 1);
+    assert_eq!((todo[0].passage.start, todo[0].passage.end), (BAR, 3 * BAR));
+    assert_eq!(todo[0].passage.clips, [clip]);
+    assert_eq!(
+        (&*todo[0].segment.through, todo[0].input),
+        (&[slot][..], None)
+    );
+    assert_eq!(print(&mut band.editors[1], 100), 1);
+    assert_eq!(print(&mut band.editors[1], 101), 0, "nothing left to do");
+    band.sync_all();
+    for editor in &band.editors {
+        assert_eq!(exact(editor, track), [100]);
+    }
+    // He is away, and Anna has the same plug-in.
+    band.editors[0].set_clip_gain(&[clip], -6.0).unwrap();
+    let ben = band.editors[1].me();
+    let project = band.editors[0].project();
+    let me = band.editors[0].me();
+    assert_eq!(
+        project
+            .print_jobs(me, ANYTHING, |it| it != ben, |_, _| false)
+            .len(),
+        1
+    );
+    assert!(
+        project
+            .print_jobs(me, |_| false, |it| it != ben, |_, _| false)
+            .is_empty()
+    );
+}
+
+#[test]
+fn what_sounds_the_same_is_printed_once() {
+    let (mut band, track, clip, slot) = duet();
+    let ben = &mut band.editors[1];
+    print(ben, 100);
+    let at = |start| ClipTarget { clip, track, start };
+    ben.move_clips(&[at(5 * BAR)]).unwrap();
+    assert_eq!(exact(ben, track), [100], "by whole bars");
+    ben.copy_clips(&[at(8 * BAR)], false).unwrap();
+    assert_eq!(exact(ben, track), [100, 100]);
+    ben.loop_clips(&[clip], Loop::Until(10 * BAR)).unwrap();
+    assert_eq!(
+        exact(ben, track),
+        [100, 0, 100],
+        "the second pass is cut off"
+    );
+    ben.undo(crate::UndoScope::Edits).unwrap();
+    ben.undo(crate::UndoScope::Edits).unwrap();
+    ben.split_clips(&[clip], 6 * BAR).unwrap();
+    assert_eq!(exact(ben, track), [100], "nobody hears the cut");
+    ben.set_volume(track, -6.0).unwrap();
+    ben.set_pan(track, 0.5).unwrap();
+    assert_eq!(exact(ben, track), [100], "the fader comes later");
+
+    ben.move_clips(&[at(5 * BAR + BEAT)]).unwrap();
+    assert_eq!(exact(ben, track)[0], 0, "an echo may follow the beats");
+    ben.undo(crate::UndoScope::Edits).unwrap();
+    assert_eq!(exact(ben, track), [100]);
+    ben.set_slot_state(slot, hash(51)).unwrap();
+    assert_eq!(exact(ben, track), [0]);
+    ben.set_slot_state(slot, hash(50)).unwrap();
+    assert_eq!(exact(ben, track), [100]);
+    ben.set_bpm(Bpm::new(90.0).unwrap()).unwrap();
+    assert!(exact(ben, track).iter().all(|file| *file == 0));
+}
+
+#[test]
+fn a_bypassed_effect_needs_no_print_and_muted_regions_neither() {
+    let (mut band, track, clip, slot) = duet();
+    let ben = &mut band.editors[1];
+    ben.mute_clips(&[clip], true).unwrap();
+    assert!(jobs(ben).is_empty());
+    ben.mute_clips(&[clip], false).unwrap();
+    ben.bypass_slot(slot, true).unwrap();
+    assert!(jobs(ben).is_empty());
+    assert!(ben.project().segments(track).is_empty());
+    // One's own effects of Moss run everywhere.
+    ben.add_slot(track, equalizer(), None, None).unwrap();
+    assert!(ben.project().segments(track).is_empty());
+}
+
+#[test]
+fn each_owner_works_on_the_print_before() {
+    let (mut band, track, _, comp) = duet();
+    let anna = &mut band.editors[0];
+    let eq = anna.add_slot(track, equalizer(), None, None).unwrap();
+    let tape = plugin("Tape", false);
+    let tape = anna.add_slot(track, tape, None, None).unwrap();
+    anna.add_slot(track, equalizer(), None, None).unwrap();
+    band.sync_all();
+    let segments = band.editors[0].project().segments(track);
+    let through: Vec<_> = segments.iter().map(|s| (&*s.through, s.before)).collect();
+    assert_eq!(through, [(&[comp][..], 0), (&[comp, eq, tape][..], 1)]);
+    assert!(jobs(&band.editors[0]).is_empty(), "Ben comes first");
+    assert_eq!(print(&mut band.editors[1], 100), 1);
+    band.sync_all();
+    let job = &jobs(&band.editors[0])[0];
+    let input = band.editors[0].project().print(job.input.unwrap()).unwrap();
+    assert_eq!(input.file, hash(100));
+    assert_eq!(print(&mut band.editors[0], 101), 1);
+    band.sync_all();
+    assert_eq!(exact(&band.editors[1], track), [101]);
+    // A knob in the second segment does not concern the first.
+    band.editors[1].turn_knobs(eq, &[(3, Some(1.5))]).unwrap();
+    assert!(jobs(&band.editors[1]).is_empty());
+    band.sync_all();
+    assert_eq!(jobs(&band.editors[0]).len(), 1);
+}
+
+#[test]
+fn a_trimmed_region_plays_a_part_of_the_older_print() {
+    let (mut band, track, clip, slot) = duet();
+    print(&mut band.editors[1], 100);
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    let whole = older(anna, track).unwrap();
+    let frames = 192_000 + 48_000;
+    assert_eq!(
+        (whole[0].first_frame, whole[0].last_frame),
+        (0, Some(frames))
+    );
+
+    anna.set_clip_gain(&[clip], -20.0).unwrap();
+    anna.trim_left(&[(clip, 2 * BAR)]).unwrap();
+    assert_eq!(exact(anna, track), [0]);
+    let part = older(anna, track).unwrap();
+    assert_eq!(part.len(), 1);
+    assert_eq!((part[0].start, part[0].end), (2 * BAR, 3 * BAR));
+    assert_eq!(
+        (part[0].first_frame, part[0].last_frame),
+        (96_000, Some(frames))
+    );
+    assert!((part[0].gain - 0.1).abs() < 1e-9);
+
+    anna.trim_right(&[(clip, 2 * BAR + BEAT)]).unwrap();
+    assert_eq!(older(anna, track).unwrap()[0].last_frame, None, "no tail");
+    anna.set_clip_fades(&[clip], 10.0, 20.0).unwrap();
+    let part = &older(anna, track).unwrap()[0];
+    assert_eq!((part.fade_in_ms, part.fade_out_ms), (10.0, 20.0));
+    band.sync_all();
+    print(&mut band.editors[1], 101);
+    band.sync_all();
+
+    // What is faded out in the file cannot come back.
+    let anna = &mut band.editors[0];
+    let part = &older(anna, track).unwrap()[0];
+    assert_eq!(part.file, hash(101));
+    assert_eq!(
+        (part.fade_in_ms, part.fade_out_ms),
+        (0.0, 0.0),
+        "it has them"
+    );
+    anna.set_clip_fades(&[clip], 0.0, 0.0).unwrap();
+    assert_eq!(older(anna, track).unwrap()[0].file, hash(100));
+
+    // Other settings of Ben may be late, but he himself hears his own.
+    band.editors[1].set_slot_state(slot, hash(60)).unwrap();
+    band.sync_all();
+    assert!(older(&band.editors[0], track).is_some());
+    assert!(older(&band.editors[1], track).is_none());
+}
+
+#[test]
+fn my_own_effects_in_front_are_never_heard_with_old_settings() {
+    let (mut band, track, ..) = duet();
+    let anna = &mut band.editors[0];
+    let eq = anna.add_slot(track, equalizer(), Some(0), None).unwrap();
+    band.sync_all();
+    print(&mut band.editors[1], 100);
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    assert_eq!(exact(anna, track), [100]);
+    anna.turn_knobs(eq, &[(0, Some(1.0))]).unwrap();
+    assert_eq!(exact(anna, track), [0]);
+    assert_eq!(older(anna, track), None);
+}
+
+#[test]
+fn a_moving_knob_belongs_to_its_place_in_the_song() {
+    let (mut band, track, clip, slot) = duet();
+    let ben = &mut band.editors[1];
+    let drive = Automated::Parameter(slot, 7);
+    ben.add_points(drive, &[(0, 0.5)]).unwrap();
+    print(ben, 100);
+    let target = ClipTarget {
+        clip,
+        track,
+        start: 5 * BAR,
+    };
+    ben.move_clips(&[target]).unwrap();
+    assert_eq!(exact(ben, track), [100], "it does not move");
+    ben.add_points(drive, &[(6 * BAR, 1.0)]).unwrap();
+    assert_eq!(exact(ben, track), [0]);
+    print(ben, 101);
+    ben.ignore_automation(&[track], true).unwrap();
+    assert_eq!(exact(ben, track), [0], "as if there were no curve");
+    ben.ignore_automation(&[track], false).unwrap();
+    assert_eq!(exact(ben, track), [101]);
+    let far = [(20 * BAR, 0.0)];
+    ben.add_points(drive, &far).unwrap();
+    assert_eq!(exact(ben, track), [0], "it begins to fall after the region");
+}
+
+#[test]
+fn a_comp_is_printed_in_one_go() {
+    let (mut band, track, ..) = duet();
+    let take = |start, end, frame| NewTake { start, end, frame };
+    let new = NewTakes {
+        file: hash(2),
+        bpm: Bpm::default(),
+        takes: vec![
+            take(5 * BAR, 7 * BAR, 0.0),
+            take(6 * BAR, 7 * BAR, 192_000.0),
+        ],
+        frames: 400_000,
+    };
+    let ben = &mut band.editors[1];
+    ben.record_takes(track, &new, "Voice").unwrap();
+    let passages = ben.project().passages(track);
+    let pieces: Vec<_> = (passages.iter())
+        .map(|passage| match &passage.sound {
+            PassageSound::Audio(spans) => (passage.start / BAR, passage.end / BAR, spans.len()),
+            PassageSound::Notes { .. } | PassageSound::Live { .. } => panic!(),
+        })
+        .collect();
+    assert!(pieces.iter().all(|(start, end, _)| end > start));
+    assert_eq!(pieces.iter().map(|it| it.2).sum::<usize>(), {
+        ben.project().audio_spans(track).len()
+    });
+    let todo = jobs(ben).len();
+    assert_eq!(print(ben, 100), todo);
+    assert!(exact(ben, track).iter().all(|file| *file == 100));
+}
+
+#[test]
+fn an_effect_of_somebody_else_behind_an_instrument_works_on_its_file() {
+    let mut band = Band::new(2);
+    let track = band.editors[0].synth_track("Serum");
+    let clip = band.editors[0].chords(track, BAR, 2 * BAR);
+    band.sync_all();
+    let comp = plugin("Comp", false);
+    band.editors[1].add_slot(track, comp, None, None).unwrap();
+    assert!(jobs(&band.editors[1]).is_empty(), "there is no file yet");
+    band.sync_all();
+    assert!(band.editors[0].project().segments(track).len() == 1);
+    band.editors[0].render(clip).unwrap();
+    band.sync_all();
+    let todo = jobs(&band.editors[1]);
+    assert_eq!(todo.len(), 1);
+    assert!(matches!(
+        todo[0].passage.sound,
+        PassageSound::Notes {
+            fit: Fit::Exact,
+            ..
+        }
+    ));
+    print(&mut band.editors[1], 100);
+    band.sync_all();
+    assert_eq!(exact(&band.editors[0], track), [100]);
+
+    // While Anna's computer renders new notes, Ben's does not work on the old ones.
+    let source = band.editors[0].project().clip(clip).unwrap().source;
+    band.editors[0]
+        .add_notes(source, &[note(0, BEAT, 90)])
+        .unwrap();
+    band.sync_all();
+    assert_eq!(exact(&band.editors[0], track), [100], "of the old notes");
+    let passage = &band.editors[0].project().passages(track)[0];
+    assert!(matches!(
+        passage.sound,
+        PassageSound::Notes {
+            fit: Fit::Outdated,
+            ..
+        }
+    ));
+    assert!(jobs(&band.editors[1]).is_empty());
+}
+
+#[test]
+fn an_older_moss_keeps_prints_that_it_does_not_know() {
+    let (mut band, ..) = duet();
+    let seen = band.editors[1].history().len();
+    print(&mut band.editors[1], 100);
+    let ids: Vec<PrintId> = band.editors[1].project().prints.ids().collect();
+    assert_eq!(ids.len(), 1);
+    let history = band.editors[1].history();
+    assert_eq!(history.len(), seen);
+    // Nobody has done this, so there is nothing to take back.
+    band.editors[1].undo(crate::UndoScope::Edits).ok();
+    assert_eq!(band.editors[1].project().prints.ids().count(), 1);
+    band.sync_all();
+}
+
+#[test]
+fn a_print_keeps_the_clock_relative_to_its_start() {
+    let (mut band, track, _, _) = duet();
+    let before = jobs(&band.editors[1])[0].recipe;
+    band.editors[0]
+        .add_points(Automated::Tempo, &[(BAR, 100.), (2 * BAR, 140.)])
+        .unwrap();
+    band.sync_all();
+    let job = jobs(&band.editors[1]).remove(0);
+    assert_ne!(job.recipe, before);
+    assert_eq!(job.tempo.bpm_at(0.).get(), 100.);
+    assert_eq!(job.tempo.bpm_at(BAR as f64).get(), 140.);
+    let new = NewPrint {
+        bpm: job.tempo.bpm_at(0.),
+        frames: job
+            .tempo
+            .frames_at((job.passage.end - job.passage.start) as f64)
+            .round() as u64,
+        job,
+        file: hash(101),
+        gain: 1.,
+    };
+    band.editors[1].publish_print(&new).unwrap();
+    band.sync_all();
+    for editor in &band.editors {
+        assert_eq!(exact(editor, track), [101]);
+        let project = editor.project();
+        let print = project
+            .exact_print(&new.job.passage, &new.job.segment)
+            .unwrap();
+        assert_eq!(print.tempo, new.job.tempo);
+    }
+}
+
+#[test]
+fn constant_tempo_keeps_existing_render_and_print_keys() {
+    let (band, ..) = duet();
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let id = e.chords(track, BAR, BAR);
+    let project = e.project();
+    let recipe = project.recipe_for(project.clip(id).unwrap()).unwrap();
+    let keys = [
+        recipe.full,
+        recipe.without_tempo,
+        jobs(&band.editors[1])[0].recipe,
+    ];
+    assert_eq!(
+        keys.map(|key| FileHash(key).to_string()),
+        [
+            "957d52fb3da45838982ce70892e83ed99116663c9f881fba100f248027c9b90f",
+            "2f0fb12a8f753b7c5c3c905152e95c2ae423e27c686f99a05d913549266d2e1e",
+            "f244199a2baa6748014c929faaaf5fc3a0e6bcde29ff4c6c54beee456bf11d65"
+        ]
+    );
+}
+
+#[test]
+fn a_cross_on_a_continuous_cut_changes_the_print_but_never_doubles_the_sound() {
+    let (mut band, track, id, _) = duet();
+    let e = &mut band.editors[1];
+    let before = jobs(e)[0].recipe;
+    let right = e.split_clips(&[id], 2 * BAR).unwrap()[0];
+    assert_eq!(before, jobs(e)[0].recipe);
+    e.set_fade_length(&[id], false, 230.).unwrap();
+    e.set_fade_type(&[id], crate::FadeType::EqP).unwrap();
+    let after = jobs(e)[0].recipe;
+    assert_ne!(before, after);
+    e.set_fade_curve(&[id], false, 35).unwrap();
+    assert_ne!(after, jobs(e)[0].recipe);
+    assert_eq!(e.project().audio_spans(track).len(), 1);
+    for selected in [id, right] {
+        let part = e.project().render_spans(track, |c| c.id == selected, false);
+        assert_eq!((part[0].fade_in_ms, part[0].fade_out_ms), (0., 0.));
+    }
+}
+
+#[test]
+fn simultaneous_gain_stretch_and_fades_survive_and_invalidate_prints() {
+    let (mut band, _, id, _) = duet();
+    let old = jobs(&band.editors[1])[0].recipe;
+    band.editors[0].set_clip_gain(&[id], -4.).unwrap();
+    band.editors[0].stretch_regions(&[id], 1.5).unwrap();
+    band.editors[1].set_clip_fades(&[id], 40., 80.).unwrap();
+    band.editors[1].set_fade_curve(&[id], true, 55).unwrap();
+    band.sync_all();
+    let e = &mut band.editors[1];
+    let c = e.project().clip(id).unwrap();
+    assert_eq!((c.gain_db, c.stretch, c.fade_in_curve), (-4., 1.5, 55));
+    let mut keys = std::collections::BTreeSet::from([old, jobs(e)[0].recipe]);
+    e.set_fade_curve(&[id], true, 56).unwrap();
+    assert!(keys.insert(jobs(e)[0].recipe));
+    e.set_fade_curve(&[id], false, 56).unwrap();
+    assert!(keys.insert(jobs(e)[0].recipe));
+    e.set_fade_type(&[id], crate::FadeType::X).unwrap();
+    assert!(keys.insert(jobs(e)[0].recipe));
+    e.set_region_reverse(&[id], true).unwrap();
+    assert!(keys.insert(jobs(e)[0].recipe));
+    assert_eq!(
+        FileHash(jobs(e)[0].recipe).to_string(),
+        "199e677592de8ce5f95f8196278d07d6d112c4d6a070d7caf71f1e78df5b2c0b"
+    );
+    band.editors[0].undo(crate::UndoScope::Edits).unwrap();
+    band.sync_all();
+    let c = band.editors[1].project().clip(id).unwrap();
+    assert_eq!((c.stretch, c.reverse, c.fade_out_curve), (1., true, 56));
+}
+
+#[test]
+fn shared_instrument_knobs_stay_on_the_track_and_change_the_effect_print() {
+    let mut band = Band::new(2);
+    let a = &mut band.editors[0];
+    let track = a.synth_track("Owned");
+    let clip = a.chords(track, BAR, BAR);
+    let old = a.project().instrument(track).unwrap().id;
+    let source = a.project().clip(clip).unwrap().source;
+    band.sync_all();
+    assert!(band.editors[1].notes_locked_by(source).is_some());
+    let a = &mut band.editors[0];
+    let slot = a
+        .replace_slot(
+            old,
+            Device::Instrument {
+                number: 2,
+                name: "Sampler".into(),
+            },
+            None,
+        )
+        .unwrap();
+    let z = crate::Zone::new(hash(77), 48000);
+    let first = a.add_zone(slot, z).unwrap();
+    let second = a.add_zone(slot, z).unwrap();
+    assert!(a.render(clip).is_none());
+    assert!(jobs(a).is_empty());
+    band.sync_all();
+    let b = &mut band.editors[1];
+    assert_eq!(b.notes_locked_by(source), None);
+    let lane = Automated::Knob(slot, 2014);
+    b.add_points(lane, &[(BAR, 0.6), (BAR + BEAT, 0.8)])
+        .unwrap();
+    let points = b.project().points(lane);
+    b.move_clips(&[ClipTarget {
+        clip,
+        track,
+        start: 2 * BAR,
+    }])
+    .unwrap();
+    assert_eq!(b.project().points(lane), points);
+    b.change_zone(first, crate::Zone { reverse: true, ..z })
+        .unwrap();
+    let a = &mut band.editors[0];
+    a.change_zone(second, crate::Zone { pan: 0.3, ..z })
+        .unwrap();
+    let fx = a
+        .add_slot(track, plugin("Comp", false), None, Some(hash(88)))
+        .unwrap();
+    band.sync_all();
+    assert!(jobs(&band.editors[1]).is_empty());
+    let a = &mut band.editors[0];
+    assert!(a.project().zone(first).unwrap().1.reverse);
+    assert_eq!(a.project().zone(second).unwrap().1.pan, 0.3);
+    let job = jobs(a).pop().unwrap();
+    assert_eq!(&*job.segment.through, &[slot, fx]);
+    assert!(job.plays_instrument());
+    let mut recipes = std::collections::BTreeSet::from([job.recipe]);
+    a.change_zone(first, z).unwrap();
+    assert!(recipes.insert(jobs(a)[0].recipe));
+    a.turn_knobs(slot, &[(2000, Some(1.))]).unwrap();
+    assert!(recipes.insert(jobs(a)[0].recipe));
+    a.add_points(lane, &[(2 * BAR + BEAT, 0.1)]).unwrap();
+    assert!(recipes.insert(jobs(a)[0].recipe));
+    band.sync_all();
+}
+
+#[test]
+fn older_print_keeps_whole_reversed_and_crossed_passages_only() {
+    for reverse in [true, false] {
+        let (mut band, track, id, slot) = duet();
+        let e = &mut band.editors[1];
+        if reverse {
+            e.set_region_reverse(&[id], true).unwrap();
+        } else {
+            e.add_recording(track, two_bars(2), 3 * BAR, 0, "").unwrap();
+            e.set_fade_length(&[id], false, 1000.).unwrap();
+            e.set_fade_type(&[id], crate::FadeType::EqP).unwrap();
+        }
+        assert_eq!(print(e, 100), 1);
+        e.set_slot_state(slot, hash(51)).unwrap();
+        band.sync_all();
+        let anna = &mut band.editors[0];
+        assert_eq!(exact(anna, track), [0]);
+        let parts = older(anna, track).unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!((parts[0].file, parts[0].first_frame), (hash(100), 0));
+        let ids: Vec<_> = anna.project().clips_on(track).map(|c| c.id).collect();
+        if !reverse {
+            anna.set_clip_gain(&[id], -3.).unwrap();
+            assert!(
+                older(anna, track).is_none(),
+                "only one of the two inputs changed"
+            );
+        }
+        anna.set_clip_gain(&ids, -6.).unwrap();
+        assert!((older(anna, track).unwrap()[0].gain - 10f64.powf(-0.3)).abs() < 1e-9);
+        anna.trim_left(&[(id, BAR + BEAT)]).unwrap();
+        assert!(older(anna, track).is_none());
+    }
+}
+
+#[test]
+fn unreadable_births_keep_their_position_owner_and_print() {
+    use crate::{Field, UndoScope, Value};
+    let mut author = editor(0);
+    let track = author.audio_track();
+    author.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    let slot = author
+        .add_slot(track, plugin("Future", false), None, None)
+        .unwrap();
+    assert_eq!(print(&mut author, 9), 1);
+    let mut changes = author.take_outgoing();
+    let raw = Value::Raw(vec![11, 1, 99, 42].into());
+    for change in &mut changes {
+        for w in &mut change.writes {
+            if w.object == slot.0 && w.field == Field::BIRTH {
+                w.value = raw.clone();
+            }
+        }
+    }
+    for who in [0, 1] {
+        let mut e = Editor::with_session(person(who), 55, Clock::fixed(1000));
+        e.receive((1..).zip(changes.iter().cloned())).unwrap();
+        let s = e.project().slot(slot).unwrap().clone();
+        assert_eq!(s.device, Device::Unknown);
+        assert_eq!(
+            (s.track, s.owner, s.bypassed),
+            (track, Some(person(0).id), false)
+        );
+        let p = e.project();
+        let older = p
+            .older_print(
+                &p.passages(track)[0],
+                &p.segments(track)[0],
+                |_| false,
+                |_| true,
+            )
+            .unwrap();
+        assert_eq!(older[0].file, hash(9));
+        assert!(jobs(&e).is_empty());
+        assert!(e.bypass_slot(slot, true).is_err());
+        assert!(e.duplicate_slot(slot, track, 0).is_err());
+        assert!(e.replace_slot(slot, equalizer(), None).is_err());
+        assert!(e.move_slot(slot, track, 1).is_err());
+        assert!(e.set_slot_state(slot, hash(7)).is_err());
+        assert!(e.take_over_slots(&[slot]).is_err());
+        let copy = e.duplicate_track(track, |_| true).unwrap();
+        assert!(e.project().slots(copy).is_empty());
+        let other = e.add_slot(track, equalizer(), None, None).unwrap();
+        e.move_slot(other, track, 0).unwrap();
+        assert_eq!(e.project().slots(track)[1], s);
+        if who == 0 {
+            e.remove_slot(slot).unwrap();
+            assert!(e.project().slot(slot).is_none());
+            e.undo(UndoScope::Everything).unwrap();
+            assert_eq!(e.project().slot(slot), Some(&s));
+        } else {
+            assert!(e.remove_slot(slot).is_err());
+        }
+        assert_eq!(e.document().value(slot.0, Field::BIRTH), &raw);
+    }
+    for change in &mut changes {
+        for w in &mut change.writes {
+            if w.object == slot.0 && w.field == Field::OWNER {
+                w.field = Field::BYPASSED;
+                w.value = Value::Flag(true);
+            }
+        }
+    }
+    let mut guest = editor(1);
+    guest.receive((1..).zip(changes)).unwrap();
+    let s = guest.project().slot(slot).unwrap();
+    assert!(s.bypassed && s.owner.is_none());
+    assert!(guest.project().segments(track).is_empty());
+    guest.remove_slot(slot).unwrap();
+    guest.undo(UndoScope::Everything).unwrap();
+    assert!(guest.project().slot(slot).unwrap().bypassed);
+}
+
+#[test]
+fn a_build_changes_render_and_print_keys_without_an_undo_step() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = e.chords(track, BAR, BAR);
+    let slot = e.project().instrument(track).unwrap().id;
+    let recipe = |e: &Editor| {
+        e.project()
+            .recipe_for(e.project().clip(clip).unwrap())
+            .unwrap()
+    };
+    let old = recipe(&e);
+    e.take_outgoing();
+    let history = e.history();
+    let last = history.last().unwrap().id;
+    e.set_plugin_build(slot, Some([7; 16])).unwrap();
+    assert_eq!(e.history().len(), history.len(), "nobody did it by hand");
+    assert_eq!(e.take_outgoing()[0].to_bytes()[0], 3);
+    assert_ne!(old, recipe(&e));
+    let first = recipe(&e);
+    e.set_plugin_build(slot, Some([8; 16])).unwrap();
+    assert_ne!(first, recipe(&e));
+    e.undo(crate::UndoScope::Everything).unwrap();
+    let build = |e: &Editor| e.project().slot(slot).unwrap().plugin_build;
+    assert_eq!(build(&e), Some([8; 16]));
+    e.redo(crate::UndoScope::Everything).unwrap();
+    e.go_back_to(last).unwrap();
+    assert_eq!(build(&e), Some([8; 16]), "it still plays from this one");
+    e.set_plugin_build(slot, None).unwrap();
+    assert_eq!(build(&e), None);
+    assert_eq!(recipe(&e), old);
+
+    let (mut band, track, _, slot) = duet();
+    assert_eq!(print(&mut band.editors[1], 100), 1);
+    band.sync_all();
+    assert_eq!(exact(&band.editors[0], track), [100]);
+    band.editors[1]
+        .set_plugin_build(slot, Some([3; 16]))
+        .unwrap();
+    band.sync_all();
+    assert_eq!(exact(&band.editors[0], track), [0]);
+    assert_eq!(jobs(&band.editors[1]).len(), 1);
+}

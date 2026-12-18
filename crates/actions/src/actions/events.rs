@@ -1,13 +1,13 @@
 //! Visible note numbers and MIDI controller steps.
 use super::{Act, Action, action};
-use crate::names::Thing;
-use crate::numbers::List;
+use crate::list_numbers::List;
+use crate::short_ids::Thing;
 use crate::{
     Problem,
-    stage::{Regions, Stage},
-    words::{Length, Pitch, Position, check, pitch, position},
+    action_context::{ActionContext, Regions},
+    musical_input::{Length, Pitch, Position, check, pitch, position},
 };
-use moss_model::{Clip, ClipId, ControlKind, Note, SourceId, Ticks, TrackKind};
+use moss_project_model::{Clip, ClipId, ControlKind, Note, SourceId, Ticks, TrackKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -59,14 +59,14 @@ pub(super) struct Linked {
     /// Copies of a take folder play the same takes.
     copies: BTreeSet<ClipId>,
     regions: Vec<(ClipId, Ticks, bool)>,
-    sources: std::collections::BTreeMap<moss_model::SourceId, Events>,
+    sources: std::collections::BTreeMap<moss_project_model::SourceId, Events>,
 }
 struct Events {
     notes: std::sync::Arc<Vec<Note>>,
-    controls: std::sync::Arc<Vec<moss_model::Control>>,
+    controls: std::sync::Arc<Vec<moss_project_model::Control>>,
 }
 impl Linked {
-    pub(super) fn new(s: &Stage, ids: impl IntoIterator<Item = ClipId>) -> Self {
+    pub(super) fn new(s: &ActionContext, ids: impl IntoIterator<Item = ClipId>) -> Self {
         let chosen: BTreeSet<_> = ids.into_iter().collect();
         let p = s.project();
         let mut sources = std::collections::BTreeMap::new();
@@ -92,7 +92,7 @@ impl Linked {
         }
     }
 
-    pub(super) fn report(self, s: &mut Stage, answer: &mut Value) {
+    pub(super) fn report(self, s: &mut ActionContext, answer: &mut Value) {
         let changed: BTreeSet<_> = self
             .sources
             .into_iter()
@@ -111,7 +111,7 @@ impl Linked {
                 linked.push(id);
             }
             if c.end() > end {
-                let at = crate::words::position(c.end(), s.bars());
+                let at = crate::musical_input::position(c.end(), s.bars());
                 grew.insert(s.name_of(Thing::Region(id)), json!(at));
             }
         }
@@ -154,7 +154,7 @@ pub(super) struct Choose {
 impl Choose {
     pub(super) fn matching(
         &self,
-        s: &mut Stage,
+        s: &mut ActionContext,
         c: &Clip,
         regions: usize,
         list: List,
@@ -201,7 +201,7 @@ impl Choose {
 
     pub(super) fn pick(
         &self,
-        s: &mut Stage,
+        s: &mut ActionContext,
         c: &Clip,
         regions: usize,
     ) -> Result<Vec<Note>, Problem> {
@@ -239,7 +239,11 @@ impl Choose {
     }
 }
 
-pub(super) fn no_match(s: &mut Stage, regions: &[ClipId], choose: Option<&Choose>) -> Problem {
+pub(super) fn no_match(
+    s: &mut ActionContext,
+    regions: &[ClipId],
+    choose: Option<&Choose>,
+) -> Problem {
     if s.left_out.is_empty() {
         let mut filters = Vec::new();
         if let Some(q) = choose {
@@ -289,7 +293,7 @@ pub(super) fn no_match(s: &mut Stage, regions: &[ClipId], choose: Option<&Choose
 
 /// What sounds in a region without beginning there belongs to the region that shows its
 /// beginning.
-fn held_into(s: &mut Stage, region: ClipId) -> Option<String> {
+fn held_into(s: &mut ActionContext, region: ClipId) -> Option<String> {
     let p = s.project();
     let clip = p.clip(region)?.clone();
     let held = p.notes_held_into(&clip);
@@ -332,12 +336,12 @@ fn held_into(s: &mut Stage, region: ClipId) -> Option<String> {
 /// Compare only notes that both windows show. An unfiltered legato can
 /// end at the next chord in the longer window or at the shorter one's edge.
 fn conflict(
-    s: &Stage,
+    s: &ActionContext,
     clip: &Clip,
     original: &[Note],
     changed: &[Note],
     unfiltered: bool,
-    change: &impl Fn(&Stage, &Clip, &mut [Note]) -> Result<(), Problem>,
+    change: &impl Fn(&ActionContext, &Clip, &mut [Note]) -> Result<(), Problem>,
 ) -> Option<ClipId> {
     for other in s.project().clips().filter(|c| {
         c.source == clip.source
@@ -404,7 +408,7 @@ impl Edit<'_> {
     /// Returns how many notes were added and removed.
     fn apply(
         &self,
-        s: &mut Stage,
+        s: &mut ActionContext,
         source: SourceId,
         picked: &mut Picked,
     ) -> Result<(usize, usize), Problem> {
@@ -444,7 +448,7 @@ impl Edit<'_> {
                 };
                 let count: usize = notes.iter().map(pieces).sum();
                 // Each new id alone occupies sixteen bytes in the change.
-                if count > moss_session::MAX_CHANGE / 16 {
+                if count > moss_project_session::MAX_CHANGE / 16 {
                     return Err(Problem::new(
                         "Split fewer notes or use fewer parts so the change can be shared.",
                     ));
@@ -464,11 +468,11 @@ impl Edit<'_> {
 
 /// Regions that share their notes are edited as one, so that each note changes once.
 fn edit(
-    s: &mut Stage,
+    s: &mut ActionContext,
     regions: &Regions,
     choose: Option<Choose>,
     op: Edit,
-    change: impl Fn(&Stage, &Clip, &mut [Note]) -> Result<(), Problem>,
+    change: impl Fn(&ActionContext, &Clip, &mut [Note]) -> Result<(), Problem>,
 ) -> Result<Value, Problem> {
     let mut chosen = s.regions(regions)?;
     chosen.clips.sort_by_key(Clip::midi_origin);
@@ -586,7 +590,7 @@ fn edit(
             }
             if picked
                 .iter()
-                .any(|n| n.start < 0 || n.length <= 0 || n.end() > moss_model::MAX_TIME)
+                .any(|n| n.start < 0 || n.length <= 0 || n.end() > moss_project_model::MAX_TIME)
             {
                 s.leave_out(
                     &chosen,
@@ -670,7 +674,7 @@ struct Change {
     scale_velocity: Option<f64>,
 }
 impl Act for Change {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let velocities = [
             self.velocity.is_some(),
             self.scale_velocity.is_some(),
@@ -771,7 +775,7 @@ struct Split {
     parts: Option<u16>,
 }
 impl Act for Split {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let mut at = match (self.at, self.parts) {
             (Some(list), None) if !list.is_empty() => list
                 .iter()
@@ -805,7 +809,7 @@ struct Join {
     choose: Option<Choose>,
 }
 impl Act for Join {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         edit(s, &self.regions, self.choose, Edit::Join, |_, _, _| Ok(()))
     }
 }
@@ -818,7 +822,7 @@ struct Overlaps {
     choose: Option<Choose>,
 }
 impl Act for Overlaps {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         edit(s, &self.regions, self.choose, Edit::Overlaps, |_, _, _| {
             Ok(())
         })
@@ -833,7 +837,7 @@ struct Delete {
     choose: Option<Choose>,
 }
 impl Act for Delete {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         edit(
             s,
             &self.regions,
@@ -846,7 +850,7 @@ impl Act for Delete {
 
 #[derive(Clone, Copy)]
 struct Harmony {
-    scale: moss_model::PitchScale,
+    scale: moss_project_model::PitchScale,
     steps: i16,
     take: Option<usize>,
 }
@@ -875,7 +879,7 @@ impl Harmony {
     /// What was outside of the scale, and voices that have met on one key.
     fn report(
         self,
-        s: &mut Stage,
+        s: &mut ActionContext,
         clips: &[&Clip],
         before: &Linked,
         mut outside: Vec<((ClipId, List, usize), u8)>,
@@ -953,7 +957,7 @@ struct Transpose {
     take: Option<usize>,
 }
 impl Act for Transpose {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let mut key = None;
         let (op, by) = match (self.semitones, self.steps, &self.scale) {
             (Some(n), None, None) if self.take.is_none() => (Edit::Semitones, n),
@@ -982,8 +986,9 @@ impl Act for Transpose {
         let chosen = s.regions(&self.regions)?;
         let is_named = chosen.is_named || self.regions.track().is_some();
         let p = s.project();
-        let is_drums =
-            |c: &&Clip| c.kind == TrackKind::Instrument && crate::look::is_drums(p, c.sound_from);
+        let is_drums = |c: &&Clip| {
+            c.kind == TrackKind::Instrument && crate::queries::is_drums(p, c.sound_from)
+        };
         let drums: BTreeMap<_, _> = (chosen.clips.iter().filter(is_drums))
             .map(|c| (c.id, (c.source, p.notes(c.source))))
             .collect();
@@ -1030,7 +1035,7 @@ struct Legato {
     choose: Option<Choose>,
 }
 impl Act for Legato {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         edit(
             s,
             &self.regions,
@@ -1059,7 +1064,7 @@ struct Speed {
     speed: Rate,
 }
 impl Act for Speed {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let scale = |x| match self.speed {
             Rate::Double => x / 2,
             Rate::Half => x * 2,
@@ -1092,7 +1097,7 @@ enum Controller {
     Number(#[schemars(range(max = 127))] u8),
 }
 fn lane(
-    s: &Stage,
+    s: &ActionContext,
     region: &str,
     cc: Controller,
     a: Position,
@@ -1129,10 +1134,10 @@ fn lane(
     if a >= b || a < c.start || b > c.end() {
         return Err(Problem::new(format!(
             "{region}: from {} must precede to {} and both must lie inside the region ({} to {}).",
-            crate::words::position(a, s.bars()),
-            crate::words::position(b, s.bars()),
-            crate::words::position(c.start, s.bars()),
-            crate::words::position(c.end(), s.bars())
+            crate::musical_input::position(a, s.bars()),
+            crate::musical_input::position(b, s.bars()),
+            crate::musical_input::position(c.start, s.bars()),
+            crate::musical_input::position(c.end(), s.bars())
         )));
     }
     let range = c.to_source(a)..c.to_source(b);
@@ -1155,7 +1160,7 @@ struct Write {
 struct ControllerValue(#[schemars(range(min = -1., max = 1.))] f64);
 
 impl Act for Write {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let (c, kind, range) = lane(s, &self.region, self.controller, self.from, self.to)?;
         if self.points.is_empty() {
             return Err(Problem::new("give at least one [position, value]"));
@@ -1165,7 +1170,8 @@ impl Act for Write {
             points.push((c.to_source(at.read(s.bars())?), v));
         }
         let before = Linked::new(s, [c.id]);
-        let at_end = |event: &moss_model::Control| event.kind == kind && event.tick == range.end;
+        let at_end =
+            |event: &moss_project_model::Control| event.kind == kind && event.tick == range.end;
         let had_end = s.project().controls(c.source).iter().any(at_end);
         s.editor
             .draw_controls(c.source, kind, range.clone(), &points)?;
@@ -1177,7 +1183,7 @@ impl Act for Write {
             .count();
         let mut answer = json!({"points":kept});
         if !had_end && let Some(event) = s.project().controls(c.source).iter().find(|c| at_end(c)) {
-            answer["restored"] = json!(crate::words::amount(event.amount));
+            answer["restored"] = json!(crate::musical_input::amount(event.amount));
         }
         before.report(s, &mut answer);
         Ok(answer)
@@ -1194,7 +1200,7 @@ struct Erase {
     to: Position,
 }
 impl Act for Erase {
-    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let (c, kind, range) = lane(s, &self.region, self.controller, self.from, self.to)?;
         let before = Linked::new(s, [c.id]);
         let events = s.project().controls(c.source);
@@ -1220,7 +1226,7 @@ impl Act for Erase {
                 } else {
                     s.editor.add_controls(
                         c.source,
-                        &[moss_model::NewControl {
+                        &[moss_project_model::NewControl {
                             tick,
                             kind,
                             amount: 0.,

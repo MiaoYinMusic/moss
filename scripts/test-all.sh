@@ -41,7 +41,7 @@ clippy() {
 }
 
 tests() {
-    local which=(--workspace --exclude moss-host --features moss/drive) skip=()
+    local which=(--workspace --exclude moss-plugin-host --features moss/drive) skip=()
     # Build first, so that the answer of pgrep is still true when the tests begin.
     cargo test "${which[@]}" --no-run || return
     # One test plays a virtual keyboard, which every open Moss hears. 1 means that none is open.
@@ -53,20 +53,20 @@ tests() {
     cargo test "${which[@]}" --no-fail-fast ${skip[@]+"${skip[@]}"}
 }
 
-host() { cargo test -p moss-host --no-fail-fast; }
+host() { cargo test -p moss-plugin-host --no-fail-fast; }
 
 build() {
-    cargo build --release -p moss --features drive -p moss-sync --bin moss --bin moss-server
+    cargo build --release -p moss --features drive -p moss-sharing --bin moss --bin moss-server
 }
 
 story() {
-    local file=scripts/drive-$1.py
+    local file=scripts/ui-tests/$1.py
     if [[ -f $file ]]; then
-        scripts/drive-pair.sh "$out/$1" "$file"
+        scripts/ui-tests/run-two-windows.sh "$out/$1" "$file"
     else
         # Apple's Audio Units are for the story about them.
         MOSS_DRIVE_APPLE_AU=$([[ $1 == au ]] && echo 1 || echo 0) \
-            scripts/drive.sh "$out/$1" "scripts/drive-$1.txt" --demo --clips 0
+            scripts/ui-tests/run-one-window.sh "$out/$1" "scripts/ui-tests/$1.txt" --demo --clips 0
     fi
 }
 
@@ -98,8 +98,9 @@ run() {
 
 checks=(format clippy tests host)
 stories=()
-for file in scripts/drive-?*.py scripts/drive-?*.txt; do
-    name=${file##*/drive-}
+for file in scripts/ui-tests/*.py scripts/ui-tests/*.txt; do
+    [[ -f $file ]] || continue
+    name=${file##*/}
     stories+=("${name%.*}")
 done
 all=("${checks[@]}" "${stories[@]}")
@@ -111,9 +112,13 @@ is_one_of() {
     return 1
 }
 
+if [[ -f scripts/ui-tests/.py || -f scripts/ui-tests/.txt ]]; then
+    echo "Give the story in scripts/ui-tests/ a name." >&2
+    exit 2
+fi
 name=$(twice build "${all[@]}")
 if [[ -n $name ]]; then
-    echo "Two things are called \"$name\". Give the story in scripts/ another name." >&2
+    echo "Two things are called \"$name\". Give the story in scripts/ui-tests/ another name." >&2
     exit 2
 fi
 if [[ $# == 0 ]]; then

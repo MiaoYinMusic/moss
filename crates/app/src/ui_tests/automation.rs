@@ -1,12 +1,12 @@
 //! Editing automation in the tracks area.
 
 use super::*;
-use crate::automation_lanes::{LANE_HEIGHT, Lane};
 use crate::commands;
-use crate::globals::Selected;
 use crate::menus::OpenMenu;
-use moss_model::{Automated, Chord, Point as CurvePoint, Tap};
-use moss_session::AutomationMode;
+use crate::timeline::automation::{LANE_HEIGHT, Lane};
+use crate::timeline::global_tracks::Selected;
+use moss_project_model::{Automated, Chord, Point as CurvePoint, Tap};
+use moss_project_session::AutomationMode;
 
 const BEAT: Ticks = TICKS_PER_QUARTER;
 const FIRST: TrackId = TrackId::from_raw(1);
@@ -566,8 +566,8 @@ fn a_lower_track_can_be_muted_reordered_and_receive_regions(cx: &mut TestAppCont
 
 #[gpui::test]
 fn take_lanes_come_before_automation_and_both_work(cx: &mut TestAppContext) {
-    use crate::takes::TAKE_HEIGHT;
-    use moss_model::{FileHash, NewTake, NewTakes};
+    use crate::timeline::takes::TAKE_HEIGHT;
+    use moss_project_model::{FileHash, NewTake, NewTakes};
     let mut r = Rig::new(cx);
     let track = r.clip(DRUMS).0;
     let passes = NewTakes {
@@ -876,7 +876,7 @@ fn an_effect_knob_and_its_parameter_menu_show_the_same_curve(cx: &mut TestAppCon
     let mut r = Rig::new(cx);
     let slot = r.document.update(r.cx, |w, cx| {
         w.change(cx, |s| {
-            s.insert_effect(FIRST, moss_session::Effect::Gain, None)
+            s.insert_effect(FIRST, moss_project_session::Effect::Gain, None)
         })
         .unwrap()
     });
@@ -901,7 +901,7 @@ fn an_effect_knob_and_its_parameter_menu_show_the_same_curve(cx: &mut TestAppCon
     assert_eq!(r.shell(|s| s.open_popup), Some(knobs));
     r.click_widget("Gain ●");
     assert_eq!(r.lanes(0)[0].of, of);
-    for knob in &moss_session::Effect::Gain.parameters()[1..] {
+    for knob in &moss_project_session::Effect::Gain.parameters()[1..] {
         r.choose(knobs, knob.name);
         assert_eq!(r.lanes(0)[0].of, Automated::Knob(slot, knob.id));
     }
@@ -1161,12 +1161,12 @@ fn dropping_an_audio_file_on_a_bus_imports_on_a_new_audio_track(cx: &mut TestApp
     use gpui::{ExternalPaths, FileDropEvent};
     let parts = support::Rig::without_project("bus-import");
     let path = parts.folder().join("Room.wav");
-    moss_media::write_wav(
+    moss_media_files::write_wav(
         &path,
         &[0.; 4800],
-        moss_model::SAMPLE_RATE,
+        moss_project_model::SAMPLE_RATE,
         1,
-        moss_media::Format::Float32,
+        moss_media_files::Format::Float32,
     )
     .unwrap();
     let mut session = Session::create(&parts.song(), parts.setup()).unwrap();
@@ -1204,7 +1204,7 @@ fn dropping_an_audio_file_on_a_bus_imports_on_a_new_audio_track(cx: &mut TestApp
 /// An effect with many knobs, and more so a plug-in, has a field to find one.
 #[gpui::test]
 fn one_of_many_knobs_is_found_by_typing(cx: &mut TestAppContext) {
-    use moss_session::Effect;
+    use moss_project_session::Effect;
     let mut r = Rig::new(cx);
     let eq = r.document.update(r.cx, |w, cx| {
         w.with_session(cx, |session| {
@@ -1296,11 +1296,11 @@ fn a_removed_main_send_does_not_duplicate_the_volume_lane(cx: &mut TestAppContex
 fn dragging_a_selection_spanning_the_entire_song_stops_at_the_edges(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let lane = r.pan_lane();
-    r.add_points(PAN, &[(0, 0.), (moss_model::MAX_TIME, 0.)]);
+    r.add_points(PAN, &[(0, 0.), (moss_project_model::MAX_TIME, 0.)]);
     let first = r.on_curve(lane, 0, 0.) + point(px(2.), px(0.));
     r.cx.simulate_click(first, Modifiers::alt());
-    assert_eq!(r.selected_ticks(PAN), [0, moss_model::MAX_TIME]);
+    assert_eq!(r.selected_ticks(PAN), [0, moss_project_model::MAX_TIME]);
     let to = r.on_curve(lane, BEAT, 0.);
     r.drag(first, to);
-    assert_eq!(r.ticks(PAN), [0, moss_model::MAX_TIME]);
+    assert_eq!(r.ticks(PAN), [0, moss_project_model::MAX_TIME]);
 }
