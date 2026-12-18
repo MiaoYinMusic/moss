@@ -680,20 +680,32 @@ fn a_build_changes_render_and_print_keys_without_an_undo_step() {
     };
     let old = recipe(&e);
     e.take_outgoing();
-    e.set_plugin_build(slot, [7; 16]).unwrap();
+    let history = e.history();
+    let last = history.last().unwrap().id;
+    e.set_plugin_build(slot, Some([7; 16])).unwrap();
+    assert_eq!(e.history().len(), history.len(), "nobody did it by hand");
     assert_eq!(e.take_outgoing()[0].to_bytes()[0], 3);
     assert_ne!(old, recipe(&e));
     let first = recipe(&e);
-    e.set_plugin_build(slot, [8; 16]).unwrap();
+    e.set_plugin_build(slot, Some([8; 16])).unwrap();
     assert_ne!(first, recipe(&e));
     e.undo(crate::UndoScope::Everything).unwrap();
-    assert_eq!(e.project().slot(slot).unwrap().plugin_build, Some([8; 16]));
+    let build = |e: &Editor| e.project().slot(slot).unwrap().plugin_build;
+    assert_eq!(build(&e), Some([8; 16]));
+    e.redo(crate::UndoScope::Everything).unwrap();
+    e.go_back_to(last).unwrap();
+    assert_eq!(build(&e), Some([8; 16]), "it still plays from this one");
+    e.set_plugin_build(slot, None).unwrap();
+    assert_eq!(build(&e), None);
+    assert_eq!(recipe(&e), old);
 
     let (mut band, track, _, slot) = duet();
     assert_eq!(print(&mut band.editors[1], 100), 1);
     band.sync_all();
     assert_eq!(exact(&band.editors[0], track), [100]);
-    band.editors[1].set_plugin_build(slot, [3; 16]).unwrap();
+    band.editors[1]
+        .set_plugin_build(slot, Some([3; 16]))
+        .unwrap();
     band.sync_all();
     assert_eq!(exact(&band.editors[0], track), [0]);
     assert_eq!(jobs(&band.editors[1]).len(), 1);

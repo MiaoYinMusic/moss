@@ -360,9 +360,20 @@ impl Renders {
             .chain(effects.into_iter().map(Work::Effects))
             .filter(|work| match work {
                 Work::Notes(job) => job.slots.iter().all(matches_build),
-                Work::Effects(job) => job.segment.through.iter().all(matches_build),
+                Work::Effects(job) => {
+                    let segment = &job.segment;
+                    // What comes before is in a file already.
+                    segment.through[segment.before..].iter().all(matches_build)
+                }
             })
             .collect()
+    }
+
+    /// Another build plays from now on. Its files are not those of the former one.
+    pub fn build_changed(&mut self, now: Instant) {
+        self.queue.clear();
+        self.current.clear();
+        self.look_at = Some(now);
     }
 
     fn is_asked(&self, work: &Waiting) -> bool {
@@ -865,7 +876,7 @@ impl Render {
                     return Ok(None);
                 };
                 let rendered = rendered.map_err(failed)?;
-                if let Some(problem) = self.ensemble.problem() {
+                if let Some(problem) = self.ensemble.problem(core, &sounds.slots) {
                     return Err(Problem::Failed(problem));
                 }
                 let store = core.store.clone();

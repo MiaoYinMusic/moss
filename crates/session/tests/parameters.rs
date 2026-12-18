@@ -713,3 +713,21 @@ fn deleting_the_recording_track_rescues_only_the_notes() {
     assert!(!rig.project().notes(rescued.source).is_empty());
     assert!(rig.project().controls(rescued.source).is_empty());
 }
+
+#[test]
+fn a_new_build_keeps_the_ride_of_the_former_one() {
+    let (mut rig, _, slot, source) = song(AutomationMode::Latch, BEAT);
+    rig.play();
+    rig.play_for(Duration::from_millis(160));
+    let p = rig.plugin();
+    p.gesture(80_000_000, Moved(7, 0.5));
+    p.gesture(130_000_000, Released(7));
+    rig.tick();
+    assert!(rig.project().controls(source).is_empty());
+    rig.plugins.build.set(2);
+    rig.tick();
+    assert!(!rig.project().controls(source).is_empty());
+    rig.until("the new one plays", |s| {
+        s.slot_state(slot).status == moss_session::SlotStatus::Ready
+    });
+}

@@ -66,6 +66,7 @@ use files::Files;
 pub use import::FileImport;
 use import::Imports;
 use render::Renders;
+pub use slots::BuildWait;
 use slots::Slots;
 
 /// What a [`Sounds::tick`] has to know from elsewhere.
@@ -169,17 +170,8 @@ impl Sounds {
         let changed = self.slots.revision != core.plugins.revision();
         if changed {
             self.slots.revision = core.plugins.revision();
-            if self
-                .slots
-                .live
-                .iter()
-                .any(|l| l.build != core.plugins.build(&l.device))
-            {
-                self.renders = Renders::default();
-                if let Some(job) = self.bouncing.front() {
-                    self.cancel(core, job.id);
-                }
-            }
+            self.slots.finish_rides(core);
+            self.renders.build_changed(Instant::now());
         }
         let tracks = self.slots.tick(
             core,

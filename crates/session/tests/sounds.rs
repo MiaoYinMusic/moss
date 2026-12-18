@@ -1163,7 +1163,7 @@ fn replacing_a_build_keeps_the_knob_and_window_and_removal_leaves_the_slot() {
         Some([1; 16])
     );
     support::until([&mut rig], "settings saved", |[r]| {
-        r.prepare_plugin_build(&[id]) == Some(1)
+        r.prepare_plugin_build(&[id], false) == Ok(1)
     });
     drop(p);
     rig.plugins.build.set(2);
@@ -1196,4 +1196,68 @@ fn a_crash_remains_visible_across_projects_until_the_build_changes() {
     rig.open();
     assert!(rig.plugin_stats(id, ([1; 16], 1)).0[0].contains("crashed"));
     assert!(rig.plugin_stats(id, ([2; 16], 2)).0.is_empty());
+}
+
+#[test]
+fn each_mac_enters_its_build_once_and_an_ordinary_installation_clears_it() {
+    let mut rig = Rig::new("Anna");
+    rig.plugins.build.set(1);
+    let (_, slot) = rig.add_instrument("Keys");
+    let build = |rig: &Rig| rig.project().slot(slot).unwrap().plugin_build;
+    rig.until("loaded", |s| is_ready(s, slot));
+    assert_eq!(build(&rig), Some([1; 16]));
+    // My other Mac has another build. Correcting it here would never end.
+    rig.edit(|e| e.set_plugin_build(slot, Some([9; 16])))
+        .unwrap();
+    for _ in 0..5 {
+        rig.tick();
+    }
+    assert_eq!(build(&rig), Some([9; 16]));
+    rig.plugins.build.set(0);
+    rig.until("it plays from the installation", |s| {
+        is_ready(s, slot) && s.project().slot(slot).unwrap().plugin_build.is_none()
+    });
+}
+
+#[test]
+fn a_new_build_waits_for_a_recording_and_a_bounce() {
+    let mut rig = Rig::new("Anna");
+    rig.plugins.build.set(1);
+    let (track, slot, _) = song(&mut rig);
+    let id = moss_session::SystemPlugins::id(&rig.project().slot(slot).unwrap().device).unwrap();
+    rig.select_track(Some(track));
+    rig.record().unwrap();
+    rig.tick();
+    let answer = rig.prepare_plugin_build(&[id], true);
+    assert_eq!(answer, Err(moss_session::BuildWait::Recording));
+    rig.stop();
+    rig.until("it has stopped", |s| !s.transport().recording);
+    let path = rig.folder().join("Song.wav");
+    rig.bounce(&path, BounceRange::Song, Format::Pcm24).unwrap();
+    let answer = rig.prepare_plugin_build(&[id], true);
+    assert_eq!(answer, Err(moss_session::BuildWait::Bounce));
+    rig.until("it is bounced", |s| s.jobs().is_empty());
+    support::until([&mut rig], "it is ready", |[r]| {
+        r.prepare_plugin_build(&[id], false) == Ok(1)
+    });
+}
+
+#[test]
+fn a_render_that_the_user_wants_survives_a_new_build() {
+    let mut rig = Rig::new("Anna");
+    rig.plugins.build.set(1);
+    let (track, _, clip) = song(&mut rig);
+    rig.render_track(track).unwrap();
+    rig.tick();
+    rig.plugins.build.set(2);
+    rig.until("it says so", |s| s.jobs().is_empty());
+    let notices = rig.notices();
+    assert!(
+        notices.iter().any(|n| n.contains("“Keys” is rendered")),
+        "{notices:?}"
+    );
+    assert_eq!(
+        rig.region_sound(clip),
+        Some(moss_session::RegionSound::UpToDate)
+    );
 }

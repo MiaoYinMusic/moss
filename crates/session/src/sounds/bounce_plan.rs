@@ -310,6 +310,8 @@ impl Snapshot {
                 };
                 let mut saved = slot.clone();
                 saved.state = Some(state);
+                // Entered for the build that was rendered already.
+                saved.plugin_build = other.plugin_build;
                 saved == *other
             })
     }

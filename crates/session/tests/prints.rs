@@ -3042,3 +3042,21 @@ fn a_future_insert_cannot_be_opened_rendered_or_skipped_in_a_bounce() {
         assert!(!path.exists());
     }
 }
+
+/// Ben has another build of Anna's effect, or none. It is in her file.
+#[test]
+fn my_effect_behind_a_build_that_only_the_other_has_is_printed() {
+    let mut anna = Rig::new("Anna");
+    let (track, _) = sing(&mut anna, 1);
+    anna.plugins.build.set(1);
+    let slot = add_effect(&mut anna, track, effect(), 128);
+    assert_eq!(
+        anna.project().slot(slot).unwrap().plugin_build,
+        Some([1; 16])
+    );
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    add_effect(&mut ben, track, bens_effect(), 100);
+    agree(&mut anna, &mut ben);
+    hear_the_same(&mut anna, &mut ben);
+}

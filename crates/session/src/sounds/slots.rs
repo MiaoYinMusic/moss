@@ -3,11 +3,12 @@
 //! The project says which plugins there are, and everything in here follows it: an
 //! undo, an edit of somebody else and a click on this computer are the same.
 
+use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use moss_engine::{Engine, MAX_SLOTS};
-use moss_host::AudioConfig;
+use moss_host::{AudioConfig, Health};
 use moss_model::{EditError, FileHash, SlotId, TrackId};
 
 use super::keeper::Keeper;
@@ -33,7 +34,7 @@ const _: () = assert!(EFFECTS == moss_model::Editor::MAX_AUDIO_EFFECTS);
 #[derive(Default)]
 pub(super) struct Slots {
     pub revision: u64,
-    stats: BTreeMap<moss_host::PluginId, Stats>,
+    stats: RefCell<BTreeMap<moss_host::PluginId, Stats>>,
     pub(super) unset_at_open: BTreeSet<SlotId>,
     midi: super::seat::MidiTracks,
     /// One for each slot whose plugin runs here, in the order of the project.
@@ -100,18 +101,7 @@ impl Slots {
                 live.start_own();
             }
             let build = core.plugins.build(&live.device);
-            if live.is_mine
-                && let Some((hash, _)) = build
-                && core
-                    .editor
-                    .project()
-                    .slot(live.slot)
-                    .is_some_and(|s| s.plugin_build != Some(hash))
-                && let Err(error @ EditError::Disk(_)) =
-                    core.editor.set_plugin_build(live.slot, hash)
-            {
-                core.notice(SessionError::from(error).to_string());
-            }
+            enter_build(live, build.map(|(hash, _)| hash), core);
             let connected = core
                 .editor
                 .project()
@@ -160,13 +150,7 @@ impl Slots {
             if let Some(build) = live.build
                 && let Some(id) = super::SystemPlugins::id(&live.device)
             {
-                let stats = self.stats.entry(id).or_default();
-                if stats.build != build {
-                    *stats = Stats {
-                        build,
-                        ..Default::default()
-                    }
-                }
+                let mut stats = stats_of(&self.stats, id, build);
                 if let Some(r) = live.running() {
                     let t = r.plugin.timing();
                     let last = live.counted;
@@ -174,6 +158,11 @@ impl Slots {
                     stats.blocks += t.blocks.saturating_sub(last.blocks);
                     stats.seconds += t.plugin.as_secs_f64() * t.blocks as f64
                         - last.plugin.as_secs_f64() * last.blocks as f64;
+                    let hangs = r.plugin.health() == Health::NotResponding;
+                    if hangs && !live.hang_is_counted {
+                        stats.crashes.push("It did not respond.".into());
+                    }
+                    live.hang_is_counted = hangs;
                     live.counted = t;
                 }
                 for event in &events {
@@ -722,7 +711,76 @@ struct Stats {
     seconds: f64,
 }
 
+/// Of the build that plays now.
+fn stats_of(
+    stats: &RefCell<BTreeMap<moss_host::PluginId, Stats>>,
+    id: moss_host::PluginId,
+    build: ([u8; 16], u64),
+) -> RefMut<'_, Stats> {
+    RefMut::map(stats.borrow_mut(), |all| {
+        let stats = all.entry(id).or_default();
+        if stats.build != build {
+            *stats = Stats {
+                build,
+                ..Default::default()
+            };
+        }
+        stats
+    })
+}
+
+/// Enters in the project which build plays, once. An ordinary installation has none.
+fn enter_build(live: &mut Live, build: Option<[u8; 16]>, core: &mut Core) {
+    if !live.is_mine {
+        live.told_build = None;
+        return;
+    }
+    let Some(slot) = core.editor.project().slot(live.slot) else {
+        return;
+    };
+    if live.told_build == Some(build) || build.is_none() && live.running().is_none() {
+        return;
+    }
+    live.told_build = Some(build);
+    if slot.plugin_build != build
+        && let Err(error @ EditError::Disk(_)) = core.editor.set_plugin_build(live.slot, build)
+    {
+        core.notice(SessionError::from(error).to_string());
+    }
+}
+
+/// What a new build of a plug-in has to wait for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuildWait {
+    /// Nothing may change what somebody hears while they record.
+    Recording,
+    /// All of it has to come from one build.
+    Bounce,
+    /// A running copy has not handed over its settings. Names the plug-in and its track.
+    Settings(String),
+}
+
 impl Slots {
+    /// A copy that renders is not among the live ones.
+    pub fn note_crash(&self, core: &Core, device: &moss_model::Device, why: String) {
+        if let Some(build) = core.plugins.build(device)
+            && let Some(id) = super::SystemPlugins::id(device)
+        {
+            stats_of(&self.stats, id, build).crashes.push(why);
+        }
+    }
+
+    /// Writes down the moves of knobs in copies that make room for another build.
+    pub fn finish_rides(&mut self, core: &mut Core) {
+        for live in &mut self.live {
+            if live.build != core.plugins.build(&live.device)
+                && let Phase::Running(running) = &mut live.phase
+            {
+                running.parameters.hands.tick(core, live.slot, true);
+            }
+        }
+    }
+
     fn totals(
         &self,
         id: moss_host::PluginId,
@@ -737,7 +795,7 @@ impl Slots {
                 build,
                 ..Default::default()
             });
-        if let Some(now) = self.stats.get(&id).filter(|s| s.build == build) {
+        if let Some(now) = self.stats.borrow().get(&id).filter(|s| s.build == build) {
             total.crashes.extend_from_slice(&now.crashes);
             total.late += now.late;
             total.seconds += now.seconds;
@@ -747,7 +805,7 @@ impl Slots {
     }
 
     pub fn save_stats(&self, core: &Core) {
-        for (&id, s) in &self.stats {
+        for (&id, s) in &*self.stats.borrow() {
             if let Some(path) = core.plugins.stats_path(id, s.build)
                 && let Ok(bytes) = postcard::to_stdvec(&self.totals(id, s.build, Some(&path)))
             {
@@ -769,38 +827,44 @@ impl crate::Session {
         (s.crashes, s.late, s.seconds / s.blocks.max(1) as f64)
     }
 
-    /// Poll until all the running instances have saved their present settings.
-    pub fn prepare_plugin_build(&mut self, ids: &[moss_host::PluginId]) -> Option<usize> {
-        let mut ready = true;
+    /// Poll until all the running copies have saved their present settings. Returns how
+    /// many there are. With `give_up`, those that do not respond or cannot save go on
+    /// with their last saved settings.
+    pub fn prepare_plugin_build(
+        &mut self,
+        ids: &[moss_host::PluginId],
+        give_up: bool,
+    ) -> Result<usize, BuildWait> {
+        let wait = if self.core.transport.recording {
+            Some(BuildWait::Recording)
+        } else if !self.sounds.bouncing.is_empty() {
+            Some(BuildWait::Bounce)
+        } else {
+            None
+        };
+        let now = Instant::now();
         let mut copies = 0;
+        let mut late = None;
         for live in &mut self.sounds.slots.live {
             if !super::SystemPlugins::id(&live.device).is_some_and(|id| ids.contains(&id)) {
                 continue;
             }
-            if !matches!(live.phase, Phase::Running(_)) {
+            if wait.is_some() {
+                // What it has saved can be old when that ends.
+                live.saving_build = None;
+                continue;
+            }
+            if live.running().is_none() {
                 continue;
             }
             copies += 1;
-            if !live.is_mine {
-                continue;
+            if live.is_mine && !live.is_saved_for_build(now, give_up) {
+                late = Some(format!("“{}” on “{}”", live.device.name(), live.track_name));
             }
-            live.first_is_due = true;
-            if !live.saving_build {
-                live.hurry(Instant::now())
-            }
-            if let Phase::Running(r) = &mut live.phase
-                && !r.parameters.is_setting()
-                && let Some(k) = &mut r.keeper
-            {
-                if live.saving_build && k.saved_for_rebuild(&*r.plugin) && live.settings.is_some() {
-                    continue;
-                }
-                if !live.saving_build {
-                    live.saving_build = k.before_rebuild(&*r.plugin)
-                }
-            }
-            ready = false;
         }
-        ready.then_some(copies)
+        match wait.or(late.map(BuildWait::Settings)) {
+            Some(wait) => Err(wait),
+            None => Ok(copies),
+        }
     }
 }

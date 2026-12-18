@@ -29,14 +29,20 @@ impl Device {
     }
 }
 impl Editor {
-    pub fn set_plugin_build(&mut self, slot: SlotId, build: [u8; 16]) -> Result<(), EditError> {
+    /// `None` if it plays from an ordinary installation.
+    pub fn set_plugin_build(
+        &mut self,
+        slot: SlotId,
+        build: Option<[u8; 16]>,
+    ) -> Result<(), EditError> {
         self.edit(ChangeKind::Automatic, "Plug-in Build", |editor| {
             let s = editor.find_slot(slot)?;
             editor.check_slot(&s)?;
             if s.device.plugin().is_none() {
                 return Err(EditError::WrongKind("choose a plug-in"));
             }
-            editor.put(slot, Field::PLUGIN_BUILD, Value::PluginBuild(build));
+            let build = build.map_or(Value::Unset, Value::PluginBuild);
+            editor.put(slot, Field::PLUGIN_BUILD, build);
             Ok(())
         })
     }

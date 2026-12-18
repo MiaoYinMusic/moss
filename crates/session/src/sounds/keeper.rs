@@ -314,24 +314,24 @@ impl Keeper {
         is_first.then_some(Err(why))
     }
 
-    pub fn saved_for_rebuild(&self, plugin: &dyn LoadedPlugin) -> bool {
-        !self.schedule.has_failed
-            && self.ready(plugin)
-            && self.is_settled()
-            && matches!(self.step, Step::Idle)
+    /// Whether nothing is under way, so that the settings can be asked for.
+    pub fn is_idle(&self) -> bool {
+        matches!(self.step, Step::Idle) && !self.waits_for_first() && self.author.is_none()
     }
 
-    pub fn before_rebuild(&mut self, plugin: &dyn LoadedPlugin) -> bool {
-        if self.schedule.has_failed {
-            return false;
-        }
-        if self.ready(plugin) && matches!(self.step, Step::Idle) {
-            self.was_open = true;
-            self.hurry = Some(plugin.changes());
-            self.step = self.ask(plugin, None);
-            return true;
-        }
-        false
+    pub fn is_saved(&self, plugin: &dyn LoadedPlugin) -> bool {
+        self.schedule.saved == plugin.changes()
+    }
+
+    pub fn has_failed(&self) -> bool {
+        self.schedule.has_failed
+    }
+
+    /// Another build takes over: save what it says now, whoever has changed it.
+    pub fn save_for_rebuild(&mut self, plugin: &dyn LoadedPlugin) {
+        self.was_open = true;
+        self.hurry = Some(plugin.changes());
+        self.step = self.ask(plugin, None);
     }
 
     /// Saves what is not saved yet without waiting for a rest.

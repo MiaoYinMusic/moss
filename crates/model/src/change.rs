@@ -128,6 +128,8 @@ impl Change {
 const ORIGINAL: u8 = 1;
 const EXTENDED: u8 = 2;
 const PLUGINS: u8 = 3;
+/// An older Moss stops at a change with a greater number.
+pub const NEWEST_FORMAT: u8 = PLUGINS;
 
 impl Value {
     pub(crate) fn needs_format_three(&self) -> bool {

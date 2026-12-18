@@ -2485,6 +2485,7 @@ impl Editor {
                     && !(change.kind == ChangeKind::Automatic
                         && change.writes.iter().any(|w| {
                             w.field == Field::PARAMETER_NAMES
+                                || w.field == Field::PLUGIN_BUILD
                                 || matches!(
                                     w.value,
                                     Value::Birth(Birth::Version(_) | Birth::Print(_))
@@ -2584,7 +2585,8 @@ impl Editor {
             // Only the length of a pitch note can be born again.
             let is_pitch = matches!(record.birth(), Some(Birth::PitchNote { .. }));
             for (field, _) in record.entries() {
-                if field != Field::BIRTH || is_pitch {
+                // The build says what plays now, so it does not go back.
+                if (field != Field::BIRTH || is_pitch) && field != Field::PLUGIN_BUILD {
                     values.push((object, field, past.value(object, field).clone()));
                 }
             }

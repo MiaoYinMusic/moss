@@ -491,7 +491,8 @@ impl Request {
                 let dest = tested.record.folder(&home.root);
                 let infos = tested.record.infos(&home.root);
                 validate(&infos, &reserved(lib.read(cx), &ids)).map_err(|e| e.to_string())?;
-                let Some(copies) = s.prepare_plugin_build(&ids) else {
+                let late = start.elapsed() > Duration::from_secs(10);
+                let Ok(copies) = s.prepare_plugin_build(&ids, late) else {
                     if start.elapsed() > Duration::from_secs(10) {
                         return Err("Save the plug-in settings and try adding again.".into());
                     }
