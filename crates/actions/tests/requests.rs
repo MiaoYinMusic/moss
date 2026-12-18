@@ -18,7 +18,7 @@ fn request(actions: Value) -> Request {
 
 /// Carries it out, and waits for what has to be loaded.
 fn perform(desk: &mut ActionRunner, rig: &mut Rig, request: &Request) -> Result<Value, Problem> {
-    for _ in 0..2_000 {
+    for () in support::attempts() {
         match desk.perform(rig, &Pointing::default(), request)? {
             Outcome::Done(answer) => return Ok(answer),
             Outcome::NotYet(_) => rig.tick(),
@@ -399,7 +399,7 @@ fn prepare() -> (ActionRunner, Rig) {
 }
 
 fn finish(d: &mut ActionRunner, s: &mut Rig, n: u64) -> Value {
-    for _ in 0..2000 {
+    for () in support::attempts() {
         s.tick();
         let job = d.job(s, n).unwrap();
         if job["finished"] == true {

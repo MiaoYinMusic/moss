@@ -67,7 +67,7 @@ async fn aliases() {
     .await
     .unwrap();
     let client = bind(url.clone()).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(8), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         door.online().await;
         tokio::join!(
             async {

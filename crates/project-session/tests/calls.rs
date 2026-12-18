@@ -204,14 +204,17 @@ fn without_an_output_the_listener_still_sees_who_speaks() {
     let anna = me(&a);
     a.set_microphone(true).unwrap();
     let voice: Vec<_> = (0..480).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
-    for _ in 0..150 {
+    for (frame, ()) in support::attempts().enumerate() {
         a.tick();
         b.tick();
+        if frame >= 150 && b.talking().contains(&anna) {
+            return;
+        }
         microphone.feed(&voice, a.host_time());
         a.let_pass(TICK);
         std::thread::sleep(TICK);
     }
-    assert!(b.talking().contains(&anna));
+    panic!("Ben never saw Anna speak");
 }
 
 #[test]

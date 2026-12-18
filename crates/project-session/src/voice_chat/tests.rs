@@ -139,7 +139,7 @@ fn a_call_that_has_failed_says_so_and_sends_nothing_unnoticed() {
     line.shared.stop.store(true, Release);
     line.shared.voice.wake();
     let start = Instant::now();
-    while !line.thread.is_finished() && start.elapsed() < Duration::from_secs(5) {
+    while !line.thread.is_finished() && start.elapsed() < crate::support::LIMIT {
         std::thread::sleep(Duration::from_millis(1));
     }
     is_off_because(&mut rig, FAILED);
@@ -286,7 +286,7 @@ fn the_voice_thread_mutes_after_sleep_without_a_window_tick() {
     ));
     shared.voice.wake();
     let start = Instant::now();
-    while mic(&rig).looked.is_some() && start.elapsed() < Duration::from_secs(5) {
+    while mic(&rig).looked.is_some() && start.elapsed() < crate::support::LIMIT {
         std::thread::sleep(BUSY);
     }
     assert!(mic(&rig).looked.is_none());
@@ -299,7 +299,7 @@ fn leaving_never_joins_a_busy_call_thread() {
     let (done, wait) = std::sync::mpsc::channel();
     let line = rig.call.line.as_mut().unwrap();
     line.thread = std::thread::spawn(move || {
-        let _ = wait.recv_timeout(Duration::from_secs(1));
+        let _ = wait.recv_timeout(crate::support::LIMIT);
     });
     rig.set_hears_call(false);
     assert!(done.send(()).is_ok());

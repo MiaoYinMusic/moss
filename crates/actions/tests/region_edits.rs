@@ -9,7 +9,7 @@ use support::Rig;
 
 fn perform(d: &mut ActionRunner, r: &mut Rig, actions: Value) -> Result<Value, Problem> {
     let req: Request = serde_json::from_value(json!({"label":"Edit","actions":actions})).unwrap();
-    for _ in 0..2000 {
+    for () in support::attempts() {
         match d.perform(r, &Pointing::default(), &req)? {
             Outcome::Done(answer) => return Ok(answer["done"].clone()),
             Outcome::NotYet(_) => r.tick(),
@@ -553,7 +553,7 @@ fn midi_import_keeps_the_requested_offset_from_the_bar_line() {
         panic!("import should queue a job")
     };
     let job = answer["job"].as_u64().unwrap();
-    let result = (0..2000)
+    let result = support::attempts()
         .find_map(|_| {
             r.tick();
             let result = d.job(&mut r, job).unwrap();

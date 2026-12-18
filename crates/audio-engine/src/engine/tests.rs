@@ -213,7 +213,7 @@ fn the_renderer_survives_its_stream() {
                 std::thread::sleep(millis(30));
             });
         });
-        wait.recv().unwrap();
+        wait.recv_timeout(Duration::from_secs(30)).unwrap();
         engine.driver = Driver::None(cell.take().unwrap());
     });
     // A late one finds nothing.

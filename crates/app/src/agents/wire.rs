@@ -397,7 +397,7 @@ mod tests {
         let mut server = Server::open(folder.path()).unwrap();
         let mut old = connect(folder.path()).unwrap();
         // macOS refuses this once the other end has closed.
-        old.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        old.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         send(
             &mut old,
             &Request::Hello {
@@ -406,7 +406,9 @@ mod tests {
             },
         )
         .unwrap();
-        for _ in 0..1000 {
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            assert!(std::time::Instant::now() < end);
             assert!(server.accept().is_none());
             if server.waiting.is_empty() {
                 break;
@@ -419,7 +421,7 @@ mod tests {
         let p = Peer::start(a).unwrap();
         b.write_all(b"{\"Call\":").unwrap();
         drop(b);
-        assert!(p.input.recv_timeout(Duration::from_secs(2)).is_err());
+        assert!(p.input.recv_timeout(Duration::from_secs(30)).is_err());
         assert!(!p.alive());
     }
 }

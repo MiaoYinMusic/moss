@@ -127,6 +127,14 @@ pub(crate) struct Timing {
     pub deadline: Instant,
 }
 
+fn now() -> Instant {
+    #[cfg(test)]
+    if let Some(time) = tests::CLOCK.get() {
+        return time;
+    }
+    Instant::now()
+}
+
 /// The deadline of each block of a callback.
 ///
 /// All blocks share the time of the callback. If each one could take all of it, a
@@ -145,7 +153,7 @@ impl Deadlines {
         let total = self.last.saturating_duration_since(self.started);
         let share = total.mul_f64(done as f64 / self.frames.max(1) as f64);
         // A loop can leave a block of a few frames. It needs about as long as others.
-        let least = Instant::now() + total / 4;
+        let least = now() + total / 4;
         (self.started + share).max(least).min(self.last)
     }
 }
@@ -403,7 +411,7 @@ impl Renderer {
         }
         (self.live).receive(timing.now, timing.heard_at, length, until);
         let deadlines = Deadlines {
-            started: Instant::now(),
+            started: now(),
             last: timing.deadline,
             frames,
         };
@@ -1096,7 +1104,7 @@ impl Renderer {
             }
         }
 
-        let mut patience = Instant::now().min(deadline);
+        let mut patience = now().min(deadline);
         loop {
             while let Some(i) = self.ready.pop() {
                 let (before, rest) = self.tracks.split_at_mut(i);
@@ -1209,12 +1217,12 @@ impl Renderer {
                 }
             }
             patience = if !self.ready.is_empty() {
-                Instant::now().min(deadline)
+                now().min(deadline)
             } else {
                 match self.waiting.len() {
                     0 => return,
                     1 => deadline,
-                    _ => deadline.min(Instant::now() + PATIENCE),
+                    _ => deadline.min(now() + PATIENCE),
                 }
             };
         }

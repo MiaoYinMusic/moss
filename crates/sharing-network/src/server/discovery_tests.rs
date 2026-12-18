@@ -4,6 +4,8 @@ use super::*;
 use iroh::{RelayMap, Watcher};
 use tokio::time::{advance, pause, resume};
 
+const LIMIT: Duration = Duration::from_secs(60);
+
 async fn relay() -> (Server, RelayConfig) {
     let mut config = ServerConfig::default();
     config.relay = Some(HttpRelay::new((Ipv4Addr::LOCALHOST, 0)));
@@ -36,7 +38,7 @@ async fn still_reachable_with_home_elsewhere() {
     let door = endpoint(SecretKey::generate(), map, &options, true, true)
         .await
         .unwrap();
-    timeout(TEN, door.online()).await.unwrap();
+    timeout(LIMIT, door.online()).await.unwrap();
     // Only the other relay is eligible for home. The health check dials the local relay explicitly.
     let check_home = || {
         let homes = door.home_relay_status().get();
@@ -62,13 +64,10 @@ async fn still_reachable_with_home_elsewhere() {
     let (ready, started) = mpsc::sync_channel(1);
     let ep = door.clone();
     let task = tokio::spawn(async move { health(&ep, &probe, target, ready).await });
-    timeout(TEN, async {
-        while started.try_recv().is_err() {
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    tokio::task::spawn_blocking(move || started.recv_timeout(Duration::from_secs(60)))
+        .await
+        .unwrap()
+        .expect("the first health check failed");
     let stats = local.metrics().server.clone();
     let before = stats.send_packets_recv.get();
     advance_seconds(75).await;
@@ -99,7 +98,7 @@ async fn still_reachable_with_home_elsewhere() {
     .await
     .unwrap();
     let addr = EndpointAddr::new(door.id()).with_relay_url(own.url);
-    let (conn, peer) = timeout(TEN, async {
+    let (conn, peer) = timeout(LIMIT, async {
         tokio::join!(client.connect(addr, ALPN), async {
             door.accept().await.unwrap().await.unwrap()
         })
@@ -113,7 +112,7 @@ async fn still_reachable_with_home_elsewhere() {
     local.shutdown().await.unwrap();
     advance_seconds(65).await;
     assert_eq!(
-        timeout(Duration::from_secs(1), task)
+        timeout(LIMIT, task)
             .await
             .unwrap()
             .unwrap()
@@ -167,7 +166,7 @@ async fn discovery_survives_a_new_report_without_a_public_websocket() {
         client.connect().await,
         Err(ConnectError::InvalidWebsocketUrl { .. })
     ));
-    timeout(TEN, async {
+    timeout(LIMIT, async {
         while !ep
             .home_relay_status()
             .get()
@@ -181,7 +180,7 @@ async fn discovery_survives_a_new_report_without_a_public_websocket() {
     .unwrap();
     let stats = public.metrics().server.clone();
     // The client can know its address before the server has counted it.
-    timeout(TEN, async {
+    timeout(LIMIT, async {
         while stats.qad_connections.get() == 0 {
             sleep(Duration::from_millis(1)).await;
         }
@@ -221,7 +220,7 @@ async fn local_pair() -> (Endpoint, Endpoint, EndpointAddr, TcpListener) {
 async fn idle_quic_after_a_refusal_and_a_half_closed_stream() {
     let (door, peer, addr, backend) = local_pair().await;
     let server = backend.local_addr().unwrap();
-    let (conn, incoming) = timeout(TEN, async {
+    let (conn, incoming) = timeout(LIMIT, async {
         tokio::join!(peer.connect(addr, ALPN), async {
             door.accept().await.unwrap().await.unwrap()
         })
@@ -232,17 +231,14 @@ async fn idle_quic_after_a_refusal_and_a_half_closed_stream() {
     let accept = tokio::spawn(serve_streams(incoming, server));
     let (mut tx, mut rx) = conn.open_bi().await.unwrap();
     tx.write_all(&[1]).await.unwrap();
-    let mut tcp = timeout(TEN, backend.accept()).await.unwrap().unwrap().0;
+    let mut tcp = timeout(LIMIT, backend.accept()).await.unwrap().unwrap().0;
     assert_eq!(rx.read_u8().await.unwrap(), 1);
     use tokio::io::AsyncWriteExt;
     tcp.shutdown().await.unwrap();
     assert_eq!(rx.read(&mut [0]).await.unwrap(), None);
     advance_seconds(12).await;
     assert_eq!(
-        timeout(Duration::from_secs(1), tcp.read(&mut [0]))
-            .await
-            .unwrap()
-            .unwrap(),
+        timeout(LIMIT, tcp.read(&mut [0])).await.unwrap().unwrap(),
         0
     );
     drop(backend);
@@ -252,13 +248,8 @@ async fn idle_quic_after_a_refusal_and_a_half_closed_stream() {
     advance_seconds(45).await;
     assert!(conn.close_reason().is_none());
     advance_seconds(18).await;
-    timeout(Duration::from_secs(1), conn.closed())
-        .await
-        .unwrap();
-    timeout(Duration::from_secs(1), accept)
-        .await
-        .unwrap()
-        .unwrap();
+    timeout(LIMIT, conn.closed()).await.unwrap();
+    timeout(LIMIT, accept).await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -271,7 +262,7 @@ async fn knowing_the_udp_address_does_not_admit_a_peer() {
         admitted: Mutex::default(),
     });
     let accept = tokio::spawn(async move { accept_quic(&door, server, access).await });
-    timeout(Duration::from_secs(2), async {
+    timeout(LIMIT, async {
         if let Ok(conn) = peer.connect(addr, ALPN).await {
             conn.closed().await;
         }

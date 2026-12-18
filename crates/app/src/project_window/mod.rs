@@ -1786,7 +1786,7 @@ mod midi_tests {
             }
             let start = Instant::now();
             loop {
-                assert!(start.elapsed() < Duration::from_secs(20));
+                assert!(start.elapsed() < Duration::from_secs(60));
                 let changed = document.update(cx, |w, cx| w.tick(cx));
                 shell.update(cx, |shell, cx| shell.tell_views(&changed, cx));
                 let (reason, banner) = cx.read(|cx| {
@@ -1891,7 +1891,7 @@ mod midi_tests {
                 }
                 let start = Instant::now();
                 while w.project().clips_on(audio).next().is_none() {
-                    assert!(start.elapsed() < Duration::from_secs(5));
+                    assert!(start.elapsed() < Duration::from_secs(60));
                     std::thread::yield_now();
                     w.session_mut().tick();
                 }

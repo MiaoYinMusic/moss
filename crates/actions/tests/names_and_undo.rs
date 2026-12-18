@@ -417,6 +417,7 @@ fn many_regions_page_without_skipping_notes() {
                 .sum();
             assert!((1..=1500).contains(&count));
             total += count;
+            assert!(total <= 1601);
             if page["more"] == 0 {
                 break;
             }

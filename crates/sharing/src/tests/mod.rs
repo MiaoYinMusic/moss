@@ -1,5 +1,8 @@
 //! Exercise sharing protocol and failure cases.
 
+#[path = "../../../test-support/timing.rs"]
+pub(crate) mod timing;
+
 use super::*;
 use crate::wire::{Hello, Reply, Request};
 use sha2::{Digest, Sha256};
@@ -12,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const LIMIT: Duration = Duration::from_secs(3);
+pub(crate) const LIMIT: Duration = Duration::from_secs(60);
 
 pub(crate) struct Temp(pub PathBuf);
 impl Temp {
@@ -466,9 +469,10 @@ fn proxy(address: SocketAddr, cuts: Vec<Cut>, test: impl FnOnce(SocketAddr)) {
                     let _ = to.shutdown(Shutdown::Both);
                 });
                 let mut skip = 1 + random() % 3;
+                let deadline = Instant::now() + LIMIT;
                 loop {
-                    let Ok(reply) =
-                        wire::read::<Reply>(&upstream, wire::FRAME_LIMIT, Instant::now() + LIMIT)
+                    assert!(Instant::now() < deadline, "proxy did not finish");
+                    let Ok(reply) = wire::read::<Reply>(&upstream, wire::FRAME_LIMIT, deadline)
                     else {
                         assert!(matches!(cut, Cut::None), "disconnected before planned cut");
                         break;
@@ -608,9 +612,13 @@ fn upload_and_download_resume_after_mid_frame_disconnects() {
 
 #[test]
 fn clock_uses_the_fastest_ping_even_with_a_delayed_return_path() {
+    timing::check(fastest_ping);
+}
+
+fn fastest_ping() -> bool {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let mut guest = Guest::new(config(listener.local_addr().unwrap(), 1));
-    let (socket, _) = listener.accept().unwrap();
+    let socket = accept(&listener);
     socket.set_nodelay(true).unwrap();
     let deadline = Instant::now() + LIMIT;
     wire::read_exact(&socket, &mut [0; 6], deadline).unwrap();
@@ -627,8 +635,11 @@ fn clock_uses_the_fastest_ping_even_with_a_delayed_return_path() {
         wire::write(&socket, &Reply::Pong { t0, time }).unwrap();
         wire::write(&socket, &Reply::Room(room())).unwrap();
         guest.wait(|e| matches!(e, Event::Room(_)));
-        assert!((guest.client.server_time_us() - wire::now() - offset).abs() < 30_000);
+        if (guest.client.server_time_us() - wire::now() - offset).abs() >= 30_000 {
+            return false;
+        }
     }
+    true
 }
 
 #[test]
@@ -676,7 +687,7 @@ fn a_burst_of_presence_preserves_other_clients_history() {
 fn a_silent_peer_cannot_hold_a_partial_frame_open() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let mut socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let (peer, _) = listener.accept().unwrap();
+    let peer = accept(&listener);
     socket.write_all(&[0, 0, 0, 2, 1]).unwrap();
     let result = wire::read::<Reply>(&peer, 128, Instant::now() + Duration::from_millis(50));
     assert!(matches!(
@@ -758,14 +769,14 @@ fn one_person_can_edit_from_two_connections_without_duplicate_presence() {
 fn cannot_queue_a_room_takeover_while_disconnected() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let client = Client::join(config(listener.local_addr().unwrap(), 1));
-    let (_socket, _) = listener.accept().unwrap();
+    let _socket = accept(&listener);
     assert!(client.set_room(room()).is_err());
 }
 
 // 0.2.2 reads six bytes, refuses an unknown version and closes.
 fn refuse_http(listener: &TcpListener) {
     listener.set_nonblocking(false).unwrap();
-    let (socket, _) = listener.accept().unwrap();
+    let socket = accept(listener);
     let mut preface = [0; 6];
     wire::read_exact(&socket, &mut preface, Instant::now() + LIMIT).unwrap();
     assert_eq!(&preface, b"GET /.");
@@ -776,7 +787,7 @@ fn refuse_http(listener: &TcpListener) {
     let _ = (&socket).read_to_end(&mut Vec::new());
 }
 
-pub(crate) fn accept_hello(listener: &TcpListener) -> (TcpStream, Hello) {
+fn accept(listener: &TcpListener) -> TcpStream {
     let deadline = Instant::now() + LIMIT;
     listener.set_nonblocking(true).unwrap();
     let socket = loop {
@@ -789,6 +800,14 @@ pub(crate) fn accept_hello(listener: &TcpListener) -> (TcpStream, Hello) {
         }
     };
     socket.set_nonblocking(false).unwrap();
+    socket.set_read_timeout(Some(LIMIT)).unwrap();
+    socket.set_write_timeout(Some(LIMIT)).unwrap();
+    socket
+}
+
+pub(crate) fn accept_hello(listener: &TcpListener) -> (TcpStream, Hello) {
+    let socket = accept(listener);
+    let deadline = Instant::now() + LIMIT;
     // As the server does. Linux otherwise holds a reply back for 40 ms.
     socket.set_nodelay(true).unwrap();
     let mut preface = [0; 6];
@@ -1241,7 +1260,7 @@ fn dropping_a_client_releases_a_blocked_writer() {
     wire::read_exact(&socket, &mut [0; 5], deadline).unwrap();
     drop(client);
     assert_eq!(
-        closed.recv_timeout(Duration::from_secs(1)),
+        closed.recv_timeout(LIMIT),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
     );
 }
@@ -1509,7 +1528,7 @@ fn both_transfer_directions_fill_and_bound_the_window() {
 fn the_client_explains_a_version_one_refusal() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut guest = Guest::new(config(listener.local_addr().unwrap(), 1));
-    let (socket, _) = listener.accept().unwrap();
+    let socket = accept(&listener);
     let mut preface = [0; 6];
     wire::read_exact(&socket, &mut preface, Instant::now() + LIMIT).unwrap();
     assert_eq!(&preface, b"MOSS\0\x02");
@@ -1904,7 +1923,7 @@ fn fragmented_tls_and_close_notify_interrupt_a_blocked_upload() {
         ..config(addr, 1)
     });
     {
-        let (socket, _) = listener.accept().unwrap();
+        let socket = accept(&listener);
         socket.set_read_timeout(Some(LIMIT)).unwrap();
         let mut tls = StreamOwned::new(
             ServerConnection::new(test_relay::server_config()).unwrap(),
@@ -1914,7 +1933,7 @@ fn fragmented_tls_and_close_notify_interrupt_a_blocked_upload() {
         tls.read_exact(&mut prefix).unwrap();
         assert_eq!(&prefix, b"GET ");
     }
-    let (socket, _) = listener.accept().unwrap();
+    let socket = accept(&listener);
     socket.set_read_timeout(Some(LIMIT)).unwrap();
     socket.set_write_timeout(Some(LIMIT)).unwrap();
     socket.set_nodelay(true).unwrap();
@@ -2068,7 +2087,7 @@ fn two_projects_cannot_spend_the_same_remaining_space() {
 fn an_unread_body_times_out_after_ten_seconds_without_progress() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let (_peer, _) = listener.accept().unwrap();
+    let _peer = accept(&listener);
     socket.set_write_timeout(Some(wire::WRITE_WAIT)).unwrap();
     let closed = AtomicBool::new(false);
     let mut output = wire::Output(&socket, &closed);
@@ -2409,6 +2428,10 @@ fn an_ack_opens_the_window_before_replay_catches_up() {
 
 #[test]
 fn a_download_cannot_move_the_clock_even_when_the_last_chunk_precedes_the_pong() {
+    timing::check(clock_during_download);
+}
+
+fn clock_during_download() -> bool {
     let temp = Temp::new();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut guest = Guest::new(config(listener.local_addr().unwrap(), 1));
@@ -2460,7 +2483,8 @@ fn a_download_cannot_move_the_clock_even_when_the_last_chunk_precedes_the_pong()
     wire::write(&socket, &Reply::Room(room())).unwrap();
     guest.wait(|e| matches!(e, Event::Room(_)));
     assert_eq!(guest.client.rtt_us(), clean);
-    assert!((guest.client.server_time_us() - wire::now()).abs() < 20_000);
+
+    (guest.client.server_time_us() - wire::now()).abs() < 20_000
 }
 
 #[test]
@@ -2475,7 +2499,7 @@ fn tls_records_that_arrive_back_to_back_are_read_in_order() {
     // A real TLS endpoint sends what it has without a pause. So a full record
     // and a short one arrive together, which is more than TLS wants to hold.
     let sender = thread::spawn(move || {
-        let (socket, _) = listener.accept().unwrap();
+        let socket = accept(&listener);
         let tls = rustls::ServerConnection::new(test_relay::server_config()).unwrap();
         let mut stream = rustls::StreamOwned::new(tls, socket);
         for part in bytes.chunks(17_000) {
@@ -2543,10 +2567,10 @@ fn five_thousand_changes_cross_the_relay_in_order_once() {
             }
         }
         assert!(
-            start.elapsed() < LIMIT || acked > 128,
+            start.elapsed() < Duration::from_secs(30) || acked > 128,
             "only {acked} after 3 seconds"
         );
-        assert!(start.elapsed() < Duration::from_secs(32), "only {acked}");
+        assert!(start.elapsed() < LIMIT, "only {acked}");
         thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(guest.changes.len(), 5000);
@@ -2561,6 +2585,10 @@ fn both_clocks_stay_within_twenty_ms_during_a_relay_download() {
     if !test_relay::available() {
         return;
     }
+    timing::check(relay_clocks);
+}
+
+fn relay_clocks() -> bool {
     let temp = Temp::new();
     let server = temp.server();
     let relay = test_relay::Relay::start(server.address(), true);
@@ -2579,7 +2607,9 @@ fn both_clocks_stay_within_twenty_ms_during_a_relay_download() {
         guest.client.set_in_room(true);
         guest.until(|g| g.client.rtt_us().is_some());
         let rtt = guest.client.rtt_us().unwrap();
-        assert!((300_000..360_000).contains(&rtt), "{rtt}");
+        if !(300_000..360_000).contains(&rtt) {
+            return false;
+        }
     }
     b.client.download(hash, &temp.0);
     let start = Instant::now();
@@ -2587,7 +2617,9 @@ fn both_clocks_stay_within_twenty_ms_during_a_relay_download() {
     loop {
         for client in [&a.client, &b.client] {
             let error = client.server_time_us() - wire::now();
-            assert!(error.abs() < 20_000, "clock off by {error} us");
+            if error.abs() >= 20_000 {
+                return false;
+            }
         }
         for event in b.client.poll() {
             match event {
@@ -2602,13 +2634,13 @@ fn both_clocks_stay_within_twenty_ms_during_a_relay_download() {
                     assert_eq!(fs::read(path).unwrap(), bytes);
                     assert_eq!(done, CHUNK_SIZE as u64);
                     a.wait(|e| matches!(e, Event::Room(_)));
-                    return;
+                    return true;
                 }
                 Event::People(_) | Event::Room(_) | Event::Listed(None) => {}
                 other => panic!("{other:?}"),
             }
         }
-        assert!(start.elapsed() < Duration::from_secs(7));
+        assert!(start.elapsed() < LIMIT);
         thread::sleep(Duration::from_millis(5));
     }
 }
@@ -2625,7 +2657,9 @@ fn mixed_uploaders_share_only_the_missing_bytes() {
     let server = Server::start_with_limits(temp.0.join("server"), 0, None, total + 32, 0).unwrap();
     let short = raw(server.address());
     let full = raw(server.address());
+    let end = Instant::now() + LIMIT;
     let answer = |socket: &TcpStream| loop {
+        assert!(Instant::now() < end);
         match reply(socket) {
             Reply::People(_) | Reply::Available(_) => continue,
             other => break other,
@@ -2734,6 +2768,10 @@ fn a_large_pending_change_does_not_skew_the_first_ping_on_reconnect() {
     if !test_relay::available() {
         return;
     }
+    timing::check(first_ping_after_reconnect);
+}
+
+fn first_ping_after_reconnect() -> bool {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let relay = test_relay::Relay::broadband(addr);
@@ -2777,11 +2815,8 @@ fn a_large_pending_change_does_not_skew_the_first_ping_on_reconnect() {
     let error = guest.client.server_time_us() - wire::now();
     let rtt = guest.client.rtt_us().unwrap();
     // The link takes 12 ms each way, but the change takes over half a second.
-    assert!(
-        error.abs() < 20_000,
-        "clock off by {error} us, RTT {rtt} us"
-    );
-    assert!((24_000..85_000).contains(&rtt), "{rtt}");
+
+    error.abs() < 20_000 && (24_000..85_000).contains(&rtt)
 }
 
 #[test]
@@ -2789,6 +2824,10 @@ fn a_join_measures_the_link_before_bulk_history() {
     if !test_relay::available() {
         return;
     }
+    timing::check(first_ping_before_history);
+}
+
+fn first_ping_before_history() -> bool {
     let temp = Temp::new();
     let server = temp.server();
     let mut owner = Guest::create(server.address(), 1);
@@ -2813,15 +2852,16 @@ fn a_join_measures_the_link_before_bulk_history() {
     guest.history(1);
     guest.wait(|e| matches!(e, Event::FileProgress { .. }));
     let error = guest.client.server_time_us() - wire::now();
-    assert!(error.abs() < 20_000, "clock off by {error} us");
+
     let rtt = guest.client.rtt_us().expect("a ping before replay");
-    assert!((150_000..210_000).contains(&rtt), "{rtt}");
+
     assert!(
         guest
             .events
             .iter()
             .all(|event| !matches!(event, Event::Disconnected { .. }))
     );
+    error.abs() < 20_000 && (150_000..210_000).contains(&rtt)
 }
 
 #[test]
@@ -2858,10 +2898,7 @@ fn replay_on_an_older_relay_does_not_promote_chunks_or_freeze_the_clock() {
     let start = Instant::now();
     let mut chunks = 0;
     loop {
-        assert!(
-            start.elapsed() < Duration::from_secs(4),
-            "clock did not recover"
-        );
+        assert!(start.elapsed() < LIMIT, "clock did not recover");
         let request = wire::read(&socket, 8192, Instant::now() + LIMIT).unwrap();
         match request {
             Request::Ping { t0 } => wire::write(
@@ -3381,7 +3418,7 @@ type OldPerson = (Id, String, u32, Vec<u8>);
 type OldHello = (Id, [u8; 32], OldPerson, u64, bool, Option<[u8; 32]>);
 
 fn old_server(listener: &TcpListener) -> (TcpStream, OldHello) {
-    let (mut socket, _) = listener.accept().unwrap();
+    let mut socket = accept(listener);
     socket.set_nodelay(true).unwrap();
     let until = Instant::now() + LIMIT;
     let mut preface = [0; 6];

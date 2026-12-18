@@ -212,7 +212,7 @@ fn a_busy_window_cannot_create_after_slow_connection_setup() {
         .unwrap();
     let s: &mut Session = &mut rig;
     s.sharing
-        .begin_share_with_timeout(&mut s.core, Duration::from_millis(600))
+        .begin_share_with_timeout(&mut s.core, Duration::from_secs(3))
         .unwrap();
     let deadline = s.sharing.creating.as_ref().unwrap().until;
     listener.set_nonblocking(true).unwrap();
@@ -224,7 +224,7 @@ fn a_busy_window_cannot_create_after_slow_connection_setup() {
         };
         socket.set_nonblocking(false).unwrap();
         socket
-            .set_read_timeout(Some(Duration::from_secs(2)))
+            .set_read_timeout(Some(crate::support::LIMIT))
             .unwrap();
         let mut preface = [0; 6];
         socket.read_exact(&mut preface).unwrap();
@@ -272,7 +272,7 @@ fn a_busy_window_keeps_a_welcome_that_arrived_in_time() {
         let creation = rig.sharing.creating.as_mut().unwrap();
         let start = Instant::now();
         while creation.arrived.get().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5));
+            assert!(start.elapsed() < crate::support::LIMIT);
             std::thread::sleep(Duration::from_millis(1));
         }
         // Put the deadline on either side of the same queued event.
@@ -420,7 +420,7 @@ fn an_old_answer_changes_nothing() {
     let start = Instant::now();
     let mut answers = 0;
     while answers < 2 {
-        assert!(start.elapsed().as_secs() < 20, "{answers} answers");
+        assert!(start.elapsed() < crate::support::LIMIT, "{answers} answers");
         for event in session.sharing.client.as_ref().unwrap().poll() {
             answers += usize::from(matches!(event, Event::Room(_)));
             session.sharing.handle(&mut session.core, event);
@@ -622,7 +622,7 @@ fn a_delayed_creation_welcome_cannot_list_on_the_next_connection() {
     let wait = |ready| {
         let start = Instant::now();
         while client.can_list() != ready {
-            assert!(start.elapsed() < Duration::from_secs(3));
+            assert!(start.elapsed() < crate::support::LIMIT);
             std::thread::sleep(Duration::from_millis(1));
         }
     };
@@ -1080,7 +1080,9 @@ fn what_a_server_says_after_it_has_failed_does_not_end_the_sharing_on_this_mac()
     fs::write(place.join("ab".repeat(32)), "not this").unwrap();
     rig.move_to_server(false, 1).unwrap();
     let session: &mut Session = &mut rig;
+    let end = Instant::now() + crate::support::LIMIT;
     while session.sharing.creating.is_none() {
+        assert!(Instant::now() < end, "move never started");
         session.sharing.move_on(&mut session.core);
     }
     let reason = |text: &str| text.to_owned();

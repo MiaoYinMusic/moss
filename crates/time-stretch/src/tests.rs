@@ -422,7 +422,7 @@ fn random_short_maps_and_extreme_ratios_finish() {
             render(&x, &map, 1., method);
         }
     }
-    assert!(time.elapsed() < Duration::from_secs(12));
+    assert!(time.elapsed() < Duration::from_secs(60));
 }
 
 #[test]

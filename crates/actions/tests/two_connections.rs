@@ -14,7 +14,7 @@ use support::Rig;
 
 fn send(d: &mut ActionRunner, r: &mut Rig, actions: Value) -> Result<Value, Problem> {
     let request = Request::parse(json!({"label":"Arrange","actions":actions}))?;
-    for _ in 0..2000 {
+    for () in support::attempts() {
         match d.perform(r, &Pointing::default(), &request)? {
             Outcome::Done(answer) => return Ok(answer),
             Outcome::NotYet(_) => r.tick(),
@@ -635,7 +635,7 @@ fn a_finished_job_is_news_only_for_the_others() {
         .as_u64()
         .unwrap();
     let mut heard = news(&mut a, &mut r).0;
-    for _ in 0..2000 {
+    for () in support::attempts() {
         r.tick();
         let state = a.job(&mut r, job).unwrap();
         heard.extend(news(&mut a, &mut r).0);
@@ -666,7 +666,7 @@ fn a_step_of_somebody_else_has_their_name() {
         });
         ben.join(&anna.sharing().invite.clone().unwrap());
         let agree = |anna: &mut Rig, ben: &mut Rig| {
-            for _ in 0..5000 {
+            for () in support::attempts() {
                 anna.tick();
                 ben.tick();
                 if anna.sharing().unsent + ben.sharing().unsent == 0

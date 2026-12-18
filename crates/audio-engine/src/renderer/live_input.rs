@@ -401,12 +401,14 @@ mod tests {
     fn several_threads_can_write() {
         let queue = LiveQueue::default();
         const EACH: u64 = 20_000;
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
         std::thread::scope(|scope| {
             for key in 0..4 {
                 let queue = &queue;
                 scope.spawn(move || {
                     for n in 0..EACH {
                         while !queue.push(n, ON, key) {
+                            assert!(std::time::Instant::now() < end, "queue stayed full");
                             std::thread::yield_now();
                         }
                     }
@@ -415,6 +417,10 @@ mod tests {
             // Each thread's events stay in order, and none gets lost.
             let mut next = [0; 4];
             while next != [EACH; 4] {
+                assert!(
+                    std::time::Instant::now() < end,
+                    "missing events after {next:?}"
+                );
                 if let Some((nanos, _, key)) = queue.pop() {
                     assert_eq!(nanos, next[usize::from(key)]);
                     next[usize::from(key)] += 1;

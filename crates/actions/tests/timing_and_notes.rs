@@ -9,7 +9,7 @@ use support::Rig;
 
 fn perform(d: &mut ActionRunner, r: &mut Rig, actions: Value) -> Result<Value, Problem> {
     let req: Request = serde_json::from_value(json!({"label":"Edit","actions":actions})).unwrap();
-    for _ in 0..2000 {
+    for () in support::attempts() {
         match d.perform(r, &Pointing::default(), &req)? {
             Outcome::Done(answer) => return Ok(answer["done"].clone()),
             Outcome::NotYet(_) => r.tick(),

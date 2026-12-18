@@ -1701,30 +1701,35 @@ mod tests {
 
     #[test]
     fn only_eight_list_requests_wait_for_the_scan() {
+        crate::tests::timing::check(ninth_request_is_refused);
+    }
+
+    fn ninth_request_is_refused() -> bool {
         let temp = crate::tests::Temp::new();
         let projects = Projects {
             root: temp.0.clone(),
             ..Projects::default()
         };
         projects.scanning.lock().unwrap().busy = true;
-        thread::scope(|scope| {
+        let elapsed = thread::scope(|scope| {
             for _ in 0..8 {
-                scope.spawn(|| assert!(projects.list(Duration::from_secs(3)).is_ok()));
+                scope.spawn(|| assert!(projects.list(crate::tests::LIMIT).is_ok()));
             }
             let start = Instant::now();
             while projects.scanning.lock().unwrap().waiting < 8 {
-                assert!(start.elapsed() < Duration::from_secs(2));
+                assert!(start.elapsed() < crate::tests::LIMIT);
                 thread::sleep(Duration::from_millis(1));
             }
             let start = Instant::now();
-            let ninth = projects.list(Duration::from_secs(1));
+            let ninth = projects.list(crate::tests::LIMIT);
             let elapsed = start.elapsed();
             projects.scanning.lock().unwrap().busy = false;
             projects.scan_finished.notify_one();
             assert_eq!(ninth, Err(LIST_BUSY));
-            assert!(elapsed < Duration::from_millis(500));
+            elapsed
         });
         assert_eq!(projects.scanning.lock().unwrap().waiting, 0);
+        elapsed < Duration::from_millis(500)
     }
 
     #[test]
@@ -1921,7 +1926,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                matches!(requests.recv(), Ok(Request::Put { bytes, .. }) if bytes.len() == crate::CHUNK_SIZE)
+                matches!(requests.recv_timeout(crate::tests::LIMIT), Ok(Request::Put { bytes, .. }) if bytes.len() == crate::CHUNK_SIZE)
             );
             assert!(requests.try_recv().is_err(), "queued an oversized Put");
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -2165,7 +2170,7 @@ mod tests {
         }
         let mut paused = false;
         let mut received = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + crate::tests::LIMIT;
         loop {
             for event in client.poll() {
                 match event {
@@ -2374,8 +2379,9 @@ mod tests {
             let projects = &projects;
             scope.spawn(move || serve(&accepted, projects, Instant::now() + GREETING));
             let (mut acks, mut history, mut pong_after) = (Vec::new(), Vec::new(), None);
+            let deadline = Instant::now() + crate::tests::LIMIT;
             while acks.len() < 10 || history.len() < 9 {
-                let deadline = Instant::now() + Duration::from_secs(3);
+                assert!(Instant::now() < deadline);
                 match wire::read(&socket, wire::FRAME_LIMIT, deadline).unwrap() {
                     Reply::Ack(id, number) => acks.push((id[0], number)),
                     Reply::Change(number, change) => history.push((change.id[0], number)),

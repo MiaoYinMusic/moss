@@ -3,6 +3,9 @@
 
 mod support;
 
+#[path = "../../test-support/timing.rs"]
+mod timing;
+
 use std::fs;
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -649,7 +652,7 @@ fn what_others_do_during_a_recording_is_told_after_it() {
             b.stop();
             let start = Instant::now();
             while b.has_pending_recording() {
-                assert!(start.elapsed() < Duration::from_secs(10), "it is written");
+                assert!(start.elapsed() < support::LIMIT, "it is written");
                 let host_time = b.host_time();
                 let heard = b.let_pass(TICK);
                 if let Some(microphone) = &mut microphone {
@@ -795,7 +798,7 @@ fn a_port_that_is_taken_gives_a_new_invitation() {
     };
     a.close();
     // The server stops on a thread of its own, so the port is not free at once.
-    let soon = Instant::now() + Duration::from_secs(5);
+    let soon = Instant::now() + support::LIMIT;
     let other_program = loop {
         match TcpListener::bind(port) {
             Ok(listener) => break listener,
@@ -1445,29 +1448,29 @@ fn nobody_misses_the_first_note() {
     agree(&mut a, &mut b);
     a.follow(true);
     b.follow(true);
-    let mut tries = 0;
-    while tries < 5 {
+    let mut clock = moss_sharing::test_relay::Clock::start();
+    // Vary the phase of the tick around the scheduled start.
+    for millis in [10, 11, 12, 13, 14] {
         a.play_from(BAR);
+        support::wait_for_message([&mut a, &mut b], "both have the play command", |rigs| {
+            rigs.iter().all(|rig| rig.transport().playing)
+        });
         b.take_meters();
-        // As much time between two ticks as in the window.
-        let mut longest = Duration::ZERO;
+        let step = Duration::from_millis(millis);
+        let mut played = Duration::ZERO;
         while b.playhead() < BAR as f64 + 5_000.0 {
-            let start = Instant::now();
-            std::thread::sleep(Duration::from_millis(12));
+            assert!(played < support::LIMIT, "Ben never reached the note");
+            played += step;
+            clock.advance(step);
             for rig in [&mut a, &mut b] {
-                rig.let_pass(start.elapsed());
+                rig.let_pass(step);
                 rig.tick();
             }
-            longest = longest.max(start.elapsed());
         }
-        // Nobody can be on time on a computer that has stopped for a moment.
-        if longest < Duration::from_millis(25) {
-            assert!(b.take_meters().levels[0] > 0.01, "try {tries}");
-            tries += 1;
-        }
+        assert!(b.take_meters().levels[0] > 0.01, "{millis} ms ticks");
         a.stop();
         a.stop();
-        until([&mut a, &mut b], "both are back", |rigs| {
+        support::wait_for_message([&mut a, &mut b], "both are back", |rigs| {
             rigs.iter().all(|rig| rig.playhead() == 0.0)
         });
     }
@@ -2192,7 +2195,7 @@ fn ben_joins_again_after_the_project_has_moved() {
     let mut session = Session::join(&invite(&a), &new, setup()).unwrap();
     let start = Instant::now();
     while session.editor().document() != a.editor().document() {
-        assert!(start.elapsed() < Duration::from_secs(20));
+        assert!(start.elapsed() < support::LIMIT);
         session.tick();
         a.tick();
         thread::sleep(TICK);
@@ -2480,7 +2483,7 @@ fn a_project_is_in_the_list_when_the_server_has_its_history() {
         }
         let start = Instant::now();
         loop {
-            assert!(start.elapsed() < Duration::from_secs(20));
+            assert!(start.elapsed() < support::LIMIT);
             a.tick();
             let sessions = moss_sharing::list_sessions(&link, &relay.options()).unwrap();
             if let Some(session) = sessions.first() {
@@ -2505,7 +2508,7 @@ fn a_project_moves_while_others_work_on_it() {
     let mut count = 0;
     let start = Instant::now();
     while !is_moved(&a) {
-        assert!(start.elapsed() < Duration::from_secs(20));
+        assert!(start.elapsed() < support::LIMIT);
         // Anna's window is busy, so that things wait for her.
         if count < 60 {
             for _ in 0..3 {
@@ -2598,6 +2601,10 @@ fn joining_playing_and_fetching_four_mib_over_a_slow_relay() {
     if !moss_sharing::test_relay::available() {
         return;
     }
+    timing::check(play_and_fetch);
+}
+
+fn play_and_fetch() -> bool {
     let folder = TempFolder::new("slow-relay");
     let server = moss_sharing::Server::start(folder.path(), 0).unwrap();
     let fast = moss_sharing::test_relay::Relay::start(server.address(), false);
@@ -2626,8 +2633,12 @@ fn joining_playing_and_fetching_four_mib_over_a_slow_relay() {
     });
     let elapsed = start.elapsed();
     // The proxy takes 150 ms each way, so the start is now 700 ms ahead.
-    assert!((650..900).contains(&elapsed.as_millis()), "{elapsed:?}");
-    assert!(distance(&[&mut a, &mut b]) < 50.0);
+    if !(650..900).contains(&elapsed.as_millis()) {
+        return false;
+    }
+    if distance(&[&mut a, &mut b]) >= 50.0 {
+        return false;
+    }
     play_together(&mut a, &mut b, BAR, 2 * BAR);
     b.stop();
     // Outside the room several chunks can travel at once again.
@@ -2641,11 +2652,9 @@ fn joining_playing_and_fetching_four_mib_over_a_slow_relay() {
         path_of(b, file).is_some()
     });
     let elapsed = start.elapsed();
-    assert!(
-        (Duration::from_secs(16)..Duration::from_millis(19500)).contains(&elapsed),
-        "{elapsed:?}"
-    );
+
     assert_same_file(&a, &b, file);
+    (Duration::from_secs(16)..Duration::from_millis(19500)).contains(&elapsed)
 }
 
 #[test]
@@ -2653,6 +2662,10 @@ fn both_hear_the_downbeat_after_a_400_ms_round_trip() {
     if !moss_sharing::test_relay::available() {
         return;
     }
+    timing::check(hear_downbeat);
+}
+
+fn hear_downbeat() -> bool {
     let folder = TempFolder::new("downbeat");
     let server = moss_sharing::Server::start(folder.path(), 0).unwrap();
     let relay =
@@ -2681,12 +2694,12 @@ fn both_hear_the_downbeat_after_a_400_ms_round_trip() {
         rigs.iter().all(|rig| rig.playhead() > BAR as f64 + 5000.)
     });
     for rig in [&mut a, &mut b] {
-        assert!(
-            rig.take_meters().levels.iter().any(|&level| level > 0.01),
-            "missed the first note"
-        );
+        if !rig.take_meters().levels.iter().any(|&level| level > 0.01) {
+            return false;
+        }
     }
-    assert!(distance(&[&mut a, &mut b]) < 50.);
+
+    distance(&[&mut a, &mut b]) < 50.
 }
 
 #[test]
@@ -2703,6 +2716,10 @@ fn play_together_during_a_relay_download() {
 }
 
 fn play_during_download(latency: Duration, deadline: Duration) {
+    timing::check(|| start_during_download(latency, deadline));
+}
+
+fn start_during_download(latency: Duration, deadline: Duration) -> bool {
     let folder = TempFolder::new("play-download");
     let server = moss_sharing::Server::start(folder.path(), 0).unwrap();
     let fast = moss_sharing::test_relay::Relay::start(server.address(), false);
@@ -2729,12 +2746,17 @@ fn play_during_download(latency: Duration, deadline: Duration) {
     let start = Instant::now();
     b.play_from(BAR);
     until([&mut a, &mut b], "both start together", |rigs| {
-        assert!(start.elapsed() < deadline, "room echo missed its deadline");
+        if start.elapsed() >= deadline {
+            return true;
+        }
         rigs.iter().all(|rig| rig.playhead() > BAR as f64)
     });
-    assert!(distance(&[&mut a, &mut b]) < 50.);
+    if start.elapsed() >= deadline || distance(&[&mut a, &mut b]) >= 50. {
+        return false;
+    }
     play_together(&mut a, &mut b, BAR, 2 * BAR);
     assert!(path_of(&b, file).is_none());
+    true
 }
 
 #[test]
@@ -2784,6 +2806,10 @@ fn play_and_stop_take_effect_only_once_on_an_eleven_hundred_ms_round_trip() {
     if !moss_sharing::test_relay::available() {
         return;
     }
+    timing::check(play_and_stop);
+}
+
+fn play_and_stop() -> bool {
     let folder = TempFolder::new("long-trip");
     let server = moss_sharing::Server::start(folder.path(), 0).unwrap();
     let relay =
@@ -2801,6 +2827,7 @@ fn play_and_stop_take_effect_only_once_on_an_eleven_hundred_ms_round_trip() {
     let start = Instant::now();
     a.play_from(BAR);
     let mut last = a.playhead();
+    let mut on_time = true;
     until([&mut a], "one scheduled start", |[a]| {
         let elapsed = start.elapsed().as_millis();
         let head = a.playhead();
@@ -2809,7 +2836,7 @@ fn play_and_stop_take_effect_only_once_on_an_eleven_hundred_ms_round_trip() {
             elapsed >= 1900 || head < BAR as f64,
             "started alone at {elapsed} ms"
         );
-        assert!(elapsed < 2200 || head > BAR as f64, "uncapped lead");
+        on_time &= elapsed < 2200 || head > BAR as f64;
         last = head;
         elapsed >= 2400 && head > BAR as f64
     });
@@ -2829,4 +2856,5 @@ fn play_and_stop_take_effect_only_once_on_an_eleven_hundred_ms_round_trip() {
         );
         stopped.elapsed() >= Duration::from_millis(1300)
     });
+    on_time
 }

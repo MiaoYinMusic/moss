@@ -168,7 +168,7 @@ impl Anchor {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
 
     use super::*;
 
@@ -242,23 +242,27 @@ mod tests {
     #[test]
     fn a_racing_reader_never_sees_a_torn_anchor() {
         let playhead = Playhead::default();
-        let done = AtomicBool::new(false);
+        const COUNT: u64 = 2_000_000;
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                for n in 0..2_000_000u64 {
+                for n in 0..COUNT {
                     playhead.publish(Anchor {
                         host_nanos: n,
                         ticks: n as f64,
                         run: Run { seeks: n, ..RUN },
                     });
                 }
-                done.store(true, Relaxed);
             });
-            while !done.load(Relaxed) {
+            let start = Instant::now();
+            loop {
+                assert!(start.elapsed() < Duration::from_secs(60), "no final anchor");
                 let written = playhead.written.load(Acquire);
                 if let Some(a) = written.checked_sub(1).and_then(|n| playhead.read(n)) {
                     assert_eq!(a.ticks, a.host_nanos as f64);
                     assert_eq!(a.run.seeks, a.host_nanos);
+                    if written == COUNT {
+                        break;
+                    }
                 }
             }
         });

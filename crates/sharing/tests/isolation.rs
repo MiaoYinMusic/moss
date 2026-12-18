@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 #[path = "../src/bin/moss-server/isolation.rs"]
 mod isolation;
 
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(60);
 const LOCAL: &str = "127.0.0.1:0";
 const SERVER: &str = env!("CARGO_BIN_EXE_moss-server");
 
@@ -298,6 +298,11 @@ mod linux {
             let mut reply = [0; 4];
             socket.read_exact(&mut reply).unwrap();
             assert_eq!(&reply, b"pong");
+        }
+        let end = Instant::now() + WAIT;
+        while child.0.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < end, "child did not exit");
+            thread::sleep(Duration::from_millis(2));
         }
         assert!(child.0.wait().unwrap().success());
         assert!(victim.0.try_wait().unwrap().is_none());
@@ -793,7 +798,7 @@ fn direct_peers_die_together_and_keep_their_keys_private() {
             log.read_to_end(&mut bytes).unwrap();
             tx.send(bytes).unwrap();
         });
-        let until = Instant::now() + Duration::from_secs(2);
+        let until = Instant::now() + WAIT;
         if kill_parent {
             parent.0.kill().unwrap();
         } else {

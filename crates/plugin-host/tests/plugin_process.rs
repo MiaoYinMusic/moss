@@ -3,6 +3,9 @@
 //! Not a normal test binary: it starts itself as a plugin process, which must
 //! happen first in `main`. The timing tests run before the other children start.
 
+#[path = "../../test-support/timing.rs"]
+mod timing;
+
 use std::io::{BufRead, BufReader};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -41,6 +44,7 @@ const WORK_IN_SET_STATE: u8 = b'w';
 const DIE_IN_PROCESS: u8 = 0;
 const HANG_IN_PROCESS: u8 = 1;
 const STALL_IN_PROCESS: u8 = 2;
+const WAIT_FOR_RELEASE: u8 = 3;
 
 const APP_FLAG: &str = "--app-that-gets-killed";
 const UPDATED_APP_FLAG: &str = "--app-that-gets-updated";
@@ -81,16 +85,18 @@ fn main() -> ExitCode {
         log,
     });
 
-    // These two tests infer background loading from the child's CPU
+    // Run cancellation alone so every new child belongs to this load.
+    // The next two tests infer background loading from the child's CPU
     // time. Starting all other children at once can starve its worker.
-    let first: [Test; 2] = [
+    let first: [Test; 3] = [
+        ("loading can be cancelled", loading_can_be_cancelled),
         ("a render waits for sounds", a_render_waits_for_sounds),
         (
             "settings wait until sounds are loaded",
             settings_wait_until_sounds_are_loaded,
         ),
     ];
-    let tests: [Test; 23] = [
+    let tests: [Test; 22] = [
         ("in-process AU registration", audio_units::fixture),
         ("Apple Audio Units", audio_units::apple),
         ("parameter requests and edits", parameter_requests),
@@ -128,7 +134,6 @@ fn main() -> ExitCode {
         ),
         ("a dialog is not hanging", a_dialog_is_not_hanging),
         ("failed loads say why", failed_loads_say_why),
-        ("loading can be cancelled", loading_can_be_cancelled),
         ("dropping closes the plugin", dropping_closes_the_plugin),
         ("plugins end with the app", plugins_end_with_the_app),
         ("an updated app is refused", an_updated_app_is_refused),
@@ -249,17 +254,15 @@ impl Rig {
         (left, right)
     }
 
-    /// Plays until a block comes back in time. The threads of this test are not
-    /// real-time threads, so on a busy machine some blocks are late.
     fn hear(&mut self, notes: &[NoteEvent]) -> (f32, f32) {
         let before = self.process.timing().blocks;
-        let (mut sound, _) = self.play(notes);
+        let mut sound = self.play_until(Instant::now() + LONG, notes);
         wait_until("a block in time", || {
-            let in_time = self.process.timing().blocks > before;
-            if !in_time {
-                sound = self.play(&[]).0;
+            if self.process.timing().blocks > before {
+                return true;
             }
-            in_time
+            sound = self.play_until(Instant::now() + LONG, &[]);
+            false
         });
         sound
     }
@@ -683,12 +686,18 @@ fn the_editor_opens_and_closes(plugins: &Plugins) {
 }
 
 fn a_dying_plugin_falls_silent(plugins: &Plugins) {
+    timing::check(|| die_during_playback(plugins));
+}
+
+fn die_during_playback(plugins: &Plugins) -> bool {
     let mut rig = plugins.load(OBEDIENT).unwrap();
     rig.input = 0.5;
     rig.hear(&[]);
     let (sound, time) = rig.play(&[note(DIE_IN_PROCESS, true)]);
     assert_eq!(sound, (0.0, 0.0));
-    assert!(time < 10 * BLOCK_TIME, "{time:?}");
+    if time >= 10 * BLOCK_TIME {
+        return false;
+    }
 
     // Asked for before and after its death is known.
     let first = wait_for(rig.process.save_state(), LONG).unwrap();
@@ -706,6 +715,7 @@ fn a_dying_plugin_falls_silent(plugins: &Plugins) {
     let late = rig.process.timing().late;
     assert_eq!(rig.play(&[]).0, (0.0, 0.0));
     assert_eq!(rig.process.timing().late, late, "it is dead, not late");
+    true
 }
 
 fn a_copy_of_a_dead_plugin_changes_nothing(plugins: &Plugins) {
@@ -725,9 +735,9 @@ fn a_hanging_audio_thread_is_left(plugins: &Plugins) {
     let mut rig = plugins.load(OBEDIENT).unwrap();
     rig.input = 0.5;
     rig.hear(&[]);
-    let (sound, time) = rig.play(&[note(HANG_IN_PROCESS, true)]);
+    let (sound, time) = rig.play_within(Duration::from_secs(1), &[note(HANG_IN_PROCESS, true)]);
     assert_eq!(sound, (0.0, 0.0));
-    assert!(time >= BLOCK_TIME, "{time:?}");
+    assert!(time >= Duration::from_secs(1), "{time:?}");
     // From now on nobody waits for it.
     let fastest = (0..20).map(|_| rig.play(&[]).1).min().unwrap();
     assert!(fastest < BLOCK_TIME / 4, "{fastest:?}");
@@ -741,6 +751,14 @@ fn a_hanging_audio_thread_is_left(plugins: &Plugins) {
     assert_eq!(health, Health::Ended("was stopped".into()));
 }
 
+fn hold_block(plugins: &Plugins, rig: &mut Rig) -> (PathBuf, Instant) {
+    let hold = plugins.log.with_extension(rig.process.id().to_string());
+    fs::write(&hold, "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    rig.play_until(deadline, &[note(WAIT_FOR_RELEASE, true)]);
+    (hold, deadline)
+}
+
 fn a_late_plugin_catches_up(plugins: &Plugins) {
     let mut rig = plugins.load(OBEDIENT).unwrap();
     assert_eq!(rig.hear(&[note(60, true)]).0, 0.125);
@@ -752,16 +770,22 @@ fn a_late_plugin_catches_up(plugins: &Plugins) {
     assert_eq!(rig.hear(&[]).0, 0.125);
     let late = rig.process.timing().late;
     // A callback of several blocks is late once.
-    let deadline = Instant::now() + BLOCK_TIME;
-    rig.play_until(deadline, &[note(STALL_IN_PROCESS, true)]);
+    let (hold, deadline) = hold_block(plugins, &mut rig);
     rig.play_until(deadline, &[]);
     assert_eq!(rig.process.timing().late, late + 1);
     // It misses this, and is told later.
     let missed = [note(60, false), note(64, true), note(67, true)];
-    assert_eq!(rig.play(&missed).0, (0.0, 0.0));
+    assert_eq!(rig.play_until(Instant::now() + LONG, &missed), (0.0, 0.0));
     assert_eq!(rig.process.timing().late, late + 2);
-    rig.play(&[point(3, 1001, 0.125), point(5, 1002, 0.25)]);
-    rig.play(&[point(6, 1001, 0.5), point(7, 1002, f32::NAN)]);
+    rig.play_until(
+        Instant::now() + LONG,
+        &[point(3, 1001, 0.125), point(5, 1002, 0.25)],
+    );
+    rig.play_until(
+        Instant::now() + LONG,
+        &[point(6, 1001, 0.5), point(7, 1002, f32::NAN)],
+    );
+    fs::remove_file(hold).unwrap();
     rig.input = 0.5;
     let mut block = None;
     wait_until("the stalled block", || {
@@ -787,7 +811,7 @@ fn a_plugin_without_time_is_left_alone(plugins: &Plugins) {
     assert!(plugins.log_of(id).is_empty());
     assert_eq!(rig.process.timing().late, late);
     // Now there is time, and it gets the note.
-    rig.play(&[]);
+    rig.play_until(Instant::now() + LONG, &[]);
     wait_until("the note", || plugins.log_of(id) == ["stalls"]);
 }
 
@@ -795,13 +819,14 @@ fn a_pause_is_not_hanging(plugins: &Plugins) {
     let mut rig = plugins.load(OBEDIENT).unwrap();
     // Longer than a plugin may hang, and nobody asks for its health.
     thread::sleep(Duration::from_millis(3_300));
-    rig.play(&[note(STALL_IN_PROCESS, true)]);
+    let (hold, _) = hold_block(plugins, &mut rig);
     assert_eq!(rig.process.health(), Health::Running);
 
     // It is not late if there was no time to begin with, whether it is busy or not.
     let late = rig.process.timing().late;
     rig.play_within(Duration::ZERO, &[]);
     assert_eq!(rig.process.timing().late, late);
+    fs::remove_file(hold).unwrap();
     rig.hear(&[]);
     let late = rig.process.timing().late;
     rig.play_within(Duration::ZERO, &[]);
@@ -834,6 +859,7 @@ fn a_dialog_is_not_hanging(plugins: &Plugins) {
     let start = Instant::now();
     let mut loading = Box::pin(rig.process.load_state(state));
     while wait_for(&mut loading, Duration::from_millis(50)).is_none() {
+        assert!(start.elapsed() < LONG, "dialog did not close");
         assert_eq!(rig.process.health(), Health::Running);
     }
     // Longer than a plugin may hang.
@@ -860,14 +886,20 @@ fn loading_can_be_cancelled(plugins: &Plugins) {
         ids
     };
     let before = children();
-    let load = PluginProcess::load(&plugins.infos[HANGS_WHILE_LOADING], CONFIG);
-    assert!(wait_for(load, Duration::from_secs(1)).is_none());
-    // The other tests start processes too, but all of them end sooner or later.
-    let started: Vec<_> = children()
-        .into_iter()
-        .filter(|id| !before.contains(id))
-        .collect();
-    assert!(!started.is_empty());
+    let mut load = Box::pin(PluginProcess::load(
+        &plugins.infos[HANGS_WHILE_LOADING],
+        CONFIG,
+    ));
+    let mut started = Vec::new();
+    wait_until("the loading child", || {
+        assert!(wait_for(&mut load, Duration::from_millis(20)).is_none());
+        started = children()
+            .into_iter()
+            .filter(|id| !before.contains(id))
+            .collect();
+        !started.is_empty()
+    });
+    drop(load);
     wait_until("the end", || !started.iter().any(|id| is_running(*id)));
 }
 
@@ -897,14 +929,23 @@ fn plugins_end_with_the_app(plugins: &Plugins) {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut line = String::new();
-    BufReader::new(app.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let id = line.trim().parse().unwrap();
-    assert!(is_running(id));
-    app.kill().unwrap();
+    let stdout = app.stdout.take().unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let line = BufReader::new(stdout).lines().next();
+        let _ = send.send(line);
+    });
+    let line = receive.recv_timeout(LONG);
+    let id = line
+        .ok()
+        .flatten()
+        .and_then(Result::ok)
+        .and_then(|line| line.parse().ok());
+    let running = id.is_some_and(is_running);
+    let _ = app.kill();
     app.wait().unwrap();
+    let id = id.expect("app did not report its child");
+    assert!(running, "child ended before the app");
     wait_until("the end", || !is_running(id));
     assert_eq!(plugins.log_of(id), ["terminate", "bundleExit"]);
 }
@@ -913,11 +954,23 @@ fn an_updated_app_is_refused(plugins: &Plugins) {
     let app = plugins.log.with_file_name("updated-app");
     let _ = fs::remove_file(&app);
     fs::copy(env::current_exe().unwrap(), &app).unwrap();
-    let output = Command::new(&app)
+    let mut child = Command::new(&app)
         .arg(UPDATED_APP_FLAG)
         .arg(&plugins.infos[OBEDIENT].path)
-        .output()
+        .stdout(Stdio::piped())
+        .spawn()
         .unwrap();
+    let end = Instant::now() + LONG;
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= end {
+            let _ = child.kill();
+            child.wait().unwrap();
+            panic!("updated app did not exit");
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("was updated"), "{text}");
 }
@@ -945,7 +998,6 @@ fn be_an_app_that_gets_killed(bundle: &Path) -> ! {
     let load = PluginProcess::load(info, CONFIG);
     let (process, _processor) = wait_for(load, LONG).unwrap().unwrap();
     println!("{}", process.id());
-    loop {
-        thread::sleep(LONG);
-    }
+    thread::sleep(2 * LONG);
+    panic!("parent did not stop this app");
 }
