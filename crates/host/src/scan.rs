@@ -2,6 +2,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use std::{env, fs, process};
 
@@ -85,17 +86,26 @@ pub fn scan_build(
     path: &Path,
     timeout: Duration,
 ) -> Result<Vec<PluginInfo>, (ScanError, Vec<String>)> {
+    scan_build_until_cancelled(path, timeout, &AtomicBool::new(false))
+}
+
+pub fn scan_build_until_cancelled(
+    path: &Path,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+) -> Result<Vec<PluginInfo>, (ScanError, Vec<String>)> {
     let deadline = std::time::Instant::now() + timeout;
     let log = Default::default();
     let pipe =
         crate::check::capture(&log).map_err(|e| (ScanError::Failed(e.to_string()), vec![]))?;
-    scan(path, timeout, Some(pipe)).map_err(|e| (e, crate::check::last_lines(&log, deadline)))
+    scan(path, timeout, Some((pipe, cancelled)))
+        .map_err(|e| (e, crate::check::last_lines(&log, deadline)))
 }
 
 fn scan(
     path: &Path,
     timeout: Duration,
-    stderr: Option<std::process::Stdio>,
+    stderr: Option<(std::process::Stdio, &AtomicBool)>,
 ) -> Result<Vec<PluginInfo>, ScanError> {
     let failed = |e: std::io::Error| ScanError::Failed(format!("the scan could not run: {e}"));
     if env::var_os(SCAN_VARIABLE).is_some() {
@@ -110,8 +120,8 @@ fn scan(
     }
     let mut command = Command::new(env::current_exe().map_err(failed)?);
     command.env(SCAN_VARIABLE, path);
-    let result = if let Some(stderr) = stderr {
-        let result = child::run_with_stderr(command, timeout, stderr).map_err(failed)?;
+    let result = if let Some((stderr, cancelled)) = stderr {
+        let result = child::run_with_stderr(command, timeout, stderr, cancelled).map_err(failed)?;
         match result.status {
             None => return Err(ScanError::TimedOut),
             Some(status) if !status.success() => {

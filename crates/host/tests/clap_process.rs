@@ -136,7 +136,10 @@ fn main() {
                 assert_eq!(check.stderr.last().unwrap(), "fixture stopped");
             }
             2 => assert_eq!(check.ended.as_deref(), Some("Timed out")),
-            3 => assert!(check.problems[0].contains("non-finite")),
+            3 => {
+                assert!(check.problems[0].contains("non-finite"));
+                assert!(!check.remarks.iter().any(|r| r.contains("audible")));
+            }
             _ => assert!(check.problems[0].contains("parameter")),
         }
     }

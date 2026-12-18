@@ -3060,3 +3060,28 @@ fn my_effect_behind_a_build_that_only_the_other_has_is_printed() {
     agree(&mut anna, &mut ben);
     hear_the_same(&mut anna, &mut ben);
 }
+
+/// The sound is the same one. Only its mark has come while the file was made.
+#[test]
+fn a_build_entered_during_a_bounce_in_place_is_no_edit_of_the_source() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot) = rig.add_instrument("Keys");
+    let clip = play_notes(&mut rig, track, 0, &[60, 64]);
+    rig.until("it is ready", |rig| {
+        rig.slot_state(slot).status == SlotStatus::Ready
+    });
+    let options = InPlaceOptions {
+        source: SourceAction::Delete,
+        ..Default::default()
+    };
+    rig.bounce_in_place(BounceSource::Tracks(vec![track]), options)
+        .unwrap();
+    rig.tick();
+    rig.edit(|e| e.set_plugin_build(slot, Some([9; 16])))
+        .unwrap();
+    done(&mut rig);
+    let (_, result) = rig.take_finished().pop().unwrap();
+    let said = result.unwrap().remarks.join(" ");
+    assert!(!said.contains("edited"), "{said}");
+    assert!(rig.project().clip(clip).is_none(), "{said}");
+}

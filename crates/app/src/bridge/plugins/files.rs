@@ -1,10 +1,12 @@
 //! A directory swap publishes the record and executable together.
 use super::{Home, Record};
 use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     ffi::CString,
     fs,
     io::{self, Read, Write},
+    os::fd::AsRawFd,
     os::unix::{
         ffi::OsStrExt,
         fs::{OpenOptionsExt, symlink},
@@ -104,7 +106,18 @@ const SIZE: u64 = 500_000_000;
 const COUNT: usize = 20_000;
 
 // Hash sorted relative names with lengths and entry types, including empty folders.
-pub(super) fn bundle(root: &Path, copy: Option<&Path>) -> io::Result<[u8; 32]> {
+pub(super) fn bundle(
+    root: &Path,
+    copy: Option<&Path>,
+    cancelled: &AtomicBool,
+) -> io::Result<[u8; 32]> {
+    let running = || {
+        if cancelled.load(Ordering::Relaxed) {
+            Err(io::Error::other("Cancelled"))
+        } else {
+            Ok(())
+        }
+    };
     let mut todo = vec![PathBuf::new()];
     let mut count = 0;
     let mut left = SIZE;
@@ -113,6 +126,7 @@ pub(super) fn bundle(root: &Path, copy: Option<&Path>) -> io::Result<[u8; 32]> {
     let large = || io::Error::other("Keep the bundle below 500 MB and 20,000 entries.");
     let escape = || io::Error::other("Keep every link and file inside the bundle.");
     while let Some(rel) = todo.pop() {
+        running()?;
         let from = root.join(&rel);
         let to = copy.map(|dir| dir.join(&rel));
         let meta = from.symlink_metadata()?;
@@ -173,6 +187,7 @@ pub(super) fn bundle(root: &Path, copy: Option<&Path>) -> io::Result<[u8; 32]> {
             let mut output = to.as_ref().map(fs::File::create_new).transpose()?;
             let mut remaining = meta.len();
             while remaining != 0 {
+                running()?;
                 let n = (remaining as usize).min(buf.len());
                 input.read_exact(&mut buf[..n])?;
                 if let Some(out) = &mut output {
@@ -184,8 +199,14 @@ pub(super) fn bundle(root: &Path, copy: Option<&Path>) -> io::Result<[u8; 32]> {
             if input.read(&mut buf[..1])? != 0 {
                 return Err(large());
             }
-            if let Some(out) = output {
-                out.set_permissions(meta.permissions())?
+            if let (Some(out), Some(to)) = (output, &to) {
+                out.set_permissions(meta.permissions())?;
+                attributes(&from, to)?;
+                // SAFETY: the output file owns this descriptor until after fsync.
+                if unsafe { libc::fsync(out.as_raw_fd()) } != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                continue;
             }
         } else {
             return Err(escape());
@@ -232,41 +253,59 @@ impl Home {
         }
         let root = root.canonicalize()?;
         let mut records = vec![];
+        let mut skipped = vec![];
         for entry in fs::read_dir(&root)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
+            let Ok(entry) = entry else {
+                skipped.push(root.clone());
                 continue;
-            }
+            };
+            let path = entry.path();
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with(".stage-") {
-                fs::remove_dir_all(entry.path())?;
-                continue;
+            match entry.file_type() {
+                Ok(kind) if !kind.is_dir() => continue,
+                Err(_) => skipped.push(path),
+                Ok(_) if name.starts_with(".stage-") => {
+                    if fs::remove_dir_all(&path).is_err() {
+                        skipped.push(path);
+                    }
+                }
+                Ok(_) if name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                    match read_record(&root, &path) {
+                        Ok(record) => records.push(record),
+                        Err(_) => skipped.push(path),
+                    }
+                }
+                _ => {}
             }
-            if name.len() != 64 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
-                continue;
-            }
-            let data = fs::read(entry.path().join("record.json"))?;
-            let r: Record = serde_json::from_slice(&data)?;
-            if r.sha256.len() != 64
-                || !r.sha256.bytes().all(|b| b.is_ascii_hexdigit())
-                || r.origin.file_name().is_none()
-                || r.folder(&root) != entry.path()
-                || r.classes.is_empty()
-                || r.classes
-                    .iter()
-                    .any(|c| c.id.parse::<moss_host::PluginId>().is_err())
-            {
-                return Err(io::Error::other(
-                    "Check the Plug-ins records in this profile.",
-                ));
-            }
-            records.push(r);
         }
         Ok(Self {
             root,
             records,
+            skipped,
+            grants: Default::default(),
             system: Default::default(),
         })
     }
+}
+
+fn read_record(root: &Path, path: &Path) -> io::Result<Record> {
+    let data = fs::read(path.join("record.json"))?;
+    let r: Record = serde_json::from_slice(&data)?;
+    if r.sha256.len() != 64
+        || !r.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        || r.origin.file_name().is_none()
+        || r.folder(root) != path
+        || !(1..=16).contains(&r.classes.len())
+        || r.classes
+            .iter()
+            .any(|c| c.id.parse::<moss_host::PluginId>().is_err())
+        || !path
+            .join(r.origin.file_name().unwrap())
+            .symlink_metadata()?
+            .is_dir()
+    {
+        return Err(io::Error::other("Invalid plug-in record."));
+    }
+    Ok(r)
 }

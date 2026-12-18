@@ -8,13 +8,17 @@ Which format:
 - CLAP, if nobody asked for another. One C interface without an SDK to link, MIT licence. Topic clap has a complete plug-in in one file.
 - VST3 or AU, if the person also wants it in another program, such as Logic Pro (AU only). The shortest way is a CLAP that clap-wrapper turns into both. Topics vst3 and au.
 
-The way:
-1. Agree with the person on the sound, the knobs with their ranges, the name and the folder. Compilers and SDKs are theirs to install: ask first.
-2. Build a bundle for this Mac.
-3. `{"action":"add","path":"/absolute/path/Name.clap"}`. The first time, the person is asked in the window of Moss. Moss copies the bundle, loads the copy and tests it: with sound, notes, silence, writable controls among the first 200 parameters at both ends, and saved settings. Add returns a job number. Ask the job tool with `{"job":1}` (replace 1 with that number) until finished. The result gives its name, its parameters, level, latency, load and all problems, after a crash also how it ended and its last lines on stderr.
-4. Put it on a track with `do`, like any other plug-in, by its name. `measure` before and after: you cannot hear, so ask the person how it sounds.
-5. After each change build again and add the same path again. Running copies go on with the new build and their settings. A build that fails the test changes nothing.
-`{"action":"look"}` lists what you have added, with crashes and late blocks since then. `{"action":"remove","plugin":"Name"}` moves its whole bundle to the Trash. Your folder stays.
+Only instruments receive notes in Moss. Effects in every format, including `aumf` Audio Units, get no notes.
+
+## Build and try it
+1. Agree on the sound, controls, name and folder. Ask before installing compilers or SDKs. Choose a unique plug-in id before the first add and keep it on every rebuild.
+2. Build a `.clap`, `.vst3` or `.component` folder outside the Moss profile. Keep links inside the bundle. Limits are 500 MB, 20,000 entries and 16 plug-ins per bundle.
+3. Call `plugin` with `{"action":"add","path":"/absolute/path/Name.clap"}`. Moss asks the person to allow this agent and path before copying and testing the bundle. One add runs at a time and eight more can wait.
+4. Give the returned job number to `job`, for example `{"job":1}`. If `finished` is false, check `waiting` or `progress` and ask again later. The check plays a short sound offline, tries controls and restores settings. Read each entry in `result.plugins`. Only `problems` block installation. The report shows the first 40 parameters and how many eligible controls it swept (`parameters_swept` out of `parameters_eligible`, up to 200). Peak and RMS describe the default sound. The worst block fraction uses 512-frame blocks.
+5. Use `do` to put it on a track by name. Use `measure` before and after, and ask the person how it sounds.
+6. Rebuild at the same path and add again. Keep every plug-in id in the bundle. The profile build takes precedence over an installed copy. A failed check leaves the previous build in place. Replacement waits for recording or a bounce to end. A copy that stays unresponsive can restart with its last saved settings.
+
+`{"action":"look"}` lists all builds added to this profile and their uses in the open song. For each current build it counts crashes, hangs and late blocks of copies playing in the open song, plus crashes in bounces and renders. `{"action":"remove","plugin":"Name"}` moves the whole profile bundle to the Trash. Your source folder stays.
 
 Songs depend on it, so from the first version that the person keeps:
 - The id of the plug-in, and the ids, ranges, steps and meaning of its parameters, never change. Songs store values from 0 to 1 between minimum and maximum: another range moves every old value. Add parameters with new ids. If it really has to be different, make a new plug-in with a new id and name.

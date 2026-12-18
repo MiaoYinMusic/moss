@@ -9,4 +9,4 @@ The plug-in is not in the song. Collaborators hear a rendered file of it, and ca
 5. One zip for each format: `ditto -c -k --keepParent Name.clap Name-1.0.0-macos.clap.zip`. Nothing but the bundle inside.
 6. A release with a tag `v1.0.0` that equals the version in the plug-in, the zips as files, and the SHA-256 of each (`shasum -a 256`) in its text. Never replace the files of a release. Make a new version.
 
-Moss does not download plug-ins yet. Until it does, send collaborators the address of the release. They unpack the bundle into `~/Library/Audio/Plug-Ins/CLAP` (`VST3`, `Components`) and use Settings → Plug-ins → Scan Again.
+Moss does not download plug-ins yet. Until it does, send collaborators the address of the release. They unpack the bundle into `~/Library/Audio/Plug-Ins/CLAP` (`VST3`, `Components`) and use Settings → Plug-ins → Scan New and Failed Plug-ins for CLAP and VST3. Audio Units follow the macOS registry.

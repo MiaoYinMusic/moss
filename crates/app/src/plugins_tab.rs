@@ -22,6 +22,23 @@ impl Global for Installed {}
 struct HomeError(String);
 impl Global for HomeError {}
 
+pub(crate) fn show_skipped(skipped: &[PathBuf], cx: &mut App) {
+    if skipped.is_empty() {
+        if cx.try_global::<HomeError>().is_some() {
+            cx.remove_global::<HomeError>();
+        }
+    } else {
+        let paths = skipped
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>();
+        cx.set_global(HomeError(format!(
+            "Skipped {}. Check permissions or add the original bundle again.",
+            paths.join(", ")
+        )));
+    }
+}
+
 /// Observe this entity for scan results and changes made in Settings.
 pub fn library(cx: &App) -> Option<Entity<PluginLibrary>> {
     cx.try_global::<Installed>()?.0.as_ref().ok().cloned()
@@ -63,6 +80,7 @@ pub fn install(args: &crate::args::Args, folder: &Path, cx: &mut App) {
         Ok(mut library) => {
             match Home::open(folder.join("Plug-ins")) {
                 Ok(home) => {
+                    show_skipped(&home.skipped, cx);
                     home.refresh(&mut library);
                     cx.set_global(home);
                 }

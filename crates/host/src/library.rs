@@ -265,12 +265,13 @@ impl PluginLibrary {
     }
 
     fn available(&self) -> impl Iterator<Item = &PluginInfo> {
-        self.bundles()
-            .iter()
-            .rev()
-            .filter(|b| b.enabled)
-            .flat_map(Bundle::classes)
-            .chain(self.profile.iter().map(|(info, _, _)| info))
+        self.profile.iter().map(|(info, _, _)| info).chain(
+            self.bundles()
+                .iter()
+                .rev()
+                .filter(|b| b.enabled)
+                .flat_map(Bundle::classes),
+        )
     }
 
     pub fn find(&self, id: impl Into<PluginId>) -> Option<&PluginInfo> {
@@ -1109,6 +1110,19 @@ mod tests {
         library.set_enabled(&user, true).unwrap();
         assert_eq!(library.plugins(), list);
         assert_eq!(rig.calls(), 0);
+    }
+
+    #[test]
+    fn profile_build_wins_over_an_installed_copy() {
+        let rig = Rig::new();
+        rig.bundle(0, "shell", JSON);
+        let mut library = rig.open();
+        finish(&mut library);
+        let mut local = library.plugins()[0].clone();
+        local.path = "profile/local.vst3".into();
+        library.profile.push((local.clone(), [0; 16], 1));
+        assert_eq!(library.find(local.id), Some(&local));
+        assert_eq!(library.plugins()[0], local);
     }
 
     #[test]
