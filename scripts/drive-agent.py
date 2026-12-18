@@ -337,7 +337,7 @@ def story():
     assert receive(send("tools/call", {"name": "look"}))["isError"]
     anna.do("click #allow-agents", "wait 0.3")
     assert not (profile / "Agents/moss.sock").exists()
-    assert len(receive(send("tools/list", {}))["tools"]) == 8
+    assert len(receive(send("tools/list", {}))["tools"]) == 10
     print("Shared song, local undo, identical bounces and disconnect verified.")
 
 

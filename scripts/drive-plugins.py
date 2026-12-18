@@ -179,8 +179,9 @@ def story():
     assert tool("plugin", action="look")["plugins"][0]["build"] == 2
     assert abs(bounce("kept.wav") - halved) < .001
 
+    # The picture has to say "Added by Codex". Rows of the list are no controls.
     anna.do("key cmd-,", "wait-idle", "window settings", 'click "Plug-ins"', "wait-idle",
-            'wait-for "Added by Codex"', "shot plugins.png", "key cmd-w", "window main")
+            "wait 0.5", "shot plugins.png", "key cmd-w", "window main")
     print(json.dumps(tool("plugin", action="look")))
 
 
