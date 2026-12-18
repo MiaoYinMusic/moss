@@ -2,6 +2,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use std::{env, fs, process};
 
@@ -41,7 +42,7 @@ pub fn default_plugin_dir() -> &'static Path {
     Path::new("/Library/Audio/Plug-Ins/VST3")
 }
 
-/// Lists all VST3 bundles below `root`, sorted by file name. Runs no plugin
+/// Lists VST3 and CLAP bundles below `root`, sorted by file name. Runs no plugin
 /// code. Folders that cannot be read are skipped. Any thread.
 pub fn find_bundles(root: &Path) -> Vec<PathBuf> {
     let mut bundles = Vec::new();
@@ -55,7 +56,7 @@ pub fn find_bundles(root: &Path) -> Vec<PathBuf> {
             let is_bundle = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("vst3"));
-            if is_bundle {
+            if is_bundle || is_clap(&path) {
                 if path.is_dir() {
                     bundles.push(path);
                 }
@@ -78,6 +79,34 @@ pub fn find_bundles(root: &Path) -> Vec<PathBuf> {
 /// The child is this same program, so `main` must begin with
 /// [`run_child_if_requested`](crate::run_child_if_requested).
 pub fn scan_bundle(path: &Path, timeout: Duration) -> Result<Vec<PluginInfo>, ScanError> {
+    scan(path, timeout, None)
+}
+
+pub fn scan_build(
+    path: &Path,
+    timeout: Duration,
+) -> Result<Vec<PluginInfo>, (ScanError, Vec<String>)> {
+    scan_build_until_cancelled(path, timeout, &AtomicBool::new(false))
+}
+
+pub fn scan_build_until_cancelled(
+    path: &Path,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+) -> Result<Vec<PluginInfo>, (ScanError, Vec<String>)> {
+    let deadline = std::time::Instant::now() + timeout;
+    let log = Default::default();
+    let pipe =
+        crate::check::capture(&log).map_err(|e| (ScanError::Failed(e.to_string()), vec![]))?;
+    scan(path, timeout, Some((pipe, cancelled)))
+        .map_err(|e| (e, crate::check::last_lines(&log, deadline)))
+}
+
+fn scan(
+    path: &Path,
+    timeout: Duration,
+    stderr: Option<(std::process::Stdio, &AtomicBool)>,
+) -> Result<Vec<PluginInfo>, ScanError> {
     let failed = |e: std::io::Error| ScanError::Failed(format!("the scan could not run: {e}"));
     if env::var_os(SCAN_VARIABLE).is_some() {
         // Without this check, a program that forgets the call in `main` would
@@ -91,7 +120,19 @@ pub fn scan_bundle(path: &Path, timeout: Duration) -> Result<Vec<PluginInfo>, Sc
     }
     let mut command = Command::new(env::current_exe().map_err(failed)?);
     command.env(SCAN_VARIABLE, path);
-    interpret(path, child::run(command, timeout).map_err(failed)?)
+    let result = if let Some((stderr, cancelled)) = stderr {
+        let result = child::run_with_stderr(command, timeout, stderr, cancelled).map_err(failed)?;
+        match result.status {
+            None => return Err(ScanError::TimedOut),
+            Some(status) if !status.success() => {
+                return Err(ScanError::Crashed(status.to_string()));
+            }
+            _ => result,
+        }
+    } else {
+        child::run(command, timeout).map_err(failed)?
+    };
+    interpret(path, result)
 }
 
 /// In `main()`: if this process was started by [`scan_bundle`], scans the bundle,
@@ -113,7 +154,54 @@ pub(crate) fn background_priority() {
     }
 }
 
+pub(crate) fn is_clap(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("clap"))
+}
+
 fn report_classes(bundle: &OsStr) {
+    if Path::new(bundle)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("component"))
+    {
+        match crate::au::registry::bundle_units(Path::new(bundle)) {
+            Ok(units) => {
+                for unit in units {
+                    let p = unit.info;
+                    child::report(&[
+                        "unit",
+                        &class_id_to_hex(&p.id.class),
+                        &p.name,
+                        &p.vendor,
+                        &p.version,
+                        &p.categories,
+                    ]);
+                }
+                child::report(&["done"]);
+            }
+            Err(e) => child::report(&["failed", &e.to_string()]),
+        }
+        return;
+    }
+    if is_clap(Path::new(bundle)) {
+        match crate::clap::bundle::scan(Path::new(bundle)) {
+            Ok(plugins) => {
+                for p in plugins {
+                    child::report(&[
+                        "clap",
+                        &p.clap_id,
+                        &p.name,
+                        &p.vendor,
+                        &p.version,
+                        &p.categories,
+                    ]);
+                }
+                child::report(&["done"]);
+            }
+            Err(e) => child::report(&["failed", &e.to_string()]),
+        }
+        return;
+    }
     let classes = module::load(Path::new(bundle)).map(|module| module.audio_classes());
     match classes {
         Ok(classes) => {
@@ -138,18 +226,43 @@ fn interpret(path: &Path, outcome: Outcome) -> Result<Vec<PluginInfo>, ScanError
     for record in &outcome.records {
         let fields: Vec<&str> = record.iter().map(String::as_str).collect();
         match fields[..] {
-            ["class", id, name, vendor, version, categories] => {
+            [
+                kind @ ("class" | "unit"),
+                id,
+                name,
+                vendor,
+                version,
+                categories,
+            ] => {
                 let Some(class_id) = class_id_from_hex(id) else {
                     return Err(ScanError::Failed("the scan result is damaged".into()));
                 };
                 plugins.push(PluginInfo {
                     path: path.to_owned(),
-                    class_id,
+                    id: if kind == "unit" {
+                        crate::PluginId::audio_unit(class_id)
+                    } else {
+                        class_id.into()
+                    },
+                    clap_id: String::new(),
                     name: name.into(),
                     vendor: vendor.into(),
                     version: version.into(),
                     categories: categories.into(),
                 });
+            }
+            ["clap", id, name, vendor, version, categories]
+                if crate::clap::bundle::valid_id(id) =>
+            {
+                plugins.push(PluginInfo {
+                    path: path.to_owned(),
+                    id: crate::PluginId::clap(id),
+                    clap_id: id.into(),
+                    name: name.into(),
+                    vendor: vendor.into(),
+                    version: version.into(),
+                    categories: categories.into(),
+                })
             }
             ["failed", why] => return Err(ScanError::Failed(why.into())),
             // Crashing or hanging after this point, while the child shuts down,
@@ -214,7 +327,7 @@ mod tests {
         for status in [Some(0), Some(11), None] {
             let plugins = scan(complete.clone(), status).unwrap();
             assert_eq!(plugins.len(), 1);
-            assert_eq!(plugins[0].class_id, CLASS_ID);
+            assert_eq!(plugins[0].id, CLASS_ID.into());
             assert_eq!(plugins[0].name, "Synth");
         }
     }
@@ -250,13 +363,19 @@ mod tests {
             "Vendor/Deep/Alpha.VST3",
             "Vendor/gamma.vst3",
             "Empty",
+            "Vendor/Z.CLAP",
         ] {
             fs::create_dir_all(root.join(folder)).unwrap();
         }
         fs::write(root.join("file.vst3"), "").unwrap();
         std::os::unix::fs::symlink(root, root.join("Empty/cycle")).unwrap();
 
-        let expected = ["Vendor/Deep/Alpha.VST3", "beta.vst3", "Vendor/gamma.vst3"];
+        let expected = [
+            "Vendor/Deep/Alpha.VST3",
+            "beta.vst3",
+            "Vendor/gamma.vst3",
+            "Vendor/Z.CLAP",
+        ];
         assert_eq!(find_bundles(root), expected.map(|p| root.join(p)));
         assert!(find_bundles(&root.join("missing")).is_empty());
     }

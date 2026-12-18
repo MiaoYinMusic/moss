@@ -38,7 +38,7 @@ mod sounds;
 mod state;
 mod transport;
 
-pub use automation::{AutomationMode, Movable};
+pub use automation::{AutomationMode, Movable, parameter_title};
 pub use call::{CallState, CallStatus, Caller, MOST_VOLUME_DB};
 pub use error::SessionError;
 pub use moss_instruments::{Instrument, PADS};
@@ -52,10 +52,10 @@ pub use sharing::{
     FollowState, PersonState, PreparedJoin, ShareTarget, SharedCopy, SharingState, SharingStatus,
 };
 pub use sounds::{
-    Analysis, BounceRange, BounceResult, BounceSource, Destination, ExportOptions, FileImport,
-    FileState, FilesPerBounce, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId, Late,
-    LevelResult, LoadedPlugin, Meter as LevelMeter, Normalize, Pitches, PluginHost, RegionLevels,
-    RenderOptions, Reply, SampleTarget, SliceAt, SlotState, SlotStatus, SourceAction,
+    Analysis, BounceRange, BounceResult, BounceSource, BuildWait, Destination, ExportOptions,
+    FileImport, FileState, FilesPerBounce, GainMethod, GainProcess, GainTarget, InPlaceOptions,
+    JobId, Late, LevelResult, LoadedPlugin, Meter as LevelMeter, Normalize, Pitches, PluginHost,
+    RegionLevels, RenderOptions, Reply, SampleTarget, SliceAt, SlotState, SlotStatus, SourceAction,
     SystemPlugins, UnavailableAudio, has_regions,
 };
 pub use state::{Changed, InputMonitoring, Job, JobKind, Output, Preferences, Setup, TrackState};

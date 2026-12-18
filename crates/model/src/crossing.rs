@@ -1322,7 +1322,7 @@ impl Editor {
             let label = format!("Take Back {}", step.change.label);
             let mut change = Change::new(behind, step.change.author.clone(), kind, &label);
             change.writes = writes;
-            change.finish(self.knows_until());
+            change.finish(self.knows_until(), &self.document);
             written.add(&change);
             changes.push(change);
         }

@@ -138,9 +138,9 @@ impl Project {
                     }
                     dirty.tracks.extend(self.slot(*slot).map(|s| s.track));
                 }
-                Some(Birth::Slot(device)) => {
+                Some(Birth::Slot(_)) | None => {
                     let id = SlotId(id);
-                    let old = match slot(id, device, record) {
+                    let old = match slot(id, record) {
                         Some(slot) => {
                             strips.insert(slot.track);
                             self.slots.insert(id, slot)
@@ -270,8 +270,6 @@ impl Project {
                     }
                     dirty.other = true;
                 }
-                // Something that only a newer Moss knows.
-                None => {}
             }
         }
 
@@ -921,9 +919,14 @@ pub(crate) fn main_output(record: Option<&Record>) -> Track {
     }
 }
 
-fn slot(id: SlotId, device: &Device, record: &Record) -> Option<Slot> {
+fn slot(id: SlotId, record: &Record) -> Option<Slot> {
     let Value::Strip(track, position) = record.raw(Field::STRIP) else {
         return None;
+    };
+    let device = match record.raw(Field::BIRTH) {
+        Value::Birth(Birth::Slot(device)) => device.as_ref(),
+        Value::Raw(_) => &Device::Unknown,
+        _ => return None,
     };
     (!record.is_deleted()).then(|| Slot {
         id,
@@ -931,6 +934,10 @@ fn slot(id: SlotId, device: &Device, record: &Record) -> Option<Slot> {
         device: device.clone(),
         bypassed: record.flag(Field::BYPASSED),
         side_chain: None,
+        plugin_build: match record.raw(Field::PLUGIN_BUILD) {
+            Value::PluginBuild(bytes) => Some(*bytes),
+            _ => None,
+        },
         output_names: record
             .text(Field::OUTPUT_NAMES)
             .lines()
@@ -946,11 +953,11 @@ fn slot(id: SlotId, device: &Device, record: &Record) -> Option<Slot> {
         }),
         state: record.file(Field::STATE),
         owner: match device {
-            Device::Vst3(_) | Device::AudioUnit(_) => record.object(Field::OWNER).map(PersonId),
+            Device::Plugin(_) | Device::Unknown => record.object(Field::OWNER).map(PersonId),
             Device::BuiltIn(_) | Device::MidiFx(_) | Device::Instrument { .. } => None,
         },
         knobs: match device {
-            Device::Vst3(_) | Device::AudioUnit(_) => BTreeMap::new(),
+            Device::Plugin(_) | Device::Unknown => BTreeMap::new(),
             Device::BuiltIn(_) | Device::MidiFx(_) | Device::Instrument { .. } => record.knobs(),
         },
         position: *position,

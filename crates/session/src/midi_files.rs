@@ -433,7 +433,7 @@ fn control(event: PlayControl) -> Option<Control> {
             let scale = if event.amount < 0.0 { 8192.0 } else { 8191.0 };
             Control::PitchBend((event.amount * scale).round() as i16)
         }
-        ControlKind::Parameter { .. } | ControlKind::AudioUnitParameter { .. } => return None,
+        ControlKind::Parameter { .. } => return None,
     })
 }
 
@@ -887,7 +887,7 @@ mod tests {
                         NewControl {
                             tick: Q,
                             kind: ControlKind::Parameter {
-                                device: [1; 16],
+                                plugin: moss_model::PluginKey::Vst3([1; 16]),
                                 nth: 0,
                                 parameter: 1,
                             },

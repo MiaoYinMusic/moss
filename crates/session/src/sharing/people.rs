@@ -49,6 +49,8 @@ struct Status {
     called_at: i64,
     /// An audio track beside the one of the instrument.
     also_recording: Option<TrackId>,
+    /// The newest changes that it reads. See [`moss_model::NEWEST_FORMAT`].
+    formats: u8,
 }
 
 impl Status {
@@ -56,22 +58,24 @@ impl Status {
         if let Ok(status) = postcard::from_bytes::<Self>(bytes)
             && status.playhead.is_finite()
         {
-            return (status, false);
+            return (status, status.formats < moss_model::NEWEST_FORMAT);
         }
-        // 0.2.1 ends just before also_recording. Supply exactly the
-        // missing None. An empty greeting says nothing about the version.
-        let padded = [bytes, &[0]].concat();
-        if let Ok((status, [])) = postcard::take_from_bytes::<Self>(&padded)
-            && status.playhead.is_finite()
-        {
-            return (status, true);
+        // 0.2.2 to 0.2.6 end before `formats`, and 0.2.1 before `also_recording`. Supply
+        // exactly what is missing. An empty greeting says nothing about the version.
+        for missing in 1..=2 {
+            let padded = [bytes, &[0; 2][..missing]].concat();
+            if let Ok((status, [])) = postcard::take_from_bytes::<Self>(&padded)
+                && status.playhead.is_finite()
+            {
+                return (status, true);
+            }
         }
         (Self::default(), false)
     }
 }
 
 impl People {
-    /// True once when somebody using 0.2.1 comes online.
+    /// True once when somebody comes online whose Moss cannot read all my changes.
     pub fn set(&mut self, people: Vec<moss_sync::Person>, me: PersonId) -> bool {
         let mut older_joined = false;
         let mut others = BTreeMap::new();
@@ -174,6 +178,7 @@ impl People {
             playhead: core.engine.playhead(),
             called_at: self.called_at,
             also_recording: self.recording[0].and(self.recording[1]),
+            formats: moss_model::NEWEST_FORMAT,
         }
     }
 
@@ -240,12 +245,16 @@ mod tests {
             status: vec![],
         };
         assert!(!people.set(vec![other.clone()], me));
-        other.status = postcard::to_stdvec(&Status::default()).unwrap();
-        other.status.pop();
+        let status = Status {
+            formats: moss_model::NEWEST_FORMAT,
+            ..Status::default()
+        };
+        other.status = postcard::to_stdvec(&status).unwrap();
+        let newest = other.status.pop().unwrap();
         assert!(people.set(vec![other.clone()], me));
         assert!(!people.set(vec![other.clone()], me));
         assert!(!people.set(vec![], me));
-        other.status.push(0);
+        other.status.push(newest);
         assert!(!people.set(vec![other], me));
     }
 
@@ -255,6 +264,7 @@ mod tests {
             selected: Some(TrackId::from_raw(7)),
             is_playing: true,
             playhead: 5.5,
+            formats: moss_model::NEWEST_FORMAT,
             ..Status::default()
         };
         let mut bytes = postcard::to_stdvec(&status).unwrap();
@@ -264,9 +274,17 @@ mod tests {
         for bytes in [&[][..], &[9, 9, 9]] {
             assert_eq!(Status::read(bytes), (Status::default(), false));
         }
-        // Moss 0.2.1 sends all but the last field, which is one byte here.
+        // Moss 0.2.6 sends all but the last field, and 0.2.1 all but the last two. Each
+        // is one byte here.
         let older = postcard::to_stdvec(&status).unwrap();
-        assert_eq!(Status::read(&older[..older.len() - 1]), (status, true));
+        let status = Status {
+            formats: 0,
+            ..status
+        };
+        for missing in 1..=2 {
+            let read = Status::read(&older[..older.len() - missing]);
+            assert_eq!(read, (status, true));
+        }
         let nowhere = Status {
             playhead: f64::NAN,
             ..status

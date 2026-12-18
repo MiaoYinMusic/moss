@@ -302,6 +302,11 @@ impl Instance {
         unsafe { self.processor.getLatencySamples() }
     }
 
+    pub fn tail(&self) -> u32 {
+        // SAFETY: main thread, the processor is active.
+        unsafe { self.processor.getTailSamples() }
+    }
+
     pub fn controller(&self) -> Option<&ComPtr<IEditController>> {
         self.controller.as_deref()
     }

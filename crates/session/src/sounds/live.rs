@@ -20,9 +20,20 @@ const LATE: Duration = Duration::from_secs(3);
 /// How often to look whether missing settings are there now.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
+/// For this long, a plug-in has to rest before another build takes over.
+const RESTLESS: Duration = Duration::from_secs(3);
+
 pub(super) struct Live {
     // What the project wants.
     pub slot: SlotId,
+    pub build: Option<([u8; 16], u64)>,
+    /// The build that I have entered in the project. Once is enough: another Mac of
+    /// mine can have another one, and both would go on for ever.
+    pub told_build: Option<Option<[u8; 16]>>,
+    /// Since when it hands over its settings for another build.
+    pub saving_build: Option<Instant>,
+    pub counted: moss_host::Timing,
+    pub hang_is_counted: bool,
     pub side_chain: bool,
     pub outputs: u16,
     pub device: Device,
@@ -33,7 +44,7 @@ pub(super) struct Live {
     /// `None` if the track has too many effects.
     pub place: Option<usize>,
     pub bypassed: bool,
-    /// An effect that is in the files of the track. See `Project::first_segment`.
+    /// Bypassed when playing the instrument file. See `Project::first_segment`.
     pub is_in_files: bool,
     pub settings: Option<FileHash>,
     /// The project has no settings and needs them now. Others of an older project
@@ -120,6 +131,11 @@ impl Live {
     pub fn new(slot: SlotId, device: &Device, track: TrackId) -> Self {
         Self {
             slot,
+            build: None,
+            told_build: None,
+            saving_build: None,
+            counted: Default::default(),
+            hang_is_counted: false,
             device: device.clone(),
             track,
             track_name: String::new(),
@@ -141,6 +157,9 @@ impl Live {
 
     /// Closes the plugin. `next` is what comes instead.
     pub fn stop(&mut self, next: Phase) -> Option<Leaving> {
+        self.counted = Default::default();
+        self.saving_build = None;
+        self.hang_is_counted = false;
         let seat = std::mem::replace(&mut self.seat, Seat::Nowhere);
         let phase = std::mem::replace(&mut self.phase, next);
         self.own = None;
@@ -229,6 +248,39 @@ impl Live {
                 running.plugin.latency().min(MAX_LATENCY as u32)
             }),
         }
+    }
+
+    /// Whether its present settings are in the project. Asks for them if need be.
+    pub fn is_saved_for_build(&mut self, now: Instant, give_up: bool) -> bool {
+        self.first_is_due = true;
+        let has_settings = self.settings.is_some();
+        let Phase::Running(running) = &mut self.phase else {
+            return true;
+        };
+        let hangs = running.plugin.health() == Health::NotResponding;
+        let failed = running.keeper.as_ref().is_some_and(Keeper::has_failed);
+        if give_up && (hangs || failed) {
+            return true;
+        }
+        if running.parameters.is_setting() {
+            return false;
+        }
+        let Some(keeper) = running.keeper.as_mut().filter(|keeper| keeper.is_idle()) else {
+            return false;
+        };
+        if let Some(since) = self.saving_build {
+            if failed || !keeper.is_settled() {
+                return false;
+            }
+            // Some move a knob of their own all the time.
+            let is_enough = keeper.is_saved(&*running.plugin) || now > since + RESTLESS;
+            if has_settings && is_enough {
+                return true;
+            }
+        }
+        self.saving_build.get_or_insert(now);
+        keeper.save_for_rebuild(&*running.plugin);
+        false
     }
 
     /// Goes on with loading, with the settings from the project, and with those of

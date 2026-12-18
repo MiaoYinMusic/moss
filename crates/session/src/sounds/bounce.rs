@@ -486,7 +486,7 @@ impl Bouncing {
                 let Some(rendered) = task.poll().transpose()? else {
                     return Ok(false);
                 };
-                if let Some(problem) = ensemble.problem() {
+                if let Some(problem) = ensemble.problem(core, &sounds.slots) {
                     return Err(SessionError::Say(format!("{problem} Try again.")));
                 }
                 if matches!(self.request.purpose, Purpose::Measure(_)) {

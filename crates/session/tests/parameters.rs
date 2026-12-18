@@ -15,7 +15,7 @@ use std::time::Duration;
 use support::Rig;
 
 const KNOB: ControlKind = ControlKind::Parameter {
-    device: [1; 16],
+    plugin: moss_model::PluginKey::Vst3([1; 16]),
     nth: 0,
     parameter: 7,
 };
@@ -683,7 +683,7 @@ fn cycle_recording_merges_both_plugins_and_keeps_the_last_pass_on_close() {
     let played = rig.project().performance(track);
     assert!(!played.notes.is_empty());
     let gain = ControlKind::Parameter {
-        device: [2; 16],
+        plugin: moss_model::PluginKey::Vst3([2; 16]),
         nth: 0,
         parameter: 7,
     };
@@ -712,4 +712,22 @@ fn deleting_the_recording_track_rescues_only_the_notes() {
     assert_ne!(rescued.track, track);
     assert!(!rig.project().notes(rescued.source).is_empty());
     assert!(rig.project().controls(rescued.source).is_empty());
+}
+
+#[test]
+fn a_new_build_keeps_the_ride_of_the_former_one() {
+    let (mut rig, _, slot, source) = song(AutomationMode::Latch, BEAT);
+    rig.play();
+    rig.play_for(Duration::from_millis(160));
+    let p = rig.plugin();
+    p.gesture(80_000_000, Moved(7, 0.5));
+    p.gesture(130_000_000, Released(7));
+    rig.tick();
+    assert!(rig.project().controls(source).is_empty());
+    rig.plugins.build.set(2);
+    rig.tick();
+    assert!(!rig.project().controls(source).is_empty());
+    rig.until("the new one plays", |s| {
+        s.slot_state(slot).status == moss_session::SlotStatus::Ready
+    });
 }

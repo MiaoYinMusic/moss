@@ -25,7 +25,7 @@ use super::shared::{QUIT, SharedMemory};
 use super::{CLOSING_TIME, KeyPress, VARIABLE};
 use crate::parameters::normalized;
 use crate::state::State;
-use crate::{AudioConfig, MAX_PARAMETERS, ParameterInfo, PluginInfo, TimedEdit};
+use crate::{AudioConfig, Format, MAX_PARAMETERS, ParameterInfo, PluginInfo, TimedEdit};
 
 const OFFLINE_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -121,7 +121,18 @@ impl PluginProcess {
         side_chain: bool,
         outputs: u16,
     ) -> Result<(Self, Box<dyn AudioProcessor>), PluginError> {
-        let link = Link::start(info.id(), outputs)
+        Self::open(info, config, offline, side_chain, outputs, None).await
+    }
+
+    pub(crate) async fn open(
+        info: &PluginInfo,
+        config: AudioConfig,
+        offline: bool,
+        side_chain: bool,
+        outputs: u16,
+        stderr: Option<std::process::Stdio>,
+    ) -> Result<(Self, Box<dyn AudioProcessor>), PluginError> {
+        let link = Link::start(info.id.format, outputs, stderr)
             .map_err(|error| PluginError::NotStarted(error.to_string()))?;
         let link = Arc::new(link);
         link.process
@@ -199,6 +210,38 @@ impl PluginProcess {
         } else {
             Health::Running
         }
+    }
+
+    pub(crate) fn finish_check(&self, deadline: Instant) -> Result<(), String> {
+        self.link.close();
+        loop {
+            if let Some(status) = self
+                .link
+                .process
+                .child()
+                .try_wait()
+                .map_err(|e| e.to_string())?
+            {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(status.to_string())
+                };
+            }
+            if Instant::now() >= deadline {
+                self.kill();
+                return Err("Timed out".into());
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    pub(crate) fn block_nanos(&self) -> u64 {
+        self.link
+            .process
+            .shared
+            .plugin_nanos
+            .load(Ordering::Relaxed)
     }
 
     pub fn timing(&self) -> Timing {
@@ -288,6 +331,15 @@ impl PluginProcess {
         async move { protocol::decode_parameters(&reply.await?).ok_or_else(bad_parameter_reply) }
     }
 
+    pub(crate) fn check_parameters(
+        &self,
+    ) -> impl Future<
+        Output = Result<(Vec<ParameterInfo>, std::collections::HashSet<u32>), PluginError>,
+    > + use<> {
+        let reply = self.link.request(Request::Parameters);
+        async move { protocol::decode_catalog(&reply.await?).ok_or_else(bad_parameter_reply) }
+    }
+
     /// Current normalized values in request order. Unknown ids fail the request.
     pub fn parameter_values(
         &self,
@@ -364,7 +416,7 @@ impl PluginProcess {
     /// Two saves of the same settings can differ, so do not compare the bytes.
     pub fn save_state(&self) -> impl Future<Output = Result<Vec<u8>, PluginError>> + use<> {
         let reply = self.link.request(Request::SaveState);
-        let id = self.info.id();
+        let id = self.info.id;
         async move {
             let bytes = reply.await?;
             // Both the recovery copy and the user's file may depend on this reply.
@@ -497,7 +549,11 @@ pub struct Link {
 }
 
 impl Link {
-    fn start(id: crate::PluginId, outputs: u16) -> io::Result<Self> {
+    fn start(
+        format: Format,
+        outputs: u16,
+        stderr: Option<std::process::Stdio>,
+    ) -> io::Result<Self> {
         if env::var_os(VARIABLE).is_some() {
             // Without this check, a program that forgets the call in `main` would
             // start copies of itself without end.
@@ -516,13 +572,14 @@ impl Link {
             // A child can register process-local Audio Units before entering main's event loop.
             .env(
                 VARIABLE,
-                match id {
-                    crate::PluginId::AudioUnit(_) => "au",
-                    crate::PluginId::Vst3(_) => "1",
+                match format {
+                    Format::AudioUnit => "au",
+                    Format::Vst3 | Format::Clap => "1",
                 },
             )
             .stdin(OwnedFd::from(theirs))
             .stdout(memory)
+            .stderr(stderr.unwrap_or_else(std::process::Stdio::inherit))
             .spawn()?;
         let process = Arc::new(Process::new(shared, child));
 
@@ -753,7 +810,8 @@ mod tests {
             output_names: vec![],
             info: PluginInfo {
                 path: Default::default(),
-                class_id: [7; 16],
+                id: [7; 16].into(),
+                clap_id: String::new(),
                 name: String::new(),
                 vendor: String::new(),
                 version: String::new(),
@@ -798,6 +856,7 @@ mod tests {
             position_beats: 0.0,
             time_signature: (4, 4),
             bar_start_beats: 0.0,
+            bar: 0,
             position_samples: 0,
             continuous_samples: 0,
             loop_beats: None,
@@ -911,7 +970,7 @@ mod tests {
             component: b"hello",
             controller: b"",
         };
-        let good = state.encode(&plugin.info.class_id);
+        let good = state.encode(&plugin.info.id.class);
         let save = |body| {
             let request = plugin.save_state();
             let (_, sender) = plugin.link.process.pending().pop_front().unwrap();

@@ -46,6 +46,8 @@ pub struct Plugin {
     editor: RefCell<Option<Rc<Editor>>>,
     instance: Arc<MainThreadDrop<Instance>>,
     latency: Cell<u32>,
+    tail: Cell<u32>,
+    sample_rate: f64,
     edits: RefCell<Producer<Edit>>,
     output_values: RefCell<Consumer<OutputValue>>,
     main_thread: MainThreadMarker,
@@ -70,11 +72,12 @@ impl Plugin {
     ) -> Result<(Plugin, Box<Processor>), HostError> {
         let main_thread = MainThreadMarker::new().ok_or(HostError::NotMainThread)?;
         let factory = module::load(&info.path)?;
-        let mut instance = Instance::new(factory, &info.class_id)?;
+        let mut instance = Instance::new(factory, &info.id.class)?;
         let buses = instance.activate_with(config.sample_rate, offline, side_chain, outputs)?;
         let output_names = instance.output_names();
         let has_side_chain = buses.inputs.auxiliary.is_some();
         let latency = instance.latency();
+        let tail = instance.tail();
         let instance = Arc::new(MainThreadDrop::new(instance));
 
         let (edits, edits_out) = RingBuffer::new(PARAMETER_RING);
@@ -93,6 +96,8 @@ impl Plugin {
             editor: RefCell::default(),
             instance,
             latency: Cell::new(latency),
+            tail: Cell::new(tail),
+            sample_rate: config.sample_rate,
             edits: RefCell::new(edits),
             output_values: RefCell::new(output_values),
             main_thread,
@@ -219,6 +224,19 @@ impl Plugin {
     }
 }
 
+fn tail_frames(frames: u32, sample_rate: f64) -> u32 {
+    match frames {
+        u32::MAX => (30. * sample_rate) as u32,
+        _ => frames,
+    }
+}
+
+#[test]
+fn vst_tail_preserves_frames_and_limits_infinity_to_thirty_seconds() {
+    assert_eq!(tail_frames(144000, 48000.), 144000);
+    assert_eq!(tail_frames(u32::MAX, 44100.), 1323000);
+}
+
 impl crate::hosted::Hosted for Plugin {
     fn parameter_revision(&self) -> u32 {
         self.parameter_revision.get()
@@ -229,6 +247,10 @@ impl crate::hosted::Hosted for Plugin {
     fn output_names(&self) -> &[String] {
         &self.output_names
     }
+    fn tail_frames(&self) -> u32 {
+        tail_frames(self.tail.get(), self.sample_rate)
+    }
+
     /// The delay last reported by the plugin, in frames.
     fn latency(&self) -> u32 {
         self.latency.get()
@@ -357,18 +379,19 @@ impl crate::hosted::Hosted for Plugin {
 
     /// Returns the plugin's settings for [`load_state`](Self::load_state).
     fn save_state(&self) -> Result<Vec<u8>, HostError> {
-        self.instance.save_state(&self.info.class_id)
+        self.instance.save_state(&self.info.id.class)
     }
 
     /// Restores settings saved by the same plugin, on any machine.
     ///
     /// Damaged data and data of other plugins is rejected.
     fn load_state(&self, state: &[u8], queue: &EditQueue) -> Result<(), HostError> {
-        let state = State::decode(state, &self.info.class_id)?;
+        let state = State::decode(state, &self.info.id.class)?;
         // Preserve gesture boundaries for the app even when the newly loaded
         // state supersedes the values waiting for the processor.
         self.forward_edits(queue);
         let result = self.instance.load_state(&state);
+        self.tail.set(self.instance.tail());
         self.pending.borrow_mut().clear();
         self.invalidate_parameters();
         // The next block may follow the reply immediately, especially offline.

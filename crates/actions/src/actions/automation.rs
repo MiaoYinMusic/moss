@@ -44,8 +44,8 @@ enum Control {
 }
 
 /// Volume and send level in dB, pan from -100 to 100, mute on/off.
-/// Use read knobs for names and units on instruments, MIDI effects and audio effects. AU or VST3 values are normalized (0 to 1).
-/// On instrument tracks AU or VST3 curves live in regions and belong to the instrument owner.
+/// Use read knobs for names and units on instruments, MIDI effects and audio effects. Plug-in values are normalized (0 to 1).
+/// On instrument tracks plug-in curves live in regions and belong to the instrument owner.
 #[derive(Deserialize, JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
 enum Target {
@@ -233,7 +233,7 @@ impl Lane {
                     .ok_or_else(|| Problem::new("set mute to on or off")),
             },
             Automated::Pan(_) => Ok(check(number("%")?, -100., 100., "pan")? / 100.),
-            Automated::Parameter(..) => check(number("")?, 0., 1., "normalized AU or VST3 value"),
+            Automated::Parameter(..) => check(number("")?, 0., 1., "normalized plug-in value"),
             _ => check(number("db")?, MIN_VOLUME_DB, MAX_VOLUME_DB, "level in dB"),
         }
     }

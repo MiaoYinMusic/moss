@@ -847,7 +847,7 @@ mod tests {
             )
             .unwrap()[0];
         remote
-            .add_slot(track, Device::Vst3(instrument()), None, None)
+            .add_slot(track, Device::Plugin(instrument()), None, None)
             .unwrap();
         let mut bridge = Notes::default();
         let (view, cx) = cx.add_window_view(|_, cx| PianoRoll::new(cx));

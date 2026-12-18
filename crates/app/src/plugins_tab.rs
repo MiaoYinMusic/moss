@@ -8,13 +8,36 @@ use gpui::{
     App, Context, Div, Entity, Global, ScrollStrategy, SharedString, UniformListScrollHandle,
     Window, div, prelude::*, px, relative, uniform_list,
 };
-use moss_host::{BundleState, PluginLibrary, ScanError, ScanProgress};
+use moss_host::{BundleState, Format, PluginLibrary, ScanError, ScanProgress};
 
 use crate::text_field::{TextField, TextFieldEvent};
-use crate::{theme, ui};
+use crate::{
+    bridge::plugins::{self, Home},
+    theme, ui,
+};
 
 struct Installed(Result<Entity<PluginLibrary>, String>);
 impl Global for Installed {}
+
+struct HomeError(String);
+impl Global for HomeError {}
+
+pub(crate) fn show_skipped(skipped: &[PathBuf], cx: &mut App) {
+    if skipped.is_empty() {
+        if cx.try_global::<HomeError>().is_some() {
+            cx.remove_global::<HomeError>();
+        }
+    } else {
+        let paths = skipped
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>();
+        cx.set_global(HomeError(format!(
+            "Skipped {}. Check permissions or add the original bundle again.",
+            paths.join(", ")
+        )));
+    }
+}
 
 /// Observe this entity for scan results and changes made in Settings.
 pub fn library(cx: &App) -> Option<Entity<PluginLibrary>> {
@@ -54,7 +77,21 @@ pub fn install(args: &crate::args::Args, folder: &Path, cx: &mut App) {
     #[cfg(not(feature = "drive"))]
     let opening = PluginLibrary::open(&file, folders);
     match opening {
-        Ok(library) => share(library, cx),
+        Ok(mut library) => {
+            match Home::open(folder.join("Plug-ins")) {
+                Ok(home) => {
+                    show_skipped(&home.skipped, cx);
+                    home.refresh(&mut library);
+                    cx.set_global(home);
+                }
+                Err(e) => {
+                    cx.set_global(HomeError(format!(
+                        "Check the Plug-ins folder in this profile. {e}"
+                    )));
+                }
+            }
+            share(library, cx)
+        }
         Err(e) => cx.set_global(Installed(Err(format!(
             "Cannot open the plug-in library. Check permissions on {} and reopen Moss. {e}",
             file.display()
@@ -84,6 +121,7 @@ struct Row {
     path: PathBuf,
     name: String,
     maker: String,
+    format: &'static str,
     kind: &'static str,
     state: &'static str,
     enabled: bool,
@@ -92,72 +130,150 @@ struct Row {
     detail: String,
 }
 
+fn bundle_format(path: &Path) -> Format {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("clap"))
+    {
+        Format::Clap
+    } else {
+        Format::Vst3
+    }
+}
+
 fn rows(library: &PluginLibrary, query: &str) -> Vec<Row> {
     let mut rows = Vec::new();
     let query = query.trim().to_lowercase();
     for bundle in library.bundles() {
-        use BundleState::*;
-        let file = bundle
-            .path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy();
-        let state = match bundle.state() {
-            Ready(_) => "Ready",
-            Waiting => "Waiting",
-            Scanning => "Scanning…",
-            SwitchedOff => "Off",
-            NeedsAttention { reason } => match reason {
-                ScanError::TimedOut => "⚠ Licence window?",
-                ScanError::Crashed(_) => "Crashed",
-                ScanError::WrongArchitecture => "Incompatible",
-                ScanError::Failed(_) => "Needs Attention",
-            },
-        };
-        let classes = bundle.classes();
-        for index in 0..classes.len().max(1) {
-            let class = classes.get(index);
-            let name = class.map_or(file.as_ref(), |p| &p.name);
-            let maker = class.map_or("—", |p| &p.vendor);
-            let kind = match class {
-                Some(p) if p.is_instrument() => "Instrument",
-                Some(_) => "Audio FX",
-                None => "—",
-            };
-            let format = class.map_or("VST3", |p| p.format_name());
-            let text = format!("{name} {maker} {file} {kind} {state} {format}").to_lowercase();
-            if !query.split_whitespace().all(|word| text.contains(word)) {
-                continue;
-            }
-            let detail = match bundle.state() {
-                NeedsAttention {
-                    reason: ScanError::TimedOut,
-                } => "Timed out. Check the licence and choose Scan Again.".into(),
-                NeedsAttention { reason } => reason.to_string(),
-                _ if format == "Audio Units" => {
-                    "Audio Units · Updated automatically by macOS".into()
-                }
-                _ if classes.len() > 1 => format!(
-                    "{file}.vst3   ·   Switching affects all {} plug-ins in this bundle.",
-                    classes.len()
-                ),
-                _ => bundle.path.display().to_string(),
-            };
-            rows.push(Row {
-                path: bundle.path.clone(),
-                name: name.to_owned(),
-                maker: maker.to_owned(),
-                kind,
-                state,
-                detail,
-                enabled: bundle.state() != &SwitchedOff,
-                warning: matches!(bundle.state(), NeedsAttention { .. }),
-                can_retry: format == "VST3" && !matches!(bundle.state(), Scanning | SwitchedOff),
-            });
-        }
+        add_rows(
+            &mut rows,
+            &bundle.path,
+            bundle.state(),
+            bundle.classes(),
+            &query,
+        );
+    }
+    for (p, _, _) in &library.profile {
+        add_rows(
+            &mut rows,
+            &p.path,
+            &BundleState::Ready(vec![]),
+            std::slice::from_ref(p),
+            &query,
+        );
     }
     rows.sort_by_cached_key(|r| r.name.to_lowercase());
     rows
+}
+
+fn add_rows(
+    rows: &mut Vec<Row>,
+    path: &Path,
+    status: &BundleState,
+    classes: &[moss_host::PluginInfo],
+    query: &str,
+) {
+    use BundleState::*;
+    let file = path.file_stem().unwrap_or_default().to_string_lossy();
+    let state = match status {
+        Ready(_) => "Ready",
+        Waiting => "Waiting",
+        Scanning => "Scanning…",
+        SwitchedOff => "Off",
+        NeedsAttention { reason } => match reason {
+            ScanError::TimedOut => "⚠ Licence window?",
+            ScanError::Crashed(_) => "Crashed",
+            ScanError::WrongArchitecture => "Incompatible",
+            ScanError::Failed(_) => "Needs Attention",
+        },
+    };
+
+    for index in 0..classes.len().max(1) {
+        let class = classes.get(index);
+        let name = class.map_or(file.as_ref(), |p| &p.name);
+        let maker = class.map_or("—", |p| &p.vendor);
+        let kind = match class {
+            Some(p) if p.is_instrument() => "Instrument",
+            Some(_) => "Audio FX",
+            None => "—",
+        };
+        let standard = class.map_or_else(|| bundle_format(path), |p| p.id.format);
+        let format = standard.name();
+        let text = format!("{name} {maker} {file} {kind} {state} {format}").to_lowercase();
+        if !query.split_whitespace().all(|word| text.contains(word)) {
+            continue;
+        }
+        let detail = match status {
+            NeedsAttention {
+                reason: ScanError::TimedOut,
+            } => "Timed out. Check the licence and choose Scan Again.".into(),
+            NeedsAttention { reason } => reason.to_string(),
+            _ if standard == Format::AudioUnit => {
+                "Audio Units · Updated automatically by macOS".into()
+            }
+            _ if classes.len() > 1 => format!(
+                "{}   ·   Switching affects all {} plug-ins in this bundle.",
+                path.file_name().unwrap_or_default().to_string_lossy(),
+                classes.len()
+            ),
+            _ => path.display().to_string(),
+        };
+        rows.push(Row {
+            path: path.to_owned(),
+            name: name.to_owned(),
+            maker: maker.to_owned(),
+            format: if standard == Format::AudioUnit {
+                "AU"
+            } else {
+                format
+            },
+            kind,
+            state,
+            detail,
+            enabled: status != &SwitchedOff,
+            warning: matches!(status, NeedsAttention { .. }),
+            can_retry: standard != Format::AudioUnit && !matches!(status, Scanning | SwitchedOff),
+        });
+    }
+}
+
+#[test]
+fn clap_rows_show_the_format_and_allow_retry_even_after_a_failed_scan() {
+    let path = Path::new("Echo.CLAP");
+    let mut rows = Vec::new();
+    let failed = BundleState::NeedsAttention {
+        reason: ScanError::TimedOut,
+    };
+    add_rows(&mut rows, path, &failed, &[], "echo clap");
+    let row = rows.pop().unwrap();
+    assert_eq!(row.format, "CLAP");
+    assert!(row.warning && row.can_retry && row.detail.contains("Scan Again"));
+    let plugin = moss_host::PluginInfo {
+        path: path.into(),
+        id: moss_host::PluginId::clap("test.echo"),
+        clap_id: "test.echo".into(),
+        name: "Delay".into(),
+        vendor: "Test".into(),
+        version: "1".into(),
+        categories: "Fx".into(),
+    };
+    let classes = [plugin.clone(), plugin];
+    add_rows(
+        &mut rows,
+        path,
+        &BundleState::Ready(classes.to_vec()),
+        &classes,
+        "delay clap",
+    );
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|r| r.format == "CLAP" && r.can_retry && r.detail.contains("Echo.CLAP"))
+    );
+    rows.clear();
+    add_rows(&mut rows, path, &BundleState::SwitchedOff, &classes, "clap");
+    assert!(!rows[0].can_retry);
+    assert_eq!(bundle_format(Path::new("Echo.vst3")), Format::Vst3);
 }
 
 pub struct PluginsTab {
@@ -196,6 +312,15 @@ impl PluginsTab {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if let Some(library) = library(cx) {
             self.rows = rows(library.read(cx), self.search.read(cx).text());
+            if let Some(home) = cx.try_global::<Home>() {
+                for row in &mut self.rows {
+                    if let Some(agent) = home.added_by(&row.path) {
+                        row.maker = format!("Added by {agent}");
+                        row.detail = format!("{} · {}", row.maker, row.path.display());
+                        row.can_retry = false;
+                    }
+                }
+            }
             if self.selected_row().is_none() {
                 self.selected = None;
             }
@@ -265,9 +390,15 @@ impl PluginsTab {
                 cx.notify();
             }))
             .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into())
-            .child(check)
+            .when_else(
+                cx.try_global::<Home>()
+                    .is_some_and(|home| home.added_by(&row.path).is_some()),
+                |line| line.child(div().w(px(30.)).flex_none()),
+                |line| line.child(check),
+            )
             .child(name_cell().child(row.name.clone()))
             .child(maker_cell().child(row.maker.clone()))
+            .child(format_cell().child(row.format))
             .child(kind_cell().child(row.kind))
             .child(
                 state_cell()
@@ -279,6 +410,19 @@ impl PluginsTab {
     fn footer(&self, progress: ScanProgress, cx: &Context<Self>) -> Div {
         let selected = self.selected_row();
         let retry = match selected {
+            Some(row)
+                if cx
+                    .try_global::<Home>()
+                    .is_some_and(|home| home.added_by(&row.path).is_some()) =>
+            {
+                let folder = row.path.parent().unwrap().to_owned();
+                ui::button("remove-plugin", "Move Bundle to Trash").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.error = plugins::remove(&folder, cx).err();
+                        cx.notify();
+                    },
+                ))
+            }
             Some(row) if row.can_retry && !progress.other_copy => {
                 let path = row.path.clone();
                 ui::button("scan-again", "Scan Again").on_click(cx.listener(
@@ -299,9 +443,7 @@ impl PluginsTab {
         };
         let detail = match selected {
             Some(row) => &row.detail,
-            None if progress.total == 0 => {
-                "After installing a VST3 plug-in, scan for new plug-ins."
-            }
+            None if progress.total == 0 => "After installing a plug-in, scan for new plug-ins.",
             None if self.rows.is_empty() => "Try a different name or maker.",
             None => "Select a plug-in to see its location or scan it again.",
         };
@@ -334,7 +476,10 @@ fn name_cell() -> Div {
     div().flex_1().min_w_0().truncate()
 }
 fn maker_cell() -> Div {
-    div().w(relative(0.23)).flex_none().truncate()
+    div().w(relative(0.19)).flex_none().truncate()
+}
+fn format_cell() -> Div {
+    div().w(px(52.)).flex_none().truncate()
 }
 fn kind_cell() -> Div {
     div().w(px(80.)).flex_none().truncate()
@@ -372,7 +517,11 @@ impl Render for PluginsTab {
                 count => format!("{count} plug-ins available"),
             }
         };
-        let error = self.error.as_deref().or(library.error());
+        let error = self
+            .error
+            .as_deref()
+            .or(library.error())
+            .or_else(|| cx.try_global::<HomeError>().map(|e| e.0.as_str()));
         let list = uniform_list(
             "library",
             self.rows.len(),
@@ -399,6 +548,7 @@ impl Render for PluginsTab {
                     .child(div().w(px(30.)).flex_none().child("Use"))
                     .child(name_cell().child("Name"))
                     .child(maker_cell().child("Maker"))
+                    .child(format_cell().child("Format"))
                     .child(kind_cell().child("Kind"))
                     .child(state_cell().child("State")),
             )

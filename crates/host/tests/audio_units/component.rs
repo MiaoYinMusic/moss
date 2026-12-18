@@ -92,6 +92,7 @@ struct Event {
     end: f32,
 }
 
+#[unsafe(export_name = "MossTestFactory")]
 unsafe extern "C-unwind" fn factory(
     desc: NonNull<AudioComponentDescription>,
 ) -> *mut AudioComponentPlugInInterface {

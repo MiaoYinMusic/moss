@@ -105,13 +105,17 @@ impl Ensemble {
     }
 
     /// Why what they have rendered cannot be used.
-    pub fn problem(&self) -> Option<String> {
+    pub fn problem(&self, core: &Core, slots: &super::slots::Slots) -> Option<String> {
         self.members.iter().find_map(|member| {
             let (name, plugin) = (member.part.device.name(), member.plugin.as_ref()?);
-            match plugin.health() {
-                Health::Ended(how) => return Some(format!("“{name}” {how}.")),
-                Health::NotResponding => return Some(format!("“{name}” does not respond.")),
-                Health::Running => {}
+            let ended = match plugin.health() {
+                Health::Ended(how) => Some(how),
+                Health::NotResponding => Some("does not respond".to_owned()),
+                Health::Running => None,
+            };
+            if let Some(how) = ended {
+                slots.note_crash(core, &member.part.device, format!("It {how} in a render."));
+                return Some(format!("“{name}” {how}."));
             }
             // A block without its result is silent, and nobody would notice.
             (plugin.timing().late > 0).then(|| format!("“{name}” did not keep up."))
@@ -123,15 +127,16 @@ impl Member {
     fn start(&mut self, core: &Core, files: &super::Files) -> Result<(), Problem> {
         self.since = Instant::now();
         self.step = match &self.part.device {
-            device @ (Device::Vst3(_) | Device::AudioUnit(_)) => {
-                Step::Starting(core.plugins.load_routed(
-                    device,
-                    config(core),
-                    true,
-                    self.part.side_chain,
-                    self.part.outputs,
-                ))
+            device if device.needs_update() => {
+                return Err(Problem::Failed("This slot needs a newer Moss.".into()));
             }
+            device @ Device::Plugin(_) => Step::Starting(core.plugins.load_routed(
+                device,
+                config(core),
+                true,
+                self.part.side_chain,
+                self.part.outputs,
+            )),
             device => {
                 let loaded = own::load(
                     device,

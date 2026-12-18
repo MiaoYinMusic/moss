@@ -979,7 +979,7 @@ impl Editor {
         {
             return Ok(());
         }
-        change.finish(self.knows_until());
+        change.finish(self.knows_until(), &self.document);
         if self.rebuilds(&change, &before) {
             change.look_after();
         }

@@ -278,7 +278,7 @@ impl Sounds {
                 && let Err(error) = core.editor.set_parameter_names(live.slot, |id| {
                     list.iter()
                         .find(|p| p.id == id)
-                        .map(crate::automation::title)
+                        .map(crate::automation::parameter_title)
                 })
             {
                 core.notice(error.to_string());

@@ -261,6 +261,8 @@ pub fn effect() -> Plugin {
 
 fn plugin(id: u8, name: &str, is_instrument: bool) -> Plugin {
     Plugin {
+        format: moss_model::PluginFormat::Vst3,
+        id: String::new(),
         class_id: [id; 16],
         name: name.into(),
         vendor: "Moss".into(),
@@ -272,8 +274,10 @@ fn plugin(id: u8, name: &str, is_instrument: bool) -> Plugin {
 /// A computer on which the fake plugins are installed, at first.
 #[derive(Default)]
 pub struct FakePlugins {
-    removed: RefCell<BTreeSet<[u8; 16]>>,
-    updated: RefCell<BTreeSet<[u8; 16]>>,
+    pub build: Cell<u64>,
+    pub stats: RefCell<Option<PathBuf>>,
+    removed: RefCell<BTreeSet<moss_model::PluginKey>>,
+    updated: RefCell<BTreeSet<moss_model::PluginKey>>,
     started: RefCell<Vec<Weak<FakePlugin>>>,
     /// How many have been started, also offline ones.
     pub loads: Cell<usize>,
@@ -288,18 +292,18 @@ pub struct FakePlugins {
 
 impl FakePlugins {
     pub fn uninstall(&self, plugin: &Plugin) {
-        self.removed.borrow_mut().insert(plugin.class_id);
+        self.removed.borrow_mut().insert(plugin.key());
     }
 
     #[allow(dead_code)]
     pub fn install(&self, plugin: &Plugin) {
-        self.removed.borrow_mut().remove(&plugin.class_id);
+        self.removed.borrow_mut().remove(&plugin.key());
     }
 
     /// Installs another version than the projects name.
     #[allow(dead_code)]
     pub fn update(&self, plugin: &Plugin) {
-        self.updated.borrow_mut().insert(plugin.class_id);
+        self.updated.borrow_mut().insert(plugin.key());
     }
 
     /// Those in slots that are still there, also crashed ones. Not those that
@@ -314,15 +318,27 @@ impl FakePlugins {
 }
 
 impl PluginHost for FakePlugins {
+    fn stats_path(&self, _id: moss_host::PluginId, _build: ([u8; 16], u64)) -> Option<PathBuf> {
+        self.stats.borrow().clone()
+    }
+    fn revision(&self) -> u64 {
+        self.build.get()
+    }
+    fn build(&self, p: &moss_model::Device) -> Option<([u8; 16], u64)> {
+        let n = self.build.get();
+        (p.plugin().is_some() && n != 0).then_some(([n as u8; 16], n))
+    }
+
     fn installed(&self) -> Vec<moss_model::Device> {
         Vec::new()
     }
 
     fn is_installed(&self, plugin: &moss_model::Device) -> bool {
-        !self
-            .removed
-            .borrow()
-            .contains(&plugin.plugin().unwrap().class_id)
+        !plugin.needs_update()
+            && !self
+                .removed
+                .borrow()
+                .contains(&plugin.plugin_key().unwrap())
     }
 
     fn has_same_version(&self, plugin: &moss_model::Device) -> bool {
@@ -330,7 +346,7 @@ impl PluginHost for FakePlugins {
             && !self
                 .updated
                 .borrow()
-                .contains(&plugin.plugin().unwrap().class_id)
+                .contains(&plugin.plugin_key().unwrap())
     }
 
     fn load(
@@ -804,4 +820,36 @@ pub fn difference(a: &[f32], b: &[f32]) -> f32 {
     assert_eq!(a.len(), b.len(), "the sounds are not equally long");
     let pairs = a.iter().zip(b);
     pairs.fold(0.0, |most, (a, b)| most.max((a - b).abs()))
+}
+
+/// Receive the same insert with either an unreadable device tag or an unfamiliar format.
+pub fn future_slot(session: &mut Session, track: TrackId, unknown: bool) -> SlotId {
+    use moss_model::{Change, Editor, Person, PluginFormat};
+    let mut other = Editor::in_memory(Person {
+        id: session.editor().me(),
+        name: "Anna".into(),
+        colour: None,
+    });
+    other
+        .receive((1..).zip(session.editor().changes_since(0).cloned()))
+        .unwrap();
+    let plugin = Plugin {
+        format: PluginFormat::Clap,
+        id: "test.echo".into(),
+        ..effect()
+    };
+    let slot = other.add_slot(track, plugin.into(), None, None).unwrap();
+    let mut bytes = other.take_outgoing().pop().unwrap().to_bytes();
+    let tag = bytes.windows(6).position(|w| w == b"\x05\x04clap").unwrap();
+    if unknown {
+        bytes[tag] = 99;
+    } else {
+        bytes[tag + 2..tag + 6].copy_from_slice(b"next");
+    }
+    let change = Change::from_bytes(&bytes).unwrap();
+    assert_eq!(change.to_bytes(), bytes);
+    session
+        .edit(|e| e.receive([(e.seen() + 1, change)]))
+        .unwrap();
+    slot
 }

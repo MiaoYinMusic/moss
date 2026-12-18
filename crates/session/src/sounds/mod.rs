@@ -66,6 +66,7 @@ use files::Files;
 pub use import::FileImport;
 use import::Imports;
 use render::Renders;
+pub use slots::BuildWait;
 use slots::Slots;
 
 /// What a [`Sounds::tick`] has to know from elsewhere.
@@ -166,9 +167,15 @@ impl Sounds {
             .cloned();
         files.extend(self.files.tick(core, needs, around.arrived));
 
+        let changed = self.slots.revision != core.plugins.revision();
+        if changed {
+            self.slots.revision = core.plugins.revision();
+            self.slots.finish_rides(core);
+            self.renders.build_changed(Instant::now());
+        }
         let tracks = self.slots.tick(
             core,
-            has_edits || !files.is_empty(),
+            changed || has_edits || !files.is_empty(),
             around.is_shared,
             around.arrived,
             &self.files,
@@ -253,6 +260,9 @@ impl Sounds {
         let name = slot.device.name();
         if slot.bypassed {
             return format!("“{name}” is bypassed.");
+        }
+        if slot.device.needs_update() {
+            return format!("“{name}” needs a newer Moss.");
         }
         if let SlotStatus::Crashed(why) = self.slot_state(core, slot.id).status {
             return format!("“{name}” failed. {why}");
@@ -392,6 +402,7 @@ impl crate::Session {
         self.sounds.renders = Renders::default();
         self.sounds.files = Files::default();
         self.finish_settings(true);
+        self.sounds.slots.save_stats(&self.core);
         self.sounds.slots = Slots::default();
         std::mem::take(&mut self.sounds.imports).close(&self.core)
     }

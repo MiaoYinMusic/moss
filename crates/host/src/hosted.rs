@@ -4,9 +4,17 @@ use std::rc::Rc;
 
 use crate::gestures::EditQueue;
 use crate::parameters::Catalog;
-use crate::{AudioConfig, HostError, PluginId, PluginInfo};
+use crate::{AudioConfig, Format, HostError, PluginInfo};
 
 pub(crate) trait Hosted {
+    fn connect(&self, _keys: &'static crate::process::KeyQueue) {}
+    fn needs_audio(&self) -> bool {
+        false
+    }
+    /// It will never play again.
+    fn has_failed(&self) -> bool {
+        false
+    }
     fn parameter_revision(&self) -> u32;
     fn tail_frames(&self) -> u32 {
         0
@@ -42,6 +50,7 @@ pub(crate) trait Hosted {
 
 pub(crate) trait HostedProcessor: AudioProcessor {
     fn flush(&mut self) {}
+    fn stop(&mut self) {}
 }
 
 impl HostedProcessor for crate::processor::Processor {
@@ -59,13 +68,17 @@ pub(crate) fn load(
     side_chain: bool,
     outputs: u16,
 ) -> Result<Loaded, HostError> {
-    match info.id() {
-        PluginId::Vst3(_) => {
+    match info.id.format {
+        Format::Vst3 => {
             let (plugin, processor) =
                 crate::plugin::Plugin::load(info, config, offline, side_chain, outputs)?;
             Ok((Rc::new(plugin), processor))
         }
-        PluginId::AudioUnit(_) => {
+        Format::Clap => {
+            let (plugin, processor) = crate::clap::load(info, config, offline)?;
+            Ok((Rc::new(plugin), processor))
+        }
+        Format::AudioUnit => {
             let (plugin, processor) = crate::au::Plugin::load(info, config, offline)?;
             Ok((Rc::new(plugin), processor))
         }

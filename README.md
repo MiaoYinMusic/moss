@@ -6,7 +6,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/macOS%2014%2B-Apple%20silicon-40566b" alt="macOS 14 or later on Apple silicon only">
   <img src="https://img.shields.io/badge/Rust-1.100.1-995331" alt="Rust 1.100.1">
-  <img src="https://img.shields.io/badge/Audio%20Units%20%2B%20VST3-Instruments%20%26%20effects-584d86" alt="Audio Units and VST3 instruments and effects">
+  <img src="https://img.shields.io/badge/Audio%20Units%20%2B%20VST3%20%2B%20CLAP-Instruments%20%26%20effects-584d86" alt="Audio Units, VST3 and CLAP instruments and effects">
   <img src="https://img.shields.io/badge/Sharing-Experimental-356658" alt="Experimental sharing">
 </p>
 <p align="center">
@@ -51,14 +51,14 @@ scripts/bundle.sh --open
 
 ### First launch
 
-- Moss lists Audio Units from the macOS registry without loading them. It scans installed VST3 plug-ins. **Some plug-ins may open licence windows.** Moss caches the results and checks for new or changed plug-ins on later launches. To retry a failed scan, select the plug-in in **Settings → Plug-ins** and click **Scan Again**.
+- Moss lists Audio Units from the macOS registry without loading them. It scans installed VST3 and CLAP plug-ins. **Some plug-ins may open licence windows.** Moss caches the results and checks for new or changed plug-ins on later launches. To retry a failed scan, select the plug-in in **Settings → Plug-ins** and click **Scan Again**.
 - **Open the app, not the bare program, for microphone access.** That lets macOS ask for permission on behalf of Moss. It asks once more after the update from 0.2.4 or earlier, and may ask again after each build of your own. If you denied access, enable Moss in **System Settings → Privacy & Security → Microphone**.
 
 ### Record a part
 
 Choose **New Project**, give it a name and click **Create**.
 
-- **For keys**, press `⌥⌘S` for a software instrument track. Press `I` if the Inspector is hidden. Click **Instrument** on the channel strip and choose **Synth**, **Drums**, **Sampler** or an Audio Unit or VST3 instrument. When both formats have the same name, the menu shows the format after it. Play a MIDI keyboard or press `⌘K` to play from the computer keyboard.
+- **For keys**, press `⌥⌘S` for a software instrument track. Press `I` if the Inspector is hidden. Click **Instrument** on the channel strip and choose **Synth**, **Drums**, **Sampler** or an Audio Unit, VST3 or CLAP instrument. When several formats have the same name, the menu shows the format after it. Play a MIDI keyboard or press `⌘K` to play from the computer keyboard.
 - **For vocals**, press `⌥⌘A` for an audio track. Choose your interface in **Settings → Audio**, then the input of the track in the first slot of its channel strip. Press `⌃R` to arm the selected track. Arm several tracks with different inputs to record them together. Press `⌃I` or click **I** on the track or channel strip to hear yourself through the track’s effects, even during playback. Use headphones to avoid feedback. By default, armed tracks also monitor while stopped or recording.
 
 Press `R` to record and Space to stop and keep the performance. Moss saves edits as you go. `⌘S` marks a point in History.
@@ -130,7 +130,7 @@ To fix the timing of a recording, select it and press `E`. Moss marks the hits i
 
 For a solo voice or instrument, press `E` and choose **Flex Pitch**. Drag a note vertically to transpose it or horizontally to move it. Use the six handles for drift at either end, fine pitch, gain, vibrato and formant. Choose a root and scale and apply **Pitch Correction**, or right-click to create an instrument track from the notes. **Transpose** and **Fine Tune** in the region inspector also work on chords and with Flex off.
 
-Press `X` for the Mixer, adjust level and pan, and add effects in **Audio FX**. Moss has its own EQ, compressor, gate, reverb, delay, limiter and gain, alongside Audio Units and VST3 plug-ins. Send several tracks to one bus, and put effects on **Stereo Out**. The built-in effects need no installation, so the person you share with hears what you hear.
+Press `X` for the Mixer, adjust level and pan, and add effects in **Audio FX**. Moss has its own EQ, compressor, gate, reverb, delay, limiter and gain, alongside Audio Units, VST3 and CLAP plug-ins. Send several tracks to one bus, and put effects on **Stereo Out**. The built-in effects need no installation, so the person you share with hears what you hear.
 
 Shift-click strip names to select a range or Command-click to add or remove a strip. The selection moves together. To keep it, click **Group** below the output, choose **New Group**, type a name and press Return. In **Group Settings…** you can change the color, members and linked controls. Volume, mute and region selection start linked. Press `⇧G` to suspend or resume groups just for yourself.
 
@@ -156,16 +156,16 @@ This is how the sound of a plug-in instrument reaches the other Mac.
 
 ```mermaid
 flowchart LR
-    A["MIDI notes on the owner's Mac"] --> B["Audio Unit or VST3 instrument"]
+    A["MIDI notes on the owner's Mac"] --> B["Plug-in instrument"]
     B -->|Render| C["Audio file"]
     C -->|Sync| D["Editable audio on the other Mac"]
 ```
 
-Moss shares the arrangement and the sound separately. Splitting a region leaves the notes intact. After the owner edits the notes or the sound, Moss renders an updated file in the background. The render includes the owner's effects directly after the instrument. Moss's own effects run on both Macs, so both people hear them. The owner’s Mac also renders other Audio Unit and VST3 effects on the track, so nobody else has to install them. Taking over a plug-in requires the same format. An Audio Unit or VST3 effect on a bus or on the main output is heard only on a Mac that has it.
+Moss shares the arrangement and the sound separately. Splitting a region leaves the notes intact. After the owner edits the notes or the sound, Moss renders an updated file in the background. The render includes the owner's effects directly after the instrument. Moss's own effects run on both Macs, so both people hear them. The owner’s Mac also renders other plug-in effects on the track, so nobody else has to install them. Taking over a plug-in requires the same format. A plug-in effect on a bus or on the main output is heard only on a Mac that has it.
 
-On VST3 tracks, MIDI regions follow the latest sound by default. To keep an earlier version for just one region, select it and choose **Version** in the Inspector. To render again, choose **Track → Render Track for Others**.
+On tracks with a plug-in instrument, MIDI regions follow the latest sound by default. To keep an earlier version for just one region, select it and choose **Version** in the Inspector. To render again, choose **Track → Render Track for Others**.
 
-The person who adds a VST3 plug-in owns that slot. Both people can see the notes.
+The person who adds a plug-in owns that slot. Both people can see the notes.
 
 | What changes | Who can change it |
 | --- | --- |
@@ -174,8 +174,8 @@ The person who adds a VST3 plug-in owns that slot. Both people can see the notes
 | Track volume, pan and mute, and their automation | Either person |
 | Groups, buses, sends and built-in effects | Either person |
 | Built-in instruments, their notes and sample zones | Either person |
-| Audio Unit or VST3 instrument notes, quantization and transposition | The instrument owner, or whoever takes over |
-| Audio Unit or VST3 settings or replacement | The owner of that slot |
+| Notes of a plug-in instrument, quantization and transposition | The instrument owner, or whoever takes over |
+| Plug-in settings or replacement | The owner of that slot |
 | Bypassing or removing an effect | Either person |
 | Solo and record enable | Each person independently |
 
@@ -197,14 +197,14 @@ Calls need a version of Moss newer than 0.2.6, for everybody and on the server. 
 
 | Stage | Scope |
 | --- | --- |
-| Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, Audio Units, VST3, arranging, tempo changes, markers, song sections, time and key signatures, chords, Flex Time and Flex Pitch, automation, buses, sends and side chains, groups and track stacks, built-in instruments, effects and MIDI effects, agents that edit the project over MCP, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place, and sharing between two copies on one Mac or between Macs through [a server of your own](docs/sharing-server.md), with voice calls |
+| Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, Audio Units, VST3, CLAP, arranging, tempo changes, markers, song sections, time and key signatures, chords, Flex Time and Flex Pitch, automation, buses, sends and side chains, groups and track stacks, built-in instruments, effects and MIDI effects, agents that edit the project over MCP and write plug-ins for it, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place, and sharing between two copies on one Mac or between Macs through [a server of your own](docs/sharing-server.md), with voice calls |
 | Next | More tests of sharing between Macs in different networks |
-| Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
+| Design only | Plug-ins that travel with the song, see [EXTENSIONS.md](EXTENSIONS.md) |
 | Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |
 
 ## Under the hood
 
-Moss is written in Rust with GPUI. Each Audio Unit or VST3 instance runs in its own process so a crashed plug-in can be restarted without closing the song. Audio passes through shared memory. The audio thread stops waiting when a plug-in misses its deadline.
+Moss is written in Rust with GPUI. Each plug-in instance runs in its own process so a crashed plug-in can be restarted without closing the song. Audio passes through shared memory. The audio thread stops waiting when a plug-in misses its deadline.
 
 | Crate | Role |
 | --- | --- |
@@ -212,7 +212,7 @@ Moss is written in Rust with GPUI. Each Audio Unit or VST3 instance runs in its 
 | `moss-session` | Connects an open project to playback, recording and sharing |
 | `moss-model` | Project data, merging edits, undo and disk format |
 | `moss-engine` | Audio processing, transport, mixing and recording |
-| `moss-host` | Audio Unit discovery, VST3 scanning, processes, editors and saved settings |
+| `moss-host` | Audio Unit discovery, VST3 and CLAP scanning, processes, editors and saved settings |
 | `moss-media` | Audio files, waveform data and storage by content hash |
 | `moss-midi` | CoreMIDI keyboard and controller input |
 | `moss-stretch` | Time stretching without changing pitch, flex markers, transient detection, pitch analysis and tuning |

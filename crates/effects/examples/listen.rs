@@ -141,6 +141,7 @@ fn main() -> io::Result<()> {
                     position_beats: beats,
                     time_signature: (4, 4),
                     bar_start_beats: (beats / 4.).floor() * 4.,
+                    bar: (beats / 4.) as i32,
                     position_samples: sample,
                     continuous_samples: sample,
                     loop_beats: None,

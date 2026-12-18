@@ -1,20 +1,22 @@
 //! The container in which a plugin's state is saved.
 //!
 //! ```text
-//! magic    8 bytes   "MOSSVST3" or "MOSSAU  "
+//! magic    8 bytes   "MOSSVST3", "MOSSAU  " or "MOSSCLAP"
 //! version  u32 LE    1
 //! class id 16 bytes
 //! component state    u64 LE length, then the bytes
 //! controller state   u64 LE length, then the bytes; empty if there is none
 //! ```
 
-use crate::HostError;
+use crate::{Format, HostError, PluginId};
 
 const MAGIC: &[u8; 8] = b"MOSSVST3";
 const AU_MAGIC: &[u8; 8] = b"MOSSAU  ";
+const CLAP_MAGIC: &[u8; 8] = b"MOSSCLAP";
 const VERSION: u32 = 1;
 
-/// Audio Units use only the component field, with a binary property list.
+/// The other formats use only the component field. An Audio Unit has a binary
+/// property list there.
 #[derive(Debug, PartialEq, Eq)]
 pub struct State<'a> {
     pub component: &'a [u8],
@@ -28,11 +30,19 @@ impl<'a> State<'a> {
     }
 
     pub fn encode_au(component: &[u8], id: &[u8; 16]) -> Vec<u8> {
+        Self::encode_one(component, AU_MAGIC, id)
+    }
+
+    pub fn encode_clap(state: &[u8], id: &[u8; 16]) -> Vec<u8> {
+        Self::encode_one(state, CLAP_MAGIC, id)
+    }
+
+    fn encode_one(component: &[u8], magic: &[u8; 8], id: &[u8; 16]) -> Vec<u8> {
         State {
             component,
             controller: &[],
         }
-        .encode_with(AU_MAGIC, id)
+        .encode_with(magic, id)
     }
 
     fn encode_with(&self, magic: &[u8; 8], class_id: &[u8; 16]) -> Vec<u8> {
@@ -48,13 +58,15 @@ impl<'a> State<'a> {
     }
 
     pub fn decode(bytes: &'a [u8], class_id: &[u8; 16]) -> Result<Self, HostError> {
-        Self::decode_for(bytes, crate::PluginId::Vst3(*class_id))
+        Self::decode_for(bytes, PluginId::vst3(*class_id))
     }
 
-    pub fn decode_for(bytes: &'a [u8], id: crate::PluginId) -> Result<Self, HostError> {
-        let (magic, class_id) = match &id {
-            crate::PluginId::Vst3(id) => (MAGIC, id),
-            crate::PluginId::AudioUnit(id) => (AU_MAGIC, id),
+    pub fn decode_for(bytes: &'a [u8], id: PluginId) -> Result<Self, HostError> {
+        let class_id = &id.class;
+        let magic = match id.format {
+            Format::Vst3 => MAGIC,
+            Format::AudioUnit => AU_MAGIC,
+            Format::Clap => CLAP_MAGIC,
         };
         let mut rest = bytes;
         if take(&mut rest, magic.len())? != magic {
@@ -70,9 +82,10 @@ impl<'a> State<'a> {
             component: take_blob(&mut rest)?,
             controller: take_blob(&mut rest)?,
         };
-        if magic == AU_MAGIC
-            && (!state.controller.is_empty() || !state.component.starts_with(b"bplist00"))
-        {
+        if magic != MAGIC && !state.controller.is_empty() {
+            return Err(HostError::InvalidState("unexpected second part"));
+        }
+        if magic == AU_MAGIC && !state.component.starts_with(b"bplist00") {
             return Err(HostError::InvalidState(
                 "expected a binary Audio Unit property list",
             ));
@@ -121,16 +134,30 @@ mod tests {
 
     #[test]
     fn audio_unit_settings_check_both_class_and_format() {
-        use crate::PluginId::AudioUnit;
+        let unit = PluginId::audio_unit;
         let bytes = State::encode_au(b"bplist00payload", &ID);
         assert_eq!(
-            State::decode_for(&bytes, AudioUnit(ID)).unwrap().component,
+            State::decode_for(&bytes, unit(ID)).unwrap().component,
             b"bplist00payload"
         );
-        assert!(State::decode_for(&bytes, AudioUnit([0; 16])).is_err());
+        assert!(State::decode_for(&bytes, unit([0; 16])).is_err());
         assert!(State::decode(&bytes, &ID).is_err());
-        assert!(State::decode_for(&STATE.encode(&ID), AudioUnit(ID)).is_err());
-        assert!(State::decode_for(&State::encode_au(b"", &ID), AudioUnit(ID)).is_err());
+        assert!(State::decode_for(&STATE.encode(&ID), unit(ID)).is_err());
+        assert!(State::decode_for(&State::encode_au(b"", &ID), unit(ID)).is_err());
+    }
+
+    #[test]
+    fn clap_settings_may_be_empty_and_belong_to_one_format() {
+        for settings in [&b"settings"[..], b""] {
+            let bytes = State::encode_clap(settings, &ID);
+            let id = PluginId {
+                format: Format::Clap,
+                class: ID,
+            };
+            assert_eq!(State::decode_for(&bytes, id).unwrap().component, settings);
+            assert!(State::decode(&bytes, &ID).is_err());
+            assert!(State::decode_for(&bytes, PluginId::audio_unit(ID)).is_err());
+        }
     }
 
     #[test]

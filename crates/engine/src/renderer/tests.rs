@@ -1775,6 +1775,9 @@ fn the_transport_tells_the_bar_and_never_goes_below_zero() {
             assert_eq!(t.loop_beats, Some((start, start + 7.0)));
             let in_bar = t.position_beats - t.bar_start_beats;
             assert!((0.0..3.5).contains(&in_bar), "{t:?}");
+            // One bar of 4/4 comes before it, or nothing.
+            let number = (t.bar_start_beats - start) / 3.5 + f64::from(start > 0.0);
+            assert_eq!(f64::from(t.bar), number, "{t:?}");
         }
         assert!(seen.iter().any(|t| t.bar_start_beats == start + 3.5));
         // Not playing while counting in.

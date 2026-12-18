@@ -1727,6 +1727,19 @@ impl SettingsWindow {
             .child(hint(
                 "Moss asks once per client name in this project. Undo agent edits in History.",
             ))
+            .when(status.declined_plugins, |page| {
+                page.child(
+                    ui::button(
+                        "retry-plugins",
+                        "Allow declined plug-in requests to ask again",
+                    )
+                    .on_click(|_, _, cx| {
+                        if let Some(w) = crate::program::project(cx).cloned() {
+                            w.update(cx, |w, _| w.agents.plugins.retry())
+                        }
+                    }),
+                )
+            })
             .child(section("Connect a Client").mt_3())
             .child(hint(
                 "Run one command in Terminal, then restart the client.",
@@ -2059,6 +2072,23 @@ mod tests {
         rig.click("cancel-server");
         assert!(rig.devices.profile().unwrap().server_address().is_empty());
         assert!(rig.cx.debug_bounds("server-key").is_none());
+    }
+
+    #[gpui::test]
+    fn retry_is_visible_only_while_a_plugin_request_is_declined(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("Agents");
+        for declined in [false, true, false] {
+            rig.view.update(rig.cx, |_, cx| {
+                cx.set_global(crate::bridge::agents::Status {
+                    declined_plugins: declined,
+                    ..Default::default()
+                });
+                cx.notify();
+            });
+            rig.cx.run_until_parked();
+            assert_eq!(rig.cx.debug_bounds("retry-plugins").is_some(), declined);
+        }
     }
 
     #[gpui::test]

@@ -712,6 +712,7 @@ fn slot_data(session: &Session, slot: &Slot) -> SlotData {
 
 fn slot_status(status: SlotStatus) -> SlotState {
     match status {
+        SlotStatus::NeedsUpdate => SlotState::NeedsUpdate,
         SlotStatus::Loading => SlotState::Loading,
         SlotStatus::Ready | SlotStatus::SomebodyElses(_) => SlotState::Ready,
         SlotStatus::Late => SlotState::Late,
@@ -1082,7 +1083,7 @@ mod tests {
             .add_track(TrackKind::Instrument, "Keys", None)
             .unwrap();
         let slot = other
-            .add_slot(track, Device::Vst3(instrument()), None, None)
+            .add_slot(track, Device::Plugin(instrument()), None, None)
             .unwrap();
         let clip = other
             .add_midi_clip(track, 0, TICKS_PER_QUARTER, "Verse")

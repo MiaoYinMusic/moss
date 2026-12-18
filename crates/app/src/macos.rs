@@ -53,7 +53,44 @@ unsafe extern "C" {
     #[link_name = "objc_msgSend"]
     fn send_bytes(receiver: Object, selector: Object, bytes: *const u8, length: usize) -> Object;
     #[link_name = "objc_msgSend"]
+    fn trash_url(
+        receiver: Object,
+        selector: Object,
+        url: Object,
+        result: *mut Object,
+        error: *mut Object,
+    ) -> i8;
+    #[link_name = "objc_msgSend"]
     fn send_at(receiver: Object, selector: Object, argument: Object, at: Place) -> Object;
+}
+
+pub(crate) fn trash(path: &std::path::Path) -> Result<(), String> {
+    let path =
+        std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
+    // SAFETY: the path is terminated. Foundation objects are borrowed for this
+    // call on the main thread. Both optional output pointers may be null.
+    unsafe {
+        let manager = send(
+            objc_getClass(c"NSFileManager".as_ptr()),
+            sel_registerName(c"defaultManager".as_ptr()),
+        );
+        let url = send_object(
+            objc_getClass(c"NSURL".as_ptr()),
+            sel_registerName(c"fileURLWithPath:".as_ptr()),
+            string(path.as_ptr()),
+        );
+        if trash_url(
+            manager,
+            sel_registerName(c"trashItemAtURL:resultingItemURL:error:".as_ptr()),
+            url,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        ) == 0
+        {
+            return Err("Check permissions to move this bundle to the Trash.".into());
+        }
+    }
+    Ok(())
 }
 
 /// An `NSPoint`.

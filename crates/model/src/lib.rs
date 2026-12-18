@@ -55,7 +55,7 @@ pub use zones::Zone;
 
 pub use arrange::{Marker, SongSection};
 pub use bars::{Bar, Bars, Beat};
-pub use change::{Agent, Author, Change, ChangeError, ChangeKind};
+pub use change::{Agent, Author, Change, ChangeError, ChangeKind, NEWEST_FORMAT};
 pub use chord::{Chord, ChordKind, ChordSpan, Extension, Extensions};
 pub use crossing::{Crossing, Outcome};
 pub use curve::{Curve, Motion, fader_decibels, fader_position, gain_of, thinned};
@@ -93,7 +93,8 @@ pub use time::{
 };
 pub(crate) use value::Placement;
 pub use value::{
-    Automated, BuiltIn, ControlKind, Device, Field, Loop, Plugin, Tap, TrackKind, Value,
+    Automated, BuiltIn, ControlKind, Device, Field, Loop, Plugin, PluginFormat, PluginKey, Tap,
+    TrackKind, Value,
 };
 
 #[cfg(test)]

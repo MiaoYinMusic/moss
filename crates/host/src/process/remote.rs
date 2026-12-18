@@ -245,7 +245,7 @@ impl RemoteProcessor {
 
 /// What happened to the keys while the plugin was busy. It is told later: a note
 /// that begins late is better than none, and than one that never ends.
-struct MissedNotes {
+pub(crate) struct MissedNotes {
     /// Keys down at the end of the last block sent to the plugin.
     held: u128,
     /// Keys that were released, one bit each.
@@ -273,7 +273,7 @@ impl Default for MissedNotes {
 
 impl MissedNotes {
     /// Values of parameters stay: nobody will send them again.
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.released = self.held;
         self.pressed = 0;
         self.controllers.fill(None);
@@ -284,8 +284,8 @@ impl MissedNotes {
         self.controllers[129] = Some(NoteKind::PitchBend(0.0));
     }
 
-    fn record(&mut self, notes: &[NoteEvent]) {
-        for note in notes.iter().take(MAX_EVENTS) {
+    pub fn record(&mut self, notes: &[NoteEvent]) {
+        for note in notes {
             let key = note.key & 127;
             match note.kind {
                 NoteKind::On { velocity } => {
@@ -317,7 +317,7 @@ impl MissedNotes {
         }
     }
 
-    fn sent(&mut self, notes: &[NoteEvent]) {
+    pub fn sent(&mut self, notes: &[NoteEvent]) {
         self.held = (self.held & !self.released) | self.pressed;
         for note in notes {
             let bit = 1u128 << (note.key & 127);
@@ -334,7 +334,7 @@ impl MissedNotes {
     }
 
     /// The events that lead to the same keys being down.
-    fn iter(&self) -> impl Iterator<Item = NoteEvent> {
+    pub fn iter(&self) -> impl Iterator<Item = NoteEvent> {
         let keys = |set: u128| (0..128).filter(move |key| set & (1 << key) != 0);
         let event = |key, kind| NoteEvent {
             offset: 0,

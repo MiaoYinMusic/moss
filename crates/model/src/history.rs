@@ -2485,6 +2485,7 @@ impl Editor {
                     && !(change.kind == ChangeKind::Automatic
                         && change.writes.iter().any(|w| {
                             w.field == Field::PARAMETER_NAMES
+                                || w.field == Field::PLUGIN_BUILD
                                 || matches!(
                                     w.value,
                                     Value::Birth(Birth::Version(_) | Birth::Print(_))
@@ -2572,6 +2573,7 @@ impl Editor {
             match record.birth() {
                 // Renders are never wrong, and people stay who they are.
                 Some(Birth::Version(_) | Birth::Print(_) | Birth::Person) => continue,
+                Some(Birth::Slot(d)) if d.needs_update() => continue,
                 Some(_) if past.entry(object, Field::BIRTH).is_none() => {
                     values.push((object, Field::DELETED, Value::Flag(true)));
                     continue;
@@ -2583,7 +2585,8 @@ impl Editor {
             // Only the length of a pitch note can be born again.
             let is_pitch = matches!(record.birth(), Some(Birth::PitchNote { .. }));
             for (field, _) in record.entries() {
-                if field != Field::BIRTH || is_pitch {
+                // The build says what plays now, so it does not go back.
+                if (field != Field::BIRTH || is_pitch) && field != Field::PLUGIN_BUILD {
                     values.push((object, field, past.value(object, field).clone()));
                 }
             }
@@ -2775,7 +2778,9 @@ mod tests {
     fn what_a_plug_in_has_started_with_is_no_step_of_its_own() {
         let hash = |byte| crate::FileHash([byte; 32]);
         let device = || {
-            crate::Device::Vst3(crate::Plugin {
+            crate::Device::Plugin(crate::Plugin {
+                format: crate::PluginFormat::Vst3,
+                id: String::new(),
                 class_id: [5; 16],
                 name: "Repro-5".into(),
                 vendor: "u-he".into(),

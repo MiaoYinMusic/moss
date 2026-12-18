@@ -16,7 +16,7 @@ use moss_host::{
     wait_for,
 };
 
-const USAGE: &str = "usage: plugin-probe [--editor] <bundle.vst3>...";
+const USAGE: &str = "usage: plugin-probe [--editor] <bundle.vst3|bundle.clap>...";
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
 const LOADING_TIMEOUT: Duration = Duration::from_secs(60);
@@ -214,6 +214,7 @@ fn render(
         position_beats: seconds * BPM / 60.0,
         time_signature: (4, 4),
         bar_start_beats: (seconds * BPM / 240.0).floor() * 4.0,
+        bar: (seconds * BPM / 240.0) as i32,
         position_samples: start as i64,
         continuous_samples: start as i64,
         loop_beats: None,

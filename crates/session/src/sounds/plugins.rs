@@ -6,10 +6,10 @@ use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
 use moss_engine::AudioProcessor;
-use moss_host::PluginId;
 use moss_host::{AudioConfig, Health, KeyPress, PluginError, PluginInfo, PluginProcess, Timing};
+use moss_host::{Format, PluginId};
 use moss_host::{ParameterInfo, TimedEdit};
-use moss_model::{Device, Plugin};
+use moss_model::{Device, Plugin, PluginFormat};
 
 /// What a plugin will answer. The request is under way already or starts with the
 /// first poll; a session polls it in each tick. Dropping it cancels nothing but
@@ -29,6 +29,16 @@ pub(crate) fn answer<T>(reply: &mut Reply<T>) -> Option<Result<T, PluginError>> 
 /// Finds and starts plugins. All calls come from the main thread and must not
 /// wait.
 pub trait PluginHost {
+    fn build(&self, _plugin: &Device) -> Option<([u8; 16], u64)> {
+        None
+    }
+    fn stats_path(&self, _id: PluginId, _build: ([u8; 16], u64)) -> Option<std::path::PathBuf> {
+        None
+    }
+    fn revision(&self) -> u64 {
+        0
+    }
+
     /// The cached scan only. Do not load a plug-in to answer this.
     fn installed(&self) -> Vec<Device>;
 
@@ -191,13 +201,32 @@ impl LoadedPlugin for PluginProcess {
 /// The window searches for them and says here what it has found.
 #[derive(Default)]
 pub struct SystemPlugins {
+    builds: RefCell<HashMap<PluginId, ([u8; 16], u64)>>,
+    revision: std::cell::Cell<u64>,
     installed: RefCell<HashMap<PluginId, PluginInfo>>,
 }
 
 impl SystemPlugins {
+    pub fn set_builds(&self, entries: &[(PluginInfo, [u8; 16], u64)]) {
+        let installed = self.installed.borrow();
+        let next = entries
+            .iter()
+            .filter(|(p, _, _)| installed.get(&p.id) == Some(p))
+            .map(|(p, hash, n)| (p.id, (*hash, *n)))
+            .collect();
+        if *self.builds.borrow() != next {
+            self.builds.replace(next);
+            self.revision.set(self.revision.get() + 1);
+        }
+    }
+
+    pub fn id(device: &Device) -> Option<PluginId> {
+        identity(device)
+    }
+
     /// Adds what a bundle contains. A plugin that is known already is replaced.
     pub fn add(&self, found: impl IntoIterator<Item = PluginInfo>) {
-        let found = found.into_iter().map(|info| (info.id(), info));
+        let found = found.into_iter().map(|info| (info.id, info));
         self.installed.borrow_mut().extend(found);
     }
 
@@ -209,29 +238,57 @@ impl SystemPlugins {
 
     /// As a project remembers it.
     pub fn describe(info: &PluginInfo) -> Device {
-        let plugin = Plugin {
-            class_id: info.class_id,
+        let (format, id, class_id) = match info.id.format {
+            Format::AudioUnit => (PluginFormat::AudioUnit, String::new(), info.id.class),
+            Format::Vst3 => (PluginFormat::Vst3, String::new(), info.id.class),
+            Format::Clap => (
+                PluginFormat::Clap,
+                info.clap_id.clone(),
+                PluginId::clap(&info.clap_id).class,
+            ),
+        };
+        Device::Plugin(Plugin {
+            format,
+            id,
+            class_id,
             name: info.name.clone(),
             vendor: info.vendor.clone(),
             version: info.version.clone(),
             is_instrument: info.is_instrument(),
-        };
-        match info.id() {
-            PluginId::AudioUnit(_) => Device::AudioUnit(plugin),
-            PluginId::Vst3(_) => Device::Vst3(plugin),
-        }
+        })
     }
 }
 
 fn identity(device: &Device) -> Option<PluginId> {
-    match device {
-        Device::Vst3(p) => Some(PluginId::Vst3(p.class_id)),
-        Device::AudioUnit(p) => Some(PluginId::AudioUnit(p.class_id)),
-        Device::BuiltIn(_) | Device::MidiFx(_) | Device::Instrument { .. } => None,
+    let p = device.plugin()?;
+    match p.format {
+        PluginFormat::Vst3 => Some(PluginId::vst3(p.class_id)),
+        PluginFormat::AudioUnit => Some(PluginId::audio_unit(p.class_id)),
+        PluginFormat::Clap => Some(PluginId::clap(&p.id)),
+        PluginFormat::Other(_) => None,
     }
 }
 
 impl PluginHost for SystemPlugins {
+    fn build(&self, plugin: &Device) -> Option<([u8; 16], u64)> {
+        self.builds.borrow().get(&identity(plugin)?).copied()
+    }
+    fn stats_path(&self, id: PluginId, build: ([u8; 16], u64)) -> Option<std::path::PathBuf> {
+        if self.builds.borrow().get(&id) != Some(&build) {
+            return None;
+        }
+        Some(
+            self.installed
+                .borrow()
+                .get(&id)?
+                .path
+                .with_file_name(format!("{id}.stats")),
+        )
+    }
+    fn revision(&self) -> u64 {
+        self.revision.get()
+    }
+
     fn installed(&self) -> Vec<Device> {
         self.installed
             .borrow()
@@ -286,7 +343,8 @@ impl PluginHost for SystemPlugins {
 fn take_over_requires_the_installed_format_even_when_name_and_class_match() {
     let info = PluginInfo {
         path: "Keys.vst3".into(),
-        class_id: *b"aumukeysMssT\0\0\0\0",
+        id: (*b"aumukeysMssT\0\0\0\0").into(),
+        clap_id: String::new(),
         name: "Keys".into(),
         vendor: "Test".into(),
         version: "1".into(),
@@ -294,6 +352,7 @@ fn take_over_requires_the_installed_format_even_when_name_and_class_match() {
     };
     let unit = PluginInfo {
         path: "au:fixture".into(),
+        id: PluginId::audio_unit(info.id.class),
         ..info.clone()
     };
     let vst = SystemPlugins::describe(&info);
@@ -306,4 +365,34 @@ fn take_over_requires_the_installed_format_even_when_name_and_class_match() {
     host.refresh([unit]);
     assert!(host.has_same_version(&au));
     assert!(!host.is_installed(&vst));
+}
+
+#[test]
+fn clap_identity_comes_from_the_public_id_on_both_sides() {
+    let id = "com.u-he.diva";
+    let expected = PluginId::clap(id);
+    let mut info = PluginInfo {
+        path: "Diva.clap".into(),
+        id: expected,
+        clap_id: id.into(),
+        name: "Diva".into(),
+        vendor: "u-he".into(),
+        version: "1".into(),
+        categories: "Instrument".into(),
+    };
+    info.id.class = [0; 16];
+    let mut device = SystemPlugins::describe(&info);
+    assert_eq!(identity(&device), Some(expected));
+    let Device::Plugin(p) = &mut device else {
+        panic!()
+    };
+    assert_eq!(p.class_id, expected.class);
+    p.class_id = [1; 16];
+    let bytes = postcard::to_stdvec(&device).unwrap();
+    let read: Device = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!(read.plugin().unwrap().class_id, expected.class);
+    let host = SystemPlugins::default();
+    info.id = expected;
+    host.add([info]);
+    assert!(host.has_same_version(&read));
 }

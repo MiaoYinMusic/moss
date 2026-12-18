@@ -102,7 +102,9 @@ fn example() -> Result<Editor, moss_model::EditError> {
     e.introduce(&other)?;
     let slot = e.add_slot(
         track,
-        Device::Vst3(Plugin {
+        Device::Plugin(Plugin {
+            format: moss_model::PluginFormat::Vst3,
+            id: String::new(),
             class_id: [0; 16],
             name: "Piano".into(),
             vendor: "Example".into(),

@@ -46,7 +46,9 @@ fn editor(index: usize) -> Editor {
 fn plugin(name: &str, is_instrument: bool) -> Device {
     let mut class_id = [0; 16];
     class_id[..name.len()].copy_from_slice(name.as_bytes());
-    Device::Vst3(Plugin {
+    Device::Plugin(Plugin {
+        format: crate::PluginFormat::Vst3,
+        id: String::new(),
         class_id,
         name: name.to_owned(),
         vendor: "Vendor".to_owned(),

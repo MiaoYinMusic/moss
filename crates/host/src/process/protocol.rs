@@ -9,7 +9,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 
 use crate::com::MemoryStream;
-use crate::{AudioConfig, MAX_PARAMETERS, ParameterInfo, PluginInfo};
+use crate::{AudioConfig, Format, MAX_PARAMETERS, ParameterInfo, PluginId, PluginInfo};
 
 const MAX_TEXT: usize = 128 * 3;
 
@@ -103,8 +103,8 @@ impl Request {
         let (tag, length) = read_header(from)?;
         // Reject impossible headers before waiting for a body that may never come.
         match tag {
-            // Sample rate, block size, class id and five field lengths.
-            0 | 5 if length >= 8 + 4 + 16 + 5 * 8 => {}
+            // Sample rate, block size, format, class and six field lengths.
+            0 | 5 if length >= 8 + 4 + 1 + 16 + 6 * 8 => {}
             1..=3 | 6 if length == 0 => {}
             4 if length <= MAX_STATE => {}
             7 if length.is_multiple_of(4) && length <= (4 * MAX_PARAMETERS) as u64 => {}
@@ -210,9 +210,15 @@ fn encode_load(info: &PluginInfo, config: &AudioConfig) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend_from_slice(&config.sample_rate.to_le_bytes());
     body.extend_from_slice(&config.buffer_frames.to_le_bytes());
-    body.extend_from_slice(&info.class_id);
+    body.push(match info.id.format {
+        Format::Vst3 => 0,
+        Format::AudioUnit => 1,
+        Format::Clap => 2,
+    });
+    body.extend_from_slice(&info.id.class);
     for field in [
         info.path.as_os_str().as_bytes(),
+        info.clap_id.as_bytes(),
         info.name.as_bytes(),
         info.vendor.as_bytes(),
         info.version.as_bytes(),
@@ -229,7 +235,13 @@ fn decode_load(mut body: &[u8]) -> Option<(PluginInfo, AudioConfig)> {
         sample_rate: f64::from_le_bytes(*body.split_off(..8)?.as_array()?),
         buffer_frames: u32::from_le_bytes(*body.split_off(..4)?.as_array()?),
     };
-    let class_id = *body.split_off(..16)?.as_array()?;
+    let format = match *body.split_off_first()? {
+        0 => Format::Vst3,
+        1 => Format::AudioUnit,
+        2 => Format::Clap,
+        _ => return None,
+    };
+    let class = *body.split_off(..16)?.as_array()?;
     let mut field = || {
         let length = u64::from_le_bytes(*body.split_off(..8)?.as_array()?);
         body.split_off(..usize::try_from(length).ok()?)
@@ -238,7 +250,8 @@ fn decode_load(mut body: &[u8]) -> Option<(PluginInfo, AudioConfig)> {
     let mut text = || String::from_utf8(field()?.to_vec()).ok();
     let info = PluginInfo {
         path,
-        class_id,
+        id: PluginId { format, class },
+        clap_id: text()?,
         name: text()?,
         vendor: text()?,
         version: text()?,
@@ -252,9 +265,9 @@ pub fn decode_value(bytes: &[u8]) -> Option<f64> {
     (0.0..=1.0).contains(&value).then_some(value)
 }
 
-pub fn encode_parameters(parameters: &[ParameterInfo]) -> Vec<u8> {
+pub fn encode_parameters(catalog: &crate::parameters::Catalog) -> Vec<u8> {
     let mut out = Vec::new();
-    for p in parameters {
+    for p in &catalog.parameters {
         out.extend_from_slice(&p.id.to_le_bytes());
         out.extend_from_slice(&p.step_count.to_le_bytes());
         out.extend_from_slice(&p.default_normalized.to_le_bytes());
@@ -263,7 +276,8 @@ pub fn encode_parameters(parameters: &[ParameterInfo]) -> Vec<u8> {
                 | (p.is_read_only as u8) << 1
                 | (p.is_hidden as u8) << 2
                 | (p.is_list as u8) << 3
-                | (p.is_bypass as u8) << 4,
+                | (p.is_bypass as u8) << 4
+                | (catalog.helpers.contains(&p.id) as u8) << 5,
         );
         for field in [&p.group, &p.title, &p.short_title, &p.units] {
             out.extend_from_slice(&(field.len() as u16).to_le_bytes());
@@ -273,7 +287,14 @@ pub fn encode_parameters(parameters: &[ParameterInfo]) -> Vec<u8> {
     out
 }
 
-pub fn decode_parameters(mut body: &[u8]) -> Option<Vec<ParameterInfo>> {
+pub fn decode_parameters(body: &[u8]) -> Option<Vec<ParameterInfo>> {
+    decode_catalog(body).map(|(parameters, _)| parameters)
+}
+
+pub fn decode_catalog(
+    mut body: &[u8],
+) -> Option<(Vec<ParameterInfo>, std::collections::HashSet<u32>)> {
+    let mut helpers = std::collections::HashSet::new();
     let mut parameters = Vec::new();
     while !body.is_empty() {
         if parameters.len() == MAX_PARAMETERS {
@@ -283,6 +304,9 @@ pub fn decode_parameters(mut body: &[u8]) -> Option<Vec<ParameterInfo>> {
         let step_count = u32::from_le_bytes(*body.split_off(..4)?.as_array()?);
         let default_normalized = decode_value(body.split_off(..8)?)?;
         let flags = *body.split_off_first()?;
+        if flags & 32 != 0 {
+            helpers.insert(id);
+        }
         let mut text = || {
             let len = u16::from_le_bytes(*body.split_off(..2)?.as_array()?) as usize;
             if len > MAX_TEXT {
@@ -305,7 +329,7 @@ pub fn decode_parameters(mut body: &[u8]) -> Option<Vec<ParameterInfo>> {
             is_bypass: flags & 16 != 0,
         });
     }
-    Some(parameters)
+    Some((parameters, helpers))
 }
 
 #[cfg(test)]
@@ -315,7 +339,8 @@ mod tests {
     fn info() -> PluginInfo {
         PluginInfo {
             path: OsStr::from_bytes(b"/not \xff text.vst3").into(),
-            class_id: [7; 16],
+            id: [7; 16].into(),
+            clap_id: String::new(),
             name: "Überhall 音源".into(),
             vendor: String::new(),
             version: "1.0".into(),
@@ -380,6 +405,17 @@ mod tests {
             let error = Request::read(&mut header.as_slice()).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData, "tag {tag}");
         }
+    }
+
+    #[test]
+    fn helper_flags_survive_the_parameter_reply() {
+        let mut body = vec![0; 25];
+        body[16] = 32;
+        let (params, helpers) = decode_catalog(&body).unwrap();
+        assert!(helpers.contains(&params[0].id));
+        let mut catalog = crate::parameters::Catalog::from_parameters(params);
+        catalog.helpers = helpers;
+        assert_eq!(encode_parameters(&catalog), body);
     }
 
     #[test]

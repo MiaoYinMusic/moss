@@ -70,14 +70,14 @@ impl Plugin {
         offline: bool,
     ) -> Result<(Self, Box<Processor>), HostError> {
         let main = MainThreadMarker::new().ok_or(HostError::NotMainThread)?;
-        let (unit, v3) = instantiate::create(info.class_id)?;
+        let (unit, v3) = instantiate::create(info)?;
         let rate = config.sample_rate;
         let mut instance = Instance {
             unit,
             block: Box::new(UnsafeCell::new(Block::new(rate))),
             initialized: false,
         };
-        let kind = u32::from_be_bytes(*info.class_id.first_chunk().expect("16-byte class"));
+        let kind = u32::from_be_bytes(*info.id.class.first_chunk().expect("16-byte class"));
         let effect = kind != registry::INSTRUMENT;
         let channels = render::format(unit, rate, effect)?;
         Block::install(instance.block.get(), unit, effect)?;
@@ -215,11 +215,11 @@ impl Hosted for Plugin {
         Ok(())
     }
     fn save_state(&self) -> Result<Vec<u8>, HostError> {
-        state::save(self.instance.unit, &self.info.class_id)
+        state::save(self.instance.unit, &self.info.id.class)
     }
     fn load_state(&self, bytes: &[u8], queue: &EditQueue) -> Result<(), HostError> {
         self.idle(queue);
-        state::restore(self.instance.unit, self.info.id(), bytes)?;
+        state::restore(self.instance.unit, self.info.id, bytes)?;
         self.refresh();
         self.timing();
         Ok(())

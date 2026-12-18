@@ -114,6 +114,7 @@ impl Editor {
 
     /// Fails if the settings of the plug-in are somebody else's.
     fn check_slot(&self, slot: &Slot) -> Result<(), EditError> {
+        slot.device.check_supported()?;
         if slot.device.midi_effect().is_some() {
             return self.check_midi_track(slot.track);
         }
@@ -127,9 +128,19 @@ impl Editor {
         }
     }
 
-    /// Everybody may switch off or remove an effect, because that needs no
-    /// computer that has the plug-in.
+    /// Everybody may remove a known effect. Only the owner knows what
+    /// would be lost by removing an unreadable slot.
     fn check_slot_removal(&self, slot: &Slot) -> Result<(), EditError> {
+        if slot.device.needs_update() {
+            if self.is_foreign(slot) {
+                return Err(self.locked(
+                    slot,
+                    slot.device.name().into(),
+                    "only the owner can remove this slot",
+                ));
+            }
+            return Ok(());
+        }
         match slot.device.is_instrument() || slot.device.midi_effect().is_some() {
             true => self.check_slot(slot),
             false => Ok(()),

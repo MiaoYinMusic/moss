@@ -127,6 +127,8 @@ pub struct Transport {
     pub time_signature: (u8, u8),
     /// Where the current bar starts, in quarter notes.
     pub bar_start_beats: f64,
+    /// The number of that bar, from 0.
+    pub bar: i32,
     /// Project position in samples at the current tempo.
     pub position_samples: i64,
     /// Samples rendered since the stream started. Never jumps or stops.

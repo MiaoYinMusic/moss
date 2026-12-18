@@ -190,7 +190,7 @@ impl Project {
         let mut through = Vec::new();
         for slot in self.later_effects(track) {
             through.push(slot.id);
-            if slot.device.plugin().is_none() {
+            if slot.device.has_knobs() {
                 continue;
             }
             match segments.last_mut() {
@@ -714,14 +714,18 @@ impl Project {
         let mut hash = Sha256::new();
         match &slot.device {
             // Its notes are hashed. This one does not go through the sound.
-            Device::MidiFx(_) => return None,
-            Device::Vst3(plugin) | Device::AudioUnit(plugin) => {
-                hash.update(if slot.device.is_audio_unit() {
-                    b"au  "
-                } else {
-                    b"vst3"
-                });
+            Device::Unknown | Device::MidiFx(_) => return None,
+            Device::Plugin(plugin) => {
+                match plugin.format {
+                    crate::PluginFormat::AudioUnit => hash.update(b"au  "),
+                    crate::PluginFormat::Vst3 => hash.update(b"vst3"),
+                    _ => hash.update(postcard::to_stdvec(&plugin.text_identity()?).ok()?),
+                }
                 hash.update(plugin.class_id);
+                if let Some(build) = slot.plugin_build {
+                    hash.update(b"build");
+                    hash.update(build);
+                }
                 hash.update(slot.state.map_or([0; 32], |state| state.0));
             }
             Device::Instrument { number, .. } => {
@@ -945,6 +949,7 @@ impl Project {
         is_online: impl Fn(PersonId) -> bool,
         is_wanted_again: impl Fn(TrackId, &PrintRecipe) -> bool,
     ) -> Vec<PrintJob> {
+        let can_run = |device: &Device| !device.needs_update() && can_run(device);
         let is_mine = |segment: &Segment| {
             (segment.owner).is_none_or(|owner| owner == me || !is_online(owner))
                 && (segment.through[segment.before..].iter())
@@ -1310,13 +1315,16 @@ mod tempo_tests {
         let mut e = Editor::with_session(person, 1, Clock::fixed(1));
         let track = e.add_track(kind, "", None).unwrap();
         let effect = Plugin {
+            format: crate::PluginFormat::Vst3,
+            id: String::new(),
             class_id: [1; 16],
             name: "Echo".into(),
             vendor: "Test".into(),
             version: "1".into(),
             is_instrument: false,
         };
-        e.add_slot(track, Device::Vst3(effect), None, None).unwrap();
+        e.add_slot(track, Device::Plugin(effect), None, None)
+            .unwrap();
         let segment = e.project().segments(track).remove(0);
         (e, track, segment)
     }
@@ -1439,5 +1447,42 @@ mod tempo_tests {
             (trimmed[0].file, trimmed[0].first_frame),
             (FileHash([9; 32]), 288_000)
         );
+    }
+
+    #[test]
+    fn print_bytes_stay_compatible() {
+        let expected = [
+            "274ae805d38877661c2ac83b3c805d72a65ed4d2aea6a48447c5995ec14d9ec6",
+            "c45d1dee2ff3a4462734dfcf6577e2953707a0089f5458d694ebf2a278b51168",
+        ];
+
+        let (mut e, track, _, segment) = audio(false);
+        let id = segment.through[0];
+        let p = e
+            .project()
+            .slot(id)
+            .unwrap()
+            .device
+            .plugin()
+            .unwrap()
+            .clone();
+        for (d, expected) in [
+            Device::Plugin(p.clone()),
+            Device::Plugin(crate::Plugin {
+                format: crate::PluginFormat::AudioUnit,
+                ..p
+            }),
+        ]
+        .into_iter()
+        .zip(expected)
+        {
+            let old = e.project().slots(track)[0].id;
+            e.replace_slot(old, d, None).unwrap();
+            let project = e.project();
+            let hash = project
+                .print_recipe(&project.passages(track)[0], &project.segments(track)[0])
+                .unwrap();
+            assert_eq!(FileHash(hash).to_string(), expected);
+        }
     }
 }

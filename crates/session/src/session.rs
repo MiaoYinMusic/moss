@@ -926,15 +926,7 @@ impl Session {
         e.group_within(moss_sync::MAX_CHANGE, label, |e| {
             let mut copies = Vec::new();
             for &id in &roots {
-                let local: Vec<_> = e
-                    .project()
-                    .with_subtracks(&[id])
-                    .into_iter()
-                    .flat_map(|t| e.project().slots(t))
-                    .filter(|s| available(e, s))
-                    .map(|s| s.device.clone())
-                    .collect();
-                copies.push(e.duplicate_track(id, |d| local.contains(d))?);
+                copies.push(e.duplicate_track_with_slots(id, &available)?);
             }
             if copies.len() > 1 {
                 e.move_tracks_to(&copies, parent, below)?;

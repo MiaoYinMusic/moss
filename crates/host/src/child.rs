@@ -10,6 +10,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::parent_id;
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -64,7 +65,15 @@ pub struct Outcome {
 
 /// In the parent: runs `command` until it exits or `timeout` has passed. Blocks.
 /// Either way the child is gone and reaped afterwards.
-pub fn run(mut command: Command, timeout: Duration) -> io::Result<Outcome> {
+pub fn run(command: Command, timeout: Duration) -> io::Result<Outcome> {
+    run_with_stderr(command, timeout, Stdio::null(), &AtomicBool::new(false))
+}
+pub fn run_with_stderr(
+    mut command: Command,
+    timeout: Duration,
+    stderr: Stdio,
+    cancelled: &AtomicBool,
+) -> io::Result<Outcome> {
     // A socket pair rather than a pipe, because it supports read timeouts.
     // Waiting for end-of-file would not do: a helper process started by a plugin
     // can keep the other end open forever.
@@ -73,7 +82,7 @@ pub fn run(mut command: Command, timeout: Duration) -> io::Result<Outcome> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(OwnedFd::from(writer))
-        .stderr(Stdio::null())
+        .stderr(stderr)
         .spawn()?;
     // `command` still owns our copy of the child's end.
     drop(command);
@@ -96,7 +105,7 @@ pub fn run(mut command: Command, timeout: Duration) -> io::Result<Outcome> {
         };
         lines.push(&chunk[..received]);
 
-        let out_of_time = Instant::now() >= deadline;
+        let out_of_time = Instant::now() >= deadline || cancelled.load(Ordering::Relaxed);
         if status.is_some() && (received == 0 || out_of_time) {
             return Ok(Outcome {
                 records: lines.records,
@@ -226,6 +235,20 @@ mod tests {
         assert!(outcome.status.unwrap().success());
         assert_eq!(outcome.records, [["end"]]);
         assert!(start.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn cancelling_a_scan_reaps_the_child_before_the_timeout() {
+        let start = Instant::now();
+        let outcome = run_with_stderr(
+            shell("exec sleep 15"),
+            Duration::from_secs(10),
+            Stdio::null(),
+            &AtomicBool::new(true),
+        )
+        .unwrap();
+        assert!(outcome.status.is_none());
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

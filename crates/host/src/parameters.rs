@@ -1,6 +1,6 @@
 //! Parameter descriptions and conversions on the controller's thread.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 
 use vst3::ComPtr;
@@ -16,7 +16,7 @@ use crate::strings::from_utf16;
 pub const MAX_PARAMETERS: usize = 20_000;
 const MAX_GROUPS: i32 = 10_000;
 
-/// A VST3 parameter. Use the id for automation, since the order can change.
+/// A plug-in parameter. Use the id for automation, since the order can change.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParameterInfo {
     pub id: u32,
@@ -53,6 +53,7 @@ fn label(field: &[u16]) -> String {
 #[derive(Default)]
 pub struct Catalog {
     pub parameters: Vec<ParameterInfo>,
+    pub(crate) helpers: HashSet<u32>,
     indices: HashMap<u32, usize>,
 }
 
@@ -74,6 +75,10 @@ fn groups(controller: &ComPtr<IEditController>) -> HashMap<i32, String> {
     groups.collect()
 }
 
+pub(crate) fn vst_helper(flags: i32) -> bool {
+    flags & flags::kCanAutomate == 0 || flags & flags::kIsProgramChange != 0
+}
+
 impl Catalog {
     pub fn from_parameters(parameters: Vec<ParameterInfo>) -> Self {
         let indices = parameters
@@ -84,6 +89,7 @@ impl Catalog {
         Self {
             parameters,
             indices,
+            helpers: Default::default(),
         }
     }
 
@@ -105,6 +111,9 @@ impl Catalog {
             let mut title = label(&info.title);
             if title.is_empty() {
                 title = format!("Parameter {}", info.id);
+            }
+            if vst_helper(info.flags) {
+                catalog.helpers.insert(info.id);
             }
             catalog.indices.insert(info.id, catalog.parameters.len());
             catalog.parameters.push(ParameterInfo {

@@ -98,7 +98,7 @@ fn file(number: u8) -> FileHash {
 /// A region of 2 bars with a note in the second one, and its instrument.
 fn notes(editor: &mut Editor) -> (TrackId, Clip) {
     let track = editor.add_track(TrackKind::Instrument, "", None).unwrap();
-    let organ = Device::Vst3(support::instrument());
+    let organ = Device::Plugin(support::instrument());
     editor.add_slot(track, organ, None, None).unwrap();
     let clip = editor.add_midi_clip(track, BAR, 2 * BAR, "").unwrap();
     let clip = editor.project().clip(clip).unwrap().clone();
@@ -193,7 +193,7 @@ fn a_version_is_heard_as_soon_as_it_is_there() {
     let (track, clip) = notes(&mut editor);
     // The same notes and plugins on another track use the same file.
     let other = editor.add_track(TrackKind::Instrument, "", None).unwrap();
-    let organ = Device::Vst3(support::instrument());
+    let organ = Device::Plugin(support::instrument());
     editor.add_slot(other, organ, None, None).unwrap();
     let copy = ClipTarget {
         clip: clip.id,

@@ -439,6 +439,7 @@ pub(crate) struct Jobs {
     pending: BTreeMap<u64, Pending>,
 }
 enum Pending {
+    Plugin(std::rc::Rc<std::cell::RefCell<Value>>),
     Sample(Box<FileImport>, SlotId, u64),
     Import(Box<FileImport>, u64, Option<TrackId>),
     Cancelled,
@@ -815,6 +816,22 @@ impl Jobs {
 }
 
 impl Desk {
+    pub fn plugin_job(
+        &self,
+        s: &Session,
+        state: std::rc::Rc<std::cell::RefCell<Value>>,
+    ) -> Result<u64, Problem> {
+        let mut jobs = self.shared.jobs.borrow_mut();
+        if jobs.pending.len() >= 32 {
+            return Err(Problem::new("Wait for a job to finish."));
+        }
+        Ok(jobs
+            .queue(
+                (s.editor().me(), self.agent.clone()),
+                Pending::Plugin(state),
+            )
+            .unwrap())
+    }
     /// Supply the window's decision for live audio. Offline inputs need no permission.
     pub fn set_microphone_denied(&mut self, reason: Option<&'static str>) {
         self.shared.jobs.borrow_mut().microphone_denied = reason;
@@ -937,6 +954,14 @@ impl Jobs {
             })
         };
         match pending {
+            Pending::Plugin(state) => {
+                let mut reply = state.borrow().clone();
+                reply["job"] = number.into();
+                if reply["finished"] != true {
+                    self.pending.insert(number, Pending::Plugin(state));
+                }
+                Ok(reply)
+            }
             Pending::Cancelled => Ok(done(Err("Cancelled".into()))),
             Pending::Sample(task, slot, step) => {
                 let Some(result) = task.poll_zone(s, slot) else {
@@ -1083,6 +1108,13 @@ impl Jobs {
     }
     fn cancel(&mut self, s: &mut Session, number: u64) -> bool {
         match self.pending.get(&number) {
+            Some(Pending::Plugin(state)) => {
+                if state.borrow()["finished"] == true {
+                    return false;
+                }
+                state.replace(json!({"finished":true,"error":"Cancelled"}));
+                true
+            }
             Some(Pending::Import(..) | Pending::Sample(..)) => {
                 self.pending.insert(number, Pending::Cancelled);
                 true

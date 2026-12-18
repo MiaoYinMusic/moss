@@ -323,14 +323,41 @@ fn another_version_of_a_plugin_does_not_stand_in() {
 }
 
 #[test]
+fn clap_side_chain_changes_do_not_restart_the_plugin() {
+    let mut rig = Rig::new("Anna");
+    let voice = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    let key = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Key", None))
+        .unwrap();
+    let p = moss_model::Plugin {
+        format: moss_model::PluginFormat::Clap,
+        id: "test.gain".into(),
+        ..effect()
+    };
+    let slot = rig.insert_plugin(voice, p, None).unwrap();
+    rig.until("ready", |s| is_ready(s, slot) && state(s, slot).is_some());
+    let first = rig.plugin();
+    for from in [Some(key), None] {
+        rig.edit(|e| e.set_side_chain(&[slot], from)).unwrap();
+        rig.tick();
+        assert_eq!(rig.project().slot(slot).unwrap().side_chain, from);
+        assert!(Rc::ptr_eq(&first, &rig.plugin()));
+        assert_eq!(rig.plugins.loads.get(), 1);
+    }
+}
+
+#[test]
 fn the_version_of_an_installed_plugin_is_compared() {
     let plugins = SystemPlugins::default();
     let plugin = instrument();
-    let device = Device::Vst3(plugin.clone());
+    let device = Device::Plugin(plugin.clone());
     assert!(!plugins.has_same_version(&device));
     let info = |version: &str| moss_host::PluginInfo {
         path: PathBuf::new(),
-        class_id: plugin.class_id,
+        id: plugin.class_id.into(),
+        clap_id: String::new(),
         name: plugin.name.clone(),
         vendor: plugin.vendor.clone(),
         version: version.into(),
@@ -339,7 +366,10 @@ fn the_version_of_an_installed_plugin_is_compared() {
     plugins.add([info("1.1")]);
     assert!(plugins.is_installed(&device) && !plugins.has_same_version(&device));
     plugins.add([info(&plugin.version)]);
-    assert!(!plugins.is_installed(&Device::AudioUnit(plugin.clone())));
+    assert!(!plugins.is_installed(&Device::Plugin(moss_model::Plugin {
+        format: moss_model::PluginFormat::AudioUnit,
+        ..plugin.clone()
+    })));
     assert!(plugins.has_same_version(&device));
 }
 
@@ -612,6 +642,14 @@ impl Moody {
 }
 
 impl PluginHost for MoodyHost {
+    fn build(&self, plugin: &moss_model::Device) -> Option<([u8; 16], u64)> {
+        self.fakes.build(plugin)
+    }
+
+    fn revision(&self) -> u64 {
+        self.fakes.revision()
+    }
+
     fn installed(&self) -> Vec<moss_model::Device> {
         self.fakes.installed()
     }
@@ -657,7 +695,13 @@ impl LoadedPlugin for Moody {
     fn save_state(&self) -> Reply<Vec<u8>> {
         let reply = self.0.save_state();
         let count = self.1.is_forgetful.get().then(|| self.count() as u8);
+        let mood = self.1.clone();
         Box::pin(async move {
+            std::future::poll_fn(|_| match mood.is_stuck.get() {
+                true => std::task::Poll::Pending,
+                false => std::task::Poll::Ready(()),
+            })
+            .await;
             let mut state = reply.await?;
             state.extend(count);
             Ok(state)
@@ -1197,4 +1241,37 @@ fn a_measurement_stops_at_its_first_error_and_when_it_is_cancelled() {
     assert!(stage.rig.bounce_jobs().next().is_none());
     assert!(stage.rig.take_finished_job(job).unwrap().is_err());
     assert!(heard.recv_timeout(LIMIT).is_err(), "no other strip starts");
+}
+
+#[test]
+fn a_copy_that_hangs_or_never_rests_does_not_keep_a_new_build_out() {
+    let (host, mut stage) = moody();
+    host.fakes.build.set(1);
+    let (_, slot, _) = stage.add_song("Keys", 1);
+    stage.until("it is ready", |session| is_ready(session, slot));
+    let device = &stage.rig.project().slot(slot).unwrap().device;
+    let id = crate::SystemPlugins::id(device).unwrap();
+    host.mood.is_restless.set(true);
+    let start = Instant::now();
+    while stage.rig.prepare_plugin_build(&[id], false) != Ok(1) {
+        assert!(start.elapsed() < LIMIT, "it never rests");
+        stage.tick(&[]);
+    }
+    host.mood.is_restless.set(false);
+    host.fakes.build.set(2);
+    stage.tick(&[]);
+    stage.until("the next one is ready", |session| is_ready(session, slot));
+
+    host.mood.is_stuck.set(true);
+    for _ in 0..5 {
+        let answer = stage.rig.prepare_plugin_build(&[id], false);
+        let Err(crate::BuildWait::Settings(which)) = answer else {
+            panic!("{answer:?}");
+        };
+        assert!(which.contains("Keys"), "{which}");
+        stage.tick(&[]);
+    }
+    assert_eq!(stage.rig.prepare_plugin_build(&[id], true), Ok(1));
+    let (crashes, ..) = stage.rig.plugin_stats(id, ([2; 16], 2));
+    assert_eq!(crashes, ["It did not respond."]);
 }

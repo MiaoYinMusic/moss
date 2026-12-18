@@ -379,7 +379,7 @@ impl Session {
                     tick,
                     kind: if number.is_multiple_of(3) {
                         ControlKind::Parameter {
-                            device: [7; 16],
+                            plugin: crate::PluginKey::Vst3([7; 16]),
                             nth: 0,
                             parameter: 3,
                         }
@@ -424,7 +424,7 @@ impl Session {
             }
             (39, _, _, _, Some(source)) => {
                 let kind = ControlKind::Parameter {
-                    device: [7; 16],
+                    plugin: crate::PluginKey::Vst3([7; 16]),
                     nth: 0,
                     parameter: 3,
                 };
@@ -967,7 +967,7 @@ impl Session {
             for (kind, curve) in performance.parameters {
                 assert!(matches!(kind, ControlKind::Parameter { .. }));
                 if let ControlKind::Parameter {
-                    device,
+                    plugin: device,
                     nth,
                     parameter,
                 } = kind

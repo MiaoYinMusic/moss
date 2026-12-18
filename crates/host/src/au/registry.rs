@@ -12,7 +12,7 @@ use objc2_core_foundation::{
     CFDictionary, CFNotificationCenter, CFNotificationSuspensionBehavior, CFRetained, CFString,
 };
 
-use crate::{HostError, PluginInfo};
+use crate::{HostError, PluginId, PluginInfo};
 
 pub const INSTRUMENT: u32 = u32::from_be_bytes(*b"aumu");
 pub const MUSIC_EFFECT: u32 = u32::from_be_bytes(*b"aumf");
@@ -116,7 +116,8 @@ pub fn audio_units() -> Vec<PluginInfo> {
             let id = class(&desc);
             found.push(PluginInfo {
                 path: format!("au:{:032x}", u128::from_be_bytes(id)).into(),
-                class_id: id,
+                id: PluginId::audio_unit(id),
+                clap_id: String::new(),
                 name: title.trim().to_owned(),
                 vendor: vendor.trim().to_owned(),
                 version: format!(
@@ -161,4 +162,120 @@ pub(super) fn find(id: [u8; 16]) -> Result<(AudioComponent, AudioComponentDescri
     registrations(query)
         .find(|(_, d)| class(d) == id)
         .ok_or_else(missing)
+}
+
+/// Child only. Scanning reads the manifest. The process that will use the
+/// unit registers its factory before creating the instance.
+pub(crate) struct BundleUnit {
+    pub info: PluginInfo,
+    desc: AudioComponentDescription,
+    version: u32,
+    name: String,
+    symbol: String,
+}
+
+impl BundleUnit {
+    pub(super) fn register(
+        mut self,
+    ) -> Result<(AudioComponent, AudioComponentDescription), HostError> {
+        let bundle = crate::module::open_bundle(&self.info.path)?;
+        let symbol = CFString::from_str(&self.symbol);
+        let factory =
+            NonNull::new(bundle.function_pointer_for_name(Some(&symbol))).ok_or_else(|| {
+                HostError::Load("Export the factoryFunction named in Info.plist.".into())
+            })?;
+        // SAFETY: AudioComponents names an AudioComponentFactoryFunction. The
+        // descriptor and name live through registration, the code until exit.
+        let component = unsafe {
+            AudioComponentRegister(
+                NonNull::from(&mut self.desc),
+                &CFString::from_str(&self.name),
+                self.version,
+                std::mem::transmute::<NonNull<c_void>, AudioComponentFactoryFunction>(factory),
+            )
+        };
+        if component.is_null() {
+            return Err(HostError::Load("AudioComponentRegister failed. Check the Audio Unit codes and access to AudioToolbox.".into()));
+        }
+        std::mem::forget(bundle);
+        Ok((component, self.desc))
+    }
+}
+
+pub(crate) fn bundle_units(path: &std::path::Path) -> Result<Vec<BundleUnit>, HostError> {
+    use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSNumber, NSString, NSURL};
+    let bad = || HostError::Load("Check AudioComponents and factoryFunction in Info.plist.".into());
+    let list = NSURL::from_directory_path(path)
+        .and_then(|url| NSBundle::bundleWithURL(&url))
+        .and_then(|b| b.objectForInfoDictionaryKey(&NSString::from_str("AudioComponents")))
+        .and_then(|a| a.downcast::<NSArray>().ok())
+        .ok_or_else(|| {
+            HostError::Load("Provide an AudioComponents array in Contents/Info.plist.".into())
+        })?;
+    if !(1..=16).contains(&list.len()) {
+        return Err(bad());
+    }
+
+    let mut units = vec![];
+    for item in list.iter() {
+        let dict = item.downcast_ref::<NSDictionary>().ok_or_else(bad)?;
+        let get = |key: &str| dict.objectForKey(&NSString::from_str(key)).ok_or_else(bad);
+        let text = |key| {
+            get(key)?
+                .downcast_ref::<NSString>()
+                .map(|v| v.to_string())
+                .ok_or_else(bad)
+        };
+        let code = |key| {
+            text(key)?
+                .as_bytes()
+                .try_into()
+                .map(u32::from_be_bytes)
+                .map_err(|_| bad())
+        };
+        let desc = AudioComponentDescription {
+            componentType: code("type")?,
+            componentSubType: code("subtype")?,
+            componentManufacturer: code("manufacturer")?,
+            componentFlags: 0,
+            componentFlagsMask: 0,
+        };
+        if !TYPES.contains(&desc.componentType) {
+            return Err(bad());
+        }
+        let name = text("name")?;
+        let version = get("version")?
+            .downcast_ref::<NSNumber>()
+            .ok_or_else(bad)?
+            .as_u32();
+        let symbol = text("factoryFunction")?;
+        let (vendor, title) = name.split_once(':').unwrap_or(("Unknown", &name));
+        let info = PluginInfo {
+            path: path.into(),
+            id: PluginId::audio_unit(class(&desc)),
+            clap_id: String::new(),
+            name: title.trim().into(),
+            vendor: vendor.trim().into(),
+            version: format!(
+                "{}.{}.{}",
+                version >> 16,
+                (version >> 8) & 255,
+                version & 255
+            ),
+            categories: if desc.componentType == INSTRUMENT {
+                "Instrument|Audio Units"
+            } else {
+                "Fx|Audio Units"
+            }
+            .into(),
+        };
+        units.push(BundleUnit {
+            info,
+            desc,
+            version,
+            name,
+            symbol,
+        });
+    }
+    Ok(units)
 }

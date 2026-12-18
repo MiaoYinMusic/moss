@@ -28,6 +28,15 @@ impl Session {
         let mut slots = Vec::new();
         for id in wanted {
             for slot in project.taken_with(*id) {
+                if slot.device.needs_update() {
+                    if slot.id != *id && slot.bypassed {
+                        continue;
+                    }
+                    return Err(SessionError::Say(format!(
+                        "“{}” needs a newer Moss.",
+                        slot.device.name()
+                    )));
+                }
                 let Some(owner) = editor.slot_locked_by(slot.id) else {
                     continue;
                 };

@@ -588,3 +588,125 @@ fn older_print_keeps_whole_reversed_and_crossed_passages_only() {
         assert!(older(anna, track).is_none());
     }
 }
+
+#[test]
+fn unreadable_births_keep_their_position_owner_and_print() {
+    use crate::{Field, UndoScope, Value};
+    let mut author = editor(0);
+    let track = author.audio_track();
+    author.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    let slot = author
+        .add_slot(track, plugin("Future", false), None, None)
+        .unwrap();
+    assert_eq!(print(&mut author, 9), 1);
+    let mut changes = author.take_outgoing();
+    let raw = Value::Raw(vec![11, 1, 99, 42].into());
+    for change in &mut changes {
+        for w in &mut change.writes {
+            if w.object == slot.0 && w.field == Field::BIRTH {
+                w.value = raw.clone();
+            }
+        }
+    }
+    for who in [0, 1] {
+        let mut e = Editor::with_session(person(who), 55, Clock::fixed(1000));
+        e.receive((1..).zip(changes.iter().cloned())).unwrap();
+        let s = e.project().slot(slot).unwrap().clone();
+        assert_eq!(s.device, Device::Unknown);
+        assert_eq!(
+            (s.track, s.owner, s.bypassed),
+            (track, Some(person(0).id), false)
+        );
+        let p = e.project();
+        let older = p
+            .older_print(
+                &p.passages(track)[0],
+                &p.segments(track)[0],
+                |_| false,
+                |_| true,
+            )
+            .unwrap();
+        assert_eq!(older[0].file, hash(9));
+        assert!(jobs(&e).is_empty());
+        assert!(e.bypass_slot(slot, true).is_err());
+        assert!(e.duplicate_slot(slot, track, 0).is_err());
+        assert!(e.replace_slot(slot, equalizer(), None).is_err());
+        assert!(e.move_slot(slot, track, 1).is_err());
+        assert!(e.set_slot_state(slot, hash(7)).is_err());
+        assert!(e.take_over_slots(&[slot]).is_err());
+        let copy = e.duplicate_track(track, |_| true).unwrap();
+        assert!(e.project().slots(copy).is_empty());
+        let other = e.add_slot(track, equalizer(), None, None).unwrap();
+        e.move_slot(other, track, 0).unwrap();
+        assert_eq!(e.project().slots(track)[1], s);
+        if who == 0 {
+            e.remove_slot(slot).unwrap();
+            assert!(e.project().slot(slot).is_none());
+            e.undo(UndoScope::Everything).unwrap();
+            assert_eq!(e.project().slot(slot), Some(&s));
+        } else {
+            assert!(e.remove_slot(slot).is_err());
+        }
+        assert_eq!(e.document().value(slot.0, Field::BIRTH), &raw);
+    }
+    for change in &mut changes {
+        for w in &mut change.writes {
+            if w.object == slot.0 && w.field == Field::OWNER {
+                w.field = Field::BYPASSED;
+                w.value = Value::Flag(true);
+            }
+        }
+    }
+    let mut guest = editor(1);
+    guest.receive((1..).zip(changes)).unwrap();
+    let s = guest.project().slot(slot).unwrap();
+    assert!(s.bypassed && s.owner.is_none());
+    assert!(guest.project().segments(track).is_empty());
+    guest.remove_slot(slot).unwrap();
+    guest.undo(UndoScope::Everything).unwrap();
+    assert!(guest.project().slot(slot).unwrap().bypassed);
+}
+
+#[test]
+fn a_build_changes_render_and_print_keys_without_an_undo_step() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = e.chords(track, BAR, BAR);
+    let slot = e.project().instrument(track).unwrap().id;
+    let recipe = |e: &Editor| {
+        e.project()
+            .recipe_for(e.project().clip(clip).unwrap())
+            .unwrap()
+    };
+    let old = recipe(&e);
+    e.take_outgoing();
+    let history = e.history();
+    let last = history.last().unwrap().id;
+    e.set_plugin_build(slot, Some([7; 16])).unwrap();
+    assert_eq!(e.history().len(), history.len(), "nobody did it by hand");
+    assert_eq!(e.take_outgoing()[0].to_bytes()[0], 3);
+    assert_ne!(old, recipe(&e));
+    let first = recipe(&e);
+    e.set_plugin_build(slot, Some([8; 16])).unwrap();
+    assert_ne!(first, recipe(&e));
+    e.undo(crate::UndoScope::Everything).unwrap();
+    let build = |e: &Editor| e.project().slot(slot).unwrap().plugin_build;
+    assert_eq!(build(&e), Some([8; 16]));
+    e.redo(crate::UndoScope::Everything).unwrap();
+    e.go_back_to(last).unwrap();
+    assert_eq!(build(&e), Some([8; 16]), "it still plays from this one");
+    e.set_plugin_build(slot, None).unwrap();
+    assert_eq!(build(&e), None);
+    assert_eq!(recipe(&e), old);
+
+    let (mut band, track, _, slot) = duet();
+    assert_eq!(print(&mut band.editors[1], 100), 1);
+    band.sync_all();
+    assert_eq!(exact(&band.editors[0], track), [100]);
+    band.editors[1]
+        .set_plugin_build(slot, Some([3; 16]))
+        .unwrap();
+    band.sync_all();
+    assert_eq!(exact(&band.editors[0], track), [0]);
+    assert_eq!(jobs(&band.editors[1]).len(), 1);
+}

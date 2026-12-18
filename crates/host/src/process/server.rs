@@ -207,6 +207,13 @@ impl Server {
         let plugin = self.plugin.borrow().clone();
         if let Some(plugin) = plugin {
             plugin.idle(&self.shared.edits);
+            if plugin.has_failed() {
+                // Better than silence that nobody can explain.
+                exit_now(1)
+            }
+            if plugin.needs_audio() {
+                self.shared.wake_plugin();
+            }
             self.publish(&*plugin);
         }
         while let Ok(request) = self.requests.try_recv() {
@@ -277,9 +284,11 @@ impl Server {
             };
             let settling = Settling::new(patience, self.usage());
             self.settling.replace(Some(settling));
-            if is_offline {
+            // Blocks follow the reply, so a restart for these settings comes first.
+            let restarts = self.plugin.borrow().as_ref().is_some_and(|p| p.setting());
+            if is_offline || restarts {
                 self.reply.replace(Some(reply));
-                return false;
+                return restarts;
             }
         }
         self.send(&reply)
@@ -328,6 +337,9 @@ impl Server {
     /// Tells the app about the plugin.
     fn publish(&self, plugin: &dyn Hosted) {
         self.shared
+            .has_side_chain
+            .store(plugin.has_side_chain().into(), Ordering::Release);
+        self.shared
             .latency
             .store(plugin.latency(), Ordering::Release);
         self.shared
@@ -369,9 +381,7 @@ impl Server {
                     self.shared.output_mask(),
                 )
                 .map_err(|error| error.to_string())?;
-                self.shared
-                    .has_side_chain
-                    .store(plugin.has_side_chain().into(), Ordering::Release);
+                plugin.connect(&self.shared.keys);
                 self.publish(&*plugin);
                 let names = plugin.output_names().join("\n").into_bytes();
                 self.plugin.replace(Some(plugin));
@@ -395,7 +405,7 @@ impl Server {
                 self.publish(&*plugin);
                 Ok(Vec::new())
             }
-            Request::Parameters => Ok(protocol::encode_parameters(&plugin.catalog().parameters)),
+            Request::Parameters => Ok(protocol::encode_parameters(&plugin.catalog())),
             Request::Values(ids) => Ok(plugin
                 .values(&ids)?
                 .into_iter()
@@ -521,6 +531,7 @@ impl AudioThread {
                         processor.flush();
                     }
                 }
+                processor.stop();
                 processor
             }
         });
@@ -669,6 +680,7 @@ mod tests {
             position_beats: 0.0,
             time_signature: (4, 4),
             bar_start_beats: 0.0,
+            bar: 0,
             position_samples: 0,
             continuous_samples: 0,
             loop_beats: None,

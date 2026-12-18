@@ -972,7 +972,9 @@ fn another_persons_notes_keep_the_instrument() {
 #[test]
 fn the_instrument_of_a_region_can_be_on_another_track() {
     let (mut band, track, clip) = pair();
-    let organ = crate::Device::Vst3(crate::Plugin {
+    let organ = crate::Device::Plugin(crate::Plugin {
+        format: crate::PluginFormat::Vst3,
+        id: String::new(),
         class_id: [5; 16],
         name: "Organ".into(),
         vendor: String::new(),
@@ -1848,4 +1850,53 @@ fn timings_of_tracks_that_come_back() {
         }
         assert_eq!(places(&band.editors[0]), before);
     }
+}
+
+#[test]
+fn clap_births_and_restored_addresses_require_format_three() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = e.chords(track, 0, BAR);
+    let source = e.project().clip(clip).unwrap().source;
+    let Device::Plugin(mut p) = plugin("Echo", false) else {
+        panic!()
+    };
+    p.format = crate::PluginFormat::Clap;
+    p.id = "test.echo".into();
+    let slot = e.add_slot(track, p.into(), None, None).unwrap();
+    let version = |e: &Editor| {
+        let c = e.changes_since(0).next_back().unwrap();
+        let bytes = c.to_bytes();
+        assert_eq!(Change::from_bytes(&bytes).unwrap().to_bytes(), bytes);
+        bytes[0]
+    };
+    assert_eq!(version(&e), 3);
+    let before = e.changes_since(0).next_back().unwrap().id;
+    e.remove_slot(slot).unwrap();
+    assert_ne!(version(&e), 3);
+    e.undo(UndoScope::Everything).unwrap();
+    assert_eq!(version(&e), 3);
+    e.redo(UndoScope::Everything).unwrap();
+    e.go_back_to(before).unwrap();
+    assert_eq!(version(&e), 3);
+    e.bypass_slot(slot, true).unwrap();
+    assert_ne!(version(&e), 3);
+    let copy = e.duplicate_track(track, |_| true).unwrap();
+    assert_eq!(version(&e), 3);
+    let kind = e.project().parameter_kind(slot, 7).unwrap();
+    assert_eq!(
+        e.project().resolve_parameter(copy, kind),
+        Some((e.project().slots(copy)[1].id, 7))
+    );
+    e.add_points(Automated::Parameter(slot, 7), &[(0, 0.5)])
+        .unwrap();
+    assert_eq!(version(&e), 3);
+    let control = e.project().controls(source)[0];
+    assert_eq!(control.kind, kind);
+    e.undo(UndoScope::Everything).unwrap();
+    e.redo(UndoScope::Everything).unwrap();
+    assert_eq!(version(&e), 3);
+    e.delete_controls(source, &[control.id]).unwrap();
+    e.undo(UndoScope::Everything).unwrap();
+    assert_eq!(version(&e), 3);
 }

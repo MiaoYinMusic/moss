@@ -25,6 +25,8 @@ const BAR: Ticks = 4 * BEAT;
 /// Only Ben has it.
 fn bens_effect() -> Plugin {
     Plugin {
+        format: moss_model::PluginFormat::Vst3,
+        id: String::new(),
         class_id: [4; 16],
         name: "Ben's Gain".into(),
         ..effect()
@@ -2990,4 +2992,96 @@ fn stack_duplicates_ignore_hidden_buses_after_the_last_row() {
         .map(|t| t.id)
         .collect();
     assert_eq!(rows[rows.len() - 4..], [b, c, copies[0], copies[1]]);
+}
+
+#[test]
+fn a_future_insert_cannot_be_opened_rendered_or_skipped_in_a_bounce() {
+    for (unknown, notes) in [(false, false), (true, false), (false, true)] {
+        let mut rig = Rig::new("Anna");
+        let (track, clip) = if notes {
+            let (track, _) = rig.add_instrument("Organ");
+            (track, play_notes(&mut rig, track, 0, &[60]))
+        } else {
+            sing(&mut rig, 1)
+        };
+        let slot = support::future_slot(&mut rig, track, unknown);
+        rig.tick();
+        assert_eq!(rig.slot_state(slot).status, SlotStatus::NeedsUpdate);
+        if notes {
+            assert!(
+                rig.project()
+                    .first_segment(track)
+                    .iter()
+                    .any(|s| s.id == slot)
+            );
+        } else {
+            assert!(rig.missing_effects(clip).contains(&slot));
+        }
+        assert!(
+            rig.open_plugin_window(slot)
+                .unwrap_err()
+                .to_string()
+                .contains("newer Moss")
+        );
+        assert!(
+            rig.render_track(track)
+                .unwrap_err()
+                .to_string()
+                .contains("newer Moss")
+        );
+        let path = rig.folder().join("Incomplete.wav");
+        let job = rig
+            .bounce(&path, BounceRange::Song, Format::Float32)
+            .unwrap();
+        rig.set_late(job, Late::GoOn);
+        rig.until("the bounce was refused", |s| {
+            s.bounce_jobs().next().is_none()
+        });
+        let why = rig.take_finished_job(job).unwrap().unwrap_err();
+        assert!(why.contains("newer Moss"), "{why}");
+        assert!(!path.exists());
+    }
+}
+
+/// Ben has another build of Anna's effect, or none. It is in her file.
+#[test]
+fn my_effect_behind_a_build_that_only_the_other_has_is_printed() {
+    let mut anna = Rig::new("Anna");
+    let (track, _) = sing(&mut anna, 1);
+    anna.plugins.build.set(1);
+    let slot = add_effect(&mut anna, track, effect(), 128);
+    assert_eq!(
+        anna.project().slot(slot).unwrap().plugin_build,
+        Some([1; 16])
+    );
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    add_effect(&mut ben, track, bens_effect(), 100);
+    agree(&mut anna, &mut ben);
+    hear_the_same(&mut anna, &mut ben);
+}
+
+/// The sound is the same one. Only its mark has come while the file was made.
+#[test]
+fn a_build_entered_during_a_bounce_in_place_is_no_edit_of_the_source() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot) = rig.add_instrument("Keys");
+    let clip = play_notes(&mut rig, track, 0, &[60, 64]);
+    rig.until("it is ready", |rig| {
+        rig.slot_state(slot).status == SlotStatus::Ready
+    });
+    let options = InPlaceOptions {
+        source: SourceAction::Delete,
+        ..Default::default()
+    };
+    rig.bounce_in_place(BounceSource::Tracks(vec![track]), options)
+        .unwrap();
+    rig.tick();
+    rig.edit(|e| e.set_plugin_build(slot, Some([9; 16])))
+        .unwrap();
+    done(&mut rig);
+    let (_, result) = rig.take_finished().pop().unwrap();
+    let said = result.unwrap().remarks.join(" ");
+    assert!(!said.contains("edited"), "{said}");
+    assert!(rig.project().clip(clip).is_none(), "{said}");
 }

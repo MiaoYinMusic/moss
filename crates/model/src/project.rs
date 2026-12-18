@@ -83,6 +83,7 @@ pub struct Slot {
     pub bypassed: bool,
     pub side_chain: Option<TrackId>,
     pub output_names: Vec<String>,
+    pub plugin_build: Option<[u8; 16]>,
     pub(crate) wanted_side_chain: Option<(ChangeId, TrackId)>,
     /// The file with its settings. `None`: as the plug-in starts.
     pub state: Option<FileHash>,
@@ -725,69 +726,49 @@ impl Project {
         self.slots.get(&id)
     }
 
-    /// The nth instance of this VST3 class, including bypassed slots.
-    pub fn parameter_slot(&self, track: TrackId, device: [u8; 16], nth: u8) -> Option<SlotId> {
-        self.instances(track, device, false).nth(usize::from(nth))
+    /// The nth instance of this plug-in, including bypassed slots.
+    pub fn parameter_slot(
+        &self,
+        track: TrackId,
+        plugin: crate::PluginKey,
+        nth: u8,
+    ) -> Option<SlotId> {
+        self.instances(track, plugin).nth(usize::from(nth))
     }
 
-    /// The address used by region automation. Built-in effects have none.
-    pub fn parameter_device(&self, slot: SlotId) -> Option<([u8; 16], u8)> {
+    pub fn parameter_device(&self, slot: SlotId) -> Option<(crate::PluginKey, u8)> {
         let found = self.slot(slot)?;
-        let device = found.device.plugin()?.class_id;
-        let nth = self
-            .instances(found.track, device, found.device.is_audio_unit())
-            .position(|id| id == slot)?;
-        Some((device, nth.try_into().ok()?))
+        let key = found.device.plugin_key()?;
+        let nth = self.instances(found.track, key).position(|id| id == slot)?;
+        Some((key, nth.try_into().ok()?))
     }
 
-    /// Full region address, including the format of the plug-in.
     pub fn parameter_kind(&self, slot: SlotId, parameter: u32) -> Option<ControlKind> {
-        let (device, nth) = self.parameter_device(slot)?;
-        Some(if self.slot(slot)?.device.is_audio_unit() {
-            ControlKind::AudioUnitParameter {
-                device,
-                nth,
-                parameter,
-            }
-        } else {
-            ControlKind::Parameter {
-                device,
-                nth,
-                parameter,
-            }
+        let (plugin, nth) = self.parameter_device(slot)?;
+        Some(ControlKind::Parameter {
+            plugin,
+            nth,
+            parameter,
         })
     }
 
     pub fn resolve_parameter(&self, track: TrackId, kind: ControlKind) -> Option<(SlotId, u32)> {
-        let (device, nth, parameter, au) = match kind {
-            ControlKind::Parameter {
-                device,
-                nth,
-                parameter,
-            } => (device, nth, parameter, false),
-            ControlKind::AudioUnitParameter {
-                device,
-                nth,
-                parameter,
-            } => (device, nth, parameter, true),
-            _ => return None,
-        };
-        Some((
-            self.instances(track, device, au).nth(usize::from(nth))?,
+        let ControlKind::Parameter {
+            plugin,
+            nth,
             parameter,
-        ))
+        } = kind
+        else {
+            return None;
+        };
+        Some((self.parameter_slot(track, plugin, nth)?, parameter))
     }
 
-    fn instances(
-        &self,
-        track: TrackId,
-        device: [u8; 16],
-        au: bool,
-    ) -> impl Iterator<Item = SlotId> {
-        self.slots(track).iter().filter_map(move |slot| {
-            (slot.device.is_audio_unit() == au && slot.device.plugin()?.class_id == device)
-                .then_some(slot.id)
-        })
+    fn instances(&self, track: TrackId, plugin: crate::PluginKey) -> impl Iterator<Item = SlotId> {
+        self.slots(track)
+            .iter()
+            .filter(move |slot| slot.device.plugin_key() == Some(plugin))
+            .map(|slot| slot.id)
     }
 
     pub fn instrument(&self, track: TrackId) -> Option<&Slot> {

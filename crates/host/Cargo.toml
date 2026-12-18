@@ -3,12 +3,13 @@ name = "moss-host"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "VST3 plugin scanning, lifecycle, state and editor windows."
+description = "VST3, Audio Unit and CLAP plugin scanning, lifecycle, state and editor windows."
 
 [dependencies]
 moss-engine.workspace = true
 rtrb.workspace = true
 libc.workspace = true
+sha2.workspace = true
 futures-channel.workspace = true
 vst3.workspace = true
 objc2.workspace = true
@@ -26,4 +27,12 @@ crate-type = ["cdylib"]
 # Starts itself as a plugin process, so it needs a `main` of its own.
 [[test]]
 name = "plugin_process"
+harness = false
+
+[[example]]
+name = "clap_fixture"
+crate-type = ["cdylib"]
+
+[[test]]
+name = "clap_process"
 harness = false
