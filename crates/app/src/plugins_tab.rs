@@ -11,10 +11,16 @@ use gpui::{
 use moss_host::{BundleState, Format, PluginLibrary, ScanError, ScanProgress};
 
 use crate::text_field::{TextField, TextFieldEvent};
-use crate::{theme, ui};
+use crate::{
+    bridge::plugins::{self, Home},
+    theme, ui,
+};
 
 struct Installed(Result<Entity<PluginLibrary>, String>);
 impl Global for Installed {}
+
+struct HomeError(String);
+impl Global for HomeError {}
 
 /// Observe this entity for scan results and changes made in Settings.
 pub fn library(cx: &App) -> Option<Entity<PluginLibrary>> {
@@ -54,7 +60,20 @@ pub fn install(args: &crate::args::Args, folder: &Path, cx: &mut App) {
     #[cfg(not(feature = "drive"))]
     let opening = PluginLibrary::open(&file, folders);
     match opening {
-        Ok(library) => share(library, cx),
+        Ok(mut library) => {
+            match Home::open(folder.join("Plug-ins")) {
+                Ok(home) => {
+                    home.refresh(&mut library);
+                    cx.set_global(home);
+                }
+                Err(e) => {
+                    cx.set_global(HomeError(format!(
+                        "Check the Plug-ins folder in this profile. {e}"
+                    )));
+                }
+            }
+            share(library, cx)
+        }
         Err(e) => cx.set_global(Installed(Err(format!(
             "Cannot open the plug-in library. Check permissions on {} and reopen Moss. {e}",
             file.display()
@@ -113,6 +132,15 @@ fn rows(library: &PluginLibrary, query: &str) -> Vec<Row> {
             &bundle.path,
             bundle.state(),
             bundle.classes(),
+            &query,
+        );
+    }
+    for (p, _, _) in &library.profile {
+        add_rows(
+            &mut rows,
+            &p.path,
+            &BundleState::Ready(vec![]),
+            std::slice::from_ref(p),
             &query,
         );
     }
@@ -266,6 +294,15 @@ impl PluginsTab {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if let Some(library) = library(cx) {
             self.rows = rows(library.read(cx), self.search.read(cx).text());
+            if let Some(home) = cx.try_global::<Home>() {
+                for row in &mut self.rows {
+                    if let Some(agent) = home.added_by(&row.path) {
+                        row.maker = format!("Added by {agent}");
+                        row.detail = format!("{} · {}", row.maker, row.path.display());
+                        row.can_retry = false;
+                    }
+                }
+            }
             if self.selected_row().is_none() {
                 self.selected = None;
             }
@@ -335,7 +372,12 @@ impl PluginsTab {
                 cx.notify();
             }))
             .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into())
-            .child(check)
+            .when_else(
+                cx.try_global::<Home>()
+                    .is_some_and(|home| home.added_by(&row.path).is_some()),
+                |line| line.child(div().w(px(30.)).flex_none()),
+                |line| line.child(check),
+            )
             .child(name_cell().child(row.name.clone()))
             .child(maker_cell().child(row.maker.clone()))
             .child(format_cell().child(row.format))
@@ -350,6 +392,19 @@ impl PluginsTab {
     fn footer(&self, progress: ScanProgress, cx: &Context<Self>) -> Div {
         let selected = self.selected_row();
         let retry = match selected {
+            Some(row)
+                if cx
+                    .try_global::<Home>()
+                    .is_some_and(|home| home.added_by(&row.path).is_some()) =>
+            {
+                let folder = row.path.parent().unwrap().to_owned();
+                ui::button("remove-plugin", "Move Bundle to Trash").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.error = plugins::remove(&folder, cx).err();
+                        cx.notify();
+                    },
+                ))
+            }
             Some(row) if row.can_retry && !progress.other_copy => {
                 let path = row.path.clone();
                 ui::button("scan-again", "Scan Again").on_click(cx.listener(
@@ -444,7 +499,11 @@ impl Render for PluginsTab {
                 count => format!("{count} plug-ins available"),
             }
         };
-        let error = self.error.as_deref().or(library.error());
+        let error = self
+            .error
+            .as_deref()
+            .or(library.error())
+            .or_else(|| cx.try_global::<HomeError>().map(|e| e.0.as_str()));
         let list = uniform_list(
             "library",
             self.rows.len(),

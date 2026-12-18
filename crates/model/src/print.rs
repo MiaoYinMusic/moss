@@ -722,6 +722,10 @@ impl Project {
                     _ => hash.update(postcard::to_stdvec(&plugin.text_identity()?).ok()?),
                 }
                 hash.update(plugin.class_id);
+                if let Some(build) = slot.plugin_build {
+                    hash.update(b"build");
+                    hash.update(build);
+                }
                 hash.update(slot.state.map_or([0; 32], |state| state.0));
             }
             Device::Instrument { number, .. } => {

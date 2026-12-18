@@ -350,8 +350,18 @@ impl Renders {
         let others = project.print_jobs(me, has_same_version, is_online, is_wanted_again);
         effects.extend(others);
         let notes = notes.into_iter().map(Work::Notes);
+        let matches_build = |id: &SlotId| {
+            project.slot(*id).is_some_and(|slot| {
+                slot.owner.is_none_or(|owner| owner == me)
+                    || slot.plugin_build == core.plugins.build(&slot.device).map(|(hash, _)| hash)
+            })
+        };
         notes
             .chain(effects.into_iter().map(Work::Effects))
+            .filter(|work| match work {
+                Work::Notes(job) => job.slots.iter().all(matches_build),
+                Work::Effects(job) => job.segment.through.iter().all(matches_build),
+            })
             .collect()
     }
 

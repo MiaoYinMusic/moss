@@ -314,6 +314,26 @@ impl Keeper {
         is_first.then_some(Err(why))
     }
 
+    pub fn saved_for_rebuild(&self, plugin: &dyn LoadedPlugin) -> bool {
+        !self.schedule.has_failed
+            && self.ready(plugin)
+            && self.is_settled()
+            && matches!(self.step, Step::Idle)
+    }
+
+    pub fn before_rebuild(&mut self, plugin: &dyn LoadedPlugin) -> bool {
+        if self.schedule.has_failed {
+            return false;
+        }
+        if self.ready(plugin) && matches!(self.step, Step::Idle) {
+            self.was_open = true;
+            self.hurry = Some(plugin.changes());
+            self.step = self.ask(plugin, None);
+            return true;
+        }
+        false
+    }
+
     /// Saves what is not saved yet without waiting for a rest.
     pub fn hurry(&mut self, plugin: &dyn LoadedPlugin, now: Instant) {
         let changes = plugin.changes();

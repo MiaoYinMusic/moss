@@ -19,6 +19,7 @@ const WAIT_FOR_JOB: Duration = Duration::from_secs(25);
 
 #[derive(Default, Clone, PartialEq)]
 pub struct Status {
+    pub plugin: Option<super::plugins::Question>,
     pub connected: Vec<(u64, String)>,
     pub asking: Option<(u64, String)>,
     pub working: Option<String>,
@@ -28,6 +29,7 @@ impl Global for Status {}
 
 #[derive(Default)]
 pub struct Agents {
+    pub(crate) plugins: super::plugins::Queue,
     shared: SharedDesks,
     server: Option<Server>,
     problem: Option<String>,
@@ -197,6 +199,7 @@ impl Agents {
         {
             if self.clients.len() < 16 {
                 self.next += 1;
+                self.plugins.reconnect(&name);
                 let approved = self.allowed.contains(&name);
                 self.clients.push_back(Client::new(
                     self.next,
@@ -226,7 +229,26 @@ impl Agents {
                         "look" | "read" | "do" => self.pointing(s, selection, cx),
                         _ => Pointing::default(),
                     });
-                c.run(s, call);
+                if call.tool == "plugin" {
+                    let answer = mcp::check_arguments("plugin", &call.args)
+                        .map_err(|e| e.text)
+                        .and_then(|()| self.plugins.call(s, &c.desk, &c.name, &call.args, cx))
+                        .map_err(|error| serde_json::json!({"error":error}));
+                    if let Ok(result) = &answer
+                        && let Some(id) = result["job"].as_u64()
+                    {
+                        c.jobs.insert(
+                            id,
+                            Job {
+                                label: "Checking plug-in".into(),
+                                state: result.clone(),
+                            },
+                        );
+                    }
+                    c.answer(s, call.key, answer);
+                } else {
+                    c.run(s, call);
+                }
                 self.clients.push_back(c);
                 break;
             }
@@ -251,6 +273,7 @@ impl Agents {
                 status.asking = Some(who);
             }
         }
+        status.plugin = self.plugins.tick(s, cx);
         status.connected.sort();
         if cx.try_global::<Status>() != Some(&status) {
             cx.set_global(status);
@@ -515,6 +538,41 @@ impl Status {
                         .child(decline)
                         .child(allow),
                 )
+        } else if let Some(question) = &self.plugin {
+            let job = question.job;
+            let title = format!(
+                "{} wants to add {}",
+                question.agent,
+                question.path.file_name()?.to_string_lossy()
+            );
+            let choice = |id: &'static str, label: &'static str, yes| {
+                ui::button(id, label).on_click(move |event, _, cx| {
+                    cx.stop_propagation();
+                    if matches!(event, gpui::ClickEvent::Mouse(_))
+                        && let Some(w) = crate::program::project(cx).cloned()
+                    {
+                        w.update(cx, |w, cx| {
+                            w.agents.plugins.access(job, yes);
+                            cx.notify()
+                        });
+                    }
+                })
+            };
+            panel
+                .occlude()
+                .w(px(400.))
+                .child(ui::text("plugin-question", title).font_weight(FontWeight::SEMIBOLD))
+                .child(div().child(question.path.display().to_string()))
+                .child("A plug-in is a program that can read and change everything you can.")
+                .child("Allow this agent to add builds from this path?")
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(choice("plugin-no", "Decline", false))
+                        .child(choice("plugin-yes", "Allow", true)),
+                )
         } else {
             let label = self.working.as_ref()?;
             panel
@@ -531,7 +589,11 @@ impl Status {
                 .absolute()
                 // What it does comes up again and again. Show it over the lanes,
                 // where it hides no buttons and clicks go through it.
-                .top(px(if self.asking.is_some() { 42. } else { 118. }))
+                .top(px(if self.asking.is_some() || self.plugin.is_some() {
+                    42.
+                } else {
+                    118.
+                }))
                 .right_0()
                 .child(deferred(at).priority(3)),
         )

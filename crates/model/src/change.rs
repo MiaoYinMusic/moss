@@ -290,7 +290,8 @@ impl Change {
         self.seen = seen;
         // Undo and history restore a birth by clearing its deletion flag.
         if self.writes.iter().any(|w| {
-            w.value.needs_format_three()
+            w.field == Field::PLUGIN_BUILD
+                || w.value.needs_format_three()
                 || w.field == Field::DELETED
                     && !w.deletes()
                     && document.value(w.object, Field::BIRTH).needs_format_three()

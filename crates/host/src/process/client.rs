@@ -121,7 +121,18 @@ impl PluginProcess {
         side_chain: bool,
         outputs: u16,
     ) -> Result<(Self, Box<dyn AudioProcessor>), PluginError> {
-        let link = Link::start(info.id.format, outputs)
+        Self::open(info, config, offline, side_chain, outputs, None).await
+    }
+
+    pub(crate) async fn open(
+        info: &PluginInfo,
+        config: AudioConfig,
+        offline: bool,
+        side_chain: bool,
+        outputs: u16,
+        stderr: Option<std::process::Stdio>,
+    ) -> Result<(Self, Box<dyn AudioProcessor>), PluginError> {
+        let link = Link::start(info.id.format, outputs, stderr)
             .map_err(|error| PluginError::NotStarted(error.to_string()))?;
         let link = Arc::new(link);
         link.process
@@ -199,6 +210,38 @@ impl PluginProcess {
         } else {
             Health::Running
         }
+    }
+
+    pub(crate) fn finish_check(&self, deadline: Instant) -> Result<(), String> {
+        self.link.close();
+        loop {
+            if let Some(status) = self
+                .link
+                .process
+                .child()
+                .try_wait()
+                .map_err(|e| e.to_string())?
+            {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(status.to_string())
+                };
+            }
+            if Instant::now() >= deadline {
+                self.kill();
+                return Err("Timed out".into());
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    pub(crate) fn block_nanos(&self) -> u64 {
+        self.link
+            .process
+            .shared
+            .plugin_nanos
+            .load(Ordering::Relaxed)
     }
 
     pub fn timing(&self) -> Timing {
@@ -497,7 +540,11 @@ pub struct Link {
 }
 
 impl Link {
-    fn start(format: Format, outputs: u16) -> io::Result<Self> {
+    fn start(
+        format: Format,
+        outputs: u16,
+        stderr: Option<std::process::Stdio>,
+    ) -> io::Result<Self> {
         if env::var_os(VARIABLE).is_some() {
             // Without this check, a program that forgets the call in `main` would
             // start copies of itself without end.
@@ -523,6 +570,7 @@ impl Link {
             )
             .stdin(OwnedFd::from(theirs))
             .stdout(memory)
+            .stderr(stderr.unwrap_or_else(std::process::Stdio::inherit))
             .spawn()?;
         let process = Arc::new(Process::new(shared, child));
 

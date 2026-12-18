@@ -5,11 +5,33 @@ mod abi;
 #[path = "../src/clap/fixture.rs"]
 mod fixture;
 
+// The same executable also exercises a path-only Audio Unit.
+#[allow(dead_code)]
+#[path = "../tests/audio_units/component.rs"]
+mod component;
+
 use abi::*;
 use std::ffi::{CStr, c_char, c_void};
 
 extern "C" fn init(path: *const c_char) -> bool {
-    !path.is_null()
+    if path.is_null() {
+        return false;
+    }
+    // SAFETY: CLAP passes the terminated bundle path to entry.init.
+    let path = unsafe { CStr::from_ptr(path) }.to_string_lossy();
+    let mode = std::fs::read(std::path::Path::new(path.as_ref()).join("fault")).unwrap_or_default();
+    if mode == [5] {
+        use std::io::Write;
+        let mut stderr = std::io::stderr().lock();
+        let _ = stderr.write_all(&[b'x'; 256 * 1024]);
+        let _ = stderr.write_all(b"\nscan\t stopped\n");
+        return false;
+    }
+    fixture::FAULT.store(
+        mode.first().copied().unwrap_or_default() as usize,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    true
 }
 extern "C" fn deinit() {}
 extern "C" fn factory(name: *const c_char) -> *const c_void {

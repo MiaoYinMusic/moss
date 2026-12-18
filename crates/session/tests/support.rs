@@ -274,6 +274,8 @@ fn plugin(id: u8, name: &str, is_instrument: bool) -> Plugin {
 /// A computer on which the fake plugins are installed, at first.
 #[derive(Default)]
 pub struct FakePlugins {
+    pub build: Cell<u64>,
+    pub stats: RefCell<Option<PathBuf>>,
     removed: RefCell<BTreeSet<moss_model::PluginKey>>,
     updated: RefCell<BTreeSet<moss_model::PluginKey>>,
     started: RefCell<Vec<Weak<FakePlugin>>>,
@@ -316,6 +318,17 @@ impl FakePlugins {
 }
 
 impl PluginHost for FakePlugins {
+    fn stats_path(&self, _id: moss_host::PluginId, _build: ([u8; 16], u64)) -> Option<PathBuf> {
+        self.stats.borrow().clone()
+    }
+    fn revision(&self) -> u64 {
+        self.build.get()
+    }
+    fn build(&self, p: &moss_model::Device) -> Option<([u8; 16], u64)> {
+        let n = self.build.get();
+        (p.plugin().is_some() && n != 0).then_some(([n as u8; 16], n))
+    }
+
     fn installed(&self) -> Vec<moss_model::Device> {
         Vec::new()
     }

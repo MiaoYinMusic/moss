@@ -70,7 +70,7 @@ impl Plugin {
         offline: bool,
     ) -> Result<(Self, Box<Processor>), HostError> {
         let main = MainThreadMarker::new().ok_or(HostError::NotMainThread)?;
-        let (unit, v3) = instantiate::create(info.id.class)?;
+        let (unit, v3) = instantiate::create(info)?;
         let rate = config.sample_rate;
         let mut instance = Instance {
             unit,

@@ -7,6 +7,8 @@ use std::sync::{
     atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed},
 };
 
+pub static FAULT: AtomicUsize = AtomicUsize::new(0);
+
 struct Static<T>(T);
 // SAFETY: only used for immutable descriptors pointing at static strings.
 unsafe impl<T> Sync for Static<T> {}
@@ -365,6 +367,9 @@ extern "C" fn save(p: *const Plugin, s: *const OutputStream) -> bool {
     true
 }
 extern "C" fn load(p: *const Plugin, s: *const InputStream) -> bool {
+    if FAULT.load(Relaxed) == 4 {
+        return true;
+    }
     let d = data(p);
     d.check(14, false, 14);
     for v in &d.values {
@@ -512,6 +517,19 @@ extern "C" fn flush(p: *const Plugin, input: *const InputEvents, out: *const Out
 }
 
 extern "C" fn process(p: *const Plugin, block: *const Process) -> i32 {
+    match FAULT.load(Relaxed) {
+        1 => {
+            use std::io::Write;
+            let mut stderr = std::io::stderr().lock();
+            let _ = stderr.write_all(&[b'x'; 256 * 1024]);
+            let _ = stderr.write_all(b"\nfixture\t stopped\n");
+            std::process::exit(77)
+        }
+        2 => loop {
+            std::thread::park()
+        },
+        _ => (),
+    }
     let d = data(p);
     d.check(15, true, 8);
     let t = &d.trace;
@@ -542,7 +560,9 @@ extern "C" fn process(p: *const Plugin, block: *const Process) -> i32 {
                 apply(p, i as usize, event, b.out_events);
                 i += 1;
             }
-            let sample = if d.instrument {
+            let sample = if FAULT.load(Relaxed) == 3 {
+                f32::NAN
+            } else if d.instrument {
                 f32::from_bits(d.voice.load(Relaxed))
             } else {
                 let main = *(*(*b.inputs).data32).add(frame);

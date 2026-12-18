@@ -58,6 +58,7 @@ impl Field {
     pub const INPUT: Self = Self(35);
     pub const INPUT_SLOT: Self = Self(36);
     pub const OUTPUT_NAMES: Self = Self(37);
+    pub const PLUGIN_BUILD: Self = Self(39);
     /// Display names for automated plug-in parameters, as id-tab-name lines.
     pub const PARAMETER_NAMES: Self = Self(38);
 
@@ -198,6 +199,7 @@ pub enum Value {
     Zone(Box<crate::Zone>),
     Key(crate::KeySignature),
     Chord(crate::Chord),
+    PluginBuild([u8; 16]),
     /// Bytes of a newer version of Moss.
     #[serde(skip)]
     Raw(Box<[u8]>),

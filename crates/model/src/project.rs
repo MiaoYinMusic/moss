@@ -83,6 +83,7 @@ pub struct Slot {
     pub bypassed: bool,
     pub side_chain: Option<TrackId>,
     pub output_names: Vec<String>,
+    pub plugin_build: Option<[u8; 16]>,
     pub(crate) wanted_side_chain: Option<(ChangeId, TrackId)>,
     /// The file with its settings. `None`: as the plug-in starts.
     pub state: Option<FileHash>,

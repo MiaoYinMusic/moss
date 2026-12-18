@@ -71,8 +71,16 @@ extern "C" fn completed(_: *const c_void, unit: AudioUnit, status: i32) {
     RESULT.store(status, Ordering::Release);
 }
 
-pub(super) fn create(id: [u8; 16]) -> Result<(AudioUnit, bool), HostError> {
-    let (component, desc) = registry::find(id)?;
+pub(super) fn create(info: &crate::PluginInfo) -> Result<(AudioUnit, bool), HostError> {
+    let (component, desc) = if info.path.is_absolute() {
+        registry::bundle_units(&info.path)?
+            .into_iter()
+            .find(|u| u.info.id == info.id)
+            .ok_or_else(|| HostError::Load("Check the Audio Unit codes.".into()))?
+            .register()?
+    } else {
+        registry::find(info.id.class)?
+    };
     let flags = AudioComponentFlags::from_bits_retain(desc.componentFlags);
     let v3 = flags.contains(AudioComponentFlags::IsV3AudioUnit);
     let mut unit = ptr::null_mut();

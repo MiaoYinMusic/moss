@@ -29,6 +29,16 @@ pub(crate) fn answer<T>(reply: &mut Reply<T>) -> Option<Result<T, PluginError>> 
 /// Finds and starts plugins. All calls come from the main thread and must not
 /// wait.
 pub trait PluginHost {
+    fn build(&self, _plugin: &Device) -> Option<([u8; 16], u64)> {
+        None
+    }
+    fn stats_path(&self, _id: PluginId, _build: ([u8; 16], u64)) -> Option<std::path::PathBuf> {
+        None
+    }
+    fn revision(&self) -> u64 {
+        0
+    }
+
     /// The cached scan only. Do not load a plug-in to answer this.
     fn installed(&self) -> Vec<Device>;
 
@@ -191,10 +201,29 @@ impl LoadedPlugin for PluginProcess {
 /// The window searches for them and says here what it has found.
 #[derive(Default)]
 pub struct SystemPlugins {
+    builds: RefCell<HashMap<PluginId, ([u8; 16], u64)>>,
+    revision: std::cell::Cell<u64>,
     installed: RefCell<HashMap<PluginId, PluginInfo>>,
 }
 
 impl SystemPlugins {
+    pub fn set_builds(&self, entries: &[(PluginInfo, [u8; 16], u64)]) {
+        let installed = self.installed.borrow();
+        let next = entries
+            .iter()
+            .filter(|(p, _, _)| installed.get(&p.id) == Some(p))
+            .map(|(p, hash, n)| (p.id, (*hash, *n)))
+            .collect();
+        if *self.builds.borrow() != next {
+            self.builds.replace(next);
+            self.revision.set(self.revision.get() + 1);
+        }
+    }
+
+    pub fn id(device: &Device) -> Option<PluginId> {
+        identity(device)
+    }
+
     /// Adds what a bundle contains. A plugin that is known already is replaced.
     pub fn add(&self, found: impl IntoIterator<Item = PluginInfo>) {
         let found = found.into_iter().map(|info| (info.id, info));
@@ -241,6 +270,25 @@ fn identity(device: &Device) -> Option<PluginId> {
 }
 
 impl PluginHost for SystemPlugins {
+    fn build(&self, plugin: &Device) -> Option<([u8; 16], u64)> {
+        self.builds.borrow().get(&identity(plugin)?).copied()
+    }
+    fn stats_path(&self, id: PluginId, build: ([u8; 16], u64)) -> Option<std::path::PathBuf> {
+        if self.builds.borrow().get(&id) != Some(&build) {
+            return None;
+        }
+        Some(
+            self.installed
+                .borrow()
+                .get(&id)?
+                .path
+                .with_file_name(format!("{id}.stats")),
+        )
+    }
+    fn revision(&self) -> u64 {
+        self.revision.get()
+    }
+
     fn installed(&self) -> Vec<Device> {
         self.installed
             .borrow()

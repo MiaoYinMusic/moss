@@ -166,9 +166,24 @@ impl Sounds {
             .cloned();
         files.extend(self.files.tick(core, needs, around.arrived));
 
+        let changed = self.slots.revision != core.plugins.revision();
+        if changed {
+            self.slots.revision = core.plugins.revision();
+            if self
+                .slots
+                .live
+                .iter()
+                .any(|l| l.build != core.plugins.build(&l.device))
+            {
+                self.renders = Renders::default();
+                if let Some(job) = self.bouncing.front() {
+                    self.cancel(core, job.id);
+                }
+            }
+        }
         let tracks = self.slots.tick(
             core,
-            has_edits || !files.is_empty(),
+            changed || has_edits || !files.is_empty(),
             around.is_shared,
             around.arrived,
             &self.files,
@@ -395,6 +410,7 @@ impl crate::Session {
         self.sounds.renders = Renders::default();
         self.sounds.files = Files::default();
         self.finish_settings(true);
+        self.sounds.slots.save_stats(&self.core);
         self.sounds.slots = Slots::default();
         std::mem::take(&mut self.sounds.imports).close(&self.core)
     }

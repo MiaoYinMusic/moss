@@ -146,6 +146,8 @@ impl Cache {
 /// Call poll regularly, including while Settings is closed. No thread is
 /// started on a cache hit. Only scan children ever run third-party code.
 pub struct PluginLibrary {
+    /// Profile bundles are kept out of the system scanner and its cache.
+    pub profile: Vec<(PluginInfo, [u8; 16], u64)>,
     file: PathBuf,
     folders: Vec<PathBuf>,
     cache: Cache,
@@ -227,6 +229,7 @@ impl PluginLibrary {
         let mut cache = Cache::read(&file, lock.is_some())?;
         cache.discover(&folders);
         let mut library = Self {
+            profile: vec![],
             file,
             folders,
             cache,
@@ -267,6 +270,7 @@ impl PluginLibrary {
             .rev()
             .filter(|b| b.enabled)
             .flat_map(Bundle::classes)
+            .chain(self.profile.iter().map(|(info, _, _)| info))
     }
 
     pub fn find(&self, id: impl Into<PluginId>) -> Option<&PluginInfo> {
@@ -1067,8 +1071,15 @@ mod tests {
         assert_eq!(library.recent(), std::slice::from_ref(&vst));
         library.set_enabled(&unit.path, true).unwrap();
         assert_eq!(library.recent(), [unit, vst]);
+        let local = PluginInfo {
+            path: "Local.component".into(),
+            id: PluginId::audio_unit([13; 16]),
+            ..library.plugins()[0].clone()
+        };
+        library.profile.push((local.clone(), [1; 16], 1));
         library.replace_units(vec![]);
-        assert_eq!(library.plugins().len(), 2);
+        assert_eq!(library.find(local.id), Some(&local));
+        assert_eq!(library.plugins().len(), 3);
         assert_eq!(rig.calls(), 0);
     }
 

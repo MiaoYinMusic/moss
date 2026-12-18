@@ -1,0 +1,272 @@
+//! A directory swap publishes the record and executable together.
+use super::{Home, Record};
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::CString,
+    fs,
+    io::{self, Read, Write},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{OpenOptionsExt, symlink},
+    },
+    path::{Path, PathBuf},
+};
+
+fn path_string(path: &Path) -> io::Result<CString> {
+    CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)
+}
+
+fn attributes(from: &Path, to: &Path) -> io::Result<()> {
+    let (a, b) = (path_string(from)?, path_string(to)?);
+    // SAFETY: both paths are terminated, null requests temporary copy state.
+    if unsafe {
+        libc::copyfile(
+            a.as_ptr(),
+            b.as_ptr(),
+            std::ptr::null_mut(),
+            libc::COPYFILE_XATTR | libc::COPYFILE_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // copyfile keeps the flags but can discard the timestamp and agent.
+    let key = c"com.apple.quarantine";
+    let mut bytes = [0u8; 65536];
+    // SAFETY: both strings are terminated and the buffer has the given length.
+    let n = unsafe {
+        libc::getxattr(
+            a.as_ptr(),
+            key.as_ptr(),
+            bytes.as_mut_ptr().cast(),
+            bytes.len(),
+            0,
+            libc::XATTR_NOFOLLOW,
+        )
+    };
+    if n < 0 {
+        let e = io::Error::last_os_error();
+        return match e.raw_os_error() {
+            Some(libc::ENOATTR | libc::ENOTSUP) => Ok(()),
+            _ => Err(e),
+        };
+    }
+    // SAFETY: getxattr wrote n bytes above. Neither operation follows links.
+    if unsafe {
+        libc::setxattr(
+            b.as_ptr(),
+            key.as_ptr(),
+            bytes.as_ptr().cast(),
+            n as usize,
+            0,
+            libc::XATTR_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub(super) fn source(path: &Path, home: &Path) -> io::Result<PathBuf> {
+    let bad = || {
+        io::Error::other(
+            "Give an absolute path to a .clap, .vst3 or .component folder outside the Moss profile.",
+        )
+    };
+    if !path.is_absolute()
+        || path
+            .to_string_lossy()
+            .chars()
+            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        || !path.symlink_metadata()?.is_dir()
+    {
+        return Err(bad());
+    }
+    let path = path.canonicalize()?;
+    let profile = home.parent().ok_or_else(bad)?.canonicalize()?;
+    if path.starts_with(&profile)
+        || profile.starts_with(&path)
+        || !matches!(
+            path.extension()
+                .and_then(|s| s.to_str())
+                .map(str::to_lowercase)
+                .as_deref(),
+            Some("clap" | "vst3" | "component")
+        )
+    {
+        return Err(bad());
+    }
+    Ok(path)
+}
+
+const SIZE: u64 = 500_000_000;
+const COUNT: usize = 20_000;
+
+// Hash sorted relative names with lengths and entry types, including empty folders.
+pub(super) fn bundle(root: &Path, copy: Option<&Path>) -> io::Result<[u8; 32]> {
+    let mut todo = vec![PathBuf::new()];
+    let mut count = 0;
+    let mut left = SIZE;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0; 65536];
+    let large = || io::Error::other("Keep the bundle below 500 MB and 20,000 entries.");
+    let escape = || io::Error::other("Keep every link and file inside the bundle.");
+    while let Some(rel) = todo.pop() {
+        let from = root.join(&rel);
+        let to = copy.map(|dir| dir.join(&rel));
+        let meta = from.symlink_metadata()?;
+        let name = rel.as_os_str().as_bytes();
+        hash.update(name.len().to_le_bytes());
+        hash.update(name);
+        if meta.is_symlink() {
+            if rel.as_os_str().is_empty() {
+                return Err(escape());
+            }
+            let target = from.canonicalize()?;
+            let inside = target.strip_prefix(root).map_err(|_| escape())?;
+            let link = fs::read_link(&from)?;
+            let link = if link.is_absolute() {
+                let mut path = PathBuf::new();
+                for _ in rel.parent().unwrap().components() {
+                    path.push("..")
+                }
+                path.join(inside)
+            } else {
+                link
+            };
+            let bytes = link.as_os_str().as_bytes();
+            hash.update(b"link");
+            hash.update(bytes.len().to_le_bytes());
+            hash.update(bytes);
+            if let Some(to) = &to {
+                symlink(link, to)?
+            }
+        } else if meta.is_dir() {
+            if from.canonicalize()? != from {
+                return Err(escape());
+            }
+            if let Some(to) = &to {
+                fs::create_dir(to)?
+            }
+            hash.update(b"dir");
+            let first = todo.len();
+            for item in fs::read_dir(&from)? {
+                count += 1;
+                if count > COUNT {
+                    return Err(large());
+                }
+                todo.push(rel.join(item?.file_name()));
+            }
+            todo[first..].sort();
+        } else if meta.is_file() {
+            if from.canonicalize()? != from {
+                return Err(escape());
+            }
+            left = left.checked_sub(meta.len()).ok_or_else(large)?;
+            hash.update(b"file");
+            hash.update(meta.len().to_le_bytes());
+            let mut input = fs::File::options()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&from)?;
+            let mut output = to.as_ref().map(fs::File::create_new).transpose()?;
+            let mut remaining = meta.len();
+            while remaining != 0 {
+                let n = (remaining as usize).min(buf.len());
+                input.read_exact(&mut buf[..n])?;
+                if let Some(out) = &mut output {
+                    out.write_all(&buf[..n])?
+                }
+                hash.update(&buf[..n]);
+                remaining -= n as u64;
+            }
+            if input.read(&mut buf[..1])? != 0 {
+                return Err(large());
+            }
+            if let Some(out) = output {
+                out.set_permissions(meta.permissions())?
+            }
+        } else {
+            return Err(escape());
+        }
+        if let Some(to) = &to {
+            attributes(&from, to)?
+        }
+    }
+    Ok(hash.finalize().into())
+}
+
+pub(super) struct Stage(pub PathBuf);
+impl Stage {
+    pub fn new(home: &Path) -> io::Result<Self> {
+        let path = home.join(format!(".stage-{}-{}", std::process::id(), super::now()));
+        fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+    pub fn publish(&self, dest: &Path) -> io::Result<()> {
+        let (a, b) = (path_string(&self.0)?, path_string(dest)?);
+        let flags = if dest.try_exists()? {
+            libc::RENAME_SWAP
+        } else {
+            libc::RENAME_EXCL
+        };
+        // SAFETY: both names are terminated paths on the same volume.
+        if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), flags) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Home {
+    pub fn open(root: PathBuf) -> io::Result<Self> {
+        fs::create_dir_all(&root)?;
+        if !root.symlink_metadata()?.is_dir() {
+            return Err(io::Error::other("Use a real Plug-ins folder."));
+        }
+        let root = root.canonicalize()?;
+        let mut records = vec![];
+        for entry in fs::read_dir(&root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(".stage-") {
+                fs::remove_dir_all(entry.path())?;
+                continue;
+            }
+            if name.len() != 64 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            let data = fs::read(entry.path().join("record.json"))?;
+            let r: Record = serde_json::from_slice(&data)?;
+            if r.sha256.len() != 64
+                || !r.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                || r.origin.file_name().is_none()
+                || r.folder(&root) != entry.path()
+                || r.classes.is_empty()
+                || r.classes
+                    .iter()
+                    .any(|c| c.id.parse::<moss_host::PluginId>().is_err())
+            {
+                return Err(io::Error::other(
+                    "Check the Plug-ins records in this profile.",
+                ));
+            }
+            records.push(r);
+        }
+        Ok(Self {
+            root,
+            records,
+            system: Default::default(),
+        })
+    }
+}

@@ -23,6 +23,9 @@ const LOOK_AGAIN: Duration = Duration::from_secs(1);
 pub(super) struct Live {
     // What the project wants.
     pub slot: SlotId,
+    pub build: Option<([u8; 16], u64)>,
+    pub saving_build: bool,
+    pub counted: moss_host::Timing,
     pub side_chain: bool,
     pub outputs: u16,
     pub device: Device,
@@ -120,6 +123,9 @@ impl Live {
     pub fn new(slot: SlotId, device: &Device, track: TrackId) -> Self {
         Self {
             slot,
+            build: None,
+            saving_build: false,
+            counted: Default::default(),
             device: device.clone(),
             track,
             track_name: String::new(),
@@ -141,6 +147,8 @@ impl Live {
 
     /// Closes the plugin. `next` is what comes instead.
     pub fn stop(&mut self, next: Phase) -> Option<Leaving> {
+        self.counted = Default::default();
+        self.saving_build = false;
         let seat = std::mem::replace(&mut self.seat, Seat::Nowhere);
         let phase = std::mem::replace(&mut self.phase, next);
         self.own = None;

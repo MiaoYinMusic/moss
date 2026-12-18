@@ -21,7 +21,9 @@
 //! terminated when the last of the two is gone.
 
 mod au;
+mod check;
 mod child;
+pub use check::{Check, CheckedParameter, check};
 mod clap;
 pub use au::registry::audio_units;
 mod com;
@@ -58,7 +60,7 @@ pub use parameters::{MAX_PARAMETERS, ParameterInfo};
 pub use process::{
     Health, KeyPress, PluginError, PluginProcess, RetiredPlugin, Timing, make_realtime, wait_for,
 };
-pub use scan::{ScanError, default_plugin_dir, find_bundles, scan_bundle};
+pub use scan::{ScanError, default_plugin_dir, find_bundles, scan_build, scan_bundle};
 
 /// Must be the first call in `main()` of every program that scans or loads
 /// plugins.

@@ -1727,6 +1727,17 @@ impl SettingsWindow {
             .child(hint(
                 "Moss asks once per client name in this project. Undo agent edits in History.",
             ))
+            .child(
+                ui::button(
+                    "retry-plugins",
+                    "Allow declined plug-in requests to ask again",
+                )
+                .on_click(|_, _, cx| {
+                    if let Some(w) = crate::program::project(cx).cloned() {
+                        w.update(cx, |w, _| w.agents.plugins.retry())
+                    }
+                }),
+            )
             .child(section("Connect a Client").mt_3())
             .child(hint(
                 "Run one command in Terminal, then restart the client.",

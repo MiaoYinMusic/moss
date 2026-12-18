@@ -934,6 +934,10 @@ fn slot(id: SlotId, record: &Record) -> Option<Slot> {
         device: device.clone(),
         bypassed: record.flag(Field::BYPASSED),
         side_chain: None,
+        plugin_build: match record.raw(Field::PLUGIN_BUILD) {
+            Value::PluginBuild(bytes) => Some(*bytes),
+            _ => None,
+        },
         output_names: record
             .text(Field::OUTPUT_NAMES)
             .lines()

@@ -79,13 +79,75 @@ fn main() {
     moss_host::run_child_if_requested();
     // SAFETY: set before launching threads or children.
     unsafe { env::set_var("MOSS_TEST_HIDDEN_EDITOR", "1") }
-    let infos = moss_host::scan_bundle(&bundle(), LONG).unwrap();
+    let path = bundle();
+    let au = path.with_extension("component");
+    fs::create_dir_all(au.join("Contents/MacOS")).unwrap();
+    fs::copy(
+        path.join("Contents/MacOS/Fixture"),
+        au.join("Contents/MacOS/Fixture"),
+    )
+    .unwrap();
+    fs::write(
+        au.join("Contents/Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Fixture</string>
+<key>CFBundleIdentifier</key><string>org.moss.au-fixture</string>
+<key>CFBundlePackageType</key><string>BNDL</string>
+<key>AudioComponents</key><array><dict>
+<key>type</key><string>aufx</string><key>subtype</key><string>gain</string>
+<key>manufacturer</key><string>MssT</string><key>version</key><integer>65536</integer>
+<key>name</key><string>Moss: Path Gain</string>
+<key>factoryFunction</key><string>MossTestFactory</string>
+</dict></array></dict></plist>"#,
+    )
+    .unwrap();
+    let units = moss_host::scan_build(&au, LONG).unwrap();
+    assert_eq!(units[0].id, PluginId::audio_unit(*b"aufxgainMssT\0\0\0\0"));
+    assert_eq!(units[0].name, "Path Gain");
+    let fault = path.join("fault");
+    fs::write(&fault, []).unwrap();
+    let infos = moss_host::scan_build(&path, LONG).unwrap();
     assert_eq!(infos.len(), 2);
     let (fx, synth) = (&infos[0], &infos[1]);
     assert_eq!(fx.id, PluginId::clap("org.moss.gain"));
     assert_eq!(fx.categories, "Fx|Dynamics");
     assert_eq!(synth.clap_id, "org.moss.synth");
     assert_eq!(synth.categories, "Instrument|Synth");
+    fs::write(&fault, [5]).unwrap();
+    let (_, stderr) = moss_host::scan_build(&path, LONG).unwrap_err();
+    assert_eq!(stderr.last().unwrap(), "scan stopped");
+    assert!(stderr.iter().map(String::len).sum::<usize>() <= 4096);
+    fs::write(&fault, []).unwrap();
+    if env::args().any(|s| s == "--scan-only") {
+        return;
+    }
+    let (unit, audio) = request(PluginProcess::load_offline(&units[0], CONFIG));
+    assert!(!request(unit.parameters()).is_empty());
+    drop((unit, audio));
+    for mode in 1..=4 {
+        fs::write(&fault, [mode]).unwrap();
+        let check = moss_host::check(fx, None);
+        assert!(!check.problems.is_empty(), "{check:?}");
+        match mode {
+            1 => {
+                assert!(check.ended.unwrap().contains("77"));
+                assert_eq!(check.stderr.last().unwrap(), "fixture stopped");
+            }
+            2 => assert_eq!(check.ended.as_deref(), Some("Timed out")),
+            3 => assert!(check.problems[0].contains("non-finite")),
+            _ => assert!(check.problems[0].contains("parameter")),
+        }
+    }
+    fs::write(fault, []).unwrap();
+    for info in [fx, synth] {
+        let check = moss_host::check(info, Some(info));
+        assert!(check.problems.is_empty(), "{check:?}");
+        assert!(check.heard && check.repeatable && check.settings_match);
+        assert!(!check.quiet && check.peak > 1. && check.blocks > 512);
+        assert_eq!(check.parameters.len(), 3);
+        assert_eq!(check.parameters[0].text, ["0", "2", "1"]);
+    }
     let (p, mut a) = request(PluginProcess::load_routed(fx, CONFIG, false, true));
     assert!(p.has_side_chain());
     assert_eq!(request(p.parameters()).len(), 3);

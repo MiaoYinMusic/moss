@@ -1,0 +1,53 @@
+# CLAP
+
+You need the headers (about 270 KB, no library) and Apple's command line tools:
+`git clone --depth 1 --branch 1.2.11 https://github.com/free-audio/clap`
+
+A `.clap` on macOS is a folder: `Name.clap/Contents/Info.plist` and `Name.clap/Contents/MacOS/Name`.
+
+```sh
+mkdir -p Name.clap/Contents/MacOS
+cc -std=c11 -O2 -Wall -fvisibility=hidden -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 \
+   -I clap/include -bundle -o Name.clap/Contents/MacOS/Name plugin.c
+codesign --force --sign - Name.clap
+```
+(C++: `c++ -std=c++20`, and `extern "C"` around clap_entry. Rust, Zig and others can export the same symbol.) Info.plist:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Name</string>
+<key>CFBundleIdentifier</key><string>com.example.name</string>
+<key>CFBundleName</key><string>Name</string>
+<key>CFBundlePackageType</key><string>BNDL</string>
+<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleVersion</key><string>1.0.0</string>
+</dict></plist>
+```
+
+## A complete plug-in
+
+```c
+EXAMPLE
+```
+
+## An instrument
+- Features: `CLAP_PLUGIN_FEATURE_INSTRUMENT` and `CLAP_PLUGIN_FEATURE_SYNTHESIZER`. No audio input: `port_count` returns 0 for inputs, and `process` starts with silence instead of `audio_inputs`.
+- Extension `CLAP_EXT_NOTE_PORTS` with one input port: `supported_dialects` CLAP and MIDI, `preferred_dialect` CLAP. Then notes come as `clap_event_note_t`, and wheel, pedal and other controllers as `clap_event_midi_t` with channel 0 to 15 in the low half of `data[0]`.
+- `CLAP_EVENT_NOTE_ON` has a key (60 is middle C, C3 in Moss) and a velocity from 0 to 1. `NOTE_OFF` starts the release, `NOTE_CHOKE` ends at once. In both, -1 for key, channel or port means all. Find the voice by key and channel, as `note_id` can be -1.
+- A fixed number of voices (16, for example), allocated in advance. If all are busy, take the oldest one with a fade of a few milliseconds.
+- When a voice has ended, push `CLAP_EVENT_NOTE_END` with the same key, channel, port and note_id to `out_events`.
+- Extension `CLAP_EXT_TAIL`, or go on with `CLAP_PROCESS_CONTINUE` until the last release has ended.
+- Several outputs (drums): up to 16 stereo ports, each with a name.
+
+## More
+- A switch or a list: flags `CLAP_PARAM_IS_STEPPED`, for a list also `CLAP_PARAM_IS_ENUM`, whole numbers as range, and names from `value_to_text`.
+- A side chain: a second stereo input port without the main flag. It is silent if nothing is connected.
+- Latency: `CLAP_EXT_LATENCY`. It may change only in `activate`, so call `host->request_restart` first.
+- A parameter that the plug-in itself moves: push `GESTURE_BEGIN`, `PARAM_VALUE` and `GESTURE_END` to `out_events`. Then Moss records it and can undo it.
+- A window: `CLAP_EXT_GUI` with `CLAP_WINDOW_API_COCOA`. `set_parent` gets an `NSView`, and sizes are in points. Names of Objective-C classes must be unique to your plug-in. Without a window Moss and you can still set all parameters. Begin without one.
+- Samples and presets go into `Contents/Resources`. The path in `entry_init` is that of the bundle. Read them in `init` or `activate`, never in `process`.
+
+## More tests
+`clap-validator validate Name.clap --only-failed` (github.com/free-audio/clap-validator, releases) finds violations of the interface. Build once with `-fsanitize=address,undefined` in a small program of your own that calls `clap_entry`, as such a build does not load into Moss.

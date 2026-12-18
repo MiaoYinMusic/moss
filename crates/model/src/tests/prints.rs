@@ -666,3 +666,35 @@ fn unreadable_births_keep_their_position_owner_and_print() {
     guest.undo(UndoScope::Everything).unwrap();
     assert!(guest.project().slot(slot).unwrap().bypassed);
 }
+
+#[test]
+fn a_build_changes_render_and_print_keys_without_an_undo_step() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = e.chords(track, BAR, BAR);
+    let slot = e.project().instrument(track).unwrap().id;
+    let recipe = |e: &Editor| {
+        e.project()
+            .recipe_for(e.project().clip(clip).unwrap())
+            .unwrap()
+    };
+    let old = recipe(&e);
+    e.take_outgoing();
+    e.set_plugin_build(slot, [7; 16]).unwrap();
+    assert_eq!(e.take_outgoing()[0].to_bytes()[0], 3);
+    assert_ne!(old, recipe(&e));
+    let first = recipe(&e);
+    e.set_plugin_build(slot, [8; 16]).unwrap();
+    assert_ne!(first, recipe(&e));
+    e.undo(crate::UndoScope::Everything).unwrap();
+    assert_eq!(e.project().slot(slot).unwrap().plugin_build, Some([8; 16]));
+
+    let (mut band, track, _, slot) = duet();
+    assert_eq!(print(&mut band.editors[1], 100), 1);
+    band.sync_all();
+    assert_eq!(exact(&band.editors[0], track), [100]);
+    band.editors[1].set_plugin_build(slot, [3; 16]).unwrap();
+    band.sync_all();
+    assert_eq!(exact(&band.editors[0], track), [0]);
+    assert_eq!(jobs(&band.editors[1]).len(), 1);
+}

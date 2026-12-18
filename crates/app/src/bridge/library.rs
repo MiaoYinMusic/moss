@@ -20,6 +20,9 @@ pub struct Library {
 impl Library {
     /// After plugins_tab::install, before opening the first project.
     pub fn new(system: Rc<SystemPlugins>, cx: &mut App) -> Self {
+        if cx.has_global::<super::plugins::Home>() {
+            cx.global_mut::<super::plugins::Home>().system = Rc::downgrade(&system);
+        }
         let source = plugins_tab::library(cx);
         let catalog = cx.new(|cx| {
             source
@@ -104,6 +107,7 @@ fn catalog_of(source: &PluginLibrary, system: &SystemPlugins) -> Rc<PluginCatalo
     };
     catalog.choices.extend(choices(&plugins));
     system.refresh(plugins);
+    system.set_builds(&source.profile);
     Rc::new(catalog)
 }
 

@@ -314,6 +314,13 @@ impl Project {
             // Number 1 did not wait for the sounds of a plug-in, and could be silent.
             hash.update(b"moss recipe 2\0");
             hash.update(&music);
+            for (i, slot) in segment.iter().enumerate() {
+                if let Some(build) = slot.plugin_build {
+                    hash.update(b"build");
+                    hash.update((i as u32).to_le_bytes());
+                    hash.update(build);
+                }
+            }
             // Leave existing recipes untouched, even when a VST3 class looks like an AU.
             let au = |slot: &&Slot| {
                 matches!(

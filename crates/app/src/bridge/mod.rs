@@ -10,6 +10,7 @@ pub mod library;
 pub mod mixing;
 pub mod notes;
 pub mod people;
+pub(crate) mod plugins;
 pub mod projects;
 
 #[cfg(test)]

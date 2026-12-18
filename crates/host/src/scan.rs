@@ -78,6 +78,25 @@ pub fn find_bundles(root: &Path) -> Vec<PathBuf> {
 /// The child is this same program, so `main` must begin with
 /// [`run_child_if_requested`](crate::run_child_if_requested).
 pub fn scan_bundle(path: &Path, timeout: Duration) -> Result<Vec<PluginInfo>, ScanError> {
+    scan(path, timeout, None)
+}
+
+pub fn scan_build(
+    path: &Path,
+    timeout: Duration,
+) -> Result<Vec<PluginInfo>, (ScanError, Vec<String>)> {
+    let deadline = std::time::Instant::now() + timeout;
+    let log = Default::default();
+    let pipe =
+        crate::check::capture(&log).map_err(|e| (ScanError::Failed(e.to_string()), vec![]))?;
+    scan(path, timeout, Some(pipe)).map_err(|e| (e, crate::check::last_lines(&log, deadline)))
+}
+
+fn scan(
+    path: &Path,
+    timeout: Duration,
+    stderr: Option<std::process::Stdio>,
+) -> Result<Vec<PluginInfo>, ScanError> {
     let failed = |e: std::io::Error| ScanError::Failed(format!("the scan could not run: {e}"));
     if env::var_os(SCAN_VARIABLE).is_some() {
         // Without this check, a program that forgets the call in `main` would
@@ -91,7 +110,19 @@ pub fn scan_bundle(path: &Path, timeout: Duration) -> Result<Vec<PluginInfo>, Sc
     }
     let mut command = Command::new(env::current_exe().map_err(failed)?);
     command.env(SCAN_VARIABLE, path);
-    interpret(path, child::run(command, timeout).map_err(failed)?)
+    let result = if let Some(stderr) = stderr {
+        let result = child::run_with_stderr(command, timeout, stderr).map_err(failed)?;
+        match result.status {
+            None => return Err(ScanError::TimedOut),
+            Some(status) if !status.success() => {
+                return Err(ScanError::Crashed(status.to_string()));
+            }
+            _ => result,
+        }
+    } else {
+        child::run(command, timeout).map_err(failed)?
+    };
+    interpret(path, result)
 }
 
 /// In `main()`: if this process was started by [`scan_bundle`], scans the bundle,
@@ -119,6 +150,29 @@ pub(crate) fn is_clap(path: &Path) -> bool {
 }
 
 fn report_classes(bundle: &OsStr) {
+    if Path::new(bundle)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("component"))
+    {
+        match crate::au::registry::bundle_units(Path::new(bundle)) {
+            Ok(units) => {
+                for unit in units {
+                    let p = unit.info;
+                    child::report(&[
+                        "unit",
+                        &class_id_to_hex(&p.id.class),
+                        &p.name,
+                        &p.vendor,
+                        &p.version,
+                        &p.categories,
+                    ]);
+                }
+                child::report(&["done"]);
+            }
+            Err(e) => child::report(&["failed", &e.to_string()]),
+        }
+        return;
+    }
     if is_clap(Path::new(bundle)) {
         match crate::clap::bundle::scan(Path::new(bundle)) {
             Ok(plugins) => {
@@ -162,13 +216,24 @@ fn interpret(path: &Path, outcome: Outcome) -> Result<Vec<PluginInfo>, ScanError
     for record in &outcome.records {
         let fields: Vec<&str> = record.iter().map(String::as_str).collect();
         match fields[..] {
-            ["class", id, name, vendor, version, categories] => {
+            [
+                kind @ ("class" | "unit"),
+                id,
+                name,
+                vendor,
+                version,
+                categories,
+            ] => {
                 let Some(class_id) = class_id_from_hex(id) else {
                     return Err(ScanError::Failed("the scan result is damaged".into()));
                 };
                 plugins.push(PluginInfo {
                     path: path.to_owned(),
-                    id: class_id.into(),
+                    id: if kind == "unit" {
+                        crate::PluginId::audio_unit(class_id)
+                    } else {
+                        class_id.into()
+                    },
                     clap_id: String::new(),
                     name: name.into(),
                     vendor: vendor.into(),

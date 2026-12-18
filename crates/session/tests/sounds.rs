@@ -1147,3 +1147,53 @@ fn another_tempo_needs_another_file() {
     assert!(versions[1].frames > versions[0].frames);
     assert!(is_ready(&rig, slot));
 }
+
+#[test]
+fn replacing_a_build_keeps_the_knob_and_window_and_removal_leaves_the_slot() {
+    let mut rig = Rig::new("Anna");
+    rig.plugins.build.set(1);
+    let (_, slot) = rig.add_instrument("Keys");
+    rig.open_plugin_window(slot).unwrap();
+    rig.until("editor", |s| s.slot_state(slot).window_is_open);
+    let p = rig.plugin();
+    p.turn_knob(97);
+    let id = moss_session::SystemPlugins::id(&rig.project().slot(slot).unwrap().device).unwrap();
+    assert_eq!(
+        rig.project().slot(slot).unwrap().plugin_build,
+        Some([1; 16])
+    );
+    support::until([&mut rig], "settings saved", |[r]| {
+        r.prepare_plugin_build(&[id]) == Some(1)
+    });
+    drop(p);
+    rig.plugins.build.set(2);
+    let host = rig.plugins.clone();
+    rig.until("reopened", |s| {
+        host.loads.get() >= 2 && s.slot_state(slot).window_is_open
+    });
+    assert_eq!(rig.plugin().knob(), 97);
+    assert_eq!(
+        rig.project().slot(slot).unwrap().plugin_build,
+        Some([2; 16])
+    );
+    rig.plugins.uninstall(&rig.plugin().plugin);
+    rig.plugins.build.set(0);
+    rig.tick();
+    assert_eq!(rig.slot_state(slot).status, SlotStatus::NotInstalled);
+}
+
+#[test]
+fn a_crash_remains_visible_across_projects_until_the_build_changes() {
+    let mut rig = Rig::new("Anna");
+    rig.plugins.stats.replace(Some(rig.folder().join("stats")));
+    rig.plugins.build.set(1);
+    let (_, slot) = rig.add_instrument("Keys");
+    rig.until("loaded", |s| s.slot_state(slot).status == SlotStatus::Ready);
+    let id = moss_session::SystemPlugins::id(&rig.project().slot(slot).unwrap().device).unwrap();
+    rig.plugin().crash();
+    rig.tick();
+    assert_eq!(rig.plugin_stats(id, ([1; 16], 1)).0.len(), 1);
+    rig.open();
+    assert!(rig.plugin_stats(id, ([1; 16], 1)).0[0].contains("crashed"));
+    assert!(rig.plugin_stats(id, ([2; 16], 2)).0.is_empty());
+}

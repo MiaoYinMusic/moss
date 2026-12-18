@@ -64,7 +64,14 @@ pub struct Outcome {
 
 /// In the parent: runs `command` until it exits or `timeout` has passed. Blocks.
 /// Either way the child is gone and reaped afterwards.
-pub fn run(mut command: Command, timeout: Duration) -> io::Result<Outcome> {
+pub fn run(command: Command, timeout: Duration) -> io::Result<Outcome> {
+    run_with_stderr(command, timeout, Stdio::null())
+}
+pub fn run_with_stderr(
+    mut command: Command,
+    timeout: Duration,
+    stderr: Stdio,
+) -> io::Result<Outcome> {
     // A socket pair rather than a pipe, because it supports read timeouts.
     // Waiting for end-of-file would not do: a helper process started by a plugin
     // can keep the other end open forever.
@@ -73,7 +80,7 @@ pub fn run(mut command: Command, timeout: Duration) -> io::Result<Outcome> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(OwnedFd::from(writer))
-        .stderr(Stdio::null())
+        .stderr(stderr)
         .spawn()?;
     // `command` still owns our copy of the child's end.
     drop(command);
