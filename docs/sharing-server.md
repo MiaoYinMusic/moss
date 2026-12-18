@@ -161,7 +161,8 @@ After the connection, the **Share** dialog says whether your Mac has a direct co
 - **Space:** the server uses up to 50 GB, up to 10 GB for each project, and leaves 5 GB of your disk free.
 - **Backup:** everybody who works on a project has a complete copy, so you need no backup of the server. Do not put an old copy of `~/moss-server/data` back, also not after you have restored your Mac from a backup: the others have newer changes, and Moss refuses to connect. Instead, take the copy that has the most in it, choose **File → Save As**, share the new project and send a new invitation.
 - **Privacy:** the projects and the key are in `~/moss-server`. They are not encrypted there. To find a direct connection, the server and each Mac regularly ask public servers of [iroh](https://www.iroh.computer) for their own internet address. Those servers see that address and the time, but no projects, keys or invitations.
-- **After a Moss update,** start the server again, so that it uses the new version:
+- **Calls:** the server passes on what people say and stores none of it. The connections are encrypted, but the server itself can read what it passes on. So whoever runs it could listen.
+- **After a Moss update,** start the server again. Until then it runs the old version, and Moss may say that it is too old for calls. For a server on Linux, see the [Linux guide](relay.md). On your Mac:
 
   ```sh
   launchctl kickstart -k gui/$(id -u)/com.miaoyinmusic.moss-server

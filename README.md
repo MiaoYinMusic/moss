@@ -181,11 +181,23 @@ The person who adds a VST3 plug-in owns that slot. Both people can see the notes
 
 If you have the same plug-in, you can **take over** the instrument. Right-click the track and choose **Take Over**, or use the button in the Piano Roll. From then on your Mac makes the sound and you can edit the notes. The owner's effects right behind the instrument come with it, so you need those too. While the owner is recording on the track, you have to wait. Moss tells the previous owner, History records it, and `⌘Z` gives it back.
 
+### Talk while you work
+
+In a project shared through a server, click the microphone beside **Play together** to talk with everybody who has it open. Your microphone is off until you click it, and it goes off again when the project closes, your Mac sleeps or the connection is gone for more than 10 seconds. Agents can switch it off but not on.
+
+- **Wear headphones.** Otherwise the others hear themselves and your song through your microphone.
+- A green ring in **People** shows who is talking. Set how loud each person is there, silence somebody, or turn off **Hear the call**.
+- Over a poor line, for example to another continent, voices can come too late or too broken up for a conversation.
+- Calls are in no recording, meter or bounce. The server passes them on and keeps nothing, but its owner could listen in, as with everything else in the project.
+- Your voice comes from the **Default Input** in **Settings → Audio**. **Call Input** below it chooses another input of the same device.
+
+Calls need a version of Moss newer than 0.2.6, for everybody and on the server. If Moss says that the server is too old, [update it](docs/sharing-server.md#good-to-know).
+
 ## Status and roadmap
 
 | Stage | Scope |
 | --- | --- |
-| Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, Audio Units, VST3, arranging, tempo changes, markers, song sections, time and key signatures, chords, Flex Time and Flex Pitch, automation, buses, sends and side chains, groups and track stacks, built-in instruments, effects and MIDI effects, agents that edit the project over MCP, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place, and sharing between two copies on one Mac or between Macs through [a server of your own](docs/sharing-server.md) |
+| Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, Audio Units, VST3, arranging, tempo changes, markers, song sections, time and key signatures, chords, Flex Time and Flex Pitch, automation, buses, sends and side chains, groups and track stacks, built-in instruments, effects and MIDI effects, agents that edit the project over MCP, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place, and sharing between two copies on one Mac or between Macs through [a server of your own](docs/sharing-server.md), with voice calls |
 | Next | More tests of sharing between Macs in different networks |
 | Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
 | Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |
@@ -207,8 +219,9 @@ Moss is written in Rust with GPUI. Each Audio Unit or VST3 instance runs in its 
 | `moss-effects` | The built-in EQ, compressor, gate, reverb, delay, limiter and gain |
 | `moss-instruments` | The built-in Synth, Drums and Sampler |
 | `moss-actions` | What agents can do, with the same features as the window |
-| `moss-sync` | Project edits, file transfers, presence and shared playback over TCP |
+| `moss-sync` | The sharing server and the connection to it: project edits, files, presence, shared playback and calls |
 | `moss-direct` | Direct connections between Moss and a sharing server |
+| `moss-voice` | The sound of calls: encoding, finding out whether somebody speaks, and a buffer for unsteady lines |
 
 Read the [Logic Pro key commands and differences](LOGIC.md), [collaboration design](COLLABORATION.md), [mixing design](MIXING.md), [track stacks](STACKS.md), [agent actions](ACTIONS.md) and [architecture](ARCHITECTURE.md) in Chinese.
 
