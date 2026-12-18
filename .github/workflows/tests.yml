@@ -1,0 +1,59 @@
+name: Tests
+
+on:
+  push:
+    branches: [github-tests]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  # Without it, the tests alone need more than the 14 GB of the machine.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [checks, stories]
+    name: ${{ matrix.part }}
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The machine
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          df -h / | tail -1
+          system_profiler SPDisplaysDataType | head -30
+          rustup toolchain install
+      - name: Get the crates
+        run: cargo fetch --locked
+      - name: Run
+        run: |
+          if [ "${{ matrix.part }}" = checks ]; then
+            scripts/test-all.sh format clippy tests host
+          else
+            scripts/test-all.sh $(cd scripts && ls drive-*.py drive-*.txt | sed 's/^drive-//; s/\..*$//')
+          fi
+      - name: Room on the disk
+        if: always()
+        run: df -h / | tail -1; du -sh target/* | sort -h | tail -5
+      - name: Keep logs and pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.part }}
+          path: |
+            target/test-all/*.log
+            target/test-all/**/*.png
+            target/test-all/**/stderr.log
+          retention-days: 5
