@@ -103,53 +103,96 @@ pub fn panel_answer(cx: &App) -> Option<Task<String>> {
 /// As many as many audio interfaces have.
 const INPUTS: usize = 8;
 
-/// What a script records instead of somebody in the room: a tone, or silence. Each
-/// input gets it a little softer than the one before.
-#[derive(Clone)]
 struct Microphone {
-    /// In Hz. 0 is silence, and without a pitch nothing is delivered at all.
-    pitch: Rc<Cell<Option<f32>>>,
-    /// Goes to the project that was opened last.
-    feed: Rc<RefCell<Option<OfflineInput>>>,
+    phase: f32,
+    input: OfflineInput,
+    start: Instant,
 }
-impl Global for Microphone {}
+
+struct Device {
+    /// In Hz. 0 is silence, and without a pitch nothing is delivered at all.
+    pitch: Cell<Option<f32>>,
+    microphone: RefCell<Option<Microphone>>,
+}
+impl Global for Device {}
 
 /// Before a project is shown, so that a script can never open the real one.
 pub fn without_microphone(mut session: Session, cx: &App) -> Session {
-    if let Some(microphone) = cx.try_global::<Microphone>() {
-        *microphone.feed.borrow_mut() = Some(session.use_offline_input(INPUTS as u16));
+    if let Some(device) = cx.try_global::<Device>() {
+        *device.microphone.borrow_mut() = Some(Microphone::new(&mut session));
     }
     session
 }
 
-/// Delivers the tone in the small portions of a device, in real time.
-async fn feed(microphone: Microphone, cx: &AsyncApp) {
+impl Microphone {
+    fn new(session: &mut Session) -> Self {
+        Self {
+            phase: 0.0,
+            input: session.use_offline_input(INPUTS as u16),
+            start: Instant::now(),
+        }
+    }
+
+    fn feed(&mut self, pitch: Option<f32>, frames: usize, at: u64) {
+        let Some(pitch) = pitch else { return };
+        let step = pitch / moss_project_session::SAMPLE_RATE as f32;
+        let loudness = if step > 0.0 { 0.25 } else { 0.0 };
+        let samples: Vec<f32> = (0..frames)
+            .flat_map(|_| {
+                self.phase = (self.phase + step).fract();
+                let sample = (self.phase * std::f32::consts::TAU).sin() * loudness;
+                (0..INPUTS).map(move |input| sample * 0.8_f32.powi(input as i32))
+            })
+            .collect();
+        self.input.feed(&samples, at);
+    }
+
+    /// Only the offline engine sets timestamps. Wall time tells us how many
+    /// whole blocks to render before the next event, even after a late wake.
+    fn advance(&mut self, session: &mut Session, pitch: Option<f32>, elapsed: Duration) {
+        let due = host_time_from_nanos(elapsed.as_nanos() as u64);
+        while session.host_time() < due {
+            let at = session.host_time();
+            let frames = session.advance(Duration::from_millis(5)).len() / 2;
+            self.feed(pitch, frames, at);
+        }
+    }
+}
+
+fn advance_audio(cx: &mut App) {
+    if let Some(project) = application::project(cx).cloned() {
+        project.update(cx, |w, cx| {
+            let device = cx.global::<Device>();
+            if let Some(mic) = device.microphone.borrow_mut().as_mut() {
+                mic.advance(w.session_mut(), device.pitch.get(), mic.start.elapsed());
+            }
+        });
+    }
+}
+
+/// A visible script follows the clock of the real output.
+async fn feed(cx: &AsyncApp) {
     const RATE: f64 = moss_project_session::SAMPLE_RATE;
     const FRAMES: usize = 480;
     let (start, clock) = (Instant::now(), host_time());
-    let (mut delivered, mut phase) = (0, 0.0_f32);
+    let mut delivered = 0;
     loop {
         pause(Duration::from_millis(5), cx).await;
         let due = (start.elapsed().as_secs_f64() * RATE) as usize;
-        while delivered + FRAMES <= due {
-            let nanos = (delivered as f64 / RATE * 1e9) as u64;
-            delivered += FRAMES;
-            let Some(pitch) = microphone.pitch.get() else {
-                continue;
-            };
-            let step = pitch / RATE as f32;
-            let loudness = if step > 0.0 { 0.25 } else { 0.0 };
-            let samples: Vec<f32> = (0..FRAMES)
-                .flat_map(|_| {
-                    phase = (phase + step).fract();
-                    let sample = (phase * std::f32::consts::TAU).sin() * loudness;
-                    (0..INPUTS).map(move |input| sample * 0.8_f32.powi(input as i32))
-                })
-                .collect();
-            if let Some(input) = &mut *microphone.feed.borrow_mut() {
-                input.feed(&samples, clock + host_time_from_nanos(nanos));
+        cx.update(|cx| {
+            let device = cx.global::<Device>();
+            while delivered + FRAMES <= due {
+                let nanos = (delivered as f64 / RATE * 1e9) as u64;
+                delivered += FRAMES;
+                if let Some(mic) = device.microphone.borrow_mut().as_mut() {
+                    mic.feed(
+                        device.pitch.get(),
+                        FRAMES,
+                        clock + host_time_from_nanos(nanos),
+                    );
+                }
             }
-        }
+        });
     }
 }
 
@@ -243,6 +286,7 @@ pub fn run(options: Options, args: Args) -> ExitCode {
             // TestPlatform has a manual clock and no display link.
             std::thread::sleep(Duration::from_millis(4));
             let now = Instant::now();
+            cx.update(advance_audio);
             cx.advance_clock(now - last);
             last = now;
             if now.duration_since(frame) >= FRAME {
@@ -263,21 +307,22 @@ pub fn run(options: Options, args: Args) -> ExitCode {
     outcome.get().unwrap_or(ExitCode::SUCCESS)
 }
 
-fn open(script: Script, args: Args, parts: Parts, notice: Option<String>, cx: &mut App) {
+fn open(script: Script, args: Args, mut parts: Parts, notice: Option<String>, cx: &mut App) {
     cx.set_global(Ending(script.outcome.clone()));
     if script.options.hidden {
+        parts.output = moss_project_session::Output::Offline;
         cx.set_global(Hidden);
     }
     // While this is there, no plugins are looked for that the script has not named.
     cx.set_global(script);
     cx.set_global(Answers::default());
-    let microphone = Microphone {
-        pitch: Rc::new(Cell::new(Some(0.0))),
-        feed: Rc::default(),
-    };
-    cx.set_global(microphone.clone());
-    cx.spawn(async move |cx| feed(microphone, cx).await)
-        .detach();
+    cx.set_global(Device {
+        pitch: Cell::new(Some(0.0)),
+        microphone: RefCell::default(),
+    });
+    if !cx.global::<Script>().options.hidden {
+        cx.spawn(async move |cx| feed(cx).await).detach();
+    }
     observe_fields(cx);
     application::install(args, parts, cx);
     application::start(OpenRequests::default(), notice, cx);
@@ -325,7 +370,9 @@ enum Action<'a> {
     Scroll(Target<'a>, Position, Modifiers),
     Pinch(Target<'a>, f32),
     Wait(Duration),
-    Until(&'a str, bool, Duration),
+    Until(Option<&'a str>, &'a str, bool, Duration),
+    Recorded,
+    State(&'a str, Duration),
     Idle,
     Save(&'a str, &'a str),
     Choose(&'a str),
@@ -467,15 +514,37 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
             pitch => Some(pitch.parse()?),
         }),
         "wait" => Action::Wait(seconds(word(&mut line)?)?),
-        "wait-for" | "wait-gone" => {
+        "wait-state" => {
             let text = quoted(&mut line)?;
+            line = line.trim_start();
+            let timeout = if line.is_empty() {
+                WINDOW_LIMIT
+            } else {
+                seconds(word(&mut line)?)?
+            };
+            Action::State(text, timeout)
+        }
+        "wait-recorded" => Action::Recorded,
+        "wait-for" | "wait-gone" => {
+            let id = if line.starts_with('#') {
+                let id = &word(&mut line)?[1..];
+                ensure!(!id.is_empty(), "Supply an id after #.");
+                Some(id)
+            } else {
+                None
+            };
+            let text = if id.is_some() && !line.starts_with('"') {
+                ""
+            } else {
+                quoted(&mut line)?
+            };
             line = line.trim_start();
             let timeout = if line.is_empty() {
                 Duration::from_secs(5)
             } else {
                 seconds(word(&mut line)?)?
             };
-            Action::Until(text, verb == "wait-for", timeout)
+            Action::Until(id, text, verb == "wait-for", timeout)
         }
         "wait-idle" => Action::Idle,
         "quit" => Action::Quit,
@@ -589,17 +658,16 @@ fn draw(window: &mut Window, cx: &mut App) -> Vec<widgets::Control> {
 }
 
 impl Target<'_> {
-    fn resolve(&self, controls: &[widgets::Control]) -> Result<Position> {
+    fn resolve(&self, controls: &[widgets::Control]) -> Option<Position> {
         let (control, offset) = match self {
-            Self::Point(p) => return Ok(*p),
+            Self::Point(p) => return Some(*p),
             Self::Id(id, offset) => (controls.iter().rev().find(|c| c.id.as_ref() == *id), offset),
             Self::Text(text, offset) => (
                 controls.iter().rev().find(|c| c.text.as_ref() == *text),
                 offset,
             ),
         };
-        let control = control.context("Target not found. Check text output or use x,y.")?;
-        Ok(control.bounds.center() + *offset)
+        Some(control?.bounds.center() + *offset)
     }
 }
 
@@ -684,11 +752,34 @@ impl Driver {
                     .map(|(i, (_, name))| format!(" {}={name:?}", i + 1))
                     .collect());
             }
-            Action::Window(name) => self.select_window(name, cx)?,
+            Action::Window(name) => self.select_window(name, cx).await?,
             Action::Wait(duration) => pause(duration, cx).await,
+            Action::State(text, timeout) => {
+                let start = Instant::now();
+                while !cx.update(|cx| project_state::read(cx)).contains(text) {
+                    ensure!(start.elapsed() < timeout, "State did not contain {text:?}.");
+                    pause(FRAME, cx).await;
+                }
+            }
+            Action::Recorded => {
+                let start = Instant::now();
+                while cx
+                    .update(|cx| {
+                        application::project(cx)
+                            .map(|w| w.read(cx).session().has_pending_recording())
+                    })
+                    .context("Open a project first.")?
+                {
+                    ensure!(
+                        start.elapsed() < WINDOW_LIMIT,
+                        "Recording has not finished."
+                    );
+                    pause(FRAME, cx).await;
+                }
+            }
             Action::Idle => self.wait_idle(cx).await?,
-            Action::Until(text, visible, timeout) => {
-                self.wait_for(text, visible, timeout, cx).await?
+            Action::Until(id, text, visible, timeout) => {
+                self.wait_for(id, text, visible, timeout, cx).await?
             }
             Action::Save(kind, path) => match kind {
                 "state" => fs::write(path, cx.update(|cx| project_state::read(cx)))?,
@@ -739,14 +830,14 @@ impl Driver {
                 answers.0.borrow_mut().push_back(answer.to_owned());
             }
             Action::Microphone(pitch) => {
-                cx.update(|cx| cx.global::<Microphone>().pitch.set(pitch));
+                cx.update(|cx| cx.global::<Device>().pitch.set(pitch));
             }
-            Action::Mouse(verb, target, mods) => self.mouse(verb, target, mods, cx)?,
+            Action::Mouse(verb, target, mods) => self.mouse(verb, target, mods, cx).await?,
             Action::Drag(from, to, mods, duration) => {
                 self.drag(from, to, mods, duration, cx).await?
             }
             Action::Pinch(target, delta) => {
-                let position = target.resolve(&self.frame(cx)?)?;
+                let [position] = self.positions([target], cx).await?;
                 let modifiers = Modifiers::default();
                 self.move_to(position, modifiers, cx)?;
                 self.event(
@@ -761,7 +852,7 @@ impl Driver {
                 )?;
             }
             Action::Scroll(target, delta, modifiers) => {
-                let position = target.resolve(&self.frame(cx)?)?;
+                let [position] = self.positions([target], cx).await?;
                 self.move_to(position, modifiers, cx)?;
                 self.event(
                     ScrollEvent {
@@ -780,16 +871,26 @@ impl Driver {
         Ok(String::new())
     }
 
-    fn select_window(&mut self, name: &str, cx: &mut AsyncApp) -> Result<()> {
-        let list = windows(cx)?;
-        let entry = match name.parse::<usize>() {
-            Ok(index) => index.checked_sub(1).and_then(|i| list.get(i)),
-            Err(_) => list
-                .iter()
-                .find(|(_, title)| title.to_lowercase().contains(&name.to_lowercase())),
+    async fn select_window(&mut self, name: &str, cx: &mut AsyncApp) -> Result<()> {
+        let start = Instant::now();
+        let window = loop {
+            let list = windows(cx)?;
+            let entry = match name.parse::<usize>() {
+                Ok(index) => index.checked_sub(1).and_then(|i| list.get(i)),
+                Err(_) => list
+                    .iter()
+                    .find(|(_, title)| title.to_lowercase().contains(&name.to_lowercase())),
+            };
+            if let Some(entry) = entry {
+                break entry.0;
+            }
+            ensure!(
+                start.elapsed() < WINDOW_LIMIT,
+                "No window {name:?}. Try windows."
+            );
+            pause(FRAME, cx).await;
         };
-        let entry = entry.with_context(|| format!("No window {name:?}. Try windows."))?;
-        self.window = Some(entry.0);
+        self.window = Some(window);
         self.pressed = false;
         self.update(cx, |w, _| w.activate_window())
     }
@@ -814,6 +915,7 @@ impl Driver {
 
     async fn wait_for(
         &mut self,
+        id: Option<&str>,
         text: &str,
         visible: bool,
         timeout: Duration,
@@ -826,13 +928,17 @@ impl Driver {
                 true => self.frame(cx)?,
                 false => Vec::new(),
             };
-            let found = controls.iter().any(|c| c.text.contains(text));
+            let found = controls
+                .iter()
+                .any(|c| id.is_none_or(|id| c.id.as_ref() == id) && c.text.contains(text));
             if found == visible {
                 break;
             }
             ensure!(
                 start.elapsed() < timeout,
-                "Timed out waiting for {text:?} to {}.",
+                "Waited {:.2} s for {}{text:?} to {}.",
+                start.elapsed().as_secs_f64(),
+                id.map_or_else(String::new, |id| format!("#{id} ")),
                 if visible { "appear" } else { "disappear" }
             );
             pause(FRAME.min(timeout.saturating_sub(start.elapsed())), cx).await;
@@ -867,14 +973,45 @@ impl Driver {
         Ok(())
     }
 
-    fn mouse(
+    async fn positions<const N: usize>(
+        &self,
+        targets: [Target<'_>; N],
+        cx: &mut AsyncApp,
+    ) -> Result<[Position; N]> {
+        let start = Instant::now();
+        loop {
+            let controls = self.frame(cx)?;
+            let mut positions = [Position::default(); N];
+            let mut missing = None;
+            for (target, pos) in targets.iter().zip(&mut positions) {
+                if let Some(point) = target.resolve(&controls) {
+                    *pos = point;
+                } else {
+                    missing = Some(target);
+                    break;
+                }
+            }
+            let Some(target) = missing else {
+                return Ok(positions);
+            };
+            let waited = start.elapsed();
+            ensure!(
+                waited < Duration::from_secs(3),
+                "Target {target:?} not found after {:.2} s. Check text output or use x,y.",
+                waited.as_secs_f64()
+            );
+            pause(FRAME, cx).await;
+        }
+    }
+
+    async fn mouse(
         &mut self,
         verb: &str,
         target: Target<'_>,
         mods: Modifiers,
         cx: &mut AsyncApp,
     ) -> Result<()> {
-        let pos = target.resolve(&self.frame(cx)?)?;
+        let [pos] = self.positions([target], cx).await?;
         let button = if verb == "right" {
             MouseButton::Right
         } else {
@@ -902,8 +1039,7 @@ impl Driver {
         duration: Duration,
         cx: &mut AsyncApp,
     ) -> Result<()> {
-        let controls = self.frame(cx)?;
-        let (from, to) = (from.resolve(&controls)?, to.resolve(&controls)?);
+        let [from, to] = self.positions([from, to], cx).await?;
         self.move_to(from, mods, cx)?;
         self.button(from, MouseButton::Left, true, 1, mods, cx)?;
         let start = Instant::now();
@@ -1115,8 +1251,60 @@ fn type_text(window: &mut Window, cx: &mut App, text: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[gpui::test]
-    fn join_text_dump_keeps_the_invite_private(cx: &mut gpui::TestAppContext) {
+    #[test]
+    fn late_wakes_keep_every_sample_in_order_and_in_one_region() {
+        use crate::presenters::support::Rig;
+        use moss_media_files::{Sound, Store};
+        use moss_project_session::{Preferences, SAMPLE_RATE};
+
+        let mut rig = Rig::new("late");
+        let track = rig
+            .edit(|e| e.add_track(moss_project_model::TrackKind::Audio, "Tone", None))
+            .unwrap();
+        let mut mic = Microphone::new(&mut rig);
+        rig.set_preferences(Preferences {
+            count_in_bars: 0,
+            ..Default::default()
+        })
+        .unwrap();
+        rig.arm_track(track, true);
+        rig.record().unwrap();
+        // 750 Hz has exactly 64 frames per period.
+        for ms in [16_u64, 516, 566, 566, 1024] {
+            mic.advance(&mut rig, Some(750.0), Duration::from_millis(ms));
+            rig.tick();
+            let frames = (48 * ms).next_multiple_of(256);
+            let seconds = frames as f64 / SAMPLE_RATE;
+            assert_eq!(
+                rig.host_time(),
+                host_time_from_nanos((seconds * 1e9) as u64)
+            );
+            assert!((rig.playhead() - seconds * 30720.0).abs() < 0.01);
+        }
+        rig.stop();
+        mic.advance(&mut rig, Some(0.0), Duration::from_millis(1050));
+        rig.until("take saved", |s| !s.has_pending_recording());
+        let project = rig.project();
+        assert_eq!(project.clips().count(), 1);
+        let clip = project.clips().next().unwrap();
+        assert_eq!(clip.start, 0);
+        let recording = project.recording(clip.source).unwrap();
+        // The next callback sees Stop and closes the file.
+        assert_eq!(recording.frames, 49_152 + 256);
+        let store = Store::open(rig.song().join("files")).unwrap();
+        let path = store
+            .path(&moss_media_files::Hash(recording.file.0))
+            .unwrap();
+        let sound = Sound::load(path, SAMPLE_RATE, |_| true).unwrap();
+        assert_eq!(sound.samples.len() as u64, recording.frames * 2);
+        for (i, sample) in sound.samples.iter().step_by(2).take(49_152).enumerate() {
+            let phase = ((i + 1) % 64) as f32 / 64.0;
+            let expected = (phase * std::f32::consts::TAU).sin() * 0.25;
+            assert!((sample - expected).abs() < 1e-5, "frame {i}: {sample}");
+        }
+    }
+
+    fn start_window(cx: &mut gpui::TestAppContext) -> &mut gpui::VisualTestContext {
         use crate::start_window::{StartData, StartWindow};
         cx.update(observe_fields);
         let (_view, cx) = cx.add_window_view(|window, cx| {
@@ -1127,6 +1315,44 @@ mod tests {
                 cx,
             )
         });
+        cx
+    }
+
+    #[gpui::test]
+    fn a_missing_target_can_be_checked_at_once_and_found_on_a_later_frame(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = start_window(cx);
+        let tab = cx.debug_bounds("new-project").unwrap();
+        cx.simulate_click(tab.center(), Modifiers::default());
+        let step = Rc::new(Cell::new(0));
+        let done = step.clone();
+        cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                let mut driver = Driver::default();
+                driver.follow_windows(cx).await.unwrap();
+                for (i, line) in [r#"wait-gone "Continue" 0"#, r#"move "Continue""#]
+                    .iter()
+                    .enumerate()
+                {
+                    driver.execute(parse(line).unwrap(), cx).await.unwrap();
+                    done.set(i + 1);
+                }
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(step.get(), 1);
+        let tab = cx.debug_bounds("join-invite").unwrap();
+        cx.simulate_click(tab.center(), Modifiers::default());
+        cx.executor().advance_clock(FRAME);
+        cx.run_until_parked();
+        assert_eq!(step.get(), 2);
+    }
+
+    #[gpui::test]
+    fn join_text_dump_keeps_the_invite_private(cx: &mut gpui::TestAppContext) {
+        let cx = start_window(cx);
         let tab = cx.debug_bounds("join-invite").unwrap();
         cx.simulate_click(tab.center(), Modifiers::default());
         let secret = "cd".repeat(32);
@@ -1306,10 +1532,12 @@ key cmd-,
 wait-idle
 window settings
 wait-for "General" 0
+wait-gone #missing 0
+wait-for #text-field 0
 click #text-field
 key cmd-a
 type 青苔工作室
-wait-for "青苔" 0
+wait-for #text-field "青苔" 0
 shot {dir}/name.png
 click #Sharing
 click #add-server

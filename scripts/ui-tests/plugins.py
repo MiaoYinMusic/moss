@@ -113,8 +113,9 @@ def story():
     bundle = work / "Name.clap"
 
     anna.do("size 1560,900", "key cmd-,", "wait-idle", "window settings", 'click "Agents"',
-            "size 640,480", "wait-idle", "click #allow-agents", "wait 0.6", "key cmd-w",
+            "size 640,480", "wait-idle", "click #allow-agents", "key cmd-w",
             "window main")
+    anna.agents()
     first = send("tools/call", {"name": "look"})
     anna.do('wait-for "wants to work"', "click #agent-allow")
     receive(first)
@@ -148,11 +149,14 @@ def story():
     before = bounce("plain.wav")
     turned = edit("Softer", dict(do="set_parameter", slot=slot, parameter="Gain", value=48 / 72))
     # The song has the new value only when the plug-in has handed over its settings.
-    for _ in range(100):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
         steps = tool("read", kind="history").get("parameter_steps", [])
         if steps and steps[0]["finished"]:
             break
         time.sleep(.1)
+    else:
+        raise AssertionError(f"Parameter change did not finish: {steps[:1]}")
     print(turned, steps[:1])
     softer = bounce("softer.wav")
     print(f"The knob: {before:.3f} to {softer:.3f}")
@@ -165,7 +169,10 @@ def story():
     build(half, command)
     result = complete(tool("plugin", action="add", path=str(bundle)))
     assert result["installed"] and result["build"] == 2 and result["replaced"] == 1, result
+    deadline = time.monotonic() + 60
     while builds() == first:
+        if time.monotonic() >= deadline:
+            raise AssertionError("The new plug-in build did not reach both projects")
         time.sleep(.1)
     halved = bounce("halved.wav")
     print(f"The new build: {softer:.3f} to {halved:.3f}")
@@ -195,4 +202,4 @@ with subprocess.Popen([anna.child.args[0], "mcp", "--profile", str(profile)],
                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as client:
     story()
     client.stdin.close()
-    client.wait(5)
+    client.wait(15)

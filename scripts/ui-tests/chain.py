@@ -53,7 +53,8 @@ for player in (anna, ben):
     player.files(2)
 agree()
 both("key x")
-anna.do("wait-idle", "shot before.png", "click " + anna.slot(1, "output-slot"), "shot menu.png", 'wait-for "No Output"', 'click "No Output"')
+anna.do("wait-idle", "shot before.png", "click " + anna.slot(1, "output-slot"),
+        'wait-for "No Output"', "shot menu.png", 'click "No Output"')
 expect("  No Output")
 dry = bounce("dry.wav")
 assert abs(peak(dry, 0, 2) / 256 - 4000) < 2

@@ -61,6 +61,10 @@ build() {
 
 story() {
     local file=scripts/ui-tests/$1.py
+    if [[ $1 == regions ]]; then
+        MOSS_REGION_OWNER=$(bash scripts/ui-tests/build-region-owner.sh) || return
+        export MOSS_REGION_OWNER
+    fi
     if [[ -f $file ]]; then
         scripts/ui-tests/run-two-windows.sh "$out/$1" "$file"
     else

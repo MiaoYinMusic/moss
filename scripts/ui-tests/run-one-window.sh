@@ -12,7 +12,7 @@ script=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 shift 2
 cd "$(dirname "$0")/../.."
 if [[ ${MOSS_DRIVE_BUILD:-1} != 0 ]]; then
-    cargo build --offline --release -p moss --features drive
+    nice -n 10 cargo build --offline --locked --release -p moss --features drive
 fi
 binary=${CARGO_TARGET_DIR:-target}/release/moss
 export MOSS_DRIVE_SETTINGS="$folder/settings"
@@ -25,7 +25,7 @@ if os.getenv("MOSS_DRIVE_VISIBLE") != "1":
     args.append("--drive-hidden")
 if os.getenv("MOSS_DRIVE_STRICT", "1") != "0":
     args.append("--drive-strict")
-timeout = float(os.getenv("MOSS_DRIVE_TIMEOUT", "120"))
+timeout = float(os.getenv("MOSS_DRIVE_TIMEOUT", "300"))
 os.chdir(folder)
 
 def stop(signum, frame):

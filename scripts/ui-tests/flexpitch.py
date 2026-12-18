@@ -2,6 +2,7 @@
 
 import math
 import struct
+import time
 import wave
 
 
@@ -66,7 +67,7 @@ anna.do("key alt-down")
 expect("shift 0 drift")
 
 def note_bounds(player, index=2):
-    player.do("wait-idle", "text position.txt")
+    player.do(f"wait-for #pitch-note-{index}", "wait-idle", "text position.txt")
     lines = (player.folder / "position.txt").read_text().splitlines()
     row = next(line for line in lines if line.startswith(f"#pitch-note-{index} "))
     return [float(x) for x in row.split()[-4:]]
@@ -143,7 +144,8 @@ anna.do("drag #pitch-note-0 #pitch-note-0+7,0")
 moved = note_bounds(anna, 0)
 assert abs(moved[0] - x) < 1 and abs(moved[2] - width - 7) < 1, moved
 agree()
-for _ in range(40):
+deadline = time.monotonic() + 20
+while time.monotonic() < deadline:
     remote = note_bounds(ben, 0)
     if abs(remote[2] - moved[2]) < 1:
         break

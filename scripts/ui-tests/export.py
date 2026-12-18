@@ -54,7 +54,7 @@ both("size 1600,960")
 both("click 303,243")
 anna.do("microphone 330", "key r")
 anna.until("recording true")
-anna.do("wait 3.4", "key space", "microphone off", "key enter")
+anna.do("wait 3.4", "key space", "wait-recorded", "microphone off", "key enter")
 for player in (anna, ben):
     player.files()
 # The slider is in the header of the track. In the mixer Drums is the second strip of 112 px.
@@ -71,11 +71,6 @@ for player in (anna, ben):
 both("key cmd-e")
 both("choose stems")
 both("click #audio-ok")
-for player in (anna, ben):
-    for _ in range(200):
-        player.do("wait 0.05")
-        if (player.folder / "stems/Drums.wav").exists():
-            break
 _, _, peak, db = compare("stems/Drums.wav")
 assert peak > 0.05 and db <= -90, "The files differ"
 assert agree() == project

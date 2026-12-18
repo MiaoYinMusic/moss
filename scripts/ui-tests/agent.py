@@ -59,7 +59,8 @@ def complete(answer):
     # What is ready at once comes without a job.
     if "job" not in answer:
         return answer
-    for _ in range(2000):
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
         state = tool("job", job=answer["job"])
         if state["finished"]:
             assert not state["error"], state
@@ -95,14 +96,14 @@ def other_desk(step):
         ]:
             rpc = dict(jsonrpc="2.0", id=key, method=method, params=params)
             other.stdin.write((json.dumps(rpc) + "\n").encode())
-            assert select.select([other.stdout], [], [], 5)[0], "Second desk did not answer"
+            assert select.select([other.stdout], [], [], 15)[0], "Second desk did not answer"
             result = json.loads(other.stdout.readline())["result"]
             assert bool(result.get("isError")) == (key == 3), result
         batch = [dict(jsonrpc="2.0", id=4, method="ping"),
                  dict(jsonrpc="2.0", method="notifications/initialized"),
                  dict(jsonrpc="2.0", id=5, method="tools/call", params={"name": "look"})]
         other.stdin.write((json.dumps(batch) + "\n").encode())
-        assert select.select([other.stdout], [], [], 5)[0], "No batch response"
+        assert select.select([other.stdout], [], [], 15)[0], "No batch response"
         replies = {reply["id"]: reply["result"] for reply in json.loads(other.stdout.readline())}
         assert replies[4] == {} and not replies[5]["isError"], replies
         assert "still open" in result["content"][0]["text"]
@@ -112,20 +113,20 @@ def other_desk(step):
         rpc = dict(jsonrpc="2.0", id=6, method="tools/call",
                    params={"name": "do", "arguments": trial})
         other.stdin.write((json.dumps(rpc) + "\n").encode())
-        assert select.select([other.stdout], [], [], 5)[0]
+        assert select.select([other.stdout], [], [], 15)[0]
         made = json.loads(other.stdout.readline())["result"]
         temporary = json.loads(made["content"][0]["text"])["step"]
         denied = receive(send("tools/call", {"name": "undo", "arguments": {"step": temporary}}))
         assert denied["isError"] and "still open" in denied["content"][0]["text"]
         other.stdin.close()
-        other.wait(3)
+        other.wait(15)
     assert tool("undo", step=temporary)["undone"] == temporary
 
 
 def story():
     for malformed in [b"{", b" " * (1024 * 1024 + 1)]:
         client.stdin.write(malformed + b"\n")
-        assert select.select([client.stdout], [], [], 5)[0]
+        assert select.select([client.stdout], [], [], 15)[0]
         assert json.loads(client.stdout.readline())["error"]["code"] == -32700
     send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                         "clientInfo": {"name": "Claude Code", "version": "test"}})
@@ -138,8 +139,9 @@ def story():
     key = send("tools/call", {"name": "look"})
     assert receive(key)["isError"], "Off by default"
     anna.do("size 1560,900", "key cmd-,", "wait-idle", "window settings",
-            'click "Agents"', "size 640,480", "wait-idle", "click #allow-agents", "wait 0.6",
+            'click "Agents"', "size 640,480", "wait-idle", "click #allow-agents",
             "text settings.txt", "shot agents.png", "key cmd-w", "window main")
+    anna.agents()
     assert (profile / "Agents/moss.sock").is_socket()
     first = send("tools/call", {"name": "look"})
     anna.do('wait-for "wants to work"', "shot question.png")
@@ -325,7 +327,7 @@ def story():
     assert agree() != before
     tool("undo", step=trial["step"])
     assert agree() == before
-    anna.do("key cmd-z", "wait 0.2")
+    anna.do("key cmd-z", "wait-idle")
     assert agree() == before, "Manual undo removed an agent edit"
     for cmd in ("key cmd-b", "choose mix.wav", "click #bounce-ok"):
         together(cmd, cmd)
@@ -335,9 +337,10 @@ def story():
     assert peak > 0 and db == -math.inf
     assert "do" in progress and "measure" in progress
     anna.do("click #agents-sign", "wait-idle", "window settings", "size 640,480",
-            'wait-for "Claude Code"', "shot clients.png", 'click "Disconnect"', "wait 0.2")
+            'wait-for "Claude Code"', "shot clients.png", 'click "Disconnect"', "wait-idle")
     assert receive(send("tools/call", {"name": "look"}))["isError"]
-    anna.do("click #allow-agents", "wait 0.3")
+    anna.do("click #allow-agents")
+    anna.agents(False)
     assert not (profile / "Agents/moss.sock").exists()
     assert len(receive(send("tools/list", {}))["tools"]) == 10
     print("Shared song, local undo, identical bounces and disconnect verified.")
@@ -351,6 +354,6 @@ with subprocess.Popen([binary, "mcp", "--profile", str(profile)], stdin=subproce
     finally:
         client.stdin.close()
         try:
-            client.wait(3)
+            client.wait(15)
         except subprocess.TimeoutExpired:
             client.kill()

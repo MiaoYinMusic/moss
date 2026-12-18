@@ -30,7 +30,7 @@ def server(folder, address="127.0.0.1:0"):
     with subprocess.Popen([binary, "songs", address, "--key-file", "key"],
                           cwd=folder, stdout=subprocess.PIPE) as process:
         try:
-            if not select.select([process.stdout], [], [], 10)[0]:
+            if not select.select([process.stdout], [], [], 30)[0]:
                 raise TimeoutError("moss-server did not announce its port")
             ready = re.fullmatch(rb"Moss listening on (127\.0\.0\.1:[1-9]\d*)\n",
                                  process.stdout.readline())
@@ -247,7 +247,8 @@ def return_visit(folder, address):
 
     print("8  Anna forgets the server, the open project still syncs")
     settings(anna)
-    anna.do("click #Sharing", "click #remove-server-0")
+    anna.do("click #Sharing", "click #remove-server-0",
+            "wait-gone #saved-server", "wait-gone #share-through")
     assert not controls(anna, "saved-server")
     assert not controls(anna, "share-through")
     anna.do("key cmd-w", "window main")

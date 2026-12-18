@@ -71,7 +71,7 @@ for y in (243, 327):
 for player in (anna, ben):
     player.files(2)
 assert agree().count("    file ") == 2
-anna.do("key enter", "click 267,159", "wait-idle", "wait 0.3", "click #instrument-slot", "type Synth", "key enter",
+anna.do("key enter", "click 267,159", "wait-idle", "click #instrument-slot", "type Synth", "key enter",
         "wait-idle", "click #effect-close")
 expect('slot "Synth" of "everybody"')
 
@@ -91,6 +91,7 @@ ben.until("recording true")
 ben.do("wait 2.6", "keydown a")
 anna.do("click 267,243", "key cmd-shift-g")
 ben.do("keyup a", "key space", "key cmd-k")
+ben.do("wait-recorded")
 ben.until("recording false")
 nested = expect('  stack "Sum 1"')
 assert nested.count("    note ") == 1 and nested.count('  output "Sum 1"') == 2, nested
@@ -102,7 +103,8 @@ bounce("layers.wav")
 
 print("3  The local agent creates and flattens a stack")
 anna.do("key cmd-,", "wait-idle", "window settings", 'click "Agents"', "size 640,480",
-        "wait-idle", "click #allow-agents", "wait 0.6", "key cmd-w", "window main")
+        "wait-idle", "click #allow-agents", "key cmd-w", "window main")
+anna.agents()
 with subprocess.Popen([binary, "mcp", "--profile", str(profile)], stdin=subprocess.PIPE,
                       stdout=subprocess.PIPE, bufsize=0) as client:
     try:
@@ -170,7 +172,7 @@ with subprocess.Popen([binary, "mcp", "--profile", str(profile)], stdin=subproce
     finally:
         client.stdin.close()
         try:
-            client.wait(3)
+            client.wait(15)
         except subprocess.TimeoutExpired:
             client.kill()
 

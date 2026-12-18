@@ -5,22 +5,22 @@ wait-idle
 click 303,243
 microphone 440
 key ctrl-i
-wait 0.7
+wait-state "I true R false Input"
 state listening.txt
 shot header.png
 key x
-wait 0.4
+wait-idle
 shot strip.png
 text mixer.txt
 click 430,916
-wait 1.4
+wait-idle
 state strip-off.txt
 click 374,267
-wait 0.4
+wait-state "I true R false Input"
 state header-on.txt
 key ctrl-i
 key ctrl-r
-wait 0.4
+wait-state "I false R true Input"
 state armed.txt
 key space
 wait 1.5
@@ -34,7 +34,7 @@ wait-idle
 text settings.txt
 shot settings.png
 click #software-monitoring
-wait 1.5
+wait-state "I false R true SoftwareOff"
 window main
 state disabled.txt
 window settings

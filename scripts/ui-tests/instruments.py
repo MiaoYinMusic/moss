@@ -40,7 +40,9 @@ with wave.open(str(anna.folder / "pluck.wav"), "wb") as f:
 anna.do("click 299,246", "key enter", "choose pluck.wav", "key cmd-shift-i")
 anna.until('region "pluck"')
 anna.do("wait-idle", "shot imported.png")
-anna.do("drag 515,260 320,832", "wait 1", "shot after.png")
+anna.do("drag 515,260 320,832")
+anna.until("here sample Ready")
+anna.do("shot after.png")
 ben.until("here sample Ready")
 anna.do("click 300,842", "click #instrument-slot")
 anna.do("click #sampler-Loop", "drag #sample-3 #sample-3+-145,0",

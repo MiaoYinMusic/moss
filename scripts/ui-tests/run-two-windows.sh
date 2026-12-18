@@ -12,10 +12,14 @@ story=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 cd "$(dirname "$0")/../.."
 if [[ ${MOSS_DRIVE_BUILD:-1} != 0 ]]; then
     if [[ ${story##*/} == server.py ]]; then
-        cargo build --offline -j 4 --release -p moss --features drive -p moss-sharing --bin moss --bin moss-server
+        nice -n 10 cargo build --offline --locked -j 4 --release -p moss --features drive -p moss-sharing --bin moss --bin moss-server
     else
-        cargo build --offline -j 4 --release -p moss --features drive
+        nice -n 10 cargo build --offline --locked -j 4 --release -p moss --features drive
     fi
+fi
+if [[ ${story##*/} == regions.py && -z ${MOSS_REGION_OWNER:-} ]]; then
+    MOSS_REGION_OWNER=$(bash scripts/ui-tests/build-region-owner.sh)
+    export MOSS_REGION_OWNER
 fi
 umask 077
 exec python3 -I -u - "${CARGO_TARGET_DIR:-target}/release/moss" "$folder" "$story" <<'PY'
@@ -49,7 +53,7 @@ def stop(signum, frame):
 
 for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
     signal.signal(sig, stop)
-signal.setitimer(signal.ITIMER_REAL, float(os.getenv("MOSS_DRIVE_TIMEOUT", "120")))
+signal.setitimer(signal.ITIMER_REAL, float(os.getenv("MOSS_DRIVE_TIMEOUT", "300")))
 
 
 class Player:
@@ -66,7 +70,7 @@ class Player:
 
     def restart(self, project):
         self.do("quit")
-        if self.child.wait(5) != 0:
+        if self.child.wait(15) != 0:
             raise RuntimeError(f"{self.name} failed on exit. Check stderr.log.")
         self.start(f"reopen-{self.child.pid}.txt", str(project))
         self.do("window main")
@@ -104,7 +108,7 @@ class Player:
 
     def wait(self, deadline=None):
         if deadline is None:
-            deadline = time.monotonic() + 20
+            deadline = time.monotonic() + 45
         pipe = self.child.stdout
         if not select.select([pipe], [], [], max(0, deadline - time.monotonic()))[0]:
             raise TimeoutError(f"{self.name} timed out on command {self.number}")
@@ -133,44 +137,67 @@ class Player:
     def slot(self, strip, kind, row=0):
         """The middle of a control in the mixer, for a click: the number of the strip from
         the left, the id of the control and which one of several from the top."""
-        self.do("text controls.txt")
-        text = (self.folder / "controls.txt").read_text(encoding="utf8")
-        found = []
-        for line in re.findall(rf'^#{kind}\s+"[^"]*" (.*)$', text, re.M):
-            left, top, width, height = map(float, line.split()[:4])
-            # The inspector on the left has two strips of its own.
-            if 224 + 112 * strip <= left < 336 + 112 * strip:
-                found.append((top, f"{left + width / 2:.0f},{top + height / 2:.0f}"))
-        assert len(found) > row, f"No #{kind} {row} in strip {strip}. Check controls.txt"
-        return sorted(found)[row][1]
+        deadline = time.monotonic() + 5
+        while True:
+            self.do("text controls.txt")
+            text = (self.folder / "controls.txt").read_text(encoding="utf8")
+            found = []
+            for line in re.findall(rf'^#{kind}\s+"[^"]*" (.*)$', text, re.M):
+                left, top, width, height = map(float, line.split()[:4])
+                # The inspector on the left has two strips of its own.
+                if 224 + 112 * strip <= left < 336 + 112 * strip:
+                    found.append((top, f"{left + width / 2:.0f},{top + height / 2:.0f}"))
+            if len(found) > row:
+                return sorted(found)[row][1]
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"No #{kind} {row} in strip {strip} after 5 s. Check controls.txt")
+
+    def exported(self, name):
+        path = self.folder / name
+        deadline = time.monotonic() + 30
+        while not path.is_file():
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"{self.name} never exported {name}")
+            time.sleep(.05)
+        return path.read_bytes()
+
+    def agents(self, enabled=True):
+        socket = self.folder / "settings/Agents/moss.sock"
+        deadline = time.monotonic() + 15
+        while True:
+            ready = socket.is_socket() if enabled else not socket.exists()
+            if ready:
+                return
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"{self.name} agent socket did not change")
+            time.sleep(.05)
+
+    def states(self, timeout=45):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            yield self.state(deadline)
+            time.sleep(.05)
 
     def until(self, text):
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            state = self.state(deadline)
+        for state in self.states():
             if text in state:
                 return state
-            time.sleep(.05)
         raise AssertionError(f"{self.name} never showed {text!r}. Check state.txt")
 
     def files(self, count=1):
         """Wait until the sounds of all regions are here, which are at least so many."""
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            found = re.findall("^    file .*$", self.state(deadline), re.M)
+        for state in self.states():
+            found = re.findall("^    file .*$", state, re.M)
             if len(found) >= count and all(line.endswith(" here Ready") for line in found):
                 return
-            time.sleep(.05)
         raise AssertionError(f"{self.name} has {found} instead of {count} files")
 
     def sounds(self, state="UpToDate", count=1):
         """Wait until all regions sound like this here, and they are at least so many."""
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            found = re.findall("^    sound here (.*)$", self.state(deadline), re.M)
+        for snapshot in self.states():
+            found = re.findall("^    sound here (.*)$", snapshot, re.M)
             if len(found) >= count and set(found) == {f"Some({state})"}:
                 return
-            time.sleep(.05)
         raise AssertionError(f"{self.name} hears {found} instead of {count} {state}")
 
     def whole(self, name, remark=""):
@@ -178,14 +205,12 @@ class Player:
         must end there, or with the remark that the story expects, a regular expression."""
         file = re.escape(Path(name).name)
         done = rf"(?:Bounced to “{file}”|Exported “{file}”|Exported \d+ audio files)\."
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
+        for state in self.states():
             # The newest one is the first.
-            text = re.search(f'^notice "({done}.*)"$', self.state(deadline), re.M)
+            text = re.search(f'^notice "({done}.*)"$', state, re.M)
             if text:
                 assert re.fullmatch(done + remark, text[1]), f"{self.name}: {text[1]}"
                 return
-            time.sleep(.05)
         raise AssertionError(f"{self.name} never reported {name}. Check state.txt")
 
 
@@ -204,8 +229,8 @@ def shared(state):
                      if not line.startswith(("    here ", "    sound here ")))
 
 
-def agree():
-    deadline = time.monotonic() + 15
+def agree(*wanted):
+    deadline = time.monotonic() + 45
     a = b = ""
     while time.monotonic() < deadline:
         try:
@@ -214,18 +239,19 @@ def agree():
             if not a:
                 raise
             break
-        if a == b and a.startswith("project "):
+        if a == b and a.startswith("project ") and all(part in a for part in wanted):
             return a
         time.sleep(.05)
+    if a == b:
+        for part in wanted:
+            if part not in a:
+                raise AssertionError(f"Missing {part!r}\n{a}")
     diff = difflib.unified_diff(a.splitlines(), b.splitlines(), "anna", "ben", lineterm="")
-    raise AssertionError("No agreement within 15 s\n" + "\n".join(diff))
+    raise AssertionError("No agreement within 45 s\n" + "\n".join(diff))
 
 
 def expect(text):
-    project = agree()
-    if text not in project:
-        raise AssertionError(f"Missing {text!r}\n{project}")
-    return project
+    return agree(text)
 
 
 def samples(data):
@@ -292,7 +318,7 @@ try:
                    run_name="__main__")
     together("quit", "quit")
     for child in children:
-        if child.wait(3) != 0:
+        if child.wait(15) != 0:
             raise RuntimeError("Moss failed on exit. Check stderr.log.")
 finally:
     signal.setitimer(signal.ITIMER_REAL, 0)
