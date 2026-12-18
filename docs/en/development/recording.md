@@ -1,0 +1,83 @@
+# Recording
+
+[中文](../../zh/development/recording.md)
+
+[Source] marks information from documentation or source code.
+
+`moss_project_session::recording` uses a set of `Takes` for one recording. Each armed audio track has its own `AudioTake` and file writer thread. The keyboard plays all armed instrument tracks. If none are armed, it follows the selection.
+
+Pressing Record fixes the tracks for this pass. Each instrument track has a `NoteTake` for raw notes and controllers, a `RecordedAutomation` for plug-in knob movements and a backward-compatible recovery log for notes and controllers.
+
+For multitrack overdubs, the log also records shared MIDI sources. Moss makes an alias an independent copy before writing to it. Both audio and MIDI align to the position the performer heard. Count-in, latency compensation and cycle playback share one timeline. In cycle mode Moss stores audio by pass, with one exception for a short final pass (see below). MIDI notes merge across passes.
+
+The recovery file includes the tempo map at the start of recording. Recordings, take folders, instrument renders and effect prints each use their own beat zero. Moss writes `Field::TEMPO` only for tempo changes. When a region does not follow tempo, Moss matches elapsed seconds between the two maps and repeats the calculation for each loop.
+
+- **Choose the input device in Settings. Moss opens a separate input stream** and leaves the output alone. It opens all device channels. Each audio track picks one or two channels. Only this Mac’s `local-extra` stores that choice. Each input block carries a hardware timestamp. Moss takes cpal’s `callback` time, capped at the current time minus one block duration. Using `capture` would subtract the buffer twice [Source]. The playhead can report which beat the performer heard at that instant. The difference gives the recording position.
+
+  When several tracks record together, they write separate files from the same input frame. This keeps them aligned to the sample. Adding them to the project takes one edit. One ⌘Z undoes it.
+- Devices can report inaccurate latency. Use Recording Delay in Settings to adjust placement manually.
+- Input and output clocks can drift. A difference of 50 ppm adds up to about 180 ms per hour. Moss places each segment according to the relationship between recording and playback positions.
+- The audio thread passes samples to a buffer. The writer checks for new samples about every 15 ms and writes CAF. This format supports an unknown length, which helps recover interrupted recordings.
+
+- **MIDI recording.** Click **R** on each instrument track you want to arm. The keyboard plays all armed instruments. If no track is armed, the keyboard follows the selection. Select the main track of a Summing Stack to play all the instruments you control inside it, even when the stack is collapsed. You cannot arm another person’s instrument. Press R to record. Each instrument track captures its own notes and controllers. Moss commits, syncs and undoes them together with all armed audio tracks. If a collaborator deletes a track or takes over its instrument during recording, Moss places its notes on a new track when you stop.
+
+`Session::live_tracks()` lists destinations for the next keystroke. On the main thread, `Engine::set_live_tracks` records destinations by input queue sequence number. Queued keystrokes keep their original destinations.
+
+The audio callback computes each sample position once. Each track’s `Performance` remembers held keys and pedals. The track still receives their releases after a track switch. Each track processes MIDI FX independently. A block handles up to 64 live events. Each track can receive all 64. The rest wait for the next block.
+
+Old routing tables return to the main thread for disposal with other retired objects.
+
+## Input monitoring
+
+`Session::set_monitoring(track, on)` controls the **I** button. `set_software_monitoring` and `set_auto_input_monitoring` control monitoring through **R**.
+
+`TrackState.monitoring` reports the button state. `input_monitoring` says whether you hear input or regions, or why monitoring is unavailable. These choices stay local. Moss leaves them out of the project and never sends them to collaborators.
+
+Both preferences default to on. Moss stores them in app settings. If only your collaborator has a plug-in, you hear it during playback of rendered regions. You never hear it while monitoring your input.
+
+The input callback sends a dry copy to a single-producer, single-consumer ring buffer per input device. Recording still uses the original samples and timestamps. The output callback uses cubic interpolation at the nominal rates of the two devices. It slowly adjusts the rate based on the lowest number of samples left in each interval. After a dropout or backlog it discards the stale queue and fades back in. The round-trip time in Settings includes input device, buffer and output device latency. Before opening input, Moss estimates it from the selected buffer size.
+
+`moss_audio_engine::devices::monitor::Switch` switches between input and regions before insert effects. It also fades out rendered regions at each stage. For **plug-in latency compensation**, tracks and buses carrying input move their wait from the end to the start (`Track::waits_first`). Regions read later and other tracks enter the bus later. The input itself never waits.
+
+Playback sounds the same. Playhead and recording alignment stay the same too. Moving the wait back would repeat a short passage, so the move is permanent for that path. Each track needs enough history at the switch or the other tracks on the bus briefly fall silent. Moss stores this history only with input active. With the built-in microphone and speakers together, `moss_project_session::recording` waits for explicit permission. Permission expires on quit.
+
+The engine tracks the monitored signal at the main output separately. It cuts monitoring if the peak reaches at least 0.999 in each of 50 consecutive 20 ms windows. Toggle **I** or **R** to retry, even while recording. If an interface disconnects or changes sample rate, `moss_project_session::recording` remembers its ID, checks once a second and reopens it when it returns. It never substitutes another microphone.
+
+Effects on a shared bus can run only once. Moss estimates the monitoring level from the ratio of peaks before and after processing.
+
+## How Moss stores takes
+
+A `TakeFolder` has its own timeline at the tempo of the first take. A `Take` refers to a recording and a range within it. Several `Take` entries can refer to different passes in one file. A `Comp` stores individual strokes as `CompPart` entries. Later strokes cover earlier ones. This lets Moss merge simultaneous edits to the same comp without storing a fixed list of which take plays where.
+
+A region’s `Field::TAKE` selects the take or comp to play. `Field::SOURCE` still points to the recording heard for the longest time. Older versions without take support play that recording.
+
+When a region first gets takes, Moss derives the folder ID from the region ID. Two people recording over the same region at once get the same folder.
+
+In a playback plan, a comp consists of consecutive `PlanClip` entries. `Fade::is_seam` marks joins. The two sides crossfade over 10 ms at constant total gain. After flattening, adjacent regions use linear crossfades of the same length. Each takes its name from its take.
+
+`timeline/takes/paint.rs` draws expanded folders. `timeline/takes/mod.rs` handles swipes. Track height stays fixed. Expanded rows sit below the track, so use `Timeline::y_of_row` and `row_at` to map between tracks and vertical positions.
+
+- Cycle recording writes one continuous file. Each pass becomes a take in the file. The track shows one **take folder**, as in Logic Pro. Recording over an existing recording usually adds a take to its folder. A colored dot before a take name identifies the collaborator who recorded it. Looped, reversed or stretched regions cannot accept a new take. Moss places the new recording separately and leaves the original file intact. It may mute such a region if the region starts after the new recording starts.
+- Moss creates a comp automatically. It starts with the region’s previous take or comp and replaces only the recorded range. If B punches in for bars 5–8, A’s choices before and after remain. In cycle mode the last pass covering each point wins. From the second pass on, Moss ignores an incomplete final pass shorter than one bar but keeps its audio in the file.
+- Only regions you record over switch to the new comp. Copies elsewhere stay unchanged. When recording spans several regions, each eligible region gets a take pointing to the same file. Moss skips muted regions and may skip a neighboring region if the recording covers less than a bar at its start or end. It extends the first region back to the recording start and extends regions forward to the next region or the recording end as needed. It creates a region only if none fits.
+- If two people record over one region at once, both takes enter the same folder. The pass that finishes last plays. Neither person can undo the folder with ⌘Z, but each can delete their own take.
+- Simultaneous first swipes create two comps. The later one plays and the menu lists the other. On an existing comp the strokes merge. The later edit wins where strokes overlap.
+- If someone deletes a take a comp uses, the newest take covering that range plays instead. If none exists, that range is silent and the region shows no waveform there. The comp itself stays intact.
+- A folder can hold several **comps**. The region selects one, so moving it takes one write. Swipe selection works only for audio. MIDI cycle recording merges every pass into one region.
+
+## Linking multitrack recordings
+
+- `Session::grouped_regions` finds regions with the same start and end. Quantization goes by Quantize Locked instead. Only `edit/multitrack_takes.rs` defines what counts as one performance. The window, agents and `read check` all ask it.
+- Regions that sound at the same time on locked tracks count as one performance if their recordings are shifted against each other by less than 50 ms, regardless of file length or whether they were recorded or imported together. Moss compares each loop pass and comp section separately. It ignores overlaps shorter than 50 ms that also cover less than half the shorter section in ticks. Recordings created in one edit still belong together after a move. Markers use file frames, preserving offsets under 50 ms throughout.
+- Moss computes flex markers once from the first track’s transients and shares them across the performance. It uses Slicing and keeps Flex Pitch on tracks already using it. Different trims or splits still share markers. For onsets visible only in the longer region, Moss uses that region. A shorter file gets a final marker at its end. A longer file keeps its own later markers.
+- If tracks move too far apart, loops fall out of step or stretch or tempo differences prevent alignment with shared markers, Moss leaves the whole performance alone. Take selection, comp edits and Flex mode changes also apply across the performance. Other tracks must have a matching take from the same recording pass or nothing changes. Moss also refuses to switch linked tracks with reversed regions to a Flex mode other than Flex Pitch, for example when quantizing.
+- Recordings of the same file use the earliest source as their identity, so copies still belong together. An onset within 20 ms on either side of a marker counts as the hit the marker holds. Quantization leaves it alone. Slicing preserves its recorded distance from the marker, keeping timing differences between microphones.
+- Quantization, swing and alignment all follow this path, including agent edits. Quantizing a selection processes each recording once. Adding, moving, deleting or resetting markers manually updates the whole performance and preserves each track’s Flex mode. For clicks, marquee selections and track header clicks, the window uses `Workspace::with_partners` to include grouped regions. It does not expand the selection again after editing.
+
+## Stopping and recovery
+
+During shared recording, Moss leaves the active playback plan in place. If playback goes on when the recording ends, Moss resumes following at once. If playback stops too, it resumes on the next playback command.
+
+On stop, the whole set moves from `running` to `finishing`. Moss finishes the note logs first and waits for audio writers. It then sends notes, knob movements and usable audio to `Editor` in one change. Each track’s `Overlay` keeps playing the recorded notes until the regions enter the plan.
+
+An early undo hides every preview and silences the overlays. Once the change lands, Moss undoes it so redo still works. If the project write fails, Moss retries the whole set for recordings with notes. After a crash, it recovers note logs and individual audio files separately from `unfinished`.

@@ -1,20 +1,22 @@
-# Moss 的代码
+# Moss crates
 
-从一次编辑开始，沿着工程、声音和协作的顺序阅读。每个包的说明都列出了入口和相关文件。
+[中文](README.zh-CN.md)
 
-| 包 | 用途 |
+Follow an edit through the project, audio and sharing code. Each crate links to its entry points and related files.
+
+| Crate | Purpose |
 | --- | --- |
-| [moss](app/README.md) | 在窗口里编曲、录音、混音，也可以让智能体操作工程。 |
-| [moss-actions](actions/README.md) | 让智能体查询工程、执行一组编辑，再把这一组一起撤销。 |
-| [moss-midi-input](midi-input/README.md) | 让外接键盘和控制器把音符、踏板和旋钮动作送进 Moss。 |
-| [moss-project-session](project-session/README.md) | 把打开的工程和播放、录音、插件、导出及协作连起来。 |
-| [moss-project-model](project-model/README.md) | 保存歌曲及其修改记录，让多人离线编辑后仍能合并和撤销。 |
-| [moss-media-files](media-files/README.md) | 把录音存进工程，生成波形数据，并在 Moss 与其他软件之间交换音频和 MIDI 文件。 |
-| [moss-time-stretch](time-stretch/README.md) | 让录音跟上工程速度，并能单独调整一个音的音高。 |
-| [moss-audio-engine](audio-engine/README.md) | 把轨道混成听得到的声音，接收录音输入，也能离线渲染。 |
-| [moss-instruments](instruments/README.md) | 用内置合成器、鼓机和采样器演奏 MIDI 音符。 |
-| [moss-effects](effects/README.md) | 用内置效果器调整音色、动态、空间感和响度。 |
-| [moss-plugin-host](plugin-host/README.md) | 让用户查找、加载和操作外部插件，单个插件崩溃后可以重新加载。 |
-| [moss-voice-chat](voice-chat/README.md) | 在网络延迟不稳定时也能连续听到协作者说话。 |
-| [moss-sharing](sharing/README.md) | 让多台电脑同步编辑、交换文件、一起播放和通话。 |
-| [moss-sharing-network](sharing-network/README.md) | 让不同网络里的 Moss 直接连到分享服务器，必要时通过中继连接。 |
+| [moss](app/README.md) | Arrange, record and mix in a project window, or give an agent access to the project. |
+| [moss-actions](actions/README.md) | Let agents inspect a project and make a group of edits they can undo together. |
+| [moss-midi-input](midi-input/README.md) | Receive notes, pedal moves and knob changes from MIDI keyboards and controllers. |
+| [moss-project-session](project-session/README.md) | Connect an open project to playback, recording, plug-ins, export and sharing. |
+| [moss-project-model](project-model/README.md) | Keep the song and its history so collaborators can merge and undo offline edits. |
+| [moss-media-files](media-files/README.md) | Store recordings in the project, prepare waveforms and exchange audio and MIDI files with other software. |
+| [moss-time-stretch](time-stretch/README.md) | Fit recordings to the project tempo and adjust the pitch of individual notes. |
+| [moss-audio-engine](audio-engine/README.md) | Mix tracks for playback, capture input and render offline. |
+| [moss-instruments](instruments/README.md) | Play MIDI notes with the built-in synth, drums and sampler. |
+| [moss-effects](effects/README.md) | Shape tone, dynamics, space and loudness with built-in effects. |
+| [moss-plugin-host](plugin-host/README.md) | Find, load and control external plug-ins and restart individual instances after a crash. |
+| [moss-voice-chat](voice-chat/README.md) | Keep collaborators’ voices audible through variations in network delay. |
+| [moss-sharing](sharing/README.md) | Sync edits, exchange files, play together and make calls across computers. |
+| [moss-sharing-network](sharing-network/README.md) | Connect Moss directly to a sharing server across networks or use a relay when needed. |

@@ -1,6 +1,6 @@
 //! Two people change the same project at the same time. The table in
-//! docs/collaboration.md, section 4, says what should happen. Most rows that are not tested
-//! here are tested in `conflicts.rs`.
+//! docs/en/development/project-model.md, “When two people edit at once”, says what should happen.
+//! Most rows that are not tested here are tested in `conflicts.rs`.
 
 use super::*;
 use crate::{Agent, ClipTarget, EditError, TimeSignature, UndoScope};

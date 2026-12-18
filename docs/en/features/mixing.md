@@ -1,0 +1,145 @@
+# Mixing with automation, built-in effects, buses and sends
+
+[中文](../../zh/features/mixing.md)
+
+## Select tracks
+
+**The Tracks area and mixer share the same selection.** The brighter track has focus. The inspector follows it and new tracks go below it. Selected tracks temporarily move together even with groups off. Each person has a separate selection.
+
+| Action | With several tracks selected |
+| --- | --- |
+| Mute, solo, record enable, input monitoring | Tracks follow the switch you click. Volume moves by the same decibel change and pan by the same offset |
+| Rename, change color, Flex mode or automation mode, expand or collapse automation curves, delete automation | Applies to all eligible selected tracks. Renaming gives them the same name |
+| Choose output, add a send, create a group, insert an effect | All use the same settings. Open, adjust, replace or remove existing effects individually |
+| Choose audio input | Moss assigns consecutive mono or stereo inputs from top to bottom, skipping other track types. If inputs run out, all original assignments stay in place |
+| Export, bounce in place, render again | Moss uses the selected tracks and skips any it cannot process |
+
+## Signal flow
+
+```text
+ Instrument/audio ─► Effects ─┬─► Fader ─┬─► Pan ─┬─► Output ─► Bus or Stereo Out
+                              │          │        └─ Send (post-pan, default)
+                              │          └─ Send (post-fader)
+                              └─ Send (pre-fader)
+
+ Bus ─► Effects ─► Fader ─► …   Stereo Out ─► Effects ─► Fader ─► Monitor volume ─► Audio interface
+```
+
+- **[Track stacks](track-stacks.md)** control several tracks. A Folder Stack’s volume and mute reach the first level of strips that carry audio. Volume applies once per path. Mute also cuts pre-fader sends and side chains. A Summing Stack mixes through a bus. Rerouted outputs bypass it.
+- **A bus is a channel strip.** Logic separates buses and aux channel strips. Moss combines them. Choose New Bus to add one.
+- Stereo Out always exists. You cannot delete it. Tracks without an explicit output feed the nearest enclosing Summing Stack or, outside one, Stereo Out.
+- Mute silences all three kinds of send.
+- Each track has up to 8 sends. As in Logic, new sends start at −∞.
+- **Routing cannot form a loop.** Moss rejects the edit. If simultaneous edits complete a loop, Moss breaks it at one point by a fixed rule. Once the server order arrives, Moss rolls back the later step and tells its author.
+- Delete a bus and the tracks feeding it switch to the nearest enclosing Summing Stack or to Stereo Out. Sends to the bus fall silent. Undo restores both.
+- **Solo** affects only you. Moss keeps paths downstream from the soloed track and upstream paths that feed it. Solo a vocal and you still hear its reverb. Solo the reverb and you hear only the reverb.
+- Delay compensation follows each path. Where signals meet, earlier arrivals wait for later ones.
+
+See Instruments and routing for [side chains](instruments-and-routing.md#side-chains) and [multiple instrument outputs](instruments-and-routing.md#multiple-outputs-from-one-instrument).
+
+## Built-in effects
+
+Moss includes EQ (8 bands), Compressor, Gate, Reverb, Delay, Limiter and Gain. Their panels open in the project window. A live spectrum appears behind the EQ curve.
+
+Ceiling in Limiter sets the peak limit. On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because the original sound already comes through the tracks. Elsewhere they start at Dry 100%, Wet 25%.
+
+## Who can do what in a shared project
+
+| Control | Who can edit it | What your collaborator hears |
+| --- | --- | --- |
+| Volume, pan, mute and their automation | Everyone | The same mix. Values travel with the project |
+| Built-in effects | Everyone. Each knob merges independently | The same effects. Each Mac runs them locally |
+| Routing and levels for buses, sends and Stereo Out | Everyone | The same settings. Third-party effects depend on local installations |
+| Parameter automation for an instrument and plug-ins after it | The instrument owner | The same sound. The render includes the curves |
+| Plug-in parameter automation on audio tracks, buses and the main output | Everyone can draw it | The same sound on audio tracks. Buses and the main output require the plug-in. See [Third-party effects](#how-collaborators-hear-third-party-effects) |
+| Third-party effects | The owner | Tracks sound the same through rendered files. Buses and the main output require the plug-in. See [Third-party effects](#how-collaborators-hear-third-party-effects) |
+
+⌘Z skips static fader and pan changes. It covers automation points, sends and routing.
+
+**Master volume on the control bar sets your listening level alone.** It stays local and out of exports. The Stereo Out fader in the mixer belongs to the shared project and supports automation.
+
+## Automation
+
+As in Logic, there are two kinds of automation.
+
+- **Track automation** follows time and stays in place when you move a region. Use it for volume, pan, mute, send levels, built-in effect knobs and third-party plug-in parameters on audio tracks, buses and the main output.
+- **Region automation** belongs to the contents of a region and moves with it like notes. It controls third-party plug-in parameters on instrument tracks. For parameters with no events in the region, the render uses the instrument track’s values at the region start. If the same source inherits different values at different positions, each needs its own file. Logic allows both kinds for these parameters. Moss uses region automation alone.
+
+Both kinds use the same drawing tools. When you draw plug-in parameters on an instrument track, Moss puts each point in the region under the pointer. Pasting starts at the playhead. You cannot draw outside a region. The first click on an empty curve places a point at the region start. Loops and aliases share points. Only the first pass displays them.
+
+Parameter names include their group in the plug-in, such as “Filter Cutoff” or “Mod Matrix 2 Source”. Many plug-ins have several parameters called “Source”.
+
+| Action or position | How the curve behaves |
+| --- | --- |
+| Points | Each point has its own time and value. Simultaneous edits to different points both survive |
+| Between points | Volume follows a straight line along the fader’s travel, so it looks straight on screen. Pan and parameters change linearly. Mute changes in steps |
+| Before the first or after the last point | The nearest end value holds |
+| Fader with points | The fader follows the curve. In Read, dragging leaves the curve intact and the fader springs back on release. Without points the fader sets a fixed value |
+| Vertical step | Two points one tick apart |
+| Written curves | Moss removes redundant points whose deviation from a straight line is too small to hear |
+| Mode | Read, Touch, Latch or Write. Every track starts in Read. **Each person chooses independently** so A choosing Touch cannot make B’s fader write |
+| Turn automation off | The track ignores its curves. Everyone shares this setting to hear the same result |
+
+With playback stopped, Touch, Latch and Write place one point at the playhead only if a curve already exists.
+
+If two people write the same control over separate ranges, both passes survive. If ranges overlap or touch, the first pass to reach the server wins. Moss rolls back the entire later step and names the control and bar in a notice. For example, if one person writes bars 2–4 and the other writes bars 3–6, Moss won’t splice the second half onto the first curve.
+
+Touching ranges count because each pass adds a neighboring point to restore the original value. A pass that holds its final value extends to the next point. Deleting a range, clearing a lane and pasting a series of points all count as writes. The same applies to tempo, including both endpoints. Dragging separate points individually still edits them independently.
+
+See [Collaboration](collaboration.md#when-two-people-edit-at-once) for rollbacks, exceptions and notices.
+
+During MIDI recording, Moss remembers plug-in knob movements until the notes enter a region. It writes both together for one undo. Cycle passes merge into the same region. A later pass replaces the parts you rewrite. Moss skips movements outside the region and tells you. Discarding the recording discards the movements too.
+
+## How collaborators hear third-party effects
+
+On a channel strip, successive plug-ins from one owner render together, including built-in effects before and between them. A third-party instrument render stops before a side chain or a built-in effect with active knob automation. Moss processes the remaining effects separately.
+
+| Position | What Moss does |
+| --- | --- |
+| Same owner’s effects immediately after the instrument | Renders them with the instrument. See [Collaboration](collaboration.md#while-you-wait-for-a-new-sound) |
+| Later groups of effects and every group on an audio track | The owner’s Mac renders each region **as it sounds**, including region gain, fades, stretch, Flex and tails. The next group takes the previous file as input |
+| Buses and Stereo Out | The mix belongs to no single region, so Moss cannot render it per region. The plug-in runs wherever installed, using the owner’s settings. People without it hear the mix without it and see an indicator on the strip |
+
+Moving or copying by whole bars, looping a region or splitting it in place can reuse existing audio if the rendering conditions stay the same.
+
+**While a new render is pending**, after an edit or while the owner is offline, Moss tries these in order.
+
+1. The matching passage from an older file of the same recording with the same effects. Moss adjusts for current gain and shows Older sound before the region name.
+2. Audio without the missing effects. Later effects still run. Moss shows Without effects before the region name. Hover over the region to identify the missing plug-in. The region keeps playing.
+
+Moss **runs your plug-ins live** when this computer can run every plug-in on the strip. If another person’s effects follow yours, Moss plays their file only when it matches exactly, your plug-in windows are closed and you have no unsaved plug-in changes. This lets you hear their effects too. Otherwise yours run live and you miss their part.
+
+A rendered file enters partway down the strip. It skips effects already in the file and passes through later effects as usual. Playback compensates for the earlier latency.
+
+Renders differ slightly from live playback. Each region renders separately, so compressors and tempo-synced effects restart at each region’s beginning.
+
+**A region pinned to a version** plays a file and skips effects already in it. Parameter curves still run because later effects and the next region continue along those curves.
+
+**Only the instrument owner can draw plug-in parameter curves on an instrument track**, even for someone else’s later effects. The curves belong to the region contents that person controls.
+
+Moss renders automatically only in shared projects. In other projects, choose Track → Render Track for Others. For automatic renders, **Moss waits 1 second** after your last change before rendering a third-party instrument and the same owner’s effects that render with it. It waits 3 seconds for other groups, including every group on an audio track and those after a built-in instrument. This avoids making many files during one knob turn. Recording and playback continue. When the owner is offline, someone with the same plug-in version can render instead.
+
+Each render covers the whole affected region. A four-minute stereo render at 48 kHz and 24 bits takes about 69 MB before tails. Moss keeps older files so History can restore earlier sounds. The project grows over time. Pause between sound adjustments so your collaborator can hear each change.
+
+## Export and bounce in place
+
+A bounce captures the full mix, including buses, Stereo Out and current solos.
+
+### Export tracks or regions
+
+- Moss takes audio from the track, bypasses sends and output routing and ignores mute and solo switches. Including volume and pan also includes mute automation. Normalization uses the peak across both channels of each file. Overload protection lowers only files above 0 dB.
+- Include Audio Tail starts off in the export dialog. Turn it on to keep reverb, delay and other tails. Track exports by an agent always include them. For multiple tracks with tails, volume and pan on, Moss first calculates the mix. For both whole-song and cycle exports, files end on the same frame after reverb, delay and other tails decay. Muted tracks and tracks still audible after a Stereo Out fade continue to their own ends.
+- If another track in the mix lacks audio, export still works. Each track ends with its own tail, as in a single-track export. To reconstruct the original sound, combine the strips that feed Stereo Out directly, including returns, and pass the sum through the Stereo Out effects and fader. A muted track still sounds in its own export.
+
+### Bounce in place
+
+- When both people bounce the same material in place, the first operation to reach the server stands. The later author’s Mac rolls back their operation. This also applies if one person selects a whole track and the other selects regions on that track or its enclosing Summing Stack. For subtracks with extra sends, see [Track stacks](track-stacks.md).
+- Moss adds the result as a new recording that remembers the original tempo and follows project tempo changes. It copies outputs, sends and send level curves to the new track. If the file excludes volume and pan, Moss copies fader, pan and curves too.
+- If the file includes volume and pan, the new track starts at 0 dB with pan centered. Sends taken before the pan now receive the volume or pan in the file. Leave this option off to preserve those sends. If a track has an active pre-fader send, Moss refuses to mute, delete or replace the sources with this option on or when combining tracks. Bounce one file per track without volume and pan, bypass the send, or bounce to a new track with Source set to Leave. Combining tracks into one file always includes each track’s volume, pan, mute and curves.
+- If all tracks are muted, Moss lets them sound for the bounce and mutes the new track. Folder Stacks that still control it keep controlling volume and mute. The file includes the other stacks’ volume and mute. The new track takes the first track’s routing. Bounce separately for different routes.
+- Moss remembers the project and range at the start, even for queued jobs. It adds one Bounce in Place step to History only after all files are ready. If a source track disappears, Moss appends the new track. Whole-track replacement keeps tracks edited in the meantime.
+- For regions alone, Moss checks regions and plug-ins. Renaming a track or moving its fader still allows muting or deleting the regions. Faders and curves outside the file take their values at completion. The recording syncs as usual. Your collaborator needs no plug-ins. Effects already in an instrument file cannot be bypassed individually.
+- Moss skips muted regions in a selection. If all are muted, it asks you to unmute them first. Region export includes covered passages. Bounce in place takes only what you originally heard.
+- If moving a source region away would uncover others, Moss tells you which regions would sound. Tails and region removal never extend other loops. Moss flags silent files and keeps their sources when bouncing in place.
+
+If a new render is still on its way, Moss first asks you to retry later. On retry or when the owner is offline, Moss uses what you hear now and tells you. A bounce set to delete source regions mutes them instead so you keep the originals.

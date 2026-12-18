@@ -1,0 +1,114 @@
+# Read a project
+
+[中文](../../zh/agents/reading.md)
+
+Call `look` for short IDs. Then pass a `kind` and target to `read`, as in `{"kind":"strip","track":"Bass","skip":0}`.
+
+| What you can inspect | What you get |
+| --- | --- |
+| Project | Name, tempo, time signature, key signature if set, chord count, arrangement sections, markers, tracks with owners, instruments and fader settings, and the regions on each track |
+| Region | Notes, pitch bend, pedal events, trims, gain and fades. Recordings list transient positions and strengths in playback order. Positions follow reverse playback and return to their original values when Flex is off. Markers that only anchor edges don’t count as transients |
+| Mix | Channel strips, sends, effects, current knob values, ranges, units and automation curves |
+| Sound | Peaks, loudness and spectrum for part of a track or the whole mix. Compare measurements before and after an edit |
+| Selection | What the person has selected, the playhead position and the cycle range. The person can point in Moss and tell the agent “here” |
+| History | Who changed what recently |
+
+You can write numeric values and positions back as you read them. `text` gives an approximate display value. Replies limit names to 200 characters. If a name ends in “…” because Moss shortened it, look it up by short ID. Names and text that people enter have separate fields. `names_are_data` reminds clients to treat them as data.
+
+| kind | Other arguments and results |
+| --- | --- |
+| `project`, `pointing`, `tempo`, `signatures`, `history`, `plugins` | None required. For `plugins`, Moss fills `items` from the installed plug-in cache alone. The `format` is AU, VST3 or CLAP. The `built_in` field lists `instruments`, audio `effects` and `midi_effects` separately |
+| `keys`, `chords` | None. Key signatures appear in position order, as in `["1","Am"]`. An empty list means nobody has set a key. An entry of `not set` means the song has no key from that point on. Each chord has a short ID, position, symbol, length and notes. A specified bass note comes first |
+| `markers`, `sections` | None. A chosen color appears in `colour`. Sections containing chords include `chords`, with one cell per bar separated by `\|`. Each cell lists chords starting in that bar. The first also includes a chord held over from before the section. `%` means only a held chord, and `N.C.` means no chord throughout the bar. After 64 bars, `…` stands for the rest |
+| `check` | Optional `from` and `to`. Check the song before handing it over. See below |
+| `groups` | None. Each group includes its name, color, members and all link switches |
+| `automation` | Omit `track` for pages of curves. Each entry gives the channel strip `track`, target (`control`, `send` or a slot with a knob or parameter), point count `points` and first and last positions `from` and `to`. Supply `track` for individual points. Read `tempo` separately |
+| `strip` | Give `track`, such as `"t1"`. The channel strip lists groups, Flex mode, MIDI effects, instrument, audio effects, side chain sources, output pairs and their channel strips. For Drums, `pads` maps drum names to note names |
+| `knobs`, `parameters`, `presets` | Give `slot`, such as `"s1"`. Before you insert a built-in effect or instrument, `knobs` and `presets` also accept its name, as in `{"kind":"knobs","slot":"EQ"}`. Each knob row gives the name, range or choices, default and unit for numeric values. Limiter adds `ceiling` for true peak headroom. For Chord, `voice_off` explains that `25 st` turns off a voice. An inserted Chord also lists chords by key. AU, VST3 and CLAP values come from the running instance. If only shared automation names are available, you get IDs and names. For `knobs` or `parameters`, give `track` for all MIDI effects, the instrument and audio effects on a track, or `slots` for a list of IDs. These summaries show only changed knobs, as described below |
+| `zones` | Give the Sampler `slot`. Each zone includes the source recording ID `recording`, file name (region name or recording ID if the original name is unavailable), root key, key and velocity ranges, start, end, loop times, crossfade, gain, pan, cents, choke group and reverse setting |
+| `pitches` | Give an audio `region` with Flex Pitch on. Moss asks you to wait if analysis is incomplete. Results give note names, offsets in cents, positions, lengths, levels and individual adjustments. Moss reports pitches before it applies region transposition. Supply `take` to inspect one take without switching playback. For a comp, omit `take` for playback order. Moss trims each note to the comp boundaries when reporting its position and length. Use each row’s `take` and `number` within that take together to edit the note |
+| `region`, `details`, `takes`, `flex` | Give `region`, such as `"r1"`. Like `region`, `details` also accepts `regions`. Read up to 100 regions per page. Continue with `more` and `skip`. The `defaults` field lists omitted fields and values |
+
+Use `read project` for the main track and subtracks of a [track stack](editing.md#edit-several-channel-strips-at-once). Each track has `stack`. Main tracks have `stack_kind` and `subtracks`. Tracks in a Folder Stack also have `effective_volume_db`.
+
+## History
+
+`read history` defaults to 20 rows. Set `limit` from 1 to 100 and use `skip` to page through them. Moss tests whether `undo` can undo the whole step now and reports the result in `undoable`.
+
+Moss spends about 50 ms per page testing undos. It omits the field for steps it hasn’t tested in time. An agent’s undo has its own step number. Redo makes the original step active again. Edits in the window have no step number. Send `{"kind":"history","step":12}` to inspect step 12 for the current person.
+
+Other people’s steps include a name, as in `"B 12"`. Moss numbers duplicate names. Copy the whole value to look up the step. Results list short IDs and `fields` by category. Regions include counts of notes added, changed and deleted. Curves include the first and last positions written. Curves use `target` and tempo points, time signatures and key signatures use `at` in place of IDs.
+
+Each category returns up to 100 entries. All share one `skip`. Add `region`, as in `{"kind":"history","step":12,"region":"r1"}`, to compare just the MIDI notes in that region before and after the step.
+
+`before` and `after` list the visible notes at the time in `read region` order, with start, length, pitch and velocity. Each list has up to 100 rows per page and shares the same `skip`. You can still inspect them after later edits or undo.
+
+## Transients and tempo
+
+In `read flex`, `items` lists flex markers and source frame numbers. After analysis, `hits` lists transients in the first pass, numbered from 1. As in quantization, a marker and transients within 20 ms on either side count as one. Both lists share `skip` and return up to 100 entries each per page. Check `more` and `more_hits` separately.
+
+In `look` and `read project`, `bpm` gives the opening tempo. With multiple tempo points, `bpm_at_playhead` gives the current tempo at the playhead. Time signatures use `[bar, time signature]`. If a change shortens the preceding bar, Moss includes its actual length, as in `["3","3/4",{"previous_bar_length":"2 beats"}]`.
+
+`read signatures` uses the same format.
+
+## Regions and pagination
+
+`read region` accepts `regions` in place of `region`. See [Objects and IDs](actions.md#objects-and-ids). For example, use `{"kind":"region","regions":{"track":"Bass"}}`.
+
+If no regions match, a read returns an empty list and an edit gives an error. Each page of `items` holds up to 100 regions and 1,500 events in total. The `more` field counts regions left to read. While it’s positive, pass the returned `skip` unchanged to the next call.
+
+One region can span pages. For multiple regions, `defaults` lists omitted fields and their values. A single region includes them directly. `shares_notes_with` lists other regions that share the notes. Read one region to page through the full list. Elsewhere you get the first four and a count in `more_aliases`.
+
+For large projects, `look` sets `compact:true`. Regions keep only their IDs, positions, lengths and links to shared notes. Plug-ins and sends may appear only as counts. Use `read strip` and `read region` for details.
+
+Long lists normally have 100 entries per page. History has its own limit. For a single region, notes, controllers and transients each allow 500 entries per page. `skip` starts at 0. Parallel lists share one `skip`. The largest remaining count determines `more`.
+
+Continue an overview with `read project`. Continue a track’s region list with `read strip` for that track. A region’s `notes` counts only notes starting within the trimmed range. Number those notes from 1 in read order. Count controllers separately.
+
+For files still in transit, `read details` gives `percent` from 0 to 100 when known. If a region needs several files, `percent_by_recording` gives progress by recording ID.
+
+In `read details`, `hidden_left` and `hidden_right` count notes and controller events trimmed from each side. Pass `hidden:true` to `read region` to include them.
+
+Hidden events end with `hidden` (`left` or `right`) and `source_ticks` from the source start. They take no visible note numbers. `initial_controllers` lists controller values carried into the region.
+
+`rings_in` lists notes that start before the left edge and continue into the region. It uses the `events` format and the actual start position. These notes have no numbers here. Edit them in a region that shows their starts. If you select only these notes, the error identifies the region.
+
+## Automation and knobs
+
+In `look`, `read project` and `read strip`, the channel strip’s `automated` field lists controls that follow curves, as in `["volume","pan",{"send":"b1"}]`.
+
+Moss omits `automated` if no controls follow curves. Automation is on by default. Only when it’s off does Moss include `"automation":false`.
+
+With `track` or `slots`, `read knobs` gives one entry per device. The `side_chain` field identifies the source if present. Knob settings look like `{"Threshold":"−30 dB"}`.
+
+`knobs` lists only differences from the defaults or, when `preset` appears, from that preset. The project doesn’t remember which preset you loaded. Moss reports the preset that needs the fewest knob changes, and only if it needs fewer changes than the defaults. Knobs with curves appear by name only in `automated`.
+
+For built-in instruments and effects, pass `preset` and `knobs` straight to `set_effect`. Values round to display precision. Use `set_parameter` for external plug-ins. AU, VST3 and CLAP summaries list up to 100 knobs per slot. `more_knobs` counts the rest. If the plug-in isn’t running locally, `unknown` explains why. `owner` identifies the owner when someone else controls it.
+
+## read check
+
+Use `read check` to find common editing problems in one pass without rereading the song. For example, send `{"kind":"check","from":"9","to":"17"}`. Moss follows playback, including loops, shared notes and trims. It recognizes notes that continue across a split.
+
+Each table has `columns` and `rows`. Moss sorts by position except for `not_heard` and `effects_not_heard`, which follow mixer order. Tables show up to 50 rows. `more` counts the rest. For rows sorted by position, set `from` to the last position to check again from there. Rows at that position can repeat. If more than 50 rows share a position, you may miss some. Moss omits empty tables.
+
+- `empty_regions` and `empty_muted_regions` list MIDI regions without notes. If `controllers` is positive, the region still contains controller events or automation. Check before deleting it.
+- `overlaps` lists overlapping regions on one track. It ignores muted regions. For recordings, the audible region comes first, using the playback rule.
+- `out_of_step` compares regions from the same recording pass on Quantize Locked tracks. The `what` field identifies `take` (different takes), `markers` (different flex markers), `flex` (different Flex modes), `timing` (position, stretch, loops or tempo following outside the quantization tolerance) or `crossfade` (different crossfades).
+
+  `at` marks the start of the affected stretch or the crossfade seam. `apart_ms` gives the difference in milliseconds. For drift it gives the largest gap in that stretch. For crossfades it compares lengths and reports 0 if only the type or curve differs. Moss ignores length differences under 50 ms when the type and curve match.
+
+  If one microphone falls out of step with the rest, one row per location compares it with one of the others. `set_tempo`, `write_tempo`, `edit_change`, `move_regions`, `trim_region`, `split_regions` and `set_region` (including `stretch_percent`) also report new rows and changes in distance in their own replies.
+- `cut_by_sections` lists regions that cross section boundaries. Pickups can appear here too. Check whether the overlap is intentional.
+- `unavailable_audio` lists audio in range that hasn’t arrived or can’t be read. Each file gets one row per track with the track, recording ID, name, kind, status, percentage received (`null` if unknown) and IDs of regions that use it.
+
+  Kinds are `recording`, `sample` (only zones that actually trigger) and `plug-in sound` (a collaborator’s render, omitted if an older version can play). `downloading` means a transfer is in progress, `loading` means a local read, `missing` means nobody can send it now, and `damaged` means the file is corrupt.
+- `not_heard` lists silent tracks with regions and explains why. Causes include mute, mute automation throughout, a fader all the way down, `No Output` with no active sends, a muted downstream bus, a missing or bypassed instrument, an empty Sampler, missing or downloading recordings, and missing or failed plug-ins. If only some regions are affected, the row identifies them. Solo appears in `remarks` and affects only this Mac.
+- `effects_not_heard` lists effects you can’t hear locally and explains why. `read strip` gives the same explanation in the plug-in’s `not_heard` field.
+- `unmapped_notes` finds notes without a matching built-in Drums pad or Sampler zone for that pitch and velocity. It lists the first position, count and note names by track. It includes loops and MIDI effects and skips regions in `not_heard`.
+- `cut_notes` lists notes that the region end cuts short. `note` gives the number from `read region`. Notes starting before the left edge have no number.
+- `struck_again` flags a pitch that starts again on the same track before the previous note ends. The second note cuts off the first. Within one region, use `remove_overlaps`. Select simultaneous starts and combine them with `join_notes`.
+- `semitones` finds notes a semitone apart. It also checks minor ninths and the same interval across additional octaves. They must sound together for at least a third of a beat and at least 200 ms. Moss checks only audible MIDI tracks and skips drums. Listen before deciding whether to change anything.
+
+`cut_notes`, `cut_by_sections` and `struck_again` ignore overhangs or overlaps shorter than a 1/64 note. When the same note recurs in loops and regions sharing notes, Moss reports the first occurrence and gives the count in `times`.
+
+`semitones` includes MIDI effects. `cut_notes` and `struck_again` ignore them and identify affected tracks in `remarks`. These checks ignore the sustain pedal and sound tails.

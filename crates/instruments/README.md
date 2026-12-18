@@ -1,7 +1,9 @@
 # moss-instruments
 
-用内置合成器、鼓机和采样器演奏 MIDI 音符。
+[中文](README.zh-CN.md)
 
-- [lib.rs](src/lib.rs) 把音符交给乐器，[parameters.rs](src/parameters.rs) 定义音色和可调参数。
-- [synth.rs](src/synth.rs) 生成波形，[drums.rs](src/drums.rs) 合成鼓声，[sample.rs](src/sample.rs) 按音高读取采样。
-- [tests/sound.rs](tests/sound.rs) 检查音色和松键后的声音。
+Play MIDI notes with the built-in synth, drums and sampler.
+
+- [lib.rs](src/lib.rs) routes notes to instruments. [parameters.rs](src/parameters.rs) defines sounds and controls.
+- [synth.rs](src/synth.rs) generates waveforms. [drums.rs](src/drums.rs) synthesizes drums. [sample.rs](src/sample.rs) reads samples at different pitches.
+- [tests/sound.rs](tests/sound.rs) checks tone and release.

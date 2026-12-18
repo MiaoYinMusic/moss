@@ -16,6 +16,7 @@
   <a href="#现状和计划">现状和计划</a> ·
   <a href="#程序结构">程序结构</a> ·
   <a href="#开发">开发</a> ·
+  <a href="docs/zh/README.md">中文文档</a> ·
   <a href="README.md">English</a>
 </p>
 
@@ -29,7 +30,7 @@
 
 ## 快速开始
 
-Moss 还在开发早期。需要一台**搭载 Apple 芯片、运行 macOS 14 或更高版本的 Mac**。
+Moss 还在开发早期。需要一台**搭载 Apple 芯片、运行 macOS 14 或更高版本的 Mac**。这里介绍仓库里的代码，发布版可能还没有全部功能。
 
 ### 安装
 
@@ -39,7 +40,7 @@ Moss 还在开发早期。需要一台**搭载 Apple 芯片、运行 macOS 14 �
 
 0.2.4 和更早的版本没有公证，第一次打开会被 macOS 阻止。如果你信任下载的文件，请前往**系统设置 → 隐私与安全性 → 仍要打开**，确认打开 Moss。
 
-**自动更新需要安装 [GitHub CLI](https://cli.github.com)（`gh`）并登录 GitHub。** 在终端运行 `brew install gh`，再运行 `gh auth login` 登录。Moss 每小时检查一次新版本，下载并校验后，等你退出时安装。想立即检查，选 **Moss → Check for Updates**。也可以在 **Settings → General** 里关闭自动更新。
+**自动更新需要安装 [GitHub CLI](https://cli.github.com)（`gh`）并登录 GitHub。** 在终端运行 `brew install gh`，再运行 `gh auth login`。开启自动更新后，Moss 每小时检查一次新版本，下载并校验后，等你退出时安装。想立即检查，选 **Moss → Check for Updates…**。可以在 **Settings → General** 里关闭自动更新。
 
 ### 自己编译
 
@@ -63,14 +64,17 @@ scripts/bundle.sh --open
 
 按 `R` 开始录音，按空格停止并保留这次录音。Moss 每改一步就存一次。按 `⌘S` 可以在历史里做个标记。
 
-**一句要唱好几遍时**，在标尺上半部拖出一个循环范围，然后录音。每一圈都会留下来。停下后片段自动展开，列出每一遍，最新的在最上面。在每一遍唱得最好的地方拖过去，Moss 就把它们拼成一条。片段标题右边的小箭头里有全部列表。
+**一句要唱好几遍时**，在标尺上半部拖出循环范围再录音。每圈录成一遍。从第二圈起，最后一圈没录完又不足一小节就不列入。停下后片段展开，最新一遍在最上面。拖过每遍唱得最好的地方，Moss 就把它们拼成一条。点片段标题右边的小箭头看完整列表。
 
 ### 在一台 Mac 上开两个 Moss
 
-要在两台 Mac 之间共享，先[架一台分享服务器](docs/sharing-server.zh-CN.md)，放在自己的 Mac 上就行。只有一台 Mac 时，可以这样试。
+要在两台 Mac 之间共享，先[架一台分享服务器](docs/zh/guide/sharing-server.md)，放在自己的 Mac 上就行。只有一台 Mac 时，可以这样试。
+
+<details>
+<summary>启动第二个 Moss 并加入工程</summary>
 
 1. 在工程窗口右上角点 **Share**。还没有分享服务器时，Moss 会打开设置，把它关掉，再点对话框里的 **Share on This Mac**。等邀请出现后点 **Copy**。
-2. 保持工程打开，在仓库根目录运行下面的命令。第二个 Moss 有自己的一套设置。
+2. 先用 `scripts/bundle.sh` 生成 `target/Moss.app`。保持工程打开，在仓库根目录运行下面的命令。第二个 Moss 有自己的一套设置。
 
    ```sh
    scripts/second-moss.sh
@@ -81,15 +85,17 @@ scripts/bundle.sh --open
 
 第二个 Moss 里的用户名默认是 **Second**，可以在 **Settings → General** 里改。
 
+</details>
+
 ## 连接 Claude Code 或 Codex
 
 打开工程，在 **Settings → Agents** 勾选 **Let agents on this Mac work in Moss**。复制对应客户端的命令，在终端运行，再重启客户端。命令里有这份 Moss 的实际路径和配置文件夹。从任意目录启动 Claude Code 都能连接。
 
-只给自己刚启动的客户端点 **Allow**。它能读取工程、编曲和导入文件，导入的文件会分享给合作者。可以在钢琴卷帘里选几个音符，让它把这几个音弹轻些。也可以让它把整首歌的鼓改成 56% 的摇摆，把一段吉他的起音对齐到拍子，给副歌加琶音，或者把各轨调到差不多响。它用的是 Moss 自己的功能，改完的音符、标记和曲线你都能接着改。点分享按钮旁的 **AI** 可以断开连接。用 **History** 撤销它的修改，⌘Z 仍只撤销自己的操作。智能体撤销时不能覆盖你后来手动做的修改，也不会占用你的重做。见[操作清单](docs/agent-actions.md)。
+只给自己刚启动的客户端点 **Allow**。它能读取工程、编曲和导入文件，导入的文件会分享给合作者。可以在钢琴卷帘里选几个音符，让它把这几个音弹轻些。也可以让它把整首歌的鼓改成 56% 的摇摆，把一段吉他的起音对齐到拍子，给副歌加琶音，或者把各轨调到差不多响。它用的是 Moss 自己的功能，改完的音符、标记和曲线你都能接着改。智能体连接期间，右上角的 **Share** 会变成 **AI**。点它打开 **Settings → Agents**，再点 **Disconnect** 断开连接。用 **History** 撤销它的修改，⌘Z 仍只撤销自己的操作。智能体撤销时不能覆盖你后来手动做的修改，也不会占用你的重做。见[操作清单](docs/zh/agents/action-list.md)。
 
 ## 报告问题
 
-选 **Moss → Report a Problem**，浏览器会打开一个新的 [issue](https://github.com/MiaoYinMusic/moss/issues)，Moss 和 macOS 的版本已经填好。不只是崩溃，用着不顺手的地方也可以写。
+选 **Moss → Report a Problem…**，浏览器会打开一个新的 [issue](https://github.com/MiaoYinMusic/moss/issues)，Moss 和 macOS 的版本已经填好。不只是崩溃，用着不顺手的地方也可以写。
 
 也可以让智能体在终端里提交。请写清楚发生了什么、本来应该怎样、怎么重现，并附上第一条命令的输出。
 
@@ -98,7 +104,7 @@ scripts/bundle.sh --open
 gh issue create -R MiaoYinMusic/moss --label bug --title "…" --body "…"
 ```
 
-issue 是公开的。不要贴邀请和服务器链接（`moss://…`、`moss+tls://…`、`moss+server://…`），拿到的人都能加入。
+issue 是公开的。不要贴邀请（`moss://…`、`moss+tls://…`）或服务器链接（`moss+server://…`）。拿到邀请的人能加入对应工程，拿到服务器链接的人能创建工程、查看列表并加入列出的工程。
 
 ## 主要功能
 
@@ -114,9 +120,14 @@ Moss 的窗口布局和快捷键沿用 Logic Pro 的习惯。双击 MIDI 片段�
 
 按 `G` 显示全局轨道，编辑段落、标记、速度、拍号、调号和和弦。输入和弦时按 `Tab` 接着写下一个，改调号时勾选 **Transpose Chords** 让和弦跟着移调。
 
+<details>
+<summary>MIDI 效果和量化</summary>
+
 点乐器上方的 **MIDI FX** 添加 Arpeggiator、Chord、Transposer、Velocity、Note Repeater 或 Randomizer。最多八个，从上到下处理。键盘和片段一起经过同一条链，录音保留原来的弹法。要手改生成的音符，选中片段，在检查器点 **Apply MIDI Effects to Region**。整条轨道的 MIDI 效果都会旁通，撤销一步即可同时恢复音符和效果。
 
 在片段检查器的 **More** 或钢琴卷帘工具栏里设置 **Q-Swing**、**Q-Strength** 和 **Q-Range**，再量化。范围用 tick 表示。正数只移动离网格不超过这个距离的音符，负数只移动更远的音符，零表示全部。
+
+</details>
 
 ![钢琴卷帘里的 MIDI 音符和下方对应的力度杆](docs/images/piano-roll.png)
 
@@ -124,33 +135,48 @@ Moss 的窗口布局和快捷键沿用 Logic Pro 的习惯。双击 MIDI 片段�
 
 按 `⇧⌘I` 导入音频。拖片段上角调整渐强、渐弱，选 **Drag → X-Fade** 让重叠的片段交叉渐变。按 `⌃⌥G` 归一化片段增益，在检查器里选 **More → Reverse** 倒放。按住 ⌥ 拖右下角可变速不变调。
 
+<details>
+<summary>速度、Flex Time 和 Flex Pitch</summary>
+
 打开 **Follow Tempo**，变速时音频仍对齐拍子。空工程导入 MIDI 文件时读入全部速度变化，导出时渐变每十六分音符写一级。
 
 录音的节奏不准时，选中它，按 `E`。Moss 会在波形上标出它听到的每一下。按 `⌃F` 打开 Flex，把某一下拖到该在的地方，或者按 `Q` 让它们全部对齐网格。**Functions** 菜单里的 **Slice at Transient Markers** 把一段 loop 按每一下切开。录音文件始终不变，和你分享工程的人听到的也是同样的结果。
 
 编辑独唱或独奏时，按 `E`，选 **Flex Pitch**。上下拖音符改音高，左右拖改时间。六个把手分别调开头和结尾的音高、微调、增益、颤音和共振峰。选根音和音阶后用 **Pitch Correction** 校音，或右键把旋律转到新乐器轨道。整段移调用片段检查器的 **Transpose** 和 **Fine Tune**，和弦也可以，不用打开 Flex。
 
+</details>
+
 按 `X` 打开混音器，调音量和声像，在 **Audio FX** 槽里加效果器。Moss 自带 EQ、压缩、噪声门、混响、延迟、限制器和增益，也能用你的 Audio Units、VST3 和 CLAP 插件。几条轨道可以送到同一条总线，**Stereo Out** 上也能加效果器。自带效果器不用安装，搭档听到的和你一样。
+
+<details>
+<summary>编组、选择轨道和轨道文件夹</summary>
 
 按住 ⇧ 点通道条名称选一排，按住 ⌘ 点名称逐条加选或取消。选中的通道条临时联动。要保留下来，点输出下方的 **Group**，选 **New Group**，输入名字后按回车。**Group Settings…** 里可以改颜色、成员和联动项目。默认联动音量、静音和片段选择。按 `⇧G` 暂停或恢复编组，只对自己有效。
 
 在轨道头上按住 ⇧ 或 ⌘ 点，选几条轨道，静音、音量、颜色、输出这些就一起改。几条乐器轨道都按亮 **R**，键盘会同时弹它们，录音时各录各的片段。
 
-选几条轨道按 `⇧⌘D`，收进一个轨道文件夹（Track Stack）。**Summing Stack** 让它们经过同一条总线，可以一起加效果。**Folder Stack** 只用一个推子管音量、静音和独奏，不动里面的声音。点左边的三角收起来，搭档那边展开还是收起由搭档自己决定。
+选几条轨道按 `⇧⌘D`，收进一个轨道文件夹（Track Stack）。**Summing Stack** 让它们经过同一条总线，可以一起加效果。**Folder Stack** 用一个推子和一对静音、独奏按钮控制里面的所有轨道，路由不变。点左边的三角收起来，搭档那边展开还是收起由搭档自己决定。
+
+</details>
 
 按 `A` 显示自动化，在轨道上画音量、声像、发送量或插件参数的变化，或者把轨道设成 **Touch**，播放时直接动推子。点可以随时再改。按 `⌘B` 把循环范围或整首歌并轨成 WAV 文件。
 
-按 `⌘E` 导出所选轨道，按 `⇧⌘E` 导出所有有片段的轨道。每条轨道一个 WAV，起点相同，不经过发送、总线和 Stereo Out。选 **File → Export → Regions as Audio Files** 可按片段导出。要在工程里把片段变成可编辑的音频，按 `⌃B`，整条轨道用 `⌃⌘B`。一次撤销就能还原。
+按 `⌘E` 导出所选轨道，按 `⇧⌘E` 导出所有有片段的轨道。每条轨道一个 WAV，起点相同，不经过发送、总线和 Stereo Out。选 **File → Export → Regions as Audio Files…** 可按片段导出。要在工程里把片段变成可编辑的音频，按 `⌃B`，整条轨道用 `⌃⌘B`。一次撤销就能还原。
+
+<details>
+<summary>多路输出和侧链</summary>
 
 乐器有多路输出时，点乐器槽旁的 **+**，把下一对输出接到新总线。点 **−** 去掉最后一条输出总线。第一对留在乐器轨。分享工程时，搭档收到的一个版本包含所有接通的输出对。
 
 要让贝斯给底鼓让位，在贝斯上加 **Compressor**，从 **Side Chain** 里选底鼓。独奏贝斯也能听到压缩。底鼓只用来触发时，输出选 **No Output**。用 **Gate** 可以在底鼓响时才打开声音。用 **Listen** 听滤波后的触发信号。
 
+</details>
+
 ![混音器通道条上的插件槽、声像旋钮和音量推子](docs/images/mixer.png)
 
 ## 两个人怎么合作
 
-三件自带乐器在各自的 Mac 上发声。两个人都能改音符、预设、自动化和采样分区。可以把文件或音频片段直接拖到 Sampler 上。右键点音频片段，选 **Convert to New Sampler Track**，就能从 C1 开始弹切片。切片保留原起点和循环。原片段保留并静音，撤销一步即可恢复。导出和测量会列出缺少采样的片段，原位并轨时保留这些源片段。
+三件自带乐器在各自的 Mac 上发声。两个人都能改音符、预设、自动化和采样分区。可以把文件或音频片段直接拖到 Sampler 上。右键点音频片段，选 **Convert to New Sampler Track · Hits** 或 **Convert to New Sampler Track · Flex Markers**，就能从 C1 开始弹切片。切片保留原起点和循环。原片段保留并静音，撤销一步即可恢复。导出和测量会列出缺少采样的片段，原位并轨时保留这些源片段。
 
 下图是插件乐器的声音怎样到另一台 Mac。
 
@@ -161,7 +187,7 @@ flowchart LR
     C -->|同步| D["搭档的 Mac 上可编辑的音频"]
 ```
 
-Moss 把编排和声音分开同步。拆分片段不会拆开音符。你改了音符或音色，Moss 就在后台生成一份新音频。你自己紧接在乐器后面的效果器也会算进去。自带效果器在两个人的 Mac 上各自运行，所以两个人都能听到。轨道上的其他插件效果器也一样：谁的插件就由谁的 Mac 把处理过的声音做成音频，对方不用安装。接手插件要装同一种格式。总线和总输出上的插件要两个人都装了才都能听到。
+Moss 把编排和声音分开同步。拆分片段不会拆开音符。你改了音符或音色，Moss 就在后台生成新音频。紧接在乐器后面、同属一人的插件效果器通常一起渲染。自带效果器通常在两台 Mac 上各自运行，夹在这些插件之间的也可能一起渲染。轨道上的其他插件效果器由各自的拥有者渲染，对方不用安装。接手插件要装同一种格式。总线和总输出上的插件要两个人都装了才都能听到。见[渲染](docs/zh/development/rendering.md)。
 
 插件乐器轨道上的 MIDI 片段默认用最新的声音。如果只想让某个片段保留以前的声音，选中它，在检查器的 **Version** 里选一个旧版本。想重新生成音频，可以选 **Track → Render Track for Others**。
 
@@ -176,14 +202,14 @@ Moss 把编排和声音分开同步。拆分片段不会拆开音符。你改了
 | 自带乐器、它的音符和采样分区 | 两个人都能改 |
 | 插件乐器的音符、量化和移调 | 乐器的拥有者，或者接手的人 |
 | 调整插件的设置或更换它 | 这个插件槽的拥有者 |
-| 旁通或移除效果器 | 两个人都能改 |
+| 旁通或移除当前版本支持的音频效果器 | 两个人都能改。乐器前的 MIDI 效果跟随乐器的编辑权限 |
 | 独奏和录音启用 | 各自设置，互不影响 |
 
-如果你也装了同一个插件，就可以**接手**这件乐器。右键点轨道，选 **Take Over**，或者点钢琴卷帘里的同名按钮。之后由你的 Mac 生成声音，音符也由你来改。紧接在乐器后面、属于同一个人的效果器会一起接过来，所以这些插件你也要装。对方正在这条轨道上录音时，要等录完才能接手。Moss 会通知原来的拥有者，历史里也有记录，按 `⌘Z` 就能还回去。
+装了同一个插件就可以**接手**乐器。右键点轨道，选以 **Take Over** 开头的命令，或点钢琴卷帘里的 **Take Over**。之后由你的 Mac 生成声音，音符也由你来改。紧接在乐器后面、属于同一个人的插件效果器会一起交接。你也要装这些插件，已旁通且没装的可以留给原主。对方在这条轨道上录音时要等录完。Moss 会通知原主，历史里也有记录，按 `⌘Z` 就能还回去。
 
 ### 边做边说话
 
-工程通过服务器分享以后，点 **Play together** 旁边的麦克风，就能和打开这个工程的人说话。不点它，麦克风一直是关的。关闭工程、电脑睡眠或断线超过 10 秒，它会自己关掉。智能体只能关，不能开。
+工程通过服务器分享以后，点 **Play together** 旁边的麦克风，打开工程并收听通话的人就能听到你。不点它，通话麦克风一直是关的。关闭工程、检测到电脑睡眠、断线超过 10 秒或麦克风不可用超过 2 秒，它会自己关掉。智能体只能关，不能开。
 
 - **请戴耳机。** 不然对方会从你的麦克风里听到自己的声音和你放的歌。
 - **People** 里绿色的圈表示谁正在说话。每个人的音量在那里调，也可以让某个人静音，或者关掉 **Hear the call** 不听通话。
@@ -191,20 +217,23 @@ Moss 把编排和声音分开同步。拆分片段不会拆开音符。你改了
 - 通话不会进录音、电平表和并轨。服务器只转发，不保存，但服务器的主人有办法听到。工程里的其他内容也是这样。
 - 说话用的是 **Settings → Audio** 里的 **Default Input**。想换成同一个设备上的另一个输入，在它下面的 **Call Input** 里选。
 
-每个人的 Moss 和服务器都要比 0.2.6 新，才能通话。Moss 提示服务器太旧时，请[更新服务器](docs/sharing-server.zh-CN.md#其他)。
+通话双方和服务器都要支持通话协议。用正式发布版时，请用 0.2.6 之后的版本。Moss 提示服务器太旧时，请[更新服务器](docs/zh/guide/sharing-server.md#其他)。
 
 ## 现状和计划
 
 | 进度 | 功能 |
 | --- | --- |
-| 现在能用 | MIDI 文件导入和导出、MIDI 和麦克风录音、录音时经过轨道效果器监听输入、Audio Units、VST3、CLAP、编排、速度变化、标记、段落、拍号、调号和和弦、Flex Time 和 Flex Pitch、自动化、总线、发送和侧链、编组和轨道文件夹、自带乐器、效果器和 MIDI 效果、智能体通过 MCP 编辑工程和写插件、听到搭档的插件效果、并轨成 WAV、分轨和片段导出、原位并轨、共享工程（同一台 Mac 上的两个 Moss，或者几台 Mac 通过[自己的服务器](docs/sharing-server.zh-CN.md)，还可以语音通话） |
+| 现在能用 | MIDI 文件导入和导出、MIDI 和麦克风录音、录音时经过轨道效果器监听输入、Audio Units、VST3、CLAP、编排、速度变化、标记、段落、拍号、调号和和弦、Flex Time 和 Flex Pitch、自动化、总线、发送和侧链、编组和轨道文件夹、自带乐器、效果器和 MIDI 效果、智能体通过 MCP 编辑工程和写插件、听到搭档的插件效果、并轨成 WAV、分轨和片段导出、原位并轨、共享工程（同一台 Mac 上的两个 Moss，或者几台 Mac 通过[自己的服务器](docs/zh/guide/sharing-server.md)，还可以语音通话） |
 | 接下来 | 在不同网络的 Mac 之间多测试共享 |
-| 只有设计 | 跟着工程走的插件，见 [docs/extensions-and-mcp.md](docs/extensions-and-mcp.md) |
+| 只有设计 | 跟着工程走的插件，见 [扩展设计](docs/zh/agents/extensions.md) |
 | 不打算做 | 隔着网络实时合奏、杜比全景声、音色库、分轨拆分 |
 
 ## 程序结构
 
 Moss 用 Rust 编写，界面用 GPUI。每个插件实例都在独立的进程里运行。插件崩溃时可以单独重启，工程不用关。音频通过共享内存传递，到了期限，音频线程就不再等插件。
+
+<details>
+<summary>各个 crate 的职责</summary>
 
 | Crate | 职责 |
 | --- | --- |
@@ -223,17 +252,22 @@ Moss 用 Rust 编写，界面用 GPUI。每个插件实例都在独立的进程�
 | `moss-sharing-network` | 让 Moss 和分享服务器直接连接 |
 | `moss-voice-chat` | 通话的声音：编码、判断有没有人说话、应付不稳定线路的缓冲 |
 
-详见 [Logic Pro 快捷键对照和差异](docs/logic-pro-conventions.md)、[协作设计](docs/collaboration.md)、[混音设计](docs/mixing.md)、[轨道文件夹](docs/track-stacks.md)、[智能体的操作](docs/agent-actions.md)和[程序架构](docs/architecture.md)。
+</details>
+
+按用途查找[中文文档](docs/zh/README.md)。
 
 ## 开发
 
-[代码导览](crates/README.md)介绍各个 crate 的用途和阅读入口。
+[代码导览](crates/README.zh-CN.md)介绍各个 crate 的用途和阅读入口。
 
-如果用 Homebrew 装了 rustup，先运行 `export PATH="$(brew --prefix rustup)/bin:$PATH"`。一条命令跑完所有能自动跑的检查：代码格式、clippy、全部 crate 的测试，以及用脚本操作一到两个隐藏、静音的 Moss 的故事。
+如果用 Homebrew 装了 rustup，先运行 `export PATH="$(brew --prefix rustup)/bin:$PATH"`。一条命令跑完所有能自动跑的检查：代码格式、文档、clippy、全部 crate 的测试，以及用脚本操作一到两个隐藏、静音的 Moss 的故事。
 
 ```sh
 scripts/test-all.sh
 ```
+
+<details>
+<summary>单独运行检查或 crate 测试</summary>
 
 每项输出一行，日志和截图在 `target/test-all`。加上名字只跑其中几项，例如 `scripts/test-all.sh tests` 或 `scripts/test-all.sh prints song`。只想手动跑 crate 的测试时：
 
@@ -246,11 +280,20 @@ MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-plugin-host
 
 [插件进程测试](crates/plugin-host/tests/plugin_process.rs)会打开测试插件的编辑器。测试本身也会设置 `MOSS_TEST_HIDDEN_EDITOR=1`，让窗口保持隐藏。
 
-这些故事是什么、怎样自己写一个，见[脚本测试指南](docs/scripted-ui-tests.md)。
+这些故事是什么、怎样自己写一个，见[脚本测试指南](docs/zh/development/ui-tests.md)。
+
+</details>
+
+修改文档时请同时更新中英文。运行 `scripts/test-all.sh docs`，检查两种语言的文件和结构、链接和锚点、英文正文、操作清单和代码里的文档路径。
+
+<details>
+<summary>更新许可声明和发布版本</summary>
 
 更改依赖后，运行 `python3 scripts/notices.py` 更新[第三方许可声明](THIRD_PARTY_NOTICES.md)。
 
-发布新版本时，先调高 `Cargo.toml` 里的 `version`，提交并推送，再把更新内容写进一个文件。`scripts/release.sh NOTES.md` 会编译并签名 Moss，送 Apple 公证，检查结果并发布。这台 Mac 上需要有 Developer ID 证书和公证服务的密码，脚本开头写了怎样保存密码。**从 0.2.5 开始，Moss 只安装用这个证书所属团队签名的更新**，会拒绝其他人发布的版本。0.2.4 和更早的版本不检查是谁签的，所以有权发布新版本的人仍然能更换那些 Mac 上的 Moss。
+发布新版本时，先调高 `Cargo.toml` 里的 `version`，提交并推送，再把更新内容写进仓库外的文件。运行 `scripts/release.sh NOTES.md` 时把 `NOTES.md` 换成文件路径。脚本会编译并签名 Moss，送 Apple 公证，检查结果并发布。这台 Mac 需要 Developer ID 证书和公证服务的密码，脚本开头写了怎样保存密码。**从 0.2.5 开始，Moss 只安装用这个证书所属团队签名的更新**。0.2.4 和更早的版本不检查是谁签的，所以有权发布新版本的人仍然能更换那些 Mac 上的 Moss。
+
+</details>
 
 ## 致谢
 
