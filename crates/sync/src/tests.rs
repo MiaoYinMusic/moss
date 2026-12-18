@@ -3592,6 +3592,8 @@ fn listing_rejects_invalid_wire_names_and_a_full_server_can_still_unlist() {
 #[path = "../tests/relay/direct.rs"]
 mod direct;
 
+mod voice;
+
 #[test]
 fn a_closed_project_counts_everything_and_lets_nobody_in() {
     let temp = Temp::new();

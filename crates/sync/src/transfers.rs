@@ -34,6 +34,7 @@ pub struct Transfers {
     missing: Vec<Job>,
     in_flight: u64,
     in_room: bool,
+    in_call: bool,
     short: bool,
     relay: Option<Relay>,
     // A local disk failure can leave replies queued for the previous job.
@@ -301,12 +302,18 @@ impl Transfers {
         self.in_room = in_room;
     }
 
+    /// Somebody is talking. What waits in a router makes every voice late.
+    pub fn set_call(&mut self, in_call: bool) {
+        self.in_call = in_call;
+    }
+
     fn window(&mut self) -> u64 {
+        let gives_way = self.in_room || self.in_call;
         // Switch back to full chunks only if one takes less than about
         // 64 ms. Drain the previous stride before changing offsets, and do
         // not change it again for a small difference.
         let limit = if self.short { 8_000 } else { 12_000 };
-        let recent = match self.in_room {
+        let recent = match gives_way {
             true => Relay::RECENT_IN_ROOM,
             false => Relay::RECENT,
         };
@@ -320,7 +327,7 @@ impl Transfers {
             }
             self.short = short;
         }
-        if self.in_room {
+        if gives_way {
             1
         } else {
             self.relay.as_ref().map_or(WINDOW, |relay| relay.window)

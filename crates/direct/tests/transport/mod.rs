@@ -281,6 +281,92 @@ fn transfer(s: &Setup, dialer: Dialer, route: Route, mb: usize) {
     assert!(median < Duration::from_millis(50));
 }
 
+fn another(link: &Link) -> Link {
+    let other = link.open(Instant::now() + LIMIT).unwrap();
+    other.stream.set_read_timeout(Some(LIMIT)).unwrap();
+    other.stream.set_write_timeout(Some(LIMIT)).unwrap();
+    other
+}
+
+#[test]
+fn a_second_stream_needs_no_offer_and_outlives_the_first() {
+    let s = Setup::start();
+    for dialer in [Dialer::relay_only(s.options()), Dialer::new(s.options())] {
+        let mut first = s.connect(&dialer);
+        let mut second = another(&first);
+        assert_eq!(second.session(), first.session());
+        ping(&mut second);
+        ping(&mut first);
+        drop(first);
+        ping(&mut second);
+        let mut third = another(&second);
+        drop(second);
+        ping(&mut third);
+    }
+    let first = s.connect(&Dialer::new(s.options()));
+    direct(&first);
+    drop(s.entrance);
+    let mut second = another(&first);
+    ping(&mut second);
+    assert_eq!(second.route(), Route::Direct);
+}
+
+#[test]
+fn a_second_stream_never_dials_again() {
+    let s = Setup::start();
+    let dialer = Dialer::new(s.options());
+    let first = s.connect(&dialer);
+    // The door takes 16 streams. The caller cannot wait longer than it wants to.
+    let others: Vec<_> = (1..16).map(|_| another(&first)).collect();
+    let start = Instant::now();
+    let error = first
+        .open(start + Duration::from_millis(300))
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert!(start.elapsed() < Duration::from_secs(1));
+    drop(others);
+    ping(&mut another(&first));
+
+    first.close_session();
+    let start = Instant::now();
+    assert!(first.open(start + LIMIT).is_err());
+    assert!(start.elapsed() < Duration::from_secs(1));
+    // Others still get a new connection.
+    ping(&mut s.connect(&dialer));
+}
+
+#[test]
+fn small_messages_do_not_wait_for_the_first_stream() {
+    let s = Setup::start();
+    let dialer = Dialer::new(s.options());
+    let bulk = s.connect(&dialer);
+    direct(&bulk);
+    let mut small = another(&bulk);
+    let mut waited = Vec::new();
+    thread::scope(|scope| {
+        let mut tx = bulk.stream.try_clone().unwrap();
+        let mut rx = bulk.stream.try_clone().unwrap();
+        let sender = scope.spawn(move || {
+            for _ in 0..1000 {
+                tx.write_all(&[7; 50_000]).unwrap();
+            }
+            tx.shutdown(Shutdown::Write).unwrap();
+        });
+        let reader = scope.spawn(move || io::copy(&mut rx, &mut io::sink()).unwrap());
+        while !reader.is_finished() {
+            waited.push(ping(&mut small));
+            thread::sleep(Duration::from_millis(5));
+        }
+        sender.join().unwrap();
+        assert_eq!(reader.join().unwrap(), 50_000_000);
+    });
+    waited.sort();
+    assert!(waited.len() > 10, "{waited:?}");
+    let median = waited[waited.len() / 2];
+    assert!(median < Duration::from_millis(50), "{median:?}");
+}
+
 #[test]
 fn throughput_and_latency() {
     // Measure the two paths separately on the same door.

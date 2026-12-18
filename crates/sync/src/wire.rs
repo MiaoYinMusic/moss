@@ -13,6 +13,9 @@ pub const TOO_MANY_CONNECTIONS: &str =
     "This project has too many open connections on the sharing server.";
 pub const VERSION_ERROR: &str =
     "The server runs a different version of Moss. Update Moss on both sides.";
+// Asks for a voice connection (voice.rs) beside that of the project. Older servers have no
+// such history position, and say that they are missing changes.
+pub const VOICE: u64 = u64::MAX - 4;
 // Unreachable history positions reserve read-only probes in Hello.
 pub const LIST_SESSIONS: u64 = u64::MAX - 3;
 pub const CHECK_KEY: u64 = u64::MAX - 2;
@@ -21,6 +24,10 @@ pub const CHECK_INVITE: u64 = u64::MAX;
 pub const MAX_SESSIONS: usize = 500;
 // Also ask for short chunks. 0.2.2 only sends a Pong with the magnitude.
 pub const LIST_PING: i64 = -i64::MAX;
+// The text also tells a new client that the server does not know VOICE. Never change it.
+pub const MISSING_CHANGES: &str =
+    "The server is missing changes. Check the project and server backup.";
+pub const NOT_IN_PROJECT: &str = "Open the project before joining its call.";
 pub const BAD_INVITE: &str = "Cannot join. Check the invite and try again.";
 pub const MAX_CLIENTS: usize = 32;
 pub const FRAME_LIMIT: usize = MAX_CHANGE + 128;
