@@ -11,6 +11,10 @@ pub(crate) trait Hosted {
     fn needs_audio(&self) -> bool {
         false
     }
+    /// It will never play again.
+    fn has_failed(&self) -> bool {
+        false
+    }
     fn parameter_revision(&self) -> u32;
     fn tail_frames(&self) -> u32 {
         0

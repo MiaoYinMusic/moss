@@ -2,7 +2,7 @@ use super::{Main, Shared, abi::*};
 use crate::{
     HostError,
     process::KeyQueue,
-    window::{EditorWindow, Size},
+    window::{EditorWindow, Size, raise_foreign},
 };
 use objc2::MainThreadMarker;
 use std::cell::Cell;
@@ -21,6 +21,8 @@ pub struct Editor {
     window: Option<EditorWindow>,
     accepted: Cell<Size>,
     followed: Cell<Size>,
+    /// The window has another size than the plugin, until the next chance.
+    correction: Cell<Option<Size>>,
     resizable: Cell<bool>,
     shown: Cell<bool>,
 }
@@ -50,6 +52,7 @@ impl Editor {
             window: None,
             accepted: Cell::new(initial),
             followed: Cell::new(initial),
+            correction: Cell::default(),
             resizable: Cell::default(),
             shown: Cell::default(),
         };
@@ -78,8 +81,13 @@ impl Editor {
             editor.hints(p, g);
         }
         // SAFETY: main thread after attachment, or a floating GUI.
-        if !unsafe { show(p) } {
-            return Err(HostError::NoEditor);
+        let shown = unsafe { show(p) };
+        // An attached view is visible already. nih-plug and iPlug2 answer false.
+        if floating {
+            if !shown {
+                return Err(HostError::NoEditor);
+            }
+            raise_foreign()
         }
         editor.shown.set(true);
         Ok(editor)
@@ -101,27 +109,40 @@ impl Editor {
         if self.instance.requests.hints.swap(false, Acquire) {
             self.hints(p, g)
         }
-        if let Some(s) = size((requested >> 32) as u32, requested as u32) {
+        let unpack = |n: u64| size((n >> 32) as u32, n as u32);
+        if let Some(s) = unpack(requested).filter(|s| *s != self.accepted.get()) {
             window.resize(s);
             self.accepted.set(s);
-            self.followed.set(window.size());
+            // If it does not fit the screen, the plugin hears of it next time.
+            self.followed.set(s);
+            self.correction.set(None);
             return;
         }
         let current = window.size();
-        if self.followed.replace(current) != current && self.resizable.get() {
+        if self.followed.replace(current) != current {
             let (mut w, mut h) = (current.width as u32, current.height as u32);
-            // SAFETY: main thread. Only apply a valid adjusted size.
-            if g.adjust_size.is_none_or(|adjust| unsafe { adjust(p, &mut w, &mut h) })
+            if self.resizable.get()
+                // SAFETY: main thread. Only apply a valid adjusted size.
+                && g.adjust_size.is_none_or(|adjust| unsafe { adjust(p, &mut w, &mut h) })
                 && let Some(s) = size(w, h)
                 // SAFETY: size checked above, GUI still attached.
                 && g.set_size.is_some_and(|set| unsafe { set(p, w, h) })
             {
+                // Older JUCE wrappers ask for the size that they have just got.
+                let echo = self.instance.requests.size.swap(0, Acquire);
+                let s = unpack(echo).unwrap_or(s);
                 self.accepted.set(s);
                 window.resize_container(s);
             }
+            let accepted = self.accepted.get();
+            self.correction
+                .set((accepted != current).then_some(accepted));
         }
-        if !window.is_being_resized() && current != self.accepted.get() {
-            window.resize(self.accepted.get());
+        // Once only. The screen can be too small for the plugin.
+        if !window.is_being_resized()
+            && let Some(s) = self.correction.take()
+        {
+            window.resize(s);
             self.followed.set(window.size());
         }
     }
@@ -174,10 +195,10 @@ impl Main {
             if let Some(window) = editor.as_ref().and_then(|e| e.window.as_ref()) {
                 window.show()
             } else if let Some(show) = self.p().gui().and_then(|g| g.show) {
-                // SAFETY: already created floating GUI.
-                if !unsafe { show(self.p()) } {
-                    return Err(HostError::NoEditor);
-                }
+                // SAFETY: already created floating GUI. It can answer false
+                // because it is open.
+                unsafe { show(self.p()) };
+                raise_foreign()
             }
         }
         Ok(())

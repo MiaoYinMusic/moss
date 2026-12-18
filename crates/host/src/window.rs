@@ -145,6 +145,27 @@ define_class!(
     }
 );
 
+/// Integration tests attach a real view without ordering a window or taking
+/// keyboard focus from the user.
+fn stays_hidden() -> bool {
+    std::env::var_os("MOSS_TEST_HIDDEN_EDITOR").is_some()
+}
+
+/// Brings the windows that a plugin has opened by itself to the front, with the
+/// keyboard.
+pub fn raise_foreign() {
+    let Some(main_thread) = MainThreadMarker::new().filter(|_| !stays_hidden()) else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(main_thread);
+    for window in app.windows().iter() {
+        if window.isVisible() && !EditorWindow::owns(&window) {
+            window.orderFrontRegardless();
+        }
+    }
+    app.activate();
+}
+
 /// A titled window with a view for the plugin. Dropping it closes it.
 ///
 /// Main thread only, which the AppKit types enforce.
@@ -206,9 +227,7 @@ impl EditorWindow {
     /// Brings the window to the front, even if another app is active, and takes
     /// the keyboard, if that app lets it go.
     pub fn show(&self) {
-        // Integration tests attach a real view without ordering a window or
-        // taking keyboard focus from the user.
-        if std::env::var_os("MOSS_TEST_HIDDEN_EDITOR").is_some() {
+        if stays_hidden() {
             return;
         }
         self.window.makeKeyAndOrderFront(None);

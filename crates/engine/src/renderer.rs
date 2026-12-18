@@ -1033,6 +1033,7 @@ impl Renderer {
             position_beats: beats(position),
             time_signature: (bar.signature.beats(), bar.signature.unit()),
             bar_start_beats: beats(bar.start as f64),
+            bar: bar.index as i32,
             position_samples: match self.plan.plan.tempo.constant() {
                 Some(_) => (position / per_frame).round() as i64,
                 None => (self.plan.plan.tempo.frames_at(position) * self.sample_rate

@@ -234,6 +234,7 @@ impl Rig {
         let transport = Transport {
             time_signature: (4, 4),
             bar_start_beats: 0.0,
+            bar: 0,
             playing: true,
             bpm: 120.0,
             position_beats: 0.0,

@@ -52,6 +52,15 @@ pub static FACTORY: PluginFactory = PluginFactory {
     create_plugin: Some(create),
 };
 
+/// Announces a latency without asking for a restart.
+pub const ONLY_TELLS_LATENCY: u32 = 1;
+/// Asks for a restart in every activation.
+pub const NEVER_CONTENT: u32 = 2;
+/// The first parameter is a meter.
+pub const METER: u32 = 4;
+/// Saves nothing and refuses to read that.
+pub const NO_SETTINGS: u32 = 8;
+
 #[derive(Default)]
 pub struct Trace {
     pub state: AtomicU32,
@@ -68,6 +77,8 @@ pub struct Trace {
     pub ticks: AtomicU32,
     pub gestures: AtomicU32,
     pub bad: AtomicU32,
+    /// Habits of real frameworks, see the constants.
+    pub habits: AtomicU32,
     pub floating: AtomicU32,
     pub shown: AtomicU32,
     pub closed: AtomicU32,
@@ -112,6 +123,9 @@ impl Data {
                 t.errors.fetch_add(1, Relaxed);
             }
         }
+    }
+    fn has(&self, habit: u32) -> bool {
+        self.trace.habits.load(Relaxed) & habit != 0
     }
     fn value(&self, i: usize) -> f64 {
         f64::from_bits(self.values[i].load(Relaxed))
@@ -187,6 +201,10 @@ extern "C" fn activate(p: *const Plugin, _: f64, _: u32, _: u32) -> bool {
     let d = data(p);
     d.check(2, false, 2);
     d.latency.store(d.value(1) as u32 * 16, Relaxed);
+    if d.has(NEVER_CONTENT) {
+        // SAFETY: host lives until destroy.
+        unsafe { (*d.host).request_restart.unwrap()(d.host) }
+    }
     d.trace.state.store(2, Relaxed);
     true
 }
@@ -298,7 +316,10 @@ extern "C" fn info(p: *const Plugin, i: u32, out: *mut ParamInfo) -> bool {
     match i {
         0 => {
             name(&mut a.name, "Gain");
-            a.default_value = 1.
+            a.default_value = 1.;
+            if d.has(METER) {
+                a.flags = PARAM_IS_READONLY
+            }
         }
         1 => {
             name(&mut a.name, "Delay");
@@ -353,6 +374,9 @@ extern "C" fn parse(_: *const Plugin, _: u32, s: *const c_char, out: *mut f64) -
 extern "C" fn save(p: *const Plugin, s: *const OutputStream) -> bool {
     let d = data(p);
     d.check(13, false, 14);
+    if d.has(NO_SETTINGS) {
+        return true;
+    }
     for v in &d.values {
         let bytes = v.load(Relaxed).to_le_bytes();
         for part in bytes.chunks(3) {
@@ -384,9 +408,19 @@ extern "C" fn load(p: *const Plugin, s: *const InputStream) -> bool {
         }
         v.store(u64::from_le_bytes(bytes), Relaxed);
     }
-    if latency(p) != d.value(1) as u32 * 16 {
-        // SAFETY: host lives until destroy.
-        unsafe { (*d.host).request_restart.unwrap()(d.host) }
+    let new = d.value(1) as u32 * 16;
+    if latency(p) != new {
+        // SAFETY: host and its tables live until destroy.
+        unsafe {
+            let h = &*d.host;
+            if d.has(ONLY_TELLS_LATENCY) {
+                d.latency.store(new, Relaxed);
+                let table = h.get_extension.unwrap()(h, EXT_LATENCY.as_ptr());
+                (*table.cast::<HostLatency>()).changed.unwrap()(h)
+            } else {
+                h.request_restart.unwrap()(h)
+            }
+        }
     }
     true
 }
@@ -611,8 +645,10 @@ extern "C" fn yes(_: *const Plugin) -> bool {
     true
 }
 extern "C" fn show(p: *const Plugin) -> bool {
-    data(p).trace.shown.fetch_add(1, Relaxed);
-    true
+    let t = &data(p).trace;
+    t.shown.fetch_add(1, Relaxed);
+    // Like nih-plug, whose attached view needs no call.
+    t.floating.load(Relaxed) != 0
 }
 extern "C" fn close(p: *const Plugin) {
     data(p).trace.closed.fetch_add(1, Relaxed);

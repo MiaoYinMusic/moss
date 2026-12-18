@@ -4,12 +4,13 @@ use super::{
     events::{self, Events, Output},
     parameters::{Ranges, label},
 };
-use crate::{HostError, hosted::HostedProcessor};
+use crate::{HostError, hosted::HostedProcessor, process::MissedNotes};
 use moss_engine::{AudioProcessor, MAX_BLOCK};
 use std::{
     ptr,
     sync::atomic::Ordering::{Acquire, Relaxed, Release},
-    time::Instant,
+    thread,
+    time::{Duration, Instant},
 };
 
 struct Port {
@@ -178,6 +179,9 @@ pub struct Processor {
     stopped: rtrb::Producer<Layout>,
     edits: rtrb::Consumer<(u32, f64)>,
     events: Events,
+    /// What came while the plugin was restarting.
+    missed: MissedNotes,
+    offline: bool,
     started: bool,
     keyed: bool,
     detector: [[f32; MAX_BLOCK]; 2],
@@ -193,6 +197,7 @@ impl Processor {
     pub(super) fn new(
         instance: Shared,
         layout: Layout,
+        offline: bool,
         ready: rtrb::Consumer<Layout>,
         stopped: rtrb::Producer<Layout>,
         edits: rtrb::Consumer<(u32, f64)>,
@@ -204,6 +209,8 @@ impl Processor {
             stopped,
             edits,
             events: Events::new(),
+            missed: MissedNotes::default(),
+            offline,
             started: false,
             keyed: false,
             detector: [[0.; MAX_BLOCK]; 2],
@@ -256,8 +263,17 @@ impl Processor {
         r: &mut [f32],
     ) -> bool {
         let keyed = std::mem::take(&mut self.keyed);
-        if !self.boundary() {
-            return false;
+        while !self.boundary() {
+            if transport.is_none() {
+                return false;
+            }
+            if !self.offline {
+                self.missed.record(notes);
+                return false;
+            }
+            // Silence would go into the file unnoticed. If the main thread never
+            // comes back, the app gives up on this block and the render fails.
+            thread::sleep(Duration::from_millis(1));
         }
         let Some(layout) = &mut self.layout else {
             return false;
@@ -265,7 +281,9 @@ impl Processor {
         let p = self.instance.plugin();
         let requests = &self.instance.requests;
         let rate = self.instance.rate;
-        let process = requests.process.swap(false, Acquire) || transport.is_some();
+        // A file has no room for a block between two others.
+        let asked = requests.process.swap(false, Acquire) && !self.offline;
+        let process = asked || transport.is_some();
         let flush = requests.flush.swap(false, Acquire);
         let edit = self.edits.pop().ok();
         if !process && !flush && edit.is_none() {
@@ -274,14 +292,23 @@ impl Processor {
         self.events.clear();
         let accepted = edit.is_none_or(|(id, n)| self.events.value(&layout.ranges, id, n, 0));
         let frames = l.len() as u32;
-        self.events
-            .prepare(notes, frames, layout.dialects, &layout.ranges);
+        let missed = transport.is_some().then(|| self.missed.iter());
+        self.events.prepare(
+            missed.into_iter().flatten().chain(notes.iter().copied()),
+            frames,
+            layout.dialects,
+            &layout.ranges,
+        );
+        if transport.is_some() {
+            self.missed.sent(notes)
+        }
         let input = self.events.input();
         let output = Output::new(
             requests,
             &layout.ranges,
             &self.events,
             if process { frames } else { 1 },
+            requests.loaded.swap(false, Acquire),
             rate,
         );
         let out = output.list();
@@ -363,9 +390,10 @@ impl HostedProcessor for Processor {
 
 impl AudioProcessor for Processor {
     fn silence(&mut self) {
-        self.reset = true
+        self.reset();
     }
     fn reset(&mut self) {
+        self.missed.reset();
         self.reset = true
     }
     fn side_chain(&mut self, l: &[f32], r: &[f32]) {

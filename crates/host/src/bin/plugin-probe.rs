@@ -214,6 +214,7 @@ fn render(
         position_beats: seconds * BPM / 60.0,
         time_signature: (4, 4),
         bar_start_beats: (seconds * BPM / 240.0).floor() * 4.0,
+        bar: (seconds * BPM / 240.0) as i32,
         position_samples: start as i64,
         continuous_samples: start as i64,
         loop_beats: None,

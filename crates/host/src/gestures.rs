@@ -38,7 +38,8 @@ pub(crate) fn nanos_of(ticks: u64) -> u64 {
     (u128::from(ticks) * u128::from(base.numer) / u128::from(base.denom.max(1))) as u64
 }
 
-const CAPACITY: usize = 1024;
+/// Enough for a plugin that sets more than a thousand knobs at once.
+const CAPACITY: usize = 4096;
 const INTERVAL: u64 = 10_000_000;
 
 #[derive(Default)]

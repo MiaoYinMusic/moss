@@ -11,6 +11,7 @@ const CLOCK: Transport = Transport {
     continuous_samples: 321,
     time_signature: (4, 4),
     bar_start_beats: 4.,
+    bar: 1,
     loop_beats: Some((4., 8.)),
 };
 
@@ -277,10 +278,11 @@ fn only_personal_edits_reach_the_queue_and_every_valid_value_dirties_state() {
     let events = f.queue.take();
     assert_eq!(
         events.iter().map(|e| e.edit).collect::<Vec<_>>(),
-        [Touched(0), Moved(0, 0.75), Released(0)]
+        // The last one was above the range.
+        [Touched(0), Moved(0, 0.75), Released(0), Moved(0, 1.)]
     );
     assert_eq!(events[2].host_nanos - events[0].host_nanos, 41667);
-    assert_eq!(f.main.changes(), 2);
+    assert_eq!(f.main.changes(), 3);
     let h = &*f.main.instance._host;
     // SAFETY: ask the live host for the corresponding state and parameter tables.
     unsafe {
@@ -289,7 +291,7 @@ fn only_personal_edits_reach_the_queue_and_every_valid_value_dirties_state() {
         let params = &*h.get_extension.unwrap()(h, EXT_PARAMS.as_ptr()).cast::<HostParams>();
         params.rescan.unwrap()(h, PARAM_RESCAN_TEXT);
     }
-    assert_eq!(f.main.changes(), 3);
+    assert_eq!(f.main.changes(), 4);
     let revision = f.main.parameter_revision();
     f.idle();
     assert_ne!(f.main.parameter_revision(), revision);
@@ -389,7 +391,7 @@ fn a_value_echoed_in_the_next_block_is_not_a_personal_edit() {
         !f.queue
             .take()
             .iter()
-            .any(|event| matches!(event.edit, Moved(..)))
+            .any(|event| event.edit == Moved(0, 0.75))
     );
     f.finish()
 }
@@ -449,4 +451,150 @@ fn floating_gui_requests_are_serviced_on_main_and_destroyed_once() {
     f.main.close_editor();
     assert_eq!(f.trace.closed.load(Relaxed), 2);
     f.finish();
+}
+
+#[test]
+fn what_comes_during_a_restart_is_played_after_it() {
+    let mut f = rig(true);
+    f.audio(|a| play(a, &[note(0, On { velocity: 1. })]));
+    f.main.requests().restart.store(true, Release);
+    let pedal = |value| Control {
+        controller: 64,
+        value,
+    };
+    f.audio(|a| play(a, &[note(3, Off), note(4, pedal(1.))]));
+    f.audio(|a| {
+        play(
+            a,
+            &[
+                note(0, Parameter { id: 0, value: 0.5 }),
+                note(5, Parameter { id: 0, value: 0.75 }),
+                note(6, pedal(0.)),
+            ],
+        )
+    });
+    f.idle();
+    assert_eq!(f.audio(|a| play(a, &[note(7, pedal(1.))])), (0., 0.));
+    assert_eq!(
+        f.events(),
+        [
+            (0, EVENT_NOTE_OFF, 0.),
+            (0, EVENT_MIDI, 0xb04000 as f64),
+            (0, EVENT_PARAM_VALUE, 1.5),
+            (7, EVENT_MIDI, 0xb0407f as f64),
+        ]
+    );
+    // Once only.
+    f.audio(|a| play(a, &[]));
+    assert!(f.events().is_empty());
+    // Keys from before a stop do not sound after it.
+    f.main.requests().restart.store(true, Release);
+    f.audio(|a| play(a, &[note(0, On { velocity: 1. })]));
+    f.idle();
+    f.audio(|a| {
+        a.silence();
+        play(a, &[])
+    });
+    assert!(f.events().iter().all(|e| e.1 != EVENT_NOTE_ON));
+    f.finish()
+}
+
+#[test]
+fn a_restart_leaves_no_hole_in_a_file() {
+    let mut f = make_rig(true, true);
+    f.audio(|a| play(a, &[note(0, On { velocity: 1. })]));
+    let Rig { main, audio, .. } = &mut f;
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let done = &done;
+        s.spawn(move || {
+            // The second parameter makes the plugin ask for a restart.
+            play(audio, &[note(0, Parameter { id: 1, value: 0.5 })]);
+            let levels = [0; 3].map(|_| play(audio, &[]).0);
+            done.store(true, Release);
+            assert_eq!(levels, [2.; 3]);
+        });
+        while !done.load(Acquire) {
+            std::thread::sleep(Duration::from_millis(5));
+            main.service();
+        }
+    });
+    assert_eq!(f.main.latency(), 32);
+    f.finish()
+}
+
+#[test]
+fn a_latency_is_read_again_without_a_restart() {
+    let mut f = rig(false);
+    f.main.set_parameter(1, 0.5).unwrap();
+    f.audio(|a| a.flush());
+    f.audio(|a| a.flush());
+    f.idle();
+    let delayed = f.main.save_state().unwrap();
+    f.finish();
+    let f = rig(false);
+    f.trace.habits.store(fixture::ONLY_TELLS_LATENCY, Relaxed);
+    f.main.load_state(&delayed, &f.queue).unwrap();
+    assert!(!f.main.setting());
+    assert_eq!(f.main.latency(), 32);
+    f.finish()
+}
+
+#[test]
+fn a_plugin_that_always_wants_a_restart_still_plays() {
+    let mut f = rig(false);
+    f.trace.habits.store(fixture::NEVER_CONTENT, Relaxed);
+    f.restart();
+    assert!(f.main.setting());
+    for _ in 0..2 {
+        f.audio(|a| a.flush());
+        f.idle();
+    }
+    assert!(!f.main.setting());
+    assert_eq!(f.audio(|a| play(a, &[])), (0.5, 0.5));
+    f.finish()
+}
+
+#[test]
+fn loaded_settings_and_meters_are_not_edits_of_a_person() {
+    let mut f = rig(false);
+    let state = f.main.save_state().unwrap();
+    f.main.load_state(&state, &f.queue).unwrap();
+    let changes = f.main.changes();
+    for personal in [false, true] {
+        f.trace.gestures.store(1, Relaxed);
+        f.audio(|a| play(a, &[]));
+        f.idle();
+        let edits = f.queue.take();
+        // The end always passes, so that no knob stays in the hand.
+        assert!(edits.iter().any(|e| e.edit == Released(0)));
+        assert_eq!(edits.iter().any(|e| e.edit == Touched(0)), personal);
+        assert_eq!(edits.iter().any(|e| e.edit == Moved(0, 0.75)), personal);
+        assert_eq!(f.main.changes() != changes, personal);
+    }
+    f.trace.habits.store(fixture::METER, Relaxed);
+    f.restart();
+    let changes = f.main.changes();
+    f.trace.gestures.store(1, Relaxed);
+    f.audio(|a| play(a, &[]));
+    f.idle();
+    assert!(f.queue.take().is_empty());
+    assert_eq!(f.main.changes(), changes);
+    f.finish()
+}
+
+#[test]
+fn a_plugin_without_settings_can_be_opened_again() {
+    let f = rig(false);
+    f.trace.habits.store(fixture::NO_SETTINGS, Relaxed);
+    let state = f.main.save_state().unwrap();
+    f.main.load_state(&state, &f.queue).unwrap();
+    f.finish()
+}
+
+#[test]
+fn names_fit_the_protocol() {
+    let mut name = [b'a' as std::ffi::c_char; 1024];
+    name[1023] = 0;
+    assert_eq!(parameters::label(&name).unwrap().len(), 384);
 }
