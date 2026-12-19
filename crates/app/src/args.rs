@@ -134,18 +134,25 @@ impl Args {
     }
 
     /// Where Moss keeps what belongs to its user, and not to a project.
+    #[cfg(target_os = "macos")]
     pub fn profile_folder(&self) -> Result<PathBuf, String> {
         if let Some(folder) = &self.profile {
             return Ok(folder.clone());
         }
-        let home = std::env::home_dir;
-        let no_home = "Moss cannot find your home folder. Start it with --profile and a folder.";
-        #[cfg(target_os = "macos")]
-        return Ok(home()
-            .ok_or(no_home)?
-            .join("Library/Application Support/Moss"));
-        #[cfg(target_os = "linux")]
-        return linux_profile(std::env::var_os("XDG_DATA_HOME"), home).ok_or(no_home.into());
+        let home = std::env::home_dir()
+            .ok_or("Moss cannot find your home folder. Start it with --profile and a folder.")?;
+        Ok(home.join("Library/Application Support/Moss"))
+    }
+
+    /// Where Moss keeps what belongs to its user, and not to a project.
+    #[cfg(target_os = "linux")]
+    pub fn profile_folder(&self) -> Result<PathBuf, String> {
+        if let Some(folder) = &self.profile {
+            return Ok(folder.clone());
+        }
+        linux_profile(std::env::var_os("XDG_DATA_HOME"), std::env::home_dir).ok_or_else(|| {
+            "Moss cannot find your home folder. Start it with --profile and a folder.".into()
+        })
     }
 }
 
