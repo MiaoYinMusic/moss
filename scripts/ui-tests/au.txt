@@ -4,15 +4,15 @@ size 1440,900
 wait-idle
 choose Unit.moss
 key cmd-shift-s
-wait 1
+wait-state "Unit"
 key alt-cmd-s
 wait-idle
 click "Instrument"
 type DLSMusicDevice
-wait-for "DLSMusicDevice"
+wait-for #plugin-choice "DLSMusicDevice" 30
 shot search.png
 key enter
-wait 1
+wait-state "here Ready, window open" 30
 state inserted.txt
 key cmd-k
 key space
@@ -23,17 +23,16 @@ keyup a
 key cmd-k
 key space
 key v
-wait 0.4
+wait-idle
 state closed.txt
 key cmd-s
-wait 0.5
+wait-idle
 key cmd-w
-wait 0.7
 window start
 choose Unit.moss
 key cmd-o
-wait 1
 window main
+wait-state "here Ready" 30
 wait-idle
 state reopened.txt
 shot reopened.png

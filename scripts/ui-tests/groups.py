@@ -3,6 +3,7 @@
 import math
 import re
 import struct
+import time
 import wave
 
 
@@ -16,7 +17,7 @@ def levels(project):
 
 
 def slot(player, index):
-    player.do("text strips.txt")
+    player.do("wait-for #group-slot", "text strips.txt")
     controls = (player.folder / "strips.txt").read_text()
     # Ignore the two copies in the inspector.
     for name, left, top in re.findall(r'^#group-slot\s+"([^"]*)" (\d+) (\d+) ', controls, re.M):
@@ -66,7 +67,11 @@ group_menu(anna, 3)
 ben.do("down 363,740", "move 363,751", "wait 0.1", "shot drag.png")
 anna.do('click "Rhythm"')
 anna.until("unsent 0")
-ben.do("wait 0.2", "move 363,760", "up 363,760", "wait-idle")
+deadline = time.monotonic() + 15
+while slot(ben, 3)[0] != "Rhythm":
+    if time.monotonic() >= deadline:
+        raise AssertionError("Guitar did not join Rhythm during the drag")
+ben.do("move 363,760", "up 363,760", "wait-idle")
 moved = levels(agree())
 assert moved[1] < after[1] and moved[3] == after[3], moved
 assert abs(moved[1] - moved[2] - after[1] + after[2]) < 0.11

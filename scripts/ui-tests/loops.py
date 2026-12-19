@@ -46,7 +46,7 @@ print("1  Anna sings two bars and trims them with the lower half of the edge")
 both("size 1600,960")
 anna.do("click 359,688", "microphone 330", "key enter", "key cmd-k", "key r")
 anna.until("recording true")
-anna.do("wait 6.8", "key space", "microphone off", "key cmd-k", "key enter")
+anna.do("wait 6.8", "key space", "wait-recorded", "microphone off", "key cmd-k", "key enter")
 anna.until("recording false")
 both("key g")
 for _ in range(3):

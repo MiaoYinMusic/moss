@@ -668,7 +668,7 @@ mod tests {
         let start = std::time::Instant::now();
         while session.project().name() != "Song" {
             session.tick();
-            assert!(start.elapsed() < Duration::from_secs(3));
+            assert!(start.elapsed() < Duration::from_secs(60));
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(

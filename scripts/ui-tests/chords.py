@@ -45,7 +45,7 @@ def pictures(step):
 
 
 def visible(player):
-    assert rows(player.state(), "global") == [
+    assert rows(player.until("global Chord"), "global") == [
         "global " + name for name in ("Arrangement", "Marker", "Tempo", "Signature", "Chord")
     ]
 

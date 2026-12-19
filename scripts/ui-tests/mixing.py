@@ -45,7 +45,7 @@ both("size 1600,960")
 both("click 303,243")
 anna.do("microphone 330", "key r")
 anna.until("recording true")
-anna.do("wait 7.6", "key space", "microphone off", "key enter")
+anna.do("wait 7.6", "key space", "wait-recorded", "microphone off", "key enter")
 for player in (anna, ben):
     player.files()
 recording = strip(expect("    file "), "Drums")

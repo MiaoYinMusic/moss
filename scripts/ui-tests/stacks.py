@@ -3,9 +3,8 @@
 import math
 import json
 import re
-import select
-import subprocess
 import struct
+import time
 import wave
 
 
@@ -13,8 +12,6 @@ def both(command):
     together(command, command)
 
 
-binary = anna.child.args[0]
-profile = anna.folder / "settings"
 number = 0
 progress = []
 
@@ -32,8 +29,7 @@ def send(method, params, notify=False):
 
 def receive(key):
     while True:
-        assert select.select([client.stdout], [], [], 30)[0], f"No reply to {key}"
-        msg = json.loads(client.stdout.readline())
+        msg = json.loads(reply_line(client.stdout, time.monotonic() + 30, f"MCP request {key}"))
         if msg.get("method") == "notifications/progress":
             progress.append(msg["params"]["progressToken"])
             continue
@@ -71,7 +67,7 @@ for y in (243, 327):
 for player in (anna, ben):
     player.files(2)
 assert agree().count("    file ") == 2
-anna.do("key enter", "click 267,159", "wait-idle", "wait 0.3", "click #instrument-slot", "type Synth", "key enter",
+anna.do("key enter", "click 267,159", "wait-idle", "click #instrument-slot", "type Synth", "key enter",
         "wait-idle", "click #effect-close")
 expect('slot "Synth" of "everybody"')
 
@@ -91,6 +87,7 @@ ben.until("recording true")
 ben.do("wait 2.6", "keydown a")
 anna.do("click 267,243", "key cmd-shift-g")
 ben.do("keyup a", "key space", "key cmd-k")
+ben.do("wait-recorded")
 ben.until("recording false")
 nested = expect('  stack "Sum 1"')
 assert nested.count("    note ") == 1 and nested.count('  output "Sum 1"') == 2, nested
@@ -102,77 +99,70 @@ bounce("layers.wav")
 
 print("3  The local agent creates and flattens a stack")
 anna.do("key cmd-,", "wait-idle", "window settings", 'click "Agents"', "size 640,480",
-        "wait-idle", "click #allow-agents", "wait 0.6", "key cmd-w", "window main")
-with subprocess.Popen([binary, "mcp", "--profile", str(profile)], stdin=subprocess.PIPE,
-                      stdout=subprocess.PIPE, bufsize=0) as client:
-    try:
-        receive(send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                                    "clientInfo": {"name": "Stack test", "version": "1"}}))
-        send("notifications/initialized", {}, True)
-        first = send("tools/call", {"name": "look"})
-        anna.do('wait-for "wants to work"', "click #agent-allow")
-        assert not receive(first).get("isError")
-        result = tool("do", label="Group synth", actions=[
-            dict(do="create_track_stack", tracks=["Synth"], kind="folder", name="Keyboard layers")])
-        expect('  stack "Keyboard layers"')
-        folder = result["done"][0]["track"]
-        tracks = tool("look")["tracks"]
-        synth = next(t for t in tracks if t["name"] == "Synth")
-        assert synth["stack"] == folder and "effective_volume_db" in synth
-        ben.do("wait-idle", "shot agent.png")
-        tool("do", label="Ungroup synth", actions=[dict(do="flatten_track_stack", track=folder)])
-        assert '"Keyboard layers"' not in agree()
-        bounce("final.wav")
-        assert (anna.folder / "layers.wav").read_bytes() == (anna.folder / "final.wav").read_bytes()
+        "wait-idle", "click #allow-agents", "key cmd-w", "window main")
+anna.agents()
+with mcp() as client:
+    receive(send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                "clientInfo": {"name": "Stack test", "version": "1"}}))
+    send("notifications/initialized", {}, True)
+    first = send("tools/call", {"name": "look"})
+    anna.do('wait-for "wants to work"', "click #agent-allow")
+    assert not receive(first).get("isError")
+    result = tool("do", label="Group synth", actions=[
+        dict(do="create_track_stack", tracks=["Synth"], kind="folder", name="Keyboard layers")])
+    expect('  stack "Keyboard layers"')
+    folder = result["done"][0]["track"]
+    tracks = tool("look")["tracks"]
+    synth = next(t for t in tracks if t["name"] == "Synth")
+    assert synth["stack"] == folder and "effective_volume_db" in synth
+    ben.do("wait-idle", "shot agent.png")
+    tool("do", label="Ungroup synth", actions=[dict(do="flatten_track_stack", track=folder)])
+    assert '"Keyboard layers"' not in agree()
+    bounce("final.wav")
+    assert (anna.folder / "layers.wav").read_bytes() == (anna.folder / "final.wav").read_bytes()
 
-        print("4  Anna wraps the folder while Ben moves Synth into it")
-        tool("do", label="Prepare the folder", actions=[
-            dict(do="flatten_track_stack", track="Sum 1"),
-            dict(do="set_strip", track="Folder 1", volume_db=0)])
-        assert '  stack "Sum 1"' not in agree()
-        dry = bounce("dry.wav")
+    print("4  Anna wraps the folder while Ben moves Synth into it")
+    tool("do", label="Prepare the folder", actions=[
+        dict(do="flatten_track_stack", track="Sum 1"),
+        dict(do="set_strip", track="Folder 1", volume_db=0)])
+    assert '  stack "Sum 1"' not in agree()
+    dry = bounce("dry.wav")
 
-        # Neither side can see the other edit until both gestures finish.
-        anna.until("sharing Connected host true unsent 0")
-        ben.until("sharing Connected host false unsent 0")
-        anna.do("click #show-share", "click #stop-sharing", "click #confirm-stop")
-        anna.until("sharing not shared")
-        anna.do("click #share-close", "click 267,243")
-        ben.until("sharing Offline")
-        together("key cmd-shift-g", "drag 267,159 287,290 350")
-        assert '  stack "Sum 1"' in anna.state()
-        assert ben.state().count('  stack "Folder 1"') == 3
-        # The agent badge occupies the left half of the unshared button.
-        anna.do("click #show-share+17,0", "click #share")
-        anna.until("sharing Connected host true unsent 0")
-        anna.do("click #share-close")
-        ben.until("sharing Connected host false unsent 0")
-        project = agree()
-        assert project.count('  stack "Folder 1"') == 3, project
-        assert project.count('  output "Sum 1"') == 3, project
-        tracks = tool("look")["tracks"]
-        bus = next(t for t in tracks if t["name"] == "Sum 1")
-        layers = next(t for t in tracks if t["name"] == "Folder 1")
-        assert layers["stack"] == bus["id"]
-        for t in tracks:
-            if t["name"] in ("Synth", "Bass", "Drums"):
-                assert t["stack"] == layers["id"] and t["output"] == bus["id"], t
+    # Neither side can see the other edit until both gestures finish.
+    anna.until("sharing Connected host true unsent 0")
+    ben.until("sharing Connected host false unsent 0")
+    anna.do("click #show-share", "click #stop-sharing", "click #confirm-stop")
+    anna.until("sharing not shared")
+    anna.do("click #share-close", "click 267,243")
+    ben.until("sharing Offline")
+    together("key cmd-shift-g", "drag 267,159 287,290 350")
+    assert '  stack "Sum 1"' in anna.state()
+    assert ben.state().count('  stack "Folder 1"') == 3
+    # The agent badge occupies the left half of the unshared button.
+    anna.do("click #show-share+17,0", "click #share")
+    anna.until("sharing Connected host true unsent 0")
+    anna.do("click #share-close")
+    ben.until("sharing Connected host false unsent 0")
+    project = agree()
+    assert project.count('  stack "Folder 1"') == 3, project
+    assert project.count('  output "Sum 1"') == 3, project
+    tracks = tool("look")["tracks"]
+    bus = next(t for t in tracks if t["name"] == "Sum 1")
+    layers = next(t for t in tracks if t["name"] == "Folder 1")
+    assert layers["stack"] == bus["id"]
+    for t in tracks:
+        if t["name"] in ("Synth", "Bass", "Drums"):
+            assert t["stack"] == layers["id"] and t["output"] == bus["id"], t
 
-        # Agreement alone would miss two copies bypassing the same bus.
-        tool("do", label="Lower the whole stack", actions=[
-            dict(do="set_strip", track="Sum 1", volume_db=-6)])
-        expect('"Sum 1" Bus -6.0 dB')
-        wet = bounce("merged.wav")
-        for original, lowered in zip(dry, wet):
-            assert len(original) == len(lowered)
-            error = max(abs(x * 10 ** (-6 / 20) - y) for x, y in zip(original, lowered))
-            assert error < 4, error
-    finally:
-        client.stdin.close()
-        try:
-            client.wait(3)
-        except subprocess.TimeoutExpired:
-            client.kill()
+    # Agreement alone would miss two copies bypassing the same bus.
+    tool("do", label="Lower the whole stack", actions=[
+        dict(do="set_strip", track="Sum 1", volume_db=-6)])
+    expect('"Sum 1" Bus -6.0 dB')
+    wet = bounce("merged.wav")
+    for original, lowered in zip(dry, wet):
+        assert len(original) == len(lowered)
+        error = max(abs(x * 10 ** (-6 / 20) - y) for x, y in zip(original, lowered))
+        assert error < 4, error
 
 print("5  Fold Sum 1 above Guitar's open takes and Pan lane")
 # Pack two copies of the imported sound. Folder 1 is still closed on Anna's side.

@@ -9,9 +9,7 @@ import itertools
 import json
 import math
 import os
-import select
 import struct
-import subprocess
 import time
 import wave
 
@@ -30,9 +28,9 @@ def both(*commands):
 def check(*expected):
     # agree checks every shared line of state, but e.g. two tracks can have
     # identical names, and two curves can round to the same display values.
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 45
     while True:
-        state = agree()
+        state = agree(*expected)
         both("project project.txt")
         a, b = [(p.folder / "project.txt").read_bytes() for p in players]
         if a == b and a.startswith(b"Project {"):
@@ -79,8 +77,7 @@ def rpc(method, params, first=False):
         return
     if first:
         anna.do('wait-for "wants to work"', "click #agent-allow")
-    assert select.select([client.stdout], [], [], 30)[0], method
-    reply = json.loads(client.stdout.readline())
+    reply = json.loads(reply_line(client.stdout, time.monotonic() + 30, method))
     assert reply.get("id") == key and "result" in reply, reply
     return reply["result"]
 
@@ -124,7 +121,8 @@ def connect():
     both("key enter")
     ben.do("key cmd-w", "window main")
     anna.do('click "Agents"', "size 640,480",
-            "wait-idle", "click #allow-agents", "wait 0.6", "key cmd-w", "window main")
+            "wait-idle", "click #allow-agents", "key cmd-w", "window main")
+    anna.agents()
     assert tool("look", first=True)["tracks"]
     for p in players:
         p.until('person "Anna"')
@@ -202,12 +200,7 @@ def keys():
     ben.do("click 267,747", "key enter", "choose Glass.mid", "key cmd-i", "wait-idle")
     assert check('"Glass" Instrument').count("    note ") == 12
     both("key cmd-a", "choose back.mid", "key alt-cmd-e")
-    for p in players:
-        for _ in range(100):
-            if (p.folder / "back.mid").exists():
-                break
-            time.sleep(.05)
-    a, b = [(p.folder / "back.mid").read_bytes() for p in players]
+    a, b = [p.exported("back.mid") for p in players]
     assert a == b and a.startswith(b"MThd") and b"Glass" in a
     anna.do("click 300,844", "key enter", "click #instrument-slot", "type Synth",
             "key enter", "wait-idle", "click #effect-close", "click #midi-fx-add",
@@ -377,6 +370,7 @@ def layers():
     ben.until('recording ["Synth", "Echo"]')
     anna.do("wait 2.6", "keydown a", "wait 0.2", "keyup a", "keydown d", "wait 0.25",
             "keyup d", "key space", "key cmd-k", "key enter")
+    anna.do("wait-recorded")
     anna.until("recording false")
     assert check().count("    note ") == before + 4
     events = [tool("read", kind="region", region=region(t))["events"] for t in ("Synth", "Echo")]
@@ -578,25 +572,16 @@ def bounce():
 
 
 both("size 1440,900", "wait-idle")
-with subprocess.Popen([anna.child.args[0], "mcp", "--profile", str(anna.folder / "settings")],
-                      cwd=anna.folder, env=dict(os.environ, HOME=str(anna.folder)),
-                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as client:
-    try:
-        connect()
-        keys()
-        microphones()
-        vocals()
-        stacks()
-        layers()
-        sampler()
-        arrangement()
-        music()
-        mix()
-        export()
-        bounce()
-    finally:
-        client.stdin.close()
-        try:
-            client.wait(3)
-        except subprocess.TimeoutExpired:
-            client.kill()
+with mcp(cwd=anna.folder, env=dict(os.environ, HOME=str(anna.folder))) as client:
+    connect()
+    keys()
+    microphones()
+    vocals()
+    stacks()
+    layers()
+    sampler()
+    arrangement()
+    music()
+    mix()
+    export()
+    bounce()

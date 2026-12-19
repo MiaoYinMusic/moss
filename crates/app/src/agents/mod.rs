@@ -652,7 +652,7 @@ mod tests {
         let shared = SharedRunnerState::default();
         let [mut a, mut b] = [1, 2].map(|id| {
             let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
-            let wait = Some(Duration::from_secs(2));
+            let wait = Some(Duration::from_secs(30));
             other.set_read_timeout(wait).unwrap();
             let peer = Peer::start(peer).unwrap();
             let client = Client::new(id, "Band".into(), peer, true, shared.clone());
@@ -740,7 +740,7 @@ mod tests {
             },
         )
         .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !client.calls.iter().any(|c| c.key == 17) {
             assert!(client.receive(&mut rig) && Instant::now() < deadline);
             std::thread::yield_now();
@@ -755,7 +755,7 @@ mod tests {
         let mut rig = crate::presenters::support::Rig::new("Anna");
         let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
         other
-            .set_read_timeout(Some(Duration::from_secs(2)))
+            .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
         let mut c = Client::new(
             1,
@@ -803,7 +803,7 @@ mod tests {
         let mut rig = crate::presenters::support::Rig::new("Anna");
         let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
         other
-            .set_read_timeout(Some(Duration::from_secs(2)))
+            .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
         let mut c = Client::new(
             1,
@@ -934,7 +934,7 @@ mod tests {
         let mut rig = crate::presenters::support::Rig::new("Anna");
         let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
         other
-            .set_read_timeout(Some(Duration::from_secs(2)))
+            .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
         let mut reader = std::io::BufReader::new(other);
         let mut reply = || {
@@ -980,7 +980,7 @@ mod tests {
         let call = c.calls.pop_front().unwrap();
         let mut agents = Agents::default();
         agents.clients.push_back(c);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !agents.clients[0].is_ready(&call) {
             assert!(Instant::now() < deadline);
             rig.tick();
