@@ -649,10 +649,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn track_names_are_utf8_or_else_latin1() {
-        let names: &[(&[u8], &str)] = &[
-            ("Café\0".as_bytes(), "Café"),
-            (b"M\xe9lodie\0", "Mélodie"),
-        ];
+        let names: &[(&[u8], &str)] =
+            &[("Café\0".as_bytes(), "Café"), (b"M\xe9lodie\0", "Mélodie")];
         for &(bytes, expected) in names {
             assert_eq!(parse(&named_track(bytes)).unwrap().tracks[0].name, expected);
         }
