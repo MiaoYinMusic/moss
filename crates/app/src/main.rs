@@ -14,6 +14,7 @@ mod drive;
 pub mod effect_panel;
 mod file_dialogs;
 mod issue_report;
+#[cfg_attr(target_os = "linux", path = "macos_linux.rs")]
 mod macos;
 mod menus;
 pub mod mixer;

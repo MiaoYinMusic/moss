@@ -1,10 +1,12 @@
 //! The helper speaks MCP. Only this small, versioned protocol crosses the socket.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(target_os = "macos")]
 use std::ffi::CString;
 use std::fs::{self, DirBuilder, File, Permissions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::Shutdown;
+#[cfg(target_os = "macos")]
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -141,6 +143,13 @@ fn owner(actual: u32) -> io::Result<()> {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn peer(_socket: &UnixStream) -> io::Result<()> {
+    // Temporary: Linux refuses agent connections until the peer check is ported.
+    Err(io::ErrorKind::PermissionDenied.into())
+}
+
+#[cfg(target_os = "macos")]
 fn peer(socket: &UnixStream) -> io::Result<()> {
     let (mut user, mut group) = (0, 0);
     // SAFETY: the connected socket is live and both outputs are writable.
@@ -165,8 +174,15 @@ fn check(path: &Path, socket: bool) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn inside<T>(_folder: &Path, _f: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
+    // Temporary: Linux refuses agent connections until the peer check is ported.
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 // Darwin's sun_path holds only 104 bytes. Change the calling thread's directory
 // just for bind/connect, never the application's working directory.
+#[cfg(target_os = "macos")]
 fn inside<T>(folder: &Path, f: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
     unsafe extern "C" {
         fn pthread_chdir_np(path: *const libc::c_char) -> libc::c_int;
