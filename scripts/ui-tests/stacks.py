@@ -28,8 +28,9 @@ def send(method, params, notify=False):
 
 
 def receive(key):
+    deadline = time.monotonic() + 30
     while True:
-        msg = json.loads(reply_line(client.stdout, time.monotonic() + 30, f"MCP request {key}"))
+        msg = json.loads(reply_line(client.stdout, deadline, f"MCP request {key}"))
         if msg.get("method") == "notifications/progress":
             progress.append(msg["params"]["progressToken"])
             continue

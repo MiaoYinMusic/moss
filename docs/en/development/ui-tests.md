@@ -37,7 +37,7 @@ Arguments from the third onward go to Moss. With no options you get the start wi
 
 The script file must exist but can be empty. The launcher builds in release mode offline. By default it mutes audio, hides the window and stops on errors. Relative paths in the script start at the output directory, which contains `stdout.log`, `stderr.log` and a separate `settings/`.
 
-Both launchers time out after 300 seconds by default. They allow up to 30 more seconds for cleanup, kill any remaining child processes and return 124. Set `MOSS_DRIVE_TIMEOUT=600`, `MOSS_DRIVE_VISIBLE=1` or `MOSS_DRIVE_STRICT=0` to change these defaults. Set `MOSS_DRIVE_BUILD=0` to skip rebuilding, for example when starting two copies together.
+Both launchers time out after 300 seconds by default. They allow up to 30 more seconds for cleanup, kill any remaining child processes and return 124. Set `MOSS_DRIVE_TIMEOUT=600` to change the limit. Set `MOSS_DRIVE_BUILD=0` to skip rebuilding, for example when starting two copies together. `run-one-window.sh` also takes `MOSS_DRIVE_VISIBLE=1` and `MOSS_DRIVE_STRICT=0`.
 
 You can also run `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict` directly. Omit `--drive-hidden` for a real window.
 
@@ -51,7 +51,7 @@ Scripted Moss never opens the microphone. Its 8 inputs record silence until `mic
 
 Hidden mode uses no audio device. Moss renders offline in step with the clock. If the computer stalls, Moss catches up block by block, sound and microphone together, so a slow computer does not split a recording. With `MOSS_DRIVE_VISIBLE=1` Moss plays through the real device and a stall can interrupt the recording.
 
-Hidden mode keeps plug-in windows offscreen. `state` reports `window open`.
+Hidden mode creates no plug-in windows. `state` still reports `window open`. With `MOSS_TEST_HIDDEN_EDITOR=1`, Audio Units do create their editor, but it stays offscreen.
 
 ## Example
 
@@ -178,7 +178,7 @@ A computer can stall for half a second at any moment, above all the virtual Macs
 
 - In a story, wait for what you need with `wait-for`, `wait-state`, `wait-recorded`, `agree()` or `player.until(text)`. Use `wait` only for the length of a performance.
 - In Rust tests, move the clock yourself. `Session::advance` does this for the offline engine and `Clock` in `crates/sharing/src/test_relay.rs` for several clients in one room.
-- Allow at least 30 seconds for a whole test or story and for individual waits in Rust tests. Measure timing targets separately. The driver waits briefly for the window to respond to a click. Append a longer limit in seconds to `wait-for`, `wait-gone` or `wait-state` as in `wait-for #play 30`.
+- Allow at least 30 seconds for a whole test or story and for anything a Rust test waits for. Measure timing targets separately. A time limit that is itself being tested keeps its real value. The driver waits briefly for the window to respond to a click. Append a longer limit in seconds to `wait-for`, `wait-gone` or `wait-state` as in `wait-for #play 30`.
 - Use `timing::check` in `crates/test-support/timing.rs` for real-time measurements. A missed timing target gets another attempt only if the monitor thread saw a gap of at least 5 ms somewhere during that attempt. There are at most five attempts in all.
 
 ## On GitHub
@@ -230,7 +230,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | --- | --- | --- |
 | `agent` | MCP message length and errors, default off, denial, approval, cancellation, undo across connections with the same name, arranging, measurement, two bounces and disconnection | anna/agents.png, question.png, connected.png, working.png, clients.png |
 | `arrangement` | A records and picks takes. B draws a tempo ramp, sets markers and moves sections. Compare exports | ramp.png, moved.png |
-| `au` | Search, playback and reopening the hidden DLSMusicDevice editor | search.png, playing.png, reopened.png |
+| `au` | Search, the hidden editor and playback of DLSMusicDevice, and reopening its project | search.png, playing.png, reopened.png |
 | `chain` | Import synthetic kick and bass. Compare bounces with No Output, side-chain compression, solo and Gate | menu.png, compressor.png, solo.png, gate.png |
 | `chords` | Write chords together and check positions after moving sections | chords.png |
 | `everything` | Arrange, correct pitch, choose takes, mix and export with built-in instruments only. Compare wide and narrow windows | arp-1440.png, pitch-1120.png, comp-1120.png, mixer-1440.png, export-1120.png |

@@ -63,7 +63,7 @@ key r
 wait 10.35
 key space
 wait-recorded
-wait-state 5 "    take "
+wait-state 2 "    plays "
 shot two.png
 state two.txt
 # The waveform must stop at the end of the partial repeat.
@@ -80,7 +80,8 @@ key r
 wait 3.6
 key space
 wait-recorded
-wait-state 6 "    take "
+# Only a take that is shorter than the region makes a comp here.
+wait-state 2 "Comp A"
 shot punched.png
 state punched.txt
 key cmd-s
