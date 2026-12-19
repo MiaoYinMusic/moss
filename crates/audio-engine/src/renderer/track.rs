@@ -771,7 +771,7 @@ impl Track {
             if let Some(processor) = &mut slot.processor {
                 if self.has_begun {
                     if !processor.finish(until, left, right) {
-                        if Instant::now() < block.deadline {
+                        if super::now() < block.deadline {
                             return false;
                         }
                         left.fill(0.0);

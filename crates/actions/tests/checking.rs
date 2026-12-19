@@ -32,7 +32,7 @@ impl Band {
     fn act(&mut self, actions: Value) -> Value {
         let request: Request =
             serde_json::from_value(json!({"label":"Test","actions":actions})).unwrap();
-        for _ in 0..2000 {
+        for () in support::attempts() {
             let done = self
                 .desk
                 .perform(&mut self.rig, &Pointing::default(), &request);
@@ -442,7 +442,9 @@ fn recordings_that_are_not_here() {
     let job = band.act(json!([{"do":"import_audio","path":path,"at":"1"}]))["job"]
         .as_u64()
         .unwrap();
+    let start = std::time::Instant::now();
     while band.desk.job(&mut band.rig, job).unwrap()["finished"] != true {
+        assert!(start.elapsed() < support::LIMIT, "import did not finish");
         band.rig.tick();
         std::thread::sleep(std::time::Duration::from_millis(2));
     }

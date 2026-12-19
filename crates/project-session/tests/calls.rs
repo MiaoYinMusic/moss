@@ -2,9 +2,11 @@
 //! that shares, and everything goes over 127.0.0.1. No sound card takes part.
 
 mod support;
+#[path = "../../test-support/timing.rs"]
+mod timing;
 
 use std::f32::consts::TAU;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use moss_project_model::PersonId;
 use moss_project_session::{CallStatus, OfflineInput, Session, SharingStatus};
@@ -34,7 +36,8 @@ fn me(session: &Session) -> PersonId {
     session.editor().me()
 }
 
-/// What both hear while `time` passes, and Anna says something.
+/// What both hear while `time` passes, and Anna says something. The voices go through the
+/// server in real time, so the sound cards do too. Otherwise words are left out.
 fn talk(
     rigs: &mut [Rig; 2],
     inputs: &mut [OfflineInput; 2],
@@ -43,11 +46,15 @@ fn talk(
 ) -> [Vec<f32>; 2] {
     let mut heard = [Vec::new(), Vec::new()];
     let mut phase = 0.0_f32;
-    for _ in 0..time.as_millis() / TICK.as_millis() {
+    let start = Instant::now();
+    let mut last = start;
+    while last - start < time {
+        std::thread::sleep(TICK);
+        let now = Instant::now();
         for (index, rig) in rigs.iter_mut().enumerate() {
             rig.tick();
             let at = rig.host_time();
-            let sound = rig.let_pass(TICK);
+            let sound = rig.let_pass(now - last);
             let voice = (0..sound.len() / 2).map(|_| {
                 phase += 180.0 / 48_000.0;
                 // A tone with overtones, which comes and goes like syllables.
@@ -62,14 +69,28 @@ fn talk(
             inputs[index].feed(&voice, at);
             heard[index].extend(sound);
         }
+        last = now;
         look(rigs);
-        // The voices go through the server in real time.
-        std::thread::sleep(TICK);
     }
     heard
 }
 
 const SECOND: Duration = Duration::from_secs(1);
+
+/// How loud Ben hears Anna: the peak, and what only one sample in twenty exceeds. Of two
+/// seconds of sound, however many gaps a slow machine makes.
+fn loudness(rigs: &mut [Rig; 2], inputs: &mut [OfflineInput; 2]) -> [f32; 2] {
+    let mut samples = Vec::new();
+    for () in support::attempts() {
+        let [_, heard] = talk(rigs, inputs, SECOND / 4, |_| ());
+        samples.extend(heard.iter().map(|it| it.abs()).filter(|it| *it > 0.0));
+        if samples.len() >= 4 * 48_000 {
+            samples.sort_by(f32::total_cmp);
+            return [samples[samples.len() - 1], samples[samples.len() * 19 / 20]];
+        }
+    }
+    panic!("Ben hardly hears her");
+}
 
 #[test]
 fn one_hears_what_the_other_says_and_nobody_hears_a_microphone_that_is_off() {
@@ -82,15 +103,16 @@ fn one_hears_what_the_other_says_and_nobody_hears_a_microphone_that_is_off() {
 
     rigs[0].set_microphone(true).unwrap();
     let anna = me(&rigs[0]);
-    let mut seen = [0; 2];
+    let (mut looks, mut seen) = (0, [0; 2]);
     let heard = talk(&mut rigs, &mut inputs, 2 * SECOND, |rigs| {
+        looks += 1;
         for (seen, rig) in seen.iter_mut().zip(rigs) {
             *seen += usize::from(rig.talking().contains(&anna));
         }
     });
     assert!(peak(&heard[1]) > 0.1, "{}", peak(&heard[1]));
     assert_eq!(peak(&heard[0]), 0.0, "she does not hear herself");
-    assert!(seen.iter().all(|ticks| *ticks > 50), "{seen:?}");
+    assert!(seen.iter().all(|it| *it > looks / 4), "{seen:?} of {looks}");
     assert!(rigs[1].call().callers[0].microphone);
     assert!(!rigs[0].call().callers[0].microphone);
 
@@ -98,25 +120,33 @@ fn one_hears_what_the_other_says_and_nobody_hears_a_microphone_that_is_off() {
     assert_eq!(rigs[1].take_meters().levels, [0.0; 2]);
 
     rigs[0].set_microphone(false).unwrap();
-    talk(&mut rigs, &mut inputs, SECOND, |_| ());
-    let heard = talk(&mut rigs, &mut inputs, SECOND / 2, |_| ());
-    assert_eq!(peak(&heard[1]), 0.0);
+    // What she has said before still comes. She talks on, but then nobody hears her.
+    let is_silent = support::attempts().any(|()| {
+        let heard = talk(&mut rigs, &mut inputs, SECOND / 2, |_| ());
+        peak(&heard[1]) == 0.0
+    });
+    assert!(is_silent);
     assert!(!rigs[1].call().callers[0].microphone);
     assert!(rigs[1].talking().is_empty());
 }
 
 #[test]
 fn each_person_has_a_volume_here() {
+    timing::check(volume_of_one_person);
+}
+
+fn volume_of_one_person() -> bool {
     let (mut rigs, mut inputs) = in_a_call();
     let anna = me(&rigs[0]);
     rigs[0].set_microphone(true).unwrap();
     talk(&mut rigs, &mut inputs, SECOND, |_| ());
-    let loud = talk(&mut rigs, &mut inputs, SECOND, |_| ());
+    let loud = loudness(&mut rigs, &mut inputs);
     rigs[1].set_voice_volume(anna, -20.0);
     talk(&mut rigs, &mut inputs, SECOND / 2, |_| ());
-    let soft = talk(&mut rigs, &mut inputs, SECOND, |_| ());
-    let ratio = peak(&soft[1]) / peak(&loud[1]);
-    assert!((0.05..0.2).contains(&ratio), "{ratio}");
+    let soft = loudness(&mut rigs, &mut inputs);
+    let [peak_ratio, ratio] = [soft[0] / loud[0], soft[1] / loud[1]];
+    println!("ratio {ratio}, of the peaks {peak_ratio}");
+    let is_right = (0.05..0.2).contains(&ratio) && peak_ratio < 0.5;
     assert_eq!(rigs[1].call().callers[0].volume_db, -20.0);
 
     rigs[1].set_voice_volume(anna, f32::NEG_INFINITY);
@@ -125,6 +155,7 @@ fn each_person_has_a_volume_here() {
     assert_eq!(peak(&nothing[1]), 0.0);
     rigs[1].set_voice_volume(anna, 0.0);
     assert!(rigs[1].preferences().voice_volumes.is_empty());
+    is_right
 }
 
 #[test]
@@ -204,14 +235,17 @@ fn without_an_output_the_listener_still_sees_who_speaks() {
     let anna = me(&a);
     a.set_microphone(true).unwrap();
     let voice: Vec<_> = (0..480).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
-    for _ in 0..150 {
+    for (frame, ()) in support::attempts().enumerate() {
         a.tick();
         b.tick();
+        if frame >= 150 && b.talking().contains(&anna) {
+            return;
+        }
         microphone.feed(&voice, a.host_time());
         a.let_pass(TICK);
         std::thread::sleep(TICK);
     }
-    assert!(b.talking().contains(&anna));
+    panic!("Ben never saw Anna speak");
 }
 
 #[test]

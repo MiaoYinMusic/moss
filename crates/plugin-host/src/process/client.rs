@@ -837,7 +837,7 @@ mod tests {
         assert!(removed.still_in_use());
         assert!(process.child().try_wait().unwrap().is_none());
         removed.close();
-        let deadline = Instant::now() + Duration::from_secs(1);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while process.child().try_wait().unwrap().is_none() {
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(1));
@@ -848,7 +848,7 @@ mod tests {
     #[test]
     fn offline_timeout_and_busy_blocks_each_count_once() {
         let plugin = plugin();
-        let timeout = Duration::from_millis(5);
+        let timeout = Duration::from_secs(1);
         let mut processor = RemoteProcessor::new(plugin.link.clone(), Some(timeout));
         let transport = moss_audio_engine::Transport {
             playing: true,

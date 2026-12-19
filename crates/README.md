@@ -20,3 +20,4 @@ Follow an edit through the project, audio and sharing code. Each crate links to 
 | [moss-voice-chat](voice-chat/README.md) | Keep collaborators’ voices audible through variations in network delay. |
 | [moss-sharing](sharing/README.md) | Sync edits, exchange files, play together and make calls across computers. |
 | [moss-sharing-network](sharing-network/README.md) | Connect Moss directly to a sharing server across networks or use a relay when needed. |
+| [Test support](test-support/README.md) | Share code between the tests of several crates. Not part of Moss. |

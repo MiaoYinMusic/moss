@@ -125,13 +125,8 @@ print("17  A changed effect keeps its last print over the reversed crossing")
 # Feed the invitation privately to the offline test host. Neither window
 # loads any plug-in. The owner leaves after changing its gain knob.
 anna.until("sharing Connected host true unsent 0")
-# The python3 of macOS names an SDK that the linker of Xcode need not know.
-env = {k: v for k, v in os.environ.items() if k not in ("SDKROOT", "CPATH", "LIBRARY_PATH")}
-# The same choice of crates as in test-all.sh, so that nothing is compiled twice.
-subprocess.run(["cargo", "test", "--offline", "--workspace", "--exclude", "moss-plugin-host",
-                "--features", "moss/drive", "--test", "track_renders",
-                "drive_region_print_owner", "--", "--ignored", "--exact"],
-               input=anna._invite + "\n", text=True, check=True, env=env)
+subprocess.run([os.environ["MOSS_REGION_OWNER"], "drive_region_print_owner", "--ignored", "--exact"],
+               input=anna._invite + "\n", text=True, check=True)
 for player in (anna, ben):
     player.sounds("Older", 2)
 expect('slot "Fake Gain"')

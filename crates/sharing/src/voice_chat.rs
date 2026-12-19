@@ -953,7 +953,7 @@ mod tests {
 
     /// Whether the thread of a call ends soon after it has been dropped.
     fn ends(shared: std::sync::Weak<Shared>) -> bool {
-        let until = Instant::now() + Duration::from_secs(1);
+        let until = Instant::now() + tests::LIMIT;
         while shared.strong_count() > 0 && Instant::now() < until {
             thread::sleep(Duration::from_millis(2));
         }
@@ -962,55 +962,61 @@ mod tests {
 
     #[test]
     fn dropping_a_call_or_its_client_never_waits() {
-        let quick = Duration::from_millis(50);
         for step in 0..4 {
             for client_first in [false, true] {
-                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-                let client = Client::join(tests::config(listener.local_addr().unwrap(), 1));
-                let voice = client.join_voice();
-                voice.set_microphone(true);
-                let mut sockets = Vec::new();
-                // Nobody has answered, the project is open, the server is silent to the
-                // question for a call, and it takes no speech.
-                if step > 0 {
-                    let (socket, _) = tests::accept_hello(&listener);
-                    wire::write(&socket, &Reply::Welcome).unwrap();
-                    sockets.push(socket);
-                }
-                if step > 1 {
-                    let (socket, hello) = tests::accept_hello(&listener);
-                    assert_eq!(hello.seen, wire::VOICE);
-                    sockets.push(socket);
-                }
-                if step > 2 {
-                    let welcome = Down::Welcome { version: 1, id: 1 };
-                    wire::write(&sockets[1], &Reply::Checked).unwrap();
-                    wire::write(&sockets[1], &welcome).unwrap();
-                    let until = Instant::now() + Duration::from_secs(3);
-                    while voice.state() != VoiceState::On {
-                        assert!(Instant::now() < until);
-                        thread::sleep(Duration::from_millis(2));
-                    }
-                    let start = Instant::now();
-                    for n in 0..10_000 {
-                        voice.say(n, vec![1; MAX_PACKET]);
-                    }
-                    assert!(start.elapsed() < Duration::from_secs(1));
-                }
-                let thread = Arc::downgrade(&voice.shared);
-                let start = Instant::now();
-                if client_first {
-                    drop(client);
-                    assert!(start.elapsed() < quick, "{step}: {:?}", start.elapsed());
-                    voice.say(1, vec![1]);
-                    voice.wait(Duration::ZERO);
-                    drop(voice);
-                } else {
-                    drop(voice);
-                }
-                assert!(start.elapsed() < quick, "{step}: {:?}", start.elapsed());
-                assert!(ends(thread), "{step}: the thread goes on");
+                tests::timing::check(|| drop_during(step, client_first));
             }
         }
+    }
+
+    fn drop_during(step: usize, client_first: bool) -> bool {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::join(tests::config(listener.local_addr().unwrap(), 1));
+        let voice = client.join_voice();
+        voice.set_microphone(true);
+        let mut sockets = Vec::new();
+        // Nobody has answered, the project is open, the server is silent to the
+        // question for a call, and it takes no speech.
+        if step > 0 {
+            let (socket, _) = tests::accept_hello(&listener);
+            wire::write(&socket, &Reply::Welcome).unwrap();
+            sockets.push(socket);
+        }
+        if step > 1 {
+            let (socket, hello) = tests::accept_hello(&listener);
+            assert_eq!(hello.seen, wire::VOICE);
+            sockets.push(socket);
+        }
+        if step > 2 {
+            let welcome = Down::Welcome { version: 1, id: 1 };
+            wire::write(&sockets[1], &Reply::Checked).unwrap();
+            wire::write(&sockets[1], &welcome).unwrap();
+            let until = Instant::now() + tests::LIMIT;
+            while voice.state() != VoiceState::On {
+                assert!(Instant::now() < until);
+                thread::sleep(Duration::from_millis(2));
+            }
+            let start = Instant::now();
+            for n in 0..10_000 {
+                voice.say(n, vec![1; MAX_PACKET]);
+            }
+            assert!(start.elapsed() < Duration::from_secs(1));
+        }
+        let thread = Arc::downgrade(&voice.shared);
+        let start = Instant::now();
+        if client_first {
+            drop(client);
+            if start.elapsed() >= Duration::from_millis(50) {
+                return false;
+            }
+            voice.say(1, vec![1]);
+            voice.wait(Duration::ZERO);
+            drop(voice);
+        } else {
+            drop(voice);
+        }
+        let elapsed = start.elapsed();
+        assert!(ends(thread), "{step}: the thread goes on");
+        elapsed < Duration::from_millis(50)
     }
 }

@@ -516,7 +516,9 @@ fn a_restart_leaves_no_hole_in_a_file() {
             done.store(true, Release);
             assert_eq!(levels, [2.; 3]);
         });
+        let start = std::time::Instant::now();
         while !done.load(Acquire) {
+            assert!(start.elapsed() < Duration::from_secs(30));
             std::thread::sleep(Duration::from_millis(5));
             main.service();
         }

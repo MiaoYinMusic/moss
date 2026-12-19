@@ -8,10 +8,10 @@ from contextlib import contextmanager
 import math
 from pathlib import Path
 import re
-import select
 import struct
 import subprocess
 import tempfile
+import time
 import wave
 
 
@@ -27,21 +27,20 @@ PRIVATE = "Only people with the invitation"
 def server(folder, address="127.0.0.1:0"):
     # Let the listener take the free port. Reuse its address and disk after the crash.
     binary = Path(anna.child.args[0]).with_name("moss-server")
-    with subprocess.Popen([binary, "songs", address, "--key-file", "key"],
-                          cwd=folder, stdout=subprocess.PIPE) as process:
-        try:
-            if not select.select([process.stdout], [], [], 10)[0]:
-                raise TimeoutError("moss-server did not announce its port")
-            ready = re.fullmatch(rb"Moss listening on (127\.0\.0\.1:[1-9]\d*)\n",
-                                 process.stdout.readline())
-            assert ready, "moss-server failed to start on loopback"
-            bound = ready[1].decode()
-            assert address.endswith(":0") or address == bound
-            yield bound
-            assert process.poll() is None, "moss-server exited early"
-        finally:
-            process.kill()
-            process.wait()
+    process = subprocess.Popen([binary, "songs", address, "--key-file", "key"],
+                               cwd=folder, stdout=subprocess.PIPE)
+    try:
+        line = reply_line(process.stdout, time.monotonic() + 30, "moss-server port")
+        ready = re.fullmatch(rb"Moss listening on (127\.0\.0\.1:[1-9]\d*)", line)
+        assert ready, "moss-server failed to start on loopback"
+        bound = ready[1].decode()
+        assert address.endswith(":0") or address == bound
+        yield bound
+        assert process.poll() is None, "moss-server exited early"
+    finally:
+        process.kill()
+        process.wait(3)
+        process.stdout.close()
 
 
 def controls(player, kind):
@@ -247,7 +246,8 @@ def return_visit(folder, address):
 
     print("8  Anna forgets the server, the open project still syncs")
     settings(anna)
-    anna.do("click #Sharing", "click #remove-server-0")
+    anna.do("click #Sharing", "click #remove-server-0",
+            "wait-gone #saved-server", "wait-gone #share-through")
     assert not controls(anna, "saved-server")
     assert not controls(anna, "share-through")
     anna.do("key cmd-w", "window main")

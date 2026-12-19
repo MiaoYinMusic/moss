@@ -1409,10 +1409,9 @@ fn the_initial_snapshot_keeps_the_publication_checked_until_confirmed() {
     // Deliver one event at a time, as if the server paused after the snapshot.
     let client = sharing.client.as_ref().unwrap();
     let creation = sharing.creating.as_mut().unwrap();
-    loop {
-        if !creation.poll(client).unwrap().is_empty() {
-            break;
-        }
+    let start = Instant::now();
+    while creation.poll(client).unwrap().is_empty() {
+        assert!(start.elapsed() < crate::support::LIMIT, "no snapshot");
         std::thread::sleep(Duration::from_millis(1));
     }
     sharing.handle(&mut session.core, Event::Connected);

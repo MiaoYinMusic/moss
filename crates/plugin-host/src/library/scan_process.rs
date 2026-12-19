@@ -222,7 +222,7 @@ mod tests {
     #[test]
     fn large_output_does_not_block_the_child() {
         let script = format!("head -c 3000000 /dev/zero; printf '\\n{MARKER}\\tend\\n'");
-        let outcome = run(shell(&script), Duration::from_secs(20)).unwrap();
+        let outcome = run(shell(&script), Duration::from_secs(30)).unwrap();
         assert!(outcome.status.unwrap().success());
         assert_eq!(outcome.records, [["end"]]);
     }
@@ -231,7 +231,7 @@ mod tests {
     fn a_grandchild_holding_stdout_does_not_block_the_parent() {
         let start = Instant::now();
         let script = format!("sleep 5 & printf '{MARKER}\\tend\\n'");
-        let outcome = run(shell(&script), Duration::from_secs(20)).unwrap();
+        let outcome = run(shell(&script), Duration::from_secs(30)).unwrap();
         assert!(outcome.status.unwrap().success());
         assert_eq!(outcome.records, [["end"]]);
         assert!(start.elapsed() < Duration::from_secs(4));
@@ -255,7 +255,7 @@ mod tests {
     fn a_hanging_child_is_killed() {
         let start = Instant::now();
         let script = format!("printf '{MARKER}\\tstart\\n'; exec sleep 30");
-        let outcome = run(shell(&script), Duration::from_millis(300)).unwrap();
+        let outcome = run(shell(&script), Duration::from_secs(2)).unwrap();
         assert!(outcome.status.is_none());
         assert_eq!(outcome.records, [["start"]]);
         assert!(start.elapsed() < Duration::from_secs(5));

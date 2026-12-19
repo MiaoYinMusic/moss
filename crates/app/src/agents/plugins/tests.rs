@@ -323,7 +323,7 @@ fn an_installed_id_is_reserved_except_for_its_existing_profile_build() {
         move |_| Ok(vec![p.clone()]),
     )
     .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while lib.find(id).is_none() {
         assert!(Instant::now() < deadline);
         lib.poll();

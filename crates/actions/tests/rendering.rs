@@ -35,7 +35,7 @@ impl Song {
         Ok(answer)
     }
     fn finish(&mut self, queued: &Value) -> Value {
-        for _ in 0..4000 {
+        for () in support::attempts() {
             self.1.tick();
             let answer = self
                 .0

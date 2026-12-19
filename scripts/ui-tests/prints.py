@@ -26,13 +26,12 @@ def heard(player, *sounds):
     """The regions of Drums in order, as this computer plays them."""
     wanted = [f"Some({sound})" for sound in sounds]
     # Effects wait for three seconds of rest, and a plug-in has to start.
-    for _ in range(3):
-        for _ in range(200):
-            state = strip(player.state(), "Drums")
-            found = [line.split(" here ")[1] for line in state.splitlines()
-                     if line.startswith("    sound here ")]
-            if found == wanted:
-                return
+    for snapshot in player.states(60):
+        state = strip(snapshot, "Drums")
+        found = [line.split(" here ")[1] for line in state.splitlines()
+                 if line.startswith("    sound here ")]
+        if found == wanted:
+            return
     raise AssertionError(f"{player.name} hears {found}, not {wanted}")
 
 
@@ -50,7 +49,7 @@ both("size 1600,960")
 both("click 303,243")
 anna.do("microphone 330", "key r")
 anna.until("recording true")
-anna.do("wait 7.6", "key space", "microphone off", "key enter")
+anna.do("wait 7.6", "key space", "wait-recorded", "microphone off", "key enter")
 heard(ben, "UpToDate")
 both("key x")
 dry, _, _, db = bounce("dry.wav")
@@ -58,7 +57,8 @@ assert db <= -90, "Bounces differ"
 
 print("1  Ben hears the effect that only Anna has")
 # The list can still be filling.
-anna.do("click " + anna.slot(1, "effect-slot"), "wait 1.5", "type " + EFFECT, "wait 0.5", "key enter")
+anna.do("click " + anna.slot(1, "effect-slot"), "type " + EFFECT,
+        f'wait-for #plugin-choice "{EFFECT}" 30', "key enter")
 # The demo song calls her so. Moss stores the settings that a plug-in has started with.
 slot = f'slot "{EFFECT}" of "Demo" settings kept'
 anna.until(slot)

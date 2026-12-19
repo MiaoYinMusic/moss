@@ -20,3 +20,4 @@
 | [moss-voice-chat](voice-chat/README.zh-CN.md) | 在网络延迟不稳定时也能连续听到协作者说话。 |
 | [moss-sharing](sharing/README.zh-CN.md) | 让多台电脑同步编辑、交换文件、一起播放和通话。 |
 | [moss-sharing-network](sharing-network/README.zh-CN.md) | 让不同网络里的 Moss 直接连到分享服务器，必要时通过中继连接。 |
+| [测试共用代码](test-support/README.zh-CN.md) | 几个 crate 的测试共用的代码，不在 Moss 里。 |

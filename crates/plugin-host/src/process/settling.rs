@@ -158,13 +158,18 @@ mod tests {
 
     #[test]
     fn who_waits_for_a_processor_is_not_idle() {
+        crate::process::timing::check(busy_threads);
+    }
+
+    fn busy_threads() -> bool {
         // More threads than processors, so that each one gets a small part.
         let count = 8 * std::thread::available_parallelism().unwrap().get();
         let stop = std::sync::atomic::AtomicBool::new(false);
+        let end = Instant::now() + Duration::from_secs(30);
         std::thread::scope(|scope| {
             for _ in 0..count {
                 scope.spawn(|| {
-                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) && Instant::now() < end {
                         std::hint::spin_loop();
                     }
                 });
@@ -176,8 +181,8 @@ mod tests {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
             let (time, busy) = (after.at - before.at, after.busy - before.busy);
             let all = time * count as u32;
-            assert!(busy > all / 2, "{busy:?} of {all:?}");
-        });
+            busy > all / 2
+        })
     }
 
     #[test]
@@ -189,7 +194,9 @@ mod tests {
             while is_open(stopped.try_recv()) {}
         });
         let id = thread.as_pthread_t();
+        let start = Instant::now();
         while time_of(id) < 50 * MS {
+            assert!(start.elapsed() < Duration::from_secs(30));
             std::thread::sleep(MS);
         }
         let part = time_of(id);

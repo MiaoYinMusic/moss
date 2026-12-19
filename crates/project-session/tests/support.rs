@@ -216,7 +216,31 @@ impl std::ops::DerefMut for Rig {
 }
 
 /// How long a test waits for something that should come soon.
-pub const LIMIT: Duration = Duration::from_secs(20);
+pub const LIMIT: Duration = Duration::from_secs(60);
+
+/// For jobs which need more than a session tick to poll.
+pub fn attempts() -> impl Iterator<Item = ()> {
+    let start = Instant::now();
+    std::iter::repeat(()).take_while(move |_| start.elapsed() < LIMIT)
+}
+
+/// Wait for messages without moving the offline sound cards.
+pub fn wait_for_message<const N: usize>(
+    mut rigs: [&mut Rig; N],
+    what: &str,
+    mut done: impl FnMut(&mut [&mut Rig; N]) -> bool,
+) {
+    for () in attempts() {
+        for rig in &mut rigs {
+            rig.tick();
+        }
+        if done(&mut rigs) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("waited for too long: {what}");
+}
 
 /// Ticks several sessions until `done`. Their engines run in real time, as the
 /// clock of the server does. Fails with `what` after [`LIMIT`].

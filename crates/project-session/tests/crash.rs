@@ -18,7 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use support::{FakePlugins, Rig, TempFolder};
 
-const LIMIT: Duration = Duration::from_secs(20);
+const LIMIT: Duration = Duration::from_secs(60);
 
 fn setup(dir: &Path) -> Setup {
     let (profile, repaired) = Profile::open(&dir.join("profile")).unwrap();

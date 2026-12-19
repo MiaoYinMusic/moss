@@ -664,12 +664,15 @@ mod tests {
                 denied(etc.join("other"));
                 denied(run.join("other/file"));
                 ready.send(()).unwrap();
-                wait.recv().unwrap();
+                wait.recv_timeout(std::time::Duration::from_secs(60))
+                    .unwrap();
                 assert_eq!(read(etc.join("resolv.conf")).unwrap(), "two");
                 // A rule for a file keeps only the file that was there.
                 denied(etc.join("hosts"));
             });
-            started.recv().unwrap();
+            started
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .unwrap();
             replace(&resolve.join("stub.conf"), "two");
             replace(&etc.join("hosts"), "two");
             replaced.send(()).unwrap();

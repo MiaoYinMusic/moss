@@ -105,6 +105,7 @@ anna.do("click 300,844", "click 614,121", "clock start.txt", "key cmd-k", "key r
 anna.until("recording true")
 anna.do("clock counting.txt", "wait 2.6", "clock recording.txt",
         "keydown a", "wait 0.2", "keyup a", "key space", "key cmd-k")
+anna.do("wait-recorded")
 anna.until("recording false")
 start = tick("start.txt")
 assert start > 4 * 15360 and tick("counting.txt") < start < tick("recording.txt")

@@ -60,13 +60,7 @@ fn until(mut ready: impl FnMut() -> bool) {
 fn play(a: &mut dyn AudioProcessor, notes: &[NoteEvent]) -> [f32; 128] {
     let mut l = [0.25; 128];
     let mut r = [0.75; 128];
-    a.process(
-        &CLOCK,
-        notes,
-        Instant::now() + Duration::from_secs(1),
-        &mut l,
-        &mut r,
-    );
+    a.process(&CLOCK, notes, Instant::now() + LONG, &mut l, &mut r);
     assert_eq!(l, r);
     l
 }

@@ -97,11 +97,6 @@ for player in (anna, ben):
               "wait-idle", "shot export.png", "choose stems", "click #audio-ok")
 for name in ("Drums", "Bass"):
     path = f"stems/{name}.wav"
-    for player in (anna, ben):
-        for _ in range(200):
-            player.do("wait 0.05")
-            if (player.folder / path).exists():
-                break
     _, _, peak, db = compare(path)
     assert peak > 0 and db == -math.inf
 anna.do("key ctrl-cmd-b", "wait-idle", "click #audio-Files-1", "shot place.png",
@@ -125,6 +120,7 @@ assert len(re.findall(r'^track \d+ "Synth" Instrument', silent, re.M)) == 2, sil
 anna.do("key cmd-k", "key r")
 anna.until("recording true")
 anna.do("wait 2.6", "keydown a", "wait 0.2", "keyup a", "key space", "key cmd-k")
+anna.do("wait-recorded")
 anna.until("recording false")
 played = agree()
 assert notes(played) == [n + 1 for n in notes(silent)], played

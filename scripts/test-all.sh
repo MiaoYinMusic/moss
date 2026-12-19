@@ -1,8 +1,8 @@
 #!/bin/bash
 # scripts/test-all.sh [NAME...]
-# Everything that tests itself, with one line for each: format, docs, clippy, the tests of all
+# Everything that tests itself, with one result for each: format, docs, clippy, the tests of all
 # crates, and the stories that work real windows of Moss, hidden and muted. Names choose
-# some of it, for example "tests", or "prints song" for two stories.
+# some of it, for example "tests", "stories" or "prints song".
 # Returns 1 if anything fails. No agent, microphone or plug-in of others takes part.
 set -uo pipefail
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
@@ -64,11 +64,11 @@ build() {
 story() {
     local file=scripts/ui-tests/$1.py
     if [[ -f $file ]]; then
-        scripts/ui-tests/run-two-windows.sh "$out/$1" "$file"
+        exec scripts/ui-tests/run-two-windows.sh "$out/$1" "$file"
     else
         # Apple's Audio Units are for the story about them.
         MOSS_DRIVE_APPLE_AU=$([[ $1 == au ]] && echo 1 || echo 0) \
-            scripts/ui-tests/run-one-window.sh "$out/$1" "scripts/ui-tests/$1.txt" --demo --clips 0
+            exec scripts/ui-tests/run-one-window.sh "$out/$1" "scripts/ui-tests/$1.txt" --demo --clips 0
     fi
 }
 
@@ -78,9 +78,15 @@ run() {
     local name=$1 start=$SECONDS log=$out/$1.log
     # What an earlier run has left must not count.
     rm -rf "${out:?}/$name" "$log" || exit
+    echo "RUN   $name"
     set -m
-    # Without the exit, the bash of macOS ends a function in the background after its first command.
-    ("${@:2}"; exit $?) </dev/null >"$log" 2>&1 &
+    if [[ $2 == story ]]; then
+        (story "$name"; exit $?) </dev/null >"$log" 2>&1 &
+    else
+        # Run the check and all its build steps under one deadline.
+        python3 -I scripts/run-limited.py "$name" bash -uo pipefail -c \
+            "$(declare -f cargo "$name")"$'\n'"$name" </dev/null >"$log" 2>&1 &
+    fi
     set +m
     if wait $!; then
         passed=$((passed + 1))
@@ -118,13 +124,15 @@ if [[ -f scripts/ui-tests/.py || -f scripts/ui-tests/.txt ]]; then
     echo "Give the story in scripts/ui-tests/ a name." >&2
     exit 2
 fi
-name=$(twice build "${all[@]}")
+name=$(twice build stories "${all[@]}")
 if [[ -n $name ]]; then
     echo "Two things are called \"$name\". Give the story in scripts/ui-tests/ another name." >&2
     exit 2
 fi
 if [[ $# == 0 ]]; then
     set -- "${all[@]}"
+elif [[ $# == 1 && $1 == stories ]]; then
+    set -- "${stories[@]}"
 fi
 for name; do
     if ! is_one_of "$name" "${all[@]}"; then

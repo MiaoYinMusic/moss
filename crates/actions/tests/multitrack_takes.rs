@@ -83,7 +83,7 @@ impl Kit {
     fn try_act(&mut self, actions: Value) -> Result<Value, Problem> {
         let request: Request =
             serde_json::from_value(json!({"label":"Edit","actions":actions})).unwrap();
-        for _ in 0..2000 {
+        for () in support::attempts() {
             match self
                 .0
                 .perform(&mut self.1, &Pointing::default(), &request)?

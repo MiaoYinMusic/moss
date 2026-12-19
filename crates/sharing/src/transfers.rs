@@ -987,7 +987,7 @@ mod tests {
         let hash = Sha256::digest(b"x").into();
         let (started, thread_id) = mpsc::channel();
         let (release, wait) = mpsc::channel();
-        let timeout = Duration::from_secs(2);
+        let timeout = crate::tests::LIMIT;
         let mut t = Transfers {
             before_sync: Some(Box::new(move || {
                 started.send(thread::current().id()).unwrap();

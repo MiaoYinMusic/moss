@@ -10,7 +10,7 @@ use support::Rig;
 fn act(d: &mut ActionRunner, s: &mut Rig, actions: Value) -> Value {
     let request: Request =
         serde_json::from_value(json!({"label":"Test","actions":actions})).unwrap();
-    for _ in 0..2000 {
+    for () in support::attempts() {
         let done = d.perform(s, &Pointing::default(), &request);
         match done.unwrap_or_else(|e| panic!("{}", e.text)) {
             Outcome::Done(answer) => return answer,
@@ -23,7 +23,7 @@ fn act(d: &mut ActionRunner, s: &mut Rig, actions: Value) -> Value {
 
 fn job(d: &mut ActionRunner, s: &mut Rig, action: Value) -> Value {
     let number = act(d, s, json!([action]))["job"].as_u64().unwrap();
-    for _ in 0..4000 {
+    for () in support::attempts() {
         s.tick();
         let job = d.job(s, number).unwrap();
         if job["finished"] == true {
@@ -42,7 +42,7 @@ fn try_knobs(d: &mut ActionRunner, s: &mut Rig, mut what: Value) -> Result<Value
 
 /// As the window does it: an early question is asked again.
 fn knobs(d: &mut ActionRunner, s: &mut Rig, what: Value) -> Value {
-    for _ in 0..2000 {
+    for () in support::attempts() {
         match try_knobs(d, s, what.clone()) {
             Ok(answer) => return answer,
             Err(e) if e.is_early => s.tick(),

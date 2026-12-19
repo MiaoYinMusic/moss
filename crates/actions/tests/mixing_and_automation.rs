@@ -10,7 +10,7 @@ use support::Rig;
 fn run(d: &mut ActionRunner, s: &mut Rig, actions: Value) -> Result<Value, Problem> {
     let request: Request =
         serde_json::from_value(json!({"label":"Mix","actions":actions})).unwrap();
-    for _ in 0..2000 {
+    for () in support::attempts() {
         match d.perform(s, &Pointing::default(), &request)? {
             Outcome::Done(result) => return Ok(result),
             Outcome::NotYet(_) => s.tick(),
@@ -617,7 +617,7 @@ fn solo_affects_mix_measurement_but_not_track_measurement() {
         )
         .unwrap();
         let id = r["job"].as_u64().unwrap();
-        for _ in 0..2000 {
+        for () in support::attempts() {
             s.tick();
             let answer = d.job(&mut s, id).unwrap();
             if answer["finished"] == true {
@@ -941,7 +941,7 @@ fn a_mute_has_only_a_short_fade_and_silent_volume_has_none() {
             .as_u64()
             .unwrap();
         let mut result = Value::Null;
-        for _ in 0..2000 {
+        for () in support::attempts() {
             s.tick();
             result = d.job(&mut s, job).unwrap();
             if result["finished"] == true {
@@ -990,7 +990,9 @@ fn follow_more_for_a_controller_only_region_and_lists() {
         let mut rows = vec![];
         loop {
             let answer = read(&mut d, &mut s, q.clone());
-            rows.extend_from_slice(answer[key].as_array().unwrap());
+            let page = answer[key].as_array().unwrap();
+            assert!(!page.is_empty() && rows.len() + page.len() <= count);
+            rows.extend_from_slice(page);
             if answer["more"] == 0 {
                 break;
             }
@@ -1054,6 +1056,7 @@ fn a_song_of_short_regions_pages_without_repeating_defaults() {
             let page = read(&mut d, &mut s, request.clone());
             bytes += page.to_string().len();
             pages += 1;
+            assert!(pages <= 260);
             for row in page["items"].as_array().unwrap() {
                 assert!(seen.insert(row["id"].as_str().unwrap().to_owned()));
                 assert_eq!(row["events"][0][0], row["at"]);

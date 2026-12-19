@@ -312,7 +312,7 @@ fn an_upgraded_server_is_asked_again_as_soon_as_the_connection_ends() {
 }
 
 fn question(listener: &TcpListener, entrance: &Entrance) -> TcpStream {
-    let (socket, _) = listener.accept().unwrap();
+    let socket = accept(listener);
     let request = moss_sharing_network::request(
         Some(&Auth::Project {
             id: [1; 16],
@@ -365,7 +365,7 @@ fn a_server_that_restarts_is_not_taken_for_an_old_one() {
     let mut guest = Guest::new(connect_to(&entrance, 1));
     // The entrance accepts, but nothing answers behind it yet.
     drop(question(&listener, &entrance));
-    let (socket, _) = listener.accept().unwrap();
+    let socket = accept(&listener);
     let mut start = [0; 6];
     wire::read_exact(&socket, &mut start, Instant::now() + LIMIT).unwrap();
     assert_eq!(&start, wire::PREFACE);
@@ -447,26 +447,37 @@ fn failed_backend_checks_are_private_and_retryable() {
 
 #[test]
 fn a_silent_question_leaves_time_for_creation_over_tls() {
+    timing::check(create_after_silence);
+}
+
+fn create_after_silence() -> bool {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let entrance = Entrance::start(listener.local_addr().unwrap());
     let config = connect_to(&entrance, 1);
     let start = Instant::now();
     let until = start + Duration::from_millis(1500);
     let mut guest = Guest::with(Client::create_until(config, until));
-    let (question, _) = listener.accept().unwrap();
+    let question = accept(&listener);
     let mut prefix = [0; 6];
     wire::read_exact(&question, &mut prefix, until).unwrap();
     assert_eq!(&prefix, b"GET /.");
     let (socket, hello) = accept_hello(&listener);
     assert!(hello.create);
-    assert!(start.elapsed() < Duration::from_millis(1000));
+    if start.elapsed() >= Duration::from_secs(1) {
+        return false;
+    }
     wire::write(&socket, &Reply::Welcome).unwrap();
     guest.wait(|e| matches!(e, Event::Connected));
-    assert!(Instant::now() < until);
+
+    Instant::now() < until
 }
 
 #[test]
 fn link_timeouts_and_close_wake_both_workers() {
+    timing::check(close_blocked_link);
+}
+
+fn close_blocked_link() -> bool {
     use wire::{Input, TimedWrite};
     let backend = TcpListener::bind("127.0.0.1:0").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -490,14 +501,16 @@ fn link_timeouts_and_close_wake_both_workers() {
     .unwrap() else {
         panic!("missing link")
     };
-    let (_stalled, _) = backend.accept().unwrap();
+    let _stalled = accept(&backend);
     let until = Instant::now() + Duration::from_millis(70);
     let err = socket.read_until(&mut [0], until).unwrap_err();
     assert!(matches!(
         err.kind(),
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
     ));
-    assert!(until.elapsed() < Duration::from_millis(500));
+    if until.elapsed() >= Duration::from_millis(500) {
+        return false;
+    }
     let until = Instant::now() + wire::SILENCE;
     thread::scope(|scope| {
         let reader = scope.spawn(|| socket.read_until(&mut [0], until));
@@ -517,4 +530,5 @@ fn link_timeouts_and_close_wake_both_workers() {
         assert!(!matches!(reader.join().unwrap(), Ok(n) if n>0));
         assert!(now.elapsed() < Duration::from_secs(1));
     });
+    true
 }

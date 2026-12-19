@@ -34,8 +34,8 @@ def lines(text, kind):
 def heard(player, name):
     """Wait until this computer plays the newest sound of every region of the track."""
     # A plug-in has to start, and renders wait for some seconds of rest.
-    for _ in range(600):
-        found = lines(strip(player.state(), name), "sound here")
+    for state in player.states(60):
+        found = lines(strip(state, name), "sound here")
         if found and all(line in ("Some(UpToDate)", "None") for line in found):
             return
     raise AssertionError(f"{player.name} hears {found} of {name}")
@@ -98,12 +98,7 @@ print("2  Both export it again, the same file")
 both("key cmd-a")
 both("choose again.mid")
 both("key alt-cmd-e")
-for player in (anna, ben):
-    for _ in range(100):
-        player.do("wait 0.05")
-        if (player.folder / "again.mid").exists():
-            break
-written = [(player.folder / "again.mid").read_bytes() for player in (anna, ben)]
+written = [player.exported("again.mid") for player in (anna, ben)]
 assert written[0] == written[1] and written[0].startswith(b"MThd"), "Different files"
 # The lead in 960 parts of a beat: time, event, time, event...
 assert bytes.fromhex("00 B0407F 00 903C64 8360 E00050 8360 803C00 00 E00040 00 90435A"
@@ -113,8 +108,8 @@ print("3  Anna gives the lead a synthesizer that Ben does not have")
 # At 1600 x 960 the tracks begin at 130 and are 84 high. Lead is the ninth.
 LEAD, VOCALS = "300,844", "300,676"
 # The list can still be filling.
-anna.do("click " + LEAD, "key enter", 'click "Instrument"', "wait 8",
-        "type " + INSTRUMENT, "wait-idle", "key enter")
+anna.do("click " + LEAD, "key enter", 'click "Instrument"',
+        "type " + INSTRUMENT, f'wait-for #plugin-choice "{INSTRUMENT}" 30', "key enter")
 slot = f'slot "{INSTRUMENT}" of "Demo"'
 expect(slot)
 anna.until("here Ready, window open")
@@ -148,7 +143,7 @@ anna.do("wait 3", "keydown tab", "keydown a", "wait 0.4", "keydown 2", "wait 0.3
         "wait 0.3", "keyup a", "keydown g", "wait 0.4", "keyup g", "keyup tab", "wait 0.6",
         "shot playing.png")
 ben.do("shot watching.png")
-anna.do("key space", "microphone off", "key cmd-k", "key enter")
+anna.do("key space", "wait-recorded", "microphone off", "key cmd-k", "key enter")
 anna.until("recording false")
 project = agree()
 lead = strip(project, "Lead")

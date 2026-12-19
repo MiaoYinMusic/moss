@@ -64,7 +64,7 @@ impl Band {
                 let mut clips = rig.project().clips();
                 clips.all(|clip| {
                     let sound = rig.region_sound(clip.id);
-                    sound != Some(moss_project_session::RegionSound::NoSound)
+                    sound == Some(moss_project_session::RegionSound::UpToDate)
                 })
             };
             is_done(anna)
@@ -108,7 +108,7 @@ impl Band {
     /// The end of something that takes a while.
     fn job(&mut self, action: Value) -> Value {
         let job = self.act(json!([action]))["job"].clone();
-        for _ in 0..4_000 {
+        for () in support::attempts() {
             self.ben.tick();
             let job = self.desk.job(&mut self.ben, job.as_u64().unwrap()).unwrap();
             if job["finished"] == true {
@@ -146,7 +146,7 @@ impl Band {
 fn perform(desk: &mut ActionRunner, rig: &mut Rig, actions: &Value) -> Result<Value, Problem> {
     let request = json!({"label":"Test","actions":actions});
     let request: Request = serde_json::from_value(request).unwrap();
-    for _ in 0..2_000 {
+    for () in support::attempts() {
         match desk.perform(rig, &Pointing::default(), &request)? {
             Outcome::Done(answer) => return Ok(answer),
             Outcome::NotYet(_) => rig.tick(),

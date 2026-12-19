@@ -18,7 +18,7 @@ fn request(actions: Value) -> Request {
 
 /// Carries it out, and waits for what has to be loaded.
 fn perform(desk: &mut ActionRunner, rig: &mut Rig, request: &Request) -> Result<Value, Problem> {
-    for _ in 0..2_000 {
+    for () in support::attempts() {
         match desk.perform(rig, &Pointing::default(), request)? {
             Outcome::Done(answer) => return Ok(answer),
             Outcome::NotYet(_) => rig.tick(),
@@ -98,6 +98,18 @@ fn the_whole_song_swings_and_what_belongs_to_somebody_else_is_told() {
         &request(json!([eighths("Hats", "Hats")])),
     )
     .unwrap();
+    agree(&mut anna, &mut ben);
+    // The settings of a new plugin are saved after a second. Not between the two looks.
+    until(
+        [&mut anna, &mut ben],
+        "the settings are saved",
+        |[anna, _]| {
+            let project = anna.project();
+            let tracks = project.tracks_in_order();
+            let slots = (tracks.iter()).filter_map(|track| project.instrument(track.id));
+            slots.filter(|slot| slot.state.is_some()).count() == 2
+        },
+    );
     agree(&mut anna, &mut ben);
     let before = anna.project().clone();
     let steps = anna.history().len();
@@ -399,7 +411,7 @@ fn prepare() -> (ActionRunner, Rig) {
 }
 
 fn finish(d: &mut ActionRunner, s: &mut Rig, n: u64) -> Value {
-    for _ in 0..2000 {
+    for () in support::attempts() {
         s.tick();
         let job = d.job(s, n).unwrap();
         if job["finished"] == true {
