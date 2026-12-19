@@ -27,6 +27,7 @@ fn now() -> u64 {
 }
 
 /// Of the unit of `mach_absolute_time`.
+#[cfg(target_os = "macos")]
 #[expect(
     deprecated,
     reason = "same timebase as the engine's private nanos_from_host"
@@ -36,6 +37,12 @@ pub(crate) fn nanos_of(ticks: u64) -> u64 {
     // SAFETY: the pointer is to a local.
     unsafe { libc::mach_timebase_info(&mut base) };
     (u128::from(ticks) * u128::from(base.numer) / u128::from(base.denom.max(1))) as u64
+}
+
+/// Linux host time is in nanoseconds already.
+#[cfg(target_os = "linux")]
+pub(crate) fn nanos_of(ticks: u64) -> u64 {
+    ticks
 }
 
 /// Enough for a plugin that sets more than a thousand knobs at once.

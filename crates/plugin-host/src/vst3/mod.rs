@@ -1,8 +1,11 @@
 //! A plugin's component and controller, from creation to termination.
 
+#[cfg_attr(target_os = "linux", path = "bundle_linux.rs")]
 pub(super) mod bundle;
 pub(super) mod com;
+#[cfg(target_os = "macos")]
 pub(super) mod controller;
+#[cfg(target_os = "macos")]
 pub(super) mod editor;
 pub(super) mod factory;
 pub(super) mod processor;

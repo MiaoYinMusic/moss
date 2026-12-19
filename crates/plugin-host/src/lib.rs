@@ -20,13 +20,22 @@
 //! comes back to the main thread to be dropped. The plugin is deactivated and
 //! terminated when the last of the two is gone.
 
+#![cfg_attr(target_os = "linux", allow(dead_code, unused_imports))]
+
+#[cfg(target_os = "macos")]
 mod audio_units;
 mod plugin_check;
 pub use plugin_check::{Check, CheckedParameter, check, check_until_cancelled};
+#[cfg(target_os = "macos")]
 mod clap;
+#[cfg(target_os = "macos")]
 pub use audio_units::registry::audio_units;
+#[cfg(target_os = "linux")]
+pub use library::registry::audio_units;
+#[cfg(target_os = "macos")]
 mod editor_window;
 mod error;
+#[cfg(target_os = "macos")]
 mod hosted;
 mod library;
 mod main_thread;
