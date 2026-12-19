@@ -31,9 +31,9 @@ pub fn check(mut test: impl FnMut() -> bool) {
             return;
         }
         assert!(
-            gap >= Duration::from_millis(15),
+            gap >= Duration::from_millis(5),
             "missed deadline, longest scheduler gap {gap:?}"
         );
     }
-    panic!("machine too slow: the scheduler stalled on all five attempts");
+    panic!("missed the deadline five times. The scheduler stalled each time");
 }

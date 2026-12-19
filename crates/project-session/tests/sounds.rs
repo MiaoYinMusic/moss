@@ -20,7 +20,7 @@ use moss_project_session::{
     AudioConfig, BounceRange, FileState, Format, JobKind, KeyPress, LoadedPlugin, PluginHost,
     RegionSound, Reply, SAMPLE_RATE, Session, SlotStatus,
 };
-use support::{FakePlugins, Rig, difference, effect, instrument, peak};
+use support::{FakePlugins, Rig, TICK, difference, effect, instrument, peak};
 
 const BEAT: i64 = TICKS_PER_QUARTER;
 const BAR: i64 = 4 * BEAT;
@@ -82,8 +82,17 @@ fn rest(rig: &mut Rig, time: Duration) {
     rig.until("a rest", |_| start.elapsed() > time);
 }
 
-/// Long enough for an effect to fade out and to leave the engine.
+/// Time for something that must not happen.
 const MOMENT: Duration = Duration::from_millis(60);
+
+/// Until an effect has faded out and has left the engine. The session and the engine
+/// answer each other several times, so what counts is the number of steps.
+fn fade(rig: &mut Rig) {
+    for _ in 0..20 {
+        rig.play_for(TICK);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
 
 /// Until the settings of the plugin are in the project.
 fn until_saved(rig: &mut Rig, slot: SlotId) {
@@ -140,7 +149,7 @@ fn an_instrument_is_heard_once_it_is_ready() {
     assert!(peak(&listen(&mut rig)) > 0.05);
 
     rig.edit(|editor| editor.remove_slot(slot)).unwrap();
-    rest(&mut rig, MOMENT);
+    fade(&mut rig);
     assert_eq!(peak(&listen(&mut rig)), 0.0);
     assert!(rig.plugins.running().is_empty());
 }
@@ -587,7 +596,7 @@ impl PluginHost for StrangeHost {
 
 /// What an audio track without regions gives: the result of the arithmetic.
 fn result(rig: &mut Rig) -> f32 {
-    rest(rig, MOMENT);
+    fade(rig);
     let heard = rig.play_for(Duration::from_millis(20));
     let last = heard[heard.len() - 1];
     assert!(heard.iter().all(|sample| *sample == last), "it has settled");

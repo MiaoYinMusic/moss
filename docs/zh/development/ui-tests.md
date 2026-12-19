@@ -179,7 +179,7 @@ MOSS_INSTRUMENT="乐器名" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
 - 故事里要等什么就写什么，用 `wait-for`、`wait-state`、`wait-recorded`、`agree()` 或 `player.until(文字)`。`wait` 只用来表示演奏多长时间。
 - Rust 测试自己拨时钟。离线引擎用 `Session::advance`，几个人在同一个房间时用 `crates/sharing/src/test_relay.rs` 里的 `Clock`。
 - 整个测试或故事至少要留 30 秒，Rust 测试里的每次等待也一样。性能指标另算。点击后，驱动只等几秒，让窗口来得及更新。需要多等一会儿，就在 `wait-for`、`wait-gone` 或 `wait-state` 后写上秒数，例如 `wait-for #play 30`。
-- 测实际耗时用 `crates/test-support/timing.rs` 里的 `timing::check`。只有没达到计时目标，而且监测线程在这次测试中有过至少 15 毫秒的停顿，才会重试。算上第一次，最多跑五次。
+- 测实际耗时用 `crates/test-support/timing.rs` 里的 `timing::check`。只有没达到计时目标，而且监测线程在这次测试中有过至少 5 毫秒的停顿，才会重试。算上第一次，最多跑五次。
 
 ## 在 GitHub 上
 

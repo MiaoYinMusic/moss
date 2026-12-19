@@ -98,6 +98,17 @@ fn the_whole_song_swings_and_what_belongs_to_somebody_else_is_told() {
         &request(json!([eighths("Hats", "Hats")])),
     )
     .unwrap();
+    // The settings of a new plugin are saved after a second. Not between the two looks.
+    until(
+        [&mut anna, &mut ben],
+        "the settings are saved",
+        |[anna, _]| {
+            let project = anna.project();
+            let tracks = project.tracks_in_order();
+            let mut slots = (tracks.iter()).filter_map(|track| project.instrument(track.id));
+            slots.all(|slot| slot.state.is_some())
+        },
+    );
     agree(&mut anna, &mut ben);
     let before = anna.project().clone();
     let steps = anna.history().len();

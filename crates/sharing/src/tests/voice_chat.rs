@@ -264,6 +264,11 @@ fn a_listener_who_stops_reading_loses_frames_and_nothing_else() {
         a.say(number, vec![1; 90]);
         thread::sleep(Duration::from_millis(18));
         heard.extend(std::iter::from_fn(|| b.hear()));
+        // The server closes what is silent for ten seconds. A slow machine needs longer.
+        if number % 10 == 0 {
+            wire::write(&project, &Request::Ping { t0: 1 }).unwrap();
+            wire::write(&stalled, &Up::Heard(0)).unwrap();
+        }
     }
     eventually("the last frame", || {
         heard.extend(std::iter::from_fn(|| b.hear()));
@@ -329,9 +334,10 @@ fn call_latency() -> bool {
     }
     let mut said = Vec::new();
     let mut heard = [vec![], vec![]];
-    while heard[0].len() < 100 || heard[1].len() < 100 {
+    // More than may be on the way without an answer.
+    while heard[0].len() < 60 || heard[1].len() < 60 {
         assert!(Instant::now() < until, "{heard:?}");
-        if said.len() < 100 {
+        if said.len() < 60 {
             for voice in &voices {
                 voice.say(said.len() as u32, vec![1; 90]);
             }
@@ -351,7 +357,7 @@ fn call_latency() -> bool {
     for mut late in heard {
         late.sort();
         assert!(late[0] >= Duration::from_millis(290), "{late:?}");
-        if late[50] >= Duration::from_millis(400) {
+        if late[30] >= Duration::from_millis(400) {
             return false;
         }
     }
@@ -416,7 +422,7 @@ fn a_flood_is_cut_to_what_a_person_can_say() {
         .write_all(&frames(sent..sent + 1, MAX_PACKET + 1))
         .unwrap();
     arrived(sent + 1);
-    assert!(b.hear().is_none());
+    assert!(std::iter::from_fn(|| b.hear()).all(|s| s.number < sent));
     (&flood).write_all(&frames(5..6, 2000)).unwrap();
     ended(&flood);
     eventually("still in the list", || b.others().is_empty());

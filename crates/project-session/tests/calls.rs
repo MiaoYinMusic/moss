@@ -71,6 +71,11 @@ fn talk(
 
 const SECOND: Duration = Duration::from_secs(1);
 
+/// One frame that comes late changes the peak, but hardly this.
+fn power(sound: &[f32]) -> f32 {
+    sound.iter().map(|it| it * it).sum::<f32>() / sound.len() as f32
+}
+
 #[test]
 fn one_hears_what_the_other_says_and_nobody_hears_a_microphone_that_is_off() {
     let (mut rigs, mut inputs) = in_a_call();
@@ -115,7 +120,7 @@ fn each_person_has_a_volume_here() {
     rigs[1].set_voice_volume(anna, -20.0);
     talk(&mut rigs, &mut inputs, SECOND / 2, |_| ());
     let soft = talk(&mut rigs, &mut inputs, SECOND, |_| ());
-    let ratio = peak(&soft[1]) / peak(&loud[1]);
+    let ratio = (power(&soft[1]) / power(&loud[1])).sqrt();
     assert!((0.05..0.2).contains(&ratio), "{ratio}");
     assert_eq!(rigs[1].call().callers[0].volume_db, -20.0);
 
