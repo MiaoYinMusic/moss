@@ -1594,6 +1594,10 @@ fn a_tempo_from_outside_the_room_counts_too() {
 
 #[test]
 fn who_drifts_away_comes_back() {
+    timing::check(drift_away);
+}
+
+fn drift_away() -> bool {
     let (mut a, mut b) = together();
     a.set_cycle(Some((0, TICKS_PER_QUARTER)), true);
     a.follow(true);
@@ -1619,8 +1623,8 @@ fn who_drifts_away_comes_back() {
     until([&mut a, &mut b], "Ben is back", |rigs| {
         distance(rigs) < 20.0
     });
-    let before_the_line = a.playhead() < 3.0 * TICKS_PER_QUARTER as f64;
-    assert!(before_the_line, "only at {}", a.playhead());
+    // At once, and not only at the next bar line.
+    a.playhead() < 3.0 * TICKS_PER_QUARTER as f64
 }
 
 #[test]
