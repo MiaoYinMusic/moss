@@ -470,3 +470,20 @@ fn the_callback_does_not_allocate() {
     assert_eq!(take.handle().status(), TakeStatus::Stopped);
     assert_eq!(crate::engine::realtime::violations_on_this_thread(), before);
 }
+
+#[test]
+fn an_input_without_realtime_priority_stays_connected() {
+    let (input, _feed) = bare_input(1);
+    stream_error(ErrorKind::RealtimeDenied, &input.monitor, &input.shared);
+    stream_error(ErrorKind::Xrun, &input.monitor, &input.shared);
+    assert!(input.is_connected());
+    assert!(!input.monitor.lost.load(Acquire));
+}
+
+#[test]
+fn a_lost_input_device_disconnects_the_input() {
+    let (input, _feed) = bare_input(1);
+    stream_error(ErrorKind::DeviceNotAvailable, &input.monitor, &input.shared);
+    assert!(!input.is_connected());
+    assert!(input.monitor.lost.load(Acquire));
+}

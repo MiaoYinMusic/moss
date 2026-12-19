@@ -818,20 +818,26 @@ pub(crate) fn open(
             let latest = now_nanos().saturating_sub(length);
             capture.receive(&buffer, captured_at.min(latest));
         },
-        // Can come from the audio thread, see the output.
-        move |error: cpal::Error| match error.kind() {
-            // The gap shows in the timestamps.
-            ErrorKind::Xrun => {}
-            _ => {
-                lost.lost.store(true, Release);
-                on_error.failed.store(true, Release);
-            }
-        },
+        move |error: cpal::Error| stream_error(error.kind(), &lost, &on_error),
         None,
     )?;
     stream.play()?;
     input.stream = Some(stream);
     Ok(input)
+}
+
+/// Can come from the audio thread, see the output.
+fn stream_error(kind: ErrorKind, monitor: &crate::devices::monitor::Status, shared: &Shared) {
+    match kind {
+        // The gap shows in the timestamps.
+        ErrorKind::Xrun => {}
+        // The stream still records, at a lower priority.
+        ErrorKind::RealtimeDenied => {}
+        _ => {
+            monitor.lost.store(true, Release);
+            shared.failed.store(true, Release);
+        }
+    }
 }
 
 /// The places of the channels in a frame. The same twice for mono.

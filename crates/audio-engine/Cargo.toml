@@ -9,4 +9,10 @@ description = "Audio thread, transport, mixing and plugin processing."
 moss-project-model.workspace = true
 cpal.workspace = true
 rtrb.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-audio.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { workspace = true, features = ["pipewire", "realtime-dbus"] }
+libc.workspace = true
