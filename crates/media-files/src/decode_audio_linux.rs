@@ -1,0 +1,58 @@
+//! Audio files can't be decoded on Linux yet. Callers see an invalid file.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::{MediaError, Peaks};
+
+const UNAVAILABLE: MediaError = MediaError::Invalid("Audio files can't be read on Linux yet.");
+
+#[derive(Clone, Debug)]
+pub struct Sound {
+    /// Interleaved left, right at the requested sample rate.
+    pub samples: Arc<[f32]>,
+    pub sample_rate: f64,
+    pub peaks: Arc<Peaks>,
+}
+
+impl Sound {
+    pub fn load(
+        _path: impl AsRef<Path>,
+        _sample_rate: f64,
+        _progress: impl FnMut(f64) -> bool,
+    ) -> Result<Self, MediaError> {
+        Err(UNAVAILABLE)
+    }
+}
+
+pub fn read_chunks(
+    _path: impl AsRef<Path>,
+    _sample_rate: f64,
+    _consume: impl FnMut(&[f32], f64) -> bool,
+) -> Result<(), MediaError> {
+    Err(UNAVAILABLE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REASON: &str = "Audio files can't be read on Linux yet.";
+
+    #[test]
+    fn load_refuses_every_file() {
+        let result = Sound::load("song.wav", 48_000., |_| true);
+        assert!(matches!(result, Err(MediaError::Invalid(REASON))));
+    }
+
+    #[test]
+    fn read_chunks_refuses_every_file() {
+        let mut chunks = 0;
+        let result = read_chunks("song.wav", 48_000., |_, _| {
+            chunks += 1;
+            true
+        });
+        assert!(matches!(result, Err(MediaError::Invalid(REASON))));
+        assert_eq!(chunks, 0);
+    }
+}

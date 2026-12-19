@@ -1,6 +1,7 @@
 //! Audio files and waveform overviews. Decode, record and export on worker
 //! threads. The audio callback can read the shared samples in a loaded Sound.
 
+#[cfg_attr(target_os = "linux", path = "decode_audio_linux.rs")]
 mod decode_audio;
 mod file_store;
 pub mod midi_file;

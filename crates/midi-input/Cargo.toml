@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 description = "MIDI input from keyboards and controllers through CoreMIDI."
 
-[dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-midi.workspace = true
 objc2-core-foundation.workspace = true
 libc.workspace = true
