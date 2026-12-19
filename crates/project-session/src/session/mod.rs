@@ -1523,6 +1523,7 @@ impl Session {
         drop(self.core.engine.poll());
 
         let mut changed = std::mem::take(&mut self.core.changed);
+        changed.held_keys = self.recording.held_changed();
         changed.devices |= self.core.engine.problem() != problem.as_deref();
         changed.files.extend(news.files);
         changed.files.extend(arrived);

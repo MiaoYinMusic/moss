@@ -564,15 +564,15 @@ impl PianoRoll {
 
     fn paint_rows(&self, playhead: f64, c: &RollContent, window: &mut Window, cx: &mut App) {
         let a = self.areas;
-        let mut lit = [false; 128];
+        let mut lit = self.held_keys;
         if self.playing && (c.region.0 as f64..c.region.1 as f64).contains(&playhead) {
             let at = playhead - c.offset as f64;
             for n in self.notes.between(at, at.floor() + 1.0) {
-                lit[usize::from(n.note.key)] = true;
+                lit |= 1 << n.note.key;
             }
         }
         if let Some(key) = self.preview {
-            lit[usize::from(key)] = true;
+            lit |= 1 << key;
         }
         let hover = self.key_at(window.mouse_position());
         let h = px(self.viewport.track_height());
@@ -627,7 +627,7 @@ impl PianoRoll {
                             b.size.height += h / 2.0;
                         }
                     }
-                    if lit[usize::from(key)] {
+                    if lit & (1 << key) != 0 {
                         bg = theme::accent();
                     } else if hover == Some(key) {
                         bg = theme::accent().opacity(0.5);

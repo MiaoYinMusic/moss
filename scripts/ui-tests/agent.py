@@ -177,6 +177,10 @@ def story():
         person.files()
     anna.do("key cmd-a")
     assert tool("read", kind="pointing")["regions"] == [clip]
+    anna.do("key cmd-k", "keydown d", "keydown a")
+    assert tool("read", kind="pointing")["held_keys"] == ["C3", "E3"]
+    anna.do("keyup a", "keyup d", "key cmd-k")
+    assert "held_keys" not in tool("read", kind="pointing")
     meter = complete(tool("measure", region=clip))
     assert meter["region"] == clip and meter["loudness_lufs"] < meter["peak_dbfs"]
     sliced = complete(edit("Play the pulse on keys", dict(do="slice_region", region=clip)))

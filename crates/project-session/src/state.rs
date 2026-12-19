@@ -107,6 +107,8 @@ pub struct Changed {
     pub tracks: bool,
     /// The growing region has grown, has begun or is gone.
     pub recording: bool,
+    /// The set of keys held on local keyboards.
+    pub held_keys: bool,
     /// Their peaks or their state.
     pub files: BTreeSet<FileHash>,
     /// The status or the window of their plugins.

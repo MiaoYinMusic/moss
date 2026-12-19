@@ -19,6 +19,100 @@ const BAR_TIME: Duration = Duration::from_secs(2);
 /// Frames of it.
 const BAR_FRAMES: usize = 96_000;
 
+#[test]
+fn held_keys_follow_fingers_without_a_live_track() {
+    let mut rig = Rig::new("Lee");
+    let voice = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    rig.select_track(Some(voice));
+    assert!(rig.live_tracks().is_empty());
+    let send = |rig: &Rig, source, message| {
+        rig.keyboards.inject(MidiEvent {
+            source,
+            host_time: rig.host_time(),
+            channel: 0,
+            message,
+        })
+    };
+    let on = Message::NoteOn {
+        key: 64,
+        velocity: 90,
+    };
+    let off = Message::NoteOff {
+        key: 64,
+        velocity: 0,
+    };
+    send(&rig, 1, off);
+    rig.play_live(LiveEvent::Sustain(true));
+    assert!(!rig.tick().held_keys);
+    send(&rig, 1, on);
+    assert!(rig.tick().held_keys);
+    send(&rig, 2, on);
+    assert!(!rig.tick().held_keys);
+    for key in [67, 60] {
+        rig.play_live(LiveEvent::NoteOn { key, velocity: 80 });
+    }
+    assert!(rig.tick().held_keys);
+    assert!(rig.held_keys().eq([60, 64, 67]));
+    send(&rig, 1, off);
+    assert!(!rig.tick().held_keys);
+    assert!(rig.held_keys().eq([60, 64, 67]));
+    send(&rig, 2, off);
+    for key in [60, 67] {
+        rig.play_live(LiveEvent::NoteOff { key });
+    }
+    assert!(rig.tick().held_keys);
+    assert!(rig.held_keys().next().is_none());
+    send(&rig, 1, on);
+    send(&rig, 1, off);
+    assert!(!rig.tick().held_keys);
+}
+
+#[test]
+fn stopping_releases_the_instrument_but_the_key_stays_down_until_lifted() {
+    let mut rig = Rig::new("Lee");
+    let (track, _) = rig.add_instrument("Keys");
+    rig.select_track(Some(track));
+    rig.play_from(0);
+    rig.play_live(LiveEvent::NoteOn {
+        key: 60,
+        velocity: 80,
+    });
+    assert!(rig.tick().held_keys);
+    rig.stop();
+    assert!(!rig.tick().held_keys);
+    assert!(rig.held_keys().eq([60]));
+    rig.play_live(LiveEvent::NoteOff { key: 60 });
+    assert!(rig.tick().held_keys);
+    assert!(rig.held_keys().next().is_none());
+}
+
+#[test]
+fn a_new_project_does_not_inherit_keys_from_the_last_one() {
+    let mut rig = Rig::new("Lee");
+    let mut event = MidiEvent {
+        source: 1,
+        host_time: 0,
+        channel: 0,
+        message: Message::NoteOn {
+            key: 60,
+            velocity: 80,
+        },
+    };
+    rig.keyboards.inject(event);
+    assert!(rig.tick().held_keys);
+    rig.close();
+    let mut next = crate::Session::create(&rig.folder().join("Next.moss"), rig.setup()).unwrap();
+    event.message = Message::NoteOff {
+        key: 60,
+        velocity: 0,
+    };
+    rig.keyboards.inject(event);
+    assert!(!next.tick().held_keys);
+    assert!(next.held_keys().next().is_none());
+}
+
 /// An effect that gives its input back later, as a limiter does.
 struct Limiter(VecDeque<f32>);
 

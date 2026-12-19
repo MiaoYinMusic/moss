@@ -82,6 +82,9 @@ pub(crate) struct Recording {
     /// The track of notes that somebody clicks in an editor, as long as they sound.
     auditioned: Option<TrackId>,
     hands: BTreeMap<TrackId, HeldMidiInput>,
+    // Fingers stay down when the transport releases the tracks.
+    down: BTreeMap<u8, u32>,
+    last_held: u128,
     was_playing: bool,
 
     monitor: input_monitoring::Monitoring,
@@ -212,7 +215,25 @@ impl Recording {
         self.hands.values_mut().for_each(HeldMidiInput::let_go);
     }
 
+    pub fn held_changed(&mut self) -> bool {
+        let held = self.down.keys().fold(0, |bits, key| bits | (1 << key));
+        std::mem::replace(&mut self.last_held, held) != held
+    }
+
     fn play(&mut self, played: &Played) {
+        match played.kind {
+            NoteKind::On { .. } => *self.down.entry(played.key).or_default() += 1,
+            NoteKind::Off => {
+                if let Some(count) = self.down.get_mut(&played.key) {
+                    *count -= 1;
+                    if *count == 0 {
+                        self.down.remove(&played.key);
+                    }
+                }
+            }
+            _ => {}
+        }
+
         let tracks = self
             .auditioned
             .as_ref()

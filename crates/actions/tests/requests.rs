@@ -1367,6 +1367,30 @@ fn hidden_import_targets_folders_and_cancelled_imports_make_no_edit() {
 }
 
 #[test]
+fn pointing_lists_only_local_held_keys_lowest_first() {
+    use moss_project_session::LiveEvent;
+
+    let (mut a, mut b) = together();
+    let mut desk = ActionRunner::new("Jo");
+    let mut read = |rig: &mut Rig| {
+        desk.read(rig, &Pointing::default(), json!({"kind":"pointing"}))
+            .unwrap()
+    };
+    assert!(read(&mut a).get("held_keys").is_none());
+    for key in [67, 60, 63] {
+        a.play_live(LiveEvent::NoteOn { key, velocity: 90 });
+    }
+    b.add_instrument("Keys");
+    agree(&mut a, &mut b);
+    assert_eq!(read(&mut a)["held_keys"], json!(["C3", "D#3", "G3"]));
+    assert!(read(&mut b).get("held_keys").is_none());
+    for key in [60, 63, 67] {
+        a.play_live(LiveEvent::NoteOff { key });
+    }
+    assert!(read(&mut a).get("held_keys").is_none());
+}
+
+#[test]
 fn pointing_numbers_match_read_and_include_the_selected_curve() {
     let (mut d, s) = prepare();
     let clip = s

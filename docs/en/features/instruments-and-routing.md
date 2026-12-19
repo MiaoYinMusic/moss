@@ -10,6 +10,8 @@ Different formats of the same plug-in cannot share settings. Take Over requires 
 
 **One keyboard can play several instrument tracks at once.** A MIDI keyboard, Musical Typing and the keys on the left of the Piano Roll all play the instrument tracks with R on. Selecting another track with R off leaves that track silent. If no instrument tracks have R on, the keyboard plays the selected instrument track. Held keys and pedals release on their original tracks.
 
+Keys you hold on a MIDI keyboard or in Musical Typing light up on the left of the Piano Roll.
+
 ## Built-in instruments
 
 Only the owner of a third-party instrument can edit its notes and settings. Others hear a rendered file. **Built-in instruments have no owner.** Each Mac generates the sound locally. Both people can edit notes, turn knobs and hear changes immediately. Start with these instruments when writing together or asking an agent to arrange music.
