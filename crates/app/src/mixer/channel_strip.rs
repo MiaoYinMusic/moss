@@ -469,6 +469,14 @@ impl ChannelStrip {
         });
     }
 
+    pub(crate) fn close_popups(&self, cx: &mut App) {
+        self.controls.update(cx, |controls, cx| {
+            controls.menu = None;
+            controls.group_menu = None;
+            cx.notify();
+        });
+    }
+
     pub fn set_levels(&self, levels: [f32; 2], peak_db: f32, cx: &mut App) {
         self.meter.update(cx, |meter, cx| {
             meter.update(levels, peak_db, Instant::now(), cx)

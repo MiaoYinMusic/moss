@@ -106,8 +106,12 @@ impl ProjectWindow {
             TextFieldEvent::Confirmed => this.confirm_entry(window, cx),
             TextFieldEvent::Cancelled => this.close_entry(window, cx),
         });
-        // Something else has the focus now and keeps it.
-        let blur = cx.on_blur(&focus, window, |this, _, cx| {
+        let blur = cx.on_blur(&focus.clone(), window, move |this, window, cx| {
+            // The window is not in front any more.
+            if focus.is_focused(window) {
+                return this.close_entry(window, cx);
+            }
+            // Something else has the focus now and keeps it.
             this.entry = None;
             cx.notify();
         });
