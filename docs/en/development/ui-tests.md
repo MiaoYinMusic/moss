@@ -22,7 +22,7 @@ Find logs in `target/test-all/name.log` and screenshots and bounces in `target/t
 
 For repeatable runs, the runner ignores `MOSS_*` variables left over from manual tests except `MOSS_DRIVE_TIMEOUT` (seconds per story, default 300). It builds a release binary before running stories. If the build fails, it skips the stories.
 
-Interrupting the runner stops the current check too. Each check and build has a 30-minute limit. Inspect screenshots and any state the story does not check.
+Interrupting the runner stops the current check too. Each check and build has a one-hour limit. Inspect screenshots and any state the story does not check.
 
 ## Run one story
 

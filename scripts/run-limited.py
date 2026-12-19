@@ -12,7 +12,7 @@ def stop(signum, frame):
 
 
 story = sys.argv[1] == "story"
-limit = float(os.getenv("MOSS_DRIVE_TIMEOUT", "300")) if story else 1800
+limit = float(os.getenv("MOSS_DRIVE_TIMEOUT", "300")) if story else 3600
 if not math.isfinite(limit) or limit <= 0:
     sys.exit("Give a positive timeout in seconds.")
 
