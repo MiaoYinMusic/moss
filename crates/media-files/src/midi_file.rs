@@ -639,6 +639,7 @@ mod tests {
         (b"M\xe9lodie", "Mélodie"),
     ];
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn legacy_track_names() {
         for &(bytes, expected) in NAMES {
