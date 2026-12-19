@@ -776,6 +776,10 @@ fn punch_out_keeps_playing_the_notes_until_the_audio_lands() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn muting_a_call_leaves_recording_monitoring_and_the_input_test_alone() {
     let (mut rig, track, mut microphone) = singer();
     rig.share().unwrap();
@@ -800,6 +804,10 @@ fn muting_a_call_leaves_recording_monitoring_and_the_input_test_alone() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn a_new_sample_rate_restarts_only_the_call_input() {
     let mut rig = Rig::new("Anna");
     rig.share().unwrap();

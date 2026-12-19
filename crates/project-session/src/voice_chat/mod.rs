@@ -162,6 +162,8 @@ impl Call {
             core.notice(FAILED);
         }
         let takes_part = core.preferences.hears_call && !self.has_failed;
+        #[cfg(target_os = "linux")]
+        let takes_part = takes_part && codec_problem().is_none();
         let client = sharing.calls_through().filter(|_| takes_part);
         let number = client.map(|(number, _)| number);
         if self.line.as_ref().map(|line| line.client) == number {
@@ -256,6 +258,10 @@ impl Call {
         if !sharing.is_shared() {
             return Err(SessionError::say(NOT_SHARED));
         }
+        #[cfg(target_os = "linux")]
+        if let Some(problem) = codec_problem() {
+            return Err(SessionError::say(problem));
+        }
         self.follow(core, sharing, recording);
         if self.has_failed {
             return Err(SessionError::say(FAILED));
@@ -305,6 +311,10 @@ impl Call {
     }
 
     fn status(&self, core: &Core, sharing: &Sharing) -> CallStatus {
+        #[cfg(target_os = "linux")]
+        if sharing.is_shared() && !self.has_failed && codec_problem().is_some() {
+            return CallStatus::Left;
+        }
         let Some(line) = &self.line else {
             return if !sharing.is_shared() || self.has_failed {
                 CallStatus::NotShared
@@ -354,6 +364,13 @@ impl Call {
 fn gains(volumes: &BTreeMap<PersonId, f32>) -> BTreeMap<PersonId, f32> {
     let gain = |db: f32| 10f32.powf(db.min(MOST_VOLUME_DB) / 20.0);
     volumes.iter().map(|(id, db)| (*id, gain(*db))).collect()
+}
+
+/// Without a codec, nothing that is said can be sent or heard.
+#[cfg(target_os = "linux")]
+fn codec_problem() -> Option<String> {
+    let error = Encoder::new().err().or_else(|| RemoteVoice::new().err());
+    error.map(|error| error.to_string())
 }
 
 fn channels(core: &Core) -> InputChannels {

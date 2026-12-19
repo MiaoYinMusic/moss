@@ -44,6 +44,10 @@ impl Rig<'_> {
 }
 
 #[gpui::test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn the_microphone_is_there_only_where_people_elsewhere_can_listen(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     let _microphone = rig.microphone();
@@ -90,6 +94,10 @@ fn the_microphone_is_there_only_where_people_elsewhere_can_listen(cx: &mut TestA
 }
 
 #[gpui::test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn the_microphone_has_a_place_in_every_window(cx: &mut TestAppContext) {
     let (_anna, mut rig, _microphone) = window(cx);
     check_bar(&mut rig, true);
@@ -146,6 +154,10 @@ pub(super) fn check_bar(rig: &mut Rig, microphone: bool) {
 }
 
 #[gpui::test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn the_command_switches_it_also_while_somebody_types(cx: &mut TestAppContext) {
     let (_anna, mut rig, _microphone) = window(cx);
     rig.click_widget("call-microphone");
@@ -160,6 +172,10 @@ fn the_command_switches_it_also_while_somebody_types(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn settings_and_close_keep_the_last_click_before_a_tick(cx: &mut TestAppContext) {
     let (_anna, rig, _microphone) = window(cx);
     let id = rig.call().callers[0].person;

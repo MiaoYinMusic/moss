@@ -1084,6 +1084,10 @@ pub fn person_colour(project: &Project, id: PersonId, chosen: Option<u32>) -> Hs
 }
 
 #[gpui::test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn late_permission_does_not_rejoin_a_call(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext;
     let [_anna, mut ben] = crate::presenters::people::in_a_call();
