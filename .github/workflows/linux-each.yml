@@ -1,0 +1,63 @@
+name: Linux each
+on:
+  push:
+    branches: [linux-checks]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  each:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends libasound2-dev libpipewire-0.3-dev libclang-dev libdbus-1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libx11-xcb-dev
+      - run: rustup toolchain install && cargo fetch --locked
+      - name: each
+        run: |
+          cat > each.py <<'PY'
+          import json, os, subprocess, sys
+          from concurrent.futures import ThreadPoolExecutor
+          cmds = [["--workspace", "--exclude", "moss-plugin-host", "--features", "moss/drive", "--lib", "--bins", "--tests"],
+                  ["-p", "moss-plugin-host", "--lib", "--test", "linux_plugin_dirs"]]
+          os.environ["MOSS_TEST_HIDDEN_EDITOR"] = "1"
+          jobs = []
+          for c in cmds:
+              out = subprocess.run(["cargo", "test", "--locked", "--no-run", "--message-format=json"] + c, stdout=subprocess.PIPE, check=True).stdout
+              for line in out.splitlines():
+                  m = json.loads(line)
+                  if m.get("reason") == "compiler-artifact" and m.get("executable") and m["profile"]["test"]:
+                      cwd = os.path.dirname(m["manifest_path"])
+                      names = subprocess.run([m["executable"], "--list", "--format", "terse"], cwd=cwd, stdout=subprocess.PIPE, text=True).stdout
+                      ign = subprocess.run([m["executable"], "--list", "--format", "terse", "--ignored"], cwd=cwd, stdout=subprocess.PIPE, text=True).stdout.splitlines()
+                      for n in names.splitlines():
+                          if n.endswith(": test") and n not in ign:
+                              jobs.append((os.path.basename(cwd), m["target"]["name"], m["executable"], cwd, n[:-6]))
+          print(len(jobs), "tests", flush=True)
+          def one(j):
+              crate, target, exe, cwd, name = j
+              try:
+                  p = subprocess.run([exe, "--exact", name], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=45)
+                  why = "" if p.returncode == 0 else next((l for l in p.stdout.decode(errors="replace").splitlines()[6:] if "panicked" not in l and l.strip() and "RUST_BACKTRACE" not in l), "")
+                  r = "ok" if p.returncode == 0 else "FAILED"
+              except subprocess.TimeoutExpired:
+                  r, why = "HANGS", ""
+              return "\t".join([r, crate, target, name, why[:200]])
+          with ThreadPoolExecutor(4) as pool:
+              res = list(pool.map(one, jobs))
+          open("each.tsv", "w").write("\n".join(res) + "\n")
+          for r in ("ok", "FAILED", "HANGS"):
+              print(r, sum(x.startswith(r) for x in res))
+          PY
+          python3 each.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: each
+          path: each.tsv
+          retention-days: 3
