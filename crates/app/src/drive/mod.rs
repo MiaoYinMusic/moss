@@ -372,7 +372,7 @@ enum Action<'a> {
     Wait(Duration),
     Until(Option<&'a str>, &'a str, bool, Duration),
     Recorded,
-    State(&'a str, Duration),
+    State(usize, &'a str, Duration),
     Idle,
     Save(&'a str, &'a str),
     Choose(&'a str),
@@ -515,6 +515,11 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
         }),
         "wait" => Action::Wait(seconds(word(&mut line)?)?),
         "wait-state" => {
+            let count = if line.starts_with('"') {
+                1
+            } else {
+                word(&mut line)?.parse()?
+            };
             let text = quoted(&mut line)?;
             line = line.trim_start();
             let timeout = if line.is_empty() {
@@ -522,7 +527,7 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
             } else {
                 seconds(word(&mut line)?)?
             };
-            Action::State(text, timeout)
+            Action::State(count, text, timeout)
         }
         "wait-recorded" => Action::Recorded,
         "wait-for" | "wait-gone" => {
@@ -754,10 +759,20 @@ impl Driver {
             }
             Action::Window(name) => self.select_window(name, cx).await?,
             Action::Wait(duration) => pause(duration, cx).await,
-            Action::State(text, timeout) => {
+            Action::State(count, text, timeout) => {
                 let start = Instant::now();
-                while !cx.update(|cx| project_state::read(cx)).contains(text) {
-                    ensure!(start.elapsed() < timeout, "State did not contain {text:?}.");
+                loop {
+                    let found = cx
+                        .update(|cx| project_state::read(cx))
+                        .matches(text)
+                        .count();
+                    if found >= count {
+                        break;
+                    }
+                    ensure!(
+                        start.elapsed() < timeout,
+                        "State contains {text:?} {found} times instead of {count}."
+                    );
                     pause(FRAME, cx).await;
                 }
             }

@@ -11,18 +11,19 @@ folder=$(cd "$1" && pwd)
 story=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 cd "$(dirname "$0")/../.."
 if [[ ${MOSS_DRIVE_BUILD:-1} != 0 ]]; then
+    build=(nice -n 10 cargo build --offline --locked -j 4 --release -p moss --features drive)
     if [[ ${story##*/} == server.py ]]; then
-        nice -n 10 cargo build --offline --locked -j 4 --release -p moss --features drive -p moss-sharing --bin moss --bin moss-server
-    else
-        nice -n 10 cargo build --offline --locked -j 4 --release -p moss --features drive
+        build+=(-p moss-sharing --bin moss --bin moss-server)
     fi
+    python3 -I scripts/run-limited.py build "${build[@]}"
 fi
 if [[ ${story##*/} == regions.py && -z ${MOSS_REGION_OWNER:-} ]]; then
-    MOSS_REGION_OWNER=$(bash scripts/ui-tests/build-region-owner.sh)
+    MOSS_REGION_OWNER=$(python3 -I scripts/run-limited.py build bash scripts/ui-tests/build-region-owner.sh)
     export MOSS_REGION_OWNER
 fi
 umask 077
-exec python3 -I -u - "${CARGO_TARGET_DIR:-target}/release/moss" "$folder" "$story" <<'PY'
+exec python3 -I scripts/run-limited.py story python3 -I -u - "${CARGO_TARGET_DIR:-target}/release/moss" "$folder" "$story" <<'PY'
+from contextlib import contextmanager, suppress
 import difflib
 import math
 import os
@@ -47,13 +48,52 @@ children = []
 
 def stop(signum, frame):
     if signum == signal.SIGALRM:
-        raise TimeoutError("Pair timed out. Check the logs or set MOSS_DRIVE_TIMEOUT.")
+        raise SystemExit(124)
     raise SystemExit(128 + signum)
 
 
 for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
     signal.signal(sig, stop)
-signal.setitimer(signal.ITIMER_REAL, float(os.getenv("MOSS_DRIVE_TIMEOUT", "300")))
+
+
+def reply_line(pipe, deadline, what):
+    pending = getattr(pipe, "pending", b"")
+    while b"\n" not in pending:
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([pipe], [], [], left)[0]:
+            raise TimeoutError(f"Timed out waiting for {what}")
+        chunk = os.read(pipe.fileno(), 65536)
+        if not chunk:
+            raise RuntimeError(f"Stopped before replying to {what}. Check stderr.log.")
+        pending += chunk
+    line, _, pipe.pending = pending.partition(b"\n")
+    return line
+
+
+@contextmanager
+def mcp(**options):
+    args = [anna.child.args[0], "mcp", "--profile", str(anna.folder / "settings")]
+    child = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             bufsize=0, **options)
+    failed = True
+    try:
+        yield child
+        failed = False
+    finally:
+        try:
+            child.stdin.close()
+            code = child.wait(15)
+            if code:
+                raise subprocess.CalledProcessError(code, args)
+        except BaseException:
+            with suppress(OSError, subprocess.TimeoutExpired):
+                child.kill()
+                child.wait(3)
+            if not failed:
+                raise
+        finally:
+            with suppress(OSError):
+                child.stdout.close()
 
 
 class Player:
@@ -109,10 +149,8 @@ class Player:
     def wait(self, deadline=None):
         if deadline is None:
             deadline = time.monotonic() + 45
-        pipe = self.child.stdout
-        if not select.select([pipe], [], [], max(0, deadline - time.monotonic()))[0]:
-            raise TimeoutError(f"{self.name} timed out on command {self.number}")
-        line = pipe.readline().decode("utf8").rstrip()
+        what = f"{self.name} command {self.number}"
+        line = reply_line(self.child.stdout, deadline, what).decode("utf8").rstrip()
         line = re.sub(r"moss(?:\+tls|\+server)?://\S+", "[private]", line)
         with (self.folder / "stdout.log").open("a", encoding="utf8") as log:
             print(line, file=log)
@@ -314,14 +352,13 @@ try:
     if not server_story:
         join()
     runpy.run_path(story, dict(anna=anna, ben=ben, agree=agree, compare=compare, expect=expect,
-                               together=together),
+                               together=together, mcp=mcp, reply_line=reply_line),
                    run_name="__main__")
     together("quit", "quit")
     for child in children:
         if child.wait(15) != 0:
             raise RuntimeError("Moss failed on exit. Check stderr.log.")
 finally:
-    signal.setitimer(signal.ITIMER_REAL, 0)
     for child in reversed(children):
         if child.poll() is None:
             child.terminate()
@@ -330,5 +367,5 @@ finally:
             child.wait(3)
         except subprocess.TimeoutExpired:
             child.kill()
-            child.wait()
+            child.wait(3)
 PY

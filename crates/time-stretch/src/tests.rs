@@ -4,6 +4,9 @@ use super::*;
 use std::f64::consts::TAU;
 use std::time::{Duration, Instant};
 
+#[path = "../../test-support/timing.rs"]
+mod timing;
+
 const RATE: usize = 48_000;
 const SPEEDS: [f64; 6] = [0.25, 0.5, 0.75, 140. / 120., 2., 4.];
 
@@ -389,6 +392,10 @@ fn invalid_and_cancelled() {
 
 #[test]
 fn random_short_maps_and_extreme_ratios_finish() {
+    timing::check(render_extreme_ratios);
+}
+
+fn render_extreme_ratios() -> bool {
     let mut seed = 7u32;
     let mut draw = |n| {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -422,7 +429,9 @@ fn random_short_maps_and_extreme_ratios_finish() {
             render(&x, &map, 1., method);
         }
     }
-    assert!(time.elapsed() < Duration::from_secs(60));
+    let elapsed = time.elapsed();
+    assert!(elapsed < Duration::from_secs(60));
+    elapsed < Duration::from_secs(12)
 }
 
 #[test]

@@ -1237,6 +1237,10 @@ fn offline_status_is_a_snapshot_in_the_next_greeting() {
 
 #[test]
 fn dropping_a_client_releases_a_blocked_writer() {
+    timing::check(drop_blocked_writer);
+}
+
+fn drop_blocked_writer() -> bool {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let client = Client::join(config(listener.local_addr().unwrap(), 1));
     let (done, closed) = std::sync::mpsc::channel::<()>();
@@ -1258,11 +1262,13 @@ fn dropping_a_client_releases_a_blocked_writer() {
         .unwrap();
     // Read the header and one byte so the writer is sending a large body.
     wire::read_exact(&socket, &mut [0; 5], deadline).unwrap();
+    let start = Instant::now();
     drop(client);
     assert_eq!(
         closed.recv_timeout(LIMIT),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
     );
+    start.elapsed() < Duration::from_secs(1)
 }
 
 #[test]
@@ -2533,9 +2539,12 @@ fn tls_records_that_arrive_back_to_back_are_read_in_order() {
 
 #[test]
 fn five_thousand_changes_cross_the_relay_in_order_once() {
-    if !test_relay::available() {
-        return;
+    if test_relay::available() {
+        timing::check(relay_changes);
     }
+}
+
+fn relay_changes() -> bool {
     let temp = Temp::new();
     let server = temp.server();
     let relay = test_relay::Relay::start(server.address(), true);
@@ -2554,7 +2563,9 @@ fn five_thousand_changes_cross_the_relay_in_order_once() {
         guest.client.send(edit(n)).unwrap();
     }
     let mut acked = 0;
+    let mut on_time = true;
     while acked < 5000 {
+        let early = acked <= 128;
         guest.collect();
         for event in guest.events.drain(..) {
             match event {
@@ -2567,11 +2578,12 @@ fn five_thousand_changes_cross_the_relay_in_order_once() {
                 e => panic!("{e:?}"),
             }
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(30) || acked > 128,
-            "only {acked} after 3 seconds"
-        );
-        assert!(start.elapsed() < LIMIT, "only {acked}");
+        let elapsed = start.elapsed();
+        assert!(elapsed < LIMIT, "only {acked}");
+        on_time &= elapsed < Duration::from_secs(32);
+        if early {
+            on_time &= elapsed < Duration::from_secs(3);
+        }
         thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(guest.changes.len(), 5000);
@@ -2579,6 +2591,7 @@ fn five_thousand_changes_cross_the_relay_in_order_once() {
         let n = i as u64 + 1;
         assert_eq!(record, (n, edit(n)));
     }
+    on_time
 }
 
 #[test]

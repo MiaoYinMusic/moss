@@ -64,7 +64,7 @@ jobs:
       - name: Stories in hidden windows
         if: matrix.part == 'stories'
         timeout-minutes: 45
-        run: scripts/test-all.sh $(cd scripts/ui-tests && ls *.py *.txt | sed 's/\..*$//')
+        run: scripts/test-all.sh stories
       - name: The app as for a release, without its signature
         if: matrix.part == 'lints and app'
         run: |

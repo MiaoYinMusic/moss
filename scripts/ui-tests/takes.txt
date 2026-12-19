@@ -16,6 +16,7 @@ microphone 220
 wait 3.5
 key space
 wait-recorded
+wait-state 3 "    take "
 state takes.txt
 key space
 drag 515,825 600,825
@@ -62,6 +63,7 @@ key r
 wait 10.35
 key space
 wait-recorded
+wait-state 5 "    take "
 shot two.png
 state two.txt
 # The waveform must stop at the end of the partial repeat.
@@ -78,6 +80,7 @@ key r
 wait 3.6
 key space
 wait-recorded
+wait-state 6 "    take "
 shot punched.png
 state punched.txt
 key cmd-s

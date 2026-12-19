@@ -20,6 +20,28 @@ mod timing;
 const LIMIT: Duration = Duration::from_secs(60);
 const KEY: Auth = Auth::Key([5; 32]);
 
+// Let loopback I/O finish without giving the protocol timers any more time.
+// A runnable task keeps Tokio from advancing its paused clock automatically.
+pub(crate) async fn after_advance<F: Future>(work: F) -> F::Output {
+    tokio::time::pause();
+    let start = Instant::now();
+    let watchdog = async {
+        loop {
+            assert!(
+                start.elapsed() < LIMIT,
+                "not finished at the simulated deadline"
+            );
+            tokio::task::yield_now().await;
+        }
+    };
+    let result = tokio::select! {
+        result = work => result,
+        _ = watchdog => unreachable!(),
+    };
+    tokio::time::resume();
+    result
+}
+
 fn listener() -> TcpListener {
     TcpListener::bind("127.0.0.1:0").unwrap()
 }
@@ -691,7 +713,7 @@ async fn drain_half_closed_stream() {
     pause();
     advance(Duration::from_secs(11)).await;
     resume();
-    let error = timeout(LIMIT, job).await.unwrap().unwrap().unwrap_err();
+    let error = after_advance(job).await.unwrap().unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     assert_eq!(backend.read(&mut [0]).await.unwrap(), 0);
 }

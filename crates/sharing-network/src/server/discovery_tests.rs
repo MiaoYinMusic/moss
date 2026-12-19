@@ -1,6 +1,7 @@
 //! Test relay discovery, access and idle connections.
 
 use super::*;
+use crate::connection_tests::after_advance;
 use iroh::{RelayMap, Watcher};
 use tokio::time::{advance, pause, resume};
 
@@ -112,12 +113,7 @@ async fn still_reachable_with_home_elsewhere() {
     local.shutdown().await.unwrap();
     advance_seconds(65).await;
     assert_eq!(
-        timeout(LIMIT, task)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap_err()
-            .kind(),
+        after_advance(task).await.unwrap().unwrap_err().kind(),
         io::ErrorKind::TimedOut
     );
 }
@@ -237,10 +233,7 @@ async fn idle_quic_after_a_refusal_and_a_half_closed_stream() {
     tcp.shutdown().await.unwrap();
     assert_eq!(rx.read(&mut [0]).await.unwrap(), None);
     advance_seconds(12).await;
-    assert_eq!(
-        timeout(LIMIT, tcp.read(&mut [0])).await.unwrap().unwrap(),
-        0
-    );
+    assert_eq!(after_advance(tcp.read(&mut [0])).await.unwrap(), 0);
     drop(backend);
     let (mut tx, mut rx) = conn.open_bi().await.unwrap();
     tx.write_all(&[1]).await.unwrap();
@@ -248,8 +241,8 @@ async fn idle_quic_after_a_refusal_and_a_half_closed_stream() {
     advance_seconds(45).await;
     assert!(conn.close_reason().is_none());
     advance_seconds(18).await;
-    timeout(LIMIT, conn.closed()).await.unwrap();
-    timeout(LIMIT, accept).await.unwrap().unwrap();
+    after_advance(accept).await.unwrap();
+    after_advance(conn.closed()).await;
 }
 
 #[tokio::test]

@@ -14,15 +14,15 @@ The script runs formatting checks, documentation checks, Clippy, the test suites
 
 The runner picks up new `*.py` and `*.txt` files automatically. Each must run on its own without third-party plug-ins.
 
-Pass names to run a subset, for example `scripts/test-all.sh prints song`. An unknown name gives status 2.
+Run all stories with `scripts/test-all.sh stories`, or name a few with `scripts/test-all.sh prints song`. An unknown name gives status 2.
 
-We call these scripts stories. A story’s name is its filename without the extension. Names must be unique across `*.py` and `*.txt` files. The runner reserves `format`, `docs`, `clippy`, `tests`, `host` and `build`. A conflict gives status 2.
+We call these scripts stories. A story’s name is its filename without the extension. Names must be unique across `*.py` and `*.txt` files. The runner reserves `format`, `docs`, `clippy`, `tests`, `host`, `build` and `stories`. A conflict gives status 2.
 
 Find logs in `target/test-all/name.log` and screenshots and bounces in `target/test-all/name/`. Rerunning a check clears its previous output. If you set `CARGO_TARGET_DIR`, the runner uses that directory in place of `target`.
 
 For repeatable runs, the runner ignores `MOSS_*` variables left over from manual tests except `MOSS_DRIVE_TIMEOUT` (seconds per story, default 300). It builds a release binary before running stories. If the build fails, it skips the stories.
 
-Interrupting the runner stops the current check too. A `.txt` story checks only that each command succeeds. Inspect its state files and screenshots yourself.
+Interrupting the runner stops the current check too. Each check and build has a 30-minute limit. Inspect screenshots and any state the story does not check.
 
 ## Run one story
 
@@ -37,7 +37,7 @@ Arguments from the third onward go to Moss. With no options you get the start wi
 
 The script file must exist but can be empty. The launcher builds in release mode offline. By default it mutes audio, hides the window and stops on errors. Relative paths in the script start at the output directory, which contains `stdout.log`, `stderr.log` and a separate `settings/`.
 
-After 300 seconds by default the launcher kills only the Moss process it started and exits with status 124. Set `MOSS_DRIVE_TIMEOUT=600`, `MOSS_DRIVE_VISIBLE=1` or `MOSS_DRIVE_STRICT=0` to change these defaults. Set `MOSS_DRIVE_BUILD=0` to skip rebuilding, for example when starting two copies together.
+Both launchers time out after 300 seconds by default. They allow up to 30 more seconds for cleanup, kill any remaining child processes and return 124. Set `MOSS_DRIVE_TIMEOUT=600`, `MOSS_DRIVE_VISIBLE=1` or `MOSS_DRIVE_STRICT=0` to change these defaults. Set `MOSS_DRIVE_BUILD=0` to skip rebuilding, for example when starting two copies together.
 
 You can also run `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict` directly. Omit `--drive-hidden` for a real window.
 
@@ -85,7 +85,7 @@ quit
 
 Use UTF-8 and end each command with a newline. Moss skips blank lines and comments starting with `#`. You can write one line, wait for a reply and **append to the same file**. Moss waits at end of file. It flushes standard output after each reply, either `ok number original-command` or `failed number original-command: reason`. For `type`, the reply shows `type [private]` instead of the text. Numbers start at 1. Strict mode exits with status 1 on the first failure. Otherwise the script continues.
 
-- `windows` lists windows on one line. `window 2` selects by list number. You can also use part of a title, `main`, `settings` or `start`. The window must already be open. When the current window closes, for example when opening a project from the start window, Moss switches to the new one automatically. It waits up to 15 seconds if none is available.
+- `windows` lists windows on one line. `window 2` selects by list number. You can also use part of a title, `main`, `settings` or `start`. `window` waits up to 15 seconds for a match. When the current window closes, for example when opening a project from the start window, Moss switches to the new one automatically. It waits up to 15 seconds if none is available.
 - `choose path-or-button` answers the next macOS file dialog or prompt. Put it before or after the command that triggers the dialog. Scripts cannot see these dialogs.
 - `size 1120,620` resizes the content area.
 - `key cmd-t`, `keydown a` and `keyup a` use GPUI key names. Click a text field first, then use `type some text` to insert the whole string through the input method interface. Use `paste-file file` to paste a file’s contents without showing them in the script or reply. This works only in hidden mode.
@@ -93,7 +93,7 @@ Use UTF-8 and end each command with a newline. Moss skips blank lines and commen
 - `project file` writes the complete project model, including what `state` rounds or leaves out.
 - Give `click`, `double`, `right`, `move`, `down` and `up` a target. Use `drag start end [modifiers] [milliseconds]` for a drag (default 160 ms). `scroll target dx dy` uses logical pixels. Modifiers include `cmd-shift`, `alt` and `ctrl`.
 - Targets include coordinates from the window’s top left (`162,250`), IDs (`#play`) and text (`"General"` in Settings). IDs and text target the center. Add an offset as in `#play+3,-2`. `text file` lists registered controls, text, left, top, width and height. Use coordinates for unregistered areas such as the custom timeline. Divide Retina screenshot coordinates by the scale factor. If an ID or text isn’t there yet, Moss looks again on every frame for up to 3 seconds before the command fails.
-- `wait 0.5` waits half a second. `wait-for` and `wait-gone` wait until a control appears or disappears. Give them `"text"`, `#id` or `#id "text"`, then the limit in seconds (default 5). The text only has to be part of the control’s text. With `0` they check once. `wait-state "text" [seconds]` waits until the output of `state` contains the text (default 15 seconds). `wait-recorded` waits until Moss has saved the recording. `wait-idle` waits up to 5 seconds for keys to finish processing and for windows and controls to match across two successive frames. Check background jobs separately.
+- `wait 0.5` waits half a second. `wait-for` and `wait-gone` wait until a control appears or disappears. Give them `"text"`, `#id` or `#id "text"`, then the limit in seconds (default 5). The text only has to be part of the control’s text. With `0` they check once. `wait-state "text" [seconds]` waits until the output of `state` contains the text (default 15 seconds). `wait-state 3 "text"` waits until it occurs three times. `wait-recorded` waits up to 15 seconds for recording, finishing and recovery to end. Check the expected takes or regions separately. `wait-idle` waits up to 5 seconds for keys to finish processing and for windows and controls to match across two successive frames. Check background jobs separately.
 - `shot file.png` includes the pointer. `state file` writes the current project one line at a time in a fixed format. First come the project name, tempo and time signatures, keys, chords, tempo points, markers, arrangement sections, tracks (buses and main output last), routing, sends, automation curves, plug-ins, built-in effect controls, regions, notes and controllers such as pitch bend and pedal. The `transport` line starts local state. This includes automation modes other than Read (`mode`), selections, audio devices, sharing status, calls (`call` and `caller`), people online, work in progress and recent messages. Only `MOSS_DRIVE_INCLUDE_INVITE=1` includes the invitation. The two-window runner removes it after reading.
 
   For two copies of the same project, only fields marked `here` can differ in the first part.
@@ -108,7 +108,7 @@ Run from the repository root with Python 3. The runner uses only the standard li
 scripts/ui-tests/run-two-windows.sh target/mix scripts/ui-tests/mixing.py
 ```
 
-The runner builds once and starts two hidden, muted copies of Moss. Except for `server.py`, which sets up its own connections, the first player (`anna`) saves a copy of the empty demo project and shares it. The second (`ben`) joins locally. Each run creates a new folder inside the output directory and prints its path on the first line. The `anna/` and `ben/` subdirectories each hold settings, commands, logs, screenshots and bounces. Both processes exit on completion or error.
+The runner builds Moss in release mode and starts two hidden, muted copies. For `regions.py` it also builds the `track_renders` test binary unless you set `MOSS_REGION_OWNER` to its path. Except for `server.py`, which sets up its own connections, the first player (`anna`) saves a copy of the empty demo project and shares it. The second (`ben`) joins locally. Each run creates a new folder inside the output directory and prints its path on the first line. The `anna/` and `ben/` subdirectories each hold settings, commands, logs, screenshots and bounces. Both processes exit on completion or error.
 
 In a story, use `anna.do("key x")` to operate one window, `ben.state()` to read the other player’s local state and `together(first_command, second_command)` to act at the same time. After each step, call `agree()` to wait for matching projects. It ignores `here` and local state from `transport` onward, including `solo`. After 45 seconds it reports any remaining differences.
 
@@ -178,8 +178,8 @@ A computer can stall for half a second at any moment, above all the virtual Macs
 
 - In a story, wait for what you need with `wait-for`, `wait-state`, `wait-recorded`, `agree()` or `player.until(text)`. Use `wait` only for the length of a performance.
 - In Rust tests, move the clock yourself. `Session::advance` does this for the offline engine and `Clock` in `crates/sharing/src/test_relay.rs` for several clients in one room.
-- Every wait needs a limit of at least 30 seconds. It costs nothing when all goes well. No loop may run forever.
-- Some tests have to measure real time. `check` in `crates/test-support/timing.rs` repeats such a test up to five times, but only if the computer itself stalled.
+- Allow at least 30 seconds for a whole test or story and for individual waits in Rust tests. Measure timing targets separately. The driver waits briefly for the window to respond to a click. Append a longer limit in seconds to `wait-for`, `wait-gone` or `wait-state` as in `wait-for #play 30`.
+- Use `timing::check` in `crates/test-support/timing.rs` for real-time measurements. A missed timing target gets another attempt only if the monitor thread saw a gap of at least 15 ms somewhere during that attempt. There are at most five attempts in all.
 
 ## On GitHub
 

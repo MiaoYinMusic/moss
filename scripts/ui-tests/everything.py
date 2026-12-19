@@ -9,9 +9,7 @@ import itertools
 import json
 import math
 import os
-import select
 import struct
-import subprocess
 import time
 import wave
 
@@ -79,8 +77,7 @@ def rpc(method, params, first=False):
         return
     if first:
         anna.do('wait-for "wants to work"', "click #agent-allow")
-    assert select.select([client.stdout], [], [], 30)[0], method
-    reply = json.loads(client.stdout.readline())
+    reply = json.loads(reply_line(client.stdout, time.monotonic() + 30, method))
     assert reply.get("id") == key and "result" in reply, reply
     return reply["result"]
 
@@ -575,25 +572,16 @@ def bounce():
 
 
 both("size 1440,900", "wait-idle")
-with subprocess.Popen([anna.child.args[0], "mcp", "--profile", str(anna.folder / "settings")],
-                      cwd=anna.folder, env=dict(os.environ, HOME=str(anna.folder)),
-                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as client:
-    try:
-        connect()
-        keys()
-        microphones()
-        vocals()
-        stacks()
-        layers()
-        sampler()
-        arrangement()
-        music()
-        mix()
-        export()
-        bounce()
-    finally:
-        client.stdin.close()
-        try:
-            client.wait(15)
-        except subprocess.TimeoutExpired:
-            client.kill()
+with mcp(cwd=anna.folder, env=dict(os.environ, HOME=str(anna.folder))) as client:
+    connect()
+    keys()
+    microphones()
+    vocals()
+    stacks()
+    layers()
+    sampler()
+    arrangement()
+    music()
+    mix()
+    export()
+    bounce()

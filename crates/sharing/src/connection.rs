@@ -654,6 +654,10 @@ mod tests {
 
     #[test]
     fn one_slow_lookup_times_out_and_its_result_expires() {
+        crate::tests::timing::check(slow_lookup);
+    }
+
+    fn slow_lookup() -> bool {
         let limit = crate::tests::LIMIT;
         let calls = Arc::new(AtomicUsize::new(0));
         let count = calls.clone();
@@ -662,10 +666,12 @@ mod tests {
         let resolver = Resolver::with_lookup(move || {
             let n = count.fetch_add(1, Ordering::SeqCst);
             if n == 0 {
-                wait.lock().unwrap().recv_timeout(limit).unwrap();
+                // Even on timeout, return an answer so the caller wakes up.
+                let _ = wait.lock().unwrap().recv_timeout(limit);
             }
             vec![SocketAddr::from(([127, 0, 0, 1], 100 + n as u16))]
         });
+        let start = Instant::now();
         for _ in 0..2 {
             let result = resolver.resolve(
                 "relay.moss.test",
@@ -674,6 +680,8 @@ mod tests {
             );
             assert!(result.is_err());
         }
+        let elapsed = start.elapsed();
+        assert!(elapsed < limit);
         // Neither call waited for the answer. Let it finish before asking again.
         release.send(()).unwrap();
         let pool = &resolver.pool;
@@ -688,5 +696,6 @@ mod tests {
             .resolve("relay.moss.test", 443, Instant::now() + limit)
             .unwrap();
         assert_eq!(fresh[0].port(), 101);
+        elapsed < Duration::from_millis(300)
     }
 }
