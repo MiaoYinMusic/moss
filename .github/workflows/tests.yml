@@ -20,7 +20,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Get Rust
-        run: rustup show
+        run: rustup toolchain install
       - name: Get the crates
         run: cargo fetch --locked
       - name: Build
@@ -30,10 +30,9 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
+            ~/.cargo/registry
+            target/debug
+            target/release
           key: tests-macOS-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: Many rounds
         run: |
