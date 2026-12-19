@@ -748,9 +748,14 @@ impl Editor {
         use crate::widgets::text_field::{TextField, TextFieldEvent};
         window.prevent_default();
         let previous = window.focused(cx);
+        let give_back = move |window: &mut Window, cx: &mut App| match &previous {
+            Some(previous) => previous.focus(window, cx),
+            None => window.blur(cx),
+        };
         let field = cx.new(|cx| TextField::with_value(value, cx));
         let focus = field.focus_handle(cx);
         focus.focus(window, cx);
+        let when_left = give_back.clone();
         let events = cx.subscribe_in(&field, window, move |this, field, event, window, cx| {
             match event {
                 TextFieldEvent::Changed => return,
@@ -767,15 +772,15 @@ impl Editor {
                 TextFieldEvent::Cancelled => {}
             }
             close(this);
-            if let Some(previous) = &previous {
-                previous.focus(window, cx);
-            } else {
-                window.blur(cx);
-            }
+            give_back(window, cx);
             cx.notify();
         });
-        let blur = cx.on_blur(&focus, window, move |this, _, cx| {
+        let blur = cx.on_blur(&focus.clone(), window, move |this, window, cx| {
             close(this);
+            // The window is not in front any more, and nothing else has the focus.
+            if focus.is_focused(window) {
+                when_left(window, cx);
+            }
             cx.notify();
         });
         cx.notify();

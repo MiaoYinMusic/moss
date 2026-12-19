@@ -1,13 +1,15 @@
 //! Leaving a text field in the ordinary ways.
 
+use gpui::FocusHandle;
+
 use super::*;
 use crate::commands;
 
-type Way = (&'static str, fn(&mut Rig));
+type Act = fn(&mut Rig);
+type Way = (&'static str, Act);
 
-#[gpui::test]
-fn leaving_a_field_opens_no_dialog(cx: &mut TestAppContext) {
-    let ways: [Way; 11] = [
+fn ways() -> [Way; 11] {
+    [
         ("another region", |r| {
             let at = r.at(TICKS_PER_QUARTER, 1);
             r.click(at);
@@ -32,19 +34,33 @@ fn leaving_a_field_opens_no_dialog(cx: &mut TestAppContext) {
             r.document
                 .update(r.cx, |w, cx| w.select(None, vec![MIDI, DRUMS], cx));
         }),
-    ];
+    ]
+}
+
+/// A project with a selected region, in a window that is in front. Only such a window
+/// tells that a field has lost the focus.
+fn rig(cx: &mut TestAppContext) -> Rig<'_> {
+    let mut rig = Rig::new(cx);
+    rig.cx.update(|window, _| window.activate_window());
+    let at = rig.at(TICKS_PER_QUARTER, 0);
+    rig.click(at);
+    rig.tick();
+    rig
+}
+
+fn open(rig: &mut Rig, field: &'static str) {
+    let at = rig.center(field);
+    rig.double_click(at);
+    rig.frames();
+}
+
+#[gpui::test]
+fn leaving_a_field_opens_no_dialog(cx: &mut TestAppContext) {
     for field in ["Transpose", "track-name", "lcd-tempo"] {
-        for (way, leave) in ways {
+        for (way, leave) in ways() {
             let mut cx = cx.new_app();
-            let mut rig = Rig::new(&mut cx);
-            // Only an active window tells that a field has lost the focus.
-            rig.cx.update(|window, _| window.activate_window());
-            let at = rig.at(TICKS_PER_QUARTER, 0);
-            rig.click(at);
-            rig.tick();
-            let at = rig.center(field);
-            rig.double_click(at);
-            rig.frames();
+            let mut rig = rig(&mut cx);
+            open(&mut rig, field);
             rig.cx.simulate_input("5");
             leave(&mut rig);
             rig.tick();
@@ -53,6 +69,171 @@ fn leaving_a_field_opens_no_dialog(cx: &mut TestAppContext) {
                 rig.cx.debug_bounds("dialog").is_none(),
                 "{field}, then {way}"
             );
+        }
+    }
+}
+
+fn focused(rig: &mut Rig) -> Option<FocusHandle> {
+    rig.cx.update(|window, cx| window.focused(cx))
+}
+
+#[gpui::test]
+fn leaving_a_field_gives_the_keys_back(cx: &mut TestAppContext) {
+    let fields = [
+        ("Transpose", "5"),
+        ("track-name", "Bass"),
+        ("volume", "-3"),
+        ("pan", "5"),
+        ("lcd-tempo", "90"),
+    ];
+    let mut left = 0;
+    for (field, text) in fields {
+        for (way, leave) in ways() {
+            let mut cx = cx.new_app();
+            let mut rig = rig(&mut cx);
+            open(&mut rig, field);
+            let typing = focused(&mut rig).unwrap();
+            rig.press("space", false);
+            assert!(!rig.is_playing(), "typing in {field}");
+            rig.cx.simulate_keystrokes("cmd-a");
+            rig.cx.simulate_input(text);
+            leave(&mut rig);
+            rig.tick();
+            rig.cx.update(|window, _| window.activate_window());
+            rig.frames();
+            // Some ways leave only some of the fields.
+            let is_open = (rig.cx)
+                .update(|window, _| typing.is_focused(window) && typing.is_rendered(window));
+            rig.press("space", false);
+            assert_eq!(rig.is_playing(), !is_open, "{field}, then {way}");
+            left += usize::from(!is_open);
+        }
+    }
+    // Tab leaves none. A strip and the control bar keep theirs if only something else
+    // is selected, and the control bar also if a part of the window opens or closes.
+    assert_eq!(left, 41);
+}
+
+#[gpui::test]
+fn a_field_over_the_piano_roll_gives_the_keys_back_to_it(cx: &mut TestAppContext) {
+    let ways: [Way; 2] = [
+        ("Escape", |r| r.cx.simulate_keystrokes("escape")),
+        ("another window", |r| r.cx.deactivate_window()),
+    ];
+    for (way, leave) in ways {
+        let mut cx = cx.new_app();
+        let mut rig = rig(&mut cx);
+        rig.cx.dispatch_action(TogglePianoRoll);
+        rig.frames();
+        let roll = focused(&mut rig);
+        rig.timeline.update_in(rig.cx, |timeline, window, cx| {
+            timeline.rename_selected_track(window, cx)
+        });
+        rig.frames();
+        assert_ne!(focused(&mut rig), roll);
+        leave(&mut rig);
+        rig.frames();
+        assert_eq!(focused(&mut rig), roll, "{way}");
+    }
+}
+
+#[gpui::test]
+fn the_focus_goes_where_escape_takes_it(cx: &mut TestAppContext) {
+    let lower: [Act; 3] = [
+        |_| {},
+        |r| r.cx.dispatch_action(TogglePianoRoll),
+        |r| r.cx.dispatch_action(commands::ToggleMixer),
+    ];
+    let gone = [
+        "Escape",
+        "another window",
+        "the inspector",
+        "the next track",
+    ];
+    for prepare in lower {
+        for field in ["Transpose", "track-name"] {
+            let ways = ways().into_iter().filter(|(way, _)| gone.contains(way));
+            let after = ways.map(|(way, leave)| {
+                let mut cx = cx.new_app();
+                let mut rig = rig(&mut cx);
+                prepare(&mut rig);
+                rig.frames();
+                open(&mut rig, field);
+                leave(&mut rig);
+                rig.tick();
+                rig.frames();
+                let project = rig.shell(|shell| shell.focus.clone());
+                (way, rig.cx.update(|window, _| project.is_focused(window)))
+            });
+            let after: Vec<_> = after.collect();
+            assert_eq!(after.len(), gone.len());
+            assert!(after.iter().all(|(_, it)| *it), "{field}: {after:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_field_in_an_open_panel_gives_the_keys_to_the_panel(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.click_widget("group-slot");
+    rig.frames();
+    let panel = focused(&mut rig);
+    rig.click_widget("new-group");
+    rig.frames();
+    assert_ne!(focused(&mut rig), panel);
+    rig.cx.deactivate_window();
+    rig.frames();
+    assert_eq!(focused(&mut rig), panel);
+    rig.press("space", false);
+    assert!(!rig.is_playing());
+}
+
+#[gpui::test]
+fn a_field_that_followed_another_one_gives_the_keys_back(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    for _ in 0..2 {
+        rig.timeline.update_in(rig.cx, |timeline, window, cx| {
+            timeline.rename_selected_track(window, cx)
+        });
+        rig.frames();
+    }
+    rig.cx.simulate_keystrokes("escape");
+    rig.frames();
+    rig.press("space", false);
+    assert!(rig.is_playing());
+}
+
+#[gpui::test]
+fn a_panel_that_closes_takes_its_menus_along(cx: &mut TestAppContext) {
+    let inspector = |r: &mut Rig| r.cx.dispatch_action(commands::ToggleInspector);
+    let mixer = |r: &mut Rig| r.cx.dispatch_action(commands::ToggleMixer);
+    let editor = |r: &mut Rig| r.cx.dispatch_action(TogglePianoRoll);
+    // The panel, what closes it, and what opens it again.
+    let ways: [(&str, Act, Act); 3] = [
+        ("the inspector", inspector, inspector),
+        ("the mixer", mixer, mixer),
+        ("the mixer", editor, mixer),
+    ];
+    for (slot, item) in [("Audio FX", "menu-Gain"), ("group-slot", "new-group")] {
+        for (panel, close, reopen) in ways {
+            let mut cx = cx.new_app();
+            let mut rig = rig(&mut cx);
+            if panel == "the mixer" {
+                inspector(&mut rig);
+                mixer(&mut rig);
+                rig.frames();
+            }
+            rig.click_widget(slot);
+            rig.frames();
+            assert!(rig.cx.debug_bounds(item).is_some(), "{item} in {panel}");
+            close(&mut rig);
+            rig.frames();
+            reopen(&mut rig);
+            rig.frames();
+            assert!(rig.cx.debug_bounds(slot).is_some(), "{panel}");
+            assert!(rig.cx.debug_bounds(item).is_none(), "{item} in {panel}");
+            rig.press("space", false);
+            assert!(rig.is_playing(), "{item} in {panel}");
         }
     }
 }
