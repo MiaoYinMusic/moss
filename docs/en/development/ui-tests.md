@@ -37,7 +37,7 @@ Arguments from the third onward go to Moss. With no options you get the start wi
 
 The script file must exist but can be empty. The launcher builds in release mode offline. By default it mutes audio, hides the window and stops on errors. Relative paths in the script start at the output directory, which contains `stdout.log`, `stderr.log` and a separate `settings/`.
 
-After 120 seconds by default the launcher kills only the Moss process it started and exits with status 124. Set `MOSS_DRIVE_TIMEOUT=300`, `MOSS_DRIVE_VISIBLE=1` or `MOSS_DRIVE_STRICT=0` to change these defaults. Set `MOSS_DRIVE_BUILD=0` to skip rebuilding, for example when starting two copies together.
+After 300 seconds by default the launcher kills only the Moss process it started and exits with status 124. Set `MOSS_DRIVE_TIMEOUT=600`, `MOSS_DRIVE_VISIBLE=1` or `MOSS_DRIVE_STRICT=0` to change these defaults. Set `MOSS_DRIVE_BUILD=0` to skip rebuilding, for example when starting two copies together.
 
 You can also run `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict` directly. Omit `--drive-hidden` for a real window.
 
@@ -48,6 +48,8 @@ By default no plug-ins appear. List plug-in folders in `MOSS_DRIVE_PLUGINS`, sep
 Both the launcher and direct runs use GPUI to dispatch input and draw screenshots. Neither needs Accessibility or Screen Recording permission.
 
 Scripted Moss never opens the microphone. Its 8 inputs record silence until `microphone 440` supplies a 440 Hz sine wave. Each successive input is a little quieter. `microphone 0` restores silence. `microphone off` stops the signal entirely, as if the device were closed.
+
+Hidden mode uses no audio device. Moss renders offline in step with the clock. If the computer stalls, Moss catches up block by block, sound and microphone together, so a slow computer does not split a recording. With `MOSS_DRIVE_VISIBLE=1` Moss plays through the real device and a stall can interrupt the recording.
 
 Hidden mode keeps plug-in windows offscreen. `state` reports `window open`.
 
@@ -90,8 +92,8 @@ Use UTF-8 and end each command with a newline. Moss skips blank lines and commen
 - `pinch target 0.25` zooms in like a trackpad gesture. A negative number zooms out.
 - `project file` writes the complete project model, including what `state` rounds or leaves out.
 - Give `click`, `double`, `right`, `move`, `down` and `up` a target. Use `drag start end [modifiers] [milliseconds]` for a drag (default 160 ms). `scroll target dx dy` uses logical pixels. Modifiers include `cmd-shift`, `alt` and `ctrl`.
-- Targets include coordinates from the window’s top left (`162,250`), IDs (`#play`) and text (`"General"` in Settings). IDs and text target the center. Add an offset as in `#play+3,-2`. `text file` lists registered controls, text, left, top, width and height. Use coordinates for unregistered areas such as the custom timeline. Divide Retina screenshot coordinates by the scale factor.
-- `wait 0.5` waits half a second. `wait-for "text" [seconds]` and `wait-gone "text" [seconds]` wait until registered text contains or stops containing a string. Both default to 5 seconds. `wait-idle` waits up to 5 seconds for keys to finish processing and for windows and controls to match across two successive frames. Check background jobs separately.
+- Targets include coordinates from the window’s top left (`162,250`), IDs (`#play`) and text (`"General"` in Settings). IDs and text target the center. Add an offset as in `#play+3,-2`. `text file` lists registered controls, text, left, top, width and height. Use coordinates for unregistered areas such as the custom timeline. Divide Retina screenshot coordinates by the scale factor. If an ID or text isn’t there yet, Moss looks again on every frame for up to 3 seconds before the command fails.
+- `wait 0.5` waits half a second. `wait-for` and `wait-gone` wait until a control appears or disappears. Give them `"text"`, `#id` or `#id "text"`, then the limit in seconds (default 5). The text only has to be part of the control’s text. With `0` they check once. `wait-state "text" [seconds]` waits until the output of `state` contains the text (default 15 seconds). `wait-recorded` waits until Moss has saved the recording. `wait-idle` waits up to 5 seconds for keys to finish processing and for windows and controls to match across two successive frames. Check background jobs separately.
 - `shot file.png` includes the pointer. `state file` writes the current project one line at a time in a fixed format. First come the project name, tempo and time signatures, keys, chords, tempo points, markers, arrangement sections, tracks (buses and main output last), routing, sends, automation curves, plug-ins, built-in effect controls, regions, notes and controllers such as pitch bend and pedal. The `transport` line starts local state. This includes automation modes other than Read (`mode`), selections, audio devices, sharing status, calls (`call` and `caller`), people online, work in progress and recent messages. Only `MOSS_DRIVE_INCLUDE_INVITE=1` includes the invitation. The two-window runner removes it after reading.
 
   For two copies of the same project, only fields marked `here` can differ in the first part.
@@ -108,7 +110,7 @@ scripts/ui-tests/run-two-windows.sh target/mix scripts/ui-tests/mixing.py
 
 The runner builds once and starts two hidden, muted copies of Moss. Except for `server.py`, which sets up its own connections, the first player (`anna`) saves a copy of the empty demo project and shares it. The second (`ben`) joins locally. Each run creates a new folder inside the output directory and prints its path on the first line. The `anna/` and `ben/` subdirectories each hold settings, commands, logs, screenshots and bounces. Both processes exit on completion or error.
 
-In a story, use `anna.do("key x")` to operate one window, `ben.state()` to read the other player’s local state and `together(first_command, second_command)` to act at the same time. After each step, call `agree()` to wait for matching projects. It ignores `here` and local state from `transport` onward, including `solo`. After 15 seconds it reports any remaining differences.
+In a story, use `anna.do("key x")` to operate one window, `ben.state()` to read the other player’s local state and `together(first_command, second_command)` to act at the same time. After each step, call `agree()` to wait for matching projects. It ignores `here` and local state from `transport` onward, including `solo`. After 45 seconds it reports any remaining differences.
 
 `expect(text)` also checks that both projects contain the text. After import or recording, `player.files(2)` waits for at least two `file` entries and for every listed file to arrive on that computer. `player.sounds()` waits for all regions to sound up to date.
 
@@ -169,6 +171,23 @@ scripts/ui-tests/run-two-windows.sh target/song scripts/ui-tests/song.py
 MOSS_INSTRUMENT="Instrument name" MOSS_DRIVE_PLUGINS_ANNA=plugin-folder \
     scripts/ui-tests/run-two-windows.sh target/song scripts/ui-tests/song.py
 ```
+
+## Tests that survive a slow computer
+
+A computer can stall for half a second at any moment, above all the virtual Macs on GitHub. A test must not depend on speed.
+
+- In a story, wait for what you need with `wait-for`, `wait-state`, `wait-recorded`, `agree()` or `player.until(text)`. Use `wait` only for the length of a performance.
+- In Rust tests, move the clock yourself. `Session::advance` does this for the offline engine and `Clock` in `crates/sharing/src/test_relay.rs` for several clients in one room.
+- Every wait needs a limit of at least 30 seconds. It costs nothing when all goes well. No loop may run forever.
+- Some tests have to measure real time. `check` in `crates/test-support/timing.rs` repeats such a test up to five times, but only if the computer itself stalled.
+
+## On GitHub
+
+`.github/workflows/tests.yml` runs `scripts/test-all.sh` for every pull request and every change on `main`, in four parts on four Macs. It also packages `Moss.app` with `scripts/bundle.sh`. Changes that touch only documents skip these parts. `docs.yml` checks the documents each time.
+
+Open the failed part in the pull request to see the same `PASS` and `FAIL` lines. Its logs and screenshots are under **Artifacts** on the page of the run for 7 days. The workflows have no keys and may only read, because anybody can open a pull request.
+
+The first run after a change to `Cargo.lock` takes about 40 minutes. Later runs use what `main` has built.
 
 ## Arranging through MCP
 

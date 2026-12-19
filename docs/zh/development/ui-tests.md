@@ -37,7 +37,7 @@ scripts/ui-tests/run-one-window.sh target/a a.txt --demo
 
 脚本须已存在，可以是空文件。启动器离线编译 release，默认静音、隐藏、遇错退出。相对路径以输出目录为准，里面有 `stdout.log`、`stderr.log` 和独立的 `settings/`。
 
-默认 120 秒后只终止本次启动的 Moss，返回 124。可设 `MOSS_DRIVE_TIMEOUT=300`、`MOSS_DRIVE_VISIBLE=1`、`MOSS_DRIVE_STRICT=0`，或 `MOSS_DRIVE_BUILD=0`（不再编译，例如同时启动两个 Moss 时）。
+默认 300 秒后只终止本次启动的 Moss，返回 124。可设 `MOSS_DRIVE_TIMEOUT=600`、`MOSS_DRIVE_VISIBLE=1`、`MOSS_DRIVE_STRICT=0`，或 `MOSS_DRIVE_BUILD=0`（不再编译，例如同时启动两个 Moss 时）。
 
 也可直接运行 `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict`。去掉 `--drive-hidden` 使用真实窗口。
 
@@ -48,6 +48,8 @@ scripts/ui-tests/run-one-window.sh target/a a.txt --demo
 用启动脚本或直接运行都用 GPUI 分发输入、绘制截图，无需辅助功能或录屏权限。
 
 脚本里的 Moss 从不打开麦克风。它有 8 个输入，录音录到的是静音，`microphone 440` 之后是 440 Hz 的正弦波，后一个输入总比前一个轻一点，`microphone 0` 恢复静音，`microphone off` 则完全没有信号，如同设备没有开。
+
+隐藏时不用声卡，Moss 按时钟离线渲染。电脑卡住一会儿以后，Moss 把缺的声音和麦克风信号一块一块按顺序补上，所以电脑慢也不会把一遍录音切成几段。设了 `MOSS_DRIVE_VISIBLE=1` 就用真实的声卡，这时卡顿可能打断录音。
 
 隐藏时插件窗口也不出现，只在 `state` 里记为 `window open`。
 
@@ -90,8 +92,8 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `pinch 目标 0.25` 像在触控板上张开两指一样放大，负数缩小。
 - `project 文件` 写出完整的工程模型，包括 `state` 取整或省略的部分。
 - `click`、`double`、`right`、`move`、`down`、`up` 后接目标。拖动用 `drag 起点 终点 [修饰键] [毫秒]`，默认 160 毫秒。滚动用 `scroll 目标 dx dy`，单位为逻辑像素。修饰键如 `cmd-shift`、`alt`、`ctrl`。
-- 目标可写窗口左上角起算的 `162,250`、`#play` 或 `"General"`（设置窗口）。后两种取中心，可加偏移，如 `#play+3,-2`。用 `text 文件` 查看已登记的控件、文字和左、上、宽、高。自绘时间线等未登记部分用坐标。Retina 截图像素需除以缩放倍数。
-- `wait 0.5` 等半秒。`wait-for "文字" [秒]` 和 `wait-gone "文字" [秒]` 等登记文字包含或不再包含指定内容，默认 5 秒。`wait-idle` 等按键处理完且连续两帧窗口和控件一致，最多 5 秒。后台任务另行检查。
+- 目标可写窗口左上角起算的 `162,250`、`#play` 或 `"General"`（设置窗口）。后两种取中心，可加偏移，如 `#play+3,-2`。用 `text 文件` 查看已登记的控件、文字和左、上、宽、高。自绘时间线等未登记部分用坐标。Retina 截图像素需除以缩放倍数。编号或文字还没出现时，Moss 每一帧再找一次，3 秒后还没有才算失败。
+- `wait 0.5` 等半秒。`wait-for` 和 `wait-gone` 等控件出现或消失，后面写 `"文字"`、`#编号` 或 `#编号 "文字"`，再写最多等几秒，默认 5 秒。文字只要是控件文字的一部分。写 `0` 就只看一次。`wait-state "文字" [秒]` 等 `state` 的输出里有这段文字，默认 15 秒。`wait-recorded` 等录音存好。`wait-idle` 等按键处理完且连续两帧窗口和控件一致，最多 5 秒。后台任务另行检查。
 - `shot 文件.png` 带鼠标箭头。`state 文件` 按固定格式逐行写出当前工程：前半部分是工程名、速度和拍号、调号、和弦、速度点、标记、段落、轨道（最后是总线和总输出）、去向、发送、自动化曲线、插件和自带效果器的旋钮、region、音符、弯音和踏板等控制器，`transport` 那行起是这台电脑自己的状态，包括不是 Read 的自动化模式（`mode`）、选中的东西、声卡、分享状态（仅在 `MOSS_DRIVE_INCLUDE_INVITE=1` 时包含邀请，双窗口脚本读完即移除）、通话（`call` 和 `caller`）、在线的人、正在做的事和最近的提示。
 
   两个人打开同一个工程时，前半部分只有以 `here` 标出的内容可以不同。
@@ -108,7 +110,7 @@ scripts/ui-tests/run-two-windows.sh target/mix scripts/ui-tests/mixing.py
 
 只编译一次，启动两个隐藏、静音的 Moss。除 `server.py` 自己安排连接外，甲（`anna`）把空的演示工程另存后分享，乙（`ben`）在本机加入。每次运行都会在输出目录中新建一个文件夹，路径印在第一行。里面的 `anna/` 和 `ben/` 各有自己的设置、命令、日志、截图和并轨文件。脚本结束或出错时两个进程都会退出。
 
-自己写故事时，用 `anna.do("key x")` 操作窗口，`ben.state()` 读本机状态，`together(左边的命令, 右边的命令)` 同时操作。每步用 `agree()` 等两边工程一致，忽略 `here` 和从 `transport` 开始的本机状态（包括 `solo`），15 秒后仍不一致就列出差异。
+自己写故事时，用 `anna.do("key x")` 操作窗口，`ben.state()` 读本机状态，`together(左边的命令, 右边的命令)` 同时操作。每步用 `agree()` 等两边工程一致，忽略 `here` 和从 `transport` 开始的本机状态（包括 `solo`），45 秒后仍不一致就列出差异。
 
 `expect(文字)` 还会检查两边的工程都含有这段文字。导入或录音后用 `player.files(2)` 等状态里至少有两条 `file` 记录且所有这些文件都已传到这台电脑，用 `player.sounds()` 等所有片段都按现在的样子发声。
 
@@ -169,6 +171,23 @@ scripts/ui-tests/run-two-windows.sh target/song scripts/ui-tests/song.py
 MOSS_INSTRUMENT="乐器名" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
     scripts/ui-tests/run-two-windows.sh target/song scripts/ui-tests/song.py
 ```
+
+## 电脑慢也要能过
+
+电脑随时可能卡住半秒，GitHub 上的虚拟 Mac 更常见。测试不能靠电脑够快才通过。
+
+- 故事里要等什么就写什么，用 `wait-for`、`wait-state`、`wait-recorded`、`agree()` 或 `player.until(文字)`。`wait` 只用来表示演奏多长时间。
+- Rust 测试自己拨时钟。离线引擎用 `Session::advance`，几个人在同一个房间时用 `crates/sharing/src/test_relay.rs` 里的 `Clock`。
+- 每次等待都要有上限，至少 30 秒，顺利时不会多花时间。不能有不会结束的循环。
+- 有的测试只能量真实时间。`crates/test-support/timing.rs` 里的 `check` 最多重复五次，而且只在电脑自己卡住时才重复。
+
+## 在 GitHub 上
+
+每个 pull request 和 `main` 上的每次修改，`.github/workflows/tests.yml` 都会跑 `scripts/test-all.sh`，分成四份，在四台 Mac 上同时跑。它还用 `scripts/bundle.sh` 打包一次 `Moss.app`。只改文档时跳过这四份。`docs.yml` 每次都检查文档。
+
+在 pull request 里打开失败的那一份，能看到同样的 `PASS` 和 `FAIL`。日志和截图在这次运行的页面下方 **Artifacts** 里，保留 7 天。谁都能开 pull request，所以这里没有任何密钥，权限也只有读取。
+
+改过 `Cargo.lock` 以后第一次跑大约要 40 分钟，之后会用 `main` 上编译好的部分。
 
 ## 通过 MCP 编曲
 
