@@ -19,6 +19,9 @@ if not math.isfinite(limit) or limit <= 0:
 for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
     signal.signal(sig, stop)
 
+# Apple's python3 adds these. They name another SDK than the one that Rust chooses.
+for name in ("SDKROOT", "CPATH", "LIBRARY_PATH"):
+    os.environ.pop(name, None)
 child = subprocess.Popen(sys.argv[2:], start_new_session=True)
 try:
     try:
