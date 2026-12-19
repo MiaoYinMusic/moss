@@ -14,6 +14,7 @@ mod drive;
 pub mod effect_panel;
 mod file_dialogs;
 mod issue_report;
+#[cfg_attr(target_os = "linux", path = "macos_linux.rs")]
 mod macos;
 mod menus;
 pub mod mixer;
@@ -131,6 +132,11 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(problem) = macos::display_problem() {
+        eprintln!("{problem}");
+        return ExitCode::FAILURE;
     }
     let parts = args
         .profile_folder()

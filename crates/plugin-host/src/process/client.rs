@@ -15,7 +15,9 @@ use std::{env, fmt, pin};
 
 use futures_channel::oneshot;
 use moss_audio_engine::AudioProcessor;
+#[cfg(target_os = "macos")]
 use objc2::MainThreadMarker;
+#[cfg(target_os = "macos")]
 use objc2_app_kit::{NSApplication, NSRunningApplication};
 
 use super::executable;
@@ -289,6 +291,7 @@ impl PluginProcess {
     /// Opens the editor in a window of its own, or brings it to the front.
     pub fn open_editor(&self) -> impl Future<Output = Result<(), PluginError>> + use<> {
         // Only the active app can pass that on. The plugin process takes it.
+        #[cfg(target_os = "macos")]
         if let Some(main_thread) = MainThreadMarker::new()
             && let Some(plugin) =
                 NSRunningApplication::runningApplicationWithProcessIdentifier(self.id() as i32)

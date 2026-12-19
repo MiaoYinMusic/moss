@@ -44,6 +44,20 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    /// CoreAudio reports overloads from the audio thread itself, so this must be as
+    /// careful as [`callback`](Self::callback).
+    fn stream_error(&self, kind: ErrorKind) {
+        match kind {
+            ErrorKind::Xrun => {
+                self.underruns.fetch_add(1, Relaxed);
+            }
+            ErrorKind::DeviceChanged => self.device_changed.store(true, Relaxed),
+            // The stream still plays, at a lower priority.
+            ErrorKind::RealtimeDenied => {}
+            _ => self.failed.store(true, Relaxed),
+        }
+    }
+
     /// The audio callback. `at_hardware` is when the first frame gets there, in
     /// nanoseconds like `now`. See the real-time rules in [`crate::renderer`].
     pub fn callback(
@@ -169,15 +183,7 @@ pub(crate) fn open(
                 }),
             });
         },
-        // CoreAudio reports overloads from the audio thread itself, so this must be
-        // as careful as the callback above.
-        move |error: cpal::Error| match error.kind() {
-            ErrorKind::Xrun => {
-                on_error.underruns.fetch_add(1, Relaxed);
-            }
-            ErrorKind::DeviceChanged => on_error.device_changed.store(true, Relaxed),
-            _ => on_error.failed.store(true, Relaxed),
-        },
+        move |error: cpal::Error| on_error.stream_error(error.kind()),
         None,
     )?;
 
@@ -214,4 +220,35 @@ pub(crate) fn follow_default(stream: &Stream, info: &mut OutputInfo, shared: &Sh
         info.buffer_frames = frames;
     }
     measure_latency(None, info, shared);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_without_realtime_priority_keeps_playing() {
+        let shared = Shared::default();
+        shared.stream_error(ErrorKind::RealtimeDenied);
+        assert!(!shared.failed.load(Relaxed));
+        assert!(!shared.device_changed.load(Relaxed));
+        assert_eq!(shared.underruns.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn a_lost_device_fails_the_stream() {
+        let shared = Shared::default();
+        shared.stream_error(ErrorKind::DeviceNotAvailable);
+        assert!(shared.failed.load(Relaxed));
+    }
+
+    #[test]
+    fn overloads_and_route_changes_do_not_fail_the_stream() {
+        let shared = Shared::default();
+        shared.stream_error(ErrorKind::Xrun);
+        shared.stream_error(ErrorKind::DeviceChanged);
+        assert_eq!(shared.underruns.load(Relaxed), 1);
+        assert!(shared.device_changed.load(Relaxed));
+        assert!(!shared.failed.load(Relaxed));
+    }
 }

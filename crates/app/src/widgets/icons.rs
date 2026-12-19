@@ -17,6 +17,7 @@ macro_rules! icons {
             }
 
             /// To be drawn with lines, without what is around it.
+            #[cfg(target_os = "macos")]
             fn body(self) -> &'static str {
                 match self { $(Self::$name => $body),* }
             }
@@ -36,6 +37,7 @@ macro_rules! icons {
     };
 }
 
+#[cfg(target_os = "macos")]
 impl Icon {
     /// As macOS draws the pointer: black, with a white edge that shows it on every colour.
     pub fn pointer(self) -> String {

@@ -238,4 +238,19 @@ mod tests {
         keyboards.inject(off);
         assert!(keyboards.router.target.lock().unwrap().is_none());
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn without_a_midi_server_there_are_no_inputs_and_the_reason() {
+        let keyboards = Keyboards::open();
+        assert!(keyboards.inputs().is_empty());
+        assert_eq!(
+            keyboards.problem(),
+            Some(moss_midi_input::MidiError::Unavailable.to_string().as_str())
+        );
+        assert_eq!(
+            keyboards.problem(),
+            Some("MIDI keyboards are not available on Linux yet.")
+        );
+    }
 }

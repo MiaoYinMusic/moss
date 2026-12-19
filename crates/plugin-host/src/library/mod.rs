@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
 use objc2::rc::autoreleasepool;
+#[cfg(target_os = "macos")]
 use objc2_foundation::{
     NSArray, NSData, NSDictionary, NSJSONReadingOptions, NSJSONSerialization, NSString,
 };
@@ -24,7 +26,25 @@ use crate::{
     scan_bundle, vst3::bundle,
 };
 
+#[cfg(target_os = "linux")]
+use crate::{Format, PluginId};
+#[cfg(target_os = "macos")]
 use crate::{Format, PluginId, audio_units::registry};
+
+/// Plug-ins are not loaded on Linux yet, so there are no Audio Units.
+#[cfg(target_os = "linux")]
+pub(crate) mod registry {
+    use crate::PluginInfo;
+
+    pub(crate) fn revision() -> u64 {
+        0
+    }
+
+    pub fn audio_units() -> Vec<PluginInfo> {
+        Vec::new()
+    }
+}
+
 type Outcome = Result<Vec<PluginInfo>, ScanError>;
 type Scanner = dyn Fn(&Path) -> Outcome + Send + Sync;
 
@@ -33,6 +53,7 @@ const RECENT: usize = 10;
 const PARALLEL: usize = 2;
 
 /// Later folders win when two bundles supply the same class.
+#[cfg(target_os = "macos")]
 pub fn default_plugin_dirs() -> Vec<PathBuf> {
     let mut folders = vec![default_plugin_dir().to_owned()];
     if let Some(home) = std::env::home_dir() {
@@ -46,6 +67,12 @@ pub fn default_plugin_dirs() -> Vec<PathBuf> {
         folders.extend(std::env::split_paths(&paths).filter(|p| p.is_absolute()));
     }
     folders
+}
+
+/// None while plug-ins are not loaded on Linux, so nothing is ever installed.
+#[cfg(target_os = "linux")]
+pub fn default_plugin_dirs() -> Vec<PathBuf> {
+    Vec::new()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -639,6 +666,7 @@ fn fingerprint(path: &Path) -> Stamp {
     stamp
 }
 
+#[cfg(target_os = "macos")]
 fn executable_name(plist: &Path) -> Option<String> {
     use objc2_foundation::NSPropertyListSerialization;
     let data = NSData::from_vec(fs::read(plist).ok()?);
@@ -653,6 +681,11 @@ fn executable_name(plist: &Path) -> Option<String> {
     .ok()?;
     let name = field(plist.downcast_ref::<NSDictionary>()?, "CFBundleExecutable")?;
     (Path::new(&name).file_name()? == name.as_str()).then_some(name)
+}
+
+#[cfg(target_os = "linux")]
+fn executable_name(_plist: &Path) -> Option<String> {
+    None
 }
 
 // Versioned binary records. Lengths precede byte strings, so names can
@@ -896,6 +929,7 @@ fn suffix() -> String {
 
 const MODULE_INFO: &str = "Contents/Resources/moduleinfo.json";
 
+#[cfg(target_os = "macos")]
 fn field(dict: &NSDictionary, key: &str) -> Option<String> {
     let value = dict.objectForKey(&NSString::from_str(key))?;
     let text = value.downcast_ref::<NSString>()?.to_string();
@@ -904,6 +938,7 @@ fn field(dict: &NSDictionary, key: &str) -> Option<String> {
 
 // Accept a shell only if we can list every audio class. Otherwise a broken
 // entry could silently hide an instrument in the middle of the list.
+#[cfg(target_os = "macos")]
 fn module_info(path: &Path) -> Option<Vec<PluginInfo>> {
     let bytes = fs::read(path.join(MODULE_INFO)).ok()?;
     autoreleasepool(|_| {
@@ -953,6 +988,11 @@ fn module_info(path: &Path) -> Option<Vec<PluginInfo>> {
         }
         (!plugins.is_empty()).then_some(plugins)
     })
+}
+
+#[cfg(target_os = "linux")]
+fn module_info(_path: &Path) -> Option<Vec<PluginInfo>> {
+    None
 }
 
 #[cfg(test)]

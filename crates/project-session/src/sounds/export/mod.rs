@@ -805,6 +805,7 @@ impl BounceSource {
 
 /// Use the spelling macOS gives a file name on disk, including decomposition
 /// of accented characters. Keep the original spelling for the actual file.
+#[cfg(target_os = "macos")]
 pub(super) fn file_key(path: &Path) -> PathBuf {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return path.into();
@@ -855,6 +856,16 @@ pub(super) fn file_key(path: &Path) -> PathBuf {
         path.with_file_name(OsStr::from_bytes(&bytes[..end]))
     } else {
         path.with_file_name(lower)
+    }
+}
+
+/// Names that differ only in case count as one, as on a Mac, so that a project
+/// exports the same file names on both.
+#[cfg(target_os = "linux")]
+pub(super) fn file_key(path: &Path) -> PathBuf {
+    match path.file_name().and_then(|n| n.to_str()) {
+        Some(name) => path.with_file_name(name.to_lowercase()),
+        None => path.into(),
     }
 }
 

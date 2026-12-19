@@ -14,10 +14,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg_attr(
+    target_os = "linux",
+    expect(dead_code, reason = "plug-ins are not published on Linux yet")
+)]
 fn path_string(path: &Path) -> io::Result<CString> {
     CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)
 }
 
+#[cfg(target_os = "linux")]
+fn attributes(_from: &Path, _to: &Path) -> io::Result<()> {
+    Err(io::Error::other("Plug-ins are not available on Linux yet."))
+}
+
+#[cfg(target_os = "macos")]
 fn attributes(from: &Path, to: &Path) -> io::Result<()> {
     let (a, b) = (path_string(from)?, path_string(to)?);
     // SAFETY: both paths are terminated, null requests temporary copy state.
@@ -225,6 +235,11 @@ impl Stage {
         fs::create_dir(&path)?;
         Ok(Self(path))
     }
+    #[cfg(target_os = "linux")]
+    pub fn publish(&self, _dest: &Path) -> io::Result<()> {
+        Err(io::Error::other("Plug-ins are not available on Linux yet."))
+    }
+    #[cfg(target_os = "macos")]
     pub fn publish(&self, dest: &Path) -> io::Result<()> {
         let (a, b) = (path_string(&self.0)?, path_string(dest)?);
         let flags = if dest.try_exists()? {

@@ -1,10 +1,13 @@
 //! Moss > Report a Problem: a new issue on GitHub, filled in as far as Moss can.
 
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
 use gpui::App;
 
-use crate::updates::{RELEASE, REPOSITORY, Version};
+#[cfg(target_os = "macos")]
+use crate::updates::RELEASE;
+use crate::updates::{REPOSITORY, Version};
 
 /// GitHub offers the same one to those who begin there.
 const TEMPLATE: &str = include_str!("../../../.github/ISSUE_TEMPLATE/problem.md");
@@ -13,7 +16,12 @@ pub fn open(cx: &App) {
     cx.open_url(&address(&about()));
 }
 
+/// The commit that this Moss was built from, when its builder said so.
+#[cfg(target_os = "linux")]
+const COMMIT: Option<&str> = option_env!("MOSS_COMMIT");
+
 /// What has to be known about this Moss and this Mac. `moss --version` prints it.
+#[cfg(target_os = "macos")]
 pub fn about() -> String {
     let system = Command::new("/usr/sbin/sysctl")
         .args(["-n", "kern.osproductversion", "machdep.cpu.brand_string"])
@@ -29,6 +37,33 @@ pub fn about() -> String {
         RELEASE.unwrap_or("built from source"),
         system.join(", ")
     )
+}
+
+/// What has to be known about this Moss and this computer. `moss --version` prints it.
+#[cfg(target_os = "linux")]
+pub fn about() -> String {
+    let os_release = std::fs::read_to_string("/etc/os-release").ok();
+    linux_about(&Version::current(), COMMIT, os_release.as_deref())
+}
+
+#[cfg(target_os = "linux")]
+fn linux_about(version: &Version, commit: Option<&str>, os_release: Option<&str>) -> String {
+    let system = os_release.and_then(pretty_name).unwrap_or("Linux");
+    format!("Moss {version} ({})\n{system}", commit.unwrap_or("unknown"))
+}
+
+/// `PRETTY_NAME` of os-release, without the quotes around it.
+#[cfg(target_os = "linux")]
+fn pretty_name(os_release: &str) -> Option<&str> {
+    let value = os_release
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("PRETTY_NAME="))?;
+    let value = ['"', '\'']
+        .iter()
+        .find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote))
+        .unwrap_or(value)
+        .trim();
+    (!value.is_empty()).then_some(value)
 }
 
 fn address(about: &str) -> String {
@@ -89,6 +124,45 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_names_the_commit_it_was_built_from_or_unknown() {
+        let version = Version::parse("1.2.3").unwrap();
+        let os_release = "NAME=\"Ubuntu\"\nPRETTY_NAME=\"Ubuntu 24.04.3 LTS\"\nID=ubuntu\n";
+
+        let built = linux_about(&version, Some("abc1234"), Some(os_release));
+        let unknown = linux_about(&version, None, Some(os_release));
+
+        assert_eq!(built, "Moss 1.2.3 (abc1234)\nUbuntu 24.04.3 LTS");
+        assert_eq!(unknown, "Moss 1.2.3 (unknown)\nUbuntu 24.04.3 LTS");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_reads_the_pretty_name_however_it_is_quoted() {
+        let version = Version::parse("1.2.3").unwrap();
+        let system = |os_release| {
+            let about = linux_about(&version, None, Some(os_release));
+            about.split_once('\n').unwrap().1.to_owned()
+        };
+
+        assert_eq!(system("PRETTY_NAME=\"Fedora Linux 41\""), "Fedora Linux 41");
+        assert_eq!(system("PRETTY_NAME='Arch Linux'"), "Arch Linux");
+        assert_eq!(system("ID=debian\nPRETTY_NAME=Debian"), "Debian");
+        assert_eq!(system("ID=debian\nPRETTY_NAME=\"\""), "Linux");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_without_os_release_is_just_linux() {
+        let version = Version::parse("1.2.3").unwrap();
+
+        let about = linux_about(&version, Some("abc1234"), None);
+
+        assert_eq!(about, "Moss 1.2.3 (abc1234)\nLinux");
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn it_knows_this_mac() {
         let about = about();

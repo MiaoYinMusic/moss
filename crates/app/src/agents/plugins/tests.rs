@@ -55,6 +55,7 @@ fn only_bounded_bundles_outside_the_profile_are_copied() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
 fn quarantine_follows_the_bundle_and_its_executable() {
     use std::ffi::CString;
     let (_dir, home, path) = folders();
