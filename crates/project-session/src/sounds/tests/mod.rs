@@ -1288,3 +1288,89 @@ fn a_copy_that_hangs_or_never_rests_does_not_keep_a_new_build_out() {
     let (crashes, ..) = stage.rig.plugin_stats(id, ([2; 16], 2));
     assert_eq!(crashes, ["It did not respond."]);
 }
+
+// ---- Linux, without decoder or plug-ins --------------------------------------------
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::path::Path;
+
+    use moss_plugin_host::{PluginError, PluginLibrary, default_plugin_dirs};
+    use moss_project_model::NewRecording;
+
+    use super::*;
+    use crate::support::TempFolder;
+    use crate::{FileState, PluginHost};
+
+    #[test]
+    fn export_names_that_differ_only_in_case_share_a_key() {
+        let key = |path: &str| export::file_key(Path::new(path));
+        assert_eq!(key("/Songs/Take.wav"), key("/Songs/TAKE.wav"));
+        assert_eq!(key("/Songs/take.wav"), key("/Songs/Take.WAV"));
+        assert_ne!(key("/Songs/Take.wav"), key("/Songs/Take 2.wav"));
+        assert_ne!(key("/Songs/Take.wav"), key("/songs/Take.wav"));
+    }
+
+    #[test]
+    fn a_region_whose_file_is_here_is_unreadable_and_silent_with_one_notice() {
+        let mut rig = Rig::new("Anna");
+        let path = rig.folder().join("Take.wav");
+        write_wav(&path, &[0.25; 96_000], SAMPLE_RATE, 2, Format::Float32).unwrap();
+        let file = file_hash(rig.core.store.put_file(&path).unwrap());
+        let recording = NewRecording {
+            file,
+            frames: 48_000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        };
+        let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+        let track = track.unwrap();
+        rig.edit(|e| e.add_recording(track, recording, 0, 0, "Take"))
+            .unwrap();
+        assert!(rig.core.store.contains(&media_hash(file)));
+
+        rig.until("it cannot be read", |s| {
+            s.file_state(file) == FileState::Damaged
+        });
+        rig.play_from(0);
+        let heard = rig.play_for(Duration::from_millis(500));
+
+        assert!(!heard.is_empty());
+        assert_eq!(peak(&heard), 0.0);
+        assert_eq!(rig.file_state(file), FileState::Damaged);
+        assert_eq!(
+            rig.notices(),
+            ["“Take” is silent. Audio files can't be read on Linux yet."]
+        );
+    }
+
+    #[test]
+    fn a_plugin_load_is_refused_as_not_installed_without_a_process() {
+        let folder = TempFolder::new("plugins");
+        let library =
+            PluginLibrary::open(folder.path().join("plugins.cache"), default_plugin_dirs());
+        let library = library.unwrap();
+        let system = SystemPlugins::default();
+        system.refresh(library.plugins());
+        let device = Device::Plugin(instrument());
+        let config = AudioConfig {
+            sample_rate: SAMPLE_RATE,
+            buffer_frames: 512,
+        };
+
+        assert!(system.installed().is_empty());
+        assert!(!system.is_installed(&device));
+
+        let mut reply = system.load(&device, config, false);
+        let answer = plugins::answer(&mut reply);
+
+        let Some(Err(PluginError::NotStarted(why))) = answer else {
+            panic!(
+                "the first poll must refuse it: {:?}",
+                answer.map(|a| a.err())
+            );
+        };
+        assert_eq!(why, "Fake Organ is not installed on this Mac");
+    }
+}

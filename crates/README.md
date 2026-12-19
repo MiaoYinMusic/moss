@@ -21,3 +21,5 @@ Follow an edit through the project, audio and sharing code. Each crate links to 
 | [moss-sharing](sharing/README.md) | Sync edits, exchange files, play together and make calls across computers. |
 | [moss-sharing-network](sharing-network/README.md) | Connect Moss directly to a sharing server across networks or use a relay when needed. |
 | [Test support](test-support/README.md) | Share code between the tests of several crates. Not part of Moss. |
+
+On Linux, some modules use a sibling file in place of the macOS one. A `#[cfg_attr(target_os = "linux", path = "name_linux.rs")]` line in the parent module selects `name_linux.rs` instead of `name.rs`. In voice-chat, `opus/linux.rs` replaces the `opus` module. Find them with `rg 'target_os = "linux", path'`.

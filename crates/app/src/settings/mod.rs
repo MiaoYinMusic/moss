@@ -3,6 +3,7 @@
 pub(super) mod plugins_tab;
 
 use std::collections::BTreeMap;
+#[cfg(target_os = "macos")]
 use std::ffi::{CStr, c_char, c_void};
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -87,6 +88,12 @@ impl Default for Settings {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn first_name() -> String {
+    std::env::var("USER").unwrap_or_else(|_| "Musician".into())
+}
+
+#[cfg(target_os = "macos")]
 fn first_name() -> String {
     #[link(name = "Foundation", kind = "framework")]
     unsafe extern "C" {

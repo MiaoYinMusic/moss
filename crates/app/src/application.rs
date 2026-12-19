@@ -347,7 +347,13 @@ fn show_chooser(problem: Option<String>, page: Option<StartPage>, cx: &mut App) 
             program.is_busy = false;
             match view {
                 Ok(start) => program.start = Some(start),
-                Err(error) => eprintln!("Moss could not open its window. {error}"),
+                Err(error) => {
+                    eprintln!("Moss could not open its window. {error}");
+                    #[cfg(target_os = "linux")]
+                    if cx.windows().is_empty() {
+                        std::process::exit(1);
+                    }
+                }
             }
         });
     })
@@ -373,6 +379,8 @@ fn open_start(
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
+        #[cfg(all(target_os = "linux", not(test)))]
+        check_first_window(window, cx);
         macos::colour_title_bar(window, theme::panel());
         let start =
             cx.new(|cx| StartWindow::new(data, has_project, window, cx).with_profile(profile));
@@ -394,6 +402,19 @@ fn open_start(
         }
         start
     })
+}
+
+/// Whichever window opens first shows whether this desktop can draw Moss.
+#[cfg(all(target_os = "linux", not(test)))]
+fn check_first_window(window: &gpui::Window, cx: &App) {
+    // Hidden scripted runs draw without a GPU on purpose.
+    #[cfg(feature = "drive")]
+    if cx.has_global::<crate::drive::Hidden>() {
+        return;
+    }
+    #[cfg(not(feature = "drive"))]
+    let _ = cx;
+    macos::require_vulkan_gpu(window);
 }
 
 fn close_start(cx: &mut App) {
@@ -620,6 +641,8 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
         ..Default::default()
     };
     let opening = cx.open_window(options, move |window, cx| {
+        #[cfg(all(target_os = "linux", not(test)))]
+        check_first_window(window, cx);
         macos::colour_title_bar(window, theme::bar());
         macos::draw_loop_pointer();
         let is_demo = session.path().is_none();

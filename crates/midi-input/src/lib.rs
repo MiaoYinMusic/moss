@@ -6,8 +6,10 @@
 //! process. If another client got there first, its run loop must stay active.
 //! Input ports and callbacks belong to the handle and are released on drop.
 
+#[cfg_attr(target_os = "linux", path = "core_midi_linux.rs")]
 mod core_midi;
 mod message;
+#[cfg_attr(target_os = "linux", path = "receive_linux.rs")]
 mod receive;
 #[cfg(test)]
 mod tests;
@@ -18,7 +20,10 @@ use std::fmt;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[cfg(target_os = "linux")]
+use core_midi::MIDIClientRef;
 use core_midi::Source;
+#[cfg(target_os = "macos")]
 use objc2_core_midi::MIDIClientRef;
 use receive::{Callback, Connection};
 
@@ -48,7 +53,12 @@ pub struct InputInfo {
 pub enum MidiError {
     Thread,
     Server(i32),
-    Connect { id: InputId, status: i32 },
+    Connect {
+        id: InputId,
+        status: i32,
+    },
+    #[cfg(target_os = "linux")]
+    Unavailable,
 }
 
 impl fmt::Display for MidiError {
@@ -63,6 +73,8 @@ impl fmt::Display for MidiError {
                 f,
                 "Couldn't connect to MIDI input {id} (OSStatus {status}). Reconnect the keyboard and refresh MIDI inputs."
             ),
+            #[cfg(target_os = "linux")]
+            Self::Unavailable => write!(f, "MIDI keyboards are not available on Linux yet."),
         }
     }
 }

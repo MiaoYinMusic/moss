@@ -264,6 +264,7 @@ impl Shared {
 
 /// Sleeps until another process or thread calls [`wake`], for `timeout` at most.
 /// Returns at once if the counter is not `seen`. May also wake up for no reason.
+#[cfg(target_os = "macos")]
 fn wait(counter: &AtomicU32, seen: u32, timeout: Duration) {
     // SAFETY: the address is valid, and the size is that of the counter. Every
     // failure, including a timeout, is handled by looking at the counter again.
@@ -280,6 +281,36 @@ fn wait(counter: &AtomicU32, seen: u32, timeout: Duration) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn wait(counter: &AtomicU32, seen: u32, timeout: Duration) {
+    let timeout = libc::timespec {
+        tv_sec: timeout.as_secs() as libc::time_t,
+        tv_nsec: timeout.subsec_nanos().into(),
+    };
+    // SAFETY: the address is that of a valid, aligned 32-bit counter, and the
+    // timeout is a local. FUTEX_WAIT without FUTEX_PRIVATE, because the counter
+    // lives in memory shared with another process. Every failure, including a
+    // timeout, is handled by looking at the counter again.
+    unsafe {
+        libc::syscall(
+            libc::SYS_futex,
+            counter.as_ptr(),
+            libc::FUTEX_WAIT,
+            seen,
+            &raw const timeout,
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wake(counter: &AtomicU32) {
+    // SAFETY: as in `wait`; wakes at most one waiter. Waking nobody is fine.
+    unsafe {
+        libc::syscall(libc::SYS_futex, counter.as_ptr(), libc::FUTEX_WAKE, 1);
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn wake(counter: &AtomicU32) {
     // SAFETY: as in `wait`. It fails if nobody waits, which is fine.
     unsafe {

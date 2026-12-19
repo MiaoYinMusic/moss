@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
 
+#[cfg(target_os = "macos")]
 use objc2_core_foundation::{CFString, CFStringEncodings};
 
 use crate::{MediaError, Pending};
@@ -174,6 +175,17 @@ pub fn parse(bytes: &[u8]) -> Result<Song> {
     Ok(song)
 }
 
+#[cfg(target_os = "linux")]
+fn track_name(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(_) => bytes.iter().copied().map(char::from).collect(),
+    }
+    .trim_matches('\0')
+    .to_owned()
+}
+
+#[cfg(target_os = "macos")]
 fn track_name(bytes: &[u8]) -> String {
     if let Ok(text) = std::str::from_utf8(bytes) {
         return text.trim_matches('\0').to_owned();
@@ -630,6 +642,16 @@ mod tests {
     #[test]
     fn legacy_track_names() {
         for &(bytes, expected) in NAMES {
+            assert_eq!(parse(&named_track(bytes)).unwrap().tracks[0].name, expected);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn track_names_are_utf8_or_else_latin1() {
+        let names: &[(&[u8], &str)] =
+            &[("Café\0".as_bytes(), "Café"), (b"M\xe9lodie\0", "Mélodie")];
+        for &(bytes, expected) in names {
             assert_eq!(parse(&named_track(bytes)).unwrap().tracks[0].name, expected);
         }
     }

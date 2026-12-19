@@ -25,9 +25,12 @@ mod client;
 mod executable;
 mod keys;
 mod protocol;
+#[cfg_attr(target_os = "linux", path = "realtime_linux.rs")]
 mod realtime;
 mod remote;
+#[cfg_attr(target_os = "linux", path = "server_linux.rs")]
 mod server;
+#[cfg(target_os = "macos")]
 mod settling;
 mod shared_memory;
 

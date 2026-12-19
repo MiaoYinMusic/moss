@@ -150,6 +150,7 @@ pub fn run_child_if_requested() {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn background_priority() {
     // SAFETY: the QoS hint applies only to this thread, at a valid priority.
     unsafe {
@@ -157,11 +158,15 @@ pub(crate) fn background_priority() {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn background_priority() {}
+
 pub(crate) fn is_clap(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("clap"))
 }
 
+#[cfg(target_os = "macos")]
 fn report_classes(bundle: &OsStr) {
     if Path::new(bundle)
         .extension()
@@ -224,6 +229,11 @@ fn report_classes(bundle: &OsStr) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn report_classes(_bundle: &OsStr) {
+    scan_process::report(&["failed", "plug-ins are not available on Linux yet"]);
+}
+
 fn interpret(path: &Path, outcome: Outcome) -> Result<Vec<PluginInfo>, ScanError> {
     let mut plugins = Vec::new();
     for record in &outcome.records {
@@ -254,6 +264,7 @@ fn interpret(path: &Path, outcome: Outcome) -> Result<Vec<PluginInfo>, ScanError
                     categories: categories.into(),
                 });
             }
+            #[cfg(target_os = "macos")]
             ["clap", id, name, vendor, version, categories]
                 if crate::clap::bundle::valid_id(id) =>
             {

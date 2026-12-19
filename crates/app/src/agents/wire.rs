@@ -1,6 +1,7 @@
 //! The helper speaks MCP. Only this small, versioned protocol crosses the socket.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(target_os = "macos")]
 use std::ffi::CString;
 use std::fs::{self, DirBuilder, File, Permissions};
 use std::io::{self, BufRead, BufReader, Write};
@@ -141,6 +142,42 @@ fn owner(actual: u32) -> io::Result<()> {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn peer(socket: &UnixStream) -> io::Result<()> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: u32::MAX,
+        gid: u32::MAX,
+    };
+    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: the connected socket is live, cred is a writable ucred and len
+    // holds its size.
+    let rc = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    credentials(&cred, len)?;
+    socket.set_write_timeout(Some(Duration::from_secs(3)))
+}
+
+/// Accepts only a complete credential record naming this effective user.
+#[cfg(target_os = "linux")]
+fn credentials(cred: &libc::ucred, len: libc::socklen_t) -> io::Result<()> {
+    if len as usize != size_of::<libc::ucred>() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    owner(cred.uid)
+}
+
+#[cfg(target_os = "macos")]
 fn peer(socket: &UnixStream) -> io::Result<()> {
     let (mut user, mut group) = (0, 0);
     // SAFETY: the connected socket is live and both outputs are writable.
@@ -165,8 +202,29 @@ fn check(path: &Path, socket: bool) -> io::Result<()> {
     Ok(())
 }
 
+// sun_path holds only 108 bytes. Reach the socket through an open descriptor
+// of the verified folder, never by changing a working directory.
+#[cfg(target_os = "linux")]
+fn inside<T>(folder: &Path, f: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let opened = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(folder)?;
+    let meta = opened.metadata()?;
+    let dir = OwnedFd::from(opened);
+    owner(meta.uid())?;
+    if !meta.is_dir() || meta.mode() & 0o777 != 0o700 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let path = PathBuf::from(format!("/proc/self/fd/{}/{SOCKET}", dir.as_raw_fd()));
+    f(&path)
+}
+
 // Darwin's sun_path holds only 104 bytes. Change the calling thread's directory
 // just for bind/connect, never the application's working directory.
+#[cfg(target_os = "macos")]
 fn inside<T>(folder: &Path, f: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
     unsafe extern "C" {
         fn pthread_chdir_np(path: *const libc::c_char) -> libc::c_int;
@@ -389,6 +447,43 @@ mod tests {
         }
         drop(server);
         assert!(connect(folder.path()).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn mine() -> libc::ucred {
+        libc::ucred {
+            pid: 1,
+            uid: uid(),
+            gid: 0,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn credentials_of_the_wrong_length_are_refused() {
+        let full = size_of::<libc::ucred>() as libc::socklen_t;
+        assert!(credentials(&mine(), full).is_ok());
+        for len in [0, full - 1, full + 1] {
+            let refused = credentials(&mine(), len).unwrap_err();
+            assert_eq!(
+                refused.kind(),
+                io::ErrorKind::PermissionDenied,
+                "length {len}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn credentials_of_another_user_are_refused() {
+        let full = size_of::<libc::ucred>() as libc::socklen_t;
+        assert!(credentials(&mine(), full).is_ok());
+        let other = libc::ucred {
+            uid: uid().wrapping_add(1),
+            ..mine()
+        };
+        let refused = credentials(&other, full).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]

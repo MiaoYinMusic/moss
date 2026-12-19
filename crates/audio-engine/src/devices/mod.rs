@@ -1,7 +1,9 @@
 //! The audio inputs and outputs of this Mac.
 
+#[cfg_attr(target_os = "linux", path = "host_clock_linux.rs")]
 pub(super) mod host_clock;
 pub(super) mod input;
+#[cfg_attr(target_os = "linux", path = "latency_linux.rs")]
 pub(super) mod latency;
 pub(super) mod monitor;
 pub(super) mod output;
@@ -88,7 +90,7 @@ pub fn input_devices() -> Vec<DeviceInfo> {
 
 fn list(direction: Direction) -> Vec<DeviceInfo> {
     let default = find(None, direction).ok().and_then(|device| id_of(&device));
-    let Ok(devices) = cpal::default_host().devices() else {
+    let Ok(devices) = host().and_then(|host| Ok(host.devices()?)) else {
         return Vec::new();
     };
     devices
@@ -121,9 +123,21 @@ fn list(direction: Direction) -> Vec<DeviceInfo> {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
+fn host() -> Result<cpal::Host, EngineError> {
+    Ok(cpal::default_host())
+}
+
+/// PipeWire only: cpal's default falls back to ALSA, whose timestamps are not on
+/// the host clock.
+#[cfg(target_os = "linux")]
+fn host() -> Result<cpal::Host, EngineError> {
+    Ok(cpal::host_from_id(cpal::HostId::PipeWire)?)
+}
+
 /// The device with this id, or the default one.
 pub(crate) fn find(id: Option<&str>, direction: Direction) -> Result<Device, EngineError> {
-    let host = cpal::default_host();
+    let host = host()?;
     let Some(id) = id else {
         return match direction {
             Direction::Input => host

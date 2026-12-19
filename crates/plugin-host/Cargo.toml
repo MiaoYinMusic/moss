@@ -12,6 +12,8 @@ libc.workspace = true
 sha2.workspace = true
 futures-channel.workspace = true
 vst3.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 objc2-app-kit.workspace = true
 objc2-foundation.workspace = true

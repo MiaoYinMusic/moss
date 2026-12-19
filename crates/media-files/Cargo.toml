@@ -7,6 +7,8 @@ description = "Audio files: decoding, writing, waveform overviews, and a store b
 
 [dependencies]
 sha2.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2-audio-toolbox.workspace = true
 objc2-core-foundation.workspace = true
 objc2-core-audio-types.workspace = true

@@ -3,7 +3,21 @@
 use std::mem::ManuallyDrop;
 use std::ops::Deref;
 
+#[cfg(target_os = "macos")]
 use objc2::MainThreadMarker;
+
+/// Present only on the main thread, whose id is the process id.
+#[cfg(target_os = "linux")]
+struct MainThreadMarker;
+
+#[cfg(target_os = "linux")]
+impl MainThreadMarker {
+    fn new() -> Option<Self> {
+        // SAFETY: both only read ids of the calling process.
+        let on_main = unsafe { libc::gettid() == libc::getpid() };
+        on_main.then_some(Self)
+    }
+}
 
 /// Drops its content on the main thread, or never.
 ///

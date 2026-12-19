@@ -3,6 +3,7 @@
 
 mod gate;
 mod jitter_buffer;
+#[cfg_attr(target_os = "linux", path = "opus/linux.rs")]
 mod opus;
 mod remote_voice;
 

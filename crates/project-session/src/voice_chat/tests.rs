@@ -354,3 +354,86 @@ fn whoever_stops_sharing_is_heard_no_longer_while_the_last_edits_go_out() {
     rig.tick();
     assert_eq!(rig.notices().len(), notices, "she knows why");
 }
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+    use crate::SharingStatus;
+    use crate::support::{TICK, until};
+
+    #[test]
+    fn speech_is_never_encoded_and_she_is_told_once() {
+        let (mut rig, mut microphone) = talking();
+        let voice: Vec<_> = (0..480).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        let told = |rig: &Rig| rig.notices().iter().filter(|n| *n == CANNOT_SEND).count();
+        let start = Instant::now();
+        while told(&rig) == 0 {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{:?}",
+                rig.notices()
+            );
+            microphone.feed(&voice, rig.host_time());
+            rig.tick();
+            std::thread::sleep(BUSY);
+        }
+        for _ in 0..50 {
+            microphone.feed(&voice, rig.host_time());
+            rig.tick();
+            std::thread::sleep(BUSY);
+        }
+        assert_eq!(told(&rig), 1, "{:?}", rig.notices());
+        assert!(rig.call().microphone);
+    }
+
+    #[test]
+    fn what_another_says_arrives_and_is_never_played() {
+        let (mut a, mut b) = (Rig::new("Anna"), Rig::without_project("Ben"));
+        let _microphone = a.use_offline_input(1);
+        a.share().unwrap();
+        a.until("Anna can copy the invitation", |a| {
+            a.sharing().status == SharingStatus::Connected && a.sharing().unsent == 0
+        });
+        b.join(&a.sharing().invite.clone().unwrap());
+        a.set_microphone(true).unwrap();
+        until([&mut a, &mut b], "Ben sees her microphone on", |[_, b]| {
+            let call = b.call();
+            call.status == CallStatus::Ready && call.callers.iter().any(|c| c.microphone)
+        });
+        let says = a.call.line.as_ref().unwrap().shared.clone();
+        let hears = b.call.line.as_ref().unwrap().shared.clone();
+        // Ben's own thread would take the frames first.
+        hears.stop.store(true, Release);
+        hears.voice.wake();
+        let line = &b.call.line.as_ref().unwrap().thread;
+        let start = Instant::now();
+        while !line.is_finished() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(BUSY);
+        }
+        hears.stop.store(false, Release);
+        let mut engine = moss_audio_engine::Engine::offline(Default::default(), 48_000.);
+        let mut talk = Talk::new(Arc::new(Mutex::new(engine.take_voice_output().unwrap())));
+
+        let mut number = 0;
+        let mut say = || {
+            says.voice.say(number, vec![0x55; 120]);
+            number += 1;
+            std::thread::sleep(TICK);
+        };
+        let start = Instant::now();
+        while hears.voice.hear().is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "nothing came from Anna"
+            );
+            say();
+        }
+        for _ in 0..10 {
+            say();
+            talk.play(&hears, Instant::now());
+        }
+
+        assert!(talk.speakers.is_empty());
+        assert!(lock(&hears.talking).is_empty());
+    }
+}
