@@ -2442,12 +2442,14 @@ fn clock_during_download() -> bool {
     let Request::Ping { t0 } = next() else {
         panic!()
     };
+    let asked = wire::now();
     thread::sleep(Duration::from_millis(80));
     wire::write(
         &socket,
         &Reply::Pong {
             t0,
-            time: wire::now() - 40_000,
+            // Half way, so that both clocks agree however long the sleep was.
+            time: asked + (wire::now() - asked) / 2,
         },
     )
     .unwrap();
@@ -2482,9 +2484,8 @@ fn clock_during_download() -> bool {
     .unwrap();
     wire::write(&socket, &Reply::Room(room())).unwrap();
     guest.wait(|e| matches!(e, Event::Room(_)));
-    assert_eq!(guest.client.rtt_us(), clean);
 
-    (guest.client.server_time_us() - wire::now()).abs() < 20_000
+    guest.client.rtt_us() == clean && (guest.client.server_time_us() - wire::now()).abs() < 20_000
 }
 
 #[test]
