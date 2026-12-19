@@ -1,7 +1,9 @@
 # moss-voice-chat
 
-在网络延迟不稳定时也能连续听到协作者说话。
+[中文](README.zh-CN.md)
 
-- [lib.rs](src/lib.rs) 列出通话音频接口，[gate/](src/gate) 判断何时有人说话。
-- [opus/](src/opus) 编解码语音，[jitter_buffer/](src/jitter_buffer) 按播放时间整理收到的语音包。
-- [remote_voice/](src/remote_voice) 为每位参与者单独解码和播放，[tests.rs](src/tests.rs) 提供测试声音。
+Keep collaborators’ voices audible through variations in network delay.
+
+- [lib.rs](src/lib.rs) lists call audio interfaces. [gate/](src/gate) detects speech.
+- [opus/](src/opus) encodes and decodes voice. [jitter_buffer/](src/jitter_buffer) orders packets for playout.
+- [remote_voice/](src/remote_voice) decodes and plays each participant separately. [tests.rs](src/tests.rs) supplies test sounds.

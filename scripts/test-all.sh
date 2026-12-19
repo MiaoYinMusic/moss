@@ -1,6 +1,6 @@
 #!/bin/bash
 # scripts/test-all.sh [NAME...]
-# Everything that tests itself, with one line for each: format, clippy, the tests of all
+# Everything that tests itself, with one line for each: format, docs, clippy, the tests of all
 # crates, and the stories that work real windows of Moss, hidden and muted. Names choose
 # some of it, for example "tests", or "prints song" for two stories.
 # Returns 1 if anything fails. No agent, microphone or plug-in of others takes part.
@@ -34,6 +34,8 @@ trap 'stop 129' HUP
 cargo() { command cargo "$1" --offline --locked "${@:2}"; }
 
 format() { command cargo fmt --all --check; }
+
+docs() { python3 scripts/check-docs.py --self-test && python3 scripts/check-docs.py; }
 
 clippy() {
     cargo clippy --workspace --all-targets -- -D warnings &&
@@ -96,7 +98,7 @@ run() {
     fi
 }
 
-checks=(format clippy tests host)
+checks=(format docs clippy tests host)
 stories=()
 for file in scripts/ui-tests/*.py scripts/ui-tests/*.txt; do
     [[ -f $file ]] || continue

@@ -1,0 +1,261 @@
+# Rendering and mixing
+
+[中文](../../zh/development/rendering.md)
+
+[Measured] marks results from an M1 Max. [Source] marks information from documentation or source code. [Estimate] marks calculations or estimates without measurements.
+
+Automatic rendering lets a collaborator hear a plug-in they do not have. The track stays editable throughout the render.
+
+## How Moss produces sound
+
+```text
+ Track 1 strip      [Serum · A] [EQ · A] │ [Delay · B] │ [Volume, pan, mute]
+                    └── Segment 1: A ──┘   └─ 2: B ──┘
+                             │                  │
+ Source “Chords” (notes)     ▼                  ▼
+   ├─ Region 1: bars 1–2       → place at bar 1
+   ├─ Region 2: bars 4–8       → place at bar 4
+   └─ Region 3: bar 9 to end   → place at bar 11, pin an older version
+
+ Segment 1 output: file 9c1… (120 BPM) ──► Segment 2 output: file d07…
+```
+
+- **The track’s channel strip determines the sound, as in Logic Pro.** Change the instrument or add an effect and all regions on that track change together. The change also applies to regions you add later. Recordings go through effects too.
+- **Moving or copying MIDI to another instrument track.** As in Logic Pro, the destination instrument plays the notes regardless of who owns it or who dragged the region. If a collaborator owns the plug-in, their computer renders it. Until the new sound arrives, Moss plays the previous sound and marks the region as out of date.
+
+  The person whose instrument plays the notes can edit them. If another region still uses the same notes with a different owner’s instrument, the moved region gets independent notes. If the destination has no instrument, a region played by someone else’s plug-in **keeps its instrument**. It remembers that its sound comes from track 1. It keeps track 1’s first segment, then runs the destination track’s effects.
+
+  This lets an empty instrument track play sound. An alias shares notes with the original. It keeps the original plug-in instrument if switching would change who can edit the shared notes. Where permissions allow, it can use the destination instrument. Effects that other people added to the original track stay behind. Select the region to see its actual instrument in the inspector channel strip. You can open it there even after someone deletes the original track.
+
+- **Rendering in segments.** Adjacent slots with the same owner form a segment. Each segment renders a file that feeds the next. B can put an effect after A’s plug-in without either person needing the other’s plug-ins.
+- **The first segment** renders the instrument together with its preceding MIDI effects and the same owner’s effects immediately after it. Skip bypassed slots. A side chain, another owner’s plug-in or a built-in effect with active automation ends this segment. Moss includes built-in effects without active automation between the instrument and those plug-ins. Trailing built-in effects stay live. MIDI effects produce notes, so they cannot make an audio file on their own. They travel with the instrument and its owner edits them. Only Moss’s built-in [MIDI effects](../features/instruments-and-routing.md#midi-effects) can precede an instrument, up to eight. Third-party plug-ins cannot go there.
+
+- **A recipe** contains everything that determines a segment’s sound. The first segment uses notes, controllers, time signature, BPM and the plug-ins and settings in that segment. Later segments use the input file hash and their own plug-ins and settings. An audio track starts with a recording and treats every segment as a later segment.
+- **Moss derives the current version** instead of storing the choice in the document. It finds the newest version with that recipe anywhere in the project. Even independent copies share a file if their recipes match. Undo an edit or restore a previous BPM to get the original file immediately without rendering. Render Track for Others forces a newer version with the same recipe.
+- **When no recipe matches yet**, Moss works through these options.
+  - A computer that can run the segment uses live plug-ins without waiting for the file.
+  - Other computers look anywhere in the project for a version differing only in BPM and stretch it to the current tempo. The source ID does not matter because notes and settings match.
+  - For the first segment, try the latest version of this source with the same slots, then its latest version with any slots. Follow the chain of original sources, checking recipe, slots and latest version at each. Check up to 20 sources including the current one. Only if all fail does the region fall silent and show a warning.
+  - Compare the fallback version with the current strip. Skip plug-ins already in the file and flag missing ones on the region.
+  - For later segments, an older render may differ in trim, gain and the settings of effects that cannot run on this computer. After a BPM change it no longer fits MIDI or audio with Follow Tempo on. Use it only if it was made from the same input file through the same slots, covers the passage and plays at the same speed. Otherwise skip that segment and mark the region **Without effects**. Never substitute old notes or silence.
+  - **Finished audio** (bounces, exports and slices) must never silently use stale sound. If the new sound is on its way, Moss refuses once and asks the user to retry in a few seconds. On retry or if the owner is offline, Moss uses what the user hears and reports it. A bounce that would delete source regions only mutes them in this case. Agent requests fail every time unless they specify `without_missing`. See [Files and measurements](../agents/editing.md#files-and-measurements).
+- **Recorded and project tempos can differ.** Recordings and comps keep their own tempo maps. Effects process the passage as heard. Recipes must include tempo changes or a beat-synced delay will use the wrong interval. See [Tempo and renders](#what-collaborators-hear-rendered-audio).
+- Instrument rendering uses source positions. Later sections explain how effects hear neighboring regions and side chains.
+
+- **Values at the start of a region.** Plug-in parameters that the source never sets and persistent MIDI controllers such as volume and expression inherit earlier values from the instrument track. The recipe includes these values. For a borrowed instrument, look on its original track. With automation off, the recipe omits both parameter points and inherited parameter values.
+
+- **Tails.** When the region reaches the end of the source, the reverb tail mixes with the sound that follows. It finishes even when a loop starts again. A cut in the middle gets a very short fade-out. For a MIDI cut the instrument releases the note at the cut and plays its tail.
+
+  The whole-source file lacks that release, so Moss also renders the cut range separately, keyed by both edges. Pinned regions skip this render. It is unnecessary if the excluded range contains no notes or relevant controllers and nothing such as a pedal remains held. Contiguous split halves need no extra render at their join. Aliases and loop passes with matching edges share a file. Changes to notes outside the edges do not invalidate it.
+
+  Until the file arrives, Moss plays the whole-source file without a tail after the cut and marks the region **Older sound**. Moss still renders the whole source so extending an edge reveals audio immediately. Version 0.2.3 understands only that file. The separate cut render stays out of the version menu.
+
+### Render order and cost
+
+Moss renders automatically only while the project is shared. In an unshared project it renders only on request. After the last edit, automatic rendering waits 1 second for a third-party instrument and the same owner’s effects immediately after it. Other segments wait 3 seconds. A manual request can skip this delay but still waits for saved settings and required files. The region closest to the playhead goes first.
+
+1. If a plug-in reports changed settings or its editor just closed, read its state again as for a crash recovery snapshot. Reuse the last state for note-only edits. Some plug-ins return different bytes on every save even when nothing changed.
+2. Hash the recipe. If the project already has a matching version, use its file and skip rendering. The next segment’s owner sees the new input and renders that segment.
+3. Render with the same settings in a separate set of plug-in processes so playback continues. `AudioProcessor::lead_in` gives the plug-ins a 0.5-second warm-up in real time. Run them together without notes, advance the transport, jump back to the start and discard the output. After loading, BA-1 needs to process 85 ms of audio and wait a little longer before it sounds. Its timers do not speed up for offline rendering.
+
+   Some plug-ins, such as Repro-1, make a thump if the first note comes within 0.25 seconds of the transport starting.
+4. Remove plug-in latency. After 2 continuous seconds below about −90 dBFS with no pending echo, trim the tail to the last sample above the threshold. Cap the tail at 30 seconds. If sound never decays, as with modeled background noise, fade out over the last 0.5 seconds.
+5. Write a 24-bit stereo WAV at the project sample rate, upload it and add a version to the document. For peaks above 0 dBFS, turn down the whole file first to avoid clipping. Store the factor as version gain and multiply it back in on playback. Of 11 plug-ins that produced sound, 2 exceeded the limit. The highest reached +7 dB [Measured].
+
+When your plug-in can run live, downstream effects, version choice and unsaved settings determine whether you hear a file instead. See [Mixing](../features/mixing.md#how-collaborators-hear-third-party-effects).
+
+These early measurements used 14 real plug-ins and 68 seconds of music at 48 kHz. FLAC served only for the compression comparison.
+
+| | Result |
+| --- | --- |
+| Speed | From 4 times real time (two analog synths) to 137 times (one FM synth) |
+| Size | Instrument FLAC files took 1.9–10 MB versus 19.6 MB uncompressed. Moss now stores uncompressed 24-bit WAV. A four-minute track takes about 69 MB without tails [Estimate] |
+| Settings size | From 55 bytes to 284 KB across 12 plug-ins |
+| Repeatability | Of 11 plug-ins that produced sound, 4 gave noticeably different results on each render |
+
+The last row explains why **only a file identifies the sound of a version**. A recipe cannot guarantee it. Rendering just a few changed bars and splicing them in would leave audible joins. Moss renders the whole source each time, plus a separate range for regions that cut notes. The extra time and storage cover that range and its tail.
+
+## What collaborators hear: rendered audio
+
+- Instrument recipes replace a single BPM with the tempo map at this pass’s position, from source beat zero to the source end. Constant tempo must keep the old hash. Otherwise every older project would have to render again. The same rule applies to anything you add to a recipe. If a project does not use the new setting, its recipe must not change by a single byte. The tests `recipe_bytes_stay_compatible` and `constant_tempo_keeps_existing_render_and_print_keys` compare fixed hashes.
+- Placing one source at two different tempos produces two recipes and two renders. Each loop pass follows the same rule. Identical recipes render once.
+- `Version` records the render tempo map in `Field::TEMPO` on the version object. If recipes differ, Moss combines both maps into a `FlexMap` and stretches the old file to the current tempo while the new render runs.
+- When bouncing a project with tempo changes, even the instrument owner uses the renders if every pass has a matching local render and the plug-in has no unsaved changes. If a loop starts between frames, different rounding orders could otherwise put the two computers one frame apart. Live playback still uses the instrument.
+- When printing third-party effects to a file for a collaborator (see [Mixing](../features/mixing.md#how-collaborators-hear-third-party-effects)), Moss keeps the initial BPM in `PrintBirth`. It writes tempo changes separately to `Field::TEMPO` on the print so older versions can still read it.
+
+**A print recipe** includes the input file and range, region gain, fades, speed and Flex, the starting beat within the bar, BPM, time signature, settings of all effects through this segment and control curves during the passage. Two consequences follow.
+
+- Moves by whole bars, copies, loops and splits left in place reuse a print when these inputs match.
+- The print includes plug-in parameter automation, so collaborators hear it.
+
+Each instrument render includes connected output pairs in the recipe. A version contains equal-length files with a shared gain and tempo map. It replaces the previous version only after all files arrive. Older single-file versions still play the first pair. Exporting or bouncing the instrument alone in place takes only the first pair.
+
+An effect with a side chain renders separately from the instrument. Its print recipe includes side-chain recordings, instrument versions, preceding prints, downstream effects, mute and relevant curves for the passage. For a bus source it also includes outputs and sends feeding the bus. Printing waits for missing files. When exporting just the receiving track or bouncing it in place, the source drives processing without mixing into the file.
+
+A print enters partway through the channel strip. It skips effects already in the file and passes through the rest. The engine aligns it using the latency of the preceding stages.
+
+## Built-in instruments
+
+`moss-instruments` depends only on the engine, the effects parameter definitions and model zones. Three `AudioProcessor` implementations share parameter definitions, atomic controls, preallocated voices and envelopes. Build interpolation tables, open files and replace processors only outside the audio thread. Playback, export and effect printing use the same implementation.
+
+- Without third-party effects, each computer plays locally and creates no note renders. With an owned effect downstream, `PassageSound::Live` includes notes, placement, zones and instrument settings in the first print recipe. The effect owner prints it. Others can still play and hear the instrument before the file arrives.
+- Dropping regions and slicing reuse the offline bounce queue. Once the file enters the store, one edit writes zones, track, MIDI region and the original region’s mute state. Slice points and notes share the project tempo map. Keys 36 through 127 allow up to 92 slices.
+
+Built-in instruments treat All Notes Off (CC 123) as releasing every key. The pedal still applies, modulation wheel and pitch bend keep their values and One Shot and Slice play to the end. All Sound Off (CC 120) silences them immediately.
+
+## MIDI effects
+
+- `Device::MidiFx(MidiEffect)` follows the existing device variants. `Project::midi_slots` sorts MIDI slots separately, keeping the instrument first in the audio rack. Parameter IDs start at 3000 and reuse `Automated::Knob`. MIDI effects have no owner. Editing rights follow the notes.
+- `MidiChain::score` in `moss-project-model` merges region notes, sustain pedal events and region ends into one time-ordered sequence. `MidiPlayer` processes input, delayed events and arpeggiator steps in song ticks.
+
+  `Bars` supplies bar positions. The engine converts ticks to frames with the tempo map. Random choices depend only on seed, tick and key. Offline `MidiScore::notes` runs the same player. The final stage merges repeated presses of one key at one tick. The last velocity wins.
+- `moss_project_session::playback_plan` caches the score and occasional snapshots of keys, pedal and pending events. The engine preallocates players outside the audio thread. On playback start, after count-in or offline warm-up, on seeks and at cycle boundaries, the player advances from a snapshot to the destination, handles releases there and sends the notes still sounding.
+
+  `Engine::set_plan` compares scores outside the audio thread and keeps the player if the score matches. For a changed score it releases only keys that disappeared and plays only new ones. Live input and regions merge before each step. The clock keeps running at the current tempo while stopped.
+
+  Seeks retain live keys and pending events. Changing effects feeds held keys and keys sustained by the pedal or Latch back in their original order. Recording still captures raw input. If the event heap fills, the player releases every key to avoid missed releases.
+- The instrument recipe records notes after MIDI effects, timed from the region’s own zero, plus whether the chain has an arpeggiator. It omits effect settings and absolute placement, so copies and passes with identical results share a file. Placement can affect the resulting notes, so Moss still checks versions per pass.
+
+  Each thread that asks for these notes keeps the merged performance per track in a cache of its own (`thread_local`). If several regions cover the start of a note, Moss assigns it to the one that ends last. Changes to region positions, source notes, controllers or the effect chain trigger recomputation. `Editor::apply_midi_effects` separates alias notes, writes results to selected regions and bypasses the track’s effects in one undo step.
+- Operations require explicit track, slot or region IDs. `Session` and `Editor` provide `insert_midi_effect`, `turn_knobs`, `set_midi_chord` and `apply_midi_effects`.
+
+  Move, bypass and remove use existing slot operations. Presets use zero-based indexes. Call `Session::load_preset` or `Editor::load_midi_preset`. `Editor::quantize_notes_with` takes swing and strength as ratios and range in internal ticks. One displayed tick equals 16 internal ticks.
+
+## Time
+
+Positions and BPM use quarter notes even in 7/8. The UI shows 960 ticks per quarter note. Internally Moss uses 15 360 ticks. At 120 BPM and 48 kHz, each tick spans about 1.56 samples for fine trimming.
+
+Changing BPM has these effects.
+
+| Material | Result | Implementation |
+| --- | --- | --- |
+| MIDI | Notes follow the beat | The recipe changes. The instrument owner’s computer renders a new version, then later segments render again. If the playing version has another BPM because the new render is pending or the region pins an old version, Moss stretches it |
+| Audio with Follow Tempo on | Stretches to stay on the beat | Background work prepares stretched audio and caches it in memory. The original file stays intact |
+| Audio with Follow Tempo off | Start follows the beat and duration in seconds stays fixed | The current BPM determines the number of timeline beats the region occupies |
+
+## Engine
+
+The engine uses `Stretch` to convert between position and time from the start position and tempo map.
+
+- `Plan.tempo: TempoMap` contains an `Arc`. The audio thread only reads it. It never allocates or drops the last reference there.
+- Notes, controllers, automation, cycle playback and the metronome all use `tick_at` and `frame_of` so they follow tempo automatically.
+- Audio regions start at the exact frame and play through at their own speed.
+- The plug-in `Transport` carries current BPM, beat position and `position_samples` rounded at the engine sample rate. With tempo changes the calculation is `frames_at(position) × sample_rate ÷ 48000`.
+- Count-in uses the tempo where recording starts and ignores preceding changes.
+- Each tempo change ends the current audio block. The next block gives plug-ins the new tempo without interrupting sounding notes or audio. Each constant-tempo span uses one `Run` carrying just start and rate. This keeps `heard_at` and input `Segment` conversions linear. The playhead ring buffer between threads stores only numbers and needs no old maps. Recording joins continuous segments into one pass.
+- Tempo edits during playback continue from the current tick.
+
+## Audio regions
+
+Two tempo maps determine a region’s timeline length, one for the project and one for the recording.
+
+- **Recording tempo.** The project can change tempo while recording. Alongside `bpm`, a recording can have a map (`Field::TEMPO` on the source object, relative to beat zero). Without a map it uses constant `bpm`. Take folders work the same way.
+- **Follow Tempo off.** Audio plays at its original speed. Timeline positions map to the same elapsed seconds in the recording. Across tempo changes, conversion between source and timeline ticks in `Clip` becomes piecewise linear and a single `ratio` no longer suffices.
+
+  `to_source`, `to_timeline`, `edge_at`, `tick_of_frame` and `frame_of_tick` all use the same conversion. So does waveform drawing.
+- **Follow Tempo on.** Beats match beats. When both tempos stay constant throughout the region, a single `speed` still works. Otherwise Moss combines the two maps and flex markers into one `FlexMap`, sets `speed` to 1 and uses the existing stretch code.
+- **Loops.** Each pass occupies the same number of ticks. With Follow Tempo off, audio plays at its own speed in each pass. A short pass leaves a gap. A long one cuts off at the boundary.
+
+The source window in `Clip` always runs from low to high. Reverse playback reads it from right to left. With Flex Time on, `reverse` retains the requested setting and `reversed` gives the actual direction. Playback, export and effect printing share `AudioSpan`. Compatible spans of the same recording merge directly.
+
+Crossfades use recorded material beyond both edges. Missing material contributes silence. Exporting one side alone keeps only its contribution to the crossfade. For a reversed `PlanClip`, `first_frame` is the exclusive upper bound. The callback evaluates a rational curve per frame and takes its square root for equal-power fades.
+
+## How Moss stretches audio
+
+Region `stretch` is a duration multiplier. A value of 1 preserves the original length. With Follow Tempo on, Moss multiplies the two ratios. At tempo changes it maps source and project time through Flex.
+
+For regions that follow tempo or use flex markers, a background task prepares 48 kHz audio in memory before playback. `Files` in `Session` caches it by file, speed, markers and algorithm. After a marker edit, the previous audio keeps playing until the replacement is ready.
+
+Moss discards unused results after a while and recomputes them on demand. They stay out of the project and sync traffic. Each computer uses the same file and markers to compute its own result.
+
+Only Flex Pitch tracks and explicit requests trigger monophonic pitch analysis. `Files` caches the curve, notes and levels in the analysis task. `Session::pitches_for` merges edits per recording. Notes use original file frames with exclusive end frames.
+
+Background processing first corrects individual notes, then applies the region’s Transpose and Fine Tune while preserving formants, then stretches the result. It divides the audio halfway through unvoiced gaps of at least 100 ms. It never divides a joined note. Each section can reuse its previous correction.
+
+The pitch cache and shared recipe use `PITCH_VERSION = 3`. The algorithm joins adjacent gain adjustments into one curve, aligns both ends of corrected runs to the original pulses and preserves untouched parts sample for sample. The cache key includes nearby note adjustments, region transposition and algorithm version. Effect print recipes include the adjustments too. Switching modes disables only per-note correction.
+
+With flex markers, Moss retains just the part the region plays, rounded outward to quarter seconds. Cutting a drum recording into a thousand regions with separate markers will not cache a thousand whole files. Processing looks one second before and after the range. When transients or markers fall within that context, the result matches processing the whole file.
+
+Regions with matching markers share a range so splitting stretched audio leaves no audible join. Background jobs process short ranges in batches of up to 32. If a region extends beyond its cached range, the previous sound plays until the new one is ready.
+
+- **Slicing** divides audio at markers and transients during processing. The region stays intact. Each slice moves without changing speed. To fill a gap, the algorithm plays up to the last 40 ms of the slice back and forth at decreasing volume. When shortening audio, the next slice covers the tail. Joins use crossfades of a few milliseconds.
+- **Polyphonic** uses Signalsmith Stretch for continuous stretching while keeping transients in place.
+- **Transients** come from a single background analysis after import or recording (`Session::analysis`). It also estimates which algorithm suits the material.
+
+## How Flex Pitch finds notes
+
+`moss_time_stretch::pitch` analyzes monophonic audio in the background, with a separate analysis for each file. This runs only when you select Flex Pitch or request pitch data.
+
+1. Estimate the period every 5 ms with a difference function covering 55 to 1500 Hz. Keep several candidates at each point and choose the most continuous path across the recording to reduce octave errors.
+2. Divide periodic passages by pitch. Represent each note with a mean pitch and charge a penalty for each additional note. This keeps vibrato and slides together.
+3. When a singer repeats the same pitch, split at the dip in level.
+
+## Per-note correction
+
+`moss_time_stretch::tune` runs before stretching and preserves length. Later stretching, reversal, normalization and crossfades need no special handling.
+
+Pitch-synchronous overlap-add (PSOLA) marks each period in voiced material, extracts a two-period grain centered on each mark and spaces the grains at the new period. The grain shape determines timbre. Keeping it intact preserves formants. Unvoiced sounds such as consonants and breath stay in place.
+
+- During per-note correction, unedited notes stay **sample-for-sample identical to the original**. Adjacent corrections share one sequence of periods. Splitting a region in the middle yields the same results on both sides. Next to an untouched note, correction aligns to the recorded pulses during a 20 ms glide at that end. The middle keeps its requested pitch. A breath or silence needs neither alignment nor a glide.
+- Pitch transitions take about 20 ms at boundaries. Adjacent gain settings blend over 5 ms on each side of the boundary. Against untouched audio the transition stays entirely inside the edited note.
+- Both computers use the same code and file and produce the same result. Sharing needs no transfer of corrected audio.
+
+## How mixing works
+
+See [Mixing](../features/mixing.md) for design and behavior. This section covers the implementation.
+
+- **Addresses.** `Automated` identifies what a curve controls, including track volume, pan and mute, send level, a built-in effect knob or a plug-in parameter. Drawing curves, moving faders, writing automation and building menus all use it. The UI needs no separate code per kind. It also defines units and vertical screen positions.
+- **Two storage locations, one interface.** Most points are separate document objects. On instrument tracks, plug-in parameters live in the region’s source alongside notes so they enter the render. `Project::points` and the `Editor` methods present both the same way. `edit/automation/regions.rs` handles conversion.
+- **Held values** stay outside the project at first. `Session::hold` makes a value audible immediately. On `release` the track mode determines whether to store a static value, a point or a curve, or return to the previous value. Moss removes redundant points before writing and creates one undo step per gesture.
+- **Playing curves.** `Planner` compiles points into `PlanAutomation`. The audio thread reads curves on the same clock as playback. Paths with latency compensation read back by the corresponding time to align curves and sound. Plug-ins receive parameter events at sample positions within a block.
+- **Routing.** Buses and Stereo Out are tracks in `Plan`. `renderer/graph.rs` orders outputs and sends and computes the wait on each path. Even disabled sends count so enabling one leaves latency unchanged.
+
+  If the project contains a cycle because two people each connected half, Moss ignores the later connection. Every computer breaks the same link. Old routes fade over a few milliseconds on rerouting.
+- **Side chains.** `PlanTrack::side_chains` uses slot indexes. After sorting the graph, the engine separates detector paths from ordinary mix paths. Each source track shares one pre-fader delay buffer. The destination waits for the source latency minus the latency before the slot. An early detector signal waits until the slot input arrives.
+
+  `AudioProcessor::side_chain` applies only to the next block. VST3 selects the first auxiliary input on activation. Blocks with no connection skip the side-chain sample copy.
+- **Multiple instrument outputs.** `Track::input` and `PlanTrack::input` hold the source track and zero-based output pair index. Pair 0 goes through the track’s own effects. A bus aligns `AudioProcessor::output_pair` from slot 0 with its sends before doing its own processing.
+
+  Changing connections reopens the instance with the new mask. Each set bit for an extra output takes one pair of buffers at the end of shared memory. Offline rendering captures all outputs in one pass, compensates for main track insert latency and uses the same tail length and gain for all outputs. The version’s main file stays in its original field. Pairs 1 through 15 use fields 101 through 115.
+
+  Without extra outputs, the original recipe still applies.
+- **Printed regions.** `PlanTrack::prints` groups inputs by `before` and mixes them in before the specified slot. `MAX_SLOTS` means after all effects. Each group plays and crossfades like ordinary regions, then waits for upstream buses, the instrument and preceding slots to catch up.
+- **Built-in effects** implement the same `AudioProcessor` and run directly on the audio thread in the app process. IDs, knob units and algorithms form part of the project format. Add new ones without changing existing ones.
+
+Ceiling in Limiter sets a peak limit. The detector uses eightfold oversampling. If a peak at the highest frequency falls halfway between observations, the nearest reading is only cos(π/16) times the peak. Rounding down to 98% leaves about 0.175 dB of headroom. The limiter also checks the meter’s fourfold interpolation filter and uses the higher reading. Under continuous limiting, a 1 kHz sine wave sits about 0.18 dB below the ceiling.
+
+## Bounce, export and measurement
+
+A worker measures the in-memory render in blocks without writing a temporary file.
+
+- `Session::bounce` keeps the full mix, including buses, Stereo Out and current solos. `export_tracks` and `export_regions` take audio from tracks before sends and outputs.
+
+- `bounce_in_place` uses the same render path. It writes to the project file store and creates a recording that remembers the original tempo and follows tempo. It copies output, sends and send level curves to the new track. If the file omits volume and pan, it also copies the fader, pan and their curves.
+
+- Each job captures the project and range at submission, even when queued. Once all files arrive, one `Editor::group_within` creates “Bounce in Place”. If the source track is gone, Moss appends the result. When replacing whole tracks it preserves tracks edited since submission.
+
+- Without a window, use `ExportOptions::default()` and `InPlaceOptions::default()` for defaults. `Session::export_tracks(&ids, folder, options)` and `Session::export_regions(&ids, folder, options)` each write a set of files.
+
+  For a bounce in place, call `Session::bounce_in_place(source, options)` with `source` set to `BounceSource::Tracks(ids)` or `BounceSource::Regions(ids)`.
+- All three operations and `Session::bounce` return a `JobId` on successful submission. `bounce_jobs()` yields IDs and progress in queue order. `cancel(id)` cancels only that job.
+
+  When `tick()` reports `Changed.jobs`, call `take_finished()` once to drain all completed IDs and results, including failures and cancellations. Successful results list new tracks, regions, file paths, recording hashes and notices.
+
+  With a project window open, `Workspace::tick` collects the results. Other callers in the same session cannot collect them again.
+
+`Session::levels` and `normalize_regions` return job IDs. `tick` waits for `Files` to finish reading and stretching. A worker measures peak, linear RMS and integrated loudness over the original region window, excluding region gain and fades.
+
+`take_levels` retrieves the results. Normalization rechecks the windows and gain, uses the highest value in each group as its reference and updates gain for the group in a single edit.
+
+## Risks
+
+- **Rendering by source can differ from continuous track playback.** Compressors, reverbs and portamento depend on preceding material that a render lacks. The same applies to effects on recordings. Running plug-ins live can sound slightly different from the rendered file a collaborator plays.
+- **Time-stretch quality.** Moss uses Signalsmith Stretch (MIT, with a Rust wrapper). Its author recommends duration factors of 0.75–1.5 [Source]. Listen with your own material to judge quality.
+- **Rendering takes extra memory.** A second process for a large sampler can add several GB. Moss renders at most two regions at once and only on the same instrument track. Effects process one region at a time.
+- **Incomplete plug-in settings.** Some plug-ins omit settings from saved state and sound different on reload. The render process exposes this immediately.
+- **Missing sampler notes.** Some samplers drop notes during fast rendering [Source]. Those notes will be missing from the collaborator’s file. Moss has no real-time rendering option yet.
+
+## What remains unverified
+
+- Sampler render speed with content loaded. Earlier tests loaded no presets and some plug-ins produced no audio.
+- Whether plug-in licenses allow sharing renders with collaborators. This is generally like exporting audio, but we have not checked individual licenses.

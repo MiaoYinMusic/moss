@@ -1,11 +1,13 @@
 # moss
 
-在窗口里编曲、录音、混音，也可以让智能体操作工程。
+[中文](README.zh-CN.md)
 
-- [main.rs](src/main.rs) 选择启动方式，[application.rs](src/application.rs) 负责打开和关闭工程。
-- [project_window/](src/project_window) 组织窗口和面板，[commands/](src/commands) 把快捷键和菜单命令交给窗口。
-- [timeline/](src/timeline) 编排片段，[piano_roll/](src/piano_roll) 编辑音符，[audio_editor/](src/audio_editor) 调整录音。
-- [mixer/](src/mixer) 显示通道条，[effect_panel/](src/effect_panel) 编辑效果器和乐器。
-- [presenters/](src/presenters) 把工程内容交给视图，再把手势转成编辑操作。
-- [agents/](src/agents) 处理 MCP 请求和授权，[agents/plugins/](src/agents/plugins) 管理智能体写的插件。
-- [drive/](src/drive) 执行[界面测试脚本](../../scripts/ui-tests/)，[ui_tests/](src/ui_tests) 用模拟输入测试窗口。
+Arrange, record and mix in a project window, or give an agent access to the project.
+
+- [main.rs](src/main.rs) selects the launch mode. [application.rs](src/application.rs) opens and closes projects.
+- [project_window/](src/project_window) lays out the window and its panels. [commands/](src/commands) routes shortcuts and menu commands to the window.
+- Arrange regions in [timeline/](src/timeline), edit notes in [piano_roll/](src/piano_roll) and adjust recordings in [audio_editor/](src/audio_editor).
+- [mixer/](src/mixer) displays channel strips. [effect_panel/](src/effect_panel) edits effects and instruments.
+- [presenters/](src/presenters) supplies data to views and turns gestures into edits.
+- [agents/](src/agents) handles MCP requests and permissions. [agents/plugins/](src/agents/plugins) manages plug-ins written by agents.
+- [drive/](src/drive) runs [UI test scripts](../../scripts/ui-tests/). [ui_tests/](src/ui_tests) tests windows with simulated input.

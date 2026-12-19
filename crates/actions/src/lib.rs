@@ -3,7 +3,8 @@
 //! Every [`Action`] is a piece of data with a name, a description and parameters in
 //! the words of musicians. [`ActionRunner::perform`] carries out several of them as one
 //! gesture, shared and undone as one edit. Renders are sent alone and polled
-//! with [`ActionRunner::job`]. Live parameter requests also go alone. No window is needed. See `docs/agent-actions.md`.
+//! with [`ActionRunner::job`]. Live parameter requests also go alone. No window is needed.
+//! See “Action layer” in `docs/en/development/architecture.md` and `docs/en/agents/actions.md`.
 //!
 //! An action names its targets. What somebody has selected reaches it only as
 //! [`Pointing`], and only if the request says "selected".

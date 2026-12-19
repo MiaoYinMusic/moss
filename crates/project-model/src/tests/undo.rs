@@ -124,7 +124,7 @@ fn assert_blocked(band: &mut Band) {
 
 #[test]
 fn undoing_a_split_that_somebody_works_with_would_lose_sound() {
-    // From docs/collaboration.md: Ben shortens the first half, then Anna undoes.
+    // From docs/en/development/project-model.md, “Undo and history”: one person trims the first half, the other undoes.
     let (mut band, track, clip) = pair();
     let right = band.editors[0].split_clips(&[clip], 2 * BAR).unwrap()[0];
     band.sync_all();

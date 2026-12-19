@@ -1,5 +1,5 @@
 //! Two or three people do the same, or what cannot be put together, before they have seen
-//! each other's work. See docs/collaboration.md, section 4.
+//! each other's work. See docs/en/development/project-model.md, “When two people edit at once”.
 
 use super::project_folder::Scratch;
 use super::*;

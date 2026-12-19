@@ -1,0 +1,191 @@
+# 架一台分享服务器
+
+[English](../../en/guide/sharing-server.md)
+
+有了分享服务器，别的电脑上的人就能和你一起做同一个工程。你分享的每个工程，服务器上都有一份副本。服务器只要一台，其他人只需要装 Moss。
+
+不用另外准备一台电脑。从 0.2.6 起，Moss 自带服务器程序，可以直接在你自己的 Mac 上运行。
+
+| 服务器放在哪 | 别人怎么连进来 | 适合谁 |
+|---|---|---|
+| 你的 Mac | [Tailscale](#用-tailscale) | 想要最省事的办法。路由器不用改。 |
+| 你的 Mac | [自己的域名（DDNS）加路由器端口](#用自己的域名ddns) | 有公网 IP，又不想用 Tailscale。 |
+| 一台一直开着的 Linux 电脑 | Tailscale | 想让别人在你的 Mac 关机时也能同步。请看 [Linux 教程](sharing-server-linux.md)。 |
+
+服务器放在自己的 Mac 上时，只有这台 Mac 开着、没睡眠、已登录，别人才连得上。其余时间大家可以继续改自己的副本，服务器回来后 Moss 会自动同步。
+
+## 在 Mac 上启动服务器
+
+先把 Moss 放进“应用程序”文件夹。打开**终端**，把下面几段依次粘贴进去，每段粘贴后按回车。
+
+建一个文件夹，生成密钥：
+
+```sh
+mkdir -p ~/moss-server ~/Library/LaunchAgents
+chmod 700 ~/moss-server
+test -e ~/moss-server/key || (umask 077; openssl rand -hex 32 > ~/moss-server/key)
+```
+
+让 macOS 在你登录时启动服务器：
+
+```sh
+cat > ~/Library/LaunchAgents/com.miaoyinmusic.moss-server.plist <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.miaoyinmusic.moss-server</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Applications/Moss.app/Contents/MacOS/moss-server</string>
+    <string>$HOME/moss-server/data</string>
+    <string>127.0.0.1:18795</string>
+    <string>--direct</string>
+    <string>--key-file</string><string>$HOME/moss-server/key</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>Umask</key><integer>63</integer>
+  <key>StandardOutPath</key><string>$HOME/moss-server/log.txt</string>
+  <key>StandardErrorPath</key><string>$HOME/moss-server/log.txt</string>
+</dict>
+</plist>
+EOF
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.miaoyinmusic.moss-server.plist
+```
+
+检查一下：
+
+```sh
+/Applications/Moss.app/Contents/MacOS/moss-server --check 127.0.0.1:18795
+```
+
+应该显示 `Moss sharing server ready at 127.0.0.1:18795.`。没有的话等 10 秒再试一次，还不行就看 `~/moss-server/log.txt`。
+
+别让 Mac 睡眠：
+
+- 台式 Mac：打开**系统设置 → 能源**，开启**显示器关闭时，防止自动进入睡眠**。
+- 笔记本：接上电源，打开**系统设置 → 电池 → 选项**，开启**使用电源适配器供电且显示器关闭时，防止自动进入睡眠**。不要合上盖子。
+
+macOS 可能会提示添加了一个后台项目，那就是这个服务器。
+
+到这里，只有你自己的 Mac 能连上服务器。下面两种办法**选一种**，让别人也能连。
+
+## 用 Tailscale
+
+[Tailscale](https://tailscale.com) 会给你的 Mac 一个公网地址和证书，这个功能叫 Funnel。只有你需要注册 Tailscale，别人不用。个人使用有免费版。
+
+1. 从官网[安装 Tailscale](https://tailscale.com/download) 并登录。
+2. 在终端里粘贴：
+
+   ```sh
+   /Applications/Tailscale.app/Contents/MacOS/Tailscale funnel --bg --tls-terminated-tcp=8443 tcp://127.0.0.1:18795
+   ```
+
+   第一次会显示一个链接。打开它，允许 Funnel。如果命令已经停了，再粘贴一次。
+3. 查看这台 Mac 的名字：
+
+   ```sh
+   /Applications/Tailscale.app/Contents/MacOS/Tailscale funnel status
+   ```
+
+   服务器地址就是这个名字加端口，形如 `<machine>.<tailnet>.ts.net:8443`。
+4. 打开[设备列表](https://login.tailscale.com/admin/machines)，在这台 Mac 的菜单里选 **Disable Key Expiry**。不选的话，大约 180 天后别人就连不上了。
+
+新名字最多要等 10 分钟才能在各处生效。接着看[从外面检查](#从外面检查)。
+
+## 用自己的域名（DDNS）
+
+你需要一个始终指向你家的域名，还要在路由器上开放一个端口。
+
+1. **确认有公网 IP。** 在路由器里找到 WAN 地址，和网上“查询我的 IP”显示的地址比较。两者不同，或者路由器显示的地址以 `10.`、`192.168.`、`172.16.` 到 `172.31.`、`100.64.` 到 `100.127.` 开头，说明运营商没有给你公网 IP。
+
+   这时请用 Tailscale。有些运营商会封掉家庭宽带的 443 端口，中国大陆很常见。如果[从外面检查](#从外面检查)因此不通，也请用 Tailscale。
+2. **准备域名。** 用一个 DDNS 服务，或者路由器自带的 DDNS。你的 IP 变了，它要能自动更新。下面用 `studio.moss.test` 举例。
+3. **开放端口。** 在路由器里给这台 Mac 固定一个局域网地址，再把 TCP 端口 `443` 转发到 Mac 的 `443`。不要转发 `18795`，那个端口没有加密。
+4. **安装 Caddy。** 它会自动申请和更新证书。如果你已经在用 Caddy，把下面从 `studio.moss.test {` 到 `}` 的三行加进自己的 Caddyfile，然后只运行最后一条命令。
+
+   没用过的话，先装好 [Homebrew](https://brew.sh)，再粘贴下面的命令，把域名换成你自己的：
+
+   ```sh
+   brew install caddy
+   cat > "$(brew --prefix)/etc/Caddyfile" <<EOF
+   studio.moss.test {
+       reverse_proxy 127.0.0.1:18795
+   }
+   EOF
+   brew services restart caddy
+   ```
+
+   macOS 问是否允许 Caddy 接受传入连接时，选允许。
+
+服务器地址就是域名加端口，例如 `studio.moss.test:443`。
+
+有些路由器不让家里的 Mac 访问自己的公网域名。如果从外面连得上，偏偏这台 Mac 自己连不上，就把下面的示例域名换成自己的，再在这台 Mac 上粘贴：
+
+```sh
+echo "127.0.0.1 studio.moss.test" | sudo tee -a /etc/hosts
+```
+
+用 Caddy 时，每个人的 Moss 都要是 0.2.3 或更新的版本。
+
+## 从外面检查
+
+关掉手机的 Wi-Fi 和 Tailscale，用手机浏览器打开下面的地址，把前半段换成你的服务器地址：
+
+```
+https://studio.moss.test:8443/.well-known/moss
+```
+
+页面应该显示 `{"moss":1}`。
+
+## 在 Moss 里添加服务器
+
+1. 在 Moss 里打开 **Settings → Sharing**，点 **Add Server…**，填服务器地址。
+2. 在终端里复制密钥：
+
+   ```sh
+   pbcopy < ~/moss-server/key
+   ```
+
+3. 回到 Moss，在 **Key** 旁边点 **Paste**，再点 **Check & Add**。确认 **Share projects through** 选中了这台服务器。
+4. 回到工程，点右上角的 **Share**，在对话框里再点 **Share**。
+
+如果当前这份 Moss 正在本机分享这个工程，选好服务器后，点 **Share Through Server…**，再点 **Share Through Server** 确认。工程会搬到服务器上，并生成一个新邀请。
+
+## 邀请别人
+
+- **只邀请进一个工程：** 点 **Share**，再点 **Copy**，把邀请发给对方。对方打开 Moss，选 **Join**，粘贴邀请。
+- **邀请进整台服务器：** 在 **Settings → Sharing** 里点服务器旁边的 **Copy Link**。拿到这个链接的人可以打开列表里的所有工程，也可以在你的服务器上分享新工程。只发给你信任的人。
+
+连上以后，**Share** 对话框会显示你的 Mac 和服务器之间是不是直连。Moss 会自动尝试直连。如果网络不允许，数据会全部从入口走，大的录音文件会慢一些。
+
+## 其他
+
+- **空间：** 服务器最多用 50 GB，每个工程最多 10 GB，并且始终给硬盘留出 5 GB。
+- **备份：** 请备份工程和密钥。各自的副本可能缺少尚未同步的修改或录音。不要把旧的 `~/moss-server/data` 放回去用，从备份恢复整台 Mac 以后也一样：如果本机已经收到的修改比服务器上的多，服务器会拒绝连接。否则修改历史也可能分叉，Moss 也可能没有发现服务器丢失的录音。
+
+  正确的做法是找出内容最全的那份副本，选 **File → Save As…**，把新工程重新分享，再发一个新邀请。
+- **隐私：** 工程和密钥都在 `~/moss-server` 里，没有加密。为了建立直连，服务器和每台 Mac 会定期向 [iroh](https://www.iroh.computer) 的公共服务器查询自己的公网地址。对方能看到这个地址和查询时间，看不到工程、密钥和邀请。
+- **通话：** 服务器只转发大家说的话，不保存。线路上是加密的，但服务器自己能看到内容，所以管服务器的人有办法听到。
+- **更新 Moss 以后，** 要重新启动服务器，不然它还在运行旧版本，Moss 可能会提示服务器太旧，不能通话。服务器在 Linux 上时，请看 [Linux 教程](sharing-server-linux.md)。在自己的 Mac 上运行：
+
+  ```sh
+  launchctl kickstart -k gui/$(id -u)/com.miaoyinmusic.moss-server
+  ```
+
+- **不想再让别人连进来，** 就关掉入口。用 Tailscale 的：
+
+  ```sh
+  /Applications/Tailscale.app/Contents/MacOS/Tailscale funnel --tls-terminated-tcp=8443 off
+  ```
+
+  用自己域名的：运行 `brew services stop caddy`，再删掉路由器里的端口转发。
+
+  然后用上面的命令重新启动一次服务器。不重启的话，已经直连的人不会断开。
+- **要卸载服务器，** 先关掉入口，再粘贴下面的命令。工程仍然留在 `~/moss-server`。
+
+  ```sh
+  launchctl bootout gui/$(id -u)/com.miaoyinmusic.moss-server
+  rm ~/Library/LaunchAgents/com.miaoyinmusic.moss-server.plist
+  ```

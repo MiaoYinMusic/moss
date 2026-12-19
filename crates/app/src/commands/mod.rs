@@ -1,6 +1,6 @@
 //! Every command that has a key, and where it is found in the menus.
 //!
-//! The keys are the default key commands of Logic Pro, see docs/logic-pro-conventions.md. A key that
+//! The keys are the default key commands of Logic Pro, see docs/en/guide/key-commands.md. A key that
 //! means something there must not do anything else here.
 
 pub(super) mod dispatch;
