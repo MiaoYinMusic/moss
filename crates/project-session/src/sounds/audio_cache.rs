@@ -303,8 +303,9 @@ impl Files {
     /// Reads these again if they were missing.
     fn look_for(&mut self, files: impl Iterator<Item = FileHash>) {
         for file in files {
+            // A pending read may have looked before the file arrived.
             if let Some(found) = self.files.get(&file)
-                && !matches!(found.content, Content::Ready(_) | Content::Loading(..))
+                && !matches!(found.content, Content::Ready(_))
             {
                 self.files.remove(&file);
             }
@@ -1192,6 +1193,47 @@ mod tests {
             100.
         );
         assert_eq!(files.ready.len(), 1);
+    }
+
+    #[test]
+    fn an_earlier_read_cannot_mark_a_downloaded_sound_missing() {
+        use moss_media_files::{Format, write_wav};
+        let mut rig = Rig::new("Ben");
+        let mut files = Files::default();
+        let path = rig.folder().join("Verse.wav");
+        write_wav(&path, &[0.2; 480], SAMPLE_RATE, 1, Format::Float32).unwrap();
+        let file = file_hash(rig.core.store.put_file(&path).unwrap());
+        let need = Need {
+            file,
+            shape: Shape::faster(1.0),
+            start: 0,
+            end: 1,
+        };
+        // The reader looked before the download finished. Its answer is still pending.
+        files.files.insert(
+            file,
+            File {
+                content: Content::Loading(Task::start(|_| Ok(None)), "Verse".into()),
+                analysis: None,
+                detected: None,
+                wanted_in: 0,
+            },
+        );
+        let start = Instant::now();
+        let mut arrived = &[file][..];
+        loop {
+            files.tick(&mut rig.core, std::iter::once(need.clone()), arrived);
+            arrived = &[];
+            assert!(files.is_here(file), "the download was forgotten");
+            if files.state(file) == FileState::Ready {
+                break;
+            }
+            assert!(
+                start.elapsed() < crate::support::LIMIT,
+                "Verse never loaded"
+            );
+            std::thread::yield_now();
+        }
     }
 
     #[test]
