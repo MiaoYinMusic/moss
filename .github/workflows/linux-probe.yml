@@ -1,0 +1,54 @@
+name: Linux probe
+on:
+  push:
+    branches: [linux-checks]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [lints, small, session, sharing, app]
+    name: probe ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends libasound2-dev libpipewire-0.3-dev libclang-dev libdbus-1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libx11-xcb-dev
+      - run: rustup toolchain install && cargo fetch --locked
+      - name: probe
+        run: |
+          mkdir -p logs
+          t() { local n=$1; shift; echo "::group::$n"; local s=$SECONDS; timeout 1800 "$@" > logs/$n.log 2>&1; echo "$n: exit $? after $((SECONDS-s)) s"; grep -E '^(error|test result|test .*FAILED)' logs/$n.log | head -80; echo "::endgroup::"; }
+          case "${{ matrix.part }}" in
+          lints)
+            t clippy-lib cargo clippy --locked --workspace --lib --bins -- -D warnings
+            t clippy-lib-drive cargo clippy --locked --workspace --lib --bins --features moss/drive -- -D warnings
+            t clippy-all cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
+            t release cargo build --locked --release -p moss -p moss-sharing --bins ;;
+          small)
+            for p in project-model effects instruments time-stretch sharing-network media-files midi-input voice-chat audio-engine; do t $p cargo test --locked --no-fail-fast -p moss-$p; done
+            t plugin-host cargo test --locked --no-fail-fast -p moss-plugin-host --lib --test linux_plugin_dirs ;;
+          session)
+            t actions cargo test --locked --no-fail-fast -p moss-actions
+            t project-session cargo test --locked --no-fail-fast -p moss-project-session ;;
+          sharing) t sharing cargo test --locked --no-fail-fast -p moss-sharing ;;
+          app)
+            t app cargo test --locked --no-fail-fast -p moss
+            t app-drive cargo test --locked --no-fail-fast -p moss --features moss/drive ;;
+          esac
+          df -h / | tail -1
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.part }}
+          path: logs
+          retention-days: 3
