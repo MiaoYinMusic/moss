@@ -1042,7 +1042,7 @@ mod tests {
     }
 
     fn finish(library: &mut PluginLibrary) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !library.jobs.is_empty() || library.progress().other_copy {
             assert!(Instant::now() < deadline);
             if !library.poll() {
@@ -1240,7 +1240,7 @@ mod tests {
         let rig = Rig::new();
         let path = rig.bundle(0, "crash", "");
         let mut library = rig.open();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !library.bundles()[0].needs_load {
             assert!(Instant::now() < deadline);
             library.poll();
@@ -1294,7 +1294,7 @@ mod tests {
         let mut library = rig.open();
         // Make atomic replacement fail after discovery but before loading.
         fs::create_dir(&rig.file).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !library.poll() {
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(1));

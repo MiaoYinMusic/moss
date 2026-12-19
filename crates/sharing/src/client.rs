@@ -174,7 +174,7 @@ fn probe(address: &Address, tls: &TlsOptions, hello: Hello) -> io::Result<Reply>
     };
     // The system resolver can block. Bound the entire check, including DNS.
     let until = Instant::now() + patience;
-    match probe_reply(address, tls, &hello, until) {
+    match probe_reply(address, tls, &hello, until, BACKOFF) {
         Ok(reply) => Ok(reply),
         Err(e) if e.kind() == io::ErrorKind::InvalidData => Err(e),
         _ => Err(io::Error::other(address.unreachable())),
@@ -186,8 +186,8 @@ fn probe_reply(
     tls: &TlsOptions,
     hello: &Hello,
     until: Instant,
+    mut delay: Duration,
 ) -> io::Result<Reply> {
-    let mut delay = BACKOFF;
     let resolver = Resolver::default();
     let auth = match hello.seen {
         wire::CHECK_SERVER => None,
@@ -641,6 +641,10 @@ impl Client {
 
     /// Microseconds, using the local estimate until the first ping returns.
     pub fn server_time_us(&self) -> i64 {
+        #[cfg(feature = "test-relay")]
+        if let Some(now) = crate::test_relay::CLOCK.get() {
+            return now;
+        }
         now().saturating_add(self.shared.offset.load(Ordering::Relaxed))
     }
 }
@@ -1289,7 +1293,7 @@ mod tests {
         let (release, wait) = mpsc::channel();
         transfers.before_write = Some(Box::new(move |_| {
             started.send(()).unwrap();
-            let _ = wait.recv_timeout(5 * PING);
+            let _ = wait.recv_timeout(tests::LIMIT);
             Ok(())
         }));
         let mut worker = Worker {
@@ -1317,7 +1321,7 @@ mod tests {
         };
         let (socket, _) = tests::accept_hello(&listener);
         wire::write(&socket, &Reply::Welcome).unwrap();
-        let next = || wire::read::<Request>(&socket, 1024, Instant::now() + 3 * PING).unwrap();
+        let next = || wire::read::<Request>(&socket, 1024, Instant::now() + tests::LIMIT).unwrap();
         assert!(matches!(next(), Request::Ping { .. }));
         let hash = [1; 32];
         client.download(hash, &temp.0);
@@ -1332,7 +1336,7 @@ mod tests {
             },
         )
         .unwrap();
-        writing.recv_timeout(3 * PING).unwrap();
+        writing.recv_timeout(tests::LIMIT).unwrap();
         let Request::Ping { t0 } = next() else {
             panic!("expected a heartbeat during the write")
         };
@@ -1375,13 +1379,15 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let invite = crate::Invite::new(addr).unwrap();
-        let until = Instant::now() + Duration::from_millis(150);
+        let backoff = Duration::from_secs(60);
+        let until = Instant::now() + backoff / 2;
         let worker = thread::spawn(move || {
             probe_reply(
                 &addr.into(),
                 &TlsOptions::default(),
                 &probe_hello(Some(&invite)),
                 until,
+                backoff,
             )
         });
         let (socket, _) = crate::tests::accept_hello(&listener);

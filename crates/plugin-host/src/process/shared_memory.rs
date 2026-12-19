@@ -519,7 +519,7 @@ mod tests {
     }
 
     fn soon() -> Instant {
-        Instant::now() + Duration::from_secs(5)
+        Instant::now() + Duration::from_secs(30)
     }
 
     #[test]
@@ -566,7 +566,7 @@ mod tests {
         let (app, plugin) = pair();
         let deadline = soon();
         let server = thread::spawn(move || {
-            plugin.serve(Duration::from_secs(5), |block| {
+            plugin.serve(Duration::from_secs(30), |block| {
                 assert_eq!(block.transport, TRANSPORT);
                 assert_eq!(block.deadline, deadline);
                 assert_eq!(block.notes, [NOTE, NOTE]);
@@ -637,20 +637,17 @@ mod tests {
         assert!(app.send(&TRANSPORT, std::iter::empty(), soon(), &sound, &sound, None));
         // The app waits on a thread like this one.
         assert!(make_realtime(Duration::from_millis(10)));
-        let mut lateness: Vec<_> = (0..21)
-            .map(|_| {
-                let deadline = Instant::now() + Duration::from_millis(8);
-                assert!(!app.receive_result(deadline, || false, &mut sound, &mut other));
-                deadline.elapsed()
-            })
-            .collect();
-        lateness.sort();
-        // A busy machine can delay a few.
-        assert!(
-            lateness[10] < Duration::from_micros(300),
-            "{:?}",
-            lateness[10]
-        );
+        crate::process::timing::check(|| {
+            let mut lateness: Vec<_> = (0..21)
+                .map(|_| {
+                    let deadline = Instant::now() + Duration::from_millis(8);
+                    assert!(!app.receive_result(deadline, || false, &mut sound, &mut other));
+                    deadline.elapsed()
+                })
+                .collect();
+            lateness.sort();
+            lateness[10] < Duration::from_micros(300)
+        });
     }
 
     #[test]

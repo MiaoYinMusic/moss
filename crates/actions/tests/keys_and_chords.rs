@@ -11,7 +11,7 @@ use support::Rig;
 
 fn send(d: &mut ActionRunner, r: &mut Rig, actions: Value) -> Result<Value, Problem> {
     let request = Request::parse(json!({"label":"Write Harmony","actions":actions}))?;
-    for _ in 0..2000 {
+    for () in support::attempts() {
         match d.perform(r, &Pointing::default(), &request)? {
             Outcome::Done(answer) => return Ok(answer),
             Outcome::NotYet(_) => r.tick(),

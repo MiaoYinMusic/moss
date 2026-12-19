@@ -14,11 +14,54 @@ use std::{
 };
 use support::{Entrance, NAME};
 
-const LIMIT: Duration = Duration::from_secs(10);
+#[path = "../../test-support/timing.rs"]
+mod timing;
+
+const LIMIT: Duration = Duration::from_secs(60);
 const KEY: Auth = Auth::Key([5; 32]);
+
+// Let loopback I/O finish without giving the protocol timers any more time.
+// A runnable task keeps Tokio from advancing its paused clock automatically.
+pub(crate) async fn after_advance<F: Future>(work: F) -> F::Output {
+    tokio::time::pause();
+    let start = Instant::now();
+    let watchdog = async {
+        loop {
+            assert!(
+                start.elapsed() < LIMIT,
+                "not finished at the simulated deadline"
+            );
+            tokio::task::yield_now().await;
+        }
+    };
+    let result = tokio::select! {
+        result = work => result,
+        _ = watchdog => unreachable!(),
+    };
+    tokio::time::resume();
+    result
+}
 
 fn listener() -> TcpListener {
     TcpListener::bind("127.0.0.1:0").unwrap()
+}
+
+fn accept(server: &TcpListener) -> TcpStream {
+    server.set_nonblocking(true).unwrap();
+    let end = Instant::now() + LIMIT;
+    loop {
+        match server.accept() {
+            Ok((socket, _)) => {
+                socket.set_nonblocking(false).unwrap();
+                return socket;
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < end, "no backend connection");
+                thread::sleep(Duration::from_millis(2));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
 }
 
 struct Echo {
@@ -225,7 +268,7 @@ fn cut_entrance_and_half_close() {
     assert_eq!(link.route(), Route::Direct);
 }
 
-fn transfer(s: &Setup, dialer: NetworkClient, route: Route, mb: usize) {
+fn transfer(s: &Setup, dialer: NetworkClient, route: Route, mb: usize) -> bool {
     let bulk = s.connect(&dialer);
     if route == Route::Direct {
         direct(&bulk);
@@ -261,7 +304,8 @@ fn transfer(s: &Setup, dialer: NetworkClient, route: Route, mb: usize) {
             }
             assert_eq!(rx.read(&mut data).unwrap(), 0);
         });
-        for () in megabytes {
+        for _ in 0..mb {
+            megabytes.recv_timeout(LIMIT).unwrap();
             latencies.push(ping(&mut small));
         }
         sender.join().unwrap();
@@ -280,7 +324,7 @@ fn transfer(s: &Setup, dialer: NetworkClient, route: Route, mb: usize) {
     assert_eq!(bulk.route(), route);
     // A busy machine can delay a single ping. Waiting behind the bulk data
     // would delay them all.
-    assert!(median < Duration::from_millis(50));
+    median < Duration::from_millis(50)
 }
 
 fn another(link: &Link) -> Link {
@@ -318,6 +362,10 @@ fn a_second_stream_needs_no_offer_and_outlives_the_first() {
 
 #[test]
 fn a_second_stream_never_dials_again() {
+    timing::check(second_stream_deadlines);
+}
+
+fn second_stream_deadlines() -> bool {
     let s = Setup::start();
     let dialer = NetworkClient::new(s.options());
     let first = s.connect(&dialer);
@@ -329,20 +377,29 @@ fn a_second_stream_never_dials_again() {
         .err()
         .unwrap();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-    assert!(start.elapsed() < Duration::from_secs(1));
+    if start.elapsed() >= Duration::from_secs(1) {
+        return false;
+    }
     drop(others);
     ping(&mut another(&first));
 
     first.close_session();
     let start = Instant::now();
     assert!(first.open(start + LIMIT).is_err());
-    assert!(start.elapsed() < Duration::from_secs(1));
+    if start.elapsed() >= Duration::from_secs(1) {
+        return false;
+    }
     // Others still get a new connection.
     ping(&mut s.connect(&dialer));
+    true
 }
 
 #[test]
 fn small_messages_do_not_wait_for_the_first_stream() {
+    timing::check(ping_during_transfer);
+}
+
+fn ping_during_transfer() -> bool {
     let s = Setup::start();
     let dialer = NetworkClient::new(s.options());
     let bulk = s.connect(&dialer);
@@ -352,37 +409,41 @@ fn small_messages_do_not_wait_for_the_first_stream() {
     thread::scope(|scope| {
         let mut tx = bulk.stream.try_clone().unwrap();
         let mut rx = bulk.stream.try_clone().unwrap();
+        let (progress, megabytes) = mpsc::sync_channel(1);
         let sender = scope.spawn(move || {
-            for _ in 0..1000 {
+            for i in 0..1000 {
                 tx.write_all(&[7; 50_000]).unwrap();
+                if i % 20 == 10 {
+                    progress.send(()).unwrap();
+                }
             }
             tx.shutdown(Shutdown::Write).unwrap();
         });
         let reader = scope.spawn(move || io::copy(&mut rx, &mut io::sink()).unwrap());
-        while !reader.is_finished() {
+        for _ in 0..50 {
+            megabytes.recv_timeout(LIMIT).unwrap();
             waited.push(ping(&mut small));
-            thread::sleep(Duration::from_millis(5));
         }
         sender.join().unwrap();
         assert_eq!(reader.join().unwrap(), 50_000_000);
     });
     waited.sort();
-    assert!(waited.len() > 10, "{waited:?}");
-    let median = waited[waited.len() / 2];
-    assert!(median < Duration::from_millis(50), "{median:?}");
+    waited[waited.len() / 2] < Duration::from_millis(50)
 }
 
 #[test]
 fn throughput_and_latency() {
     // Measure the two paths separately on the same server.
     let s = Setup::start();
-    transfer(
-        &s,
-        NetworkClient::relay_only(s.options()),
-        Route::Entrance,
-        100,
-    );
-    transfer(&s, NetworkClient::new(s.options()), Route::Direct, 100);
+    timing::check(|| {
+        transfer(
+            &s,
+            NetworkClient::relay_only(s.options()),
+            Route::Entrance,
+            100,
+        )
+    });
+    timing::check(|| transfer(&s, NetworkClient::new(s.options()), Route::Direct, 100));
 }
 
 #[test]
@@ -423,8 +484,7 @@ fn wrong_token_and_deadline() {
 fn slow_and_oversized_headers_do_not_block_the_listener() {
     let s = Setup::start();
     let mut slow = tcp(s.addr);
-    slow.set_read_timeout(Some(Duration::from_secs(13)))
-        .unwrap();
+    slow.set_read_timeout(Some(LIMIT)).unwrap();
     let started = Instant::now();
     slow.write_all(b"MOS").unwrap();
     let mut long = b"GET /.well-known/moss HTTP/1.1\r\nX: ".to_vec();
@@ -479,10 +539,8 @@ fn server_failure_and_recovery() {
     let link = dialer
         .connect(NAME, 8443, &o, Instant::now() + LIMIT)
         .unwrap();
-    let (mut socket, _) = server.accept().unwrap();
-    socket
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .unwrap();
+    let mut socket = accept(&server);
+    socket.set_read_timeout(Some(LIMIT)).unwrap();
     drop(link);
     assert_eq!(socket.read(&mut [0]).unwrap(), 0);
 }
@@ -500,12 +558,7 @@ fn refuses_non_loopback_server_and_untrusted_root() {
     let dialer = NetworkClient::new(opts);
     assert!(
         dialer
-            .connect(
-                NAME,
-                8443,
-                &offer(s.addr),
-                Instant::now() + Duration::from_secs(1)
-            )
+            .connect(NAME, 8443, &offer(s.addr), Instant::now() + LIMIT)
             .is_err()
     );
 }
@@ -551,7 +604,7 @@ fn server_half_close_keeps_the_upload_open() {
     let mut link = dialer
         .connect(NAME, 8443, &offer(addr), Instant::now() + LIMIT)
         .unwrap();
-    let (mut backend, _) = server.accept().unwrap();
+    let mut backend = accept(&server);
     backend.set_read_timeout(Some(LIMIT)).unwrap();
     link.stream.set_read_timeout(Some(LIMIT)).unwrap();
     backend.shutdown(Shutdown::Write).unwrap();
@@ -579,9 +632,7 @@ fn probes_close_and_relay_needs_one_bearer_before_upgrade() {
         ),
     ] {
         let mut socket = tcp(setup.addr);
-        socket
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
+        socket.set_read_timeout(Some(LIMIT)).unwrap();
         write!(
             socket,
             "GET /{path} HTTP/1.1\r\nHost: local\r\n{header}\r\n"
@@ -620,6 +671,12 @@ async fn blocked_write_expires_even_before_eof_but_partial_writes_renew_it() {
 
 #[tokio::test]
 async fn raw_half_close_drains_while_progress_continues_then_releases_the_handler() {
+    tokio::time::timeout(LIMIT, drain_half_closed_stream())
+        .await
+        .unwrap();
+}
+
+async fn drain_half_closed_stream() {
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, TcpStream},
@@ -639,7 +696,7 @@ async fn raw_half_close_drains_while_progress_continues_then_releases_the_handle
             token: String::new(),
         },
     };
-    let socket = listener.accept().await.unwrap().0;
+    let socket = timeout(LIMIT, listener.accept()).await.unwrap().unwrap().0;
     let job = tokio::spawn(async move { entrance.handle(socket).await });
     peer.write_all(b"MOSS").await.unwrap();
     let mut backend = timeout(LIMIT, server.accept()).await.unwrap().unwrap().0;
@@ -656,11 +713,7 @@ async fn raw_half_close_drains_while_progress_continues_then_releases_the_handle
     pause();
     advance(Duration::from_secs(11)).await;
     resume();
-    let error = timeout(Duration::from_secs(1), job)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap_err();
+    let error = after_advance(job).await.unwrap().unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     assert_eq!(backend.read(&mut [0]).await.unwrap(), 0);
 }

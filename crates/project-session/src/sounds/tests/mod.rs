@@ -136,15 +136,18 @@ fn what_is_shared_is_rendered_after_a_rest() {
     stage.until("it is rendered", |session| {
         session.project().versions_of(source).count() == 1
     });
-    let mut was_slow = false;
+    let mut now = Instant::now();
     for key in 64..69 {
         stage.add_note(source, key);
-        let start = Instant::now();
-        stage.rest(300);
-        // On a busy computer, this can look like a rest.
-        was_slow |= start.elapsed() > Duration::from_millis(900);
-        assert!(was_slow || stage.versions(source) == 1, "somebody works");
+        for _ in 0..30 {
+            stage.rig.sounds.renders.now = Some(now);
+            stage.tick(&[]);
+            now += TICK;
+        }
+        assert_eq!(stage.versions(source), 1, "somebody works");
+        assert!(!stage.rig.sounds.renders.is_rendering());
     }
+    stage.rig.sounds.renders.now = Some(now + Duration::from_secs(1));
     let is_new = |session: &Session| {
         let project = session.project();
         let clip = project.clips().next().unwrap();
@@ -152,6 +155,7 @@ fn what_is_shared_is_rendered_after_a_rest() {
         version.is_some_and(|(_, fit)| fit == moss_project_model::Fit::Exact)
     };
     stage.until("it is rendered again", is_new);
+    stage.rig.sounds.renders.now = None;
     let count = stage.versions(source);
     stage.rest(1_300);
     assert_eq!(stage.versions(source), count, "once is enough");
@@ -187,6 +191,7 @@ fn the_newest_edit_is_rendered_first() {
         });
         let is_new = |i: &usize| stage.versions(sources[*i]) == 1 && !order.contains(i);
         let new: Vec<_> = (0..3).filter(is_new).collect();
+        assert!(!new.is_empty(), "no new version");
         order.extend(new);
     }
     assert_eq!(order, [1, 0, 2]);
@@ -512,7 +517,9 @@ fn files_come_in_the_order_in_which_they_are_heard() {
     let needs = six_files(&stage);
     stage.needs = needs.to_vec();
     let mut count = 0;
+    let start = Instant::now();
     while count < 6 {
+        assert!(start.elapsed() < LIMIT, "files did not arrive");
         let news = stage.tick(&[]).files;
         for file in &news {
             let index = needs.iter().position(|need| need.file == *file);
@@ -541,7 +548,9 @@ fn what_is_not_needed_any_more_makes_room() {
     stage.tick(&[]);
     assert_eq!(jobs(&stage), 2, "the others can wait");
     let news = Cell::new(0);
+    let start = Instant::now();
     while news.get() < 2 {
+        assert!(start.elapsed() < LIMIT, "files did not arrive");
         news.set(news.get() + stage.tick(&[]).files.len());
         thread::sleep(Duration::from_millis(2));
     }
@@ -1228,7 +1237,9 @@ fn a_measurement_stops_at_its_first_error_and_when_it_is_cancelled() {
             let send = send.clone();
             Ok(Some(move |_: &[f32], _, go_on: &dyn Fn(f32) -> bool| {
                 send.send(0).unwrap();
+                let start = Instant::now();
                 while go_on(0.5) {
+                    assert!(start.elapsed() < LIMIT, "not cancelled");
                     thread::sleep(Duration::from_millis(1));
                 }
                 send.send(1).unwrap();

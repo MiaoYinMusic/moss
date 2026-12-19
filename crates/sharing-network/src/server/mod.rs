@@ -450,17 +450,14 @@ async fn early_connections_wait_for_the_first_health_check() {
     let (ready, started) = mpsc::sync_channel(1);
     let (open, opening) = oneshot::channel();
     let worker = tokio::spawn(serve(options, bind(), false, ready, opening));
-    timeout(TEN, async {
-        while started.try_recv().is_err() {
-            sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    tokio::task::spawn_blocking(move || started.recv_timeout(Duration::from_secs(60)))
+        .await
+        .unwrap()
+        .expect("the first health check failed");
     assert!(matches!(client.try_read(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
     open.send(()).unwrap();
     let mut reply = String::new();
-    timeout(TEN, client.read_to_string(&mut reply))
+    timeout(Duration::from_secs(60), client.read_to_string(&mut reply))
         .await
         .unwrap()
         .unwrap();

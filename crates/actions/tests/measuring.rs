@@ -14,7 +14,7 @@ fn perform(d: &mut ActionRunner, s: &mut Rig, actions: Value) -> Result<Value, P
         json!([actions])
     };
     let req: Request = serde_json::from_value(json!({"label":"Test","actions":actions})).unwrap();
-    for _ in 0..2000 {
+    for () in support::attempts() {
         if let Outcome::Done(answer) = d.perform(s, &Pointing::default(), &req)? {
             return Ok(answer);
         }
@@ -27,7 +27,7 @@ fn start(d: &mut ActionRunner, s: &mut Rig, a: Value) -> u64 {
     perform(d, s, a).unwrap()["job"].as_u64().unwrap()
 }
 fn finish(d: &mut ActionRunner, s: &mut Rig, n: u64) -> Value {
-    for _ in 0..4000 {
+    for () in support::attempts() {
         s.tick();
         let job = d.job(s, n).unwrap();
         if job["finished"] == true {

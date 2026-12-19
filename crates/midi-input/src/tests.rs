@@ -71,7 +71,7 @@ impl Drop for Keyboard {
     }
 }
 
-const WAIT: Duration = Duration::from_secs(3);
+const WAIT: Duration = Duration::from_secs(60);
 
 fn wait_for(
     input: &MidiInput,

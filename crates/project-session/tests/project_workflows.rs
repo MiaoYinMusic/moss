@@ -27,7 +27,7 @@ use moss_project_session::{
     MidiEvent, OfflineInput, PersonState, PluginHost, Preferences, RegionSound, Reply, SAMPLE_RATE,
     Session, SessionError, SharingStatus, SlotStatus,
 };
-use moss_sharing::Invite;
+use moss_sharing::{Invite, test_relay::Clock};
 use support::{FakePlugins, Rig, TICK, difference, effect, instrument, peak, until};
 
 const BAR: Ticks = 4 * BEAT;
@@ -1340,23 +1340,6 @@ fn distance([a, b]: &[&mut Rig; 2]) -> f64 {
     ticks / BEAT as f64 * 60_000.0 / a.project().bpm().get()
 }
 
-/// Lets both play for a while, in real time, and returns what each of them hears.
-fn hear_both(a: &mut Rig, b: &mut Rig, time: Duration) -> [Vec<f32>; 2] {
-    let mut heard = [Vec::new(), Vec::new()];
-    let start = Instant::now();
-    let mut last = start;
-    while start.elapsed() < time {
-        std::thread::sleep(Duration::from_millis(2));
-        let now = Instant::now();
-        for (rig, heard) in [&mut *a, &mut *b].into_iter().zip(&mut heard) {
-            rig.tick();
-            heard.extend(rig.let_pass(now - last));
-        }
-        last = now;
-    }
-    heard
-}
-
 /// How much later or earlier one of them hears the same, in milliseconds.
 fn delay([a, b]: &[Vec<f32>; 2]) -> f64 {
     const MOST: usize = 4_800;
@@ -1376,14 +1359,36 @@ fn delay([a, b]: &[Vec<f32>; 2]) -> f64 {
 }
 
 #[track_caller]
-fn assert_together(a: &mut Rig, b: &mut Rig, from: Ticks, leader: &str) {
-    let range = (from + 200) as f64..(from + 2 * BAR) as f64;
-    until([a, b], "both play", |rigs| {
-        (rigs.iter()).all(|rig| rig.transport().playing && range.contains(&rig.playhead()))
+fn assert_together(a: &mut Rig, b: &mut Rig, from: Ticks, leader: &str, clock: &mut Clock) {
+    support::wait_for_message([a, b], "the leader's play command", |rigs| {
+        rigs.iter().all(|rig| {
+            rig.transport().playing && rig.follow_state().leader == Some(person(rig, leader).id)
+        })
     });
-    let apart = distance(&[a, b]);
-    assert!(apart < 50.0, "{apart} ms");
-    let delay = delay(&hear_both(a, b, Duration::from_millis(700)));
+    let mut heard = [Vec::new(), Vec::new()];
+    let step = Duration::from_millis(10);
+    let range = (from + 200) as f64..(from + 2 * BAR) as f64;
+    let mut played = Duration::ZERO;
+    let mut listening = Duration::ZERO;
+    while listening < Duration::from_millis(700) {
+        assert!(played < support::LIMIT, "both should play from {from}");
+        let listen = [&*a, &*b].iter().all(|rig| range.contains(&rig.playhead()));
+        if listen {
+            listening += step;
+            let apart = distance(&[a, b]);
+            assert!(apart < 50.0, "{apart} ms");
+        }
+        played += step;
+        clock.advance(step);
+        for (rig, samples) in [&mut *a, &mut *b].into_iter().zip(&mut heard) {
+            let audio = rig.let_pass(step);
+            if listen {
+                samples.extend(audio);
+            }
+            rig.tick();
+        }
+    }
+    let delay = delay(&heard);
     assert!(delay < 50.0, "{delay} ms");
     for rig in [a, b] {
         assert_eq!(rig.follow_state().leader, Some(person(rig, leader).id));
@@ -1400,13 +1405,14 @@ fn they_hear_it_at_the_same_time() {
     let (mut ben, _cable) = share(&mut anna);
     hear_the_same(&mut anna, &mut ben);
 
+    let mut clock = Clock::start();
     anna.follow(true);
     ben.follow(true);
     anna.play_from(0);
-    assert_together(&mut anna, &mut ben, 0, "Anna");
+    assert_together(&mut anna, &mut ben, 0, "Anna", &mut clock);
     // Ben wants to hear something else, and Anna hears it with him.
     ben.play_from(5 * BAR);
-    assert_together(&mut anna, &mut ben, 5 * BAR, "Ben");
+    assert_together(&mut anna, &mut ben, 5 * BAR, "Ben", &mut clock);
     anna.stop();
     until([&mut anna, &mut ben], "both have stopped", |rigs| {
         rigs.iter().all(|rig| !rig.transport().playing) && distance(rigs) < 1.0

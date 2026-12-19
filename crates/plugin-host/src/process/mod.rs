@@ -17,6 +17,10 @@
 //! The plugin process is this same program, started with [`VARIABLE`] set. It
 //! ends when the app closes the socket, or is gone.
 
+#[cfg(test)]
+#[path = "../../../test-support/timing.rs"]
+mod timing;
+
 mod client;
 mod executable;
 mod keys;

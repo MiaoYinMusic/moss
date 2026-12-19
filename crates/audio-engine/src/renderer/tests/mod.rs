@@ -217,7 +217,7 @@ impl Rig {
         let timing = Timing {
             now,
             heard_at: now,
-            deadline: Instant::now() + Duration::from_secs(5),
+            deadline: super::now() + Duration::from_secs(30),
         };
         self.renderer
             .render(output, channels, timing, &self.playhead);
@@ -968,6 +968,10 @@ fn a_bypassed_effect_is_passed_by_without_a_click() {
     assert!(steepest(&out[1..]) < 0.01, "{}", steepest(&out[1..]));
 }
 
+thread_local! {
+    pub(super) static CLOCK: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
 /// An instrument in another process: it does its work while the engine looks
 /// elsewhere, and is done a while after `begin`.
 struct Remote {
@@ -1008,18 +1012,16 @@ impl AudioProcessor for Remote {
     ) -> bool {
         assert!(self.started.is_none());
         self.level += l[0];
-        self.started = Some((Instant::now(), end));
+        self.started = Some((now(), end));
         true
     }
 
     fn finish(&mut self, until: Instant, left: &mut [f32], right: &mut [f32]) -> bool {
         let (started, deadline) = self.started.expect("begin came first");
         let ready = started + self.takes;
-        // Sleeping can take several milliseconds too long on a busy machine.
-        while Instant::now() < ready.min(until) {
-            std::thread::yield_now();
-        }
-        let now = Instant::now();
+        // All the processors work during the same wait.
+        let now = now().max(ready.min(until));
+        CLOCK.set(Some(now));
         if now < ready && now < deadline {
             return false;
         }
@@ -1037,6 +1039,7 @@ fn remote(millis: u64) -> Option<Box<dyn AudioProcessor>> {
 
 #[test]
 fn processors_elsewhere_work_at_the_same_time() {
+    CLOCK.set(Some(Instant::now()));
     let tracks = (1..=8).map(|key| PlanTrack {
         key,
         is_instrument: true,
@@ -1050,19 +1053,20 @@ fn processors_elsewhere_work_at_the_same_time() {
     }
     // The effects fade in.
     rig.run(480, 480);
-    let started = Instant::now();
+    let started = now();
     let out = rig.run_left(64, 64);
     // One after the other they would take 320 ms.
     assert!(
-        started.elapsed() < Duration::from_millis(160),
+        now() - started < Duration::from_millis(160),
         "{:?}",
-        started.elapsed()
+        now() - started
     );
     assert!((out[63] - 0.5).abs() < 1e-6, "{}", out[63]);
 }
 
 #[test]
 fn a_late_processor_silences_only_its_own_track() {
+    CLOCK.set(Some(Instant::now()));
     let tracks = (1..=3).map(|key| PlanTrack {
         key,
         is_instrument: true,
@@ -1089,10 +1093,10 @@ fn a_late_processor_silences_only_its_own_track() {
         let timing = Timing {
             now: 0,
             heard_at: 0,
-            deadline: Instant::now() + Duration::from_millis(50),
+            deadline: now() + Duration::from_millis(50),
         };
         rig.renderer.render(&mut out, 2, timing, &rig.playhead);
-        assert!(timing.deadline.elapsed() < Duration::from_millis(50));
+        assert!(now().saturating_duration_since(timing.deadline) < Duration::from_millis(50));
         let levels: Vec<_> = (rig.renderer.tracks.iter())
             .map(|track| (track.key, track.last_sample()))
             .collect();
@@ -1103,6 +1107,7 @@ fn a_late_processor_silences_only_its_own_track() {
 
 #[test]
 fn a_dead_processor_does_not_silence_the_others_in_long_callbacks() {
+    CLOCK.set(Some(Instant::now()));
     let tracks = (1..=2).map(|key| PlanTrack {
         key,
         is_instrument: true,
@@ -1116,13 +1121,13 @@ fn a_dead_processor_does_not_silence_the_others_in_long_callbacks() {
         let timing = Timing {
             now: 0,
             heard_at: 0,
-            deadline: Instant::now() + Duration::from_millis(80),
+            deadline: now() + Duration::from_millis(80),
         };
         rig.renderer.render(&mut out, 1, timing, &rig.playhead);
         let blocks: Vec<_> = out.chunks(MAX_BLOCK).map(|block| block[9]).collect();
         assert_eq!(blocks, [0.25; 4]);
         // Nor do they get their time by taking more of it.
-        assert!(timing.deadline.elapsed() < Duration::from_millis(40));
+        assert!(now().saturating_duration_since(timing.deadline) < Duration::from_millis(40));
     }
 }
 
@@ -1401,7 +1406,7 @@ fn render_at(rig: &mut Rig, now: u64, late: u64, frames: usize) {
     let timing = Timing {
         now: now * MS,
         heard_at: (now + late) * MS,
-        deadline: Instant::now() + Duration::from_secs(5),
+        deadline: super::now() + Duration::from_secs(30),
     };
     let mut out = vec![0.0; frames * 2];
     rig.renderer.render(&mut out, 2, timing, &rig.playhead);

@@ -460,19 +460,22 @@ fn a_long_first_buffer_is_no_backlog_also_when_it_is_read_at_once() {
     let (mut input, mut microphone) = open(16_000.0, 1);
     for n in 0..1_500 {
         let mut voice = input.start_voice(LEFT).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let is_waiting = AtomicBool::new(false);
         let count = std::thread::scope(|scope| {
             let reader = scope.spawn(|| {
                 is_waiting.store(true, Relaxed);
                 while voice.take.waiting() == 0 {
-                    std::hint::spin_loop();
+                    assert!(std::time::Instant::now() < end, "voice input stalled");
+                    std::thread::yield_now();
                 }
                 let mut samples = Vec::new();
                 voice.read(&mut samples);
                 samples.len()
             });
             while !is_waiting.load(Relaxed) {
-                std::hint::spin_loop();
+                assert!(std::time::Instant::now() < end, "voice input stalled");
+                std::thread::yield_now();
             }
             microphone.feed(&[0.5; 1_024], at(n * 1_024, 16_000.0));
             reader.join().unwrap()

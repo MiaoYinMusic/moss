@@ -16,6 +16,32 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 
 use crate::{Address, TlsOptions};
 
+thread_local! {
+    pub(crate) static CLOCK: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// On this thread the clients and the offline engines can advance together.
+pub struct Clock(i64);
+
+impl Clock {
+    pub fn start() -> Self {
+        let now = crate::wire::now();
+        CLOCK.set(Some(now));
+        Self(now)
+    }
+
+    pub fn advance(&mut self, step: Duration) {
+        self.0 += step.as_micros() as i64;
+        CLOCK.set(Some(self.0));
+    }
+}
+
+impl Drop for Clock {
+    fn drop(&mut self) {
+        CLOCK.set(None);
+    }
+}
+
 const NAME: &str = "relay.moss.test";
 struct Credentials {
     cert: Vec<u8>,

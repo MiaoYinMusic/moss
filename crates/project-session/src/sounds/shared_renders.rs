@@ -37,6 +37,8 @@ type RecipeHash = [u8; 32];
 
 #[derive(Default)]
 pub(super) struct Renders {
+    #[cfg(test)]
+    pub(super) now: Option<Instant>,
     /// What is to be rendered. May be out of date until `look_at`.
     queue: Vec<Waiting>,
     /// When to compare the project with its versions again.
@@ -121,6 +123,8 @@ impl Renders {
     /// `is_busy` says that something more urgent is being rendered.
     pub fn tick(&mut self, core: &mut Core, sounds: &Sounds, around: &Surroundings, is_busy: bool) {
         let now = Instant::now();
+        #[cfg(test)]
+        let now = self.now.unwrap_or(now);
         self.look_around(core, around, now);
         self.wait_for_first.clear();
         if !self.is_shared && self.asked.is_empty() {

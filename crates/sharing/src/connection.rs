@@ -611,15 +611,24 @@ mod tests {
 
     #[test]
     fn separate_checks_share_four_lookup_slots_and_one_per_name() {
+        let limit = crate::tests::LIMIT;
         let calls = Arc::new(AtomicUsize::new(0));
         let release = Arc::new(AtomicBool::new(false));
-        for name in ["a.test", "A.test", "b.test", "c.test", "d.test", "e.test"] {
+        let pool = Resolver::default().pool;
+        for (name, expected) in [
+            ("a.test", 1),
+            ("A.test", 1),
+            ("b.test", 2),
+            ("c.test", 3),
+            ("d.test", 4),
+            ("e.test", 4),
+        ] {
             let count = calls.clone();
             let done = release.clone();
             let resolver = Resolver {
                 lookup: Some(Arc::new(move || {
                     count.fetch_add(1, Ordering::SeqCst);
-                    let until = Instant::now() + Duration::from_secs(2);
+                    let until = Instant::now() + limit;
                     while !done.load(Ordering::Acquire) && Instant::now() < until {
                         thread::sleep(Duration::from_millis(1));
                     }
@@ -632,9 +641,12 @@ mod tests {
                     .resolve(name, 443, Instant::now() + Duration::from_millis(30))
                     .is_err()
             );
-            if name == "A.test" {
-                assert_eq!(calls.load(Ordering::SeqCst), 1);
+            let end = Instant::now() + limit;
+            while calls.load(Ordering::SeqCst) < expected {
+                assert!(Instant::now() < end);
+                thread::yield_now();
             }
+            assert_eq!(pool.running.lock().unwrap().len(), expected);
         }
         release.store(true, Ordering::Release);
         assert_eq!(calls.load(Ordering::SeqCst), 4);
@@ -642,12 +654,20 @@ mod tests {
 
     #[test]
     fn one_slow_lookup_times_out_and_its_result_expires() {
+        crate::tests::timing::check(slow_lookup);
+    }
+
+    fn slow_lookup() -> bool {
+        let limit = crate::tests::LIMIT;
         let calls = Arc::new(AtomicUsize::new(0));
         let count = calls.clone();
+        let (release, wait) = std::sync::mpsc::channel();
+        let wait = Mutex::new(wait);
         let resolver = Resolver::with_lookup(move || {
             let n = count.fetch_add(1, Ordering::SeqCst);
             if n == 0 {
-                std::thread::sleep(Duration::from_millis(350));
+                // Even on timeout, return an answer so the caller wakes up.
+                let _ = wait.lock().unwrap().recv_timeout(limit);
             }
             vec![SocketAddr::from(([127, 0, 0, 1], 100 + n as u16))]
         });
@@ -660,16 +680,22 @@ mod tests {
             );
             assert!(result.is_err());
         }
-        assert!(start.elapsed() < Duration::from_millis(300));
+        let elapsed = start.elapsed();
+        assert!(elapsed < limit);
+        // Neither call waited for the answer. Let it finish before asking again.
+        release.send(()).unwrap();
+        let pool = &resolver.pool;
+        let (running, _) = pool
+            .available
+            .wait_timeout_while(pool.running.lock().unwrap(), limit, |jobs| !jobs.is_empty())
+            .unwrap();
+        assert!(running.is_empty());
+        drop(running);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        std::thread::sleep(Duration::from_millis(380));
         let fresh = resolver
-            .resolve(
-                "relay.moss.test",
-                443,
-                Instant::now() + Duration::from_secs(1),
-            )
+            .resolve("relay.moss.test", 443, Instant::now() + limit)
             .unwrap();
         assert_eq!(fresh[0].port(), 101);
+        elapsed < Duration::from_millis(300)
     }
 }
