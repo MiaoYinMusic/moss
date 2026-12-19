@@ -140,8 +140,21 @@ impl Args {
         }
         let home = std::env::home_dir()
             .ok_or("Moss cannot find your home folder. Start it with --profile and a folder.")?;
-        Ok(home.join("Library/Application Support/Moss"))
+        #[cfg(target_os = "macos")]
+        return Ok(home.join("Library/Application Support/Moss"));
+        #[cfg(target_os = "linux")]
+        return Ok(linux_profile(&home, std::env::var_os("XDG_DATA_HOME")));
     }
+}
+
+/// The XDG data folder, which must be absolute to count.
+#[cfg(target_os = "linux")]
+fn linux_profile(home: &std::path::Path, data_home: Option<OsString>) -> PathBuf {
+    let data_home = data_home
+        .map(PathBuf::from)
+        .filter(|folder| folder.is_absolute())
+        .unwrap_or_else(|| home.join(".local/share"));
+    data_home.join("Moss")
 }
 
 /// Also the name of the project comes from its path, and "." has none.
@@ -180,6 +193,22 @@ mod tests {
         assert!(parse(&["--clips", "100000"]).is_ok());
         assert!(parse(&["--clips", "100001"]).is_err());
         assert!(parse(&["--nonsense"]).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_keeps_the_profile_in_an_absolute_xdg_data_home() {
+        let home = std::path::Path::new("/home/someone");
+        let profile = |xdg: Option<&str>| linux_profile(home, xdg.map(OsString::from));
+
+        assert_eq!(profile(Some("/data")), PathBuf::from("/data/Moss"));
+        for xdg in [None, Some(""), Some("relative/data")] {
+            assert_eq!(
+                profile(xdg),
+                PathBuf::from("/home/someone/.local/share/Moss"),
+                "{xdg:?}"
+            );
+        }
     }
 
     #[test]

@@ -133,6 +133,11 @@ fn main() -> ExitCode {
             }
         };
     }
+    #[cfg(target_os = "linux")]
+    if let Some(problem) = macos::display_problem() {
+        eprintln!("{problem}");
+        return ExitCode::FAILURE;
+    }
     let parts = args
         .profile_folder()
         .and_then(|folder| Parts::open(&args, &folder));

@@ -1,7 +1,54 @@
 //! The macOS extras on Linux: the callers stay unchanged, and each extra either
 //! does nothing or refuses.
 
-use gpui::{App, CursorStyle, Hsla, Task, Window};
+use std::ffi::OsString;
+
+use gpui::{App, CursorStyle, GpuSpecs, Hsla, Task, Window};
+
+/// GPUI starts without a window when the environment names no display server.
+const DISPLAY_VARIABLES: [&str; 3] = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"];
+
+/// Why Moss cannot show a window here, if it cannot.
+pub fn display_problem() -> Option<String> {
+    display_problem_in(|name| std::env::var_os(name))
+}
+
+fn display_problem_in(variable: impl Fn(&str) -> Option<OsString>) -> Option<String> {
+    let names_one = DISPLAY_VARIABLES
+        .iter()
+        .any(|name| variable(name).is_some_and(|value| !value.is_empty()));
+    (!names_one).then(|| {
+        format!(
+            "Moss needs a Wayland or X11 desktop, and none of {} is set.",
+            DISPLAY_VARIABLES.join(", ")
+        )
+    })
+}
+
+/// Ends Moss if the first window has no Vulkan GPU to draw with: GPUI would
+/// otherwise show nothing, or draw slowly on the CPU.
+#[cfg(not(test))]
+pub fn require_vulkan_gpu(window: &Window) {
+    static CHECKED: std::sync::Once = std::sync::Once::new();
+    CHECKED.call_once(|| {
+        if let Some(problem) = gpu_problem(window.gpu_specs()) {
+            eprintln!("{problem}");
+            std::process::exit(1);
+        }
+    });
+}
+
+fn gpu_problem(specs: Option<GpuSpecs>) -> Option<String> {
+    const ADVICE: &str = "Install the Vulkan driver for your graphics card.";
+    match specs {
+        None => Some(format!("Moss found no Vulkan GPU to draw with. {ADVICE}")),
+        Some(specs) if specs.is_software_emulated => Some(format!(
+            "Moss found no Vulkan GPU, only {} drawing on the CPU. {ADVICE}",
+            specs.device_name
+        )),
+        Some(_) => None,
+    }
+}
 
 /// Never deletes: removing a plug-in fails until Linux has a trash to move it to.
 pub(crate) fn trash(_path: &std::path::Path) -> Result<(), String> {
@@ -48,6 +95,41 @@ impl Awake {
 mod tests {
     use super::*;
     use crate::presenters::support::TempFolder;
+
+    #[test]
+    fn a_window_needs_a_vulkan_gpu_that_is_not_emulated() {
+        let gpu = |is_software_emulated| GpuSpecs {
+            is_software_emulated,
+            device_name: "llvmpipe (LLVM 19.1.1, 256 bits)".into(),
+            ..GpuSpecs::default()
+        };
+
+        let missing = gpu_problem(None).unwrap();
+        let emulated = gpu_problem(Some(gpu(true))).unwrap();
+
+        assert!(missing.contains("no Vulkan GPU"), "{missing}");
+        assert!(emulated.contains("no Vulkan GPU") && emulated.contains("llvmpipe"));
+        assert_eq!(gpu_problem(Some(gpu(false))), None);
+    }
+
+    #[test]
+    fn any_one_display_variable_is_enough() {
+        for name in DISPLAY_VARIABLES {
+            let problem = display_problem_in(|asked| (asked == name).then(|| ":0".into()));
+            assert_eq!(problem, None, "{name}");
+        }
+    }
+
+    #[test]
+    fn no_display_or_only_empty_ones_is_a_problem_that_names_them() {
+        let unset = display_problem_in(|_| None).unwrap();
+        let empty = display_problem_in(|_| Some(OsString::new()));
+
+        for name in DISPLAY_VARIABLES {
+            assert!(unset.contains(name), "{unset}");
+        }
+        assert_eq!(empty, Some(unset));
+    }
 
     #[test]
     fn trash_refuses_and_keeps_the_folder() {
