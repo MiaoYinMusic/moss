@@ -21,3 +21,5 @@
 | [moss-sharing](sharing/README.zh-CN.md) | 让多台电脑同步编辑、交换文件、一起播放和通话。 |
 | [moss-sharing-network](sharing-network/README.zh-CN.md) | 让不同网络里的 Moss 直接连到分享服务器，必要时通过中继连接。 |
 | [测试共用代码](test-support/README.zh-CN.md) | 几个 crate 的测试共用的代码，不在 Moss 里。 |
+
+在 Linux 上，有些模块用同目录下的另一个文件代替 macOS 的实现。上级模块里的 `#[cfg_attr(target_os = "linux", path = "name_linux.rs")]` 一行让编译器选用 `name_linux.rs`，而不是 `name.rs`。voice-chat 里由 `opus/linux.rs` 代替 `opus` 模块。用 `rg 'target_os = "linux", path'` 可以找到所有这样的地方。
