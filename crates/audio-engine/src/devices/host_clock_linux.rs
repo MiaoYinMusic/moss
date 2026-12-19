@@ -1,6 +1,6 @@
 //! Host time on Linux: nanoseconds of `CLOCK_MONOTONIC`. cpal's PipeWire host puts
-//! this clock on its callbacks, and MIDI input uses it too, so audio and MIDI
-//! timestamps can be compared directly.
+//! this clock on its callbacks. Linux MIDI input must stamp events with it too,
+//! so audio and MIDI timestamps can be compared directly.
 
 /// The host time now, in nanoseconds of `CLOCK_MONOTONIC`.
 pub fn host_time() -> u64 {
