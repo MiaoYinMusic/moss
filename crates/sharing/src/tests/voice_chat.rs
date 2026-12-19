@@ -346,6 +346,7 @@ fn call_latency() -> bool {
         thread::sleep(Duration::from_millis(20));
         for (voice, heard) in voices.iter().zip(&mut heard) {
             while let Some(spoken) = voice.hear() {
+                assert!(spoken.number as usize >= heard.len(), "out of order");
                 if spoken.number as usize != heard.len() {
                     // A call leaves out what is too old, so a stall costs frames.
                     return false;
@@ -422,7 +423,10 @@ fn a_flood_is_cut_to_what_a_person_can_say() {
         .write_all(&frames(sent..sent + 1, MAX_PACKET + 1))
         .unwrap();
     arrived(sent + 1);
-    assert!(std::iter::from_fn(|| b.hear()).all(|s| s.number < sent));
+    let late: Vec<_> = std::iter::from_fn(|| b.hear()).collect();
+    assert!(late.iter().all(|s| s.number < sent));
+    let count = count + late.len();
+    assert!(count as f64 <= most, "{count} of {sent}");
     (&flood).write_all(&frames(5..6, 2000)).unwrap();
     ended(&flood);
     eventually("still in the list", || b.others().is_empty());

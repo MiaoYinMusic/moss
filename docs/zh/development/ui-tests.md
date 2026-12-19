@@ -37,7 +37,7 @@ scripts/ui-tests/run-one-window.sh target/a a.txt --demo
 
 脚本须已存在，可以是空文件。启动器离线编译 release，默认静音、隐藏、遇错退出。相对路径以输出目录为准，里面有 `stdout.log`、`stderr.log` 和独立的 `settings/`。
 
-两个启动器的默认超时时间都是 300 秒。超时后最多再给 30 秒收尾，然后强制结束还在运行的子进程，返回 124。可设 `MOSS_DRIVE_TIMEOUT=600`、`MOSS_DRIVE_VISIBLE=1`、`MOSS_DRIVE_STRICT=0`，或 `MOSS_DRIVE_BUILD=0`（不再编译，例如同时启动两个 Moss 时）。
+两个启动器的默认超时时间都是 300 秒。超时后最多再给 30 秒收尾，然后强制结束还在运行的子进程，返回 124。时限用 `MOSS_DRIVE_TIMEOUT=600` 改。设 `MOSS_DRIVE_BUILD=0` 就不再编译，例如同时启动两个 Moss 时。`run-one-window.sh` 还可设 `MOSS_DRIVE_VISIBLE=1` 和 `MOSS_DRIVE_STRICT=0`。
 
 也可直接运行 `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict`。去掉 `--drive-hidden` 使用真实窗口。
 
@@ -51,7 +51,7 @@ scripts/ui-tests/run-one-window.sh target/a a.txt --demo
 
 隐藏时不用声卡，Moss 按时钟离线渲染。电脑卡住一会儿以后，Moss 把缺的声音和麦克风信号一块一块按顺序补上，所以电脑慢也不会把一遍录音切成几段。设了 `MOSS_DRIVE_VISIBLE=1` 就用真实的声卡，这时卡顿可能打断录音。
 
-隐藏时插件窗口也不出现，只在 `state` 里记为 `window open`。
+隐藏时不创建插件窗口，`state` 里仍记为 `window open`。设了 `MOSS_TEST_HIDDEN_EDITOR=1` 时，Audio Unit 会真的创建编辑器，但不显示在屏幕上。
 
 ## 示例
 
@@ -178,7 +178,7 @@ MOSS_INSTRUMENT="乐器名" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
 
 - 故事里要等什么就写什么，用 `wait-for`、`wait-state`、`wait-recorded`、`agree()` 或 `player.until(文字)`。`wait` 只用来表示演奏多长时间。
 - Rust 测试自己拨时钟。离线引擎用 `Session::advance`，几个人在同一个房间时用 `crates/sharing/src/test_relay.rs` 里的 `Clock`。
-- 整个测试或故事至少要留 30 秒，Rust 测试里的每次等待也一样。性能指标另算。点击后，驱动只等几秒，让窗口来得及更新。需要多等一会儿，就在 `wait-for`、`wait-gone` 或 `wait-state` 后写上秒数，例如 `wait-for #play 30`。
+- 整个测试或故事至少要留 30 秒，Rust 测试等待某件事发生时也一样。性能指标另算。如果测的就是某个时限，就保持它的真实值。点击后，驱动只等几秒，让窗口来得及更新。需要多等一会儿，就在 `wait-for`、`wait-gone` 或 `wait-state` 后写上秒数，例如 `wait-for #play 30`。
 - 测实际耗时用 `crates/test-support/timing.rs` 里的 `timing::check`。只有没达到计时目标，而且监测线程在这次测试中有过至少 5 毫秒的停顿，才会重试。算上第一次，最多跑五次。
 
 ## 在 GitHub 上
@@ -230,7 +230,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | --- | --- | --- |
 | `agent` | MCP 消息长度和错误、默认关闭、拒绝、允许、取消、同名连接撤销、编曲、测量、两份并轨和断开 | anna/agents.png、question.png、connected.png、working.png、clients.png |
 | `arrangement` | 甲录音、选分段，乙画速度渐变、设标记和移动段落，比较导出 | ramp.png、moved.png |
-| `au` | 搜索、播放和重开 DLSMusicDevice 的隐藏编辑器 | search.png、playing.png、reopened.png |
+| `au` | DLSMusicDevice 的搜索、隐藏编辑器和播放，以及重新打开工程 | search.png、playing.png、reopened.png |
 | `chain` | 导入合成底鼓和贝斯，比较 No Output、侧链压缩、独奏和 Gate 的并轨 | menu.png、compressor.png、solo.png、gate.png |
 | `chords` | 共同写和弦，移动段落后核对位置 | chords.png |
 | `everything` | 只用自带乐器编曲、校音、选分段、混音和导出，对比宽窄窗口 | arp-1440.png、pitch-1120.png、comp-1120.png、mixer-1440.png、export-1120.png |
