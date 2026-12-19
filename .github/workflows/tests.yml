@@ -1,0 +1,93 @@
+# Runs scripts/test-all.sh for every pull request, and builds the app as for a release.
+# It has no secrets and may only read, because anybody can open a pull request.
+name: Tests
+
+on:
+  pull_request:
+    # crates/app/src/agents/guide is text for agents that Moss contains, so it is not here.
+    paths-ignore: ['docs/**', '*.md', 'crates/README*.md', 'crates/*/README*.md']
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '*.md', 'crates/README*.md', 'crates/*/README*.md']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: 0
+  # Keeps the build small enough to store it for the next run.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [lints and app, tests, plug-in host, stories]
+    name: ${{ matrix.part }}
+    runs-on: macos-26
+    # A step ends sooner, so that its logs can still be kept.
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get Rust
+        run: rustup toolchain install
+      - name: What earlier runs on main have built
+        id: built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target/debug
+            target/release
+          key: ${{ matrix.part }}-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Get the crates
+        run: cargo fetch --locked
+      - name: Format and clippy
+        if: matrix.part == 'lints and app'
+        timeout-minutes: 65
+        run: scripts/test-all.sh format clippy
+      - name: Tests
+        if: matrix.part == 'tests'
+        timeout-minutes: 65
+        run: scripts/test-all.sh tests
+      - name: Plug-in host
+        if: matrix.part == 'plug-in host'
+        timeout-minutes: 65
+        run: scripts/test-all.sh host
+      - name: Stories in hidden windows
+        if: matrix.part == 'stories'
+        timeout-minutes: 65
+        run: scripts/test-all.sh stories
+      - name: The app as for a release, without its signature
+        if: matrix.part == 'lints and app'
+        run: |
+          scripts/bundle.sh
+          codesign --verify --deep --strict target/Moss.app
+          du -sh target/Moss.app
+      - name: Keep the build for the next runs
+        if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target/debug
+            target/release
+          key: ${{ steps.built.outputs.cache-primary-key }}
+      - name: Logs and pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.part }}
+          # Not the folders of the stories as a whole: they hold invitations.
+          path: |
+            target/test-all/*.log
+            target/test-all/**/*.png
+            target/test-all/**/stderr.log
+          retention-days: 7
