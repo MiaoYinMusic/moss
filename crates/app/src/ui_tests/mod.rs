@@ -2938,6 +2938,32 @@ fn bounce_asks_for_a_range_and_gives_the_keys_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn musical_typing_lights_the_roll_until_closed_or_the_window_loses_focus(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.cx.update(|window, _| window.activate_window());
+    r.double_click(body);
+    r.tick();
+    assert!(r.cx.update(|window, _| window.is_window_active()));
+    let held = |r: &mut Rig| {
+        r.cx.read(|cx| r.shell.read(cx).roll.read(cx).key_is_held(60))
+    };
+    for close in [true, false] {
+        r.press("cmd-k", false);
+        r.press("a", false);
+        r.tick();
+        assert!(held(&mut r));
+        if close {
+            r.press("cmd-k", false);
+        } else {
+            r.cx.deactivate_window();
+        }
+        r.tick();
+        assert!(!held(&mut r));
+    }
+}
+
+#[gpui::test]
 fn musical_typing_takes_its_keys_from_the_commands(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let track = r.selected_track();

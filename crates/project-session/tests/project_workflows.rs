@@ -1646,7 +1646,9 @@ fn undo_while_recording_notes_throws_away_the_recording_only() {
         perform(&mut anna, &strike(0, 200, &[52]), BEAT_TIME);
         // This key is still down.
         perform(&mut anna, &strike(0, 60_000, &[40]), BEAT_TIME);
+        assert!(anna.held_keys().eq([40]));
         assert_eq!(anna.undo(UndoScope::Edits).unwrap(), "Record");
+        assert!(anna.held_keys().eq([40]));
         let transport = anna.transport();
         assert!(!transport.recording && !transport.playing);
         assert!(anna.recording().is_empty());
@@ -1661,6 +1663,7 @@ fn undo_while_recording_notes_throws_away_the_recording_only() {
             },
         );
         assert_same_sound(&listen(&mut anna, BAR_TIME), &sound, 1e-5);
+        assert!(anna.held_keys().next().is_none());
     }
 
     // The next time, it is the edit before.

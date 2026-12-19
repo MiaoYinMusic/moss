@@ -14,7 +14,7 @@ While a client is connected, **AI** replaces Share on the right of the control b
 
 ### Inspect the project
 
-`look` takes no arguments. Send `{}`. The `pointing` field identifies the selected tracks and regions, the short IDs and combined range of selected sections, markers and chords, and the region IDs and numbers of selected notes in the Piano Roll. It also gives the automation target, selected point numbers and positions, playhead position, cycle range and whether cycle is on.
+`look` takes no arguments. Send `{}`. The `pointing` field identifies the selected tracks and regions, the short IDs and combined range of selected sections, markers and chords, and the region IDs and numbers of selected notes in the Piano Roll. It also gives the automation target, selected point numbers and positions, playhead position, cycle range and whether cycle is on. When you hold keys, `pointing.held_keys` lists their note names from lowest to highest.
 
 ### Read details
 

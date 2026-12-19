@@ -42,6 +42,9 @@ impl Notes {
         if switched || !changed.project.is_empty() {
             self.refresh(session, clip, roll, cx);
         }
+        if switched || changed.held_keys {
+            roll.update(cx, |r, cx| r.set_held_keys(session.held_keys(), cx));
+        }
         if (switched || changed.recording || !changed.project.is_empty())
             && let Some(clip) = clip
         {
@@ -1440,11 +1443,19 @@ mod tests {
         cx.simulate_event(press());
         bridge.typing_event(&mut rig, &events.try_recv().unwrap());
         assert_ne!(bridge.live.held, 0);
+        rig.tick();
+        cx.update(|_, cx| bridge.changed(&mut rig, &Changed::default(), &[a], &roll, cx));
+        assert!(cx.read(|cx| roll.read(cx).key_is_held(60)));
         rig.select_track(Some(second));
+        cx.update(|_, cx| bridge.changed(&mut rig, &Changed::default(), &[b], &roll, cx));
+        assert!(cx.read(|cx| roll.read(cx).key_is_held(60)));
         assert_eq!(rig.selected_track(), Some(second));
         assert_ne!(bridge.live.held, 0);
         assert!(events.try_recv().is_err());
         cx.update(|_, cx| bridge.release_all(&mut rig, &roll, Some(&typing), cx));
+        let changed = rig.tick();
+        cx.update(|_, cx| bridge.changed(&mut rig, &changed, &[b], &roll, cx));
+        assert!(!cx.read(|cx| roll.read(cx).key_is_held(60)));
         assert_eq!(bridge.live.held, 0);
     }
 

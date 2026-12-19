@@ -688,6 +688,12 @@ fn painting_tracks_hover_and_the_half_open_sounding_interval(cx: &mut TestAppCon
     let accent = crate::widgets::theme::accent();
     assert_eq!(count(&mut r, accent.opacity(0.5)), 1);
     let baseline = count(&mut r, accent);
+    for (held, extra) in [(vec![60, 61, 65], 3), (vec![61], 1), (vec![], 0)] {
+        r.roll
+            .update(r.cx, |v, cx| v.set_held_keys(held.into_iter(), cx));
+        r.cx.run_until_parked();
+        assert_eq!(count(&mut r, accent), baseline + extra);
+    }
     for (tick, playing, extra) in [
         (960 * T, true, 1),
         (1439 * T, true, 1),

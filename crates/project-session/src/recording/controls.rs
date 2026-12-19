@@ -321,6 +321,12 @@ impl Session {
         self.core.remember_inputs()
     }
 
+    /// Keys held on local keyboards, lowest first, regardless of track or sustain.
+    pub fn held_keys(&self) -> impl Iterator<Item = u8> + use<> {
+        let held = self.recording.held();
+        (0..128).filter(move |key| held & (1 << key) != 0)
+    }
+
     /// Plays the live instruments from the keyboard of the computer. Every key that
     /// goes down must come up, also when the window loses the focus.
     pub fn play_live(&mut self, event: LiveEvent) {

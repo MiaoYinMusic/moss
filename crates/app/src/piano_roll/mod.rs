@@ -479,6 +479,7 @@ pub struct PianoRoll {
     playhead: f64,
     playing: bool,
     preview: Option<u8>,
+    held_keys: u128,
     last_length: Ticks,
     last_velocity: u8,
     gesture: Option<Gesture>,
@@ -516,6 +517,7 @@ impl PianoRoll {
             playhead: 0.0,
             playing: false,
             preview: None,
+            held_keys: 0,
             last_length: Grid::default().division_length(),
             last_velocity: 96,
             gesture: None,
@@ -571,6 +573,14 @@ impl PianoRoll {
 
     pub fn content(&self) -> Option<&RollContent> {
         self.content.as_ref()
+    }
+
+    pub fn set_held_keys(&mut self, keys: impl Iterator<Item = u8>, cx: &mut Context<Self>) {
+        let held = keys.fold(0, |bits, key| bits | (1 << key));
+        if self.held_keys != held {
+            self.held_keys = held;
+            cx.notify();
+        }
     }
 
     // A growing take has no editable IDs. Keep it out of the hit test
@@ -829,6 +839,11 @@ impl PianoRoll {
                 velocity,
             });
         }
+    }
+
+    #[cfg(test)]
+    pub fn key_is_held(&self, key: u8) -> bool {
+        self.held_keys & (1 << key) != 0
     }
 
     /// In window coordinates.

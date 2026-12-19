@@ -255,6 +255,10 @@ impl ActionRunner {
         });
         if let Some(fields) = answer["pointing"].as_object_mut() {
             fields.extend(globals);
+            let held: Vec<_> = session.held_keys().map(pitch).collect();
+            if !held.is_empty() {
+                fields.insert("held_keys".into(), json!(held));
+            }
         }
         let mut more = more;
         let meters = signatures["more"].as_u64().unwrap_or_default() as usize;
