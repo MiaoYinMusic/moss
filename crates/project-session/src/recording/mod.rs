@@ -41,6 +41,7 @@ use moss_audio_engine::{
     AudioInput, EngineError, Heard, LiveInput, NoteKind, OfflineInput, VoiceIn,
     host_time_from_nanos,
 };
+use moss_midi_input::InputId;
 use moss_project_model::{
     EditError, InputChannels, NewControl, NewNote, Ticks, TrackId, TrackKind, UndoScope,
 };
@@ -82,8 +83,9 @@ pub(crate) struct Recording {
     /// The track of notes that somebody clicks in an editor, as long as they sound.
     auditioned: Option<TrackId>,
     hands: BTreeMap<TrackId, HeldMidiInput>,
-    // Fingers stay down when the transport releases the tracks.
-    down: BTreeMap<u8, u32>,
+    /// The keys that are down, with the keyboard of each. Fingers stay down when the
+    /// transport lets the `hands` go.
+    down: BTreeSet<(u8, Option<(InputId, u8)>)>,
     last_held: u128,
     was_playing: bool,
 
@@ -215,22 +217,29 @@ impl Recording {
         self.hands.values_mut().for_each(HeldMidiInput::let_go);
     }
 
+    /// One bit for each key.
+    pub fn held(&self) -> u128 {
+        (self.down.iter()).fold(0, |bits, (key, _)| bits | (1 << key))
+    }
+
     pub fn held_changed(&mut self) -> bool {
-        let held = self.down.keys().fold(0, |bits, key| bits | (1 << key));
+        let held = self.held();
         std::mem::replace(&mut self.last_held, held) != held
     }
 
     fn play(&mut self, played: &Played) {
         match played.kind {
-            NoteKind::On { .. } => *self.down.entry(played.key).or_default() += 1,
-            NoteKind::Off => {
-                if let Some(count) = self.down.get_mut(&played.key) {
-                    *count -= 1;
-                    if *count == 0 {
-                        self.down.remove(&played.key);
-                    }
-                }
+            NoteKind::On { .. } => {
+                self.down.insert((played.key, played.from));
             }
+            NoteKind::Off => {
+                self.down.remove(&(played.key, played.from));
+            }
+            // All notes off, in its different forms.
+            NoteKind::Control {
+                controller: 120 | 123..=127,
+                ..
+            } => self.down.retain(|(_, from)| *from != played.from),
             _ => {}
         }
 

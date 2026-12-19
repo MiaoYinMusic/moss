@@ -70,6 +70,38 @@ fn held_keys_follow_fingers_without_a_live_track() {
 }
 
 #[test]
+fn a_keyboard_lets_go_of_its_own_keys_only() {
+    let mut rig = Rig::new("Lee");
+    let send = |rig: &Rig, source, message| {
+        rig.keyboards.inject(MidiEvent {
+            source,
+            host_time: rig.host_time(),
+            channel: 0,
+            message,
+        })
+    };
+    let velocity = 90;
+    for source in [1, 2] {
+        send(&rig, source, Message::NoteOn { key: 60, velocity });
+    }
+    send(&rig, 1, Message::NoteOn { key: 64, velocity });
+    // Keyboard 3 went down in another project.
+    send(&rig, 3, Message::NoteOff { key: 60, velocity });
+    rig.tick();
+    assert!(rig.held_keys().eq([60, 64]));
+    let all_notes_off = Message::Control {
+        controller: 123,
+        value: 0,
+    };
+    send(&rig, 1, all_notes_off);
+    rig.tick();
+    assert!(rig.held_keys().eq([60]));
+    send(&rig, 2, all_notes_off);
+    rig.tick();
+    assert!(rig.held_keys().next().is_none());
+}
+
+#[test]
 fn stopping_releases_the_instrument_but_the_key_stays_down_until_lifted() {
     let mut rig = Rig::new("Lee");
     let (track, _) = rig.add_instrument("Keys");

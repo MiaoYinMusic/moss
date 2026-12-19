@@ -70,7 +70,12 @@ impl Player {
 
     fn play_at(&mut self, kind: NoteKind, key: u8, heard: Option<Heard>, playhead: f64) {
         self.take.look(heard, playhead, self.cycle);
-        self.take.play(&Played { kind, key, heard });
+        self.take.play(&Played {
+            kind,
+            key,
+            from: None,
+            heard,
+        });
     }
 
     fn played(&mut self) -> Vec<(Ticks, Ticks, u8)> {

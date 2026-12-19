@@ -36,6 +36,8 @@ pub(crate) struct Played {
     pub kind: NoteKind,
     /// 0 for controllers.
     pub key: u8,
+    /// The MIDI input and its channel. `None` for the keys of the window.
+    pub from: Option<(InputId, u8)>,
     /// What was heard at that moment. It is looked up when the event arrives,
     /// because the engine remembers only a few seconds, and the main thread can be
     /// busy for longer.
@@ -48,7 +50,12 @@ impl Played {
         // `false` means that audio has stopped. Then nobody would hear it.
         let _ = live.push(host_time, kind, key);
         let heard = live.heard_at(host_time);
-        Self { kind, key, heard }
+        Self {
+            kind,
+            key,
+            from: None,
+            heard,
+        }
     }
 }
 
@@ -61,7 +68,10 @@ impl Router {
         let Some(Target { live, events }) = &*target else {
             return;
         };
-        let played = Played::now(live, event.host_time, kind, key);
+        let played = Played {
+            from: Some((event.source, event.channel)),
+            ..Played::now(live, event.host_time, kind, key)
+        };
         if events.send(played).is_err() {
             // The session is gone.
             *target = None;

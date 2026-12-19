@@ -322,8 +322,9 @@ impl Session {
     }
 
     /// Keys held on local keyboards, lowest first, regardless of track or sustain.
-    pub fn held_keys(&self) -> impl Iterator<Item = u8> + '_ {
-        self.recording.down.keys().copied()
+    pub fn held_keys(&self) -> impl Iterator<Item = u8> + use<> {
+        let held = self.recording.held();
+        (0..128).filter(move |key| held & (1 << key) != 0)
     }
 
     /// Plays the live instruments from the keyboard of the computer. Every key that
