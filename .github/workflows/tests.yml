@@ -7,7 +7,7 @@ on:
     # crates/app/src/agents/guide is text for agents that Moss contains, so it is not here.
     paths-ignore: ['docs/**', '*.md', 'crates/README*.md', 'crates/*/README*.md']
   push:
-    branches: [main, github-tests]
+    branches: [main]
     paths-ignore: ['docs/**', '*.md', 'crates/README*.md', 'crates/*/README*.md']
 
 permissions:
