@@ -863,6 +863,13 @@ impl Inspector {
         panel
     }
 
+    /// Use this before taking the inspector out of the window.
+    pub fn close_popups(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.mixer.update(cx, |mixer, cx| mixer.close_popups(cx));
+        cx.notify();
+    }
+
     fn close_menu(&mut self, choice: Option<Quantize>, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = self.menu.take() {
             if let Some(previous) = menu.previous {

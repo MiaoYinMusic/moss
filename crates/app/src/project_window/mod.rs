@@ -278,6 +278,7 @@ impl ProjectWindow {
 
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        cx.on_focus_lost(window, Self::return_focus).detach();
         ask_to_connect(&document, window, cx);
         offer_recordings(&document, window, cx);
         let housekeeping = cx.spawn_in(window, async move |this, cx| {
@@ -1222,8 +1223,21 @@ impl ProjectWindow {
         cx.notify();
     }
 
+    /// What had the focus is gone, such as a text field in an inspector that closes.
+    /// Without a focus no key command works. What was around it gets the focus.
+    fn return_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let around = window.focus_lost_restore_target(cx);
+        around.as_ref().unwrap_or(&self.focus).focus(window, cx);
+        // This happens while a frame is drawn. Only the next one knows the new focus.
+        cx.defer_in(window, |_, _, cx| cx.notify());
+    }
+
     pub fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
         self.layout.inspector = !self.layout.inspector;
+        if !self.layout.inspector {
+            let inspector = &self.mixing.inspector;
+            inspector.update(cx, |inspector, cx| inspector.close_popups(cx));
+        }
         cx.notify();
     }
 
@@ -1233,11 +1247,22 @@ impl ProjectWindow {
         }
         // Also ends what is heard of a note that is being held.
         self.roll_event(&RollEvent::Close, window, cx);
+        self.leave_mixer(cx);
         self.layout.lower = None;
         self.focus_tracks(window, cx);
     }
 
+    fn leave_mixer(&mut self, cx: &mut Context<Self>) {
+        if self.layout.lower == Some(Lower::Mixer) {
+            let mixer = &self.mixing.mixer;
+            mixer.update(cx, |mixer, cx| mixer.close_popups(cx));
+        }
+    }
+
     pub fn open_lower(&mut self, lower: Lower, window: &mut Window, cx: &mut Context<Self>) {
+        if lower != Lower::Mixer {
+            self.leave_mixer(cx);
+        }
         self.layout.lower = Some(lower);
         let focus = match lower {
             Lower::Editor if self.edits_audio(cx) => {

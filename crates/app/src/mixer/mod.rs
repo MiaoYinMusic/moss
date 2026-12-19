@@ -88,6 +88,13 @@ impl Mixer {
         }
     }
 
+    /// Use this before taking the mixer out of the window.
+    pub fn close_popups(&self, cx: &mut App) {
+        for strip in self.strips.values() {
+            strip.update(cx, |strip, cx| strip.close_popups(cx));
+        }
+    }
+
     pub fn minimum_height(&self) -> f32 {
         min_height()
     }
