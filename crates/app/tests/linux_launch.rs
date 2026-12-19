@@ -4,13 +4,15 @@
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-const DISPLAY_VARIABLES: [&str; 3] = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"];
+const DISPLAY_VARIABLES: [&str; 2] = ["WAYLAND_DISPLAY", "DISPLAY"];
 
 fn moss_without_a_display(args: &[&std::ffi::OsStr]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_moss"));
     for name in DISPLAY_VARIABLES {
         command.env_remove(name);
     }
+    // GPUI picks no display from an inherited socket alone.
+    command.env("WAYLAND_SOCKET", "3");
     command.args(args).output().expect("moss starts")
 }
 

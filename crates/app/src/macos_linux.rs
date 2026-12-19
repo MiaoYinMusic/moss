@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use gpui::{App, CursorStyle, GpuSpecs, Hsla, Task, Window};
 
 /// GPUI starts without a window when the environment names no display server.
-const DISPLAY_VARIABLES: [&str; 3] = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"];
+const DISPLAY_VARIABLES: [&str; 2] = ["WAYLAND_DISPLAY", "DISPLAY"];
 
 /// Why Moss cannot show a window here, if it cannot.
 pub fn display_problem() -> Option<String> {
@@ -118,6 +118,13 @@ mod tests {
             let problem = display_problem_in(|asked| (asked == name).then(|| ":0".into()));
             assert_eq!(problem, None, "{name}");
         }
+    }
+
+    #[test]
+    fn an_inherited_wayland_socket_alone_is_a_problem() {
+        let problem = display_problem_in(|asked| (asked == "WAYLAND_SOCKET").then(|| "3".into()));
+
+        assert!(problem.is_some_and(|text| !text.contains("WAYLAND_SOCKET")));
     }
 
     #[test]
