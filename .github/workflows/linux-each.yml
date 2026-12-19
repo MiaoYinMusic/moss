@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -43,17 +43,23 @@ jobs:
                       for n in names.splitlines():
                           if n.endswith(": test") and n not in ign:
                               jobs.append((os.path.basename(cwd), m["target"]["name"], m["executable"], cwd, n[:-6]))
-          jobs = jobs[int(sys.argv[1])::8]
+          ok = set(open("ok.txt").read().splitlines())
+          jobs = sorted({(j[0], j[4]): j for j in jobs if j[0] + "\t" + j[4] not in ok}.values())[int(sys.argv[1])::4]
           print(len(jobs), "tests", flush=True)
           def one(j):
               crate, target, exe, cwd, name = j
+              p = subprocess.Popen([exe, "--exact", "--nocapture", name], cwd=cwd, stdout=open(f"out-{abs(hash(name))}", "w+b"), stderr=subprocess.STDOUT, start_new_session=True)
               try:
-                  p = subprocess.run([exe, "--exact", name], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=45)
-                  why = "" if p.returncode == 0 else next((l for l in p.stdout.decode(errors="replace").splitlines()[6:] if "panicked" not in l and l.strip() and "RUST_BACKTRACE" not in l), "")
-                  r = "ok" if p.returncode == 0 else "FAILED"
+                  r = "ok" if p.wait(25) == 0 else "FAILED"
               except subprocess.TimeoutExpired:
-                  r, why = "HANGS", ""
-              line = "\t".join([r, crate, target, name, why[:200]])
+                  r = "HANGS"
+              try: os.killpg(p.pid, 9)
+              except ProcessLookupError: pass
+              p.wait()
+              text = open(f"out-{abs(hash(name))}", errors="replace").read().splitlines()
+              i = next((i for i, l in enumerate(text) if "panicked at" in l), None)
+              why = " | ".join(text[i:i + 4]) if i is not None else " | ".join(text[-3:])
+              line = "\t".join([r, crate, target, name, why[:700]])
               print("RESULT", line, flush=True)
               return line
           with ThreadPoolExecutor(4) as pool:
