@@ -20,7 +20,7 @@ use moss_project_session::{
     AudioConfig, BounceRange, FileState, Format, JobKind, KeyPress, LoadedPlugin, PluginHost,
     RegionSound, Reply, SAMPLE_RATE, Session, SlotStatus,
 };
-use support::{FakePlugins, Rig, TICK, difference, effect, instrument, peak};
+use support::{FakePlugins, Rig, difference, effect, instrument, peak};
 
 const BEAT: i64 = TICKS_PER_QUARTER;
 const BAR: i64 = 4 * BEAT;
@@ -85,11 +85,12 @@ fn rest(rig: &mut Rig, time: Duration) {
 /// Time for something that must not happen.
 const MOMENT: Duration = Duration::from_millis(60);
 
-/// Until an effect has faded out and has left the engine. The session and the engine
-/// answer each other several times, so what counts is the number of steps.
+/// A moment for the engine, in which an effect fades out and leaves it. The session and
+/// the engine answer each other several times, so what counts is the number of steps.
 fn fade(rig: &mut Rig) {
     for _ in 0..20 {
-        rig.play_for(TICK);
+        rig.tick();
+        rig.let_pass(MOMENT / 20);
         std::thread::sleep(Duration::from_millis(2));
     }
 }

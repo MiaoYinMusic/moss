@@ -4,7 +4,7 @@
 mod support;
 
 use std::f32::consts::TAU;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use moss_project_model::PersonId;
 use moss_project_session::{CallStatus, OfflineInput, Session, SharingStatus};
@@ -34,7 +34,8 @@ fn me(session: &Session) -> PersonId {
     session.editor().me()
 }
 
-/// What both hear while `time` passes, and Anna says something.
+/// What both hear while `time` passes, and Anna says something. The voices go through the
+/// server in real time, so the sound cards do too. Otherwise words are left out.
 fn talk(
     rigs: &mut [Rig; 2],
     inputs: &mut [OfflineInput; 2],
@@ -43,11 +44,15 @@ fn talk(
 ) -> [Vec<f32>; 2] {
     let mut heard = [Vec::new(), Vec::new()];
     let mut phase = 0.0_f32;
-    for _ in 0..time.as_millis() / TICK.as_millis() {
+    let start = Instant::now();
+    let mut last = start;
+    while last - start < time {
+        std::thread::sleep(TICK);
+        let now = Instant::now();
         for (index, rig) in rigs.iter_mut().enumerate() {
             rig.tick();
             let at = rig.host_time();
-            let sound = rig.let_pass(TICK);
+            let sound = rig.let_pass(now - last);
             let voice = (0..sound.len() / 2).map(|_| {
                 phase += 180.0 / 48_000.0;
                 // A tone with overtones, which comes and goes like syllables.
@@ -62,18 +67,19 @@ fn talk(
             inputs[index].feed(&voice, at);
             heard[index].extend(sound);
         }
+        last = now;
         look(rigs);
-        // The voices go through the server in real time.
-        std::thread::sleep(TICK);
     }
     heard
 }
 
 const SECOND: Duration = Duration::from_secs(1);
 
-/// One frame that comes late changes the peak, but hardly this.
-fn power(sound: &[f32]) -> f32 {
-    sound.iter().map(|it| it * it).sum::<f32>() / sound.len() as f32
+/// What only one sample in twenty exceeds. A frame that comes late hardly changes it.
+fn loudness(sound: &[f32]) -> f32 {
+    let mut samples: Vec<_> = sound.iter().map(|it| it.abs()).collect();
+    samples.sort_by(f32::total_cmp);
+    samples[samples.len() * 19 / 20]
 }
 
 #[test]
@@ -120,8 +126,10 @@ fn each_person_has_a_volume_here() {
     rigs[1].set_voice_volume(anna, -20.0);
     talk(&mut rigs, &mut inputs, SECOND / 2, |_| ());
     let soft = talk(&mut rigs, &mut inputs, SECOND, |_| ());
-    let ratio = (power(&soft[1]) / power(&loud[1])).sqrt();
+    let ratio = loudness(&soft[1]) / loudness(&loud[1]);
     assert!((0.05..0.2).contains(&ratio), "{ratio}");
+    let peaks = peak(&soft[1]) / peak(&loud[1]);
+    assert!(peaks < 0.5, "every frame is quieter: {peaks}");
     assert_eq!(rigs[1].call().callers[0].volume_db, -20.0);
 
     rigs[1].set_voice_volume(anna, f32::NEG_INFINITY);
