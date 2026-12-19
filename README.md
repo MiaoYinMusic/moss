@@ -50,6 +50,29 @@ Install the Xcode Command Line Tools and rustup. The repository pins the [Rust v
 scripts/bundle.sh --open
 ```
 
+### Build on Linux
+
+Linux support is early. Moss builds and opens, but audio-file import, MIDI keyboards, voice calls and plug-ins are not available on Linux yet.
+
+Moss plays sound through PipeWire and draws with Vulkan, so you need a running PipeWire and a Vulkan GPU driver. On Debian or Ubuntu, install the build packages.
+
+```sh
+sudo apt install libasound2-dev libpipewire-0.3-dev libclang-dev libdbus-1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libx11-xcb-dev
+```
+
+Install rustup. The repository pins the [Rust version](rust-toolchain.toml), and rustup installs it on first use. Do not override it. Then build and run Moss at the repository root. `MOSS_COMMIT` adds the commit to `moss --version`. For a quicker debug build, leave out `--release` and run `target/debug/moss`.
+
+```sh
+MOSS_COMMIT=$(git rev-parse --short HEAD) cargo build --release -p moss
+target/release/moss
+```
+
+Only some crate tests run on Linux so far.
+
+```sh
+cargo test -p moss-project-model -p moss-time-stretch -p moss-effects -p moss-instruments -p moss-sharing-network
+```
+
 ### First launch
 
 - Moss lists registered Audio Units without loading them and scans installed VST3 and CLAP plug-ins. **Some plug-ins may open license windows.** Moss caches results and checks for new or changed plug-ins on later launches. To retry a failed scan, select the plug-in in **Settings → Plug-ins** and click **Scan Again**.

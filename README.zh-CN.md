@@ -50,6 +50,29 @@ Moss 还在开发早期。需要一台**搭载 Apple 芯片、运行 macOS 14 �
 scripts/bundle.sh --open
 ```
 
+### 在 Linux 上编译
+
+Linux 支持还在早期。Moss 能编译和打开，但在 Linux 上还不能导入音频文件、用 MIDI 键盘、语音通话或使用插件。
+
+Moss 通过 PipeWire 发声，用 Vulkan 绘制界面，所以需要正在运行的 PipeWire 和支持 Vulkan 的显卡驱动。在 Debian 或 Ubuntu 上安装编译需要的软件包：
+
+```sh
+sudo apt install libasound2-dev libpipewire-0.3-dev libclang-dev libdbus-1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libx11-xcb-dev
+```
+
+安装 rustup。仓库里的[配置文件](rust-toolchain.toml)指定了 Rust 版本，rustup 第一次使用时会自动安装它。不要改用别的版本。然后在仓库根目录编译并运行 Moss。`MOSS_COMMIT` 会把提交号加进 `moss --version` 的输出。想更快地编译调试版，去掉 `--release`，运行 `target/debug/moss`。
+
+```sh
+MOSS_COMMIT=$(git rev-parse --short HEAD) cargo build --release -p moss
+target/release/moss
+```
+
+目前只有部分 crate 的测试能在 Linux 上运行：
+
+```sh
+cargo test -p moss-project-model -p moss-time-stretch -p moss-effects -p moss-instruments -p moss-sharing-network
+```
+
 ### 第一次打开
 
 - Moss 从系统登记的清单里列出 Audio Units，不加载插件。Moss 也会扫描已安装的 VST3 和 CLAP 插件。**有些插件会弹出授权窗口。** Moss 会记住扫描结果，以后只检查新增或有变化的插件。扫描失败时，在 **Settings → Plug-ins** 里选中插件，点 **Scan Again** 重试。
