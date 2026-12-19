@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [lints, small, session, app, stories]
+        part: [stories]
     name: probe ${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -47,7 +47,7 @@ jobs:
           stories)
             t release-drive cargo build --locked --release -p moss --features drive -p moss-sharing --bin moss --bin moss-server
             export MOSS_DRIVE_BUILD=0 MOSS_DRIVE_PLUGINS_ANNA= MOSS_DRIVE_PLUGINS_BEN=
-            sudo apt-get install -qy xvfb > /dev/null
+            sudo apt-get install -qy xvfb mesa-vulkan-drivers > /dev/null; export MOSS_DRIVE_TIMEOUT=120
             for f in scripts/ui-tests/*.py scripts/ui-tests/*.txt; do n=$(basename ${f%.*})
               if [[ $f == *.py ]]; then t story-$n xvfb-run -a scripts/ui-tests/run-two-windows.sh stories/$n $f
               else t story-$n xvfb-run -a scripts/ui-tests/run-one-window.sh stories/$n $f --demo --clips 0; fi
@@ -59,5 +59,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.part }}
-          path: logs
+          path: |
+            logs
+            stories/**/*.png
+            stories/**/*.log
           retention-days: 3

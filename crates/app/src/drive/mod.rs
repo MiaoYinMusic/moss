@@ -21,7 +21,7 @@ use gpui::{
     ScrollEvent, Task, TouchPhase, Window, point, px,
 };
 
-use moss_audio_engine::{host_time, host_time_from_nanos};
+use moss_audio_engine::{host_time, host_time_from_nanos, now_nanos};
 use moss_project_session::{OfflineInput, Session};
 
 use crate::application::{self, OpenRequests, Parts};
@@ -197,16 +197,11 @@ async fn feed(cx: &AsyncApp) {
 }
 
 fn clock(cx: &App) -> Result<String> {
-    unsafe extern "C" {
-        fn clock_gettime_nsec_np(clock: u32) -> u64;
-    }
     let workspace = application::project(cx).context("Open a project first.")?;
     let session = workspace.read(cx).session();
-    // SAFETY: Darwin's CLOCK_UPTIME_RAW (8) takes no pointers. Its origin
-    // is shared across processes, unlike elapsed time since app launch.
-    let ns = unsafe { clock_gettime_nsec_np(8) };
     Ok(format!(
-        "ns {ns} playhead {} playing {}\n",
+        "ns {} playhead {} playing {}\n",
+        now_nanos(),
         session.playhead(),
         session.transport().playing
     ))
