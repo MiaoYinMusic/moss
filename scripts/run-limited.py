@@ -39,8 +39,8 @@ finally:
     # A descendant may still hold a pipe open after the command has exited.
     try:
         os.killpg(child.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+    except (ProcessLookupError, PermissionError):
+        pass  # macOS says the latter if all that is left has exited already.
     if child.poll() is None:
         try:
             child.wait(1)
