@@ -9,6 +9,10 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
 jobs:
   each:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -39,6 +43,7 @@ jobs:
                       for n in names.splitlines():
                           if n.endswith(": test") and n not in ign:
                               jobs.append((os.path.basename(cwd), m["target"]["name"], m["executable"], cwd, n[:-6]))
+          jobs = jobs[int(sys.argv[1])::8]
           print(len(jobs), "tests", flush=True)
           def one(j):
               crate, target, exe, cwd, name = j
@@ -48,16 +53,18 @@ jobs:
                   r = "ok" if p.returncode == 0 else "FAILED"
               except subprocess.TimeoutExpired:
                   r, why = "HANGS", ""
-              return "\t".join([r, crate, target, name, why[:200]])
+              line = "\t".join([r, crate, target, name, why[:200]])
+              print("RESULT", line, flush=True)
+              return line
           with ThreadPoolExecutor(4) as pool:
               res = list(pool.map(one, jobs))
           open("each.tsv", "w").write("\n".join(res) + "\n")
           for r in ("ok", "FAILED", "HANGS"):
               print(r, sum(x.startswith(r) for x in res))
           PY
-          python3 each.py
+          python3 each.py ${{ matrix.shard }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: each
+          name: each-${{ matrix.shard }}
           path: each.tsv
           retention-days: 3
