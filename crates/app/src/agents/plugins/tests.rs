@@ -275,6 +275,22 @@ fn only_an_approved_passing_build_reaches_the_catalogue(cx: &mut gpui::TestAppCo
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn profile_records_are_not_offered_on_linux() {
+    let (_dir, mut home, path) = folders();
+    home.records.push(record(&path, 1));
+    let mut lib =
+        PluginLibrary::open_with_scanner(home.root.join("cache"), vec![], |_| panic!("no scan"))
+            .unwrap();
+
+    home.refresh(&mut lib);
+
+    assert!(lib.profile.is_empty());
+    assert!(lib.plugins().is_empty());
+    assert!(lib.find(PluginId::clap("org.gain")).is_none());
+}
+
+#[test]
 fn replacements_must_keep_every_former_id() {
     let (_dir, home, path) = folders();
     let gain = record(&path, 1).infos(&home.root).remove(0);

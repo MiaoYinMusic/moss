@@ -134,6 +134,8 @@ impl PluginProcess {
         outputs: u16,
         stderr: Option<std::process::Stdio>,
     ) -> Result<(Self, Box<dyn AudioProcessor>), PluginError> {
+        #[cfg(target_os = "linux")]
+        unavailable()?;
         let link = Link::start(info.id.format, outputs, stderr)
             .map_err(|error| PluginError::NotStarted(error.to_string()))?;
         let link = Arc::new(link);
@@ -543,6 +545,13 @@ impl Watch {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn unavailable() -> Result<(), PluginError> {
+    Err(PluginError::NotStarted(
+        "plug-ins are not available on Linux yet".into(),
+    ))
+}
+
 /// The connection to a plugin process. Dropping it closes the process.
 pub struct Link {
     pub process: Arc<Process>,
@@ -828,6 +837,26 @@ mod tests {
             main_thread: Watch::default(),
             audio_thread: Watch::default(),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_load_is_refused_before_any_process_starts() {
+        let info = plugin().info.clone();
+        let config = AudioConfig {
+            sample_rate: 48_000.0,
+            buffer_frames: 256,
+        };
+
+        let loaded = wait_for(
+            PluginProcess::load_with_outputs(&info, config, false, false, 0),
+            Duration::from_secs(5),
+        );
+
+        let Some(Err(PluginError::NotStarted(why))) = loaded else {
+            panic!("{:?}", loaded.map(|result| result.err()));
+        };
+        assert_eq!(why, "plug-ins are not available on Linux yet");
     }
 
     #[test]
