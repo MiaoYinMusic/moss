@@ -138,23 +138,29 @@ impl Args {
         if let Some(folder) = &self.profile {
             return Ok(folder.clone());
         }
-        let home = std::env::home_dir()
-            .ok_or("Moss cannot find your home folder. Start it with --profile and a folder.")?;
+        let home = std::env::home_dir;
+        let no_home = "Moss cannot find your home folder. Start it with --profile and a folder.";
         #[cfg(target_os = "macos")]
-        return Ok(home.join("Library/Application Support/Moss"));
+        return Ok(home()
+            .ok_or(no_home)?
+            .join("Library/Application Support/Moss"));
         #[cfg(target_os = "linux")]
-        return Ok(linux_profile(&home, std::env::var_os("XDG_DATA_HOME")));
+        return linux_profile(std::env::var_os("XDG_DATA_HOME"), home).ok_or(no_home.into());
     }
 }
 
-/// The XDG data folder, which must be absolute to count.
+/// The XDG data folder, which must be absolute to count. The home folder is only
+/// looked up when there is none.
 #[cfg(target_os = "linux")]
-fn linux_profile(home: &std::path::Path, data_home: Option<OsString>) -> PathBuf {
-    let data_home = data_home
-        .map(PathBuf::from)
-        .filter(|folder| folder.is_absolute())
-        .unwrap_or_else(|| home.join(".local/share"));
-    data_home.join("Moss")
+fn linux_profile(
+    data_home: Option<OsString>,
+    home: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let data_home = match data_home.map(PathBuf::from) {
+        Some(folder) if folder.is_absolute() => folder,
+        _ => home()?.join(".local/share"),
+    };
+    Some(data_home.join("Moss"))
 }
 
 /// Also the name of the project comes from its path, and "." has none.
@@ -198,16 +204,27 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_keeps_the_profile_in_an_absolute_xdg_data_home() {
-        let home = std::path::Path::new("/home/someone");
-        let profile = |xdg: Option<&str>| linux_profile(home, xdg.map(OsString::from));
+        let home = || Some(PathBuf::from("/home/someone"));
+        let profile = |xdg: Option<&str>| linux_profile(xdg.map(OsString::from), home);
 
-        assert_eq!(profile(Some("/data")), PathBuf::from("/data/Moss"));
+        assert_eq!(profile(Some("/data")), Some(PathBuf::from("/data/Moss")));
         for xdg in [None, Some(""), Some("relative/data")] {
             assert_eq!(
                 profile(xdg),
-                PathBuf::from("/home/someone/.local/share/Moss"),
+                Some(PathBuf::from("/home/someone/.local/share/Moss")),
                 "{xdg:?}"
             );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_needs_no_home_folder_with_an_absolute_xdg_data_home() {
+        let homeless = |xdg: Option<&str>| linux_profile(xdg.map(OsString::from), || None);
+
+        assert_eq!(homeless(Some("/data")), Some(PathBuf::from("/data/Moss")));
+        for xdg in [None, Some(""), Some("relative/data")] {
+            assert_eq!(homeless(xdg), None, "{xdg:?}");
         }
     }
 
