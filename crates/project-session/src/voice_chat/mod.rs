@@ -260,7 +260,7 @@ impl Call {
         }
         #[cfg(target_os = "linux")]
         if let Some(problem) = codec_problem() {
-            return Err(SessionError::say(problem));
+            return Err(SessionError::say(problem.to_string()));
         }
         self.follow(core, sharing, recording);
         if self.has_failed {
@@ -368,9 +368,8 @@ fn gains(volumes: &BTreeMap<PersonId, f32>) -> BTreeMap<PersonId, f32> {
 
 /// Without a codec, nothing that is said can be sent or heard.
 #[cfg(target_os = "linux")]
-fn codec_problem() -> Option<String> {
-    let error = Encoder::new().err().or_else(|| RemoteVoice::new().err());
-    error.map(|error| error.to_string())
+fn codec_problem() -> Option<moss_voice_chat::CodecError> {
+    Encoder::new().err().or_else(|| RemoteVoice::new().err())
 }
 
 fn channels(core: &Core) -> InputChannels {
