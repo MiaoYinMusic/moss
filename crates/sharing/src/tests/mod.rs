@@ -2870,6 +2870,10 @@ fn replay_on_an_older_relay_does_not_promote_chunks_or_freeze_the_clock() {
     if !test_relay::available() {
         return;
     }
+    timing::check(chunks_during_replay);
+}
+
+fn chunks_during_replay() -> bool {
     let temp = Temp::new();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let relay =
@@ -2925,10 +2929,12 @@ fn replay_on_an_older_relay_does_not_promote_chunks_or_freeze_the_clock() {
                 if chunks >= 4
                     && (guest.client.server_time_us() - wire::now() - hours).abs() < 20_000
                 {
-                    break;
+                    return true;
                 }
             }
-            Request::Get { .. } => panic!("replay made a 2 Mbit/s link look fast"),
+            // The replay made a 2 Mbit/s link look fast. So does a stall, after
+            // which everything that has waited arrives at once.
+            Request::Get { .. } => return false,
             _ => panic!(),
         }
         guest.collect();

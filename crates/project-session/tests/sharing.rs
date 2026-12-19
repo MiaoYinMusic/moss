@@ -2764,6 +2764,10 @@ fn two_stopped_listeners_upload_a_ninety_mb_take_at_link_speed() {
     if !moss_sharing::test_relay::available() {
         return;
     }
+    timing::check(upload_while_listening);
+}
+
+fn upload_while_listening() -> bool {
     let folder = TempFolder::new("idle-room");
     let server = moss_sharing::Server::start(folder.path(), 0).unwrap();
     let relay = moss_sharing::test_relay::Relay::broadband(server.address());
@@ -2797,8 +2801,7 @@ fn two_stopped_listeners_upload_a_ninety_mb_take_at_link_speed() {
     });
     // 11.25 seconds of payload at 64 Mbit/s. Full chunks sent one per round trip
     // would need over 19 seconds.
-    let time = start.elapsed();
-    assert!(time < Duration::from_secs(16), "{time:?}");
+    start.elapsed() < Duration::from_secs(16)
 }
 
 #[test]

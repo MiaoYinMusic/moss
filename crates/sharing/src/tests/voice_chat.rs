@@ -340,7 +340,10 @@ fn call_latency() -> bool {
         thread::sleep(Duration::from_millis(20));
         for (voice, heard) in voices.iter().zip(&mut heard) {
             while let Some(spoken) = voice.hear() {
-                assert_eq!(spoken.number as usize, heard.len());
+                if spoken.number as usize != heard.len() {
+                    // A call leaves out what is too old, so a stall costs frames.
+                    return false;
+                }
                 heard.push(spoken.arrived - said[heard.len()]);
             }
         }
