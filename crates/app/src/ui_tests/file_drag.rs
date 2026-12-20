@@ -553,3 +553,26 @@ fn only_the_first_audio_file_uses_the_existing_track(cx: &mut TestAppContext) {
         }
     });
 }
+
+#[gpui::test]
+fn a_midi_file_that_would_end_too_late_leaves_the_first_tempo_to_the_next_file(
+    cx: &mut TestAppContext,
+) {
+    let mut r = project(cx);
+    let position = r.at(5 * Q, 1);
+    let good = midi(&r, true);
+    let bad = good.with_file_name("Long.mid");
+    let mut song = midi_file::read(&good).unwrap();
+    song.tempos[0].1 = 750_000;
+    song.tracks[0].end = (moss_project_model::MAX_TIME / Q * 480) as u64;
+    song.tracks[0].notes[0].end = song.tracks[0].end;
+    midi_file::write(&bad, &song).unwrap();
+    r.enter_files(position, vec![bad, good]);
+    r.file_plan(|p| {
+        assert_eq!(p.error.as_deref(), Some("Cannot import Long.mid"));
+        assert_eq!(p.regions.len(), 2);
+        assert_eq!(p.tempo.bpm_at((4 * Q) as f64).get(), 100.);
+    });
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    assert_eq!(r.project(|p| p.clips().len()), 2);
+}

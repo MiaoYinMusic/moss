@@ -26,11 +26,14 @@ pub(super) struct Selection {
 fn named(control: Div, name: String, text: impl Into<gpui::SharedString>) -> gpui::Stateful<Div> {
     let name = gpui::SharedString::from(name);
     let selector = name.to_string();
-    widgets::findable(control.relative(), name.clone(), text)
+    let text = text.into();
+    widgets::findable(control.relative(), name.clone(), text.clone())
         .size_full()
         .debug_selector(move || selector)
         .id(name.clone())
         .accessibility_id(name)
+        .role(gpui::Role::Button)
+        .aria_label(text)
 }
 
 fn button(text: impl Into<gpui::SharedString>, lit: bool) -> Div {
@@ -248,6 +251,12 @@ impl Panel {
         ));
         true
     }
+    fn select_zone(&mut self, zone: ZoneId) {
+        self.selection.learn = None;
+        self.selection.zone = Some(zone);
+        self.cancel_hidden_cut();
+    }
+
     pub(super) fn sync_zones(&mut self, zones: &[ZoneView]) {
         let old = &self.data.zones;
         let added = zones.iter().filter(|z| !old.iter().any(|s| s.id == z.id));
@@ -440,8 +449,7 @@ impl Panel {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |p, _, _, cx| {
-                            p.selection.learn = None;
-                            p.selection.zone = Some(zone);
+                            p.select_zone(zone);
                             p.selection.held = Some(zone);
                             cx.emit(PanelEvent::Preview(zone, true));
                             cx.notify();
@@ -459,8 +467,7 @@ impl Panel {
                 button(text, false).size_full().on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |p, _, _, cx| {
-                        p.selection.learn = None;
-                        p.selection.zone = Some(zone);
+                        p.select_zone(zone);
                         cx.notify();
                     }),
                 ),
@@ -495,8 +502,14 @@ impl Panel {
             (446., 48., "Choke", z.choke.to_string()),
         ];
         for (i, (x, width, title, value)) in fields.into_iter().enumerate() {
-            let label = format!("{title} {value}");
+            let group = match i {
+                1 | 2 => "Key ",
+                3 | 4 => "Velocity ",
+                _ => "",
+            };
+            let label = format!("{group}{title} {value}");
             let field = named(captioned(title, value), format!("zone-field-{i}"), label)
+                .role(gpui::Role::Slider)
                 .cursor(CursorStyle::ResizeUpDown)
                 .hover(|s| s.bg(theme::control_hover()))
                 .on_mouse_down(
@@ -614,4 +627,10 @@ impl Panel {
             });
         }))
     }
+}
+
+#[test]
+fn named_sampler_controls_have_a_role_in_the_accessibility_tree() {
+    let control = named(div(), "sampler-Loop".into(), "Loop");
+    assert!(gpui::Element::a11y_role(&control).is_some());
 }

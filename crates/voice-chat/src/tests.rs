@@ -47,11 +47,13 @@ pub fn noise(frames: usize, amplitude: f32) -> Vec<[f32; FRAME]> {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
 pub fn rms(samples: &[f32]) -> f32 {
     (samples.iter().map(|x| x * x).sum::<f32>() / samples.len() as f32).sqrt()
 }
 
 /// The largest step from one sample to the next.
+#[cfg(target_os = "macos")]
 pub fn step(samples: &[f32]) -> f32 {
     samples
         .windows(2)

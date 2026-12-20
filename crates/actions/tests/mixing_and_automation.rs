@@ -1861,3 +1861,39 @@ fn slice_zone_without_a_first_key_stays_off_other_samples() {
     let reply = slice(json!({"by":"equal","count":2,"first":"D1"})).unwrap();
     assert_eq!(reply["done"][0]["shares_keys_with_other_samples"], true);
 }
+
+#[test]
+fn insert_frame_keeps_the_original_key_when_a_free_pair_starts_elsewhere() {
+    let (mut d, mut s) = sampler();
+    let reply = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"set_effect","slot":"s1","knobs":{"Mode":"Classic"}},
+            {"do":"set_zone","zone":"z1","end_seconds":0.5,"root":"D3","keys":["D3","D3"]},
+            {"do":"set_zone","zone":"z2","insert_frame":60000}
+        ]),
+    )
+    .unwrap();
+    let slices = &reply["done"][2]["slices"];
+    assert_eq!(slices[0]["key"], "C#3");
+    assert_eq!(slices[1]["key"], "D#3");
+}
+
+#[test]
+fn duplicate_frames_need_only_one_free_key_per_piece() {
+    let (mut d, mut s) = sampler();
+    let reply = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"set_effect","slot":"s1","knobs":{"Mode":"Classic"}},
+            {"do":"set_zone","zone":"z1","end_seconds":0.5,"keys":["D1","G8"]},
+            {"do":"slice_zone","zone":"z2","by":"frames","frames":[60000,60000]}
+        ]),
+    )
+    .unwrap();
+    let slices = &reply["done"][2]["slices"];
+    assert_eq!(slices[0]["key"], "C1");
+    assert_eq!(slices[1]["key"], "C#1");
+}

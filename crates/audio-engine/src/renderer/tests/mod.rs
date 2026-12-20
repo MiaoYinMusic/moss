@@ -365,10 +365,11 @@ fn processors_see_the_callback_size_even_in_a_short_last_block() {
 
 #[test]
 fn preview_begins_once_before_all_blocks_of_each_callback() {
-    struct Probe(usize);
+    struct Probe(usize, Arc<Mutex<Vec<usize>>>);
     impl AudioProcessor for Probe {
         fn begin_callback(&mut self, frames: usize) {
             assert_eq!(self.0, 0);
+            self.1.lock().unwrap().push(frames);
             self.0 = frames;
         }
         fn process(
@@ -385,10 +386,12 @@ fn preview_begins_once_before_all_blocks_of_each_callback() {
         }
     }
     let mut rig = Rig::new(notes_plan(&[]));
-    rig.send(Message::Preview(Some(Box::new(Probe(0)))));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    rig.send(Message::Preview(Some(Box::new(Probe(0, calls.clone())))));
     for frames in [MAX_BLOCK + 1, 32] {
         assert_eq!(rig.run_left(frames, frames), vec![0.25; frames]);
     }
+    assert_eq!(*calls.lock().unwrap(), [MAX_BLOCK + 1, 32]);
 }
 
 #[test]

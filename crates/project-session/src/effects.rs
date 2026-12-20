@@ -268,7 +268,7 @@ impl Session {
 
     /// The same for what one gesture moves, until `finished`: as
     /// [`hold`](Self::hold) and [`release`](Self::release) do it, with the modes of
-    /// automation. Knobs without a curve go together in one step of the history.
+    /// automation. All the knobs finish in one step of the history.
     pub fn turn_by_hand(
         &mut self,
         slot: SlotId,
@@ -276,6 +276,7 @@ impl Session {
         finished: bool,
     ) -> Result<(), SessionError> {
         let mut plain = Vec::new();
+        let mut targets = Vec::new();
         for (id, value) in knobs {
             let parameter = self
                 .project()
@@ -284,10 +285,8 @@ impl Session {
             let parameter = parameter.ok_or_else(|| SessionError::say("There is no such knob."))?;
             let (of, value) = (Automated::Knob(slot, *id), parameter.clamp(*value));
             let is_held = self.is_held(of);
-            if is_held || !finished {
-                self.hold(of, parameter.to_unit(value));
-            }
             if !finished {
+                self.hold(of, parameter.to_unit(value));
                 continue;
             }
             let has_curve = self.project().heard_curve(of).is_some();
@@ -296,16 +295,19 @@ impl Session {
             if !has_curve && !is_written {
                 self.cancel_hold(of);
                 plain.push((*id, Some(value)));
-            } else if is_held {
-                self.release(of)?;
-            } else {
+            } else if !is_held && is_written {
+                // A click keeps writing until playback stops, even in Touch.
                 self.set_value(of, parameter.to_unit(value))?;
+            } else {
+                self.hold(of, parameter.to_unit(value));
+                targets.push(of);
             }
         }
-        match plain.is_empty() {
-            true => Ok(()),
-            false => self.turn_knobs(slot, &plain),
+        if !finished {
+            return Ok(());
         }
+        let knobs = (!plain.is_empty()).then_some((slot, plain.as_slice()));
+        self.release_automation(&targets, false, knobs)
     }
 
     /// The levels at one of Moss's own effects, while it runs.

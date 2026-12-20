@@ -162,6 +162,19 @@ impl Panel {
             || self.selection.wave.slices.open == Some(id)
             || self.pieces(id).len() > 1
     }
+    pub(in crate::effect_panel) fn cancel_hidden_cut(&mut self) {
+        let selected = self
+            .selection
+            .zone
+            .or_else(|| self.data.zones.first().map(|z| z.id));
+        if let Some(id) = self.selection.wave.slices.waiting
+            && (selected != Some(id) || !self.slicing(id))
+        {
+            self.selection.wave.slices.waiting = None;
+            self.selection.wave.slices.notice.clear();
+        }
+    }
+
     pub(in crate::effect_panel::instrument) fn toggle_slices(&mut self, id: ZoneId) {
         let state = &mut self.selection.wave.slices;
         self.selection.learn = None;
@@ -414,18 +427,17 @@ impl Panel {
                         .any(|pair| pair[0].0 == left && pair[1].0 == d.id)
                 })
         });
-        let no_trim = self.selection.trim.is_some_and(|t| is_gone(t.id));
-        let no_wait = slices.waiting.is_some_and(is_gone);
+        let no_trim = self
+            .selection
+            .trim
+            .is_some_and(|t| is_gone(t.id) || (t.shifting_set && self.pieces(t.id).len() < 2));
         if no_drag {
             self.selection.wave.slices.drag = None;
         }
         if no_trim {
             self.selection.trim = None;
         }
-        if no_wait {
-            self.selection.wave.slices.waiting = None;
-            self.selection.wave.slices.notice.clear();
-        }
+        self.cancel_hidden_cut();
         self.cut_at_known_hits(cx);
     }
     pub(super) fn slice_row(
@@ -464,15 +476,10 @@ impl Panel {
                             if at >= z.start + MIN_SLICE && at <= z.end.saturating_sub(MIN_SLICE) {
                                 p.selection.wave.slices.settings.way = Way::Manual;
                                 p.selection.wave.slices.notice.clear();
-                                let edit = if single {
-                                    let others = others(&p.data.zones, &p.pieces(zone));
-                                    let (first, map) = (settings.first, settings.mapping);
-                                    let free = free_slice_keys(&others, 2, first, map);
-                                    SliceEdit::Cut(vec![at], free.unwrap_or(first), map)
-                                } else {
-                                    SliceEdit::Insert(at, settings.mapping)
-                                };
-                                cx.emit(PanelEvent::Slice(zone, edit));
+                                cx.emit(PanelEvent::Slice(
+                                    zone,
+                                    SliceEdit::Insert(at, settings.mapping),
+                                ));
                             }
                         }
                     }),
@@ -500,8 +507,7 @@ impl Panel {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |p, _, _, cx| {
-                                    p.selection.learn = None;
-                                    p.selection.zone = Some(zone);
+                                    p.select_zone(zone);
                                     p.selection.held = Some(zone);
                                     cx.emit(PanelEvent::Preview(zone, true));
                                     cx.notify();
@@ -753,13 +759,23 @@ impl Panel {
         };
         display.child(
             row(733., 142.)
+                .line_height(px(14.))
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
                 .child(count)
                 .when(!state.notice.is_empty(), |d| {
-                    d.child(div().text_size(px(11.)).child(state.notice.clone()))
+                    let text = state.notice.split(". ").next().unwrap_or_default();
+                    d.child(
+                        div()
+                            .id("slice-notice")
+                            .debug_selector(|| "slice-notice".into())
+                            .max_w_full()
+                            .truncate()
+                            .child(text.to_owned())
+                            .tooltip(widgets::tip(state.notice.clone())),
+                    )
                 }),
         )
     }

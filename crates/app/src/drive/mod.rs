@@ -21,7 +21,7 @@ use gpui::{
     ScrollEvent, Task, TouchPhase, Window, point, px,
 };
 
-use moss_audio_engine::{host_time, host_time_from_nanos};
+use moss_audio_engine::{host_time, host_time_from_nanos, now_nanos};
 use moss_project_session::{OfflineInput, Session};
 
 use crate::application::{self, OpenRequests, Parts};
@@ -197,16 +197,11 @@ async fn feed(cx: &AsyncApp) {
 }
 
 fn clock(cx: &App) -> Result<String> {
-    unsafe extern "C" {
-        fn clock_gettime_nsec_np(clock: u32) -> u64;
-    }
     let workspace = application::project(cx).context("Open a project first.")?;
     let session = workspace.read(cx).session();
-    // SAFETY: Darwin's CLOCK_UPTIME_RAW (8) takes no pointers. Its origin
-    // is shared across processes, unlike elapsed time since app launch.
-    let ns = unsafe { clock_gettime_nsec_np(8) };
     Ok(format!(
-        "ns {ns} playhead {} playing {}\n",
+        "ns {} playhead {} playing {}\n",
+        now_nanos(),
         session.playhead(),
         session.transport().playing
     ))
@@ -875,6 +870,7 @@ impl Driver {
                 self.update(cx, |window, cx| {
                     let event = gpui::FileDropEvent::Submit { position };
                     window.dispatch_event(event.to_platform_input(), cx);
+                    change_modifiers(window, cx, Modifiers::default());
                 })?
             }
             Action::ExitFile => {
@@ -1363,6 +1359,27 @@ mod tests {
             )
         });
         cx
+    }
+
+    #[gpui::test]
+    fn dropping_a_file_releases_the_drag_modifiers(cx: &mut gpui::TestAppContext) {
+        let cx = start_window(cx);
+        cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                let mut driver = Driver::default();
+                driver.follow_windows(cx).await.unwrap();
+                for line in ["drag-file 10,10 loop.wav", "move 10,10 ctrl-shift"] {
+                    driver.execute(parse(line).unwrap(), cx).await.unwrap();
+                }
+                driver
+                    .update(cx, |w, _| assert!(w.modifiers().shift))
+                    .unwrap();
+                driver.execute(Action::DropFile, cx).await.unwrap();
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|w, _| w.modifiers()), Modifiers::default());
     }
 
     #[gpui::test]
