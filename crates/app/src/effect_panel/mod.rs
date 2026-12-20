@@ -3,6 +3,8 @@
 
 mod controls;
 mod instrument;
+mod preview;
+pub use preview::SamplePreview;
 mod midi;
 use instrument::Selection;
 use moss_project_model::MidiEffect;
@@ -84,6 +86,7 @@ pub struct PanelData {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PanelEvent {
+    DropSamples(gpui::ExternalPaths),
     Preset(u128, usize),
     Chord(u128, u8, Vec<u8>),
     Play(u128, u8, bool),
@@ -125,6 +128,7 @@ type Rect = Bounds<Pixels>;
 
 #[derive(Default)]
 pub struct Panels {
+    pub preview: Option<SamplePreview>,
     // Back to front. The empty part of the layer has no hitbox.
     stack: Vec<Floating>,
     moving: Option<(u128, Pos)>,
@@ -195,12 +199,18 @@ impl Panels {
     }
 
     pub fn sampler_at(&self, point: Pos) -> Option<moss_project_model::SlotId> {
-        let top = self.stack.iter().rev().find(|f| {
-            f.origin
-                .is_some_and(|o| Rect::new(o, dimensions(f.effect)).contains(&point))
-        })?;
+        let top = self.panel_at(point)?;
         (top.effect == Face::Instrument(Instrument::Sampler))
             .then(|| moss_project_model::SlotId::from_raw(top.slot))
+    }
+    pub fn covers(&self, point: Pos) -> bool {
+        self.panel_at(point).is_some()
+    }
+    fn panel_at(&self, point: Pos) -> Option<&Floating> {
+        self.stack.iter().rev().find(|f| {
+            f.origin
+                .is_some_and(|o| Rect::new(o, dimensions(f.effect)).contains(&point))
+        })
     }
 
     pub fn is_open(&self, slot: u128) -> bool {
@@ -365,7 +375,12 @@ impl Render for Panels {
                                 .child(s.cached(full.clone())),
                         )
                 });
-            layer = layer.child(frame.child(f.panel.clone().cached(full)));
+            layer = layer.child(preview::layer(
+                frame.child(f.panel.clone().cached(full)),
+                f,
+                self.preview.as_ref(),
+                cx,
+            ));
         }
         if let Some((slot, offset)) = self.moving {
             let view = cx.weak_entity();

@@ -27,6 +27,7 @@ pub use effects::{
 pub use moss_project_model::MidiEffect;
 mod error;
 mod midi_files;
+pub use midi_files::MidiPreview;
 mod playback_plan;
 mod plugin_ownership;
 mod profile;

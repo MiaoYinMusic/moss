@@ -17,6 +17,7 @@ pub(super) mod track_dialogs;
 pub mod workspace;
 
 mod export_dialog;
+use crate::timeline::files::{self, Placement};
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -77,11 +78,7 @@ const FILES_EVERY: Duration = Duration::from_millis(500);
 
 enum ImportFrom {
     Panel(file_dialogs::Wanted),
-    Drop {
-        track: Option<TrackId>,
-        tick: f64,
-        snapped: Ticks,
-    },
+    Drop(Placement),
 }
 
 pub struct ProjectWindow {
@@ -575,6 +572,7 @@ impl ProjectWindow {
 
     /// Just before the project is closed.
     pub fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_file_drag(window, cx);
         if self.document.read(cx).is_closed() {
             return;
         }
@@ -686,6 +684,11 @@ impl ProjectWindow {
 
     fn panel_event(&mut self, event: &PanelEvent, window: &mut Window, cx: &mut Context<Self>) {
         match *event {
+            PanelEvent::DropSamples(ref files) => {
+                if files::samples(files.paths()) {
+                    self.dropped(files, window, cx);
+                }
+            }
             PanelEvent::SideChain { slot, at } => {
                 self.open_menu(
                     &OpenMenu {
@@ -1014,7 +1017,7 @@ impl ProjectWindow {
             if w.is_closed() {
                 return;
             }
-            let (mut audio_track, audio_at, tick, midi_only) = match from {
+            let (mut audio_track, audio_at, midi_at, midi_only) = match from {
                 ImportFrom::Panel(wanted) => {
                     let track = w.selection().track.filter(|id| {
                         w.project()
@@ -1025,23 +1028,11 @@ impl ProjectWindow {
                     (
                         track,
                         tick as Ticks,
-                        tick,
+                        files::midi_start(tick, w.project().bars()),
                         wanted == file_dialogs::Wanted::Midi,
                     )
                 }
-                ImportFrom::Drop {
-                    track,
-                    tick,
-                    snapped,
-                } => (track, snapped, tick, false),
-            };
-            // Use the original bar map for the whole batch, even if the first
-            // file changes the time signatures. Only audio follows the grid.
-            let bar = w.project().bars().at(tick as Ticks);
-            let midi_at = if tick - (bar.start as f64) < bar.end as f64 - tick {
-                bar.start
-            } else {
-                bar.end
+                ImportFrom::Drop(p) => (p.track, p.audio, p.midi, false),
             };
             let mut imported = Vec::new();
             w.change(cx, |session| {
@@ -1123,18 +1114,20 @@ impl ProjectWindow {
         .detach();
     }
 
+    fn cancel_file_drag(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.timeline.read(cx).files.is_none() {
+            return false;
+        }
+        self.timeline.update(cx, Timeline::clear_files);
+        cx.stop_active_drag(window);
+        true
+    }
+
     /// Files from the Finder land where they are dropped.
     fn dropped(&mut self, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
         let position = window.mouse_position();
         if let Some(target) = self.timeline.read(cx).sample_target(position, cx)
-            && files.paths().iter().all(|p| {
-                p.extension().is_some_and(|e| {
-                    matches!(
-                        e.to_string_lossy().to_lowercase().as_str(),
-                        "wav" | "aif" | "aiff" | "mp3" | "m4a" | "flac" | "caf" | "aac"
-                    )
-                })
-            })
+            && files::samples(files.paths())
         {
             self.document.update(cx, |w, cx| {
                 for path in files.paths() {
@@ -1143,22 +1136,10 @@ impl ProjectWindow {
             });
             return;
         }
-        let from = self.timeline.update(cx, |timeline, cx| {
-            let tick = timeline.tick_under(position);
-            let snapped = timeline.snapped(tick, window.modifiers(), cx);
-            let y = position.y - timeline.areas.lanes.top();
-            let tracks = timeline.document.read(cx).session().visible_tracks(false);
-            let track = (timeline.row_at(y.into()))
-                .and_then(|row| tracks.get(row))
-                .filter(|track| track.kind == TrackKind::Audio)
-                .map(|track| track.id);
-            ImportFrom::Drop {
-                track,
-                tick: tick.max(0.0),
-                snapped: snapped.max(0),
-            }
-        });
-        self.import(files.paths(), from, cx);
+        let placement = self
+            .timeline
+            .update(cx, |t, cx| t.placement(position, window.modifiers(), cx));
+        self.import(files.paths(), ImportFrom::Drop(placement), cx);
     }
 
     pub fn open_bounce(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1357,6 +1338,9 @@ impl ProjectWindow {
     /// Key commands that are plain characters. Not key bindings, because those
     /// also fire when a held key repeats and while typing in a text field.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" && self.cancel_file_drag(window, cx) {
+            return cx.stop_propagation();
+        }
         if self.typing_key(event, cx) {
             return;
         }
@@ -1599,7 +1583,7 @@ fn midi_path(path: &Path) -> PathBuf {
     with_extension(path, "mid", &["midi"])
 }
 
-fn is_midi(path: &Path) -> bool {
+pub(crate) fn is_midi(path: &Path) -> bool {
     path.extension().is_some_and(|ext| {
         ["mid", "midi", "kar", "smf"]
             .iter()
@@ -1621,6 +1605,13 @@ impl Render for ProjectWindow {
             .id("tracks")
             .flex_1()
             .min_h_0()
+            .on_drag_move(
+                cx.listener(|this, event: &gpui::DragMoveEvent<ExternalPaths>, _, cx| {
+                    let paths = event.drag(cx).clone();
+                    this.timeline
+                        .update(cx, |t, cx| t.drag_files(&paths, event.event.position, cx));
+                }),
+            )
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 this.dropped(files, window, cx);
             }))
@@ -1655,6 +1646,11 @@ impl Render for ProjectWindow {
                 false => "Daw",
             })
             .track_focus(&self.focus)
+            .on_modifiers_changed(cx.listener(|this, _, _, cx| {
+                if this.timeline.read(cx).files.is_some() {
+                    this.timeline.update(cx, |_, cx| cx.notify());
+                }
+            }))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
                 this.typing_key(event, cx);
