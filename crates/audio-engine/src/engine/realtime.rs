@@ -138,16 +138,19 @@ mod tests {
 
     #[test]
     fn guard_catches_allocations_and_then_lifts() {
-        let before = allocation_violations();
+        // Another test may allocate in its own callback at the same time.
+        let before = violations_on_this_thread();
+        let of_all = allocation_violations();
         drop(black_box(vec![0u8; 64]));
-        assert_eq!(allocation_violations(), before);
+        assert_eq!(violations_on_this_thread(), before);
         {
             let _guard = AudioThreadGuard::enter();
             drop(black_box(vec![0u8; 64]));
         }
-        assert_eq!(allocation_violations(), before + 2);
+        assert_eq!(violations_on_this_thread(), before + 2);
+        assert!(allocation_violations() >= of_all + 2);
         drop(black_box(vec![0u8; 64]));
-        assert_eq!(allocation_violations(), before + 2);
+        assert_eq!(violations_on_this_thread(), before + 2);
     }
 
     #[cfg(target_arch = "aarch64")]
