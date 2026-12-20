@@ -12,10 +12,12 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-pub use crate::commands::SelectAll;
-use crate::commands::{Copy, Cut, DeleteSelection, Paste, Redo, Undo};
-use crate::{widgets, widgets::theme};
+use crate::theme;
 
+actions!(
+    daw,
+    [Copy, Cut, Paste, SelectAll, DeleteSelection, Undo, Redo]
+);
 actions!(text_field, [ConsumeKey]);
 
 struct FieldCommands;
@@ -143,9 +145,9 @@ pub struct TextField {
     caret_visible: bool,
     /// The text was refused.
     pub is_wrong: bool,
-    pub(crate) masked: bool,
+    masked: bool,
     /// Keep readable text, such as an invitation, out of diagnostic dumps.
-    pub(crate) sensitive: bool,
+    sensitive: bool,
 }
 
 #[derive(Clone)]
@@ -191,6 +193,18 @@ impl TextField {
             value: Value::new(value, true),
             ..Self::new("", cx)
         }
+    }
+
+    pub fn set_masked(&mut self, masked: bool) {
+        self.masked = masked;
+    }
+
+    pub fn set_sensitive(&mut self, sensitive: bool) {
+        self.sensitive = sensitive;
+    }
+
+    pub fn is_sensitive(&self) -> bool {
+        self.masked || self.sensitive
     }
 
     pub fn text(&self) -> &str {
@@ -737,7 +751,7 @@ impl Render for TextField {
             .on_key_up(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .when(self.dragging, |div| {
-                div.child(widgets::pointer_tracker(move |position, window, cx| {
+                div.child(crate::pointer_tracker(move |position, window, cx| {
                     let _ = drag.update(cx, |this, cx| this.drag(position, window, cx));
                 }))
             })
@@ -752,53 +766,6 @@ impl Render for TextField {
                 .h(px(18.)),
             )
     }
-}
-
-#[cfg(feature = "capture")]
-pub(crate) fn preview(name: &str, window: &mut Window, cx: &mut App) -> gpui::AnyView {
-    struct Preview(Vec<gpui::Entity<TextField>>);
-
-    impl Render for Preview {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .p_4()
-                .gap_3()
-                .bg(theme::panel())
-                .children(self.0.iter().cloned())
-        }
-    }
-
-    let title = if name == "field-narrow" {
-        "Lead Vocals • 主唱 • Take 3"
-    } else {
-        "主唱 • Take 3"
-    };
-    let input = cx.new(|cx| TextField::with_value(title.into(), cx));
-    input.update(cx, |field, cx| {
-        field.focus.focus(window, cx);
-        if name != "field-selection" {
-            let end = field.text().len();
-            field.select(end, end, window, cx);
-            field.replace_and_mark_text_in_range(None, " ni", Some(3..3), window, cx);
-        }
-    });
-    let search = cx.new(|cx| TextField::new("Search", cx));
-    let long = cx.new(|cx| {
-        TextField::with_value(
-            "🎹 Café • Electric Piano and Strings (Alternate Take)".into(),
-            cx,
-        )
-    });
-    let invalid = cx.new(|cx| {
-        let mut field = TextField::with_value("128..0".into(), cx);
-        field.is_wrong = true;
-        field
-    });
-    cx.new(|_| Preview(vec![input, search, long, invalid]))
-        .into()
 }
 
 #[cfg(test)]

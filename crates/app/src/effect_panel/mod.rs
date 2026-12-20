@@ -2,7 +2,7 @@
 //! values. A panel only takes over a parameter for the duration of a gesture.
 
 mod controls;
-mod envelope;
+
 mod instrument;
 mod preview;
 pub use preview::SamplePreview;
@@ -88,12 +88,12 @@ use gpui::{
     MouseDownEvent, Pixels, Point, Size, StyleRefinement, Window, canvas, div, point, prelude::*,
     px, size,
 };
-use moss_effects::{Effect, Kind, Meters, Parameter};
+use moss_effects::{Effect, Meters, Parameter};
 
 use crate::{widgets, widgets::theme};
-use controls::{Drag, Editing};
 use paint::Monitor;
 use spectrum::Spectrum;
+use widgets::parameters::{Edit, Parameters, area, centered};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelData {
@@ -238,8 +238,11 @@ impl Panels {
             if self.moving.is_some_and(|m| m.0 == slot) {
                 self.moving = None;
             }
-            if let Some(event) = view.panel.update(cx, |p, _| p.dismiss()) {
-                cx.emit(event);
+            if let Some(event) = view
+                .panel
+                .update(cx, |p, cx| p.parameters.update(cx, |p, _| p.finish()))
+            {
+                cx.emit(PanelEvent::edit(slot, event));
             }
             cx.notify();
         }
@@ -291,15 +294,7 @@ impl Panels {
     pub fn set_values(&mut self, slot: u128, values: &BTreeMap<u16, f64>, cx: &mut App) {
         if let Some(f) = self.get(slot) {
             f.panel.update(cx, |p, cx| {
-                let mut changed = false;
-                for (&id, &v) in values {
-                    if !p.held(id)
-                        && let Some(param) = p.data.effect.parameter(id)
-                    {
-                        changed |= p.put(id, param.clamp(v));
-                    }
-                }
-                if changed {
+                if p.parameters.update(cx, |p, _| p.update_values(values)) {
                     p.changed(cx);
                 }
             });
@@ -464,33 +459,61 @@ struct Panel {
     data: PanelData,
     preview: Option<SamplePreview>,
     rate: f64,
-    drag: Option<Drag>,
-    edit: Option<Editing>,
-    choices: Option<u16>,
+    parameters: Entity<Parameters>,
     monitor: Option<Entity<Monitor>>,
     spectrum: Option<Entity<Spectrum>>,
     curves: eq::Curves,
-    watching: bool,
+
     selection: Selection,
 }
 
 impl EventEmitter<PanelEvent> for Panel {}
 
 impl PanelData {
-    fn normalize(&mut self) {
-        for p in self.effect.parameters() {
-            let v = self.values.entry(p.id).or_insert(p.default);
-            *v = p.clamp(*v);
+    fn sync_parameters(&mut self, p: &mut Parameters) -> bool {
+        let changed = p.sync(&self.values, &self.automated);
+        // Keep only extra data such as stored chords.
+        self.values
+            .retain(|&id, _| self.effect.parameter(id).is_none());
+        self.automated.clear();
+        changed
+    }
+}
+
+impl PanelEvent {
+    fn edit(slot: u128, edit: Edit) -> Self {
+        match edit {
+            Edit::Turn { values, finished } => Self::Turn {
+                slot,
+                knobs: values,
+                finished,
+            },
+            Edit::Reset(knobs) => Self::Reset { slot, knobs },
+            Edit::Menu { id, at } => Self::OpenMenu { slot, knob: id, at },
         }
     }
 }
 
 impl Panel {
     fn new(mut data: PanelData, cx: &mut Context<Self>) -> Self {
-        data.normalize();
+        let parameters = cx.new(|cx| {
+            let mut p = Parameters::new(
+                data.effect.parameters(),
+                (data.effect == Face::Fx(Effect::Eq)).then_some(eq::choice_position),
+                cx,
+            );
+            data.sync_parameters(&mut p);
+            p
+        });
+        cx.subscribe(&parameters, |this, _, edit: &Edit, cx| {
+            this.changed(cx);
+            cx.emit(PanelEvent::edit(this.data.slot, edit.clone()));
+        })
+        .detach();
+        cx.observe(&parameters, |_, _, cx| cx.notify()).detach();
         let monitor = match data.effect {
             Face::Fx(Effect::Gate | Effect::Compressor | Effect::Gain | Effect::Limiter) => {
-                Some(cx.new(|_| Monitor::new(&data)))
+                Some(cx.new(|cx| Monitor::new(data.effect, parameters.read(cx).values())))
             }
             _ => None,
         };
@@ -499,7 +522,7 @@ impl Panel {
         let rate = 48000.;
         let mut curves = eq::Curves::default();
         if spectrum.is_some() {
-            curves.update(&data.values, rate);
+            curves.update(parameters.read(cx).values(), rate);
         }
         Self {
             data,
@@ -508,12 +531,27 @@ impl Panel {
             monitor,
             spectrum,
             curves,
-            drag: None,
-            edit: None,
-            choices: None,
-            watching: false,
+            parameters,
             selection: Selection::default(),
         }
+    }
+
+    fn open_field(
+        &self,
+        id: u16,
+        text: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        accept: impl Fn(&mut Self, &str, &mut Context<Self>) -> bool + 'static,
+    ) {
+        let panel = cx.weak_entity();
+        self.parameters.update(cx, |p, cx| {
+            p.open_field(id, text, w, cx, move |_, input, cx| {
+                panel
+                    .update(cx, |p, cx| accept(p, input, cx))
+                    .unwrap_or(true)
+            })
+        });
     }
 
     fn displays(&self) -> Div {
@@ -535,26 +573,13 @@ impl Panel {
             })
     }
 
-    fn value(&self, id: u16) -> f64 {
-        self.data.values[&id]
-    }
-
-    fn put(&mut self, id: u16, value: f64) -> bool {
-        if self.value(id) == value {
-            return false;
-        }
-        self.data.values.insert(id, value);
-        true
+    fn value(&self, id: u16, cx: &App) -> f64 {
+        self.parameters.read(cx).value(id)
     }
 
     fn sync(&mut self, mut data: PanelData, cx: &mut Context<Self>) {
-        data.normalize();
-        for (&id, value) in &mut data.values {
-            if self.held(id) {
-                *value = self.value(id);
-            }
-        }
-        if self.data != data {
+        let changed = self.parameters.update(cx, |p, _| data.sync_parameters(p));
+        if self.data != data || changed {
             self.sync_zones(&data.zones);
             self.data = data;
             self.zones_changed(cx);
@@ -564,26 +589,24 @@ impl Panel {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         if self.data.effect == Face::Instrument(Instrument::Sampler) {
-            self.cancel_hidden_cut();
-            if self.value(2040) != 0. {
-                self.finish_release(cx);
+            self.cancel_hidden_cut(cx);
+            if self.value(2040, cx) != 0.
+                && let Some(edit) = self
+                    .parameters
+                    .update(cx, |p, cx| p.finish_hidden(&[2009, 2013], cx))
+            {
+                cx.emit(PanelEvent::edit(self.data.slot, edit));
             }
         }
         if self.data.effect == Face::Fx(Effect::Eq) {
-            self.curves.update(&self.data.values, self.rate);
+            self.curves
+                .update(self.parameters.read(cx).values(), self.rate);
         } else if self.data.effect == Face::Fx(Effect::Compressor)
             && let Some(m) = &self.monitor
         {
-            m.update(cx, |m, cx| m.follow(&self.data.values, cx));
+            self.parameters
+                .update(cx, |p, cx| m.update(cx, |m, cx| m.follow(p.values(), cx)));
         }
         cx.notify();
     }
-}
-
-fn area(x: f32, y: f32, w: f32, h: f32) -> Div {
-    div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
-}
-
-fn centered() -> Div {
-    div().flex().items_center().justify_center()
 }

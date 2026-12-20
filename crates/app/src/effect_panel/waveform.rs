@@ -278,7 +278,7 @@ impl Panel {
     pub(super) fn begin_trim(&mut self, mut trim: Trim, w: &mut Window, cx: &mut Context<Self>) {
         let wave = &self.selection.wave;
         if trim.together && matches!(trim.handle, Marker(0 | 1)) {
-            let set = self.visible_slices(trim.id);
+            let set = self.visible_slices(trim.id, cx);
             if set.len() > 1 {
                 trim.shifting_set = true;
                 trim.initial.start = set[0].1.start;
@@ -311,7 +311,7 @@ impl Panel {
         let width = 878. / if z.sustain.is_some() { 4. } else { 3. };
         let area = area(10. + i as f32 * width, 251., width, 26.)
             .debug_selector(move || format!("precision-{i}-{precision}"));
-        if let Some(editor) = self.editor(field, cx) {
+        if let Some(editor) = self.parameters.read(cx).editor(field) {
             return area.child(editor);
         }
         area.child(
@@ -334,12 +334,12 @@ impl Panel {
                             p.begin_trim(trim, w, cx);
                             return;
                         }
-                        let previous = w.focused(cx);
-                        let editor = widgets::Editor::open(
+                        p.open_field(
+                            field,
                             (n as f64 / SAMPLE_RATE).to_string(),
                             w,
                             cx,
-                            move |p: &mut Self, input, cx| {
+                            move |p, input, cx| {
                                 let Ok(seconds) =
                                     input.trim().trim_end_matches('s').trim().parse::<f64>()
                                 else {
@@ -366,13 +366,7 @@ impl Panel {
                                 }
                                 true
                             },
-                            |p| p.edit = None,
                         );
-                        p.edit = Some(Editing {
-                            id: field,
-                            editor,
-                            previous,
-                        });
                         cx.notify();
                     }),
                 ),
@@ -382,7 +376,7 @@ impl Panel {
     pub(super) fn waveform(&self, view: &ZoneView, z: Zone, cx: &Context<Self>) -> Div {
         let id = view.id;
         let wave = &self.selection.wave;
-        let set = self.visible_slices(id);
+        let set = self.visible_slices(id, cx);
         let frames = view.frames().max(set.last().map_or(0, |s| s.1.end));
         let mut range = z;
         if !set.is_empty() {
@@ -406,7 +400,7 @@ impl Panel {
             });
         }
         let mut v = wave.view.get();
-        v.height = if z.sustain.is_some() || self.slicing(id) {
+        v.height = if z.sustain.is_some() || self.slicing(id, cx) {
             HEIGHT
         } else {
             TALL
@@ -493,7 +487,7 @@ impl Panel {
         }
         let cut = "Cut into slices";
         // Slices that are there, and the Slice mode, show the tools anyway.
-        let optional = self.value(2040) != 2. && self.pieces(id).len() < 2;
+        let optional = self.value(2040, cx) != 2. && self.pieces(id).len() < 2;
         display = display.children(optional.then(|| {
             area(878. - CUT_WIDTH - 2., 0., CUT_WIDTH, 18.)
                 .text_size(px(11.))
@@ -569,7 +563,7 @@ impl Panel {
 
     fn sample_display(&self, view: &ZoneView, z: Zone, v: View, cx: &Context<Self>) -> Div {
         let data = view.clone();
-        let slices: Vec<_> = if self.slicing(view.id) {
+        let slices: Vec<_> = if self.slicing(view.id, cx) {
             vec![]
         } else {
             self.data

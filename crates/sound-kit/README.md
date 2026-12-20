@@ -1,0 +1,11 @@
+# moss-sound-kit
+
+[中文](README.zh-CN.md)
+
+Built-in instruments and effects share [parameters and controls](src/lib.rs). Synth and Sampler also share two envelopes and a stereo filter. The app draws the same envelope stages.
+
+Give each parameter a unique ID. Use finite numbers with min < mid < max. Keep the default in range, including the ends. A choice needs at least two items and a valid zero-based index as its default.
+
+Start with [Bell](examples/bell.rs). Make a fresh voice for each note and choose its envelope times, filter and gain in a patch. Feed one stereo frame at a time to the voice. On key up, keep ticking with release set until the voice finishes.
+
+Keep the sound source, note handling and parameter table in the instrument. The kit has no UI or audio engine. Add a part only when at least two places use it.

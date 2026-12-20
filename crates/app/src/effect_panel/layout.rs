@@ -4,91 +4,49 @@ use super::*;
 use crate::widgets::editor_paint::{label, rect, vertical};
 
 impl Panel {
-    pub(super) fn row(&self, frame: Div, ids: &[u16], cx: &Context<Self>) -> Div {
-        frame.flex().gap(px(5.)).children(ids.iter().map(|&id| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(self.control(id, false, cx))
-        }))
-    }
-
-    pub(super) fn group(
-        &self,
-        frame: Div,
-        name: &'static str,
-        ids: &[u16],
-        cx: &Context<Self>,
-    ) -> Div {
-        // Reverb and Delay currently leave the parameter group empty.
-        let title = self
-            .data
-            .effect
-            .parameter(ids[0])
-            .map(|p| p.group)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(name);
-        frame
-            .bg(theme::card())
-            .rounded(px(7.))
-            .p(px(5.))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .pl(px(7.))
-                    .text_size(px(11.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .line_height(px(17.))
-                    .text_color(theme::text_dim())
-                    .child(title),
-            )
-            .child(self.row(div().w_full().flex_1(), ids, cx))
-    }
-
     pub(super) fn groups(&self, cx: &Context<Self>) -> Div {
+        let params = self.parameters.read(cx);
         let body = div().absolute().inset_0();
         match self.data.effect {
             Face::Midi(fx) => self.midi(fx, cx),
             Face::Instrument(kind) => self.instrument(kind, cx),
             Face::Fx(Effect::Gain) => body
-                .child(self.row(area(12., 87., 342., 87.), &[0, 1, 2], cx))
-                .child(self.row(area(12., 179., 342., 29.), &[3, 6], cx))
-                .child(self.row(area(12., 213., 342., 29.), &[4, 5], cx)),
+                .child(params.row(area(12., 87., 342., 87.), &[0, 1, 2]))
+                .child(params.row(area(12., 179., 342., 29.), &[3, 6]))
+                .child(params.row(area(12., 213., 342., 29.), &[4, 5])),
             Face::Fx(Effect::Limiter) => body
-                .child(self.row(area(12., 188., 392., 84.), &[0, 1, 2], cx))
-                .child(area(266., 275., 138., 26.).child(self.control(3, false, cx))),
+                .child(params.row(area(12., 188., 392., 84.), &[0, 1, 2]))
+                .child(area(266., 275., 138., 26.).child(params.control(3, false))),
             Face::Fx(Effect::Compressor) => body
-                .child(self.row(area(276., 46., 452., 90.), &[0, 1, 2, 6, 8], cx))
-                .child(self.row(area(276., 141., 452., 90.), &[3, 4, 11, 12], cx))
-                .child(self.row(area(276., 238., 452., 35.), &[5, 7], cx))
-                .child(self.row(area(276., 280., 452., 52.), &[10, 20], cx))
-                .child(self.row(area(12., 342., 716., 86.), &[21, 22, 23], cx)),
+                .child(params.row(area(276., 46., 452., 90.), &[0, 1, 2, 6, 8]))
+                .child(params.row(area(276., 141., 452., 90.), &[3, 4, 11, 12]))
+                .child(params.row(area(276., 238., 452., 35.), &[5, 7]))
+                .child(params.row(area(276., 280., 452., 52.), &[10, 20]))
+                .child(params.row(area(12., 342., 716., 86.), &[21, 22, 23])),
             Face::Fx(Effect::Gate) => body
-                .child(self.row(area(12., 190., 496., 78.), &[0, 1, 5], cx))
-                .child(self.row(area(12., 272., 496., 78.), &[2, 3, 4], cx))
-                .child(self.row(area(12., 354., 496., 78.), &[21, 22, 23], cx)),
+                .child(params.row(area(12., 190., 496., 78.), &[0, 1, 5]))
+                .child(params.row(area(12., 272., 496., 78.), &[2, 3, 4]))
+                .child(params.row(area(12., 354., 496., 78.), &[21, 22, 23])),
             Face::Fx(Effect::Reverb) => body
-                .child(self.picture(area(12., 46., 498., 76.)))
-                .child(area(518., 46., 138., 76.).child(self.control(0, false, cx)))
-                .child(self.group(area(12., 130., 318., 111.), "Space", &[1, 2, 3], cx))
-                .child(self.group(area(338., 130., 318., 111.), "Tone", &[4, 5, 6], cx))
-                .child(self.group(area(12., 249., 318., 111.), "Texture", &[7, 8, 9], cx))
-                .child(self.group(area(338., 249., 318., 111.), "Mix", &[10, 11], cx)),
+                .child(self.picture(cx, area(12., 46., 498., 76.)))
+                .child(area(518., 46., 138., 76.).child(params.control(0, false)))
+                .child(params.card(area(12., 130., 318., 111.), "Space", &[1, 2, 3]))
+                .child(params.card(area(338., 130., 318., 111.), "Tone", &[4, 5, 6]))
+                .child(params.card(area(12., 249., 318., 111.), "Texture", &[7, 8, 9]))
+                .child(params.card(area(338., 249., 318., 111.), "Mix", &[10, 11])),
             Face::Fx(Effect::Delay) => body
-                .child(self.picture(area(12., 46., 644., 58.)))
-                .child(self.group(area(12., 112., 314., 111.), "Timing", &[2, 3, 5], cx))
-                .child(self.group(area(12., 231., 314., 111.), "Tone", &[6, 7, 8], cx))
-                .child(self.row(area(334., 112., 322., 51.), &[0, 1], cx))
-                .child(self.row(area(334., 172., 322., 51.), &[4, 9], cx))
-                .child(self.group(area(334., 231., 322., 111.), "Mix", &[10, 11], cx)),
+                .child(self.picture(cx, area(12., 46., 644., 58.)))
+                .child(params.card(area(12., 112., 314., 111.), "Timing", &[2, 3, 5]))
+                .child(params.card(area(12., 231., 314., 111.), "Tone", &[6, 7, 8]))
+                .child(params.row(area(334., 112., 322., 51.), &[0, 1]))
+                .child(params.row(area(334., 172., 322., 51.), &[4, 9]))
+                .child(params.card(area(334., 231., 322., 111.), "Mix", &[10, 11])),
             Face::Fx(Effect::Eq) => body,
         }
     }
 
-    fn picture(&self, frame: Div) -> Div {
-        let values = self.data.values.clone();
+    fn picture(&self, cx: &App, frame: Div) -> Div {
+        let values = self.parameters.read(cx).values().clone();
         let delay = self.data.effect == Face::Fx(Effect::Delay);
         frame.bg(theme::lcd()).rounded(px(6.)).child(
             canvas(

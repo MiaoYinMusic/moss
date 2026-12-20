@@ -10,7 +10,7 @@ macro_rules! icons {
 
         impl Icon {
             #[cfg(test)]
-            pub const ALL: &[Self] = &[$(Self::$name),*];
+            const ALL: &[Self] = &[$(Self::$name),*];
 
             pub fn path(self) -> &'static str {
                 match self { $(Self::$name => stringify!($name)),* }

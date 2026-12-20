@@ -81,7 +81,7 @@ impl Voice {
             tone += sine(self.phase[j]) * strength;
         }
         let white = self.noise();
-        let [lo, hi] = &mut self.state[0];
+        let [lo, hi] = &mut self.drum_state;
         *lo += (white - *lo) * (pitch * if metal { 5. } else { 2. } / rate).clamp(0.01, 0.8);
         *hi += (white - *hi) * ((0.27 + bright * 0.72) * 48000. / rate).min(1.);
         let fizz = if metal { white - *lo } else { *hi - *lo };

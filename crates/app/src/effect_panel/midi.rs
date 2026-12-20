@@ -6,45 +6,42 @@ use MidiEffect::*;
 
 impl Panel {
     pub(super) fn midi(&self, fx: MidiEffect, cx: &Context<Self>) -> Div {
+        let params = self.parameters.read(cx);
         let body = div().absolute().inset_0();
         match fx {
             Arpeggiator => body
-                .child(self.arpeggio())
-                .child(self.row(area(12., 146., 552., 48.), &[3000, 3001], cx))
-                .child(self.row(area(12., 201., 438., 88.), &[3002, 3003, 3004, 3006], cx))
-                .child(area(457., 231., 105., 30.).child(self.control(3005, false, cx))),
+                .child(self.arpeggio(cx))
+                .child(params.row(area(12., 146., 552., 48.), &[3000, 3001]))
+                .child(params.row(area(12., 201., 438., 88.), &[3002, 3003, 3004, 3006]))
+                .child(area(457., 231., 105., 30.).child(params.control(3005, false))),
             Chord => body
-                .child(area(12., 46., 160., 51.).child(self.control(3010, false, cx)))
-                .child(self.row(
+                .child(area(12., 46., 160., 51.).child(params.control(3010, false)))
+                .child(params.row(
                     area(12., 104., 588., 88.),
                     &[3011, 3012, 3013, 3014, 3015, 3016],
-                    cx,
                 ))
                 .child(self.chord(cx)),
             Transposer => body
-                .child(self.row(area(12., 52., 468., 88.), &[3020, 3021, 3022], cx))
+                .child(params.row(area(12., 52., 468., 88.), &[3020, 3021, 3022]))
                 .child(hint("Shift first, then round to the nearest scale tone.")),
             Velocity => body
-                .child(self.row(
-                    area(12., 52., 468., 88.),
-                    &[3030, 3031, 3032, 3033, 3034],
-                    cx,
-                ))
+                .child(params.row(area(12., 52., 468., 88.), &[3030, 3031, 3032, 3033, 3034]))
                 .child(hint("Fixed at 0 uses Scale. Key Track pivots at C3.")),
             NoteRepeater => body
-                .child(self.row(area(12., 52., 468., 88.), &[3040, 3041, 3042, 3043], cx))
+                .child(params.row(area(12., 52., 468., 88.), &[3040, 3041, 3042, 3043]))
                 .child(hint("Pitch and velocity changes add up with each repeat.")),
             Randomizer => body
-                .child(self.row(area(12., 52., 468., 88.), &[3050, 3051, 3052, 3053], cx))
+                .child(params.row(area(12., 52., 468., 88.), &[3050, 3051, 3052, 3053]))
                 .child(hint("Delay is in ticks, with 960 ticks per quarter note.")),
         }
     }
 
-    fn arpeggio(&self) -> Div {
+    fn arpeggio(&self, cx: &App) -> Div {
         let mut chart = area(12., 46., 552., 94.).bg(theme::lcd()).rounded(px(7.));
-        let notes = moss_project_model::MidiChain::arpeggio_preview(&self.data.values);
+        let notes =
+            moss_project_model::MidiChain::arpeggio_preview(self.parameters.read(cx).values());
         let scale = 528. / notes[16].start as f32;
-        let range = 12. * self.value(3002).round() as f32 - 1.;
+        let range = 12. * self.value(3002, cx).round() as f32 - 1.;
         for (i, note) in notes.iter().take(16).enumerate() {
             let start = 12. + scale * note.start as f32;
             let width = scale * (note.end - note.start) as f32;
@@ -93,12 +90,12 @@ impl Panel {
         let first = moss_project_model::chord_start(key);
         let pitches: Vec<_> = (3011..=3016)
             .filter_map(|id| {
-                let v = self.value(id).round() as i32;
+                let v = self.value(id, cx).round() as i32;
                 let pitch = i32::from(key) + v;
                 (v < 25 && (0..128).contains(&pitch)).then_some(pitch as u8)
             })
             .collect();
-        let displayed = if self.value(3010) == 1. {
+        let displayed = if self.value(3010, cx) == 1. {
             self.data
                 .values
                 .range(first..first + 6)

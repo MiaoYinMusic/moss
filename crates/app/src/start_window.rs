@@ -156,7 +156,7 @@ impl StartWindow {
         let name = cx.new(|cx| TextField::with_value(data.suggested_name.clone(), cx));
         let invite = cx.new(|cx| {
             let mut field = TextField::new("Paste an invitation or server link", cx);
-            field.sensitive = true;
+            field.set_sensitive(true);
             field
         });
         for field in [&name, &invite] {

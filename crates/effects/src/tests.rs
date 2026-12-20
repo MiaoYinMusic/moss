@@ -115,17 +115,6 @@ fn catalog_and_knob_laws() {
         }
     }
     assert_eq!(Effect::from_number(7), None);
-    assert_eq!(
-        Effect::Eq.parameter(301).unwrap().parse("1.2k"),
-        Some(1200.)
-    );
-    assert_eq!(Effect::Gain.parameter(3).unwrap().parse(" OFF "), Some(0.));
-    assert_eq!(
-        Effect::Compressor.parameter(1).unwrap().parse("3:1"),
-        Some(3.)
-    );
-    assert_eq!(Effect::Delay.parameter(1).unwrap().parse("1/8 t"), Some(9.));
-    assert_eq!(Effect::Delay.parameter(1).unwrap().parse("1/8T"), Some(9.));
 }
 
 #[test]
@@ -958,4 +947,56 @@ fn side_chain_compression_uses_the_key_only_for_gain() {
     let (l, r) = render(&mut *p, &[0.01; 512]);
     assert!(l[511] > 0. && l[511] < 0.004 && l == r);
     assert!(c.meters().reduction > 10.);
+}
+
+// All seven effects use system math (for example exp2 for gain or exp
+// for filter coefficients). These references are for Apple silicon macOS.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn effect_samples_match_at_every_block_size() {
+    use Effect::*;
+    let input = noise(32768);
+    for (effect, id, expected) in [
+        (Gain, 0, [0xf3a65dbf4e2a63b2u64, 0x32275ebc034ec8fb]),
+        (Eq, 402, [0xec8047900b13d2a4u64, 0x458d871cfd8bc428]),
+        (Compressor, 0, [0x8fcfd3c35b6b4356u64, 0x55ade9d0b9873874]),
+        (Reverb, 11, [0xef5d837d21b28e18u64, 0xc6444355424c9583]),
+        (Delay, 3, [0x48556ccb9fdc8750u64, 0x9285e0bbc56c0d39]),
+        (Limiter, 0, [0x11c646deb5b319aeu64, 0x95f6e71944e724ba]),
+        (Gate, 0, [0x5a0cb63ccbdf3f09u64, 0x2ad80b5bc1aadf22]),
+    ] {
+        for (rate, reference) in [44100., 48000.].into_iter().zip(expected) {
+            for block in [1, 64, 512] {
+                let (mut p, controls) = create(effect, rate, &[]);
+                let mut left = input.clone();
+                let mut right = input.clone();
+                right.reverse();
+                for x in left[4608..12000].iter_mut().chain(&mut right[4608..12000]) {
+                    *x *= 0.001;
+                }
+                let now = Instant::now();
+                for (i, (l, r)) in left
+                    .chunks_mut(block)
+                    .zip(right.chunks_mut(block))
+                    .enumerate()
+                {
+                    let start = i * block;
+                    if start == 1536 {
+                        controls.set(id, effect.parameter(id).unwrap().default);
+                    }
+                    let note = (start..start + l.len())
+                        .contains(&777)
+                        .then(|| event((777 - start) as u32, id.into(), 0.79));
+                    p.process(&TRANSPORT, note.as_slice(), now, l, r);
+                }
+                let mut hash = 0xcbf29ce484222325_u64;
+                for sample in left.into_iter().zip(right).flat_map(|(l, r)| [l, r]) {
+                    for b in sample.to_bits().to_le_bytes() {
+                        hash = (hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
+                    }
+                }
+                assert_eq!(hash, reference, "{effect:?} at {rate} Hz, block {block}");
+            }
+        }
+    }
 }

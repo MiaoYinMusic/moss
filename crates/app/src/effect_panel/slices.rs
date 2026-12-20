@@ -157,18 +157,18 @@ impl Panel {
     pub(super) fn pieces(&self, id: ZoneId) -> Vec<Piece> {
         slice_set(id, self.data.zones.iter().map(|s| (s.id, s.zone)))
     }
-    pub(in crate::effect_panel::instrument) fn slicing(&self, id: ZoneId) -> bool {
-        self.value(2040) == 2.
+    pub(in crate::effect_panel::instrument) fn slicing(&self, id: ZoneId, cx: &App) -> bool {
+        self.value(2040, cx) == 2.
             || self.selection.wave.slices.open == Some(id)
             || self.pieces(id).len() > 1
     }
-    pub(in crate::effect_panel) fn cancel_hidden_cut(&mut self) {
+    pub(in crate::effect_panel) fn cancel_hidden_cut(&mut self, cx: &App) {
         let selected = self
             .selection
             .zone
             .or_else(|| self.data.zones.first().map(|z| z.id));
         if let Some(id) = self.selection.wave.slices.waiting
-            && (selected != Some(id) || !self.slicing(id))
+            && (selected != Some(id) || !self.slicing(id, cx))
         {
             self.selection.wave.slices.waiting = None;
             self.selection.wave.slices.notice.clear();
@@ -319,9 +319,12 @@ impl Panel {
         }
         self.cut_at_known_hits(cx);
     }
-    pub(super) fn visible_slices(&self, id: ZoneId) -> Vec<Piece> {
+    pub(super) fn visible_slices(&self, id: ZoneId, cx: &App) -> Vec<Piece> {
         let mut set = self.pieces(id);
-        if set.len() < 2 && self.value(2040) != 2. && self.selection.wave.slices.open != Some(id) {
+        if set.len() < 2
+            && self.value(2040, cx) != 2.
+            && self.selection.wave.slices.open != Some(id)
+        {
             return vec![];
         }
         if let Some(t) = self.selection.trim {
@@ -437,7 +440,7 @@ impl Panel {
         if no_trim {
             self.selection.trim = None;
         }
-        self.cancel_hidden_cut();
+        self.cancel_hidden_cut(cx);
         self.cut_at_known_hits(cx);
     }
     pub(super) fn slice_row(
@@ -507,7 +510,7 @@ impl Panel {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |p, _, _, cx| {
-                                    p.select_zone(zone);
+                                    p.select_zone(zone, cx);
                                     p.selection.held = Some(zone);
                                     cx.emit(PanelEvent::Preview(zone, true));
                                     cx.notify();
@@ -682,7 +685,7 @@ impl Panel {
         );
         for (x, width, field, title, text) in fields {
             let field_id = 61000 + field as u16;
-            if let Some(editor) = self.editor(field_id, cx) {
+            if let Some(editor) = self.parameters.read(cx).editor(field_id) {
                 display = display.child(row(x, width).child(editor));
                 continue;
             }
@@ -704,30 +707,17 @@ impl Panel {
                     MouseButton::Left,
                     cx.listener(move |p, e: &MouseDownEvent, w, cx| {
                         if e.click_count == 2 {
-                            let previous = w.focused(cx);
-                            let editor = widgets::Editor::open(
-                                text.clone(),
-                                w,
-                                cx,
-                                move |p: &mut Self, input, cx| {
-                                    // Somebody else may have changed the slices meanwhile.
-                                    let Some(view) = p.data.zones.iter().find(|s| s.id == id)
-                                    else {
-                                        return true;
-                                    };
-                                    let mut next = p.settings(&p.pieces(id), view);
-                                    if !next.set(field, input) {
-                                        return false;
-                                    }
-                                    p.apply_settings(id, next, Some(field), cx);
-                                    true
-                                },
-                                |p| p.edit = None,
-                            );
-                            p.edit = Some(Editing {
-                                id: field_id,
-                                editor,
-                                previous,
+                            p.open_field(field_id, text.clone(), w, cx, move |p, input, cx| {
+                                // Somebody else may have changed the slices meanwhile.
+                                let Some(view) = p.data.zones.iter().find(|s| s.id == id) else {
+                                    return true;
+                                };
+                                let mut next = p.settings(&p.pieces(id), view);
+                                if !next.set(field, input) {
+                                    return false;
+                                }
+                                p.apply_settings(id, next, Some(field), cx);
+                                true
                             });
                         } else {
                             let wave = &mut p.selection.wave;
