@@ -173,6 +173,10 @@ impl Panel {
             self.selection.wave.slices.waiting = None;
             self.selection.wave.slices.notice.clear();
         }
+        let drag = self.selection.wave.slices.drag.as_ref();
+        if drag.is_some_and(|d| !self.slicing(d.id, cx)) {
+            self.selection.wave.slices.drag = None;
+        }
     }
 
     pub(in crate::effect_panel::instrument) fn toggle_slices(&mut self, id: ZoneId) {
