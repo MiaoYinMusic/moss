@@ -1683,19 +1683,19 @@ mod tests {
             invite.replace("4050", "0"),
         ] {
             cx.write_to_clipboard(ClipboardItem::new_string(bad));
-            cx.simulate_keystrokes("cmd-v enter");
+            cx.simulate_keystrokes(&crate::commands::pressed("cmd-v enter"));
             assert!(cx.read(|cx| view.read(cx).error.is_some()));
             assert!(events.try_recv().is_err());
         }
         cx.write_to_clipboard(ClipboardItem::new_string(format!(" {invite}\n")));
-        cx.simulate_keystrokes("cmd-v enter");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-v enter"));
         assert!(cx.read(|cx| view.read(cx).naming_copy));
         assert!(events.try_recv().is_err());
         cx.simulate_input("../test");
         cx.simulate_keystrokes("enter");
         assert!(cx.read(|cx| view.read(cx).error.is_some()));
         assert!(events.try_recv().is_err());
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         cx.simulate_input("duet");
         click(cx, "choose-project");
         assert!(
@@ -1803,7 +1803,7 @@ mod session_tests {
                 key,
             };
             cx.write_to_clipboard(ClipboardItem::new_string(value.to_string()));
-            cx.simulate_keystrokes("cmd-a cmd-v enter");
+            cx.simulate_keystrokes(&crate::commands::pressed("cmd-a cmd-v enter"));
             cx.run_until_parked();
             if key != link.key {
                 assert_eq!(rig.profile.servers().len(), 1);

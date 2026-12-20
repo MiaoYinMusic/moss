@@ -27,7 +27,7 @@ pub(crate) const EXCEPTIONS: &[(&str, &str)] = &[
 ];
 
 /// The key to bind for the Mac key `mac`, as GPUI writes it.
-pub(crate) fn bound(mac: &'static str) -> Cow<'static, str> {
+pub(crate) fn bound(mac: &str) -> Cow<'_, str> {
     if mac.is_empty() {
         return Cow::Borrowed(mac);
     }

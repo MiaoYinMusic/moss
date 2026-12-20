@@ -636,13 +636,13 @@ fn a_double_click_on_a_value_types_it(cx: &mut TestAppContext) {
     assert!(r.edits().is_empty());
     assert!(r.read(|r| r.strip.field.is_some()));
     r.cx.run_until_parked();
-    r.cx.simulate_keystrokes("cmd-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     r.cx.simulate_input("9000");
     r.cx.simulate_keystrokes("enter");
     // It says that this is wrong, and waits.
     assert!(r.read(|r| r.strip.field.is_some()));
     assert!(r.edits().is_empty());
-    r.cx.simulate_keystrokes("cmd-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     r.cx.simulate_input("-1234");
     r.cx.simulate_keystrokes("enter");
     let (verb, edit) = r.edit();

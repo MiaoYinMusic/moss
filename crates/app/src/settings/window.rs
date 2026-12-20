@@ -2114,12 +2114,14 @@ mod tests {
         rig.click("add-server");
         rig.click("server-key");
         rig.cx.simulate_input(&"ab".repeat(32));
-        rig.cx.simulate_keystrokes("cmd-a backspace cmd-z");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a backspace cmd-z"));
         assert!(
             rig.cx
                 .read(|cx| rig.view.read(cx).key.read(cx).text().is_empty())
         );
-        rig.cx.simulate_keystrokes("cmd-shift-z");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-shift-z"));
         assert!(
             rig.cx
                 .read(|cx| rig.view.read(cx).key.read(cx).text().is_empty())

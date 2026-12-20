@@ -339,11 +339,29 @@ pub const COMMANDS: &[Command] = &[
 
 /// The key to bind for the Mac key `mac`.
 #[cfg(target_os = "macos")]
-pub(crate) fn bound(mac: &'static str) -> std::borrow::Cow<'static, str> {
+pub(crate) fn bound(mac: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Borrowed(mac)
 }
 #[cfg(target_os = "linux")]
 pub(crate) use keys_linux::bound;
+
+/// What a test presses for the Mac keys `mac`, separated by spaces: the same
+/// keys on a Mac, and the keys bound in their place elsewhere.
+#[cfg(test)]
+pub(crate) fn pressed(mac: &str) -> String {
+    mac.split(' ').map(bound).collect::<Vec<_>>().join(" ")
+}
+
+/// The keystroke a test presses for the Mac key `mac`, as [`pressed`] has it.
+#[cfg(test)]
+pub(crate) fn pressed_keystroke(mac: &str) -> Keystroke {
+    let os = if cfg!(target_os = "macos") {
+        gpui::OperatingSystem::Mac
+    } else {
+        gpui::OperatingSystem::Linux
+    };
+    Keystroke::parse_with_os(&bound(mac), os).expect("a valid key")
+}
 
 /// What a command is called, and its key.
 pub fn hint<A: Action + Default>() -> String {

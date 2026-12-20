@@ -652,7 +652,7 @@ mod tests {
         cx.simulate_resize(size(px(610.), px(500.)));
         click(cx, "join-invite");
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(invite.clone()));
-        cx.simulate_keystrokes("cmd-v enter");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-v enter"));
         cx.simulate_input("Duet");
         click(cx, "choose-project");
         let event = events.try_recv().unwrap();

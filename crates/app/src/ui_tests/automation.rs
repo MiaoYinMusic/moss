@@ -434,7 +434,7 @@ fn cut_after_pasting_automation_leaves_chords_and_tempo_alone(cx: &mut TestAppCo
         r.press("cmd-c", false);
         r.click(at);
         assert!(r.timeline(|t| t.globals.can_copy() && !t.automation.has_selection()));
-        r.cx.simulate_keystrokes(". cmd-v");
+        r.cx.simulate_keystrokes(&crate::commands::pressed(". cmd-v"));
         let tick = r.playhead() as Ticks;
         assert_eq!(r.selected_ticks(VOLUME), [tick]);
         assert_eq!(
@@ -464,12 +464,12 @@ fn clipboard_and_delete_follow_the_selection(cx: &mut TestAppContext) {
     let first = r.on_curve(lane, BEAT, -0.5);
     r.cx.simulate_click(first, Modifiers::alt());
     assert!(r.selected().is_empty());
-    r.cx.simulate_keystrokes("cmd-c . cmd-v");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-c . cmd-v"));
     assert_eq!(r.selected_ticks(PAN), [BAR, BAR + BEAT]);
     assert_eq!(r.project(|p| p.clips().len()), 40);
     r.press("cmd-x", false);
     assert_eq!(r.ticks(PAN), [BEAT, 2 * BEAT]);
-    r.cx.simulate_keystrokes(". cmd-v");
+    r.cx.simulate_keystrokes(&crate::commands::pressed(". cmd-v"));
     assert_eq!(r.selected_ticks(PAN), [2 * BAR, 2 * BAR + BEAT]);
     r.click(title);
     assert!(r.selected_ticks(PAN).is_empty());
