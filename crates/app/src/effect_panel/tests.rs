@@ -1716,6 +1716,28 @@ fn leaving_slice_mode_cancels_the_wait_for_hits(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn another_person_leaving_slice_mode_cancels_the_drag_of_its_tools(cx: &mut TestAppContext) {
+    let (view, cx) = sampler_panel(cx, 0);
+    change_zones(&view, cx, |zones| zones[0].zone.end = 48000);
+    let slot = view.read_with(cx, |v, _| v.stack[0].slot);
+    for leaves in [false, true] {
+        click(cx, "tab-2040-2");
+        let mut events = cx.events(&view);
+        let at = center(cx, "slice-First Key");
+        let to = at - point(px(0.), px(40.));
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        if leaves {
+            view.update(cx, |v, cx| v.set_values(slot, &[(2040, 0.)].into(), cx));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("slice-First Key").is_none());
+        }
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        assert_eq!(events.try_recv().is_err(), leaves);
+    }
+}
+
+#[gpui::test]
 fn first_waveform_click_uses_an_isolated_free_key(cx: &mut TestAppContext) {
     use moss_project_model::{FileHash, Zone};
     let (mut rig, slot) = sampler_session();

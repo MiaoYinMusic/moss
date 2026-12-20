@@ -973,7 +973,7 @@ fn the_first_split_keeps_the_old_key_and_uses_the_next_free_key() {
             [48, 61],
         ),
         ((48, 48), vec![(49, 60)], Chromatic, [48, 61]),
-        ((48, 48), vec![(49, 127), (0, 6)], White, [48, 7]),
+        ((48, 48), vec![(36, 47), (49, 127), (0, 6)], White, [48, 7]),
         ((127, 127), vec![], Chromatic, [127, 0]),
         ((48, 48), vec![(48, 49)], Chromatic, [48, 49]),
         ((0, 127), vec![], Chromatic, [36, 37]),
@@ -1006,6 +1006,12 @@ fn the_first_split_keeps_the_old_key_and_uses_the_next_free_key() {
         let set = a.edit_slices(id, Insert(24000, map)).unwrap();
         assert_eq!(set[0].0, id);
         assert_eq!([set[0].1.keys, set[1].1.keys], keys.map(|k| (k, k)));
+        // The next cut finds a free key below C1 too.
+        if keys == [48, 7] {
+            let set = a.edit_slices(id, Insert(12000, map)).unwrap();
+            let keys: Vec<_> = set.iter().map(|s| s.1.root).collect();
+            assert_eq!(keys, [48, 8, 7]);
+        }
     }
 }
 
