@@ -18,7 +18,16 @@ const TOO_LONG: EditError = EditError::OutOfRange(
     "the MIDI file would extend past the end of the project. Move it earlier or import a shorter section",
 );
 
-fn check_tracks(song: &mut Song, empty: bool) -> Result<(), SessionError> {
+fn check_conductor(song: &Song) -> Result<(), SessionError> {
+    if song.signatures.len() > 4096 || song.keys.len() > 4096 {
+        return Err(SessionError::say(
+            "This MIDI file is too large. Import it in parts.",
+        ));
+    }
+    Ok(())
+}
+
+fn check_tracks(song: &mut Song) -> Result<(), SessionError> {
     song.tracks.retain(|track| !track.notes.is_empty());
     if song.tracks.is_empty() {
         return Err(SessionError::say("Choose a MIDI file with notes in it."));
@@ -31,11 +40,7 @@ fn check_tracks(song: &mut Song, empty: bool) -> Result<(), SessionError> {
         .map(|t| t.notes.len() + t.controls.len())
         .sum();
     let names: usize = song.tracks.iter().map(|t| t.name.len()).sum();
-    if names > MAX_CHANGE / 2
-        || events > MAX_CHANGE / 16
-        || song.tracks.len() > 1024
-        || (empty && (song.signatures.len() > 4096 || song.keys.len() > 4096))
-    {
+    if names > MAX_CHANGE / 2 || events > MAX_CHANGE / 16 || song.tracks.len() > 1024 {
         return Err(SessionError::say(
             "This MIDI file is too large. Import it in parts.",
         ));
@@ -68,7 +73,10 @@ impl Session {
         let mut limited = 0;
         let before = song.tracks.len();
         let empty = self.project().clips().next().is_none();
-        check_tracks(&mut song, empty)?;
+        check_tracks(&mut song)?;
+        if empty {
+            check_conductor(&song)?;
+        }
         let time = FileTime {
             at,
             division: song.division,
@@ -255,22 +263,18 @@ fn track_end(bars: &Bars, end: Ticks) -> Ticks {
 /// Converted once, relative to the bar where the file will land.
 pub struct MidiPreview {
     pub tracks: Vec<(Ticks, Vec<NewNote>)>,
+    conductor: Result<Conductor, SessionError>,
+}
+
+struct Conductor {
     signatures: BTreeMap<Ticks, TimeSignature>,
     tempos: BTreeMap<Ticks, Bpm>,
 }
 
 impl MidiPreview {
-    pub fn read(
-        path: &Path,
-        empty: bool,
-        cancelled: impl Fn() -> bool,
-    ) -> Result<Self, SessionError> {
+    pub fn read(path: &Path, cancelled: impl Fn() -> bool) -> Result<Self, SessionError> {
         let mut song = midi_file::read_until_cancelled(path, cancelled)?;
-        check_tracks(&mut song, empty)?;
-        if !empty {
-            song.tempos.clear();
-            song.signatures.clear();
-        }
+        check_tracks(&mut song)?;
         let time = FileTime {
             at: 0,
             division: song.division,
@@ -281,18 +285,32 @@ impl MidiPreview {
             .map(|t| track_notes(t, time, 0))
             .collect::<Result<Vec<_>, _>>()?;
 
-        Ok(Self {
-            tracks,
-            signatures: file_signatures(&song, time)?.0,
-            tempos: file_tempos(&song, time)?.0,
-        })
+        let conductor = check_conductor(&song).and_then(|()| {
+            Ok(Conductor {
+                signatures: file_signatures(&song, time)?.0,
+                tempos: file_tempos(&song, time)?.0,
+            })
+        });
+        Ok(Self { tracks, conductor })
     }
 
     pub fn end(&self, index: usize, at: Ticks, bars: &Bars) -> Ticks {
         track_end(bars, at + self.tracks[index].0)
     }
 
-    pub fn conductor(&self, at: Ticks, bars: &mut Bars, tempo: &mut TempoMap) {
+    pub fn conductor(
+        &self,
+        at: Ticks,
+        bars: &mut Bars,
+        tempo: &mut TempoMap,
+    ) -> Result<(), &SessionError> {
+        self.conductor.as_ref()?.apply(at, bars, tempo);
+        Ok(())
+    }
+}
+
+impl Conductor {
+    fn apply(&self, at: Ticks, bars: &mut Bars, tempo: &mut TempoMap) {
         if !self.signatures.is_empty() {
             let later: Vec<_> = bars.signatures().filter(|(t, _)| *t > at).collect();
             for (tick, _) in later {
