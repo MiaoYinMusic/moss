@@ -25,11 +25,20 @@ keep_symbols() (
     commit=$2
     app=$3
     root=${MOSS_SYMBOLS_DIR:-"$HOME/Library/Application Support/Moss Releases"}
+    outside() {
+        case "$1/" in
+            /*) ;;
+            *) echo "Give MOSS_SYMBOLS_DIR as a full path." >&2; exit 1 ;;
+        esac
+        case "$1/" in
+            "$(pwd -P)/"* | "$PWD/"*) echo "Keep MOSS_SYMBOLS_DIR outside the repository." >&2; exit 1 ;;
+        esac
+    }
+    # Before anything is made there, and again once links are resolved.
+    outside "$root"
     mkdir -p "$root"
     root=$(cd "$root" && pwd -P)
-    case "$root/" in
-        "$(pwd -P)/"*) echo "Keep MOSS_SYMBOLS_DIR outside the repository." >&2; exit 1 ;;
-    esac
+    outside "$root"
 
     folder="$root/$version-${commit:0:7}"
     if [ -e "$folder" ]; then

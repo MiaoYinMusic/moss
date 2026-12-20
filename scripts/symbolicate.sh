@@ -26,6 +26,7 @@ def ips(text):
                 continue
             image = images[image_index]
             name = image.get("name") or Path(image.get("path", "")).name
+            name = name.lower()
             if name in ("moss", "moss-server") and "imageOffset" in frame:
                 if not image.get("uuid"):
                     sys.exit(f"No UUID for {name} in this report.")
