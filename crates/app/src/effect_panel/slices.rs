@@ -461,11 +461,8 @@ impl Panel {
                 last_button = mid;
                 display = display.child(
                     area(mid - 7., 139., 14., 16.).child(
-                        button("▶", selected)
-                            .size_full()
+                        named(button("▶", selected), format!("slice-play-{index}"), "▶")
                             .text_size(px(10.))
-                            .id(("slice-play", index))
-                            .debug_selector(move || format!("slice-play-{index}"))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |p, _, _, cx| {
@@ -486,34 +483,34 @@ impl Panel {
                 continue;
             }
             display = display.child(
-                area(x - 3., 18., 7., HEIGHT)
-                    .cursor(CursorStyle::ResizeLeftRight)
-                    .id(("slice-line", index))
-                    .debug_selector(move || format!("slice-line-{index}"))
-                    .child(area(3., 0., 1., HEIGHT).bg(theme::text()))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |p, e: &MouseDownEvent, w, cx| {
-                            let wave = &mut p.selection.wave;
-                            wave.focus.get().unwrap().focus(w, cx);
-                            if e.click_count == 2 {
-                                wave.slices.drag = None;
-                                wave.slices.settings.way = Way::Manual;
-                                cx.emit(PanelEvent::Slice(zone, SliceEdit::Join));
-                            } else {
-                                wave.slices.drag = Some(DragSlice {
-                                    id: zone,
-                                    field: Border,
-                                    origin: e.position,
-                                    initial: settings,
-                                    current: settings,
-                                    at: z.start,
-                                    moved: false,
-                                });
-                            }
-                            cx.notify();
-                        }),
-                    ),
+                area(x - 3., 18., 7., HEIGHT).child(
+                    named(div(), format!("slice-line-{index}"), "Border")
+                        .cursor(CursorStyle::ResizeLeftRight)
+                        .child(area(3., 0., 1., HEIGHT).bg(theme::text()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |p, e: &MouseDownEvent, w, cx| {
+                                let wave = &mut p.selection.wave;
+                                wave.focus.get().unwrap().focus(w, cx);
+                                if e.click_count == 2 {
+                                    wave.slices.drag = None;
+                                    wave.slices.settings.way = Way::Manual;
+                                    cx.emit(PanelEvent::Slice(zone, SliceEdit::Join));
+                                } else {
+                                    wave.slices.drag = Some(DragSlice {
+                                        id: zone,
+                                        field: Border,
+                                        origin: e.position,
+                                        initial: settings,
+                                        current: settings,
+                                        at: z.start,
+                                        moved: false,
+                                    });
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                ),
             );
         }
 
@@ -526,16 +523,17 @@ impl Panel {
         ] {
             display = display.child(
                 row(x, width).child(
-                    button(label, settings.way == way)
-                        .size_full()
-                        .id(format!("slice-{label}"))
-                        .debug_selector(move || format!("slice-{label}"))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |p, _, _, cx| {
-                                p.apply_settings(id, Settings { way, ..settings }, None, cx);
-                            }),
-                        ),
+                    named(
+                        button(label, settings.way == way),
+                        format!("slice-{label}"),
+                        label,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |p, _, _, cx| {
+                            p.apply_settings(id, Settings { way, ..settings }, None, cx);
+                        }),
+                    ),
                 ),
             );
         }
@@ -561,12 +559,10 @@ impl Panel {
                 settings.sensitivity.to_string(),
             )),
             Way::Beats => {
+                let division = SliceBy::DIVISIONS[settings.division];
                 display = display.child(
                     row(249., 55.).child(
-                        button(SliceBy::DIVISIONS[settings.division], false)
-                            .size_full()
-                            .id("slice-division")
-                            .debug_selector(|| "slice-division".into())
+                        named(button(division, false), "slice-division".into(), division)
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |p, _, _, cx| {
@@ -601,25 +597,20 @@ impl Panel {
                 ));
             }
         }
+        let custom = set.len() > 1 && slice_mapping(set).is_none() && state.drag.is_none();
         let mapping = match settings.mapping {
+            _ if custom => "Custom",
             SliceMapping::Chromatic => "Chromatic",
             SliceMapping::White => "White",
             SliceMapping::Black => "Black",
         };
-        let custom = set.len() > 1 && slice_mapping(set).is_none() && state.drag.is_none();
         display = display.child(
             row(549., 95.).child(
-                button(
-                    if custom {
-                        "Custom ▾".into()
-                    } else {
-                        format!("{mapping} ▾")
-                    },
-                    false,
+                named(
+                    button(format!("{mapping} ▾"), false),
+                    "slice-map".into(),
+                    mapping,
                 )
-                .size_full()
-                .id("slice-map")
-                .debug_selector(|| "slice-map".into())
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |p, _, _, cx| {
@@ -665,57 +656,52 @@ impl Panel {
                     .cursor(CursorStyle::ResizeLeftRight)
             }
             let bpm = view.tempo.0;
-            display = display.child(
-                row(x, width).child(
-                    control
-                        .id(format!("slice-{title}"))
-                        .debug_selector(move || format!("slice-{title}"))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |p, e: &MouseDownEvent, w, cx| {
-                                if e.click_count == 2 {
-                                    let previous = w.focused(cx);
-                                    let editor = widgets::Editor::open(
-                                        text.clone(),
-                                        w,
-                                        cx,
-                                        move |p: &mut Self, input, cx| {
-                                            let mut next = settings;
-                                            if !next.set(field, input) {
-                                                return false;
-                                            }
-                                            p.apply_settings(id, next, Some(field), cx);
-                                            true
-                                        },
-                                        |p| p.edit = None,
-                                    );
-                                    p.edit = Some(Editing {
-                                        id: field_id,
-                                        editor,
-                                        previous,
-                                    });
-                                } else {
-                                    let wave = &mut p.selection.wave;
-                                    wave.focus.get().unwrap().focus(w, cx);
-                                    let mut initial = settings;
-                                    if field == Tempo {
-                                        initial.bpm.get_or_insert(bpm);
+            display = display.child(row(x, width).child(
+                named(control, format!("slice-{title}"), text.clone()).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |p, e: &MouseDownEvent, w, cx| {
+                        if e.click_count == 2 {
+                            let previous = w.focused(cx);
+                            let editor = widgets::Editor::open(
+                                text.clone(),
+                                w,
+                                cx,
+                                move |p: &mut Self, input, cx| {
+                                    let mut next = settings;
+                                    if !next.set(field, input) {
+                                        return false;
                                     }
-                                    wave.slices.drag = Some(DragSlice {
-                                        id,
-                                        field,
-                                        origin: e.position,
-                                        initial,
-                                        current: initial,
-                                        at: 0,
-                                        moved: false,
-                                    });
-                                }
-                                cx.notify();
-                            }),
-                        ),
+                                    p.apply_settings(id, next, Some(field), cx);
+                                    true
+                                },
+                                |p| p.edit = None,
+                            );
+                            p.edit = Some(Editing {
+                                id: field_id,
+                                editor,
+                                previous,
+                            });
+                        } else {
+                            let wave = &mut p.selection.wave;
+                            wave.focus.get().unwrap().focus(w, cx);
+                            let mut initial = settings;
+                            if field == Tempo {
+                                initial.bpm.get_or_insert(bpm);
+                            }
+                            wave.slices.drag = Some(DragSlice {
+                                id,
+                                field,
+                                origin: e.position,
+                                initial,
+                                current: initial,
+                                at: 0,
+                                moved: false,
+                            });
+                        }
+                        cx.notify();
+                    }),
                 ),
-            );
+            ));
         }
         let count = if single {
             "1 slice".to_owned()

@@ -22,6 +22,17 @@ pub(super) struct Selection {
     wave: waveform::Wave,
 }
 
+/// A control that a script, a test and a screen reader find by its name.
+fn named(control: Div, name: String, text: impl Into<gpui::SharedString>) -> gpui::Stateful<Div> {
+    let name = gpui::SharedString::from(name);
+    let selector = name.to_string();
+    widgets::findable(control.relative(), name.clone(), text)
+        .size_full()
+        .debug_selector(move || selector)
+        .id(name.clone())
+        .accessibility_id(name)
+}
+
 fn button(text: impl Into<gpui::SharedString>, lit: bool) -> Div {
     centered()
         .rounded(px(5.))
@@ -414,21 +425,16 @@ impl Panel {
         );
         if slicing {
             let armed = self.selection.learn == Some(id);
-            body = body.child(
-                area(572., 360., 101., 28.).child(
-                    button(if armed { "Play a key…" } else { "Learn Key" }, armed)
-                        .size_full()
-                        .id("slice-learn")
-                        .debug_selector(|| "slice-learn".into())
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |p, _, _, cx| {
-                                p.selection.learn = (!armed).then_some(id);
-                                cx.notify();
-                            }),
-                        ),
+            let learn = if armed { "Play a key…" } else { "Learn Key" };
+            body = body.child(area(572., 360., 101., 28.).child(
+                named(button(learn, armed), "slice-learn".into(), learn).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |p, _, _, cx| {
+                        p.selection.learn = (!armed).then_some(id);
+                        cx.notify();
+                    }),
                 ),
-            );
+            ));
             body = body.child(area(684., 366., 204., 20.).child(format!(
                 "Zone {} of {}",
                 current + 1,

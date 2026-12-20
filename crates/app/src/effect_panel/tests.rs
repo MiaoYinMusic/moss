@@ -1099,3 +1099,19 @@ fn sampler_panel_trim_keeps_what_somebody_else_changed(cx: &mut TestAppContext) 
         }
     }
 }
+
+#[gpui::test]
+fn sampler_panel_zooms_to_the_chosen_slice_when_slices_fill_the_file(cx: &mut TestAppContext) {
+    let (view, cx) = sliced_panel(cx);
+    change_zones(&view, cx, |zones| {
+        zones[0].zone.start = 0;
+        zones[1].zone.end = 48000;
+    });
+    click(cx, "slice-play-1");
+    let whole = cx.debug_bounds("slice-area-1").unwrap().size.width;
+    click(cx, "sample-zoom");
+    assert!(cx.debug_bounds("slice-area-1").unwrap().size.width > whole * 1.5);
+    assert!(cx.debug_bounds("slice-play-0").is_none());
+    click(cx, "sample-zoom");
+    assert_eq!(cx.debug_bounds("slice-area-1").unwrap().size.width, whole);
+}

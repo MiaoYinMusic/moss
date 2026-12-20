@@ -363,6 +363,12 @@ impl Panel {
             range.end = set.last().unwrap().1.end;
             range.sustain = None;
         }
+        // Slices often fill the file. Then the chosen one is worth a closer look.
+        let near = if range.start == 0 && range.end == frames {
+            z
+        } else {
+            range
+        };
         if wave.file.replace(Some(z.file)) != Some(z.file) || wave.view.get().frames != frames {
             wave.view.set(View {
                 first: 0.,
@@ -397,7 +403,7 @@ impl Panel {
                 cx.notify();
             }))
             .on_action(cx.listener(move |p, _: &ZoomToFit, _, cx| {
-                p.selection.wave.change(|v| v.fit(range));
+                p.selection.wave.change(|v| v.fit(near));
                 cx.notify();
             }))
             .on_action(cx.listener(|p, _: &ZoomVerticalIn, _, cx| {
@@ -462,7 +468,7 @@ impl Panel {
                                 wave.focus.get().unwrap().focus(w, cx);
                                 wave.change(|v| {
                                     if i == 1 {
-                                        v.fit(range)
+                                        v.fit(near)
                                     } else {
                                         let peak = columns(&data, *v)
                                             .fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
