@@ -137,6 +137,30 @@ impl Trim {
         self.preview = z;
     }
 
+    /// What was dragged, on a zone that somebody else may have changed meanwhile.
+    fn onto(self, now: Zone) -> Zone {
+        fn pick<T: PartialEq>(before: T, after: T, now: T) -> T {
+            if before == after { now } else { after }
+        }
+        let (a, b) = (self.initial, self.preview);
+        let zone = Zone {
+            file: now.file,
+            root: pick(a.root, b.root, now.root),
+            keys: pick(a.keys, b.keys, now.keys),
+            velocities: pick(a.velocities, b.velocities, now.velocities),
+            start: pick(a.start, b.start, now.start),
+            end: pick(a.end, b.end, now.end),
+            sustain: pick(a.sustain, b.sustain, now.sustain),
+            crossfade: pick(a.crossfade, b.crossfade, now.crossfade),
+            reverse: now.reverse,
+            gain_db: pick(a.gain_db, b.gain_db, now.gain_db),
+            pan: pick(a.pan, b.pan, now.pan),
+            cents: pick(a.cents, b.cents, now.cents),
+            choke: pick(a.choke, b.choke, now.choke),
+        };
+        if zone.valid() { zone } else { b }
+    }
+
     fn field(&mut self, i: usize, d: f64) {
         let shift = |n: u8| n.saturating_add_signed(d.round() as i8).min(127);
         let mut z = self.initial;

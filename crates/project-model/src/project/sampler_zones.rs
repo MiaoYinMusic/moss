@@ -113,31 +113,26 @@ impl Editor {
         name: &str,
     ) -> Result<ZoneId, EditError> {
         self.group("Load Sample", |e| {
-            let (first, only) = {
-                let mut zones = e.project().zones(slot);
-                (zones.next().map(|(id, z)| (id, *z)), zones.next().is_none())
-            };
-            if let Some((id, mut old)) = first {
-                let origin = |field| e.document().entry(id.0, field).map(|entry| entry.origin);
-                if only
-                    && old == Zone::new(old.file, old.end)
-                    && origin(Field::BIRTH) == origin(Field::ZONE)
-                {
-                    old.root = 48;
-                    old.keys = (48, 48);
-                    e.change_zone(id, old)?;
-                }
-                let key = (48..=127)
-                    .find(|key| {
-                        e.project()
-                            .zones(slot)
-                            .all(|(_, z)| !(z.keys.0..=z.keys.1).contains(key))
-                    })
-                    .ok_or(EditError::Impossible(
+            // Usually one. An undo, or two people who each load a first sample,
+            // can leave others beside zones that have their own keys.
+            let (whole, placed): (Vec<_>, Vec<_>) = (e.project().zones(slot))
+                .map(|(id, z)| (id, *z))
+                .partition(|(_, z)| *z == Zone::new(z.file, z.end));
+            if !(whole.is_empty() && placed.is_empty()) {
+                let mut free = (48..=127).filter(|key| {
+                    placed
+                        .iter()
+                        .all(|(_, z)| !(z.keys.0..=z.keys.1).contains(key))
+                });
+                let mut next = || {
+                    free.next().ok_or(EditError::Impossible(
                         "No free key from C2 to G8. Narrow a zone or remove a sample.",
-                    ))?;
-                zone.root = key;
-                zone.keys = (key, key);
+                    ))
+                };
+                for &(id, old) in &whole {
+                    e.change_zone(id, old.keyed(next()?))?;
+                }
+                zone = zone.keyed(next()?);
             }
             e.add_named_zone(slot, zone, name)
         })
@@ -262,6 +257,21 @@ pub fn slice_set(id: ZoneId, zones: impl Iterator<Item = Slice>) -> Vec<Slice> {
         right += 1;
     }
     all[left..=right].to_vec()
+}
+
+/// Where this many slices share no key with the `others`. `first` if they fit
+/// there, else the lowest place from C1.
+pub fn free_slice_keys(
+    others: &[Zone],
+    count: usize,
+    first: u8,
+    mapping: SliceMapping,
+) -> Option<u8> {
+    let is_free = |key: &u8| others.iter().all(|z| !(z.keys.0..=z.keys.1).contains(key));
+    std::iter::once(first).chain(36..=127).find(|&first| {
+        let keys = mapping.keys(first);
+        keys.len() >= count && keys[..count].iter().all(is_free)
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]

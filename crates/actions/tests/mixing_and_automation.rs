@@ -1805,3 +1805,16 @@ fn slice_zone_returns_playable_keys_and_rejects_overflow_before_editing() {
     assert_eq!(result["done"][1]["slices"][0]["end"], 97000);
     assert_eq!(result["done"][2]["slices"][0]["end"], 192000);
 }
+
+#[test]
+fn slice_zone_without_a_first_key_stays_off_other_samples() {
+    let (mut d, mut s) = sampler();
+    // Apart from each other, so they are not slices of one set.
+    let apart = json!([
+        {"do":"set_effect","slot":"s1","knobs":{"Mode":"Classic"}},
+        {"do":"set_zone","zone":"z1","end_seconds":0.5,"root":"D1","keys":["D1","D1"]},
+        {"do":"slice_zone","zone":"z2","by":"equal","count":3}
+    ]);
+    let reply = run(&mut d, &mut s, apart).unwrap();
+    assert_eq!(reply["done"][2]["slices"][0]["key"], "D#1");
+}

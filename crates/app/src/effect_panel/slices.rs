@@ -1,6 +1,8 @@
 //! Slice controls and pending edits belong to this window.
 use super::*;
-use moss_project_model::{MIN_SLICE, SliceEdit, SliceMapping, slice_mapping, slice_set};
+use moss_project_model::{
+    MIN_SLICE, SliceEdit, SliceMapping, free_slice_keys, slice_mapping, slice_set,
+};
 use moss_project_session::SliceBy;
 
 type Piece = (ZoneId, Zone);
@@ -10,6 +12,8 @@ pub(in crate::effect_panel::instrument) struct Slices {
     open: Option<ZoneId>,
     settings: Settings,
     drag: Option<DragSlice>,
+    /// Cut this one when its hits are known.
+    waiting: Option<ZoneId>,
     notice: String,
 }
 
@@ -86,7 +90,7 @@ impl Settings {
                     self.bpm.unwrap_or(view.tempo.0),
                 ),
                 Way::Hits => SliceBy::Transients(
-                    view.analysis.as_deref().ok_or("Waiting for hits…")?,
+                    view.analysis.as_deref().ok_or("No hits yet")?,
                     self.sensitivity,
                 ),
             }
@@ -143,6 +147,11 @@ impl Settings {
     }
 }
 
+fn others(zones: &[ZoneView], set: &[Piece]) -> Vec<Zone> {
+    let others = zones.iter().filter(|s| set.iter().all(|p| p.0 != s.id));
+    others.map(|s| s.zone).collect()
+}
+
 impl Panel {
     fn pieces(&self, id: ZoneId) -> Vec<Piece> {
         slice_set(id, self.data.zones.iter().map(|s| (s.id, s.zone)))
@@ -185,7 +194,7 @@ impl Panel {
     fn apply_settings(
         &mut self,
         id: ZoneId,
-        settings: Settings,
+        mut settings: Settings,
         field: Option<Control>,
         cx: &mut Context<Self>,
     ) {
@@ -195,13 +204,26 @@ impl Panel {
         };
         let state = &mut self.selection.wave.slices;
         state.notice.clear();
+        state.waiting = None;
         if field == Some(Key) {
             cx.emit(PanelEvent::Slice(id, SliceEdit::Key(settings.key)));
+        } else if field != Some(First) && settings.way == Way::Hits && view.analysis.is_none() {
+            state.waiting = Some(id);
+            state.notice = "Waiting for hits…".into();
         } else if field.is_some() || settings.way != Way::Manual {
             match settings.cuts(&set, view, field == Some(First)) {
                 Ok((frames, limited)) => {
                     if limited {
                         state.notice = "Kept strongest hits".into()
+                    }
+                    let count = frames.len() + 1;
+                    let others = others(&self.data.zones, &set);
+                    let free = free_slice_keys(&others, count, settings.first, settings.mapping);
+                    match free {
+                        // A person who turns First Key may want to layer samples.
+                        Some(key) if field != Some(First) => settings.first = key,
+                        Some(key) if key == settings.first => {}
+                        _ => state.notice = "Shares keys with others".into(),
                     }
                     cx.emit(PanelEvent::Slice(
                         id,
@@ -306,10 +328,16 @@ impl Panel {
                         && let Ok((mut frames, _)) = d.current.cuts(&set, view, d.field == First)
                     {
                         frames.push(set.last().unwrap().1.end);
+                        let (count, map) = (frames.len(), d.current.mapping);
+                        let mut first = d.current.first;
+                        if d.field != First {
+                            let others = others(&self.data.zones, &set);
+                            first = free_slice_keys(&others, count, first, map).unwrap_or(first);
+                        }
                         let mut z = set[0].1;
                         set = frames
                             .into_iter()
-                            .zip(d.current.mapping.keys(d.current.first))
+                            .zip(map.keys(first))
                             .map(|(end, key)| {
                                 z.end = end;
                                 z.root = key;
@@ -341,7 +369,29 @@ impl Panel {
                 SliceEdit::Shift(t.preview.start as i64 - t.initial.start as i64),
             ));
         } else {
-            cx.emit(PanelEvent::Zone(t.id, t.preview))
+            let now = self.data.zones.iter().find(|s| s.id == t.id);
+            let zone = now.map_or(t.preview, |s| t.onto(s.zone));
+            cx.emit(PanelEvent::Zone(t.id, zone))
+        }
+    }
+    /// After the zones have changed, also by somebody else.
+    pub(in crate::effect_panel) fn zones_changed(&mut self, cx: &mut Context<Self>) {
+        let is_gone = |id| self.data.zones.iter().all(|s| s.id != id);
+        let slices = &self.selection.wave.slices;
+        let no_drag = slices.drag.as_ref().is_some_and(|d| is_gone(d.id));
+        let no_trim = self.selection.trim.is_some_and(|t| is_gone(t.id));
+        if no_drag {
+            self.cancel_slice();
+        }
+        if no_trim {
+            self.selection.trim = None;
+        }
+        if let Some(id) = self.selection.wave.slices.waiting
+            && let Some(view) = self.data.zones.iter().find(|s| s.id == id)
+            && view.analysis.is_some()
+        {
+            let settings = self.settings(&self.pieces(id), view);
+            self.apply_settings(id, settings, None, cx);
         }
     }
     pub(super) fn slice_row(
@@ -381,7 +431,10 @@ impl Panel {
                                 p.selection.wave.slices.settings.way = Way::Manual;
                                 p.selection.wave.slices.notice.clear();
                                 let edit = if single {
-                                    SliceEdit::Cut(vec![at], settings.first, settings.mapping)
+                                    let others = others(&p.data.zones, &p.pieces(zone));
+                                    let (first, map) = (settings.first, settings.mapping);
+                                    let free = free_slice_keys(&others, 2, first, map);
+                                    SliceEdit::Cut(vec![at], free.unwrap_or(first), map)
                                 } else {
                                     SliceEdit::Insert(at)
                                 };
@@ -411,6 +464,7 @@ impl Panel {
                         button("▶", selected)
                             .size_full()
                             .text_size(px(10.))
+                            .id(("slice-play", index))
                             .debug_selector(move || format!("slice-play-{index}"))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -434,6 +488,7 @@ impl Panel {
             display = display.child(
                 area(x - 3., 18., 7., HEIGHT)
                     .cursor(CursorStyle::ResizeLeftRight)
+                    .id(("slice-line", index))
                     .debug_selector(move || format!("slice-line-{index}"))
                     .child(area(3., 0., 1., HEIGHT).bg(theme::text()))
                     .on_mouse_down(
@@ -473,6 +528,7 @@ impl Panel {
                 row(x, width).child(
                     button(label, settings.way == way)
                         .size_full()
+                        .id(format!("slice-{label}"))
                         .debug_selector(move || format!("slice-{label}"))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -509,6 +565,7 @@ impl Panel {
                     row(249., 55.).child(
                         button(SliceBy::DIVISIONS[settings.division], false)
                             .size_full()
+                            .id("slice-division")
                             .debug_selector(|| "slice-division".into())
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -561,6 +618,7 @@ impl Panel {
                     false,
                 )
                 .size_full()
+                .id("slice-map")
                 .debug_selector(|| "slice-map".into())
                 .on_mouse_down(
                     MouseButton::Left,
@@ -610,6 +668,7 @@ impl Panel {
             display = display.child(
                 row(x, width).child(
                     control
+                        .id(format!("slice-{title}"))
                         .debug_selector(move || format!("slice-{title}"))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -663,11 +722,6 @@ impl Panel {
         } else {
             format!("{} slices", set.len())
         };
-        let notice = if state.notice == "Waiting for hits…" && view.analysis.is_some() {
-            "Click Transients again"
-        } else {
-            &state.notice
-        };
         display.child(
             row(733., 142.)
                 .flex()
@@ -675,7 +729,9 @@ impl Panel {
                 .items_center()
                 .justify_center()
                 .child(count)
-                .child(div().text_size(px(10.)).child(notice.to_owned())),
+                .when(!state.notice.is_empty(), |d| {
+                    d.child(div().text_size(px(10.)).child(state.notice.clone()))
+                }),
         )
     }
 }

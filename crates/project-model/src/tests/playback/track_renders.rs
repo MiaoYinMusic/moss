@@ -815,3 +815,59 @@ fn sampler_slice_plays_only_on_its_assigned_key() {
     assert_eq!(zones(&band.editors[0]), zones(&band.editors[1]));
     assert!(zones(&band.editors[0]).iter().all(|s| s.1.valid()));
 }
+
+#[test]
+fn samples_that_cover_every_key_make_room_for_the_next_one() {
+    use crate::UndoScope::Edits;
+    let mut band = Band::new(2);
+    let a = &mut band.editors[0];
+    let track = a.synth_track("Drops");
+    let old = a.project().instrument(track).unwrap().id;
+    let sampler = Device::Instrument {
+        number: 2,
+        name: "Sampler".into(),
+    };
+    let slot = a.replace_slot(old, sampler, None).unwrap();
+    band.sync_all();
+    let drop = |band: &mut Band, who: usize, file| {
+        let zone = crate::Zone::new(hash(file), 48000);
+        band.editors[who].add_chromatic_zone(slot, zone, "drum.wav")
+    };
+    let keys = |band: &Band| {
+        let zones = band.editors[1].project().zones(slot);
+        let mut keys: Vec<_> = zones.map(|(_, z)| (z.root, z.keys)).collect();
+        keys.sort_unstable();
+        keys
+    };
+    // Both load a first sample before they hear of each other.
+    drop(&mut band, 0, 1).unwrap();
+    drop(&mut band, 1, 2).unwrap();
+    band.sync_all();
+    assert_eq!(keys(&band), [(60, (0, 127)); 2]);
+    drop(&mut band, 1, 3).unwrap();
+    assert_eq!(keys(&band), [48, 49, 50].map(|k| (k, (k, k))));
+    // Taking the third back leaves the whole ranges, and another still fits.
+    band.editors[1].undo(Edits).unwrap();
+    assert_eq!(keys(&band), [(60, (0, 127)); 2]);
+    drop(&mut band, 1, 4).unwrap();
+    assert_eq!(keys(&band), [48, 49, 50].map(|k| (k, (k, k))));
+}
+
+#[test]
+fn slices_look_for_keys_that_no_other_sample_uses() {
+    use crate::{SliceMapping::*, Zone, free_slice_keys};
+    let on = |low, high| Zone {
+        keys: (low, high),
+        root: low,
+        ..Zone::new(hash(1), 48000)
+    };
+    let others = [on(48, 48), on(60, 72)];
+    assert_eq!(free_slice_keys(&[], 92, 36, Chromatic), Some(36));
+    assert_eq!(free_slice_keys(&others, 4, 50, Chromatic), Some(50));
+    assert_eq!(free_slice_keys(&others, 4, 47, Chromatic), Some(36));
+    assert_eq!(free_slice_keys(&others, 13, 36, Chromatic), Some(73));
+    // White keys leave out C2 and C3, not the black ones.
+    assert_eq!(free_slice_keys(&others, 8, 36, White), Some(73));
+    assert_eq!(free_slice_keys(&[on(37, 37)], 8, 36, White), Some(36));
+    assert_eq!(free_slice_keys(&[on(0, 127)], 1, 36, Chromatic), None);
+}

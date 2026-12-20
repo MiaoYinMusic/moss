@@ -418,6 +418,7 @@ impl Panel {
                 area(572., 360., 101., 28.).child(
                     button(if armed { "Play a key…" } else { "Learn Key" }, armed)
                         .size_full()
+                        .id("slice-learn")
                         .debug_selector(|| "slice-learn".into())
                         .on_mouse_down(
                             MouseButton::Left,

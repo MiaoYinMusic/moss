@@ -7,7 +7,9 @@ use crate::{
     musical_input::{Pitch, check, pitch, seconds},
     short_ids::Thing,
 };
-use moss_project_model::{Device, FileHash, SliceEdit, SliceMapping, Zone, ZoneId};
+use moss_project_model::{
+    Device, FileHash, SliceEdit, SliceMapping, Zone, ZoneId, free_slice_keys,
+};
 use moss_project_session::{Instrument, SAMPLE_RATE, Session};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -344,7 +346,7 @@ struct Slice {
     tempo: Option<f64>,
     /// Absolute frame positions inside the set, at 48000 Hz.
     frames: Option<Vec<u64>>,
-    /// First key, default C1.
+    /// First key. By default the lowest from C1 where no slice shares a key with another sample.
     first: Option<Pitch>,
     /// chromatic (default), white or black. Starts at or above first.
     mapping: Option<String>,
@@ -356,7 +358,7 @@ impl Act for Slice {
         let id = zone(s, &self.zone)?;
         let set = s.editor.slice_set(id)?;
         let z = set[0].1;
-        let first = self.first.map(|k| k.read()).transpose()?.unwrap_or(36);
+        let first = self.first.map(|k| k.read()).transpose()?;
         let mapping = match self.mapping.as_deref().unwrap_or("chromatic") {
             "chromatic" => SliceMapping::Chromatic,
             "white" => SliceMapping::White,
@@ -393,8 +395,15 @@ impl Act for Slice {
         let (frames, limited) = by.borders(
             z.start,
             set.last().unwrap().1.end,
-            mapping.keys(first).len(),
+            mapping.keys(first.unwrap_or(36)).len(),
         )?;
+        let first = first.unwrap_or_else(|| {
+            let (slot, _) = s.project().zone(id).unwrap();
+            let others = s.project().zones(slot);
+            let others = others.filter(|(id, _)| set.iter().all(|s| s.0 != *id));
+            let others: Vec<_> = others.map(|(_, z)| *z).collect();
+            free_slice_keys(&others, frames.len() + 1, 36, mapping).unwrap_or(36)
+        });
         let mut reply = slices(s, id, SliceEdit::Cut(frames, first, mapping))?;
         if limited {
             reply["kept_strongest_hits"] = json!(true);

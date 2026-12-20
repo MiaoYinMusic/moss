@@ -523,6 +523,7 @@ impl Panel {
         if self.data != data {
             self.sync_zones(&data.zones);
             self.data = data;
+            self.zones_changed(cx);
             self.changed(cx);
         }
     }
