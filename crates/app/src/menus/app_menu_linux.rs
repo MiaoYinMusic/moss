@@ -3,11 +3,13 @@
 //! They are read back from what was given to `set_menus`, so that they are the
 //! menus that a Mac shows at the top of the screen.
 
+use std::ops::Range;
+
 use gpui::{
-    Action, AnchoredPositionMode, AnyElement, App, Context, Div, Entity, FocusHandle, KeyBinding,
-    KeyUpEvent, KeystrokeEvent, MouseButton, OwnedMenu, OwnedMenuItem, Point, ScrollHandle,
-    SharedString, Stateful, Subscription, WeakEntity, Window, actions, anchored, deferred, div,
-    prelude::*, px,
+    Action, AnchoredPositionMode, AnyElement, App, Bounds, Context, Div, Entity, FocusHandle,
+    InputHandler, KeyBinding, KeyUpEvent, KeystrokeEvent, MouseButton, OwnedMenu, OwnedMenuItem,
+    Pixels, Point, ScrollHandle, SharedString, Stateful, Subscription, UTF16Selection, WeakEntity,
+    Window, actions, anchored, canvas, deferred, div, prelude::*, px,
 };
 
 use crate::commands::{COMMANDS, Command};
@@ -456,6 +458,7 @@ impl Render for AppMenu {
         });
         let buttons: Vec<_> = buttons.collect();
         let backdrop = self.open.is_some().then(|| Self::backdrop(window, cx));
+        let no_text = self.open.is_some().then(no_text_input);
         div()
             .id("app-menu-strip")
             .debug_selector(|| "app-menu-strip".to_owned())
@@ -473,7 +476,95 @@ impl Render for AppMenu {
                 this.close(window, cx);
             }))
             .children(backdrop)
+            .children(no_text)
             .children(buttons)
+    }
+}
+
+/// While a menu is open, what an input method sends goes nowhere. What has
+/// the keys keeps them, so that the items of the menu still run there.
+fn no_text_input() -> impl IntoElement {
+    let take = canvas(
+        |_, _, _| {},
+        |_, _, window, cx| {
+            if let Some(focus) = window.focused(cx) {
+                window.handle_input(&focus, NoTextInput, cx);
+            }
+        },
+    );
+    // The window gives the platform the input handler painted last, so this
+    // one is painted after everything else.
+    deferred(take).priority(usize::MAX)
+}
+
+/// Takes no text: it inserts nothing, marks nothing and shows nothing.
+struct NoTextInput;
+
+impl InputHandler for NoTextInput {
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<UTF16Selection> {
+        None
+    }
+
+    fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> Option<Range<usize>> {
+        None
+    }
+
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<String> {
+        None
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        _: &str,
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        _: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut App) {}
+
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<Bounds<Pixels>> {
+        None
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<usize> {
+        None
+    }
+
+    fn accepts_text_input(&mut self, _: &mut Window, _: &mut App) -> bool {
+        false
     }
 }
 
@@ -1430,6 +1521,58 @@ mod tests {
             assert!(events.try_recv().is_err(), "no key got to the field");
             let focused = cx.update(|window, cx| field.focus_handle(cx).is_focused(window));
             assert!(focused);
+        }
+
+        /// Whether the window would give a key that prefers text to what takes
+        /// text, as the input handler that the platform has says.
+        fn takes_text(cx: &mut VisualTestContext) -> bool {
+            let preference = Rc::new(Cell::new(None));
+            let seen = preference.clone();
+            let _watch = cx.update(|_, cx| {
+                cx.intercept_keystrokes(move |event, _, _| seen.set(Some(event.input_preference)))
+            });
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("f13").unwrap(),
+                is_held: false,
+                prefer_character_input: true,
+            });
+            preference.get().unwrap() == gpui::InputPreference::CharacterInput
+        }
+
+        #[gpui::test]
+        fn an_open_menu_takes_the_text_of_an_input_method_from_the_field(cx: &mut TestAppContext) {
+            let (_parts, host, cx) = host(cx);
+            let field = host.read_with(cx, |host, _| host.field.clone());
+            field.update_in(cx, |field, window, cx| {
+                field.focus_handle(cx).focus(window, cx);
+                field.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+            });
+            cx.run_until_parked();
+            assert!(
+                takes_text(cx),
+                "with the menus closed, the field takes text"
+            );
+
+            click(cx, "app-menu Edit");
+            assert!(is_open(cx));
+            assert!(!takes_text(cx), "with a menu open, nothing takes text");
+            let focused = cx.update(|window, cx| field.focus_handle(cx).is_focused(window));
+            assert!(
+                focused,
+                "the field keeps the keys for the items of the menu"
+            );
+
+            cx.simulate_keystrokes("escape");
+            assert!(!is_open(cx));
+            assert!(takes_text(cx), "closed again, the field takes text");
+            // What was being composed is still there, and the input method can
+            // finish it.
+            let finished = field.update_in(cx, |field, window, cx| {
+                assert_eq!(field.marked_text_range(window, cx), Some(0..2));
+                field.replace_text_in_range(None, "\u{4f60}", window, cx);
+                (field.text().to_owned(), field.marked_text_range(window, cx))
+            });
+            assert_eq!(finished, ("\u{4f60}".to_owned(), None));
         }
 
         #[gpui::test]
