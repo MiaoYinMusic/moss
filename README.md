@@ -2,7 +2,7 @@
   <img src="docs/images/logo.png" width="112" alt="Moss logo">
 </p>
 <h1 align="center">Moss</h1>
-<p align="center">Moss is a Mac digital audio workstation (DAW). Two people can edit the same song at once, even if only one has the plug-ins.</p>
+<p align="center">Moss is a digital audio workstation (DAW) for the Mac, with early support for Linux. Two people can edit the same song at once, even if only one has the plug-ins.</p>
 <p align="center">
   <img src="https://img.shields.io/badge/macOS%2014%2B-Apple%20silicon-40566b" alt="macOS 14 or later on Apple silicon only">
   <img src="https://img.shields.io/badge/Rust-1.100.1-995331" alt="Rust 1.100.1">
@@ -52,26 +52,8 @@ scripts/bundle.sh --open
 
 ### Build on Linux
 
-Linux support is early. Moss builds and opens, but audio-file import, MIDI keyboards, voice calls and plug-ins are not available on Linux yet.
-
-Moss plays sound through PipeWire and draws with Vulkan, so you need a running PipeWire and a Vulkan GPU driver. On Debian or Ubuntu, install the build packages.
-
-```sh
-sudo apt install libasound2-dev libpipewire-0.3-dev libclang-dev libdbus-1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libx11-xcb-dev
-```
-
-Install rustup. The repository pins the [Rust version](rust-toolchain.toml), and rustup installs it on first use. Do not override it. Then build and run Moss at the repository root. `MOSS_COMMIT` adds the commit to `moss --version`. For a quicker debug build, leave out `--release` and run `target/debug/moss`.
-
-```sh
-MOSS_COMMIT=$(git rev-parse --short HEAD) cargo build --release -p moss
-target/release/moss
-```
-
-Only some crate tests run on Linux so far.
-
-```sh
-cargo test -p moss-project-model -p moss-time-stretch -p moss-effects -p moss-instruments -p moss-sharing-network
-```
+Linux support is early, and you build Moss from source.
+The [Linux guide](docs/en/guide/linux.md) lists the packages and build steps, and what is not available on Linux yet.
 
 ### First launch
 

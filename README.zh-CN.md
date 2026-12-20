@@ -2,7 +2,7 @@
   <img src="docs/images/logo.png" width="112" alt="Moss 标志">
 </p>
 <h1 align="center">Moss</h1>
-<p align="center">Moss 是 Mac 上的数字音频工作站（DAW），即使只有一个人装了插件，两个人也能同时做同一首歌。</p>
+<p align="center">Moss 是一款数字音频工作站（DAW），支持 Mac，对 Linux 的支持还在早期。即使只有一个人装了插件，两个人也能同时做同一首歌。</p>
 <p align="center">
   <img src="https://img.shields.io/badge/macOS%2014%2B-Apple%20silicon-40566b" alt="仅支持搭载 Apple 芯片、运行 macOS 14 或更高版本的 Mac">
   <img src="https://img.shields.io/badge/Rust-1.100.1-995331" alt="Rust 1.100.1">
@@ -52,26 +52,8 @@ scripts/bundle.sh --open
 
 ### 在 Linux 上编译
 
-Linux 支持还在早期。Moss 能编译和打开，但在 Linux 上还不能导入音频文件、用 MIDI 键盘、语音通话或使用插件。
-
-Moss 通过 PipeWire 发声，用 Vulkan 绘制界面，所以需要正在运行的 PipeWire 和支持 Vulkan 的显卡驱动。在 Debian 或 Ubuntu 上安装编译需要的软件包：
-
-```sh
-sudo apt install libasound2-dev libpipewire-0.3-dev libclang-dev libdbus-1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libx11-xcb-dev
-```
-
-安装 rustup。仓库里的[配置文件](rust-toolchain.toml)指定了 Rust 版本，rustup 第一次使用时会自动安装它。不要改用别的版本。然后在仓库根目录编译并运行 Moss。`MOSS_COMMIT` 会把提交号加进 `moss --version` 的输出。想更快地编译调试版，去掉 `--release`，运行 `target/debug/moss`。
-
-```sh
-MOSS_COMMIT=$(git rev-parse --short HEAD) cargo build --release -p moss
-target/release/moss
-```
-
-目前只有部分 crate 的测试能在 Linux 上运行：
-
-```sh
-cargo test -p moss-project-model -p moss-time-stretch -p moss-effects -p moss-instruments -p moss-sharing-network
-```
+Linux 支持还在早期，需要从源码编译。
+[Linux 指南](docs/zh/guide/linux.md)列出了需要的软件包和编译步骤，也说明了哪些功能在 Linux 上还不能用。
 
 ### 第一次打开
 

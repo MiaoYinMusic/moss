@@ -7,6 +7,7 @@
 ## 使用 Moss
 
 - [快捷键和鼠标](guide/key-commands.md) 按区域查走带、录音、编辑和混音操作。
+- [在 Linux 上使用 Moss](guide/linux.md) 介绍从源码编译、实时音频优先级、没有输出设备时怎么办，以及 Linux 上还不能用的功能。
 
 ## 设置共享
 
