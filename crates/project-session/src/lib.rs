@@ -36,6 +36,7 @@ mod sharing;
 mod sounds;
 mod state;
 mod transport;
+mod wording;
 
 pub use automation::{AutomationMode, Movable, parameter_title};
 pub use error::SessionError;

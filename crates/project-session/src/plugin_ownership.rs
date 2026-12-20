@@ -48,11 +48,13 @@ impl Session {
                     }
                     return Err(SessionError::Say(match slot.id == *id {
                         true => format!(
-                            "{name} is not installed on this Mac. Install it, and start Moss again."
+                            "{name} is not installed on this {computer}. Install it, and start Moss again.",
+                            computer = crate::computer!()
                         ),
                         false => format!(
-                            "{name} on the same track is not installed on this Mac. It would not \
-                             be heard any more. Install it, or bypass it, and try again."
+                            "{name} on the same track is not installed on this {computer}. It would not \
+                             be heard any more. Install it, or bypass it, and try again.",
+                            computer = crate::computer!()
                         ),
                     }));
                 }

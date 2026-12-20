@@ -698,7 +698,10 @@ impl From<WhyNot> for SessionError {
                  first if you have it."
             ),
             WhyNot::NotInstalled { plugin } => {
-                format!("“{plugin}” is not installed on this Mac.")
+                format!(
+                    "“{plugin}” is not installed on this {computer}.",
+                    computer = crate::computer!()
+                )
             }
         })
     }
