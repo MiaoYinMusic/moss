@@ -1922,7 +1922,7 @@ mod midi_tests {
         assert!(cx.update(available));
         assert_eq!(cx.update(audio_commands), [true; 5]);
         for key in ["cmd-e", "cmd-shift-e", "ctrl-b", "ctrl-cmd-b"] {
-            cx.simulate_keystrokes(key);
+            cx.simulate_keystrokes(&commands::pressed(key));
             cx.run_until_parked();
             assert!(cx.debug_bounds("audio-ok").is_some(), "{key}");
             assert_eq!(cx.update(audio_commands), [false; 5]);

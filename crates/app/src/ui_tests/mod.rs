@@ -284,7 +284,8 @@ impl<'a> Rig<'a> {
     fn edit_tempo(&mut self) {
         let tempo = self.center("lcd-tempo");
         self.double_click(tempo);
-        self.cx.simulate_keystrokes("cmd-a");
+        self.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     }
 
     fn typed(&mut self) -> String {
@@ -420,7 +421,8 @@ fn shortcuts_type_into_a_text_field_instead(cx: &mut TestAppContext) {
     rig.cx.simulate_keystrokes("backspace backspace");
     assert_eq!(rig.typed(), "o");
     // Undo must not reach the project from here.
-    rig.cx.simulate_keystrokes("cmd-z");
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-z"));
     assert_eq!(rig.clip(DRUMS), moved);
 }
 
@@ -3047,7 +3049,7 @@ fn the_mixer_keeps_region_edits_out_and_passes_transport_keys(cx: &mut TestAppCo
     let mut r = Rig::new(cx);
     let at = r.at(BAR / 4, 0);
     r.click(at);
-    r.cx.simulate_keystrokes("x cmd-x backspace");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("x cmd-x backspace"));
     assert_eq!(r.selected(), [MIDI]);
     r.click(at);
     r.click_widget("mixer");
@@ -3145,11 +3147,11 @@ fn the_right_button_opens_the_menu_of_a_track(cx: &mut TestAppContext) {
     assert!(r.cx.debug_bounds("Import Audio File…").is_some());
     assert!(r.cx.debug_bounds("Render for Others").is_none());
     r.click_widget("Rename Track…");
-    r.cx.simulate_keystrokes("cmd-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     r.enter_text("Kick");
     assert_eq!(r.project(|p| p.track(track).unwrap().name.clone()), "Kick");
     // The key command of Logic for the same.
-    r.cx.simulate_keystrokes("shift-enter cmd-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("shift-enter cmd-a"));
     r.enter_text("Snare");
     assert_eq!(r.project(|p| p.track(track).unwrap().name.clone()), "Snare");
 

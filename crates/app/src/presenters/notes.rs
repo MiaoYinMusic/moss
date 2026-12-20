@@ -981,7 +981,7 @@ mod tests {
             bridge.changed(&mut rig, &changed, &[id], &view, cx);
             view.focus_handle(cx).focus(window, cx);
         });
-        cx.simulate_keystrokes("cmd-a cmd-c");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-a cmd-c"));
         for (head, allowed) in [(7 * Q, true), (8 * Q, false)] {
             rig.seek(head);
             cx.update(|_, cx| bridge.changed(&mut rig, &Changed::default(), &[id], &view, cx));
@@ -1093,7 +1093,7 @@ mod tests {
             view.focus_handle(cx).focus(window, cx);
         });
         let mut events = cx.events(&view);
-        cx.simulate_keystrokes("cmd-a cmd-x");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-a cmd-x"));
         let cut = events.try_recv().unwrap();
         cx.update(|_, cx| bridge.roll_event(&mut rig, &cut, &view, cx))
             .unwrap();
@@ -1106,7 +1106,7 @@ mod tests {
         rig.play_from(6 * Q);
         let changed = rig.tick();
         cx.update(|_, cx| bridge.changed(&mut rig, &changed, &[alias], &view, cx));
-        cx.simulate_keystrokes("cmd-v");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-v"));
         let paste = events.try_recv().unwrap();
         let head = rig.playhead();
         cx.update(|_, cx| bridge.roll_event(&mut rig, &paste, &view, cx))

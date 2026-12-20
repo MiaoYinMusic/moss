@@ -1460,7 +1460,7 @@ mod tests {
             invite,
             format!("moss+server://relay.moss.test:8443/{secret}"),
         ] {
-            cx.simulate_keystrokes("cmd-a");
+            cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
             cx.simulate_input(&text);
             let text = cx.update(|window, cx| dump(&draw(window, cx)));
             assert!(!text.contains(&secret));

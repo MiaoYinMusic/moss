@@ -2032,7 +2032,8 @@ mod tests {
         rig.click("server-key");
         rig.cx.simulate_input(&"ab".repeat(32));
         rig.click("server-address");
-        rig.cx.simulate_keystrokes("cmd-a backspace");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a backspace"));
         let profile = rig.devices.profile().unwrap();
         assert_eq!(profile.server_address(), "original.test:8443");
         assert!(profile.server_key().is_empty());
@@ -2147,7 +2148,8 @@ mod tests {
                 .read(|cx| rig.view.read(cx).key.read(cx).text().is_empty())
         );
         rig.click("server-key");
-        rig.cx.simulate_keystrokes("cmd-z cmd-shift-z");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-z cmd-shift-z"));
         assert!(
             rig.cx
                 .read(|cx| rig.view.read(cx).key.read(cx).text().is_empty())
@@ -2173,7 +2175,8 @@ mod tests {
                 .contains("DNS")
         }));
         rig.click("server-address");
-        rig.cx.simulate_keystrokes("cmd-a");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         rig.cx.simulate_input("relay.moss.test:8443");
         let key = "ab".repeat(32);
         rig.cx
@@ -2193,7 +2196,8 @@ mod tests {
         rig.click("server-key");
         rig.cx
             .write_to_clipboard(gpui::ClipboardItem::new_string("untouched".into()));
-        rig.cx.simulate_keystrokes("cmd-a cmd-c");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a cmd-c"));
         assert_eq!(
             rig.cx.read_from_clipboard().unwrap().text().unwrap(),
             "untouched"
@@ -2238,7 +2242,8 @@ mod tests {
         rig.click("text-field");
         rig.cx.simulate_input("nothing here");
         assert!(rig.cx.debug_bounds("empty-plugins").is_some());
-        rig.cx.simulate_keystrokes("cmd-a");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         rig.cx.simulate_input("sundial chorus");
         rig.click("use-0");
         let library = rig

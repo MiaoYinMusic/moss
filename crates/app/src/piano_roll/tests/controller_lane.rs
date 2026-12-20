@@ -901,7 +901,7 @@ impl<'a> Song<'a> {
     }
 
     fn key(&mut self, key: &str) {
-        self.cx.simulate_keystrokes(key);
+        self.cx.simulate_keystrokes(&crate::commands::pressed(key));
         self.carry_out().unwrap();
     }
 
@@ -1056,7 +1056,8 @@ fn events_are_pasted_only_into_the_region(cx: &mut TestAppContext) {
     song.session.seek(0);
     song.refresh();
     let old = song.lane(BEND);
-    song.cx.simulate_keystrokes("cmd-v");
+    song.cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-v"));
     let problem = song.carry_out().unwrap_err();
     assert!(problem.contains("outside of the region"), "{problem}");
     assert_eq!(song.lane(BEND), old);

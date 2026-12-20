@@ -140,7 +140,7 @@ impl<'a> Rig<'a> {
 
     fn key(&mut self, s: &'static str) {
         self.cx.simulate_event(KeyDownEvent {
-            keystroke: Keystroke::parse(s).unwrap(),
+            keystroke: crate::commands::pressed_keystroke(s),
             is_held: false,
             prefer_character_input: false,
         });

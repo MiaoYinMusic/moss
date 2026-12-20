@@ -539,7 +539,7 @@ mod tests {
         });
         let outcome = task.await.unwrap();
         cx.update(|window, cx| outcome.apply(&view, window, cx));
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         cx.simulate_input("Duet");
         click(cx, "choose-project");
         let event = events.try_recv().unwrap();
