@@ -3,6 +3,9 @@
 //! Moss, a digital audio workstation for macOS on which people work together.
 
 pub(crate) mod agents;
+#[cfg(target_os = "linux")]
+#[path = "menus/app_menu_linux.rs"]
+mod app_menu_linux;
 
 mod application;
 mod args;
