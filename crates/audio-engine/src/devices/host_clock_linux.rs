@@ -26,7 +26,8 @@ pub fn host_time_from_nanos(nanos: u64) -> u64 {
     nanos
 }
 
-pub(crate) fn now_nanos() -> u64 {
+/// Nanoseconds on this clock, which all processes share.
+pub fn now_nanos() -> u64 {
     nanos_from_host(host_time())
 }
 
