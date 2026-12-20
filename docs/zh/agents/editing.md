@@ -153,7 +153,7 @@
 
 ## Sampler
 
-- `add_zone` 给 `slot`，再给 `region` 或从 `zones`、`details` 读出的 `recording`（整份源录音），或单独发带 `path` 的文件导入任务。`set_zone` 给 `zone` 和要改的字段，时间以秒计，`loop_seconds:null` 取消循环。播放头处听到的是 Slice 模式时，移动共享边缘也会修剪相邻采样区。
+- `add_zone` 给 `slot`，再给 `region` 或从 `zones`、`details` 读出的 `recording`（整份源录音），或单独发带 `path` 的文件导入任务。即使已有其他分区，`add_zone` 仍覆盖 C-2 到 G8（MIDI 0–127），根音为 C3（60）。`set_zone` 给 `zone` 和要改的字段，时间以秒计，`loop_seconds:null` 取消循环。播放头处听到的是 Slice 模式时，移动共享边缘也会修剪相邻采样区。
 - `map_zones` 从 `first` 起逐键排列。`slice_region` 给未静音的音频片段 `region`，默认按起音切片并写出对应的 MIDI 音符。循环最后一遍只播一部分时，在结束处也切一刀。
 
 ## Flex Pitch

@@ -294,10 +294,14 @@ impl Recording {
         }
     }
 
+    pub(crate) fn can_audition(&self) -> bool {
+        self.running.notes.is_empty()
+    }
+
     /// Plays `track` live until it is called with `None`, whatever is armed or selected.
     /// `false` while notes are recorded: they must not get there.
     pub fn audition(&mut self, core: &mut Core, track: Option<TrackId>) -> bool {
-        let is_allowed = self.running.notes.is_empty();
+        let is_allowed = self.can_audition();
         let track = track.filter(|_| is_allowed);
         if self.auditioned != track {
             self.hear(core);

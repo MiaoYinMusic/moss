@@ -38,6 +38,8 @@ impl Face {
 pub struct ZoneView {
     pub id: moss_project_model::ZoneId,
     pub zone: moss_project_model::Zone,
+    pub name: String,
+    pub samples: Option<std::sync::Arc<[f32]>>,
     pub peaks: Option<std::sync::Arc<moss_project_session::Peaks>>,
     pub state: moss_project_session::FileState,
 }
@@ -87,6 +89,8 @@ pub enum PanelEvent {
     Preset(u128, usize),
     Chord(u128, u8, Vec<u8>),
     Play(u128, u8, bool),
+    Preview(moss_project_model::ZoneId, bool),
+    StopSample(u128),
     Zone(moss_project_model::ZoneId, moss_project_model::Zone),
     Remove(moss_project_model::ZoneId),
     Map(u128),
@@ -184,6 +188,9 @@ impl Panels {
     pub fn close(&mut self, slot: u128, cx: &mut Context<Self>) {
         if let Some(i) = self.stack.iter().position(|f| f.slot == slot) {
             let view = self.stack.remove(i);
+            if view.effect == Face::Instrument(Instrument::Sampler) {
+                cx.emit(PanelEvent::StopSample(slot));
+            }
             if self.moving.is_some_and(|m| m.0 == slot) {
                 self.moving = None;
             }
@@ -284,7 +291,7 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Midi(_) => (492., 202.),
         Face::Instrument(Instrument::Synth) => (900., 494.),
         Face::Instrument(Instrument::Drums) => (610., 438.),
-        Face::Instrument(Instrument::Sampler) => (900., 554.),
+        Face::Instrument(Instrument::Sampler) => (900., 634.),
         Face::Fx(Effect::Eq) => (740., 474.),
         Face::Fx(Effect::Compressor) => (740., 440.),
         Face::Fx(Effect::Gate) => (520., 444.),

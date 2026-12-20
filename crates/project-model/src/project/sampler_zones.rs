@@ -105,6 +105,44 @@ impl Editor {
         (!name.is_empty()).then_some(name)
     }
 
+    /// A manual drop. Explicit mappings and agent actions use add_named_zone.
+    pub fn add_chromatic_zone(
+        &mut self,
+        slot: SlotId,
+        mut zone: Zone,
+        name: &str,
+    ) -> Result<ZoneId, EditError> {
+        self.group("Load Sample", |e| {
+            let (first, only) = {
+                let mut zones = e.project().zones(slot);
+                (zones.next().map(|(id, z)| (id, *z)), zones.next().is_none())
+            };
+            if let Some((id, mut old)) = first {
+                let origin = |field| e.document().entry(id.0, field).map(|entry| entry.origin);
+                if only
+                    && old == Zone::new(old.file, old.end)
+                    && origin(Field::BIRTH) == origin(Field::ZONE)
+                {
+                    old.root = 48;
+                    old.keys = (48, 48);
+                    e.change_zone(id, old)?;
+                }
+                let key = (48..=127)
+                    .find(|key| {
+                        e.project()
+                            .zones(slot)
+                            .all(|(_, z)| !(z.keys.0..=z.keys.1).contains(key))
+                    })
+                    .ok_or(EditError::Impossible(
+                        "No free key from C2 to G8. Narrow a zone or remove a sample.",
+                    ))?;
+                zone.root = key;
+                zone.keys = (key, key);
+            }
+            e.add_named_zone(slot, zone, name)
+        })
+    }
+
     /// Keep just the file name with the zone, never a local path.
     pub fn add_named_zone(
         &mut self,

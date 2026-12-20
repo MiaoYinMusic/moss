@@ -24,7 +24,70 @@ pub enum SliceAt {
     Flex,
 }
 
+pub(super) struct Preview {
+    pub id: ZoneId,
+    slot: SlotId,
+    held: bool,
+    active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Preview {
+    pub fn playing(&self) -> bool {
+        self.active.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
 impl Session {
+    pub fn stop_sample(&mut self, slot: Option<SlotId>) {
+        if self
+            .sounds
+            .preview
+            .as_ref()
+            .is_some_and(|p| slot.is_none_or(|s| s == p.slot))
+        {
+            self.core.engine.preview(None);
+            self.sounds.preview = None;
+        }
+    }
+
+    pub fn preview_zone(&mut self, id: ZoneId, down: bool) {
+        let current = self
+            .sounds
+            .preview
+            .as_ref()
+            .filter(|p| p.id == id && p.playing());
+        if !down {
+            if current.is_some_and(|p| p.held) {
+                self.stop_sample(None);
+            }
+            return;
+        }
+        if current.is_some_and(|p| !p.held) || !self.recording.can_audition() {
+            self.stop_sample(None);
+            return;
+        }
+        let Some((slot, &zone)) = self.project().zone(id) else {
+            return;
+        };
+        let Some(data) = self.frames(zone.file) else {
+            self.stop_sample(None);
+            return;
+        };
+        let values: Vec<_> = Instrument::Sampler
+            .parameters()
+            .iter()
+            .filter_map(|p| Some((p.id, self.knob(slot, p.id)?)))
+            .collect();
+        let (player, active) = moss_instruments::preview((zone, data), &values);
+        self.sounds.preview = Some(Preview {
+            id,
+            slot,
+            held: self.knob(slot, 2040).unwrap_or_default() == 0.,
+            active,
+        });
+        self.core.engine.preview(Some(player));
+    }
+
     pub fn zones(&self, slot: SlotId) -> impl Iterator<Item = (ZoneId, &Zone)> {
         self.project().zones(slot)
     }
@@ -100,7 +163,11 @@ impl Session {
         editor.change_zone(id, zone)
     }
     pub fn remove_zone(&mut self, id: ZoneId) -> Result<(), SessionError> {
-        Ok(self.core.editor.remove_zone(id)?)
+        self.core.editor.remove_zone(id)?;
+        if self.sounds.preview.as_ref().is_some_and(|p| p.id == id) {
+            self.stop_sample(None);
+        }
+        Ok(())
     }
     pub fn add_zone_from_recording(
         &mut self,
@@ -117,17 +184,28 @@ impl Session {
             .recording_file_name(source)
             .unwrap_or_default()
             .to_owned();
-        Ok(self.core.editor.add_named_zone(slot, zone, &name)?)
+        Ok(self.core.editor.add_chromatic_zone(slot, zone, &name)?)
     }
     pub fn add_zone_from_file(
         &mut self,
         target: SampleTarget,
         path: &Path,
     ) -> Result<(), SessionError> {
+        self.add_zones_from_files(target, &[path.to_owned()])
+    }
+    pub fn add_zones_from_files(
+        &mut self,
+        target: SampleTarget,
+        paths: &[std::path::PathBuf],
+    ) -> Result<(), SessionError> {
+        let Some((path, rest)) = paths.split_first() else {
+            return Ok(());
+        };
         self.sounds.import(
             &mut self.core,
             Import {
-                path: path.into(),
+                path: path.clone(),
+                rest: rest.to_vec(),
                 track: None,
                 at: 0,
                 sample: Some(target),
@@ -271,7 +349,7 @@ pub(super) fn put(
 ) -> Result<(TrackId, SlotId), SessionError> {
     Ok(core.editor.group("Load Sample", |e| {
         let pair = destination(e, target, name)?;
-        e.add_named_zone(pair.1, z, file_name)?;
+        e.add_chromatic_zone(pair.1, z, file_name)?;
         Ok(pair)
     })?)
 }

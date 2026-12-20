@@ -153,7 +153,7 @@ For `add_group` and `set_group`, give the full membership in `tracks` and only t
 
 ## Sampler
 
-- Give `add_zone` a `slot` and either a `region` or a `recording` from `zones` or `details`. Both use the whole source recording. Or send a separate file import job with `path`. Give `set_zone` a `zone` and the fields to change. Use seconds for times. Set `loop_seconds:null` to turn off looping. If Slice mode is active at the playhead, moving a shared edge trims the adjacent zone too.
+- Give `add_zone` a `slot` and either a `region` or a `recording` from `zones` or `details`. Both use the whole source recording. Or send a separate file import job with `path`. `add_zone` covers C-2 through G8 (MIDI 0–127) with root C3 (60), even when other zones exist. Give `set_zone` a `zone` and the fields to change. Use seconds for times. Set `loop_seconds:null` to turn off looping. If Slice mode is active at the playhead, moving a shared edge trims the adjacent zone too.
 - `map_zones` assigns consecutive keys starting at `first`. Give `slice_region` an unmuted audio `region`. By default it slices at transients and writes matching MIDI notes. If the last loop pass plays only in part, Moss also cuts at the loop end.
 
 ## Flex Pitch

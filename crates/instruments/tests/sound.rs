@@ -427,3 +427,49 @@ fn all_notes_off_is_key_up_even_with_the_pedal_and_wheels_held() {
         assert_eq!(rms(&expected[5500..]), 0.);
     }
 }
+
+#[test]
+fn sampler_panel_hears_only_the_chosen_layer() {
+    for mode in [0., 1., 2.] {
+        let make = |samples| create(Instrument::Sampler, RATE, &[(2040, mode)], samples);
+        let (mut both, _) = make(vec![tone(220.), tone(440.)]);
+        let (mut one, _) = make(vec![tone(440.)]);
+        let expected = run(&mut *one, 4096, 128, &[on(0, 60)]);
+        let layered = run(&mut *both, 4096, 128, &[on(0, 60)]);
+        assert_ne!(layered, expected);
+        let (mut player, playing) = preview(tone(440.), &[(2040, mode)]);
+        let before = allocation_violations();
+        let heard = run(&mut *player, 4096, 128, &[]);
+        assert!(playing.load(std::sync::atomic::Ordering::Acquire));
+        run(&mut *player, 48000, 128, &[]);
+        assert!(!playing.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(allocation_violations(), before);
+        assert!(heard == expected, "mode {mode} played another layer");
+    }
+}
+
+#[test]
+fn ordinary_sampler_notes_still_render_both_layers_sample_for_sample() {
+    for mode in [0., 1., 2.] {
+        let mut low = tone(220.);
+        let mut high = tone(440.);
+        low.0.pan = -1.;
+        high.0.pan = 1.;
+        let events = [
+            on(0, 60),
+            on(512, 62),
+            NoteEvent {
+                offset: 980,
+                key: 60,
+                kind: NoteKind::Off,
+            },
+        ];
+        let play = |samples, block| {
+            let (mut player, _) = create(Instrument::Sampler, RATE, &[(2040, mode)], samples);
+            render(&mut *player, 4096, block, &events)
+        };
+        let (l, r) = play(vec![low.clone(), high.clone()], 128);
+        assert_eq!(l, play(vec![low], 37).0);
+        assert_eq!(r, play(vec![high], 73).1);
+    }
+}

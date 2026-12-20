@@ -1137,9 +1137,7 @@ impl ProjectWindow {
             })
         {
             self.document.update(cx, |w, cx| {
-                for path in files.paths() {
-                    w.change(cx, |s| s.add_zone_from_file(target, path));
-                }
+                w.change(cx, |s| s.add_zones_from_files(target, files.paths()));
             });
             return;
         }

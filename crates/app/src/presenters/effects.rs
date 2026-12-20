@@ -79,6 +79,14 @@ impl Effects {
             PanelEvent::Play(slot, key, down) => {
                 session.play_pad(SlotId::from_raw(slot), key, down)
             }
+            PanelEvent::Preview(id, down) => {
+                session.preview_zone(id, down);
+                Ok(())
+            }
+            PanelEvent::StopSample(slot) => {
+                session.stop_sample(Some(SlotId::from_raw(slot)));
+                Ok(())
+            }
             PanelEvent::Zone(id, z) => session.change_zone(id, z),
             PanelEvent::Remove(id) => session.remove_zone(id),
             PanelEvent::Map(slot) => session.map_zones(SlotId::from_raw(slot), 36),
@@ -121,6 +129,12 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
         .map(|(id, &zone)| ZoneView {
             id,
             zone,
+            name: session
+                .editor()
+                .zone_name(id)
+                .unwrap_or("Sample")
+                .to_owned(),
+            samples: session.frames(zone.file),
             peaks: session.peaks(zone.file),
             state: session.file_state(zone.file),
         })
