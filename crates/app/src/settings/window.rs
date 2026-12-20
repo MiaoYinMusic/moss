@@ -18,6 +18,10 @@ const LINK_HINT: &str = "Copy Link is for people you trust. Anyone with the link
     listed projects of that server and share new ones on it.";
 /// Short, and for everybody. It leads to the long one for a Linux server.
 const SERVER_GUIDE: &str = "docs/en/guide/sharing-server.md";
+const LINUX_GUIDE: &str = "docs/en/guide/linux.md";
+const REALTIME_SECTION: &str = "real-time-audio-priority";
+const REALTIME_NOTE: &str = "Moss did not get real-time priority for audio in this project, so \
+    sound may drop out when the computer is busy.";
 
 use crate::macos::{self, MicrophoneAccess};
 use crate::piano_roll::key_name;
@@ -58,6 +62,10 @@ pub trait Devices {
     }
     fn midi_problem(&self) -> Option<&str> {
         None
+    }
+    /// The system refused real-time priority to the audio of the open project.
+    fn realtime_denied(&self, _: &App) -> bool {
+        false
     }
     fn outputs(&self) -> Vec<DeviceInfo>;
     fn inputs(&self) -> Vec<DeviceInfo>;
@@ -331,6 +339,7 @@ pub(crate) struct SettingsWindow {
     latency: Option<f64>,
     roundtrip: Option<f64>,
     output_problem: Option<String>,
+    realtime_denied: bool,
     access: MicrophoneAccess,
     testing: bool,
     levels: Vec<f32>,
@@ -426,6 +435,7 @@ impl SettingsWindow {
             latency: None,
             roundtrip: None,
             output_problem: None,
+            realtime_denied: false,
             access: MicrophoneAccess::Unknown,
             testing: false,
             levels: Vec::new(),
@@ -590,10 +600,12 @@ impl SettingsWindow {
         let latency = self.devices.output_latency_ms(cx);
         let roundtrip = self.devices.roundtrip_ms(cx);
         let problem = self.devices.output_problem(cx);
+        let realtime_denied = self.devices.realtime_denied(cx);
         let access = self.devices.microphone();
         if outputs != self.outputs
             || inputs != self.inputs
             || problem != self.output_problem
+            || realtime_denied != self.realtime_denied
             || latency != self.latency
             || roundtrip != self.roundtrip
             || access != self.access
@@ -603,6 +615,7 @@ impl SettingsWindow {
             self.latency = latency;
             self.roundtrip = roundtrip;
             self.output_problem = problem;
+            self.realtime_denied = realtime_denied;
             self.access = access;
             if access == MicrophoneAccess::Denied {
                 self.test(false, cx);
@@ -717,6 +730,39 @@ fn hint(label: impl Into<gpui::SharedString>) -> Div {
         .text_xs()
         .text_color(theme::text_dim())
         .child(label.into())
+}
+
+fn realtime_note() -> Stateful<Div> {
+    let guide = div()
+        .id("realtime-guide")
+        .flex()
+        .items_center()
+        .gap_1()
+        .cursor_pointer()
+        .text_xs()
+        .text_color(theme::accent())
+        .hover(|link| link.underline())
+        .child(icon(Icon::Help, 14.0, theme::accent()))
+        .child(widgets::text(
+            "realtime-guide",
+            "How to allow real-time audio",
+        ))
+        .tooltip(widgets::tip("Opens the guide on GitHub"))
+        .on_click(|_, _, cx| cx.open_url(&realtime_guide()));
+    div()
+        .id("realtime-note")
+        .role(gpui::Role::Note)
+        .aria_label(REALTIME_NOTE)
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap_1()
+        .child(hint(REALTIME_NOTE))
+        .child(guide)
+}
+
+fn realtime_guide() -> String {
+    format!("{}#{REALTIME_SECTION}", crate::updates::page(LINUX_GUIDE))
 }
 
 impl SettingsWindow {
@@ -1050,7 +1096,10 @@ impl SettingsWindow {
                     )
                     .child(row("I/O Buffer Size").child(div().w(px(150.0)).child(buffer)))
                     .children(trip)
-                    .child(row("").child(monitoring)),
+                    .child(row("").child(monitoring))
+                    .when(self.realtime_denied, |section| {
+                        section.child(row("").child(realtime_note()))
+                    }),
             )
             .child(
                 section("Recording")
@@ -1202,6 +1251,7 @@ mod fixtures {
         pub denied: Cell<bool>,
         /// No audio device can be opened.
         pub refuses: Cell<bool>,
+        pub realtime_denied: Cell<bool>,
         pub inputs: RefCell<Vec<InputInfo>>,
         pub disabled: RefCell<Vec<InputId>>,
     }
@@ -1246,6 +1296,10 @@ mod fixtures {
 
         fn output_latency_ms(&self, _: &App) -> Option<f64> {
             Some(4.8)
+        }
+
+        fn realtime_denied(&self, _: &App) -> bool {
+            self.realtime_denied.get()
         }
 
         fn apply_audio(&self, audio: &AudioSettings, _: &mut App) -> Result<(), String> {
@@ -1901,6 +1955,18 @@ mod tests {
         fn saved(&self) -> Settings {
             Settings::load(&self.folder).unwrap().0
         }
+
+        /// How many times the window shows `label` to a screen reader.
+        fn labelled(&mut self, label: &str) -> usize {
+            let tree = self.cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.debug_a11y_tree_json().unwrap()
+            });
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap().values();
+            nodes.filter(|node| node["aria"]["label"] == label).count()
+        }
     }
 
     #[gpui::test]
@@ -2264,6 +2330,32 @@ mod tests {
         rig.cx.simulate_keystrokes("cmd-w");
         assert!(rig.cx.windows().is_empty());
         assert_eq!(*rig.devices.tests.borrow(), [true, false, true, false]);
+    }
+
+    #[gpui::test]
+    fn a_refused_real_time_priority_shows_one_note_on_the_audio_tab(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.cx.simulate_accessibility_activation();
+        rig.click("Audio");
+        for _ in 0..10 {
+            rig.tick();
+        }
+        assert_eq!(rig.labelled(REALTIME_NOTE), 0);
+        rig.devices.realtime_denied.set(true);
+        for _ in 0..10 {
+            rig.tick();
+        }
+        assert_eq!(rig.labelled(REALTIME_NOTE), 1);
+        rig.click("realtime-guide");
+        assert_eq!(
+            rig.cx.opened_url().unwrap(),
+            "https://github.com/MiaoYinMusic/moss/blob/main/docs/en/guide/linux.md\
+             #real-time-audio-priority"
+        );
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(root.join(LINUX_GUIDE).is_file());
+        rig.click("General");
+        assert_eq!(rig.labelled(REALTIME_NOTE), 0);
     }
 
     #[gpui::test]
