@@ -375,3 +375,26 @@ fn look_and_read_explain_slots_that_need_a_newer_moss() {
         assert!(text.contains("next") && text.contains("Fake Gain"));
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn knobs_of_a_plug_in_that_is_not_installed_name_this_computer() {
+    let (mut d, mut s) = (ActionRunner::new("Reader"), Rig::new("Anna"));
+    s.plugins.uninstall(&support::effect());
+    run(
+        &mut d,
+        &mut s,
+        json!([{"do":"add_track","kind":"audio","name":"Voice"}]),
+    );
+    let track = s.project().tracks_in_order()[0].id;
+    let slot = s.insert_plugin(track, support::effect(), None).unwrap();
+    s.until("it is not installed", |s| {
+        s.slot_state(slot).status == moss_project_session::SlotStatus::NotInstalled
+    });
+
+    let found = read(&mut d, &mut s, json!({"kind":"knobs","track":"Voice"}));
+
+    let gain = &found["items"][0];
+    assert_eq!(gain["name"], "Fake Gain", "{found}");
+    assert_eq!(gain["unknown"], "It is not installed on this computer.");
+}

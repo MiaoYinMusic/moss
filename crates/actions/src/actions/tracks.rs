@@ -472,7 +472,11 @@ impl Act for DuplicateTrack {
                 let reason = if slot.device.needs_update() {
                     "This slot needs a newer Moss."
                 } else {
-                    "Plug-in unavailable on this Mac."
+                    concat!(
+                        "Plug-in unavailable on this ",
+                        moss_project_session::computer!(),
+                        "."
+                    )
                 };
                 s.left_out.push(json!({
                     "slot":s.names.of(Thing::Slot(slot.id)), "reason":reason

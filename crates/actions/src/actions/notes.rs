@@ -113,7 +113,8 @@ impl Act for AddRegion {
             let name = s.editor.name_of(owner);
             return Err(Problem {
                 text: format!(
-                    "This instrument belongs to {name}. Add the region on an instrument track of your own, or use take_over if this Mac has the plug-in."
+                    "This instrument belongs to {name}. Add the region on an instrument track of your own, or use take_over if this {computer} has the plug-in.",
+                    computer = moss_project_session::computer!()
                 ),
                 owner: Some(name),
                 is_early: false,

@@ -1748,9 +1748,11 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
         }
         match s.slot_state(id).status {
             moss_project_session::SlotStatus::NotInstalled => {
-                return Err(Problem::new(
-                    "Install the plug-in on this Mac to read its parameters.",
-                ));
+                return Err(Problem::new(concat!(
+                    "Install the plug-in on this ",
+                    moss_project_session::computer!(),
+                    " to read its parameters."
+                )));
             }
             moss_project_session::SlotStatus::Crashed(why) => return Err(Problem::new(why)),
             _ => {}
