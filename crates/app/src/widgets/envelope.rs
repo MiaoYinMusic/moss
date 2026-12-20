@@ -78,20 +78,38 @@ impl Envelope {
     pub fn bounds(self, h: Handle) -> Bounds<Pixels> {
         let p = self.position(h);
         let mut b = Bounds::centered_at(p, size(px(20.), px(20.)));
-        let mut right = b.right();
-        let mid = |other| (p.x + self.position(other).x) * 0.5;
-        match h {
-            Attack => right = right.min(mid(Decay)),
-            Decay => b.origin.x = b.left().max(mid(Attack)),
-            Sustain => {
-                b.origin.x = self.position(Decay).x + px(10.);
-                if self.release {
-                    right = right.min(mid(Release));
-                }
-            }
-            Release => b.origin.x = b.left().max(mid(Sustain)),
+        if h == Sustain {
+            let right = b.right();
+            b.origin.x = self.position(Decay).x + px(10.);
+            b.size.width = right - b.left();
         }
-        b.size.width = right - b.left();
+        let other = match h {
+            Attack => Decay,
+            Decay => Attack,
+            Sustain if !self.release => return b,
+            Sustain => Release,
+            Release => Sustain,
+        };
+        let q = self.position(other);
+        let dx = (p.x - q.x).abs();
+        let dy = (p.y - q.y).abs();
+        if dx >= px(20.) || dy >= px(20.) {
+            return b;
+        }
+        let mid = (p + q) * 0.5;
+        if dy > dx {
+            if p.y < q.y {
+                b.size.height = mid.y - b.top();
+            } else {
+                b.size.height = b.bottom() - mid.y;
+                b.origin.y = mid.y;
+            }
+        } else if matches!(h, Attack | Sustain) {
+            b.size.width = mid.x - b.left();
+        } else {
+            b.size.width = b.right() - mid.x;
+            b.origin.x = mid.x;
+        }
         b
     }
 
@@ -198,6 +216,42 @@ mod tests {
         release: true,
         units: [0.25, 0.4, 0.5, 0.6],
     };
+
+    #[test]
+    fn separate_dots_respond_at_their_centers_and_edges() {
+        let grid = [0., 0.05, 0.2, 0.5, 0.8, 0.95, 1.];
+        for release in [false, true] {
+            for a in grid {
+                for d in grid {
+                    for s in grid {
+                        for r in grid {
+                            check_dots(Envelope {
+                                units: [a, d, s, r],
+                                release,
+                                ..ENV
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_dots(env: Envelope) {
+        for h in env.handles() {
+            let p = env.position(h);
+            if env.handles().any(|other| {
+                let delta = env.position(other) - p;
+                other != h && f32::from(delta.x).hypot(f32::from(delta.y)) <= 8.
+            }) {
+                continue;
+            }
+            assert_eq!(env.hit(p), Some(h), "{:?}", env.units);
+            for (x, y) in [(3., 0.), (-3., 0.), (0., 3.), (0., -3.)] {
+                assert_eq!(env.hit(p + point(px(x), px(y))), Some(h), "{:?}", env.units);
+            }
+        }
+    }
 
     #[test]
     fn handle_follows_pointer_and_returns_on_both_time_scales() {

@@ -15,7 +15,6 @@ pub enum Waveform<'a> {
         level: usize,
         offset: f64,
         scale: f64,
-        width: f64,
     },
     Preview {
         peaks: &'a Peaks,
@@ -100,7 +99,6 @@ impl<'a> Waveform<'a> {
             level: peaks.level_for(width as usize),
             offset,
             scale,
-            width,
         }
     }
 
@@ -112,10 +110,11 @@ impl<'a> Waveform<'a> {
                 level,
                 offset,
                 scale,
-                width,
             } => {
                 let from = offset + ticks.start * scale;
-                peaks.range(level, from as usize..(from + width).ceil() as usize)
+                let to = offset + ticks.end * scale;
+                let level = level.min(peaks.level_for((to - from) as usize));
+                peaks.range(level, from as usize..to.ceil() as usize)
             }
             Self::Preview {
                 peaks,
@@ -194,6 +193,17 @@ pub fn synthetic(file: FileHash, length: Ticks) -> Peaks {
 mod tests {
     use super::*;
     use moss_project_model::{Bpm, FlexPoint, NewRecording, TrackId, demo};
+
+    #[test]
+    fn a_partial_column_stops_at_the_section_edge() {
+        let mut peaks = Peaks::new();
+        peaks.append(&[0.25; 512]).unwrap();
+        peaks.append(&[1.; 512]).unwrap();
+        for width in [512., 1024.] {
+            let wave = Waveform::new(&peaks, 0., 1., width);
+            assert_eq!(wave.column(128.0..256.), peaks.range(0, 128..256));
+        }
+    }
 
     #[test]
     fn a_recording_preview_uses_the_elapsed_time_of_each_beat() {

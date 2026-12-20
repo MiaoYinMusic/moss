@@ -870,6 +870,7 @@ impl Driver {
                 self.update(cx, |window, cx| {
                     let event = gpui::FileDropEvent::Submit { position };
                     window.dispatch_event(event.to_platform_input(), cx);
+                    change_modifiers(window, cx, Modifiers::default());
                 })?
             }
             Action::ExitFile => {
@@ -1358,6 +1359,27 @@ mod tests {
             )
         });
         cx
+    }
+
+    #[gpui::test]
+    fn dropping_a_file_releases_the_drag_modifiers(cx: &mut gpui::TestAppContext) {
+        let cx = start_window(cx);
+        cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                let mut driver = Driver::default();
+                driver.follow_windows(cx).await.unwrap();
+                for line in ["drag-file 10,10 loop.wav", "move 10,10 ctrl-shift"] {
+                    driver.execute(parse(line).unwrap(), cx).await.unwrap();
+                }
+                driver
+                    .update(cx, |w, _| assert!(w.modifiers().shift))
+                    .unwrap();
+                driver.execute(Action::DropFile, cx).await.unwrap();
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|w, _| w.modifiers()), Modifiers::default());
     }
 
     #[gpui::test]

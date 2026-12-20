@@ -1322,7 +1322,7 @@ fn sample_columns(
     clip: &Clip,
     peaks: impl Fn(moss_project_model::FileHash) -> Option<std::sync::Arc<moss_media_files::Peaks>>,
 ) -> Option<Vec<(f32, f32)>> {
-    let mut columns = vec![(0., 0.); 878];
+    let mut columns = vec![None::<(f32, f32)>; 878];
     let width = clip.length as f64 / columns.len() as f64;
     let flex = project.track(clip.track)?.flex;
     for section in project.sections(clip) {
@@ -1333,14 +1333,19 @@ fn sample_columns(
         let wave =
             super::waveform::Waveform::recording(&peaks, recording, &piece, map.as_ref(), width);
         let offset = (piece.start - clip.start) as f64;
-        let first = (offset / width).round() as usize;
-        let end = ((offset + piece.length as f64) / width).round() as usize;
+        let first = (offset / width).floor() as usize;
+        let end = ((offset + piece.length as f64) / width).ceil() as usize;
         for (i, column) in columns.iter_mut().enumerate().take(end).skip(first) {
-            let at = (i as f64 * width - offset).max(0.);
-            *column = wave.column(at..at + width);
+            let from = i as f64 * width - offset;
+            let to = (from + width).min(piece.length as f64);
+            let (low, high) = wave.column(from.max(0.)..to);
+            *column = Some(match *column {
+                Some((a, b)) => (a.min(low), b.max(high)),
+                None => (low, high),
+            });
         }
     }
-    Some(columns)
+    Some(columns.into_iter().map(Option::unwrap_or_default).collect())
 }
 
 #[test]
@@ -1370,13 +1375,13 @@ fn sampler_preview_follows_the_comp_and_leaves_gaps_silent() {
             id,
             &[
                 Stroke {
-                    start: 0,
-                    end: length / 3,
+                    start: length / 5,
+                    end: 2 * length / 5,
                     take: Some(first),
                 },
                 Stroke {
-                    start: length / 3,
-                    end: 2 * length / 3,
+                    start: 2 * length / 5,
+                    end: 3 * length / 5,
                     take: None,
                 },
             ],
@@ -1390,8 +1395,11 @@ fn sampler_preview_follows_the_comp_and_leaves_gaps_silent() {
     let project = editor.project();
     let columns =
         sample_columns(project, project.clip(id).unwrap(), |_| Some(peaks.clone())).unwrap();
-    assert_eq!(columns[100], peaks.range(0, 1000..2000));
+    assert_eq!(columns[175], (columns[200].0, columns[100].1));
+    assert_eq!(columns[200], peaks.range(0, 1000..2000));
+    assert_eq!(columns[351], columns[200]);
     assert_eq!(columns[440], (0., 0.));
+    assert_eq!(columns[526], columns[800]);
     assert_eq!(columns[800], peaks.range(0, 40000..41000));
 }
 
