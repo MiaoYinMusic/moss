@@ -13,9 +13,10 @@ pub(super) struct Editing {
 }
 
 pub(super) struct Drag {
-    target: Target,
+    pub(super) target: Target,
     last: Pos,
     unit: f64,
+    distance: Pos,
     turns: Vec<(u16, f64)>,
 }
 
@@ -23,12 +24,15 @@ pub(super) struct Drag {
 pub(super) enum Target {
     Knob(u16),
     Band(u16),
+    Envelope(envelope::Grip),
+    Tab(u16, usize),
 }
 
 impl Target {
     fn id(self) -> u16 {
         match self {
-            Self::Knob(id) => id,
+            Self::Knob(id) | Self::Tab(id, _) => id,
+            Self::Envelope(g) => g.knobs()[0],
             Self::Band(base) => base + 1,
         }
     }
@@ -38,7 +42,8 @@ impl Panel {
     pub(super) fn held(&self, id: u16) -> bool {
         self.edit.as_ref().is_some_and(|e| e.id == id)
             || self.drag.as_ref().is_some_and(|d| match d.target {
-                Target::Knob(k) => id == k,
+                Target::Knob(k) | Target::Tab(k, _) => id == k,
+                Target::Envelope(g) => g.knobs().contains(&id),
                 Target::Band(base) => {
                     id == base
                         || id == base + 1
@@ -134,7 +139,8 @@ impl Panel {
         let value = self.value(id);
         if e.modifiers.alt {
             let knobs = match target {
-                Target::Knob(_) => vec![id],
+                Target::Knob(_) | Target::Tab(..) => vec![id],
+                Target::Envelope(g) => g.knobs().to_vec(),
                 Target::Band(base) => vec![base + 1, base + 2, base + 3],
             };
             for &k in &knobs {
@@ -144,6 +150,8 @@ impl Panel {
             }
             self.changed(cx);
             cx.emit(PanelEvent::Reset { slot, knobs });
+        } else if let Target::Tab(_, index) = target {
+            self.turn(vec![(id, index as f64)], true, cx);
         } else if let Target::Band(base) = target
             && e.click_count == 2
         {
@@ -160,6 +168,7 @@ impl Panel {
                 target,
                 last: e.position,
                 unit: p.to_unit(value),
+                distance: Pos::default(),
                 turns: vec![],
             });
             cx.notify();
@@ -179,8 +188,12 @@ impl Panel {
         if delta == Pos::default() {
             return;
         }
-        let target = d.target;
-        let turns = match target {
+        let turns = match d.target {
+            Target::Tab(..) => return,
+            Target::Envelope(g) => {
+                d.distance += delta;
+                g.moved(d.distance, &self.data)
+            }
             Target::Knob(id) => {
                 let Some(p) = self.data.effect.parameter(id) else {
                     return;
@@ -275,11 +288,16 @@ impl Panel {
     pub(super) fn target(&self, element: Div, target: Target, cx: &Context<Self>) -> Stateful<Div> {
         let id = target.id();
         let (key, wheel) = match target {
+            Target::Tab(_, i) => (format!("tab-{id}-{i}"), id),
+            Target::Envelope(g) => (g.key(), id),
             Target::Knob(_) => (format!("knob-{id}"), id),
             Target::Band(base) => (format!("point-{base}"), base + 3),
         };
         let parameter = self.data.effect.parameter(id);
-        let label = parameter.map_or("", |p| p.name);
+        let label = match (target, parameter.map(|p| p.kind)) {
+            (Target::Tab(_, i), Some(Kind::Choice(items))) => items[i],
+            _ => parameter.map_or("", |p| p.name),
+        };
         let button = element
             .id(key.clone())
             .debug_selector(|| key.clone())
@@ -287,7 +305,14 @@ impl Panel {
             .aria_label(label)
             .when_some(parameter, |button, p| {
                 let value = self.value(id);
-                let button = button.aria_value(p.text(value));
+                let mut text = p.text(value);
+                if let Target::Envelope(g) = target
+                    && let Some(&second) = g.knobs().get(1)
+                {
+                    let other = self.data.effect.parameter(second).unwrap();
+                    text = format!("{text}, {} {}", other.name, other.text(self.value(second)));
+                }
+                let button = button.aria_value(text);
                 match p.kind {
                     Kind::Switch => button
                         .role(gpui::Role::Switch)

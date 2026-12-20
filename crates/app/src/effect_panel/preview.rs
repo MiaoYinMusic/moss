@@ -34,14 +34,14 @@ impl SamplePreview {
                 self.name
             )
         };
-        let height = if empty { 380. } else { 209. };
-        area(10., 45., 878., height)
+        let height = if empty { 349. } else { 209. };
+        area(10., 76., 878., height)
             .bg(theme::lcd())
             .rounded(px(6.))
             .border_1()
             .border_color(theme::accent())
             .text_color(theme::text())
-            .text_size(px(13.))
+            .text_size(px(12.))
             .overflow_hidden()
             .child(area(12., 6., 854., 22.).child(label))
             .child(

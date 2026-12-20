@@ -1255,3 +1255,345 @@ fn sampler_panel_hits_that_arrive_during_a_drag_wait_for_its_end(cx: &mut TestAp
         assert!(events.try_recv().is_err());
     }
 }
+
+#[gpui::test]
+fn concurrent_drop_disarms_learn_on_the_previous_sample(cx: &mut TestAppContext) {
+    let (view, cx) = sliced_panel(cx);
+    click(cx, "slice-learn");
+    let mut events = cx.events(&view);
+    change_zones(&view, cx, |zones| {
+        let mut new = zones[0].clone();
+        new.id = moss_project_model::ZoneId::from_raw(3);
+        new.zone.file = moss_project_model::FileHash([3; 32]);
+        zones.push(new);
+    });
+    view.update(cx, |v, cx| v.held_keys([44].into_iter(), cx));
+    assert!(events.try_recv().is_err());
+}
+
+#[gpui::test]
+fn concurrent_extension_limits_shift_to_the_remaining_frames(cx: &mut TestAppContext) {
+    let (view, cx) = sliced_panel(cx);
+    let mut events = cx.events(&view);
+    let option = Modifiers {
+        alt: true,
+        ..Modifiers::none()
+    };
+    let at = center(cx, "sample-0");
+    let to = at + point(px(42.), px(0.));
+    cx.simulate_mouse_down(at, MouseButton::Left, option);
+    cx.simulate_mouse_move(to, MouseButton::Left, option);
+    change_zones(&view, cx, |zones| zones[1].zone.end = 47500);
+    cx.simulate_mouse_up(to, MouseButton::Left, option);
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        PanelEvent::Slice(_, moss_project_model::SliceEdit::Shift(500))
+    ));
+}
+
+#[gpui::test]
+fn concurrent_cut_on_the_left_cancels_the_border_drag(cx: &mut TestAppContext) {
+    let (view, cx) = sliced_panel(cx);
+    let mut events = cx.events(&view);
+    let none = Modifiers::none();
+    let at = center(cx, "slice-line-1");
+    let to = at + point(px(42.), px(0.));
+    cx.simulate_mouse_down(at, MouseButton::Left, none);
+    cx.simulate_mouse_move(to, MouseButton::Left, none);
+    change_zones(&view, cx, |zones| {
+        let mut middle = zones[0].clone();
+        middle.id = moss_project_model::ZoneId::from_raw(3);
+        middle.zone.start = 18000;
+        middle.zone.root = 38;
+        middle.zone.keys = (38, 38);
+        zones[0].zone.end = 18000;
+        zones.push(middle);
+    });
+    cx.simulate_mouse_up(to, MouseButton::Left, none);
+    assert!(events.try_recv().is_err());
+}
+
+#[gpui::test]
+fn decay_drag_holds_both_values_and_finishes_once_even_on_close(cx: &mut TestAppContext) {
+    for close in [false, true] {
+        let (view, cx) = sampler_panel(cx, 0);
+        let mut events = cx.events(&view);
+        let start = center(cx, "envelope-2006-decay");
+        let none = Modifiers::none();
+        let end = start + point(px(20.), px(27.));
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_move(end, MouseButton::Left, none);
+        let PanelEvent::Turn {
+            knobs,
+            finished: false,
+            ..
+        } = events.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(knobs.len(), 2);
+        assert_eq!(knobs[0].0, 2007);
+        assert!(knobs[0].1 > 380.);
+        assert_eq!(knobs[1], (2008, 50.));
+        view.update(cx, |v, cx| {
+            let mut data = v.get(7).unwrap().panel.read(cx).data.clone();
+            data.values.extend([(2007, 0.), (2008, 0.), (2009, 150.)]);
+            v.set_values(7, &data.values, cx);
+            data.values.insert(2009, 120.);
+            v.set_data(vec![data], cx);
+            let p = v.get(7).unwrap().panel.read(cx);
+            for &(id, value) in &knobs {
+                assert_eq!(p.value(id), value);
+            }
+            assert_eq!(p.value(2009), 120.);
+            if close {
+                v.close(7, cx);
+            }
+        });
+        if close {
+            assert_eq!(events.try_recv().unwrap(), PanelEvent::StopSample(7));
+        }
+        cx.simulate_mouse_up(end, MouseButton::Left, none);
+        assert_eq!(
+            events.try_recv().unwrap(),
+            PanelEvent::Turn {
+                slot: 7,
+                knobs,
+                finished: true
+            }
+        );
+        assert!(events.try_recv().is_err());
+    }
+}
+
+#[gpui::test]
+fn handles_share_reset_menu_and_text_entry_with_the_values(cx: &mut TestAppContext) {
+    let (view, cx) = sampler_panel(cx, 0);
+    let mut events = cx.events(&view);
+    let none = Modifiers::none();
+    for (id, knob) in [
+        ("envelope-2006-decay", 2007),
+        ("envelope-2006-sustain", 2008),
+        ("tab-2040-2", 2040),
+    ] {
+        let at = center(cx, id);
+        cx.simulate_mouse_down(at, MouseButton::Right, none);
+        cx.simulate_mouse_up(at, MouseButton::Right, none);
+        assert_eq!(
+            events.try_recv().unwrap(),
+            PanelEvent::OpenMenu { slot: 7, knob, at }
+        );
+    }
+    double(cx, "envelope-2006-decay");
+    cx.simulate_input("90 ms");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(events.try_recv().unwrap(), turn(2007, 90., true));
+    double(cx, "knob-2008");
+    cx.simulate_input("25");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(events.try_recv().unwrap(), turn(2008, 25., true));
+    let at = center(cx, "envelope-2006-decay");
+    cx.simulate_click(at, Modifiers { alt: true, ..none });
+    assert_eq!(
+        events.try_recv().unwrap(),
+        PanelEvent::Reset {
+            slot: 7,
+            knobs: vec![2007, 2008]
+        }
+    );
+    view.update(cx, |v, cx| {
+        let p = v.get(7).unwrap().panel.read(cx);
+        assert_eq!((p.value(2007), p.value(2008)), (380., 100.));
+    });
+    double(cx, "envelope-2006-sustain");
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("text-field").is_none());
+    assert!(events.try_recv().is_err());
+}
+
+#[gpui::test]
+fn mode_tabs_keep_release_and_slice_opens_without_cutting(cx: &mut TestAppContext) {
+    let (view, cx) = sampler_panel(cx, 0);
+    let mut events = cx.events(&view);
+    assert!(cx.debug_bounds("envelope-2010-dim").is_some());
+    let at = center(cx, "envelope-2010-attack");
+    let end = at + point(px(20.), px(0.));
+    let none = Modifiers::none();
+    cx.simulate_mouse_down(at, MouseButton::Left, none);
+    cx.simulate_mouse_move(
+        end,
+        MouseButton::Left,
+        Modifiers {
+            shift: true,
+            ..none
+        },
+    );
+    cx.simulate_mouse_move(end, None, none);
+    let PanelEvent::Turn {
+        knobs,
+        finished: false,
+        ..
+    } = events.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(knobs[0].0, 2010);
+    assert!(knobs[0].1 > 3. && knobs[0].1 < 5.);
+    assert_eq!(events.try_recv().unwrap(), turn(2010, knobs[0].1, true));
+    view.update(cx, |v, cx| {
+        v.set_values(7, &BTreeMap::from([(2000, 0.), (2009, 555.)]), cx)
+    });
+    assert!(cx.debug_bounds("envelope-2010-on").is_some());
+    for (tab, mode) in [("tab-2040-1", 1.), ("tab-2040-2", 2.), ("tab-2040-0", 0.)] {
+        click(cx, tab);
+        assert_eq!(events.try_recv().unwrap(), turn(2040, mode, true));
+        assert!(events.try_recv().is_err());
+        for id in [
+            "envelope-2006-release",
+            "envelope-2010-release",
+            "knob-2009",
+            "knob-2013",
+        ] {
+            assert_eq!(cx.debug_bounds(id).is_some(), mode == 0.);
+        }
+        assert_eq!(cx.debug_bounds("slice-By hand").is_some(), mode == 2.);
+    }
+    view.update(cx, |v, cx| {
+        assert_eq!(v.get(7).unwrap().panel.read(cx).value(2009), 555.)
+    });
+}
+
+#[gpui::test]
+fn instrument_controls_fit_separately_in_every_mode(cx: &mut TestAppContext) {
+    let (view, cx) = sampler_panel(cx, 0);
+    let sample = view.update(cx, |v, cx| v.get(7).unwrap().panel.read(cx).data.clone());
+    for loaded in [true, false] {
+        for mode in 0..=3 {
+            let synth = mode == 3;
+            if loaded && synth {
+                continue;
+            }
+            let mut d = sample.clone();
+            if !loaded {
+                d.zones.clear();
+            }
+            if synth {
+                d.effect = Face::Instrument(Instrument::Synth);
+            } else {
+                d.values.insert(2040, mode as f64);
+            }
+            view.update(cx, |v, cx| v.set_data(vec![d], cx));
+            let frame = cx.debug_bounds("effect-7").unwrap();
+            assert_eq!(frame.size.width, px(900.));
+            assert!(frame.size.height <= px(if synth { 520. } else { 664. }));
+            let mut ids = vec![
+                "knob-2000",
+                "knob-2001",
+                "knob-2002",
+                "knob-2003",
+                "knob-2004",
+                "knob-2005",
+                "knob-2006",
+                "knob-2007",
+                "knob-2008",
+                "knob-2010",
+                "knob-2011",
+                "knob-2012",
+                "knob-2014",
+                "knob-2015",
+                "envelope-2006-attack",
+                "envelope-2006-decay",
+                "envelope-2006-sustain",
+                "envelope-2010-attack",
+                "envelope-2010-decay",
+                "envelope-2010-sustain",
+            ];
+            if synth || mode == 0 {
+                ids.extend([
+                    "knob-2009",
+                    "knob-2013",
+                    "envelope-2006-release",
+                    "envelope-2010-release",
+                ]);
+            }
+            if synth {
+                ids.extend([
+                    "knob-2016",
+                    "knob-2017",
+                    "knob-2018",
+                    "knob-2019",
+                    "knob-2020",
+                    "knob-2021",
+                    "knob-2022",
+                    "knob-2023",
+                    "knob-2024",
+                    "knob-2025",
+                    "knob-2026",
+                    "knob-2027",
+                    "knob-2028",
+                    "knob-2029",
+                    "knob-2030",
+                    "knob-2031",
+                ]);
+            } else {
+                ids.extend(["tab-2040-0", "tab-2040-1", "tab-2040-2"]);
+            }
+            if loaded {
+                ids.extend([
+                    "sample-zoom",
+                    "sample-height",
+                    "sample-0",
+                    "sample-1",
+                    "sample-time-0",
+                    "sample-time-1",
+                    "sample-time-2",
+                    "sample-bar",
+                    "zone-0",
+                    "zone-field-0",
+                    "zone-field-1",
+                    "zone-field-2",
+                    "zone-field-3",
+                    "zone-field-4",
+                    "zone-field-5",
+                    "zone-field-6",
+                    "zone-field-7",
+                    "zone-field-8",
+                    "sampler-Loop",
+                    "sampler-Reverse",
+                    "sampler-Map from C1",
+                    "sampler-Remove",
+                ]);
+                if mode == 2 {
+                    ids.extend([
+                        "slice-Transients",
+                        "slice-Beats",
+                        "slice-Equal",
+                        "slice-By hand",
+                        "slice-First Key",
+                        "slice-Key",
+                        "slice-map",
+                        "slice-learn",
+                    ]);
+                    // The tools are there already, so the button would do nothing.
+                    assert!(cx.debug_bounds("sampler-Slice").is_none());
+                } else {
+                    ids.extend(["sampler-Slice", "sample-2", "sample-3", "sample-4"]);
+                }
+            }
+            let mut seen = vec![];
+            for id in ids {
+                let b = cx
+                    .debug_bounds(id)
+                    .unwrap_or_else(|| panic!("missing {id} in mode {mode}"));
+                assert!(!b.is_empty() && b.intersect(&frame) == b, "{id} {b:?}");
+                for (other, bounds) in &seen {
+                    assert!(
+                        b.intersect(bounds).is_empty(),
+                        "{id} {b:?} overlaps {other} {bounds:?}"
+                    );
+                }
+                seen.push((id, b));
+            }
+        }
+    }
+}

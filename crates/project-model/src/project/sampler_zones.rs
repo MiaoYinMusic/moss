@@ -115,9 +115,11 @@ impl Editor {
         self.group("Load Sample", |e| {
             // Usually one. An undo, or two people who each load a first sample,
             // can leave others beside zones that have their own keys.
+            // Only where a zone lies counts, not its trim, loop or gain.
+            let place = |z: &Zone| (z.root, z.keys, z.velocities);
             let (whole, placed): (Vec<_>, Vec<_>) = (e.project().zones(slot))
                 .map(|(id, z)| (id, *z))
-                .partition(|(_, z)| *z == Zone::new(z.file, z.end));
+                .partition(|(_, z)| place(z) == place(&Zone::new(z.file, z.end)));
             if !(whole.is_empty() && placed.is_empty()) {
                 let mut free = (48..=127).filter(|key| {
                     placed

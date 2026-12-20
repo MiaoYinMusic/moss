@@ -124,6 +124,7 @@ application             App-wide profile, keyboard, plug-in list, start window, 
 - **File dialogs** all go through `file_dialogs.rs` so scripts can choose files for the user. See [UI tests](ui-tests.md).
 - **Icons** are custom drawings in `widgets/icons.rs`.
 - **Colors** live in `widgets/theme.rs`.
+- **Envelopes** live in `widgets/envelope.rs`. Panels call `self.envelope` with a frame, a name, four parameter IDs and the release and dim flags.
 
 ### Selection and linked controls
 

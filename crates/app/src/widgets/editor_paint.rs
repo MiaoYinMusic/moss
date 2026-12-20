@@ -11,6 +11,33 @@ use crate::widgets::theme;
 
 type Rect = Bounds<Pixels>;
 
+pub fn path(
+    w: &mut Window,
+    points: impl IntoIterator<Item = Point<Pixels>>,
+    width: f32,
+    color: Hsla,
+) {
+    let mut points = points.into_iter();
+    let Some(start) = points.next() else {
+        return;
+    };
+    let mut line = if width == 0. {
+        gpui::PathBuilder::fill()
+    } else {
+        gpui::PathBuilder::stroke(px(width))
+    };
+    line.move_to(start);
+    for point in points {
+        line.line_to(point);
+    }
+    if width == 0. {
+        line.close();
+    }
+    if let Ok(path) = line.build() {
+        w.paint_path(path, color);
+    }
+}
+
 pub fn rect(window: &mut Window, b: Rect, color: Hsla) {
     if b.size.width > px(0.0) && b.size.height > px(0.0) {
         window.paint_quad(fill(b, color));

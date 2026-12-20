@@ -46,6 +46,19 @@ fn button(text: impl Into<gpui::SharedString>, lit: bool) -> Div {
         .child(text.into())
 }
 
+fn captioned(title: &'static str, value: String) -> Div {
+    centered()
+        .flex_col()
+        .rounded(px(4.))
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(theme::text_dim())
+                .child(title),
+        )
+        .child(value)
+}
+
 impl Panel {
     pub(super) fn preset_button(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
         let names = match self.data.effect {
@@ -146,22 +159,25 @@ impl Panel {
             Instrument::Synth => {
                 let rows = [
                     (
+                        43.,
                         "Oscillators",
                         [2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023],
                     ),
-                    ("Filter", [2000, 2001, 2002, 2003, 2004, 2031, 2005, 2014]),
                     (
-                        "Envelopes",
-                        [2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013],
+                        154.,
+                        "Filter",
+                        [2000, 2001, 2002, 2003, 2004, 2031, 2005, 2014],
                     ),
                     (
+                        405.,
                         "Modulation",
                         [2024, 2025, 2026, 2027, 2028, 2015, 2029, 2030],
                     ),
                 ];
-                body.children(rows.into_iter().enumerate().map(|(i, (name, ids))| {
-                    self.group(area(10., 43. + 111. * i as f32, 878., 106.), name, &ids, cx)
-                }))
+                self.envelope_cards(body, 265., false, cx).children(
+                    rows.into_iter()
+                        .map(|(y, name, ids)| self.group(area(10., y, 878., 106.), name, &ids, cx)),
+                )
             }
             Instrument::Drums => {
                 let mut body = body;
@@ -263,23 +279,81 @@ impl Panel {
                 })
                 .map(|s| s.id);
         }
+        let selected = self.selection.zone.or_else(|| zones.first().map(|z| z.id));
+        if self.selection.learn != selected {
+            self.selection.learn = None;
+        }
+    }
+
+    fn envelope_cards(&self, mut body: Div, y: f32, sampler: bool, cx: &Context<Self>) -> Div {
+        let release = !sampler || self.value(2040) == 0.;
+        for (x, title, ids, knobs) in [
+            (
+                10.,
+                if sampler { "Filter" } else { "Filter Envelope" },
+                [2010, 2011, 2012, 2013],
+                &[2001, 2002, 2003, 2004][..],
+            ),
+            (
+                453.,
+                if sampler { "Amp" } else { "Amp Envelope" },
+                [2006, 2007, 2008, 2009],
+                &[2014, 2005, 2015][..],
+            ),
+        ] {
+            let filter = ids[0] == 2010;
+            let dim = filter && self.value(2000) == 3.;
+            let top = if sampler { 114. } else { 28. };
+            let mut card = area(x, y, 435., top + 106.)
+                .rounded(px(7.))
+                .bg(theme::card())
+                .child(
+                    area(10., 6., 140., 18.)
+                        .text_color(theme::text_dim())
+                        .text_size(px(11.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(title),
+                );
+            if sampler {
+                if filter {
+                    card =
+                        card.child(area(309., 4., 118., 24.).child(self.control(2000, true, cx)));
+                }
+                card = card.child(self.row(
+                    area(8., 29., 419., 81.).when(dim, |d| d.opacity(0.5)),
+                    knobs,
+                    cx,
+                ));
+            }
+            let frame = area(8., top, 419., 102.);
+            body = body.child(card.child(self.envelope(frame, title, ids, release, dim, cx)));
+        }
+        body
+    }
+
+    fn mode_tabs(&self, cx: &Context<Self>) -> Div {
+        let Kind::Choice(items) = self.data.effect.parameter(2040).unwrap().kind else {
+            unreachable!()
+        };
+        area(10., 42., 258., 26.)
+            .flex()
+            .gap(px(3.))
+            .children(items.iter().enumerate().map(|(i, &label)| {
+                let on = self.value(2040) == i as f64;
+                let tab = button(label, on)
+                    .relative()
+                    .flex_1()
+                    .h_full()
+                    .when(on, |d| d.children(self.mark(2040)));
+                self.target(tab, controls::Target::Tab(2040, i), cx)
+                    .when(!on, |d| d.hover(|s| s.bg(theme::control_hover())))
+            }))
     }
 
     fn sampler(&self, body: Div, cx: &Context<Self>) -> Div {
-        let rows = [
-            [2040, 2000, 2001, 2002, 2003, 2004, 2005, 2015, 2014],
-            [2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013, 0],
-        ];
-        let mut body = body.children(rows.iter().enumerate().map(|(i, row)| {
-            let ids = &row[..9 - i];
-            self.row(
-                area(10., 436. + i as f32 * 97., 878., 90.)
-                    .bg(theme::card())
-                    .rounded(px(6.)),
-                ids,
-                cx,
-            )
-        }));
+        let mut body = self
+            .envelope_cards(body.font_features(widgets::even_digits()), 433., true, cx)
+            .child(self.mode_tabs(cx));
         let zones = &self.data.zones;
         let current = zones
             .iter()
@@ -287,13 +361,13 @@ impl Panel {
             .unwrap_or(0);
         let Some(view) = zones.get(current) else {
             return body.child(
-                area(10., 45., 878., 380.)
+                area(10., 76., 878., 349.)
                     .bg(theme::lcd())
                     .rounded(px(7.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(15.))
+                    .text_size(px(14.))
                     .child("Drop an audio file or region here to load a sample"),
             );
         };
@@ -304,7 +378,21 @@ impl Panel {
             .filter(|t| t.id == id)
             .map_or(view.zone, |t| t.preview);
         let slicing = self.slicing(id);
-        body = body.child(self.waveform(view, z, cx));
+        body = body
+            .child(
+                area(282., 42., 530., 26.)
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(div().min_w_0().truncate().child(view.name.clone()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(theme::text_dim())
+                            .child(format!("{} of {}", current + 1, zones.len())),
+                    ),
+            )
+            .child(self.waveform(view, z, cx));
         let first = current / 10 * 10;
         for (i, s) in zones.iter().enumerate().skip(first).take(10) {
             let key = s.zone.root;
@@ -323,9 +411,11 @@ impl Panel {
             );
             let zone = s.id;
             body = body.child(
-                area(45. + (i - first) as f32 * 81., 297., 76., 52.).child(
+                area(45. + (i - first) as f32 * 81., 327., 76., 36.).child(
                     widgets::findable(
-                        button(name, i == current).relative(),
+                        button(name, i == current)
+                            .when(i != current, |d| d.bg(theme::card()))
+                            .relative(),
                         format!("zone-{i}"),
                         tip.clone(),
                     )
@@ -334,7 +424,7 @@ impl Panel {
                     .child(
                         div()
                             .text_color(theme::text_dim())
-                            .text_size(px(10.))
+                            .text_size(px(11.))
                             .max_w(px(70.))
                             .truncate()
                             .child(if s.state == FileState::Ready {
@@ -365,7 +455,7 @@ impl Panel {
             (858., "›", (current + 1).min(zones.len() - 1)),
         ] {
             let zone = zones[index].id;
-            body = body.child(area(x, 297., 30., 52.).child(
+            body = body.child(area(x, 327., 30., 36.).child(
                 button(text, false).size_full().on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |p, _, _, cx| {
@@ -376,110 +466,115 @@ impl Panel {
                 ),
             ));
         }
-        for (i, label) in ["Loop", "Reverse", "Map from C1", "Remove", "Slice"]
-            .into_iter()
-            .enumerate()
-        {
-            let lit = match i {
-                0 => z.sustain.is_some(),
-                1 => z.reverse,
-                4 => slicing,
-                _ => false,
-            };
-            body = body.child(
-                area(10. + 112. * i as f32, 360., 105., 28.).child(
-                    widgets::findable(
-                        button(label, lit).relative(),
-                        format!("sampler-{label}"),
-                        label,
-                    )
-                    .size_full()
-                    .debug_selector(move || format!("sampler-{label}"))
-                    .id(("sampler", i))
-                    .accessibility_id(format!("sampler-{label}"))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |p, _, _, cx| {
-                            let mut next = z;
-                            match i {
-                                0 => {
-                                    next.sustain = z.sustain.is_none().then_some((z.start, z.end));
-                                    next.crossfade = 0;
-                                }
-                                1 => next.reverse = !z.reverse,
-                                2 => return cx.emit(PanelEvent::Map(p.data.slot)),
-                                4 => {
-                                    p.toggle_slices(id);
-                                    cx.notify();
-                                    return;
-                                }
-                                _ => return cx.emit(PanelEvent::Remove(id)),
-                            }
-                            cx.emit(PanelEvent::Zone(id, next));
-                        }),
-                    ),
-                ),
+        let mut strip = area(10., 371., 878., 54.).rounded(px(6.)).bg(theme::card());
+        for (x, width, group) in [
+            (6., 138., "Keys"),
+            (156., 92., "Velocity"),
+            (260., 234., "Sound"),
+        ] {
+            strip = strip.child(
+                area(x, 2., width, 15.)
+                    .text_center()
+                    .text_size(px(11.))
+                    .text_color(theme::text_dim())
+                    .child(group),
             );
         }
-        let summary = format!(
-            "Zone {} of {}    ·    Fade {:.0} ms",
-            current + 1,
-            zones.len(),
-            z.crossfade as f64 / SAMPLE_RATE * 1000.
-        );
-        if slicing {
-            let armed = self.selection.learn == Some(id);
-            let learn = if armed { "Play a key…" } else { "Learn Key" };
-            body = body.child(area(572., 360., 101., 28.).child(
-                named(button(learn, armed), "slice-learn".into(), learn).on_mouse_down(
+        for x in [150., 254., 500.] {
+            strip = strip.child(area(x, 6., 1., 42.).bg(theme::divider()));
+        }
+        let fields = [
+            (6., 46., "Root", key_name(z.root)),
+            (52., 46., "Low", key_name(z.keys.0)),
+            (98., 46., "High", key_name(z.keys.1)),
+            (156., 46., "Low", z.velocities.0.to_string()),
+            (202., 46., "High", z.velocities.1.to_string()),
+            (260., 70., "Gain", format!("{:.1} dB", z.gain_db)),
+            (330., 52., "Pan", format!("{:.2}", z.pan)),
+            (382., 64., "Fine", format!("{:.0} ct", z.cents)),
+            (446., 48., "Choke", z.choke.to_string()),
+        ];
+        for (i, (x, width, title, value)) in fields.into_iter().enumerate() {
+            let label = format!("{title} {value}");
+            let field = named(captioned(title, value), format!("zone-field-{i}"), label)
+                .cursor(CursorStyle::ResizeUpDown)
+                .hover(|s| s.bg(theme::control_hover()))
+                .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |p, _, _, cx| {
-                        p.selection.learn = (!armed).then_some(id);
-                        cx.notify();
+                    cx.listener(move |p, e: &MouseDownEvent, w, cx| {
+                        p.begin_trim(Trim::new(id, z, waveform::Handle::Field(i), e), w, cx);
+                    }),
+                );
+            strip = strip.child(area(x, 17., width, 35.).child(field));
+        }
+        for (x, width, label, on) in [
+            (509., 51., "Loop", z.sustain.is_some()),
+            (564., 64., "Reverse", z.reverse),
+        ] {
+            strip = strip.child(area(x, 14., width, 26.).child(
+                named(button(label, on), format!("sampler-{label}"), label).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |_, _, _, cx| {
+                        let mut next = z;
+                        if label == "Loop" {
+                            next.sustain = z.sustain.is_none().then_some((z.start, z.end));
+                            next.crossfade = 0;
+                        } else {
+                            next.reverse = !z.reverse;
+                        }
+                        cx.emit(PanelEvent::Zone(id, next));
                     }),
                 ),
             ));
-            body = body.child(area(684., 366., 204., 20.).child(format!(
-                "Zone {} of {}",
-                current + 1,
-                zones.len()
-            )));
-        } else {
-            body = body.child(area(578., 366., 310., 20.).child(summary));
         }
-        let fields = [
-            format!("Root {}", key_name(z.root)),
-            format!("Low {}", key_name(z.keys.0)),
-            format!("High {}", key_name(z.keys.1)),
-            format!("Vel Lo {}", z.velocities.0),
-            format!("Vel Hi {}", z.velocities.1),
-            format!("{:.1} dB", z.gain_db),
-            format!("Pan {:.2}", z.pan),
-            format!("{:.0} ct", z.cents),
-            format!("Choke {}", z.choke),
-        ];
-        for (i, label) in fields.into_iter().enumerate() {
-            body = body.child(
-                area(10. + 98. * i as f32, 397., 93., 29.).child(
-                    widgets::findable(
-                        button(label.clone(), false).relative(),
-                        format!("zone-field-{i}"),
-                        label,
+        if slicing {
+            let armed = self.selection.learn == Some(id);
+            let learn = if armed { "Play a key…" } else { "Learn Key" };
+            strip = strip.child(
+                area(638., 15., 78., 24.).child(
+                    named(
+                        button(learn, armed).text_size(px(11.)),
+                        "slice-learn".into(),
+                        learn,
                     )
-                    .size_full()
-                    .cursor(CursorStyle::ResizeUpDown)
-                    .id(("zone-field", i))
-                    .accessibility_id(format!("zone-field-{i}"))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |p, e: &MouseDownEvent, w, cx| {
-                            p.begin_trim(Trim::new(id, z, waveform::Handle::Field(i), e), w, cx);
+                        cx.listener(move |p, _, _, cx| {
+                            p.selection.learn = (!armed).then_some(id);
+                            cx.notify();
                         }),
                     ),
                 ),
             );
         }
-        body
+        let map = named(
+            button("Map from C1", false).text_size(px(11.)),
+            "sampler-Map from C1".into(),
+            "Map from C1",
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|p, _, _, cx| cx.emit(PanelEvent::Map(p.data.slot))),
+        );
+        let remove = named(
+            centered()
+                .text_size(px(11.))
+                .text_color(theme::text_dim())
+                .cursor_pointer()
+                .child("Remove"),
+            "sampler-Remove".into(),
+            "Remove",
+        )
+        .hover(|s| s.text_color(theme::alarm()))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::Remove(id))),
+        );
+        body.child(
+            strip
+                .child(area(720., 15., 88., 24.).child(map))
+                .child(area(812., 15., 62., 24.).child(remove)),
+        )
     }
 
     pub(super) fn sample_tracker(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
