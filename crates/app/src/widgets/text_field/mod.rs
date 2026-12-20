@@ -4,16 +4,16 @@
 use std::{ops::Range, time::Duration};
 
 use gpui::{
-    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementInputHandler,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Global, KeyBinding, KeyDownEvent,
-    Modifiers, MouseButton, MouseDownEvent, Pixels, Point, Render, ShapedLine, SharedString, Task,
-    TextAlign, TextStyle, UTF16Selection, Window, actions, canvas, div, fill, point, prelude::*,
-    px,
+    Action, App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementInputHandler,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Global, KeyBinding,
+    KeyBindingContextPredicate, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, Pixels,
+    Point, Render, ShapedLine, SharedString, Task, TextAlign, TextStyle, UTF16Selection, Window,
+    actions, canvas, div, fill, point, prelude::*, px,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 pub use crate::commands::SelectAll;
-use crate::commands::{Copy, Cut, DeleteSelection, Paste, Redo, Undo};
+use crate::commands::{Copy, Cut, DeleteSelection, Paste, Redo, Undo, bound};
 use crate::{widgets, widgets::theme};
 
 actions!(text_field, [ConsumeKey]);
@@ -28,15 +28,22 @@ fn install_commands(cx: &mut App) {
     cx.set_global(FieldCommands);
     // Dialogs also use TextField to suppress project commands. Bind only in the
     // actual editor. Bindings run before even a dialog's capture_key_down.
-    let field = Some("EditingText");
+    let field = || KeyBindingContextPredicate::parse("EditingText").expect("valid");
     let composing = Some("Composing");
+    let edit = |key: &'static str, action: Box<dyn Action>| {
+        KeyBinding::load(&bound(key), action, Some(field().into()), false, None, cx)
+            .expect("valid key")
+    };
+    let edits = [
+        edit("cmd-x", Box::new(Cut)),
+        edit("cmd-c", Box::new(Copy)),
+        edit("cmd-v", Box::new(Paste)),
+        edit("cmd-a", Box::new(SelectAll)),
+        edit("cmd-z", Box::new(Undo)),
+        edit("cmd-shift-z", Box::new(Redo)),
+    ];
+    cx.bind_keys(edits);
     cx.bind_keys([
-        KeyBinding::new("cmd-x", Cut, field),
-        KeyBinding::new("cmd-c", Copy, field),
-        KeyBinding::new("cmd-v", Paste, field),
-        KeyBinding::new("cmd-a", SelectAll, field),
-        KeyBinding::new("cmd-z", Undo, field),
-        KeyBinding::new("cmd-shift-z", Redo, field),
         KeyBinding::new("escape", ConsumeKey, composing),
         KeyBinding::new("enter", ConsumeKey, composing),
         KeyBinding::new("up", ConsumeKey, composing),

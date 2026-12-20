@@ -44,7 +44,11 @@ fn editing_keeps_whole_graphemes_and_selection_direction(cx: &mut TestAppContext
 #[gpui::test]
 fn words_and_ends(cx: &mut TestAppContext) {
     let (field, cx) = field(cx, "Big blue sky");
+    // Ctrl+A selects all on Linux, as everywhere there.
+    #[cfg(target_os = "macos")]
     cx.simulate_keystrokes("ctrl-a alt-right shift-alt-right");
+    #[cfg(target_os = "linux")]
+    cx.simulate_keystrokes("home alt-right shift-alt-right");
     check(cx, &field, "Big blue sky", 3..8);
     cx.simulate_keystrokes("right shift-alt-left");
     check(cx, &field, "Big blue sky", 4..8);
@@ -85,9 +89,9 @@ fn menu_actions_and_shortcuts_edit_only_the_selection(cx: &mut TestAppContext) {
         cx.set_menus(crate::commands::app_menus(&[], None));
     });
     let (field, cx) = field(cx, "One two");
-    cx.simulate_keystrokes("end alt-shift-left cmd-c home cmd-v");
+    cx.simulate_keystrokes("end alt-shift-left secondary-c home secondary-v");
     check(cx, &field, "twoOne two", 3..3);
-    cx.simulate_keystrokes("cmd-a cmd-x");
+    cx.simulate_keystrokes("secondary-a secondary-x");
     check(cx, &field, "", 0..0);
     for action in ["Paste", "Select All", "Copy", "Cut"] {
         edit_menu(cx, action);
@@ -97,20 +101,39 @@ fn menu_actions_and_shortcuts_edit_only_the_selection(cx: &mut TestAppContext) {
     check(cx, &field, "twoOne two", 0..10);
     edit_menu(cx, "Redo");
     check(cx, &field, "", 0..0);
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     edit_menu(cx, "Delete");
     check(cx, &field, "", 0..0);
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     cx.write_to_clipboard(ClipboardItem::new_string(
         " 你\r\n好\rA\nB\u{2028}C ".into(),
     ));
-    cx.simulate_keystrokes("cmd-v cmd-shift-z");
+    cx.simulate_keystrokes("secondary-v secondary-shift-z");
     check(cx, &field, " 你 好 A B C ", 15..15);
-    cx.simulate_keystrokes("cmd-z cmd-shift-z");
+    cx.simulate_keystrokes("secondary-z secondary-shift-z");
     check(cx, &field, " 你 好 A B C ", 15..15);
     field.update(cx, |field, cx| field.set_value("reset".into(), true, cx));
-    cx.simulate_keystrokes("cmd-z x");
+    cx.simulate_keystrokes("secondary-z x");
     check(cx, &field, "x", 1..1);
+}
+
+#[gpui::test]
+fn platform_edit_keys_reach_a_focused_field(cx: &mut TestAppContext) {
+    let (field, cx) = field(cx, "One two");
+    cx.simulate_keystrokes("secondary-a");
+    check(cx, &field, "One two", 0..7);
+    cx.simulate_keystrokes("secondary-c right secondary-v");
+    check(cx, &field, "One twoOne two", 14..14);
+    cx.simulate_keystrokes("shift-alt-left secondary-x");
+    check(cx, &field, "One twoOne ", 11..11);
+    cx.simulate_keystrokes("home secondary-v");
+    check(cx, &field, "twoOne twoOne ", 3..3);
+    cx.simulate_keystrokes("secondary-z");
+    check(cx, &field, "One twoOne ", 0..0);
+    cx.simulate_keystrokes("secondary-z");
+    check(cx, &field, "One twoOne two", 11..14);
+    cx.simulate_keystrokes("secondary-shift-z");
+    check(cx, &field, "One twoOne ", 0..0);
 }
 
 #[gpui::test]
@@ -147,9 +170,9 @@ fn pinyin_uses_utf16_even_between_paints(cx: &mut TestAppContext) {
     assert!(matches!(events.try_recv(), Ok(TextFieldEvent::Changed)));
     assert!(matches!(events.try_recv(), Ok(TextFieldEvent::Confirmed)));
     assert!(matches!(events.try_recv(), Ok(TextFieldEvent::Cancelled)));
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     check(cx, &field, "🎵X好", 0..8);
-    cx.simulate_keystrokes("cmd-shift-z");
+    cx.simulate_keystrokes("secondary-shift-z");
     check(cx, &field, "🎵你好", 7..7);
 }
 
@@ -279,7 +302,7 @@ fn focused_field_registers_text_input_and_blocks_project_keys(cx: &mut TestAppCo
         prefer_character_input: true,
         is_held: false,
     });
-    cx.simulate_keystrokes("space c cmd-right cmd-g cmd-z");
+    cx.simulate_keystrokes("space c secondary-right secondary-g secondary-z");
     check(cx, &field, "你 ", 4..4);
     field.update_in(cx, |f, w, cx| {
         f.replace_and_mark_text_in_range(None, "ni", None, w, cx)
