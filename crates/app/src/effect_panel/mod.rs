@@ -38,6 +38,8 @@ impl Face {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ZoneView {
+    pub analysis: Option<std::sync::Arc<moss_project_session::Analysis>>,
+    pub tempo: (f64, bool),
     pub id: moss_project_model::ZoneId,
     pub zone: moss_project_model::Zone,
     pub name: String,
@@ -94,6 +96,7 @@ pub enum PanelEvent {
     Play(u128, u8, bool),
     Preview(moss_project_model::ZoneId, bool),
     StopSample(u128),
+    Slice(moss_project_model::ZoneId, moss_project_model::SliceEdit),
     Zone(moss_project_model::ZoneId, moss_project_model::Zone),
     Remove(moss_project_model::ZoneId),
     Map(u128),
@@ -132,6 +135,7 @@ type Rect = Bounds<Pixels>;
 
 #[derive(Default)]
 pub struct Panels {
+    held_keys: u128,
     pub preview: Option<SamplePreview>,
     // Back to front. The empty part of the layer has no hitbox.
     stack: Vec<Floating>,
@@ -148,6 +152,21 @@ struct Floating {
 impl EventEmitter<PanelEvent> for Panels {}
 
 impl Panels {
+    pub fn held_keys(&mut self, keys: impl Iterator<Item = u8>, cx: &mut App) {
+        let held = keys.fold(0u128, |bits, key| bits | (1 << key));
+        let pressed = held & !self.held_keys;
+        self.held_keys = held;
+        if pressed != 0 {
+            for f in self.stack.iter().rev() {
+                if f.panel
+                    .update(cx, |p, cx| p.learn_key(pressed.trailing_zeros() as u8, cx))
+                {
+                    break;
+                }
+            }
+        }
+    }
+
     pub fn open(&mut self, data: PanelData, cx: &mut Context<Self>) {
         let PanelData { slot, effect, .. } = data;
         if let Some(view) = self.get(slot) {
@@ -261,6 +280,21 @@ impl Panels {
                 }
                 if changed {
                     p.changed(cx);
+                }
+            });
+        }
+    }
+
+    pub fn sampler_tempo(&mut self, slot: u128, bpm: f64, cx: &mut App) {
+        if let Some(f) = self.get(slot)
+            && f.effect == Face::Instrument(Instrument::Sampler)
+        {
+            f.panel.update(cx, |p, cx| {
+                for view in &mut p.data.zones {
+                    if !view.tempo.1 && view.tempo.0 != bpm {
+                        view.tempo.0 = bpm;
+                        cx.notify();
+                    }
                 }
             });
         }
@@ -487,6 +521,7 @@ impl Panel {
             }
         }
         if self.data != data {
+            self.sync_zones(&data.zones);
             self.data = data;
             self.changed(cx);
         }

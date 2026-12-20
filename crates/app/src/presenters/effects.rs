@@ -42,6 +42,10 @@ impl Effects {
     }
 
     pub fn changed(&self, session: &Session, changed: &Changed, cx: &mut App) {
+        if changed.held_keys {
+            self.panels
+                .update(cx, |p, cx| p.held_keys(session.held_keys(), cx));
+        }
         let slots = self.slots(cx);
         if slots.is_empty() || (changed.project.is_empty() && changed.files.is_empty()) {
             return;
@@ -61,6 +65,13 @@ impl Effects {
             let sound = &self.sound[..frames];
             self.panels.update(cx, |panels, cx| {
                 panels.set_values(slot.raw(), &values, cx);
+                if session.instrument(slot) == Some(moss_project_session::Instrument::Sampler) {
+                    panels.sampler_tempo(
+                        slot.raw(),
+                        session.project().tempo().bpm_at(session.playhead()).get(),
+                        cx,
+                    );
+                }
                 panels.set_meters(slot.raw(), meters, cx);
                 if frames == FRAMES {
                     panels.set_sound(slot.raw(), sound, SAMPLE_RATE, cx);
@@ -87,6 +98,9 @@ impl Effects {
                 session.stop_sample(Some(SlotId::from_raw(slot)));
                 Ok(())
             }
+            PanelEvent::Slice(id, ref edit) => Ok(session
+                .edit(|e| e.edit_slices(id, edit.clone()))
+                .map(drop)?),
             PanelEvent::Zone(id, z) => session.change_zone(id, z),
             PanelEvent::Remove(id) => session.remove_zone(id),
             PanelEvent::Map(slot) => session.map_zones(SlotId::from_raw(slot), 36),
@@ -127,6 +141,12 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
     let zones = session
         .zones(slot)
         .map(|(id, &zone)| ZoneView {
+            analysis: session.analysis(zone.file),
+            tempo: moss_project_session::slice_tempo(
+                session.project(),
+                zone.file,
+                session.playhead(),
+            ),
             id,
             zone,
             name: session
