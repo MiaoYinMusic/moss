@@ -13,6 +13,7 @@ pub enum Waveform<'a> {
     Even {
         peaks: &'a Peaks,
         level: usize,
+        ticks_per_column: f64,
         offset: f64,
         scale: f64,
     },
@@ -97,6 +98,7 @@ impl<'a> Waveform<'a> {
         Self::Even {
             peaks,
             level: peaks.level_for(width as usize),
+            ticks_per_column,
             offset,
             scale,
         }
@@ -108,12 +110,17 @@ impl<'a> Waveform<'a> {
             Self::Even {
                 peaks,
                 level,
+                ticks_per_column,
                 offset,
                 scale,
             } => {
                 let from = offset + ticks.start * scale;
                 let to = offset + ticks.end * scale;
-                let level = level.min(peaks.level_for((to - from) as usize));
+                let level = if ticks.end < ticks.start + ticks_per_column {
+                    peaks.level_for((to - from) as usize)
+                } else {
+                    level
+                };
                 peaks.range(level, from as usize..to.ceil() as usize)
             }
             Self::Preview {
@@ -193,6 +200,15 @@ pub fn synthetic(file: FileHash, length: Ticks) -> Peaks {
 mod tests {
     use super::*;
     use moss_project_model::{Bpm, FlexPoint, NewRecording, TrackId, demo};
+
+    #[test]
+    fn a_full_column_keeps_its_level_at_a_fractional_offset() {
+        let mut peaks = Peaks::new();
+        peaks.append(&[1.; 512]).unwrap();
+        peaks.append(&[0.; 3584]).unwrap();
+        let wave = Waveform::new(&peaks, 256.1, 1., 1024.);
+        assert_eq!(wave.column(0.0..1024.), peaks.range(1, 256..1281));
+    }
 
     #[test]
     fn a_partial_column_stops_at_the_section_edge() {

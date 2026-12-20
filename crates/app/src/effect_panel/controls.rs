@@ -671,7 +671,13 @@ impl Render for Panel {
             self.eq(cx)
         } else {
             self.groups(cx)
-        };
+        }
+        .children(self.choices.and_then(|id| self.menu(id, cx)))
+        .children(
+            self.preview
+                .as_ref()
+                .map(|v| v.wave(self.data.zones.is_empty())),
+        );
         let height = dimensions(self.data.effect).height;
         if height > w.viewport_size().height {
             let content = div().relative().w_full().h(height - px(TITLE)).child(
@@ -680,6 +686,7 @@ impl Render for Panel {
                     .top(-px(TITLE))
                     .w_full()
                     .h(height)
+                    .child(self.displays())
                     .child(body),
             );
             body = div().absolute().inset_0().top(px(TITLE)).child(
@@ -699,7 +706,6 @@ impl Render for Panel {
             .child(self.title(cx))
             .child(body)
             .children(self.preset_menu(cx))
-            .children(self.choices.and_then(|id| self.menu(id, cx)))
             .children(self.sample_tracker(cx))
             .when(self.drag.is_some(), |d| d.child(self.tracker(cx)))
     }
