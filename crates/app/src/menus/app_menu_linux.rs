@@ -207,7 +207,8 @@ impl AppMenu {
         if self.open.is_none() {
             self.back = window.focused(cx).map_or(Back::Window, Back::Focus);
             // Input methods stop for the menu, so what one composes stays as typed.
-            // After the event, as a dispatch here would let the press go on.
+            // Deferred: a dispatch inside the mouse handler lets the press
+            // propagate again, and the strip would then close the menu.
             if let Back::Focus(focus) = &self.back {
                 let focus = focus.clone();
                 window.defer(cx, move |window, cx| {
