@@ -1623,9 +1623,33 @@ mod tests {
         cx.run_until_parked();
         let (message, detail) = cx.pending_prompt().unwrap();
         assert_eq!(message, "Moss 99.1.0 is ready.");
-        assert!(detail.contains("Louder."), "{detail}");
+        assert_eq!(detail, "Louder.\n\nFaster.");
         cx.simulate_prompt_answer("When I Quit");
         cx.run_until_parked();
+        cx.update(|cx| updates::at_quit(cx));
+        assert_eq!(place.installed_version(), "Moss 99.1.0 (abc1234)");
+    }
+
+    #[gpui::test]
+    fn reading_release_notes_keeps_manual_updates_for_quit(cx: &mut TestAppContext) {
+        let (rig, place) = (Rig::without_project("Ann"), Place::new());
+        begin(&rig, &[], cx);
+        cx.update(|cx| {
+            settings_window::change_settings(cx, |s| s.update_by_itself = false).unwrap();
+            let notes = format!("**New**\n- Faster.\n{}", "More. ".repeat(100));
+            place.stage_with_notes(&notes, cx);
+            updates::check(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.pending_prompt().unwrap().1, "New\n• Faster.");
+        cx.simulate_prompt_answer("Release Notes");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.opened_url().unwrap(),
+            "https://github.com/MiaoYinMusic/moss/releases/tag/v99.1.0"
+        );
+        assert!(cx.update(Place::take_restart).is_none());
+        assert_eq!(place.installed_version(), "Moss 0.0.1 (abc1234)");
         cx.update(|cx| updates::at_quit(cx));
         assert_eq!(place.installed_version(), "Moss 99.1.0 (abc1234)");
     }

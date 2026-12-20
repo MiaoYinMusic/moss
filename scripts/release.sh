@@ -11,8 +11,9 @@
 #
 #   xcrun notarytool store-credentials moss-notary --team-id 4SXK77MBVA
 #
-# NOTES.md is a file outside of the repository that says what is new, in a few
-# lines. Moss shows it after the update.
+# Keep NOTES.md outside the repository. GitHub displays it as Markdown.
+# Moss shows about the first 600 characters as plain text, so the first
+# paragraph and the first list must stand on their own.
 set -euo pipefail
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 repository=MiaoYinMusic/moss

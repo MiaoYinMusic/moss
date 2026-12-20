@@ -6,6 +6,7 @@
 //! version as the Moss that talks to them.
 
 mod bundle;
+mod notes;
 mod release;
 #[cfg(test)]
 pub mod tests;
@@ -80,7 +81,10 @@ impl Updates {
         if let Some(installed) = self.source.installed()
             && installed.version == Version::current()
         {
-            let notes = shorten(&installed.notes);
+            let (mut notes, shortened) = notes::preview(&installed.notes, NOTES_SHOWN);
+            if shortened {
+                notes.push_str(&format!("\nAll notes: github.com/{REPOSITORY}/releases"));
+            }
             let news = format!(
                 "Moss was updated to version {}.\n{notes}",
                 installed.version
@@ -281,18 +285,31 @@ fn say(text: String, cx: &mut App) {
     }
 }
 
+fn buttons(shortened: bool) -> &'static [&'static str] {
+    if shortened {
+        &["Restart Now", "When I Quit", "Release Notes"]
+    } else {
+        &["Restart Now", "When I Quit"]
+    }
+}
+
 fn offer(cx: &mut App) {
     let Some(staged) = cx.global::<Updates>().ready.clone() else {
         return;
     };
     let message = format!("Moss {} is ready.", staged.version);
-    let notes = shorten(&staged.notes);
-    let answer = application::ask(&message, &notes, &["Restart Now", "When I Quit"], cx);
+    let (notes, shortened) = notes::preview(&staged.notes, NOTES_SHOWN);
+    let answer = application::ask(&message, &notes, buttons(shortened), cx);
     cx.spawn(async move |cx| {
         let answer = answer.await;
         cx.update(|cx| match answer {
             Some(0) => application::restart(cx),
-            Some(_) => cx.global_mut::<Updates>().is_wanted = true,
+            Some(index) => {
+                cx.global_mut::<Updates>().is_wanted = true;
+                if index == 2 {
+                    cx.open_url(&release::release_page(staged.version));
+                }
+            }
             None => {}
         });
     })
@@ -325,12 +342,4 @@ pub fn at_quit(cx: &App) {
     {
         eprintln!("Moss could not open itself again. {error}");
     }
-}
-
-fn shorten(notes: &str) -> String {
-    let mut short: String = notes.chars().take(NOTES_SHOWN).collect();
-    if short.len() < notes.len() {
-        short.push('…');
-    }
-    short
 }

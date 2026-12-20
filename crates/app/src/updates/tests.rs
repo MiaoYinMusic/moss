@@ -122,6 +122,14 @@ impl Place {
         cx.set_global(Updates::new(source, self.installed()));
     }
 
+    pub fn stage_with_notes(&self, notes: &str, cx: &mut App) {
+        let source = self.publish("v99.1.0", NEW);
+        let mut release = source.newest().unwrap();
+        release.notes = notes.to_owned();
+        source.fetch(&release).unwrap();
+        cx.set_global(Updates::new(source, self.installed()));
+    }
+
     /// The newest release is older than any Moss that has this test in it.
     pub fn take_release_back(&self) {
         self.answer("printf '%s\\n' v0.0.1 '' ''");
@@ -623,4 +631,143 @@ fn a_signed_app_that_prints_the_version_but_exits_unsuccessfully_is_rejected() {
     assert!(problem.text().contains("startup failed"), "{problem:?}");
     assert_eq!(source.staged(), None);
     assert_eq!(place.installed_version(), "Moss 0.0.1 (abc1234)");
+}
+
+#[test]
+fn the_notes_for_0_2_7_are_plain_text_and_the_preview_ends_before_calls() {
+    let markdown = "Talk to each other in a shared project, and cut, map and shape samples in the Sampler.
+
+- **Calls:** click the microphone beside **Play together**. Wear headphones. Everybody needs 0.2.7, and so does the sharing server.
+- **Sampler:** trim, zoom, and cut a loop into slices with their own keys. Drag the envelopes as curves, in the Synth too.
+- **Drag preview:** a dragged file shows where it lands and how long it is.
+- **Plug-ins:** Moss loads CLAP, and agents can write native plug-ins.
+
+Moss 0.2.6 and 0.2.7 can work on a project together until it gets a CLAP plug-in.
+
+**Calls**
+- The microphone is off until you click it. Recordings, meters and bounces contain nothing of a call.
+- The server stores no speech. There is no end-to-end encryption, so its owner could listen.
+- This is the first version with calls. Please tell us how they sound with your microphone and headset.
+
+**Sampler and Synth**
+- Every sample that you drop gets its own key, and pressing it plays only that one. Start and End cannot cross any more.
+- Slices come from transients, beats, equal parts or your own cuts, and each goes to a key.
+- Classic, One Shot and Slice are tabs above the waveform.
+
+**Plug-ins**
+- Update everybody before you add a CLAP plug-in to a shared project. Older copies of Moss stop receiving changes then, say so, and go on after their update.
+- Moss asks you before it adds a plug-in that an agent has written, and checks it in a separate process first.
+
+**More**
+- The keyboard of the Piano Roll shows the keys that you hold.
+- Space and the other key commands work again right after you type in a field.
+- A region with a missing or damaged recording is no longer silent after you convert it to the Sampler. Moss keeps it and names the recording.
+
+The [guides](https://github.com/MiaoYinMusic/moss/tree/main/docs) are sorted anew, in English and Chinese.
+";
+    let expected = "Talk to each other in a shared project, and cut, map and shape samples in the Sampler.
+
+• Calls: click the microphone beside Play together. Wear headphones. Everybody needs 0.2.7, and so does the sharing server.
+• Sampler: trim, zoom, and cut a loop into slices with their own keys. Drag the envelopes as curves, in the Synth too.
+• Drag preview: a dragged file shows where it lands and how long it is.
+• Plug-ins: Moss loads CLAP, and agents can write native plug-ins.
+
+Moss 0.2.6 and 0.2.7 can work on a project together until it gets a CLAP plug-in.
+
+Calls
+• The microphone is off until you click it. Recordings, meters and bounces contain nothing of a call.
+• The server stores no speech. There is no end-to-end encryption, so its owner could listen.
+• This is the first version with calls. Please tell us how they sound with your microphone and headset.
+
+Sampler and Synth
+• Every sample that you drop gets its own key, and pressing it plays only that one. Start and End cannot cross any more.
+• Slices come from transients, beats, equal parts or your own cuts, and each goes to a key.
+• Classic, One Shot and Slice are tabs above the waveform.
+
+Plug-ins
+• Update everybody before you add a CLAP plug-in to a shared project. Older copies of Moss stop receiving changes then, say so, and go on after their update.
+• Moss asks you before it adds a plug-in that an agent has written, and checks it in a separate process first.
+
+More
+• The keyboard of the Piano Roll shows the keys that you hold.
+• Space and the other key commands work again right after you type in a field.
+• A region with a missing or damaged recording is no longer silent after you convert it to the Sampler. Moss keeps it and names the recording.
+
+The guides are sorted anew, in English and Chinese.";
+    assert_eq!(
+        notes::preview(markdown, usize::MAX),
+        (expected.into(), false)
+    );
+    let (text, shortened) = notes::preview(markdown, NOTES_SHOWN);
+    assert!(!text.contains(['*', '`', '[', ']', '#']));
+    assert_eq!(text, expected.split_once("\n\nCalls\n").unwrap().0);
+    assert!(shortened);
+    assert_eq!(
+        buttons(shortened),
+        ["Restart Now", "When I Quit", "Release Notes"]
+    );
+    assert_eq!(
+        release::release_page(Version::parse("0.2.7").unwrap()),
+        "https://github.com/MiaoYinMusic/moss/releases/tag/v0.2.7"
+    );
+}
+
+#[test]
+fn short_notes_keep_names_and_formulas_and_need_only_two_buttons() {
+    let markdown = "## Changes ##\r\n<!-- a\ncomment -->\n\n\n* __Open__ `moss_server`\n+ _Try_ <b>my_file_1.wav</b>\n1. [*Read*](url) a*b*c and 2 * 3 * 4";
+    let (text, shortened) = notes::preview(markdown, NOTES_SHOWN);
+    assert_eq!(
+        text,
+        "Changes\n\n• Open moss_server\n• Try my_file_1.wav\n1. Read a*b*c and 2 * 3 * 4"
+    );
+    assert!(!text.contains(['`', '[', ']', '#', '…']));
+    assert!(!shortened);
+    assert_eq!(buttons(shortened), ["Restart Now", "When I Quit"]);
+}
+
+#[test]
+fn a_list_item_and_its_heading_fit_together_or_are_left_out() {
+    let notes = "New\n\n# Keys\n- Play";
+    assert_eq!(
+        notes::preview(notes, 16),
+        ("New\n\nKeys\n• Play".into(), false)
+    );
+    assert_eq!(notes::preview(notes, 15), ("New".into(), true));
+}
+
+#[test]
+fn long_lines_end_at_a_word_or_a_whole_character() {
+    assert_eq!(
+        notes::preview("One two three", 10),
+        ("One two…".into(), true)
+    );
+    assert_eq!(
+        notes::preview("更新\n说明", 5),
+        ("更新\n说明".into(), false)
+    );
+    assert_eq!(notes::preview("- 更新说明", 5), ("• 更新…".into(), true));
+    assert_eq!(notes::preview("更新\n说明", 4), ("更新".into(), true));
+    assert_eq!(
+        notes::preview("新的更新说明", 5),
+        ("新的更新…".into(), true)
+    );
+}
+
+#[test]
+fn only_the_notice_shortens_the_recorded_notes_and_points_to_all_releases() {
+    let place = Place::new();
+    let current = Version::current().to_string();
+    let source = place.publish(&current, &current);
+    let mut release = source.newest().unwrap();
+    release.notes = format!("**New**\n- Faster.\n{}", "More. ".repeat(100));
+    source.fetch(&release).unwrap();
+    source.mark_installed().unwrap();
+    assert_eq!(source.installed().unwrap().notes, release.notes);
+    let updates = Updates::new(source, place.installed());
+    assert_eq!(
+        updates.news,
+        [format!(
+            "Moss was updated to version {current}.\nNew\n• Faster.\nAll notes: github.com/MiaoYinMusic/moss/releases"
+        )]
+    );
 }

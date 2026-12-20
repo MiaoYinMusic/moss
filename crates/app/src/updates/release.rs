@@ -19,6 +19,10 @@ pub fn page(path: &str) -> String {
     format!("https://github.com/{REPOSITORY}/blob/main/{path}")
 }
 
+pub fn release_page(version: Version) -> String {
+    format!("https://github.com/{REPOSITORY}/releases/tag/v{version}")
+}
+
 /// The tag, the file for this kind of Mac, and the notes. See `scripts/release.sh`.
 const QUERY: &str = r#".tag_name,
     ([.assets[] | select(.name | test("^Moss-[0-9.]+-arm64\\.zip$"))
