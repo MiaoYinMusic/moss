@@ -59,6 +59,8 @@ const OFF_WITHOUT_INPUT: &str = "Your microphone is off because its input has ch
 const CANNOT_SEND: &str =
     "Moss could not send your voice. Switch your microphone off and on to try again.";
 const FAILED: &str = "Moss could not start the call. Close the project and open it again.";
+#[cfg(target_os = "linux")]
+const UNAVAILABLE: &str = "Voice calls are not available on Linux yet.";
 
 /// Whether people can talk here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -77,6 +79,9 @@ impl CallStatus {
     /// Why nobody can talk, as a sentence, unless it only takes a moment.
     pub fn problem(self) -> Option<&'static str> {
         match self {
+            // Calls are left here for want of a codec, not by choice.
+            #[cfg(target_os = "linux")]
+            Self::Left if codec_problem().is_some() => Some(UNAVAILABLE),
             Self::NotShared => Some(NOT_SHARED),
             Self::ServerTooOld => Some(TOO_OLD),
             Self::Full => Some(FULL),

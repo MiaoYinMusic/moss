@@ -483,4 +483,26 @@ mod linux {
             assert!(rig.call().callers.is_empty());
         }
     }
+
+    #[test]
+    fn the_call_says_why_it_cannot_be_heard_and_asking_joins_nothing() {
+        let mut rig = Rig::new("Anna");
+        let _microphone = rig.use_offline_input(1);
+        rig.share().unwrap();
+        rig.until("the project is shared", |s| {
+            s.sharing().status == SharingStatus::Connected
+        });
+        assert_eq!(UNAVAILABLE, codec_problem().unwrap().to_string());
+
+        for on in [false, true, true] {
+            rig.set_hears_call(on);
+            rig.tick();
+
+            assert_eq!(rig.call().status, CallStatus::Left, "{on}");
+            assert_eq!(rig.call().status.problem(), Some(UNAVAILABLE), "{on}");
+            assert!(rig.call.line.is_none(), "{on}");
+            assert!(!rig.call().microphone, "{on}");
+            assert_eq!(rig.recording.talks_on(), None, "{on}");
+        }
+    }
 }
