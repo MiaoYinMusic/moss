@@ -90,7 +90,8 @@ fn the_microphone_is_there_only_where_people_elsewhere_can_listen(cx: &mut TestA
     rig.cx.dispatch_action(ToggleCallMicrophone);
     rig.tick();
     assert!(!rig.call().microphone, "nothing would show that it is on");
-    assert!(rig.said().contains("on this Mac only"), "{}", rig.said());
+    let only = concat!("on this ", moss_project_session::computer!(), " only");
+    assert!(rig.said().contains(only), "{}", rig.said());
 }
 
 #[gpui::test]

@@ -461,7 +461,10 @@ impl ProjectWindow {
                     .text_color(theme::text_dim())
                     .child(text),
             )
-            .tooltip(widgets::tip("Master volume, only on this Mac"))
+            .tooltip(widgets::tip(concat!(
+                "Master volume, only on this ",
+                moss_project_session::computer!()
+            )))
             .into_any_element()
             .map(|volume| div().flex_none().child(volume))
     }

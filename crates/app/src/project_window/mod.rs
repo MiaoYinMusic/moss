@@ -1825,7 +1825,8 @@ mod midi_tests {
                     break;
                 }
                 if let Some(text) = banner {
-                    assert!(text.contains("still shared on this Mac"), "{text}");
+                    let still = concat!("still shared on this ", moss_project_session::computer!());
+                    assert!(text.contains(still), "{text}");
                     assert!(text.contains("localhost:1"), "{text}");
                     break;
                 }

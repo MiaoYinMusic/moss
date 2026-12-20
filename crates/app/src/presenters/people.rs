@@ -22,8 +22,12 @@ use crate::{widgets, widgets::theme};
 pub const TOGETHER: f32 = 116.0;
 /// The button for the microphone, with the gap beside it.
 pub const MICROPHONE: f32 = widgets::BAR_BUTTON + 1.0;
-const ONLY_HERE: &str = "This project is shared on this Mac only. To talk with people on other \
-    computers, click Share and share it through a server.";
+const ONLY_HERE: &str = concat!(
+    "This project is shared on this ",
+    moss_project_session::computer!(),
+    " only. To talk with people on other \
+    computers, click Share and share it through a server."
+);
 
 #[derive(Default)]
 pub struct People {

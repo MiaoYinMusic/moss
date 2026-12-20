@@ -681,7 +681,11 @@ fn slot_data(session: &Session, slot: &Slot) -> SlotData {
         }
         // On a bus, it has to run here to be heard.
         SlotStatus::NotInstalled if locked_by.is_some() => {
-            let why = "It is not installed on this Mac, so you hear the bus without it.";
+            let why = concat!(
+                "It is not installed on this ",
+                moss_project_session::computer!(),
+                ", so you hear the bus without it."
+            );
             (SlotState::Missing(why.into()), false, locked_by)
         }
         status if locked_by.is_some() => (slot_status(status), false, locked_by),
