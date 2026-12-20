@@ -1771,6 +1771,43 @@ fn a_recording_waiting_for_upload_is_downloading_until_the_sender_leaves() {
 }
 
 #[test]
+fn sampler_allows_omitting_a_missing_side_chain_and_reports_it() {
+    let mut rig = Rig::new("Anna");
+    import_clicks(&mut rig);
+    let mut desk = ActionRunner::new("Claude");
+    desk.look(&rig, &Pointing::default());
+    missing_recording(&mut rig);
+    desk.look(&rig, &Pointing::default());
+    perform(
+        &mut desk,
+        &mut rig,
+        &request(json!([
+            {"do":"add_effect","track":"Clicks","effect":"Compressor","as":"comp"},
+            {"do":"set_effect","slot":"comp","side_chain":"Missing"}
+        ])),
+    )
+    .unwrap();
+    let mut action = json!({"do":"slice_region","region":"r1"});
+    let error = perform(&mut desk, &mut rig, &request(json!([action]))).unwrap_err();
+    assert!(
+        error.text.contains("Lost") && error.text.contains("To render anyway"),
+        "{error}"
+    );
+    action["without_missing"] = json!(true);
+    let queued = perform(&mut desk, &mut rig, &request(json!([action]))).unwrap();
+    let job = finish(&mut desk, &mut rig, queued["job"].as_u64().unwrap());
+    assert!(
+        job["result"]["remarks"].to_string().contains("Lost"),
+        "{job}"
+    );
+    assert!(
+        rig.notices()
+            .iter()
+            .any(|n| n.starts_with("Loaded into Sampler.") && n.contains("Lost"))
+    );
+}
+
+#[test]
 fn sampler_job_reports_the_missing_recording_and_leaves_both_projects_alone() {
     let (mut anna, mut ben) = together();
     missing_recording(&mut anna);

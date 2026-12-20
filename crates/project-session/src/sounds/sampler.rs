@@ -192,6 +192,32 @@ impl Session {
     ) -> Result<JobId, SessionError> {
         self.sample_region(clip, SampleTarget::New, Some(at), by)
     }
+    pub fn unavailable_for_sample(
+        &self,
+        id: ClipId,
+    ) -> Result<Vec<(TrackId, crate::UnavailableAudio)>, SessionError> {
+        let piece = self.sample_piece(id)?;
+        let snapshot =
+            super::export::bounce_plan::Snapshot::new(&self.core, &self.sounds, false, true);
+        Ok(snapshot.unavailable_in(self, &piece, RenderOptions::default()))
+    }
+
+    fn sample_piece(&self, id: ClipId) -> Result<Piece, SessionError> {
+        let c = self
+            .project()
+            .clip(id)
+            .filter(|c| c.kind == TrackKind::Audio && !c.muted)
+            .ok_or_else(|| SessionError::say("Select an unmuted audio region."))?;
+        Ok(Piece {
+            lead: Default::default(),
+            name: c.name.clone(),
+            range: (c.start, c.start + c.length),
+            tracks: vec![c.track],
+            clips: [id].into(),
+            path: None,
+        })
+    }
+
     fn sample_region(
         &mut self,
         id: ClipId,
@@ -199,19 +225,7 @@ impl Session {
         at: Option<SliceAt>,
         by: Option<crate::AgentEdit>,
     ) -> Result<JobId, SessionError> {
-        let c = self
-            .project()
-            .clip(id)
-            .filter(|c| c.kind == TrackKind::Audio && !c.muted)
-            .ok_or_else(|| SessionError::say("Select an unmuted audio region."))?;
-        let piece = Piece {
-            lead: Default::default(),
-            name: c.name.clone(),
-            range: (c.start, c.start + c.length),
-            tracks: vec![c.track],
-            clips: [id].into(),
-            path: None,
-        };
+        let piece = self.sample_piece(id)?;
         self.sounds.enqueue(
             &self.core,
             Request {
