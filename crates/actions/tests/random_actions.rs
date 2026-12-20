@@ -1816,6 +1816,12 @@ fn recordings(seed: u64) -> Counts {
     )
     .unwrap();
     let zone = named(&p.view, "Sampler")["plug_ins"][0]["zones"][0]["id"].clone();
+    p.send(
+        &mut s,
+        json!([{"do":"slice_zone","zone":zone,"by":"equal","count":2+r.next(6)}]),
+    )
+    .unwrap();
+    let zone = named(&p.view, "Sampler")["plug_ins"][0]["zones"][0]["id"].clone();
     let mut edits = vec![
         json!({"do":"set_zone","zone":zone,"root":40+r.next(36),"gain_db":-4,"pan":-25}),
         json!({"do":"map_zones","slot":sampler,"first":30+r.next(20)}),

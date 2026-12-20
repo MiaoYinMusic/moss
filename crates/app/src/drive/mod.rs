@@ -361,6 +361,9 @@ enum Action<'a> {
     Type(&'a str),
     PasteFile(&'a str),
     Mouse(&'a str, Target<'a>, Modifiers),
+    DragFile(Target<'a>, &'a str),
+    DropFile,
+    ExitFile,
     Drag(Target<'a>, Target<'a>, Modifiers, Duration),
     Scroll(Target<'a>, Position, Modifiers),
     Pinch(Target<'a>, f32),
@@ -464,6 +467,13 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
     let verb = word(&mut line)?;
     let action = match verb {
         "windows" => Action::Windows,
+        "drag-file" => {
+            let at = target(&mut line)?;
+            ensure!(!line.is_empty(), "Supply a path for drag-file.");
+            return Ok(Action::DragFile(at, line));
+        }
+        "drop-file" => Action::DropFile,
+        "exit-file" => Action::ExitFile,
         "window" | "type" | "paste-file" | "choose" | "shot" | "text" | "state" | "project"
         | "clock" => {
             ensure!(!line.is_empty(), "Supply an argument for {verb}.");
@@ -843,6 +853,32 @@ impl Driver {
                 cx.update(|cx| cx.global::<Device>().pitch.set(pitch));
             }
             Action::Mouse(verb, target, mods) => self.mouse(verb, target, mods, cx).await?,
+            Action::DragFile(at, path) => {
+                let [position] = self.positions([at], cx).await?;
+                self.pointer = position;
+                let paths = gpui::ExternalPaths([path.into()].into_iter().collect());
+                self.event(
+                    gpui::FileDropEvent::Entered { position, paths },
+                    Modifiers::default(),
+                    cx,
+                )?;
+                self.event(
+                    gpui::FileDropEvent::Pending { position },
+                    Modifiers::default(),
+                    cx,
+                )?;
+            }
+            Action::DropFile => {
+                let position = self.pointer;
+                self.event(
+                    gpui::FileDropEvent::Submit { position },
+                    Modifiers::default(),
+                    cx,
+                )?
+            }
+            Action::ExitFile => {
+                self.event(gpui::FileDropEvent::Exited, Modifiers::default(), cx)?
+            }
             Action::Drag(from, to, mods, duration) => {
                 self.drag(from, to, mods, duration, cx).await?
             }

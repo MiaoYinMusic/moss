@@ -710,3 +710,290 @@ fn a_build_changes_render_and_print_keys_without_an_undo_step() {
     assert_eq!(exact(&band.editors[0], track), [0]);
     assert_eq!(jobs(&band.editors[1]).len(), 1);
 }
+
+#[test]
+fn sampler_slice_plays_only_on_its_assigned_key() {
+    let mut band = Band::new(2);
+    let a = &mut band.editors[0];
+    let track = a.synth_track("Slices");
+    let old = a.project().instrument(track).unwrap().id;
+    let slot = a
+        .replace_slot(
+            old,
+            Device::Instrument {
+                number: 2,
+                name: "Sampler".into(),
+            },
+            None,
+        )
+        .unwrap();
+    use crate::{SliceEdit::*, SliceMapping::*, UndoScope::Edits};
+    let original = crate::Zone {
+        reverse: true,
+        sustain: Some((100, 200)),
+        crossfade: 20,
+        pan: 0.4,
+        cents: 8.,
+        gain_db: -2.,
+        choke: 4,
+        velocities: (20, 90),
+        ..crate::Zone::new(hash(77), 48000)
+    };
+    let id = a.add_named_zone(slot, original, "drum.wav").unwrap();
+    let cut = |map| Cut(vec![10, 12000, 12001, 24000, 47999], 36, map);
+    let slices = a.edit_slices(id, cut(Chromatic)).unwrap();
+    let z = slices[0].1;
+    assert_eq!((z.root, z.keys), (36, (36, 36)));
+    assert_eq!(
+        z,
+        crate::Zone {
+            root: 36,
+            keys: (36, 36),
+            end: 12000,
+            sustain: None,
+            crossfade: 0,
+            ..original
+        }
+    );
+    assert_eq!(slices.len(), 3);
+    assert_eq!(a.project().slot(slot).unwrap().knobs.get(&2040), Some(&2.));
+    assert_eq!(a.undo(Edits).unwrap(), "Slice Sample");
+    assert_eq!(*a.project().zone(id).unwrap().1, original);
+    assert!(!a.project().slot(slot).unwrap().knobs.contains_key(&2040));
+    a.redo(Edits).unwrap();
+    let first = slices[0].0;
+    let second = slices[1].0;
+    let keys =
+        |set: &[(crate::ZoneId, crate::Zone)]| set.iter().map(|x| x.1.root).collect::<Vec<_>>();
+    assert_eq!(
+        keys(&a.edit_slices(first, cut(White)).unwrap()),
+        [36, 38, 40]
+    );
+    assert_eq!(
+        keys(&a.edit_slices(first, cut(Black)).unwrap()),
+        [37, 39, 42]
+    );
+    assert_eq!(a.zone_name(first), Some("drum.wav"));
+    let split = a.edit_slices(first, Insert(500, Chromatic)).unwrap();
+    assert_eq!(keys(&split), [37, 39, 42, 44]);
+    assert_eq!(
+        keys(&a.edit_slices(split[1].0, Join).unwrap()),
+        [37, 39, 42]
+    );
+    let moved = a.edit_slices(second, Move(30000)).unwrap();
+    assert_eq!((moved[0].1.end, moved[1].1.start), (23952, 23952));
+    a.undo(Edits).unwrap();
+    assert_eq!(keys(&a.edit_slices(second, Key(37)).unwrap()), [39, 37, 42]);
+    let added = a.edit_slices(first, Insert(500, Chromatic)).unwrap();
+    assert_eq!(keys(&added), [39, 43, 37, 42]);
+    let joined = a.edit_slices(added[1].0, Join).unwrap();
+    assert_eq!(keys(&joined), [39, 37, 42]);
+    assert_eq!(joined[0].1.end, 12000);
+    for (mapping, limit) in [(Chromatic, 92), (White, 54), (Black, 38)] {
+        assert_eq!(mapping.keys(36).len(), limit);
+        let frames = (1..=limit).map(|n| n as u64 * 100).collect();
+        assert!(
+            matches!(a.edit_slices(first,Cut(frames,36,mapping)),Err(crate::EditError::SliceLimit(n)) if n==limit)
+        );
+    }
+    assert!(matches!(
+        a.edit_slices(first, Cut(vec![100], 127, Chromatic)),
+        Err(crate::EditError::SliceLimit(1))
+    ));
+    assert_eq!(a.slice_set(first).unwrap(), joined);
+    band.sync_all();
+    band.editors[0].edit_slices(second, Move(13000)).unwrap();
+    band.editors[1].edit_slices(second, Join).unwrap();
+    band.editors[1]
+        .edit_slices(first, Insert(11000, Chromatic))
+        .unwrap();
+    band.sync_all();
+    let zones = |e: &crate::Editor| {
+        e.project()
+            .zones(slot)
+            .map(|(id, z)| (id, *z))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(zones(&band.editors[0]), zones(&band.editors[1]));
+    assert!(zones(&band.editors[0]).iter().all(|s| s.1.valid()));
+}
+
+#[test]
+fn samples_that_cover_every_key_make_room_for_the_next_one() {
+    use crate::UndoScope::Edits;
+    let mut band = Band::new(2);
+    let a = &mut band.editors[0];
+    let track = a.synth_track("Drops");
+    let old = a.project().instrument(track).unwrap().id;
+    let sampler = Device::Instrument {
+        number: 2,
+        name: "Sampler".into(),
+    };
+    let slot = a.replace_slot(old, sampler, None).unwrap();
+    band.sync_all();
+    let drop = |band: &mut Band, who: usize, file| {
+        let zone = crate::Zone::new(hash(file), 48000);
+        band.editors[who].add_chromatic_zone(slot, zone, "drum.wav")
+    };
+    let keys = |band: &Band| {
+        let zones = band.editors[1].project().zones(slot);
+        let mut keys: Vec<_> = zones.map(|(_, z)| (z.root, z.keys)).collect();
+        keys.sort_unstable();
+        keys
+    };
+    // Both load a first sample before they hear of each other.
+    drop(&mut band, 0, 1).unwrap();
+    drop(&mut band, 1, 2).unwrap();
+    band.sync_all();
+    assert_eq!(keys(&band), [(60, (0, 127)); 2]);
+    drop(&mut band, 1, 3).unwrap();
+    assert_eq!(keys(&band), [48, 49, 50].map(|k| (k, (k, k))));
+    // Taking the third back leaves the whole ranges, and another still fits.
+    band.editors[1].undo(Edits).unwrap();
+    assert_eq!(keys(&band), [(60, (0, 127)); 2]);
+    drop(&mut band, 1, 4).unwrap();
+    assert_eq!(keys(&band), [48, 49, 50].map(|k| (k, (k, k))));
+}
+
+#[test]
+fn slices_look_for_keys_that_no_other_sample_uses() {
+    use crate::{SliceMapping::*, Zone, free_slice_keys};
+    let on = |low, high| Zone {
+        keys: (low, high),
+        root: low,
+        ..Zone::new(hash(1), 48000)
+    };
+    let others = [on(48, 48), on(60, 72)];
+    assert_eq!(free_slice_keys(&[], 92, 36, Chromatic), Some(36));
+    assert_eq!(free_slice_keys(&others, 4, 50, Chromatic), Some(50));
+    assert_eq!(free_slice_keys(&others, 4, 47, Chromatic), Some(36));
+    assert_eq!(free_slice_keys(&others, 13, 36, Chromatic), Some(73));
+    // White keys leave out C2 and C3, not the black ones.
+    assert_eq!(free_slice_keys(&others, 8, 36, White), Some(73));
+    assert_eq!(free_slice_keys(&[on(37, 37)], 8, 36, White), Some(36));
+    assert_eq!(free_slice_keys(&[on(0, 127)], 1, 36, Chromatic), None);
+}
+
+#[test]
+fn a_layer_over_slices_does_not_take_their_place() {
+    use crate::{Zone, ZoneId, slice_set};
+    let zone = |id, start, end, velocities| {
+        let whole = Zone::new(hash(1), end);
+        let zone = Zone {
+            start,
+            velocities,
+            ..whole
+        };
+        (ZoneId::from_raw(id), zone)
+    };
+    let set = |id, zones: &[(ZoneId, Zone)]| {
+        let set = slice_set(ZoneId::from_raw(id), zones.iter().copied());
+        set.iter().map(|s| s.0.raw()).collect::<Vec<_>>()
+    };
+    let all = (1, 127);
+    let slices = [
+        zone(1, 0, 100, all),
+        zone(2, 100, 200, all),
+        zone(3, 200, 300, all),
+    ];
+    // Across a border, and up to one with the same and with other velocities.
+    for layer in [
+        zone(4, 50, 150, all),
+        zone(4, 50, 100, all),
+        zone(4, 0, 100, (1, 64)),
+        zone(4, 100, 300, (1, 64)),
+    ] {
+        let zones = [&slices[..], &[layer]].concat();
+        for id in 1..=3 {
+            assert_eq!(set(id, &zones), [1, 2, 3], "{layer:?}");
+        }
+    }
+    assert_eq!(set(4, &[slices[0], zone(4, 50, 150, all)]), [4]);
+    // What a slice shows as its set is the set of each of its slices.
+    let zones = [
+        zone(1, 0, 1000, all),
+        zone(2, 500, 1000, all),
+        zone(3, 1000, 2000, all),
+    ];
+    assert_eq!(set(1, &zones), [1, 3]);
+    assert_eq!(set(2, &zones), [2]);
+    assert_eq!(set(3, &zones), [1, 3]);
+}
+
+#[test]
+fn a_new_slice_leaves_the_keys_of_its_neighbours_alone() {
+    use crate::{SliceEdit::*, SliceMapping::*, Zone};
+    // First key, how the slices are laid out, and the key of another sample.
+    for (first, map, other, keys) in [
+        (36, Chromatic, 60, [36, 37, 38]),
+        // The next key belongs to another sample.
+        (36, Chromatic, 38, [36, 39, 37]),
+        // Layered on purpose.
+        (36, Chromatic, 36, [36, 37, 38]),
+        // E and F fit both mappings.
+        (40, White, 60, [40, 41, 43]),
+        (40, Chromatic, 60, [40, 41, 42]),
+        (126, Chromatic, 60, [126, 36, 127]),
+    ] {
+        let mut band = Band::new(1);
+        let a = &mut band.editors[0];
+        let track = a.synth_track("Slices");
+        let old = a.project().instrument(track).unwrap().id;
+        let sampler = Device::Instrument {
+            number: 2,
+            name: "Sampler".into(),
+        };
+        let slot = a.replace_slot(old, sampler, None).unwrap();
+        let sample = |key, file| Zone {
+            root: key,
+            keys: (key, key),
+            ..Zone::new(hash(file), 48000)
+        };
+        let id = a.add_named_zone(slot, sample(36, 1), "a.wav").unwrap();
+        let cut = a.edit_slices(id, Cut(vec![24000], first, map)).unwrap();
+        a.add_named_zone(slot, sample(other, 2), "b.wav").unwrap();
+        let set = a.edit_slices(cut[0].0, Insert(12000, map));
+        if first == 126 {
+            assert!(matches!(set, Err(crate::EditError::SliceLimit(2))));
+            continue;
+        }
+        let set = set.unwrap();
+        assert_eq!(set.iter().map(|s| s.1.root).collect::<Vec<_>>(), keys);
+    }
+}
+
+#[test]
+fn two_people_who_cut_one_sample_at_once_can_take_one_cut_back() {
+    use crate::{SliceEdit::*, SliceMapping::*, UndoScope::Edits};
+    let mut band = Band::new(2);
+    let a = &mut band.editors[0];
+    let track = a.synth_track("Slices");
+    let old = a.project().instrument(track).unwrap().id;
+    let sampler = Device::Instrument {
+        number: 2,
+        name: "Sampler".into(),
+    };
+    let slot = a.replace_slot(old, sampler, None).unwrap();
+    let whole = crate::Zone::new(hash(1), 48000);
+    let id = a.add_named_zone(slot, whole, "a.wav").unwrap();
+    band.sync_all();
+    for e in &mut band.editors {
+        e.edit_slices(id, Cut(vec![24000], 36, Chromatic)).unwrap();
+    }
+    band.sync_all();
+    let zones = |band: &Band, who: usize| {
+        let zones = band.editors[who].project().zones(slot);
+        let mut zones: Vec<_> = zones.map(|(_, z)| (z.start, z.end, z.keys)).collect();
+        zones.sort_unstable();
+        zones
+    };
+    assert_eq!(zones(&band, 0).len(), 4);
+    assert_eq!(zones(&band, 0), zones(&band, 1));
+    band.editors[1].undo(Edits).unwrap();
+    band.sync_all();
+    assert_eq!(zones(&band, 0), zones(&band, 1));
+    assert_eq!(
+        zones(&band, 0),
+        [(0, 24000, (36, 36)), (24000, 48000, (37, 37))]
+    );
+}

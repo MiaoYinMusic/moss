@@ -3,6 +3,8 @@
 
 mod controls;
 mod instrument;
+mod preview;
+pub use preview::SamplePreview;
 mod midi;
 use instrument::Selection;
 use moss_project_model::MidiEffect;
@@ -34,12 +36,36 @@ impl Face {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ZoneView {
+    pub analysis: Option<Arc<moss_project_session::Analysis>>,
+    pub tempo: (f64, bool),
     pub id: moss_project_model::ZoneId,
     pub zone: moss_project_model::Zone,
-    pub peaks: Option<std::sync::Arc<moss_project_session::Peaks>>,
+    pub name: String,
+    pub samples: Option<Arc<[f32]>>,
+    pub peaks: Option<Arc<moss_project_session::Peaks>>,
     pub state: moss_project_session::FileState,
+}
+
+/// Every slice brings the sound of its whole file. Comparing that would take
+/// the window's time with each change, and another sound has another place.
+impl PartialEq for ZoneView {
+    fn eq(&self, other: &Self) -> bool {
+        fn same<T: ?Sized>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+            match (a, b) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => a.is_none() && b.is_none(),
+            }
+        }
+        let small = |z: &Self| (z.id, z.zone, z.tempo);
+        small(self) == small(other)
+            && self.name == other.name
+            && self.state == other.state
+            && same(&self.analysis, &other.analysis)
+            && same(&self.samples, &other.samples)
+            && same(&self.peaks, &other.peaks)
+    }
 }
 mod eq;
 mod layout;
@@ -54,6 +80,7 @@ pub(crate) use capture::capture;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use gpui::{
     App, Bounds, Context, CursorStyle, Div, Entity, EventEmitter, Hsla, MouseButton,
@@ -84,9 +111,13 @@ pub struct PanelData {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PanelEvent {
+    DropSamples(gpui::ExternalPaths),
     Preset(u128, usize),
     Chord(u128, u8, Vec<u8>),
     Play(u128, u8, bool),
+    Preview(moss_project_model::ZoneId, bool),
+    StopSample(u128),
+    Slice(moss_project_model::ZoneId, moss_project_model::SliceEdit),
     Zone(moss_project_model::ZoneId, moss_project_model::Zone),
     Remove(moss_project_model::ZoneId),
     Map(u128),
@@ -125,6 +156,8 @@ type Rect = Bounds<Pixels>;
 
 #[derive(Default)]
 pub struct Panels {
+    held_keys: u128,
+    pub preview: Option<SamplePreview>,
     // Back to front. The empty part of the layer has no hitbox.
     stack: Vec<Floating>,
     moving: Option<(u128, Pos)>,
@@ -140,6 +173,21 @@ struct Floating {
 impl EventEmitter<PanelEvent> for Panels {}
 
 impl Panels {
+    pub fn held_keys(&mut self, keys: impl Iterator<Item = u8>, cx: &mut App) {
+        let held = keys.fold(0u128, |bits, key| bits | (1 << key));
+        let pressed = held & !self.held_keys;
+        self.held_keys = held;
+        if pressed != 0 {
+            for f in self.stack.iter().rev() {
+                if f.panel
+                    .update(cx, |p, cx| p.learn_key(pressed.trailing_zeros() as u8, cx))
+                {
+                    break;
+                }
+            }
+        }
+    }
+
     pub fn open(&mut self, data: PanelData, cx: &mut Context<Self>) {
         let PanelData { slot, effect, .. } = data;
         if let Some(view) = self.get(slot) {
@@ -184,6 +232,9 @@ impl Panels {
     pub fn close(&mut self, slot: u128, cx: &mut Context<Self>) {
         if let Some(i) = self.stack.iter().position(|f| f.slot == slot) {
             let view = self.stack.remove(i);
+            if view.effect == Face::Instrument(Instrument::Sampler) {
+                cx.emit(PanelEvent::StopSample(slot));
+            }
             if self.moving.is_some_and(|m| m.0 == slot) {
                 self.moving = None;
             }
@@ -195,12 +246,18 @@ impl Panels {
     }
 
     pub fn sampler_at(&self, point: Pos) -> Option<moss_project_model::SlotId> {
-        let top = self.stack.iter().rev().find(|f| {
-            f.origin
-                .is_some_and(|o| Rect::new(o, dimensions(f.effect)).contains(&point))
-        })?;
+        let top = self.panel_at(point)?;
         (top.effect == Face::Instrument(Instrument::Sampler))
             .then(|| moss_project_model::SlotId::from_raw(top.slot))
+    }
+    pub fn covers(&self, point: Pos) -> bool {
+        self.panel_at(point).is_some()
+    }
+    fn panel_at(&self, point: Pos) -> Option<&Floating> {
+        self.stack.iter().rev().find(|f| {
+            f.origin
+                .is_some_and(|o| Rect::new(o, dimensions(f.effect)).contains(&point))
+        })
     }
 
     pub fn is_open(&self, slot: u128) -> bool {
@@ -249,6 +306,21 @@ impl Panels {
         }
     }
 
+    pub fn sampler_tempo(&mut self, slot: u128, bpm: f64, cx: &mut App) {
+        if let Some(f) = self.get(slot)
+            && f.effect == Face::Instrument(Instrument::Sampler)
+        {
+            f.panel.update(cx, |p, cx| {
+                for view in &mut p.data.zones {
+                    if !view.tempo.1 && view.tempo.0 != bpm {
+                        view.tempo.0 = bpm;
+                        cx.notify();
+                    }
+                }
+            });
+        }
+    }
+
     pub fn set_meters(&mut self, slot: u128, meters: Meters, cx: &mut App) {
         if let Some(f) = self.get(slot)
             && let Some(m) = f.panel.read(cx).monitor.clone()
@@ -284,7 +356,7 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Midi(_) => (492., 202.),
         Face::Instrument(Instrument::Synth) => (900., 494.),
         Face::Instrument(Instrument::Drums) => (610., 438.),
-        Face::Instrument(Instrument::Sampler) => (900., 554.),
+        Face::Instrument(Instrument::Sampler) => (900., 634.),
         Face::Fx(Effect::Eq) => (740., 474.),
         Face::Fx(Effect::Compressor) => (740., 440.),
         Face::Fx(Effect::Gate) => (520., 444.),
@@ -365,7 +437,12 @@ impl Render for Panels {
                                 .child(s.cached(full.clone())),
                         )
                 });
-            layer = layer.child(frame.child(f.panel.clone().cached(full)));
+            layer = layer.child(preview::layer(
+                frame.child(f.panel.clone().cached(full)),
+                f,
+                self.preview.as_ref(),
+                cx,
+            ));
         }
         if let Some((slot, offset)) = self.moving {
             let view = cx.weak_entity();
@@ -465,7 +542,9 @@ impl Panel {
             }
         }
         if self.data != data {
+            self.sync_zones(&data.zones);
             self.data = data;
+            self.zones_changed(cx);
             self.changed(cx);
         }
     }

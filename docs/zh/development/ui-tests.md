@@ -91,6 +91,7 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `choose 路径或按钮` 回答 macOS 的下一个文件面板或提问，写在触发它的命令之前或之后都行。脚本看不到这些面板。
 - `size 1120,620` 改变窗口内容的大小。
 - `key cmd-t`、`keydown a`、`keyup a` 使用 GPUI 键名。先点文本框，`type 一段文字` 通过输入法接口一次插入。只有隐藏运行时才能用 `paste-file 文件` 粘贴文件内容，脚本和回复里都不会出现这些内容。
+- `drag-file 700,200 loop.wav` 把文件拖到某个位置上方停住，和从 Finder 拖过来一样。`drop-file` 在那里松手，`exit-file` 把它拖出窗口。
 - `pinch 目标 0.25` 像在触控板上张开两指一样放大，负数缩小。
 - `project 文件` 写出完整的工程模型，包括 `state` 取整或省略的部分。
 - `click`、`double`、`right`、`move`、`down`、`up` 后接目标。拖动用 `drag 起点 终点 [修饰键] [毫秒]`，默认 160 毫秒。滚动用 `scroll 目标 dx dy`，单位为逻辑像素。修饰键如 `cmd-shift`、`alt`、`ctrl`。

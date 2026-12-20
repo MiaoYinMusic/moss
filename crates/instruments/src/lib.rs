@@ -12,7 +12,7 @@ use std::{
     sync::{
         Arc,
         atomic::{
-            AtomicU64,
+            AtomicBool, AtomicU64,
             Ordering::{Acquire, Relaxed, Release},
         },
     },
@@ -43,58 +43,85 @@ pub fn create(
     kind: Instrument,
     rate: f64,
     values: &[(u16, f64)],
-    mut samples: Vec<Sample>,
+    samples: Vec<Sample>,
 ) -> (Box<dyn AudioProcessor>, Controls) {
-    let rate = if (8000.0..=384000.).contains(&rate) {
-        rate
-    } else {
-        48000.
-    };
-    let mut v = [0.; 80];
-    let knobs = kind
-        .parameters()
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            v[i] = values
-                .iter()
-                .rev()
-                .find(|k| k.0 == p.id)
-                .map_or(p.default, |k| p.clamp(k.1));
-            Knob {
-                param: p,
-                bits: AtomicU64::new(v[i].to_bits()),
-                revision: AtomicU64::new(0),
-            }
-        })
-        .collect();
-    samples.retain(|(z, data)| z.valid() && z.end <= data.len() as u64 / 2);
-    let controls = Controls(knobs);
-    let player = Player {
-        kind,
-        rate,
-        controls: controls.clone(),
-        revisions: [0; 80],
-        values: v,
-        targets: v,
-        ramps: [0; 80],
-        active: 0,
-        voices: Vec::with_capacity(64),
-        samples,
-        kernel: if kind == Instrument::Sampler {
-            sample::kernel()
-        } else {
-            Box::default()
-        },
-        pedal: false,
-        bend: 0.,
-        wheel: 0.,
-        keys: [0; 128],
-        serial: 0,
-        tail: [0.; 2],
-        fresh: true,
-    };
+    let player = Player::new(kind, rate, values, samples);
+    let controls = player.controls.clone();
     (Box::new(player), controls)
+}
+
+/// A local player has no MIDI route and cannot steal a project voice.
+pub fn preview(
+    sample: Sample,
+    values: &[(u16, f64)],
+) -> (Box<dyn AudioProcessor>, Arc<AtomicBool>) {
+    let mut player = Player::new(
+        Instrument::Sampler,
+        moss_project_model::SAMPLE_RATE,
+        values,
+        vec![sample],
+    );
+    let playing = Arc::new(AtomicBool::new(!player.samples.is_empty()));
+    if let Some((z, _)) = player.samples.first() {
+        player.trigger(z.root, 1., 0, 0);
+        player.preview = Some(playing.clone());
+    }
+    (Box::new(player), playing)
+}
+
+impl Player {
+    fn new(kind: Instrument, rate: f64, values: &[(u16, f64)], mut samples: Vec<Sample>) -> Self {
+        let rate = if (8000.0..=384000.).contains(&rate) {
+            rate
+        } else {
+            48000.
+        };
+        let mut v = [0.; 80];
+        let knobs = kind
+            .parameters()
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                v[i] = values
+                    .iter()
+                    .rev()
+                    .find(|k| k.0 == p.id)
+                    .map_or(p.default, |k| p.clamp(k.1));
+                Knob {
+                    param: p,
+                    bits: AtomicU64::new(v[i].to_bits()),
+                    revision: AtomicU64::new(0),
+                }
+            })
+            .collect();
+        samples.retain(|(z, data)| z.valid() && z.end <= data.len() as u64 / 2);
+        let controls = Controls(knobs);
+        Self {
+            preview: None,
+            kind,
+            rate,
+            controls,
+            revisions: [0; 80],
+            values: v,
+            targets: v,
+            ramps: [0; 80],
+            active: 0,
+            voices: Vec::with_capacity(64),
+            samples,
+            kernel: if kind == Instrument::Sampler {
+                sample::kernel()
+            } else {
+                Box::default()
+            },
+            pedal: false,
+            bend: 0.,
+            wheel: 0.,
+            keys: [0; 128],
+            serial: 0,
+            tail: [0.; 2],
+            fresh: true,
+        }
+    }
 }
 
 // Range reduction followed by fixed polynomials keeps oscillator phases independent
@@ -229,6 +256,7 @@ impl Voice {
 }
 
 struct Player {
+    preview: Option<Arc<AtomicBool>>,
     kind: Instrument,
     rate: f64,
     controls: Controls,
@@ -476,6 +504,9 @@ impl Player {
 
 impl AudioProcessor for Player {
     fn silence(&mut self) {
+        if let Some(active) = &self.preview {
+            active.store(false, Release);
+        }
         self.voices.clear();
         self.tail = [0.; 2];
         self.reset();
@@ -529,6 +560,11 @@ impl AudioProcessor for Player {
                 notes = rest;
             }
             [l[i], r[i]] = self.tick().map(|x| clean(x).clamp(-1e6, 1e6) as f32);
+        }
+        if let Some(playing) = &self.preview
+            && self.voices.is_empty()
+        {
+            playing.store(false, Release);
         }
     }
 }

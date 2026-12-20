@@ -11,7 +11,7 @@ use moss_media_files::{Format, write_wav};
 use moss_project_model::{NewRecording, Ticks, project_file};
 
 use super::bounce_in_place;
-use super::bounce_plan::{Measured, Snapshot};
+use super::bounce_plan::{Report, Snapshot};
 use super::offline_plugins::{Ensemble, Problem};
 use super::{BounceResult, JobId, Late, Normalize, Purpose, Request, file_key};
 use crate::playback_plan::Need;
@@ -342,6 +342,10 @@ impl Bouncing {
     }
 
     fn failure(&self, error: SessionError) -> String {
+        if matches!(self.request.purpose, Purpose::Sample(..)) {
+            let name = &self.request.pieces[0].name;
+            return format!("“{name}” was not converted. {error}");
+        }
         let export = matches!(self.request.purpose, Purpose::Export);
         let mut text = match self.request.pieces.get(self.done) {
             Some(piece) if matches!(self.request.purpose, Purpose::Measure(_)) => {
@@ -399,11 +403,12 @@ impl Bouncing {
                     options,
                     &mut remarks,
                     !measuring && self.request.pieces.len() > 1,
-                    measuring.then_some(Measured {
-                        notes: &mut self.result.track_remarks,
+                    Report {
+                        sample: matches!(self.request.purpose, Purpose::Sample(..)),
+                        measured: measuring.then_some(&mut self.result.track_remarks),
                         editor: &core.editor,
                         sharing,
-                    }),
+                    },
                 )?;
                 if self.request.is_reference(piece) {
                     remarks.clear();

@@ -18,7 +18,7 @@ use crate::{Job, JobKind, SAMPLE_RATE, SessionError};
 /// their order.
 #[derive(Default)]
 pub(super) struct Imports {
-    current: Option<(Import, Task<Imported>)>,
+    current: Option<(Import, Task<Vec<Imported>>)>,
     waiting: VecDeque<Import>,
 }
 
@@ -118,7 +118,13 @@ impl Imports {
             && let Some(import) = self.waiting.pop_front()
         {
             let (path, store) = (import.path.clone(), core.store.clone());
-            let task = Task::start(move |signals| fetch(&path, &store, signals, false));
+            let rest = import.rest.clone();
+            let task = Task::start(move |signals| {
+                std::iter::once(path)
+                    .chain(rest)
+                    .map(|path| fetch(&path, &store, signals, false))
+                    .collect()
+            });
             self.current = Some((import, task));
         }
     }
@@ -132,7 +138,7 @@ impl Imports {
     }
 
     /// Returns a file that is in the store and in the project now.
-    pub fn tick(&mut self, core: &mut Core) -> Option<(FileHash, Sound)> {
+    pub fn tick(&mut self, core: &mut Core) -> Option<Vec<(FileHash, Sound)>> {
         let (_, task) = self.current.as_ref()?;
         let result = task.poll()?;
         let (import, _) = self.current.take()?;
@@ -140,26 +146,35 @@ impl Imports {
         let result = result.and_then(|imported| {
             match import.sample {
                 Some(target) => {
-                    let frames = imported.sound.samples.len() as u64 / 2;
-                    let zone = moss_project_model::Zone::new(imported.file, frames);
-                    super::sampler::put(
-                        core,
-                        target,
-                        &stem(&import.path),
-                        &file_name(&import.path),
-                        zone,
-                    )?;
+                    core.editor.group("Load Samples", |e| {
+                        let (_, slot) =
+                            super::sampler::destination(e, target, &stem(&import.path))?;
+                        for (path, item) in std::iter::once(&import.path)
+                            .chain(&import.rest)
+                            .zip(&imported)
+                        {
+                            let zone = moss_project_model::Zone::new(
+                                item.file,
+                                item.sound.samples.len() as u64 / 2,
+                            );
+                            e.add_chromatic_zone(slot, zone, &file_name(path))?;
+                        }
+                        Ok(())
+                    })?;
                 }
                 None => {
                     let track = import
                         .track
                         .filter(|&id| core.track_kind(id) == Some(TrackKind::Audio));
                     crate::session::job_edit(&mut core.editor, None, "Import Audio", |e| {
-                        place(e, &import.path, track, import.at, &imported)
+                        place(e, &import.path, track, import.at, &imported[0])
                     })?;
                 }
             }
-            Ok((imported.file, imported.sound))
+            Ok(imported
+                .into_iter()
+                .map(|item| (item.file, item.sound))
+                .collect())
         });
         let failed = |error: SessionError| {
             let name = file_name(&import.path);
@@ -440,6 +455,17 @@ fn encode(import: &Import) -> Option<String> {
             SampleTarget::Slot(slot) => format!("s{:032x}", slot.raw()),
             SampleTarget::Track(track) => format!("t{:032x}", track.raw()),
         };
+        if !import.rest.is_empty() {
+            let paths: Vec<_> = std::iter::once(&import.path)
+                .chain(&import.rest)
+                .map(|p| p.to_str())
+                .collect::<Option<_>>()?;
+            if paths.iter().any(|s| s.contains(['\n', '\t'])) {
+                return None;
+            }
+            let paths = paths.join("\t");
+            return Some(format!("samples {key} {paths}\n"));
+        }
         return Some(format!("sample {key} {path}\n"));
     }
     let track = import.track.map_or(0, TrackId::raw);
@@ -449,7 +475,7 @@ fn encode(import: &Import) -> Option<String> {
 fn parse(line: &str) -> Option<Import> {
     let mut parts = line.splitn(3, ' ');
     let first = parts.next()?;
-    if first == "sample" {
+    if matches!(first, "sample" | "samples") {
         let key = parts.next()?;
         let number = || u128::from_str_radix(key.get(1..)?, 16).ok();
         let target = match key {
@@ -460,8 +486,16 @@ fn parse(line: &str) -> Option<Import> {
             _ if key.starts_with('t') => SampleTarget::Track(TrackId::from_raw(number()?)),
             _ => return None,
         };
+        let path = parts.next()?;
+        let mut paths: Vec<PathBuf> = if first == "samples" {
+            path.split('\t').map(PathBuf::from).collect()
+        } else {
+            vec![path.into()]
+        };
+
         return Some(Import {
-            path: parts.next()?.into(),
+            path: paths.remove(0),
+            rest: paths,
             track: None,
             at: 0,
             sample: Some(target),
@@ -469,6 +503,7 @@ fn parse(line: &str) -> Option<Import> {
     }
     let track = u128::from_str_radix(first, 16).ok()?;
     Some(Import {
+        rest: vec![],
         sample: None,
         track: (track != 0).then(|| TrackId::from_raw(track)),
         at: parts.next()?.parse().ok()?,

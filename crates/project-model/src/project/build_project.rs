@@ -18,9 +18,8 @@ use crate::{
     Automated, Bpm, Choice, ChordId, ChordSpan, Clip, ClipId, CompId, Control, ControlId,
     ControlKind, Device, Dirty, Document, Field, FlexId, FlexMap, FlexMode, Loop, MAX_TIME, Note,
     NoteId, ObjectId, Person, PersonId, PointId, PrintId, Project, Recording, RenderFingerprint,
-    SAMPLE_RATE, SendId, Slot, SlotId, Source, SourceId, SourceKind, TICKS_PER_QUARTER,
-    TakeFolderId, TakeId, Ticks, TimeSignature, Track, TrackId, TrackKind, Value, Version,
-    VersionId,
+    SendId, Slot, SlotId, Source, SourceId, SourceKind, TICKS_PER_QUARTER, TakeFolderId, TakeId,
+    Ticks, TimeSignature, Track, TrackId, TrackKind, Value, Version, VersionId,
 };
 
 /// What a clip shows if two people have trimmed it to nothing.
@@ -549,10 +548,9 @@ impl Project {
                     tempo: record.tempo(birth.bpm),
                     author: birth.author,
                 };
-                let samples_per_tick = recording.bpm.samples_per_tick(SAMPLE_RATE);
                 let start = recording.tick_of(0.);
                 let end = if recording.tempo.constant().is_some() {
-                    start + recording.frames as f64 / samples_per_tick
+                    crate::time::tempo::recording_end(start, recording.frames, recording.bpm)
                 } else {
                     recording.tick_of(recording.frames as f64)
                 };

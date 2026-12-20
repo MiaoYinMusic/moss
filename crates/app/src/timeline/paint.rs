@@ -179,9 +179,25 @@ impl TimelineElement {
             }
         });
         let timeline = self.0.clone();
+        window.on_mouse_event(move |event: &gpui::FileDropEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture
+                && matches!(
+                    event,
+                    gpui::FileDropEvent::Exited | gpui::FileDropEvent::Ended
+                )
+                && timeline.read(cx).files.is_some()
+            {
+                timeline.update(cx, Timeline::clear_files);
+                cx.stop_active_drag(window);
+            }
+        });
+        let timeline = self.0.clone();
         window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
             if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                timeline.update(cx, |timeline, cx| timeline.released(cx));
+                timeline.update(cx, |timeline, cx| {
+                    timeline.clear_files(cx);
+                    timeline.released(cx)
+                });
             }
         });
     }
@@ -323,7 +339,15 @@ impl Painter<'_> {
             if !clip.intersects(&bounds) {
                 continue;
             }
-            *clip = if clip.left() < bounds.left() {
+            let height = match label.content {
+                Content::Text(_) => LABEL_HEIGHT,
+                Content::Icon(_, size) => size,
+            };
+            *clip = if bounds.top() >= label.origin.y + px(height) {
+                Bounds::from_corners(clip.origin, point(clip.right(), bounds.top()))
+            } else if bounds.bottom() <= label.origin.y {
+                Bounds::from_corners(point(clip.left(), bounds.bottom()), clip.bottom_right())
+            } else if clip.left() < bounds.left() {
                 Bounds::from_corners(clip.origin, point(bounds.left(), clip.bottom()))
             } else {
                 let left = bounds.right().min(clip.right());
@@ -1275,6 +1299,120 @@ fn paint_headers(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeli
     );
 }
 
+fn paint_files(
+    t: &Timeline,
+    p: &mut Painter,
+    cx: &Context<Timeline>,
+) -> Option<(Point<Pixels>, String)> {
+    use super::files::Data;
+    let drag = t.files.as_ref()?;
+    let plan = t.file_preview(p.window.modifiers(), cx)?;
+    let lanes = t.areas.lanes;
+    let headers = t.areas.headers;
+    // New rows can be below the window. Then they stand at its lower edge.
+    let hidden = (t.lane_bounds(plan.first_new).bottom() - lanes.bottom()).max(px(0.));
+    let lane_bounds = |row| {
+        let mut lane = t.lane_bounds(row);
+        if row >= plan.first_new {
+            lane.origin.y -= hidden;
+        }
+        lane
+    };
+    let mut header = |row, label: String| {
+        let lane = lane_bounds(row);
+        let area = Bounds::new(
+            point(headers.left(), lane.top()),
+            size(headers.size.width, lane.size.height),
+        )
+        .intersect(&headers);
+        if area.size.height > px(0.) {
+            p.cover_labels(area);
+            p.rect(area, theme::window());
+            p.rounded(area, 5., theme::accent().opacity(0.75));
+            p.label(
+                label,
+                point(area.left() + px(12.), area.center().y - px(8.)),
+                area,
+                theme::text(),
+            );
+        }
+    };
+    if let Some((row, text)) = plan.header {
+        // All of them land on one new track.
+        let mut files = (drag.files.iter()).filter(|f| !matches!(f.data, Data::Invalid));
+        let count = files.clone().count();
+        header(
+            row,
+            match files.next() {
+                Some(file) if row == plan.first_new && count == 1 => {
+                    format!("{text}  ·  {}", file.name)
+                }
+                _ if count > 1 => format!("{text}  ·  {count} samples"),
+                _ => text.into(),
+            },
+        );
+    }
+    for r in &plan.regions {
+        if r.row >= plan.first_new {
+            header(r.row, format!("+  {}", r.file.name));
+        }
+    }
+    for r in &plan.regions {
+        let lane = lane_bounds(r.row);
+        if r.row >= plan.first_new && lane.bottom() > lanes.top() && lane.top() < lanes.bottom() {
+            let area = lane.intersect(&lanes);
+            p.cover_labels(area);
+            p.rect(area, theme::window());
+            p.rect(area, theme::accent_soft());
+        }
+        let mut palette = colors(
+            0,
+            Some(if r.notes.is_empty() {
+                0x419aff
+            } else {
+                0x62c889
+            }),
+            false,
+        );
+        palette.body = palette.body.opacity(0.65);
+        palette.title = palette.title.opacity(0.8);
+        let end = r
+            .end
+            .unwrap_or_else(|| r.start + (t.viewport.ticks_per_px() * 72.) as Ticks);
+        if let Some(body) = region(t, lane, r.start, end, palette, false, p) {
+            if r.end.is_some()
+                && let Data::Audio(_, Some(peaks)) = &r.file.data
+            {
+                let wave = Waveform::preview(
+                    peaks,
+                    0..peaks.frames() as u64,
+                    r.start..end,
+                    &plan.tempo,
+                    p.column_ticks(t),
+                );
+                body.wave(wave, r.start, end, p);
+            }
+            body.notes(r.notes.iter().map(BarNote::from), r.start, p);
+            body.title([].into_iter(), r.file.name.clone(), 0., p);
+        }
+    }
+    let mut last = None;
+    for r in &plan.regions {
+        if last != Some(r.start) {
+            let x = lanes.left() + px(t.viewport.x_of(r.start as f64));
+            if x >= lanes.left() && x < lanes.right() {
+                p.vertical_line(x, lanes.top(), lanes.bottom(), theme::accent());
+            }
+            last = Some(r.start);
+        }
+    }
+    if let Some(error) = plan.error {
+        return Some((drag.position, error));
+    }
+    let r = plan.regions.first()?;
+    Some((drag.position, r.tag(&plan.bars, t.grid.division_length())))
+}
+
 fn paint_tag(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
     let w = t.document.read(cx);
     let project = w.project();
@@ -1295,14 +1433,15 @@ fn paint_tag(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
             format!("{label}   Position  {position}     Length  {length} ticks"),
             if d.is_loop() { 344. } else { 308. },
         )
-    } else if let Some((at, text)) = t
-        .tempo_tag(cx)
+    } else if let Some((at, text)) = paint_files(t, p, cx)
+        .or_else(|| t.tempo_tag(cx))
         .or_else(|| t.box_tag(cx))
         .or_else(|| t.chord_tag(cx))
     {
         let width = 20.0 + 6.4 * text.chars().count() as f32;
         (at, text, width)
     } else if t.gesture.is_none()
+        && t.files.is_none()
         && let Some((id, at)) = t.hover
         && let Some(c) = project.clip(id)
         && let Some(hint) = w.sound_hint(c)

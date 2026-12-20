@@ -153,7 +153,9 @@
 
 ## Sampler
 
-- `add_zone` 给 `slot`，再给 `region` 或从 `zones`、`details` 读出的 `recording`（整份源录音），或单独发带 `path` 的文件导入任务。`set_zone` 给 `zone` 和要改的字段，时间以秒计，`loop_seconds:null` 取消循环。播放头处听到的是 Slice 模式时，移动共享边缘也会修剪相邻采样区。
+- `add_zone` 给 `slot`，再给 `region` 或从 `zones`、`details` 读出的 `recording`（整份源录音），或单独发带 `path` 的文件导入任务。即使已有其他分区，`add_zone` 仍覆盖 C-2 到 G8（MIDI 0–127），根音为 C3（60）。`set_zone` 给 `zone` 和要改的字段，时间以秒计，`loop_seconds:null` 取消循环。播放头处听到的是 Slice 模式时，移动共享边缘也会修剪相邻采样区。
+- `slice_zone` 给 `zone` 和切法。用 `by:"equal"` 加 `count`，`by:"transients"` 加 `sensitivity`（0–100），`by:"beats"` 加 `division` 和可选的 `tempo`，或 `by:"frames"` 加 `frames` 列表。帧数从文件开头算，采样率 48 kHz。`first` 默认从 C1 起找不与别的采样重叠的最低位置，`mapping` 选 `chromatic`、`white` 或 `black`。返回每片的 ID、琴键和起止帧。键位与别的采样重叠时会有 `shares_keys_with_other_samples`。范围改变的分区会失去循环。
+- 单独改一处用 `set_zone`，给 `key`、`insert_frame`、`border_frame` 或 `join_left:true`。移动或删除切口时指定右边的切片。键已占用时两片交换。
 - `map_zones` 从 `first` 起逐键排列。`slice_region` 给未静音的音频片段 `region`，默认按起音切片并写出对应的 MIDI 音符。循环最后一遍只播一部分时，在结束处也切一刀。
 
 ## Flex Pitch
@@ -228,7 +230,7 @@
 - 先看[后台任务](actions.md#后台任务)。切片或要静音、删除原片段的原位并轨，完成前会再核对声音来源。片段、速度、用到的效果器、侧链、送入的信号或录进文件的音量、声像和自动化有变，整次不做，请重新提交。
 - 新 Sampler 轨用独立的通道条。效果已录进采样。原轨的音量、声像、静音、输出、发送和效果器都不复制，见 `remarks`。
 - `export`（包括分轨导出）、`bounce_in_place` 和 `slice_region` 先检查成品里听得到的声音。还在下载、缺失或损坏时，报出一个文件名，不止一份时再给出总数，整批都不写。用 `read check` 看是哪些文件。
-- 别人的插件或音符刚改过、这里还没有新的声音时也不写，说明谁的声音在路上，或者谁不在线。静音的、被别的片段盖住的不算，导出混音时进不了 Stereo Out 的轨道也不算。确定要略过这些声音时，在动作里加 `"without_missing":true`：有旧声音的用旧的，写进 `remarks`，这时 `original:"delete"` 只静音原片段，不删。
+- 别人的插件或音符刚改过、这里还没有新的声音时也不写，说明谁的声音在路上，或者谁不在线。静音的、被别的片段盖住的不算，导出混音时进不了 Stereo Out 的轨道也不算。确定要略过这些声音时，在动作里加 `"without_missing":true`：有旧声音的用旧的，写进 `remarks`，这时 `original:"delete"` 只静音原片段，不删。即使加了这个选项，`slice_region` 开始渲染时也必须能读到片段用到的每一份录音。
 - 窗口里的并轨照旧，允许缺声音并在完成后提醒，只是新声音在路上时先拒绝一次。测轨道和混音时看 `remarks`，单测录音片段时看 `error`。还在下载的会报进度，等传完再测。缺失的要请有文件的人上线或找回原件。
 - `export` 的 `tracks` 给了几轨时，各文件跟混音一样长，给了 `from` 和 `to` 也算上尾音。混音结束后还响着的轨道（如静音的）更长。只给一轨时以它自己的尾音为止。
 - 要把它们加回混音，选直接进 Stereo Out 的通道条，包括混响、延迟的返回，别再加送进总线的原轨。Stereo Out 自己的处理不在分轨里。点名静音的轨道会单独导出，`remarks` 说明它没进混音。因没插乐器而听不到的轨道另列一行，写明轨道名。

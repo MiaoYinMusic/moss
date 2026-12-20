@@ -34,7 +34,9 @@ pub mod project_file;
 pub use project::stacks::StackKind;
 mod change_table;
 mod time;
-pub use project::sampler_zones::Zone;
+pub use project::sampler_zones::{
+    MIN_SLICE, SliceEdit, SliceMapping, Zone, free_slice_keys, slice_mapping, slice_set,
+};
 
 pub use change::{Agent, Author, Change, ChangeError, ChangeKind, NEWEST_FORMAT};
 pub use change_table::Document;

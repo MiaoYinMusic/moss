@@ -105,6 +105,39 @@ impl Editor {
         (!name.is_empty()).then_some(name)
     }
 
+    /// A manual drop. Explicit mappings and agent actions use add_named_zone.
+    pub fn add_chromatic_zone(
+        &mut self,
+        slot: SlotId,
+        mut zone: Zone,
+        name: &str,
+    ) -> Result<ZoneId, EditError> {
+        self.group("Load Sample", |e| {
+            // Usually one. An undo, or two people who each load a first sample,
+            // can leave others beside zones that have their own keys.
+            let (whole, placed): (Vec<_>, Vec<_>) = (e.project().zones(slot))
+                .map(|(id, z)| (id, *z))
+                .partition(|(_, z)| *z == Zone::new(z.file, z.end));
+            if !(whole.is_empty() && placed.is_empty()) {
+                let mut free = (48..=127).filter(|key| {
+                    placed
+                        .iter()
+                        .all(|(_, z)| !(z.keys.0..=z.keys.1).contains(key))
+                });
+                let mut next = || {
+                    free.next().ok_or(EditError::Impossible(
+                        "No free key from C2 to G8. Narrow a zone or remove a sample.",
+                    ))
+                };
+                for &(id, old) in &whole {
+                    e.change_zone(id, old.keyed(next()?))?;
+                }
+                zone = zone.keyed(next()?);
+            }
+            e.add_named_zone(slot, zone, name)
+        })
+    }
+
     /// Keep just the file name with the zone, never a local path.
     pub fn add_named_zone(
         &mut self,
@@ -159,4 +192,320 @@ impl Editor {
 
 fn check(zone: Zone) -> Result<(), EditError> {
     zone.valid().then_some(()).ok_or(EditError::OutOfRange("check the key, velocity and sample ranges. Keep the loop inside the sample and its crossfade within half the loop"))
+}
+
+pub const MIN_SLICE: u64 = (crate::SAMPLE_RATE / 1000.) as u64;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SliceMapping {
+    #[default]
+    Chromatic,
+    White,
+    Black,
+}
+
+impl SliceMapping {
+    pub fn keys(self, first: u8) -> Vec<u8> {
+        (first..=127)
+            .filter(|k| {
+                let black = matches!(k % 12, 1 | 3 | 6 | 8 | 10);
+                match self {
+                    Self::Chromatic => true,
+                    Self::White => !black,
+                    Self::Black => black,
+                }
+            })
+            .collect()
+    }
+}
+
+type Slice = (ZoneId, Zone);
+
+/// A few slices can fit several mappings, for example E and F. Then `wanted` decides.
+pub fn slice_mapping(set: &[Slice], wanted: SliceMapping) -> Option<SliceMapping> {
+    let first = set.first()?.1.root;
+    [
+        wanted,
+        SliceMapping::Chromatic,
+        SliceMapping::White,
+        SliceMapping::Black,
+    ]
+    .into_iter()
+    .find(|m| {
+        m.keys(first)
+            .into_iter()
+            .take(set.len())
+            .eq(set.iter().map(|(_, z)| z.root))
+            && set.iter().all(|(_, z)| z.keys == (z.root, z.root))
+    })
+}
+
+/// Follow ranges of one file that touch. A layer over them stays independent.
+pub fn slice_set(id: ZoneId, zones: impl Iterator<Item = Slice>) -> Vec<Slice> {
+    let mut all: Vec<_> = zones.collect();
+    let Some(&chosen) = all.iter().find(|s| s.0 == id) else {
+        return vec![];
+    };
+    all.retain(|s| s.1.file == chosen.1.file);
+    all.sort_by_key(|(id, z)| (z.start, z.end, *id));
+    // Among several, the one with the same velocities, then the widest.
+    let best = |near: &Slice, touches: &dyn Fn(&Zone) -> bool| {
+        let found = all.iter().filter(|s| touches(&s.1));
+        let other = |z: &Zone| z.velocities != near.1.velocities;
+        found
+            .min_by_key(|(id, z)| (other(z), std::cmp::Reverse(z.end - z.start), *id))
+            .copied()
+    };
+    let before = |s: &Slice| best(s, &|z| z.end == s.1.start);
+    let after = |s: &Slice| best(s, &|z| z.start == s.1.end);
+    // Both must mean each other, so that every slice of a set finds the same set.
+    let mut set = vec![chosen];
+    while let Some(next) = before(&set[0]).filter(|n| after(n).is_some_and(|s| s.0 == set[0].0)) {
+        set.insert(0, next);
+    }
+    let mut last = chosen;
+    while let Some(next) = after(&last).filter(|n| before(n).is_some_and(|s| s.0 == last.0)) {
+        set.push(next);
+        last = next;
+    }
+    set
+}
+
+fn is_free(others: &[Zone], key: u8) -> bool {
+    others.iter().all(|z| !(z.keys.0..=z.keys.1).contains(&key))
+}
+
+/// Where this many slices share no key with the `others`. `first` if they fit
+/// there, else the lowest place from C1.
+pub fn free_slice_keys(
+    others: &[Zone],
+    count: usize,
+    first: u8,
+    mapping: SliceMapping,
+) -> Option<u8> {
+    let is_free = |key: &u8| is_free(others, *key);
+    std::iter::once(first).chain(36..=127).find(|&first| {
+        let keys = mapping.keys(first);
+        keys.len() >= count && keys[..count].iter().all(is_free)
+    })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SliceEdit {
+    Cut(Vec<u64>, u8, SliceMapping),
+    /// The mapping decides only if the slices fit several.
+    Insert(u64, SliceMapping),
+    /// The zone on the right identifies the border.
+    Move(u64),
+    Join,
+    Key(u8),
+    Shift(i64),
+}
+
+impl Zone {
+    fn keyed(mut self, key: u8) -> Self {
+        self.root = key;
+        self.keys = (key, key);
+        self
+    }
+    fn piece(mut self, start: u64, end: u64) -> Self {
+        self.start = start;
+        self.end = end;
+        self.sustain = None;
+        self.crossfade = 0;
+        self
+    }
+}
+
+impl Editor {
+    pub fn slice_set(&self, id: ZoneId) -> Result<Vec<Slice>, EditError> {
+        let (slot, _) = self
+            .project()
+            .zone(id)
+            .ok_or(EditError::Impossible("Select an existing sample first."))?;
+        Ok(slice_set(
+            id,
+            self.project().zones(slot).map(|(id, z)| (id, *z)),
+        ))
+    }
+
+    pub fn edit_slices(&mut self, id: ZoneId, edit: SliceEdit) -> Result<Vec<Slice>, EditError> {
+        use SliceEdit::*;
+        let mut set = self.slice_set(id)?;
+        let i = set.iter().position(|s| s.0 == id).unwrap();
+        let slot = self.project().zone(id).unwrap().0;
+        let wanted = match edit {
+            Insert(_, wanted) => wanted,
+            _ => SliceMapping::default(),
+        };
+        let mapping = slice_mapping(&set, wanted);
+        let first = set[0].1.root;
+        let label = match edit {
+            Cut(..) | Insert(..) => "Slice Sample",
+            Move(_) | Shift(_) => "Move Slice",
+            Join => "Join Slices",
+            Key(_) => "Assign Slice Key",
+        };
+        self.group(label, |e| {
+            match edit {
+                Cut(mut frames, key, map) => {
+                    let start = set[0].1.start;
+                    let end = set.last().unwrap().1.end;
+                    frames.sort_unstable();
+                    let mut prev = start;
+                    frames.retain(|&f| {
+                        if f >= prev + MIN_SLICE && f <= end.saturating_sub(MIN_SLICE) {
+                            prev = f;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    frames.push(end);
+                    let keys = map.keys(key);
+                    if frames.len() > keys.len() {
+                        return Err(EditError::SliceLimit(keys.len()));
+                    }
+                    let mut next = Vec::new();
+                    let mut a = start;
+                    for (b, key) in frames.into_iter().zip(keys) {
+                        // File coordinates stay ascending even when each piece plays backwards.
+                        let (source, z) = set[set.partition_point(|s| s.1.end <= a)];
+                        let (new, zone) = if (a, b) == (z.start, z.end) {
+                            (source, z.keyed(key))
+                        } else {
+                            let piece = z.piece(a, b).keyed(key);
+                            let name = e.zone_name(source).unwrap_or_default().to_owned();
+                            (e.add_named_zone(slot, piece, &name)?, piece)
+                        };
+                        next.push((new, zone));
+                        a = b;
+                    }
+                    for (old, _) in set {
+                        if !next.iter().any(|s| s.0 == old) {
+                            e.remove_zone(old)?
+                        }
+                    }
+                    set = next;
+                    e.turn_knobs(slot, &[(2040, Some(2.))])?;
+                }
+                Insert(at, _) => {
+                    let z = set[i].1;
+                    if at < z.start + MIN_SLICE || at > z.end.saturating_sub(MIN_SLICE) {
+                        return Err(EditError::OutOfRange(
+                            "Leave at least 1 ms on each side of the cut.",
+                        ));
+                    }
+                    let others: Vec<_> = (e.project().zones(slot))
+                        .filter(|(id, _)| set.iter().all(|s| s.0 != *id))
+                        .map(|(_, z)| *z)
+                        .collect();
+                    let count = set.len() + 1;
+                    let free = |key: &u8| is_free(&others, *key);
+                    let map = mapping.unwrap_or(wanted);
+                    let key = if set.len() > 1 {
+                        first
+                    } else {
+                        let first = mapping.map_or(36, |_| first);
+                        free_slice_keys(&others, count, first, map).unwrap_or(first)
+                    };
+                    let run = map.keys(key);
+                    if mapping.is_some() && run.len() < count {
+                        return Err(EditError::SliceLimit(run.len()));
+                    }
+                    // Next to another sample the others keep their keys. Who layers
+                    // samples on purpose shares keys already.
+                    let is_layered = !set.iter().all(|s| free(&s.1.root));
+                    let custom = set.len() > 1
+                        && (mapping.is_none() || !is_layered && !run.iter().take(count).all(free));
+                    let right = if custom {
+                        let taken = |key: &u8| set.iter().any(|s| s.1.root == *key);
+                        let high = set.iter().map(|s| s.1.root).max().unwrap();
+                        (high + 1..=127)
+                            .chain(36..high)
+                            .find(|key| free(key) && !taken(key))
+                            .ok_or(EditError::SliceLimit(set.len()))?
+                    } else {
+                        key
+                    };
+                    let piece = z.piece(at, z.end).keyed(right);
+                    let name = e.zone_name(id).unwrap_or_default().to_owned();
+                    let new = e.add_named_zone(slot, piece, &name)?;
+                    set[i].1 = z.piece(z.start, at);
+                    set.insert(i + 1, (new, piece));
+                    if !custom {
+                        remap(&mut set, key, map)?
+                    }
+                    e.turn_knobs(slot, &[(2040, Some(2.))])?;
+                }
+                Move(_) | Join if i == 0 => {
+                    return Err(EditError::Impossible(
+                        "Choose the slice to the right of an internal border.",
+                    ));
+                }
+                Move(at) => {
+                    let left = set[i - 1].1;
+                    let right = set[i].1;
+                    let low = left.start + MIN_SLICE;
+                    let high = right.end.saturating_sub(MIN_SLICE);
+                    if low > high {
+                        return Err(EditError::Impossible(
+                            "Extend these slices to at least 1 ms each.",
+                        ));
+                    }
+                    let at = at.clamp(low, high);
+                    set[i - 1].1 = left.piece(left.start, at);
+                    set[i].1 = right.piece(at, right.end);
+                }
+                Join => {
+                    let left = set[i - 1].1;
+                    set[i - 1].1 = left.piece(left.start, set[i].1.end);
+                    set.remove(i);
+                    e.remove_zone(id)?;
+                    if let Some(map) = mapping {
+                        remap(&mut set, first, map)?
+                    }
+                }
+                Key(key) => {
+                    let old = set[i].1.root;
+                    if let Some(other) = set.iter_mut().find(|s| s.1.root == key) {
+                        other.1 = other.1.keyed(old);
+                    }
+                    set[i].1 = set[i].1.keyed(key);
+                }
+                Shift(delta) => {
+                    if set[0].1.start.checked_add_signed(delta).is_none() {
+                        return Err(EditError::OutOfRange("Keep the slices inside the file."));
+                    }
+                    for (_, z) in &mut set {
+                        z.start = z.start.saturating_add_signed(delta);
+                        z.end = z.end.saturating_add_signed(delta);
+                        z.sustain = z.sustain.map(|(a, b)| {
+                            (
+                                a.saturating_add_signed(delta),
+                                b.saturating_add_signed(delta),
+                            )
+                        });
+                    }
+                }
+            }
+            for &(zone, z) in &set {
+                if e.project().zone(zone).is_none_or(|(_, old)| *old != z) {
+                    e.change_zone(zone, z)?
+                }
+            }
+            Ok(set)
+        })
+    }
+}
+
+fn remap(set: &mut [Slice], first: u8, map: SliceMapping) -> Result<(), EditError> {
+    let keys = map.keys(first);
+    if keys.len() < set.len() {
+        return Err(EditError::SliceLimit(keys.len()));
+    }
+    for ((_, z), key) in set.iter_mut().zip(keys) {
+        *z = z.keyed(key)
+    }
+    Ok(())
 }

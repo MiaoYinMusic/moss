@@ -3438,3 +3438,26 @@ fn midi_fx_only_the_live_echoes_cross_the_region_end() {
     rig.run(2 * FRAMES_PER_BEAT, 100);
     assert_eq!(attacks(&rig), [(11668, 60), (23188, 60), (34708, 60)]);
 }
+
+#[test]
+fn sampler_panel_replaces_and_fades_without_live_notes() {
+    let mut rig = Rig::new(plan(120., vec![]));
+    let player = |v| {
+        Message::Preview(effect(move |l, r| {
+            l.fill(v);
+            r.fill(v);
+        }))
+    };
+    rig.send(player(0.25));
+    let a = rig.run_left(512, 128);
+    assert_eq!(a[511], 0.25);
+    rig.send(player(-0.125));
+    let b = rig.run_left(1024, 128);
+    assert!(b[0] > -0.125 && b[0] < 0.25);
+    assert_eq!(b[1023], -0.125);
+    rig.send(Message::Stop(0));
+    let c = rig.run_left(1024, 128);
+    assert_eq!(c[0], -0.125);
+    assert_eq!(c[1023], 0.);
+    assert!(rig.take_events().is_empty());
+}

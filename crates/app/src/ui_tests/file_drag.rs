@@ -1,0 +1,508 @@
+use super::*;
+use crate::timeline::files::{Data, Preview};
+use gpui::{ExternalPaths, FileDropEvent};
+use moss_media_files::{
+    Format,
+    midi_file::{self, Note, Song, Track},
+    write_wav,
+};
+use moss_project_model::{Bpm, Device, SAMPLE_RATE};
+use moss_project_session::Instrument;
+use std::path::PathBuf;
+
+const Q: Ticks = TICKS_PER_QUARTER;
+
+fn audio(r: &Rig) -> PathBuf {
+    let path = r.parts.folder().join("Loop.wav");
+    write_wav(&path, &vec![0.25; 96001], SAMPLE_RATE, 1, Format::Float32).unwrap();
+    path
+}
+
+fn midi(r: &Rig, conductor: bool) -> PathBuf {
+    let path = r.parts.folder().join("Keys.mid");
+    let track = || Track {
+        name: "Part".into(),
+        end: 2200,
+        notes: vec![Note {
+            start: 123,
+            end: 2000,
+            key: 65,
+            velocity: 80,
+        }],
+        ..Default::default()
+    };
+    midi_file::write(
+        &path,
+        &Song {
+            division: 480,
+            tempos: if conductor {
+                vec![(0, 600000), (480, 400000)]
+            } else {
+                vec![]
+            },
+            signatures: if conductor { vec![(0, 3, 2)] } else { vec![] },
+            tracks: vec![track(), track()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    path
+}
+
+fn project(cx: &mut TestAppContext) -> Rig<'_> {
+    let parts = support::Rig::without_project("file-drag");
+    let mut session = Session::create(&parts.song(), parts.setup()).unwrap();
+    session
+        .edit(|e| {
+            e.set_bpm(Bpm::new(94.).unwrap())?;
+            e.add_tempo_point(4 * Q, Some(Bpm::new(161.).unwrap()))?;
+            e.add_track(TrackKind::Audio, "Audio", None)?;
+            e.add_track(TrackKind::Instrument, "Keys", None)
+        })
+        .unwrap();
+    Rig::with(session, parts, cx)
+}
+
+impl Rig<'_> {
+    fn enter_files(&mut self, position: Point<Pixels>, paths: Vec<PathBuf>) {
+        let paths = ExternalPaths(paths.into_iter().collect());
+        self.cx
+            .simulate_event(FileDropEvent::Entered { position, paths });
+        self.cx.simulate_event(FileDropEvent::Pending { position });
+        self.cx.run_until_parked();
+    }
+
+    fn file_plan<R>(&mut self, read: impl FnOnce(Preview) -> R) -> R {
+        self.timeline.update(self.cx, |t, cx| {
+            read(t.file_preview(Modifiers::default(), cx).unwrap())
+        })
+    }
+
+    fn wait_import(&mut self, ready: impl Fn(&Project) -> bool) {
+        let start = std::time::Instant::now();
+        while !self.project(&ready) {
+            assert!(start.elapsed() < support::LIMIT);
+            std::thread::sleep(Duration::from_millis(2));
+            self.tick();
+        }
+    }
+}
+
+fn compare(r: &mut Rig, snap: bool) {
+    r.timeline.update(r.cx, |t, _| {
+        t.grid.is_on = snap;
+        t.grid.snap = Snap::Beat;
+    });
+    let position = r.at(Q * 7 / 3, 0);
+    let paths = vec![audio(r), midi(r, false)];
+    r.enter_files(position, paths);
+    let mut expected = r.file_plan(|p| {
+        assert_eq!(p.regions.len(), 3);
+        let a = &p.regions[2];
+        assert_eq!(a.row, 0);
+        assert_eq!(a.file.name, "Loop.wav");
+        assert!(matches!(a.file.data, Data::Audio(96001, Some(_))));
+        assert_eq!(a.start == 2 * Q, snap);
+        assert!(a.end.unwrap() > 4 * Q);
+        for m in &p.regions[..2] {
+            assert_eq!(m.file.name, "Keys.mid");
+            assert_eq!(m.start, 4 * Q);
+            assert_eq!(m.notes[0].key, 65);
+        }
+        p.regions
+            .iter()
+            .map(|r| (r.row, r.start, r.end.unwrap()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(r.project(|p| p.clips().len()), 0);
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    assert!(r.timeline(|t| t.files.is_none()));
+    r.wait_import(|p| p.clips().len() == 3);
+    let mut placed = r.project(|p| {
+        let tracks = p.tracks_in_order();
+        p.clips()
+            .map(|c| {
+                (
+                    tracks.iter().position(|t| t.id == c.track).unwrap(),
+                    c.start,
+                    c.end(),
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    expected.sort();
+    placed.sort();
+    assert_eq!(placed, expected);
+}
+
+#[gpui::test]
+fn snapped_audio_and_midi_match_the_drop_across_a_tempo_change(cx: &mut TestAppContext) {
+    compare(&mut project(cx), true);
+}
+
+#[gpui::test]
+fn unsnapped_audio_and_bar_aligned_midi_match_the_drop(cx: &mut TestAppContext) {
+    compare(&mut project(cx), false);
+}
+
+#[gpui::test]
+fn moves_reuse_peaks_and_cancel_discards_every_row(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let path = audio(&r);
+    for finish in [
+        Some(FileDropEvent::Exited),
+        Some(FileDropEvent::Ended),
+        None,
+    ] {
+        let position = r.at(2 * Q, 1);
+        r.enter_files(position, vec![path.clone()]);
+        let peaks = r.file_plan(|p| {
+            assert_eq!(p.regions[0].row, 2);
+            let Data::Audio(_, Some(peaks)) = &p.regions[0].file.data else {
+                panic!()
+            };
+            peaks.clone()
+        });
+        let position = r.at(5 * Q, 2);
+        r.cx.simulate_event(FileDropEvent::Pending { position });
+        r.file_plan(|p| {
+            assert_eq!(p.regions[0].row, 2);
+            let Data::Audio(_, Some(next)) = &p.regions[0].file.data else {
+                panic!()
+            };
+            assert!(std::sync::Arc::ptr_eq(next, &peaks));
+        });
+        if let Some(event) = finish {
+            r.cx.simulate_event(event);
+        } else {
+            r.press("escape", false);
+        }
+        r.frames();
+        assert!(r.timeline(|t| t.files.is_none()));
+        assert_eq!(r.project(|p| p.clips().len()), 0);
+    }
+}
+
+#[gpui::test]
+fn a_folder_and_an_image_have_a_message_without_a_region(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let position = r.at(Q, 1);
+    let image = r.parts.folder().join("image.png");
+    std::fs::write(&image, b"not audio").unwrap();
+    for path in [image, r.parts.folder().to_owned()] {
+        r.enter_files(position, vec![path]);
+        r.file_plan(|p| {
+            assert!(p.regions.is_empty());
+            assert!(p.error.unwrap().contains("Cannot import"));
+        });
+        r.cx.simulate_event(FileDropEvent::Exited);
+    }
+}
+
+#[gpui::test]
+fn sampler_headers_and_panel_follow_the_pointer_until_drop(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let path = audio(&r);
+    let mut position = r.at(Q, 1);
+    position.x = r.timeline(|t| t.areas.headers.center().x);
+    r.enter_files(position, vec![path.clone()]);
+    assert_eq!(r.file_plan(|p| p.header), Some((1, "Create Sampler")));
+    position.y = r.at(Q, 2).y;
+    r.cx.simulate_event(FileDropEvent::Pending { position });
+    assert_eq!(r.file_plan(|p| p.header), Some((2, "New Sampler track")));
+    r.cx.simulate_event(FileDropEvent::Exited);
+    let slot = open_panel(&mut r, Instrument::Sampler);
+    let panels = r.shell(|s| s.effects.panels.clone());
+    position.y = r.at(Q, 1).y;
+    position.x = r.timeline(|t| t.areas.headers.left() + px(12.));
+    r.enter_files(position, vec![path]);
+    assert_eq!(r.file_plan(|p| p.header), Some((1, "Add to Sampler")));
+    let position = point(px(710.), px(279.));
+    r.cx.simulate_event(FileDropEvent::Pending { position });
+    panels.read_with(r.cx, |p, _| {
+        let v = p.preview.as_ref().unwrap();
+        assert_eq!(v.name, "Loop.wav");
+        assert_eq!(v.seconds, Some(96001. / SAMPLE_RATE));
+        assert_eq!(v.columns.len(), 878);
+        assert!(v.columns[50].1 > 0.2);
+    });
+    assert_eq!(r.project(|p| p.zones(slot).count()), 0);
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    assert!(panels.read_with(r.cx, |p, _| p.preview.is_none()));
+    r.wait_import(|p| p.zones(slot).count() == 1);
+    assert_eq!(r.project(|p| p.clips().len()), 0);
+}
+
+#[gpui::test]
+fn a_shared_project_records_only_the_drop(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    r.document
+        .update(r.cx, |w, cx| w.with_session(cx, |s| s.share().unwrap()));
+    let mut peer = support::Rig::without_project("listener");
+    let invite = r.cx.read(|cx| {
+        r.document
+            .read(cx)
+            .session()
+            .sharing()
+            .invite
+            .clone()
+            .unwrap()
+    });
+    peer.join(&invite);
+    let start = std::time::Instant::now();
+    while peer.project().tracks_in_order().len() != 2 {
+        assert!(start.elapsed() < support::LIMIT);
+        r.tick();
+        peer.tick();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let history = |r: &Rig| {
+        r.cx.read(|cx| r.document.read(cx).session().editor().history_len())
+    };
+    let before = history(&r);
+    let folder = r.parts.song().join("files");
+    let files = || std::fs::read_dir(&folder).map_or(0, |dir| dir.count());
+    let count = files();
+    let position = r.at(Q, 2);
+    let path = audio(&r);
+    r.enter_files(position, vec![path]);
+    peer.tick();
+    assert_eq!(peer.project().clips().len(), 0);
+    assert_eq!(files(), count);
+    assert_eq!(history(&r), before);
+    assert_eq!(r.project(|p| p.clips().len()), 0);
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.wait_import(|p| p.clips().len() == 1);
+    let start = std::time::Instant::now();
+    while peer.project().clips().len() != 1 {
+        assert!(start.elapsed() < support::LIMIT);
+        r.tick();
+        peer.tick();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    r.cx.read(|cx| {
+        let editor = r.document.read(cx).session().editor();
+        assert_eq!(
+            editor
+                .changes_since(before)
+                .filter(|c| editor.is_from_here(c))
+                .count(),
+            1
+        );
+    });
+    assert!(r.timeline(|t| t.files.is_none()));
+}
+
+#[gpui::test]
+fn an_early_exit_cancels_the_placeholder_without_publishing_a_length(cx: &mut TestAppContext) {
+    use gpui::InputEvent;
+    let mut r = project(cx);
+    let position = r.at(2 * Q, 0);
+    let paths = ExternalPaths([audio(&r)].into_iter().collect());
+    r.cx.update(|w, cx| {
+        w.dispatch_event(
+            FileDropEvent::Entered { position, paths }.to_platform_input(),
+            cx,
+        );
+        r.timeline.update(cx, |t, cx| {
+            let preview = t.file_preview(w.modifiers(), cx).unwrap();
+            let region = &preview.regions[0];
+            assert_eq!(region.start, 2 * Q);
+            assert_eq!(region.end, None);
+            assert_eq!(
+                region.tag(&preview.bars, t.grid.division_length()),
+                "Loop.wav   Position  1 3 1 1    Length  …"
+            );
+        });
+        w.dispatch_event(FileDropEvent::Exited.to_platform_input(), cx);
+    });
+    r.frames();
+    assert!(r.timeline(|t| t.files.is_none()));
+}
+
+#[gpui::test]
+fn control_shift_overrides_the_grid_for_preview_and_drop(cx: &mut TestAppContext) {
+    for held_before in [false, true] {
+        let mut r = project(cx);
+        let position = r.at(7 * Q / 3, 0);
+        let path = audio(&r);
+        let held = gpui::ModifiersChangedEvent {
+            modifiers: Modifiers {
+                control: true,
+                shift: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        if held_before {
+            r.press("escape", false);
+            r.cx.simulate_event(held);
+            r.enter_files(position, vec![path]);
+        } else {
+            r.enter_files(position, vec![path]);
+            r.cx.simulate_event(held);
+        }
+        let start = r.cx.update(|w, cx| {
+            r.timeline.update(cx, |t, cx| {
+                t.file_preview(w.modifiers(), cx).unwrap().regions[0].start
+            })
+        });
+        assert_ne!(start, 2 * Q);
+        r.cx.simulate_event(FileDropEvent::Submit { position });
+        r.wait_import(|p| p.clips().len() == 1);
+        assert_eq!(r.project(|p| p.clips().next().unwrap().start), start);
+    }
+}
+
+#[gpui::test]
+fn the_first_midi_files_meter_and_tempo_also_apply_to_queued_audio(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let position = r.at(Q, 1);
+    let paths = vec![audio(&r), midi(&r, true)];
+    r.enter_files(position, paths);
+    let expected = r.file_plan(|p| {
+        assert_eq!(p.regions[0].end, Some(6 * Q));
+        assert_eq!(
+            p.regions[0].tag(&p.bars, Q / 4),
+            "Keys.mid   Position  1 1 1 1    Length  2 0 0 0"
+        );
+        assert_eq!(p.tempo.bpm_at(0.).get(), 100.);
+        p.regions
+            .iter()
+            .map(|r| (r.row, r.start, r.end.unwrap()))
+            .collect::<Vec<_>>()
+    });
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.wait_import(|p| p.clips().len() == 3);
+    r.project(|p| {
+        let tracks = p.tracks_in_order();
+        for (row, start, end) in expected {
+            let clip = p.clips_on(tracks[row].id).next().unwrap();
+            assert_eq!((clip.start, clip.end()), (start, end));
+        }
+    });
+}
+
+fn open_panel(r: &mut Rig, kind: Instrument) -> moss_project_model::SlotId {
+    let track = r.project(|p| p.tracks_in_order()[1].id);
+    let slot = r.document.update(r.cx, |w, cx| {
+        w.with_session(cx, |s| {
+            s.edit(|e| {
+                e.add_slot(
+                    track,
+                    Device::Instrument {
+                        number: kind.number(),
+                        name: kind.name().into(),
+                    },
+                    None,
+                    None,
+                )
+            })
+            .unwrap()
+        })
+    });
+    r.shell.update(r.cx, |s, cx| {
+        let doc = s.document.clone();
+        doc.update(cx, |w, cx| s.effects.open(w.session(), slot, cx));
+    });
+    r.frames();
+    slot
+}
+
+#[gpui::test]
+fn a_file_lands_after_the_last_input_was_a_key(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let path = audio(&r);
+    let position = r.at(Q, 0);
+    r.press("escape", false);
+    r.enter_files(position, vec![path.clone()]);
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.wait_import(|p| p.clips().len() == 1);
+
+    let slot = open_panel(&mut r, Instrument::Sampler);
+    let position = point(px(710.), px(345.));
+    r.press("escape", false);
+    r.enter_files(position, vec![path]);
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.wait_import(|p| p.zones(slot).count() == 1);
+}
+
+#[gpui::test]
+fn a_synth_hides_both_the_sampler_and_the_lane_preview(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    open_panel(&mut r, Instrument::Synth);
+    let panels = r.shell(|s| s.effects.panels.clone());
+    let path = audio(&r);
+    r.enter_files(point(px(710.), px(345.)), vec![path.clone()]);
+    assert!(panels.read_with(r.cx, |p, _| p.preview.is_none()));
+    assert!(r.timeline.update(r.cx, |t, cx| {
+        t.file_preview(Modifiers::default(), cx).is_none()
+    }));
+    // Nothing lands behind the panel either. Files are imported in order.
+    r.cx.simulate_event(FileDropEvent::Submit {
+        position: point(px(710.), px(345.)),
+    });
+    let position = r.at(24 * Q, 0);
+    r.enter_files(position, vec![path]);
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.wait_import(|p| p.clips().next().is_some());
+    assert_eq!(r.project(|p| p.clips().len()), 1);
+}
+
+#[gpui::test]
+fn dragging_an_imported_region_shows_the_same_sampler_overlay(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    // To the right of the Sampler.
+    let position = r.at(24 * Q, 0);
+    let path = audio(&r);
+    r.enter_files(position, vec![path]);
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.wait_import(|p| p.clips().len() == 1);
+    open_panel(&mut r, Instrument::Sampler);
+    let panels = r.shell(|s| s.effects.panels.clone());
+    let mut from = r.at(26 * Q, 0);
+    from.y = r.timeline(|t| t.lane_bounds(0).top() + px(12.));
+    r.drag_moves(from, point(px(710.), px(345.)), Modifiers::default());
+    panels.read_with(r.cx, |p, _| {
+        let preview = p.preview.as_ref().unwrap();
+        assert_eq!(preview.name, "Loop");
+        assert_eq!(preview.columns.len(), 878);
+    });
+    r.press("escape", false);
+    assert!(panels.read_with(r.cx, |p, _| p.preview.is_none()));
+}
+
+#[gpui::test]
+fn closing_the_project_cancels_the_platform_drag(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let position = r.at(Q, 0);
+    let path = audio(&r);
+    r.enter_files(position, vec![path]);
+    r.cx.update(|window, cx| r.shell.update(cx, |s, cx| s.put_away(window, cx)));
+    assert!(r.timeline(|t| t.files.is_none()));
+    assert!(!r.cx.read(|cx| cx.has_active_drag()));
+}
+
+#[gpui::test]
+fn only_the_first_audio_file_uses_the_existing_track(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let position = r.at(3 * Q, 0);
+    let path = audio(&r);
+    let other = r.parts.folder().join("Other.wav");
+    std::fs::copy(&path, &other).unwrap();
+    r.enter_files(position, vec![path, other]);
+    r.file_plan(|p| {
+        assert_eq!(p.regions.len(), 2);
+        assert_eq!(p.regions[0].row, 0);
+        assert_eq!(p.regions[1].row, 2);
+        assert_eq!(p.regions[1].file.name, "Other.wav");
+    });
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.wait_import(|p| p.clips().len() == 2);
+    r.project(|p| {
+        let tracks = p.tracks_in_order();
+        for (row, name) in [(0, "Loop"), (2, "Other")] {
+            assert_eq!(p.clips_on(tracks[row].id).next().unwrap().name, name);
+        }
+    });
+}
