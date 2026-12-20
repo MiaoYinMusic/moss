@@ -4,9 +4,9 @@
 //! menus that a Mac shows at the top of the screen.
 
 use gpui::{
-    Action, AnyElement, App, Context, Div, Entity, FocusHandle, KeyBinding, KeyUpEvent,
-    KeystrokeEvent, MouseButton, OwnedMenu, OwnedMenuItem, SharedString, Stateful, Subscription,
-    WeakEntity, Window, actions, anchored, deferred, div, point, prelude::*, px,
+    Action, AnchoredPositionMode, AnyElement, App, Context, Div, Entity, FocusHandle, KeyBinding,
+    KeyUpEvent, KeystrokeEvent, MouseButton, OwnedMenu, OwnedMenuItem, SharedString, Stateful,
+    Subscription, WeakEntity, Window, actions, anchored, deferred, div, prelude::*, px,
 };
 
 use crate::commands::{COMMANDS, Command};
@@ -140,15 +140,23 @@ fn key_up_stays(strip: &Entity<AppMenu>) -> impl Fn(&KeyUpEvent, &mut Window, &m
     }
 }
 
+/// Where the items of a menu run.
+enum Back {
+    /// Nothing had the keys when the menu opened.
+    Window,
+    /// What had the keys when the menu opened, so that Copy in a text field
+    /// copies the text. If it is gone, the items run nowhere.
+    Focus(FocusHandle),
+}
+
 /// The menus of the menu bar, in a row at the top of a window.
 pub struct AppMenu {
     menus: Vec<StripMenu>,
     open: Option<usize>,
     /// The row that Enter runs, as section and row.
     selected: Option<(usize, usize)>,
-    /// What had the keys when the menu opened. Its items run there, so that Copy
-    /// in a text field copies the text.
-    back: Option<FocusHandle>,
+    /// Where the items of the open menu run.
+    back: Back,
     _activation: Subscription,
 }
 
@@ -164,7 +172,7 @@ impl AppMenu {
             menus: read_menus(cx),
             open: None,
             selected: None,
-            back: None,
+            back: Back::Window,
             _activation: activation,
         }
     }
@@ -175,7 +183,7 @@ impl AppMenu {
             return;
         }
         if self.open.is_none() {
-            self.back = window.focused(cx);
+            self.back = window.focused(cx).map_or(Back::Window, Back::Focus);
             release_held_notes(window, cx);
         }
         self.open = Some(index);
@@ -236,16 +244,19 @@ impl AppMenu {
         cx.notify();
     }
 
-    /// Closes the open menu and gives the keys back. Returns where they went.
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<FocusHandle> {
+    /// Closes the open menu and gives the keys back. Returns where its items
+    /// run.
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Back> {
         self.open.take()?;
         self.selected = None;
-        let back = self.back.take().filter(|back| back.is_rendered(window));
-        if let Some(back) = &back {
-            back.focus(window, cx);
+        let back = std::mem::replace(&mut self.back, Back::Window);
+        if let Back::Focus(focus) = &back
+            && focus.is_rendered(window)
+        {
+            focus.focus(window, cx);
         }
         cx.notify();
-        back
+        Some(back)
     }
 
     /// The action of a row of the open menu, which closes.
@@ -255,10 +266,10 @@ impl AppMenu {
         row: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<(Box<dyn Action>, Option<FocusHandle>)> {
+    ) -> Option<(Box<dyn Action>, Back)> {
         let menu = self.menus.get(self.open?)?;
         let action = menu.sections.get(section)?.get(row)?.action.boxed_clone();
-        Some((action, self.close(window, cx)))
+        Some((action, self.close(window, cx)?))
     }
 
     /// Runs a row. The strip is not borrowed meanwhile, as what runs may draw.
@@ -271,8 +282,10 @@ impl AppMenu {
     ) {
         let chosen = this.update(cx, |this, cx| this.take(section, row, window, cx));
         match chosen {
-            Ok(Some((action, Some(back)))) => back.dispatch_action(&*action, window, cx),
-            Ok(Some((action, None))) => window.dispatch_action(action, cx),
+            Ok(Some((action, Back::Window))) => window.dispatch_action(action, cx),
+            Ok(Some((action, Back::Focus(focus)))) if focus.is_rendered(window) => {
+                focus.dispatch_action(&*action, window, cx);
+            }
             _ => {}
         }
     }
@@ -296,27 +309,43 @@ impl AppMenu {
 
     fn is_enabled(&self, item: &StripItem, window: &Window, cx: &App) -> bool {
         !item.disabled
-            && match self.back.as_ref().filter(|back| back.is_rendered(window)) {
-                Some(back) => window.is_action_available_in(&*item.action, back, cx),
-                None => window.is_action_available(&*item.action, cx),
+            && match &self.back {
+                // False once what had the keys is gone.
+                Back::Focus(focus) => window.is_action_available_in(&*item.action, focus, cx),
+                Back::Window => window.is_action_available(&*item.action, cx),
             }
+    }
+
+    /// A press on a button opens its menu, also in place of another one, or
+    /// closes it if it is open.
+    fn press(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match self.open == Some(index) {
+            true => {
+                self.close(window, cx);
+            }
+            false => self.open(index, window, cx),
+        }
     }
 
     fn button(&self, index: usize, menu: &StripMenu, cx: &Context<Self>) -> Stateful<Div> {
         let name = menu.name.clone();
         let button = widgets::menu_button("app-menu", name.clone(), self.open == Some(index))
-            .debug_selector(|| format!("app-menu {name}"))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+            .debug_selector(|| format!("app-menu {name}"));
         let button = match menu.disabled {
             true => button.opacity(0.45),
-            false => button.on_click(cx.listener(move |this, _, window, cx| {
-                this.open(index, window, cx);
-            })),
+            false => button.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    this.press(index, window, cx);
+                }),
+            ),
         };
         div().id(("app-menu", index)).relative().child(button)
     }
 
-    /// The open menu, below its button, and what closes it when pressed.
+    /// The open menu, below its button.
     fn dropdown(&self, menu: &StripMenu, window: &Window, cx: &Context<Self>) -> Div {
         let sections = menu.sections.iter().enumerate().map(|(section, items)| {
             let rows = items.iter().enumerate().map(|(row, item)| {
@@ -357,11 +386,24 @@ impl AppMenu {
             .flex_col()
             .floating()
             .child(list);
-        // Covers the window, so that a press next to the menu only closes it.
-        let backdrop = anchored().position(point(px(0.0), px(0.0))).child(
+        div()
+            .absolute()
+            .top(px(STRIP_HEIGHT))
+            .left_0()
+            .child(deferred(anchored().snap_to_window().child(list)).priority(2))
+    }
+
+    /// Covers the window below the strip, so that a press next to the open menu
+    /// only closes it, while one on another button of the strip opens that.
+    fn backdrop(window: &Window, cx: &Context<Self>) -> Div {
+        // The strip is at the top of the window, so this is the rest of it. A
+        // larger one would be moved up over the strip to fit in the window.
+        let below = window.viewport_size();
+        let cover = anchored().position_mode(AnchoredPositionMode::Local).child(
             div()
                 .occlude()
-                .size(px(10_000.0))
+                .w(below.width)
+                .h(below.height - px(STRIP_HEIGHT))
                 .on_any_mouse_down(cx.listener(|this, _, window, cx| {
                     window.prevent_default();
                     this.close(window, cx);
@@ -371,13 +413,12 @@ impl AppMenu {
             .absolute()
             .top(px(STRIP_HEIGHT))
             .left_0()
-            .child(deferred(backdrop).priority(1))
-            .child(deferred(anchored().snap_to_window().child(list)).priority(2))
+            .child(deferred(cover).priority(1))
     }
 }
 
 /// The row of the strip is this high.
-const STRIP_HEIGHT: f32 = 24.0;
+pub const STRIP_HEIGHT: f32 = 24.0;
 
 impl Render for AppMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -392,9 +433,12 @@ impl Render for AppMenu {
             }
         });
         let buttons: Vec<_> = buttons.collect();
+        let backdrop = self.open.is_some().then(|| Self::backdrop(window, cx));
         div()
             .id("app-menu-strip")
+            .debug_selector(|| "app-menu-strip".to_owned())
             .flex_none()
+            .relative()
             .h(px(STRIP_HEIGHT))
             .px_1()
             .flex()
@@ -403,6 +447,10 @@ impl Render for AppMenu {
             .border_b_1()
             .border_color(theme::border())
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                this.close(window, cx);
+            }))
+            .children(backdrop)
             .children(buttons)
     }
 }
@@ -697,7 +745,7 @@ mod tests {
 
         use gpui::{
             ClipboardItem, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
-            VisualTestContext, size,
+            VisualTestContext, point, size,
         };
         use moss_project_model::{Automated, ChangeKind, Project, TrackId, demo};
         use moss_project_session::Session;
@@ -935,6 +983,88 @@ mod tests {
                     );
                 }
             }
+        }
+
+        #[gpui::test]
+        fn a_press_on_another_menu_opens_it_and_keeps_where_the_items_run(cx: &mut TestAppContext) {
+            let mut r = project(cx);
+            r.select_a_region();
+            let name = r.project().tracks_in_order()[0].name.clone();
+            let field = r.rename_track();
+            let new_tracks = Command::of::<NewTracks>().label;
+
+            click(r.cx, "app-menu Edit");
+            assert!(r.cx.debug_bounds("Copy").is_some());
+            click(r.cx, "app-menu Track");
+
+            assert!(is_open(r.cx), "one press opens Track");
+            assert!(r.cx.debug_bounds(new_tracks).is_some());
+            assert!(r.cx.debug_bounds("Copy").is_none());
+            click(r.cx, "app-menu Track");
+            assert!(!is_open(r.cx), "a press on the open one closes it");
+
+            click(r.cx, "app-menu Track");
+            click(r.cx, "app-menu Edit");
+            r.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+            click(r.cx, "Copy");
+            let copied = r.cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(copied.as_deref(), Some(name.as_str()));
+            assert!(r.cx.update(|window, _| field.is_focused(window)));
+        }
+
+        #[gpui::test]
+        fn nothing_runs_when_what_had_the_keys_is_gone(cx: &mut TestAppContext) {
+            let mut r = project(cx);
+            r.select_a_region();
+            let name = r.project().tracks_in_order()[0].name.clone();
+            r.rename_track();
+            // Moss, File, Edit, then down to Copy.
+            let to_copy = "f10 right right down down down";
+            let clipboard = |r: &mut Rig| r.cx.read_from_clipboard().and_then(|i| i.text());
+            r.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+            r.cx.simulate_keystrokes(to_copy);
+            r.cx.simulate_keystrokes("enter");
+            assert_eq!(clipboard(&mut r).as_deref(), Some(name.as_str()));
+            r.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+
+            r.cx.simulate_keystrokes(to_copy);
+            // The inspector goes, and the name with it.
+            r.shell.update(r.cx, |shell, cx| shell.toggle_inspector(cx));
+            r.cx.run_until_parked();
+            r.cx.simulate_keystrokes("enter");
+            assert!(is_open(r.cx), "Enter ran nothing");
+            click(r.cx, "Copy");
+
+            assert!(is_open(r.cx), "Copy cannot be clicked");
+            assert!(!r.has_copied_regions());
+            assert_eq!(clipboard(&mut r).as_deref(), Some("before"));
+        }
+
+        #[gpui::test]
+        fn the_strip_counts_in_the_height_of_the_window(cx: &mut TestAppContext) {
+            let mut r = project(cx);
+            r.select_a_region();
+            let height = px(500.0);
+            r.cx.simulate_resize(size(px(1440.0), height));
+            r.shell.update_in(r.cx, |shell, window, cx| {
+                shell.open_lower(crate::project_window::layout::Lower::Editor, window, cx);
+            });
+            r.document
+                .update(r.cx, |w, cx| w.complain("Something went wrong.", cx));
+            r.cx.run_until_parked();
+
+            let strip = r.cx.debug_bounds("app-menu-strip").unwrap();
+            assert_eq!(strip.size.height, px(STRIP_HEIGHT));
+            let bars = px(STRIP_HEIGHT + crate::project_window::layout::CONTROL_BAR_HEIGHT);
+            let editor = r.cx.debug_bounds("region-editor").unwrap();
+            assert_eq!(editor.bottom(), height);
+            // The tracks keep the least they may have.
+            assert_eq!(editor.top() - bars, px(160.0));
+            let lanes =
+                r.cx.read(|cx| r.shell.read(cx).timeline.read(cx).areas.lanes);
+            let notice = r.cx.debug_bounds("notice").unwrap();
+            // As in a window without the strip, a little below the ruler.
+            assert_eq!(notice.top() - lanes.top(), px(10.0));
         }
 
         fn playhead(r: &Rig) -> f64 {
