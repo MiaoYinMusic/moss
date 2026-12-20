@@ -587,6 +587,15 @@ impl ProjectWindow {
         });
     }
 
+    /// Lets go of the notes being played, when the keys go to the menu bar.
+    #[cfg(target_os = "linux")]
+    pub fn release_notes(&mut self, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| {
+            let typing = self.typing.as_ref();
+            (self.notes).release_all(w.session_mut(), &self.roll, typing, cx);
+        });
+    }
+
     // ---- what the views want -----------------------------------------------
 
     pub fn complain(&self, problem: impl Into<SharedString>, cx: &mut Context<Self>) {

@@ -4,18 +4,37 @@
 //! menus that a Mac shows at the top of the screen.
 
 use gpui::{
-    Action, AnyElement, App, Context, Div, Entity, FocusHandle, KeyDownEvent, MouseButton,
-    OwnedMenu, OwnedMenuItem, SharedString, Stateful, Subscription, WeakEntity, Window, anchored,
-    deferred, div, point, prelude::*, px,
+    Action, AnyElement, App, Context, Div, Entity, FocusHandle, KeyBinding, KeyUpEvent,
+    KeystrokeEvent, MouseButton, OwnedMenu, OwnedMenuItem, SharedString, Stateful, Subscription,
+    WeakEntity, Window, actions, anchored, deferred, div, point, prelude::*, px,
 };
 
 use crate::commands::{COMMANDS, Command};
+use crate::project_window::ProjectWindow;
 use crate::widgets::{self, Floating, theme};
+
+actions!(
+    app_menu,
+    [
+        ToggleMenus,
+        PreviousMenu,
+        NextMenu,
+        PreviousItem,
+        NextItem,
+        RunItem,
+        CloseMenu
+    ]
+);
+
+/// The key context of the root of a window while one of its menus is open. In
+/// a project window it takes the place of the window's own, so that none of
+/// the project's bindings match.
+const MENU_OPEN: &str = "AppMenu";
 
 /// The strip as the first row of the root of a window.
 pub fn with_strip(root: Div, window: &mut Window, cx: &mut App) -> Div {
     let strip = strip(window, cx);
-    escape_closes(root, strip.clone()).child(strip)
+    with_keys(root, &strip, cx).child(strip)
 }
 
 /// The strip above what fills a window.
@@ -29,7 +48,7 @@ pub struct Above(AnyElement);
 impl RenderOnce for Above {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let strip = strip(window, cx);
-        escape_closes(div(), strip.clone())
+        with_keys(div(), &strip, cx)
             .size_full()
             .flex()
             .flex_col()
@@ -42,21 +61,91 @@ fn strip(window: &mut Window, cx: &mut App) -> Entity<AppMenu> {
     window.use_keyed_state("app-menu-strip", cx, AppMenu::new)
 }
 
-/// Escape closes the open menu before anything in the window sees it. The menu
-/// never has the keys, so this listens on what holds all that may have them.
-fn escape_closes(root: Div, strip: Entity<AppMenu>) -> Div {
-    root.capture_key_down(move |event: &KeyDownEvent, window, cx| {
-        if event.keystroke.key == "escape" && strip.read(cx).open.is_some() {
-            strip.update(cx, |strip, cx| strip.close(window, cx));
+fn bind_menu_keys(cx: &mut App) {
+    struct Bound;
+    impl gpui::Global for Bound {}
+    if cx.has_global::<Bound>() {
+        return;
+    }
+    cx.set_global(Bound);
+    let open = Some(MENU_OPEN);
+    cx.bind_keys([
+        // The key that opens the menu bar in GNOME and KDE applications.
+        KeyBinding::new("f10", ToggleMenus, None),
+        KeyBinding::new("left", PreviousMenu, open),
+        KeyBinding::new("right", NextMenu, open),
+        KeyBinding::new("up", PreviousItem, open),
+        KeyBinding::new("down", NextItem, open),
+        KeyBinding::new("enter", RunItem, open),
+        KeyBinding::new("escape", CloseMenu, open),
+    ]);
+    cx.intercept_keystrokes(only_menu_keys).detach();
+}
+
+/// While a menu is open, a key runs nothing but the menu. Without this, a
+/// binding of what has the keys, such as Undo in a text field, would still win
+/// over those of the menu, which are on the root.
+fn only_menu_keys(event: &KeystrokeEvent, _: &mut Window, cx: &mut App) {
+    let stack = &event.context_stack;
+    if !stack.iter().any(|context| context.contains(MENU_OPEN)) {
+        return;
+    }
+    let keymap = cx.key_bindings();
+    let (bindings, _) =
+        (keymap.borrow()).bindings_for_input(std::slice::from_ref(&event.keystroke), stack);
+    let is_menu_key = bindings
+        .first()
+        .is_some_and(|binding| binding.action().name().starts_with("app_menu::"));
+    if !is_menu_key {
+        cx.stop_propagation();
+    }
+}
+
+/// The keys of the menu, on the root of the window. The menu never has the keys
+/// itself, so this is on what holds all that may have them.
+fn with_keys(root: Div, strip: &Entity<AppMenu>, cx: &App) -> Div {
+    let root = match strip.read(cx).open.is_some() {
+        true => root.key_context(MENU_OPEN),
+        false => root,
+    };
+    let run = strip.clone();
+    root.on_action(on::<ToggleMenus>(strip, AppMenu::toggle))
+        .on_action(on::<PreviousMenu>(strip, |s, w, cx| s.step_menu(-1, w, cx)))
+        .on_action(on::<NextMenu>(strip, |s, w, cx| s.step_menu(1, w, cx)))
+        .on_action(on::<PreviousItem>(strip, |s, w, cx| s.step_item(-1, w, cx)))
+        .on_action(on::<NextItem>(strip, |s, w, cx| s.step_item(1, w, cx)))
+        .on_action(on::<CloseMenu>(strip, |s, w, cx| {
+            s.close(w, cx);
+        }))
+        .on_action(move |_: &RunItem, window, cx| AppMenu::run_selected(&run, window, cx))
+        .capture_key_up(key_up_stays(strip))
+}
+
+fn on<A: Action>(
+    strip: &Entity<AppMenu>,
+    run: fn(&mut AppMenu, &mut Window, &mut Context<AppMenu>),
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    let strip = strip.clone();
+    move |_, window, cx| strip.update(cx, |strip, cx| run(strip, window, cx))
+}
+
+/// While a menu is open, a key that comes up goes nowhere else in the window.
+/// [`only_menu_keys`] sees only keys that go down.
+fn key_up_stays(strip: &Entity<AppMenu>) -> impl Fn(&KeyUpEvent, &mut Window, &mut App) + 'static {
+    let strip = strip.clone();
+    move |_, _, cx| {
+        if strip.read(cx).open.is_some() {
             cx.stop_propagation();
         }
-    })
+    }
 }
 
 /// The menus of the menu bar, in a row at the top of a window.
 pub struct AppMenu {
     menus: Vec<StripMenu>,
     open: Option<usize>,
+    /// The row that Enter runs, as section and row.
+    selected: Option<(usize, usize)>,
     /// What had the keys when the menu opened. Its items run there, so that Copy
     /// in a text field copies the text.
     back: Option<FocusHandle>,
@@ -65,6 +154,7 @@ pub struct AppMenu {
 
 impl AppMenu {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        bind_menu_keys(cx);
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.close(window, cx);
@@ -73,6 +163,7 @@ impl AppMenu {
         Self {
             menus: read_menus(cx),
             open: None,
+            selected: None,
             back: None,
             _activation: activation,
         }
@@ -83,14 +174,72 @@ impl AppMenu {
         if self.menus.get(index).is_none_or(|menu| menu.disabled) {
             return;
         }
-        self.back = window.focused(cx);
+        if self.open.is_none() {
+            self.back = window.focused(cx);
+            release_held_notes(window, cx);
+        }
         self.open = Some(index);
+        self.selected = None;
+        cx.notify();
+    }
+
+    /// F10: opens the first menu with its first row selected, or closes.
+    fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open.is_some() {
+            self.close(window, cx);
+            return;
+        }
+        self.menus = read_menus(cx);
+        if let Some(first) = self.menus.iter().position(|menu| !menu.disabled) {
+            self.open(first, window, cx);
+            self.step_item(1, window, cx);
+        }
+    }
+
+    /// The next menu to the right, or with -1 to the left, with its first row
+    /// selected.
+    fn step_menu(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.open else { return };
+        let count = self.menus.len() as isize;
+        let next = (1..count)
+            .map(|step| (open as isize + delta * step).rem_euclid(count) as usize)
+            .find(|&index| !self.menus[index].disabled);
+        if let Some(next) = next {
+            self.open(next, window, cx);
+            self.step_item(1, window, cx);
+        }
+    }
+
+    /// The next row that can run, or with -1 the one before. It goes around.
+    fn step_item(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.open.and_then(|open| self.menus.get(open)) else {
+            return;
+        };
+        let rows: Vec<(usize, usize)> = (menu.sections.iter().enumerate())
+            .flat_map(|(section, items)| {
+                let rows = items.iter().enumerate();
+                rows.map(move |(row, item)| (section, row, item))
+            })
+            .filter(|(_, _, item)| self.is_enabled(item, window, cx))
+            .map(|(section, row, _)| (section, row))
+            .collect();
+        let count = rows.len() as isize;
+        let at = self
+            .selected
+            .and_then(|at| rows.iter().position(|&row| row == at));
+        self.selected = match (at, delta > 0) {
+            _ if count == 0 => None,
+            (Some(at), _) => Some(rows[(at as isize + delta).rem_euclid(count) as usize]),
+            (None, true) => rows.first().copied(),
+            (None, false) => rows.last().copied(),
+        };
         cx.notify();
     }
 
     /// Closes the open menu and gives the keys back. Returns where they went.
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<FocusHandle> {
         self.open.take()?;
+        self.selected = None;
         let back = self.back.take().filter(|back| back.is_rendered(window));
         if let Some(back) = &back {
             back.focus(window, cx);
@@ -128,6 +277,23 @@ impl AppMenu {
         }
     }
 
+    /// Enter: runs the selected row. Nothing else sees the key.
+    fn run_selected(this: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        let menu = this.read(cx);
+        let selected = menu.selected.filter(|&(section, row)| {
+            let item = menu
+                .open
+                .and_then(|open| menu.menus.get(open)?.sections.get(section)?.get(row));
+            item.is_some_and(|item| menu.is_enabled(item, window, cx))
+        });
+        if let Some((section, row)) = selected {
+            Self::choose(&this.downgrade(), section, row, window, cx);
+        }
+        // Running the row dispatches again, which lets the key go on when
+        // nothing there handles the action. The menu is closed by then.
+        cx.stop_propagation();
+    }
+
     fn is_enabled(&self, item: &StripItem, window: &Window, cx: &App) -> bool {
         !item.disabled
             && match self.back.as_ref().filter(|back| back.is_rendered(window)) {
@@ -156,7 +322,8 @@ impl AppMenu {
             let rows = items.iter().enumerate().map(|(row, item)| {
                 let this = cx.weak_entity();
                 let enabled = self.is_enabled(item, window, cx);
-                strip_row(row, item, enabled, move |window, cx| {
+                let is_selected = self.selected == Some((section, row));
+                strip_row(row, item, enabled, is_selected, move |window, cx| {
                     Self::choose(&this, section, row, window, cx);
                 })
             });
@@ -245,6 +412,7 @@ fn strip_row(
     index: usize,
     item: &StripItem,
     enabled: bool,
+    is_selected: bool,
     run: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let label = item.label.clone();
@@ -260,6 +428,7 @@ fn strip_row(
         .whitespace_nowrap()
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .when(!enabled, |row| row.opacity(0.45))
+        .when(is_selected, |row| row.bg(theme::accent_soft()))
         .when(enabled, |row| {
             row.cursor_pointer()
                 .hover(|style| style.bg(theme::accent_soft()))
@@ -274,6 +443,14 @@ fn strip_row(
                 .text_color(theme::text_dim())
                 .child(item.hint.clone()),
         )
+}
+
+/// The keys of the menu bar take over from those of the project, so nothing
+/// that is played may sound on.
+fn release_held_notes(window: &Window, cx: &mut App) {
+    if let Some(Some(shell)) = window.root::<ProjectWindow>() {
+        shell.update(cx, ProjectWindow::release_notes);
+    }
 }
 
 fn read_menus(cx: &App) -> Vec<StripMenu> {
@@ -522,7 +699,7 @@ mod tests {
             ClipboardItem, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
             VisualTestContext, size,
         };
-        use moss_project_model::{Automated, Project, TrackId, demo};
+        use moss_project_model::{Automated, ChangeKind, Project, TrackId, demo};
         use moss_project_session::Session;
 
         use super::*;
@@ -760,6 +937,133 @@ mod tests {
             }
         }
 
+        fn playhead(r: &Rig) -> f64 {
+            r.cx.read(|cx| r.document.read(cx).playhead())
+        }
+
+        #[gpui::test]
+        fn the_keys_open_a_menu_and_run_the_selected_item_once(cx: &mut TestAppContext) {
+            let r = project(cx);
+            let one_bar = r.project().bars().at(0).end as f64;
+            assert_eq!(playhead(&r), 0.0);
+
+            // Moss, File, Edit, Track, Navigate.
+            r.cx.simulate_keystrokes("f10 right right right right");
+            assert!(is_open(r.cx));
+            assert_eq!(playhead(&r), 0.0, "Right moves through the menus only");
+            // Play or Stop, Play from Selection, Go to Beginning, Go to End of
+            // Last Region, Go to Position, Rewind, Forward.
+            r.cx.simulate_keystrokes("down down down down down down");
+            assert_eq!(playhead(&r), 0.0, "Down moves through the rows only");
+            // Enter is also Go to Beginning in the project, which must not run.
+            r.cx.simulate_keystrokes("enter");
+
+            assert!(!is_open(r.cx));
+            assert_eq!(playhead(&r), one_bar);
+            let transport =
+                r.cx.read(|cx| r.document.read(cx).session().transport().clone());
+            assert!(!transport.playing);
+        }
+
+        #[gpui::test]
+        fn keys_of_the_project_do_nothing_while_a_menu_is_open(cx: &mut TestAppContext) {
+            let r = project(cx);
+            let track = r.project().tracks_in_order()[0].id;
+            r.document.update(r.cx, |w, cx| {
+                w.edit(cx, |e| e.add_points(Automated::Volume(track), &[(0, 0.25)]))
+                    .unwrap();
+            });
+            r.cx.run_until_parked();
+            let history = |r: &Rig| r.cx.read(|cx| r.document.read(cx).session().history());
+            let transport = |r: &Rig| {
+                r.cx.read(|cx| r.document.read(cx).session().transport().clone())
+            };
+            // Record in this project only says that the instrument is missing.
+            let notices = |r: &Rig| {
+                r.cx.read(|cx| r.document.read(cx).notices.newest_first().count())
+            };
+            let before = (r.project(), history(&r));
+            assert_eq!(notices(&r), 0);
+            // Settings is bound in every context, so only a key that never gets
+            // to the bindings keeps it shut.
+            let keys = ["r", "space", "secondary-s", "secondary-z", "secondary-,"];
+
+            r.cx.simulate_keystrokes("f10");
+            assert!(is_open(r.cx));
+            for key in keys {
+                r.cx.simulate_keystrokes(key);
+                assert!(is_open(r.cx), "{key}");
+                assert_eq!((r.project(), history(&r)), before, "{key}");
+                let now = transport(&r);
+                assert!(!now.playing && !now.recording, "{key}");
+                assert_eq!(notices(&r), 0, "{key}");
+                assert!(settings(r.cx).is_none(), "{key}");
+            }
+
+            // With the menu closed, each of them does what it does.
+            r.cx.simulate_keystrokes("escape");
+            assert!(!is_open(r.cx));
+            r.cx.simulate_keystrokes("secondary-z");
+            assert_ne!(r.project(), before.0, "Undo");
+            let saves = |r: &Rig| {
+                let history = history(r);
+                history
+                    .iter()
+                    .filter(|e| e.kind == ChangeKind::Save)
+                    .count()
+            };
+            let saved = saves(&r);
+            r.cx.simulate_keystrokes("secondary-s");
+            assert_eq!(saves(&r), saved + 1, "Save");
+            r.cx.simulate_keystrokes("space");
+            assert!(transport(&r).playing, "Play");
+            r.cx.simulate_keystrokes("r");
+            assert_eq!(notices(&r), 1, "Record");
+            r.cx.simulate_keystrokes("secondary-,");
+            assert!(settings(r.cx).is_some(), "Settings");
+        }
+
+        fn note(r: &mut Rig, key: &'static str, is_down: bool) {
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            match is_down {
+                true => r.cx.simulate_event(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                false => r.cx.simulate_event(gpui::KeyUpEvent { keystroke }),
+            }
+        }
+
+        fn held(r: &Rig) -> Vec<u8> {
+            r.cx.read(|cx| r.document.read(cx).session().held_keys().collect())
+        }
+
+        #[gpui::test]
+        fn a_held_note_stops_when_a_menu_opens_and_a_new_one_plays_after(cx: &mut TestAppContext) {
+            let mut r = project(cx);
+            r.shell
+                .update_in(r.cx, |shell, window, cx| shell.toggle_typing(window, cx));
+            r.cx.run_until_parked();
+            note(&mut r, "a", true);
+            let played = held(&r);
+            assert_eq!(played.len(), 1, "a plays a note");
+
+            click(r.cx, "app-menu Edit");
+
+            assert!(held(&r).is_empty(), "the note stops when the menu opens");
+            note(&mut r, "a", false);
+            note(&mut r, "s", true);
+            assert!(held(&r).is_empty(), "no note plays while the menu is open");
+            note(&mut r, "s", false);
+            r.cx.simulate_keystrokes("escape");
+            assert!(!is_open(r.cx));
+            note(&mut r, "a", true);
+            assert_eq!(held(&r), played, "a plays again");
+            note(&mut r, "a", false);
+            assert!(held(&r).is_empty());
+        }
+
         fn settings(cx: &mut VisualTestContext) -> Option<gpui::WindowHandle<SettingsWindow>> {
             cx.run_until_parked();
             cx.update(|_, cx| {
@@ -807,6 +1111,26 @@ mod tests {
             let copied = cx.read_from_clipboard().and_then(|item| item.text());
             assert_eq!(copied.as_deref(), Some("Untitled"));
             assert!(cx.update(|window, _| field.is_focused(window)));
+        }
+
+        #[gpui::test]
+        fn the_keys_of_the_menu_win_over_those_of_the_start_window(cx: &mut TestAppContext) {
+            let (_parts, cx) = start(cx);
+            let field = cx.update(|window, cx| window.focused(cx)).unwrap();
+            assert!(settings(cx).is_none());
+
+            // Moss: Check for Updates, Report a Problem, Settings. Right and Left
+            // would change the page, and Enter would make the project.
+            cx.simulate_keystrokes("f10 right left down down enter");
+
+            assert!(settings(cx).is_some());
+            assert!(!is_open(cx));
+            assert!(cx.update(|window, _| field.is_focused(window)));
+            // The name is still all selected, so no arrow got to it.
+            cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+            cx.simulate_keystrokes("secondary-c");
+            let copied = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(copied.as_deref(), Some("Untitled"));
         }
 
         #[gpui::test]
