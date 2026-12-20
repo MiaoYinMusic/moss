@@ -53,19 +53,63 @@ fn nobody_is_heard_after_a_sleep() {
 }
 
 #[test]
-fn a_short_interruption_is_nothing_and_a_long_one_ends_it() {
+fn a_new_client_does_not_inherit_the_microphone() {
     let (mut rig, _microphone) = talking();
-    // As if the line were away. The tick that finds it there forgets this.
-    mic(&rig).without_line = Some(Instant::now() - LINE_GAP / 2);
-    rig.tick();
-    assert!(rig.call().microphone);
-    assert_eq!(mic(&rig).without_line, None);
     // Another client can have other listeners.
     rig.sharing.client_number += 1_000;
     is_off_because(&mut rig, OFF_AFTER_GAP);
     rig.until("there is a new call", |s| {
         s.call().status == CallStatus::Ready
     });
+}
+
+fn voice(session: &Session) -> &VoiceConnection {
+    &session.call.line.as_ref().unwrap().shared.voice
+}
+
+fn next_message(rig: &mut Rig) {
+    let now = Instant::now();
+    rig.until("the idle server still answers", |s| {
+        voice(s).last_message() > now
+    });
+}
+
+#[test]
+fn an_open_but_silent_line_turns_the_microphone_off_until_clicked() {
+    let (mut rig, _microphone) = talking();
+    voice(&rig).advance_silence(LINE_GAP + BUSY);
+    is_off_because(&mut rig, OFF_AFTER_GAP);
+    next_message(&mut rig);
+    assert_eq!(rig.call().status, CallStatus::Ready);
+    assert!(!rig.call().microphone);
+    rig.set_microphone(true).unwrap();
+    rig.tick();
+    assert!(rig.call().microphone);
+}
+
+#[test]
+fn each_message_restarts_the_timeout_after_a_short_silence() {
+    let (mut rig, _microphone) = talking();
+    voice(&rig).advance_silence(Duration::from_secs(8));
+    next_message(&mut rig);
+    voice(&rig).advance_silence(Duration::from_secs(4));
+    rig.tick();
+    assert!(rig.call().microphone);
+    next_message(&mut rig);
+    voice(&rig).advance_silence(LINE_GAP + BUSY);
+    is_off_because(&mut rig, OFF_AFTER_GAP);
+}
+
+#[test]
+fn a_quiet_minute_keeps_the_microphone_on_until_the_server_stops_answering() {
+    let (mut rig, _microphone) = talking();
+    for _ in 0..12 {
+        voice(&rig).advance_silence(Duration::from_secs(5));
+        next_message(&mut rig);
+        assert!(rig.call().microphone);
+    }
+    voice(&rig).advance_silence(LINE_GAP + BUSY);
+    is_off_because(&mut rig, OFF_AFTER_GAP);
 }
 
 #[test]
@@ -272,7 +316,16 @@ fn muting_clears_the_speaking_light_even_before_the_thread_runs() {
 #[test]
 fn a_long_break_is_not_forgotten_when_the_line_comes_back() {
     let (mut rig, _microphone) = talking();
-    mic(&rig).without_line = Some(Instant::now() - LINE_GAP - BUSY);
+    // Neither thread can check the microphone until the next message has arrived.
+    let mic = mic(&rig);
+    let line = voice(&rig);
+    line.advance_silence(LINE_GAP + BUSY);
+    let start = Instant::now();
+    while line.last_message() <= start {
+        assert!(start.elapsed() < crate::support::LIMIT);
+        std::thread::sleep(BUSY);
+    }
+    drop(mic);
     is_off_because(&mut rig, OFF_AFTER_GAP);
 }
 
