@@ -418,8 +418,8 @@ impl Editor {
                     // Next to another sample the others keep their keys. Who layers
                     // samples on purpose shares keys already.
                     let is_layered = !set.iter().all(|s| free(&s.1.root));
-                    let custom = set.len() > 1
-                        && (mapping.is_none() || !is_layered && !run.iter().take(count).all(free));
+                    let custom = (set.len() > 1 && mapping.is_none())
+                        || (!is_layered && !run.iter().take(count).all(free));
                     let right = if custom {
                         let taken = |key: &u8| set.iter().any(|s| s.1.root == *key);
                         let high = set.iter().map(|s| s.1.root).max().unwrap();
@@ -434,6 +434,9 @@ impl Editor {
                     let name = e.zone_name(id).unwrap_or_default().to_owned();
                     let new = e.add_named_zone(slot, piece, &name)?;
                     set[i].1 = z.piece(z.start, at);
+                    if custom && set.len() == 1 {
+                        set[i].1 = set[i].1.keyed(z.root);
+                    }
                     set.insert(i + 1, (new, piece));
                     if !custom {
                         remap(&mut set, key, map)?

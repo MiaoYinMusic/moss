@@ -10,7 +10,7 @@ use moss_project_session::{AutomationMode, Session, SharingStatus};
 use crate::application;
 use crate::project_window::workspace::Workspace;
 
-pub fn read(cx: &App) -> String {
+pub fn read(cx: &mut App) -> String {
     let mut out = String::new();
     // Writing to a string cannot fail.
     let _ = match application::project(cx) {
@@ -36,6 +36,23 @@ pub fn read(cx: &App) -> String {
         let _ = writeln!(out, "dropouts {}", shell.meters.underruns);
         for (track, _) in shell.timeline.read(cx).global_rows() {
             let _ = writeln!(out, "global {}", track.name());
+        }
+        if shell.timeline.read(cx).files.is_some() {
+            let _ = window.update(cx, |shell, window, cx| {
+                shell.timeline.update(cx, |timeline, cx| {
+                    if let Some(plan) = timeline.file_preview(window.modifiers(), cx) {
+                        for region in plan.regions {
+                            if let Some(end) = region.end {
+                                let _ = writeln!(
+                                    out,
+                                    "preview {:?} start {} end {}",
+                                    region.file.name, region.start, end
+                                );
+                            }
+                        }
+                    }
+                });
+            });
         }
     }
     out

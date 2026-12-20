@@ -355,6 +355,53 @@ fn control_shift_overrides_the_grid_for_preview_and_drop(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn only_the_first_midi_file_needs_a_usable_tempo(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let position = r.at(Q, 1);
+    let good = midi(&r, true);
+    let bad = good.with_file_name("Fast.mid");
+    let mut song = midi_file::read(&good).unwrap();
+    song.tempos[0].1 = 100_000;
+    midi_file::write(&bad, &song).unwrap();
+
+    r.enter_files(position, vec![bad.clone()]);
+    r.file_plan(|p| {
+        assert_eq!(p.error.as_deref(), Some("Cannot import Fast.mid"));
+        assert!(p.regions.is_empty());
+    });
+    r.cx.simulate_event(FileDropEvent::Exited);
+    r.enter_files(position, vec![good, bad]);
+    r.file_plan(|p| {
+        assert_eq!(p.error, None);
+        assert_eq!(p.regions.len(), 4);
+        assert_eq!(p.regions[2].notes[0].key, 65);
+    });
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    assert_eq!(r.project(|p| p.clips().len()), 4);
+}
+
+#[gpui::test]
+fn midi_preview_follows_the_first_region_during_a_drag(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let position = r.at(Q, 1);
+    let track = r.project(|p| p.tracks_in_order()[1].id);
+    let add = |e: &mut moss_project_model::Editor| {
+        e.add_midi_clip(track, 0, Q, "Existing").unwrap();
+    };
+    r.edit(add);
+    r.enter_files(position, vec![midi(&r, true)]);
+    let timing = |p: Preview| (p.tempo.bpm_at(0.).get(), p.regions[0].end.unwrap());
+    assert_eq!(r.file_plan(timing), (94., 8 * Q));
+    r.edit(|e| {
+        let id = e.project().clips().next().unwrap().id;
+        e.delete_clips(&[id]).unwrap();
+    });
+    assert_eq!(r.file_plan(timing), (100., 6 * Q));
+    r.edit(add);
+    assert_eq!(r.file_plan(timing), (94., 8 * Q));
+}
+
+#[gpui::test]
 fn the_first_midi_files_meter_and_tempo_also_apply_to_queued_audio(cx: &mut TestAppContext) {
     let mut r = project(cx);
     let position = r.at(Q, 1);

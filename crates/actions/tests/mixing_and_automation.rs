@@ -1807,6 +1807,30 @@ fn slice_zone_returns_playable_keys_and_rejects_overflow_before_editing() {
 }
 
 #[test]
+fn slice_zone_requires_first_to_share_keys() {
+    let (mut d, mut s) = sampler();
+    run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"set_effect","slot":"s1","knobs":{"Mode":"Classic"}},
+            {"do":"set_zone","zone":"z1","end_seconds":0.5,"keys":["C1","G8"]}
+        ]),
+    )
+    .unwrap();
+    let before = s.editor().document().clone();
+    let mut cut = json!([{"do":"slice_zone","zone":"z2","by":"equal","count":2}]);
+    let error = format!("{:?}", run(&mut d, &mut s, cut.clone()).unwrap_err());
+    for word in ["first", "remap", "remove"] {
+        assert!(error.contains(word), "{error}");
+    }
+    assert_eq!(s.editor().document(), &before);
+    cut[0]["first"] = json!("C1");
+    let reply = run(&mut d, &mut s, cut).unwrap();
+    assert_eq!(reply["done"][0]["shares_keys_with_other_samples"], true);
+}
+
+#[test]
 fn slice_zone_without_a_first_key_stays_off_other_samples() {
     let (mut d, mut s) = sampler();
     // Apart from each other, so they are not slices of one set.

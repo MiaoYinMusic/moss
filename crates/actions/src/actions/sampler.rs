@@ -347,7 +347,7 @@ struct Slice {
     tempo: Option<f64>,
     /// Absolute frame positions inside the set, at 48000 Hz.
     frames: Option<Vec<u64>>,
-    /// First key. By default the lowest from C1 where no slice shares a key with another sample.
+    /// First key. Omit to find a free run from C1. If none fits, set first to share keys or remap or remove the other samples.
     first: Option<Pitch>,
     /// chromatic (default), white or black. Starts at or above first.
     mapping: Option<String>,
@@ -402,9 +402,8 @@ impl Act for Slice {
         let others = s.project().zones(slot);
         let others = others.filter(|(id, _)| set.iter().all(|s| s.0 != *id));
         let others: Vec<_> = others.map(|(_, z)| *z).collect();
-        let wanted = first.unwrap_or(36);
-        let free = free_slice_keys(&others, frames.len() + 1, wanted, mapping);
-        let first = first.or(free).unwrap_or(wanted);
+        let first = first.or_else(|| free_slice_keys(&others, frames.len() + 1, 36, mapping))
+            .ok_or_else(|| Problem::new("No free run of keys fits these slices. Set `first` to share keys on purpose, or remap or remove the other samples."))?;
         let mut reply = slices(s, id, SliceEdit::Cut(frames, first, mapping))?;
         if limited {
             reply["kept_strongest_hits"] = json!(true);
