@@ -36,7 +36,7 @@ Synth 和 Drums 都实时合成声音，不带采样，空工程也能马上出�
 - 双指捏合或按住 Control 和 Option 滚动，在指针处缩放。横向滚动或拖动细条查看其他位置。Fit height 按可见波形调整高度。Range / All 在修剪范围与整个文件之间切换。切片占满整个文件时，放大到选中的那一片。缩放只在本机的这个面板生效，换文件时重置。
 - 点 Reverse 旁的 Slice。选 Transients 后拖动 Sensitivity，选 Beats 后设拍值，或选 Equal 后设等分数。双击速度可输入 BPM。优先用录音速度，没有时用工程速度。键不够时保留最强的起音。
 - 选 By hand 手动切片。点波形切开，拖竖线移动切口，双击竖线合并。两边各留至少 1 毫秒。切片后范围有变化的分区会失去循环。Reverse 让每片各自倒放。
-- 设 First Key，选 Chromatic、White 或 Black，从左向右分配琴键。切片时如果这些键已被别的采样占用，First Key 会自动移开。想叠加采样就自己设 First Key。点切片下的 ▶ 选中并试听。拖 Key 或双击输入 D1 等音名。也可点 Learn Key 后按 MIDI 键盘或用 Musical Typing。键已占用时两片交换。自定义键位后，新片用最高键的下一个键。
+- 设 First Key，选 Chromatic、White 或 Black，从左向右分配琴键。切片时如果这些键已被别的采样占用，First Key 会自动移开。想叠加采样就自己设 First Key。点切片下的 ▶ 选中并试听。拖 Key 或双击输入 D1 等音名。也可点 Learn Key 后按 MIDI 键盘或用 Musical Typing。键已占用时两片交换。自定义键位后，或下一个键已被别的采样占用时，新片用最高键之上的下一个空键。
 
 方式：Classic（按着才响，可以循环）、One Shot（放到底）、Slice（松键后继续播放，单改 Mode 不切片）。切回 Classic 时，已经松开的音不会进入循环。
 
