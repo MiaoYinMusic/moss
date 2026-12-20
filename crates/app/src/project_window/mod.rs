@@ -1661,6 +1661,8 @@ impl Render for ProjectWindow {
             }));
         let root = self.midi_actions(root, cx);
         let root = self.audio_file_actions(root, cx);
+        #[cfg(target_os = "linux")]
+        let root = crate::app_menu_linux::with_strip(root, window, cx);
         self.with_actions(root, window, cx)
             .relative()
             .size_full()

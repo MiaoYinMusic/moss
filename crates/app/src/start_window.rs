@@ -1123,6 +1123,8 @@ impl Render for StartWindow {
                         )
                     }),
             );
+        #[cfg(target_os = "linux")]
+        let chooser = crate::app_menu_linux::above(chooser);
         div()
             .size_full()
             .text_size(px(13.0))
