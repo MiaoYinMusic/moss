@@ -51,7 +51,7 @@ linux_host() {
 
 clippy() {
     if [[ $OSTYPE == linux* ]]; then
-        # The examples need Apple's frameworks.
+        # Some examples need Apple's frameworks.
         cargo clippy --workspace --lib --bins -- -D warnings &&
             cargo clippy --workspace --exclude moss-plugin-host --lib --bins --tests \
                 --features moss/drive -- -D warnings &&

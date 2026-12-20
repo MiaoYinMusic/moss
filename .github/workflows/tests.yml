@@ -5,10 +5,11 @@ name: Tests
 on:
   pull_request:
     # crates/app/src/agents/guide is text for agents that Moss contains, so it is not here.
-    paths-ignore: ['docs/**', '*.md', 'crates/README*.md', 'crates/*/README*.md']
+    # Neither is README.md: the Linux machine reads the names of its packages there.
+    paths-ignore: ['docs/**', 'README.zh-CN.md', 'THIRD_PARTY_NOTICES.md', 'crates/README*.md', 'crates/*/README*.md']
   push:
     branches: [main]
-    paths-ignore: ['docs/**', '*.md', 'crates/README*.md', 'crates/*/README*.md']
+    paths-ignore: ['docs/**', 'README.zh-CN.md', 'THIRD_PARTY_NOTICES.md', 'crates/README*.md', 'crates/*/README*.md']
 
 permissions:
   contents: read

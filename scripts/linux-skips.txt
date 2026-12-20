@@ -1,6 +1,10 @@
 # What cannot pass on Linux yet, because Moss lacks something there: names of tests, and of
 # stories in scripts/ui-tests/. scripts/test-all.sh leaves them out. Everything else must pass.
 # Can Linux do it now? Delete its group and see.
+#
+# These do not even compile on Linux. They are left out where they are declared: the tests of
+# crates/midi-input and of crates/voice-chat/src/remote_voice. scripts/test-all.sh leaves out
+# plugin_process and clap_process, which start plug-ins made for the Mac, and the examples.
 
 # Instruments of macOS.
 au
