@@ -56,7 +56,13 @@ def legacy(text):
 
 def lookup(name, uuid):
     root = Path(os.environ["MOSS_SYMBOLS_DIR"])
-    for dsym in root.glob(f"*/{name}.dSYM"):
+    for dsym in sorted(root.glob(f"*/{name}.dSYM")):
+        # keep_symbols writes this line only after checking the copy, so a copy that was
+        # cut short by a failed release is never used.
+        build = dsym.parent / "build.txt"
+        checked = build.read_text() if build.is_file() else ""
+        if f"{name}: {str(uuid).upper()} " not in checked:
+            continue
         dwarf = dsym / "Contents/Resources/DWARF" / name
         result = subprocess.run(["dwarfdump", "--uuid", dwarf], text=True, stdout=subprocess.PIPE)
         for found, arch in re.findall(r"UUID: (\S+) \(([^)]+)\)", result.stdout):
