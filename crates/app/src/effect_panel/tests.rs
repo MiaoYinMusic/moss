@@ -1750,6 +1750,50 @@ fn first_waveform_click_uses_an_isolated_free_key(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_spectrum_and_slope_menu_scroll_with_the_eq(cx: &mut TestAppContext) {
+    let (_view, cx) = setup(cx, Effect::Eq);
+    cx.simulate_resize(size(px(1120.), px(360.)));
+    click(cx, "knob-102");
+    let spectrum = center(cx, "spectrum");
+    let option = center(cx, "option-0");
+    let knob = center(cx, "knob-102");
+    cx.simulate_event(ScrollEvent {
+        position: point(px(550.), px(175.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
+        ..Default::default()
+    });
+    let movement = center(cx, "knob-102") - knob;
+    assert!(movement.y < px(0.));
+    assert_eq!(center(cx, "spectrum"), spectrum + movement);
+    assert_eq!(center(cx, "option-0"), option + movement);
+}
+
+#[gpui::test]
+fn the_drop_preview_scrolls_with_the_sample(cx: &mut TestAppContext) {
+    let (view, cx) = sampler_panel(cx, 0);
+    cx.simulate_resize(size(px(1120.), px(480.)));
+    view.update(cx, |v, cx| {
+        v.show_sample(
+            Some(SamplePreview::new(
+                moss_project_model::SlotId::from_raw(7),
+                "Drop.wav".into(),
+            )),
+            cx,
+        );
+    });
+    let preview = center(cx, "sample-preview");
+    let sample = center(cx, "sample-bar");
+    cx.simulate_event(ScrollEvent {
+        position: point(px(550.), px(420.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-90.))),
+        ..Default::default()
+    });
+    let movement = center(cx, "sample-bar") - sample;
+    assert!(movement.y < px(0.));
+    assert_eq!(center(cx, "sample-preview"), preview + movement);
+}
+
+#[gpui::test]
 fn minimum_window_scroll_reaches_the_envelope_and_leaves_controls_the_wheel(
     cx: &mut TestAppContext,
 ) {

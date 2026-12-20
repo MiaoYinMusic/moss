@@ -218,12 +218,7 @@ impl Timeline {
 
     pub(super) fn show_sample(&self, preview: Option<SamplePreview>, cx: &mut Context<Self>) {
         if let Some(panels) = &self.panels {
-            panels.update(cx, |p, cx| {
-                if preview.is_some() || p.preview.is_some() {
-                    p.preview = preview;
-                    cx.notify();
-                }
-            });
+            panels.update(cx, |p, cx| p.show_sample(preview, cx));
         }
     }
 }
@@ -323,19 +318,24 @@ impl Timeline {
         for file in drag.files.iter().filter(|f| is_midi(&f.path)) {
             match &file.data {
                 Data::Midi(song) => {
-                    let Some(ends) = song.place(midi, empty, &mut plan.bars, &mut plan.tempo)
-                    else {
-                        plan.error
-                            .get_or_insert_with(|| format!("Cannot import {}", file.name));
-                        continue;
+                    let ends = if waiting_for_meter {
+                        None
+                    } else {
+                        let Some(ends) = song.place(midi, empty, &mut plan.bars, &mut plan.tempo)
+                        else {
+                            plan.error
+                                .get_or_insert_with(|| format!("Cannot import {}", file.name));
+                            continue;
+                        };
+                        Some(ends)
                     };
                     empty = false;
-                    for (end, (_, notes)) in ends.into_iter().zip(&song.tracks) {
+                    for (i, (_, notes)) in song.tracks.iter().enumerate() {
                         plan.regions.push(Region {
                             row: next,
                             file,
                             start: midi,
-                            end: (!waiting_for_meter).then_some(end),
+                            end: ends.as_ref().map(|ends| ends[i]),
                             notes,
                         });
                         next += 1;

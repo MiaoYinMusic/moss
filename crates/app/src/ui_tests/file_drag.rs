@@ -219,8 +219,8 @@ fn sampler_headers_and_panel_follow_the_pointer_until_drop(cx: &mut TestAppConte
     assert_eq!(r.file_plan(|p| p.header), Some((1, "Add to Sampler")));
     let position = point(px(710.), px(279.));
     r.cx.simulate_event(FileDropEvent::Pending { position });
-    panels.read_with(r.cx, |p, _| {
-        let v = p.preview.as_ref().unwrap();
+    panels.read_with(r.cx, |p, cx| {
+        let v = p.preview(cx).unwrap();
         assert_eq!(v.name, "Loop.wav");
         assert_eq!(v.seconds, Some(96001. / SAMPLE_RATE));
         assert_eq!(v.columns.len(), 878);
@@ -228,7 +228,7 @@ fn sampler_headers_and_panel_follow_the_pointer_until_drop(cx: &mut TestAppConte
     });
     assert_eq!(r.project(|p| p.zones(slot).count()), 0);
     r.cx.simulate_event(FileDropEvent::Submit { position });
-    assert!(panels.read_with(r.cx, |p, _| p.preview.is_none()));
+    assert!(panels.read_with(r.cx, |p, cx| p.preview(cx).is_none()));
     r.wait_import(|p| p.zones(slot).count() == 1);
     assert_eq!(r.project(|p| p.clips().len()), 0);
 }
@@ -481,7 +481,7 @@ fn a_synth_hides_both_the_sampler_and_the_lane_preview(cx: &mut TestAppContext) 
     let panels = r.shell(|s| s.effects.panels.clone());
     let path = audio(&r);
     r.enter_files(point(px(710.), px(345.)), vec![path.clone()]);
-    assert!(panels.read_with(r.cx, |p, _| p.preview.is_none()));
+    assert!(panels.read_with(r.cx, |p, cx| p.preview(cx).is_none()));
     assert!(r.timeline.update(r.cx, |t, cx| {
         t.file_preview(Modifiers::default(), cx).is_none()
     }));
@@ -510,13 +510,13 @@ fn dragging_an_imported_region_shows_the_same_sampler_overlay(cx: &mut TestAppCo
     let mut from = r.at(26 * Q, 0);
     from.y = r.timeline(|t| t.lane_bounds(0).top() + px(12.));
     r.drag_moves(from, point(px(710.), px(345.)), Modifiers::default());
-    panels.read_with(r.cx, |p, _| {
-        let preview = p.preview.as_ref().unwrap();
+    panels.read_with(r.cx, |p, cx| {
+        let preview = p.preview(cx).unwrap();
         assert_eq!(preview.name, "Loop");
         assert_eq!(preview.columns.len(), 878);
     });
     r.press("escape", false);
-    assert!(panels.read_with(r.cx, |p, _| p.preview.is_none()));
+    assert!(panels.read_with(r.cx, |p, cx| p.preview(cx).is_none()));
 }
 
 #[gpui::test]
@@ -551,6 +551,42 @@ fn only_the_first_audio_file_uses_the_existing_track(cx: &mut TestAppContext) {
         for (row, name) in [(0, "Loop"), (2, "Other")] {
             assert_eq!(p.clips_on(tracks[row].id).next().unwrap().name, name);
         }
+    });
+}
+
+#[gpui::test]
+fn a_later_midi_file_is_checked_only_after_the_first_meter_arrives(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let at = moss_project_model::MAX_TIME - 4096;
+    let position = r.timeline(|t| t.areas.lanes.center());
+    let first = midi(&r, false);
+    let second = first.with_file_name("Next.mid");
+    let mut song = midi_file::read(&first).unwrap();
+    song.tracks.truncate(1);
+    song.tracks[0].notes[0].start = 0;
+    song.tracks[0].notes[0].end = 120;
+    song.tracks[0].end = 120;
+    midi_file::write(&second, &song).unwrap();
+    song.signatures = vec![(0, 1, 4)];
+    midi_file::write(&first, &song).unwrap();
+    r.enter_files(position, vec![first, second]);
+    let ready = r.timeline.update(r.cx, |t, cx| {
+        let mut extent = t.extent(cx);
+        extent.end = at;
+        t.viewport.pan(-f32::MAX, 0., extent);
+        std::mem::replace(&mut t.files.as_mut().unwrap().files[0].data, Data::Waiting)
+    });
+    r.file_plan(|p| {
+        assert_eq!(p.error, None);
+        assert_eq!(p.regions.len(), 2);
+        assert!(p.regions.iter().all(|r| r.start == at && r.end.is_none()));
+    });
+    r.timeline
+        .update(r.cx, |t, _| t.files.as_mut().unwrap().files[0].data = ready);
+    r.file_plan(|p| {
+        assert_eq!(p.error, None);
+        assert_eq!(p.regions.len(), 2);
+        assert!(p.regions.iter().all(|r| r.end == Some(at + Q / 4)));
     });
 }
 

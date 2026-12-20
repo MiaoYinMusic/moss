@@ -455,6 +455,22 @@ fn a_reverb_on_a_bus_for_sends_gives_only_its_own_sound() {
 }
 
 #[test]
+fn a_bad_knob_leaves_automation_untouched() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let eq = rig.insert_effect(voice, Effect::Eq, None).unwrap();
+    let of = Automated::Knob(eq, 302);
+    rig.edit(|e| e.add_points(of, &[(0, 0.75)])).unwrap();
+    for finished in [true, false] {
+        assert!(
+            rig.turn_by_hand(eq, &[(302, -9.), (u16::MAX, 0.)], finished)
+                .is_err()
+        );
+        assert!(!rig.is_held(of));
+    }
+}
+
+#[test]
 fn a_gesture_with_two_knobs_is_one_step_of_the_history() {
     let mut rig = Rig::new("Anna");
     let voice = steady(&mut rig, "Voice");

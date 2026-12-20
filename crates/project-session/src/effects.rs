@@ -275,18 +275,23 @@ impl Session {
         knobs: &[(u16, f64)],
         finished: bool,
     ) -> Result<(), SessionError> {
-        let mut plain = Vec::new();
-        let mut targets = Vec::new();
-        for (id, value) in knobs {
+        let mut limited = Vec::with_capacity(knobs.len());
+        for &(id, value) in knobs {
             let parameter = self
                 .project()
                 .slot(slot)
-                .and_then(|device| parameter(device, *id));
-            let parameter = parameter.ok_or_else(|| SessionError::say("There is no such knob."))?;
-            let (of, value) = (Automated::Knob(slot, *id), parameter.clamp(*value));
+                .and_then(|device| parameter(device, id))
+                .ok_or_else(|| SessionError::say("There is no such knob."))?;
+            let value = parameter.clamp(value);
+            limited.push((id, value, parameter.to_unit(value)));
+        }
+        let mut plain = Vec::new();
+        let mut targets = Vec::new();
+        for (id, value, unit) in limited {
+            let of = Automated::Knob(slot, id);
             let is_held = self.is_held(of);
             if !finished {
-                self.hold(of, parameter.to_unit(value));
+                self.hold(of, unit);
                 continue;
             }
             let has_curve = self.project().heard_curve(of).is_some();
@@ -294,12 +299,12 @@ impl Session {
                 self.core.transport.playing && self.core.mix.writes(self.core.editor.project(), of);
             if !has_curve && !is_written {
                 self.cancel_hold(of);
-                plain.push((*id, Some(value)));
+                plain.push((id, Some(value)));
             } else if !is_held && is_written {
                 // A click keeps writing until playback stops, even in Touch.
-                self.set_value(of, parameter.to_unit(value))?;
+                self.set_value(of, unit)?;
             } else {
-                self.hold(of, parameter.to_unit(value));
+                self.hold(of, unit);
                 targets.push(of);
             }
         }

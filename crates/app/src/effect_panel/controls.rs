@@ -111,12 +111,19 @@ impl Panel {
 
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = if self.data.effect == Face::Fx(Effect::Eq) {
+        let body = if self.data.effect == Face::Fx(Effect::Eq) {
             self.eq(cx)
         } else {
             self.groups(cx)
         };
-        let height = dimensions(self.data.effect).height;
+        let extent = dimensions(self.data.effect);
+        let height = extent.height;
+        let preview = self.preview.as_ref();
+        let mut body = self
+            .parameters
+            .read(cx)
+            .panel(body, extent)
+            .children(preview.map(|v| v.wave(self.data.zones.is_empty())));
         if height > w.viewport_size().height {
             let content = div().relative().w_full().h(height - px(TITLE)).child(
                 div()
@@ -124,6 +131,7 @@ impl Render for Panel {
                     .top(-px(TITLE))
                     .w_full()
                     .h(height)
+                    .child(self.displays())
                     .child(body),
             );
             body = div().absolute().inset_0().top(px(TITLE)).child(
@@ -134,7 +142,7 @@ impl Render for Panel {
                     .child(content),
             );
         }
-        let panel = div()
+        div()
             .size_full()
             .relative()
             .text_size(px(12.))
@@ -143,9 +151,6 @@ impl Render for Panel {
             .child(self.title(cx))
             .child(body)
             .children(self.preset_menu(cx))
-            .children(self.sample_tracker(cx));
-        self.parameters
-            .read(cx)
-            .panel(panel, dimensions(self.data.effect))
+            .children(self.sample_tracker(cx))
     }
 }
