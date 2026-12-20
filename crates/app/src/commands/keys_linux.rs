@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 
-use gpui::{Keystroke, OperatingSystem};
+use gpui::{Keystroke, Modifiers, OperatingSystem};
 
 use super::Command;
 
@@ -48,6 +48,21 @@ pub(crate) fn bound(mac: &'static str) -> Cow<'static, str> {
     }
     linux.push_str(&key);
     Cow::Owned(linux)
+}
+
+/// The modifiers as a Mac would have them, for views that read Command keys
+/// themselves. Ctrl alone, or with Shift, is Command; Ctrl with Alt stays as
+/// it is, since that is how the Control keys of Logic are pressed here.
+pub(crate) fn as_mac(m: Modifiers) -> Modifiers {
+    if m.control && !m.alt && !m.platform {
+        Modifiers {
+            control: false,
+            platform: true,
+            ..m
+        }
+    } else {
+        m
+    }
 }
 
 fn linux_keystroke(key: &str) -> Keystroke {
@@ -209,6 +224,30 @@ mod tests {
                 }),
                 "{row}: {key}"
             );
+        }
+    }
+
+    #[test]
+    fn only_ctrl_without_alt_reads_as_command() {
+        let rows = [
+            ("ctrl is command", "ctrl-a", "cmd-a"),
+            ("shift is kept", "ctrl-shift-z", "cmd-shift-z"),
+            ("ctrl-alt is a control key", "ctrl-alt-m", "ctrl-alt-m"),
+            (
+                "ctrl-alt-shift stays",
+                "ctrl-alt-shift-b",
+                "ctrl-alt-shift-b",
+            ),
+            ("ctrl with super stays", "ctrl-cmd-a", "ctrl-cmd-a"),
+            ("alt alone stays", "alt-left", "alt-left"),
+            ("super alone stays", "cmd-a", "cmd-a"),
+            ("shift alone stays", "shift-up", "shift-up"),
+            ("no modifier stays", "a", "a"),
+        ];
+        for (row, pressed, mac) in rows {
+            let pressed = linux_keystroke(pressed).modifiers;
+            let mac = linux_keystroke(mac).modifiers;
+            assert_eq!(as_mac(pressed), mac, "{row}");
         }
     }
 

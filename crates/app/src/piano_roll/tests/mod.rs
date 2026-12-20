@@ -561,6 +561,54 @@ fn edit_keys_target_the_roll_and_use_its_grid(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn platform_edit_keys_reach_the_focused_roll(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    r.cx.simulate_click(r.at(1200 * T, 60), NONE);
+    r.take();
+    r.cx.simulate_keystrokes("secondary-a");
+    assert_eq!(r.selected(), [1, 2, 3]);
+    r.cx.simulate_keystrokes("secondary-c secondary-x secondary-v secondary-r");
+    let edits = r.edits();
+    let [
+        RollEvent::Cut { ids: cut },
+        RollEvent::Paste { notes },
+        RollEvent::Repeat {
+            ids: repeated,
+            grid,
+        },
+    ] = &edits[..]
+    else {
+        panic!("{edits:?}")
+    };
+    assert_eq!(cut, &[1, 2, 3]);
+    assert_eq!(repeated, &[1, 2, 3]);
+    assert_eq!(*grid, 240 * T);
+    assert_eq!(notes.len(), 3);
+    assert_eq!(
+        notes[0],
+        NewNote {
+            start: 0,
+            length: 480 * T,
+            key: 60,
+            velocity: 65
+        }
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn control_alt_keys_in_the_roll_are_not_edits(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    r.cx.simulate_click(r.at(1200 * T, 60), NONE);
+    r.take();
+    r.cx.simulate_keystrokes("ctrl-alt-m ctrl-alt-a ctrl-alt-x ctrl-alt-r ctrl-alt-shift-a");
+    assert_eq!(r.selected(), [1]);
+    assert!(r.edits().is_empty());
+    r.cx.simulate_keystrokes("ctrl-a");
+    assert_eq!(r.selected(), [1, 2, 3]);
+}
+
+#[gpui::test]
 fn scrolling_zoom_and_refitting_a_different_region(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let a = r.at(1200 * T, 60);

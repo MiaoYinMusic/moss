@@ -385,11 +385,11 @@ impl StartWindow {
         let modifiers = event.keystroke.modifiers;
         // Plain up/down browse recents. Editing and confirmation belong
         // to the focused field, including the input method's candidate list.
-        if modifiers == gpui::Modifiers::command() && key == "w" {
+        if modifiers == gpui::Modifiers::secondary_key(cx) && key == "w" {
             cx.emit(StartEvent::Close);
             return cx.stop_propagation();
         }
-        if modifiers.platform
+        if modifiers.secondary(cx)
             || (self
                 .field()
                 .is_some_and(|field| field.focus_handle(cx).is_focused(window))
@@ -1628,6 +1628,21 @@ mod tests {
         click(cx, "open-panel");
         assert!(matches!(events.try_recv(), Ok(StartEvent::OpenPanel)));
         cx.simulate_keystrokes("escape");
+        assert!(matches!(events.try_recv(), Ok(StartEvent::Close)));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn platform_w_closes_and_platform_arrows_do_not_browse(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        let mut events = cx.events(&view);
+        cx.simulate_resize(size(px(425.), px(420.)));
+        cx.simulate_keystrokes("down secondary-down enter");
+        assert!(
+            matches!(events.try_recv(), Ok(StartEvent::Open { path }) if path == Path::new("Music/Verse"))
+        );
+        cx.simulate_keystrokes("secondary-w");
         assert!(matches!(events.try_recv(), Ok(StartEvent::Close)));
         assert!(events.try_recv().is_err());
     }
