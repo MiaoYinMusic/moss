@@ -67,11 +67,7 @@ MOSS_COMMIT=$(git rev-parse --short HEAD) cargo build --release -p moss
 target/release/moss
 ```
 
-目前只有部分 crate 的测试能在 Linux 上运行：
-
-```sh
-cargo test -p moss-project-model -p moss-time-stretch -p moss-effects -p moss-instruments -p moss-sharing-network
-```
+`scripts/test-all.sh` 在 Linux 上也能跑。[linux-skips.txt](scripts/linux-skips.txt) 里列出的检查会跳过，因为它们要用到 Moss 在 Linux 上还没有的功能。第一次跑之前先运行 `cargo fetch --locked`。它会打开窗口，没有屏幕时先装 `xvfb`、`xauth` 和 `mesa-vulkan-drivers`，再运行 `xvfb-run -a scripts/test-all.sh`。
 
 ### 第一次打开
 
