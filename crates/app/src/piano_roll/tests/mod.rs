@@ -3,8 +3,7 @@
 use super::*;
 mod controller_lane;
 use gpui::{
-    Entity, Keystroke, MouseUpEvent, PinchEvent, Render, ScrollDelta, TestAppContext,
-    VisualTestContext, div,
+    Entity, MouseUpEvent, PinchEvent, Render, ScrollDelta, TestAppContext, VisualTestContext, div,
 };
 use moss_project_model::{TICKS_PER_SHOWN_TICK as T, TICKS_PER_WHOLE as BAR};
 use std::cell::RefCell;
