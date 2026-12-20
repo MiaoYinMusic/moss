@@ -20,6 +20,7 @@
 ```text
 app ──► actions ──► project-session ──► project-model
  │                       ├──► audio-engine ──► project-model
+ ├──► sound-kit          │
  └──► project-session    ├──► plugin-host ──► audio-engine
                          ├──► effects ──► sound-kit、audio-engine
                          ├──► instruments ──► sound-kit、audio-engine、project-model
@@ -38,7 +39,7 @@ app ──► actions ──► project-session ──► project-model
 | `media-files` | 把录音存进工程，显示波形，并在 Moss 与其他软件之间交换音频和 MIDI 文件。 | 其他 crate |
 | `time-stretch` | 让录音跟上工程速度，并能单独调整一个音的音高。 | 其他 crate |
 | `audio-engine` | 把轨道混成听得到的声音，接收录音输入，也能离线渲染。 | UI、具体插件格式 |
-| `sound-kit` | 为乐器和效果器定义参数，记录手动修改。 | GPUI、其他 Moss 包 |
+| `sound-kit` | 定义参数，记录手动修改。合成器和采样器共用声部的包络和滤波器。界面用这里的包络曲线绘制各个阶段。 | GPUI、其他 Moss 包 |
 | `instruments` | 用内置合成器、鼓机和采样器演奏 MIDI 音符。 | UI |
 | `effects` | 用内置效果器调整音色、动态、空间感和响度。 | UI、工程 |
 | `plugin-host` | 让用户查找、加载和操作外部插件，单个插件崩溃后可以重新加载。 | GPUI |

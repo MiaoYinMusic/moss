@@ -1,4 +1,12 @@
-//! Parameters shared by built-in instruments and effects.
+//! Parameters and pitched voices for built-in instruments and effects.
+
+mod envelope;
+mod math;
+mod voice;
+
+pub use envelope::{Adsr, Stage, envelope_level};
+pub use math::{clean, octaves, sine};
+pub use voice::{Frame, Mode, Patch, Voice};
 
 use Unit::*;
 use std::sync::atomic::{

@@ -6,7 +6,9 @@ mod sample;
 mod synth;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_project_model::Zone;
-use moss_sound_kit::{Kind, Manual, Parameter, sample_rate_or_default};
+use moss_sound_kit::{
+    Adsr, Frame, Kind, Manual, Mode, Parameter, Patch, clean, octaves, sample_rate_or_default, sine,
+};
 pub use parameters::{Instrument, PADS};
 use std::{
     sync::{
@@ -17,7 +19,6 @@ use std::{
 };
 
 pub type Sample = (Zone, Arc<[f32]>);
-type Frame = [f64; 2];
 
 #[derive(Clone)]
 pub struct Controls(Arc<[Manual]>);
@@ -104,40 +105,8 @@ impl Player {
     }
 }
 
-// Range reduction followed by fixed polynomials keeps oscillator phases independent
-// of the OS math library. x in cycles.
-fn sine(x: f64) -> f64 {
-    let t = x - x.round();
-    let a = std::f64::consts::TAU * (0.25 - (t.abs() - 0.25).abs()).copysign(t);
-    let b = a * a;
-    a * (1.
-        + b * (-1. / 6.
-            + b * (1. / 120.
-                + b * (-1. / 5040.
-                    + b * (1. / 362880. + b * (-1. / 39916800. + b / 6227020800.))))))
-}
-fn octaves(x: f64) -> f64 {
-    let x = x.clamp(-90., 90.);
-    let whole = x.round();
-    let t = (x - whole) * std::f64::consts::LN_2;
-    let power = f64::from_bits(((1023. + whole) as u64) << 52);
-    power
-        * (1.
-            + t * (1.
-                + t * (0.5
-                    + t * (1. / 6.
-                        + t * (1. / 24.
-                            + t * (1. / 120. + t * (1. / 720. + t * (1. / 5040. + t / 40320.))))))))
-}
 fn db(x: f64) -> f64 {
     octaves(x * (std::f64::consts::LOG2_10 / 20.))
-}
-fn clean(v: f64) -> f64 {
-    if v.abs() > 1e-25 && v.is_finite() {
-        v
-    } else {
-        0.
-    }
 }
 fn balance([l, r]: Frame, pan: f64) -> Frame {
     [l * (1. - pan.max(0.)), r * (1. + pan.min(0.))]
@@ -153,66 +122,6 @@ fn plain(p: &Parameter, value: f32) -> f64 {
         return p.clamp(min + (max - min) * (octaves(t * power) - 1.) / (octaves(power) - 1.));
     }
     p.from_unit(t)
-}
-
-#[derive(Clone, Copy)]
-pub enum Stage {
-    Attack,
-    Decay,
-    Release,
-}
-
-/// Continuous level at a fraction of a stage. Release starts at the held level.
-pub fn envelope_level(stage: Stage, t: f64, level: f64) -> f64 {
-    match stage {
-        Stage::Attack => t,
-        Stage::Decay => level + (1. - level) * (-5. * t).exp(),
-        Stage::Release => level * (1. - t),
-    }
-}
-
-#[test]
-fn drawn_stages_follow_the_playing_envelope() {
-    let mut env = Envelope::default();
-    let p = [200., 200., 35., 200.];
-    let mut check = |stage, start, off| {
-        for i in 1..=9600 {
-            let actual = env.tick(&p, 48000., off);
-            let drawn = envelope_level(stage, i as f64 / 9600., start);
-            // The decay takes discrete steps towards sustain.
-            assert!((actual - drawn).abs() < 0.00007, "{i}: {actual} vs {drawn}");
-        }
-        env.level
-    };
-    check(Stage::Attack, 0., false);
-    let held = check(Stage::Decay, 0.35, false);
-    check(Stage::Release, held, true);
-}
-
-#[derive(Clone, Copy, Default)]
-struct Envelope {
-    level: f64,
-    peaked: bool,
-    release: Option<f64>,
-}
-impl Envelope {
-    fn tick(&mut self, p: &[f64], rate: f64, off: bool) -> f64 {
-        let samples = |ms: f64| (ms * 0.001 * rate).max(1.);
-        if off {
-            let step = *self
-                .release
-                .get_or_insert_with(|| self.level / samples(p[3]));
-            self.level = (self.level - step).max(0.);
-        } else if !self.peaked {
-            self.level = (self.level + 1. / samples(p[0])).min(1.);
-            self.peaked = self.level >= 1.;
-        } else {
-            let sustain = p[2] * 0.01;
-            self.level += (sustain - self.level) * (5. / samples(p[1])).min(1.);
-        }
-        self.level = clean(self.level);
-        self.level
-    }
 }
 
 #[derive(Default)]
@@ -231,9 +140,8 @@ struct Voice {
     phase: [f64; 10],
     pitch: f64,
     position: f64,
-    amp: Envelope,
-    filter_env: Envelope,
-    state: [Frame; 2],
+    pitched: moss_sound_kit::Voice,
+    drum_state: [f64; 2],
     last: Frame,
 }
 impl Voice {
@@ -241,31 +149,64 @@ impl Voice {
         self.rng = self.rng.wrapping_mul(1664525).wrapping_add(1013904223);
         f64::from(self.rng as i32) / 2147483648.
     }
-    fn filtered(&mut self, frame: Frame, p: &[f64], rate: f64, modulation: f64) -> Frame {
-        let env = self.filter_env.tick(&p[10..14], rate, self.released);
-        let amp = self.amp.tick(&p[6..10], rate, self.released);
-        self.done |= self.released && amp == 0.;
-        let gain = amp * db(p[14]) * (1. - (1. - self.velocity) * p[5] * 0.01);
-        if p[0] == 3. {
-            return frame.map(|x| x * gain);
+    fn filtered(&mut self, frame: Frame, patch: &Patch, rate: f64, modulation: f64) -> Frame {
+        let out = self.pitched.tick(
+            frame,
+            patch,
+            rate,
+            self.pitch,
+            self.velocity,
+            modulation,
+            self.released,
+        );
+        self.done |= self.pitched.finished();
+        out
+    }
+}
+
+fn patch(p: &[f64; 80]) -> Patch {
+    let adsr = |i: usize| Adsr {
+        attack_ms: p[i],
+        decay_ms: p[i + 1],
+        sustain_pct: p[i + 2],
+        release_ms: p[i + 3],
+    };
+    Patch {
+        amp: adsr(6),
+        filter_env: adsr(10),
+        mode: match p[0] as usize {
+            0 => Mode::Low,
+            1 => Mode::Band,
+            2 => Mode::High,
+            _ => Mode::Off,
+        },
+        cutoff_hz: p[1],
+        resonance: p[2],
+        env_semitones: p[3],
+        tracking_pct: p[4],
+        velocity_pct: p[5],
+        gain: db(p[14]),
+    }
+}
+
+fn mix(
+    voices: &mut [Voice],
+    rate: f64,
+    out: &mut Frame,
+    mut render: impl FnMut(&mut Voice) -> Frame,
+) {
+    for v in voices {
+        v.last = render(v);
+        // A sample can begin at full scale. Ease it in only when it
+        // replaces another voice, leaving ordinary slice attacks intact.
+        if v.fade_in {
+            let mix = (v.age as f64 * 1000. / rate).min(1.);
+            v.last = v.last.map(|x| x * mix);
+            v.fade_in = mix < 1.;
         }
-        let semi = (self.pitch - 60.) * p[4] * 0.01 + p[3] * env + modulation;
-        let f = (p[1] * octaves(semi / 12.) / rate).clamp(0.0001, 0.46);
-        // Trapezoidal state variable filter.
-        let g = sine(f * 0.5) / sine(0.25 + f * 0.5);
-        let damping = 1.65 - 0.0155 * p[2];
-        let a = 1. / (1. + g * (damping + g));
-        std::array::from_fn(|i| {
-            let [s, t] = self.state[i];
-            let band = (s + g * (frame[i] - t)) * a;
-            let low = t + g * band;
-            self.state[i] = [clean(2. * band - s), clean(2. * low - t)];
-            gain * match p[0] as usize {
-                0 => low,
-                1 => band,
-                _ => frame[i] - damping * band - low,
-            }
-        })
+        v.age += 1;
+        out[0] += v.last[0];
+        out[1] += v.last[1];
     }
 }
 
@@ -488,28 +429,28 @@ impl Player {
         self.fresh = false;
         let mut out = self.tail;
         self.tail = self.tail.map(|x| clean(x * (1. - 1500. / self.rate)));
-        for v in &mut self.voices {
-            v.last = match self.kind {
-                Instrument::Synth => v.synth(&self.values, self.rate, self.bend, self.wheel),
-                Instrument::Drums => v.drum(&self.values, self.rate),
-                Instrument::Sampler => v.sample(
-                    &self.samples[v.index],
-                    &self.kernel,
-                    &self.values,
-                    self.rate,
-                    self.bend,
-                ),
-            };
-            // A sample can begin at full scale. Ease it in only when it
-            // replaces another voice, leaving ordinary slice attacks intact.
-            if v.fade_in {
-                let mix = (v.age as f64 * 1000. / self.rate).min(1.);
-                v.last = v.last.map(|x| x * mix);
-                v.fade_in = mix < 1.;
+        if self.voices.is_empty() {
+            return out;
+        }
+        let p = &self.values;
+        let rate = self.rate;
+        match self.kind {
+            Instrument::Synth => {
+                let patch = patch(p);
+                let tuning = synth::tuning(p);
+                mix(&mut self.voices, rate, &mut out, |v| {
+                    let (frame, modulation) = v.synth(p, &tuning, rate, self.bend, self.wheel);
+                    v.filtered(frame, &patch, rate, modulation)
+                });
             }
-            v.age += 1;
-            out[0] += v.last[0];
-            out[1] += v.last[1];
+            Instrument::Sampler => {
+                let patch = patch(p);
+                mix(&mut self.voices, rate, &mut out, |v| {
+                    let frame = v.sample(&self.samples[v.index], &self.kernel, p, rate, self.bend);
+                    v.filtered(frame, &patch, rate, 0.)
+                });
+            }
+            Instrument::Drums => mix(&mut self.voices, rate, &mut out, |v| v.drum(p, rate)),
         }
         self.voices.retain(|v| !v.done);
         out

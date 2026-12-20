@@ -3,4 +3,8 @@ name = "moss-sound-kit"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "Shared parameters and controls for Moss instruments and effects."
+description = "Shared parameters and pitched voices for Moss instruments and effects."
+
+[[example]]
+name = "bell"
+test = true

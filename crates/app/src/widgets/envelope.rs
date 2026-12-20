@@ -1,7 +1,7 @@
 //! An ADSR drawing in local pixels. Times are fractions of their own travel.
 use super::{editor_paint::path, theme};
 use gpui::{Bounds, CursorStyle, Div, Pixels, Point, canvas, div, point, prelude::*, px, size};
-use moss_instruments::{Stage, envelope_level};
+use moss_sound_kit::{Stage, envelope_level};
 
 type Pos = Point<Pixels>;
 const PAD: f32 = 11.;

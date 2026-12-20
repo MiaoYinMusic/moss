@@ -2,6 +2,8 @@
 
 [中文](README.zh-CN.md)
 
-Built-in instruments and effects share [parameter definitions, units, text and controls](src/lib.rs). The kit also checks sample rates and reads saved values. The audio thread can read manual edits without allocating.
+Built-in instruments and effects share [parameters and controls](src/lib.rs). Synth and Sampler also share two envelopes and a stereo filter. The app draws the same envelope stages.
 
-Each device keeps its own sounds, parameter table, smoothing, dB math and filters. The kit has no UI or audio engine. Add a part only when at least two places use it.
+Start with [Bell](examples/bell.rs). Make a fresh voice for each note and choose its envelope times, filter and gain in a patch. Feed one stereo frame at a time to the voice. On key up, keep ticking with release set until the voice finishes.
+
+Keep the sound source, note handling and parameter table in the instrument. The kit has no UI or audio engine. Add a part only when at least two places use it.
