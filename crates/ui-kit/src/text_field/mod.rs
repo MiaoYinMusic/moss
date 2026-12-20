@@ -18,7 +18,14 @@ actions!(
     daw,
     [Copy, Cut, Paste, SelectAll, DeleteSelection, Undo, Redo]
 );
-actions!(text_field, [ConsumeKey]);
+actions!(
+    text_field,
+    [
+        ConsumeKey,
+        /// Ends a composition by committing the marked text as it is.
+        EndComposition
+    ]
+);
 
 struct FieldCommands;
 impl Global for FieldCommands {}
@@ -742,6 +749,9 @@ impl Render for TextField {
             .border_1()
             .border_color(border)
             .on_action(|_: &ConsumeKey, _, _| {})
+            .on_action(
+                cx.listener(|this, _: &EndComposition, window, cx| this.unmark_text(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.history(false, window, cx)))
             .on_action(cx.listener(|this, _: &Redo, window, cx| this.history(true, window, cx)))
             .on_action(cx.listener(|this, _: &DeleteSelection, window, cx| {

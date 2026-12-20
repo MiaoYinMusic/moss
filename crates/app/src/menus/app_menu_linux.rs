@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use crate::commands::{COMMANDS, Command};
+use crate::widgets::text_field::EndComposition;
 use crate::widgets::{self, Floating, theme};
 
 actions!(
@@ -205,6 +206,14 @@ impl AppMenu {
         }
         if self.open.is_none() {
             self.back = window.focused(cx).map_or(Back::Window, Back::Focus);
+            // Input methods stop for the menu, so what one composes stays as typed.
+            // After the event, as a dispatch here would let the press go on.
+            if let Back::Focus(focus) = &self.back {
+                let focus = focus.clone();
+                window.defer(cx, move |window, cx| {
+                    focus.dispatch_action(&EndComposition, window, cx);
+                });
+            }
             if let Some(opened) = &self.opened {
                 opened(cx);
             }
@@ -1452,13 +1461,21 @@ mod tests {
             field: Entity<TextField>,
             focus: FocusHandle,
             key_ups: Rc<Cell<usize>>,
+            /// The field is in a popup drawn over the window.
+            in_popup: bool,
         }
 
         impl Render for Host {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let key_ups = self.key_ups.clone();
+                let field = match self.in_popup {
+                    true => div()
+                        .child(deferred(anchored().child(self.field.clone())).priority(2))
+                        .into_any_element(),
+                    false => self.field.clone().into_any_element(),
+                };
                 above(
-                    div().size_full().child(self.field.clone()).child(
+                    div().size_full().child(field).child(
                         div()
                             .size_full()
                             .track_focus(&self.focus)
@@ -1469,6 +1486,13 @@ mod tests {
         }
 
         fn host(cx: &mut TestAppContext) -> (support::Rig, Entity<Host>, &mut VisualTestContext) {
+            host_with(cx, false)
+        }
+
+        fn host_with(
+            cx: &mut TestAppContext,
+            in_popup: bool,
+        ) -> (support::Rig, Entity<Host>, &mut VisualTestContext) {
             let parts = support::Rig::without_project("strip-host");
             cx.update(|cx| {
                 listen(cx);
@@ -1480,6 +1504,7 @@ mod tests {
                 field: cx.new(|cx| TextField::with_value("name".into(), cx)),
                 focus: cx.focus_handle(),
                 key_ups: Rc::default(),
+                in_popup,
             });
             cx.simulate_resize(size(px(640.0), px(500.0)));
             cx.update(|window, _| window.activate_window());
@@ -1517,7 +1542,8 @@ mod tests {
             assert!(is_open(cx));
             cx.simulate_keystrokes("escape");
             assert!(!is_open(cx), "Escape closed the menu");
-            assert_eq!(state(cx), composing);
+            // Opening the menu kept what was composed as typed.
+            assert_eq!(state(cx), ("ni".to_owned(), None));
             assert!(events.try_recv().is_err(), "no key got to the field");
             let focused = cx.update(|window, cx| field.focus_handle(cx).is_focused(window));
             assert!(focused);
@@ -1539,40 +1565,93 @@ mod tests {
             preference.get().unwrap() == gpui::InputPreference::CharacterInput
         }
 
+        fn composed(
+            field: &Entity<TextField>,
+            cx: &mut VisualTestContext,
+        ) -> (String, Option<Range<usize>>) {
+            field.update_in(cx, |field, window, cx| {
+                (field.text().to_owned(), field.marked_text_range(window, cx))
+            })
+        }
+
         #[gpui::test]
         fn an_open_menu_takes_the_text_of_an_input_method_from_the_field(cx: &mut TestAppContext) {
+            for (place, in_popup) in [("in the window", false), ("in a popup", true)] {
+                let mut cx = cx.new_app();
+                let (_parts, host, cx) = host_with(&mut cx, in_popup);
+                let field = host.read_with(cx, |host, _| host.field.clone());
+                field.update_in(cx, |field, window, cx| {
+                    field.focus_handle(cx).focus(window, cx);
+                    field.set_value(String::new(), false, cx);
+                    field.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                });
+                cx.run_until_parked();
+                assert!(
+                    takes_text(cx),
+                    "{place}: with the menus closed, the field takes text"
+                );
+
+                click(cx, "app-menu Edit");
+                assert!(is_open(cx), "{place}");
+                assert_eq!(
+                    composed(&field, cx),
+                    ("ni".to_owned(), None),
+                    "{place}: committed and unmarked at open"
+                );
+                assert!(
+                    !takes_text(cx),
+                    "{place}: with a menu open, nothing takes text"
+                );
+                let focused = cx.update(|window, cx| field.focus_handle(cx).is_focused(window));
+                assert!(
+                    focused,
+                    "{place}: the field keeps the keys for the menu items"
+                );
+
+                cx.simulate_keystrokes("escape");
+                assert!(!is_open(cx), "{place}");
+                assert!(
+                    takes_text(cx),
+                    "{place}: closed again, the field takes text"
+                );
+                // A new composition starts after what was kept.
+                let marked = field.update_in(cx, |field, window, cx| {
+                    field.replace_and_mark_text_in_range(None, "hao", None, window, cx);
+                    field.marked_text_range(window, cx)
+                });
+                assert_eq!(marked, Some(2..5), "{place}");
+                field.update_in(cx, |field, window, cx| {
+                    field.replace_text_in_range(None, "\u{597d}", window, cx);
+                });
+                assert_eq!(
+                    composed(&field, cx),
+                    ("ni\u{597d}".to_owned(), None),
+                    "{place}"
+                );
+            }
+        }
+
+        #[gpui::test]
+        fn what_takes_no_text_changes_nothing_in_the_field(cx: &mut TestAppContext) {
             let (_parts, host, cx) = host(cx);
             let field = host.read_with(cx, |host, _| host.field.clone());
             field.update_in(cx, |field, window, cx| {
-                field.focus_handle(cx).focus(window, cx);
-                field.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                field.focus_handle(cx).focus(window, cx)
             });
             cx.run_until_parked();
-            assert!(
-                takes_text(cx),
-                "with the menus closed, the field takes text"
-            );
+            let before = composed(&field, cx);
 
-            click(cx, "app-menu Edit");
-            assert!(is_open(cx));
-            assert!(!takes_text(cx), "with a menu open, nothing takes text");
-            let focused = cx.update(|window, cx| field.focus_handle(cx).is_focused(window));
-            assert!(
-                focused,
-                "the field keeps the keys for the items of the menu"
-            );
-
-            cx.simulate_keystrokes("escape");
-            assert!(!is_open(cx));
-            assert!(takes_text(cx), "closed again, the field takes text");
-            // What was being composed is still there, and the input method can
-            // finish it.
-            let finished = field.update_in(cx, |field, window, cx| {
-                assert_eq!(field.marked_text_range(window, cx), Some(0..2));
-                field.replace_text_in_range(None, "\u{4f60}", window, cx);
-                (field.text().to_owned(), field.marked_text_range(window, cx))
+            cx.update(|window, cx| {
+                let mut handler = NoTextInput;
+                handler.replace_text_in_range(None, "typed", window, cx);
+                handler.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                handler.unmark_text(window, cx);
+                handler.replace_text_in_range(Some(0..4), "", window, cx);
+                assert!(!handler.accepts_text_input(window, cx));
             });
-            assert_eq!(finished, ("\u{4f60}".to_owned(), None));
+            cx.run_until_parked();
+
+            assert_eq!(composed(&field, cx), before);
         }
 
         #[gpui::test]
