@@ -37,7 +37,7 @@ pub fn open(wanted: Wanted, cx: &App) -> Task<Result<Vec<PathBuf>, String>> {
     });
     cx.spawn(async move |_| match paths.await {
         Ok(Ok(paths)) => Ok(paths.unwrap_or_default()),
-        Ok(Err(error)) => Err(format!("macOS could not open its file panel. {error}")),
+        Ok(Err(error)) => Err(panel_failed(error)),
         Err(_) => Err("The file panel was closed. Try again.".into()),
     })
 }
@@ -56,7 +56,7 @@ pub fn save(folder: &Path, name: &str, cx: &App) -> Task<Result<Option<PathBuf>,
     let path = cx.prompt_for_new_path(folder, Some(name));
     cx.spawn(async move |_| match path.await {
         Ok(Ok(path)) => Ok(path),
-        Ok(Err(error)) => Err(format!("macOS could not open its file panel. {error}")),
+        Ok(Err(error)) => Err(panel_failed(error)),
         Err(_) => Err("The file panel was closed. Try again.".into()),
     })
 }
@@ -78,4 +78,14 @@ pub fn ask(
     }
     let answer = window.prompt(PromptLevel::Warning, message, detail, buttons, cx);
     cx.spawn(async move |_| answer.await.ok())
+}
+
+#[cfg(target_os = "macos")]
+fn panel_failed(error: impl std::fmt::Display) -> String {
+    format!("macOS could not open its file panel. {error}")
+}
+
+#[cfg(target_os = "linux")]
+fn panel_failed(error: impl std::fmt::Display) -> String {
+    format!("The desktop could not open its file chooser. {error}")
 }

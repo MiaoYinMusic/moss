@@ -853,9 +853,9 @@ impl StartWindow {
         let selected = self.selected_session.as_ref() == Some(&key);
         let local = self.local_copy(&key).map(|(_, left)| {
             if left {
-                "On this Mac · Left"
+                concat!("On this ", moss_project_session::computer!(), " · Left")
             } else {
-                "On this Mac"
+                concat!("On this ", moss_project_session::computer!())
             }
         });
         let mut detail = div().flex().items_center().gap_1().min_w_0();

@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use moss_project_model::demo;
 
-const USAGE: &str = "\
+const USAGE: &str = concat!(
+    "\
 usage: moss [options] [PROJECT.moss]
   --profile DIR   settings, recent projects and shared data in this folder, for a
                   second Moss next to the first
@@ -17,7 +18,10 @@ usage: moss [options] [PROJECT.moss]
   --play          start playing at once
   --mute          process audio but keep the speakers silent
   --bench         measure scrolling and zooming, print the result, quit
-  --version       print the version of Moss and of this Mac, quit";
+  --version       print the version of Moss and of this ",
+    moss_project_session::computer!(),
+    ", quit"
+);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Args {
@@ -206,6 +210,17 @@ mod tests {
         assert!(parse(&["--clips", "100000"]).is_ok());
         assert!(parse(&["--clips", "100001"]).is_err());
         assert!(parse(&["--nonsense"]).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn usage_on_linux_names_this_computer() {
+        let usage = parse(&["--nonsense"]).unwrap_err();
+
+        assert!(
+            usage.ends_with("print the version of Moss and of this computer, quit"),
+            "{usage}"
+        );
     }
 
     #[cfg(target_os = "linux")]

@@ -689,7 +689,10 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
             match opened {
                 Ok(project) => program.project = Some(project),
                 Err(error) => {
+                    #[cfg(target_os = "macos")]
                     let problem = format!("macOS could not open the window. {error}");
+                    #[cfg(target_os = "linux")]
+                    let problem = format!("The window could not be opened. {error}");
                     return show_start(Some(problem), cx);
                 }
             }
@@ -771,8 +774,12 @@ pub(crate) fn ask_to_leave(
 
 fn leave_question(session: &mut Session, action: &str) -> Option<(String, &'static str)> {
     if session.sharing().is_host {
-        let detail = "Moss connects them from this Mac. Until you open the project again, \
-            everybody works on a copy of their own. Then all changes come together.";
+        let detail = concat!(
+            "Moss connects them from this ",
+            moss_project_session::computer!(),
+            ". Until you open the project again, \
+            everybody works on a copy of their own. Then all changes come together."
+        );
         return Some((who_is_left(&session.people())?, detail));
     }
     let pending = session.prepare_to_disconnect()?;

@@ -424,7 +424,12 @@ impl SettingsWindow {
             key,
             check: None,
             server_message: unsaved.then(|| {
-                "Settings not saved. Enter a server address or select This Mac only.".into()
+                concat!(
+                    "Settings not saved. Enter a server address or select This ",
+                    moss_project_session::computer!(Title),
+                    " only."
+                )
+                .into()
             }),
             plugins: cx.new(PluginsTab::new),
             tab: Tab::General,
@@ -1675,7 +1680,8 @@ impl SettingsWindow {
             return hint("Open a Moss profile to change sharing settings.");
         };
         let servers = profile.servers();
-        let mut choices = vec![(String::new(), "This Mac only".to_owned())];
+        let only_here = concat!("This ", moss_project_session::computer!(Title), " only");
+        let mut choices = vec![(String::new(), only_here.to_owned())];
         choices.extend(servers.iter().map(|s| {
             let address = s.address().to_string();
             (address.clone(), address)
@@ -1707,10 +1713,12 @@ impl SettingsWindow {
                         .child("Share projects through")
                         .child(div().w(px(332.)).child(menu)),
                 )
-                .child(hint(
+                .child(hint(concat!(
                     "A project that is on a server stays there, even if you remove the server \
-                     here. One that is shared on this Mac can move: click Share in its window.",
-                ))
+                     here. One that is shared on this ",
+                    moss_project_session::computer!(),
+                    " can move: click Share in its window."
+                )))
         });
         let keyed = servers.iter().any(|s| s.link().is_some());
         let is_empty = servers.is_empty();
@@ -1742,10 +1750,11 @@ impl SettingsWindow {
                     ))
                 })
                 .when(is_empty && !self.adding, |page| {
-                    page.child(hint(
-                        "You can run one on a computer that stays on, also on this Mac. Or add the \
-                     link of a server that somebody has sent you.",
-                    ))
+                    page.child(hint(concat!(
+                        "You can run one on a computer that stays on, also on this ",
+                        moss_project_session::computer!(),
+                        ". Or add the link of a server that somebody has sent you."
+                    )))
                 })
                 .when(self.adding, |page| page.child(self.server_form(cx)))
                 .children(
@@ -1794,7 +1803,11 @@ impl SettingsWindow {
             .cloned()
             .unwrap_or_default();
         let toggle = widgets::checkbox("allow-agents", on)
-            .child("Let agents on this Mac work in Moss")
+            .child(concat!(
+                "Let agents on this ",
+                moss_project_session::computer!(),
+                " work in Moss"
+            ))
             .on_click(cx.listener(|this, _, _, cx| this.change(cx, |s| s.agents = !s.agents)));
         let mut page = section("Project Access")
             .child(toggle)
