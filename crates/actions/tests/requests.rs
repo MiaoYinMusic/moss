@@ -660,6 +660,7 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "set_zone" => ("keys", json!(["C4", "C2"])),
             "remove_zone" => ("zone", json!("z999")),
             "map_zones" => ("first", json!(128)),
+            "slice_zone" => ("count", json!(1)),
             "slice_region" => ("region", json!("r1")),
             "set_pitch" => ("vibrato", json!(500)),
             "correct_pitch" => ("scale", json!("A wrong")),
@@ -764,6 +765,7 @@ fn everyday_phrases_find_an_action_in_the_first_three() {
         ("bake the arpeggio", "apply_midi_effects"),
         ("spread samples over keys", "map_zones"),
         ("chop a recording onto sampler keys", "slice_region"),
+        ("cut a sample into slices", "slice_zone"),
         ("tune a vocal to a minor scale", "correct_pitch"),
         ("vibrato and formant", "set_pitch"),
         ("stretch vocal note", "move_pitch_notes"),
@@ -1768,6 +1770,72 @@ fn a_recording_waiting_for_upload_is_downloading_until_the_sender_leaves() {
         s.file_state(file) == moss_project_session::FileState::Missing
     });
     check_measurements(&mut ben, &mut desk, "missing");
+}
+
+#[test]
+fn sampler_allows_omitting_a_missing_side_chain_and_reports_it() {
+    let mut rig = Rig::new("Anna");
+    import_clicks(&mut rig);
+    let mut desk = ActionRunner::new("Claude");
+    desk.look(&rig, &Pointing::default());
+    missing_recording(&mut rig);
+    desk.look(&rig, &Pointing::default());
+    perform(
+        &mut desk,
+        &mut rig,
+        &request(json!([
+            {"do":"add_effect","track":"Clicks","effect":"Compressor","as":"comp"},
+            {"do":"set_effect","slot":"comp","side_chain":"Missing"}
+        ])),
+    )
+    .unwrap();
+    let mut action = json!({"do":"slice_region","region":"r1"});
+    let error = perform(&mut desk, &mut rig, &request(json!([action]))).unwrap_err();
+    assert!(
+        error.text.contains("Lost") && error.text.contains("To render anyway"),
+        "{error}"
+    );
+    action["without_missing"] = json!(true);
+    let queued = perform(&mut desk, &mut rig, &request(json!([action]))).unwrap();
+    let job = finish(&mut desk, &mut rig, queued["job"].as_u64().unwrap());
+    assert!(
+        job["result"]["remarks"].to_string().contains("Lost"),
+        "{job}"
+    );
+    assert!(
+        rig.notices()
+            .iter()
+            .any(|n| n.starts_with("Loaded into Sampler.") && n.contains("Lost"))
+    );
+}
+
+#[test]
+fn sampler_job_reports_the_missing_recording_and_leaves_both_projects_alone() {
+    let (mut anna, mut ben) = together();
+    missing_recording(&mut anna);
+    agree(&mut anna, &mut ben);
+    let before = anna.project().clone();
+    let steps = (anna.history().len(), ben.history().len());
+    let mut desk = ActionRunner::new("Claude");
+    desk.look(&ben, &Pointing::default());
+    let mut action = json!({"do":"slice_region","region":"r1"});
+    let error = perform(&mut desk, &mut ben, &request(json!([action]))).unwrap_err();
+    assert!(
+        error.text.contains("Lost") && !error.text.contains("To render anyway"),
+        "{error}"
+    );
+    action["without_missing"] = json!(true);
+    let queued = perform(&mut desk, &mut ben, &request(json!([action]))).unwrap();
+    let job = finish(&mut desk, &mut ben, queued["job"].as_u64().unwrap());
+    agree(&mut anna, &mut ben);
+    let why = job["error"].as_str().unwrap_or_default();
+    assert!(
+        why.contains("Recording “Lost”") && why.contains("come online"),
+        "{job}"
+    );
+    assert_eq!(anna.project(), &before);
+    assert_eq!(ben.project(), &before);
+    assert_eq!((anna.history().len(), ben.history().len()), steps);
 }
 
 #[test]

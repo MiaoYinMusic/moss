@@ -25,7 +25,7 @@ mod import;
 mod plugins;
 mod sampler;
 mod shared_renders;
-pub use sampler::{SampleTarget, SliceAt};
+pub use sampler::{SampleTarget, SliceAt, SliceBy, recorded_tempos, slice_tempo};
 mod background_task;
 mod temporary_file;
 
@@ -94,6 +94,7 @@ pub(crate) struct Sounds {
     measurements: export::levels::Measurements,
     finished: Vec<(JobId, Result<BounceResult, String>)>,
     imports: Imports,
+    preview: Option<sampler::Preview>,
     /// What the window was told.
     shown: Vec<Job>,
 }
@@ -124,6 +125,14 @@ impl Sounds {
     /// done. The engine is told about processors here; `Session::tick` sends the
     /// plan afterwards.
     pub fn tick(&mut self, core: &mut Core, around: &Surroundings) -> News {
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|p| !p.playing() || core.editor.project().zone(p.id).is_none())
+        {
+            self.preview = None;
+            core.engine.preview(None);
+        }
         let has_edits = !around.dirty.tracks.is_empty();
 
         let project = core.editor.project();
@@ -142,7 +151,7 @@ impl Sounds {
             }
         }
         let mut files = Vec::new();
-        if let Some((file, sound)) = self.imports.tick(core) {
+        for (file, sound) in self.imports.tick(core).unwrap_or_default() {
             self.files.insert(file, sound);
             files.push(file);
         }

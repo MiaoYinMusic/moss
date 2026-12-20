@@ -405,7 +405,7 @@ impl ActionContext<'_> {
 
 type Hits<'a> = dyn Fn(FileHash) -> Result<Arc<Analysis>, FileState> + 'a;
 
-fn analysis(hits: &Hits, file: FileHash) -> Result<Arc<Analysis>, Problem> {
+pub(crate) fn analysis(hits: &Hits, file: FileHash) -> Result<Arc<Analysis>, Problem> {
     hits(file).map_err(|state| match state {
         FileState::Missing | FileState::Downloading(_) => Problem::new(
             "The recording has not arrived on this Mac. Wait for the file or choose another region.",

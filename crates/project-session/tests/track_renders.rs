@@ -1870,6 +1870,8 @@ fn sampler_is_shared_even_when_the_next_effect_is_owned() {
     anna.turn_knobs(slot, &[(2014, Some(-6.))]).unwrap();
     ben.edit(|e| e.add_notes(source, &[note])).unwrap();
     z.reverse = true;
+    // Leave a free key for the file Anna drops to supply the missing audio.
+    z.keys = (0, 126);
     ben.change_zone(zone, z).unwrap();
     ben.turn_knobs(slot, &[(2006, Some(2.))]).unwrap();
     agree(&mut anna, &mut ben);
@@ -1917,6 +1919,168 @@ fn sampler_is_shared_even_when_the_next_effect_is_owned() {
     agree(&mut anna, &mut ben);
     assert_eq!(ben.zones(slot).next(), Some((zone, &z)));
     ben.edit(|e| e.add_notes(source, &[note])).unwrap();
+}
+
+fn check_unavailable_sample(state: FileState, convert: bool) -> String {
+    use moss_project_session::{Instrument, SampleTarget, SliceAt};
+    let mut rig = Rig::new("Anna");
+    let (_, clip) = sing(&mut rig, 1);
+    let source = rig.project().clip(clip).unwrap().source;
+    let file = rig.project().recording(source).unwrap().file;
+    let path = rig.song().join("files").join(format!("{file}.wav"));
+    rig.close();
+    if state == FileState::Damaged {
+        std::fs::write(path, b"RIFF").unwrap();
+    } else {
+        std::fs::rename(path, rig.folder().join("away.wav")).unwrap();
+    }
+    rig.open();
+    rig.until("recording checked", |s| s.file_state(file) == state);
+    let target = (!convert).then(|| {
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        rig.insert_instrument(track, Instrument::Sampler).unwrap()
+    });
+    let before = rig.project().clone();
+    let steps = rig.history().len();
+    let store = Store::open(rig.song().join("files")).unwrap();
+    let files = store.list().unwrap();
+    let job = match target {
+        Some(slot) => rig.add_zone_from_region(SampleTarget::Slot(slot), clip),
+        None => rig.slice_region(clip, SliceAt::Flex),
+    }
+    .unwrap();
+    done(&mut rig);
+    let error = rig.take_finished_job(job).unwrap().unwrap_err();
+    let reason = if state == FileState::Damaged {
+        "Recording “Voice” is damaged. Restore it from a good copy."
+    } else {
+        "Recording “Voice” is missing here"
+    };
+    assert!(error.contains(reason), "{error}");
+    assert!(rig.notices().contains(&error));
+    assert_eq!(rig.project(), &before);
+    assert_eq!(rig.history().len(), steps);
+    assert_eq!(store.list().unwrap(), files);
+    error
+}
+
+#[test]
+fn sampler_failure_names_the_conversion() {
+    for convert in [true, false] {
+        let why = check_unavailable_sample(FileState::Missing, convert);
+        assert!(why.starts_with("“Voice” was not converted."), "{why}");
+    }
+}
+
+#[test]
+fn sampler_conversion_preserves_a_missing_recording() {
+    check_unavailable_sample(FileState::Missing, true);
+}
+
+#[test]
+fn sampler_conversion_preserves_a_damaged_recording() {
+    check_unavailable_sample(FileState::Damaged, true);
+}
+
+#[test]
+fn sampler_rejects_a_zone_from_a_missing_recording() {
+    check_unavailable_sample(FileState::Missing, false);
+}
+
+#[test]
+fn sampler_rejects_a_zone_from_a_damaged_recording() {
+    check_unavailable_sample(FileState::Damaged, false);
+}
+
+fn take(file: FileHash) -> NewRecording {
+    NewRecording {
+        file,
+        frames: 96_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    }
+}
+
+#[test]
+fn sampler_ignores_a_missing_take_covered_by_another_region() {
+    let mut rig = Rig::new("Anna");
+    let (track, first) = sing(&mut rig, 1);
+    let file = rig
+        .project()
+        .recording(rig.project().clip(first).unwrap().source)
+        .unwrap()
+        .file;
+    let clip = rig
+        .edit(|e| {
+            let last = e.add_recording(track, take(FileHash([73; 32])), BAR, 0, "Chorus")?;
+            let clip = e.pack_takes(&[first, last])?;
+            e.add_recording(track, take(file), BAR, 0, "Cover")?;
+            Ok(clip)
+        })
+        .unwrap();
+    assert!(rig.unavailable_for_sample(clip).unwrap().is_empty());
+    let job = rig
+        .slice_region(clip, moss_project_session::SliceAt::Flex)
+        .unwrap();
+    done(&mut rig);
+    let result = rig.take_finished_job(job).unwrap().unwrap();
+    assert!(
+        !result.remarks.iter().any(|r| r.contains("missing")),
+        "{:?}",
+        result.remarks
+    );
+    let path = rig
+        .song()
+        .join("files")
+        .join(format!("{}.wav", result.recordings[0]));
+    let audio = read(&path);
+    assert_loud(&audio, 0, 1, 0.4);
+    assert_eq!(peak(&audio[192_000..]), 0.);
+}
+
+#[test]
+fn sampler_counts_missing_recordings_in_a_comp() {
+    let mut rig = Rig::new("Anna");
+    let clip = rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+            let first = e.add_recording(track, take(FileHash([72; 32])), 0, 0, "Verse")?;
+            let last = e.add_recording(track, take(FileHash([73; 32])), BAR, 0, "Chorus")?;
+            e.pack_takes(&[first, last])
+        })
+        .unwrap();
+    let job = rig
+        .slice_region(clip, moss_project_session::SliceAt::Flex)
+        .unwrap();
+    done(&mut rig);
+    let why = rig.take_finished_job(job).unwrap().unwrap_err();
+    assert!(
+        why.contains("Recording “Verse”") && why.contains("2 files are not here, see read check."),
+        "{why}"
+    );
+}
+
+#[test]
+fn sampler_conversion_names_the_missing_take_even_when_part_of_the_comp_plays() {
+    let mut rig = Rig::new("Anna");
+    let (track, first) = sing(&mut rig, 1);
+    let clip = rig
+        .edit(|e| {
+            let last = e.add_recording(track, take(FileHash([73; 32])), BAR, 0, "Chorus")?;
+            e.pack_takes(&[first, last])
+        })
+        .unwrap();
+    let before = rig.project().clone();
+    let job = rig
+        .slice_region(clip, moss_project_session::SliceAt::Hits)
+        .unwrap();
+    done(&mut rig);
+    let why = rig.take_finished_job(job).unwrap().unwrap_err();
+    assert!(why.contains("Recording “Chorus” is missing"), "{why}");
+    assert_eq!(rig.project(), &before);
 }
 
 #[test]
@@ -3088,4 +3252,309 @@ fn a_build_entered_during_a_bounce_in_place_is_no_edit_of_the_source() {
     let said = result.unwrap().remarks.join(" ");
     assert!(!said.contains("edited"), "{said}");
     assert!(rig.project().clip(clip).is_none(), "{said}");
+}
+
+#[test]
+fn sampler_panel_additions_get_separate_keys() {
+    let mut rig = Rig::new("Anna");
+    let (_, audio) = sing(&mut rig, 1);
+    let source = rig.project().clip(audio).unwrap().source;
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Layers", None))
+        .unwrap();
+    let slot = rig
+        .insert_instrument(track, moss_project_session::Instrument::Sampler)
+        .unwrap();
+    let first = rig.add_zone_from_recording(slot, source).unwrap();
+    let second = rig.add_zone_from_recording(slot, source).unwrap();
+    for (id, key) in [(first, 48), (second, 49)] {
+        let z = rig.project().zone(id).unwrap().1;
+        assert_eq!((z.root, z.keys), (key, (key, key)));
+    }
+}
+
+#[test]
+fn sampler_panel_preserves_manual_ranges_and_undo_restores_the_whole_keyboard() {
+    use moss_project_model::UndoScope;
+    let mut rig = Rig::new("Anna");
+    let (_, audio) = sing(&mut rig, 1);
+    let source = rig.project().clip(audio).unwrap().source;
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Layers", None))
+        .unwrap();
+    let slot = rig
+        .insert_instrument(track, moss_project_session::Instrument::Sampler)
+        .unwrap();
+    let first = rig.add_zone_from_recording(slot, source).unwrap();
+    let original = *rig.project().zone(first).unwrap().1;
+    assert_eq!((original.root, original.keys), (60, (0, 127)));
+    let second = rig.add_zone_from_recording(slot, source).unwrap();
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(*rig.project().zone(first).unwrap().1, original);
+    assert!(rig.project().zone(second).is_none());
+    rig.redo(UndoScope::Edits).unwrap();
+    assert_eq!(rig.project().zone(second).unwrap().1.keys, (49, 49));
+    rig.remove_zone(second).unwrap();
+    let mut custom = original;
+    custom.keys = (48, 77);
+    rig.change_zone(first, custom).unwrap();
+    let third = rig.add_zone_from_recording(slot, source).unwrap();
+    assert_eq!(rig.project().zone(third).unwrap().1.root, 78);
+    assert_eq!(*rig.project().zone(first).unwrap().1, custom);
+    rig.remove_zone(third).unwrap();
+    custom.root = 70;
+    custom.keys = (0, 127);
+    rig.change_zone(first, custom).unwrap();
+    assert!(rig.add_zone_from_recording(slot, source).is_err());
+    assert_eq!(rig.zones(slot).count(), 1);
+    assert_eq!(*rig.project().zone(first).unwrap().1, custom);
+}
+
+#[test]
+fn sampler_panel_concurrent_drops_converge() {
+    let mut anna = Rig::new("Anna");
+    let (_, audio) = sing(&mut anna, 1);
+    let source = anna.project().clip(audio).unwrap().source;
+    let track = anna
+        .edit(|e| e.add_track(TrackKind::Instrument, "Layers", None))
+        .unwrap();
+    let slot = anna
+        .insert_instrument(track, moss_project_session::Instrument::Sampler)
+        .unwrap();
+    anna.add_zone_from_recording(slot, source).unwrap();
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    anna.add_zone_from_recording(slot, source).unwrap();
+    ben.add_zone_from_recording(slot, source).unwrap();
+    agree(&mut anna, &mut ben);
+    assert_eq!(anna.zones(slot).count(), 3);
+}
+
+#[test]
+fn sampler_panel_is_local_and_stops_on_release_toggle_stop_and_removal() {
+    let mut rig = Rig::new("Anna");
+    let (_, audio) = sing(&mut rig, 1);
+    let source = rig.project().clip(audio).unwrap().source;
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Layers", None))
+        .unwrap();
+    let slot = rig
+        .insert_instrument(track, moss_project_session::Instrument::Sampler)
+        .unwrap();
+    let id = rig.add_zone_from_recording(slot, source).unwrap();
+    let mut layer = *rig.project().zone(id).unwrap().1;
+    layer.pan = 1.;
+    layer.velocities = (1, 2);
+    let right = rig.add_zone(slot, layer).unwrap();
+    let hear = |rig: &mut Rig| rig.let_pass(Duration::from_millis(60));
+    for mode in [0., 1., 2.] {
+        rig.turn_knobs(slot, &[(2040, Some(mode))]).unwrap();
+        rig.tick();
+        rig.preview_zone(right, true);
+        let sound = hear(&mut rig);
+        assert!(peak(&sound) > 0.01);
+        assert!(sound.iter().step_by(2).all(|x| x.abs() < 1e-6));
+        rig.preview_zone(right, false);
+        let released = hear(&mut rig);
+        if mode != 0. {
+            assert!(peak(&released) > 0.01);
+            rig.preview_zone(right, true);
+        }
+        assert_eq!(peak(&hear(&mut rig)[2048..]), 0.);
+        rig.preview_zone(id, true);
+        assert!(peak(&hear(&mut rig)) > 0.01);
+        rig.stop();
+        assert_eq!(peak(&hear(&mut rig)[2048..]), 0.);
+    }
+    let before = bounce(&mut rig);
+    rig.preview_zone(right, true);
+    assert_eq!(bounce(&mut rig), before);
+    rig.remove_zone(right).unwrap();
+    assert_eq!(peak(&hear(&mut rig)[2048..]), 0.);
+}
+
+#[test]
+fn sampler_panel_batch_and_region_take_free_keys_and_a_full_drop_is_atomic() {
+    use moss_project_session::SampleTarget;
+    let mut rig = Rig::new("Anna");
+    let (_, clip) = sing(&mut rig, 1);
+    let first = rig.folder().join("voice.wav");
+    let second = rig.folder().join("second.wav");
+    std::fs::copy(&first, &second).unwrap();
+    let paths = [first, second];
+    let wait = |rig: &mut Rig| {
+        rig.until("sample files loaded", |s| {
+            !s.jobs().iter().any(|j| j.kind == JobKind::Importing)
+        })
+    };
+    rig.add_zones_from_files(SampleTarget::New, &paths).unwrap();
+    wait(&mut rig);
+    let slot = rig
+        .project()
+        .strips_in_order()
+        .into_iter()
+        .find_map(|t| rig.project().instrument(t.id))
+        .unwrap()
+        .id;
+    let loaded: Vec<_> = rig
+        .zones(slot)
+        .map(|(id, z)| {
+            (
+                rig.editor().zone_name(id).unwrap().to_owned(),
+                z.root,
+                z.keys,
+            )
+        })
+        .collect();
+    assert_eq!(
+        loaded,
+        [
+            ("voice.wav".into(), 48, (48, 48)),
+            ("second.wav".into(), 49, (49, 49))
+        ]
+    );
+    let target = SampleTarget::Slot(slot);
+    rig.add_zone_from_region(target, clip).unwrap();
+    done(&mut rig);
+    assert_eq!(rig.zones(slot).last().unwrap().1.keys, (50, 50));
+    let (id, zone) = rig.zones(slot).next().unwrap();
+    let mut full = *zone;
+    full.keys = (48, 126);
+    rig.change_zone(id, full).unwrap();
+    rig.add_zones_from_files(target, &paths).unwrap();
+    wait(&mut rig);
+    assert_eq!(rig.zones(slot).count(), 3);
+    assert!(rig.notices().iter().any(|s| s.contains("No free key")));
+}
+
+#[test]
+fn sampler_panel_cannot_audition_or_record_notes_during_midi_recording() {
+    let mut rig = Rig::new("Anna");
+    let (voice, audio) = sing(&mut rig, 1);
+    let source = rig.project().clip(audio).unwrap().source;
+    rig.edit(|e| e.mute_tracks(&[voice], true)).unwrap();
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let slot = rig
+        .insert_instrument(track, moss_project_session::Instrument::Sampler)
+        .unwrap();
+    let id = rig.add_zone_from_recording(slot, source).unwrap();
+    rig.select_track(Some(track));
+    rig.arm_track(track, true);
+    rig.set_preferences(moss_project_session::Preferences {
+        metronome_while_recording: false,
+        ..Default::default()
+    })
+    .unwrap();
+    rig.tick();
+    rig.record().unwrap();
+    rig.play_for(Duration::from_secs(3));
+    assert!(!rig.audition(Some(track)));
+    rig.preview_zone(id, true);
+    assert_eq!(peak(&rig.play_for(Duration::from_millis(100))), 0.);
+    rig.preview_zone(id, false);
+    rig.stop();
+    assert!(rig.project().performance(track).notes.is_empty());
+}
+
+#[test]
+fn sampler_slice_methods_keep_drum_frames_and_replay_the_loop() {
+    use moss_project_model::{SliceEdit, SliceMapping};
+    use moss_project_session::{Instrument, SliceBy};
+    let mut rig = Rig::new("Anna");
+    let path = rig.folder().join("Drums.wav");
+    let mut drums = vec![0.; 192000];
+    for beat in 0..4 {
+        for i in 0..4000 {
+            let t = i as f32;
+            let sample = (t * 0.25).sin() * (-t / 600.).exp() * (0.25 + 0.1 * beat as f32);
+            let at = 2 * (beat * 24000 + 800 + i);
+            drums[at..at + 2].fill(sample);
+        }
+    }
+    write_wav(&path, &drums, 48000., 2, Format::Float32).unwrap();
+    let store = Store::open(rig.song().join("files")).unwrap();
+    let file = FileHash(store.put_file(&path).unwrap().0);
+    let clip = rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Audio, "Beat", None)?;
+            e.add_recording(
+                track,
+                NewRecording {
+                    file,
+                    frames: 96000,
+                    beat_zero: 0,
+                    bpm: None,
+                    follow_tempo: false,
+                },
+                0,
+                0,
+                "Beat",
+            )
+        })
+        .unwrap();
+    rig.until("drum hits", |s| s.analysis(file).is_some());
+    let analysis = rig.analysis(file).unwrap();
+    assert_eq!(analysis.transients.len(), 4);
+    let hits: Vec<_> = analysis.transients.iter().map(|h| h.frame).collect();
+    for (i, &frame) in hits.iter().enumerate() {
+        assert!(frame.abs_diff(i as u64 * 24000 + 800) < 600);
+    }
+    let before = bounce(&mut rig);
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Slices", None))
+        .unwrap();
+    let slot = rig.insert_instrument(track, Instrument::Sampler).unwrap();
+    let source = rig.project().clip(clip).unwrap().source;
+    let mut id = rig.add_zone_from_recording(slot, source).unwrap();
+    let grid = vec![24000, 48000, 72000];
+    let (strong, limited) = SliceBy::Transients(&analysis, 100)
+        .borders(0, 96000, 2)
+        .unwrap();
+    assert!(limited);
+    assert_eq!(
+        strong,
+        [analysis
+            .transients
+            .iter()
+            .max_by(|a, b| a.strength.total_cmp(&b.strength))
+            .unwrap()
+            .frame]
+    );
+    for (method, expected) in [
+        (SliceBy::Transients(&analysis, 100), &hits),
+        (SliceBy::Frames(&grid), &grid),
+        (SliceBy::Beats("1/4", 120.), &grid),
+        (SliceBy::Equal(4), &grid),
+    ] {
+        let (cuts, limited) = method.borders(0, 96000, 92).unwrap();
+        assert!(!limited);
+        assert_eq!(&cuts, expected);
+        let set = rig
+            .edit(|e| e.edit_slices(id, SliceEdit::Cut(cuts, 36, SliceMapping::Chromatic)))
+            .unwrap();
+        assert_eq!(
+            set.iter().skip(1).map(|s| s.1.start).collect::<Vec<_>>(),
+            *expected
+        );
+        id = set[0].0;
+    }
+    rig.edit(|e| {
+        e.mute_clips(&[clip], true)?;
+        let midi = e.add_midi_clip(track, 0, BAR, "Drums")?;
+        let source = e.project().clip(midi).unwrap().source;
+        let notes: Vec<_> = (0..4)
+            .map(|i| NewNote {
+                start: i * BEAT,
+                length: BEAT,
+                key: 36 + i as u8,
+                velocity: 127,
+            })
+            .collect();
+        e.add_notes(source, &notes)?;
+        Ok(())
+    })
+    .unwrap();
+    assert_same_sound(&before, &bounce(&mut rig));
 }

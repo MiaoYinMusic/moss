@@ -7,9 +7,9 @@ use gpui::{
 };
 
 pub(super) struct Editing {
-    id: u16,
-    editor: widgets::Editor,
-    previous: Option<FocusHandle>,
+    pub(super) id: u16,
+    pub(super) editor: widgets::Editor,
+    pub(super) previous: Option<FocusHandle>,
 }
 
 pub(super) struct Drag {
@@ -309,7 +309,7 @@ impl Panel {
         widgets::findable(button, key, label)
     }
 
-    fn editor(&self, id: u16, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn editor(&self, id: u16, cx: &Context<Self>) -> Option<Div> {
         let e = self.edit.as_ref().filter(|e| e.id == id)?;
         Some(
             div()

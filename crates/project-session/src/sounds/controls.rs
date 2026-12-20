@@ -63,6 +63,7 @@ pub enum BounceRange {
 }
 
 pub(crate) struct Import {
+    pub rest: Vec<PathBuf>,
     pub sample: Option<super::SampleTarget>,
     pub path: PathBuf,
     /// `None` makes a new audio track.
@@ -321,6 +322,7 @@ impl Session {
         at: Ticks,
     ) -> Result<(), SessionError> {
         let import = Import {
+            rest: vec![],
             sample: None,
             path: path.to_owned(),
             track,

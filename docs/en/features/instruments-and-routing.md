@@ -28,11 +28,17 @@ When you stop, jump or cycle back, Synth and Sampler’s Classic mode release ke
 
 ### Use Sampler
 
-- Drag an audio file or a whole audio region to the Sampler panel, to an empty instrument track header or one with Sampler, or to the empty space below the headers to create a track. Each drop adds one zone. Dragging a region includes its track effects and leaves the original untouched.
+- Drag an audio file or a whole audio region to the Sampler panel, to an empty instrument track header or one with Sampler, or to the empty space below the headers to create a track. Drop several files together to give each one its own key. Dragging a region includes its track effects and leaves the original untouched.
 - In the region menu, choose Convert to New Sampler Track · Hits or Convert to New Sampler Track · Flex Markers. Moss slices at transients or flex markers, creates a track and writes a MIDI region that plays the slices in their original order and timing. It keeps the original start and loop end. Cuts and notes line up to the frame. Above 92 slices, Moss asks you to split the region first. The original stays muted.
-- Open the panel to see the waveform, handles for start, end and loop, zone positions on the keyboard and a pad view.
+- The first file covers the keyboard with root C3. Adding another moves the untouched first zone to C2. New zones take the lowest free key from C2 up as their root and only key. Leave enough free keys for the whole drop. A + marks overlapping key ranges. Hover over a button for the full name and range.
+- Press a zone button to hear that sample alone at its root. Hold for Classic. In One Shot and Slice, press again to stop. Another button replaces the preview. Stop, removing the zone or closing the panel also ends it. This local preview stays out of MIDI recordings and bounces and is unavailable while recording notes.
+- Drag the arrows below the waveform or the lines to trim. Option-drag moves the range together. Loop handles and Fade have separate rows. Drag Start, End or Length vertically or double-click and enter seconds. Escape cancels a drag.
+- Pinch or Control-Option-scroll to zoom at the pointer. Scroll sideways or drag the bar to move along the file. Fit height scales the visible waveform. Range / All switches between the trimmed range and the whole file. When slices fill the file, it zooms to the selected one. Zoom stays local to this panel and resets for another file.
+- Click Slice beside Reverse. Choose Transients and drag Sensitivity, Beats and a division, or Equal and a count. Double-click the tempo to enter BPM. Moss uses the recording tempo when available, otherwise the project tempo. If hits outnumber keys, the strongest hits win.
+- Choose By hand to place cuts yourself. Click the waveform to split, drag a line to move it or double-click it to join. Leave at least 1 ms on each side. Cutting clears loops on changed ranges. Reverse plays each slice backwards in place.
+- First Key and Chromatic, White or Black assign keys from left to right. Cutting moves First Key if another sample already uses one of those keys. Set First Key yourself to layer samples. Press ▶ under a slice to select and hear it. Drag Key or double-click and type a note such as D1. Or click Learn Key and play a MIDI key or use Musical Typing. An occupied key swaps the two slices. With custom keys, or when another sample has the next key, a new slice takes the next free key above the highest one.
 
-Classic plays while you hold a key and can loop. One Shot plays to the end. Slice maps one zone per transient up from C1. When you switch back to Classic, notes you already released stay out of the loop.
+Classic plays while you hold a key and can loop. One Shot plays to the end. Slice ignores key releases. Changing Mode alone leaves the zones in place. When you switch back to Classic, notes you already released stay out of the loop.
 
 Files stay silent on your collaborator’s Mac until they arrive. Zones show progress. Export and measurement list regions with missing samples, checking only zones in use. Bounce in place keeps those source regions.
 

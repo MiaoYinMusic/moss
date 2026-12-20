@@ -569,6 +569,53 @@ fn what_is_not_needed_any_more_makes_room() {
 }
 
 #[test]
+fn sampler_uses_the_recording_available_at_render_time() {
+    let mut stage = Stage::new();
+    let path = stage.rig.folder().join("Tone.wav");
+    write_wav(&path, &[0.5; 96_000], SAMPLE_RATE, 2, Format::Pcm24).unwrap();
+    let (file, stored, hidden) = stage.hide(&std::fs::read(path).unwrap(), "wav");
+    std::fs::rename(&hidden, &stored).unwrap();
+    stage.rig.sounds.files.add_to_store(file);
+    let clip = stage
+        .rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+            let recording = moss_project_model::NewRecording {
+                file,
+                frames: 48_000,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            };
+            e.add_recording(track, recording, 0, 0, "Tone")
+        })
+        .unwrap();
+    let job = stage.rig.slice_region(clip, SliceAt::Flex).unwrap();
+    std::fs::rename(&stored, &hidden).unwrap();
+    stage.until("file lost", |s| s.bounce_jobs().next().is_none());
+    let why = stage.rig.take_finished_job(job).unwrap().unwrap_err();
+    assert!(why.contains("Recording “Tone” is missing"), "{why}");
+    assert!(!stage.rig.project().clip(clip).unwrap().muted);
+
+    let job = stage.rig.slice_region(clip, SliceAt::Flex).unwrap();
+    stage.tick(&[]);
+    std::fs::rename(hidden, stored).unwrap();
+    stage.tick(&[file]);
+    stage.until("file received", |s| s.bounce_jobs().next().is_none());
+    let result = stage.rig.take_finished_job(job).unwrap().unwrap();
+    let sample = stage
+        .rig
+        .core
+        .store
+        .path(&media_hash(result.recordings[0]))
+        .unwrap();
+    let sound = moss_media_files::Sound::load(&sample, SAMPLE_RATE, |_| true).unwrap();
+    assert!(peak(&sound.samples) > 0.4);
+    assert_eq!(result.tracks.len(), 1);
+    assert!(stage.rig.project().clip(clip).unwrap().muted);
+}
+
+#[test]
 fn what_is_missing_is_asked_for_and_comes() {
     let mut stage = Stage::new();
     stage.is_shared = true;

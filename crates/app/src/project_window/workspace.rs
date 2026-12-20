@@ -1084,6 +1084,49 @@ pub fn person_colour(project: &Project, id: PersonId, chosen: Option<u32>) -> Hs
 }
 
 #[gpui::test]
+fn sampler_banner_names_the_missing_recording(cx: &mut gpui::TestAppContext) {
+    use crate::presenters::support::{Rig, attempts};
+    use gpui::AppContext;
+    use moss_project_model::{FileHash, NewRecording};
+    let mut rig = Rig::new("Anna");
+    let clip = rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+            let recording = NewRecording {
+                file: FileHash([73; 32]),
+                frames: 48_000,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            };
+            e.add_recording(track, recording, 0, 0, "Verse")
+        })
+        .unwrap();
+    rig.close();
+    let (session, _) = Session::open(&rig.song(), rig.setup()).unwrap();
+    let doc = cx.new(|_| Workspace::new(session));
+    doc.update(cx, |w, cx| {
+        w.change(cx, |s| {
+            s.slice_region(clip, moss_project_session::SliceAt::Hits)
+        });
+        for () in attempts() {
+            w.tick(cx);
+            if w.session().bounce_jobs().next().is_none() {
+                let text = &w.notices.banner().unwrap().text;
+                assert!(
+                    text.contains("Recording “Verse” is missing")
+                        && text.contains("put the file back"),
+                    "{text}"
+                );
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("Sampler conversion did not finish");
+    });
+}
+
+#[gpui::test]
 fn late_permission_does_not_rejoin_a_call(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext;
     let [_anna, mut ben] = crate::presenters::people::in_a_call();
