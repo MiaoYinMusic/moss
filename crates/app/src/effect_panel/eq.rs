@@ -270,6 +270,10 @@ impl Handle for Band {
     fn ids(&self) -> &[u16] {
         &self.0
     }
+    fn held(&self) -> Vec<u16> {
+        let base = self.0[0] - 1;
+        vec![base, base + 1, if cut(base) { base + 3 } else { base + 2 }]
+    }
     fn wheel(&self) -> u16 {
         self.0[2]
     }
@@ -290,9 +294,7 @@ impl Handle for Band {
             } else {
                 hz(x_at(f) + f64::from(delta.x / px(1.))).clamp(20., 20000.)
             };
-            if freq != f || held.iter().any(|t| t.0 == base + 1) {
-                turns.push((base + 1, freq));
-            }
+            turns.push((base + 1, freq));
             let id = if cut(base) { base + 3 } else { base + 2 };
             if let Some(p) = Effect::Eq.parameter(id) {
                 let v = params.value(id);
@@ -302,9 +304,7 @@ impl Handle for Band {
                 } else {
                     p.from_unit(unit)
                 };
-                if next != v || held.iter().any(|t| t.0 == id) {
-                    turns.push((id, next));
-                }
+                turns.push((id, next));
             }
             turns
         })

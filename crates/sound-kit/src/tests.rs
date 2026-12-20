@@ -70,3 +70,26 @@ fn invalid_rates_fall_back_to_48_khz() {
         assert_eq!(sample_rate_or_default(rate), 48000.);
     }
 }
+
+#[test]
+fn constructors_reject_invalid_tables() {
+    for (min, mid, max, default) in [
+        (0., 0., 1., 0.),
+        (1., 0., -1., 0.),
+        (0., 1., 2., 3.),
+        (0., 1., f64::INFINITY, 1.),
+        (0., f64::NAN, 1., 0.),
+    ] {
+        assert!(
+            std::panic::catch_unwind(|| range(1, "Test", Factor, min, mid, max, default)).is_err()
+        );
+    }
+    for (items, default) in [
+        (&[][..], 0.),
+        (&["A"][..], 0.),
+        (&["A", "B"][..], 2.),
+        (&["A", "B"][..], f64::NAN),
+    ] {
+        assert!(std::panic::catch_unwind(|| choice(1, "Test", items, default)).is_err());
+    }
+}

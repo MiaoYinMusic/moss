@@ -29,7 +29,7 @@ impl Grip {
         let first = self.handle as usize;
         for axis in first..first + self.knobs().len() {
             let id = self.ids[axis];
-            let p = data.parameter(id).unwrap();
+            let p = data.parameter(id);
             let value = data.value(id);
             let current = p.to_unit(value);
             let owned = held.iter().any(|k| k.0 == id);
@@ -59,6 +59,7 @@ fn short(p: &Parameter, value: f64) -> String {
 }
 
 impl Parameters {
+    /// Panics for an unknown parameter ID.
     pub fn envelope_card(
         &self,
         frame: Div,
@@ -69,7 +70,7 @@ impl Parameters {
         top: f32,
     ) -> Div {
         let shape = Envelope {
-            units: ids.map(|id| self.parameter(id).unwrap().to_unit(self.value(id))),
+            units: ids.map(|id| self.parameter(id).to_unit(self.value(id))),
             width: 419.,
             height: 76.,
             release,
@@ -103,7 +104,7 @@ impl Parameters {
             } else if let Some(editor) = self.editor(id) {
                 row = row.child(cell.child(editor));
             } else {
-                let p = self.parameter(id).unwrap();
+                let p = self.parameter(id);
                 cell = cell
                     .child(letter)
                     .child(short(p, self.value(id)))

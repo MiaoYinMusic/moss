@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::widgets::editor_paint::{label, rect, vertical};
-use gpui::fill;
 use moss_effects::compressor_curve;
+use widgets::parameters::circle;
 
 pub(super) use crate::widgets::editor_paint::path;
 
@@ -13,11 +13,6 @@ pub(super) fn horizontal(w: &mut Window, x: Pixels, right: Pixels, y: Pixels, co
         Rect::new(point(x, w.pixel_snap(y)), size(right - x, px(1.))),
         color,
     );
-}
-
-fn circle(w: &mut Window, at: Pos, r: f32, color: Hsla) {
-    let b = Rect::centered_at(at, size(px(r * 2.), px(r * 2.)));
-    w.paint_quad(fill(b, color).corner_radii(px(r)));
 }
 
 pub(super) fn monitor_area(effect: Face) -> Div {

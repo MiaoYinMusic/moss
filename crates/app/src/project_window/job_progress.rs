@@ -1,10 +1,12 @@
 //! What takes time: a small ring in the control bar, and a list of it all while the
 //! pointer is on the ring.
 
+use std::f32::consts::TAU;
 use std::time::Duration;
 
 use gpui::{
-    AnyView, App, Context, Div, Entity, Render, WeakEntity, Window, canvas, div, prelude::*, px,
+    AnyView, App, Bounds, Context, Div, Entity, PathBuilder, Pixels, Render, WeakEntity, Window,
+    canvas, div, point, prelude::*, px,
 };
 use moss_project_session::{Job, JobKind};
 
@@ -91,7 +93,7 @@ pub fn ring(busy: &JobProgress, cx: &Context<ProjectWindow>) -> Div {
     let done = busy.done().max(LEAST);
     let arc = canvas(
         |_, _, _| (),
-        move |bounds, (), window, _| widgets::editor_paint::paint_arc(bounds, done, LINE, window),
+        move |bounds, (), window, _| paint_arc(bounds, done, window),
     );
     let circle = div()
         .size_full()
@@ -110,6 +112,23 @@ pub fn ring(busy: &JobProgress, cx: &Context<ProjectWindow>) -> Div {
         .tooltip_show_delay(Duration::from_millis(150));
     let names: Vec<_> = busy.jobs.iter().map(title).collect();
     place.child(widgets::findable(ring, "busy", names.join(", ")))
+}
+
+/// Clockwise from the top.
+fn paint_arc(bounds: Bounds<Pixels>, done: f32, window: &mut Window) {
+    let radius = (bounds.size.width - px(LINE)) / 2.0;
+    let at = |part: f32| {
+        let (sin, cos) = (part * TAU).sin_cos();
+        bounds.center() + point(radius * sin, -radius * cos)
+    };
+    // A whole circle would end where it begins, which is no arc.
+    let end = done.min(0.999);
+    let mut path = PathBuilder::stroke(px(LINE));
+    path.move_to(at(0.0));
+    path.arc_to(point(radius, radius), px(0.0), end > 0.5, true, at(end));
+    if let Ok(path) = path.build() {
+        window.paint_path(path, theme::accent());
+    }
 }
 
 /// Everything that takes time, and how far it is. It goes on while it is shown.

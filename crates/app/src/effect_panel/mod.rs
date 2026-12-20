@@ -93,7 +93,7 @@ use moss_effects::{Effect, Meters, Parameter};
 use crate::{widgets, widgets::theme};
 use paint::Monitor;
 use spectrum::Spectrum;
-use widgets::parameters::{Edit, Parameters};
+use widgets::parameters::{Edit, Parameters, area, centered};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelData {
@@ -590,9 +590,12 @@ impl Panel {
     fn changed(&mut self, cx: &mut Context<Self>) {
         if self.data.effect == Face::Instrument(Instrument::Sampler) {
             self.cancel_hidden_cut(cx);
-            if self.value(2040, cx) != 0. {
-                self.parameters
-                    .update(cx, |p, cx| p.finish_hidden(&[2009, 2013], cx));
+            if self.value(2040, cx) != 0.
+                && let Some(edit) = self
+                    .parameters
+                    .update(cx, |p, cx| p.finish_hidden(&[2009, 2013], cx))
+            {
+                cx.emit(PanelEvent::edit(self.data.slot, edit));
             }
         }
         if self.data.effect == Face::Fx(Effect::Eq) {
@@ -606,12 +609,4 @@ impl Panel {
         }
         cx.notify();
     }
-}
-
-fn area(x: f32, y: f32, w: f32, h: f32) -> Div {
-    div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
-}
-
-fn centered() -> Div {
-    div().flex().items_center().justify_center()
 }

@@ -3,25 +3,60 @@ use gpui::{
     Context, Entity, Modifiers, MouseButton, TestAppContext, Window, div, point, prelude::*, px,
     size,
 };
-use moss_sound_kit::{Parameter, Unit::*, choice, range};
+use moss_sound_kit::{Mode, Patch};
 use moss_ui_kit::parameters::{Edit, Parameters};
+use std::collections::BTreeMap;
+#[path = "../../sound-kit/examples/bell/patch.rs"]
+mod patch;
 
-const TABLE: &[Parameter] = &[
-    range(1, "Attack", Milliseconds, 0., 10., 500., 1.),
-    range(2, "Decay", Milliseconds, 0., 20., 500., 8.),
-    range(3, "Sustain", Percent, 0., 50., 100., 25.),
-    range(4, "Release", Milliseconds, 0., 10., 500., 5.),
-    range(5, "Cutoff", Hertz, 20., 1200., 20000., 2400.),
-    range(6, "Resonance", Percent, 0., 50., 100., 10.),
-    choice(8, "Filter", &["Low", "Band", "High", "Off"], 0.),
-    range(7, "Gain", Factor, 0., 0.5, 1., 0.5),
-];
+struct Bell {
+    params: Entity<Parameters>,
+    patch: Patch,
+    preview: bool,
+    menu: Option<(u16, gpui::Point<gpui::Pixels>)>,
+}
 
-struct Bell(Entity<Parameters>);
+impl Bell {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let params = cx.new(|cx| Parameters::new(patch::TABLE, None, cx));
+        cx.observe(&params, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&params, |b, _, edit: &Edit, cx| b.edit(edit, cx))
+            .detach();
+        let patch = patch::patch(params.read(cx).values());
+        Self {
+            params,
+            patch,
+            preview: false,
+            menu: None,
+        }
+    }
+    fn edit(&mut self, edit: &Edit, cx: &mut Context<Self>) {
+        match *edit {
+            Edit::Turn { finished, .. } => self.preview = !finished,
+            Edit::Reset(_) => self.preview = false,
+            Edit::Menu { id, at } => {
+                self.menu = Some((id, at));
+                return;
+            }
+        }
+        self.patch = patch::patch(self.params.read(cx).values());
+    }
+    fn refresh(&mut self, values: &BTreeMap<u16, f64>, cx: &mut Context<Self>) {
+        if self.params.update(cx, |p, _| p.update_values(values)) {
+            self.patch = patch::patch(self.params.read(cx).values());
+            cx.notify();
+        }
+    }
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if let Some(edit) = self.params.update(cx, |p, _| p.finish()) {
+            self.edit(&edit, cx);
+        }
+    }
+}
 
 impl Render for Bell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.0.read(cx);
+        let p = self.params.read(cx);
         let envelope = div().relative().w_full().h(px(134.));
         let knobs = div().w_full().h(px(106.));
         let body = div()
@@ -36,45 +71,40 @@ impl Render for Bell {
 
 fn main() {
     let mut app = TestAppContext::single();
-    let (bell, cx) = app.add_window_view(|_, cx| {
-        let params = cx.new(|cx| {
-            let mut p = Parameters::new(TABLE, None, cx);
-            p.sync(&[(5, 2400.), (6, 10.)].into(), &Default::default());
-            p
-        });
-        cx.observe(&params, |_, _, cx| cx.notify()).detach();
-        Bell(params)
-    });
+    let (bell, cx) = app.add_window_view(|_, cx| Bell::new(cx));
     cx.simulate_resize(size(px(435.), px(266.)));
-    let params = cx.read(|cx| bell.read(cx).0.clone());
-    let mut edits = cx.events(&params);
+    bell.update(cx, |b, cx| b.refresh(&[(5, 1200.)].into(), cx));
     let none = Modifiers::none();
-    for (name, id, dx, dy) in [("knob-5", 5, 0., -20.), ("envelope-1-attack", 1, 15., 0.)] {
+    let at = cx.debug_bounds("knob-5").unwrap().center();
+    assert_eq!(cx.read(|cx| bell.read(cx).patch.cutoff_hz), 1200.);
+    cx.simulate_click(at, Modifiers { alt: true, ..none });
+    assert_eq!(cx.read(|cx| bell.read(cx).patch.cutoff_hz), 2400.);
+    cx.simulate_mouse_down(at, MouseButton::Right, none);
+    cx.simulate_mouse_up(at, MouseButton::Right, none);
+    assert_eq!(cx.read(|cx| bell.read(cx).menu), Some((5, at)));
+    let tab = cx.debug_bounds("tab-8-1").unwrap().center();
+    cx.simulate_click(tab, none);
+    assert!(cx.read(|cx| bell.read(cx).patch.mode == Mode::Band));
+    for (name, dx, dy) in [("knob-5", 0., -20.), ("envelope-1-attack", 15., 0.)] {
         let from = cx.debug_bounds(name).unwrap().center();
         let to = from + point(px(dx), px(dy));
         cx.simulate_mouse_down(from, MouseButton::Left, none);
         cx.simulate_mouse_move(to, MouseButton::Left, none);
-        cx.simulate_mouse_up(to, MouseButton::Left, none);
-        let Edit::Turn {
-            values,
-            finished: false,
-        } = edits.try_recv().unwrap()
-        else {
-            panic!()
-        };
-        assert_eq!(values[0].0, id);
-        assert_eq!(
-            edits.try_recv().unwrap(),
-            Edit::Turn {
-                values,
-                finished: true
-            }
-        );
-        assert!(edits.try_recv().is_err());
+        assert!(cx.read(|cx| bell.read(cx).preview));
+        if dx == 0. {
+            cx.simulate_mouse_up(to, MouseButton::Left, none);
+        } else {
+            bell.update(cx, Bell::close);
+        }
+        assert!(!cx.read(|cx| bell.read(cx).preview));
     }
+    cx.read(|cx| {
+        let p = &bell.read(cx).patch;
+        assert!(p.cutoff_hz > 2400. && p.amp.attack_ms > 1.);
+    });
 }
 
 #[test]
-fn knob_and_handle_send_a_preview_and_the_same_final_value() {
+fn edits_refresh_the_patch_and_close_finishes_the_preview() {
     main();
 }

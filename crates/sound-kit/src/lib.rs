@@ -61,6 +61,11 @@ pub const fn range(
     max: f64,
     default: f64,
 ) -> Parameter {
+    assert!(
+        min.is_finite() && max.is_finite() && min < mid && mid < max,
+        "range needs finite limits and an interior midpoint"
+    );
+    assert!(min <= default && default <= max, "default outside range");
     Parameter {
         id,
         name,
@@ -89,6 +94,13 @@ pub const fn choice(
     options: &'static [&'static str],
     default: f64,
 ) -> Parameter {
+    assert!(options.len() >= 2, "choice needs at least two items");
+    assert!(
+        default >= 0.
+            && default <= (options.len() - 1) as f64
+            && default == default as usize as f64,
+        "invalid choice default"
+    );
     Parameter {
         id,
         name,
@@ -111,7 +123,7 @@ fn choice_label(text: &str) -> String {
 
 impl Parameter {
     /// The last setting for this ID wins.
-    pub fn initial(&self, values: &[(u16, f64)]) -> f64 {
+    fn initial(&self, values: &[(u16, f64)]) -> f64 {
         values
             .iter()
             .rev()

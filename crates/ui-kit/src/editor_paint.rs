@@ -5,7 +5,6 @@ use gpui::{
     App, Bounds, Hsla, PathBuilder, Pixels, Point, TextAlign, TextRun, Window, fill, font, point,
     px, size,
 };
-use std::f32::consts::TAU;
 
 type Rect = Bounds<Pixels>;
 
@@ -81,23 +80,6 @@ pub fn label(
         cx,
     )
     .ok();
-}
-
-/// Clockwise from the top.
-pub fn paint_arc(bounds: Rect, done: f32, width: f32, window: &mut Window) {
-    let radius = (bounds.size.width - px(width)) / 2.0;
-    let at = |part: f32| {
-        let (sin, cos) = (part * TAU).sin_cos();
-        bounds.center() + point(radius * sin, -radius * cos)
-    };
-    // A whole circle would end where it begins, which is no arc.
-    let end = done.min(0.999);
-    let mut path = PathBuilder::stroke(px(width));
-    path.move_to(at(0.0));
-    path.arc_to(point(radius, radius), px(0.0), end > 0.5, true, at(end));
-    if let Ok(path) = path.build() {
-        window.paint_path(path, theme::accent());
-    }
 }
 
 /// What is being dragged, in words next to the pointer.

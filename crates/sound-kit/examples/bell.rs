@@ -1,4 +1,7 @@
-use moss_sound_kit::{Adsr, Frame, Mode, Patch, Voice, octaves, sine};
+use moss_sound_kit::{Frame, Patch, Voice, octaves, sine};
+
+#[path = "bell/patch.rs"]
+mod patch;
 
 #[derive(Default)]
 struct Bell {
@@ -32,23 +35,7 @@ impl Bell {
 }
 
 fn render(block: usize) -> [Frame; 1024] {
-    let amp = Adsr {
-        attack_ms: 1.,
-        decay_ms: 8.,
-        sustain_pct: 25.,
-        release_ms: 5.,
-    };
-    let patch = Patch {
-        amp,
-        filter_env: amp,
-        mode: Mode::Low,
-        cutoff_hz: 2400.,
-        resonance: 10.,
-        env_semitones: 12.,
-        tracking_pct: 0.,
-        velocity_pct: 100.,
-        gain: 0.5,
-    };
+    let patch = patch::patch(&patch::TABLE.iter().map(|p| (p.id, p.default)).collect());
     let mut bell = Bell::default();
     bell.on(69, 0.8);
     let mut out = [[0.; 2]; 1024];

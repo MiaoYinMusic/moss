@@ -159,7 +159,7 @@ fn losing_the_button_or_window_finishes_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_tab_commits_text_before_switching_and_restores_focus(cx: &mut TestAppContext) {
+fn a_tab_cancels_text_before_switching_and_restores_focus(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     let mut events = cx.events(&view);
     let previous = cx.update(|w, cx| w.focused(cx).unwrap());
@@ -172,8 +172,83 @@ fn a_tab_commits_text_before_switching_and_restores_focus(cx: &mut TestAppContex
     });
     let at = center(cx, "tab-2040-1");
     cx.simulate_click(at, Modifiers::none());
-    assert_eq!(events.try_recv().unwrap(), turn(2007, 125., true));
     assert_eq!(events.try_recv().unwrap(), turn(2040, 1., true));
     assert!(events.try_recv().is_err());
     cx.update(|w, _| assert!(previous.is_focused(w)));
+}
+
+#[gpui::test]
+fn hiding_the_second_axis_finishes_once(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let mut events = cx.events(&view);
+    let at = center(cx, "envelope-2006-decay");
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        at + point(px(0.), px(27.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    let Edit::Turn { values, .. } = events.try_recv().unwrap() else {
+        panic!()
+    };
+    view.update(cx, |p, cx| {
+        assert_eq!(
+            p.finish_hidden(&[2008], cx),
+            Some(Edit::Turn {
+                values,
+                finished: true
+            })
+        );
+        assert!(p.finish().is_none());
+    });
+    assert!(events.try_recv().is_err());
+}
+
+#[gpui::test]
+fn unknown_updates_are_skipped(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    view.update(cx, |p, _| {
+        assert!(!p.update_values(&[(999, 2.)].into()));
+        assert!(!p.sync(&[(999, 2.)].into(), &BTreeSet::new()));
+        assert!(!p.values().contains_key(&999));
+    });
+}
+
+#[gpui::test]
+#[should_panic(expected = "unknown parameter 999")]
+fn unknown_controls_name_the_missing_id(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    view.update(cx, |p, _| p.control(999, false));
+}
+
+#[gpui::test]
+#[should_panic(expected = "card needs at least one parameter")]
+fn empty_cards_fail_clearly(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    view.update(cx, |p, _| p.card(div(), "Tone", &[]));
+}
+
+#[gpui::test]
+#[should_panic(expected = "tabs need a choice")]
+fn tabs_reject_ranges(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    view.update(cx, |p, _| p.tabs(div(), 2006));
+}
+
+#[gpui::test]
+#[should_panic(expected = "duplicate parameter 2006")]
+fn duplicate_ids_fail_at_construction(cx: &mut TestAppContext) {
+    const BAD: &[Parameter] = &[TABLE[0], TABLE[0]];
+    cx.new(|cx| Parameters::new(BAD, None, cx));
+}
+
+#[gpui::test]
+fn hiding_a_field_does_not_focus_the_previous_control(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let previous = cx.update(|w, cx| w.focused(cx).unwrap());
+    double(cx, "knob-2009");
+    cx.simulate_input("555 ms");
+    let edit = view.update(cx, |p, cx| p.finish_hidden(&[2009], cx));
+    assert_eq!(edit, Some(turn(2009, 555., true)));
+    cx.update(|w, _| assert!(!previous.is_focused(w)));
 }

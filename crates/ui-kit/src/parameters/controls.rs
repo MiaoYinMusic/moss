@@ -13,6 +13,10 @@ pub trait Handle: 'static {
     fn key(&self) -> String;
     /// The first ID names the handle. Option-click resets the whole slice.
     fn ids(&self) -> &[u16];
+    /// IDs held from mouse-down, even before an axis moves.
+    fn held(&self) -> Vec<u16> {
+        Vec::new()
+    }
     fn wheel(&self) -> u16 {
         self.ids()[0]
     }
@@ -46,7 +50,7 @@ impl Parameters {
         cx: &mut Context<Self>,
     ) {
         let id = target.id();
-        let Some(&p) = self.parameter(id) else { return };
+        let p = self.parameter(id);
         if widgets::wants_menu(e) {
             cx.emit(Edit::Menu { id, at: e.position });
             return;
@@ -64,7 +68,6 @@ impl Parameters {
             };
             self.reset(ids, cx);
         } else if let Target::Tab(_, index) = target {
-            self.commit(cx);
             self.turn(vec![(id, index as f64)], true, cx);
         } else if e.click_count == 2
             && let Target::Handle(ref h) = target
@@ -83,9 +86,12 @@ impl Parameters {
             self.choices = Some(id);
             cx.notify();
         } else {
-            let (key, movement): (Option<String>, Box<Movement>) = if let Target::Handle(h) = target
-            {
-                (Some(h.key()), h.drag())
+            let (key, held, movement): (_, _, Box<Movement>) = if let Target::Handle(h) = target {
+                let held = h.held();
+                for &id in &held {
+                    self.parameter(id);
+                }
+                (Some(h.key()), held, h.drag())
             } else {
                 let mut unit = p.to_unit(value);
                 let travel = if matches!(p.kind, Kind::Choice(_)) {
@@ -95,6 +101,7 @@ impl Parameters {
                 };
                 (
                     None,
+                    Vec::new(),
                     Box::new(move |_, delta, _, _| {
                         unit = (unit - f64::from(delta.y / px(travel))).clamp(0., 1.);
                         vec![(id, p.from_unit(unit))]
@@ -104,6 +111,7 @@ impl Parameters {
             self.drag = Some(Drag {
                 id,
                 key,
+                held,
                 last: e.position,
                 distance: Pos::default(),
                 turns: vec![],
@@ -113,9 +121,15 @@ impl Parameters {
         }
     }
 
+    /// Panics for an empty ID list or an unknown parameter, including in a movement.
     pub fn handle(&self, element: Div, h: impl Handle) -> Stateful<Div> {
+        assert!(!h.ids().is_empty(), "handle needs at least one parameter");
+        for &id in h.ids() {
+            self.parameter(id);
+        }
         self.target(element, Target::Handle(Rc::new(h)))
     }
+    /// Panics for an unknown parameter ID.
     pub fn knob(&self, element: Div, id: u16) -> Stateful<Div> {
         self.target(element, Target::Knob(id))
     }
@@ -126,10 +140,10 @@ impl Parameters {
             Target::Handle(h) => (h.key(), h.wheel()),
             Target::Knob(_) => (format!("knob-{id}"), id),
         };
-        let parameter = self.parameter(id);
-        let label = match (&target, parameter.map(|p| p.kind)) {
-            (Target::Tab(_, i), Some(Kind::Choice(items))) => items[*i],
-            _ => parameter.map_or("", |p| p.name),
+        let p = self.parameter(id);
+        let label = match (&target, p.kind) {
+            (Target::Tab(_, i), Kind::Choice(items)) => items[*i],
+            _ => p.name,
         };
         let pressed = target.clone();
         let button = element
@@ -137,7 +151,7 @@ impl Parameters {
             .debug_selector(|| key.clone())
             .accessibility_id(key.clone())
             .aria_label(label)
-            .when_some(parameter, |button, p| {
+            .map(|button| {
                 let value = self.value(id);
                 if let Target::Tab(_, i) = target {
                     return button
@@ -148,7 +162,7 @@ impl Parameters {
                 if let Target::Handle(ref g) = target
                     && let &[_, second] = g.ids()
                 {
-                    let other = self.parameter(second).unwrap();
+                    let other = self.parameter(second);
                     text = format!("{text}, {} {}", other.name, other.text(self.value(second)));
                 }
                 let button = button.aria_value(text);
@@ -178,10 +192,9 @@ impl Parameters {
         widgets::findable(button, key, label)
     }
 
+    /// Panics for an unknown parameter ID.
     pub fn control(&self, id: u16, compact: bool) -> Div {
-        let Some(p) = self.parameter(id) else {
-            return div();
-        };
+        let p = self.parameter(id);
         let value = self.value(id);
         let root = centered().relative().size_full().flex_col();
         if let Some(editor) = self.editor(id) {
@@ -267,7 +280,7 @@ impl Parameters {
     }
 
     fn menu(&self, id: u16, extent: Size<Pixels>) -> Option<Div> {
-        let p = self.parameter(id)?;
+        let p = self.parameter(id);
         let Kind::Choice(items) = p.kind else {
             return None;
         };
@@ -326,6 +339,7 @@ impl Parameters {
         Some(menu)
     }
 
+    /// Panics for an unknown parameter ID.
     pub fn row(&self, frame: Div, ids: &[u16]) -> Div {
         frame.flex().gap(px(5.)).children(ids.iter().map(|&id| {
             div()
@@ -336,12 +350,11 @@ impl Parameters {
         }))
     }
 
+    /// Panics for an empty list or an unknown parameter ID.
     pub fn card(&self, frame: Div, name: &'static str, ids: &[u16]) -> Div {
-        let title = self
-            .parameter(ids[0])
-            .map(|p| p.group)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(name);
+        let first = ids.first().expect("card needs at least one parameter");
+        let group = self.parameter(*first).group;
+        let title = if group.is_empty() { name } else { group };
         frame
             .bg(theme::card())
             .rounded(px(7.))
@@ -360,9 +373,10 @@ impl Parameters {
             .child(self.row(div().w_full().flex_1(), ids))
     }
 
+    /// Panics if the ID is unknown or does not name a choice.
     pub fn tabs(&self, frame: Div, id: u16) -> Div {
-        let Kind::Choice(items) = self.parameter(id).unwrap().kind else {
-            unreachable!()
+        let Kind::Choice(items) = self.parameter(id).kind else {
+            panic!("tabs need a choice")
         };
         frame
             .flex()
@@ -385,7 +399,7 @@ impl Parameters {
             .children(self.tracker())
     }
 }
-fn button(text: impl Into<gpui::SharedString>, lit: bool) -> Div {
+pub fn button(text: impl Into<gpui::SharedString>, lit: bool) -> Div {
     centered()
         .rounded(px(5.))
         .bg(if lit {
@@ -398,7 +412,7 @@ fn button(text: impl Into<gpui::SharedString>, lit: bool) -> Div {
         .child(text.into())
 }
 
-fn circle(w: &mut Window, at: Pos, r: f32, color: Hsla) {
+pub fn circle(w: &mut Window, at: Pos, r: f32, color: Hsla) {
     let b = Rect::centered_at(at, size(px(r * 2.), px(r * 2.)));
     w.paint_quad(fill(b, color).corner_radii(px(r)));
 }
@@ -425,10 +439,10 @@ fn ring(b: Rect, unit: f32, w: &mut Window) {
     path(w, [at(unit, 6.), at(unit, 14.)], 2., theme::text());
 }
 
-pub(super) fn area(x: f32, y: f32, w: f32, h: f32) -> Div {
+pub fn area(x: f32, y: f32, w: f32, h: f32) -> Div {
     div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
 }
 
-pub(super) fn centered() -> Div {
+pub fn centered() -> Div {
     div().flex().items_center().justify_center()
 }

@@ -7,6 +7,7 @@ mod waveform;
 use moss_project_model::{Zone, ZoneId};
 use moss_project_session::{FileState, PADS, SAMPLE_RATE};
 use waveform::Trim;
+use widgets::parameters::button;
 
 #[derive(Default)]
 pub(super) struct Selection {
@@ -34,19 +35,6 @@ fn named(control: Div, name: String, text: impl Into<gpui::SharedString>) -> gpu
         .accessibility_id(name)
         .role(gpui::Role::Button)
         .aria_label(text)
-}
-
-fn button(text: impl Into<gpui::SharedString>, lit: bool) -> Div {
-    centered()
-        .rounded(px(5.))
-        .bg(if lit {
-            theme::accent_soft()
-        } else {
-            theme::control()
-        })
-        .text_color(if lit { theme::accent() } else { theme::text() })
-        .cursor_pointer()
-        .child(text.into())
 }
 
 fn captioned(title: &'static str, value: String) -> Div {
@@ -207,11 +195,10 @@ impl Panel {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |p, _, _, cx| {
-                            if p.selection.pad != i {
-                                let ids: [u16; 5] = std::array::from_fn(|j| {
-                                    2100 + (p.selection.pad * 5 + j) as u16
-                                });
-                                p.parameters.update(cx, |p, cx| p.finish_hidden(&ids, cx));
+                            if p.selection.pad != i
+                                && let Some(edit) = p.parameters.update(cx, |p, _| p.finish())
+                            {
+                                cx.emit(PanelEvent::edit(p.data.slot, edit));
                             }
                             p.selection.pad = i;
                             p.play(key, cx);
@@ -320,8 +307,7 @@ impl Panel {
             let filter = ids[0] == 2010;
             let dim = filter && self.value(2000, cx) == 3.;
             let top = if sampler { 114. } else { 28. };
-            let mut card =
-                params.envelope_card(area(x, y, 435., top + 106.), title, ids, release, dim, top);
+            let mut card = area(x, y, 435., top + 106.);
             if sampler {
                 if filter {
                     card = card.child(area(309., 4., 118., 24.).child(params.control(2000, true)));
@@ -331,7 +317,7 @@ impl Panel {
                     knobs,
                 ));
             }
-            body = body.child(card);
+            body = body.child(params.envelope_card(card, title, ids, release, dim, top));
         }
         body
     }

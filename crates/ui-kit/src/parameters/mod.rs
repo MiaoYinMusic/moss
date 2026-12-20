@@ -23,19 +23,6 @@ struct Editing {
     id: u16,
     editor: widgets::Editor,
     previous: Option<FocusHandle>,
-    window: gpui::AnyWindowHandle,
-}
-
-impl Editing {
-    fn restore(self, w: &mut Window, cx: &mut App) {
-        if self.editor.field.focus_handle(cx).is_focused(w) {
-            if let Some(previous) = self.previous {
-                previous.focus(w, cx);
-            } else {
-                w.blur(cx);
-            }
-        }
-    }
 }
 
 /// Receives the last step, total travel and the previous preview.
@@ -43,10 +30,19 @@ pub type Movement = dyn FnMut(&Parameters, Pos, Pos, &[(u16, f64)]) -> Changes;
 struct Drag {
     id: u16,
     key: Option<String>,
+    held: Vec<u16>,
     last: Pos,
     distance: Pos,
     turns: Changes,
     movement: Box<Movement>,
+}
+
+impl Drag {
+    fn holds(&self, id: u16) -> bool {
+        (self.key.is_none() && self.id == id)
+            || self.held.contains(&id)
+            || self.turns.iter().any(|t| t.0 == id)
+    }
 }
 
 pub struct Parameters {
@@ -63,16 +59,29 @@ pub struct Parameters {
 
 impl EventEmitter<Edit> for Parameters {}
 
+fn unknown(id: u16) -> ! {
+    panic!("unknown parameter {id}")
+}
+
 impl Parameters {
     /// A custom menu position leaves a choice field free to drag or double-click.
+    /// Panics if two parameters have the same ID.
     pub fn new(
         catalog: &'static [Parameter],
         choice_position: Option<ChoicePosition>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut values = Values::new();
+        for p in catalog {
+            assert!(
+                values.insert(p.id, p.default).is_none(),
+                "duplicate parameter {}",
+                p.id
+            );
+        }
         Self {
             catalog,
-            values: catalog.iter().map(|p| (p.id, p.default)).collect(),
+            values,
             automated: BTreeSet::new(),
             edit: None,
             drag: None,
@@ -83,20 +92,22 @@ impl Parameters {
         }
     }
 
-    fn parameter(&self, id: u16) -> Option<&'static Parameter> {
-        self.catalog.iter().find(|p| p.id == id)
+    fn parameter(&self, id: u16) -> &'static Parameter {
+        self.catalog
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap_or_else(|| unknown(id))
     }
+    /// Panics for an unknown parameter ID.
     pub fn value(&self, id: u16) -> f64 {
-        self.values[&id]
+        *self.values.get(&id).unwrap_or_else(|| unknown(id))
     }
     pub fn values(&self) -> &Values {
         &self.values
     }
     fn held(&self, id: u16) -> bool {
         self.edit.as_ref().is_some_and(|e| e.id == id)
-            || self.drag.as_ref().is_some_and(|d| {
-                (d.key.is_none() && d.id == id) || d.turns.iter().any(|t| t.0 == id)
-            })
+            || self.drag.as_ref().is_some_and(|d| d.holds(id))
     }
 
     /// A full update uses the default for each missing value.
@@ -119,7 +130,7 @@ impl Parameters {
         let mut changed = false;
         for (&id, &v) in values {
             if !self.held(id)
-                && let Some(p) = self.parameter(id)
+                && let Some(p) = self.catalog.iter().find(|p| p.id == id)
             {
                 changed |= self.put(id, p.clamp(v));
             }
@@ -144,9 +155,7 @@ impl Parameters {
     }
     fn reset(&mut self, ids: Vec<u16>, cx: &mut Context<Self>) {
         for &id in &ids {
-            if let Some(p) = self.parameter(id) {
-                self.put(id, p.default);
-            }
+            self.put(id, self.parameter(id).default);
         }
         cx.emit(Edit::Reset(ids));
         cx.notify();
@@ -191,7 +200,9 @@ impl Parameters {
         self.drag = Some(d);
     }
 
-    /// Take the last preview before the owner drops the panel.
+    /// The owner must take and deliver the last preview before dropping the panel.
+    /// Dropping it alone loses the final edit.
+    #[must_use]
     pub fn finish(&mut self) -> Option<Edit> {
         let d = self.drag.take()?;
         (!d.turns.is_empty()).then_some(Edit::Turn {
@@ -204,9 +215,7 @@ impl Parameters {
         let Some(d) = &self.drag else { return };
         if d.key.is_none()
             && d.turns.is_empty()
-            && self
-                .parameter(d.id)
-                .is_some_and(|p| matches!(p.kind, Kind::Choice(_)))
+            && matches!(self.parameter(d.id).kind, Kind::Choice(_))
         {
             self.choices = Some(d.id);
         }
@@ -216,26 +225,33 @@ impl Parameters {
         cx.notify();
     }
 
-    /// Finish any drag or typed value that is about to leave the screen.
-    pub fn finish_hidden(&mut self, ids: &[u16], cx: &mut Context<Self>) {
-        if self.drag.as_ref().is_some_and(|d| ids.contains(&d.id)) {
-            self.release(cx);
+    /// Deliver the returned edit before the change that hides these controls.
+    /// Panics if asked to accept a custom field with no parameter ID.
+    #[must_use]
+    pub fn finish_hidden(&mut self, ids: &[u16], cx: &mut Context<Self>) -> Option<Edit> {
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|d| ids.contains(&d.id) || ids.iter().any(|&id| d.holds(id)))
+        {
+            cx.notify();
+            return self.finish();
         }
-        if self.edit.as_ref().is_some_and(|e| ids.contains(&e.id)) {
-            self.commit(cx);
+        let id = self.edit.as_ref()?.id;
+        if !ids.contains(&id) {
+            return None;
         }
-    }
-
-    fn commit(&mut self, cx: &mut Context<Self>) {
-        let Some(e) = self.edit.take() else { return };
-        let text = e.editor.field.read(cx).text().trim();
-        if let Some(value) = self.parameter(e.id).and_then(|p| p.parse(text)) {
-            self.turn(vec![(e.id, value)], true, cx);
-        }
-        cx.defer(move |cx| {
-            let _ = e.window.update(cx, |_, w, cx| e.restore(w, cx));
-        });
+        let e = self.edit.take()?;
+        let value = self
+            .parameter(id)
+            .parse(e.editor.field.read(cx).text().trim());
         cx.notify();
+        let value = value?;
+        self.put(id, value);
+        Some(Edit::Turn {
+            values: vec![(id, value)],
+            finished: true,
+        })
     }
 
     /// A custom field uses an ID outside the parameter table.
@@ -254,7 +270,6 @@ impl Parameters {
             id,
             editor,
             previous,
-            window: w.window_handle(),
         });
     }
 
@@ -268,8 +283,14 @@ impl Parameters {
         }
     }
     fn cancel_edit(&mut self, w: &mut Window, cx: &mut App) {
-        if let Some(e) = self.edit.take() {
-            e.restore(w, cx);
+        if let Some(e) = self.edit.take()
+            && e.editor.field.focus_handle(cx).is_focused(w)
+        {
+            if let Some(previous) = e.previous {
+                previous.focus(w, cx);
+            } else {
+                w.blur(cx);
+            }
         }
     }
 
@@ -278,9 +299,7 @@ impl Parameters {
         if self.held(id) {
             return;
         }
-        let Some(p) = self.parameter(id) else {
-            return;
-        };
+        let p = self.parameter(id);
         let dy = e.delta.pixel_delta(px(12.)).y;
         if dy == px(0.) || p.kind == Kind::Switch {
             return;
@@ -327,12 +346,15 @@ impl Parameters {
                 .h(px(26.))
                 .text_color(theme::text())
                 .on_mouse_down_out(self.listener(move |_, _, w, cx| {
-                    // Let a mode tab finish the value before the outside click cancels it.
-                    cx.defer_in(w, move |p, w, cx| {
-                        if p.edit.as_ref().is_some_and(|e| e.id == id) {
-                            p.cancel_edit(w, cx);
-                            cx.notify();
-                        }
+                    // Capture runs before the tab press. Wait for its subscriber too,
+                    // so the owner can finish fields that disappear.
+                    cx.defer_in(w, move |_, w, cx| {
+                        cx.defer_in(w, move |p, w, cx| {
+                            if p.edit.as_ref().is_some_and(|e| e.id == id) {
+                                p.cancel_edit(w, cx);
+                                cx.notify();
+                            }
+                        })
                     });
                 }))
                 .child(e.editor.field.clone()),
@@ -351,7 +373,7 @@ impl Parameters {
 }
 
 mod controls;
-pub use controls::Handle;
+pub use controls::{Handle, area, button, centered, circle};
 
 mod envelope;
 
