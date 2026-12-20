@@ -4,6 +4,7 @@
 # crates, and the stories that work real windows of Moss, hidden and muted. Names choose
 # some of it, for example "tests", "stories" or "prints song".
 # Returns 1 if anything fails. No agent, microphone or plug-in of others takes part.
+# On Linux it leaves out what scripts/linux-skips.txt names.
 set -uo pipefail
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 unset CDPATH
@@ -37,13 +38,46 @@ format() { command cargo fmt --all --check; }
 
 docs() { python3 scripts/check-docs.py --self-test && python3 scripts/check-docs.py; }
 
+# What cargo builds of the plug-in host on Linux.
+linux_host() {
+    local name
+    echo -p moss-plugin-host --lib --bins
+    for name in crates/plugin-host/tests/*.rs; do
+        name=$(basename "$name" .rs)
+        # These two start plug-ins that are made for the Mac.
+        [[ $name == plugin_process || $name == clap_process ]] || echo --test "$name"
+    done
+}
+
 clippy() {
+    if [[ $OSTYPE == linux* ]]; then
+        # The examples need Apple's frameworks.
+        cargo clippy --workspace --lib --bins -- -D warnings &&
+            cargo clippy --workspace --exclude moss-plugin-host --lib --bins --tests \
+                --features moss/drive -- -D warnings &&
+            cargo clippy $(linux_host) -- -D warnings
+        return
+    fi
     cargo clippy --workspace --all-targets -- -D warnings &&
         cargo clippy --workspace --all-targets --features moss/drive -- -D warnings
 }
 
+# Runs tests on Linux, without those that cannot pass there yet.
+linux_tests() {
+    local name skip=()
+    while read -r name; do
+        [[ -z $name || $name == \#* ]] || skip+=("--skip=$name")
+    done <scripts/linux-skips.txt
+    echo "note: left out what scripts/linux-skips.txt names"
+    cargo test "$@" --no-fail-fast -- --exact "${skip[@]}"
+}
+
 tests() {
     local which=(--workspace --exclude moss-plugin-host --features moss/drive) skip=()
+    if [[ $OSTYPE == linux* ]]; then
+        linux_tests "${which[@]}" --lib --bins --tests
+        return
+    fi
     # Build first, so that the answer of pgrep is still true when the tests begin.
     cargo test "${which[@]}" --no-run || return
     # One test plays a virtual keyboard, which every open Moss hears. 1 means that none is open.
@@ -55,7 +89,13 @@ tests() {
     cargo test "${which[@]}" --no-fail-fast ${skip[@]+"${skip[@]}"}
 }
 
-host() { cargo test -p moss-plugin-host --no-fail-fast; }
+host() {
+    if [[ $OSTYPE == linux* ]]; then
+        linux_tests $(linux_host)
+    else
+        cargo test -p moss-plugin-host --no-fail-fast
+    fi
+}
 
 build() {
     cargo build --release -p moss --features drive -p moss-sharing --bin moss --bin moss-server
@@ -85,7 +125,7 @@ run() {
     else
         # Run the check and all its build steps under one deadline.
         python3 -I scripts/run-limited.py "$name" bash -uo pipefail -c \
-            "$(declare -f cargo "$name")"$'\n'"$name" </dev/null >"$log" 2>&1 &
+            "$(declare -f cargo linux_host linux_tests "$name")"$'\n'"$name" </dev/null >"$log" 2>&1 &
     fi
     set +m
     if wait $!; then
@@ -129,11 +169,20 @@ if [[ -n $name ]]; then
     echo "Two things are called \"$name\". Give the story in scripts/ui-tests/ another name." >&2
     exit 2
 fi
-if [[ $# == 0 ]]; then
-    set -- "${all[@]}"
-elif [[ $# == 1 && $1 == stories ]]; then
-    set -- "${stories[@]}"
+if [[ $OSTYPE == linux* ]]; then
+    # The others can still be tried by name.
+    working=()
+    for name in "${stories[@]}"; do
+        grep -qxF "$name" scripts/linux-skips.txt || working+=("$name")
+    done
+    stories=("${working[@]}")
 fi
+[[ $# == 0 ]] && set -- "${checks[@]}" stories
+chosen=()
+for name; do
+    if [[ $name == stories ]]; then chosen+=("${stories[@]}"); else chosen+=("$name"); fi
+done
+set -- "${chosen[@]}"
 for name; do
     if ! is_one_of "$name" "${all[@]}"; then
         echo "There is no \"$name\". Choose from: ${all[*]}" >&2

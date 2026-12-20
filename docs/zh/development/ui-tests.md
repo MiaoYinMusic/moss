@@ -14,6 +14,8 @@ scripts/test-all.sh
 
 新加的 `*.py`、`*.txt` 文件会自动算进去，所以它要能单独跑通，不能依赖别人的插件。
 
+在 Linux 上会跳过 `scripts/linux-skips.txt` 里写的测试和故事，每一组都注明了原因。Moss 在 Linux 上补齐某个功能后，删掉对应的那一组，看看能不能通过。跳过的故事仍然可以点名试跑。
+
 只跑故事用 `scripts/test-all.sh stories`。也可以点名跑几项，例如 `scripts/test-all.sh prints song`。名字写错了就返回 2。
 
 这些脚本叫作故事。文件名去掉后缀就是故事名，不能和 `format`、`docs`、`clippy`、`tests`、`host`、`build`、`stories` 重名，`*.py` 和 `*.txt` 之间也不能重名，否则返回 2。
@@ -183,7 +185,7 @@ MOSS_INSTRUMENT="乐器名" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
 
 ## 在 GitHub 上
 
-每个 pull request 和 `main` 上的每次修改，`.github/workflows/tests.yml` 都会跑 `scripts/test-all.sh`，分成四份，在四台 Mac 上同时跑。它还用 `scripts/bundle.sh` 打包一次 `Moss.app`。只改文档时跳过这四份。`docs.yml` 每次都检查文档。
+每个 pull request 和 `main` 上的每次修改，`.github/workflows/tests.yml` 都会跑 `scripts/test-all.sh`，在四台 Mac 上分四份同时跑，在 Linux 上再跑一份。它还用 `scripts/bundle.sh` 打包一次 `Moss.app`，并编译一次 Linux 版程序。只改文档时跳过这五份。`docs.yml` 每次都检查文档。
 
 在 pull request 里打开失败的那一份，能看到同样的 `PASS` 和 `FAIL`。日志和截图在这次运行的页面下方 **Artifacts** 里，保留 7 天。谁都能开 pull request，所以这里没有任何密钥，权限也只有读取。
 

@@ -14,6 +14,8 @@ The script runs formatting checks, documentation checks, Clippy, the test suites
 
 The runner picks up new `*.py` and `*.txt` files automatically. Each must run on its own without third-party plug-ins.
 
+On Linux, the runner leaves out the tests and stories named in `scripts/linux-skips.txt`. Each group there has its reason. When Moss learns to do something on Linux, delete the group and see whether its checks pass. A story that is left out can still be tried by name.
+
 Run all stories with `scripts/test-all.sh stories`, or name a few with `scripts/test-all.sh prints song`. An unknown name gives status 2.
 
 We call these scripts stories. A story’s name is its filename without the extension. Names must be unique across `*.py` and `*.txt` files. The runner reserves `format`, `docs`, `clippy`, `tests`, `host`, `build` and `stories`. A conflict gives status 2.
@@ -183,7 +185,7 @@ A computer can stall for half a second at any moment, above all the virtual Macs
 
 ## On GitHub
 
-`.github/workflows/tests.yml` runs `scripts/test-all.sh` for every pull request and every change on `main`, in four parts on four Macs. It also packages `Moss.app` with `scripts/bundle.sh`. Changes that touch only documents skip these parts. `docs.yml` checks the documents each time.
+`.github/workflows/tests.yml` runs `scripts/test-all.sh` for every pull request and every change on `main`, in four parts on four Macs and in one part on Linux. It also packages `Moss.app` with `scripts/bundle.sh` and builds the Linux program. Changes that touch only documents skip these parts. `docs.yml` checks the documents each time.
 
 Open the failed part in the pull request to see the same `PASS` and `FAIL` lines. Its logs and screenshots are under **Artifacts** on the page of the run for 7 days. The workflows have no keys and may only read, because anybody can open a pull request.
 

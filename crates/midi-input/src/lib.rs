@@ -11,7 +11,7 @@ mod core_midi;
 mod message;
 #[cfg_attr(target_os = "linux", path = "receive_linux.rs")]
 mod receive;
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests;
 
 use std::collections::BTreeMap;
