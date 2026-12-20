@@ -38,7 +38,26 @@ impl From<Bpm> for TempoMap {
     }
 }
 
+pub(crate) fn recording_end(start: f64, frames: u64, bpm: Bpm) -> f64 {
+    start + frames as f64 / bpm.samples_per_tick(SAMPLE_RATE)
+}
+
 impl TempoMap {
+    /// Import first rounds down on the recording clock, then places that
+    /// source edge on the project clock, including any changes of tempo.
+    pub fn imported_length(&self, at: Ticks, frames: usize) -> Ticks {
+        let bpm = self.bpm_at(at as f64);
+        let end = recording_end(0., frames as u64, bpm);
+        let time = ClipTime {
+            song: self.clone(),
+            source: bpm.into(),
+            ..Default::default()
+        };
+        time.edge(at, 0, (end as Ticks).clamp(1, MAX_TIME))
+            .saturating_sub(at)
+            .clamp(1, MAX_TIME)
+    }
+
     /// At equal times the last point wins. A bend leads to the next point.
     pub fn new(first: Bpm, points: impl IntoIterator<Item = (Ticks, Bpm, Option<f64>)>) -> Self {
         Self::with_ramp(first, None, points)

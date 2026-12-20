@@ -5,8 +5,8 @@ use std::path::Path;
 
 use moss_media_files::midi_file::{self, Control, Note, Song, Track};
 use moss_project_model::{
-    Bpm, Clip, ClipId, ControlKind, EditError, Editor, KeySignature, MAX_TIME, NewControl, NewNote,
-    PlayControl, Project, TICKS_PER_QUARTER, Ticks, TimeSignature, TrackKind,
+    Bars, Bpm, Clip, ClipId, ControlKind, EditError, Editor, KeySignature, MAX_TIME, NewControl,
+    NewNote, PlayControl, Project, TICKS_PER_QUARTER, TempoMap, Ticks, TimeSignature, TrackKind,
 };
 use moss_sharing::MAX_CHANGE;
 
@@ -17,6 +17,31 @@ const STEP: &str = "Import MIDI File";
 const TOO_LONG: EditError = EditError::OutOfRange(
     "the MIDI file would extend past the end of the project. Move it earlier or import a shorter section",
 );
+
+fn check_tracks(song: &mut Song, empty: bool) -> Result<(), SessionError> {
+    song.tracks.retain(|track| !track.notes.is_empty());
+    if song.tracks.is_empty() {
+        return Err(SessionError::say("Choose a MIDI file with notes in it."));
+    }
+    // Bound work before building the draft, especially the repeated updates
+    // to track order and the bar map. The actual wire size is checked below.
+    let events: usize = song
+        .tracks
+        .iter()
+        .map(|t| t.notes.len() + t.controls.len())
+        .sum();
+    let names: usize = song.tracks.iter().map(|t| t.name.len()).sum();
+    if names > MAX_CHANGE / 2
+        || events > MAX_CHANGE / 16
+        || song.tracks.len() > 1024
+        || (empty && (song.signatures.len() > 4096 || song.keys.len() > 4096))
+    {
+        return Err(SessionError::say(
+            "This MIDI file is too large. Import it in parts.",
+        ));
+    }
+    Ok(())
+}
 
 impl Session {
     /// File tick zero lands at `at`, even between bar lines. One undo per file.
@@ -42,28 +67,8 @@ impl Session {
         let mut skipped = Vec::new();
         let mut limited = 0;
         let before = song.tracks.len();
-        song.tracks.retain(|track| !track.notes.is_empty());
-        if song.tracks.is_empty() {
-            return Err(SessionError::say("Choose a MIDI file with notes in it."));
-        }
         let empty = self.project().clips().next().is_none();
-        // Bound work before building the draft, especially the repeated updates
-        // to track order and the bar map. The actual wire size is checked below.
-        let events: usize = song
-            .tracks
-            .iter()
-            .map(|t| t.notes.len() + t.controls.len())
-            .sum();
-        let names: usize = song.tracks.iter().map(|t| t.name.len()).sum();
-        if names > MAX_CHANGE / 2
-            || events > MAX_CHANGE / 16
-            || song.tracks.len() > 1024
-            || (empty && (song.signatures.len() > 4096 || song.keys.len() > 4096))
-        {
-            return Err(SessionError::say(
-                "This MIDI file is too large. Import it in parts.",
-            ));
-        }
+        check_tracks(&mut song, empty)?;
         let time = FileTime {
             at,
             division: song.division,
@@ -191,12 +196,7 @@ fn midi_bpm(micros: u32, first: bool, limited: &mut usize) -> Result<Bpm, EditEr
     Bpm::new(bpm).ok_or(invalid)
 }
 
-fn conductor(
-    editor: &mut Editor,
-    song: &Song,
-    time: FileTime,
-    skipped: &mut Vec<String>,
-) -> Result<usize, EditError> {
+fn file_tempos(song: &Song, time: FileTime) -> Result<(BTreeMap<Ticks, Bpm>, usize), EditError> {
     let mut limited = 0;
     let mut tempos = BTreeMap::new();
     for (index, &(tick, micros)) in song.tempos.iter().enumerate() {
@@ -207,12 +207,13 @@ fn conductor(
             midi_bpm(micros, index == 0, &mut limited)?,
         );
     }
-    // What a short file does not say stays as it was set in the project.
-    if !tempos.is_empty() {
-        editor.clear_tempo_from(time.at)?;
-        let tempos = tempos.into_iter().map(|(tick, bpm)| (tick, bpm, None));
-        editor.write_tempo(&tempos.collect::<Vec<_>>())?;
-    }
+    Ok((tempos, limited))
+}
+
+fn file_signatures(
+    song: &Song,
+    time: FileTime,
+) -> Result<(BTreeMap<Ticks, TimeSignature>, usize), EditError> {
     let mut changes = BTreeMap::new();
     let mut unsupported = 0;
     for &(tick, beats, power) in &song.signatures {
@@ -223,6 +224,114 @@ fn conductor(
             unsupported += 1;
         }
     }
+    Ok((changes, unsupported))
+}
+
+fn track_notes(
+    track: &Track,
+    time: FileTime,
+    start: Ticks,
+) -> Result<(Ticks, Vec<NewNote>), EditError> {
+    let mut end = time.tick(track.end)?;
+    let mut notes = Vec::with_capacity(track.notes.len());
+    for note in &track.notes {
+        let on = time.tick(note.start)?;
+        let off = time.tick(note.end)?.max(on + 1);
+        end = end.max(off);
+        notes.push(NewNote {
+            start: on - start,
+            length: off - on,
+            key: note.key,
+            velocity: note.velocity,
+        });
+    }
+    Ok((end, notes))
+}
+
+fn track_end(bars: &Bars, end: Ticks) -> Ticks {
+    bars.at(end - 1).end
+}
+
+/// Converted once, relative to the bar where the file will land.
+pub struct MidiPreview {
+    pub tracks: Vec<(Ticks, Vec<NewNote>)>,
+    signatures: BTreeMap<Ticks, TimeSignature>,
+    tempos: BTreeMap<Ticks, Bpm>,
+}
+
+impl MidiPreview {
+    pub fn read(
+        path: &Path,
+        empty: bool,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Self, SessionError> {
+        let mut song = midi_file::read_until_cancelled(path, cancelled)?;
+        check_tracks(&mut song, empty)?;
+        if !empty {
+            song.tempos.clear();
+            song.signatures.clear();
+        }
+        let time = FileTime {
+            at: 0,
+            division: song.division,
+        };
+        let tracks = song
+            .tracks
+            .iter()
+            .map(|t| track_notes(t, time, 0))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(Self {
+            tracks,
+            signatures: file_signatures(&song, time)?.0,
+            tempos: file_tempos(&song, time)?.0,
+        })
+    }
+
+    pub fn end(&self, index: usize, at: Ticks, bars: &Bars) -> Ticks {
+        track_end(bars, at + self.tracks[index].0)
+    }
+
+    pub fn conductor(&self, at: Ticks, bars: &mut Bars, tempo: &mut TempoMap) {
+        if !self.signatures.is_empty() {
+            let later: Vec<_> = bars.signatures().filter(|(t, _)| *t > at).collect();
+            for (tick, _) in later {
+                bars.set(tick, None);
+            }
+            bars.set(at, Some(TimeSignature::default()));
+            for (&tick, &sig) in &self.signatures {
+                bars.set(at + tick, Some(sig));
+            }
+        }
+        if !self.tempos.is_empty() {
+            let before = tempo.changes().take_while(|(t, _)| *t < at);
+            let after = self.tempos.iter().map(|(&t, &b)| (at + t, b));
+            *tempo = TempoMap::new(
+                if at == 0 {
+                    self.tempos[&0]
+                } else {
+                    tempo.bpm_at(0.)
+                },
+                before.chain(after).map(|(t, b)| (t, b, None)),
+            );
+        }
+    }
+}
+
+fn conductor(
+    editor: &mut Editor,
+    song: &Song,
+    time: FileTime,
+    skipped: &mut Vec<String>,
+) -> Result<usize, EditError> {
+    // What a short file does not say stays as it was set in the project.
+    let (tempos, limited) = file_tempos(song, time)?;
+    if !tempos.is_empty() {
+        editor.clear_tempo_from(time.at)?;
+        let tempos = tempos.into_iter().map(|(tick, bpm)| (tick, bpm, None));
+        editor.write_tempo(&tempos.collect::<Vec<_>>())?;
+    }
+    let (changes, unsupported) = file_signatures(song, time)?;
     if unsupported > 0 {
         skipped.push(format!("unsupported time signatures ({unsupported})"));
     }
@@ -286,19 +395,7 @@ fn replace_signatures<S: Default>(
 fn import_track(editor: &mut Editor, track: &Track, time: FileTime) -> Result<ClipId, EditError> {
     let bars = editor.project().bars();
     let start = bars.at(time.at).start;
-    let mut end = time.tick(track.end)?;
-    let mut notes = Vec::with_capacity(track.notes.len());
-    for note in &track.notes {
-        let on = time.tick(note.start)?;
-        let off = time.tick(note.end)?.max(on + 1);
-        end = end.max(off);
-        notes.push(NewNote {
-            start: on - start,
-            length: off - on,
-            key: note.key,
-            velocity: note.velocity,
-        });
-    }
+    let (end, notes) = track_notes(track, time, start)?;
     let mut controls = Vec::with_capacity(track.controls.len());
     for &(tick, control) in &track.controls {
         let tick = time.tick(tick)?;
@@ -322,7 +419,7 @@ fn import_track(editor: &mut Editor, track: &Track, time: FileTime) -> Result<Cl
             amount,
         });
     }
-    let end = bars.at(end - 1).end;
+    let end = track_end(bars, end);
     if end > MAX_TIME {
         return Err(TOO_LONG);
     }

@@ -871,6 +871,49 @@ impl Timeline {
         }
     }
 
+    pub(super) fn region_sample(
+        &self,
+        drag: RegionDrag,
+        cx: &Context<Self>,
+    ) -> Option<crate::effect_panel::SamplePreview> {
+        if drag.part != Part::Move || !passed_threshold(drag.pressed, drag.now) {
+            return None;
+        }
+        let moss_project_session::SampleTarget::Slot(slot) = self.sample_target(drag.now, cx)?
+        else {
+            return None;
+        };
+        let w = self.document.read(cx);
+        let project = w.project();
+        let c = project.clip(drag.id)?;
+        if c.muted || drag.horizontal_only(w) {
+            return None;
+        }
+        let recording = project.recording(c.source)?;
+        let peaks = w.peaks(recording.file)?;
+        let flex = project.track(c.track)?.flex.map(|_| project.flex(c.source));
+        let length = c.length as f64;
+        let wave = super::waveform::Waveform::recording(
+            &peaks,
+            recording,
+            c,
+            flex.as_ref(),
+            length / 878.,
+        );
+        let mut view = crate::effect_panel::SamplePreview::new(slot, c.name.clone());
+        view.seconds = Some(
+            project.tempo().frames_between(c.start, c.end()) / moss_project_model::SAMPLE_RATE,
+        );
+        let width = length / 878.;
+        view.columns = (0..878)
+            .map(|i| {
+                let at = f64::from(i) * width;
+                wave.column(at..at + width)
+            })
+            .collect();
+        Some(view)
+    }
+
     pub fn move_region(
         &mut self,
         mut drag: RegionDrag,

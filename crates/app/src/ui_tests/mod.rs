@@ -5,6 +5,7 @@ mod audio;
 mod automation;
 mod calls;
 mod fields;
+mod file_drag;
 mod global_tracks;
 mod loops;
 mod stacks;

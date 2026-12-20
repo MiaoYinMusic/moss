@@ -33,6 +33,13 @@ pub fn read_chunks(
     Err(UNAVAILABLE)
 }
 
+pub fn preview_frames(_: &Path, _: f64) -> Result<Option<usize>, MediaError> {
+    Err(UNAVAILABLE)
+}
+pub fn preview_peaks(_: &Path, _: f64, _: impl Fn() -> bool) -> Result<Peaks, MediaError> {
+    Err(UNAVAILABLE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

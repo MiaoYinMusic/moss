@@ -68,6 +68,32 @@ impl Sound {
     }
 }
 
+/// Only native-rate PCM has an exact frame count before conversion.
+pub fn preview_frames(path: &Path, rate: f64) -> Result<Option<usize>, MediaError> {
+    let file = Handle::open(path)?;
+    let format = file.format()?;
+    Ok(
+        (format.mFormatID == kAudioFormatLinearPCM && format.mSampleRate == rate)
+            .then(|| file.length())
+            .filter(|&n| n > 0),
+    )
+}
+
+pub fn preview_peaks(
+    path: &Path,
+    rate: f64,
+    cancelled: impl Fn() -> bool,
+) -> Result<Peaks, MediaError> {
+    let mut peaks = Peaks::new();
+    Decoder::open(path, rate)?.read(|chunk, _| {
+        if cancelled() {
+            return Err(MediaError::Cancelled);
+        }
+        peaks.append_channels(chunk, 2)
+    })?;
+    Ok(peaks)
+}
+
 /// Stream interleaved stereo, with an estimated progress fraction. An empty
 /// slice at 1.0 signals EOF. Return false to stop with MediaError::Cancelled.
 pub fn read_chunks(

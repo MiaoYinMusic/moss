@@ -3,6 +3,7 @@
 pub(super) mod automation;
 #[cfg(feature = "capture")]
 pub(super) mod capture;
+pub(super) mod files;
 pub(super) mod global_tracks;
 pub(super) mod grid;
 pub(super) mod paint;
@@ -70,6 +71,7 @@ pub struct Timeline {
     pub viewport: Viewport,
     pub areas: Areas,
     pub levels: HashMap<TrackId, [f32; 2]>,
+    pub files: Option<files::FileDrag>,
     pub preview: Vec<Clip>,
     pub clipboard: Clipboard,
     /// Since the last copy, in this order.
@@ -226,6 +228,7 @@ impl Timeline {
             viewport: Viewport::default(),
             areas: Areas::default(),
             levels: HashMap::new(),
+            files: None,
             preview: Vec::new(),
             clipboard: Clipboard::default(),
             pasted: Vec::new(),
@@ -282,6 +285,7 @@ impl Timeline {
     fn sync_with_document(&mut self, cx: &mut Context<Self>) {
         let document = self.document.read(cx);
         if document.is_closed() {
+            self.clear_files(cx);
             return;
         }
         // Disclosure is local. Even a mixer click can change the row of
@@ -337,6 +341,7 @@ impl Timeline {
             }
             self.gesture = None;
             self.preview.clear();
+            self.show_sample(None, cx);
         }
         self.check_selected_global(cx);
     }
@@ -720,6 +725,7 @@ impl Timeline {
             let before = std::mem::take(&mut self.before_drag);
             self.select(before.track, before.regions, cx);
         }
+        self.show_sample(None, cx);
         self.dialog = None;
         self.tool = Tool::default();
         self.preview.clear();
@@ -746,7 +752,11 @@ impl Timeline {
             return;
         };
         self.gesture = Some(match gesture {
-            Gesture::Region(drag) => Gesture::Region(self.move_region(drag, event, cx)),
+            Gesture::Region(drag) => {
+                let drag = self.move_region(drag, event, cx);
+                self.show_sample(self.region_sample(drag, cx), cx);
+                Gesture::Region(drag)
+            }
             Gesture::Band(band) => Gesture::Band(self.move_band(band, event.position, cx)),
             Gesture::Header(drag) => Gesture::Header(self.move_header(drag, event.position, cx)),
             Gesture::Cycle(drag) => Gesture::Cycle(self.move_cycle(drag, event, cx)),
@@ -781,7 +791,10 @@ impl Timeline {
 
     pub fn released(&mut self, cx: &mut Context<Self>) {
         match self.gesture.take() {
-            Some(Gesture::Region(drag)) => self.release_region(drag, cx),
+            Some(Gesture::Region(drag)) => {
+                self.show_sample(None, cx);
+                self.release_region(drag, cx);
+            }
             Some(Gesture::Band(band)) => self.release_band(band, cx),
             Some(Gesture::Header(drag)) => self.release_header(drag, cx),
             Some(Gesture::Cycle(drag)) => self.release_cycle(drag, cx),
