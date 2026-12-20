@@ -67,6 +67,7 @@ pub(crate) enum Message {
     Instrument(TrackKey, u64, Option<Box<dyn AudioProcessor>>),
     Insert(TrackKey, usize, Option<Box<dyn AudioProcessor>>),
     Bypass(TrackKey, usize, bool),
+    Preview(Option<Box<dyn AudioProcessor>>),
     Play,
     Stop(u64),
     Tail,
@@ -181,6 +182,9 @@ pub(crate) struct Renderer {
     live: LiveReader,
     input: Option<Box<crate::devices::monitor::Reader>>,
     monitored: Box<Stereo>,
+    preview: Option<Box<dyn AudioProcessor>>,
+    preview_last: [f32; 2],
+    preview_tail: [f32; 2],
     /// It only travels along, to be wherever the output is.
     voice: Option<VoiceReader>,
 
@@ -293,6 +297,9 @@ impl Renderer {
             overflow: 0,
             input: None,
             monitored: silence(),
+            preview: None,
+            preview_last: [0.; 2],
+            preview_tail: [0.; 2],
             voice: None,
             live,
             state: State::Stopped,
@@ -489,6 +496,7 @@ impl Renderer {
                         track.set_bypass(slot, bypassed);
                     }
                 }
+                Message::Preview(new) => self.replace_preview(new),
                 Message::Play => {
                     if self.state == State::Stopped {
                         self.state = State::Playing;
@@ -497,6 +505,7 @@ impl Renderer {
                     }
                 }
                 Message::Stop(first) => {
+                    self.replace_preview(None);
                     for track in &mut self.tracks {
                         track.performance.first_live = first;
                     }
@@ -699,6 +708,14 @@ impl Renderer {
         self.run_is_new = true;
     }
 
+    fn replace_preview(&mut self, new: Option<Box<dyn AudioProcessor>>) {
+        if let Some(mut old) = std::mem::replace(&mut self.preview, new) {
+            self.preview_tail = self.preview_last;
+            old.silence();
+            self.retire(Garbage::Processor(old));
+        }
+    }
+
     fn stop(&mut self, tail: bool) {
         if self.state == State::Stopped {
             // A key can be held all the same.
@@ -728,6 +745,9 @@ impl Renderer {
     }
 
     fn begin_callback(&mut self, frames: usize, now: u64) {
+        if let Some(player) = &mut self.preview {
+            player.begin_callback(frames);
+        }
         self.indices[..self.plan.plan.tracks.len()].fill(usize::MAX);
         let enabled = self.input.as_ref().is_some_and(|r| r.enabled());
         let mut listening = false;
@@ -989,7 +1009,7 @@ impl Renderer {
         let deadline = deadlines.of_block(rendered + frames);
         self.render_tracks(frames, until, (heard_at, rendered), deadline);
         self.render_clicks(frames, until);
-        self.mix_tracks(frames);
+        self.mix_tracks(frames, deadline);
 
         self.continuous_samples += frames as i64;
         if self.state != State::Stopped {
@@ -1258,7 +1278,8 @@ impl Renderer {
         self.metronome_delay.process(self.latency, left, right);
     }
 
-    fn mix_tracks(&mut self, frames: usize) {
+    fn mix_tracks(&mut self, frames: usize, deadline: Instant) {
+        let preview_transport = self.preview.as_ref().map(|_| self.transport());
         for channel in &mut *self.mix {
             channel[..frames].fill(0.0);
         }
@@ -1290,6 +1311,30 @@ impl Renderer {
                     input.guard = Default::default();
                     break;
                 }
+            }
+        }
+        if self.preview.is_some() || self.preview_tail != [0.; 2] {
+            // Monitoring has already consumed this scratch buffer.
+            let [l, r] = &mut *self.monitored;
+            l[..frames].fill(0.);
+            r[..frames].fill(0.);
+            if let (Some(player), Some(transport)) = (&mut self.preview, preview_transport) {
+                player.process(
+                    &transport,
+                    &[],
+                    deadline,
+                    &mut l[..frames],
+                    &mut r[..frames],
+                );
+            }
+            let decay = (1. - 1500. / self.sample_rate) as f32;
+            for i in 0..frames {
+                self.preview_last = [l[i] + self.preview_tail[0], r[i] + self.preview_tail[1]];
+                left[i] += self.preview_last[0];
+                right[i] += self.preview_last[1];
+                self.preview_tail = self
+                    .preview_tail
+                    .map(|x| if x.abs() < 1e-12 { 0. } else { x * decay });
             }
         }
         (self.master).apply(&mut left[..frames], &mut right[..frames]);

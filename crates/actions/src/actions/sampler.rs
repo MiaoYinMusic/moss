@@ -7,7 +7,9 @@ use crate::{
     musical_input::{Pitch, check, pitch, seconds},
     short_ids::Thing,
 };
-use moss_project_model::{Device, FileHash, Zone, ZoneId};
+use moss_project_model::{
+    Device, FileHash, SliceEdit, SliceMapping, Zone, ZoneId, free_slice_keys,
+};
 use moss_project_session::{Instrument, SAMPLE_RATE, Session};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -17,6 +19,11 @@ use std::path::PathBuf;
 const GROUP: &str = "Sampler";
 pub(super) const ACTIONS: &[Action] = &[
     action::<Add>("add_zone", GROUP, r#"{"slot":"s5","region":"r3"}"#),
+    action::<Slice>(
+        "slice_zone",
+        GROUP,
+        r#"{"zone":"z1","by":"equal","count":8,"first":"C1","mapping":"chromatic"}"#,
+    ),
     action::<Set>(
         "set_zone",
         GROUP,
@@ -125,11 +132,17 @@ fn zone(s: &ActionContext, name: &str) -> Result<ZoneId, Problem> {
     }
 }
 
-/// Change a Sampler zone. File times are seconds, end excluded. In audible Slice mode a shared edge trims its neighbour too.
+/// Change a Sampler zone. For one slice edit give only key (swaps), insert_frame (inside this zone),
+/// border_frame (move the left edge, stops 1 ms before the next one) or join_left (remove the left edge).
+/// File times are seconds, end excluded. In audible Slice mode a shared edge trims its neighbour too.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Set {
     zone: String,
+    key: Option<Pitch>,
+    insert_frame: Option<u64>,
+    border_frame: Option<u64>,
+    join_left: Option<bool>,
     root: Option<Pitch>,
     /// Inclusive low and high keys.
     keys: Option<[Pitch; 2]>,
@@ -167,6 +180,36 @@ impl Act for Set {
             .project()
             .zone(id)
             .ok_or_else(|| Problem::new("Read zones again."))?;
+        let edits = [
+            self.key
+                .as_ref()
+                .map(|k| k.read().map(SliceEdit::Key))
+                .transpose()?,
+            self.insert_frame
+                .map(|at| SliceEdit::Insert(at, SliceMapping::default())),
+            self.border_frame.map(SliceEdit::Move),
+            self.join_left.filter(|v| *v).map(|_| SliceEdit::Join),
+        ];
+        let mut edits = edits.into_iter().flatten();
+        if let Some(edit) = edits.next() {
+            if edits.next().is_some()
+                || self.root.is_some()
+                || self.keys.is_some()
+                || self.velocities.is_some()
+                || self.start_seconds.is_some()
+                || self.end_seconds.is_some()
+                || self.loop_seconds.is_some()
+                || self.crossfade_seconds.is_some()
+                || self.gain_db.is_some()
+                || self.pan.is_some()
+                || self.cents.is_some()
+                || self.reverse.is_some()
+                || self.choke.is_some()
+            {
+                return Err(Problem::new("Send one slice change per set_zone action."));
+            }
+            return slices(s, id, edit);
+        }
         let mut z = original;
         if let Some(k) = self.root {
             z.root = k.read()?;
@@ -286,4 +329,110 @@ impl Act for Map {
             .collect::<Vec<_>>();
         Ok(json!({"zones":keys}))
     }
+}
+
+/// Cut this zone and touching zones of the same file. Returns slice IDs, keys and absolute start and end frames.
+/// Changed ranges lose their loops. Unchanged ranges keep their IDs.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Slice {
+    zone: String,
+    /// transients (sensitivity 0 to 100), equal (count), beats (division and optional tempo), or frames.
+    by: String,
+    sensitivity: Option<u8>,
+    count: Option<usize>,
+    /// 1/1, 1/2, 1/4, 1/8, 1/16 or 1/8T.
+    division: Option<String>,
+    /// BPM. Defaults to the recording tempo or project tempo at the playhead.
+    tempo: Option<f64>,
+    /// Absolute frame positions inside the set, at 48000 Hz.
+    frames: Option<Vec<u64>>,
+    /// First key. Omit to find a free run from C1. If none fits, set first to share keys or remap or remove the other samples.
+    first: Option<Pitch>,
+    /// chromatic (default), white or black. Starts at or above first.
+    mapping: Option<String>,
+}
+
+impl Act for Slice {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        use moss_project_session::{SliceBy, slice_tempo};
+        let id = zone(s, &self.zone)?;
+        let set = s.editor.slice_set(id)?;
+        let z = set[0].1;
+        let first = self.first.map(|k| k.read()).transpose()?;
+        let mapping = match self.mapping.as_deref().unwrap_or("chromatic") {
+            "chromatic" => SliceMapping::Chromatic,
+            "white" => SliceMapping::White,
+            "black" => SliceMapping::Black,
+            _ => return Err(Problem::new("Choose chromatic, white or black mapping.")),
+        };
+        let hits;
+        let by = match (
+            self.by.as_str(),
+            self.count,
+            self.sensitivity,
+            self.division.as_deref(),
+            self.tempo,
+            self.frames.as_deref(),
+        ) {
+            ("equal", Some(n), None, None, None, None) => SliceBy::Equal(n),
+            ("transients", None, sensitivity, None, None, None) => {
+                hits = crate::action_context::analysis(s.hits, z.file)?;
+                SliceBy::Transients(&hits, sensitivity.unwrap_or(70))
+            }
+            ("beats", None, None, Some(division), tempo, None) => SliceBy::Beats(
+                division,
+                tempo.unwrap_or_else(|| {
+                    slice_tempo(s.project(), z.file, s.pointing.playhead as f64).0
+                }),
+            ),
+            ("frames", None, None, None, None, Some(frames)) => SliceBy::Frames(frames),
+            _ => {
+                return Err(Problem::new(
+                    "Give only equal with count, transients with sensitivity, beats with division and optional tempo, or frames with a list of frames.",
+                ));
+            }
+        };
+        let (frames, limited) = by.borders(
+            z.start,
+            set.last().unwrap().1.end,
+            mapping.keys(first.unwrap_or(36)).len(),
+        )?;
+        let (slot, _) = s.project().zone(id).unwrap();
+        let others = s.project().zones(slot);
+        let others = others.filter(|(id, _)| set.iter().all(|s| s.0 != *id));
+        let others: Vec<_> = others.map(|(_, z)| *z).collect();
+        let first = first.or_else(|| free_slice_keys(&others, frames.len() + 1, 36, mapping))
+            .ok_or_else(|| Problem::new("No free run of keys fits these slices. Set `first` to share keys on purpose, or remap or remove the other samples."))?;
+        let mut reply = slices(s, id, SliceEdit::Cut(frames, first, mapping))?;
+        if limited {
+            reply["kept_strongest_hits"] = json!(true);
+        }
+        Ok(reply)
+    }
+}
+
+fn slices(s: &mut ActionContext, id: ZoneId, edit: SliceEdit) -> Result<Value, Problem> {
+    let set = s.editor.edit_slices(id, edit)?;
+    let (slot, _) = s.project().zone(set[0].0).unwrap();
+    let shares = s.project().zones(slot).any(|(id, other)| {
+        set.iter().all(|s| s.0 != id)
+            && (set.iter()).any(|(_, z)| z.keys.0 <= other.keys.1 && other.keys.0 <= z.keys.1)
+    });
+    let slices: Vec<_> = set
+        .into_iter()
+        .map(|(id, z)| {
+            json!({
+                "id": s.name_of(Thing::Zone(id)),
+                "key": pitch(z.root),
+                "start": z.start,
+                "end": z.end,
+            })
+        })
+        .collect();
+    let mut reply = json!({"slices": slices});
+    if shares {
+        reply["shares_keys_with_other_samples"] = json!(true);
+    }
+    Ok(reply)
 }

@@ -15,6 +15,7 @@ use gpui::{
     actions,
 };
 use moss_project_session::KeyPress;
+pub use moss_ui_kit::text_field::{Copy, Cut, DeleteSelection, Paste, Redo, SelectAll, Undo};
 
 use crate::start_window::StartEvent;
 use crate::updates::{self, Version};
@@ -88,10 +89,6 @@ actions!(
         ToggleEditor,
         ToggleUndoHistory,
         ToggleMusicalTyping,
-        Cut,
-        Copy,
-        Paste,
-        SelectAll,
         Split,
         Join,
         Repeat,
@@ -154,9 +151,6 @@ actions!(
         DeleteTrackAutomation,
         DeleteAllAutomation,
         ThinAutomation,
-        DeleteSelection,
-        Undo,
-        Redo,
         Settings,
         CheckForUpdates,
         ReportProblem,

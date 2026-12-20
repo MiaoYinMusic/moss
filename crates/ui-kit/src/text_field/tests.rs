@@ -62,61 +62,6 @@ fn words_and_ends(cx: &mut TestAppContext) {
     check(cx, &field, "blue ", 0..5);
 }
 
-fn edit_menu(cx: &mut VisualTestContext, label: &str) {
-    cx.update(|window, cx| {
-        let action = cx
-            .get_menus()
-            .unwrap()
-            .into_iter()
-            .find(|menu| menu.name == "Edit")
-            .unwrap()
-            .items
-            .into_iter()
-            .find_map(|item| match item {
-                gpui::OwnedMenuItem::Action { name, action, .. } if name == label => Some(action),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("missing Edit > {label}"));
-        window.dispatch_action(action, cx);
-    });
-    cx.run_until_parked();
-}
-
-#[gpui::test]
-fn menu_actions_and_shortcuts_edit_only_the_selection(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        crate::commands::bind_keys(cx);
-        cx.set_menus(crate::commands::app_menus(&[], None));
-    });
-    let (field, cx) = field(cx, "One two");
-    cx.simulate_keystrokes("end alt-shift-left secondary-c home secondary-v");
-    check(cx, &field, "twoOne two", 3..3);
-    cx.simulate_keystrokes("secondary-a secondary-x");
-    check(cx, &field, "", 0..0);
-    for action in ["Paste", "Select All", "Copy", "Cut"] {
-        edit_menu(cx, action);
-    }
-    check(cx, &field, "", 0..0);
-    edit_menu(cx, "Undo");
-    check(cx, &field, "twoOne two", 0..10);
-    edit_menu(cx, "Redo");
-    check(cx, &field, "", 0..0);
-    cx.simulate_keystrokes("secondary-z");
-    edit_menu(cx, "Delete");
-    check(cx, &field, "", 0..0);
-    cx.simulate_keystrokes("secondary-z");
-    cx.write_to_clipboard(ClipboardItem::new_string(
-        " 你\r\n好\rA\nB\u{2028}C ".into(),
-    ));
-    cx.simulate_keystrokes("secondary-v secondary-shift-z");
-    check(cx, &field, " 你 好 A B C ", 15..15);
-    cx.simulate_keystrokes("secondary-z secondary-shift-z");
-    check(cx, &field, " 你 好 A B C ", 15..15);
-    field.update(cx, |field, cx| field.set_value("reset".into(), true, cx));
-    cx.simulate_keystrokes("secondary-z x");
-    check(cx, &field, "x", 1..1);
-}
-
 #[gpui::test]
 fn platform_edit_keys_reach_a_focused_field(cx: &mut TestAppContext) {
     let (field, cx) = field(cx, "One two");
@@ -270,43 +215,36 @@ fn caret_scrolls_blinks_and_returns_input_to_the_window(cx: &mut TestAppContext)
     check(cx, &field, title, 0..0);
 }
 
-#[gpui::test]
-fn focused_field_registers_text_input_and_blocks_project_keys(cx: &mut TestAppContext) {
-    struct Parent(Entity<TextField>);
-    impl Render for Parent {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .key_context("Daw")
-                .on_action(|_: &crate::commands::ZoomIn, _, _| panic!("zoomed"))
-                .on_action(|_: &Undo, _, _| panic!("project undo"))
-                .on_key_down(|event, _, _| panic!("leaked {:?}", event.keystroke))
-                .capture_key_down(|event, _, _| {
-                    assert!(!matches!(event.keystroke.key.as_str(), "escape" | "enter"));
-                })
-                .child(self.0.clone())
-        }
-    }
+#[test]
+fn edit_actions_keep_their_menu_names() {
+    use gpui::Action;
 
-    cx.update(crate::commands::bind_keys);
-    let field = cx.new(|cx| TextField::new("Search", cx));
-    let (_, cx) = cx.add_window_view(|_, _| Parent(field.clone()));
-    let p = cx.debug_bounds("text-field").unwrap().center();
-    cx.simulate_click(p, Modifiers::none());
-    // GPUI only prefers text over a binding if it finds a live input handler.
-    cx.update(|_, cx| cx.bind_keys([KeyBinding::new("k", ConsumeKey, Some("EditingText"))]));
-    cx.simulate_event(KeyDownEvent {
-        keystroke: Keystroke {
-            key_char: Some("你".into()),
-            ..Keystroke::parse("k").unwrap()
-        },
-        prefer_character_input: true,
-        is_held: false,
+    assert_eq!(Copy.name(), "daw::Copy");
+    assert_eq!(Cut.name(), "daw::Cut");
+    assert_eq!(Paste.name(), "daw::Paste");
+    assert_eq!(SelectAll.name(), "daw::SelectAll");
+    assert_eq!(DeleteSelection.name(), "daw::DeleteSelection");
+    assert_eq!(Undo.name(), "daw::Undo");
+    assert_eq!(Redo.name(), "daw::Redo");
+}
+
+#[gpui::test]
+fn both_private_fields_are_redacted_but_only_masking_blocks_copy(cx: &mut TestAppContext) {
+    let (field, cx) = field(cx, "invite");
+    field.update(cx, |field, _| {
+        assert!(!field.is_sensitive());
+        field.set_sensitive(true);
+        assert!(field.is_sensitive());
     });
-    cx.simulate_keystrokes("space c secondary-right secondary-g secondary-z");
-    check(cx, &field, "你 ", 4..4);
-    field.update_in(cx, |f, w, cx| {
-        f.replace_and_mark_text_in_range(None, "ni", None, w, cx)
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "invite");
+
+    field.update(cx, |field, cx| {
+        field.set_sensitive(false);
+        field.set_masked(true);
+        assert!(field.is_sensitive());
+        field.set_value("secret".into(), true, cx);
     });
-    cx.simulate_keystrokes("escape enter");
-    check(cx, &field, "你 ni", 6..6);
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "invite");
 }

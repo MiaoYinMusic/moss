@@ -1,8 +1,9 @@
 //! Define instrument patches, parameters and presets.
 
-use moss_effects::{
-    Kind, Parameter,
+use moss_sound_kit::{
+    Parameter,
     Unit::{self, *},
+    choice, percent, range,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,46 +41,10 @@ const fn knob(
     max: f64,
     default: f64,
 ) -> Parameter {
-    Parameter {
-        id,
-        name,
-        group: "",
-        kind: Kind::Range {
-            min,
-            mid: (min + max) * 0.5,
-            max,
-            unit,
-        },
-        default,
-    }
-}
-const fn choice(
-    id: u16,
-    name: &'static str,
-    options: &'static [&'static str],
-    default: f64,
-) -> Parameter {
-    Parameter {
-        id,
-        name,
-        group: "",
-        kind: Kind::Choice(options),
-        default,
-    }
+    range(id, name, unit, min, (min + max) * 0.5, max, default)
 }
 const fn time(id: u16, name: &'static str, default: f64) -> Parameter {
-    Parameter {
-        kind: Kind::Range {
-            min: 0.,
-            mid: 200.,
-            max: 6600.,
-            unit: Milliseconds,
-        },
-        ..knob(id, name, Milliseconds, 0., 6600., default)
-    }
-}
-const fn pct(id: u16, name: &'static str, default: f64) -> Parameter {
-    knob(id, name, Percent, 0., 100., default)
+    range(id, name, Milliseconds, 0., 200., 6600., default)
 }
 const WAVES: &[&str] = &["Saw", "Pulse", "Triangle", "Sine"];
 const SYNTH: [Parameter; 32] = [
@@ -89,48 +54,37 @@ const SYNTH: [Parameter; 32] = [
         &["Low Pass", "Band Pass", "High Pass", "Off"],
         0.,
     ),
-    Parameter {
-        id: 2001,
-        name: "Cutoff",
-        group: "",
-        kind: Kind::Range {
-            min: 20.,
-            mid: 1200.,
-            max: 20080.,
-            unit: Hertz,
-        },
-        default: 1800.,
-    },
-    pct(2002, "Resonance", 15.),
+    range(2001, "Cutoff", Hertz, 20., 1200., 20080., 1800.),
+    percent(2002, "Resonance", 15.),
     knob(2003, "Env Depth", Semitones, -72., 72., 22.),
-    pct(2004, "Key Track", 35.),
-    pct(2005, "Velocity", 65.),
+    percent(2004, "Key Track", 35.),
+    percent(2005, "Velocity", 65.),
     time(2006, "Amp Attack", 6.),
     time(2007, "Amp Decay", 380.),
-    pct(2008, "Amp Sustain", 62.),
+    percent(2008, "Amp Sustain", 62.),
     time(2009, "Amp Release", 240.),
     time(2010, "Filter Attack", 3.),
     time(2011, "Filter Decay", 320.),
-    pct(2012, "Filter Sustain", 15.),
+    percent(2012, "Filter Sustain", 15.),
     time(2013, "Filter Release", 250.),
     knob(2014, "Level", Decibels, -60., 6., -12.),
     knob(2015, "Voices", Factor, 1., 16., 16.),
     choice(2016, "Osc A", WAVES, 0.),
     choice(2017, "Osc B", WAVES, 1.),
-    pct(2018, "Mix B", 35.),
+    percent(2018, "Mix B", 35.),
     knob(2019, "Width", Percent, 5., 95., 48.),
     knob(2020, "Detune", Semitones, -1., 1., 0.07),
     choice(2021, "Octave B", &["−2", "−1", "0", "+1", "+2"], 2.),
-    pct(2022, "Sub", 10.),
-    pct(2023, "Noise", 0.),
+    percent(2022, "Sub", 10.),
+    percent(2023, "Noise", 0.),
     choice(2024, "LFO To", &["Pitch", "Filter", "Level"], 0.),
     knob(2025, "Rate", Hertz, 0.05, 20., 5.),
-    pct(2026, "Depth", 0.),
+    percent(2026, "Depth", 0.),
     choice(2027, "Unison", &["1", "2", "3", "4"], 0.),
-    pct(2028, "Spread", 45.),
+    percent(2028, "Spread", 45.),
     time(2029, "Glide", 70.),
     knob(2030, "Bend", Semitones, 0., 24., 2.),
-    pct(2031, "Vel Filter", 40.),
+    percent(2031, "Vel Filter", 40.),
 ];
 const SAMPLER: [Parameter; 17] = {
     let mut p = [SYNTH[0]; 17];
@@ -155,7 +109,7 @@ const DRUMS: [Parameter; 80] = {
         let id = 2100 + j as u16;
         p[j] = knob(id, "Tune", Semitones, -12., 12., 0.);
         p[j + 1] = knob(id + 1, "Decay", Percent, 10., 220., 100.);
-        p[j + 2] = pct(id + 2, "Tone", 50.);
+        p[j + 2] = percent(id + 2, "Tone", 50.);
         p[j + 3] = knob(id + 3, "Level", Decibels, -60., 6., 0.);
         p[j + 4] = knob(
             id + 4,

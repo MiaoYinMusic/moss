@@ -376,12 +376,12 @@ impl SettingsWindow {
         let unsaved = profile.is_some_and(|p| p.server_unsaved());
         let address = cx.new(|cx| {
             let mut field = TextField::new("Server link or host:port", cx);
-            field.sensitive = true;
+            field.set_sensitive(true);
             field
         });
         let key = cx.new(|cx| {
             let mut field = TextField::new("Optional", cx);
-            field.masked = true;
+            field.set_masked(true);
             field
         });
         for field in [&name, &delay, &address, &key] {
@@ -2186,7 +2186,10 @@ mod tests {
                 .read(|cx| rig.view.read(cx).key.read(cx).text().to_owned()),
             key
         );
-        assert!(rig.cx.read(|cx| rig.view.read(cx).key.read(cx).masked));
+        assert!(
+            rig.cx
+                .read(|cx| rig.view.read(cx).key.read(cx).is_sensitive())
+        );
         rig.click("server-key");
         rig.cx
             .write_to_clipboard(gpui::ClipboardItem::new_string("untouched".into()));

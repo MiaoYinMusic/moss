@@ -52,8 +52,22 @@ scripts/bundle.sh --open
 
 ### Build on Linux
 
-Linux support is early, and you build Moss from source.
-The [Linux guide](docs/en/guide/linux.md) lists the packages and build steps, and what is not available on Linux yet.
+Linux support is early. Moss builds and opens, but audio-file import, MIDI keyboards, voice calls and plug-ins are not available on Linux yet. The [Linux guide](docs/en/guide/linux.md) tells more, such as what else is not available on Linux yet and how Moss gets real-time audio priority.
+
+Moss plays sound through PipeWire and draws with Vulkan, so you need a running PipeWire and a Vulkan GPU driver. On Debian or Ubuntu, install the build packages.
+
+```sh
+sudo apt install libasound2-dev libpipewire-0.3-dev libclang-dev libdbus-1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libx11-xcb-dev
+```
+
+Install rustup. The repository pins the [Rust version](rust-toolchain.toml), and rustup installs it on first use. Do not override it. Then build and run Moss at the repository root. `MOSS_COMMIT` adds the commit to `moss --version`. For a quicker debug build, leave out `--release` and run `target/debug/moss`.
+
+```sh
+MOSS_COMMIT=$(git rev-parse --short HEAD) cargo build --release -p moss
+target/release/moss
+```
+
+`scripts/test-all.sh` also runs on Linux. It leaves out the checks listed in [linux-skips.txt](scripts/linux-skips.txt), which need something that Moss cannot do on Linux yet. Run `cargo fetch --locked` once before it. It opens windows, so without a screen install `xvfb`, `xauth` and `mesa-vulkan-drivers` and run `xvfb-run -a scripts/test-all.sh`.
 
 ### First launch
 

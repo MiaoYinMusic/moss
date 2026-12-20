@@ -88,6 +88,6 @@ impl Voice {
             self.position += step;
         }
         self.done = self.position >= (z.end - z.start) as f64;
-        self.filtered(balance(out, z.pan).map(|x| x * db(z.gain_db)), p, rate, 0.)
+        balance(out, z.pan).map(|x| x * db(z.gain_db))
     }
 }

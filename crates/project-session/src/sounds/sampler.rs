@@ -24,7 +24,70 @@ pub enum SliceAt {
     Flex,
 }
 
+pub(super) struct Preview {
+    pub id: ZoneId,
+    slot: SlotId,
+    held: bool,
+    active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Preview {
+    pub fn playing(&self) -> bool {
+        self.active.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
 impl Session {
+    pub fn stop_sample(&mut self, slot: Option<SlotId>) {
+        if self
+            .sounds
+            .preview
+            .as_ref()
+            .is_some_and(|p| slot.is_none_or(|s| s == p.slot))
+        {
+            self.core.engine.preview(None);
+            self.sounds.preview = None;
+        }
+    }
+
+    pub fn preview_zone(&mut self, id: ZoneId, down: bool) {
+        let current = self
+            .sounds
+            .preview
+            .as_ref()
+            .filter(|p| p.id == id && p.playing());
+        if !down {
+            if current.is_some_and(|p| p.held) {
+                self.stop_sample(None);
+            }
+            return;
+        }
+        if current.is_some_and(|p| !p.held) || !self.recording.can_audition() {
+            self.stop_sample(None);
+            return;
+        }
+        let Some((slot, &zone)) = self.project().zone(id) else {
+            return;
+        };
+        let Some(data) = self.frames(zone.file) else {
+            self.stop_sample(None);
+            return;
+        };
+        let values: Vec<_> = Instrument::Sampler
+            .parameters()
+            .iter()
+            .filter_map(|p| Some((p.id, self.knob(slot, p.id)?)))
+            .collect();
+        let (player, active) = moss_instruments::preview((zone, data), &values);
+        self.sounds.preview = Some(Preview {
+            id,
+            slot,
+            held: self.knob(slot, 2040).unwrap_or_default() == 0.,
+            active,
+        });
+        self.core.engine.preview(Some(player));
+    }
+
     pub fn zones(&self, slot: SlotId) -> impl Iterator<Item = (ZoneId, &Zone)> {
         self.project().zones(slot)
     }
@@ -51,48 +114,28 @@ impl Session {
         zone: Zone,
         slicing: bool,
     ) -> Result<(), EditError> {
-        let Some((slot, &old)) = editor.project().zone(id) else {
+        let Some((_, &old)) = editor.project().zone(id) else {
             return Err(EditError::Impossible(
                 "Choose a sample that is still in the project.",
             ));
         };
-        // In Slice mode the two sides of a cut are one handle. Do not
-        // inadvertently trim layers that happen to use the same file.
-        let cut = slicing
-            && old.file == zone.file
-            && old.keys == (old.root, old.root)
-            && zone.keys == old.keys;
-        if cut && (old.start != zone.start || old.end != zone.end) {
-            let neighbours: Vec<_> = editor
-                .project()
-                .zones(slot)
-                .filter_map(|(other, &current)| {
-                    let mut next = current;
-                    if next.file != old.file
-                        || next.keys != (next.root, next.root)
-                        || next.velocities != old.velocities
-                    {
-                        return None;
-                    }
-                    if next.root.checked_add(1) == Some(old.root)
-                        && next.end == old.start
-                        && old.start != zone.start
-                    {
-                        next.end = zone.start;
-                    } else if old.root.checked_add(1) == Some(next.root)
-                        && next.start == old.end
-                        && old.end != zone.end
-                    {
-                        next.start = zone.end;
-                    } else {
-                        return None;
-                    }
-                    Some((other, next))
-                })
-                .collect();
+        if slicing && old.file == zone.file && (old.start != zone.start || old.end != zone.end) {
+            let set = editor.slice_set(id)?;
+            let i = set.iter().position(|s| s.0 == id).unwrap();
             return editor.group("Move Slice", |e| {
-                for (other, next) in neighbours {
-                    e.change_zone(other, next)?;
+                if old.start != zone.start && i > 0 {
+                    let (other, mut left) = set[i - 1];
+                    left.end = zone.start;
+                    check_width(left)?;
+                    check_width(zone)?;
+                    e.change_zone(other, left)?;
+                }
+                if old.end != zone.end && i + 1 < set.len() {
+                    let (other, mut right) = set[i + 1];
+                    right.start = zone.end;
+                    check_width(right)?;
+                    check_width(zone)?;
+                    e.change_zone(other, right)?;
                 }
                 e.change_zone(id, zone)
             });
@@ -100,7 +143,11 @@ impl Session {
         editor.change_zone(id, zone)
     }
     pub fn remove_zone(&mut self, id: ZoneId) -> Result<(), SessionError> {
-        Ok(self.core.editor.remove_zone(id)?)
+        self.core.editor.remove_zone(id)?;
+        if self.sounds.preview.as_ref().is_some_and(|p| p.id == id) {
+            self.stop_sample(None);
+        }
+        Ok(())
     }
     pub fn add_zone_from_recording(
         &mut self,
@@ -117,17 +164,28 @@ impl Session {
             .recording_file_name(source)
             .unwrap_or_default()
             .to_owned();
-        Ok(self.core.editor.add_named_zone(slot, zone, &name)?)
+        Ok(self.core.editor.add_chromatic_zone(slot, zone, &name)?)
     }
     pub fn add_zone_from_file(
         &mut self,
         target: SampleTarget,
         path: &Path,
     ) -> Result<(), SessionError> {
+        self.add_zones_from_files(target, &[path.to_owned()])
+    }
+    pub fn add_zones_from_files(
+        &mut self,
+        target: SampleTarget,
+        paths: &[std::path::PathBuf],
+    ) -> Result<(), SessionError> {
+        let Some((path, rest)) = paths.split_first() else {
+            return Ok(());
+        };
         self.sounds.import(
             &mut self.core,
             Import {
-                path: path.into(),
+                path: path.clone(),
+                rest: rest.to_vec(),
                 track: None,
                 at: 0,
                 sample: Some(target),
@@ -192,6 +250,32 @@ impl Session {
     ) -> Result<JobId, SessionError> {
         self.sample_region(clip, SampleTarget::New, Some(at), by)
     }
+    pub fn unavailable_for_sample(
+        &self,
+        id: ClipId,
+    ) -> Result<Vec<(TrackId, crate::UnavailableAudio)>, SessionError> {
+        let piece = self.sample_piece(id)?;
+        let snapshot =
+            super::export::bounce_plan::Snapshot::new(&self.core, &self.sounds, false, true);
+        Ok(snapshot.unavailable_in(self, &piece, RenderOptions::default()))
+    }
+
+    fn sample_piece(&self, id: ClipId) -> Result<Piece, SessionError> {
+        let c = self
+            .project()
+            .clip(id)
+            .filter(|c| c.kind == TrackKind::Audio && !c.muted)
+            .ok_or_else(|| SessionError::say("Select an unmuted audio region."))?;
+        Ok(Piece {
+            lead: Default::default(),
+            name: c.name.clone(),
+            range: (c.start, c.start + c.length),
+            tracks: vec![c.track],
+            clips: [id].into(),
+            path: None,
+        })
+    }
+
     fn sample_region(
         &mut self,
         id: ClipId,
@@ -199,19 +283,7 @@ impl Session {
         at: Option<SliceAt>,
         by: Option<crate::AgentEdit>,
     ) -> Result<JobId, SessionError> {
-        let c = self
-            .project()
-            .clip(id)
-            .filter(|c| c.kind == TrackKind::Audio && !c.muted)
-            .ok_or_else(|| SessionError::say("Select an unmuted audio region."))?;
-        let piece = Piece {
-            lead: Default::default(),
-            name: c.name.clone(),
-            range: (c.start, c.start + c.length),
-            tracks: vec![c.track],
-            clips: [id].into(),
-            path: None,
-        };
+        let piece = self.sample_piece(id)?;
         self.sounds.enqueue(
             &self.core,
             Request {
@@ -271,7 +343,7 @@ pub(super) fn put(
 ) -> Result<(TrackId, SlotId), SessionError> {
     Ok(core.editor.group("Load Sample", |e| {
         let pair = destination(e, target, name)?;
-        e.add_named_zone(pair.1, z, file_name)?;
+        e.add_chromatic_zone(pair.1, z, file_name)?;
         Ok(pair)
     })?)
 }
@@ -376,4 +448,152 @@ pub(super) fn finish(
     result.tracks.push(track);
     result.regions.push(clip);
     Ok(())
+}
+
+use moss_project_model::{MIN_SLICE, Project, SAMPLE_RATE};
+
+fn check_width(z: Zone) -> Result<(), EditError> {
+    if z.end.saturating_sub(z.start) < MIN_SLICE {
+        return Err(EditError::Impossible(
+            "Keep at least 1 ms on both sides of a slice border.",
+        ));
+    }
+    Ok(())
+}
+
+/// The tempo of each file that a region plays, in one pass.
+pub fn recorded_tempos(
+    project: &Project,
+) -> std::collections::HashMap<moss_project_model::FileHash, f64> {
+    let mut tempos = std::collections::HashMap::new();
+    for recording in project.clips().filter_map(|c| project.recording(c.source)) {
+        tempos.entry(recording.file).or_insert(recording.bpm.get());
+    }
+    tempos
+}
+
+pub fn slice_tempo(
+    project: &Project,
+    file: moss_project_model::FileHash,
+    playhead: f64,
+) -> (f64, bool) {
+    project
+        .clips()
+        .filter_map(|c| project.recording(c.source))
+        .find(|r| r.file == file)
+        .map_or_else(
+            || (project.tempo().bpm_at(playhead).get(), false),
+            |r| (r.bpm.get(), true),
+        )
+}
+
+pub enum SliceBy<'a> {
+    Equal(usize),
+    Beats(&'a str, f64),
+    Transients(&'a super::Analysis, u8),
+    Frames(&'a [u64]),
+}
+
+impl SliceBy<'_> {
+    pub const DIVISIONS: [&'static str; 6] = ["1/1", "1/2", "1/4", "1/8", "1/16", "1/8T"];
+
+    /// Absolute source frames and whether weaker hits were left out.
+    pub fn borders(
+        self,
+        start: u64,
+        end: u64,
+        capacity: usize,
+    ) -> Result<(Vec<u64>, bool), EditError> {
+        if capacity == 0 {
+            return Err(EditError::SliceLimit(0));
+        }
+        let length = end.saturating_sub(start);
+        let given = matches!(self, Self::Frames(_));
+        let mut frames = match self {
+            Self::Equal(count) => {
+                if count < 2 {
+                    return Err(EditError::OutOfRange("Choose at least two equal parts."));
+                }
+                if count > capacity {
+                    return Err(EditError::SliceLimit(capacity));
+                }
+                if length < count as u64 * MIN_SLICE {
+                    return Err(EditError::OutOfRange(
+                        "Choose fewer parts. Each one needs at least 1 ms.",
+                    ));
+                }
+                (1..count)
+                    .map(|i| start + (length as f64 * i as f64 / count as f64).round() as u64)
+                    .collect()
+            }
+            Self::Beats(division, bpm) => {
+                let beats = match division {
+                    "1/1" => 4.,
+                    "1/2" => 2.,
+                    "1/4" => 1.,
+                    "1/8" => 0.5,
+                    "1/16" => 0.25,
+                    "1/8T" => 1. / 3.,
+                    _ => {
+                        return Err(EditError::OutOfRange(
+                            "Use 1/1, 1/2, 1/4, 1/8, 1/16 or 1/8T.",
+                        ));
+                    }
+                };
+                if !(1.0..=1000.).contains(&bpm) {
+                    return Err(EditError::OutOfRange("Enter a tempo from 1 to 1000 BPM."));
+                }
+                let step = SAMPLE_RATE * 60. * beats / bpm;
+                (1..=capacity)
+                    .map(|i| (step * i as f64).round() as u64)
+                    .take_while(|&n| n < length)
+                    .map(|n| start + n)
+                    .collect()
+            }
+            Self::Frames(list) => {
+                if list.iter().any(|&f| f <= start || f >= end) {
+                    return Err(EditError::OutOfRange(
+                        "Give absolute frame positions inside the sample range.",
+                    ));
+                }
+                list.to_vec()
+            }
+            Self::Transients(analysis, sensitivity) => {
+                if sensitivity > 100 {
+                    return Err(EditError::OutOfRange("Choose sensitivity from 0 to 100."));
+                }
+                let hits = &analysis.transients;
+                let peak = hits.iter().map(|h| h.strength).fold(0., f32::max);
+                let threshold = peak * f32::from(100 - sensitivity) / 100.;
+                let mut chosen = Vec::new();
+                for hit in hits {
+                    if hit.strength < threshold
+                        || hit.frame < start + MIN_SLICE
+                        || hit.frame > end.saturating_sub(MIN_SLICE)
+                    {
+                        continue;
+                    }
+                    let index = chosen.partition_point(|&(_, s)| s >= hit.strength);
+                    if index < capacity {
+                        chosen.insert(index, (hit.frame, hit.strength));
+                        chosen.truncate(capacity);
+                    }
+                }
+                let limited = chosen.len() == capacity;
+                let mut cuts: Vec<_> = chosen.into_iter().take(capacity - 1).map(|h| h.0).collect();
+                cuts.sort_unstable();
+                return Ok((cuts, limited));
+            }
+        };
+        let valid = moss_project_model::clean_slice_frames(&mut frames, start, end);
+        if given && !valid {
+            return Err(EditError::OutOfRange(
+                "Leave at least 1 ms between the cuts and before the ends.",
+            ));
+        }
+        if frames.len() >= capacity {
+            return Err(EditError::SliceLimit(capacity));
+        }
+        Ok((frames, false))
+    }
 }

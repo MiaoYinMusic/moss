@@ -4419,12 +4419,12 @@ dependencies = [
  "moss-project-model",
  "moss-project-session",
  "moss-sharing",
+ "moss-ui-kit",
  "postcard",
  "raw-window-handle",
  "serde",
  "serde_json",
  "sha2",
- "unicode-segmentation",
 ]
 
 [[package]]
@@ -4458,6 +4458,7 @@ name = "moss-effects"
 version = "0.2.6"
 dependencies = [
  "moss-audio-engine",
+ "moss-sound-kit",
 ]
 
 [[package]]
@@ -4465,9 +4466,9 @@ name = "moss-instruments"
 version = "0.2.6"
 dependencies = [
  "moss-audio-engine",
- "moss-effects",
  "moss-media-files",
  "moss-project-model",
+ "moss-sound-kit",
 ]
 
 [[package]]
@@ -4565,10 +4566,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "moss-sound-kit"
+version = "0.2.6"
+
+[[package]]
 name = "moss-time-stretch"
 version = "0.2.6"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "moss-ui-kit"
+version = "0.2.6"
+dependencies = [
+ "gpui",
+ "moss-sound-kit",
+ "unicode-segmentation",
 ]
 
 [[package]]

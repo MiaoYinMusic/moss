@@ -225,7 +225,7 @@ enum Cuts {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Slice {
-    /// Allow missing, downloading or outdated audio. Default false.
+    /// Allow older sounds. The source recording must be available when rendered.
     #[serde(default)]
     without_missing: bool,
     region: String,
@@ -679,11 +679,7 @@ impl Jobs {
                 s.unavailable_for_render(Some(src), BounceRange::Song, Some(options))
             }
             Work::Export(src, range, false) => s.unavailable_for_render(src.as_ref(), *range, None),
-            Work::Slice(id, _, false) => s.unavailable_for_render(
-                Some(&BounceSource::Regions(vec![*id])),
-                BounceRange::Song,
-                None,
-            ),
+            Work::Slice(id, _, false) => s.unavailable_for_sample(*id),
             _ => Ok(Vec::new()),
         }
         .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
@@ -701,13 +697,17 @@ impl Jobs {
         missing.sort_by_key(|(_, audio)| audio.percent().is_some());
         if let Some((_, audio)) = missing.first() {
             let files: BTreeSet<_> = missing.iter().map(|(_, audio)| audio.file).collect();
-            let more = match files.len() {
-                1 => String::new(),
-                all => format!(" {all} files are not here, see read check."),
+            let hint = if let Work::Slice(id, ..) = work
+                && let Some(clip) = s.project().clip(id)
+                && missing.iter().any(|(track, _)| *track == clip.track)
+            {
+                r#""without_missing":true still requires the source recording."#
+            } else {
+                ANYWAY
             };
             return Err(Problem::new(format!(
-                "{prefix}{}{more} {ANYWAY}",
-                audio.message()
+                "{prefix}{} {hint}",
+                audio.message_with_total(files.len())
             )));
         }
         let mut measurements = None;

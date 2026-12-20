@@ -21,7 +21,7 @@ use gpui::{
     ScrollEvent, Task, TouchPhase, Window, point, px,
 };
 
-use moss_audio_engine::{host_time, host_time_from_nanos};
+use moss_audio_engine::{host_time, host_time_from_nanos, now_nanos};
 use moss_project_session::{OfflineInput, Session};
 
 use crate::application::{self, OpenRequests, Parts};
@@ -197,16 +197,11 @@ async fn feed(cx: &AsyncApp) {
 }
 
 fn clock(cx: &App) -> Result<String> {
-    unsafe extern "C" {
-        fn clock_gettime_nsec_np(clock: u32) -> u64;
-    }
     let workspace = application::project(cx).context("Open a project first.")?;
     let session = workspace.read(cx).session();
-    // SAFETY: Darwin's CLOCK_UPTIME_RAW (8) takes no pointers. Its origin
-    // is shared across processes, unlike elapsed time since app launch.
-    let ns = unsafe { clock_gettime_nsec_np(8) };
     Ok(format!(
-        "ns {ns} playhead {} playing {}\n",
+        "ns {} playhead {} playing {}\n",
+        now_nanos(),
         session.playhead(),
         session.transport().playing
     ))
@@ -366,6 +361,9 @@ enum Action<'a> {
     Type(&'a str),
     PasteFile(&'a str),
     Mouse(&'a str, Target<'a>, Modifiers),
+    DragFile(Target<'a>, &'a str),
+    DropFile,
+    ExitFile,
     Drag(Target<'a>, Target<'a>, Modifiers, Duration),
     Scroll(Target<'a>, Position, Modifiers),
     Pinch(Target<'a>, f32),
@@ -469,6 +467,13 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
     let verb = word(&mut line)?;
     let action = match verb {
         "windows" => Action::Windows,
+        "drag-file" => {
+            let at = target(&mut line)?;
+            ensure!(!line.is_empty(), "Supply a path for drag-file.");
+            return Ok(Action::DragFile(at, line));
+        }
+        "drop-file" => Action::DropFile,
+        "exit-file" => Action::ExitFile,
         "window" | "type" | "paste-file" | "choose" | "shot" | "text" | "state" | "project"
         | "clock" => {
             ensure!(!line.is_empty(), "Supply an argument for {verb}.");
@@ -762,10 +767,7 @@ impl Driver {
             Action::State(count, text, timeout) => {
                 let start = Instant::now();
                 loop {
-                    let found = cx
-                        .update(|cx| project_state::read(cx))
-                        .matches(text)
-                        .count();
+                    let found = cx.update(project_state::read).matches(text).count();
                     if found >= count {
                         break;
                     }
@@ -797,7 +799,7 @@ impl Driver {
                 self.wait_for(id, text, visible, timeout, cx).await?
             }
             Action::Save(kind, path) => match kind {
-                "state" => fs::write(path, cx.update(|cx| project_state::read(cx)))?,
+                "state" => fs::write(path, cx.update(project_state::read))?,
                 // The human-readable state rounds numbers and omits identities. The
                 // ordered maps in Project also let scripts diff the entire shared model.
                 "project" => {
@@ -848,6 +850,32 @@ impl Driver {
                 cx.update(|cx| cx.global::<Device>().pitch.set(pitch));
             }
             Action::Mouse(verb, target, mods) => self.mouse(verb, target, mods, cx).await?,
+            Action::DragFile(at, path) => {
+                let [position] = self.positions([at], cx).await?;
+                self.pointer = position;
+                let paths = gpui::ExternalPaths([path.into()].into_iter().collect());
+                self.event(
+                    gpui::FileDropEvent::Entered { position, paths },
+                    Modifiers::default(),
+                    cx,
+                )?;
+                self.event(
+                    gpui::FileDropEvent::Pending { position },
+                    Modifiers::default(),
+                    cx,
+                )?;
+            }
+            Action::DropFile => {
+                let position = self.pointer;
+                self.update(cx, |window, cx| {
+                    let event = gpui::FileDropEvent::Submit { position };
+                    window.dispatch_event(event.to_platform_input(), cx);
+                    change_modifiers(window, cx, Modifiers::default());
+                })?
+            }
+            Action::ExitFile => {
+                self.event(gpui::FileDropEvent::Exited, Modifiers::default(), cx)?
+            }
             Action::Drag(from, to, mods, duration) => {
                 self.drag(from, to, mods, duration, cx).await?
             }
@@ -1232,7 +1260,7 @@ fn note_fields(window: &mut Window, cx: &mut App, controls: &mut Vec<widgets::Co
             }) {
                 controls.push(widgets::Control {
                     id: "text-field".into(),
-                    text: if field.masked || field.sensitive {
+                    text: if field.is_sensitive() {
                         "[private]".into()
                     } else {
                         field.text().to_owned().into()
@@ -1331,6 +1359,27 @@ mod tests {
             )
         });
         cx
+    }
+
+    #[gpui::test]
+    fn dropping_a_file_releases_the_drag_modifiers(cx: &mut gpui::TestAppContext) {
+        let cx = start_window(cx);
+        cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                let mut driver = Driver::default();
+                driver.follow_windows(cx).await.unwrap();
+                for line in ["drag-file 10,10 loop.wav", "move 10,10 ctrl-shift"] {
+                    driver.execute(parse(line).unwrap(), cx).await.unwrap();
+                }
+                driver
+                    .update(cx, |w, _| assert!(w.modifiers().shift))
+                    .unwrap();
+                driver.execute(Action::DropFile, cx).await.unwrap();
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|w, _| w.modifiers()), Modifiers::default());
     }
 
     #[gpui::test]

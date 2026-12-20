@@ -14,6 +14,8 @@ scripts/test-all.sh
 
 新加的 `*.py`、`*.txt` 文件会自动算进去，所以它要能单独跑通，不能依赖别人的插件。
 
+在 Linux 上会跳过 `scripts/linux-skips.txt` 里写的测试和故事，每一组都注明了原因。Moss 在 Linux 上补齐某个功能后，删掉对应的那一组，看看能不能通过。跳过的故事仍然可以点名试跑。
+
 只跑故事用 `scripts/test-all.sh stories`。也可以点名跑几项，例如 `scripts/test-all.sh prints song`。名字写错了就返回 2。
 
 这些脚本叫作故事。文件名去掉后缀就是故事名，不能和 `format`、`docs`、`clippy`、`tests`、`host`、`build`、`stories` 重名，`*.py` 和 `*.txt` 之间也不能重名，否则返回 2。
@@ -89,6 +91,7 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `choose 路径或按钮` 回答 macOS 的下一个文件面板或提问，写在触发它的命令之前或之后都行。脚本看不到这些面板。
 - `size 1120,620` 改变窗口内容的大小。
 - `key cmd-t`、`keydown a`、`keyup a` 使用 GPUI 键名。先点文本框，`type 一段文字` 通过输入法接口一次插入。只有隐藏运行时才能用 `paste-file 文件` 粘贴文件内容，脚本和回复里都不会出现这些内容。
+- `drag-file 700,200 loop.wav` 把文件拖到某个位置上方停住，和从 Finder 拖过来一样。`drop-file` 在那里松手，`exit-file` 把它拖出窗口。
 - `pinch 目标 0.25` 像在触控板上张开两指一样放大，负数缩小。
 - `project 文件` 写出完整的工程模型，包括 `state` 取整或省略的部分。
 - `click`、`double`、`right`、`move`、`down`、`up` 后接目标。拖动用 `drag 起点 终点 [修饰键] [毫秒]`，默认 160 毫秒。滚动用 `scroll 目标 dx dy`，单位为逻辑像素。修饰键如 `cmd-shift`、`alt`、`ctrl`。
@@ -183,7 +186,7 @@ MOSS_INSTRUMENT="乐器名" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
 
 ## 在 GitHub 上
 
-每个 pull request 和 `main` 上的每次修改，`.github/workflows/tests.yml` 都会跑 `scripts/test-all.sh`，分成四份，在四台 Mac 上同时跑。它还用 `scripts/bundle.sh` 打包一次 `Moss.app`。只改文档时跳过这四份。`docs.yml` 每次都检查文档。
+每个 pull request 和 `main` 上的每次修改，`.github/workflows/tests.yml` 都会跑 `scripts/test-all.sh`，在四台 Mac 上分四份同时跑，在 Linux 上再跑一份。它还用 `scripts/bundle.sh` 打包一次 `Moss.app`，并编译一次 Linux 版程序。只改文档时跳过这五份，但改 `README.md` 不跳过，因为 Linux 那份从它读取要装的包。`docs.yml` 每次都检查文档。
 
 在 pull request 里打开失败的那一份，能看到同样的 `PASS` 和 `FAIL`。日志和截图在这次运行的页面下方 **Artifacts** 里，保留 7 天。谁都能开 pull request，所以这里没有任何密钥，权限也只有读取。
 

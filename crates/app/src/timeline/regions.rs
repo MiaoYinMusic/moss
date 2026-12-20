@@ -871,6 +871,32 @@ impl Timeline {
         }
     }
 
+    pub(super) fn region_sample(
+        &self,
+        drag: RegionDrag,
+        cx: &Context<Self>,
+    ) -> Option<crate::effect_panel::SamplePreview> {
+        if drag.part != Part::Move || !passed_threshold(drag.pressed, drag.now) {
+            return None;
+        }
+        let moss_project_session::SampleTarget::Slot(slot) = self.sample_target(drag.now, cx)?
+        else {
+            return None;
+        };
+        let w = self.document.read(cx);
+        let project = w.project();
+        let c = project.clip(drag.id)?;
+        if c.muted || drag.horizontal_only(w) {
+            return None;
+        }
+        let mut view = crate::effect_panel::SamplePreview::new(slot, c.name.clone());
+        view.seconds = Some(
+            project.tempo().frames_between(c.start, c.end()) / moss_project_model::SAMPLE_RATE,
+        );
+        view.columns = sample_columns(project, c, |file| w.peaks(file))?.into();
+        Some(view)
+    }
+
     pub fn move_region(
         &mut self,
         mut drag: RegionDrag,
@@ -1289,4 +1315,113 @@ fn trim(c: &mut Clip, project: &Project, delta: Ticks, left: bool) {
     } else {
         c.repeats_until.max(c.end())
     };
+}
+
+fn sample_columns(
+    project: &Project,
+    clip: &Clip,
+    peaks: impl Fn(moss_project_model::FileHash) -> Option<std::sync::Arc<moss_media_files::Peaks>>,
+) -> Option<Vec<(f32, f32)>> {
+    let mut columns = vec![None::<(f32, f32)>; 878];
+    let width = clip.length as f64 / columns.len() as f64;
+    let flex = project.track(clip.track)?.flex;
+    for section in project.sections(clip) {
+        let piece = super::takes::piece(clip, &section);
+        let recording = project.recording(piece.source)?;
+        let peaks = peaks(recording.file)?;
+        let map = flex.map(|_| project.flex(piece.source));
+        let wave =
+            super::waveform::Waveform::recording(&peaks, recording, &piece, map.as_ref(), width);
+        let offset = (piece.start - clip.start) as f64;
+        let first = (offset / width).floor() as usize;
+        let end = ((offset + piece.length as f64) / width).ceil() as usize;
+        for (i, column) in columns.iter_mut().enumerate().take(end).skip(first) {
+            let from = i as f64 * width - offset;
+            let to = (from + width).min(piece.length as f64);
+            let (low, high) = wave.column(from.max(0.)..to);
+            *column = Some(match *column {
+                Some((a, b)) => (a.min(low), b.max(high)),
+                None => (low, high),
+            });
+        }
+    }
+    Some(columns.into_iter().map(Option::unwrap_or_default).collect())
+}
+
+#[test]
+fn sampler_preview_follows_the_comp_and_leaves_gaps_silent() {
+    use moss_project_model::{Bpm, FileHash, NewTake, NewTakes, Stroke, demo};
+    let mut editor = demo::editor(0, 7);
+    let length = moss_project_model::TICKS_PER_QUARTER;
+    let takes = NewTakes {
+        file: FileHash([1; 32]),
+        bpm: Bpm::default(),
+        frames: 48000,
+        takes: [0., 24000.]
+            .map(|frame| NewTake {
+                start: 0,
+                end: length,
+                frame,
+            })
+            .to_vec(),
+    };
+    let id = editor
+        .record_takes(TrackId::from_raw(2), &takes, "Voice")
+        .unwrap()[0];
+    let project = editor.project();
+    let first = project.takes_of(project.clip(id).unwrap()).unwrap().takes[0].id;
+    editor
+        .comp(
+            id,
+            &[
+                Stroke {
+                    start: length / 5,
+                    end: 2 * length / 5,
+                    take: Some(first),
+                },
+                Stroke {
+                    start: 2 * length / 5,
+                    end: 3 * length / 5,
+                    take: None,
+                },
+            ],
+        )
+        .unwrap();
+    let mut peaks = moss_media_files::Peaks::new();
+    for level in [0.25, 0.75] {
+        peaks.append(&vec![level; 48000]).unwrap();
+    }
+    let peaks = std::sync::Arc::new(peaks);
+    let project = editor.project();
+    let columns =
+        sample_columns(project, project.clip(id).unwrap(), |_| Some(peaks.clone())).unwrap();
+    assert_eq!(columns[175], (columns[200].0, columns[100].1));
+    assert_eq!(columns[200], peaks.range(0, 1000..2000));
+    assert_eq!(columns[351], columns[200]);
+    assert_eq!(columns[440], (0., 0.));
+    assert_eq!(columns[526], columns[800]);
+    assert_eq!(columns[800], peaks.range(0, 40000..41000));
+}
+
+#[test]
+fn reversed_sampler_preview_draws_the_last_frames_first() {
+    let mut editor = moss_project_model::demo::editor(2, 7);
+    let clip = editor
+        .project()
+        .clips()
+        .find(|c| c.kind == TrackKind::Audio)
+        .unwrap();
+    let id = clip.id;
+    let frames = editor.project().recording(clip.source).unwrap().frames as usize;
+    let mut peaks = moss_media_files::Peaks::new();
+    for level in [0.25, 0.75] {
+        peaks.append(&vec![level; frames]).unwrap();
+    }
+    let peaks = std::sync::Arc::new(peaks);
+    editor.set_region_reverse(&[id], true).unwrap();
+    let project = editor.project();
+    let columns =
+        sample_columns(project, project.clip(id).unwrap(), |_| Some(peaks.clone())).unwrap();
+    assert_eq!(columns[100], peaks.range(0, frames - 2000..frames - 1000));
+    assert_eq!(columns[800], peaks.range(0, 1000..2000));
 }

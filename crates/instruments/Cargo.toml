@@ -6,7 +6,7 @@ publish.workspace = true
 description = "Moss's built-in instruments: a synth, drums and a sampler."
 
 [dependencies]
-moss-effects.workspace = true
+moss-sound-kit.workspace = true
 moss-audio-engine.workspace = true
 moss-project-model.workspace = true
 

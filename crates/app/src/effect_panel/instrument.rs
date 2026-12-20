@@ -2,42 +2,52 @@
 
 use super::*;
 use crate::piano_roll::key_name;
-use crate::widgets::editor_paint::{rect, vertical};
+#[path = "waveform.rs"]
+mod waveform;
 use moss_project_model::{Zone, ZoneId};
 use moss_project_session::{FileState, PADS, SAMPLE_RATE};
+use waveform::Trim;
+use widgets::parameters::button;
 
 #[derive(Default)]
 pub(super) struct Selection {
     pad: usize,
     pub(super) input: Option<u8>,
     zone: Option<ZoneId>,
+    learn: Option<ZoneId>,
     playing: Option<u8>,
     preset: Option<usize>,
     menu: bool,
     trim: Option<Trim>,
+    held: Option<ZoneId>,
+    wave: waveform::Wave,
 }
 
-#[derive(Clone, Copy)]
-struct Trim {
-    id: ZoneId,
-    handle: usize,
-    x: Pixels,
-    initial: Zone,
-    preview: Zone,
-    frames: u64,
+/// A control that a script, a test and a screen reader find by its name.
+fn named(control: Div, name: String, text: impl Into<gpui::SharedString>) -> gpui::Stateful<Div> {
+    let name = gpui::SharedString::from(name);
+    let selector = name.to_string();
+    let text = text.into();
+    widgets::findable(control.relative(), name.clone(), text.clone())
+        .size_full()
+        .debug_selector(move || selector)
+        .id(name.clone())
+        .accessibility_id(name)
+        .role(gpui::Role::Button)
+        .aria_label(text)
 }
 
-fn button(text: impl Into<gpui::SharedString>, lit: bool) -> Div {
+fn captioned(title: &'static str, value: String) -> Div {
     centered()
-        .rounded(px(5.))
-        .bg(if lit {
-            theme::accent_soft()
-        } else {
-            theme::control()
-        })
-        .text_color(if lit { theme::accent() } else { theme::text() })
-        .cursor_pointer()
-        .child(text.into())
+        .flex_col()
+        .rounded(px(4.))
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(theme::text_dim())
+                .child(title),
+        )
+        .child(value)
 }
 
 impl Panel {
@@ -135,27 +145,31 @@ impl Panel {
         )
     }
     pub(super) fn instrument(&self, kind: Instrument, cx: &Context<Self>) -> Div {
+        let params = self.parameters.read(cx);
         let body = div().absolute().inset_0();
         match kind {
             Instrument::Synth => {
                 let rows = [
                     (
+                        43.,
                         "Oscillators",
                         [2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023],
                     ),
-                    ("Filter", [2000, 2001, 2002, 2003, 2004, 2031, 2005, 2014]),
                     (
-                        "Envelopes",
-                        [2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013],
+                        154.,
+                        "Filter",
+                        [2000, 2001, 2002, 2003, 2004, 2031, 2005, 2014],
                     ),
                     (
+                        405.,
                         "Modulation",
                         [2024, 2025, 2026, 2027, 2028, 2015, 2029, 2030],
                     ),
                 ];
-                body.children(rows.into_iter().enumerate().map(|(i, (name, ids))| {
-                    self.group(area(10., 43. + 111. * i as f32, 878., 106.), name, &ids, cx)
-                }))
+                self.envelope_cards(body, 265., false, cx).children(
+                    rows.into_iter()
+                        .map(|(y, name, ids)| params.card(area(10., y, 878., 106.), name, &ids)),
+                )
             }
             Instrument::Drums => {
                 let mut body = body;
@@ -181,6 +195,11 @@ impl Panel {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |p, _, _, cx| {
+                            if p.selection.pad != i
+                                && let Some(edit) = p.parameters.update(cx, |p, _| p.finish())
+                            {
+                                cx.emit(PanelEvent::edit(p.data.slot, edit));
+                            }
                             p.selection.pad = i;
                             p.play(key, cx);
                         }),
@@ -197,11 +216,10 @@ impl Panel {
                 }
                 let ids: [u16; 5] =
                     std::array::from_fn(|j| 2100 + (self.selection.pad * 5 + j) as u16);
-                body.child(self.group(
+                body.child(params.card(
                     area(12., 316., 584., 111.),
                     PADS[self.selection.pad].1,
                     &ids,
-                    cx,
                 ))
             }
             Instrument::Sampler => self.sampler(body, cx),
@@ -212,21 +230,103 @@ impl Panel {
         cx.emit(PanelEvent::Play(self.data.slot, key, true));
         cx.notify();
     }
+    pub(super) fn learn_key(&mut self, key: u8, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.selection.learn.take() else {
+            return false;
+        };
+        cx.notify();
+        if !self.slicing(id, cx) || !self.data.zones.iter().any(|s| s.id == id) {
+            return false;
+        }
+        cx.emit(PanelEvent::Slice(
+            id,
+            moss_project_model::SliceEdit::Key(key),
+        ));
+        true
+    }
+    fn select_zone(&mut self, zone: ZoneId, cx: &App) {
+        self.selection.learn = None;
+        self.selection.zone = Some(zone);
+        self.cancel_hidden_cut(cx);
+    }
+
+    pub(super) fn sync_zones(&mut self, zones: &[ZoneView]) {
+        let old = &self.data.zones;
+        let added = zones.iter().filter(|z| !old.iter().any(|s| s.id == z.id));
+        // What somebody else adds does not take the sample out of the hand.
+        let is_held = self.selection.trim.is_some() || self.slice_dragging();
+        if let Some(new) = added.min_by_key(|z| z.zone.start)
+            && !is_held
+        {
+            let selected = self
+                .selection
+                .zone
+                .and_then(|id| old.iter().find(|s| s.id == id))
+                .or_else(|| old.first());
+            if old.iter().all(|s| zones.iter().any(|z| z.id == s.id))
+                || selected.is_none_or(|s| !zones.iter().any(|z| z.id == s.id))
+            {
+                self.selection.zone = Some(new.id);
+            }
+        } else if let Some(id) = self.selection.zone
+            && !zones.iter().any(|s| s.id == id)
+            && let Some(old) = old.iter().find(|s| s.id == id)
+        {
+            self.selection.zone = zones
+                .iter()
+                .find(|s| {
+                    s.zone.file == old.zone.file
+                        && s.zone.start <= old.zone.start
+                        && s.zone.end > old.zone.start
+                })
+                .map(|s| s.id);
+        }
+        let selected = self.selection.zone.or_else(|| zones.first().map(|z| z.id));
+        if self.selection.learn != selected {
+            self.selection.learn = None;
+        }
+    }
+
+    fn envelope_cards(&self, mut body: Div, y: f32, sampler: bool, cx: &Context<Self>) -> Div {
+        let params = self.parameters.read(cx);
+        let release = !sampler || self.value(2040, cx) == 0.;
+        for (x, title, ids, knobs) in [
+            (
+                10.,
+                if sampler { "Filter" } else { "Filter Envelope" },
+                [2010, 2011, 2012, 2013],
+                &[2001, 2002, 2003, 2004][..],
+            ),
+            (
+                453.,
+                if sampler { "Amp" } else { "Amp Envelope" },
+                [2006, 2007, 2008, 2009],
+                &[2014, 2005, 2015][..],
+            ),
+        ] {
+            let filter = ids[0] == 2010;
+            let dim = filter && self.value(2000, cx) == 3.;
+            let top = if sampler { 114. } else { 28. };
+            let mut card = area(x, y, 435., top + 106.);
+            if sampler {
+                if filter {
+                    card = card.child(area(309., 4., 118., 24.).child(params.control(2000, true)));
+                }
+                card = card.child(params.row(
+                    area(8., 29., 419., 81.).when(dim, |d| d.opacity(0.5)),
+                    knobs,
+                ));
+            }
+            body = body.child(params.envelope_card(card, title, ids, release, dim, top));
+        }
+        body
+    }
+
     fn sampler(&self, body: Div, cx: &Context<Self>) -> Div {
-        let rows = [
-            [2040, 2000, 2001, 2002, 2003, 2004, 2005, 2015, 2014],
-            [2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013, 0],
-        ];
-        let mut body = body.children(rows.iter().enumerate().map(|(i, row)| {
-            let ids = &row[..9 - i];
-            self.row(
-                area(10., 356. + i as f32 * 97., 878., 90.)
-                    .bg(theme::card())
-                    .rounded(px(6.)),
-                ids,
-                cx,
-            )
-        }));
+        let params = self.parameters.read(cx);
+        let mut body = self
+            .envelope_cards(body.font_features(widgets::even_digits()), 433., true, cx)
+            .child(params.tabs(area(10., 42., 258., 26.), 2040));
         let zones = &self.data.zones;
         let current = zones
             .iter()
@@ -234,168 +334,89 @@ impl Panel {
             .unwrap_or(0);
         let Some(view) = zones.get(current) else {
             return body.child(
-                area(10., 45., 878., 300.)
+                area(10., 76., 878., 349.)
                     .bg(theme::lcd())
                     .rounded(px(7.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(15.))
+                    .text_size(px(14.))
                     .child("Drop an audio file or region here to load a sample"),
             );
         };
         let id = view.id;
-        let z = self.selection.trim.map_or(view.zone, |t| t.preview);
-        let frames = view
-            .peaks
-            .as_ref()
-            .map_or(z.end, |peaks| peaks.frames() as u64)
-            .max(1);
-        let wave = area(10., 45., 878., 163.).bg(theme::lcd()).rounded(px(6.));
-        let mut wave = if let Some(peaks) = view.peaks.clone() {
-            let slices: Vec<_> = zones
-                .iter()
-                .filter(|s| s.zone.file == z.file && s.id != id)
-                .map(|s| s.zone.start)
-                .collect();
-            wave.child(
-                canvas(
-                    |_, _, _| (),
-                    move |b, _, w, _| {
-                        let scale = b.size.width / (frames as f32);
-                        let x = |n: u64| b.left() + scale * (n as f32);
-                        let region = Rect::from_corners(
-                            point(x(z.start), b.top()),
-                            point(x(z.end), b.bottom()),
-                        );
-                        rect(w, region, theme::accent_soft());
-                        if let Some((a, end)) = z.sustain {
-                            rect(
-                                w,
-                                Rect::from_corners(point(x(a), b.top()), point(x(end), b.bottom())),
-                                theme::cycle().opacity(0.13),
-                            );
-                        }
-                        let level = peaks.level_for((frames / 878) as usize);
-                        for i in 0..878 {
-                            let start = (i * frames / 878) as usize;
-                            let end = (((i + 1) * frames / 878) as usize).max(start + 1);
-                            let (lo, hi) = peaks.range(level, start..end);
-                            let y = b.center().y;
-                            vertical(
-                                w,
-                                b.left() + px(i as f32),
-                                y - px(hi * 59.),
-                                y - px(lo * 59.) + px(1.),
-                                theme::accent(),
-                            );
-                        }
-                        for &slice in &slices {
-                            vertical(w, x(slice), b.top(), b.bottom(), theme::text_dim());
-                        }
-                    },
-                )
-                .size_full(),
+        let z = self
+            .selection
+            .trim
+            .filter(|t| t.id == id)
+            .map_or(view.zone, |t| t.preview);
+        let slicing = self.slicing(id, cx);
+        body = body
+            .child(
+                area(282., 42., 530., 26.)
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(div().min_w_0().truncate().child(view.name.clone()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(theme::text_dim())
+                            .child(format!("{} of {}", current + 1, zones.len())),
+                    ),
             )
-        } else {
-            let status = match view.state {
-                FileState::Downloading(v) => format!("Receiving sample   {:.0}%", 100. * v),
-                FileState::Loading(v) => format!("Loading sample   {:.0}%", 100. * v),
-                FileState::Damaged => "Unreadable sample · Load another file".into(),
-                _ => "Waiting for sample · This zone is silent".into(),
-            };
-            wave.flex().items_center().justify_center().child(status)
-        };
-        let mut markers = vec![(z.start, "Start", 0.), (z.end, "End", 0.)];
-        if let Some((a, b)) = z.sustain {
-            markers.extend([
-                (a, "Loop In", 142.),
-                (b, "Loop Out", 142.),
-                (b - z.crossfade, "Fade", 116.),
-            ])
-        }
-        for (handle, (at, label, y)) in markers.into_iter().enumerate() {
-            let x = (878. * at as f32 / frames as f32).clamp(0., 876.);
-            let color = if handle < 2 {
-                theme::accent()
-            } else {
-                theme::cycle()
-            };
-            let left = if handle == 1 || handle == 3 {
-                x - 58.
-            } else {
-                x
-            };
-            wave = wave.child(area(x, 0., 1., 163.).bg(color)).child(
-                widgets::findable(
-                    area(left.clamp(0., 818.), y, 60., 21.),
-                    format!("sample-{handle}"),
-                    label,
-                )
-                .rounded(px(4.))
-                .bg(color)
-                .text_color(theme::on(color))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(11.))
-                .child(label)
-                .cursor(CursorStyle::ResizeLeftRight)
-                .debug_selector(move || format!("sample-{handle}"))
-                .id(("sample", handle))
-                .accessibility_id(format!("sample-{handle}"))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |p, e: &MouseDownEvent, _, cx| {
-                        p.selection.trim = Some(Trim {
-                            id,
-                            handle,
-                            x: e.position.x,
-                            initial: z,
-                            preview: z,
-                            frames,
-                        });
-                        cx.notify();
-                    }),
-                ),
-            );
-        }
-        body = body.child(wave);
+            .child(self.waveform(view, z, cx));
         let first = current / 10 * 10;
         for (i, s) in zones.iter().enumerate().skip(first).take(10) {
             let key = s.zone.root;
-            let name = if s.state == FileState::Ready {
-                key_name(key)
-            } else {
-                "Waiting".into()
-            };
+            let shared = zones.iter().any(|other| {
+                other.id != s.id
+                    && other.zone.keys.0 <= s.zone.keys.1
+                    && s.zone.keys.0 <= other.zone.keys.1
+            });
+            let name = format!("{}{}", key_name(key), if shared { "  +" } else { "" });
+            let tip = format!(
+                "{} · {} – {}{}",
+                s.name,
+                key_name(s.zone.keys.0),
+                key_name(s.zone.keys.1),
+                if shared { " · Shared keys" } else { "" }
+            );
             let zone = s.id;
             body = body.child(
-                area(45. + (i - first) as f32 * 81., 217., 76., 52.).child(
+                area(45. + (i - first) as f32 * 81., 327., 76., 36.).child(
                     widgets::findable(
-                        button(name, i == current).relative(),
+                        button(name, i == current)
+                            .when(i != current, |d| d.bg(theme::card()))
+                            .relative(),
                         format!("zone-{i}"),
-                        format!("Key {}", key_name(key)),
+                        tip.clone(),
                     )
                     .flex_col()
                     .size_full()
                     .child(
                         div()
                             .text_color(theme::text_dim())
-                            .text_size(px(10.))
-                            .child(match s.zone.keys {
-                                (low, high) if low == high => key_name(low),
-                                (low, high) => format!("{} – {}", key_name(low), key_name(high)),
+                            .text_size(px(11.))
+                            .max_w(px(70.))
+                            .truncate()
+                            .child(if s.state == FileState::Ready {
+                                s.name.clone()
+                            } else {
+                                "Waiting".into()
                             }),
                     )
                     .debug_selector(move || format!("zone-{i}"))
                     .id(("zone", i))
+                    .tooltip(widgets::tip(tip))
                     .accessibility_id(format!("zone-{i}"))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |p, _, _, cx| {
-                            p.selection.zone = Some(zone);
-                            p.play(key, cx);
+                            p.select_zone(zone, cx);
+                            p.selection.held = Some(zone);
+                            cx.emit(PanelEvent::Preview(zone, true));
+                            cx.notify();
                         }),
                     ),
                 ),
@@ -406,127 +427,164 @@ impl Panel {
             (858., "›", (current + 1).min(zones.len() - 1)),
         ] {
             let zone = zones[index].id;
-            body = body.child(area(x, 217., 30., 52.).child(
+            body = body.child(area(x, 327., 30., 36.).child(
                 button(text, false).size_full().on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |p, _, _, cx| {
-                        p.selection.zone = Some(zone);
+                        p.select_zone(zone, cx);
                         cx.notify();
                     }),
                 ),
             ));
         }
-        for (i, label) in ["Loop", "Reverse", "Map from C1", "Remove"]
-            .into_iter()
-            .enumerate()
-        {
-            let lit = match i {
-                0 => z.sustain.is_some(),
-                1 => z.reverse,
-                _ => false,
+        let mut strip = area(10., 371., 878., 54.).rounded(px(6.)).bg(theme::card());
+        for (x, width, group) in [
+            (6., 138., "Keys"),
+            (156., 92., "Velocity"),
+            (260., 234., "Sound"),
+        ] {
+            strip = strip.child(
+                area(x, 2., width, 15.)
+                    .text_center()
+                    .text_size(px(11.))
+                    .text_color(theme::text_dim())
+                    .child(group),
+            );
+        }
+        for x in [150., 254., 500.] {
+            strip = strip.child(area(x, 6., 1., 42.).bg(theme::divider()));
+        }
+        let fields = [
+            (6., 46., "Root", key_name(z.root)),
+            (52., 46., "Low", key_name(z.keys.0)),
+            (98., 46., "High", key_name(z.keys.1)),
+            (156., 46., "Low", z.velocities.0.to_string()),
+            (202., 46., "High", z.velocities.1.to_string()),
+            (260., 70., "Gain", format!("{:.1} dB", z.gain_db)),
+            (330., 52., "Pan", format!("{:.2}", z.pan)),
+            (382., 64., "Fine", format!("{:.0} ct", z.cents)),
+            (446., 48., "Choke", z.choke.to_string()),
+        ];
+        for (i, (x, width, title, value)) in fields.into_iter().enumerate() {
+            let group = match i {
+                1 | 2 => "Key ",
+                3 | 4 => "Velocity ",
+                _ => "",
             };
-            body = body.child(
-                area(10. + 112. * i as f32, 280., 105., 28.).child(
-                    widgets::findable(
-                        button(label, lit).relative(),
-                        format!("sampler-{label}"),
-                        label,
+            let label = format!("{group}{title} {value}");
+            let field = named(captioned(title, value), format!("zone-field-{i}"), label)
+                .role(gpui::Role::Slider)
+                .cursor(CursorStyle::ResizeUpDown)
+                .hover(|s| s.bg(theme::control_hover()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |p, e: &MouseDownEvent, w, cx| {
+                        p.begin_trim(Trim::new(id, z, waveform::Handle::Field(i), e), w, cx);
+                    }),
+                );
+            strip = strip.child(area(x, 17., width, 35.).child(field));
+        }
+        for (x, width, label, on) in [
+            (509., 51., "Loop", z.sustain.is_some()),
+            (564., 64., "Reverse", z.reverse),
+        ] {
+            strip = strip.child(area(x, 14., width, 26.).child(
+                named(button(label, on), format!("sampler-{label}"), label).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |_, _, _, cx| {
+                        let mut next = z;
+                        if label == "Loop" {
+                            next.sustain = z.sustain.is_none().then_some((z.start, z.end));
+                            next.crossfade = 0;
+                        } else {
+                            next.reverse = !z.reverse;
+                        }
+                        cx.emit(PanelEvent::Zone(id, next));
+                    }),
+                ),
+            ));
+        }
+        if slicing {
+            let armed = self.selection.learn == Some(id);
+            let learn = if armed { "Play a key…" } else { "Learn Key" };
+            strip = strip.child(
+                area(638., 15., 78., 24.).child(
+                    named(
+                        button(learn, armed).text_size(px(11.)),
+                        "slice-learn".into(),
+                        learn,
                     )
-                    .size_full()
-                    .debug_selector(move || format!("sampler-{label}"))
-                    .id(("sampler", i))
-                    .accessibility_id(format!("sampler-{label}"))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |p, _, _, cx| {
-                            let mut next = z;
-                            match i {
-                                0 => {
-                                    next.sustain = z.sustain.is_none().then_some((z.start, z.end));
-                                    next.crossfade = 0;
-                                }
-                                1 => next.reverse = !z.reverse,
-                                2 => return cx.emit(PanelEvent::Map(p.data.slot)),
-                                _ => return cx.emit(PanelEvent::Remove(id)),
-                            }
-                            cx.emit(PanelEvent::Zone(id, next));
-                        }),
-                    ),
-                ),
-            );
-        }
-        let summary = format!(
-            "Zone {} of {}    ·    {:.3} – {:.3} s    ·    Fade {:.0} ms",
-            current + 1,
-            zones.len(),
-            z.start as f64 / SAMPLE_RATE,
-            z.end as f64 / SAMPLE_RATE,
-            z.crossfade as f64 / SAMPLE_RATE * 1000.
-        );
-        body = body.child(area(465., 286., 420., 20.).child(summary));
-        let fields = [
-            format!("Root {}", key_name(z.root)),
-            format!("Low {}", key_name(z.keys.0)),
-            format!("High {}", key_name(z.keys.1)),
-            format!("Vel Lo {}", z.velocities.0),
-            format!("Vel Hi {}", z.velocities.1),
-            format!("{:.1} dB", z.gain_db),
-            format!("Pan {:.2}", z.pan),
-            format!("{:.0} ct", z.cents),
-            format!("Choke {}", z.choke),
-        ];
-        for (i, label) in fields.into_iter().enumerate() {
-            body = body.child(
-                area(10. + 98. * i as f32, 317., 93., 29.).child(
-                    widgets::findable(
-                        button(label.clone(), false).relative(),
-                        format!("zone-field-{i}"),
-                        label,
-                    )
-                    .size_full()
-                    .cursor(CursorStyle::ResizeUpDown)
-                    .id(("zone-field", i))
-                    .accessibility_id(format!("zone-field-{i}"))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |p, e: &MouseDownEvent, _, cx| {
-                            p.selection.trim = Some(Trim {
-                                id,
-                                handle: 5 + i,
-                                x: e.position.y,
-                                initial: z,
-                                preview: z,
-                                frames,
-                            });
+                            p.selection.learn = (!armed).then_some(id);
                             cx.notify();
                         }),
                     ),
                 ),
             );
         }
-        body
+        let map = named(
+            button("Map from C1", false).text_size(px(11.)),
+            "sampler-Map from C1".into(),
+            "Map from C1",
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|p, _, _, cx| cx.emit(PanelEvent::Map(p.data.slot))),
+        );
+        let remove = named(
+            centered()
+                .text_size(px(11.))
+                .text_color(theme::text_dim())
+                .cursor_pointer()
+                .child("Remove"),
+            "sampler-Remove".into(),
+            "Remove",
+        )
+        .hover(|s| s.text_color(theme::alarm()))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::Remove(id))),
+        );
+        body.child(
+            strip
+                .child(area(720., 15., 88., 24.).child(map))
+                .child(area(812., 15., 62., 24.).child(remove)),
+        )
     }
 
     pub(super) fn sample_tracker(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        if self.selection.playing.is_none() && self.selection.trim.is_none() {
+        if self.selection.held.is_none()
+            && self.selection.playing.is_none()
+            && self.selection.trim.is_none()
+            && !self.slice_dragging()
+        {
             return None;
         }
         let view = cx.weak_entity();
-        Some(widgets::pointer_tracker(move |pos, _, cx| {
+        Some(widgets::pointer_tracker(move |pos, w, cx| {
             let _ = view.update(cx, |p, cx| {
                 if let Some(pos) = pos {
-                    if let Some(t) = p.selection.trim.as_mut() {
-                        t.move_to(if t.handle < 5 { pos.x } else { pos.y });
+                    if p.slice_dragging() {
+                        p.drag_slice(pos);
+                        cx.notify();
+                    } else if p.selection.trim.is_some() {
+                        p.move_trim(pos, w, cx);
                         cx.notify();
                     }
                 } else {
+                    p.release_slice(cx);
+                    if let Some(id) = p.selection.held.take() {
+                        cx.emit(PanelEvent::Preview(id, false));
+                    }
                     if let Some(key) = p.selection.playing.take() {
                         cx.emit(PanelEvent::Play(p.data.slot, key, false));
                     }
                     if let Some(t) = p.selection.trim.take()
                         && t.preview != t.initial
                     {
-                        cx.emit(PanelEvent::Zone(t.id, t.preview));
+                        p.finish_trim(t, cx);
                     }
                     cx.notify();
                 }
@@ -535,43 +593,8 @@ impl Panel {
     }
 }
 
-impl Trim {
-    fn move_to(&mut self, x: Pixels) {
-        if self.handle >= 5 {
-            let d = f64::from(f32::from(self.x - x));
-            let shift = |n: u8| n.saturating_add_signed(d.round() as i8).min(127);
-            let mut z = self.initial;
-            match self.handle - 5 {
-                0 => z.root = shift(z.root),
-                1 => z.keys.0 = shift(z.keys.0).min(z.keys.1),
-                2 => z.keys.1 = shift(z.keys.1).max(z.keys.0),
-                3 => z.velocities.0 = shift(z.velocities.0).clamp(1, z.velocities.1),
-                4 => z.velocities.1 = shift(z.velocities.1).max(z.velocities.0),
-                5 => z.gain_db = (z.gain_db + d * 0.25).clamp(-96., 24.),
-                6 => z.pan = (z.pan + d * 0.01).clamp(-1., 1.),
-                7 => z.cents = (z.cents + d).clamp(-1200., 1200.),
-                _ => z.choke = shift(z.choke),
-            }
-            self.preview = z;
-            return;
-        }
-        let delta = (f64::from(f32::from(x - self.x)) * self.frames as f64 / 878.).round() as i64;
-        let mut z = self.initial;
-        let (mut a, mut b) = z.sustain.unwrap_or((z.start, z.end));
-        let shift = |n: u64| n.saturating_add_signed(delta);
-        match self.handle {
-            0 => z.start = shift(z.start).min(z.end - 1),
-            1 => z.end = shift(z.end).min(self.frames).max(z.start + 1),
-            2 => a = shift(a).clamp(z.start, b - 1),
-            3 => b = shift(b).clamp(a + 1, z.end),
-            _ => z.crossfade = z.crossfade.saturating_add_signed(-delta),
-        }
-        if z.sustain.is_some() {
-            a = a.clamp(z.start, z.end - 1);
-            b = b.clamp(a + 1, z.end);
-            z.crossfade = z.crossfade.min((b - a) / 2);
-            z.sustain = Some((a, b));
-        }
-        self.preview = z;
-    }
+#[test]
+fn named_sampler_controls_have_a_role_in_the_accessibility_tree() {
+    let control = named(div(), "sampler-Loop".into(), "Loop");
+    assert!(gpui::Element::a11y_role(&control).is_some());
 }

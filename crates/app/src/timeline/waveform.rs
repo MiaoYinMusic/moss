@@ -13,9 +13,9 @@ pub enum Waveform<'a> {
     Even {
         peaks: &'a Peaks,
         level: usize,
+        ticks_per_column: f64,
         offset: f64,
         scale: f64,
-        width: f64,
     },
     Preview {
         peaks: &'a Peaks,
@@ -98,9 +98,9 @@ impl<'a> Waveform<'a> {
         Self::Even {
             peaks,
             level: peaks.level_for(width as usize),
+            ticks_per_column,
             offset,
             scale,
-            width,
         }
     }
 
@@ -110,12 +110,18 @@ impl<'a> Waveform<'a> {
             Self::Even {
                 peaks,
                 level,
+                ticks_per_column,
                 offset,
                 scale,
-                width,
             } => {
                 let from = offset + ticks.start * scale;
-                peaks.range(level, from as usize..(from + width).ceil() as usize)
+                let to = offset + ticks.end * scale;
+                let level = if ticks.end < ticks.start + ticks_per_column {
+                    peaks.level_for((to - from) as usize)
+                } else {
+                    level
+                };
+                peaks.range(level, from as usize..to.ceil() as usize)
             }
             Self::Preview {
                 peaks,
@@ -194,6 +200,26 @@ pub fn synthetic(file: FileHash, length: Ticks) -> Peaks {
 mod tests {
     use super::*;
     use moss_project_model::{Bpm, FlexPoint, NewRecording, TrackId, demo};
+
+    #[test]
+    fn a_full_column_keeps_its_level_at_a_fractional_offset() {
+        let mut peaks = Peaks::new();
+        peaks.append(&[1.; 512]).unwrap();
+        peaks.append(&[0.; 3584]).unwrap();
+        let wave = Waveform::new(&peaks, 256.1, 1., 1024.);
+        assert_eq!(wave.column(0.0..1024.), peaks.range(1, 256..1281));
+    }
+
+    #[test]
+    fn a_partial_column_stops_at_the_section_edge() {
+        let mut peaks = Peaks::new();
+        peaks.append(&[0.25; 512]).unwrap();
+        peaks.append(&[1.; 512]).unwrap();
+        for width in [512., 1024.] {
+            let wave = Waveform::new(&peaks, 0., 1., width);
+            assert_eq!(wave.column(128.0..256.), peaks.range(0, 128..256));
+        }
+    }
 
     #[test]
     fn a_recording_preview_uses_the_elapsed_time_of_each_beat() {

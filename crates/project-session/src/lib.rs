@@ -27,6 +27,7 @@ pub use effects::{
 pub use moss_project_model::MidiEffect;
 mod error;
 mod midi_files;
+pub use midi_files::MidiPreview;
 mod playback_plan;
 mod plugin_ownership;
 mod profile;
@@ -54,8 +55,8 @@ pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, BuildWait, Destination, ExportOptions,
     FileImport, FileState, FilesPerBounce, GainMethod, GainProcess, GainTarget, InPlaceOptions,
     JobId, Late, LevelResult, LoadedPlugin, Meter as LevelMeter, Normalize, Pitches, PluginHost,
-    RegionLevels, RenderOptions, Reply, SampleTarget, SliceAt, SlotState, SlotStatus, SourceAction,
-    SystemPlugins, UnavailableAudio, has_regions,
+    RegionLevels, RenderOptions, Reply, SampleTarget, SliceAt, SliceBy, SlotState, SlotStatus,
+    SourceAction, SystemPlugins, UnavailableAudio, has_regions, recorded_tempos, slice_tempo,
 };
 pub use state::{Changed, InputMonitoring, Job, JobKind, Output, Preferences, Setup, TrackState};
 pub use transport::{Audition, Transport};

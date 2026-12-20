@@ -208,6 +208,8 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 
 ## Import, export and bounce
 
+Drag an audio or MIDI file over Tracks to see where each region will land and how long it is. Drag audio over a track header to see where Moss will create or fill a Sampler, or over the open Sampler to preview the waveform and duration before dropping.
+
 | Area | Key or gesture | Linux | Result |
 | --- | --- | --- | --- |
 | Import MIDI | ⌘I or drag from Finder | Ctrl+I or drag from the file manager | File → Import → MIDI File… places the file at the bar line nearest the playhead. Drop files at the bar line nearest the pointer, even alongside audio. Each file takes one undo. Moss reads only formats 0 and 1 with quarter-note timing. Moss creates a software instrument track for each channel with notes in each file track. Split files larger than 64 MiB or files whose import or undo change exceeds 4 MiB |

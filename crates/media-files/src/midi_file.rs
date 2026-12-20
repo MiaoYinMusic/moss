@@ -62,12 +62,25 @@ pub enum Control {
 }
 
 pub fn read(path: &Path) -> Result<Song> {
+    read_until_cancelled(path, || false)
+}
+
+pub fn read_until_cancelled(path: &Path, cancelled: impl Fn() -> bool) -> Result<Song> {
     // Limit actual bytes read even if the file grows under us.
+    let mut input = File::open(path)?.take(MAX_BYTES + 1);
     let mut bytes = Vec::new();
-    File::open(path)?
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    parse(&bytes)
+    let mut chunk = [0; 32768];
+    loop {
+        if cancelled() {
+            return Err(MediaError::Cancelled);
+        }
+        let n = input.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+    }
+    parse_bytes(&bytes, &cancelled)
 }
 
 struct Input<'a>(&'a [u8]);
@@ -118,6 +131,10 @@ impl<'a> Input<'a> {
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Song> {
+    parse_bytes(bytes, &|| false)
+}
+
+fn parse_bytes(bytes: &[u8], cancelled: &dyn Fn() -> bool) -> Result<Song> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(LARGE);
     }
@@ -162,7 +179,7 @@ pub fn parse(bytes: &[u8]) -> Result<Song> {
         };
         if tag == b"MTrk" {
             found += 1;
-            parse_track(data, &mut song, &mut remaining, &mut names_left)?;
+            parse_track(data, &mut song, &mut remaining, &mut names_left, cancelled)?;
         }
     }
     if found == 0 {
@@ -264,6 +281,7 @@ fn parse_track(
     song: &mut Song,
     remaining: &mut usize,
     names_left: &mut usize,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<()> {
     let mut name = None;
     let mut tracks = BTreeMap::<u8, Track>::new();
@@ -271,6 +289,9 @@ fn parse_track(
     let mut running = None;
     let mut tick = 0_u64;
     while !input.0.is_empty() {
+        if remaining.is_multiple_of(1024) && cancelled() {
+            return Err(MediaError::Cancelled);
+        }
         *remaining = remaining.checked_sub(1).ok_or(LARGE)?;
         tick += u64::from(input.variable()?);
         let status = match input.0.first() {

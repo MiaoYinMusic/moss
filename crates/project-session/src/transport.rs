@@ -124,6 +124,7 @@ impl Session {
     /// Stops where it is, and ends a recording. If nothing plays, goes back to the
     /// start of the cycle or of the project.
     pub fn stop(&mut self) {
+        self.stop_sample(None);
         if self.core.transport.recording {
             self.punch_out();
         } else if !self.core.transport.playing {
@@ -210,6 +211,9 @@ impl Session {
             false => start.unwrap_or(here),
         };
         let result = self.recording.start(&mut self.core, from);
+        if !self.recording.can_audition() {
+            self.stop_sample(None);
+        }
         if result.is_err() {
             self.sharing.come_back(&mut self.core);
         }

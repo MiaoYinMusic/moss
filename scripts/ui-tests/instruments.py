@@ -45,12 +45,12 @@ anna.until("here sample Ready")
 anna.do("shot after.png")
 ben.until("here sample Ready")
 anna.do("click 300,842", "click #instrument-slot")
-anna.do("click #sampler-Loop", "drag #sample-3 #sample-3+-145,0",
-        "drag #sample-4 #sample-4+-85,0", "move 410,120", "shot Sampler.png",
-        "click #knob-2040", 'click "One Shot"')
+anna.do("click #sampler-Loop", "wait-idle", "drag #sample-3 #sample-3+-145,0", "wait-idle",
+        "drag #sample-4 #sample-4+-85,0", "wait-idle", "move 410,120", "shot Sampler.png",
+        "click #tab-2040-1")
 expect('knob "" "Mode" One Shot')
 # Release a One Shot while it is playing, then switch to Classic with a loop.
-anna.do("click #zone-0", "click #knob-2040", 'click "Classic"', "click #effect-close")
+anna.do("click #zone-0", "click #tab-2040-0", "click #effect-close")
 agree()
 # Remove the old audio region. Only Sampler should be heard in the bounce.
 anna.do("click 515,260", "key backspace")

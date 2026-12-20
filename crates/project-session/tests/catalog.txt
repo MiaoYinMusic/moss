@@ -1,0 +1,268 @@
+[Synth]
+2000|Filter||choice ["Low Pass", "Band Pass", "High Pass", "Off"]|0
+2001|Cutoff||range 20 1200 20080 Hertz|1800
+2002|Resonance||range 0 50 100 Percent|15
+2003|Env Depth||range -72 0 72 Semitones|22
+2004|Key Track||range 0 50 100 Percent|35
+2005|Velocity||range 0 50 100 Percent|65
+2006|Amp Attack||range 0 200 6600 Milliseconds|6
+2007|Amp Decay||range 0 200 6600 Milliseconds|380
+2008|Amp Sustain||range 0 50 100 Percent|62
+2009|Amp Release||range 0 200 6600 Milliseconds|240
+2010|Filter Attack||range 0 200 6600 Milliseconds|3
+2011|Filter Decay||range 0 200 6600 Milliseconds|320
+2012|Filter Sustain||range 0 50 100 Percent|15
+2013|Filter Release||range 0 200 6600 Milliseconds|250
+2014|Level||range -60 -27 6 Decibels|-12
+2015|Voices||range 1 8.5 16 Factor|16
+2016|Osc A||choice ["Saw", "Pulse", "Triangle", "Sine"]|0
+2017|Osc B||choice ["Saw", "Pulse", "Triangle", "Sine"]|1
+2018|Mix B||range 0 50 100 Percent|35
+2019|Width||range 5 50 95 Percent|48
+2020|Detune||range -1 0 1 Semitones|0.07
+2021|Octave B||choice ["−2", "−1", "0", "+1", "+2"]|2
+2022|Sub||range 0 50 100 Percent|10
+2023|Noise||range 0 50 100 Percent|0
+2024|LFO To||choice ["Pitch", "Filter", "Level"]|0
+2025|Rate||range 0.05 10.025 20 Hertz|5
+2026|Depth||range 0 50 100 Percent|0
+2027|Unison||choice ["1", "2", "3", "4"]|0
+2028|Spread||range 0 50 100 Percent|45
+2029|Glide||range 0 200 6600 Milliseconds|70
+2030|Bend||range 0 12 24 Semitones|2
+2031|Vel Filter||range 0 50 100 Percent|40
+[Drums]
+2100|Tune|Kick|range -12 0 12 Semitones|0
+2101|Decay|Kick|range 10 115 220 Percent|100
+2102|Tone|Kick|range 0 50 100 Percent|50
+2103|Level|Kick|range -60 -27 6 Decibels|0
+2104|Pan|Kick|range -100 0 100 Percent|0
+2105|Tune|Snare|range -12 0 12 Semitones|0
+2106|Decay|Snare|range 10 115 220 Percent|100
+2107|Tone|Snare|range 0 50 100 Percent|50
+2108|Level|Snare|range -60 -27 6 Decibels|0
+2109|Pan|Snare|range -100 0 100 Percent|0
+2110|Tune|Rim|range -12 0 12 Semitones|0
+2111|Decay|Rim|range 10 115 220 Percent|100
+2112|Tone|Rim|range 0 50 100 Percent|50
+2113|Level|Rim|range -60 -27 6 Decibels|0
+2114|Pan|Rim|range -100 0 100 Percent|-10
+2115|Tune|Clap|range -12 0 12 Semitones|0
+2116|Decay|Clap|range 10 115 220 Percent|100
+2117|Tone|Clap|range 0 50 100 Percent|50
+2118|Level|Clap|range -60 -27 6 Decibels|0
+2119|Pan|Clap|range -100 0 100 Percent|8
+2120|Tune|Closed Hat|range -12 0 12 Semitones|0
+2121|Decay|Closed Hat|range 10 115 220 Percent|100
+2122|Tone|Closed Hat|range 0 50 100 Percent|50
+2123|Level|Closed Hat|range -60 -27 6 Decibels|0
+2124|Pan|Closed Hat|range -100 0 100 Percent|-20
+2125|Tune|Pedal Hat|range -12 0 12 Semitones|0
+2126|Decay|Pedal Hat|range 10 115 220 Percent|100
+2127|Tone|Pedal Hat|range 0 50 100 Percent|50
+2128|Level|Pedal Hat|range -60 -27 6 Decibels|0
+2129|Pan|Pedal Hat|range -100 0 100 Percent|-20
+2130|Tune|Open Hat|range -12 0 12 Semitones|0
+2131|Decay|Open Hat|range 10 115 220 Percent|100
+2132|Tone|Open Hat|range 0 50 100 Percent|50
+2133|Level|Open Hat|range -60 -27 6 Decibels|0
+2134|Pan|Open Hat|range -100 0 100 Percent|-20
+2135|Tune|Tight Snare|range -12 0 12 Semitones|0
+2136|Decay|Tight Snare|range 10 115 220 Percent|100
+2137|Tone|Tight Snare|range 0 50 100 Percent|50
+2138|Level|Tight Snare|range -60 -27 6 Decibels|0
+2139|Pan|Tight Snare|range -100 0 100 Percent|0
+2140|Tune|Low Tom|range -12 0 12 Semitones|0
+2141|Decay|Low Tom|range 10 115 220 Percent|100
+2142|Tone|Low Tom|range 0 50 100 Percent|50
+2143|Level|Low Tom|range -60 -27 6 Decibels|0
+2144|Pan|Low Tom|range -100 0 100 Percent|28
+2145|Tune|Mid Tom|range -12 0 12 Semitones|0
+2146|Decay|Mid Tom|range 10 115 220 Percent|100
+2147|Tone|Mid Tom|range 0 50 100 Percent|50
+2148|Level|Mid Tom|range -60 -27 6 Decibels|0
+2149|Pan|Mid Tom|range -100 0 100 Percent|0
+2150|Tune|High Tom|range -12 0 12 Semitones|0
+2151|Decay|High Tom|range 10 115 220 Percent|100
+2152|Tone|High Tom|range 0 50 100 Percent|50
+2153|Level|High Tom|range -60 -27 6 Decibels|0
+2154|Pan|High Tom|range -100 0 100 Percent|-25
+2155|Tune|Cowbell|range -12 0 12 Semitones|0
+2156|Decay|Cowbell|range 10 115 220 Percent|100
+2157|Tone|Cowbell|range 0 50 100 Percent|50
+2158|Level|Cowbell|range -60 -27 6 Decibels|0
+2159|Pan|Cowbell|range -100 0 100 Percent|25
+2160|Tune|Crash|range -12 0 12 Semitones|0
+2161|Decay|Crash|range 10 115 220 Percent|100
+2162|Tone|Crash|range 0 50 100 Percent|50
+2163|Level|Crash|range -60 -27 6 Decibels|0
+2164|Pan|Crash|range -100 0 100 Percent|-30
+2165|Tune|Ride|range -12 0 12 Semitones|0
+2166|Decay|Ride|range 10 115 220 Percent|100
+2167|Tone|Ride|range 0 50 100 Percent|50
+2168|Level|Ride|range -60 -27 6 Decibels|0
+2169|Pan|Ride|range -100 0 100 Percent|25
+2170|Tune|Tambourine|range -12 0 12 Semitones|0
+2171|Decay|Tambourine|range 10 115 220 Percent|100
+2172|Tone|Tambourine|range 0 50 100 Percent|50
+2173|Level|Tambourine|range -60 -27 6 Decibels|0
+2174|Pan|Tambourine|range -100 0 100 Percent|12
+2175|Tune|Shaker|range -12 0 12 Semitones|0
+2176|Decay|Shaker|range 10 115 220 Percent|100
+2177|Tone|Shaker|range 0 50 100 Percent|50
+2178|Level|Shaker|range -60 -27 6 Decibels|0
+2179|Pan|Shaker|range -100 0 100 Percent|-15
+[Sampler]
+2000|Filter||choice ["Low Pass", "Band Pass", "High Pass", "Off"]|3
+2001|Cutoff||range 20 1200 20080 Hertz|1800
+2002|Resonance||range 0 50 100 Percent|15
+2003|Env Depth||range -72 0 72 Semitones|22
+2004|Key Track||range 0 50 100 Percent|35
+2005|Velocity||range 0 50 100 Percent|65
+2006|Amp Attack||range 0 200 6600 Milliseconds|0
+2007|Amp Decay||range 0 200 6600 Milliseconds|380
+2008|Amp Sustain||range 0 50 100 Percent|100
+2009|Amp Release||range 0 200 6600 Milliseconds|240
+2010|Filter Attack||range 0 200 6600 Milliseconds|3
+2011|Filter Decay||range 0 200 6600 Milliseconds|320
+2012|Filter Sustain||range 0 50 100 Percent|15
+2013|Filter Release||range 0 200 6600 Milliseconds|250
+2014|Level||range -60 -27 6 Decibels|0
+2015|Voices||range 1 32.5 64 Factor|64
+2040|Mode||choice ["Classic", "One Shot", "Slice"]|0
+[Gain]
+0|Gain||range -96 -12 24 Decibels|0
+1|Balance||range -100 0 100 Percent|0
+2|Stereo Width||range 0 100 200 Percent|100
+3|Mono||switch|0
+4|Invert Left||switch|0
+5|Invert Right||switch|0
+6|Swap Channels||switch|0
+[EQ]
+100|On|Low Cut|switch|0
+101|Frequency|Low Cut|range 20 1000 20000 Hertz|30
+102|Slope|Low Cut|choice ["12 dB/oct", "24 dB/oct", "48 dB/oct"]|0
+103|Q|Low Cut|range 0.1 2 100 Factor|0.7071067811865476
+200|On|Low Shelf|switch|1
+201|Frequency|Low Shelf|range 20 1000 20000 Hertz|100
+202|Gain|Low Shelf|range -24 0 24 Decibels|0
+203|Q|Low Shelf|range 0.1 2 100 Factor|0.7071067811865476
+300|On|Band 3|switch|1
+301|Frequency|Band 3|range 20 1000 20000 Hertz|250
+302|Gain|Band 3|range -24 0 24 Decibels|0
+303|Q|Band 3|range 0.1 2 100 Factor|1
+400|On|Band 4|switch|1
+401|Frequency|Band 4|range 20 1000 20000 Hertz|600
+402|Gain|Band 4|range -24 0 24 Decibels|0
+403|Q|Band 4|range 0.1 2 100 Factor|1
+500|On|Band 5|switch|1
+501|Frequency|Band 5|range 20 1000 20000 Hertz|1500
+502|Gain|Band 5|range -24 0 24 Decibels|0
+503|Q|Band 5|range 0.1 2 100 Factor|1
+600|On|Band 6|switch|1
+601|Frequency|Band 6|range 20 1000 20000 Hertz|3500
+602|Gain|Band 6|range -24 0 24 Decibels|0
+603|Q|Band 6|range 0.1 2 100 Factor|1
+700|On|High Shelf|switch|1
+701|Frequency|High Shelf|range 20 1000 20000 Hertz|8000
+702|Gain|High Shelf|range -24 0 24 Decibels|0
+703|Q|High Shelf|range 0.1 2 100 Factor|0.7071067811865476
+800|On|High Cut|switch|0
+801|Frequency|High Cut|range 20 1000 20000 Hertz|18000
+802|Slope|High Cut|choice ["12 dB/oct", "24 dB/oct", "48 dB/oct"]|0
+803|Q|High Cut|range 0.1 2 100 Factor|0.7071067811865476
+0|Output Gain||range -24 0 24 Decibels|0
+[Compressor]
+0|Threshold||range -60 -30 0 Decibels|-18
+1|Ratio||range 1 4 30 Ratio|4
+2|Knee||range 0 12 24 Decibels|6
+3|Attack||range 0.1 10 200 Milliseconds|10
+4|Release||range 5 100 3000 Milliseconds|150
+5|Auto Release||switch|0
+6|Makeup Gain||range -24 0 24 Decibels|0
+7|Auto Gain||switch|0
+8|Mix||range 0 50 100 Percent|100
+10|Detector||choice ["Peak", "RMS"]|0
+11|Stereo Link||range 0 50 100 Percent|100
+12|Detector Low Cut||range 0 100 1000 Hertz|0
+20|Character||choice ["Digital", "Opto"]|0
+21|Filter||choice ["Off", "Low Cut", "High Cut"]|0
+22|Frequency||range 20 1000 20000 Hertz|100
+23|Listen||switch|0
+[Reverb]
+0|Type||choice ["Room", "Hall", "Plate"]|1
+1|Size||range 25 100 175 Percent|100
+2|Decay||range 0.2 2 20 Seconds|2.4
+3|Pre-Delay||range 0 35 250 Milliseconds|24
+4|Damping||range 0 50 100 Percent|40
+5|Low Cut||range 20 160 2000 Hertz|120
+6|High Cut||range 1000 6000 20000 Hertz|10500
+7|Modulation||range 0 50 100 Percent|30
+8|Diffusion||range 0 50 100 Percent|85
+9|Width||range 0 100 200 Percent|100
+10|Dry||range 0 50 100 Percent|100
+11|Wet||range 0 50 100 Percent|25
+[Delay]
+0|Sync||switch|1
+1|Note||choice ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D"]|10
+2|Time||range 1 250 2000 Milliseconds|250
+3|Feedback||range 0 55 110 Percent|35
+4|Ping-Pong||switch|0
+5|L/R Offset||range -50 0 50 Percent|0
+6|Low Cut||range 20 160 2000 Hertz|80
+7|High Cut||range 1000 6000 20000 Hertz|12000
+8|Modulation||range 0 50 100 Percent|0
+9|Time Change||choice ["Tape", "Crossfade"]|1
+10|Dry||range 0 50 100 Percent|100
+11|Wet||range 0 50 100 Percent|25
+[Limiter]
+0|Input Gain||range -24 0 24 Decibels|0
+1|Ceiling||range -24 -6 0 Decibels|-1
+2|Release||range 5 100 3000 Milliseconds|100
+3|Auto Release||switch|1
+[Gate]
+0|Threshold||range -90 -45 0 Decibels|-40
+1|Hysteresis||range 0 10 30 Decibels|3
+2|Attack||range 0.1 5 200 Milliseconds|1
+3|Hold||range 0 50 2000 Milliseconds|40
+4|Release||range 1 100 3000 Milliseconds|100
+5|Range||range 0 48 96 Decibels|80
+21|Filter||choice ["Off", "Low Cut", "High Cut"]|0
+22|Frequency||range 20 1000 20000 Hertz|100
+23|Listen||switch|0
+[Arpeggiator]
+3000|Order||choice ["Up", "Down", "Up & Down", "Random", "As Played"]|0
+3001|Rate||choice ["1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16", "1/16T", "1/32.", "1/32", "1/32T"]|7
+3002|Octaves||range 1 2.5 4 Factor|1
+3003|Length||range 1 50.5 100 Percent|80
+3004|Swing||range 50 62.5 75 Percent|50
+3005|Latch||switch|0
+3006|Seed||range 0 32767.5 65535 Factor|1
+[Chord]
+3010|Mode||choice ["Transpose", "Per Key"]|0
+3011|Voice 1||range -24 0.5 25 Semitones|0
+3012|Voice 2||range -24 0.5 25 Semitones|4
+3013|Voice 3||range -24 0.5 25 Semitones|7
+3014|Voice 4||range -24 0.5 25 Semitones|25
+3015|Voice 5||range -24 0.5 25 Semitones|25
+3016|Voice 6||range -24 0.5 25 Semitones|25
+[Transposer]
+3020|Transpose||range -24 0 24 Semitones|0
+3021|Scale||choice ["Chromatic", "Major", "Minor", "Major Pentatonic", "Minor Pentatonic", "Dorian", "Mixolydian"]|0
+3022|Root||choice ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"]|0
+[Velocity]
+3030|Scale||range 0 100 200 Percent|100
+3031|Fixed||range 0 63.5 127 Factor|0
+3032|Minimum||range 1 64 127 Factor|1
+3033|Maximum||range 1 64 127 Factor|127
+3034|Key Track||range -127 0 127 Factor|0
+[Note Repeater]
+3040|Repeats||range 1 8.5 16 Factor|3
+3041|Interval||choice ["1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16", "1/16T", "1/32.", "1/32", "1/32T"]|4
+3042|Velocity||range -127 0 127 Factor|-15
+3043|Pitch||range -24 0 24 Semitones|0
+[Randomizer]
+3050|Pitch||range 0 12 24 Semitones|0
+3051|Velocity||range 0 63.5 127 Factor|12
+3052|Delay Ticks||range 0 480 960 Factor|0
+3053|Seed||range 0 32767.5 65535 Factor|1

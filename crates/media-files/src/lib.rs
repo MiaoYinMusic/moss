@@ -8,7 +8,7 @@ pub mod midi_file;
 mod peaks;
 mod record_and_export;
 
-pub use decode_audio::{Sound, read_chunks};
+pub use decode_audio::{Sound, preview_frames, preview_peaks, read_chunks};
 pub use file_store::{Hash, Store};
 pub use peaks::Peaks;
 pub use record_and_export::{Format, Recorder, write_wav};

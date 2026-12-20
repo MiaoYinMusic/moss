@@ -1,10 +1,10 @@
 //! Draw and edit equalizer bands.
 
-use super::controls::Target;
 use super::*;
 use crate::widgets::editor_paint::{label, vertical};
 use moss_effects::eq_response;
 use std::rc::Rc;
+use widgets::parameters::{Handle, Movement};
 
 const X: f32 = 48.;
 const Y: f32 = 80.;
@@ -165,48 +165,21 @@ fn grid(b: Rect, w: &mut Window, cx: &mut App) {
 }
 
 impl Panel {
-    fn band_y(&self, base: u16) -> f32 {
+    fn band_y(&self, base: u16, cx: &App) -> f32 {
         if cut(base) {
             // Cuts have no gain. Vertical travel controls resonance on its knob law.
             let q = base + 3;
             let unit = Effect::Eq
                 .parameter(q)
-                .map_or(0.5, |p| p.to_unit(self.value(q)));
+                .map_or(0.5, |p| p.to_unit(self.value(q, cx)));
             HEIGHT * (1. - unit as f32)
         } else {
-            y_at(self.value(base + 2))
+            y_at(self.value(base + 2, cx))
         }
-    }
-
-    pub(super) fn move_band(&self, base: u16, delta: Pos, enabling: bool) -> Vec<(u16, f64)> {
-        let mut turns = Vec::with_capacity(3);
-        if enabling {
-            turns.push((base, 1.));
-        }
-        let f = self.value(base + 1);
-        let freq = if delta.x == px(0.) {
-            f
-        } else {
-            hz(x_at(f) + f64::from(delta.x / px(1.))).clamp(20., 20000.)
-        };
-        turns.push((base + 1, freq));
-        let id = if cut(base) { base + 3 } else { base + 2 };
-        if let Some(p) = Effect::Eq.parameter(id) {
-            let v = self.value(id);
-            let unit = p.to_unit(v) - f64::from(delta.y / px(HEIGHT));
-            turns.push((
-                id,
-                if delta.y == px(0.) {
-                    v
-                } else {
-                    p.from_unit(unit)
-                },
-            ));
-        }
-        turns
     }
 
     pub(super) fn eq(&self, cx: &Context<Self>) -> Div {
+        let params = self.parameters.read(cx);
         let mut body = div().absolute().inset_0().child(self.curves.plot());
         for (x, name) in [
             (17., "Band"),
@@ -222,7 +195,7 @@ impl Panel {
             );
         }
         for (i, base) in BANDS.into_iter().enumerate() {
-            let on = self.value(base) != 0.;
+            let on = self.value(base, cx) != 0.;
             let name = Effect::Eq.parameter(base).map_or("", |p| p.group);
             let tint = theme::track(i).wave;
             let button = area(11. + 90. * i as f32, 40., 87., 23.)
@@ -239,9 +212,9 @@ impl Panel {
                     theme::text_dim()
                 })
                 .child(name)
-                .children(self.mark(base));
-            let x = X + x_at(self.value(base + 1)) as f32;
-            let y = Y + self.band_y(base);
+                .children(params.mark(base));
+            let x = X + x_at(self.value(base + 1, cx)) as f32;
+            let y = Y + self.band_y(base, cx);
             let dot = area(x - 9., y - 9., 18., 18.)
                 .flex()
                 .items_center()
@@ -257,8 +230,8 @@ impl Panel {
                 );
             let row = 252. + i as f32 * 26.;
             body = body
-                .child(self.target(button, Target::Knob(base), cx))
-                .child(self.target(dot, Target::Band(base), cx))
+                .child(params.knob(button, base))
+                .child(params.handle(dot, Band([base + 1, base + 2, base + 3])))
                 .child(
                     area(17., row, 128., 24.)
                         .flex()
@@ -270,11 +243,8 @@ impl Panel {
                 );
             for n in 1..=3 {
                 body = body.child(
-                    area(154. + (n - 1) as f32 * 138., row, 132., 24.).child(self.control(
-                        base + n,
-                        true,
-                        cx,
-                    )),
+                    area(154. + (n - 1) as f32 * 138., row, 132., 24.)
+                        .child(params.control(base + n, true)),
                 );
             }
         }
@@ -282,7 +252,61 @@ impl Panel {
             area(588., 252., 138., 206.)
                 .rounded(px(7.))
                 .bg(theme::card())
-                .child(area(8., 52., 122., 98.).child(self.control(0, false, cx))),
+                .child(area(8., 52., 122., 98.).child(params.control(0, false))),
         )
+    }
+}
+
+// Leave the field under the pointer for a second click to type.
+pub(super) fn choice_position(id: u16, height: f32) -> (f32, f32) {
+    (435., if id == 102 { 252. } else { 458. - height })
+}
+
+struct Band([u16; 3]);
+impl Handle for Band {
+    fn key(&self) -> String {
+        format!("point-{}", self.0[0] - 1)
+    }
+    fn ids(&self) -> &[u16] {
+        &self.0
+    }
+    fn held(&self) -> Vec<u16> {
+        let base = self.0[0] - 1;
+        vec![base, base + 1, if cut(base) { base + 3 } else { base + 2 }]
+    }
+    fn wheel(&self) -> u16 {
+        self.0[2]
+    }
+    fn double_click(&self) -> Option<(u16, f64)> {
+        Some((self.0[0] - 1, 0.))
+    }
+    fn drag(&self) -> Box<Movement> {
+        let base = self.0[0] - 1;
+        Box::new(move |params, delta, _, held| {
+            let enabling = held.iter().any(|k| k.0 == base) || params.value(base) == 0.;
+            let mut turns = Vec::with_capacity(3);
+            if enabling {
+                turns.push((base, 1.));
+            }
+            let f = params.value(base + 1);
+            let freq = if delta.x == px(0.) {
+                f
+            } else {
+                hz(x_at(f) + f64::from(delta.x / px(1.))).clamp(20., 20000.)
+            };
+            turns.push((base + 1, freq));
+            let id = if cut(base) { base + 3 } else { base + 2 };
+            if let Some(p) = Effect::Eq.parameter(id) {
+                let v = params.value(id);
+                let unit = p.to_unit(v) - f64::from(delta.y / px(HEIGHT));
+                let next = if delta.y == px(0.) {
+                    v
+                } else {
+                    p.from_unit(unit)
+                };
+                turns.push((id, next));
+            }
+            turns
+        })
     }
 }

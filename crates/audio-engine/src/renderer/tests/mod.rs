@@ -364,6 +364,37 @@ fn processors_see_the_callback_size_even_in_a_short_last_block() {
 }
 
 #[test]
+fn preview_begins_once_before_all_blocks_of_each_callback() {
+    struct Probe(usize, Arc<Mutex<Vec<usize>>>);
+    impl AudioProcessor for Probe {
+        fn begin_callback(&mut self, frames: usize) {
+            assert_eq!(self.0, 0);
+            self.1.lock().unwrap().push(frames);
+            self.0 = frames;
+        }
+        fn process(
+            &mut self,
+            _: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            left: &mut [f32],
+            _: &mut [f32],
+        ) {
+            assert!(self.0 >= left.len());
+            self.0 -= left.len();
+            left.fill(0.25);
+        }
+    }
+    let mut rig = Rig::new(notes_plan(&[]));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    rig.send(Message::Preview(Some(Box::new(Probe(0, calls.clone())))));
+    for frames in [MAX_BLOCK + 1, 32] {
+        assert_eq!(rig.run_left(frames, frames), vec![0.25; frames]);
+    }
+    assert_eq!(*calls.lock().unwrap(), [MAX_BLOCK + 1, 32]);
+}
+
+#[test]
 fn notes_are_sample_accurate_for_any_buffer_size() {
     let beat = FRAMES_PER_BEAT as i64;
     for callback in [1, 37, 128, 512, 2_048, 5_000] {
@@ -3437,4 +3468,27 @@ fn midi_fx_only_the_live_echoes_cross_the_region_end() {
     rig.take_log();
     rig.run(2 * FRAMES_PER_BEAT, 100);
     assert_eq!(attacks(&rig), [(11668, 60), (23188, 60), (34708, 60)]);
+}
+
+#[test]
+fn sampler_panel_replaces_and_fades_without_live_notes() {
+    let mut rig = Rig::new(plan(120., vec![]));
+    let player = |v| {
+        Message::Preview(effect(move |l, r| {
+            l.fill(v);
+            r.fill(v);
+        }))
+    };
+    rig.send(player(0.25));
+    let a = rig.run_left(512, 128);
+    assert_eq!(a[511], 0.25);
+    rig.send(player(-0.125));
+    let b = rig.run_left(1024, 128);
+    assert!(b[0] > -0.125 && b[0] < 0.25);
+    assert_eq!(b[1023], -0.125);
+    rig.send(Message::Stop(0));
+    let c = rig.run_left(1024, 128);
+    assert_eq!(c[0], -0.125);
+    assert_eq!(c[1023], 0.);
+    assert!(rig.take_events().is_empty());
 }

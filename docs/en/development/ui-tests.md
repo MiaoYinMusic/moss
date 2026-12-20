@@ -14,6 +14,8 @@ The script runs formatting checks, documentation checks, Clippy, the test suites
 
 The runner picks up new `*.py` and `*.txt` files automatically. Each must run on its own without third-party plug-ins.
 
+On Linux, the runner leaves out the tests and stories named in `scripts/linux-skips.txt`. Each group there has its reason. When Moss learns to do something on Linux, delete the group and see whether its checks pass. A story that is left out can still be tried by name.
+
 Run all stories with `scripts/test-all.sh stories`, or name a few with `scripts/test-all.sh prints song`. An unknown name gives status 2.
 
 We call these scripts stories. A story’s name is its filename without the extension. Names must be unique across `*.py` and `*.txt` files. The runner reserves `format`, `docs`, `clippy`, `tests`, `host`, `build` and `stories`. A conflict gives status 2.
@@ -89,6 +91,7 @@ Use UTF-8 and end each command with a newline. Moss skips blank lines and commen
 - `choose path-or-button` answers the next macOS file dialog or prompt. Put it before or after the command that triggers the dialog. Scripts cannot see these dialogs.
 - `size 1120,620` resizes the content area.
 - `key cmd-t`, `keydown a` and `keyup a` use GPUI key names. Click a text field first, then use `type some text` to insert the whole string through the input method interface. Use `paste-file file` to paste a file’s contents without showing them in the script or reply. This works only in hidden mode.
+- `drag-file 700,200 loop.wav` holds a file over a place, as a drag from Finder does. `drop-file` lets go of it there, and `exit-file` takes it out of the window again.
 - `pinch target 0.25` zooms in like a trackpad gesture. A negative number zooms out.
 - `project file` writes the complete project model, including what `state` rounds or leaves out.
 - Give `click`, `double`, `right`, `move`, `down` and `up` a target. Use `drag start end [modifiers] [milliseconds]` for a drag (default 160 ms). `scroll target dx dy` uses logical pixels. Modifiers include `cmd-shift`, `alt` and `ctrl`.
@@ -183,7 +186,7 @@ A computer can stall for half a second at any moment, above all the virtual Macs
 
 ## On GitHub
 
-`.github/workflows/tests.yml` runs `scripts/test-all.sh` for every pull request and every change on `main`, in four parts on four Macs. It also packages `Moss.app` with `scripts/bundle.sh`. Changes that touch only documents skip these parts. `docs.yml` checks the documents each time.
+`.github/workflows/tests.yml` runs `scripts/test-all.sh` for every pull request and every change on `main`, in four parts on four Macs and in one part on Linux. It also packages `Moss.app` with `scripts/bundle.sh` and builds the Linux program. Changes that touch only documents skip these parts, except changes to `README.md`, because the Linux part takes its package list from there. `docs.yml` checks the documents each time.
 
 Open the failed part in the pull request to see the same `PASS` and `FAIL` lines. Its logs and screenshots are under **Artifacts** on the page of the run for 7 days. The workflows have no keys and may only read, because anybody can open a pull request.
 

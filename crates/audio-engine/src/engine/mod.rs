@@ -674,6 +674,11 @@ impl Engine {
 
     // ---- status -----------------------------------------------------------
 
+    /// Replace the local monitor sound. Offline renders never receive it.
+    pub fn preview(&mut self, player: Option<Box<dyn AudioProcessor>>) {
+        self.send(Message::Preview(player));
+    }
+
     fn send(&mut self, message: Message) {
         self.outbox.push_back(message);
         self.flush();

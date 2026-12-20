@@ -52,8 +52,22 @@ scripts/bundle.sh --open
 
 ### 在 Linux 上编译
 
-Linux 支持还在早期，需要从源码编译。
-[Linux 指南](docs/zh/guide/linux.md)列出了需要的软件包和编译步骤，也说明了哪些功能在 Linux 上还不能用。
+Linux 支持还在早期。Moss 能编译和打开，但在 Linux 上还不能导入音频文件、用 MIDI 键盘、语音通话或使用插件。[Linux 指南](docs/zh/guide/linux.md)里有更多说明，比如在 Linux 上还有哪些功能不能用，以及 Moss 怎样获得实时音频优先级。
+
+Moss 通过 PipeWire 发声，用 Vulkan 绘制界面，所以需要正在运行的 PipeWire 和支持 Vulkan 的显卡驱动。在 Debian 或 Ubuntu 上安装编译需要的软件包：
+
+```sh
+sudo apt install libasound2-dev libpipewire-0.3-dev libclang-dev libdbus-1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libx11-xcb-dev
+```
+
+安装 rustup。仓库里的[配置文件](rust-toolchain.toml)指定了 Rust 版本，rustup 第一次使用时会自动安装它。不要改用别的版本。然后在仓库根目录编译并运行 Moss。`MOSS_COMMIT` 会把提交号加进 `moss --version` 的输出。想更快地编译调试版，去掉 `--release`，运行 `target/debug/moss`。
+
+```sh
+MOSS_COMMIT=$(git rev-parse --short HEAD) cargo build --release -p moss
+target/release/moss
+```
+
+`scripts/test-all.sh` 在 Linux 上也能跑。[linux-skips.txt](scripts/linux-skips.txt) 里列出的检查会跳过，因为它们要用到 Moss 在 Linux 上还没有的功能。第一次跑之前先运行 `cargo fetch --locked`。它会打开窗口，没有屏幕时先装 `xvfb`、`xauth` 和 `mesa-vulkan-drivers`，再运行 `xvfb-run -a scripts/test-all.sh`。
 
 ### 第一次打开
 

@@ -203,6 +203,7 @@ fn related(action: &str) -> &'static str {
         "remove_output_bus" => "disconnect pairs minus",
         "add_zone" => "sample sampler import load recording file",
         "set_zone" => "sample sampler loop tune reverse root trim velocity",
+        "slice_zone" => "sample slices split transients beats keys",
         "map_zones" => "keyboard keys pads spread samples",
         "remove_zone" => "unload sample sampler",
         "slice_region" => "sampler convert chop hits keys slices recording",

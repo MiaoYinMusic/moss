@@ -10,9 +10,11 @@ mod reverb;
 
 pub use dynamics::{TRUE_PEAK_PHASES, compressor_curve};
 pub use eq::eq_response;
-pub use parameter::{Effect, Kind, Parameter, Unit};
+pub use moss_sound_kit::{Kind, Parameter, Unit};
+pub use parameter::Effect;
 
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
+use moss_sound_kit::{Manual, sample_rate_or_default};
 use std::sync::{
     Arc,
     atomic::{
@@ -34,8 +36,7 @@ pub struct Meters {
 }
 
 struct Knob {
-    manual: AtomicU64,
-    revision: AtomicU64,
+    manual: Manual,
     heard: AtomicU64,
 }
 
@@ -54,26 +55,16 @@ struct Shared {
 
 impl Controls {
     fn knob(&self, id: u16) -> Option<&Knob> {
-        self.0
-            .effect
-            .parameters()
-            .iter()
-            .position(|p| p.id == id)
-            .map(|i| &self.0.knobs[i])
+        self.0.knobs.iter().find(|k| k.manual.param.id == id)
     }
     /// A write, even of the previous value, takes this parameter out of automation.
     pub fn set(&self, parameter: u16, plain: f64) {
         if let Some(k) = self.knob(parameter) {
-            let Some(p) = self.0.effect.parameter(parameter) else {
-                return;
-            };
-            k.manual.store(p.clamp(plain).to_bits(), Relaxed);
-            k.revision.fetch_add(1, Release);
+            k.manual.set(plain);
         }
     }
     pub fn get(&self, parameter: u16) -> f64 {
-        self.knob(parameter)
-            .map_or(0., |k| f64::from_bits(k.manual.load(Relaxed)))
+        self.knob(parameter).map_or(0., |k| k.manual.get())
     }
     /// Effective target at the last event, before de-zippering.
     pub fn heard(&self, parameter: u16) -> f64 {
@@ -122,16 +113,10 @@ pub fn create(
         .parameters()
         .iter()
         .map(|p| {
-            let value = values
-                .iter()
-                .rev()
-                .find(|(id, _)| *id == p.id)
-                .map_or(p.default, |v| p.clamp(v.1))
-                .to_bits();
+            let manual = Manual::new(p, values);
             Knob {
-                manual: AtomicU64::new(value),
-                revision: AtomicU64::new(0),
-                heard: AtomicU64::new(value),
+                heard: AtomicU64::new(manual.get().to_bits()),
+                manual,
             }
         })
         .collect();
@@ -153,14 +138,6 @@ pub fn create(
         Effect::Limiter => processor(&shared, rate, dynamics::Limiter::new(rate)),
     };
     (processor, Controls(shared))
-}
-
-fn sample_rate_or_default(rate: f64) -> f64 {
-    if rate.is_finite() && (8000.0..=384000.).contains(&rate) {
-        rate
-    } else {
-        48000.
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -208,11 +185,7 @@ struct Processor<D> {
 fn processor<D: Dsp + 'static>(shared: &Arc<Shared>, rate: f64, dsp: D) -> Box<dyn AudioProcessor> {
     Box::new(Processor {
         shared: shared.clone(),
-        values: shared
-            .knobs
-            .iter()
-            .map(|k| f64::from_bits(k.manual.load(Relaxed)))
-            .collect(),
+        values: shared.knobs.iter().map(|k| k.manual.get()).collect(),
         revisions: vec![0; shared.knobs.len()].into_boxed_slice(),
         settings: Settings {
             rate,
@@ -239,13 +212,10 @@ impl<D: Dsp> Processor<D> {
             || (self.shared.effect == Effect::Delay && self.settings.bpm != bpm);
         self.settings.bpm = bpm;
         for (i, k) in self.shared.knobs.iter().enumerate() {
-            let revision = k.revision.load(Acquire);
-            if revision != self.revisions[i] {
-                self.revisions[i] = revision;
-                let value = k.manual.load(Relaxed);
-                k.heard.store(value, Relaxed);
-                change |= self.values[i] != f64::from_bits(value);
-                self.values[i] = f64::from_bits(value);
+            if let Some(value) = k.manual.changed(&mut self.revisions[i]) {
+                k.heard.store(value.to_bits(), Relaxed);
+                change |= self.values[i] != value;
+                self.values[i] = value;
             }
         }
         change
