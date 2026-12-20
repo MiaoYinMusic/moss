@@ -176,6 +176,18 @@ impl<'a> Rig<'a> {
     }
 }
 
+#[test]
+#[cfg(target_os = "macos")]
+fn the_pointer_tip_names_the_mac_key() {
+    assert_eq!(paint::POINTER_TIP, "Pointer tool. ⌘ gives the Pencil");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn the_pointer_tip_names_the_linux_key() {
+    assert_eq!(paint::POINTER_TIP, "Pointer tool. Super gives the Pencil");
+}
+
 #[gpui::test]
 fn keyboard_glissando_and_escape_pair_every_preview(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);

@@ -141,6 +141,11 @@ impl Render for Mixer {
 
 gpui::actions!(daw, [ToggleGroups]);
 
+#[cfg(target_os = "macos")]
+const GROUPS_KEY: &str = "⇧G";
+#[cfg(target_os = "linux")]
+const GROUPS_KEY: &str = "Shift+G";
+
 struct GroupCommands;
 impl gpui::Global for GroupCommands {}
 
@@ -366,7 +371,12 @@ impl GroupPanel {
                     "Groups Active",
                     doc.session().groups_active(),
                 )
-                .child(div().ml_auto().text_color(theme::text_dim()).child("⇧G"))
+                .child(
+                    div()
+                        .ml_auto()
+                        .text_color(theme::text_dim())
+                        .child(GROUPS_KEY),
+                )
                 .on_click(cx.listener(|this, _, window, cx| {
                     toggle_groups(&this.document, cx);
                     this.dismiss(window, cx);
@@ -876,6 +886,18 @@ mod tests {
     use super::*;
     use examples::strip;
     use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, point, px, size};
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn groups_active_names_the_mac_key() {
+        assert_eq!(GROUPS_KEY, "⇧G");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn groups_active_names_the_linux_key() {
+        assert_eq!(GROUPS_KEY, "Shift+G");
+    }
 
     #[gpui::test]
     fn inspector_opens_the_menu_for_the_strip_under_the_pointer(cx: &mut TestAppContext) {

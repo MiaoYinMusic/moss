@@ -14,6 +14,11 @@ use gpui::{
     fill, hsla,
 };
 
+#[cfg(target_os = "macos")]
+pub(super) const POINTER_TIP: &str = "Pointer tool. ⌘ gives the Pencil";
+#[cfg(target_os = "linux")]
+pub(super) const POINTER_TIP: &str = "Pointer tool. Super gives the Pencil";
+
 /// As Logic Pro shows it: the middle C is C3.
 pub fn key_name(key: u8) -> String {
     let pitch = [
@@ -319,7 +324,7 @@ impl PianoRoll {
                         "roll-pointer",
                         "Pointer",
                         Icon::Pointer,
-                        "Pointer tool. ⌘ gives the Pencil",
+                        POINTER_TIP,
                         false,
                     ))
                     .child(tool(

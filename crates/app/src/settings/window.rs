@@ -765,6 +765,13 @@ fn realtime_guide() -> String {
     format!("{}#{REALTIME_SECTION}", crate::updates::page(LINUX_GUIDE))
 }
 
+fn no_midi_hint() -> String {
+    format!(
+        "Connect a MIDI keyboard and turn it on, or use your computer keyboard ({}).",
+        crate::commands::Command::of::<crate::commands::ToggleMusicalTyping>().key_hint()
+    )
+}
+
 impl SettingsWindow {
     fn general(&self, cx: &Context<Self>) -> Div {
         let selected = self.current.read(cx).color;
@@ -1156,9 +1163,12 @@ impl SettingsWindow {
             )
             .child(list)
             .when(!self.midi.iter().any(|input| input.online), |section| {
-                section.child(div().py_4().debug_selector(|| "no-midi".into()).child(
-                    "Connect a MIDI keyboard and turn it on, or use your computer keyboard (⌘K).",
-                ))
+                section.child(
+                    div()
+                        .py_4()
+                        .debug_selector(|| "no-midi".into())
+                        .child(no_midi_hint()),
+                )
             })
             .child(hint(
                 "New keyboards are used automatically. Press a key or a pedal to see whether it \
@@ -1204,7 +1214,7 @@ impl Render for SettingsWindow {
             .on_action(|_: &crate::commands::Settings, window, _| window.activate_window())
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
-                if key.key == "escape" || (key.modifiers.platform && key.key == "w") {
+                if key.key == "escape" || (key.modifiers.secondary(cx) && key.key == "w") {
                     this.close(window, cx);
                     cx.stop_propagation();
                 }
@@ -1889,6 +1899,31 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn the_no_midi_hint_names_the_mac_key() {
+        assert_eq!(
+            no_midi_hint(),
+            "Connect a MIDI keyboard and turn it on, or use your computer keyboard (⌘K)."
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_no_midi_hint_names_the_linux_key() {
+        assert_eq!(
+            no_midi_hint(),
+            "Connect a MIDI keyboard and turn it on, or use your computer keyboard (Ctrl+K)."
+        );
+    }
+
+    #[gpui::test]
+    fn the_secondary_key_with_w_closes_the_window(cx: &mut TestAppContext) {
+        let rig = Rig::new(cx);
+        rig.cx.simulate_keystrokes("secondary-w");
+        assert!(rig.cx.windows().is_empty());
+    }
+
+    #[test]
     fn claude_connects_in_every_folder() {
         assert!(CLAUDE_COMMAND.contains("--scope user "));
     }
@@ -2327,7 +2362,7 @@ mod tests {
         rig.click("test-input");
         rig.click("General");
         rig.click("text-field");
-        rig.cx.simulate_keystrokes("cmd-w");
+        rig.cx.simulate_keystrokes("secondary-w");
         assert!(rig.cx.windows().is_empty());
         assert_eq!(*rig.devices.tests.borrow(), [true, false, true, false]);
     }
