@@ -585,18 +585,8 @@ impl SliceBy<'_> {
                 return Ok((cuts, limited));
             }
         };
-        frames.sort_unstable();
-        frames.dedup();
-        let count = frames.len();
-        let mut last = start;
-        frames.retain(|&f| {
-            let keep = f >= last + MIN_SLICE && f <= end.saturating_sub(MIN_SLICE);
-            if keep {
-                last = f
-            }
-            keep
-        });
-        if given && frames.len() < count {
+        let valid = moss_project_model::clean_slice_frames(&mut frames, start, end);
+        if given && !valid {
             return Err(EditError::OutOfRange(
                 "Leave at least 1 ms between the cuts and before the ends.",
             ));

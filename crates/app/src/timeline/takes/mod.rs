@@ -163,6 +163,7 @@ pub struct TakeUnder {
 pub fn piece(clip: &Clip, section: &Section) -> Clip {
     let start = clip.edge_at(section.start);
     let end = clip.edge_at(section.end);
+    let (start, end) = (start.min(end), start.max(end));
     let is_whole = (section.start, section.end) == (clip.source_start, clip.source_end);
     let mut piece = clip.clone();
     piece.source = section.source;

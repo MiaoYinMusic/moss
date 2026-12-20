@@ -4413,6 +4413,7 @@ dependencies = [
  "moss-actions",
  "moss-audio-engine",
  "moss-effects",
+ "moss-instruments",
  "moss-media-files",
  "moss-midi-input",
  "moss-plugin-host",

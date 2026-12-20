@@ -115,9 +115,11 @@ impl Editor {
         self.group("Load Sample", |e| {
             // Usually one. An undo, or two people who each load a first sample,
             // can leave others beside zones that have their own keys.
+            // Only where a zone lies counts, not its trim, loop or gain.
+            let place = |z: &Zone| (z.root, z.keys, z.velocities);
             let (whole, placed): (Vec<_>, Vec<_>) = (e.project().zones(slot))
                 .map(|(id, z)| (id, *z))
-                .partition(|(_, z)| *z == Zone::new(z.file, z.end));
+                .partition(|(_, z)| place(z) == place(&Zone::new(z.file, z.end)));
             if !(whole.is_empty() && placed.is_empty()) {
                 let mut free = (48..=127).filter(|key| {
                     placed
@@ -271,6 +273,22 @@ pub fn slice_set(id: ZoneId, zones: impl Iterator<Item = Slice>) -> Vec<Slice> {
     set
 }
 
+/// Sort and deduplicate cuts. Return false if any distinct cut was too close to an edge or another cut.
+pub fn clean_slice_frames(frames: &mut Vec<u64>, start: u64, end: u64) -> bool {
+    frames.sort_unstable();
+    frames.dedup();
+    let count = frames.len();
+    let mut prev = start;
+    frames.retain(|&f| {
+        if f.saturating_sub(prev) < MIN_SLICE || end.saturating_sub(f) < MIN_SLICE {
+            return false;
+        }
+        prev = f;
+        true
+    });
+    frames.len() == count
+}
+
 fn is_free(others: &[Zone], key: u8) -> bool {
     others.iter().all(|z| !(z.keys.0..=z.keys.1).contains(&key))
 }
@@ -351,16 +369,7 @@ impl Editor {
                 Cut(mut frames, key, map) => {
                     let start = set[0].1.start;
                     let end = set.last().unwrap().1.end;
-                    frames.sort_unstable();
-                    let mut prev = start;
-                    frames.retain(|&f| {
-                        if f >= prev + MIN_SLICE && f <= end.saturating_sub(MIN_SLICE) {
-                            prev = f;
-                            true
-                        } else {
-                            false
-                        }
-                    });
+                    clean_slice_frames(&mut frames, start, end);
                     frames.push(end);
                     let keys = map.keys(key);
                     if frames.len() > keys.len() {
@@ -403,22 +412,28 @@ impl Editor {
                     let count = set.len() + 1;
                     let free = |key: &u8| is_free(&others, *key);
                     let map = mapping.unwrap_or(wanted);
-                    let key = if set.len() > 1 {
-                        first
+                    let single_key = set.len() == 1 && mapping.is_some();
+                    let key = if set.len() == 1 && mapping.is_none() {
+                        free_slice_keys(&others, count, 36, map).unwrap_or(36)
                     } else {
-                        let first = mapping.map_or(36, |_| first);
-                        free_slice_keys(&others, count, first, map).unwrap_or(first)
+                        first
                     };
                     let run = map.keys(key);
-                    if mapping.is_some() && run.len() < count {
+                    if set.len() > 1 && mapping.is_some() && run.len() < count {
                         return Err(EditError::SliceLimit(run.len()));
                     }
                     // Next to another sample the others keep their keys. Who layers
                     // samples on purpose shares keys already.
                     let is_layered = !set.iter().all(|s| free(&s.1.root));
-                    let custom = set.len() > 1
-                        && (mapping.is_none() || !is_layered && !run.iter().take(count).all(free));
-                    let right = if custom {
+                    let custom = single_key
+                        || (set.len() > 1 && mapping.is_none())
+                        || (!is_layered && !run.iter().take(count).all(free));
+                    let right = if single_key {
+                        (first + 1..=127)
+                            .chain(0..first)
+                            .find(|key| is_layered || free(key))
+                            .ok_or(EditError::SliceLimit(1))?
+                    } else if custom {
                         let taken = |key: &u8| set.iter().any(|s| s.1.root == *key);
                         let high = set.iter().map(|s| s.1.root).max().unwrap();
                         (high + 1..=127)
@@ -432,6 +447,9 @@ impl Editor {
                     let name = e.zone_name(id).unwrap_or_default().to_owned();
                     let new = e.add_named_zone(slot, piece, &name)?;
                     set[i].1 = z.piece(z.start, at);
+                    if custom && set.len() == 1 {
+                        set[i].1 = set[i].1.keyed(z.root);
+                    }
                     set.insert(i + 1, (new, piece));
                     if !custom {
                         remap(&mut set, key, map)?

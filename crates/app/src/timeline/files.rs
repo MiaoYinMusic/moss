@@ -59,12 +59,12 @@ pub fn samples(paths: &[PathBuf]) -> bool {
     })
 }
 
-fn inspect(path: &Path, empty: bool, cancelled: impl Fn() -> bool) -> Data {
+fn inspect(path: &Path, cancelled: impl Fn() -> bool) -> Data {
     if !path.is_file() {
         return Data::Invalid;
     }
     if is_midi(path) {
-        return MidiPreview::read(path, empty, cancelled).map_or(Data::Invalid, Data::Midi);
+        return MidiPreview::read(path, cancelled).map_or(Data::Invalid, Data::Midi);
     }
     match preview_frames(path, SAMPLE_RATE) {
         Err(_) => Data::Invalid,
@@ -98,13 +98,12 @@ impl Timeline {
             .is_none_or(|d| !d.files.iter().map(|f| &f.path).eq(paths.paths()))
         {
             let alive = Arc::new(());
-            let empty = self.document.read(cx).project().clips().next().is_none();
             let files = paths
                 .paths()
                 .iter()
                 .enumerate()
                 .map(|(index, path)| {
-                    Self::read_file(path.clone(), index, empty, Arc::downgrade(&alive), cx);
+                    Self::read_file(path.clone(), index, Arc::downgrade(&alive), cx);
                     File {
                         name: path
                             .file_name()
@@ -132,7 +131,6 @@ impl Timeline {
     fn read_file(
         source: PathBuf,
         index: usize,
-        empty: bool,
         token: std::sync::Weak<()>,
         cx: &mut Context<Self>,
     ) {
@@ -144,7 +142,7 @@ impl Timeline {
                     if check.strong_count() == 0 {
                         return Data::Invalid;
                     }
-                    inspect(&path, empty, || check.strong_count() == 0)
+                    inspect(&path, || check.strong_count() == 0)
                 })
                 .await;
             if token.strong_count() == 0 {
@@ -220,12 +218,7 @@ impl Timeline {
 
     pub(super) fn show_sample(&self, preview: Option<SamplePreview>, cx: &mut Context<Self>) {
         if let Some(panels) = &self.panels {
-            panels.update(cx, |p, cx| {
-                if preview.is_some() || p.preview.is_some() {
-                    p.preview = preview;
-                    cx.notify();
-                }
-            });
+            panels.update(cx, |p, cx| p.show_sample(preview, cx));
         }
     }
 }
@@ -321,25 +314,36 @@ impl Timeline {
         let mut existing = track.and_then(|id| self.row_of(id, cx));
         let mut waiting_for_meter = false;
         // MIDI is placed synchronously. The audio queue appends its rows later.
+        let mut empty = project.clips().next().is_none();
         for file in drag.files.iter().filter(|f| is_midi(&f.path)) {
             match &file.data {
                 Data::Midi(song) => {
-                    if next == tracks.len() && project.clips().next().is_none() {
-                        song.conductor(midi, &mut plan.bars, &mut plan.tempo);
-                    }
-                    for (index, (_, notes)) in song.tracks.iter().enumerate() {
+                    let ends = if waiting_for_meter {
+                        None
+                    } else {
+                        let Some(ends) = song.place(midi, empty, &mut plan.bars, &mut plan.tempo)
+                        else {
+                            plan.error
+                                .get_or_insert_with(|| format!("Cannot import {}", file.name));
+                            continue;
+                        };
+                        Some(ends)
+                    };
+                    empty = false;
+                    for (i, (_, notes)) in song.tracks.iter().enumerate() {
                         plan.regions.push(Region {
                             row: next,
                             file,
                             start: midi,
-                            end: (!waiting_for_meter).then(|| song.end(index, midi, &plan.bars)),
+                            end: ends.as_ref().map(|ends| ends[i]),
                             notes,
                         });
                         next += 1;
                     }
                 }
                 Data::Waiting => {
-                    waiting_for_meter |= next == tracks.len() && project.clips().next().is_none();
+                    waiting_for_meter |= empty;
+                    empty = false;
                     plan.regions.push(Region {
                         row: next,
                         file,

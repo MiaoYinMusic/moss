@@ -963,6 +963,53 @@ fn a_new_slice_leaves_the_keys_of_its_neighbours_alone() {
 }
 
 #[test]
+fn the_first_split_keeps_the_old_key_and_uses_the_next_free_key() {
+    use crate::{SliceEdit::Insert, SliceMapping::*, Zone};
+    for (original, others, map, keys) in [
+        (
+            (48, 48),
+            vec![(36, 47), (49, 60), (62, 127)],
+            Chromatic,
+            [48, 61],
+        ),
+        ((48, 48), vec![(49, 60)], Chromatic, [48, 61]),
+        ((48, 48), vec![(49, 127), (0, 6)], White, [48, 7]),
+        ((127, 127), vec![], Chromatic, [127, 0]),
+        ((48, 48), vec![(48, 49)], Chromatic, [48, 49]),
+        ((0, 127), vec![], Chromatic, [36, 37]),
+    ] {
+        let mut band = Band::new(1);
+        let a = &mut band.editors[0];
+        let track = a.synth_track("Slices");
+        let old = a.project().instrument(track).unwrap().id;
+        let slot = a
+            .replace_slot(
+                old,
+                Device::Instrument {
+                    number: 2,
+                    name: "Sampler".into(),
+                },
+                None,
+            )
+            .unwrap();
+        let sample = |low, high| Zone {
+            root: low,
+            keys: (low, high),
+            ..Zone::new(hash(low), 48000)
+        };
+        let id = a
+            .add_named_zone(slot, sample(original.0, original.1), "slice")
+            .unwrap();
+        for (low, high) in others {
+            a.add_named_zone(slot, sample(low, high), "other").unwrap();
+        }
+        let set = a.edit_slices(id, Insert(24000, map)).unwrap();
+        assert_eq!(set[0].0, id);
+        assert_eq!([set[0].1.keys, set[1].1.keys], keys.map(|k| (k, k)));
+    }
+}
+
+#[test]
 fn two_people_who_cut_one_sample_at_once_can_take_one_cut_back() {
     use crate::{SliceEdit::*, SliceMapping::*, UndoScope::Edits};
     let mut band = Band::new(2);

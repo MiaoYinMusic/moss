@@ -66,6 +66,7 @@ use Control::*;
 struct DragSlice {
     id: ZoneId,
     field: Control,
+    left: Option<ZoneId>,
     origin: Pos,
     initial: Settings,
     current: Settings,
@@ -153,12 +154,27 @@ fn others(zones: &[ZoneView], set: &[Piece]) -> Vec<Zone> {
 }
 
 impl Panel {
-    fn pieces(&self, id: ZoneId) -> Vec<Piece> {
+    pub(super) fn pieces(&self, id: ZoneId) -> Vec<Piece> {
         slice_set(id, self.data.zones.iter().map(|s| (s.id, s.zone)))
     }
     pub(in crate::effect_panel::instrument) fn slicing(&self, id: ZoneId) -> bool {
-        self.selection.wave.slices.open == Some(id) || self.pieces(id).len() > 1
+        self.value(2040) == 2.
+            || self.selection.wave.slices.open == Some(id)
+            || self.pieces(id).len() > 1
     }
+    pub(in crate::effect_panel) fn cancel_hidden_cut(&mut self) {
+        let selected = self
+            .selection
+            .zone
+            .or_else(|| self.data.zones.first().map(|z| z.id));
+        if let Some(id) = self.selection.wave.slices.waiting
+            && (selected != Some(id) || !self.slicing(id))
+        {
+            self.selection.wave.slices.waiting = None;
+            self.selection.wave.slices.notice.clear();
+        }
+    }
+
     pub(in crate::effect_panel::instrument) fn toggle_slices(&mut self, id: ZoneId) {
         let state = &mut self.selection.wave.slices;
         self.selection.learn = None;
@@ -305,7 +321,7 @@ impl Panel {
     }
     pub(super) fn visible_slices(&self, id: ZoneId) -> Vec<Piece> {
         let mut set = self.pieces(id);
-        if set.len() < 2 && self.selection.wave.slices.open != Some(id) {
+        if set.len() < 2 && self.value(2040) != 2. && self.selection.wave.slices.open != Some(id) {
             return vec![];
         }
         if let Some(t) = self.selection.trim {
@@ -378,38 +394,50 @@ impl Panel {
         }
     }
     pub(in crate::effect_panel::instrument) fn finish_trim(&self, t: Trim, cx: &mut Context<Self>) {
-        if t.together && matches!(t.handle, Marker(0 | 1)) && self.pieces(t.id).len() > 1 {
-            cx.emit(PanelEvent::Slice(
-                t.id,
-                SliceEdit::Shift(t.preview.start as i64 - t.initial.start as i64),
-            ));
-        } else {
-            let Some(now) = self.data.zones.iter().find(|s| s.id == t.id) else {
+        let Some(now) = self.data.zones.iter().find(|s| s.id == t.id) else {
+            return;
+        };
+        if t.together && matches!(t.handle, Marker(0 | 1)) {
+            let set = self.pieces(t.id);
+            if set.len() > 1 {
+                let delta = t.preview.start as i64 - t.initial.start as i64;
+                let room = now.frames().saturating_sub(set.last().unwrap().1.end);
+                let shift = delta.clamp(-(set[0].1.start as i64), room as i64);
+                if shift != 0 {
+                    cx.emit(PanelEvent::Slice(t.id, SliceEdit::Shift(shift)));
+                }
                 return;
-            };
-            let zone = t.onto(now.zone);
-            if zone != now.zone {
-                cx.emit(PanelEvent::Zone(t.id, zone))
             }
+        }
+        let zone = t.onto(now.zone);
+        if zone != now.zone {
+            cx.emit(PanelEvent::Zone(t.id, zone))
         }
     }
     /// After the zones have changed, also by somebody else.
     pub(in crate::effect_panel) fn zones_changed(&mut self, cx: &mut Context<Self>) {
         let is_gone = |id| self.data.zones.iter().all(|s| s.id != id);
         let slices = &self.selection.wave.slices;
-        let no_drag = slices.drag.as_ref().is_some_and(|d| is_gone(d.id));
-        let no_trim = self.selection.trim.is_some_and(|t| is_gone(t.id));
-        let no_wait = slices.waiting.is_some_and(is_gone);
+        let no_drag = slices.drag.as_ref().is_some_and(|d| {
+            is_gone(d.id)
+                || d.left.is_some_and(|left| {
+                    !self
+                        .pieces(d.id)
+                        .windows(2)
+                        .any(|pair| pair[0].0 == left && pair[1].0 == d.id)
+                })
+        });
+        let no_trim = self
+            .selection
+            .trim
+            .is_some_and(|t| is_gone(t.id) || (t.shifting_set && self.pieces(t.id).len() < 2));
         if no_drag {
             self.selection.wave.slices.drag = None;
         }
         if no_trim {
             self.selection.trim = None;
         }
-        if no_wait {
-            self.selection.wave.slices.waiting = None;
-            self.selection.wave.slices.notice.clear();
-        }
+        self.cancel_hidden_cut();
         self.cut_at_known_hits(cx);
     }
     pub(super) fn slice_row(
@@ -448,15 +476,10 @@ impl Panel {
                             if at >= z.start + MIN_SLICE && at <= z.end.saturating_sub(MIN_SLICE) {
                                 p.selection.wave.slices.settings.way = Way::Manual;
                                 p.selection.wave.slices.notice.clear();
-                                let edit = if single {
-                                    let others = others(&p.data.zones, &p.pieces(zone));
-                                    let (first, map) = (settings.first, settings.mapping);
-                                    let free = free_slice_keys(&others, 2, first, map);
-                                    SliceEdit::Cut(vec![at], free.unwrap_or(first), map)
-                                } else {
-                                    SliceEdit::Insert(at, settings.mapping)
-                                };
-                                cx.emit(PanelEvent::Slice(zone, edit));
+                                cx.emit(PanelEvent::Slice(
+                                    zone,
+                                    SliceEdit::Insert(at, settings.mapping),
+                                ));
                             }
                         }
                     }),
@@ -480,12 +503,11 @@ impl Panel {
                 display = display.child(
                     area(mid - 7., 139., 14., 16.).child(
                         named(button("▶", selected), format!("slice-play-{index}"), "▶")
-                            .text_size(px(10.))
+                            .text_size(px(11.))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |p, _, _, cx| {
-                                    p.selection.learn = None;
-                                    p.selection.zone = Some(zone);
+                                    p.select_zone(zone);
                                     p.selection.held = Some(zone);
                                     cx.emit(PanelEvent::Preview(zone, true));
                                     cx.notify();
@@ -496,6 +518,7 @@ impl Panel {
             }
         }
         for (index, &(zone, z)) in set.iter().enumerate().skip(1) {
+            let left = set[index - 1].0;
             let x = v.x(z.start);
             if !(PAD..=right).contains(&x) {
                 continue;
@@ -518,6 +541,7 @@ impl Panel {
                                     wave.slices.drag = Some(DragSlice {
                                         id: zone,
                                         field: Border,
+                                        left: Some(left),
                                         origin: e.position,
                                         initial: settings,
                                         current: settings,
@@ -715,6 +739,7 @@ impl Panel {
                             wave.slices.drag = Some(DragSlice {
                                 id,
                                 field,
+                                left: None,
                                 origin: e.position,
                                 initial,
                                 current: initial,
@@ -734,13 +759,23 @@ impl Panel {
         };
         display.child(
             row(733., 142.)
+                .line_height(px(14.))
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
                 .child(count)
                 .when(!state.notice.is_empty(), |d| {
-                    d.child(div().text_size(px(10.)).child(state.notice.clone()))
+                    let text = state.notice.split(". ").next().unwrap_or_default();
+                    d.child(
+                        div()
+                            .id("slice-notice")
+                            .debug_selector(|| "slice-notice".into())
+                            .max_w_full()
+                            .truncate()
+                            .child(text.to_owned())
+                            .tooltip(widgets::tip(state.notice.clone())),
+                    )
                 }),
         )
     }

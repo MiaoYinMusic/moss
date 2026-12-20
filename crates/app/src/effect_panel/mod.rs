@@ -2,6 +2,7 @@
 //! values. A panel only takes over a parameter for the duration of a gesture.
 
 mod controls;
+mod envelope;
 mod instrument;
 mod preview;
 pub use preview::SamplePreview;
@@ -157,7 +158,6 @@ type Rect = Bounds<Pixels>;
 #[derive(Default)]
 pub struct Panels {
     held_keys: u128,
-    pub preview: Option<SamplePreview>,
     // Back to front. The empty part of the layer has no hitbox.
     stack: Vec<Floating>,
     moving: Option<(u128, Pos)>,
@@ -354,9 +354,9 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Midi(MidiEffect::Arpeggiator) => (576., 300.),
         Face::Midi(MidiEffect::Chord) => (612., 296.),
         Face::Midi(_) => (492., 202.),
-        Face::Instrument(Instrument::Synth) => (900., 494.),
+        Face::Instrument(Instrument::Synth) => (900., 520.),
         Face::Instrument(Instrument::Drums) => (610., 438.),
-        Face::Instrument(Instrument::Sampler) => (900., 634.),
+        Face::Instrument(Instrument::Sampler) => (900., 664.),
         Face::Fx(Effect::Eq) => (740., 474.),
         Face::Fx(Effect::Compressor) => (740., 440.),
         Face::Fx(Effect::Gate) => (520., 444.),
@@ -397,7 +397,7 @@ impl Render for Panels {
                 .left(at.x)
                 .top(at.y)
                 .w(extent.width)
-                .h(extent.height)
+                .h(extent.height.min(viewport.height))
                 .id(format!("effect-{slot}"))
                 .debug_selector(move || format!("effect-{slot}"))
                 .rounded(px(10.))
@@ -421,28 +421,20 @@ impl Render for Panels {
                 }))
                 .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                 .on_scroll(|_, _, cx| cx.stop_propagation());
-            // Keep the live displays and the controls in sibling caches. Only the
-            // meter or spectrum needs repainting on most playback frames.
-            let p = f.panel.read(cx);
+            let frame = frame.when(f.effect == Face::Instrument(Instrument::Sampler), |frame| {
+                frame.on_drop(cx.listener(|_, files: &gpui::ExternalPaths, _, cx| {
+                    cx.emit(PanelEvent::DropSamples(files.clone()))
+                }))
+            });
+            // Keep live displays in a sibling cache unless they must scroll with the controls.
             let full = StyleRefinement::default().size_full();
-            let frame = frame
-                .when_some(p.monitor.clone(), |d, m| {
-                    d.child(paint::monitor_area(f.effect).child(m.cached(full.clone())))
-                })
-                .when_some(p.spectrum.clone(), |d, s| {
-                    d.child(area(10., 69., 720., 162.).bg(theme::lcd()).rounded(px(6.)))
-                        .child(
-                            eq::plot_area()
-                                .bg(theme::lcd())
-                                .child(s.cached(full.clone())),
-                        )
-                });
-            layer = layer.child(preview::layer(
-                frame.child(f.panel.clone().cached(full)),
-                f,
-                self.preview.as_ref(),
-                cx,
-            ));
+            layer = layer.child(
+                frame
+                    .when(extent.height <= viewport.height, |d| {
+                        d.child(f.panel.read(cx).displays())
+                    })
+                    .child(f.panel.clone().cached(full)),
+            );
         }
         if let Some((slot, offset)) = self.moving {
             let view = cx.weak_entity();
@@ -470,6 +462,7 @@ impl Render for Panels {
 
 struct Panel {
     data: PanelData,
+    preview: Option<SamplePreview>,
     rate: f64,
     drag: Option<Drag>,
     edit: Option<Editing>,
@@ -510,6 +503,7 @@ impl Panel {
         }
         Self {
             data,
+            preview: None,
             rate,
             monitor,
             spectrum,
@@ -520,6 +514,25 @@ impl Panel {
             watching: false,
             selection: Selection::default(),
         }
+    }
+
+    fn displays(&self) -> Div {
+        let full = StyleRefinement::default().size_full();
+        div()
+            .absolute()
+            .inset_0()
+            .when_some(self.monitor.clone(), |d, m| {
+                d.child(paint::monitor_area(self.data.effect).child(m.cached(full.clone())))
+            })
+            .when_some(self.spectrum.clone(), |d, s| {
+                d.child(area(10., 69., 720., 162.).bg(theme::lcd()).rounded(px(6.)))
+                    .child(
+                        eq::plot_area()
+                            .debug_selector(|| "spectrum".into())
+                            .bg(theme::lcd())
+                            .child(s.cached(full)),
+                    )
+            })
     }
 
     fn value(&self, id: u16) -> f64 {
@@ -550,6 +563,12 @@ impl Panel {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
+        if self.data.effect == Face::Instrument(Instrument::Sampler) {
+            self.cancel_hidden_cut();
+            if self.value(2040) != 0. {
+                self.finish_release(cx);
+            }
+        }
         if self.data.effect == Face::Fx(Effect::Eq) {
             self.curves.update(&self.data.values, self.rate);
         } else if self.data.effect == Face::Fx(Effect::Compressor)

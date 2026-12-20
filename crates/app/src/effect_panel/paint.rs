@@ -2,30 +2,10 @@
 
 use super::*;
 use crate::widgets::editor_paint::{label, rect, vertical};
-use gpui::{PathBuilder, fill};
+use gpui::fill;
 use moss_effects::compressor_curve;
 
-pub(super) fn path(w: &mut Window, points: impl IntoIterator<Item = Pos>, width: f32, color: Hsla) {
-    let mut points = points.into_iter();
-    let Some(start) = points.next() else {
-        return;
-    };
-    let mut line = if width == 0. {
-        PathBuilder::fill()
-    } else {
-        PathBuilder::stroke(px(width))
-    };
-    line.move_to(start);
-    for point in points {
-        line.line_to(point);
-    }
-    if width == 0. {
-        line.close();
-    }
-    if let Ok(path) = line.build() {
-        w.paint_path(path, color);
-    }
-}
+pub(super) use crate::widgets::editor_paint::path;
 
 pub(super) fn horizontal(w: &mut Window, x: Pixels, right: Pixels, y: Pixels, color: Hsla) {
     rect(

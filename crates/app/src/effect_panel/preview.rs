@@ -21,7 +21,7 @@ impl SamplePreview {
         }
     }
 
-    fn wave(&self, empty: bool) -> Div {
+    pub(super) fn wave(&self, empty: bool) -> Div {
         let columns = self.columns.clone();
         let duration = self
             .seconds
@@ -34,14 +34,15 @@ impl SamplePreview {
                 self.name
             )
         };
-        let height = if empty { 380. } else { 209. };
-        area(10., 45., 878., height)
+        let height = if empty { 349. } else { 209. };
+        area(10., 76., 878., height)
+            .debug_selector(|| "sample-preview".into())
             .bg(theme::lcd())
             .rounded(px(6.))
             .border_1()
             .border_color(theme::accent())
             .text_color(theme::text())
-            .text_size(px(13.))
+            .text_size(px(12.))
             .overflow_hidden()
             .child(area(12., 6., 854., 22.).child(label))
             .child(
@@ -65,22 +66,23 @@ impl SamplePreview {
     }
 }
 
-pub(super) fn layer(
-    frame: gpui::Stateful<Div>,
-    f: &Floating,
-    preview: Option<&SamplePreview>,
-    cx: &Context<Panels>,
-) -> gpui::Stateful<Div> {
-    if f.effect != Face::Instrument(Instrument::Sampler) {
-        return frame;
+impl Panels {
+    pub fn show_sample(&self, mut preview: Option<SamplePreview>, cx: &mut App) {
+        for f in &self.stack {
+            let target = preview.as_ref().is_some_and(|v| v.slot.raw() == f.slot);
+            if target || f.panel.read(cx).preview.is_some() {
+                f.panel.update(cx, |p, cx| {
+                    p.preview = if target { preview.take() } else { None };
+                    cx.notify();
+                });
+            }
+        }
     }
-    frame
-        .on_drop(cx.listener(|_, files: &gpui::ExternalPaths, _, cx| {
-            cx.emit(PanelEvent::DropSamples(files.clone()))
-        }))
-        .children(
-            preview
-                .filter(|v| v.slot.raw() == f.slot)
-                .map(|view| view.wave(f.panel.read(cx).data.zones.is_empty())),
-        )
+
+    #[cfg(test)]
+    pub fn preview<'a>(&'a self, cx: &'a App) -> Option<&'a SamplePreview> {
+        self.stack
+            .iter()
+            .find_map(|f| f.panel.read(cx).preview.as_ref())
+    }
 }

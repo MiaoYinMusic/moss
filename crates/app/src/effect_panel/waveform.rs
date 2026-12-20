@@ -2,6 +2,7 @@
 use super::*;
 use crate::commands::{ZoomIn, ZoomOut, ZoomToFit, ZoomVerticalIn, ZoomVerticalOut};
 use crate::widgets::editor_paint::{label, rect, vertical};
+use crate::widgets::icons::{Icon, icon};
 use gpui::{FocusHandle, HitboxBehavior, PinchEvent, ScrollEvent};
 use moss_project_model::FileHash;
 use std::cell::{Cell, OnceCell};
@@ -11,7 +12,10 @@ mod slices;
 
 const WIDTH: f64 = 838.;
 const PAD: f32 = 20.;
+/// With room below it for the row that cuts, or for the handles of a loop.
 const HEIGHT: f32 = 120.;
+const TALL: f32 = 156.;
+const CUT_WIDTH: f32 = 106.;
 
 #[derive(Clone, Copy, Default)]
 struct View {
@@ -19,6 +23,8 @@ struct View {
     span: f64,
     frames: u64,
     gain: f32,
+    /// Of the wave on screen. It shrinks for the rows below it.
+    height: f32,
 }
 
 impl View {
@@ -87,6 +93,7 @@ pub(super) struct Trim {
     handle: Handle,
     origin: Pos,
     together: bool,
+    shifting_set: bool,
     first: f64,
     /// Of its own file.
     frames: u64,
@@ -101,6 +108,7 @@ impl Trim {
             handle,
             origin: e.position,
             together: e.modifiers.alt,
+            shifting_set: false,
             first: 0.,
             frames: 0,
         }
@@ -272,6 +280,7 @@ impl Panel {
         if trim.together && matches!(trim.handle, Marker(0 | 1)) {
             let set = self.visible_slices(trim.id);
             if set.len() > 1 {
+                trim.shifting_set = true;
                 trim.initial.start = set[0].1.start;
                 trim.initial.end = set.last().unwrap().1.end;
                 trim.initial.sustain = None;
@@ -299,17 +308,24 @@ impl Panel {
             3
         };
         let text = format!("{:.*}", precision, n as f64 / SAMPLE_RATE);
-        let area = area(10. + i as f32 * 178., 225., 172., 28.)
+        let width = 878. / if z.sustain.is_some() { 4. } else { 3. };
+        let area = area(10. + i as f32 * width, 251., width, 26.)
             .debug_selector(move || format!("precision-{i}-{precision}"));
         if let Some(editor) = self.editor(field, cx) {
             return area.child(editor);
         }
         area.child(
-            button(format!("{title}  {text} s"), false)
+            centered()
+                .relative()
+                .rounded(px(4.))
+                .gap(px(7.))
+                .child(div().text_color(theme::text_dim()).child(title))
+                .child(format!("{text} s"))
                 .size_full()
                 .cursor(CursorStyle::ResizeUpDown)
                 .debug_selector(move || format!("sample-time-{i}"))
                 .id(("sample-time", i))
+                .hover(|s| s.bg(theme::control_hover()))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |p, e: &MouseDownEvent, w, cx| {
@@ -386,11 +402,17 @@ impl Panel {
                 frames,
                 span: frames as f64,
                 gain: 1.,
+                height: HEIGHT,
             });
         }
-        let v = wave.view.get();
+        let mut v = wave.view.get();
+        v.height = if z.sustain.is_some() || self.slicing(id) {
+            HEIGHT
+        } else {
+            TALL
+        };
         let focus = wave.focus.get_or_init(|| cx.focus_handle());
-        let mut root = area(0., 35., 900., 255.)
+        let mut root = area(0., 42., 898., 277.)
             .track_focus(focus)
             .on_key_down(cx.listener(|p, e: &gpui::KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" && p.slice_dragging() {
@@ -454,41 +476,91 @@ impl Panel {
                         ),
                 ),
         );
+        root = root.child(area(10., 251., 878., 26.).rounded(px(5.)).bg(theme::card()));
+        if z.sustain.is_some() {
+            root = root.child(
+                area(668.5, 251., 219.5, 26.)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(7.))
+                    .child(div().text_color(theme::text_dim()).child("Fade"))
+                    .child(format!(
+                        "{:.0} ms",
+                        z.crossfade as f64 / SAMPLE_RATE * 1000.
+                    )),
+            );
+        }
+        let cut = "Cut into slices";
+        // Slices that are there, and the Slice mode, show the tools anyway.
+        let optional = self.value(2040) != 2. && self.pieces(id).len() < 2;
+        display = display.children(optional.then(|| {
+            area(878. - CUT_WIDTH - 2., 0., CUT_WIDTH, 18.)
+                .text_size(px(11.))
+                .child(
+                    named(button(cut, !set.is_empty()), "sampler-Slice".into(), cut).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |p, _, _, cx| {
+                            p.toggle_slices(id);
+                            cx.notify();
+                        }),
+                    ),
+                )
+        }));
         for i in 0..3 {
             root = root.child(self.time_field(view, z, i, cx));
         }
-        for (i, (key, text)) in [
-            ("sample-height", "↕  Fit height"),
-            ("sample-zoom", "↔  Range / All"),
+        for (i, (key, text, shape)) in [
+            ("sample-height", "Fit height", Icon::ZoomVertical),
+            ("sample-zoom", "Range / All", Icon::ZoomHorizontal),
         ]
         .into_iter()
         .enumerate()
         {
             let data = view.clone();
             root = root.child(
-                area(544. + 175. * i as f32, 225., 169., 28.).child(
-                    widgets::findable(button(text, i == 1 && v.span < frames as f64), key, text)
-                        .size_full()
-                        .id(key)
-                        .debug_selector(move || key.into())
-                        .accessibility_id(key)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |p, _, w, cx| {
-                                let wave = &p.selection.wave;
-                                wave.focus.get().unwrap().focus(w, cx);
-                                wave.change(|v| {
-                                    if i == 1 {
-                                        v.fit(near)
-                                    } else {
-                                        let peak = columns(&data, *v)
-                                            .fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
-                                        v.gain = if peak > 0. { 1. / peak } else { 1. };
-                                    }
-                                });
-                                cx.notify();
-                            }),
-                        ),
+                area(824. + 34. * i as f32, 0., 30., 26.).child(
+                    widgets::findable(
+                        centered()
+                            .relative()
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .child(icon(
+                                shape,
+                                18.,
+                                if i == 1 && v.span < frames as f64 {
+                                    theme::accent()
+                                } else {
+                                    theme::text()
+                                },
+                            )),
+                        key,
+                        text,
+                    )
+                    .size_full()
+                    .id(key)
+                    .tooltip(widgets::tip(text))
+                    .aria_label(text)
+                    .hover(|s| s.bg(theme::control_hover()))
+                    .debug_selector(move || key.into())
+                    .accessibility_id(key)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |p, _, w, cx| {
+                            let wave = &p.selection.wave;
+                            wave.focus.get().unwrap().focus(w, cx);
+                            wave.change(|v| {
+                                if i == 1 {
+                                    v.fit(near)
+                                } else {
+                                    let peak = columns(&data, *v)
+                                        .fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
+                                    v.gain = if peak > 0. { 1. / peak } else { 1. };
+                                }
+                            });
+                            cx.notify();
+                        }),
+                    ),
                 ),
             );
         }
@@ -527,11 +599,12 @@ impl Panel {
             },
         )
         .size_full();
-        let mut display = area(10., 10., 878., 209.)
+        let mut display = area(10., 34., 878., 209.)
             .rounded(px(6.))
             .bg(theme::lcd())
             .child(drawing)
             .on_scroll(cx.listener(|p, e: &ScrollEvent, _, cx| {
+                cx.stop_propagation();
                 if p.selection.trim.is_some() || p.slice_dragging() {
                     return;
                 }
@@ -576,12 +649,13 @@ impl Panel {
         set: &[(ZoneId, Zone)],
         cx: &Context<Self>,
     ) -> Div {
-        let mut markers = vec![(z.start, "Start", "▶", 138.), (z.end, "End", "◀", 138.)];
+        let below = 18. + v.height;
+        let mut markers = vec![(z.start, "Start", "▶", below), (z.end, "End", "◀", below)];
         if let Some((a, b)) = z.sustain {
             markers.extend([
-                (a, "Loop In", "▶", 157.),
-                (b, "Loop Out", "◀", 157.),
-                (b - z.crossfade, "Fade", "F", 176.),
+                (a, "Loop In", "▶", below + 19.),
+                (b, "Loop Out", "◀", below + 19.),
+                (b - z.crossfade, "Fade", "F", below + 38.),
             ]);
         }
         for (handle, &(at, title, glyph, y)) in markers.iter().enumerate() {
@@ -603,7 +677,7 @@ impl Panel {
             let near = |m: &&(u64, &str, &str, f32)| (v.x(m.0) - x).abs() < 7.;
             let rows = markers.iter().filter(near).count();
             let row = markers[..handle].iter().filter(near).count();
-            let h = HEIGHT / rows as f32;
+            let h = v.height / rows as f32;
             let top = 18. + row as f32 * h;
             let (id, z) = Self::marker_target(set, id, z, handle);
             let press = cx.listener(move |p, e: &MouseDownEvent, w, cx| {
@@ -653,8 +727,10 @@ fn paint_wave(
     z: Zone,
     slices: &[u64],
 ) {
+    let half = v.height / 2.;
     let top = b.top() + px(18.);
-    let bottom = top + px(HEIGHT);
+    let y = top + px(half);
+    let bottom = y + px(half);
     let x = |n| b.left() + px(v.x(n).clamp(PAD, PAD + WIDTH as f32));
     let shade = |w: &mut Window, a, b, color| {
         if x(a) < x(b) {
@@ -669,9 +745,8 @@ fn paint_wave(
     if let Some((a, b)) = z.sustain {
         shade(w, a, b, theme::cycle().opacity(0.13));
     }
-    let y = top + px(HEIGHT / 2.);
     for (i, (lo, hi)) in columns(data, v).enumerate() {
-        let height = |s: f32| px((s * v.gain).clamp(-1., 1.) * (HEIGHT / 2. - 1.));
+        let height = |s: f32| px((s * v.gain).clamp(-1., 1.) * (half - 1.));
         vertical(
             w,
             b.left() + px(PAD + i as f32),
@@ -696,7 +771,7 @@ fn paint_wave(
     for i in 0..10 {
         let t = ((v.first / SAMPLE_RATE / step).ceil() + i as f64) * step;
         let offset = (t * SAMPLE_RATE - v.first) * WIDTH / v.span;
-        if offset > WIDTH - 70. {
+        if offset > WIDTH - 70. - f64::from(CUT_WIDTH) {
             break;
         }
         let at = b.left() + px(PAD + offset as f32);
@@ -740,6 +815,7 @@ mod tests {
             span: 48000.,
             first: 0.,
             gain: 1.,
+            height: HEIGHT,
         };
         v.zoom(0.5, 1000.);
         assert_eq!((v.first, v.span), (23950., 100.));

@@ -767,10 +767,7 @@ impl Driver {
             Action::State(count, text, timeout) => {
                 let start = Instant::now();
                 loop {
-                    let found = cx
-                        .update(|cx| project_state::read(cx))
-                        .matches(text)
-                        .count();
+                    let found = cx.update(project_state::read).matches(text).count();
                     if found >= count {
                         break;
                     }
@@ -802,7 +799,7 @@ impl Driver {
                 self.wait_for(id, text, visible, timeout, cx).await?
             }
             Action::Save(kind, path) => match kind {
-                "state" => fs::write(path, cx.update(|cx| project_state::read(cx)))?,
+                "state" => fs::write(path, cx.update(project_state::read))?,
                 // The human-readable state rounds numbers and omits identities. The
                 // ordered maps in Project also let scripts diff the entire shared model.
                 "project" => {
@@ -870,11 +867,11 @@ impl Driver {
             }
             Action::DropFile => {
                 let position = self.pointer;
-                self.event(
-                    gpui::FileDropEvent::Submit { position },
-                    Modifiers::default(),
-                    cx,
-                )?
+                self.update(cx, |window, cx| {
+                    let event = gpui::FileDropEvent::Submit { position };
+                    window.dispatch_event(event.to_platform_input(), cx);
+                    change_modifiers(window, cx, Modifiers::default());
+                })?
             }
             Action::ExitFile => {
                 self.event(gpui::FileDropEvent::Exited, Modifiers::default(), cx)?
@@ -1362,6 +1359,27 @@ mod tests {
             )
         });
         cx
+    }
+
+    #[gpui::test]
+    fn dropping_a_file_releases_the_drag_modifiers(cx: &mut gpui::TestAppContext) {
+        let cx = start_window(cx);
+        cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                let mut driver = Driver::default();
+                driver.follow_windows(cx).await.unwrap();
+                for line in ["drag-file 10,10 loop.wav", "move 10,10 ctrl-shift"] {
+                    driver.execute(parse(line).unwrap(), cx).await.unwrap();
+                }
+                driver
+                    .update(cx, |w, _| assert!(w.modifiers().shift))
+                    .unwrap();
+                driver.execute(Action::DropFile, cx).await.unwrap();
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|w, _| w.modifiers()), Modifiers::default());
     }
 
     #[gpui::test]

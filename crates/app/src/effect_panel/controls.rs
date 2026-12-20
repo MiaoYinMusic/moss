@@ -13,9 +13,10 @@ pub(super) struct Editing {
 }
 
 pub(super) struct Drag {
-    target: Target,
+    pub(super) target: Target,
     last: Pos,
     unit: f64,
+    distance: Pos,
     turns: Vec<(u16, f64)>,
 }
 
@@ -23,12 +24,15 @@ pub(super) struct Drag {
 pub(super) enum Target {
     Knob(u16),
     Band(u16),
+    Envelope(envelope::Grip),
+    Tab(u16, usize),
 }
 
 impl Target {
     fn id(self) -> u16 {
         match self {
-            Self::Knob(id) => id,
+            Self::Knob(id) | Self::Tab(id, _) => id,
+            Self::Envelope(g) => g.knobs()[0],
             Self::Band(base) => base + 1,
         }
     }
@@ -38,7 +42,8 @@ impl Panel {
     pub(super) fn held(&self, id: u16) -> bool {
         self.edit.as_ref().is_some_and(|e| e.id == id)
             || self.drag.as_ref().is_some_and(|d| match d.target {
-                Target::Knob(k) => id == k,
+                Target::Knob(k) | Target::Tab(k, _) => id == k,
+                Target::Envelope(_) => d.turns.iter().any(|k| k.0 == id),
                 Target::Band(base) => {
                     id == base
                         || id == base + 1
@@ -134,7 +139,8 @@ impl Panel {
         let value = self.value(id);
         if e.modifiers.alt {
             let knobs = match target {
-                Target::Knob(_) => vec![id],
+                Target::Knob(_) | Target::Tab(..) => vec![id],
+                Target::Envelope(g) => g.knobs().to_vec(),
                 Target::Band(base) => vec![base + 1, base + 2, base + 3],
             };
             for &k in &knobs {
@@ -144,6 +150,8 @@ impl Panel {
             }
             self.changed(cx);
             cx.emit(PanelEvent::Reset { slot, knobs });
+        } else if let Target::Tab(_, index) = target {
+            self.turn(vec![(id, index as f64)], true, cx);
         } else if let Target::Band(base) = target
             && e.click_count == 2
         {
@@ -160,6 +168,7 @@ impl Panel {
                 target,
                 last: e.position,
                 unit: p.to_unit(value),
+                distance: Pos::default(),
                 turns: vec![],
             });
             cx.notify();
@@ -179,8 +188,12 @@ impl Panel {
         if delta == Pos::default() {
             return;
         }
-        let target = d.target;
-        let turns = match target {
+        let turns = match d.target {
+            Target::Tab(..) => return,
+            Target::Envelope(ref mut g) => {
+                d.distance += delta;
+                g.moved(d.distance, &self.data, &d.turns)
+            }
             Target::Knob(id) => {
                 let Some(p) = self.data.effect.parameter(id) else {
                     return;
@@ -207,6 +220,27 @@ impl Panel {
         self.turn(turns, false, cx);
     }
 
+    pub(super) fn finish_release(&mut self, cx: &mut Context<Self>) {
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|d| matches!(d.target.id(), 2009 | 2013))
+        {
+            self.release(cx);
+        }
+        if self
+            .edit
+            .as_ref()
+            .is_some_and(|e| matches!(e.id, 2009 | 2013))
+        {
+            let e = self.edit.take().unwrap();
+            let text = e.editor.field.read(cx).text().trim();
+            if let Some(value) = self.data.effect.parameter(e.id).and_then(|p| p.parse(text)) {
+                self.turn(vec![(e.id, value)], true, cx);
+            }
+        }
+    }
+
     fn release(&mut self, cx: &mut Context<Self>) {
         let Some(d) = self.drag.take() else {
             return;
@@ -226,6 +260,7 @@ impl Panel {
     }
 
     fn wheel(&mut self, id: u16, e: &ScrollEvent, cx: &mut Context<Self>) {
+        cx.stop_propagation();
         if self.held(id) {
             return;
         }
@@ -275,11 +310,16 @@ impl Panel {
     pub(super) fn target(&self, element: Div, target: Target, cx: &Context<Self>) -> Stateful<Div> {
         let id = target.id();
         let (key, wheel) = match target {
+            Target::Tab(_, i) => (format!("tab-{id}-{i}"), id),
+            Target::Envelope(g) => (g.key(), id),
             Target::Knob(_) => (format!("knob-{id}"), id),
             Target::Band(base) => (format!("point-{base}"), base + 3),
         };
         let parameter = self.data.effect.parameter(id);
-        let label = parameter.map_or("", |p| p.name);
+        let label = match (target, parameter.map(|p| p.kind)) {
+            (Target::Tab(_, i), Some(Kind::Choice(items))) => items[i],
+            _ => parameter.map_or("", |p| p.name),
+        };
         let button = element
             .id(key.clone())
             .debug_selector(|| key.clone())
@@ -287,7 +327,19 @@ impl Panel {
             .aria_label(label)
             .when_some(parameter, |button, p| {
                 let value = self.value(id);
-                let button = button.aria_value(p.text(value));
+                if let Target::Tab(_, i) = target {
+                    return button
+                        .role(gpui::Role::Tab)
+                        .aria_selected(value == i as f64);
+                }
+                let mut text = p.text(value);
+                if let Target::Envelope(g) = target
+                    && let Some(&second) = g.knobs().get(1)
+                {
+                    let other = self.data.effect.parameter(second).unwrap();
+                    text = format!("{text}, {} {}", other.name, other.text(self.value(second)));
+                }
+                let button = button.aria_value(text);
                 match p.kind {
                     Kind::Switch => button
                         .role(gpui::Role::Switch)
@@ -306,6 +358,11 @@ impl Panel {
             })
             .on_any_mouse_down(cx.listener(move |p, e, w, cx| p.press(target, e, w, cx)))
             .on_scroll(cx.listener(move |p, e, _, cx| p.wheel(wheel, e, cx)));
+        if let Target::Tab(_, i) = target
+            && self.value(id) == i as f64
+        {
+            return widgets::findable(button, key, format!("{label} selected"));
+        }
         widgets::findable(button, key, label)
     }
 
@@ -316,9 +373,14 @@ impl Panel {
                 .w_full()
                 .h(px(26.))
                 .text_color(theme::text())
-                .on_mouse_down_out(cx.listener(|p, _, w, cx| {
-                    p.cancel_edit(w, cx);
-                    cx.notify();
+                .on_mouse_down_out(cx.listener(move |_, _, w, cx| {
+                    // Let a mode tab finish the value before the outside click cancels it.
+                    cx.defer_in(w, move |p, w, cx| {
+                        if p.edit.as_ref().is_some_and(|e| e.id == id) {
+                            p.cancel_edit(w, cx);
+                            cx.notify();
+                        }
+                    });
                 }))
                 .child(e.editor.field.clone()),
         )
@@ -605,6 +667,36 @@ impl Render for Panel {
             cx.on_release_in(w, |p, w, cx| p.cancel_edit(w, cx))
                 .detach();
         }
+        let mut body = if self.data.effect == Face::Fx(Effect::Eq) {
+            self.eq(cx)
+        } else {
+            self.groups(cx)
+        }
+        .children(self.choices.and_then(|id| self.menu(id, cx)))
+        .children(
+            self.preview
+                .as_ref()
+                .map(|v| v.wave(self.data.zones.is_empty())),
+        );
+        let height = dimensions(self.data.effect).height;
+        if height > w.viewport_size().height {
+            let content = div().relative().w_full().h(height - px(TITLE)).child(
+                div()
+                    .absolute()
+                    .top(-px(TITLE))
+                    .w_full()
+                    .h(height)
+                    .child(self.displays())
+                    .child(body),
+            );
+            body = div().absolute().inset_0().top(px(TITLE)).child(
+                div()
+                    .id("panel-body")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(content),
+            );
+        }
         div()
             .size_full()
             .relative()
@@ -612,13 +704,8 @@ impl Render for Panel {
             .text_color(theme::text())
             .line_height(px(16.))
             .child(self.title(cx))
-            .child(if self.data.effect == Face::Fx(Effect::Eq) {
-                self.eq(cx)
-            } else {
-                self.groups(cx)
-            })
+            .child(body)
             .children(self.preset_menu(cx))
-            .children(self.choices.and_then(|id| self.menu(id, cx)))
             .children(self.sample_tracker(cx))
             .when(self.drag.is_some(), |d| d.child(self.tracker(cx)))
     }

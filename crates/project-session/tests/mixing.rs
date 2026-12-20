@@ -455,6 +455,22 @@ fn a_reverb_on_a_bus_for_sends_gives_only_its_own_sound() {
 }
 
 #[test]
+fn a_bad_knob_leaves_automation_untouched() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let eq = rig.insert_effect(voice, Effect::Eq, None).unwrap();
+    let of = Automated::Knob(eq, 302);
+    rig.edit(|e| e.add_points(of, &[(0, 0.75)])).unwrap();
+    for finished in [true, false] {
+        assert!(
+            rig.turn_by_hand(eq, &[(302, -9.), (u16::MAX, 0.)], finished)
+                .is_err()
+        );
+        assert!(!rig.is_held(of));
+    }
+}
+
+#[test]
 fn a_gesture_with_two_knobs_is_one_step_of_the_history() {
     let mut rig = Rig::new("Anna");
     let voice = steady(&mut rig, "Voice");
@@ -853,4 +869,54 @@ fn a_plugin_ride_preserves_a_partners_drawing_on_the_same_strip() {
     a.undo(UndoScope::Edits).unwrap();
     agree(&mut a, &mut b);
     assert_eq!(b.project().points(of), drawing);
+}
+
+#[test]
+fn one_undo_restores_both_knobs_after_a_drag_or_reset() {
+    for mode in [AutomationMode::Touch, AutomationMode::Latch] {
+        for playing in [false, true] {
+            for mixed in [false, true] {
+                for drag in [true, false] {
+                    let mut rig = Rig::new("Anna");
+                    let track = rig
+                        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+                        .unwrap();
+                    let slot = rig
+                        .insert_instrument(track, moss_project_session::Instrument::Sampler)
+                        .unwrap();
+                    let targets = [2007, 2008].map(|id| Automated::Knob(slot, id));
+                    for of in targets.into_iter().take(if mixed { 1 } else { 2 }) {
+                        rig.edit(|e| e.add_points(of, &[(0, 0.25)])).unwrap();
+                    }
+                    rig.set_automation_mode(&[track], mode);
+                    if playing {
+                        rig.play_from(0);
+                    }
+                    let before = targets.map(|of| rig.project().points(of));
+                    let knobs = [(2007, 380.), (2008, 100.)];
+                    if drag {
+                        rig.turn_by_hand(slot, &knobs, false).unwrap();
+                    }
+                    rig.turn_by_hand(slot, &knobs, true).unwrap();
+                    if playing {
+                        rig.stop();
+                        rig.tick();
+                    }
+                    assert_ne!(rig.project().points(targets[0]), before[0]);
+                    if mixed && !playing {
+                        assert_eq!(rig.project().slot(slot).unwrap().knobs[&2008], 100.);
+                    } else {
+                        assert_ne!(rig.project().points(targets[1]), before[1]);
+                    }
+                    rig.undo(UndoScope::Everything).unwrap();
+                    assert_eq!(
+                        targets.map(|of| rig.project().points(of)),
+                        before,
+                        "{mode:?} {playing} {mixed} {drag}"
+                    );
+                    assert!(rig.project().slot(slot).unwrap().knobs.is_empty());
+                }
+            }
+        }
+    }
 }
