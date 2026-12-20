@@ -236,7 +236,7 @@ In a project shared through a server, click the microphone beside **Play togethe
 - Recordings, meters and bounces exclude calls. The server forwards calls without storing them. Its operator could still listen in, just as they could access other project data.
 - Calls use **Default Input** in **Settings → Audio**. Choose **Call Input** below it to use another input on that device.
 
-Both clients and the server must support calls. For release builds, use a version after 0.2.6. If Moss reports an old server, [update it](docs/en/guide/sharing-server.md#good-to-know).
+Both clients and the server must support calls. For release builds, use 0.2.7 or later. If Moss reports an old server, [update it](docs/en/guide/sharing-server.md#good-to-know).
 
 ## Status and roadmap
 
