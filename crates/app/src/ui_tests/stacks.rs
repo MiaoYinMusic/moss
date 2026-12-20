@@ -365,7 +365,11 @@ fn changing_track_height_anchors_the_selected_overview(cx: &mut TestAppContext) 
 fn a_marquee_from_below_the_tracks_focuses_the_visible_main_track(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let main = closed_drums(&mut r);
-    let (from, to) = (r.at(TICKS_PER_QUARTER, 8), r.at(10, 1));
+    let (mut from, to) = (r.at(TICKS_PER_QUARTER, 8), r.at(10, 1));
+    // The window is too short for a whole row under the tracks when a menu
+    // bar takes room in it.
+    let lanes = r.cx.read(|cx| r.timeline.read(cx).areas.lanes);
+    from.y = from.y.min(lanes.bottom() - px(2.));
     r.drag(from, to);
     assert!(r.selected().contains(&DRUMS));
     assert_eq!(r.selected_track(), main);

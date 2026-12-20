@@ -804,8 +804,9 @@ impl Recording {
             );
         } else if lost > 0.0 {
             core.notice(format!(
-                "{lost:.2} seconds of the recording are silent, because the Mac was too busy. \
-                 Close other apps or choose a larger buffer."
+                "{lost:.2} seconds of the recording are silent, because the {computer} was too busy. \
+                 Close other apps or choose a larger buffer.",
+                computer = crate::computer!()
             ));
         }
     }

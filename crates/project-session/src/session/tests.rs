@@ -29,6 +29,12 @@ fn a_project_is_there_again_after_closing() {
 }
 
 #[test]
+fn a_new_project_has_no_realtime_note() {
+    let rig = Rig::new("Anna");
+    assert!(!rig.realtime_denied());
+}
+
+#[test]
 fn a_new_name_is_told_to_the_others() {
     let name = |rig: &Rig| {
         let me = rig.project().person(rig.editor().me()).unwrap();

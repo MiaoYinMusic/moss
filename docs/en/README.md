@@ -7,6 +7,7 @@ Choose a topic by task. Settings and menu names match the English labels in Moss
 ## Use Moss
 
 - [Key commands and mouse gestures](guide/key-commands.md) covers transport, recording, editing and mixing by area of the window.
+- [Moss on Linux](guide/linux.md) covers building from source, real-time audio priority, missing output devices and what is not available on Linux yet.
 
 ## Set up sharing
 

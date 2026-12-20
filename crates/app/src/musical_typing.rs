@@ -452,7 +452,9 @@ mod tests {
         });
         let panel = cx.read(|cx| owner.read(cx).panel.clone());
         let mut events = cx.events(&panel);
-        cx.simulate_keystrokes("space enter r cmd-r ctrl-alt-cmd-z k cmd-k");
+        cx.simulate_keystrokes(&crate::commands::pressed(
+            "space enter r cmd-r ctrl-alt-cmd-z k cmd-k",
+        ));
         assert!(!cx.read(|cx| panel.read(cx).is_visible()));
         assert_eq!(
             events.try_recv().unwrap(),
@@ -462,7 +464,7 @@ mod tests {
             }
         );
         assert_eq!(events.try_recv().unwrap(), NoteOff { key: 72 });
-        cx.simulate_keystrokes("k cmd-k");
+        cx.simulate_keystrokes(&crate::commands::pressed("k cmd-k"));
         assert!(cx.read(|cx| panel.read(cx).is_visible()));
         assert_eq!(
             cx.read(|cx| owner.read(cx).commands.clone()),

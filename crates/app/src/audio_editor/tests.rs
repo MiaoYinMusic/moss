@@ -291,7 +291,8 @@ fn a_marker_goes_away_by_a_double_click_or_the_delete_key(cx: &mut TestAppContex
     assert_eq!(rig.apply(), []);
     assert!(rig.passed_on.borrow().is_empty());
     // Without a marker, the key is about the region again.
-    rig.cx.simulate_keystrokes("backspace cmd-right");
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("backspace cmd-right"));
     assert_eq!(*rig.passed_on.borrow(), ["delete"]);
 }
 
@@ -551,7 +552,8 @@ fn pitch_drags_send_one_operation_on_release(cx: &mut TestAppContext) {
             ..
         }]
     ));
-    rig.cx.simulate_keystrokes("cmd-a");
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     rig.drag(
         at,
         at - point(px(0.), px(13.)),

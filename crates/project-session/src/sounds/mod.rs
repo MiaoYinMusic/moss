@@ -263,7 +263,10 @@ impl Sounds {
         if let SlotStatus::Crashed(why) = self.slot_state(core, slot.id).status {
             return format!("“{name}” failed. {why}");
         }
-        let gone = format!("“{name}” is missing here and cannot be heard on this Mac.");
+        let gone = format!(
+            "“{name}” is missing here and cannot be heard on this {computer}.",
+            computer = crate::computer!()
+        );
         let Some(owner) = slot.owner.filter(|owner| *owner != core.editor.me()) else {
             return gone;
         };

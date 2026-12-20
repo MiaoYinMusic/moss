@@ -73,7 +73,7 @@ impl Rig<'_> {
     }
 
     fn keys(&mut self, keys: &str) {
-        self.cx.simulate_keystrokes(keys);
+        self.cx.simulate_keystrokes(&crate::commands::pressed(keys));
     }
 
     fn go_to(&mut self, tick: Ticks) {

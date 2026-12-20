@@ -18,6 +18,10 @@ const LINK_HINT: &str = "Copy Link is for people you trust. Anyone with the link
     listed projects of that server and share new ones on it.";
 /// Short, and for everybody. It leads to the long one for a Linux server.
 const SERVER_GUIDE: &str = "docs/en/guide/sharing-server.md";
+const LINUX_GUIDE: &str = "docs/en/guide/linux.md";
+const REALTIME_SECTION: &str = "real-time-audio-priority";
+const REALTIME_NOTE: &str = "Moss did not get real-time priority for audio in this project, so \
+    sound may drop out when the computer is busy.";
 
 use crate::macos::{self, MicrophoneAccess};
 use crate::piano_roll::key_name;
@@ -58,6 +62,10 @@ pub trait Devices {
     }
     fn midi_problem(&self) -> Option<&str> {
         None
+    }
+    /// The system refused real-time priority to the audio of the open project.
+    fn realtime_denied(&self, _: &App) -> bool {
+        false
     }
     fn outputs(&self) -> Vec<DeviceInfo>;
     fn inputs(&self) -> Vec<DeviceInfo>;
@@ -331,6 +339,7 @@ pub(crate) struct SettingsWindow {
     latency: Option<f64>,
     roundtrip: Option<f64>,
     output_problem: Option<String>,
+    realtime_denied: bool,
     access: MicrophoneAccess,
     testing: bool,
     levels: Vec<f32>,
@@ -415,7 +424,12 @@ impl SettingsWindow {
             key,
             check: None,
             server_message: unsaved.then(|| {
-                "Settings not saved. Enter a server address or select This Mac only.".into()
+                concat!(
+                    "Settings not saved. Enter a server address or select This ",
+                    moss_project_session::computer!(Title),
+                    " only."
+                )
+                .into()
             }),
             plugins: cx.new(PluginsTab::new),
             tab: Tab::General,
@@ -426,6 +440,7 @@ impl SettingsWindow {
             latency: None,
             roundtrip: None,
             output_problem: None,
+            realtime_denied: false,
             access: MicrophoneAccess::Unknown,
             testing: false,
             levels: Vec::new(),
@@ -590,10 +605,12 @@ impl SettingsWindow {
         let latency = self.devices.output_latency_ms(cx);
         let roundtrip = self.devices.roundtrip_ms(cx);
         let problem = self.devices.output_problem(cx);
+        let realtime_denied = self.devices.realtime_denied(cx);
         let access = self.devices.microphone();
         if outputs != self.outputs
             || inputs != self.inputs
             || problem != self.output_problem
+            || realtime_denied != self.realtime_denied
             || latency != self.latency
             || roundtrip != self.roundtrip
             || access != self.access
@@ -603,6 +620,7 @@ impl SettingsWindow {
             self.latency = latency;
             self.roundtrip = roundtrip;
             self.output_problem = problem;
+            self.realtime_denied = realtime_denied;
             self.access = access;
             if access == MicrophoneAccess::Denied {
                 self.test(false, cx);
@@ -717,6 +735,46 @@ fn hint(label: impl Into<gpui::SharedString>) -> Div {
         .text_xs()
         .text_color(theme::text_dim())
         .child(label.into())
+}
+
+fn realtime_note() -> Stateful<Div> {
+    let guide = div()
+        .id("realtime-guide")
+        .flex()
+        .items_center()
+        .gap_1()
+        .cursor_pointer()
+        .text_xs()
+        .text_color(theme::accent())
+        .hover(|link| link.underline())
+        .child(icon(Icon::Help, 14.0, theme::accent()))
+        .child(widgets::text(
+            "realtime-guide",
+            "How to allow real-time audio",
+        ))
+        .tooltip(widgets::tip("Opens the guide on GitHub"))
+        .on_click(|_, _, cx| cx.open_url(&realtime_guide()));
+    div()
+        .id("realtime-note")
+        .role(gpui::Role::Note)
+        .aria_label(REALTIME_NOTE)
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap_1()
+        .child(hint(REALTIME_NOTE))
+        .child(guide)
+}
+
+fn realtime_guide() -> String {
+    format!("{}#{REALTIME_SECTION}", crate::updates::page(LINUX_GUIDE))
+}
+
+fn no_midi_hint() -> String {
+    format!(
+        "Connect a MIDI keyboard and turn it on, or use your computer keyboard ({}).",
+        crate::commands::Command::of::<crate::commands::ToggleMusicalTyping>().key_hint()
+    )
 }
 
 impl SettingsWindow {
@@ -1050,7 +1108,10 @@ impl SettingsWindow {
                     )
                     .child(row("I/O Buffer Size").child(div().w(px(150.0)).child(buffer)))
                     .children(trip)
-                    .child(row("").child(monitoring)),
+                    .child(row("").child(monitoring))
+                    .when(self.realtime_denied, |section| {
+                        section.child(row("").child(realtime_note()))
+                    }),
             )
             .child(
                 section("Recording")
@@ -1107,9 +1168,12 @@ impl SettingsWindow {
             )
             .child(list)
             .when(!self.midi.iter().any(|input| input.online), |section| {
-                section.child(div().py_4().debug_selector(|| "no-midi".into()).child(
-                    "Connect a MIDI keyboard and turn it on, or use your computer keyboard (⌘K).",
-                ))
+                section.child(
+                    div()
+                        .py_4()
+                        .debug_selector(|| "no-midi".into())
+                        .child(no_midi_hint()),
+                )
             })
             .child(hint(
                 "New keyboards are used automatically. Press a key or a pedal to see whether it \
@@ -1155,7 +1219,7 @@ impl Render for SettingsWindow {
             .on_action(|_: &crate::commands::Settings, window, _| window.activate_window())
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
-                if key.key == "escape" || (key.modifiers.platform && key.key == "w") {
+                if key.key == "escape" || (key.modifiers.secondary(cx) && key.key == "w") {
                     this.close(window, cx);
                     cx.stop_propagation();
                 }
@@ -1202,6 +1266,7 @@ mod fixtures {
         pub denied: Cell<bool>,
         /// No audio device can be opened.
         pub refuses: Cell<bool>,
+        pub realtime_denied: Cell<bool>,
         pub inputs: RefCell<Vec<InputInfo>>,
         pub disabled: RefCell<Vec<InputId>>,
     }
@@ -1246,6 +1311,10 @@ mod fixtures {
 
         fn output_latency_ms(&self, _: &App) -> Option<f64> {
             Some(4.8)
+        }
+
+        fn realtime_denied(&self, _: &App) -> bool {
+            self.realtime_denied.get()
         }
 
         fn apply_audio(&self, audio: &AudioSettings, _: &mut App) -> Result<(), String> {
@@ -1611,7 +1680,8 @@ impl SettingsWindow {
             return hint("Open a Moss profile to change sharing settings.");
         };
         let servers = profile.servers();
-        let mut choices = vec![(String::new(), "This Mac only".to_owned())];
+        let only_here = concat!("This ", moss_project_session::computer!(Title), " only");
+        let mut choices = vec![(String::new(), only_here.to_owned())];
         choices.extend(servers.iter().map(|s| {
             let address = s.address().to_string();
             (address.clone(), address)
@@ -1643,10 +1713,12 @@ impl SettingsWindow {
                         .child("Share projects through")
                         .child(div().w(px(332.)).child(menu)),
                 )
-                .child(hint(
+                .child(hint(concat!(
                     "A project that is on a server stays there, even if you remove the server \
-                     here. One that is shared on this Mac can move: click Share in its window.",
-                ))
+                     here. One that is shared on this ",
+                    moss_project_session::computer!(),
+                    " can move: click Share in its window."
+                )))
         });
         let keyed = servers.iter().any(|s| s.link().is_some());
         let is_empty = servers.is_empty();
@@ -1678,10 +1750,11 @@ impl SettingsWindow {
                     ))
                 })
                 .when(is_empty && !self.adding, |page| {
-                    page.child(hint(
-                        "You can run one on a computer that stays on, also on this Mac. Or add the \
-                     link of a server that somebody has sent you.",
-                    ))
+                    page.child(hint(concat!(
+                        "You can run one on a computer that stays on, also on this ",
+                        moss_project_session::computer!(),
+                        ". Or add the link of a server that somebody has sent you."
+                    )))
                 })
                 .when(self.adding, |page| page.child(self.server_form(cx)))
                 .children(
@@ -1730,7 +1803,11 @@ impl SettingsWindow {
             .cloned()
             .unwrap_or_default();
         let toggle = widgets::checkbox("allow-agents", on)
-            .child("Let agents on this Mac work in Moss")
+            .child(concat!(
+                "Let agents on this ",
+                moss_project_session::computer!(),
+                " work in Moss"
+            ))
             .on_click(cx.listener(|this, _, _, cx| this.change(cx, |s| s.agents = !s.agents)));
         let mut page = section("Project Access")
             .child(toggle)
@@ -1835,6 +1912,31 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn the_no_midi_hint_names_the_mac_key() {
+        assert_eq!(
+            no_midi_hint(),
+            "Connect a MIDI keyboard and turn it on, or use your computer keyboard (⌘K)."
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_no_midi_hint_names_the_linux_key() {
+        assert_eq!(
+            no_midi_hint(),
+            "Connect a MIDI keyboard and turn it on, or use your computer keyboard (Ctrl+K)."
+        );
+    }
+
+    #[gpui::test]
+    fn the_secondary_key_with_w_closes_the_window(cx: &mut TestAppContext) {
+        let rig = Rig::new(cx);
+        rig.cx.simulate_keystrokes("secondary-w");
+        assert!(rig.cx.windows().is_empty());
+    }
+
+    #[test]
     fn claude_connects_in_every_folder() {
         assert!(CLAUDE_COMMAND.contains("--scope user "));
     }
@@ -1901,6 +2003,18 @@ mod tests {
         fn saved(&self) -> Settings {
             Settings::load(&self.folder).unwrap().0
         }
+
+        /// How many times the window shows `label` to a screen reader.
+        fn labelled(&mut self, label: &str) -> usize {
+            let tree = self.cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.debug_a11y_tree_json().unwrap()
+            });
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap().values();
+            nodes.filter(|node| node["aria"]["label"] == label).count()
+        }
     }
 
     #[gpui::test]
@@ -1918,7 +2032,8 @@ mod tests {
         rig.click("server-key");
         rig.cx.simulate_input(&"ab".repeat(32));
         rig.click("server-address");
-        rig.cx.simulate_keystrokes("cmd-a backspace");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a backspace"));
         let profile = rig.devices.profile().unwrap();
         assert_eq!(profile.server_address(), "original.test:8443");
         assert!(profile.server_key().is_empty());
@@ -2000,12 +2115,14 @@ mod tests {
         rig.click("add-server");
         rig.click("server-key");
         rig.cx.simulate_input(&"ab".repeat(32));
-        rig.cx.simulate_keystrokes("cmd-a backspace cmd-z");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a backspace cmd-z"));
         assert!(
             rig.cx
                 .read(|cx| rig.view.read(cx).key.read(cx).text().is_empty())
         );
-        rig.cx.simulate_keystrokes("cmd-shift-z");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-shift-z"));
         assert!(
             rig.cx
                 .read(|cx| rig.view.read(cx).key.read(cx).text().is_empty())
@@ -2031,7 +2148,8 @@ mod tests {
                 .read(|cx| rig.view.read(cx).key.read(cx).text().is_empty())
         );
         rig.click("server-key");
-        rig.cx.simulate_keystrokes("cmd-z cmd-shift-z");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-z cmd-shift-z"));
         assert!(
             rig.cx
                 .read(|cx| rig.view.read(cx).key.read(cx).text().is_empty())
@@ -2057,7 +2175,8 @@ mod tests {
                 .contains("DNS")
         }));
         rig.click("server-address");
-        rig.cx.simulate_keystrokes("cmd-a");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         rig.cx.simulate_input("relay.moss.test:8443");
         let key = "ab".repeat(32);
         rig.cx
@@ -2077,7 +2196,8 @@ mod tests {
         rig.click("server-key");
         rig.cx
             .write_to_clipboard(gpui::ClipboardItem::new_string("untouched".into()));
-        rig.cx.simulate_keystrokes("cmd-a cmd-c");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a cmd-c"));
         assert_eq!(
             rig.cx.read_from_clipboard().unwrap().text().unwrap(),
             "untouched"
@@ -2122,7 +2242,8 @@ mod tests {
         rig.click("text-field");
         rig.cx.simulate_input("nothing here");
         assert!(rig.cx.debug_bounds("empty-plugins").is_some());
-        rig.cx.simulate_keystrokes("cmd-a");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         rig.cx.simulate_input("sundial chorus");
         rig.click("use-0");
         let library = rig
@@ -2264,9 +2385,35 @@ mod tests {
         rig.click("test-input");
         rig.click("General");
         rig.click("text-field");
-        rig.cx.simulate_keystrokes("cmd-w");
+        rig.cx.simulate_keystrokes("secondary-w");
         assert!(rig.cx.windows().is_empty());
         assert_eq!(*rig.devices.tests.borrow(), [true, false, true, false]);
+    }
+
+    #[gpui::test]
+    fn a_refused_real_time_priority_shows_one_note_on_the_audio_tab(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.cx.simulate_accessibility_activation();
+        rig.click("Audio");
+        for _ in 0..10 {
+            rig.tick();
+        }
+        assert_eq!(rig.labelled(REALTIME_NOTE), 0);
+        rig.devices.realtime_denied.set(true);
+        for _ in 0..10 {
+            rig.tick();
+        }
+        assert_eq!(rig.labelled(REALTIME_NOTE), 1);
+        rig.click("realtime-guide");
+        assert_eq!(
+            rig.cx.opened_url().unwrap(),
+            "https://github.com/MiaoYinMusic/moss/blob/main/docs/en/guide/linux.md\
+             #real-time-audio-priority"
+        );
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(root.join(LINUX_GUIDE).is_file());
+        rig.click("General");
+        assert_eq!(rig.labelled(REALTIME_NOTE), 0);
     }
 
     #[gpui::test]

@@ -1380,6 +1380,11 @@ impl PianoRoll {
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
+        #[cfg(target_os = "linux")]
+        let k = &gpui::Keystroke {
+            modifiers: crate::commands::keys_linux::as_mac(k.modifiers),
+            ..k.clone()
+        };
         if (event.is_held
             && matches!(k.key.as_str(), "q" | "p" | "e" | ";" | "；")
             && k.modifiers == Modifiers::default())

@@ -145,6 +145,11 @@ impl Devices for SessionDevices {
         problem.map(str::to_owned)
     }
 
+    fn realtime_denied(&self, cx: &App) -> bool {
+        self.project(cx)
+            .is_some_and(|project| project.read(cx).session().realtime_denied())
+    }
+
     fn apply_audio(&self, audio: &AudioSettings, cx: &mut App) -> Result<(), String> {
         let Some(project) = self.project(cx) else {
             return Ok(());

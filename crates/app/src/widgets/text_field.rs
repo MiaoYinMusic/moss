@@ -117,9 +117,9 @@ mod tests {
             cx.set_menus(crate::commands::app_menus(&[], None));
         });
         let (field, cx) = field(cx, "One two");
-        cx.simulate_keystrokes("end alt-shift-left cmd-c home cmd-v");
+        cx.simulate_keystrokes("end alt-shift-left secondary-c home secondary-v");
         check(cx, &field, "twoOne two", 3..3);
-        cx.simulate_keystrokes("cmd-a cmd-x");
+        cx.simulate_keystrokes("secondary-a secondary-x");
         check(cx, &field, "", 0..0);
         for action in ["Paste", "Select All", "Copy", "Cut"] {
             edit_menu(cx, action);
@@ -129,19 +129,19 @@ mod tests {
         check(cx, &field, "twoOne two", 0..10);
         edit_menu(cx, "Redo");
         check(cx, &field, "", 0..0);
-        cx.simulate_keystrokes("cmd-z");
+        cx.simulate_keystrokes("secondary-z");
         edit_menu(cx, "Delete");
         check(cx, &field, "", 0..0);
-        cx.simulate_keystrokes("cmd-z");
+        cx.simulate_keystrokes("secondary-z");
         cx.write_to_clipboard(ClipboardItem::new_string(
             " 你\r\n好\rA\nB\u{2028}C ".into(),
         ));
-        cx.simulate_keystrokes("cmd-v cmd-shift-z");
+        cx.simulate_keystrokes("secondary-v secondary-shift-z");
         check(cx, &field, " 你 好 A B C ", 15..15);
-        cx.simulate_keystrokes("cmd-z cmd-shift-z");
+        cx.simulate_keystrokes("secondary-z secondary-shift-z");
         check(cx, &field, " 你 好 A B C ", 15..15);
         field.update(cx, |field, cx| field.set_value("reset".into(), true, cx));
-        cx.simulate_keystrokes("cmd-z x");
+        cx.simulate_keystrokes("secondary-z x");
         check(cx, &field, "x", 1..1);
     }
 
@@ -177,7 +177,7 @@ mod tests {
             prefer_character_input: true,
             is_held: false,
         });
-        cx.simulate_keystrokes("space c cmd-right cmd-g cmd-z");
+        cx.simulate_keystrokes("space c secondary-right secondary-g secondary-z");
         check(cx, &field, "你 ", 4..4);
         field.update_in(cx, |f, w, cx| {
             f.replace_and_mark_text_in_range(None, "ni", None, w, cx)

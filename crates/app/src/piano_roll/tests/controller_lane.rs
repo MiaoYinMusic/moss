@@ -636,13 +636,13 @@ fn a_double_click_on_a_value_types_it(cx: &mut TestAppContext) {
     assert!(r.edits().is_empty());
     assert!(r.read(|r| r.strip.field.is_some()));
     r.cx.run_until_parked();
-    r.cx.simulate_keystrokes("cmd-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     r.cx.simulate_input("9000");
     r.cx.simulate_keystrokes("enter");
     // It says that this is wrong, and waits.
     assert!(r.read(|r| r.strip.field.is_some()));
     assert!(r.edits().is_empty());
-    r.cx.simulate_keystrokes("cmd-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     r.cx.simulate_input("-1234");
     r.cx.simulate_keystrokes("enter");
     let (verb, edit) = r.edit();
@@ -901,7 +901,7 @@ impl<'a> Song<'a> {
     }
 
     fn key(&mut self, key: &str) {
-        self.cx.simulate_keystrokes(key);
+        self.cx.simulate_keystrokes(&crate::commands::pressed(key));
         self.carry_out().unwrap();
     }
 
@@ -1056,7 +1056,8 @@ fn events_are_pasted_only_into_the_region(cx: &mut TestAppContext) {
     song.session.seek(0);
     song.refresh();
     let old = song.lane(BEND);
-    song.cx.simulate_keystrokes("cmd-v");
+    song.cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-v"));
     let problem = song.carry_out().unwrap_err();
     assert!(problem.contains("outside of the region"), "{problem}");
     assert_eq!(song.lane(BEND), old);

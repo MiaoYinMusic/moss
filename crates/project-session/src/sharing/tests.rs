@@ -152,7 +152,11 @@ fn this_mac_obeys_the_creation_deadline_and_explains_a_timeout() {
     s.tick();
     assert_eq!(
         refusal(s),
-        "Moss could not start sharing on this Mac. Try again."
+        concat!(
+            "Moss could not start sharing on this ",
+            crate::computer!(),
+            ". Try again."
+        )
     );
     assert!(s.sharing().invite.is_none());
     s.begin_share().unwrap();

@@ -329,7 +329,9 @@ fn the_menu_of_a_take_folder_chooses_renames_and_deletes(cx: &mut TestAppContext
     f.rig.right_click(at);
     f.rig.click_widget("Rename “Take 1”…");
     f.rig.frames();
-    f.rig.cx.simulate_keystrokes("cmd-a");
+    f.rig
+        .cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     f.rig.enter_text("Whispered");
     assert_eq!(f.name(), "Take 2");
     f.rig.right_click(at);

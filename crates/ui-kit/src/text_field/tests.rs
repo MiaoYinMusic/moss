@@ -44,7 +44,11 @@ fn editing_keeps_whole_graphemes_and_selection_direction(cx: &mut TestAppContext
 #[gpui::test]
 fn words_and_ends(cx: &mut TestAppContext) {
     let (field, cx) = field(cx, "Big blue sky");
+    // Ctrl+A selects all on Linux, as everywhere there.
+    #[cfg(target_os = "macos")]
     cx.simulate_keystrokes("ctrl-a alt-right shift-alt-right");
+    #[cfg(target_os = "linux")]
+    cx.simulate_keystrokes("home alt-right shift-alt-right");
     check(cx, &field, "Big blue sky", 3..8);
     cx.simulate_keystrokes("right shift-alt-left");
     check(cx, &field, "Big blue sky", 4..8);
@@ -56,6 +60,25 @@ fn words_and_ends(cx: &mut TestAppContext) {
     check(cx, &field, "blue ", 0..5);
     cx.simulate_keystrokes("cmd-right shift-home");
     check(cx, &field, "blue ", 0..5);
+}
+
+#[gpui::test]
+fn platform_edit_keys_reach_a_focused_field(cx: &mut TestAppContext) {
+    let (field, cx) = field(cx, "One two");
+    cx.simulate_keystrokes("secondary-a");
+    check(cx, &field, "One two", 0..7);
+    cx.simulate_keystrokes("secondary-c right secondary-v");
+    check(cx, &field, "One twoOne two", 14..14);
+    cx.simulate_keystrokes("shift-alt-left secondary-x");
+    check(cx, &field, "One twoOne ", 11..11);
+    cx.simulate_keystrokes("home secondary-v");
+    check(cx, &field, "twoOne twoOne ", 3..3);
+    cx.simulate_keystrokes("secondary-z");
+    check(cx, &field, "One twoOne ", 0..0);
+    cx.simulate_keystrokes("secondary-z");
+    check(cx, &field, "One twoOne two", 11..14);
+    cx.simulate_keystrokes("secondary-shift-z");
+    check(cx, &field, "One twoOne ", 0..0);
 }
 
 #[gpui::test]
@@ -92,9 +115,9 @@ fn pinyin_uses_utf16_even_between_paints(cx: &mut TestAppContext) {
     assert!(matches!(events.try_recv(), Ok(TextFieldEvent::Changed)));
     assert!(matches!(events.try_recv(), Ok(TextFieldEvent::Confirmed)));
     assert!(matches!(events.try_recv(), Ok(TextFieldEvent::Cancelled)));
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     check(cx, &field, "🎵X好", 0..8);
-    cx.simulate_keystrokes("cmd-shift-z");
+    cx.simulate_keystrokes("secondary-shift-z");
     check(cx, &field, "🎵你好", 7..7);
 }
 
@@ -213,7 +236,7 @@ fn both_private_fields_are_redacted_but_only_masking_blocks_copy(cx: &mut TestAp
         field.set_sensitive(true);
         assert!(field.is_sensitive());
     });
-    cx.simulate_keystrokes("cmd-c");
+    cx.simulate_keystrokes("secondary-c");
     assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "invite");
 
     field.update(cx, |field, cx| {
@@ -222,6 +245,6 @@ fn both_private_fields_are_redacted_but_only_masking_blocks_copy(cx: &mut TestAp
         assert!(field.is_sensitive());
         field.set_value("secret".into(), true, cx);
     });
-    cx.simulate_keystrokes("cmd-c");
+    cx.simulate_keystrokes("secondary-c");
     assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "invite");
 }

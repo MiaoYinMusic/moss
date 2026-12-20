@@ -221,6 +221,10 @@ mod tests {
     use crate::presenters::support::Rig;
 
     #[test]
+    #[cfg_attr(
+        target_os = "linux",
+        ignore = "voice calls are not available on Linux yet"
+    )]
     fn a_name_shared_by_two_callers_changes_neither_volume() {
         let [mut anna, mut ben] = in_a_call();
         let mut other = Rig::without_project("Anna");
@@ -242,6 +246,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "linux",
+        ignore = "voice calls are not available on Linux yet"
+    )]
     fn an_agent_is_told_what_it_has_changed_in_the_call() {
         let [_anna, mut ben] = in_a_call();
         let _microphone = ben.use_offline_input(1);

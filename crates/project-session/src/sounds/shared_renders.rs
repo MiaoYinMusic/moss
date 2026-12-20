@@ -184,8 +184,9 @@ impl Renders {
                         let effects = project.detector_effects(id).into_iter();
                         for slot in effects.filter(|slot| !runs_here(core, &slot.device)) {
                             missing.insert(format!(
-                                "“{}” on “{}” does not run on this Mac, so others hear “{}” without its side chain effects. Bypass it or install it.",
-                                slot.device.name(), track.name, strip.name
+                                "“{}” on “{}” does not run on this {computer}, so others hear “{}” without its side chain effects. Bypass it or install it.",
+                                slot.device.name(), track.name, strip.name,
+                                computer = crate::computer!()
                             ));
                         }
                     }

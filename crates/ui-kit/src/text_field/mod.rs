@@ -18,7 +18,14 @@ actions!(
     daw,
     [Copy, Cut, Paste, SelectAll, DeleteSelection, Undo, Redo]
 );
-actions!(text_field, [ConsumeKey]);
+actions!(
+    text_field,
+    [
+        ConsumeKey,
+        /// Ends a composition by committing the marked text as it is.
+        EndComposition
+    ]
+);
 
 struct FieldCommands;
 impl Global for FieldCommands {}
@@ -32,6 +39,7 @@ fn install_commands(cx: &mut App) {
     // actual editor. Bindings run before even a dialog's capture_key_down.
     let field = Some("EditingText");
     let composing = Some("Composing");
+    #[cfg(target_os = "macos")]
     cx.bind_keys([
         KeyBinding::new("cmd-x", Cut, field),
         KeyBinding::new("cmd-c", Copy, field),
@@ -39,6 +47,19 @@ fn install_commands(cx: &mut App) {
         KeyBinding::new("cmd-a", SelectAll, field),
         KeyBinding::new("cmd-z", Undo, field),
         KeyBinding::new("cmd-shift-z", Redo, field),
+    ]);
+    // The keys of these commands in the app's command table, as bound on
+    // Linux. A test in the app checks that the two stay the same.
+    #[cfg(target_os = "linux")]
+    cx.bind_keys([
+        KeyBinding::new("ctrl-x", Cut, field),
+        KeyBinding::new("ctrl-c", Copy, field),
+        KeyBinding::new("ctrl-v", Paste, field),
+        KeyBinding::new("ctrl-a", SelectAll, field),
+        KeyBinding::new("ctrl-z", Undo, field),
+        KeyBinding::new("ctrl-shift-z", Redo, field),
+    ]);
+    cx.bind_keys([
         KeyBinding::new("escape", ConsumeKey, composing),
         KeyBinding::new("enter", ConsumeKey, composing),
         KeyBinding::new("up", ConsumeKey, composing),
@@ -728,6 +749,9 @@ impl Render for TextField {
             .border_1()
             .border_color(border)
             .on_action(|_: &ConsumeKey, _, _| {})
+            .on_action(
+                cx.listener(|this, _: &EndComposition, window, cx| this.unmark_text(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.history(false, window, cx)))
             .on_action(cx.listener(|this, _: &Redo, window, cx| this.history(true, window, cx)))
             .on_action(cx.listener(|this, _: &DeleteSelection, window, cx| {

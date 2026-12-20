@@ -269,7 +269,7 @@ impl ActionContext<'_> {
         self.omit(
             chosen,
             clip,
-            &format!("{who} plays these notes. Ask {who}, or copy the region to an instrument track of your own with copy_regions and edit the copy. If this Mac has the instrument, use take_over first."),
+            &format!("{who} plays these notes. Ask {who}, or copy the region to an instrument track of your own with copy_regions and edit the copy. If this {computer} has the instrument, use take_over first.", computer = moss_project_session::computer!()),
             Some(who),
         )
     }
@@ -407,9 +407,11 @@ type Hits<'a> = dyn Fn(FileHash) -> Result<Arc<Analysis>, FileState> + 'a;
 
 pub(crate) fn analysis(hits: &Hits, file: FileHash) -> Result<Arc<Analysis>, Problem> {
     hits(file).map_err(|state| match state {
-        FileState::Missing | FileState::Downloading(_) => Problem::new(
-            "The recording has not arrived on this Mac. Wait for the file or choose another region.",
-        ),
+        FileState::Missing | FileState::Downloading(_) => Problem::new(concat!(
+            "The recording has not arrived on this ",
+            moss_project_session::computer!(),
+            ". Wait for the file or choose another region."
+        )),
         FileState::Damaged => Problem::new("The recording is damaged. Replace its audio file."),
         FileState::Ready | FileState::Loading(_) => {
             Problem::early("Moss is still looking for hits in the recording.")

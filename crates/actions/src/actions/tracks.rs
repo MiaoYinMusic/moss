@@ -472,7 +472,11 @@ impl Act for DuplicateTrack {
                 let reason = if slot.device.needs_update() {
                     "This slot needs a newer Moss."
                 } else {
-                    "Plug-in unavailable on this Mac."
+                    concat!(
+                        "Plug-in unavailable on this ",
+                        moss_project_session::computer!(),
+                        "."
+                    )
                 };
                 s.left_out.push(json!({
                     "slot":s.names.of(Thing::Slot(slot.id)), "reason":reason
@@ -626,7 +630,11 @@ impl Act for SetOutput {
     }
 }
 
-/// Solo tracks on this Mac only. Send alone. Omit tracks with on:false to clear all solos.
+#[doc = concat!(
+    "Solo tracks on this ",
+    moss_project_session::computer!(),
+    " only. Send alone. Omit tracks with on:false to clear all solos."
+)]
 /// A single-track measure ignores solo. Measuring the mix follows solo.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -666,7 +674,11 @@ impl Act for Solo {
     }
 }
 
-/// Arm or disarm tracks on this Mac. Send alone. Does not start recording.
+#[doc = concat!(
+    "Arm or disarm tracks on this ",
+    moss_project_session::computer!(),
+    ". Send alone. Does not start recording."
+)]
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arm {
@@ -704,7 +716,11 @@ impl Act for Arm {
     }
 }
 
-/// Assign consecutive audio inputs in track order on this Mac. Send alone.
+#[doc = concat!(
+    "Assign consecutive audio inputs in track order on this ",
+    moss_project_session::computer!(),
+    ". Send alone."
+)]
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Inputs {

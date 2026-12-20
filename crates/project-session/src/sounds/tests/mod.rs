@@ -1418,6 +1418,9 @@ mod linux {
                 answer.map(|a| a.err())
             );
         };
-        assert_eq!(why, "Fake Organ is not installed on this Mac");
+        assert_eq!(
+            why,
+            concat!("Fake Organ is not installed on this ", crate::computer!())
+        );
     }
 }

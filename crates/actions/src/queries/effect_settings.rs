@@ -100,7 +100,14 @@ fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem>
             SlotStatus::Loading => Some("It is starting. Read it again in a moment.".into()),
             SlotStatus::Crashed(why) => Some(why),
             SlotStatus::NeedsUpdate => Some("This slot needs a newer Moss.".into()),
-            SlotStatus::NotInstalled => Some("It is not installed on this Mac.".into()),
+            SlotStatus::NotInstalled => Some(
+                concat!(
+                    "It is not installed on this ",
+                    moss_project_session::computer!(),
+                    "."
+                )
+                .into(),
+            ),
             SlotStatus::SomebodyElses(owner) => Some(format!("It runs only at {owner}.")),
         };
         let list = s.plugin_parameters(slot.id).filter(|_| is_here.is_none());

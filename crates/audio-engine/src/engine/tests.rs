@@ -381,3 +381,78 @@ fn rebuilt_mixer_curves_reach_the_audio_thread_with_the_same_points() {
         ));
     }
 }
+
+#[test]
+fn refused_realtime_priority_shows_until_the_engine_is_gone() {
+    let mut engine = Engine::offline(Plan::default(), RATE);
+    assert!(!engine.realtime_denied());
+    engine.shared.realtime_denied.store(true, Relaxed);
+    assert!(engine.realtime_denied());
+    drop(engine.poll());
+    assert!(engine.realtime_denied());
+}
+
+#[cfg(target_os = "linux")]
+mod without_a_sink {
+    use cpal::DeviceDirection::{Duplex, Input};
+
+    use super::*;
+    use crate::devices::test_host;
+
+    const MIC: (&str, cpal::DeviceDirection) = ("alsa_input.usb-mic.mono-fallback", Input);
+    const SINK: (&str, cpal::DeviceDirection) =
+        ("alsa_output.pci-0000_01_00.1.hdmi-stereo", Duplex);
+
+    fn start(output: Option<&str>) -> Engine {
+        let options = EngineOptions {
+            sample_rate: RATE,
+            buffer_frames: 256,
+            output: output.map(str::to_owned),
+            muted: true,
+        };
+        Engine::start(song(&[1]), options)
+    }
+
+    fn no_output() -> String {
+        EngineError::NoOutputDevice.to_string()
+    }
+
+    #[test]
+    fn the_default_output_warns() {
+        let _host = test_host::install(&[MIC]);
+        let engine = start(None);
+        assert_eq!(engine.problem(), Some(no_output().as_str()));
+    }
+
+    #[test]
+    fn a_saved_stand_in_warns_and_cannot_be_chosen() {
+        let _host = test_host::install(&[MIC]);
+        for id in ["sink_default", "output_default"] {
+            let mut engine = start(Some(id));
+            assert_eq!(engine.problem(), Some(no_output().as_str()), "{id}");
+            let chosen = engine.set_output(Some(id.to_owned()), 256);
+            assert!(matches!(chosen, Err(EngineError::NoOutputDevice)), "{id}");
+            assert_eq!(engine.problem(), Some(no_output().as_str()), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_saved_stand_in_opens_the_default_once_there_is_a_sink() {
+        let _host = test_host::install(&[MIC, SINK]);
+        let engine = start(Some("sink_default"));
+        assert_eq!(engine.problem(), None);
+    }
+
+    #[test]
+    fn losing_the_last_sink_while_playing_warns() {
+        let host = test_host::install(&[MIC, SINK]);
+        let mut engine = start(None);
+        assert_eq!(engine.problem(), None);
+        drop(host);
+        let _host = test_host::install(&[MIC]);
+        engine.shared.device_changed.store(true, Relaxed);
+        drop(engine.poll());
+        drop(engine.poll());
+        assert_eq!(engine.problem(), Some(no_output().as_str()));
+    }
+}

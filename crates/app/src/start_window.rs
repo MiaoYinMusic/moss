@@ -385,11 +385,11 @@ impl StartWindow {
         let modifiers = event.keystroke.modifiers;
         // Plain up/down browse recents. Editing and confirmation belong
         // to the focused field, including the input method's candidate list.
-        if modifiers == gpui::Modifiers::command() && key == "w" {
+        if modifiers == gpui::Modifiers::secondary_key(cx) && key == "w" {
             cx.emit(StartEvent::Close);
             return cx.stop_propagation();
         }
-        if modifiers.platform
+        if modifiers.secondary(cx)
             || (self
                 .field()
                 .is_some_and(|field| field.focus_handle(cx).is_focused(window))
@@ -853,9 +853,9 @@ impl StartWindow {
         let selected = self.selected_session.as_ref() == Some(&key);
         let local = self.local_copy(&key).map(|(_, left)| {
             if left {
-                "On this Mac · Left"
+                concat!("On this ", moss_project_session::computer!(), " · Left")
             } else {
-                "On this Mac"
+                concat!("On this ", moss_project_session::computer!())
             }
         });
         let mut detail = div().flex().items_center().gap_1().min_w_0();
@@ -1123,6 +1123,8 @@ impl Render for StartWindow {
                         )
                     }),
             );
+        #[cfg(target_os = "linux")]
+        let chooser = crate::app_menu_linux::above(chooser);
         div()
             .size_full()
             .text_size(px(13.0))
@@ -1633,6 +1635,21 @@ mod tests {
     }
 
     #[gpui::test]
+    fn platform_w_closes_and_platform_arrows_do_not_browse(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        let mut events = cx.events(&view);
+        cx.simulate_resize(size(px(425.), px(420.)));
+        cx.simulate_keystrokes("down secondary-down enter");
+        assert!(
+            matches!(events.try_recv(), Ok(StartEvent::Open { path }) if path == Path::new("Music/Verse"))
+        );
+        cx.simulate_keystrokes("secondary-w");
+        assert!(matches!(events.try_recv(), Ok(StartEvent::Close)));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
     fn default_name_and_no_escape_without_a_project(cx: &mut TestAppContext) {
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(data(), false, window, cx));
@@ -1666,19 +1683,19 @@ mod tests {
             invite.replace("4050", "0"),
         ] {
             cx.write_to_clipboard(ClipboardItem::new_string(bad));
-            cx.simulate_keystrokes("cmd-v enter");
+            cx.simulate_keystrokes(&crate::commands::pressed("cmd-v enter"));
             assert!(cx.read(|cx| view.read(cx).error.is_some()));
             assert!(events.try_recv().is_err());
         }
         cx.write_to_clipboard(ClipboardItem::new_string(format!(" {invite}\n")));
-        cx.simulate_keystrokes("cmd-v enter");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-v enter"));
         assert!(cx.read(|cx| view.read(cx).naming_copy));
         assert!(events.try_recv().is_err());
         cx.simulate_input("../test");
         cx.simulate_keystrokes("enter");
         assert!(cx.read(|cx| view.read(cx).error.is_some()));
         assert!(events.try_recv().is_err());
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         cx.simulate_input("duet");
         click(cx, "choose-project");
         assert!(
@@ -1786,7 +1803,7 @@ mod session_tests {
                 key,
             };
             cx.write_to_clipboard(ClipboardItem::new_string(value.to_string()));
-            cx.simulate_keystrokes("cmd-a cmd-v enter");
+            cx.simulate_keystrokes(&crate::commands::pressed("cmd-a cmd-v enter"));
             cx.run_until_parked();
             if key != link.key {
                 assert_eq!(rig.profile.servers().len(), 1);

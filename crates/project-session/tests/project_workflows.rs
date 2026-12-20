@@ -1274,7 +1274,13 @@ fn only_what_is_installed_and_not_in_use_can_be_taken_over() {
     assert!(error.contains("Fake Gain on the same track"), "{error}");
     let gain = ben.project().slots(track)[1].id;
     let error = ben.take_over_plugins(&[gain]).unwrap_err().to_string();
-    assert!(error.contains("not installed on this Mac"), "{error}");
+    assert!(
+        error.contains(concat!(
+            "not installed on this ",
+            moss_project_session::computer!()
+        )),
+        "{error}"
+    );
     assert_eq!(owners(&ben), hers);
 
     // Without it, he can have the instrument. But not while she plays it.

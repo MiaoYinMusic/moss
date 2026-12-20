@@ -300,20 +300,30 @@ impl ShareDialog {
                     "To work with people on other computers, set up a sharing server first, or \
                      add the one that somebody has sent you.",
                 )
-                .child(small(
-                    "Without a server, only copies of Moss on this Mac can join.",
-                )),
+                .child(small(concat!(
+                    "Without a server, only copies of Moss on this ",
+                    moss_project_session::computer!(),
+                    " can join."
+                ))),
             ShareTarget::ThisMac => body
                 .child(what)
-                .child(server("This Mac only".into()))
-                .child(small("Only copies of Moss on this Mac can join.")),
+                .child(server(
+                    concat!("This ", moss_project_session::computer!(Title), " only").into(),
+                ))
+                .child(small(concat!(
+                    "Only copies of Moss on this ",
+                    moss_project_session::computer!(),
+                    " can join."
+                ))),
             ShareTarget::Server { address, .. } => {
                 let body = body.child(what).child(server(address.clone()));
                 body.when(self.data.from_here, |body| {
-                    body.child(small(
-                        "This project was shared on this Mac before. On the server it gets a new \
-                         invitation. Send it to everybody who had the old one.",
-                    ))
+                    body.child(small(concat!(
+                        "This project was shared on this ",
+                        moss_project_session::computer!(),
+                        " before. On the server it gets a new \
+                         invitation. Send it to everybody who had the old one."
+                    )))
                 })
             }
             ShareTarget::Again { address } => body.child(what).child(small(format!(
@@ -321,10 +331,12 @@ impl ShareDialog {
                  same people and the same invitation."
             ))),
             ShareTarget::AgainHere => body
-                .child(
-                    "Another copy of Moss on this Mac shared this project. It goes back there, \
-                     with the same people and the same invitation.",
-                )
+                .child(concat!(
+                    "Another copy of Moss on this ",
+                    moss_project_session::computer!(),
+                    " shared this project. It goes back there, \
+                     with the same people and the same invitation."
+                ))
                 .child(small(
                     "To share it with people on other computers, choose File > Save As, and share \
                      the new copy.",
@@ -338,7 +350,11 @@ impl ShareDialog {
 
     /// Who can do something with an invitation for this Mac, and what helps the others.
     fn only_here(&self, cx: &Context<Self>) -> Div {
-        let only = "The invitation works on this Mac only.";
+        let only = concat!(
+            "The invitation works on this ",
+            moss_project_session::computer!(),
+            " only."
+        );
         if !self.data.is_host {
             return small(only);
         }
@@ -412,10 +428,12 @@ impl ShareDialog {
              on other computers. The old one stops working."
         ))
         .when(others, |body| {
-            body.child(
-                "Those who have joined on this Mac need the new one, too. What they have not \
-                 sent yet stays only in their own copies.",
-            )
+            body.child(concat!(
+                "Those who have joined on this ",
+                moss_project_session::computer!(),
+                " need the new one, too. What they have not \
+                 sent yet stays only in their own copies."
+            ))
         })
         .children(
             missing.map(|text| widgets::text("files-missing", text).text_color(theme::cycle())),
@@ -642,7 +660,13 @@ impl ShareDialog {
             let row = row.child(cancel("Cancel"));
             return match self.data.target {
                 ShareTarget::NoServer => row
-                    .child(widgets::button("share", "Share on This Mac").on_click(share))
+                    .child(
+                        widgets::button(
+                            "share",
+                            concat!("Share on This ", moss_project_session::computer!(Title)),
+                        )
+                        .on_click(share),
+                    )
                     .child(self.choose_server(widgets::primary, "Set Up Server…", cx)),
                 ShareTarget::Unsaved => {
                     row.child(self.choose_server(widgets::primary, "Choose Server…", cx))
@@ -666,7 +690,10 @@ impl ShareDialog {
 }
 
 pub fn not_moved(reason: &str) -> String {
-    format!("The project is still shared on this Mac. {reason}")
+    format!(
+        "The project is still shared on this {computer}. {reason}",
+        computer = moss_project_session::computer!()
+    )
 }
 
 fn small(text: impl Into<gpui::SharedString>) -> Div {

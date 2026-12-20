@@ -962,9 +962,12 @@ impl Workspace {
     /// What the mark means, in a sentence.
     pub fn sound_hint(&self, clip: &Clip) -> Option<String> {
         Some(match self.sound_mark(clip)? {
-            SoundMark::Waiting => {
-                "Its sound file is not on this Mac yet. It arrives by itself.".to_owned()
-            }
+            SoundMark::Waiting => concat!(
+                "Its sound file is not on this ",
+                moss_project_session::computer!(),
+                " yet. It arrives by itself."
+            )
+            .to_owned(),
             SoundMark::Older => {
                 "You hear it as it was before the last changes. The new sound follows.".to_owned()
             }
@@ -1127,6 +1130,10 @@ fn sampler_banner_names_the_missing_recording(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn late_permission_does_not_rejoin_a_call(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext;
     let [_anna, mut ben] = crate::presenters::people::in_a_call();

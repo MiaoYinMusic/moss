@@ -159,6 +159,10 @@ fn volume_of_one_person() -> bool {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn who_leaves_the_call_is_gone_from_it_and_stays_in_the_project() {
     let ([mut a, mut b], _inputs) = in_a_call();
     b.set_microphone(true).unwrap();
@@ -185,6 +189,10 @@ fn who_leaves_the_call_is_gone_from_it_and_stays_in_the_project() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn the_microphone_is_off_whenever_a_project_opens() {
     let ([mut a, mut b], _inputs) = in_a_call();
     a.set_microphone(true).unwrap();
@@ -210,6 +218,10 @@ fn the_microphone_is_off_whenever_a_project_opens() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn the_microphone_is_seen_on_and_off_at_once() {
     let ([mut a, _b], _inputs) = in_a_call();
     // A second click can come before the next tick, and an agent asks at once.
@@ -249,6 +261,10 @@ fn without_an_output_the_listener_still_sees_who_speaks() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn sharing_again_never_reopens_the_microphone_or_changes_another_project() {
     let mut projects = [Rig::new("Anna"), Rig::new("Ben")];
     let mut inputs = Vec::new();

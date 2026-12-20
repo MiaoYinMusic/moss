@@ -96,7 +96,8 @@ impl UnavailableAudio {
             ),
             FileState::Damaged => format!("{what} is {state}. Restore it from a good copy."),
             FileState::Missing => format!(
-                "{what} is {state} here, and nobody online can send it now. Ask somebody who has the file to come online together with this Mac, or put the file back."
+                "{what} is {state} here, and nobody online can send it now. Ask somebody who has the file to come online together with this {computer}, or put the file back.",
+                computer = crate::computer!()
             ),
             FileState::Ready => {
                 format!("{what} could not be played. Check the region and try again.")

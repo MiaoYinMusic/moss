@@ -4,6 +4,8 @@
 //! means something there must not do anything else here.
 
 pub(super) mod dispatch;
+#[cfg(target_os = "linux")]
+pub(crate) mod keys_linux;
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -329,6 +331,32 @@ pub const COMMANDS: &[Command] = &[
     command::<Quit>("Quit Moss", "cmd-q"),
 ];
 
+/// The key to bind for the Mac key `mac`.
+#[cfg(target_os = "macos")]
+pub(crate) fn bound(mac: &str) -> std::borrow::Cow<'_, str> {
+    std::borrow::Cow::Borrowed(mac)
+}
+#[cfg(target_os = "linux")]
+pub(crate) use keys_linux::bound;
+
+/// What a test presses for the Mac keys `mac`, separated by spaces: the same
+/// keys on a Mac, and the keys bound in their place elsewhere.
+#[cfg(test)]
+pub(crate) fn pressed(mac: &str) -> String {
+    mac.split(' ').map(bound).collect::<Vec<_>>().join(" ")
+}
+
+/// The keystroke a test presses for the Mac key `mac`, as [`pressed`] has it.
+#[cfg(test)]
+pub(crate) fn pressed_keystroke(mac: &str) -> Keystroke {
+    let os = if cfg!(target_os = "macos") {
+        gpui::OperatingSystem::Mac
+    } else {
+        gpui::OperatingSystem::Linux
+    };
+    Keystroke::parse_with_os(&bound(mac), os).expect("a valid key")
+}
+
 /// What a command is called, and its key.
 pub fn hint<A: Action + Default>() -> String {
     let command = Command::of::<A>();
@@ -392,6 +420,7 @@ impl Command {
     }
 
     /// The key as menus write it, such as ⇧⌘Z.
+    #[cfg(target_os = "macos")]
     pub fn key_hint(&self) -> String {
         let mut hint = String::new();
         let Some(Keystroke { modifiers, key, .. }) = self.keystroke() else {
@@ -522,20 +551,38 @@ pub fn bind_keys(cx: &mut App) {
                 _ if command.regions_only() => Some(tracks.clone()),
                 _ => Some(in_window.clone()),
             };
-            KeyBinding::load(command.key, (command.action)(), context, false, None, cx)
-                .expect("the keys in the list are valid")
+            KeyBinding::load(
+                &bound(command.key),
+                (command.action)(),
+                context,
+                false,
+                None,
+                cx,
+            )
+            .expect("the keys in the list are valid")
         })
         .collect();
     cx.bind_keys(bindings);
+    let alias = |key: &'static str, action: Box<dyn Action>, context: &'static str| {
+        KeyBinding::load(
+            &bound(key),
+            action,
+            Some(predicate(context)),
+            false,
+            None,
+            cx,
+        )
+        .expect("the keys in the list are valid")
+    };
     cx.bind_keys([
-        KeyBinding::new("cmd-。", DiscardRecording, Some("Daw && !TextField")),
-        KeyBinding::new("cmd-，", Settings, Some("!TextField")),
-        KeyBinding::new(
+        alias("cmd-。", Box::new(DiscardRecording), "Daw && !TextField"),
+        alias("cmd-，", Box::new(Settings), "!TextField"),
+        alias(
             "delete",
-            DeleteSelection,
-            Some("Daw && !TextField && !PianoRoll"),
+            Box::new(DeleteSelection),
+            "Daw && !TextField && !PianoRoll",
         ),
-        KeyBinding::new("cmd-delete", DeleteTrack, Some("Daw && !TextField")),
+        alias("cmd-delete", Box::new(DeleteTrack), "Daw && !TextField"),
     ]);
 }
 
@@ -766,9 +813,12 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
 mod tests {
     use std::collections::HashSet;
 
+    use gpui::OperatingSystem;
+
     use super::*;
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn midi_file_menus_and_shortcuts() {
         let file = app_menus(&[], None)
             .into_iter()
@@ -815,11 +865,15 @@ mod tests {
     #[test]
     fn no_key_has_two_meanings() {
         let mut keys = HashSet::new();
-        for command in COMMANDS {
-            if let Some(keystroke) = command.keystroke() {
-                assert!(keys.insert(keystroke), "{}", command.key);
+        let mut clashes = Vec::new();
+        for command in COMMANDS.iter().filter(|command| !command.key.is_empty()) {
+            let key = bound(command.key);
+            let keystroke = Keystroke::parse_with_os(&key, OperatingSystem::Mac).unwrap();
+            if !keys.insert(keystroke) {
+                clashes.push(key);
             }
         }
+        assert!(clashes.is_empty(), "{clashes:?}");
     }
 
     #[test]
@@ -877,6 +931,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn hints_look_like_those_in_menus() {
         assert_eq!(Command::of::<Redo>().key_hint(), "⇧⌘Z");
         assert_eq!(Command::of::<GoToEndOfLastRegion>().key_hint(), "⌥↩");

@@ -69,8 +69,13 @@ const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(10);
 const METERS_EVERY: u64 = 3;
 /// How long the display tells that the sound was interrupted.
 const DROPOUTS_SHOWN: Duration = Duration::from_secs(10);
+/// The bars across the top of the window, above the tracks.
+#[cfg(target_os = "macos")]
+const TOP_BARS_HEIGHT: f32 = CONTROL_BAR_HEIGHT;
+#[cfg(target_os = "linux")]
+const TOP_BARS_HEIGHT: f32 = CONTROL_BAR_HEIGHT + crate::app_menu_linux::STRIP_HEIGHT;
 /// Below the bars and the ruler.
-const BANNER_TOP: f32 = CONTROL_BAR_HEIGHT + 84.0;
+const BANNER_TOP: f32 = TOP_BARS_HEIGHT + 84.0;
 /// The state of the window is kept at most this often.
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 /// How often a copy that waits for files looks whether they are here.
@@ -579,6 +584,15 @@ impl ProjectWindow {
         self.save_window(window, cx);
         self.keep_call_settings(cx);
         self.save_call_settings(cx);
+        self.document.update(cx, |w, cx| {
+            let typing = self.typing.as_ref();
+            (self.notes).release_all(w.session_mut(), &self.roll, typing, cx);
+        });
+    }
+
+    /// Lets go of the notes being played, when the keys go to the menu bar.
+    #[cfg(target_os = "linux")]
+    fn release_notes(&mut self, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
             let typing = self.typing.as_ref();
             (self.notes).release_all(w.session_mut(), &self.roll, typing, cx);
@@ -1597,7 +1611,7 @@ impl Render for ProjectWindow {
         if self.is_playing(cx) || self.timeline.read(cx).bench.is_some() {
             cx.on_next_frame(window, Self::next_frame);
         }
-        let room = window.viewport_size().height - px(CONTROL_BAR_HEIGHT);
+        let room = window.viewport_size().height - px(TOP_BARS_HEIGHT);
         let full = StyleRefinement::default().size_full();
         let tracks = div()
             .id("tracks")
@@ -1666,6 +1680,14 @@ impl Render for ProjectWindow {
             }));
         let root = self.midi_actions(root, cx);
         let root = self.audio_file_actions(root, cx);
+        #[cfg(target_os = "linux")]
+        let root = {
+            let shell = cx.weak_entity();
+            let opened = move |cx: &mut App| {
+                let _ = shell.update(cx, Self::release_notes);
+            };
+            crate::app_menu_linux::with_strip(root, opened, window, cx)
+        };
         self.with_actions(root, window, cx)
             .relative()
             .size_full()
@@ -1830,7 +1852,8 @@ mod midi_tests {
                     break;
                 }
                 if let Some(text) = banner {
-                    assert!(text.contains("still shared on this Mac"), "{text}");
+                    let still = concat!("still shared on this ", moss_project_session::computer!());
+                    assert!(text.contains(still), "{text}");
                     assert!(text.contains("localhost:1"), "{text}");
                     break;
                 }
@@ -1899,7 +1922,7 @@ mod midi_tests {
         assert!(cx.update(available));
         assert_eq!(cx.update(audio_commands), [true; 5]);
         for key in ["cmd-e", "cmd-shift-e", "ctrl-b", "ctrl-cmd-b"] {
-            cx.simulate_keystrokes(key);
+            cx.simulate_keystrokes(&commands::pressed(key));
             cx.run_until_parked();
             assert!(cx.debug_bounds("audio-ok").is_some(), "{key}");
             assert_eq!(cx.update(audio_commands), [false; 5]);

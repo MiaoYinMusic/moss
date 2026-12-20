@@ -35,6 +35,10 @@ fn is_off_because(rig: &mut Rig, reason: &str) {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn nobody_is_heard_after_a_sleep() {
     let (mut rig, _microphone) = talking();
     let an_hour_ago = SystemTime::now() - Duration::from_secs(3600);
@@ -53,6 +57,10 @@ fn nobody_is_heard_after_a_sleep() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn a_short_interruption_is_nothing_and_a_long_one_ends_it() {
     let (mut rig, _microphone) = talking();
     // As if the line were away. The tick that finds it there forgets this.
@@ -69,6 +77,10 @@ fn a_short_interruption_is_nothing_and_a_long_one_ends_it() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn another_microphone_never_takes_over() {
     let (mut rig, mut microphone) = talking();
     microphone.disconnect();
@@ -79,6 +91,10 @@ fn another_microphone_never_takes_over() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn the_call_keeps_the_input_open_beside_a_recording() {
     let (mut rig, _microphone) = talking();
     let add = rig.edit(|e| e.add_track(moss_project_model::TrackKind::Audio, "Voice", None));
@@ -100,6 +116,10 @@ fn the_call_keeps_the_input_open_beside_a_recording() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn what_was_said_about_the_old_input_does_not_end_the_new_one() {
     let (mut rig, mut microphone) = talking();
     microphone.disconnect();
@@ -119,6 +139,10 @@ fn what_was_said_about_the_old_input_does_not_end_the_new_one() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn the_end_of_the_call_opens_no_other_microphone_for_an_armed_track() {
     let (mut rig, mut microphone) = talking();
     let add = rig.edit(|e| e.add_track(moss_project_model::TrackKind::Audio, "Voice", None));
@@ -132,6 +156,10 @@ fn the_end_of_the_call_opens_no_other_microphone_for_an_armed_track() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn a_call_that_has_failed_says_so_and_sends_nothing_unnoticed() {
     let (mut rig, _microphone) = talking();
     let line = rig.call.line.as_ref().unwrap();
@@ -148,6 +176,10 @@ fn a_call_that_has_failed_says_so_and_sends_nothing_unnoticed() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn nobody_talks_when_nothing_comes_from_the_microphone() {
     let (mut rig, mut microphone) = talking();
     let voice: Vec<_> = (0..480).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
@@ -162,6 +194,10 @@ fn nobody_talks_when_nothing_comes_from_the_microphone() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn a_late_replacement_cannot_turn_the_microphone_back_on() {
     let (mut rig, mut microphone) = talking();
     microphone.disconnect();
@@ -172,6 +208,10 @@ fn a_late_replacement_cannot_turn_the_microphone_back_on() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn switching_back_on_replaces_the_input_before_the_next_tick() {
     let (mut rig, _microphone) = talking();
     rig.set_microphone(false).unwrap();
@@ -181,6 +221,10 @@ fn switching_back_on_replaces_the_input_before_the_next_tick() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn a_failed_attempt_to_talk_does_not_rejoin_the_call() {
     let (mut rig, _microphone) = talking();
     rig.set_hears_call(false);
@@ -197,6 +241,10 @@ fn a_failed_attempt_to_talk_does_not_rejoin_the_call() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn a_copy_has_no_call_even_before_the_next_tick() {
     let (mut rig, _microphone) = talking();
     rig.until("sent", |s| s.sharing().unsent == 0);
@@ -241,6 +289,10 @@ fn offline_talk(
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn a_skip_of_four_frames_is_counted_before_the_next_word() {
     let (rig, _microphone) = talking();
     let (shared, mut talk, _input, mut feed) = offline_talk(&rig);
@@ -260,6 +312,10 @@ fn a_skip_of_four_frames_is_counted_before_the_next_word() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn muting_clears_the_speaking_light_even_before_the_thread_runs() {
     let (mut rig, _microphone) = talking();
     let me = rig.editor().me();
@@ -270,6 +326,10 @@ fn muting_clears_the_speaking_light_even_before_the_thread_runs() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn a_long_break_is_not_forgotten_when_the_line_comes_back() {
     let (mut rig, _microphone) = talking();
     mic(&rig).without_line = Some(Instant::now() - LINE_GAP - BUSY);
@@ -277,6 +337,10 @@ fn a_long_break_is_not_forgotten_when_the_line_comes_back() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn the_voice_thread_mutes_after_sleep_without_a_window_tick() {
     let (mut rig, _microphone) = talking();
     let shared = rig.call.line.as_ref().unwrap().shared.clone();
@@ -294,6 +358,10 @@ fn the_voice_thread_mutes_after_sleep_without_a_window_tick() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn leaving_never_joins_a_busy_call_thread() {
     let (mut rig, _microphone) = talking();
     let (done, wait) = std::sync::mpsc::channel();
@@ -331,6 +399,10 @@ fn a_stopped_output_pulls_fifty_frames_a_second_and_never_catches_up_in_a_burst(
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn a_missing_encoder_is_reported_when_someone_tries_to_speak() {
     let (mut rig, _microphone) = talking();
     let (shared, mut talk, _input, mut feed) = offline_talk(&rig);
@@ -344,6 +416,10 @@ fn a_missing_encoder_is_reported_when_someone_tries_to_speak() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "voice calls are not available on Linux yet"
+)]
 fn whoever_stops_sharing_is_heard_no_longer_while_the_last_edits_go_out() {
     let (mut rig, _microphone) = talking();
     let shared = rig.call.line.as_ref().unwrap().shared.clone();
@@ -359,81 +435,74 @@ fn whoever_stops_sharing_is_heard_no_longer_while_the_last_edits_go_out() {
 mod linux {
     use super::*;
     use crate::SharingStatus;
-    use crate::support::{TICK, until};
+    use crate::support::until;
+
+    const UNAVAILABLE: &str = "Voice calls are not available on Linux yet.";
 
     #[test]
-    fn speech_is_never_encoded_and_she_is_told_once() {
-        let (mut rig, mut microphone) = talking();
-        let voice: Vec<_> = (0..480).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
-        let told = |rig: &Rig| rig.notices().iter().filter(|n| *n == CANNOT_SEND).count();
-        let start = Instant::now();
-        while told(&rig) == 0 {
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "{:?}",
-                rig.notices()
-            );
-            microphone.feed(&voice, rig.host_time());
-            rig.tick();
-            std::thread::sleep(BUSY);
-        }
-        for _ in 0..50 {
-            microphone.feed(&voice, rig.host_time());
-            rig.tick();
-            std::thread::sleep(BUSY);
-        }
-        assert_eq!(told(&rig), 1, "{:?}", rig.notices());
-        assert!(rig.call().microphone);
+    fn the_microphone_stays_off_and_no_input_opens() {
+        let mut rig = Rig::new("Anna");
+        let _microphone = rig.use_offline_input(1);
+        rig.share().unwrap();
+        rig.until("the project is shared", |s| {
+            s.sharing().status == SharingStatus::Connected
+        });
+
+        let error = rig.set_microphone(true).unwrap_err();
+        rig.tick();
+
+        assert_eq!(error.to_string(), UNAVAILABLE);
+        assert!(!rig.call().microphone);
+        assert_eq!(rig.recording.talks_on(), None);
+        assert!(rig.call.line.is_none());
+        assert!(rig.preferences().hears_call);
     }
 
     #[test]
-    fn what_another_says_arrives_and_is_never_played() {
+    fn people_in_a_shared_project_never_join_a_call() {
         let (mut a, mut b) = (Rig::new("Anna"), Rig::without_project("Ben"));
-        let _microphone = a.use_offline_input(1);
         a.share().unwrap();
         a.until("Anna can copy the invitation", |a| {
             a.sharing().status == SharingStatus::Connected && a.sharing().unsent == 0
         });
         b.join(&a.sharing().invite.clone().unwrap());
-        a.set_microphone(true).unwrap();
-        until([&mut a, &mut b], "Ben sees her microphone on", |[_, b]| {
-            let call = b.call();
-            call.status == CallStatus::Ready && call.callers.iter().any(|c| c.microphone)
+        until([&mut a, &mut b], "Ben is connected", |[_, b]| {
+            b.sharing().status == SharingStatus::Connected
         });
-        let says = a.call.line.as_ref().unwrap().shared.clone();
-        let hears = b.call.line.as_ref().unwrap().shared.clone();
-        // Ben's own thread would take the frames first.
-        hears.stop.store(true, Release);
-        hears.voice.wake();
-        let line = &b.call.line.as_ref().unwrap().thread;
-        let start = Instant::now();
-        while !line.is_finished() && start.elapsed() < Duration::from_secs(5) {
+
+        for _ in 0..50 {
+            a.tick();
+            b.tick();
             std::thread::sleep(BUSY);
         }
-        hears.stop.store(false, Release);
-        let mut engine = moss_audio_engine::Engine::offline(Default::default(), 48_000.);
-        let mut talk = Talk::new(Arc::new(Mutex::new(engine.take_voice_output().unwrap())));
 
-        let mut number = 0;
-        let mut say = || {
-            says.voice.say(number, vec![0x55; 120]);
-            number += 1;
-            std::thread::sleep(TICK);
-        };
-        let start = Instant::now();
-        while hears.voice.hear().is_none() {
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "nothing came from Anna"
-            );
-            say();
+        for rig in [&a, &b] {
+            assert!(rig.preferences().hears_call);
+            assert!(rig.call.line.is_none());
+            assert_eq!(rig.call().status, CallStatus::Left);
+            assert!(rig.call().callers.is_empty());
         }
-        for _ in 0..10 {
-            say();
-            talk.play(&hears, Instant::now());
-        }
+    }
 
-        assert!(talk.speakers.is_empty());
-        assert!(lock(&hears.talking).is_empty());
+    #[test]
+    fn the_call_says_why_it_cannot_be_heard_and_asking_joins_nothing() {
+        let mut rig = Rig::new("Anna");
+        let _microphone = rig.use_offline_input(1);
+        rig.share().unwrap();
+        rig.until("the project is shared", |s| {
+            s.sharing().status == SharingStatus::Connected
+        });
+        assert_eq!(UNAVAILABLE, codec_problem().unwrap().to_string());
+
+        for on in [false, true, true] {
+            rig.set_hears_call(on);
+            rig.tick();
+
+            assert_eq!(rig.call().status, CallStatus::Left, "{on}");
+            assert_eq!(rig.call().status.problem(), Some(UNAVAILABLE), "{on}");
+            assert!(rig.call.line.is_none(), "{on}");
+            assert!(!rig.call().microphone, "{on}");
+            assert_eq!(rig.recording.talks_on(), None, "{on}");
+        }
     }
 }

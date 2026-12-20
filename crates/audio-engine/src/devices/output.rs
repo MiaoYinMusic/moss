@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering::*
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, StreamTrait};
-use cpal::{BufferSize, ErrorKind, OutputCallbackInfo, Stream};
+use cpal::{BufferSize, Device, ErrorKind, OutputCallbackInfo, Stream};
 
 use crate::devices::host_clock::now_nanos;
 use crate::devices::latency::{self, Direction};
@@ -41,6 +41,9 @@ pub(crate) struct Shared {
     pub device_changed: AtomicBool,
     pub failed: AtomicBool,
     pub muted: AtomicBool,
+    /// Sticky for the life of the engine: no reopened stream clears it. Inputs
+    /// share it.
+    pub realtime_denied: Arc<AtomicBool>,
 }
 
 impl Shared {
@@ -53,9 +56,14 @@ impl Shared {
             }
             ErrorKind::DeviceChanged => self.device_changed.store(true, Relaxed),
             // The stream still plays, at a lower priority.
-            ErrorKind::RealtimeDenied => {}
+            ErrorKind::RealtimeDenied => self.realtime_denied.store(true, Relaxed),
             _ => self.failed.store(true, Relaxed),
         }
+    }
+
+    fn reset_for_new_stream(&self) {
+        self.failed.store(false, Relaxed);
+        self.device_changed.store(false, Relaxed);
     }
 
     /// The audio callback. `at_hardware` is when the first frame gets there, in
@@ -159,8 +167,7 @@ pub(crate) fn open(
     let device_rate = f64::from(config.sample_rate);
     let channels = usize::from(config.channels);
 
-    shared.failed.store(false, Relaxed);
-    shared.device_changed.store(false, Relaxed);
+    shared.reset_for_new_stream();
     let (renderer, on_audio, on_error) = (renderer.clone(), shared.clone(), shared.clone());
     let mut converter =
         (device_rate != sample_rate).then(|| Converter::new(sample_rate, device_rate));
@@ -212,15 +219,31 @@ fn measure_latency(id: Option<&str>, info: &mut OutputInfo, shared: &Shared) {
 /// cpal has moved the stream to a new default device. It does not tell when a
 /// device merely changes its sample rate; the latency is then off.
 pub(crate) fn follow_default(stream: &Stream, info: &mut OutputInfo, shared: &Shared) {
-    let device = find(None, Direction::Output).ok();
-    let name = device.as_ref().and_then(name_of);
-    info.device = name.unwrap_or_else(|| "No output device".to_owned());
-    info.id = device.as_ref().and_then(id_of).unwrap_or_default();
+    take_default(find(None, Direction::Output).ok(), info, shared);
     if let Ok(frames) = stream.buffer_size() {
         info.buffer_frames = frames;
     }
     measure_latency(None, info, shared);
 }
+
+fn take_default(device: Option<Device>, info: &mut OutputInfo, shared: &Shared) {
+    let name = device.as_ref().and_then(name_of);
+    info.device = name.unwrap_or_else(|| "No output device".to_owned());
+    info.id = device.as_ref().and_then(id_of).unwrap_or_default();
+    if device.is_none() {
+        lost_output(shared);
+    }
+}
+
+/// PipeWire moves the stream onto nothing when the last sink goes away, and
+/// reports only the move.
+#[cfg(target_os = "linux")]
+fn lost_output(shared: &Shared) {
+    shared.failed.store(true, Relaxed);
+}
+
+#[cfg(target_os = "macos")]
+fn lost_output(_shared: &Shared) {}
 
 #[cfg(test)]
 mod tests {
@@ -230,9 +253,32 @@ mod tests {
     fn a_stream_without_realtime_priority_keeps_playing() {
         let shared = Shared::default();
         shared.stream_error(ErrorKind::RealtimeDenied);
+        assert!(shared.realtime_denied.load(Relaxed));
         assert!(!shared.failed.load(Relaxed));
         assert!(!shared.device_changed.load(Relaxed));
         assert_eq!(shared.underruns.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn a_lost_device_fails_the_stream_after_realtime_priority_was_refused() {
+        let shared = Shared::default();
+        shared.stream_error(ErrorKind::RealtimeDenied);
+        assert!(!shared.failed.load(Relaxed));
+        shared.stream_error(ErrorKind::DeviceNotAvailable);
+        assert!(shared.failed.load(Relaxed));
+        assert!(shared.realtime_denied.load(Relaxed));
+    }
+
+    #[test]
+    fn refused_realtime_priority_is_remembered_across_new_streams() {
+        let shared = Shared::default();
+        shared.stream_error(ErrorKind::RealtimeDenied);
+        shared.stream_error(ErrorKind::DeviceNotAvailable);
+        shared.stream_error(ErrorKind::DeviceChanged);
+        shared.reset_for_new_stream();
+        assert!(!shared.failed.load(Relaxed), "the reset ran");
+        assert!(!shared.device_changed.load(Relaxed), "the reset ran");
+        assert!(shared.realtime_denied.load(Relaxed));
     }
 
     #[test]
@@ -240,6 +286,24 @@ mod tests {
         let shared = Shared::default();
         shared.stream_error(ErrorKind::DeviceNotAvailable);
         assert!(shared.failed.load(Relaxed));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stream_moved_onto_no_output_fails() {
+        let shared = Shared::default();
+        let mut info = OutputInfo {
+            device: "Speakers".to_owned(),
+            id: "alsa_output.pci-0000_01_00.1.hdmi-stereo".to_owned(),
+            sample_rate: 48_000.0,
+            device_rate: 48_000.0,
+            buffer_frames: 256,
+            latency: Duration::ZERO,
+        };
+        take_default(None, &mut info, &shared);
+        assert!(shared.failed.load(Relaxed));
+        assert_eq!(info.device, "No output device");
+        assert_eq!(info.id, "");
     }
 
     #[test]
