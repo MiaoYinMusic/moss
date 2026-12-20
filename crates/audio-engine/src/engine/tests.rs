@@ -381,3 +381,13 @@ fn rebuilt_mixer_curves_reach_the_audio_thread_with_the_same_points() {
         ));
     }
 }
+
+#[test]
+fn refused_realtime_priority_shows_until_the_engine_is_gone() {
+    let mut engine = Engine::offline(Plan::default(), RATE);
+    assert!(!engine.realtime_denied());
+    engine.shared.realtime_denied.store(true, Relaxed);
+    assert!(engine.realtime_denied());
+    drop(engine.poll());
+    assert!(engine.realtime_denied());
+}

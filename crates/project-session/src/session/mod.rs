@@ -1437,6 +1437,12 @@ impl Session {
         self.core.engine.problem()
     }
 
+    /// True once the system has refused real-time priority to the audio of this
+    /// project. Sound goes on, with more dropouts.
+    pub fn realtime_denied(&self) -> bool {
+        self.core.engine.realtime_denied()
+    }
+
     /// Silences the speakers only.
     pub fn set_muted(&mut self, muted: bool) {
         self.core.engine.set_muted(muted);
