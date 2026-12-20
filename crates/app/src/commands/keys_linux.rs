@@ -103,7 +103,7 @@ impl Command {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Action, TestAppContext};
+    use gpui::{Action, AppContext, TestAppContext};
 
     use super::super::*;
     use super::*;
@@ -223,6 +223,46 @@ mod tests {
                     same_key(keystroke, &wanted) && bound.partial_eq(action.as_ref())
                 }),
                 "{row}: {key}"
+            );
+        }
+    }
+
+    /// The text field lives in a crate that cannot read [`COMMANDS`], so it
+    /// writes its Linux keys out. They must be the keys bound for its commands.
+    #[gpui::test]
+    fn text_field_edit_keys_are_the_bound_keys(cx: &mut TestAppContext) {
+        use moss_ui_kit::text_field::{ConsumeKey, TextField};
+
+        cx.new(|cx| TextField::new("", cx));
+        let fields: Vec<_> = cx.update(|cx| {
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            keymap
+                .bindings()
+                .filter(|binding| !binding.action().partial_eq(&ConsumeKey))
+                .map(|binding| {
+                    let [keystroke] = binding.keystrokes() else {
+                        panic!("one keystroke per binding");
+                    };
+                    (keystroke.inner().clone(), binding.action().boxed_clone())
+                })
+                .collect()
+        });
+        let edits: [&dyn Action; 6] = [&Cut, &Copy, &Paste, &SelectAll, &Undo, &Redo];
+        assert_eq!(fields.len(), edits.len());
+        for edit in edits {
+            let command = COMMANDS
+                .iter()
+                .find(|command| (command.action)().partial_eq(edit))
+                .expect("every edit is a command");
+            let wanted = linux_keystroke(&bound(command.key));
+            assert!(
+                fields.iter().any(|(keystroke, action)| {
+                    same_key(keystroke, &wanted) && action.partial_eq(edit)
+                }),
+                "{}: {}",
+                edit.name(),
+                bound(command.key)
             );
         }
     }

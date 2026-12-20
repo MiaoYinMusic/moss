@@ -236,7 +236,7 @@ fn both_private_fields_are_redacted_but_only_masking_blocks_copy(cx: &mut TestAp
         field.set_sensitive(true);
         assert!(field.is_sensitive());
     });
-    cx.simulate_keystrokes("cmd-c");
+    cx.simulate_keystrokes("secondary-c");
     assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "invite");
 
     field.update(cx, |field, cx| {
@@ -245,6 +245,6 @@ fn both_private_fields_are_redacted_but_only_masking_blocks_copy(cx: &mut TestAp
         assert!(field.is_sensitive());
         field.set_value("secret".into(), true, cx);
     });
-    cx.simulate_keystrokes("cmd-c");
+    cx.simulate_keystrokes("secondary-c");
     assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "invite");
 }
