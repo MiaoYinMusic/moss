@@ -373,11 +373,6 @@ impl Snapshot {
         for input in self.inputs(&session.sounds, piece, options) {
             // Not what lies under another region.
             let mut played = BTreeMap::new();
-            let files_of = |track| -> BTreeSet<_> {
-                let spans = input.audio_spans(&self.project, track).into_iter();
-                let spans = spans.filter(|s| s.start < to && s.end > from);
-                spans.map(|s| s.file).collect()
-            };
             // A chosen track is rendered even if it is muted, but not what feeds a bus.
             let hears = |track| {
                 input.hears(&self.mix, track)
@@ -393,7 +388,7 @@ impl Snapshot {
                 }
                 for (file, zone) in unavailable(&self.project, &input, clip, from..to) {
                     let mut plays = |track| {
-                        let files = played.entry(track).or_insert_with(|| files_of(track));
+                        let files = played.entry(track).or_insert_with(|| input.files_in(track));
                         files.contains(&file)
                     };
                     if clip.kind == TrackKind::Audio && !plays(clip.track) {
@@ -442,7 +437,7 @@ impl Snapshot {
         options: RenderOptions,
         notes: &mut Vec<String>,
         multiple: bool,
-        measured: Option<Measured<'_>>,
+        report: Report<'_>,
     ) -> Result<(Plan, Vec<Part>, Ticks), SessionError> {
         let isolated = Mix::default();
         let mix = if piece.tracks.is_empty() {
@@ -469,7 +464,7 @@ impl Snapshot {
             all,
             file,
             (&mut missing, &mut older),
-            measured,
+            report,
         )?);
         let keys = inputs.iter().find(|input| input.role == Role::Key);
         let is_key =
@@ -738,13 +733,23 @@ impl Material for Input<'_> {
     }
 }
 
-pub(in crate::sounds) struct Measured<'a> {
-    pub notes: &'a mut Vec<(TrackId, String)>,
+pub(in crate::sounds) struct Report<'a> {
+    pub sample: bool,
+    pub measured: Option<&'a mut Vec<(TrackId, String)>>,
     pub editor: &'a moss_project_model::Editor,
     pub sharing: &'a crate::sharing::Sharing,
 }
 
 impl Input<'_> {
+    fn files_in(&self, track: TrackId) -> BTreeSet<FileHash> {
+        let (from, to) = self.piece.range;
+        self.audio_spans(&self.snapshot.project, track)
+            .into_iter()
+            .filter(|s| s.start < to && s.end > from)
+            .map(|s| s.file)
+            .collect()
+    }
+
     fn hears(&self, mix: &Mix, track: TrackId) -> bool {
         self.includes_track(track)
             && (!self.keep_mutes || !self.is_muted(track))
@@ -766,8 +771,9 @@ fn remarks<'a>(
     // One of several.
     file: Option<&str>,
     (missing_ids, older_ids): (&mut BTreeSet<ClipId>, &mut BTreeSet<ClipId>),
-    mut measured: Option<Measured<'_>>,
+    report: Report<'_>,
 ) -> Result<Vec<String>, SessionError> {
+    let mut measured = report.measured;
     let (project, silent) = (&snapshot.project, &snapshot.silent);
     const NO_INSTRUMENT: &str = "No instrument. Add one to hear the notes.";
     let mut no_instrument = Vec::new();
@@ -782,7 +788,7 @@ fn remarks<'a>(
                 .is_some_and(|t| t.kind == moss_project_model::TrackKind::Instrument)
             && project.instrument(*id).is_none()
         {
-            measured.notes.push((*id, NO_INSTRUMENT.into()));
+            measured.push((*id, NO_INSTRUMENT.into()));
         }
         let is_heard = |track| sounds.hears(mix, track);
         let is_heard_in_it = |clip: &&Clip| {
@@ -799,9 +805,7 @@ fn remarks<'a>(
                     .is_some_and(|slot| slot.bypassed)
             {
                 if let Some(measured) = measured.as_mut() {
-                    measured
-                        .notes
-                        .push((clip.track, "Instrument bypassed.".into()));
+                    measured.push((clip.track, "Instrument bypassed.".into()));
                 }
                 missing_ids.insert(clip.id);
                 continue;
@@ -850,11 +854,24 @@ fn remarks<'a>(
             };
             let state = region_sound(project, sounds, clip, behind);
             let is_printed = behind.is_some_and(|behind| behind.is_printed);
-            let files = if is_printed {
+            let mut files = if is_printed {
                 BTreeMap::new()
             } else {
                 unavailable(project, sounds, clip, start..end)
             };
+            let describe = |file, zone| {
+                sounds
+                    .sounds
+                    .describe(report.sharing, report.editor, clip, file, zone)
+            };
+            if report.sample && sounds.role == Role::File && !files.is_empty() {
+                let played = sounds.files_in(clip.track);
+                files.retain(|file, _| played.contains(file));
+                if let Some((&file, &zone)) = files.first_key_value() {
+                    let audio = describe(file, zone);
+                    return Err(SessionError::Say(audio.message_with_total(files.len())));
+                }
+            }
             if state == RegionSound::NoSound || !files.is_empty() {
                 if let Some(measured) = measured.as_mut() {
                     if files.is_empty() {
@@ -868,17 +885,11 @@ fn remarks<'a>(
                             }
                             None => NO_INSTRUMENT.to_owned(),
                         };
-                        measured.notes.push((clip.track, why));
+                        measured.push((clip.track, why));
                     }
                     for (file, zone) in files {
-                        let audio = sounds.sounds.describe(
-                            measured.sharing,
-                            measured.editor,
-                            clip,
-                            file,
-                            zone,
-                        );
-                        measured.notes.push((clip.track, audio.message()));
+                        let audio = describe(file, zone);
+                        measured.push((clip.track, audio.message()));
                     }
                 } else if files.is_empty()
                     && clip.kind == TrackKind::Instrument
@@ -895,7 +906,7 @@ fn remarks<'a>(
             }
             if state == RegionSound::Older {
                 if let Some(measured) = measured.as_mut() {
-                    measured.notes.push((
+                    measured.push((
                         clip.track,
                         format!("“{name}” was measured as it sounded before the last changes. Measure again when its new sound has arrived."),
                     ));
@@ -923,7 +934,7 @@ fn remarks<'a>(
             let name = slot.device.name();
             let why = silent.get(&slot.id).cloned();
             let why = why.unwrap_or_else(|| format!("“{name}” is unavailable and was skipped."));
-            measured.notes.push((track, why));
+            measured.push((track, why));
         }
         Vec::new()
     } else {
