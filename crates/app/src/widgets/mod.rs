@@ -1,6 +1,7 @@
 //! Small widgets shared by the parts of the window.
 
 pub(super) mod editor_paint;
+pub(super) mod envelope;
 pub(super) mod icons;
 pub(super) mod text_field;
 pub(super) mod theme;

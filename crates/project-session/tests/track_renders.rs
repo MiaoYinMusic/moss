@@ -3295,6 +3295,16 @@ fn sampler_panel_preserves_manual_ranges_and_undo_restores_the_whole_keyboard() 
     rig.redo(UndoScope::Edits).unwrap();
     assert_eq!(rig.project().zone(second).unwrap().1.keys, (49, 49));
     rig.remove_zone(second).unwrap();
+    // A loop, a trim and a gain say nothing about keys.
+    let mut shaped = original;
+    (shaped.start, shaped.gain_db) = (100, -3.);
+    shaped.sustain = Some((200, shaped.end));
+    rig.change_zone(first, shaped).unwrap();
+    let second = rig.add_zone_from_recording(slot, source).unwrap();
+    (shaped.root, shaped.keys) = (48, (48, 48));
+    assert_eq!(*rig.project().zone(first).unwrap().1, shaped);
+    assert_eq!(rig.project().zone(second).unwrap().1.keys, (49, 49));
+    rig.remove_zone(second).unwrap();
     let mut custom = original;
     custom.keys = (48, 77);
     rig.change_zone(first, custom).unwrap();

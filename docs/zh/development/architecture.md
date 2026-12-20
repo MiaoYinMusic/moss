@@ -123,6 +123,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 - **文件面板**都经过 `file_dialogs.rs`，脚本才能替用户选文件。用脚本操作 Moss 的方法见 [界面测试](ui-tests.md)。
 - **图标**全部自己画，在 `widgets/icons.rs`。
 - **颜色**在 `widgets/theme.rs`。
+- **包络**在 `widgets/envelope.rs`。面板调用 `self.envelope`，传入绘制区域、名称、四个参数 ID、是否显示释放段和是否调暗。
 
 ### 选择与联动
 

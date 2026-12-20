@@ -66,6 +66,7 @@ use Control::*;
 struct DragSlice {
     id: ZoneId,
     field: Control,
+    left: Option<ZoneId>,
     origin: Pos,
     initial: Settings,
     current: Settings,
@@ -153,11 +154,13 @@ fn others(zones: &[ZoneView], set: &[Piece]) -> Vec<Zone> {
 }
 
 impl Panel {
-    fn pieces(&self, id: ZoneId) -> Vec<Piece> {
+    pub(super) fn pieces(&self, id: ZoneId) -> Vec<Piece> {
         slice_set(id, self.data.zones.iter().map(|s| (s.id, s.zone)))
     }
     pub(in crate::effect_panel::instrument) fn slicing(&self, id: ZoneId) -> bool {
-        self.selection.wave.slices.open == Some(id) || self.pieces(id).len() > 1
+        self.value(2040) == 2.
+            || self.selection.wave.slices.open == Some(id)
+            || self.pieces(id).len() > 1
     }
     pub(in crate::effect_panel::instrument) fn toggle_slices(&mut self, id: ZoneId) {
         let state = &mut self.selection.wave.slices;
@@ -305,7 +308,7 @@ impl Panel {
     }
     pub(super) fn visible_slices(&self, id: ZoneId) -> Vec<Piece> {
         let mut set = self.pieces(id);
-        if set.len() < 2 && self.selection.wave.slices.open != Some(id) {
+        if set.len() < 2 && self.value(2040) != 2. && self.selection.wave.slices.open != Some(id) {
             return vec![];
         }
         if let Some(t) = self.selection.trim {
@@ -378,26 +381,39 @@ impl Panel {
         }
     }
     pub(in crate::effect_panel::instrument) fn finish_trim(&self, t: Trim, cx: &mut Context<Self>) {
-        if t.together && matches!(t.handle, Marker(0 | 1)) && self.pieces(t.id).len() > 1 {
-            cx.emit(PanelEvent::Slice(
-                t.id,
-                SliceEdit::Shift(t.preview.start as i64 - t.initial.start as i64),
-            ));
-        } else {
-            let Some(now) = self.data.zones.iter().find(|s| s.id == t.id) else {
+        let Some(now) = self.data.zones.iter().find(|s| s.id == t.id) else {
+            return;
+        };
+        if t.together && matches!(t.handle, Marker(0 | 1)) {
+            let set = self.pieces(t.id);
+            if set.len() > 1 {
+                let delta = t.preview.start as i64 - t.initial.start as i64;
+                let room = now.frames().saturating_sub(set.last().unwrap().1.end);
+                let shift = delta.clamp(-(set[0].1.start as i64), room as i64);
+                if shift != 0 {
+                    cx.emit(PanelEvent::Slice(t.id, SliceEdit::Shift(shift)));
+                }
                 return;
-            };
-            let zone = t.onto(now.zone);
-            if zone != now.zone {
-                cx.emit(PanelEvent::Zone(t.id, zone))
             }
+        }
+        let zone = t.onto(now.zone);
+        if zone != now.zone {
+            cx.emit(PanelEvent::Zone(t.id, zone))
         }
     }
     /// After the zones have changed, also by somebody else.
     pub(in crate::effect_panel) fn zones_changed(&mut self, cx: &mut Context<Self>) {
         let is_gone = |id| self.data.zones.iter().all(|s| s.id != id);
         let slices = &self.selection.wave.slices;
-        let no_drag = slices.drag.as_ref().is_some_and(|d| is_gone(d.id));
+        let no_drag = slices.drag.as_ref().is_some_and(|d| {
+            is_gone(d.id)
+                || d.left.is_some_and(|left| {
+                    !self
+                        .pieces(d.id)
+                        .windows(2)
+                        .any(|pair| pair[0].0 == left && pair[1].0 == d.id)
+                })
+        });
         let no_trim = self.selection.trim.is_some_and(|t| is_gone(t.id));
         let no_wait = slices.waiting.is_some_and(is_gone);
         if no_drag {
@@ -480,7 +496,7 @@ impl Panel {
                 display = display.child(
                     area(mid - 7., 139., 14., 16.).child(
                         named(button("▶", selected), format!("slice-play-{index}"), "▶")
-                            .text_size(px(10.))
+                            .text_size(px(11.))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |p, _, _, cx| {
@@ -496,6 +512,7 @@ impl Panel {
             }
         }
         for (index, &(zone, z)) in set.iter().enumerate().skip(1) {
+            let left = set[index - 1].0;
             let x = v.x(z.start);
             if !(PAD..=right).contains(&x) {
                 continue;
@@ -518,6 +535,7 @@ impl Panel {
                                     wave.slices.drag = Some(DragSlice {
                                         id: zone,
                                         field: Border,
+                                        left: Some(left),
                                         origin: e.position,
                                         initial: settings,
                                         current: settings,
@@ -715,6 +733,7 @@ impl Panel {
                             wave.slices.drag = Some(DragSlice {
                                 id,
                                 field,
+                                left: None,
                                 origin: e.position,
                                 initial,
                                 current: initial,
@@ -740,7 +759,7 @@ impl Panel {
                 .justify_center()
                 .child(count)
                 .when(!state.notice.is_empty(), |d| {
-                    d.child(div().text_size(px(10.)).child(state.notice.clone()))
+                    d.child(div().text_size(px(11.)).child(state.notice.clone()))
                 }),
         )
     }

@@ -364,6 +364,34 @@ fn processors_see_the_callback_size_even_in_a_short_last_block() {
 }
 
 #[test]
+fn preview_begins_once_before_all_blocks_of_each_callback() {
+    struct Probe(usize);
+    impl AudioProcessor for Probe {
+        fn begin_callback(&mut self, frames: usize) {
+            assert_eq!(self.0, 0);
+            self.0 = frames;
+        }
+        fn process(
+            &mut self,
+            _: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            left: &mut [f32],
+            _: &mut [f32],
+        ) {
+            assert!(self.0 >= left.len());
+            self.0 -= left.len();
+            left.fill(0.25);
+        }
+    }
+    let mut rig = Rig::new(notes_plan(&[]));
+    rig.send(Message::Preview(Some(Box::new(Probe(0)))));
+    for frames in [MAX_BLOCK + 1, 32] {
+        assert_eq!(rig.run_left(frames, frames), vec![0.25; frames]);
+    }
+}
+
+#[test]
 fn notes_are_sample_accurate_for_any_buffer_size() {
     let beat = FRAMES_PER_BEAT as i64;
     for callback in [1, 37, 128, 512, 2_048, 5_000] {

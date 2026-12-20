@@ -2,6 +2,7 @@
 //! values. A panel only takes over a parameter for the duration of a gesture.
 
 mod controls;
+mod envelope;
 mod instrument;
 mod preview;
 pub use preview::SamplePreview;
@@ -354,9 +355,9 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Midi(MidiEffect::Arpeggiator) => (576., 300.),
         Face::Midi(MidiEffect::Chord) => (612., 296.),
         Face::Midi(_) => (492., 202.),
-        Face::Instrument(Instrument::Synth) => (900., 494.),
+        Face::Instrument(Instrument::Synth) => (900., 520.),
         Face::Instrument(Instrument::Drums) => (610., 438.),
-        Face::Instrument(Instrument::Sampler) => (900., 634.),
+        Face::Instrument(Instrument::Sampler) => (900., 664.),
         Face::Fx(Effect::Eq) => (740., 474.),
         Face::Fx(Effect::Compressor) => (740., 440.),
         Face::Fx(Effect::Gate) => (520., 444.),

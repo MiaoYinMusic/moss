@@ -115,9 +115,11 @@ impl Editor {
         self.group("Load Sample", |e| {
             // Usually one. An undo, or two people who each load a first sample,
             // can leave others beside zones that have their own keys.
+            // Only where a zone lies counts, not its trim, loop or gain.
+            let place = |z: &Zone| (z.root, z.keys, z.velocities);
             let (whole, placed): (Vec<_>, Vec<_>) = (e.project().zones(slot))
                 .map(|(id, z)| (id, *z))
-                .partition(|(_, z)| *z == Zone::new(z.file, z.end));
+                .partition(|(_, z)| place(z) == place(&Zone::new(z.file, z.end)));
             if !(whole.is_empty() && placed.is_empty()) {
                 let mut free = (48..=127).filter(|key| {
                     placed
@@ -416,8 +418,8 @@ impl Editor {
                     // Next to another sample the others keep their keys. Who layers
                     // samples on purpose shares keys already.
                     let is_layered = !set.iter().all(|s| free(&s.1.root));
-                    let custom = set.len() > 1
-                        && (mapping.is_none() || !is_layered && !run.iter().take(count).all(free));
+                    let custom = (set.len() > 1 && mapping.is_none())
+                        || (!is_layered && !run.iter().take(count).all(free));
                     let right = if custom {
                         let taken = |key: &u8| set.iter().any(|s| s.1.root == *key);
                         let high = set.iter().map(|s| s.1.root).max().unwrap();
@@ -432,6 +434,9 @@ impl Editor {
                     let name = e.zone_name(id).unwrap_or_default().to_owned();
                     let new = e.add_named_zone(slot, piece, &name)?;
                     set[i].1 = z.piece(z.start, at);
+                    if custom && set.len() == 1 {
+                        set[i].1 = set[i].1.keyed(z.root);
+                    }
                     set.insert(i + 1, (new, piece));
                     if !custom {
                         remap(&mut set, key, map)?

@@ -889,28 +889,11 @@ impl Timeline {
         if c.muted || drag.horizontal_only(w) {
             return None;
         }
-        let recording = project.recording(c.source)?;
-        let peaks = w.peaks(recording.file)?;
-        let flex = project.track(c.track)?.flex.map(|_| project.flex(c.source));
-        let length = c.length as f64;
-        let wave = super::waveform::Waveform::recording(
-            &peaks,
-            recording,
-            c,
-            flex.as_ref(),
-            length / 878.,
-        );
         let mut view = crate::effect_panel::SamplePreview::new(slot, c.name.clone());
         view.seconds = Some(
             project.tempo().frames_between(c.start, c.end()) / moss_project_model::SAMPLE_RATE,
         );
-        let width = length / 878.;
-        view.columns = (0..878)
-            .map(|i| {
-                let at = f64::from(i) * width;
-                wave.column(at..at + width)
-            })
-            .collect();
+        view.columns = sample_columns(project, c, |file| w.peaks(file))?.into();
         Some(view)
     }
 
@@ -1332,4 +1315,82 @@ fn trim(c: &mut Clip, project: &Project, delta: Ticks, left: bool) {
     } else {
         c.repeats_until.max(c.end())
     };
+}
+
+fn sample_columns(
+    project: &Project,
+    clip: &Clip,
+    peaks: impl Fn(moss_project_model::FileHash) -> Option<std::sync::Arc<moss_media_files::Peaks>>,
+) -> Option<Vec<(f32, f32)>> {
+    let mut columns = vec![(0., 0.); 878];
+    let width = clip.length as f64 / columns.len() as f64;
+    let flex = project.track(clip.track)?.flex;
+    for section in project.sections(clip) {
+        let piece = super::takes::piece(clip, &section);
+        let recording = project.recording(piece.source)?;
+        let peaks = peaks(recording.file)?;
+        let map = flex.map(|_| project.flex(piece.source));
+        let wave =
+            super::waveform::Waveform::recording(&peaks, recording, &piece, map.as_ref(), width);
+        let offset = (piece.start - clip.start) as f64;
+        let first = (offset / width).round() as usize;
+        let end = ((offset + piece.length as f64) / width).round() as usize;
+        for (i, column) in columns.iter_mut().enumerate().take(end).skip(first) {
+            let at = (i as f64 * width - offset).max(0.);
+            *column = wave.column(at..at + width);
+        }
+    }
+    Some(columns)
+}
+
+#[test]
+fn sampler_preview_follows_the_comp_and_leaves_gaps_silent() {
+    use moss_project_model::{Bpm, FileHash, NewTake, NewTakes, Stroke, demo};
+    let mut editor = demo::editor(0, 7);
+    let length = moss_project_model::TICKS_PER_QUARTER;
+    let takes = NewTakes {
+        file: FileHash([1; 32]),
+        bpm: Bpm::default(),
+        frames: 48000,
+        takes: [0., 24000.]
+            .map(|frame| NewTake {
+                start: 0,
+                end: length,
+                frame,
+            })
+            .to_vec(),
+    };
+    let id = editor
+        .record_takes(TrackId::from_raw(2), &takes, "Voice")
+        .unwrap()[0];
+    let project = editor.project();
+    let first = project.takes_of(project.clip(id).unwrap()).unwrap().takes[0].id;
+    editor
+        .comp(
+            id,
+            &[
+                Stroke {
+                    start: 0,
+                    end: length / 3,
+                    take: Some(first),
+                },
+                Stroke {
+                    start: length / 3,
+                    end: 2 * length / 3,
+                    take: None,
+                },
+            ],
+        )
+        .unwrap();
+    let mut peaks = moss_media_files::Peaks::new();
+    for level in [0.25, 0.75] {
+        peaks.append(&vec![level; 48000]).unwrap();
+    }
+    let peaks = std::sync::Arc::new(peaks);
+    let project = editor.project();
+    let columns =
+        sample_columns(project, project.clip(id).unwrap(), |_| Some(peaks.clone())).unwrap();
+    assert_eq!(columns[100], peaks.range(0, 1000..2000));
+    assert_eq!(columns[440], (0., 0.));
+    assert_eq!(columns[800], peaks.range(0, 40000..41000));
 }

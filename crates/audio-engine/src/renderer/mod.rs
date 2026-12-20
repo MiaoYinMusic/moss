@@ -745,6 +745,9 @@ impl Renderer {
     }
 
     fn begin_callback(&mut self, frames: usize, now: u64) {
+        if let Some(player) = &mut self.preview {
+            player.begin_callback(frames);
+        }
         self.indices[..self.plan.plan.tracks.len()].fill(usize::MAX);
         let enabled = self.input.as_ref().is_some_and(|r| r.enabled());
         let mut listening = false;
