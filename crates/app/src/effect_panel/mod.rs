@@ -398,7 +398,7 @@ impl Render for Panels {
                 .left(at.x)
                 .top(at.y)
                 .w(extent.width)
-                .h(extent.height)
+                .h(extent.height.min(viewport.height))
                 .id(format!("effect-{slot}"))
                 .debug_selector(move || format!("effect-{slot}"))
                 .rounded(px(10.))
@@ -551,6 +551,12 @@ impl Panel {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
+        if self.data.effect == Face::Instrument(Instrument::Sampler) {
+            self.cancel_hidden_cut();
+            if self.value(2040) != 0. {
+                self.finish_release(cx);
+            }
+        }
         if self.data.effect == Face::Fx(Effect::Eq) {
             self.curves.update(&self.data.values, self.rate);
         } else if self.data.effect == Face::Fx(Effect::Compressor)

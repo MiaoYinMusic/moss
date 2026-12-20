@@ -1394,3 +1394,26 @@ fn sampler_preview_follows_the_comp_and_leaves_gaps_silent() {
     assert_eq!(columns[440], (0., 0.));
     assert_eq!(columns[800], peaks.range(0, 40000..41000));
 }
+
+#[test]
+fn reversed_sampler_preview_draws_the_last_frames_first() {
+    let mut editor = moss_project_model::demo::editor(2, 7);
+    let clip = editor
+        .project()
+        .clips()
+        .find(|c| c.kind == TrackKind::Audio)
+        .unwrap();
+    let id = clip.id;
+    let frames = editor.project().recording(clip.source).unwrap().frames as usize;
+    let mut peaks = moss_media_files::Peaks::new();
+    for level in [0.25, 0.75] {
+        peaks.append(&vec![level; frames]).unwrap();
+    }
+    let peaks = std::sync::Arc::new(peaks);
+    editor.set_region_reverse(&[id], true).unwrap();
+    let project = editor.project();
+    let columns =
+        sample_columns(project, project.clip(id).unwrap(), |_| Some(peaks.clone())).unwrap();
+    assert_eq!(columns[100], peaks.range(0, frames - 2000..frames - 1000));
+    assert_eq!(columns[800], peaks.range(0, 1000..2000));
+}

@@ -93,6 +93,7 @@ pub(super) struct Trim {
     handle: Handle,
     origin: Pos,
     together: bool,
+    shifting_set: bool,
     first: f64,
     /// Of its own file.
     frames: u64,
@@ -107,6 +108,7 @@ impl Trim {
             handle,
             origin: e.position,
             together: e.modifiers.alt,
+            shifting_set: false,
             first: 0.,
             frames: 0,
         }
@@ -278,6 +280,7 @@ impl Panel {
         if trim.together && matches!(trim.handle, Marker(0 | 1)) {
             let set = self.visible_slices(trim.id);
             if set.len() > 1 {
+                trim.shifting_set = true;
                 trim.initial.start = set[0].1.start;
                 trim.initial.end = set.last().unwrap().1.end;
                 trim.initial.sustain = None;
@@ -601,6 +604,7 @@ impl Panel {
             .bg(theme::lcd())
             .child(drawing)
             .on_scroll(cx.listener(|p, e: &ScrollEvent, _, cx| {
+                cx.stop_propagation();
                 if p.selection.trim.is_some() || p.slice_dragging() {
                     return;
                 }

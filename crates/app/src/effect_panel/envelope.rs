@@ -20,25 +20,31 @@ impl Grip {
         format!("envelope-{}-{name}", self.ids[0])
     }
 
-    pub fn moved(self, delta: Pos, data: &PanelData) -> Vec<(u16, f64)> {
-        let units = self.shape.dragged(self.handle, delta);
-        self.knobs()
-            .iter()
-            .enumerate()
-            .map(|(i, &id)| {
-                let p = data.effect.parameter(id).unwrap();
-                let unit = units[self.handle as usize + i];
-                let value = data.values[&id];
-                (
+    pub fn moved(&mut self, delta: Pos, data: &PanelData, held: &[(u16, f64)]) -> Vec<(u16, f64)> {
+        let mut turns = Vec::new();
+        let first = self.handle as usize;
+        for axis in first..first + self.knobs().len() {
+            let id = self.ids[axis];
+            let p = data.effect.parameter(id).unwrap();
+            let value = data.values[&id];
+            let current = p.to_unit(value);
+            let owned = held.iter().any(|k| k.0 == id);
+            if !owned {
+                self.shape.units[axis] = current;
+            }
+            let unit = self.shape.dragged(self.handle, delta)[axis];
+            if owned || unit != current {
+                turns.push((
                     id,
-                    if p.to_unit(value) == unit {
+                    if unit == current {
                         value
                     } else {
                         p.from_unit(unit)
                     },
-                )
-            })
-            .collect()
+                ));
+            }
+        }
+        turns
     }
 }
 

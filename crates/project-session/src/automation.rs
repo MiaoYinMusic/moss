@@ -320,15 +320,18 @@ fn write(core: &mut Core, finished: Vec<(Automated, Pass, End)>) {
     if finished.is_empty() {
         return;
     }
-    if let Err(error) = commit(core, finished, Vec::new()) {
+    if let Err(error) = commit(core, finished, Vec::new(), None) {
         core.notice(SessionError::from(error).to_string());
     }
 }
+
+pub(crate) type PlainKnobs<'a> = (SlotId, &'a [(u16, Option<f64>)]);
 
 fn commit(
     core: &mut Core,
     finished: Vec<(Automated, Pass, End)>,
     values: Vec<(Automated, f64)>,
+    knobs: Option<PlainKnobs<'_>>,
 ) -> Result<(), EditError> {
     let project = core.editor.project();
     let mut fixed = Vec::new();
@@ -345,9 +348,14 @@ fn commit(
     }
     let here = core.engine.playhead().max(0.0) as Ticks;
     if finished.is_empty() && points.is_empty() {
+        if let Some((slot, knobs)) = knobs
+            && fixed.is_empty()
+        {
+            return core.editor.turn_knobs(slot, knobs);
+        }
         match fixed.as_slice() {
             [] => return Ok(()),
-            [(of, value)] => return set(&mut core.editor, *of, *value),
+            [(of, value)] if knobs.is_none() => return set(&mut core.editor, *of, *value),
             _ => {}
         }
     }
@@ -356,6 +364,9 @@ fn commit(
     let automation = !finished.is_empty() || !points.is_empty();
     let first = fixed.first().map(|(of, _)| *of);
     let change = |editor: &mut Editor| {
+        if let Some((slot, knobs)) = knobs {
+            editor.turn_knobs(slot, knobs)?;
+        }
         for (of, value) in fixed {
             set(editor, of, value)?;
         }
@@ -736,7 +747,7 @@ impl Session {
             }
         }
         if click {
-            commit(&mut self.core, Vec::new(), fixed)?;
+            commit(&mut self.core, Vec::new(), fixed, None)?;
         } else {
             self.automation.gestures.insert(of, starts);
             if finished {
@@ -764,12 +775,25 @@ impl Session {
             self.release_parameter(slot, id, cancel);
             return Ok(());
         }
-        self.automation.gestures.remove(&of);
+        self.release_automation(&[of], cancel, None)
+    }
+
+    pub(crate) fn release_automation(
+        &mut self,
+        leads: &[Automated],
+        cancel: bool,
+        knobs: Option<PlainKnobs<'_>>,
+    ) -> Result<(), SessionError> {
+        for of in leads {
+            self.automation.gestures.remove(of);
+        }
         let targets: Vec<_> = self
             .automation
             .rides
             .iter()
-            .filter_map(|(&target, ride)| (ride.lead == of || target == of).then_some(target))
+            .filter_map(|(&target, ride)| {
+                (leads.contains(&ride.lead) || leads.contains(&target)).then_some(target)
+            })
             .collect();
         let mut finished = Vec::new();
         let mut fixed = Vec::new();
@@ -790,7 +814,7 @@ impl Session {
                 fixed.push((target, value));
             }
         }
-        Ok(commit(&mut self.core, finished, fixed)?)
+        Ok(commit(&mut self.core, finished, fixed, knobs)?)
     }
 
     /// Lets go as if nobody had touched it. What it has written stays.

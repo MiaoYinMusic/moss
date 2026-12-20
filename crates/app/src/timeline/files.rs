@@ -323,22 +323,19 @@ impl Timeline {
         for file in drag.files.iter().filter(|f| is_midi(&f.path)) {
             match &file.data {
                 Data::Midi(song) => {
-                    if empty
-                        && song
-                            .conductor(midi, &mut plan.bars, &mut plan.tempo)
-                            .is_err()
-                    {
+                    let Some(ends) = song.place(midi, empty, &mut plan.bars, &mut plan.tempo)
+                    else {
                         plan.error
                             .get_or_insert_with(|| format!("Cannot import {}", file.name));
                         continue;
-                    }
+                    };
                     empty = false;
-                    for (index, (_, notes)) in song.tracks.iter().enumerate() {
+                    for (end, (_, notes)) in ends.into_iter().zip(&song.tracks) {
                         plan.regions.push(Region {
                             row: next,
                             file,
                             start: midi,
-                            end: (!waiting_for_meter).then(|| song.end(index, midi, &plan.bars)),
+                            end: (!waiting_for_meter).then_some(end),
                             notes,
                         });
                         next += 1;

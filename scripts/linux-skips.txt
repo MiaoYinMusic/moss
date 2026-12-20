@@ -80,6 +80,7 @@ process::shared_memory::tests::waiting_ends_on_time
 agent
 arrangement
 chain
+drag-preview
 everything
 export
 flexpitch
@@ -368,6 +369,7 @@ side_chain_print_changes_only_with_what_the_detector_hears
 side_chain_solo_export_and_bounce_in_place_keep_the_detector_private
 side_chains_and_output_pairs_are_heard_while_playing
 silence_never_costs_a_source
+slice_zone_requires_first_to_share_keys
 slice_zone_returns_playable_keys_and_rejects_overflow_before_editing
 slice_zone_without_a_first_key_stays_off_other_samples
 slices_keep_repeats
