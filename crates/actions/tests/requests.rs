@@ -1771,6 +1771,35 @@ fn a_recording_waiting_for_upload_is_downloading_until_the_sender_leaves() {
 }
 
 #[test]
+fn sampler_job_reports_the_missing_recording_and_leaves_both_projects_alone() {
+    let (mut anna, mut ben) = together();
+    missing_recording(&mut anna);
+    agree(&mut anna, &mut ben);
+    let before = anna.project().clone();
+    let steps = (anna.history().len(), ben.history().len());
+    let mut desk = ActionRunner::new("Claude");
+    desk.look(&ben, &Pointing::default());
+    let mut action = json!({"do":"slice_region","region":"r1"});
+    let error = perform(&mut desk, &mut ben, &request(json!([action]))).unwrap_err();
+    assert!(
+        error.text.contains("Lost") && !error.text.contains("To render anyway"),
+        "{error}"
+    );
+    action["without_missing"] = json!(true);
+    let queued = perform(&mut desk, &mut ben, &request(json!([action]))).unwrap();
+    let job = finish(&mut desk, &mut ben, queued["job"].as_u64().unwrap());
+    agree(&mut anna, &mut ben);
+    let why = job["error"].as_str().unwrap_or_default();
+    assert!(
+        why.contains("Recording “Lost”") && why.contains("come online"),
+        "{job}"
+    );
+    assert_eq!(anna.project(), &before);
+    assert_eq!(ben.project(), &before);
+    assert_eq!((anna.history().len(), ben.history().len()), steps);
+}
+
+#[test]
 fn renders_check_every_file_before_writing_and_allow_an_explicit_omission() {
     let mut rig = Rig::new("Anna");
     let id = import_clicks(&mut rig);

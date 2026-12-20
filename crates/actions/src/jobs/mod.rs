@@ -225,7 +225,7 @@ enum Cuts {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Slice {
-    /// Allow missing, downloading or outdated audio. Default false.
+    /// Allow older sounds. The source recording must be available when rendered.
     #[serde(default)]
     without_missing: bool,
     region: String,
@@ -705,8 +705,13 @@ impl Jobs {
                 1 => String::new(),
                 all => format!(" {all} files are not here, see read check."),
             };
+            let hint = if matches!(work, Work::Slice(..)) {
+                r#""without_missing":true still requires the source recording."#
+            } else {
+                ANYWAY
+            };
             return Err(Problem::new(format!(
-                "{prefix}{}{more} {ANYWAY}",
+                "{prefix}{}{more} {hint}",
                 audio.message()
             )));
         }

@@ -17,6 +17,7 @@ use super::{BounceResult, JobId, Late, Normalize, Purpose, Request, file_key};
 use crate::playback_plan::Need;
 use crate::sharing::Sharing;
 use crate::sounds::Sounds;
+use crate::sounds::availability::unavailable;
 use crate::sounds::background_task::Task;
 use crate::sounds::shared_renders::silence_nonsense;
 use crate::sounds::temporary_file::TemporaryFile;
@@ -405,6 +406,21 @@ impl Bouncing {
                         sharing,
                     }),
                 )?;
+                if let Purpose::Sample(_, _, id, _) = self.request.purpose
+                    && self.snapshot.missing.contains(&id)
+                    && let Some(clip) = self.snapshot.project.clip(id)
+                    && let Some((file, zone)) = unavailable(
+                        &self.snapshot.project,
+                        sounds,
+                        clip,
+                        piece.range.0..piece.range.1,
+                    )
+                    .into_iter()
+                    .next()
+                {
+                    let audio = sounds.describe(sharing, &core.editor, clip, file, zone);
+                    return Err(SessionError::Say(audio.message()));
+                }
                 if self.request.is_reference(piece) {
                     remarks.clear();
                 }

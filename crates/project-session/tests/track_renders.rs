@@ -1919,6 +1919,97 @@ fn sampler_is_shared_even_when_the_next_effect_is_owned() {
     ben.edit(|e| e.add_notes(source, &[note])).unwrap();
 }
 
+fn check_unavailable_sample(state: FileState, convert: bool) {
+    use moss_project_session::{Instrument, SampleTarget, SliceAt};
+    let mut rig = Rig::new("Anna");
+    let (_, clip) = sing(&mut rig, 1);
+    let source = rig.project().clip(clip).unwrap().source;
+    let file = rig.project().recording(source).unwrap().file;
+    let path = rig.song().join("files").join(format!("{file}.wav"));
+    rig.close();
+    if state == FileState::Damaged {
+        std::fs::write(path, b"RIFF").unwrap();
+    } else {
+        std::fs::rename(path, rig.folder().join("away.wav")).unwrap();
+    }
+    rig.open();
+    rig.until("recording checked", |s| s.file_state(file) == state);
+    let target = (!convert).then(|| {
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        rig.insert_instrument(track, Instrument::Sampler).unwrap()
+    });
+    let before = rig.project().clone();
+    let steps = rig.history().len();
+    let store = Store::open(rig.song().join("files")).unwrap();
+    let files = store.list().unwrap();
+    let job = match target {
+        Some(slot) => rig.add_zone_from_region(SampleTarget::Slot(slot), clip),
+        None => rig.slice_region(clip, SliceAt::Flex),
+    }
+    .unwrap();
+    done(&mut rig);
+    let error = rig.take_finished_job(job).unwrap().unwrap_err();
+    let reason = if state == FileState::Damaged {
+        "Recording “Voice” is damaged. Restore it from a good copy."
+    } else {
+        "Recording “Voice” is missing here"
+    };
+    assert!(error.contains(reason), "{error}");
+    assert!(rig.notices().contains(&error));
+    assert_eq!(rig.project(), &before);
+    assert_eq!(rig.history().len(), steps);
+    assert_eq!(store.list().unwrap(), files);
+}
+
+#[test]
+fn sampler_conversion_preserves_a_missing_recording() {
+    check_unavailable_sample(FileState::Missing, true);
+}
+
+#[test]
+fn sampler_conversion_preserves_a_damaged_recording() {
+    check_unavailable_sample(FileState::Damaged, true);
+}
+
+#[test]
+fn sampler_rejects_a_zone_from_a_missing_recording() {
+    check_unavailable_sample(FileState::Missing, false);
+}
+
+#[test]
+fn sampler_rejects_a_zone_from_a_damaged_recording() {
+    check_unavailable_sample(FileState::Damaged, false);
+}
+
+#[test]
+fn sampler_conversion_names_the_missing_take_even_when_part_of_the_comp_plays() {
+    let mut rig = Rig::new("Anna");
+    let (track, first) = sing(&mut rig, 1);
+    let clip = rig
+        .edit(|e| {
+            let recording = NewRecording {
+                file: FileHash([73; 32]),
+                frames: 96_000,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            };
+            let last = e.add_recording(track, recording, BAR, 0, "Chorus")?;
+            e.pack_takes(&[first, last])
+        })
+        .unwrap();
+    let before = rig.project().clone();
+    let job = rig
+        .slice_region(clip, moss_project_session::SliceAt::Hits)
+        .unwrap();
+    done(&mut rig);
+    let why = rig.take_finished_job(job).unwrap().unwrap_err();
+    assert!(why.contains("Recording “Chorus” is missing"), "{why}");
+    assert_eq!(rig.project(), &before);
+}
+
 #[test]
 fn sampler_conversion_keeps_the_audio_and_undo_restores_the_source() {
     use moss_project_model::{FlexPoint, UndoScope};
