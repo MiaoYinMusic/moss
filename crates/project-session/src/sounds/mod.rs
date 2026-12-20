@@ -25,7 +25,7 @@ mod import;
 mod plugins;
 mod sampler;
 mod shared_renders;
-pub use sampler::{SampleTarget, SliceAt, SliceBy, slice_tempo};
+pub use sampler::{SampleTarget, SliceAt, SliceBy, recorded_tempos, slice_tempo};
 mod background_task;
 mod temporary_file;
 

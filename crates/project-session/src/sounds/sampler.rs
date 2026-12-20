@@ -461,6 +461,17 @@ fn check_width(z: Zone) -> Result<(), EditError> {
     Ok(())
 }
 
+/// The tempo of each file that a region plays, in one pass.
+pub fn recorded_tempos(
+    project: &Project,
+) -> std::collections::HashMap<moss_project_model::FileHash, f64> {
+    let mut tempos = std::collections::HashMap::new();
+    for recording in project.clips().filter_map(|c| project.recording(c.source)) {
+        tempos.entry(recording.file).or_insert(recording.bpm.get());
+    }
+    tempos
+}
+
 pub fn slice_tempo(
     project: &Project,
     file: moss_project_model::FileHash,

@@ -322,27 +322,36 @@ fn an_early_exit_cancels_the_placeholder_without_publishing_a_length(cx: &mut Te
 
 #[gpui::test]
 fn control_shift_overrides_the_grid_for_preview_and_drop(cx: &mut TestAppContext) {
-    let mut r = project(cx);
-    let position = r.at(7 * Q / 3, 0);
-    let path = audio(&r);
-    r.enter_files(position, vec![path]);
-    r.cx.simulate_event(gpui::ModifiersChangedEvent {
-        modifiers: Modifiers {
-            control: true,
-            shift: true,
+    for held_before in [false, true] {
+        let mut r = project(cx);
+        let position = r.at(7 * Q / 3, 0);
+        let path = audio(&r);
+        let held = gpui::ModifiersChangedEvent {
+            modifiers: Modifiers {
+                control: true,
+                shift: true,
+                ..Default::default()
+            },
             ..Default::default()
-        },
-        ..Default::default()
-    });
-    let start = r.cx.update(|w, cx| {
-        r.timeline.update(cx, |t, cx| {
-            t.file_preview(w.modifiers(), cx).unwrap().regions[0].start
-        })
-    });
-    assert_ne!(start, 2 * Q);
-    r.cx.simulate_event(FileDropEvent::Submit { position });
-    r.wait_import(|p| p.clips().len() == 1);
-    assert_eq!(r.project(|p| p.clips().next().unwrap().start), start);
+        };
+        if held_before {
+            r.press("escape", false);
+            r.cx.simulate_event(held);
+            r.enter_files(position, vec![path]);
+        } else {
+            r.enter_files(position, vec![path]);
+            r.cx.simulate_event(held);
+        }
+        let start = r.cx.update(|w, cx| {
+            r.timeline.update(cx, |t, cx| {
+                t.file_preview(w.modifiers(), cx).unwrap().regions[0].start
+            })
+        });
+        assert_ne!(start, 2 * Q);
+        r.cx.simulate_event(FileDropEvent::Submit { position });
+        r.wait_import(|p| p.clips().len() == 1);
+        assert_eq!(r.project(|p| p.clips().next().unwrap().start), start);
+    }
 }
 
 #[gpui::test]

@@ -55,7 +55,7 @@ pub use sounds::{
     FileImport, FileState, FilesPerBounce, GainMethod, GainProcess, GainTarget, InPlaceOptions,
     JobId, Late, LevelResult, LoadedPlugin, Meter as LevelMeter, Normalize, Pitches, PluginHost,
     RegionLevels, RenderOptions, Reply, SampleTarget, SliceAt, SliceBy, SlotState, SlotStatus,
-    SourceAction, SystemPlugins, UnavailableAudio, has_regions, slice_tempo,
+    SourceAction, SystemPlugins, UnavailableAudio, has_regions, recorded_tempos, slice_tempo,
 };
 pub use state::{Changed, InputMonitoring, Job, JobKind, Output, Preferences, Setup, TrackState};
 pub use transport::{Audition, Transport};

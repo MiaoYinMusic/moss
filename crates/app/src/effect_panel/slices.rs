@@ -169,8 +169,21 @@ impl Panel {
     pub(in crate::effect_panel::instrument) fn slice_dragging(&self) -> bool {
         self.selection.wave.slices.drag.is_some()
     }
-    pub(super) fn cancel_slice(&mut self) {
+    pub(super) fn cancel_slice(&mut self, cx: &mut Context<Self>) {
         self.selection.wave.slices.drag = None;
+        self.cut_at_known_hits(cx);
+    }
+    /// What Transients could not do at once. Not during a drag, which may be cancelled.
+    fn cut_at_known_hits(&mut self, cx: &mut Context<Self>) {
+        let slices = &self.selection.wave.slices;
+        if slices.drag.is_none()
+            && let Some(id) = slices.waiting
+            && let Some(view) = self.data.zones.iter().find(|s| s.id == id)
+            && view.analysis.is_some()
+        {
+            let settings = self.settings(&self.pieces(id), view);
+            self.apply_settings(id, settings, None, cx);
+        }
     }
     fn settings(&self, set: &[Piece], view: &ZoneView) -> Settings {
         let state = &self.selection.wave.slices;
@@ -182,7 +195,7 @@ impl Panel {
         if set.len() > 1 || set[0].1.keys == (set[0].1.root, set[0].1.root) {
             settings.first = set[0].1.root;
             if set.len() > 1
-                && let Some(map) = slice_mapping(set)
+                && let Some(map) = slice_mapping(set, settings.mapping)
             {
                 settings.mapping = map;
             }
@@ -288,6 +301,7 @@ impl Panel {
                 self.apply_settings(d.id, d.current, Some(d.field), cx)
             }
         }
+        self.cut_at_known_hits(cx);
     }
     pub(super) fn visible_slices(&self, id: ZoneId) -> Vec<Piece> {
         let mut set = self.pieces(id);
@@ -370,9 +384,13 @@ impl Panel {
                 SliceEdit::Shift(t.preview.start as i64 - t.initial.start as i64),
             ));
         } else {
-            let now = self.data.zones.iter().find(|s| s.id == t.id);
-            let zone = now.map_or(t.preview, |s| t.onto(s.zone));
-            cx.emit(PanelEvent::Zone(t.id, zone))
+            let Some(now) = self.data.zones.iter().find(|s| s.id == t.id) else {
+                return;
+            };
+            let zone = t.onto(now.zone);
+            if zone != now.zone {
+                cx.emit(PanelEvent::Zone(t.id, zone))
+            }
         }
     }
     /// After the zones have changed, also by somebody else.
@@ -383,7 +401,7 @@ impl Panel {
         let no_trim = self.selection.trim.is_some_and(|t| is_gone(t.id));
         let no_wait = slices.waiting.is_some_and(is_gone);
         if no_drag {
-            self.cancel_slice();
+            self.selection.wave.slices.drag = None;
         }
         if no_trim {
             self.selection.trim = None;
@@ -392,13 +410,7 @@ impl Panel {
             self.selection.wave.slices.waiting = None;
             self.selection.wave.slices.notice.clear();
         }
-        if let Some(id) = self.selection.wave.slices.waiting
-            && let Some(view) = self.data.zones.iter().find(|s| s.id == id)
-            && view.analysis.is_some()
-        {
-            let settings = self.settings(&self.pieces(id), view);
-            self.apply_settings(id, settings, None, cx);
-        }
+        self.cut_at_known_hits(cx);
     }
     pub(super) fn slice_row(
         &self,
@@ -442,7 +454,7 @@ impl Panel {
                                     let free = free_slice_keys(&others, 2, first, map);
                                     SliceEdit::Cut(vec![at], free.unwrap_or(first), map)
                                 } else {
-                                    SliceEdit::Insert(at)
+                                    SliceEdit::Insert(at, settings.mapping)
                                 };
                                 cx.emit(PanelEvent::Slice(zone, edit));
                             }
@@ -603,7 +615,8 @@ impl Panel {
                 ));
             }
         }
-        let custom = set.len() > 1 && slice_mapping(set).is_none() && state.drag.is_none();
+        let custom =
+            set.len() > 1 && slice_mapping(set, settings.mapping).is_none() && state.drag.is_none();
         let mapping = match settings.mapping {
             _ if custom => "Custom",
             SliceMapping::Chromatic => "Chromatic",

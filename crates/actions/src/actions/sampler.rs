@@ -185,7 +185,8 @@ impl Act for Set {
                 .as_ref()
                 .map(|k| k.read().map(SliceEdit::Key))
                 .transpose()?,
-            self.insert_frame.map(SliceEdit::Insert),
+            self.insert_frame
+                .map(|at| SliceEdit::Insert(at, SliceMapping::default())),
             self.border_frame.map(SliceEdit::Move),
             self.join_left.filter(|v| *v).map(|_| SliceEdit::Join),
         ];
@@ -408,15 +409,31 @@ impl Act for Slice {
         if limited {
             reply["kept_strongest_hits"] = json!(true);
         }
-        if free != Some(first) {
-            reply["shares_keys_with_other_samples"] = json!(true);
-        }
         Ok(reply)
     }
 }
 
 fn slices(s: &mut ActionContext, id: ZoneId, edit: SliceEdit) -> Result<Value, Problem> {
     let set = s.editor.edit_slices(id, edit)?;
-    let items=set.into_iter().map(|(id,z)|json!({"id":s.name_of(Thing::Zone(id)),"key":pitch(z.root),"start":z.start,"end":z.end})).collect::<Vec<_>>();
-    Ok(json!({"slices":items}))
+    let (slot, _) = s.project().zone(set[0].0).unwrap();
+    let shares = s.project().zones(slot).any(|(id, other)| {
+        set.iter().all(|s| s.0 != id)
+            && (set.iter()).any(|(_, z)| z.keys.0 <= other.keys.1 && other.keys.0 <= z.keys.1)
+    });
+    let slices: Vec<_> = set
+        .into_iter()
+        .map(|(id, z)| {
+            json!({
+                "id": s.name_of(Thing::Zone(id)),
+                "key": pitch(z.root),
+                "start": z.start,
+                "end": z.end,
+            })
+        })
+        .collect();
+    let mut reply = json!({"slices": slices});
+    if shares {
+        reply["shares_keys_with_other_samples"] = json!(true);
+    }
+    Ok(reply)
 }

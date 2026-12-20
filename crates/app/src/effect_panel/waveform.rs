@@ -88,6 +88,8 @@ pub(super) struct Trim {
     origin: Pos,
     together: bool,
     first: f64,
+    /// Of its own file.
+    frames: u64,
 }
 
 impl Trim {
@@ -100,14 +102,16 @@ impl Trim {
             origin: e.position,
             together: e.modifiers.alt,
             first: 0.,
+            frames: 0,
         }
     }
-    fn shift(&mut self, delta: i64, frames: u64) {
+    fn shift(&mut self, delta: i64) {
+        let frames = self.frames.max(self.initial.end);
         let mut z = self.initial;
         let shift = |n: u64| n.saturating_add_signed(delta);
         let pair = |a: u64, b: u64, low: u64, high: u64| {
             let length = b - a;
-            let start = shift(a).clamp(low, high - length);
+            let start = shift(a).clamp(low, high.saturating_sub(length).max(low));
             (start, start + length)
         };
         if self.together && matches!(self.handle, Marker(0 | 1)) {
@@ -138,6 +142,7 @@ impl Trim {
     }
 
     /// What was dragged, on a zone that somebody else may have changed meanwhile.
+    /// The zone stays as it is now if both do not go together.
     fn onto(self, now: Zone) -> Zone {
         fn pick<T: PartialEq>(before: T, after: T, now: T) -> T {
             if before == after { now } else { after }
@@ -158,7 +163,7 @@ impl Trim {
             cents: pick(a.cents, b.cents, now.cents),
             choke: pick(a.choke, b.choke, now.choke),
         };
-        if zone.valid() { zone } else { b }
+        if zone.valid() { zone } else { now }
     }
 
     fn field(&mut self, i: usize, d: f64) {
@@ -249,13 +254,10 @@ impl Panel {
                         }
                     });
                 }
-                t.shift(
-                    (dx * v.span / WIDTH + v.first - t.first).round() as i64,
-                    v.frames,
-                );
+                t.shift((dx * v.span / WIDTH + v.first - t.first).round() as i64);
             }
             Field(i) => t.field(i, dy),
-            Time(_) => t.shift((dy * (v.span / WIDTH).max(1.)).round() as i64, v.frames),
+            Time(_) => t.shift((dy * (v.span / WIDTH).max(1.)).round() as i64),
             Bar => wave.change(|v| {
                 let travel = WIDTH - v.thumb();
                 if travel > 0. {
@@ -277,6 +279,7 @@ impl Panel {
             }
         }
         trim.first = wave.view.get().first;
+        trim.frames = wave.view.get().frames;
         self.selection.trim = Some(trim);
         wave.focus.get().unwrap().focus(w, cx);
         cx.notify();
@@ -329,12 +332,20 @@ impl Panel {
                                 if !seconds.is_finite() || seconds < 0. {
                                     return false;
                                 }
-                                let mut change = trim;
-                                change.shift(
-                                    (seconds * SAMPLE_RATE).round() as i64 - n as i64,
-                                    p.selection.wave.view.get().frames,
-                                );
-                                if change.preview != z {
+                                // As it is now. Somebody else may have changed it.
+                                let Some(view) = p.data.zones.iter().find(|s| s.id == id) else {
+                                    return true;
+                                };
+                                let now = view.zone;
+                                let n = [now.start, now.end, now.end - now.start][i];
+                                let mut change = Trim {
+                                    initial: now,
+                                    preview: now,
+                                    frames: view.frames(),
+                                    ..trim
+                                };
+                                change.shift((seconds * SAMPLE_RATE).round() as i64 - n as i64);
+                                if change.preview != now {
                                     cx.emit(PanelEvent::Zone(id, change.preview));
                                 }
                                 true
@@ -383,7 +394,7 @@ impl Panel {
             .track_focus(focus)
             .on_key_down(cx.listener(|p, e: &gpui::KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" && p.slice_dragging() {
-                    p.cancel_slice();
+                    p.cancel_slice(cx);
                     cx.stop_propagation();
                     cx.notify();
                 } else if e.keystroke.key == "escape"

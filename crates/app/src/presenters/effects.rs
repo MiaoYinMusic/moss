@@ -138,15 +138,21 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
         .map(Face::Fx)
         .or_else(|| session.midi_effect(slot).map(Face::Midi))
         .or_else(|| session.instrument(slot).map(Face::Instrument))?;
-    // Slices share a file, and looking one up goes through every region.
-    let mut tempos = std::collections::HashMap::new();
+    let is_sampler = matches!(
+        effect,
+        Face::Instrument(moss_project_session::Instrument::Sampler)
+    );
+    let tempos = if is_sampler {
+        moss_project_session::recorded_tempos(session.project())
+    } else {
+        Default::default()
+    };
+    let here = session.project().tempo().bpm_at(session.playhead()).get();
     let zones = session
         .zones(slot)
         .map(|(id, &zone)| ZoneView {
             analysis: session.analysis(zone.file),
-            tempo: *tempos.entry(zone.file).or_insert_with(|| {
-                moss_project_session::slice_tempo(session.project(), zone.file, session.playhead())
-            }),
+            tempo: (tempos.get(&zone.file)).map_or((here, false), |&bpm| (bpm, true)),
             id,
             zone,
             name: session

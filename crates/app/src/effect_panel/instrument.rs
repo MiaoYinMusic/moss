@@ -235,7 +235,11 @@ impl Panel {
     pub(super) fn sync_zones(&mut self, zones: &[ZoneView]) {
         let old = &self.data.zones;
         let added = zones.iter().filter(|z| !old.iter().any(|s| s.id == z.id));
-        if let Some(new) = added.min_by_key(|z| z.zone.start) {
+        // What somebody else adds does not take the sample out of the hand.
+        let is_held = self.selection.trim.is_some() || self.slice_dragging();
+        if let Some(new) = added.min_by_key(|z| z.zone.start)
+            && !is_held
+        {
             let selected = self
                 .selection
                 .zone

@@ -221,9 +221,11 @@ impl SliceMapping {
 
 type Slice = (ZoneId, Zone);
 
-pub fn slice_mapping(set: &[Slice]) -> Option<SliceMapping> {
+/// A few slices can fit several mappings, for example E and F. Then `wanted` decides.
+pub fn slice_mapping(set: &[Slice], wanted: SliceMapping) -> Option<SliceMapping> {
     let first = set.first()?.1.root;
     [
+        wanted,
         SliceMapping::Chromatic,
         SliceMapping::White,
         SliceMapping::Black,
@@ -254,20 +256,23 @@ pub fn slice_set(id: ZoneId, zones: impl Iterator<Item = Slice>) -> Vec<Slice> {
             .min_by_key(|(id, z)| (other(z), std::cmp::Reverse(z.end - z.start), *id))
             .copied()
     };
-    let mut left = vec![];
-    let mut at = chosen;
-    while let Some(next) = best(&at, &|z| z.end == at.1.start) {
-        left.push(next);
-        at = next;
+    let before = |s: &Slice| best(s, &|z| z.end == s.1.start);
+    let after = |s: &Slice| best(s, &|z| z.start == s.1.end);
+    // Both must mean each other, so that every slice of a set finds the same set.
+    let mut set = vec![chosen];
+    while let Some(next) = before(&set[0]).filter(|n| after(n).is_some_and(|s| s.0 == set[0].0)) {
+        set.insert(0, next);
     }
-    left.reverse();
-    left.push(chosen);
-    at = chosen;
-    while let Some(next) = best(&at, &|z| z.start == at.1.end) {
-        left.push(next);
-        at = next;
+    let mut last = chosen;
+    while let Some(next) = after(&last).filter(|n| before(n).is_some_and(|s| s.0 == last.0)) {
+        set.push(next);
+        last = next;
     }
-    left
+    set
+}
+
+fn is_free(others: &[Zone], key: u8) -> bool {
+    others.iter().all(|z| !(z.keys.0..=z.keys.1).contains(&key))
 }
 
 /// Where this many slices share no key with the `others`. `first` if they fit
@@ -278,7 +283,7 @@ pub fn free_slice_keys(
     first: u8,
     mapping: SliceMapping,
 ) -> Option<u8> {
-    let is_free = |key: &u8| others.iter().all(|z| !(z.keys.0..=z.keys.1).contains(key));
+    let is_free = |key: &u8| is_free(others, *key);
     std::iter::once(first).chain(36..=127).find(|&first| {
         let keys = mapping.keys(first);
         keys.len() >= count && keys[..count].iter().all(is_free)
@@ -288,7 +293,8 @@ pub fn free_slice_keys(
 #[derive(Clone, Debug, PartialEq)]
 pub enum SliceEdit {
     Cut(Vec<u64>, u8, SliceMapping),
-    Insert(u64),
+    /// The mapping decides only if the slices fit several.
+    Insert(u64, SliceMapping),
     /// The zone on the right identifies the border.
     Move(u64),
     Join,
@@ -328,10 +334,14 @@ impl Editor {
         let mut set = self.slice_set(id)?;
         let i = set.iter().position(|s| s.0 == id).unwrap();
         let slot = self.project().zone(id).unwrap().0;
-        let mapping = slice_mapping(&set);
+        let wanted = match edit {
+            Insert(_, wanted) => wanted,
+            _ => SliceMapping::default(),
+        };
+        let mapping = slice_mapping(&set, wanted);
         let first = set[0].1.root;
         let label = match edit {
-            Cut(..) | Insert(_) => "Slice Sample",
+            Cut(..) | Insert(..) => "Slice Sample",
             Move(_) | Shift(_) => "Move Slice",
             Join => "Join Slices",
             Key(_) => "Assign Slice Key",
@@ -379,31 +389,42 @@ impl Editor {
                     set = next;
                     e.turn_knobs(slot, &[(2040, Some(2.))])?;
                 }
-                Insert(at) => {
+                Insert(at, _) => {
                     let z = set[i].1;
                     if at < z.start + MIN_SLICE || at > z.end.saturating_sub(MIN_SLICE) {
                         return Err(EditError::OutOfRange(
                             "Leave at least 1 ms on each side of the cut.",
                         ));
                     }
-                    let custom = mapping.is_none() && set.len() > 1;
-                    let map = mapping.unwrap_or_default();
+                    let others: Vec<_> = (e.project().zones(slot))
+                        .filter(|(id, _)| set.iter().all(|s| s.0 != *id))
+                        .map(|(_, z)| *z)
+                        .collect();
+                    let count = set.len() + 1;
+                    let free = |key: &u8| is_free(&others, *key);
+                    let map = mapping.unwrap_or(wanted);
                     let key = if set.len() > 1 {
                         first
                     } else {
-                        let others: Vec<_> = (e.project().zones(slot))
-                            .filter(|s| s.0 != id)
-                            .map(|s| *s.1)
-                            .collect();
                         let first = mapping.map_or(36, |_| first);
-                        free_slice_keys(&others, 2, first, map).unwrap_or(first)
+                        free_slice_keys(&others, count, first, map).unwrap_or(first)
                     };
+                    let run = map.keys(key);
+                    if mapping.is_some() && run.len() < count {
+                        return Err(EditError::SliceLimit(run.len()));
+                    }
+                    // Next to another sample the others keep their keys. Who layers
+                    // samples on purpose shares keys already.
+                    let is_layered = !set.iter().all(|s| free(&s.1.root));
+                    let custom = set.len() > 1
+                        && (mapping.is_none() || !is_layered && !run.iter().take(count).all(free));
                     let right = if custom {
+                        let taken = |key: &u8| set.iter().any(|s| s.1.root == *key);
                         let high = set.iter().map(|s| s.1.root).max().unwrap();
-                        if high == 127 {
-                            return Err(EditError::SliceLimit(set.len()));
-                        }
-                        high + 1
+                        (high + 1..=127)
+                            .chain(36..high)
+                            .find(|key| free(key) && !taken(key))
+                            .ok_or(EditError::SliceLimit(set.len()))?
                     } else {
                         key
                     };

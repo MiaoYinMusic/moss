@@ -743,7 +743,10 @@ fn sampler_panel_slice_borders_preview_cancel_move_join_and_play(cx: &mut TestAp
     click(cx, "slice-area-1");
     assert_eq!(
         events.try_recv().unwrap(),
-        PanelEvent::Slice(id, Insert(30000))
+        PanelEvent::Slice(
+            id,
+            Insert(30000, moss_project_model::SliceMapping::Chromatic)
+        )
     );
     let at = center(cx, "slice-line-1");
     let to = at + point(px(84.), px(0.));
@@ -1152,4 +1155,103 @@ fn sampler_panel_text_uses_the_slices_of_now(cx: &mut TestAppContext) {
         panic!()
     };
     assert_eq!(cuts.len(), 2);
+}
+
+#[gpui::test]
+fn sampler_panel_option_drag_goes_on_when_a_shorter_sample_arrives(cx: &mut TestAppContext) {
+    let (view, cx) = sampler_panel(cx, 0);
+    change_zones(&view, cx, |zones| {
+        (zones[0].zone.end, zones[0].zone.sustain) = (40000, None);
+    });
+    let mut events = cx.events(&view);
+    let option = Modifiers {
+        alt: true,
+        ..Modifiers::none()
+    };
+    let at = center(cx, "sample-0");
+    cx.simulate_mouse_down(at, MouseButton::Left, option);
+    let to = at + point(px(42.), px(0.));
+    cx.simulate_mouse_move(to, MouseButton::Left, option);
+    change_zones(&view, cx, |zones| {
+        let mut short = zones[0].clone();
+        short.id = moss_project_model::ZoneId::from_raw(2);
+        short.zone = moss_project_model::Zone::new(moss_project_model::FileHash([2; 32]), 4000);
+        short.samples = Some(vec![0.; 8000].into());
+        zones.push(short);
+    });
+    let to = at + point(px(84.), px(0.));
+    cx.simulate_mouse_move(to, MouseButton::Left, option);
+    cx.simulate_mouse_up(to, MouseButton::Left, option);
+    let PanelEvent::Zone(id, z) = events.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(id.raw(), 1);
+    assert_eq!(z.end - z.start, 40000);
+    assert!(z.start > 0 && z.end <= 48000);
+}
+
+#[gpui::test]
+fn sampler_panel_drops_a_trim_that_no_longer_fits(cx: &mut TestAppContext) {
+    let (view, cx) = sampler_panel(cx, 0);
+    change_zones(&view, cx, |zones| {
+        (zones[0].zone.end, zones[0].zone.sustain) = (48000, None);
+    });
+    let mut events = cx.events(&view);
+    let none = Modifiers::none();
+    let at = center(cx, "sample-0");
+    let to = at + point(px(500.), px(0.));
+    cx.simulate_mouse_down(at, MouseButton::Left, none);
+    cx.simulate_mouse_move(to, MouseButton::Left, none);
+    change_zones(&view, cx, |zones| zones[0].zone.end = 12000);
+    cx.simulate_mouse_up(to, MouseButton::Left, none);
+    assert!(events.try_recv().is_err());
+    // Typed text starts from the zone of now as well.
+    double(cx, "sample-time-2");
+    change_zones(&view, cx, |zones| {
+        (zones[0].zone.start, zones[0].zone.pan) = (4800, 0.5);
+    });
+    cx.simulate_input("0.1");
+    cx.simulate_keystrokes("enter");
+    let PanelEvent::Zone(_, z) = events.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!((z.start, z.end, z.pan), (4800, 9600, 0.5));
+}
+
+#[gpui::test]
+fn sampler_panel_hits_that_arrive_during_a_drag_wait_for_its_end(cx: &mut TestAppContext) {
+    use moss_project_model::SliceEdit::Cut;
+    use moss_project_session::{Analysis, Transient};
+    for cancel in [true, false] {
+        let (view, cx) = sliced_panel(cx);
+        click(cx, "slice-Transients");
+        let mut events = cx.events(&view);
+        let none = Modifiers::none();
+        let at = center(cx, "slice-Sensitivity");
+        let to = at + point(px(30.), px(0.));
+        cx.simulate_mouse_down(at, MouseButton::Left, none);
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        let hit = |frame, strength| Transient { frame, strength };
+        let analysis = std::sync::Arc::new(Analysis {
+            mode: moss_project_model::FlexMode::Slicing,
+            transients: vec![hit(16000, 1.), hit(20000, 0.1)],
+        });
+        change_zones(&view, cx, |zones| {
+            zones
+                .iter_mut()
+                .for_each(|z| z.analysis = Some(analysis.clone()));
+        });
+        assert!(events.try_recv().is_err());
+        if cancel {
+            cx.simulate_keystrokes("escape");
+        }
+        cx.simulate_mouse_up(to, MouseButton::Left, none);
+        let PanelEvent::Slice(_, Cut(cuts, ..)) = events.try_recv().unwrap() else {
+            panic!()
+        };
+        // Without the drag the weak hit stays out.
+        let expected: &[u64] = if cancel { &[16000] } else { &[16000, 20000] };
+        assert_eq!(cuts, expected);
+        assert!(events.try_recv().is_err());
+    }
 }

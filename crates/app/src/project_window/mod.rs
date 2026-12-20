@@ -1609,8 +1609,10 @@ impl Render for ProjectWindow {
                     // mouse moves, and a file drag does not count as that. The
                     // drop would be ignored.
                     if window.last_input_was_keyboard() {
-                        let moved = event.event.clone();
+                        let mut moved = event.event.clone();
                         window.defer(cx, |window, cx| {
+                            // A file drag has none of its own.
+                            moved.modifiers = window.modifiers();
                             window.dispatch_event(gpui::PlatformInput::MouseMove(moved), cx);
                         });
                     }
