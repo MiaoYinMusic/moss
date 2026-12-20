@@ -594,7 +594,7 @@ impl ProjectWindow {
 
     /// Lets go of the notes being played, when the keys go to the menu bar.
     #[cfg(target_os = "linux")]
-    pub fn release_notes(&mut self, cx: &mut Context<Self>) {
+    fn release_notes(&mut self, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
             let typing = self.typing.as_ref();
             (self.notes).release_all(w.session_mut(), &self.roll, typing, cx);
@@ -1676,7 +1676,13 @@ impl Render for ProjectWindow {
         let root = self.midi_actions(root, cx);
         let root = self.audio_file_actions(root, cx);
         #[cfg(target_os = "linux")]
-        let root = crate::app_menu_linux::with_strip(root, window, cx);
+        let root = {
+            let shell = cx.weak_entity();
+            let opened = move |cx: &mut App| {
+                let _ = shell.update(cx, Self::release_notes);
+            };
+            crate::app_menu_linux::with_strip(root, opened, window, cx)
+        };
         self.with_actions(root, window, cx)
             .relative()
             .size_full()

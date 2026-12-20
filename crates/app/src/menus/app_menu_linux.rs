@@ -5,12 +5,12 @@
 
 use gpui::{
     Action, AnchoredPositionMode, AnyElement, App, Context, Div, Entity, FocusHandle, KeyBinding,
-    KeyUpEvent, KeystrokeEvent, MouseButton, OwnedMenu, OwnedMenuItem, SharedString, Stateful,
-    Subscription, WeakEntity, Window, actions, anchored, deferred, div, prelude::*, px,
+    KeyUpEvent, KeystrokeEvent, MouseButton, OwnedMenu, OwnedMenuItem, Point, ScrollHandle,
+    SharedString, Stateful, Subscription, WeakEntity, Window, actions, anchored, deferred, div,
+    prelude::*, px,
 };
 
 use crate::commands::{COMMANDS, Command};
-use crate::project_window::ProjectWindow;
 use crate::widgets::{self, Floating, theme};
 
 actions!(
@@ -31,9 +31,17 @@ actions!(
 /// the project's bindings match.
 const MENU_OPEN: &str = "AppMenu";
 
-/// The strip as the first row of the root of a window.
-pub fn with_strip(root: Div, window: &mut Window, cx: &mut App) -> Div {
-    let strip = strip(window, cx);
+/// The strip as the first row of the root of a window. `opened` runs when a
+/// menu opens over what the window was doing.
+pub fn with_strip(
+    root: Div,
+    opened: impl Fn(&mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let strip = window.use_keyed_state(STRIP_KEY, cx, |window, cx| {
+        AppMenu::new(Some(Box::new(opened)), window, cx)
+    });
     with_keys(root, &strip, cx).child(strip)
 }
 
@@ -47,7 +55,8 @@ pub struct Above(AnyElement);
 
 impl RenderOnce for Above {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let strip = strip(window, cx);
+        let strip =
+            window.use_keyed_state(STRIP_KEY, cx, |window, cx| AppMenu::new(None, window, cx));
         with_keys(div(), &strip, cx)
             .size_full()
             .flex()
@@ -57,9 +66,7 @@ impl RenderOnce for Above {
     }
 }
 
-fn strip(window: &mut Window, cx: &mut App) -> Entity<AppMenu> {
-    window.use_keyed_state("app-menu-strip", cx, AppMenu::new)
-}
+const STRIP_KEY: &str = "app-menu-strip";
 
 fn bind_menu_keys(cx: &mut App) {
     struct Bound;
@@ -82,10 +89,11 @@ fn bind_menu_keys(cx: &mut App) {
     cx.intercept_keystrokes(only_menu_keys).detach();
 }
 
-/// While a menu is open, a key runs nothing but the menu. Without this, a
-/// binding of what has the keys, such as Undo in a text field, would still win
-/// over those of the menu, which are on the root.
-fn only_menu_keys(event: &KeystrokeEvent, _: &mut Window, cx: &mut App) {
+/// While a menu is open, a key runs nothing but the menu. The bindings of what
+/// has the keys, such as Undo in a text field or the keys a field takes while
+/// an input method composes, are deeper than those of the menu on the root and
+/// would win, so the key of the menu is run here and goes no further.
+fn only_menu_keys(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     let stack = &event.context_stack;
     if !stack.iter().any(|context| context.contains(MENU_OPEN)) {
         return;
@@ -93,12 +101,15 @@ fn only_menu_keys(event: &KeystrokeEvent, _: &mut Window, cx: &mut App) {
     let keymap = cx.key_bindings();
     let (bindings, _) =
         (keymap.borrow()).bindings_for_input(std::slice::from_ref(&event.keystroke), stack);
-    let is_menu_key = bindings
-        .first()
-        .is_some_and(|binding| binding.action().name().starts_with("app_menu::"));
-    if !is_menu_key {
-        cx.stop_propagation();
+    let menu_action = bindings
+        .iter()
+        .find(|binding| binding.action().name().starts_with("app_menu::"))
+        .map(|binding| binding.action().boxed_clone());
+    // The context of the menu is only on the way to what has the keys.
+    if let (Some(action), Some(focus)) = (menu_action, window.focused(cx)) {
+        focus.dispatch_action(&*action, window, cx);
     }
+    cx.stop_propagation();
 }
 
 /// The keys of the menu, on the root of the window. The menu never has the keys
@@ -140,6 +151,9 @@ fn key_up_stays(strip: &Entity<AppMenu>) -> impl Fn(&KeyUpEvent, &mut Window, &m
     }
 }
 
+/// What the window does when a menu opens over it.
+type Opened = Box<dyn Fn(&mut App)>;
+
 /// Where the items of a menu run.
 enum Back {
     /// Nothing had the keys when the menu opened.
@@ -157,11 +171,14 @@ pub struct AppMenu {
     selected: Option<(usize, usize)>,
     /// Where the items of the open menu run.
     back: Back,
+    /// Runs when a menu opens and none was open.
+    opened: Option<Opened>,
+    scroll: ScrollHandle,
     _activation: Subscription,
 }
 
 impl AppMenu {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(opened: Option<Opened>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         bind_menu_keys(cx);
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
@@ -173,6 +190,8 @@ impl AppMenu {
             open: None,
             selected: None,
             back: Back::Window,
+            opened,
+            scroll: ScrollHandle::new(),
             _activation: activation,
         }
     }
@@ -184,10 +203,13 @@ impl AppMenu {
         }
         if self.open.is_none() {
             self.back = window.focused(cx).map_or(Back::Window, Back::Focus);
-            release_held_notes(window, cx);
+            if let Some(opened) = &self.opened {
+                opened(cx);
+            }
         }
         self.open = Some(index);
         self.selected = None;
+        self.scroll.set_offset(Point::default());
         cx.notify();
     }
 
@@ -241,6 +263,9 @@ impl AppMenu {
             (None, true) => rows.first().copied(),
             (None, false) => rows.last().copied(),
         };
+        if let Some((section, row)) = self.selected {
+            self.scroll.scroll_to_item(menu.child_index(section, row));
+        }
         cx.notify();
     }
 
@@ -347,38 +372,35 @@ impl AppMenu {
 
     /// The open menu, below its button.
     fn dropdown(&self, menu: &StripMenu, window: &Window, cx: &Context<Self>) -> Div {
-        let sections = menu.sections.iter().enumerate().map(|(section, items)| {
-            let rows = items.iter().enumerate().map(|(row, item)| {
+        // Rows and dividers are all children of the list, which scrolls to the
+        // selected row by its place among them.
+        let mut children = Vec::new();
+        for (section, items) in menu.sections.iter().enumerate() {
+            if section > 0 {
+                children.push(divider().into_any_element());
+            }
+            for (row, item) in items.iter().enumerate() {
                 let this = cx.weak_entity();
                 let enabled = self.is_enabled(item, window, cx);
                 let is_selected = self.selected == Some((section, row));
-                strip_row(row, item, enabled, is_selected, move |window, cx| {
+                let place = children.len();
+                let row = strip_row(place, item, enabled, is_selected, move |window, cx| {
                     Self::choose(&this, section, row, window, cx);
-                })
-            });
-            div()
-                .id(("app-menu-section", section))
-                .flex()
-                .flex_col()
-                .when(section > 0, |section| {
-                    section
-                        .mt_1()
-                        .pt_1()
-                        .border_t_1()
-                        .border_color(theme::divider())
-                })
-                .children(rows)
-        });
+                });
+                children.push(row.into_any_element());
+            }
+        }
         let list = div()
             .id("app-menu-list")
             .debug_selector(|| "app-menu-list".to_owned())
+            .track_scroll(&self.scroll)
             .min_h_0()
             .overflow_y_scroll()
             .py_1()
             .flex()
             .flex_col()
             .text_size(px(13.0))
-            .children(sections);
+            .children(children);
         let list = div()
             .occlude()
             .max_h(window.viewport_size().height - px(32.0))
@@ -455,6 +477,15 @@ impl Render for AppMenu {
     }
 }
 
+/// The line between two sections of a menu.
+fn divider() -> Div {
+    div()
+        .flex_none()
+        .my_1()
+        .border_t_1()
+        .border_color(theme::divider())
+}
+
 /// A row of a menu, which looks like those of the menus in the window.
 fn strip_row(
     index: usize,
@@ -493,14 +524,6 @@ fn strip_row(
         )
 }
 
-/// The keys of the menu bar take over from those of the project, so nothing
-/// that is played may sound on.
-fn release_held_notes(window: &Window, cx: &mut App) {
-    if let Some(Some(shell)) = window.root::<ProjectWindow>() {
-        shell.update(cx, ProjectWindow::release_notes);
-    }
-}
-
 fn read_menus(cx: &App) -> Vec<StripMenu> {
     cx.get_menus().map(strip_menus).unwrap_or_default()
 }
@@ -511,6 +534,14 @@ pub struct StripMenu {
     pub disabled: bool,
     /// Groups of items, with a divider between each two.
     pub sections: Vec<Vec<StripItem>>,
+}
+
+impl StripMenu {
+    /// The place of a row among the rows and dividers of the drawn menu.
+    fn child_index(&self, section: usize, row: usize) -> usize {
+        let before: usize = self.sections[..section].iter().map(Vec::len).sum();
+        before + section + row
+    }
 }
 
 pub struct StripItem {
@@ -741,11 +772,12 @@ mod tests {
     }
 
     mod in_windows {
+        use std::cell::Cell;
         use std::rc::Rc;
 
         use gpui::{
-            ClipboardItem, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
-            VisualTestContext, point, size,
+            ClipboardItem, Entity, EntityInputHandler, Focusable, Modifiers, MouseButton, Pixels,
+            Point, TestAppContext, VisualTestContext, point, size,
         };
         use moss_project_model::{Automated, ChangeKind, Project, TrackId, demo};
         use moss_project_session::Session;
@@ -759,6 +791,7 @@ mod tests {
         use crate::settings_window::{self, SettingsWindow};
         use crate::start_window::{StartData, StartWindow};
         use crate::timeline::Tool;
+        use crate::widgets::text_field::TextField;
 
         struct Rig<'a> {
             document: Entity<Workspace>,
@@ -1283,6 +1316,144 @@ mod tests {
             choose(cx, "app-menu Moss", "Settings\u{2026}");
 
             assert!(settings(cx).is_some());
+        }
+
+        #[gpui::test]
+        fn the_selected_row_of_a_long_menu_is_scrolled_into_view(cx: &mut TestAppContext) {
+            let r = project(cx);
+            r.cx.simulate_resize(size(px(1440.0), px(300.0)));
+            r.cx.run_until_parked();
+            let target = Command::of::<CreateMarker>().label;
+            let downs = r.cx.update(|window, cx| {
+                let menus = strip_menus(cx.get_menus().unwrap());
+                let navigate = menus.iter().find(|menu| menu.name == "Navigate").unwrap();
+                let rows = navigate.sections.iter().flatten();
+                let enabled: Vec<_> = rows
+                    .filter(|item| !item.disabled && window.is_action_available(&*item.action, cx))
+                    .map(|item| item.label.clone())
+                    .collect();
+                enabled.iter().position(|label| label == target).unwrap() + 1
+            });
+            assert!(r.project().markers().is_empty());
+
+            click(r.cx, "app-menu Navigate");
+            let list = r.cx.debug_bounds("app-menu-list").unwrap();
+            let first = r.cx.debug_bounds("Play or Stop").unwrap();
+            assert!(list.top() <= first.top() && first.bottom() <= list.bottom());
+            for _ in 0..downs {
+                r.cx.simulate_keystrokes("down");
+            }
+
+            let list = r.cx.debug_bounds("app-menu-list").unwrap();
+            let row = r.cx.debug_bounds(target).unwrap();
+            assert!(
+                list.top() <= row.top() && row.bottom() <= list.bottom(),
+                "{row:?} in {list:?}"
+            );
+            r.cx.simulate_keystrokes("enter");
+            assert!(!is_open(r.cx));
+            assert_eq!(r.project().markers().len(), 1);
+        }
+
+        /// A window with the strip over a text field and a view that counts
+        /// the keys that come up in it.
+        struct Host {
+            field: Entity<TextField>,
+            focus: FocusHandle,
+            key_ups: Rc<Cell<usize>>,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let key_ups = self.key_ups.clone();
+                above(
+                    div().size_full().child(self.field.clone()).child(
+                        div()
+                            .size_full()
+                            .track_focus(&self.focus)
+                            .on_key_up(move |_, _, _| key_ups.set(key_ups.get() + 1)),
+                    ),
+                )
+            }
+        }
+
+        fn host(cx: &mut TestAppContext) -> (support::Rig, Entity<Host>, &mut VisualTestContext) {
+            let parts = support::Rig::without_project("strip-host");
+            cx.update(|cx| {
+                listen(cx);
+                cx.set_menus(app_menus(&[], None));
+                let devices = SessionDevices::new(parts.profile.clone(), parts.keyboards.clone());
+                settings_window::install(parts.folder().into(), Rc::new(devices), cx);
+            });
+            let (host, cx) = cx.add_window_view(|_, cx| Host {
+                field: cx.new(|cx| TextField::with_value("name".into(), cx)),
+                focus: cx.focus_handle(),
+                key_ups: Rc::default(),
+            });
+            cx.simulate_resize(size(px(640.0), px(500.0)));
+            cx.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            (parts, host, cx)
+        }
+
+        #[gpui::test]
+        fn the_keys_of_the_menu_win_over_a_field_that_composes(cx: &mut TestAppContext) {
+            let (_parts, host, cx) = host(cx);
+            let field = host.read_with(cx, |host, _| host.field.clone());
+            field.update_in(cx, |field, window, cx| {
+                field.focus_handle(cx).focus(window, cx);
+                field.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+            });
+            cx.run_until_parked();
+            let mut events = cx.events(&field);
+            let state = |cx: &mut VisualTestContext| {
+                field.update_in(cx, |field, window, cx| {
+                    let marked = field.marked_text_range(window, cx);
+                    (field.text().to_owned(), marked)
+                })
+            };
+            let composing = state(cx);
+            assert_eq!(composing, ("ni".to_owned(), Some(0..2)));
+            assert!(settings(cx).is_none());
+
+            // Moss: Check for Updates, Report a Problem, Settings, Quit, then
+            // back up to Settings.
+            cx.simulate_keystrokes("f10 right left down down down up enter");
+
+            assert!(settings(cx).is_some(), "Up, Down and Enter ran the menu");
+            assert!(!is_open(cx));
+            cx.simulate_keystrokes("f10");
+            assert!(is_open(cx));
+            cx.simulate_keystrokes("escape");
+            assert!(!is_open(cx), "Escape closed the menu");
+            assert_eq!(state(cx), composing);
+            assert!(events.try_recv().is_err(), "no key got to the field");
+            let focused = cx.update(|window, cx| field.focus_handle(cx).is_focused(window));
+            assert!(focused);
+        }
+
+        #[gpui::test]
+        fn a_key_that_comes_up_stays_with_an_open_menu(cx: &mut TestAppContext) {
+            let (_parts, host, cx) = host(cx);
+            let (focus, key_ups) =
+                host.read_with(cx, |host, _| (host.focus.clone(), host.key_ups.clone()));
+            cx.update(|window, cx| focus.focus(window, cx));
+            let key_up = |cx: &mut VisualTestContext| {
+                let keystroke = gpui::Keystroke::parse("a").unwrap();
+                cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            };
+            key_up(cx);
+            assert_eq!(key_ups.get(), 1, "with the menus closed, the view sees it");
+
+            click(cx, "app-menu Edit");
+            assert!(is_open(cx));
+            key_up(cx);
+            assert_eq!(key_ups.get(), 1, "with a menu open, the view does not");
+
+            cx.simulate_keystrokes("escape");
+            assert!(!is_open(cx));
+            key_up(cx);
+            assert_eq!(key_ups.get(), 2, "closed again, the view sees it");
         }
     }
 
