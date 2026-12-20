@@ -13,6 +13,7 @@ pub(super) struct Selection {
     pad: usize,
     pub(super) input: Option<u8>,
     zone: Option<ZoneId>,
+    learn: Option<ZoneId>,
     playing: Option<u8>,
     preset: Option<usize>,
     menu: bool,
@@ -206,6 +207,49 @@ impl Panel {
         cx.emit(PanelEvent::Play(self.data.slot, key, true));
         cx.notify();
     }
+    pub(super) fn learn_key(&mut self, key: u8, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.selection.learn.take() else {
+            return false;
+        };
+        cx.notify();
+        if !self.slicing(id) || !self.data.zones.iter().any(|s| s.id == id) {
+            return false;
+        }
+        cx.emit(PanelEvent::Slice(
+            id,
+            moss_project_model::SliceEdit::Key(key),
+        ));
+        true
+    }
+    pub(super) fn sync_zones(&mut self, zones: &[ZoneView]) {
+        let old = &self.data.zones;
+        let added = zones.iter().filter(|z| !old.iter().any(|s| s.id == z.id));
+        if let Some(new) = added.min_by_key(|z| z.zone.start) {
+            let selected = self
+                .selection
+                .zone
+                .and_then(|id| old.iter().find(|s| s.id == id))
+                .or_else(|| old.first());
+            if old.iter().all(|s| zones.iter().any(|z| z.id == s.id))
+                || selected.is_none_or(|s| !zones.iter().any(|z| z.id == s.id))
+            {
+                self.selection.zone = Some(new.id);
+            }
+        } else if let Some(id) = self.selection.zone
+            && !zones.iter().any(|s| s.id == id)
+            && let Some(old) = old.iter().find(|s| s.id == id)
+        {
+            self.selection.zone = zones
+                .iter()
+                .find(|s| {
+                    s.zone.file == old.zone.file
+                        && s.zone.start <= old.zone.start
+                        && s.zone.end > old.zone.start
+                })
+                .map(|s| s.id);
+        }
+    }
+
     fn sampler(&self, body: Div, cx: &Context<Self>) -> Div {
         let rows = [
             [2040, 2000, 2001, 2002, 2003, 2004, 2005, 2015, 2014],
@@ -239,7 +283,12 @@ impl Panel {
             );
         };
         let id = view.id;
-        let z = self.selection.trim.map_or(view.zone, |t| t.preview);
+        let z = self
+            .selection
+            .trim
+            .filter(|t| t.id == id)
+            .map_or(view.zone, |t| t.preview);
+        let slicing = self.slicing(id);
         body = body.child(self.waveform(view, z, cx));
         let first = current / 10 * 10;
         for (i, s) in zones.iter().enumerate().skip(first).take(10) {
@@ -286,6 +335,7 @@ impl Panel {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |p, _, _, cx| {
+                            p.selection.learn = None;
                             p.selection.zone = Some(zone);
                             p.selection.held = Some(zone);
                             cx.emit(PanelEvent::Preview(zone, true));
@@ -304,19 +354,21 @@ impl Panel {
                 button(text, false).size_full().on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |p, _, _, cx| {
+                        p.selection.learn = None;
                         p.selection.zone = Some(zone);
                         cx.notify();
                     }),
                 ),
             ));
         }
-        for (i, label) in ["Loop", "Reverse", "Map from C1", "Remove"]
+        for (i, label) in ["Loop", "Reverse", "Map from C1", "Remove", "Slice"]
             .into_iter()
             .enumerate()
         {
             let lit = match i {
                 0 => z.sustain.is_some(),
                 1 => z.reverse,
+                4 => slicing,
                 _ => false,
             };
             body = body.child(
@@ -341,6 +393,11 @@ impl Panel {
                                 }
                                 1 => next.reverse = !z.reverse,
                                 2 => return cx.emit(PanelEvent::Map(p.data.slot)),
+                                4 => {
+                                    p.toggle_slices(id);
+                                    cx.notify();
+                                    return;
+                                }
                                 _ => return cx.emit(PanelEvent::Remove(id)),
                             }
                             cx.emit(PanelEvent::Zone(id, next));
@@ -355,7 +412,30 @@ impl Panel {
             zones.len(),
             z.crossfade as f64 / SAMPLE_RATE * 1000.
         );
-        body = body.child(area(465., 366., 420., 20.).child(summary));
+        if slicing {
+            let armed = self.selection.learn == Some(id);
+            body = body.child(
+                area(572., 360., 101., 28.).child(
+                    button(if armed { "Play a key…" } else { "Learn Key" }, armed)
+                        .size_full()
+                        .debug_selector(|| "slice-learn".into())
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |p, _, _, cx| {
+                                p.selection.learn = (!armed).then_some(id);
+                                cx.notify();
+                            }),
+                        ),
+                ),
+            );
+            body = body.child(area(684., 366., 204., 20.).child(format!(
+                "Zone {} of {}",
+                current + 1,
+                zones.len()
+            )));
+        } else {
+            body = body.child(area(578., 366., 310., 20.).child(summary));
+        }
         let fields = [
             format!("Root {}", key_name(z.root)),
             format!("Low {}", key_name(z.keys.0)),
@@ -395,6 +475,7 @@ impl Panel {
         if self.selection.held.is_none()
             && self.selection.playing.is_none()
             && self.selection.trim.is_none()
+            && !self.slice_dragging()
         {
             return None;
         }
@@ -402,11 +483,15 @@ impl Panel {
         Some(widgets::pointer_tracker(move |pos, w, cx| {
             let _ = view.update(cx, |p, cx| {
                 if let Some(pos) = pos {
-                    if p.selection.trim.is_some() {
+                    if p.slice_dragging() {
+                        p.drag_slice(pos);
+                        cx.notify();
+                    } else if p.selection.trim.is_some() {
                         p.move_trim(pos, w, cx);
                         cx.notify();
                     }
                 } else {
+                    p.release_slice(cx);
                     if let Some(id) = p.selection.held.take() {
                         cx.emit(PanelEvent::Preview(id, false));
                     }
@@ -416,7 +501,7 @@ impl Panel {
                     if let Some(t) = p.selection.trim.take()
                         && t.preview != t.initial
                     {
-                        cx.emit(PanelEvent::Zone(t.id, t.preview));
+                        p.finish_trim(t, cx);
                     }
                     cx.notify();
                 }

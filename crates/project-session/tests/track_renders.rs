@@ -3457,3 +3457,104 @@ fn sampler_panel_cannot_audition_or_record_notes_during_midi_recording() {
     rig.stop();
     assert!(rig.project().performance(track).notes.is_empty());
 }
+
+#[test]
+fn sampler_slice_methods_keep_drum_frames_and_replay_the_loop() {
+    use moss_project_model::{SliceEdit, SliceMapping};
+    use moss_project_session::{Instrument, SliceBy};
+    let mut rig = Rig::new("Anna");
+    let path = rig.folder().join("Drums.wav");
+    let mut drums = vec![0.; 192000];
+    for beat in 0..4 {
+        for i in 0..4000 {
+            let t = i as f32;
+            let sample = (t * 0.25).sin() * (-t / 600.).exp() * (0.25 + 0.1 * beat as f32);
+            let at = 2 * (beat * 24000 + 800 + i);
+            drums[at..at + 2].fill(sample);
+        }
+    }
+    write_wav(&path, &drums, 48000., 2, Format::Float32).unwrap();
+    let store = Store::open(rig.song().join("files")).unwrap();
+    let file = FileHash(store.put_file(&path).unwrap().0);
+    let clip = rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Audio, "Beat", None)?;
+            e.add_recording(
+                track,
+                NewRecording {
+                    file,
+                    frames: 96000,
+                    beat_zero: 0,
+                    bpm: None,
+                    follow_tempo: false,
+                },
+                0,
+                0,
+                "Beat",
+            )
+        })
+        .unwrap();
+    rig.until("drum hits", |s| s.analysis(file).is_some());
+    let analysis = rig.analysis(file).unwrap();
+    assert_eq!(analysis.transients.len(), 4);
+    let hits: Vec<_> = analysis.transients.iter().map(|h| h.frame).collect();
+    for (i, &frame) in hits.iter().enumerate() {
+        assert!(frame.abs_diff(i as u64 * 24000 + 800) < 600);
+    }
+    let before = bounce(&mut rig);
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Slices", None))
+        .unwrap();
+    let slot = rig.insert_instrument(track, Instrument::Sampler).unwrap();
+    let source = rig.project().clip(clip).unwrap().source;
+    let mut id = rig.add_zone_from_recording(slot, source).unwrap();
+    let grid = vec![24000, 48000, 72000];
+    let (strong, limited) = SliceBy::Transients(&analysis, 100)
+        .borders(0, 96000, 2)
+        .unwrap();
+    assert!(limited);
+    assert_eq!(
+        strong,
+        [analysis
+            .transients
+            .iter()
+            .max_by(|a, b| a.strength.total_cmp(&b.strength))
+            .unwrap()
+            .frame]
+    );
+    for (method, expected) in [
+        (SliceBy::Transients(&analysis, 100), &hits),
+        (SliceBy::Frames(&grid), &grid),
+        (SliceBy::Beats("1/4", 120.), &grid),
+        (SliceBy::Equal(4), &grid),
+    ] {
+        let (cuts, limited) = method.borders(0, 96000, 92).unwrap();
+        assert!(!limited);
+        assert_eq!(&cuts, expected);
+        let set = rig
+            .edit(|e| e.edit_slices(id, SliceEdit::Cut(cuts, 36, SliceMapping::Chromatic)))
+            .unwrap();
+        assert_eq!(
+            set.iter().skip(1).map(|s| s.1.start).collect::<Vec<_>>(),
+            *expected
+        );
+        id = set[0].0;
+    }
+    rig.edit(|e| {
+        e.mute_clips(&[clip], true)?;
+        let midi = e.add_midi_clip(track, 0, BAR, "Drums")?;
+        let source = e.project().clip(midi).unwrap().source;
+        let notes: Vec<_> = (0..4)
+            .map(|i| NewNote {
+                start: i * BEAT,
+                length: BEAT,
+                key: 36 + i as u8,
+                velocity: 127,
+            })
+            .collect();
+        e.add_notes(source, &notes)?;
+        Ok(())
+    })
+    .unwrap();
+    assert_same_sound(&before, &bounce(&mut rig));
+}

@@ -6,6 +6,9 @@ use gpui::{FocusHandle, HitboxBehavior, PinchEvent, ScrollEvent};
 use moss_project_model::FileHash;
 use std::cell::{Cell, OnceCell};
 
+#[path = "slices.rs"]
+mod slices;
+
 const WIDTH: f64 = 838.;
 const PAD: f32 = 20.;
 const HEIGHT: f32 = 120.;
@@ -46,6 +49,7 @@ impl View {
 
 #[derive(Default)]
 pub(super) struct Wave {
+    slices: slices::Slices,
     file: Cell<Option<FileHash>>,
     view: Cell<View>,
     left: Cell<Pixels>,
@@ -239,6 +243,15 @@ impl Panel {
 
     pub(super) fn begin_trim(&mut self, mut trim: Trim, w: &mut Window, cx: &mut Context<Self>) {
         let wave = &self.selection.wave;
+        if trim.together && matches!(trim.handle, Marker(0 | 1)) {
+            let set = self.visible_slices(trim.id);
+            if set.len() > 1 {
+                trim.initial.start = set[0].1.start;
+                trim.initial.end = set.last().unwrap().1.end;
+                trim.initial.sustain = None;
+                trim.preview = trim.initial;
+            }
+        }
         trim.first = wave.view.get().first;
         self.selection.trim = Some(trim);
         wave.focus.get().unwrap().focus(w, cx);
@@ -253,8 +266,14 @@ impl Panel {
         ][i];
         let id = view.id;
         let field = 60000 + i as u16;
-        let text = format!("{:.6}", n as f64 / SAMPLE_RATE);
-        let area = area(10. + i as f32 * 178., 225., 172., 28.);
+        let precision = if self.selection.wave.view.get().span < 0.1 * SAMPLE_RATE {
+            6
+        } else {
+            3
+        };
+        let text = format!("{:.*}", precision, n as f64 / SAMPLE_RATE);
+        let area = area(10. + i as f32 * 178., 225., 172., 28.)
+            .debug_selector(move || format!("precision-{i}-{precision}"));
         if let Some(editor) = self.editor(field, cx) {
             return area.child(editor);
         }
@@ -274,7 +293,7 @@ impl Panel {
                         }
                         let previous = w.focused(cx);
                         let editor = widgets::Editor::open(
-                            text.clone(),
+                            (n as f64 / SAMPLE_RATE).to_string(),
                             w,
                             cx,
                             move |p: &mut Self, input, cx| {
@@ -312,7 +331,14 @@ impl Panel {
     pub(super) fn waveform(&self, view: &ZoneView, z: Zone, cx: &Context<Self>) -> Div {
         let id = view.id;
         let wave = &self.selection.wave;
-        let frames = view.frames();
+        let set = self.visible_slices(id);
+        let frames = view.frames().max(set.last().map_or(0, |s| s.1.end));
+        let mut range = z;
+        if !set.is_empty() {
+            range.start = set[0].1.start;
+            range.end = set.last().unwrap().1.end;
+            range.sustain = None;
+        }
         if wave.file.replace(Some(z.file)) != Some(z.file) || wave.view.get().frames != frames {
             wave.view.set(View {
                 first: 0.,
@@ -326,7 +352,11 @@ impl Panel {
         let mut root = area(0., 35., 900., 255.)
             .track_focus(focus)
             .on_key_down(cx.listener(|p, e: &gpui::KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape"
+                if e.keystroke.key == "escape" && p.slice_dragging() {
+                    p.cancel_slice();
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if e.keystroke.key == "escape"
                     && let Some(trim) = p.selection.trim.take()
                 {
                     p.selection.wave.change(|v| v.pan(trim.first));
@@ -343,7 +373,7 @@ impl Panel {
                 cx.notify();
             }))
             .on_action(cx.listener(move |p, _: &ZoomToFit, _, cx| {
-                p.selection.wave.change(|v| v.fit(z));
+                p.selection.wave.change(|v| v.fit(range));
                 cx.notify();
             }))
             .on_action(cx.listener(|p, _: &ZoomVerticalIn, _, cx| {
@@ -358,8 +388,11 @@ impl Panel {
                     .change(|v| v.gain = (v.gain * 0.8).max(0.01));
                 cx.notify();
             }));
-        let mut display = self.sample_display(view, z, v, cx);
-        display = self.markers(display, id, z, v, cx);
+        let mut display = self.sample_display(view, range, v, cx);
+        if !set.is_empty() {
+            display = self.slice_row(display, view, &set, v, cx);
+        }
+        display = Self::markers(display, id, range, v, &set, cx);
         let thumb = v.thumb();
         let x = (WIDTH - thumb) * v.first / (frames as f64 - v.span).max(1.);
         display = display.child(
@@ -405,7 +438,7 @@ impl Panel {
                                 wave.focus.get().unwrap().focus(w, cx);
                                 wave.change(|v| {
                                     if i == 1 {
-                                        v.fit(z)
+                                        v.fit(range)
                                     } else {
                                         let peak = columns(&data, *v)
                                             .fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
@@ -423,13 +456,16 @@ impl Panel {
 
     fn sample_display(&self, view: &ZoneView, z: Zone, v: View, cx: &Context<Self>) -> Div {
         let data = view.clone();
-        let slices: Vec<_> = self
-            .data
-            .zones
-            .iter()
-            .filter(|s| s.id != view.id && s.zone.file == z.file)
-            .map(|s| s.zone.start)
-            .collect();
+        let slices: Vec<_> = if self.slicing(view.id) {
+            vec![]
+        } else {
+            self.data
+                .zones
+                .iter()
+                .filter(|s| s.id != view.id && s.zone.file == z.file)
+                .map(|s| s.zone.start)
+                .collect()
+        };
         let panel = cx.entity();
         let drawing = canvas(
             |b, w, _| w.insert_hitbox(b, HitboxBehavior::Normal),
@@ -439,7 +475,7 @@ impl Panel {
                 w.on_mouse_event(move |e: &PinchEvent, phase, w, cx| {
                     if phase.bubble() && hit.should_handle_scroll(w) {
                         target.update(cx, |p, cx| {
-                            if p.selection.trim.is_none() {
+                            if p.selection.trim.is_none() && !p.slice_dragging() {
                                 p.selection.wave.zoom(e.position.x, 1. + f64::from(e.delta));
                                 cx.notify();
                             }
@@ -455,7 +491,7 @@ impl Panel {
             .bg(theme::lcd())
             .child(drawing)
             .on_scroll(cx.listener(|p, e: &ScrollEvent, _, cx| {
-                if p.selection.trim.is_some() {
+                if p.selection.trim.is_some() || p.slice_dragging() {
                     return;
                 }
                 let wave = &mut p.selection.wave;
@@ -491,7 +527,14 @@ impl Panel {
         display
     }
 
-    fn markers(&self, mut display: Div, id: ZoneId, z: Zone, v: View, cx: &Context<Self>) -> Div {
+    fn markers(
+        mut display: Div,
+        id: ZoneId,
+        z: Zone,
+        v: View,
+        set: &[(ZoneId, Zone)],
+        cx: &Context<Self>,
+    ) -> Div {
         let mut markers = vec![(z.start, "Start", "▶", 138.), (z.end, "End", "◀", 138.)];
         if let Some((a, b)) = z.sustain {
             markers.extend([
@@ -521,6 +564,7 @@ impl Panel {
             let row = markers[..handle].iter().filter(near).count();
             let h = HEIGHT / rows as f32;
             let top = 18. + row as f32 * h;
+            let (id, z) = Self::marker_target(set, id, z, handle);
             let press = cx.listener(move |p, e: &MouseDownEvent, w, cx| {
                 p.begin_trim(Trim::new(id, z, Marker(handle), e), w, cx)
             });
@@ -639,6 +683,8 @@ mod tests {
         let mut peaks = moss_project_session::Peaks::new();
         peaks.append(&samples).unwrap();
         let data = ZoneView {
+            analysis: None,
+            tempo: (120., false),
             id: ZoneId::from_raw(1),
             zone: Zone::new(FileHash([1; 32]), 48000),
             name: String::new(),

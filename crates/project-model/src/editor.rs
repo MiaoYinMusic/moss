@@ -175,6 +175,7 @@ pub enum EditError {
     /// It cannot be done, with the reason and what to do instead.
     Impossible(&'static str),
     PitchRoom(i64, i64),
+    SliceLimit(usize),
     LowerFader(String),
     /// Recordings of one performance that could not stay together.
     NotTogether {
@@ -220,6 +221,13 @@ impl fmt::Display for EditError {
                 "Move the notes by {lo} to {hi} recording frames ({:.2} to {:.2} ms) so adjacent markers stay in order.",
                 *lo as f64 * 1000. / crate::SAMPLE_RATE,
                 *hi as f64 * 1000. / crate::SAMPLE_RATE
+            ),
+            Self::SliceLimit(1) => {
+                f.write_str("Only 1 slice fits through G8. Choose a lower first key or Chromatic.")
+            }
+            Self::SliceLimit(n) => write!(
+                f,
+                "Only {n} slices fit through G8. Choose a lower first key, Chromatic, or fewer slices."
             ),
             Self::LowerFader(name) => write!(
                 f,

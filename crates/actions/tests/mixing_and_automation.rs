@@ -1759,3 +1759,49 @@ fn deleting_a_stack_lists_all_its_tracks() {
             .contains("flatten_track_stack")
     );
 }
+
+#[test]
+fn slice_zone_returns_playable_keys_and_rejects_overflow_before_editing() {
+    let (mut d, mut s) = sampler();
+    let why = refused(
+        &mut d,
+        &mut s,
+        json!([{"do":"slice_zone","zone":"z1","by":"equal","first":"G8","count":3}]),
+    );
+    assert!(why.contains("1 slice fits"), "{why}");
+    for bad in [
+        json!({"by":"equal","count":1}),
+        json!({"by":"beats","division":"1/3"}),
+        json!({"by":"frames","frames":[999999]}),
+        json!({"by":"equal","count":3,"mapping":"random"}),
+    ] {
+        let mut action = bad;
+        action["do"] = json!("slice_zone");
+        action["zone"] = json!("z1");
+        refused(&mut d, &mut s, json!([action]));
+    }
+    let result = run(
+        &mut d,
+        &mut s,
+        json!([{"do":"slice_zone","zone":"z2","by":"equal","count":3,"mapping":"white"}]),
+    )
+    .unwrap();
+    let slices = &result["done"][0]["slices"];
+    assert_eq!(slices[1]["key"], "D1");
+    assert_eq!(slices[1]["start"], 96000);
+    assert_eq!(slices[1]["end"], 192000);
+    let id = &slices[1]["id"];
+    let result = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"set_zone","zone":id,"key":"C1"},
+            {"do":"set_zone","zone":id,"border_frame":97000},
+            {"do":"set_zone","zone":id,"join_left":true}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(result["done"][0]["slices"][0]["key"], "D1");
+    assert_eq!(result["done"][1]["slices"][0]["end"], 97000);
+    assert_eq!(result["done"][2]["slices"][0]["end"], 192000);
+}

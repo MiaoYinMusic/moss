@@ -114,48 +114,28 @@ impl Session {
         zone: Zone,
         slicing: bool,
     ) -> Result<(), EditError> {
-        let Some((slot, &old)) = editor.project().zone(id) else {
+        let Some((_, &old)) = editor.project().zone(id) else {
             return Err(EditError::Impossible(
                 "Choose a sample that is still in the project.",
             ));
         };
-        // In Slice mode the two sides of a cut are one handle. Do not
-        // inadvertently trim layers that happen to use the same file.
-        let cut = slicing
-            && old.file == zone.file
-            && old.keys == (old.root, old.root)
-            && zone.keys == old.keys;
-        if cut && (old.start != zone.start || old.end != zone.end) {
-            let neighbours: Vec<_> = editor
-                .project()
-                .zones(slot)
-                .filter_map(|(other, &current)| {
-                    let mut next = current;
-                    if next.file != old.file
-                        || next.keys != (next.root, next.root)
-                        || next.velocities != old.velocities
-                    {
-                        return None;
-                    }
-                    if next.root.checked_add(1) == Some(old.root)
-                        && next.end == old.start
-                        && old.start != zone.start
-                    {
-                        next.end = zone.start;
-                    } else if old.root.checked_add(1) == Some(next.root)
-                        && next.start == old.end
-                        && old.end != zone.end
-                    {
-                        next.start = zone.end;
-                    } else {
-                        return None;
-                    }
-                    Some((other, next))
-                })
-                .collect();
+        if slicing && old.file == zone.file && (old.start != zone.start || old.end != zone.end) {
+            let set = editor.slice_set(id)?;
+            let i = set.iter().position(|s| s.0 == id).unwrap();
             return editor.group("Move Slice", |e| {
-                for (other, next) in neighbours {
-                    e.change_zone(other, next)?;
+                if old.start != zone.start && i > 0 {
+                    let (other, mut left) = set[i - 1];
+                    left.end = zone.start;
+                    check_width(left)?;
+                    check_width(zone)?;
+                    e.change_zone(other, left)?;
+                }
+                if old.end != zone.end && i + 1 < set.len() {
+                    let (other, mut right) = set[i + 1];
+                    right.start = zone.end;
+                    check_width(right)?;
+                    check_width(zone)?;
+                    e.change_zone(other, right)?;
                 }
                 e.change_zone(id, zone)
             });
@@ -468,4 +448,138 @@ pub(super) fn finish(
     result.tracks.push(track);
     result.regions.push(clip);
     Ok(())
+}
+
+use moss_project_model::{MIN_SLICE, Project, SAMPLE_RATE};
+
+fn check_width(z: Zone) -> Result<(), EditError> {
+    if z.end.saturating_sub(z.start) < MIN_SLICE {
+        return Err(EditError::Impossible(
+            "Keep at least 1 ms on both sides of a slice border.",
+        ));
+    }
+    Ok(())
+}
+
+pub fn slice_tempo(
+    project: &Project,
+    file: moss_project_model::FileHash,
+    playhead: f64,
+) -> (f64, bool) {
+    project
+        .clips()
+        .filter_map(|c| project.recording(c.source))
+        .find(|r| r.file == file)
+        .map_or_else(
+            || (project.tempo().bpm_at(playhead).get(), false),
+            |r| (r.bpm.get(), true),
+        )
+}
+
+pub enum SliceBy<'a> {
+    Equal(usize),
+    Beats(&'a str, f64),
+    Transients(&'a super::Analysis, u8),
+    Frames(&'a [u64]),
+}
+
+impl SliceBy<'_> {
+    pub const DIVISIONS: [&'static str; 6] = ["1/1", "1/2", "1/4", "1/8", "1/16", "1/8T"];
+
+    /// Absolute source frames and whether weaker hits were left out.
+    pub fn borders(
+        self,
+        start: u64,
+        end: u64,
+        capacity: usize,
+    ) -> Result<(Vec<u64>, bool), EditError> {
+        if capacity == 0 {
+            return Err(EditError::SliceLimit(0));
+        }
+        let length = end.saturating_sub(start);
+        let mut frames = match self {
+            Self::Equal(count) => {
+                if count < 2 {
+                    return Err(EditError::OutOfRange("Choose at least two equal parts."));
+                }
+                if count > capacity {
+                    return Err(EditError::SliceLimit(capacity));
+                }
+                (1..count)
+                    .map(|i| start + (length as f64 * i as f64 / count as f64).round() as u64)
+                    .collect()
+            }
+            Self::Beats(division, bpm) => {
+                let beats = match division {
+                    "1/1" => 4.,
+                    "1/2" => 2.,
+                    "1/4" => 1.,
+                    "1/8" => 0.5,
+                    "1/16" => 0.25,
+                    "1/8T" => 1. / 3.,
+                    _ => {
+                        return Err(EditError::OutOfRange(
+                            "Use 1/1, 1/2, 1/4, 1/8, 1/16 or 1/8T.",
+                        ));
+                    }
+                };
+                if !(1.0..=1000.).contains(&bpm) {
+                    return Err(EditError::OutOfRange("Enter a tempo from 1 to 1000 BPM."));
+                }
+                let step = SAMPLE_RATE * 60. * beats / bpm;
+                (1..=capacity)
+                    .map(|i| (step * i as f64).round() as u64)
+                    .take_while(|&n| n < length)
+                    .map(|n| start + n)
+                    .collect()
+            }
+            Self::Frames(list) => {
+                if list.iter().any(|&f| f <= start || f >= end) {
+                    return Err(EditError::OutOfRange(
+                        "Give absolute frame positions inside the sample range.",
+                    ));
+                }
+                list.to_vec()
+            }
+            Self::Transients(analysis, sensitivity) => {
+                if sensitivity > 100 {
+                    return Err(EditError::OutOfRange("Choose sensitivity from 0 to 100."));
+                }
+                let hits = &analysis.transients;
+                let peak = hits.iter().map(|h| h.strength).fold(0., f32::max);
+                let threshold = peak * f32::from(100 - sensitivity) / 100.;
+                let mut chosen = Vec::new();
+                for hit in hits {
+                    if hit.strength < threshold
+                        || hit.frame < start + MIN_SLICE
+                        || hit.frame > end.saturating_sub(MIN_SLICE)
+                    {
+                        continue;
+                    }
+                    let index = chosen.partition_point(|&(_, s)| s >= hit.strength);
+                    if index < capacity {
+                        chosen.insert(index, (hit.frame, hit.strength));
+                        chosen.truncate(capacity);
+                    }
+                }
+                let limited = chosen.len() == capacity;
+                let mut cuts: Vec<_> = chosen.into_iter().take(capacity - 1).map(|h| h.0).collect();
+                cuts.sort_unstable();
+                return Ok((cuts, limited));
+            }
+        };
+        frames.sort_unstable();
+        let mut last = start;
+        frames.retain(|&f| {
+            let keep = f >= last + MIN_SLICE && f <= end.saturating_sub(MIN_SLICE);
+            if keep {
+                last = f
+            }
+            keep
+        });
+        if frames.len() >= capacity {
+            return Err(EditError::SliceLimit(capacity));
+        }
+        Ok((frames, false))
+    }
 }
