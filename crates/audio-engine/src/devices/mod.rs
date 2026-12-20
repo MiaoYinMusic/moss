@@ -1,4 +1,4 @@
-//! The audio inputs and outputs of this Mac.
+//! The audio inputs and outputs of this computer.
 
 #[cfg_attr(target_os = "linux", path = "host_clock_linux.rs")]
 pub(super) mod host_clock;
@@ -143,12 +143,44 @@ pub(crate) fn find(id: Option<&str>, direction: Direction) -> Result<Device, Eng
             Direction::Input => host
                 .default_input_device()
                 .ok_or(EngineError::NoInputDevice),
-            Direction::Output => (host.default_output_device()).ok_or(EngineError::NoOutputDevice),
+            Direction::Output => default_output(&host),
         };
     };
     (host.devices()?)
         .find(|device| id_of(device).as_deref() == Some(id))
         .ok_or(EngineError::NotConnected)
+}
+
+#[cfg(target_os = "macos")]
+fn default_output(host: &cpal::Host) -> Result<Device, EngineError> {
+    (host.default_output_device()).ok_or(EngineError::NoOutputDevice)
+}
+
+/// cpal returns a default output even when PipeWire has nothing to play on, and
+/// a stream on it plays into nothing.
+#[cfg(target_os = "linux")]
+fn default_output(host: &cpal::Host) -> Result<Device, EngineError> {
+    let devices: Vec<_> = (host.devices()?)
+        .filter_map(|device| Some((id_of(&device)?, device.description().ok()?.direction())))
+        .collect();
+    if !lists_an_output(&devices) {
+        return Err(EngineError::NoOutputDevice);
+    }
+    (host.default_output_device()).ok_or(EngineError::NoOutputDevice)
+}
+
+/// The ids of the devices cpal makes up to follow PipeWire's defaults.
+#[cfg(target_os = "linux")]
+const STAND_INS: [&str; 3] = ["sink_default", "input_default", "output_default"];
+
+/// Whether one of these devices, by id and direction, is a PipeWire node that
+/// plays sound somewhere. cpal lists a sink as `Duplex`, because it can also be
+/// recorded, and an application's playback stream as `Output`.
+#[cfg(target_os = "linux")]
+fn lists_an_output(devices: &[(impl AsRef<str>, cpal::DeviceDirection)]) -> bool {
+    devices.iter().any(|(id, direction)| {
+        *direction == cpal::DeviceDirection::Duplex && !STAND_INS.contains(&id.as_ref())
+    })
 }
 
 /// `None` if there is no such device. Without any output, cpal still returns a
@@ -192,5 +224,44 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.to_string().contains("not connected"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_sink_or_a_duplex_node_can_play() {
+        use cpal::DeviceDirection::{Duplex, Input, Output};
+        let stand_ins = [
+            ("sink_default", Duplex),
+            ("input_default", Input),
+            ("output_default", Output),
+        ];
+        let cases = [
+            (
+                "source only",
+                Some(("alsa_input.usb-mic.mono-fallback", Input)),
+                false,
+            ),
+            ("stand-ins only", None, false),
+            (
+                "app stream only",
+                Some(("cpal-playback-4242", Output)),
+                false,
+            ),
+            (
+                "one sink",
+                Some(("alsa_output.pci-0000_01_00.1.hdmi-stereo", Duplex)),
+                true,
+            ),
+            (
+                "duplex node",
+                Some(("alsa_card.usb-interface.pro-audio", Duplex)),
+                true,
+            ),
+        ];
+        for (case, node, plays) in cases {
+            let mut devices = stand_ins.to_vec();
+            devices.extend(node);
+            assert_eq!(lists_an_output(&devices), plays, "{case}");
+        }
     }
 }
