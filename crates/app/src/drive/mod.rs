@@ -407,6 +407,13 @@ fn key(text: &str) -> Result<Keystroke> {
     Ok(key)
 }
 
+/// Scripts name Mac keys. This is the key bound in its place here.
+#[cfg(target_os = "linux")]
+fn bound_here(mac: &Keystroke) -> Keystroke {
+    let linux = crate::commands::bound(&mac.unparse(OperatingSystem::Mac)).into_owned();
+    Keystroke::parse_with_os(&linux, OperatingSystem::Linux).expect("a bound key is valid")
+}
+
 fn modifiers(text: &str) -> Result<Modifiers> {
     let stroke = key(&format!("{}-x", text.replace(['+', ','], "-")))?;
     ensure!(
@@ -990,6 +997,8 @@ impl Driver {
     }
 
     async fn press(&self, verb: &str, stroke: Keystroke, cx: &mut AsyncApp) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        let stroke = bound_here(&stroke);
         self.frame(cx)?;
         self.update(cx, |w, cx| {
             change_modifiers(w, cx, stroke.modifiers);
@@ -1575,6 +1584,11 @@ mod tests {
             format!("moss+server://relay.moss.test:8443/{key}"),
         )
         .unwrap();
+        // The ruler is lower by the menu bar where the window has one.
+        #[cfg(target_os = "macos")]
+        let ruler = 118.;
+        #[cfg(target_os = "linux")]
+        let ruler = 118. + crate::app_menu_linux::STRIP_HEIGHT;
         let mut append = File::options().append(true).open(&path).unwrap();
         writeln!(
             append,
@@ -1590,7 +1604,7 @@ shot {dir}/main.png
 key cmd-z
 state {dir}/after
 pinch 500,250 0.25
-click 634,118
+click 634,{ruler}
 clock {dir}/zoom
 key cmd-,
 wait-idle
