@@ -1,0 +1,179 @@
+use super::*;
+use gpui::{Entity, Modifiers, MouseDownEvent, TestAppContext, VisualTestContext, point, size};
+use moss_sound_kit::{Unit::*, choice, range};
+
+const TABLE: &[Parameter] = &[
+    range(2006, "Attack", Milliseconds, 0., 200., 6600., 6.),
+    range(2007, "Decay", Milliseconds, 0., 200., 6600., 380.),
+    range(2008, "Sustain", Percent, 0., 50., 100., 100.),
+    range(2009, "Release", Milliseconds, 0., 200., 6600., 240.),
+    choice(2040, "Mode", &["A", "B", "C"], 0.),
+];
+
+struct View(Entity<Parameters>, FocusHandle);
+impl Render for View {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.0.read(cx);
+        let frame = div()
+            .track_focus(&self.1)
+            .size_full()
+            .child(p.tabs(div().flex().w(px(258.)).h(px(26.)), 2040))
+            .child(p.envelope_card(
+                div().relative().w(px(435.)).h(px(134.)),
+                "Level",
+                [2006, 2007, 2008, 2009],
+                true,
+                false,
+                28.,
+            ));
+        p.panel(frame, size(px(435.), px(160.)))
+    }
+}
+
+fn setup(cx: &mut TestAppContext) -> (Entity<Parameters>, &mut VisualTestContext) {
+    let (view, cx) = cx.add_window_view(|w, cx| {
+        let p = cx.new(|cx| Parameters::new(TABLE, None, cx));
+        cx.observe(&p, |_, _, cx| cx.notify()).detach();
+        let focus = cx.focus_handle();
+        focus.focus(w, cx);
+        View(p, focus)
+    });
+    cx.simulate_resize(size(px(480.), px(200.)));
+    (cx.read(|cx| view.read(cx).0.clone()), cx)
+}
+fn turn(id: u16, v: f64, finished: bool) -> Edit {
+    Edit::Turn {
+        values: vec![(id, v)],
+        finished,
+    }
+}
+fn center(cx: &mut VisualTestContext, id: &'static str) -> Pos {
+    cx.debug_bounds(id)
+        .unwrap_or_else(|| panic!("missing {id}"))
+        .center()
+}
+
+fn double(cx: &mut VisualTestContext, id: &'static str) {
+    let position = center(cx, id);
+    cx.simulate_event(MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        click_count: 2,
+        modifiers: Modifiers::none(),
+        first_mouse: false,
+    });
+    cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+}
+
+#[gpui::test]
+fn handles_share_reset_menu_and_text_entry_with_the_values(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let mut events = cx.events(&view);
+    let none = Modifiers::none();
+    for (id, knob) in [
+        ("envelope-2006-decay", 2007),
+        ("envelope-2006-sustain", 2008),
+        ("tab-2040-2", 2040),
+    ] {
+        let at = center(cx, id);
+        cx.simulate_mouse_down(at, MouseButton::Right, none);
+        cx.simulate_mouse_up(at, MouseButton::Right, none);
+        assert_eq!(events.try_recv().unwrap(), Edit::Menu { id: knob, at });
+    }
+    double(cx, "envelope-2006-decay");
+    cx.simulate_input("90 ms");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(events.try_recv().unwrap(), turn(2007, 90., true));
+    double(cx, "knob-2008");
+    cx.simulate_input("25");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(events.try_recv().unwrap(), turn(2008, 25., true));
+    let at = center(cx, "envelope-2006-decay");
+    cx.simulate_click(at, Modifiers { alt: true, ..none });
+    assert_eq!(events.try_recv().unwrap(), Edit::Reset(vec![2007, 2008]));
+    view.update(cx, |p, _| {
+        assert_eq!((p.value(2007), p.value(2008)), (380., 100.));
+    });
+    double(cx, "envelope-2006-sustain");
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("text-field").is_none());
+    assert!(events.try_recv().is_err());
+}
+
+#[gpui::test]
+fn a_later_vertical_move_starts_at_the_sustain_now_on_screen(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let mut events = cx.events(&view);
+    let none = Modifiers::none();
+    let start = center(cx, "envelope-2006-decay");
+    let to = start + point(px(20.), px(0.));
+    cx.simulate_mouse_down(start, MouseButton::Left, none);
+    cx.simulate_mouse_move(to, MouseButton::Left, none);
+    events.try_recv().unwrap();
+    view.update(cx, |v, cx| {
+        v.update_values(&BTreeMap::from([(2008, 60.)]));
+        cx.notify();
+    });
+    cx.simulate_mouse_move(to + point(px(0.), px(27.)), MouseButton::Left, none);
+    let Edit::Turn { values: knobs, .. } = events.try_recv().unwrap() else {
+        panic!()
+    };
+    assert!((knobs[1].1 - 10.).abs() < 1e-6);
+}
+
+#[gpui::test]
+fn losing_the_button_or_window_finishes_once(cx: &mut TestAppContext) {
+    for deactivate in [false, true] {
+        let (view, cx) = setup(cx);
+        cx.update(|w, _| w.activate_window());
+        cx.run_until_parked();
+        let mut events = cx.events(&view);
+        let from = center(cx, "knob-2007");
+        let to = from - point(px(0.), px(20.));
+        let none = Modifiers::none();
+        cx.simulate_mouse_down(from, MouseButton::Left, none);
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        let Edit::Turn {
+            values,
+            finished: false,
+        } = events.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        if deactivate {
+            cx.deactivate_window();
+            cx.run_until_parked();
+        } else {
+            cx.simulate_mouse_move(to, None, none)
+        }
+        assert_eq!(
+            events.try_recv().unwrap(),
+            Edit::Turn {
+                values,
+                finished: true
+            }
+        );
+        cx.simulate_mouse_up(to, MouseButton::Left, none);
+        assert!(events.try_recv().is_err());
+    }
+}
+
+#[gpui::test]
+fn a_tab_commits_text_before_switching_and_restores_focus(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let mut events = cx.events(&view);
+    let previous = cx.update(|w, cx| w.focused(cx).unwrap());
+    double(cx, "knob-2007");
+    cx.simulate_input("125 ms");
+    view.update(cx, |p, _| {
+        p.update_values(&[(2007, 99.)].into());
+        p.sync(&Values::new(), &BTreeSet::new());
+        assert_eq!(p.value(2007), 380.);
+    });
+    let at = center(cx, "tab-2040-1");
+    cx.simulate_click(at, Modifiers::none());
+    assert_eq!(events.try_recv().unwrap(), turn(2007, 125., true));
+    assert_eq!(events.try_recv().unwrap(), turn(2040, 1., true));
+    assert!(events.try_recv().is_err());
+    cx.update(|w, _| assert!(previous.is_focused(w)));
+}

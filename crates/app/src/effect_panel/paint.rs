@@ -20,28 +20,6 @@ fn circle(w: &mut Window, at: Pos, r: f32, color: Hsla) {
     w.paint_quad(fill(b, color).corner_radii(px(r)));
 }
 
-pub(super) fn ring(b: Rect, unit: f32, w: &mut Window) {
-    let at = |t: f32, r: f32| {
-        let (s, cos) = (std::f32::consts::PI * (0.75 + 1.5 * t)).sin_cos();
-        b.center() + point(px(r * cos), px(r * s))
-    };
-    circle(w, b.center(), 15., theme::control());
-    for (end, color) in [
-        (1., theme::text_dim().opacity(0.38)),
-        (unit, theme::accent()),
-    ] {
-        if end > 0. {
-            path(
-                w,
-                (0..=48).map(|i| at(end * i as f32 / 48., 18.5)),
-                3.,
-                color,
-            );
-        }
-    }
-    path(w, [at(unit, 6.), at(unit, 14.)], 2., theme::text());
-}
-
 pub(super) fn monitor_area(effect: Face) -> Div {
     match effect {
         Face::Fx(Effect::Compressor) => area(12., 46., 254., 286.),
@@ -67,15 +45,15 @@ pub(super) struct Monitor {
 }
 
 impl Monitor {
-    pub fn new(data: &PanelData) -> Self {
+    pub fn new(effect: Face, values: &BTreeMap<u16, f64>) -> Self {
         Self {
-            effect: data.effect,
+            effect,
             reading: Reading {
                 input: -90.,
                 output: -90.,
                 reduction: 0.,
             },
-            values: data.values.clone(),
+            values: values.clone(),
         }
     }
     pub fn update(&mut self, m: Meters, cx: &mut Context<Self>) {

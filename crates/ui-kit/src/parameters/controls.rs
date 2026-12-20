@@ -1,0 +1,434 @@
+use super::*;
+use crate::{
+    editor_paint::path,
+    icons::{Icon, icon},
+};
+use gpui::{Bounds, CursorStyle, Hsla, MouseDownEvent, Size, Stateful, fill, point, size};
+use std::rc::Rc;
+
+type Rect = Bounds<Pixels>;
+
+/// A point on a plot. Each preview includes all axes moved so far.
+pub trait Handle: 'static {
+    fn key(&self) -> String;
+    /// The first ID names the handle. Option-click resets the whole slice.
+    fn ids(&self) -> &[u16];
+    fn wheel(&self) -> u16 {
+        self.ids()[0]
+    }
+    fn double_click(&self) -> Option<(u16, f64)> {
+        None
+    }
+    fn drag(&self) -> Box<Movement>;
+}
+
+#[derive(Clone)]
+enum Target {
+    Knob(u16),
+    Tab(u16, usize),
+    Handle(Rc<dyn Handle>),
+}
+impl Target {
+    fn id(&self) -> u16 {
+        match self {
+            Self::Knob(id) | Self::Tab(id, _) => *id,
+            Self::Handle(h) => h.ids()[0],
+        }
+    }
+}
+
+impl Parameters {
+    fn press(
+        &mut self,
+        target: Target,
+        e: &MouseDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = target.id();
+        let Some(&p) = self.parameter(id) else { return };
+        if widgets::wants_menu(e) {
+            cx.emit(Edit::Menu { id, at: e.position });
+            return;
+        }
+        if e.button != MouseButton::Left {
+            return;
+        }
+        self.watch(w, cx);
+        self.release(cx);
+        let value = self.value(id);
+        if e.modifiers.alt {
+            let ids = match target {
+                Target::Handle(h) => h.ids().to_vec(),
+                _ => vec![id],
+            };
+            self.reset(ids, cx);
+        } else if let Target::Tab(_, index) = target {
+            self.commit(cx);
+            self.turn(vec![(id, index as f64)], true, cx);
+        } else if e.click_count == 2
+            && let Target::Handle(ref h) = target
+            && let Some(pair) = h.double_click()
+        {
+            self.turn(vec![pair], true, cx);
+        } else if p.kind == Kind::Switch {
+            self.turn(vec![(id, 1. - value)], true, cx);
+        } else if e.click_count == 2 {
+            self.open_field(id, p.text(value), w, cx, move |this, text, cx| {
+                let Some(v) = p.parse(text) else { return false };
+                this.turn(vec![(id, v)], true, cx);
+                true
+            });
+        } else if matches!(p.kind, Kind::Choice(_)) && self.choice_position.is_none() {
+            self.choices = Some(id);
+            cx.notify();
+        } else {
+            let (key, movement): (Option<String>, Box<Movement>) = if let Target::Handle(h) = target
+            {
+                (Some(h.key()), h.drag())
+            } else {
+                let mut unit = p.to_unit(value);
+                let travel = if matches!(p.kind, Kind::Choice(_)) {
+                    48.
+                } else {
+                    160.
+                };
+                (
+                    None,
+                    Box::new(move |_, delta, _, _| {
+                        unit = (unit - f64::from(delta.y / px(travel))).clamp(0., 1.);
+                        vec![(id, p.from_unit(unit))]
+                    }),
+                )
+            };
+            self.drag = Some(Drag {
+                id,
+                key,
+                last: e.position,
+                distance: Pos::default(),
+                turns: vec![],
+                movement,
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn handle(&self, element: Div, h: impl Handle) -> Stateful<Div> {
+        self.target(element, Target::Handle(Rc::new(h)))
+    }
+    pub fn knob(&self, element: Div, id: u16) -> Stateful<Div> {
+        self.target(element, Target::Knob(id))
+    }
+    fn target(&self, element: Div, target: Target) -> Stateful<Div> {
+        let id = target.id();
+        let (key, wheel) = match &target {
+            Target::Tab(_, i) => (format!("tab-{id}-{i}"), id),
+            Target::Handle(h) => (h.key(), h.wheel()),
+            Target::Knob(_) => (format!("knob-{id}"), id),
+        };
+        let parameter = self.parameter(id);
+        let label = match (&target, parameter.map(|p| p.kind)) {
+            (Target::Tab(_, i), Some(Kind::Choice(items))) => items[*i],
+            _ => parameter.map_or("", |p| p.name),
+        };
+        let pressed = target.clone();
+        let button = element
+            .id(key.clone())
+            .debug_selector(|| key.clone())
+            .accessibility_id(key.clone())
+            .aria_label(label)
+            .when_some(parameter, |button, p| {
+                let value = self.value(id);
+                if let Target::Tab(_, i) = target {
+                    return button
+                        .role(gpui::Role::Tab)
+                        .aria_selected(value == i as f64);
+                }
+                let mut text = p.text(value);
+                if let Target::Handle(ref g) = target
+                    && let &[_, second] = g.ids()
+                {
+                    let other = self.parameter(second).unwrap();
+                    text = format!("{text}, {} {}", other.name, other.text(self.value(second)));
+                }
+                let button = button.aria_value(text);
+                match p.kind {
+                    Kind::Switch => button
+                        .role(gpui::Role::Switch)
+                        .aria_toggled(if value == 0. {
+                            gpui::Toggled::False
+                        } else {
+                            gpui::Toggled::True
+                        }),
+                    Kind::Choice(_) => button.role(gpui::Role::Button),
+                    Kind::Range { min, max, .. } => button
+                        .role(gpui::Role::Slider)
+                        .aria_numeric_value(value)
+                        .aria_min_numeric_value(min)
+                        .aria_max_numeric_value(max),
+                }
+            })
+            .on_any_mouse_down(self.listener(move |p, e, w, cx| p.press(pressed.clone(), e, w, cx)))
+            .on_scroll(self.listener(move |p, e, _, cx| p.wheel(wheel, e, cx)));
+        if let Target::Tab(_, i) = target
+            && self.value(id) == i as f64
+        {
+            return widgets::findable(button, key, format!("{label} selected"));
+        }
+        widgets::findable(button, key, label)
+    }
+
+    pub fn control(&self, id: u16, compact: bool) -> Div {
+        let Some(p) = self.parameter(id) else {
+            return div();
+        };
+        let value = self.value(id);
+        let root = centered().relative().size_full().flex_col();
+        if let Some(editor) = self.editor(id) {
+            return root.child(editor);
+        }
+        let label = |name: &'static str| {
+            centered()
+                .gap(px(4.))
+                .children(self.dot(id))
+                .text_size(px(11.))
+                .text_color(theme::text_dim())
+                .line_height(px(16.))
+                .child(name)
+        };
+        let has_label = !compact && !matches!(p.kind, Kind::Switch);
+        let corner = (!has_label).then(|| self.mark(id)).flatten();
+        let face = centered().relative().size_full().rounded(px(5.));
+        let element = match p.kind {
+            Kind::Switch => {
+                let on = value != 0.;
+                face.cursor_pointer()
+                    .gap(px(6.))
+                    .bg(if on {
+                        theme::accent_soft()
+                    } else {
+                        theme::control()
+                    })
+                    .child(
+                        div()
+                            .w(px(21.))
+                            .h(px(12.))
+                            .rounded_full()
+                            .bg(if on {
+                                theme::accent()
+                            } else {
+                                theme::text_dim()
+                            })
+                            .child(
+                                area(if on { 10. } else { 1. }, 1., 10., 10.)
+                                    .rounded_full()
+                                    .bg(theme::on(if on {
+                                        theme::accent()
+                                    } else {
+                                        theme::text_dim()
+                                    })),
+                            ),
+                    )
+                    .child(p.name)
+            }
+            Kind::Choice(_) => face
+                .flex_col()
+                .cursor_pointer()
+                .bg(theme::control())
+                .when(!compact, |d| d.child(label(p.name)))
+                .child(centered().gap(px(3.)).child(p.text(value)).child(icon(
+                    Icon::TriangleDown,
+                    12.,
+                    theme::text_dim(),
+                ))),
+            Kind::Range { .. } if compact => face
+                .cursor(CursorStyle::ResizeUpDown)
+                .bg(theme::control())
+                .child(p.text(value)),
+            Kind::Range { .. } => {
+                let unit = p.to_unit(value) as f32;
+                face.flex_col()
+                    .cursor(CursorStyle::ResizeUpDown)
+                    .gap(px(2.))
+                    .child(label(p.name))
+                    .child(canvas(|_, _, _| (), move |b, _, w, _| ring(b, unit, w)).size(px(42.)))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .child(p.text(value)),
+                    )
+            }
+        };
+        root.child(
+            self.knob(element.children(corner), id)
+                .hover(move |s| s.bg(theme::control_hover())),
+        )
+    }
+
+    fn menu(&self, id: u16, extent: Size<Pixels>) -> Option<Div> {
+        let p = self.parameter(id)?;
+        let Kind::Choice(items) = p.kind else {
+            return None;
+        };
+
+        let cols = if items.len() > 7 { 3 } else { 1 };
+        let rows = items.len().div_ceil(cols);
+        let width = cols as f32 * 106. + 12.;
+        let height = rows as f32 * 29. + 12.;
+        let (x, y) = if let Some(position) = self.choice_position {
+            position(id, height)
+        } else {
+            (
+                (f32::from(extent.width) - width) * 0.5,
+                (f32::from(extent.height) - height) * 0.5,
+            )
+        };
+        let mut menu = area(x, y, width, height)
+            .occlude()
+            .bg(theme::panel())
+            .border_1()
+            .border_color(theme::outline())
+            .shadow_lg()
+            .rounded(px(8.))
+            .on_mouse_down_out(self.listener(|p, _, _, cx| {
+                p.choices = None;
+                cx.notify();
+            }));
+        for (i, &name) in items.iter().enumerate() {
+            let selected = self.value(id) == i as f64;
+            let item = area(
+                6. + (i % cols) as f32 * 106.,
+                6. + (i / cols) as f32 * 29.,
+                104.,
+                27.,
+            )
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .rounded(px(4.))
+            .id(("option", i))
+            .debug_selector(move || format!("option-{i}"))
+            .when(selected, |d| d.bg(theme::accent_soft()))
+            .hover(move |s| s.bg(theme::control_hover()))
+            .child(name)
+            .on_mouse_down(
+                MouseButton::Left,
+                self.listener(move |p, _, _, cx| {
+                    p.choices = None;
+                    p.turn(vec![(id, i as f64)], true, cx);
+                    cx.notify();
+                }),
+            );
+            menu = menu.child(widgets::findable(item, format!("option-{i}"), name));
+        }
+        Some(menu)
+    }
+
+    pub fn row(&self, frame: Div, ids: &[u16]) -> Div {
+        frame.flex().gap(px(5.)).children(ids.iter().map(|&id| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(self.control(id, false))
+        }))
+    }
+
+    pub fn card(&self, frame: Div, name: &'static str, ids: &[u16]) -> Div {
+        let title = self
+            .parameter(ids[0])
+            .map(|p| p.group)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(name);
+        frame
+            .bg(theme::card())
+            .rounded(px(7.))
+            .p(px(5.))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .pl(px(7.))
+                    .text_size(px(11.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .line_height(px(17.))
+                    .text_color(theme::text_dim())
+                    .child(title),
+            )
+            .child(self.row(div().w_full().flex_1(), ids))
+    }
+
+    pub fn tabs(&self, frame: Div, id: u16) -> Div {
+        let Kind::Choice(items) = self.parameter(id).unwrap().kind else {
+            unreachable!()
+        };
+        frame
+            .flex()
+            .gap(px(3.))
+            .children(items.iter().enumerate().map(|(i, &label)| {
+                let on = self.value(id) == i as f64;
+                let tab = button(label, on)
+                    .relative()
+                    .flex_1()
+                    .h_full()
+                    .when(on, |d| d.children(self.mark(id)));
+                self.target(tab, Target::Tab(id, i))
+                    .when(!on, |d| d.hover(|s| s.bg(theme::control_hover())))
+            }))
+    }
+
+    pub fn panel(&self, frame: Div, extent: Size<Pixels>) -> Div {
+        frame
+            .children(self.choices.and_then(|id| self.menu(id, extent)))
+            .children(self.tracker())
+    }
+}
+fn button(text: impl Into<gpui::SharedString>, lit: bool) -> Div {
+    centered()
+        .rounded(px(5.))
+        .bg(if lit {
+            theme::accent_soft()
+        } else {
+            theme::control()
+        })
+        .text_color(if lit { theme::accent() } else { theme::text() })
+        .cursor_pointer()
+        .child(text.into())
+}
+
+fn circle(w: &mut Window, at: Pos, r: f32, color: Hsla) {
+    let b = Rect::centered_at(at, size(px(r * 2.), px(r * 2.)));
+    w.paint_quad(fill(b, color).corner_radii(px(r)));
+}
+
+fn ring(b: Rect, unit: f32, w: &mut Window) {
+    let at = |t: f32, r: f32| {
+        let (s, cos) = (std::f32::consts::PI * (0.75 + 1.5 * t)).sin_cos();
+        b.center() + point(px(r * cos), px(r * s))
+    };
+    circle(w, b.center(), 15., theme::control());
+    for (end, color) in [
+        (1., theme::text_dim().opacity(0.38)),
+        (unit, theme::accent()),
+    ] {
+        if end > 0. {
+            path(
+                w,
+                (0..=48).map(|i| at(end * i as f32 / 48., 18.5)),
+                3.,
+                color,
+            );
+        }
+    }
+    path(w, [at(unit, 6.), at(unit, 14.)], 2., theme::text());
+}
+
+pub(super) fn area(x: f32, y: f32, w: f32, h: f32) -> Div {
+    div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
+}
+
+pub(super) fn centered() -> Div {
+    div().flex().items_center().justify_center()
+}

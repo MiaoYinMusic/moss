@@ -91,8 +91,8 @@ fn move_fine_then_coarse_hold_against_both_updates_and_finish_once(cx: &mut Test
         d.values.insert(1, 8.);
         v.set_data(vec![d], cx);
         let p = v.get(7).unwrap().panel.read(cx);
-        assert_eq!(p.value(0), knobs[0].1);
-        assert_eq!(p.value(1), 8.);
+        assert_eq!(p.value(0, cx), knobs[0].1);
+        assert_eq!(p.value(1, cx), 8.);
     });
     let end = to - point(px(0.), px(40.));
     cx.simulate_mouse_move(end, MouseButton::Left, none);
@@ -111,7 +111,7 @@ fn move_fine_then_coarse_hold_against_both_updates_and_finish_once(cx: &mut Test
     assert!(events.try_recv().is_err());
     view.update(cx, |v, cx| {
         v.set_values(7, &BTreeMap::from([(0, -60.)]), cx);
-        assert_eq!(v.get(7).unwrap().panel.read(cx).value(0), -60.);
+        assert_eq!(v.get(7).unwrap().panel.read(cx).value(0, cx), -60.);
     });
 }
 
@@ -1350,9 +1350,9 @@ fn decay_drag_holds_both_values_and_finishes_once_even_on_close(cx: &mut TestApp
             v.set_data(vec![data], cx);
             let p = v.get(7).unwrap().panel.read(cx);
             for &(id, value) in &knobs {
-                assert_eq!(p.value(id), value);
+                assert_eq!(p.value(id, cx), value);
             }
-            assert_eq!(p.value(2009), 120.);
+            assert_eq!(p.value(2009, cx), 120.);
             if close {
                 v.close(7, cx);
             }
@@ -1371,51 +1371,6 @@ fn decay_drag_holds_both_values_and_finishes_once_even_on_close(cx: &mut TestApp
         );
         assert!(events.try_recv().is_err());
     }
-}
-
-#[gpui::test]
-fn handles_share_reset_menu_and_text_entry_with_the_values(cx: &mut TestAppContext) {
-    let (view, cx) = sampler_panel(cx, 0);
-    let mut events = cx.events(&view);
-    let none = Modifiers::none();
-    for (id, knob) in [
-        ("envelope-2006-decay", 2007),
-        ("envelope-2006-sustain", 2008),
-        ("tab-2040-2", 2040),
-    ] {
-        let at = center(cx, id);
-        cx.simulate_mouse_down(at, MouseButton::Right, none);
-        cx.simulate_mouse_up(at, MouseButton::Right, none);
-        assert_eq!(
-            events.try_recv().unwrap(),
-            PanelEvent::OpenMenu { slot: 7, knob, at }
-        );
-    }
-    double(cx, "envelope-2006-decay");
-    cx.simulate_input("90 ms");
-    cx.simulate_keystrokes("enter");
-    assert_eq!(events.try_recv().unwrap(), turn(2007, 90., true));
-    double(cx, "knob-2008");
-    cx.simulate_input("25");
-    cx.simulate_keystrokes("enter");
-    assert_eq!(events.try_recv().unwrap(), turn(2008, 25., true));
-    let at = center(cx, "envelope-2006-decay");
-    cx.simulate_click(at, Modifiers { alt: true, ..none });
-    assert_eq!(
-        events.try_recv().unwrap(),
-        PanelEvent::Reset {
-            slot: 7,
-            knobs: vec![2007, 2008]
-        }
-    );
-    view.update(cx, |v, cx| {
-        let p = v.get(7).unwrap().panel.read(cx);
-        assert_eq!((p.value(2007), p.value(2008)), (380., 100.));
-    });
-    double(cx, "envelope-2006-sustain");
-    cx.simulate_keystrokes("escape");
-    assert!(cx.debug_bounds("text-field").is_none());
-    assert!(events.try_recv().is_err());
 }
 
 #[gpui::test]
@@ -1466,7 +1421,7 @@ fn mode_tabs_keep_release_and_slice_opens_without_cutting(cx: &mut TestAppContex
         assert_eq!(cx.debug_bounds("slice-By hand").is_some(), mode == 2.);
     }
     view.update(cx, |v, cx| {
-        assert_eq!(v.get(7).unwrap().panel.read(cx).value(2009), 555.)
+        assert_eq!(v.get(7).unwrap().panel.read(cx).value(2009, cx), 555.)
     });
 }
 
@@ -1648,8 +1603,8 @@ fn decay_holds_only_moved_axes_even_after_returning(cx: &mut TestAppContext) {
     view.update(cx, |v, cx| {
         v.set_values(7, &BTreeMap::from([(2007, 0.)]), cx);
         let p = v.get(7).unwrap().panel.read(cx);
-        assert_eq!(p.value(2007), knobs[0].1);
-        assert_eq!(p.value(2008), 30.);
+        assert_eq!(p.value(2007, cx), knobs[0].1);
+        assert_eq!(p.value(2008, cx), 30.);
     });
     cx.simulate_mouse_up(start, MouseButton::Left, none);
     let PanelEvent::Turn {
@@ -1850,26 +1805,6 @@ fn too_many_equal_parts_fit_on_one_notice_line(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_later_vertical_move_starts_at_the_sustain_now_on_screen(cx: &mut TestAppContext) {
-    let (view, cx) = sampler_panel(cx, 0);
-    let mut events = cx.events(&view);
-    let none = Modifiers::none();
-    let start = center(cx, "envelope-2006-decay");
-    let to = start + point(px(20.), px(0.));
-    cx.simulate_mouse_down(start, MouseButton::Left, none);
-    cx.simulate_mouse_move(to, MouseButton::Left, none);
-    events.try_recv().unwrap();
-    view.update(cx, |v, cx| {
-        v.set_values(7, &BTreeMap::from([(2008, 60.)]), cx)
-    });
-    cx.simulate_mouse_move(to + point(px(0.), px(27.)), MouseButton::Left, none);
-    let PanelEvent::Turn { knobs, .. } = events.try_recv().unwrap() else {
-        panic!()
-    };
-    assert!((knobs[1].1 - 10.).abs() < 1e-6);
-}
-
-#[gpui::test]
 fn choosing_one_shot_commits_typed_release(cx: &mut TestAppContext) {
     let (view, cx) = sampler_panel(cx, 0);
     let mut events = cx.events(&view);
@@ -1903,5 +1838,39 @@ fn selecting_another_sample_cancels_the_hidden_cut(cx: &mut TestAppContext) {
             transients: vec![],
         }))
     });
+    assert!(events.try_recv().is_err());
+}
+
+#[gpui::test]
+fn horizontal_band_drag_leaves_resonance_free(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, Effect::Eq);
+    let mut events = cx.events(&view);
+    let start = center(cx, "point-100");
+    let end = start + point(px(30.), px(0.));
+    let none = Modifiers::none();
+    cx.simulate_mouse_down(start, MouseButton::Left, none);
+    cx.simulate_mouse_move(end, MouseButton::Left, none);
+    let PanelEvent::Turn {
+        knobs,
+        finished: false,
+        ..
+    } = events.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(knobs.iter().map(|p| p.0).collect::<Vec<_>>(), [100, 101]);
+    view.update(cx, |v, cx| {
+        v.set_values(7, &BTreeMap::from([(103, 1.5)]), cx);
+        assert_eq!(v.get(7).unwrap().panel.read(cx).value(103, cx), 1.5);
+    });
+    cx.simulate_mouse_up(end, MouseButton::Left, none);
+    assert_eq!(
+        events.try_recv().unwrap(),
+        PanelEvent::Turn {
+            slot: 7,
+            knobs,
+            finished: true
+        }
+    );
     assert!(events.try_recv().is_err());
 }

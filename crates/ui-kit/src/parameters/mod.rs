@@ -1,0 +1,359 @@
+//! Plain values and gestures shared by parameter panels.
+use crate::{self as widgets, theme};
+use gpui::{
+    App, Context, Div, EventEmitter, FocusHandle, Focusable, MouseButton, MouseMoveEvent, Pixels,
+    Point, Window, canvas, div, prelude::*, px,
+};
+use moss_sound_kit::{Kind, Parameter};
+use std::collections::{BTreeMap, BTreeSet};
+
+type Pos = Point<Pixels>;
+type Values = BTreeMap<u16, f64>;
+type ChoicePosition = fn(u16, f32) -> (f32, f32);
+type Changes = Vec<(u16, f64)>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    Turn { values: Changes, finished: bool },
+    Reset(Vec<u16>),
+    Menu { id: u16, at: Pos },
+}
+
+struct Editing {
+    id: u16,
+    editor: widgets::Editor,
+    previous: Option<FocusHandle>,
+    window: gpui::AnyWindowHandle,
+}
+
+impl Editing {
+    fn restore(self, w: &mut Window, cx: &mut App) {
+        if self.editor.field.focus_handle(cx).is_focused(w) {
+            if let Some(previous) = self.previous {
+                previous.focus(w, cx);
+            } else {
+                w.blur(cx);
+            }
+        }
+    }
+}
+
+/// Receives the last step, total travel and the previous preview.
+pub type Movement = dyn FnMut(&Parameters, Pos, Pos, &[(u16, f64)]) -> Changes;
+struct Drag {
+    id: u16,
+    key: Option<String>,
+    last: Pos,
+    distance: Pos,
+    turns: Changes,
+    movement: Box<Movement>,
+}
+
+pub struct Parameters {
+    catalog: &'static [Parameter],
+    values: Values,
+    automated: BTreeSet<u16>,
+    edit: Option<Editing>,
+    drag: Option<Drag>,
+    choices: Option<u16>,
+    watching: bool,
+    choice_position: Option<ChoicePosition>,
+    view: gpui::WeakEntity<Self>,
+}
+
+impl EventEmitter<Edit> for Parameters {}
+
+impl Parameters {
+    /// A custom menu position leaves a choice field free to drag or double-click.
+    pub fn new(
+        catalog: &'static [Parameter],
+        choice_position: Option<ChoicePosition>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            catalog,
+            values: catalog.iter().map(|p| (p.id, p.default)).collect(),
+            automated: BTreeSet::new(),
+            edit: None,
+            drag: None,
+            choices: None,
+            watching: false,
+            choice_position,
+            view: cx.weak_entity(),
+        }
+    }
+
+    fn parameter(&self, id: u16) -> Option<&'static Parameter> {
+        self.catalog.iter().find(|p| p.id == id)
+    }
+    pub fn value(&self, id: u16) -> f64 {
+        self.values[&id]
+    }
+    pub fn values(&self) -> &Values {
+        &self.values
+    }
+    fn held(&self, id: u16) -> bool {
+        self.edit.as_ref().is_some_and(|e| e.id == id)
+            || self.drag.as_ref().is_some_and(|d| {
+                (d.key.is_none() && d.id == id) || d.turns.iter().any(|t| t.0 == id)
+            })
+    }
+
+    /// A full update uses the default for each missing value.
+    pub fn sync(&mut self, values: &Values, automated: &BTreeSet<u16>) -> bool {
+        let mut changed = self.automated != *automated;
+        self.automated.clone_from(automated);
+        for p in self.catalog {
+            if !self.held(p.id) {
+                changed |= self.put(
+                    p.id,
+                    p.clamp(values.get(&p.id).copied().unwrap_or(p.default)),
+                );
+            }
+        }
+        changed
+    }
+
+    /// Apply a partial update without touching held values.
+    pub fn update_values(&mut self, values: &Values) -> bool {
+        let mut changed = false;
+        for (&id, &v) in values {
+            if !self.held(id)
+                && let Some(p) = self.parameter(id)
+            {
+                changed |= self.put(id, p.clamp(v));
+            }
+        }
+        changed
+    }
+
+    fn put(&mut self, id: u16, v: f64) -> bool {
+        if self.value(id) == v {
+            return false;
+        }
+        self.values.insert(id, v);
+        true
+    }
+
+    fn turn(&mut self, values: Changes, finished: bool, cx: &mut Context<Self>) {
+        for &(id, v) in &values {
+            self.put(id, v);
+        }
+        cx.emit(Edit::Turn { values, finished });
+        cx.notify();
+    }
+    fn reset(&mut self, ids: Vec<u16>, cx: &mut Context<Self>) {
+        for &id in &ids {
+            if let Some(p) = self.parameter(id) {
+                self.put(id, p.default);
+            }
+        }
+        cx.emit(Edit::Reset(ids));
+        cx.notify();
+    }
+
+    fn watch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.watching {
+            return;
+        }
+        self.watching = true;
+        cx.observe_window_activation(w, |p, w, cx| {
+            if !w.is_window_active() {
+                p.release(cx)
+            }
+        })
+        .detach();
+        cx.on_release_in(w, |p, w, cx| p.cancel_edit(w, cx))
+            .detach();
+    }
+
+    fn active(&self, key: &str) -> bool {
+        self.drag
+            .as_ref()
+            .is_some_and(|d| d.key.as_deref() == Some(key))
+    }
+
+    fn moved(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(mut d) = self.drag.take() else {
+            return;
+        };
+        let scale = if e.modifiers.shift { 0.1 } else { 1. };
+        let delta = (e.position - d.last) * scale;
+        d.last = e.position;
+        if delta != Pos::default() {
+            d.distance += delta;
+            let turns = (d.movement)(self, delta, d.distance, &d.turns);
+            if turns.iter().any(|&(id, v)| self.value(id) != v) {
+                d.turns.clone_from(&turns);
+                self.turn(turns, false, cx);
+            }
+        }
+        self.drag = Some(d);
+    }
+
+    /// Take the last preview before the owner drops the panel.
+    pub fn finish(&mut self) -> Option<Edit> {
+        let d = self.drag.take()?;
+        (!d.turns.is_empty()).then_some(Edit::Turn {
+            values: d.turns,
+            finished: true,
+        })
+    }
+
+    fn release(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = &self.drag else { return };
+        if d.key.is_none()
+            && d.turns.is_empty()
+            && self
+                .parameter(d.id)
+                .is_some_and(|p| matches!(p.kind, Kind::Choice(_)))
+        {
+            self.choices = Some(d.id);
+        }
+        if let Some(edit) = self.finish() {
+            cx.emit(edit);
+        }
+        cx.notify();
+    }
+
+    /// Finish any drag or typed value that is about to leave the screen.
+    pub fn finish_hidden(&mut self, ids: &[u16], cx: &mut Context<Self>) {
+        if self.drag.as_ref().is_some_and(|d| ids.contains(&d.id)) {
+            self.release(cx);
+        }
+        if self.edit.as_ref().is_some_and(|e| ids.contains(&e.id)) {
+            self.commit(cx);
+        }
+    }
+
+    fn commit(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.edit.take() else { return };
+        let text = e.editor.field.read(cx).text().trim();
+        if let Some(value) = self.parameter(e.id).and_then(|p| p.parse(text)) {
+            self.turn(vec![(e.id, value)], true, cx);
+        }
+        cx.defer(move |cx| {
+            let _ = e.window.update(cx, |_, w, cx| e.restore(w, cx));
+        });
+        cx.notify();
+    }
+
+    /// A custom field uses an ID outside the parameter table.
+    pub fn open_field(
+        &mut self,
+        id: u16,
+        text: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        accept: impl Fn(&mut Self, &str, &mut Context<Self>) -> bool + 'static,
+    ) {
+        self.watch(w, cx);
+        let previous = w.focused(cx);
+        let editor = widgets::Editor::open(text, w, cx, accept, |p| p.edit = None);
+        self.edit = Some(Editing {
+            id,
+            editor,
+            previous,
+            window: w.window_handle(),
+        });
+    }
+
+    fn listener<E: 'static>(
+        &self,
+        f: impl Fn(&mut Self, &E, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl Fn(&E, &mut Window, &mut App) + 'static {
+        let view = self.view.clone();
+        move |e, w, cx| {
+            let _ = view.update(cx, |p, cx| f(p, e, w, cx));
+        }
+    }
+    fn cancel_edit(&mut self, w: &mut Window, cx: &mut App) {
+        if let Some(e) = self.edit.take() {
+            e.restore(w, cx);
+        }
+    }
+
+    fn wheel(&mut self, id: u16, e: &gpui::ScrollEvent, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if self.held(id) {
+            return;
+        }
+        let Some(p) = self.parameter(id) else {
+            return;
+        };
+        let dy = e.delta.pixel_delta(px(12.)).y;
+        if dy == px(0.) || p.kind == Kind::Switch {
+            return;
+        }
+        let step = match p.kind {
+            Kind::Choice(_) => f64::from(dy / px(1.)).signum(),
+            _ => f64::from(dy / px(if e.modifiers.shift { 6000. } else { 600. })),
+        };
+        let value = self.value(id);
+        let next = if matches!(p.kind, Kind::Choice(_)) {
+            p.clamp(value + step)
+        } else {
+            p.from_unit(p.to_unit(value) + step)
+        };
+        if next != value {
+            self.turn(vec![(id, next)], true, cx);
+        }
+    }
+
+    fn tracker(&self) -> Option<gpui::Canvas<()>> {
+        self.drag.as_ref()?;
+        let view = self.view.clone();
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |_, (), window, _| {
+                    crate::follow_drag(window, move |event, _, cx| {
+                        let _ = view.update(cx, |p, cx| match event {
+                            Some(e) => p.moved(e, cx),
+                            None => p.release(cx),
+                        });
+                    });
+                },
+            )
+            .absolute(),
+        )
+    }
+
+    pub fn editor(&self, id: u16) -> Option<Div> {
+        let e = self.edit.as_ref().filter(|e| e.id == id)?;
+        Some(
+            div()
+                .w_full()
+                .h(px(26.))
+                .text_color(theme::text())
+                .on_mouse_down_out(self.listener(move |_, _, w, cx| {
+                    // Let a mode tab finish the value before the outside click cancels it.
+                    cx.defer_in(w, move |p, w, cx| {
+                        if p.edit.as_ref().is_some_and(|e| e.id == id) {
+                            p.cancel_edit(w, cx);
+                            cx.notify();
+                        }
+                    });
+                }))
+                .child(e.editor.field.clone()),
+        )
+    }
+
+    fn dot(&self, id: u16) -> Option<Div> {
+        let dot = div().size(px(5.)).rounded_full().bg(theme::cycle());
+        self.automated.contains(&id).then_some(dot)
+    }
+
+    pub fn mark(&self, id: u16) -> Option<Div> {
+        let dot = self.dot(id)?;
+        Some(dot.absolute().top(px(4.)).left(px(5.)))
+    }
+}
+
+mod controls;
+pub use controls::Handle;
+
+mod envelope;
+
+#[cfg(test)]
+mod tests;

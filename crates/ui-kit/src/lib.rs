@@ -1,7 +1,9 @@
 //! Small widgets shared by the parts of the window.
 
 pub mod editor_paint;
+mod envelope;
 pub mod icons;
+pub mod parameters;
 pub mod text_field;
 pub mod theme;
 
@@ -568,13 +570,22 @@ fn follow_pointer(
     window: &mut Window,
     on_change: impl Fn(Option<Point<Pixels>>, &mut Window, &mut App) + 'static,
 ) {
+    follow_drag(window, move |event, w, cx| {
+        on_change(event.map(|e| e.position), w, cx)
+    });
+}
+
+fn follow_drag(
+    window: &mut Window,
+    on_change: impl Fn(Option<&MouseMoveEvent>, &mut Window, &mut App) + 'static,
+) {
     let on_change = std::rc::Rc::new(on_change);
     let on_release = on_change.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase.capture() {
             // Without a button, the release happened where nobody saw it.
             let is_down = event.pressed_button == Some(MouseButton::Left);
-            on_change(is_down.then_some(event.position), window, cx);
+            on_change(is_down.then_some(event), window, cx);
         }
     });
     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {

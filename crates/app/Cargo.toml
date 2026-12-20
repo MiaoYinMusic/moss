@@ -27,7 +27,6 @@ serde_json.workspace = true
 moss-project-model.workspace = true
 moss-audio-engine.workspace = true
 moss-effects.workspace = true
-moss-sound-kit.workspace = true
 moss-ui-kit.workspace = true
 moss-plugin-host.workspace = true
 moss-media-files.workspace = true

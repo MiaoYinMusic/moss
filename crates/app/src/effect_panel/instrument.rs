@@ -157,6 +157,7 @@ impl Panel {
         )
     }
     pub(super) fn instrument(&self, kind: Instrument, cx: &Context<Self>) -> Div {
+        let params = self.parameters.read(cx);
         let body = div().absolute().inset_0();
         match kind {
             Instrument::Synth => {
@@ -179,7 +180,7 @@ impl Panel {
                 ];
                 self.envelope_cards(body, 265., false, cx).children(
                     rows.into_iter()
-                        .map(|(y, name, ids)| self.group(area(10., y, 878., 106.), name, &ids, cx)),
+                        .map(|(y, name, ids)| params.card(area(10., y, 878., 106.), name, &ids)),
                 )
             }
             Instrument::Drums => {
@@ -206,6 +207,12 @@ impl Panel {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |p, _, _, cx| {
+                            if p.selection.pad != i {
+                                let ids: [u16; 5] = std::array::from_fn(|j| {
+                                    2100 + (p.selection.pad * 5 + j) as u16
+                                });
+                                p.parameters.update(cx, |p, cx| p.finish_hidden(&ids, cx));
+                            }
                             p.selection.pad = i;
                             p.play(key, cx);
                         }),
@@ -222,11 +229,10 @@ impl Panel {
                 }
                 let ids: [u16; 5] =
                     std::array::from_fn(|j| 2100 + (self.selection.pad * 5 + j) as u16);
-                body.child(self.group(
+                body.child(params.card(
                     area(12., 316., 584., 111.),
                     PADS[self.selection.pad].1,
                     &ids,
-                    cx,
                 ))
             }
             Instrument::Sampler => self.sampler(body, cx),
@@ -242,7 +248,7 @@ impl Panel {
             return false;
         };
         cx.notify();
-        if !self.slicing(id) || !self.data.zones.iter().any(|s| s.id == id) {
+        if !self.slicing(id, cx) || !self.data.zones.iter().any(|s| s.id == id) {
             return false;
         }
         cx.emit(PanelEvent::Slice(
@@ -251,10 +257,10 @@ impl Panel {
         ));
         true
     }
-    fn select_zone(&mut self, zone: ZoneId) {
+    fn select_zone(&mut self, zone: ZoneId, cx: &App) {
         self.selection.learn = None;
         self.selection.zone = Some(zone);
-        self.cancel_hidden_cut();
+        self.cancel_hidden_cut(cx);
     }
 
     pub(super) fn sync_zones(&mut self, zones: &[ZoneView]) {
@@ -295,7 +301,8 @@ impl Panel {
     }
 
     fn envelope_cards(&self, mut body: Div, y: f32, sampler: bool, cx: &Context<Self>) -> Div {
-        let release = !sampler || self.value(2040) == 0.;
+        let params = self.parameters.read(cx);
+        let release = !sampler || self.value(2040, cx) == 0.;
         for (x, title, ids, knobs) in [
             (
                 10.,
@@ -311,58 +318,29 @@ impl Panel {
             ),
         ] {
             let filter = ids[0] == 2010;
-            let dim = filter && self.value(2000) == 3.;
+            let dim = filter && self.value(2000, cx) == 3.;
             let top = if sampler { 114. } else { 28. };
-            let mut card = area(x, y, 435., top + 106.)
-                .rounded(px(7.))
-                .bg(theme::card())
-                .child(
-                    area(10., 6., 140., 18.)
-                        .text_color(theme::text_dim())
-                        .text_size(px(11.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(title),
-                );
+            let mut card =
+                params.envelope_card(area(x, y, 435., top + 106.), title, ids, release, dim, top);
             if sampler {
                 if filter {
-                    card =
-                        card.child(area(309., 4., 118., 24.).child(self.control(2000, true, cx)));
+                    card = card.child(area(309., 4., 118., 24.).child(params.control(2000, true)));
                 }
-                card = card.child(self.row(
+                card = card.child(params.row(
                     area(8., 29., 419., 81.).when(dim, |d| d.opacity(0.5)),
                     knobs,
-                    cx,
                 ));
             }
-            let frame = area(8., top, 419., 102.);
-            body = body.child(card.child(self.envelope(frame, title, ids, release, dim, cx)));
+            body = body.child(card);
         }
         body
     }
 
-    fn mode_tabs(&self, cx: &Context<Self>) -> Div {
-        let Kind::Choice(items) = self.data.effect.parameter(2040).unwrap().kind else {
-            unreachable!()
-        };
-        area(10., 42., 258., 26.)
-            .flex()
-            .gap(px(3.))
-            .children(items.iter().enumerate().map(|(i, &label)| {
-                let on = self.value(2040) == i as f64;
-                let tab = button(label, on)
-                    .relative()
-                    .flex_1()
-                    .h_full()
-                    .when(on, |d| d.children(self.mark(2040)));
-                self.target(tab, controls::Target::Tab(2040, i), cx)
-                    .when(!on, |d| d.hover(|s| s.bg(theme::control_hover())))
-            }))
-    }
-
     fn sampler(&self, body: Div, cx: &Context<Self>) -> Div {
+        let params = self.parameters.read(cx);
         let mut body = self
             .envelope_cards(body.font_features(widgets::even_digits()), 433., true, cx)
-            .child(self.mode_tabs(cx));
+            .child(params.tabs(area(10., 42., 258., 26.), 2040));
         let zones = &self.data.zones;
         let current = zones
             .iter()
@@ -386,7 +364,7 @@ impl Panel {
             .trim
             .filter(|t| t.id == id)
             .map_or(view.zone, |t| t.preview);
-        let slicing = self.slicing(id);
+        let slicing = self.slicing(id, cx);
         body = body
             .child(
                 area(282., 42., 530., 26.)
@@ -449,7 +427,7 @@ impl Panel {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |p, _, _, cx| {
-                            p.select_zone(zone);
+                            p.select_zone(zone, cx);
                             p.selection.held = Some(zone);
                             cx.emit(PanelEvent::Preview(zone, true));
                             cx.notify();
@@ -467,7 +445,7 @@ impl Panel {
                 button(text, false).size_full().on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |p, _, _, cx| {
-                        p.select_zone(zone);
+                        p.select_zone(zone, cx);
                         cx.notify();
                     }),
                 ),

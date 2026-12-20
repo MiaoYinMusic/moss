@@ -20,8 +20,7 @@
 ```text
 app ──► actions ──► project-session ──► project-model
  │                       ├──► audio-engine ──► project-model
- ├──► sound-kit          │
- ├──► ui-kit             │
+ ├──► ui-kit → sound-kit │
  └──► project-session    ├──► plugin-host ──► audio-engine
                          ├──► effects ──► sound-kit、audio-engine
                          ├──► instruments ──► sound-kit、audio-engine、project-model
@@ -40,8 +39,8 @@ app ──► actions ──► project-session ──► project-model
 | `media-files` | 把录音存进工程，显示波形，并在 Moss 与其他软件之间交换音频和 MIDI 文件。 | 其他 crate |
 | `time-stretch` | 让录音跟上工程速度，并能单独调整一个音的音高。 | 其他 crate |
 | `audio-engine` | 把轨道混成听得到的声音，接收录音输入，也能离线渲染。 | UI、具体插件格式 |
-| `sound-kit` | 定义参数，记录手动修改。合成器和采样器共用声部的包络和滤波器。界面用这里的包络曲线绘制各个阶段。 | GPUI、其他 Moss 包 |
-| `ui-kit` | 在 Moss 窗口里共用按钮、菜单、文本框和绘图工具。 | 其他 Moss 包 |
+| `sound-kit` | 定义参数，记录手动修改。合成器和采样器共用声部的包络和滤波器。控件库用这里的包络曲线绘制各个阶段。 | GPUI、其他 Moss 包 |
+| `ui-kit` | 共用按钮、菜单、文本框、参数控件和包络图。用 sound-kit 的参数表和曲线。 | 除 sound-kit 外的 Moss 包 |
 | `instruments` | 用内置合成器、鼓机和采样器演奏 MIDI 音符。 | UI |
 | `effects` | 用内置效果器调整音色、动态、空间感和响度。 | UI、工程 |
 | `plugin-host` | 让用户查找、加载和操作外部插件，单个插件崩溃后可以重新加载。 | GPUI |
@@ -126,7 +125,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 - **文件面板**都经过 `file_dialogs.rs`，脚本才能替用户选文件。用脚本操作 Moss 的方法见 [界面测试](ui-tests.md)。
 - **图标**全部自己画，在 `ui-kit/src/icons.rs`。
 - **颜色**在 `ui-kit/src/theme.rs`。
-- **包络**在 `widgets/envelope.rs`。面板调用 `self.envelope`，传入绘制区域、名称、四个参数 ID、是否显示释放段和是否调暗。
+- **参数面板**从[铃声示例](../../../crates/ui-kit/examples/bell.rs)开始。把参数表、当前值和自动化标记交给一个 `Parameters` 实体。用行、卡片和包络图排好控件，订阅 `Edit`。控件库负责拖动和输入。应用补上插槽，处理撤销，保留均衡器的频段规则、波形和切片。
 
 ### 选择与联动
 

@@ -1,7 +1,6 @@
 //! Shared controls and the parts that draw the project.
 
 pub(super) mod editor_paint;
-pub(super) mod envelope;
 pub(super) mod text_field;
 
 pub use moss_ui_kit::*;

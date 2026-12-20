@@ -20,8 +20,7 @@ The diagram shows the main dependencies. The restrictions in the table apply to 
 ```text
 app ──► actions ──► project-session ──► project-model
  │                       ├──► audio-engine ──► project-model
- ├──► sound-kit          │
- ├──► ui-kit             │
+ ├──► ui-kit → sound-kit │
  └──► project-session    ├──► plugin-host ──► audio-engine
                          ├──► effects ──► sound-kit, audio-engine
                          ├──► instruments ──► sound-kit, audio-engine, project-model
@@ -40,8 +39,8 @@ app ──► actions ──► project-session ──► project-model
 | `media-files` | Stores recordings in the project, supplies waveform data and exchanges audio and MIDI files with other software. | Other crates |
 | `time-stretch` | Matches recordings to the project tempo and adjusts the pitch of individual notes. | Other crates |
 | `audio-engine` | Mixes tracks for playback, receives recording input and renders offline. | UI, specific plug-in formats |
-| `sound-kit` | Defines parameters and tracks manual edits. Synth and Sampler share the voice envelopes and filter. The app uses the envelope curve to draw each stage. | GPUI, other Moss crates |
-| `ui-kit` | Share buttons, menus, text fields and drawing tools across Moss windows. | Other Moss crates |
+| `sound-kit` | Defines parameters and tracks manual edits. Synth and Sampler share the voice envelopes and filter. The UI kit uses the envelope curve to draw each stage. | GPUI, other Moss crates |
+| `ui-kit` | Shares buttons, menus, text fields, parameter controls and envelope views. Uses the tables and curves from sound-kit. | Moss crates except sound-kit |
 | `instruments` | Plays MIDI notes with the built-in synth, drum machine and sampler. | UI |
 | `effects` | Shapes tone, dynamics, space and loudness with built-in effects. | UI, project |
 | `plugin-host` | Finds, loads and controls external plug-ins. Reloads individual plug-ins after a crash. | GPUI |
@@ -128,7 +127,7 @@ application             App-wide profile, keyboard, plug-in list, start window, 
 - **File dialogs** all go through `file_dialogs.rs` so scripts can choose files for the user. See [UI tests](ui-tests.md).
 - **Icons** are custom drawings in `ui-kit/src/icons.rs`.
 - **Colors** live in `ui-kit/src/theme.rs`.
-- **Envelopes** live in `widgets/envelope.rs`. Panels call `self.envelope` with a frame, a name, four parameter IDs and the release and dim flags.
+- **Parameter panels** start with the [Bell example](../../../crates/ui-kit/examples/bell.rs). Give one `Parameters` entity the table, values and automation marks. Lay out rows, cards and envelopes, then listen for `Edit`. The kit handles drags and typing. The app adds the slot, routes undo and keeps EQ band rules, waveforms and slices.
 
 ### Selection and linked controls
 

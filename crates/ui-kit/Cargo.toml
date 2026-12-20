@@ -9,8 +9,13 @@ description = "Shared GPUI controls and drawing helpers for Moss windows."
 drive = []
 
 [dependencies]
+moss-sound-kit.workspace = true
 gpui.workspace = true
 unicode-segmentation = "=1.14.0"
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+
+[[example]]
+name = "bell"
+test = true

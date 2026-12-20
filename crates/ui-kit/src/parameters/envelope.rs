@@ -1,32 +1,36 @@
 //! Bind an envelope drawing to four panel controls.
-use super::{controls::Target, *};
+use super::{
+    controls::{area, centered},
+    *,
+};
+use gpui::CursorStyle;
 use widgets::envelope::{Envelope, Handle};
 
 #[derive(Clone, Copy)]
-pub(super) struct Grip {
+struct Grip {
     ids: [u16; 4],
     handle: Handle,
     shape: Envelope,
 }
 
 impl Grip {
-    pub fn knobs(&self) -> &[u16] {
+    fn knobs(&self) -> &[u16] {
         let i = self.handle as usize;
         &self.ids[i..=if self.handle == Handle::Decay { 2 } else { i }]
     }
 
-    pub fn key(self) -> String {
+    fn key(self) -> String {
         let name = ["attack", "decay", "sustain", "release"][self.handle as usize];
         format!("envelope-{}-{name}", self.ids[0])
     }
 
-    pub fn moved(&mut self, delta: Pos, data: &PanelData, held: &[(u16, f64)]) -> Vec<(u16, f64)> {
+    fn moved(&mut self, delta: Pos, data: &Parameters, held: &[(u16, f64)]) -> Vec<(u16, f64)> {
         let mut turns = Vec::new();
         let first = self.handle as usize;
         for axis in first..first + self.knobs().len() {
             let id = self.ids[axis];
-            let p = data.effect.parameter(id).unwrap();
-            let value = data.values[&id];
+            let p = data.parameter(id).unwrap();
+            let value = data.value(id);
             let current = p.to_unit(value);
             let owned = held.iter().any(|k| k.0 == id);
             if !owned {
@@ -54,24 +58,18 @@ fn short(p: &Parameter, value: f64) -> String {
     p.text((value * scale).round() / scale)
 }
 
-impl Panel {
-    pub(super) fn envelope(
+impl Parameters {
+    pub fn envelope_card(
         &self,
         frame: Div,
         name: &'static str,
         ids: [u16; 4],
         release: bool,
         dim: bool,
-        cx: &Context<Self>,
+        top: f32,
     ) -> Div {
         let shape = Envelope {
-            units: ids.map(|id| {
-                self.data
-                    .effect
-                    .parameter(id)
-                    .unwrap()
-                    .to_unit(self.value(id))
-            }),
+            units: ids.map(|id| self.parameter(id).unwrap().to_unit(self.value(id))),
             width: 419.,
             height: 76.,
             release,
@@ -86,14 +84,8 @@ impl Panel {
             });
         for handle in shape.handles() {
             let grip = Grip { ids, handle, shape };
-            let active = self.drag.as_ref().is_some_and(
-                |d| matches!(d.target, Target::Envelope(g) if g.ids == ids && g.handle == handle),
-            );
-            drawing = drawing.child(self.target(
-                shape.handle(handle, active),
-                Target::Envelope(grip),
-                cx,
-            ));
+            let active = self.active(&grip.key());
+            drawing = drawing.child(self.handle(shape.handle(handle, active), grip));
         }
         let mut row = div()
             .flex()
@@ -108,27 +100,49 @@ impl Panel {
                 .child(["A", "D", "S", "R"][i]);
             if i == 3 && !release {
                 row = row.child(cell.child(letter).child("—"));
-            } else if let Some(editor) = self.editor(id, cx) {
+            } else if let Some(editor) = self.editor(id) {
                 row = row.child(cell.child(editor));
             } else {
-                let p = self.data.effect.parameter(id).unwrap();
+                let p = self.parameter(id).unwrap();
                 cell = cell
                     .child(letter)
                     .child(short(p, self.value(id)))
                     .children(self.mark(id))
                     .cursor(CursorStyle::ResizeUpDown)
                     .rounded(px(4.));
-                row = row.child(
-                    self.target(cell, Target::Knob(id), cx)
-                        .hover(|s| s.bg(theme::control_hover())),
-                );
+                row = row.child(self.knob(cell, id).hover(|s| s.bg(theme::control_hover())));
             }
         }
         frame
-            .flex()
-            .flex_col()
-            .font_features(widgets::even_digits())
-            .child(drawing)
-            .child(row)
+            .rounded(px(7.))
+            .bg(theme::card())
+            .child(
+                area(10., 6., 140., 18.)
+                    .text_color(theme::text_dim())
+                    .text_size(px(11.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(name),
+            )
+            .child(
+                area(8., top, 419., 102.)
+                    .flex()
+                    .flex_col()
+                    .font_features(widgets::even_digits())
+                    .child(drawing)
+                    .child(row),
+            )
+    }
+}
+
+impl widgets::parameters::Handle for Grip {
+    fn key(&self) -> String {
+        (*self).key()
+    }
+    fn ids(&self) -> &[u16] {
+        self.knobs()
+    }
+    fn drag(&self) -> Box<widgets::parameters::Movement> {
+        let mut grip = *self;
+        Box::new(move |p, _, distance, held| grip.moved(distance, p, held))
     }
 }

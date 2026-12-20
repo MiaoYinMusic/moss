@@ -4419,7 +4419,6 @@ dependencies = [
  "moss-project-model",
  "moss-project-session",
  "moss-sharing",
- "moss-sound-kit",
  "moss-ui-kit",
  "postcard",
  "raw-window-handle",
@@ -4582,6 +4581,7 @@ name = "moss-ui-kit"
 version = "0.2.6"
 dependencies = [
  "gpui",
+ "moss-sound-kit",
  "unicode-segmentation",
 ]
 
