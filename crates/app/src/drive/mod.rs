@@ -1264,7 +1264,7 @@ fn note_fields(window: &mut Window, cx: &mut App, controls: &mut Vec<widgets::Co
             }) {
                 controls.push(widgets::Control {
                     id: "text-field".into(),
-                    text: if field.masked || field.sensitive {
+                    text: if field.is_sensitive() {
                         "[private]".into()
                     } else {
                         field.text().to_owned().into()

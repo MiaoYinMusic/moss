@@ -4,6 +4,7 @@ members = [
     "crates/project-model",
     "crates/audio-engine",
     "crates/sound-kit",
+    "crates/ui-kit",
     "crates/effects",
     "crates/instruments",
     "crates/plugin-host",
@@ -29,6 +30,7 @@ publish = false
 moss-project-model = { path = "crates/project-model" }
 moss-audio-engine = { path = "crates/audio-engine" }
 moss-sound-kit = { path = "crates/sound-kit" }
+moss-ui-kit = { path = "crates/ui-kit" }
 moss-effects = { path = "crates/effects" }
 moss-instruments = { path = "crates/instruments" }
 moss-plugin-host = { path = "crates/plugin-host" }

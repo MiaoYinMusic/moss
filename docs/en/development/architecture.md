@@ -21,6 +21,7 @@ The diagram shows the main dependencies. The restrictions in the table apply to 
 app ──► actions ──► project-session ──► project-model
  │                       ├──► audio-engine ──► project-model
  ├──► sound-kit          │
+ ├──► ui-kit             │
  └──► project-session    ├──► plugin-host ──► audio-engine
                          ├──► effects ──► sound-kit, audio-engine
                          ├──► instruments ──► sound-kit, audio-engine, project-model
@@ -40,6 +41,7 @@ app ──► actions ──► project-session ──► project-model
 | `time-stretch` | Matches recordings to the project tempo and adjusts the pitch of individual notes. | Other crates |
 | `audio-engine` | Mixes tracks for playback, receives recording input and renders offline. | UI, specific plug-in formats |
 | `sound-kit` | Defines parameters and tracks manual edits. Synth and Sampler share the voice envelopes and filter. The app uses the envelope curve to draw each stage. | GPUI, other Moss crates |
+| `ui-kit` | Share buttons, menus, text fields and drawing tools across Moss windows. | Other Moss crates |
 | `instruments` | Plays MIDI notes with the built-in synth, drum machine and sampler. | UI |
 | `effects` | Shapes tone, dynamics, space and loudness with built-in effects. | UI, project |
 | `plugin-host` | Finds, loads and controls external plug-ins. Reloads individual plug-ins after a crash. | GPUI |
@@ -124,8 +126,8 @@ application             App-wide profile, keyboard, plug-in list, start window, 
 - **Messages** from `workspace.complain` and `Session` appear in a banner for a few seconds and remain in Messages on the right.
 - **Local settings** for each project include window layout, zoom, cycle range and master volume. The profile stores audio devices, count-in, name and color. It defaults to `~/Library/Application Support/Moss`. Use `--profile` to run two independent copies on one Mac.
 - **File dialogs** all go through `file_dialogs.rs` so scripts can choose files for the user. See [UI tests](ui-tests.md).
-- **Icons** are custom drawings in `widgets/icons.rs`.
-- **Colors** live in `widgets/theme.rs`.
+- **Icons** are custom drawings in `ui-kit/src/icons.rs`.
+- **Colors** live in `ui-kit/src/theme.rs`.
 - **Envelopes** live in `widgets/envelope.rs`. Panels call `self.envelope` with a frame, a name, four parameter IDs and the release and dim flags.
 
 ### Selection and linked controls

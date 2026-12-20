@@ -4420,12 +4420,12 @@ dependencies = [
  "moss-project-session",
  "moss-sharing",
  "moss-sound-kit",
+ "moss-ui-kit",
  "postcard",
  "raw-window-handle",
  "serde",
  "serde_json",
  "sha2",
- "unicode-segmentation",
 ]
 
 [[package]]
@@ -4575,6 +4575,14 @@ name = "moss-time-stretch"
 version = "0.2.6"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "moss-ui-kit"
+version = "0.2.6"
+dependencies = [
+ "gpui",
+ "unicode-segmentation",
 ]
 
 [[package]]

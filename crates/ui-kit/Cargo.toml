@@ -1,0 +1,16 @@
+[package]
+name = "moss-ui-kit"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Shared GPUI controls and drawing helpers for Moss windows."
+
+[features]
+drive = []
+
+[dependencies]
+gpui.workspace = true
+unicode-segmentation = "=1.14.0"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
