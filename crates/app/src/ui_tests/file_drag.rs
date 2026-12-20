@@ -424,12 +424,20 @@ fn a_synth_hides_both_the_sampler_and_the_lane_preview(cx: &mut TestAppContext) 
     open_panel(&mut r, Instrument::Synth);
     let panels = r.shell(|s| s.effects.panels.clone());
     let path = audio(&r);
-    r.enter_files(point(px(710.), px(345.)), vec![path]);
+    r.enter_files(point(px(710.), px(345.)), vec![path.clone()]);
     assert!(panels.read_with(r.cx, |p, _| p.preview.is_none()));
     assert!(r.timeline.update(r.cx, |t, cx| {
         t.file_preview(Modifiers::default(), cx).is_none()
     }));
-    r.cx.simulate_event(FileDropEvent::Exited);
+    // Nothing lands behind the panel either. Files are imported in order.
+    r.cx.simulate_event(FileDropEvent::Submit {
+        position: point(px(710.), px(345.)),
+    });
+    let position = r.at(24 * Q, 0);
+    r.enter_files(position, vec![path]);
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.wait_import(|p| p.clips().next().is_some());
+    assert_eq!(r.project(|p| p.clips().len()), 1);
 }
 
 #[gpui::test]

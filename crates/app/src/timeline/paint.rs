@@ -1338,18 +1338,19 @@ fn paint_files(
         }
     };
     if let Some((row, text)) = plan.header {
-        if row == plan.first_new {
-            for (i, file) in drag
-                .files
-                .iter()
-                .filter(|f| !matches!(f.data, Data::Invalid))
-                .enumerate()
-            {
-                header(row + i, format!("{text}  ·  {}", file.name));
-            }
-        } else {
-            header(row, text.into());
-        }
+        // All of them land on one new track.
+        let mut files = (drag.files.iter()).filter(|f| !matches!(f.data, Data::Invalid));
+        let count = files.clone().count();
+        header(
+            row,
+            match files.next() {
+                Some(file) if row == plan.first_new && count == 1 => {
+                    format!("{text}  ·  {}", file.name)
+                }
+                _ if count > 1 => format!("{text}  ·  {count} samples"),
+                _ => text.into(),
+            },
+        );
     }
     for r in &plan.regions {
         if r.row >= plan.first_new {
