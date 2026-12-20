@@ -78,6 +78,6 @@ These checks cover what the automatic tests on Linux cannot. Run them after you 
 1. The window opens, draws and responds to the mouse.
 2. Create a project, add a note, quit Moss, start it again and reopen the project. The note is still there.
 3. Play a software instrument track and hear it through your output.
-4. While Moss plays, unplug the output device. Moss warns that there is no output. Plug it back in or pick another one in **Settings > Audio**, then play again and hear sound.
+4. Leave only one output: under **Sinks**, `wpctl status` lists no other sink and no **Dummy Output**. While Moss plays, unplug that output. Moss warns that there is no output. Plug it back in or pick another one in **Settings > Audio**, then play again and hear sound. If another sink is left, PipeWire moves the sound there and Moss does not warn.
 5. Start Moss with no output device connected. The song opens with the no-output warning.
 6. Key commands with Shift and a punctuation key work. For example, select a marker and press Shift+' to rename it.
