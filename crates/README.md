@@ -14,6 +14,7 @@ Follow an edit through the project, audio and sharing code. Each crate links to 
 | [moss-media-files](media-files/README.md) | Store recordings in the project, prepare waveforms and exchange audio and MIDI files with other software. |
 | [moss-time-stretch](time-stretch/README.md) | Fit recordings to the project tempo and adjust the pitch of individual notes. |
 | [moss-audio-engine](audio-engine/README.md) | Mix tracks for playback, capture input and render offline. |
+| [moss-sound-kit](sound-kit/README.md) | Define parameters and track manual edits for instruments and effects. |
 | [moss-instruments](instruments/README.md) | Play MIDI notes with the built-in synth, drums and sampler. |
 | [moss-effects](effects/README.md) | Shape tone, dynamics, space and loudness with built-in effects. |
 | [moss-plugin-host](plugin-host/README.md) | Find, load and control external plug-ins and restart individual instances after a crash. |

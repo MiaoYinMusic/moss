@@ -14,6 +14,7 @@
 | [moss-media-files](media-files/README.zh-CN.md) | 把录音存进工程，生成波形数据，并在 Moss 与其他软件之间交换音频和 MIDI 文件。 |
 | [moss-time-stretch](time-stretch/README.zh-CN.md) | 让录音跟上工程速度，并能单独调整一个音的音高。 |
 | [moss-audio-engine](audio-engine/README.zh-CN.md) | 把轨道混成听得到的声音，接收录音输入，也能离线渲染。 |
+| [moss-sound-kit](sound-kit/README.zh-CN.md) | 为乐器和效果器定义参数，记录手动修改。 |
 | [moss-instruments](instruments/README.zh-CN.md) | 用内置合成器、鼓机和采样器演奏 MIDI 音符。 |
 | [moss-effects](effects/README.zh-CN.md) | 用内置效果器调整音色、动态、空间感和响度。 |
 | [moss-plugin-host](plugin-host/README.zh-CN.md) | 让用户查找、加载和操作外部插件，单个插件崩溃后可以重新加载。 |

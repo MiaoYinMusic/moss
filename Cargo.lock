@@ -4458,6 +4458,7 @@ name = "moss-effects"
 version = "0.2.6"
 dependencies = [
  "moss-audio-engine",
+ "moss-sound-kit",
 ]
 
 [[package]]
@@ -4465,9 +4466,9 @@ name = "moss-instruments"
 version = "0.2.6"
 dependencies = [
  "moss-audio-engine",
- "moss-effects",
  "moss-media-files",
  "moss-project-model",
+ "moss-sound-kit",
 ]
 
 [[package]]
@@ -4563,6 +4564,10 @@ dependencies = [
  "subtle",
  "tokio",
 ]
+
+[[package]]
+name = "moss-sound-kit"
+version = "0.2.6"
 
 [[package]]
 name = "moss-time-stretch"

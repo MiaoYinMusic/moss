@@ -473,3 +473,126 @@ fn ordinary_sampler_notes_still_render_both_layers_sample_for_sample() {
         assert_eq!(r, play(vec![high], 73).1);
     }
 }
+
+// These hashes must match on every platform. The render path uses fixed
+// polynomials for sine, pitch and curved automation, including the sinc kernel.
+// Loop wrap uses % (fmod on macOS), and drums use sqrt. Neither needs
+// a platform-specific approximation to a transcendental function.
+#[test]
+fn instrument_samples_match_at_every_block_size() {
+    use Instrument::*;
+    use NoteKind::*;
+    let event = |offset, key, kind| NoteEvent { offset, key, kind };
+    let automate = |offset, id, value| event(offset, 0, Parameter { id, value });
+    let control = |offset, controller, value| event(offset, 0, Control { controller, value });
+    let notes = [
+        automate(0, 2006, 0.217),
+        event(3, 60, On { velocity: 0.38 }),
+        automate(97, 2001, 0.623),
+        control(173, 1, 0.71),
+        event(253, 0, PitchBend(-0.37)),
+        on(623, 67),
+        control(750, 64, 1.),
+        event(811, 67, Off),
+        event(1279, 60, Off),
+        automate(1340, 2009, 0.31),
+        control(1793, 64, 0.),
+        on(2145, 53),
+        on(2145, 64),
+        on(2718, 69),
+        on(2718, 73),
+    ];
+    let drums = [
+        on(0, 36),
+        on(92, 46),
+        on(710, 42),
+        on(827, 38),
+        on(1234, 46),
+        on(1999, 44),
+    ];
+    for (kind, preset, expected) in [
+        (Synth, 0, [0x452dc40aed80eb81u64, 0xc3708d9c846bc205]),
+        (Synth, 1, [0xe6e9ff54a4b62361u64, 0xf3c8d168770b37a5]),
+        (Synth, 3, [0xec1167c1ed283d52u64, 0xabd17a0392c900eb]),
+        (Drums, 2, [0xc4d4361d8cd3d685u64, 0xd3e1e7da01209874]),
+        (Sampler, 0, [0x28f4fdba3b38f4a2u64, 0xe88a6d652b28aed7]),
+        (Sampler, 1, [0x2ff210e235df4348u64, 0x48334d5bb0105537]),
+        (Sampler, 2, [0xacdaef64c24d41fdu64, 0xe8320a32d807409f]),
+    ] {
+        let mut values = kind.preset(preset).unwrap();
+        if kind == Synth && preset == 0 {
+            values.push((2015, 2.)); // Steal both voices on the last chord.
+        }
+        let samples = if kind == Sampler {
+            layers(preset == 2)
+        } else {
+            vec![]
+        };
+        for (rate, reference) in [44100., 48000.].into_iter().zip(expected) {
+            for block in [1, 64, 512] {
+                let (mut player, controls) = create(kind, rate, &values, samples.clone());
+                let events = if kind == Drums {
+                    &drums[..]
+                } else {
+                    &notes[..]
+                };
+                let mut hash = 0xcbf29ce484222325_u64;
+                let mut start = 0;
+                for (end, cutoff) in [
+                    (3072, None),
+                    (3085, Some(340.)),
+                    (3106, Some(7400.)),
+                    (3172, Some(7400.)),
+                    (6144, Some(220.)),
+                ] {
+                    if let Some(value) = cutoff {
+                        controls.set(2001, value);
+                    }
+                    let (left, right) = render(
+                        &mut *player,
+                        end - start,
+                        block,
+                        if start == 0 { events } else { &[] },
+                    );
+                    for sample in left.into_iter().zip(right).flat_map(|(l, r)| [l, r]) {
+                        for b in sample.to_bits().to_le_bytes() {
+                            hash = (hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
+                        }
+                    }
+                    start = end;
+                }
+                assert_eq!(
+                    hash, reference,
+                    "{kind:?} preset {preset} at {rate} Hz, block {block}"
+                );
+            }
+        }
+    }
+}
+
+fn layers(slice: bool) -> Vec<Sample> {
+    let mut soft = Zone::new(moss_project_model::FileHash([1; 32]), 1536);
+    soft.sustain = Some((173, 712));
+    soft.crossfade = 93;
+    soft.velocities = (1, 63);
+    let mut loud = soft;
+    loud.velocities = (64, 127);
+    loud.reverse = true;
+    loud.pan = 0.43;
+    let data: Arc<[f32]> = (0..3072)
+        .map(|i| ((i * 79 % 257) - 128) as f32 / 256.)
+        .collect();
+    if slice {
+        soft.keys = (0, 63);
+        loud.keys = (64, 127);
+        soft.velocities = (1, 127);
+        loud.velocities = (1, 127);
+        loud.start = 712;
+        loud.sustain = None;
+        loud.crossfade = 0;
+        loud.choke = 1;
+        soft.choke = 1;
+    }
+    assert!(soft.valid() && loud.valid());
+    vec![(soft, data.clone()), (loud, data)]
+}

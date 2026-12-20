@@ -5,16 +5,13 @@ mod parameters;
 mod sample;
 mod synth;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
-use moss_effects::{Kind, Parameter};
 use moss_project_model::Zone;
+use moss_sound_kit::{Kind, Manual, Parameter, sample_rate_or_default};
 pub use parameters::{Instrument, PADS};
 use std::{
     sync::{
         Arc,
-        atomic::{
-            AtomicBool, AtomicU64,
-            Ordering::{Acquire, Relaxed, Release},
-        },
+        atomic::{AtomicBool, Ordering::Release},
     },
     time::Instant,
 };
@@ -23,18 +20,12 @@ pub type Sample = (Zone, Arc<[f32]>);
 type Frame = [f64; 2];
 
 #[derive(Clone)]
-pub struct Controls(Arc<[Knob]>);
-struct Knob {
-    param: &'static Parameter,
-    bits: AtomicU64,
-    revision: AtomicU64,
-}
+pub struct Controls(Arc<[Manual]>);
 
 impl Controls {
     pub fn set(&self, id: u16, value: f64) {
         if let Some(k) = self.0.iter().find(|k| k.param.id == id) {
-            k.bits.store(k.param.clamp(value).to_bits(), Relaxed);
-            k.revision.fetch_add(1, Release);
+            k.set(value);
         }
     }
 }
@@ -71,27 +62,16 @@ pub fn preview(
 
 impl Player {
     fn new(kind: Instrument, rate: f64, values: &[(u16, f64)], mut samples: Vec<Sample>) -> Self {
-        let rate = if (8000.0..=384000.).contains(&rate) {
-            rate
-        } else {
-            48000.
-        };
+        let rate = sample_rate_or_default(rate);
         let mut v = [0.; 80];
         let knobs = kind
             .parameters()
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                v[i] = values
-                    .iter()
-                    .rev()
-                    .find(|k| k.0 == p.id)
-                    .map_or(p.default, |k| p.clamp(k.1));
-                Knob {
-                    param: p,
-                    bits: AtomicU64::new(v[i].to_bits()),
-                    revision: AtomicU64::new(0),
-                }
+                let manual = Manual::new(p, values);
+                v[i] = manual.get();
+                manual
             })
             .collect();
         samples.retain(|(z, data)| z.valid() && z.end <= data.len() as u64 / 2);
@@ -545,11 +525,8 @@ impl AudioProcessor for Player {
         r: &mut [f32],
     ) {
         for i in 0..self.controls.0.len() {
-            let k = &self.controls.0[i];
-            let rev = k.revision.load(Acquire);
-            if rev != self.revisions[i] {
-                self.revisions[i] = rev;
-                self.set(i, f64::from_bits(k.bits.load(Relaxed)));
+            if let Some(value) = self.controls.0[i].changed(&mut self.revisions[i]) {
+                self.set(i, value);
             }
         }
         for i in 0..l.len() {

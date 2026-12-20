@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/project-model",
     "crates/audio-engine",
+    "crates/sound-kit",
     "crates/effects",
     "crates/instruments",
     "crates/plugin-host",
@@ -27,6 +28,7 @@ publish = false
 [workspace.dependencies]
 moss-project-model = { path = "crates/project-model" }
 moss-audio-engine = { path = "crates/audio-engine" }
+moss-sound-kit = { path = "crates/sound-kit" }
 moss-effects = { path = "crates/effects" }
 moss-instruments = { path = "crates/instruments" }
 moss-plugin-host = { path = "crates/plugin-host" }

@@ -21,8 +21,8 @@ The diagram shows the main dependencies. The restrictions in the table apply to 
 app ──► actions ──► project-session ──► project-model
  │                       ├──► audio-engine ──► project-model
  └──► project-session    ├──► plugin-host ──► audio-engine
-                         ├──► effects ──► audio-engine
-                         ├──► instruments ──► effects, audio-engine, project-model
+                         ├──► effects ──► sound-kit, audio-engine
+                         ├──► instruments ──► sound-kit, audio-engine, project-model
                          ├──► media-files, midi-input, time-stretch
                          ├──► voice-chat
                          └──► sharing ──► sharing-network
@@ -38,6 +38,7 @@ app ──► actions ──► project-session ──► project-model
 | `media-files` | Stores recordings in the project, supplies waveform data and exchanges audio and MIDI files with other software. | Other crates |
 | `time-stretch` | Matches recordings to the project tempo and adjusts the pitch of individual notes. | Other crates |
 | `audio-engine` | Mixes tracks for playback, receives recording input and renders offline. | UI, specific plug-in formats |
+| `sound-kit` | Defines parameters and tracks manual edits for instruments and effects. | GPUI, other Moss crates |
 | `instruments` | Plays MIDI notes with the built-in synth, drum machine and sampler. | UI |
 | `effects` | Shapes tone, dynamics, space and loudness with built-in effects. | UI, project |
 | `plugin-host` | Finds, loads and controls external plug-ins. Reloads individual plug-ins after a crash. | GPUI |
