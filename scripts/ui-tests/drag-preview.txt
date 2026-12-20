@@ -7,3 +7,9 @@ wait 1
 shot preview.png
 exit-file
 shot exited.png
+drag-file 650,165 loop.wav
+drop-file
+wait 1
+wait-idle
+shot dropped.png
+quit

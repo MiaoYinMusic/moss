@@ -367,6 +367,7 @@ enum Action<'a> {
     PasteFile(&'a str),
     Mouse(&'a str, Target<'a>, Modifiers),
     DragFile(Target<'a>, &'a str),
+    DropFile,
     ExitFile,
     Drag(Target<'a>, Target<'a>, Modifiers, Duration),
     Scroll(Target<'a>, Position, Modifiers),
@@ -476,6 +477,7 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
             ensure!(!line.is_empty(), "Supply a path for drag-file.");
             return Ok(Action::DragFile(at, line));
         }
+        "drop-file" => Action::DropFile,
         "exit-file" => Action::ExitFile,
         "window" | "type" | "paste-file" | "choose" | "shot" | "text" | "state" | "project"
         | "clock" => {
@@ -870,6 +872,14 @@ impl Driver {
                     Modifiers::default(),
                     cx,
                 )?;
+            }
+            Action::DropFile => {
+                let position = self.pointer;
+                self.event(
+                    gpui::FileDropEvent::Submit { position },
+                    Modifiers::default(),
+                    cx,
+                )?
             }
             Action::ExitFile => {
                 self.event(gpui::FileDropEvent::Exited, Modifiers::default(), cx)?

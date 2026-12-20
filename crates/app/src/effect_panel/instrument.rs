@@ -228,7 +228,7 @@ impl Panel {
             .unwrap_or(0);
         let Some(view) = zones.get(current) else {
             return body.child(
-                area(10., 45., 878., 300.)
+                area(10., 45., 878., 380.)
                     .bg(theme::lcd())
                     .rounded(px(7.))
                     .flex()
@@ -273,7 +273,11 @@ impl Panel {
                             .text_size(px(10.))
                             .max_w(px(70.))
                             .truncate()
-                            .child(s.name.clone()),
+                            .child(if s.state == FileState::Ready {
+                                s.name.clone()
+                            } else {
+                                "Waiting".into()
+                            }),
                     )
                     .debug_selector(move || format!("zone-{i}"))
                     .id(("zone", i))

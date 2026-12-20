@@ -1603,13 +1603,22 @@ impl Render for ProjectWindow {
             .id("tracks")
             .flex_1()
             .min_h_0()
-            .on_drag_move(
-                cx.listener(|this, event: &gpui::DragMoveEvent<ExternalPaths>, _, cx| {
+            .on_drag_move(cx.listener(
+                |this, event: &gpui::DragMoveEvent<ExternalPaths>, window, cx| {
+                    // After a key press GPUI treats nothing as hovered until the
+                    // mouse moves, and a file drag does not count as that. The
+                    // drop would be ignored.
+                    if window.last_input_was_keyboard() {
+                        let moved = event.event.clone();
+                        window.defer(cx, |window, cx| {
+                            window.dispatch_event(gpui::PlatformInput::MouseMove(moved), cx);
+                        });
+                    }
                     let paths = event.drag(cx).clone();
                     this.timeline
                         .update(cx, |t, cx| t.drag_files(&paths, event.event.position, cx));
-                }),
-            )
+                },
+            ))
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 this.dropped(files, window, cx);
             }))

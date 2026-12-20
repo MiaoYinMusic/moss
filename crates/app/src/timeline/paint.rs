@@ -339,7 +339,15 @@ impl Painter<'_> {
             if !clip.intersects(&bounds) {
                 continue;
             }
-            *clip = if clip.left() < bounds.left() {
+            let height = match label.content {
+                Content::Text(_) => LABEL_HEIGHT,
+                Content::Icon(_, size) => size,
+            };
+            *clip = if bounds.top() >= label.origin.y + px(height) {
+                Bounds::from_corners(clip.origin, point(clip.right(), bounds.top()))
+            } else if bounds.bottom() <= label.origin.y {
+                Bounds::from_corners(point(clip.left(), bounds.bottom()), clip.bottom_right())
+            } else if clip.left() < bounds.left() {
                 Bounds::from_corners(clip.origin, point(bounds.left(), clip.bottom()))
             } else {
                 let left = bounds.right().min(clip.right());
@@ -1301,8 +1309,17 @@ fn paint_files(
     let plan = t.file_preview(p.window.modifiers(), cx)?;
     let lanes = t.areas.lanes;
     let headers = t.areas.headers;
+    // New rows can be below the window. Then they stand at its lower edge.
+    let hidden = (t.lane_bounds(plan.first_new).bottom() - lanes.bottom()).max(px(0.));
+    let lane_bounds = |row| {
+        let mut lane = t.lane_bounds(row);
+        if row >= plan.first_new {
+            lane.origin.y -= hidden;
+        }
+        lane
+    };
     let mut header = |row, label: String| {
-        let lane = t.lane_bounds(row);
+        let lane = lane_bounds(row);
         let area = Bounds::new(
             point(headers.left(), lane.top()),
             size(headers.size.width, lane.size.height),
@@ -1310,6 +1327,7 @@ fn paint_files(
         .intersect(&headers);
         if area.size.height > px(0.) {
             p.cover_labels(area);
+            p.rect(area, theme::window());
             p.rounded(area, 5., theme::accent().opacity(0.75));
             p.label(
                 label,
@@ -1339,9 +1357,12 @@ fn paint_files(
         }
     }
     for r in &plan.regions {
-        let lane = t.lane_bounds(r.row);
+        let lane = lane_bounds(r.row);
         if r.row >= plan.first_new && lane.bottom() > lanes.top() && lane.top() < lanes.bottom() {
-            p.rect(lane.intersect(&lanes), theme::accent_soft());
+            let area = lane.intersect(&lanes);
+            p.cover_labels(area);
+            p.rect(area, theme::window());
+            p.rect(area, theme::accent_soft());
         }
         let mut palette = colors(
             0,

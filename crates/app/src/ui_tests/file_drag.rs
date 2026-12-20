@@ -401,6 +401,24 @@ fn open_panel(r: &mut Rig, kind: Instrument) -> moss_project_model::SlotId {
 }
 
 #[gpui::test]
+fn a_file_lands_after_the_last_input_was_a_key(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let path = audio(&r);
+    let position = r.at(Q, 0);
+    r.press("escape", false);
+    r.enter_files(position, vec![path.clone()]);
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.wait_import(|p| p.clips().len() == 1);
+
+    let slot = open_panel(&mut r, Instrument::Sampler);
+    let position = point(px(710.), px(345.));
+    r.press("escape", false);
+    r.enter_files(position, vec![path]);
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.wait_import(|p| p.zones(slot).count() == 1);
+}
+
+#[gpui::test]
 fn a_synth_hides_both_the_sampler_and_the_lane_preview(cx: &mut TestAppContext) {
     let mut r = project(cx);
     open_panel(&mut r, Instrument::Synth);
@@ -417,14 +435,15 @@ fn a_synth_hides_both_the_sampler_and_the_lane_preview(cx: &mut TestAppContext) 
 #[gpui::test]
 fn dragging_an_imported_region_shows_the_same_sampler_overlay(cx: &mut TestAppContext) {
     let mut r = project(cx);
-    let position = r.at(Q, 0);
+    // To the right of the Sampler.
+    let position = r.at(24 * Q, 0);
     let path = audio(&r);
     r.enter_files(position, vec![path]);
     r.cx.simulate_event(FileDropEvent::Submit { position });
     r.wait_import(|p| p.clips().len() == 1);
     open_panel(&mut r, Instrument::Sampler);
     let panels = r.shell(|s| s.effects.panels.clone());
-    let mut from = r.at(2 * Q, 0);
+    let mut from = r.at(26 * Q, 0);
     from.y = r.timeline(|t| t.lane_bounds(0).top() + px(12.));
     r.drag_moves(from, point(px(710.), px(345.)), Modifiers::default());
     panels.read_with(r.cx, |p, _| {

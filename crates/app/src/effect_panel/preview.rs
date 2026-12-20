@@ -34,7 +34,7 @@ impl SamplePreview {
                 self.name
             )
         };
-        let height = if empty { 300. } else { 163. };
+        let height = if empty { 380. } else { 209. };
         area(10., 45., 878., height)
             .bg(theme::lcd())
             .rounded(px(6.))
