@@ -497,6 +497,7 @@ impl SliceBy<'_> {
             return Err(EditError::SliceLimit(0));
         }
         let length = end.saturating_sub(start);
+        let given = matches!(self, Self::Frames(_));
         let mut frames = match self {
             Self::Equal(count) => {
                 if count < 2 {
@@ -504,6 +505,11 @@ impl SliceBy<'_> {
                 }
                 if count > capacity {
                     return Err(EditError::SliceLimit(capacity));
+                }
+                if length < count as u64 * MIN_SLICE {
+                    return Err(EditError::OutOfRange(
+                        "Choose fewer parts. Each one needs at least 1 ms.",
+                    ));
                 }
                 (1..count)
                     .map(|i| start + (length as f64 * i as f64 / count as f64).round() as u64)
@@ -569,6 +575,8 @@ impl SliceBy<'_> {
             }
         };
         frames.sort_unstable();
+        frames.dedup();
+        let count = frames.len();
         let mut last = start;
         frames.retain(|&f| {
             let keep = f >= last + MIN_SLICE && f <= end.saturating_sub(MIN_SLICE);
@@ -577,6 +585,11 @@ impl SliceBy<'_> {
             }
             keep
         });
+        if given && frames.len() < count {
+            return Err(EditError::OutOfRange(
+                "Leave at least 1 ms between the cuts and before the ends.",
+            ));
+        }
         if frames.len() >= capacity {
             return Err(EditError::SliceLimit(capacity));
         }

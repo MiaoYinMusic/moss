@@ -36,16 +36,36 @@ impl Face {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ZoneView {
-    pub analysis: Option<std::sync::Arc<moss_project_session::Analysis>>,
+    pub analysis: Option<Arc<moss_project_session::Analysis>>,
     pub tempo: (f64, bool),
     pub id: moss_project_model::ZoneId,
     pub zone: moss_project_model::Zone,
     pub name: String,
-    pub samples: Option<std::sync::Arc<[f32]>>,
-    pub peaks: Option<std::sync::Arc<moss_project_session::Peaks>>,
+    pub samples: Option<Arc<[f32]>>,
+    pub peaks: Option<Arc<moss_project_session::Peaks>>,
     pub state: moss_project_session::FileState,
+}
+
+/// Every slice brings the sound of its whole file. Comparing that would take
+/// the window's time with each change, and another sound has another place.
+impl PartialEq for ZoneView {
+    fn eq(&self, other: &Self) -> bool {
+        fn same<T: ?Sized>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+            match (a, b) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => a.is_none() && b.is_none(),
+            }
+        }
+        let small = |z: &Self| (z.id, z.zone, z.tempo);
+        small(self) == small(other)
+            && self.name == other.name
+            && self.state == other.state
+            && same(&self.analysis, &other.analysis)
+            && same(&self.samples, &other.samples)
+            && same(&self.peaks, &other.peaks)
+    }
 }
 mod eq;
 mod layout;
@@ -60,6 +80,7 @@ pub(crate) use capture::capture;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use gpui::{
     App, Bounds, Context, CursorStyle, Div, Entity, EventEmitter, Hsla, MouseButton,

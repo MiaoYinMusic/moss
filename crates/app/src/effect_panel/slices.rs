@@ -162,6 +162,7 @@ impl Panel {
     pub(in crate::effect_panel::instrument) fn toggle_slices(&mut self, id: ZoneId) {
         let state = &mut self.selection.wave.slices;
         self.selection.learn = None;
+        state.waiting = None;
         state.open = (state.open != Some(id)).then_some(id);
         state.notice.clear();
     }
@@ -380,11 +381,16 @@ impl Panel {
         let slices = &self.selection.wave.slices;
         let no_drag = slices.drag.as_ref().is_some_and(|d| is_gone(d.id));
         let no_trim = self.selection.trim.is_some_and(|t| is_gone(t.id));
+        let no_wait = slices.waiting.is_some_and(is_gone);
         if no_drag {
             self.cancel_slice();
         }
         if no_trim {
             self.selection.trim = None;
+        }
+        if no_wait {
+            self.selection.wave.slices.waiting = None;
+            self.selection.wave.slices.notice.clear();
         }
         if let Some(id) = self.selection.wave.slices.waiting
             && let Some(view) = self.data.zones.iter().find(|s| s.id == id)
@@ -667,7 +673,12 @@ impl Panel {
                                 w,
                                 cx,
                                 move |p: &mut Self, input, cx| {
-                                    let mut next = settings;
+                                    // Somebody else may have changed the slices meanwhile.
+                                    let Some(view) = p.data.zones.iter().find(|s| s.id == id)
+                                    else {
+                                        return true;
+                                    };
+                                    let mut next = p.settings(&p.pieces(id), view);
                                     if !next.set(field, input) {
                                         return false;
                                     }

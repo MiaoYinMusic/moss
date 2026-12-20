@@ -45,7 +45,7 @@ fn is_natural(speed: f64) -> bool {
 }
 
 /// What the audio editor wants to know about a file.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Analysis {
     pub transients: Vec<Transient>,
     /// The mode that suits this sound.

@@ -133,7 +133,7 @@ fn zone(s: &ActionContext, name: &str) -> Result<ZoneId, Problem> {
 }
 
 /// Change a Sampler zone. For one slice edit give only key (swaps), insert_frame (inside this zone),
-/// border_frame (move the left edge) or join_left (remove the left edge).
+/// border_frame (move the left edge, stops 1 ms before the next one) or join_left (remove the left edge).
 /// File times are seconds, end excluded. In audible Slice mode a shared edge trims its neighbour too.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -397,16 +397,19 @@ impl Act for Slice {
             set.last().unwrap().1.end,
             mapping.keys(first.unwrap_or(36)).len(),
         )?;
-        let first = first.unwrap_or_else(|| {
-            let (slot, _) = s.project().zone(id).unwrap();
-            let others = s.project().zones(slot);
-            let others = others.filter(|(id, _)| set.iter().all(|s| s.0 != *id));
-            let others: Vec<_> = others.map(|(_, z)| *z).collect();
-            free_slice_keys(&others, frames.len() + 1, 36, mapping).unwrap_or(36)
-        });
+        let (slot, _) = s.project().zone(id).unwrap();
+        let others = s.project().zones(slot);
+        let others = others.filter(|(id, _)| set.iter().all(|s| s.0 != *id));
+        let others: Vec<_> = others.map(|(_, z)| *z).collect();
+        let wanted = first.unwrap_or(36);
+        let free = free_slice_keys(&others, frames.len() + 1, wanted, mapping);
+        let first = first.or(free).unwrap_or(wanted);
         let mut reply = slices(s, id, SliceEdit::Cut(frames, first, mapping))?;
         if limited {
             reply["kept_strongest_hits"] = json!(true);
+        }
+        if free != Some(first) {
+            reply["shares_keys_with_other_samples"] = json!(true);
         }
         Ok(reply)
     }

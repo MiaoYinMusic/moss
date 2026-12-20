@@ -871,3 +871,40 @@ fn slices_look_for_keys_that_no_other_sample_uses() {
     assert_eq!(free_slice_keys(&[on(37, 37)], 8, 36, White), Some(36));
     assert_eq!(free_slice_keys(&[on(0, 127)], 1, 36, Chromatic), None);
 }
+
+#[test]
+fn a_layer_over_slices_does_not_take_their_place() {
+    use crate::{Zone, ZoneId, slice_set};
+    let zone = |id, start, end, velocities| {
+        let whole = Zone::new(hash(1), end);
+        let zone = Zone {
+            start,
+            velocities,
+            ..whole
+        };
+        (ZoneId::from_raw(id), zone)
+    };
+    let set = |id, zones: &[(ZoneId, Zone)]| {
+        let set = slice_set(ZoneId::from_raw(id), zones.iter().copied());
+        set.iter().map(|s| s.0.raw()).collect::<Vec<_>>()
+    };
+    let all = (1, 127);
+    let slices = [
+        zone(1, 0, 100, all),
+        zone(2, 100, 200, all),
+        zone(3, 200, 300, all),
+    ];
+    // Across a border, and up to one with the same and with other velocities.
+    for layer in [
+        zone(4, 50, 150, all),
+        zone(4, 50, 100, all),
+        zone(4, 0, 100, (1, 64)),
+        zone(4, 100, 300, (1, 64)),
+    ] {
+        let zones = [&slices[..], &[layer]].concat();
+        for id in 1..=3 {
+            assert_eq!(set(id, &zones), [1, 2, 3], "{layer:?}");
+        }
+    }
+    assert_eq!(set(4, &[slices[0], zone(4, 50, 150, all)]), [4]);
+}

@@ -238,25 +238,36 @@ pub fn slice_mapping(set: &[Slice]) -> Option<SliceMapping> {
     })
 }
 
-/// Only follow touching ranges. Overlapping layers stay independent.
+/// Follow ranges of one file that touch. A layer over them stays independent.
 pub fn slice_set(id: ZoneId, zones: impl Iterator<Item = Slice>) -> Vec<Slice> {
     let mut all: Vec<_> = zones.collect();
-    let Some(i) = all.iter().position(|s| s.0 == id) else {
+    let Some(&chosen) = all.iter().find(|s| s.0 == id) else {
         return vec![];
     };
-    let file = all[i].1.file;
-    all.retain(|s| s.1.file == file);
+    all.retain(|s| s.1.file == chosen.1.file);
     all.sort_by_key(|(id, z)| (z.start, z.end, *id));
-    let i = all.iter().position(|s| s.0 == id).unwrap();
-    let mut left = i;
-    let mut right = i;
-    while left > 0 && all[left - 1].1.end == all[left].1.start {
-        left -= 1;
+    // Among several, the one with the same velocities, then the widest.
+    let best = |near: &Slice, touches: &dyn Fn(&Zone) -> bool| {
+        let found = all.iter().filter(|s| touches(&s.1));
+        let other = |z: &Zone| z.velocities != near.1.velocities;
+        found
+            .min_by_key(|(id, z)| (other(z), std::cmp::Reverse(z.end - z.start), *id))
+            .copied()
+    };
+    let mut left = vec![];
+    let mut at = chosen;
+    while let Some(next) = best(&at, &|z| z.end == at.1.start) {
+        left.push(next);
+        at = next;
     }
-    while right + 1 < all.len() && all[right].1.end == all[right + 1].1.start {
-        right += 1;
+    left.reverse();
+    left.push(chosen);
+    at = chosen;
+    while let Some(next) = best(&at, &|z| z.start == at.1.end) {
+        left.push(next);
+        at = next;
     }
-    all[left..=right].to_vec()
+    left
 }
 
 /// Where this many slices share no key with the `others`. `first` if they fit
@@ -375,8 +386,18 @@ impl Editor {
                             "Leave at least 1 ms on each side of the cut.",
                         ));
                     }
-                    let (key, map) = mapping.map_or((36, SliceMapping::Chromatic), |m| (first, m));
                     let custom = mapping.is_none() && set.len() > 1;
+                    let map = mapping.unwrap_or_default();
+                    let key = if set.len() > 1 {
+                        first
+                    } else {
+                        let others: Vec<_> = (e.project().zones(slot))
+                            .filter(|s| s.0 != id)
+                            .map(|s| *s.1)
+                            .collect();
+                        let first = mapping.map_or(36, |_| first);
+                        free_slice_keys(&others, 2, first, map).unwrap_or(first)
+                    };
                     let right = if custom {
                         let high = set.iter().map(|s| s.1.root).max().unwrap();
                         if high == 127 {

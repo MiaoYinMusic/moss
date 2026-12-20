@@ -1816,5 +1816,24 @@ fn slice_zone_without_a_first_key_stays_off_other_samples() {
         {"do":"slice_zone","zone":"z2","by":"equal","count":3}
     ]);
     let reply = run(&mut d, &mut s, apart).unwrap();
-    assert_eq!(reply["done"][2]["slices"][0]["key"], "D#1");
+    let reply = &reply["done"][2];
+    assert_eq!(reply["slices"][0]["key"], "D#1");
+    assert!(reply["shares_keys_with_other_samples"].is_null());
+    let z2 = &reply["slices"][0]["id"];
+    let mut slice = |action: Value| {
+        let mut action = action;
+        action["do"] = json!("slice_zone");
+        action["zone"] = z2.clone();
+        run(&mut d, &mut s, json!([action]))
+    };
+    // What cannot be cut is refused and not left out.
+    for (action, why) in [
+        (json!({"by":"frames","frames":[60000,60010]}), "1 ms"),
+        (json!({"by":"frames","frames":[48001]}), "1 ms"),
+    ] {
+        let refusal = format!("{:?}", slice(action).unwrap_err());
+        assert!(refusal.contains(why), "{refusal}");
+    }
+    let reply = slice(json!({"by":"equal","count":2,"first":"D1"})).unwrap();
+    assert_eq!(reply["done"][0]["shares_keys_with_other_samples"], true);
 }

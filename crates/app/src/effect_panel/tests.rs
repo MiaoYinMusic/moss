@@ -1115,3 +1115,41 @@ fn sampler_panel_zooms_to_the_chosen_slice_when_slices_fill_the_file(cx: &mut Te
     click(cx, "sample-zoom");
     assert_eq!(cx.debug_bounds("slice-area-1").unwrap().size.width, whole);
 }
+
+#[gpui::test]
+fn sampler_panel_does_not_cut_at_hits_after_the_slice_row_was_closed(cx: &mut TestAppContext) {
+    let (view, cx) = sampler_panel(cx, 0);
+    click(cx, "sampler-Slice");
+    click(cx, "slice-Transients");
+    click(cx, "sampler-Slice");
+    let mut events = cx.events(&view);
+    let analysis = std::sync::Arc::new(moss_project_session::Analysis {
+        mode: moss_project_model::FlexMode::Slicing,
+        transients: vec![],
+    });
+    change_zones(&view, cx, |zones| {
+        zones[0].analysis = Some(analysis.clone())
+    });
+    assert!(events.try_recv().is_err());
+}
+
+#[gpui::test]
+fn sampler_panel_text_uses_the_slices_of_now(cx: &mut TestAppContext) {
+    use moss_project_model::{SliceEdit::Cut, SliceMapping::*};
+    let (view, cx) = sliced_panel(cx);
+    click(cx, "slice-Equal");
+    double(cx, "slice-Parts");
+    // Somebody else has chosen white keys from D1 meanwhile.
+    change_zones(&view, cx, |zones| {
+        for (z, key) in zones.iter_mut().zip([38, 40]) {
+            (z.zone.root, z.zone.keys) = (key, (key, key));
+        }
+    });
+    let mut events = cx.events(&view);
+    cx.simulate_input("3");
+    cx.simulate_keystrokes("enter");
+    let PanelEvent::Slice(_, Cut(cuts, 38, White)) = events.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(cuts.len(), 2);
+}
