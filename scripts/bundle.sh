@@ -19,15 +19,26 @@ cargo build --offline --locked --release -p moss
 # Moss, too, so they are in the list of licences.
 cargo build --offline --locked --release -p moss-sharing --bin moss-server
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+source scripts/symbols.sh
 app=target/Moss.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 for name in moss moss-server; do
     binary="$app/Contents/MacOS/$name"
+    # dsymutil only warns when object files are gone, and leaves their lines out.
+    dsymutil "target/release/$name" -o "target/$name.dSYM" 2> "target/$name.dsymutil.txt" || {
+        cat "target/$name.dsymutil.txt" >&2
+        exit 1
+    }
+    if grep -q 'unable to open object file' "target/$name.dsymutil.txt"; then
+        echo "Some object files of $name are gone, so its dSYM would miss lines. Build again." >&2
+        exit 1
+    fi
     /bin/cp -f "target/release/$name" "$binary"
     # The Mach-O debug map contains absolute object paths. Keep it in the local
     # build and keep function symbols in both copies for crash reports.
     strip -S "$binary"
+    check_symbols "$binary" "target/$name.dSYM" > /dev/null
 
     # Nothing that names the person who built it may ship.
     if LC_ALL=C grep -a -q '/Users/' "$binary"; then
