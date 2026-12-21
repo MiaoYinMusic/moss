@@ -365,7 +365,6 @@ fn channels(core: &Core) -> InputChannels {
 struct Microphone {
     input: Option<VoiceIn>,
     without_input: Option<Instant>,
-    without_line: Option<Instant>,
     /// None when switched off.
     looked: Option<(Instant, SystemTime)>,
     reason: Option<&'static str>,
@@ -392,14 +391,12 @@ impl Microphone {
         let (at, then) = self.looked?;
         let (now, date) = (Instant::now(), SystemTime::now());
         self.looked = Some((now, date));
+        let (state, gap) = voice.state_and_gap();
         // Instant stands still while the Mac sleeps.
         self.reason =
             if date.duration_since(then).unwrap_or_default() > now.duration_since(at) + SLEPT {
                 Some(OFF_AFTER_SLEEP)
-            } else if self
-                .without_line
-                .is_some_and(|since| now.duration_since(since) > LINE_GAP)
-            {
+            } else if gap > LINE_GAP {
                 Some(OFF_AFTER_GAP)
             } else if self
                 .without_input
@@ -407,15 +404,8 @@ impl Microphone {
             {
                 Some(OFF_WITHOUT_INPUT)
             } else {
-                match voice.state() {
-                    VoiceState::On => {
-                        self.without_line = None;
-                        None
-                    }
-                    VoiceState::Connecting => {
-                        self.without_line.get_or_insert(now);
-                        None
-                    }
+                match state {
+                    VoiceState::On | VoiceState::Connecting => None,
                     VoiceState::ServerTooOld => Some(TOO_OLD),
                     VoiceState::Full => Some(FULL),
                 }
