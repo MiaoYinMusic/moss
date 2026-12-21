@@ -1,0 +1,8 @@
+offer 0.2.7 notes-027.md
+window Notes
+wait-for #notes-title "Moss 0.2.7 is ready."
+wait-idle
+shot offer.png
+choose When I Quit
+wait-gone #notes-title
+quit

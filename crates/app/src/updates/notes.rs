@@ -1,118 +1,216 @@
-//! The part of a GitHub release that fits in a dialog or notice.
+//! The Markdown used in release notes.
 
-pub(super) fn preview(markdown: &str, limit: usize) -> (String, bool) {
+#[derive(Debug, PartialEq)]
+pub(super) struct Block {
+    pub kind: Kind,
+    pub spans: Vec<Span>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Kind {
+    Heading,
+    Paragraph,
+    Item { marker: String, nested: bool },
+    Code,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Span {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub code: bool,
+    pub link: Option<String>,
+}
+
+pub(super) fn parse(markdown: &str) -> Vec<Block> {
     let mut notes = markdown.to_owned();
-    while let Some(start) = notes.find("<!--") {
-        let end = notes[start..]
-            .find("-->")
-            .map_or(notes.len(), |i| start + i + 3);
-        notes.replace_range(start..end, "");
+    while let Some(start) = notes.find("<!--")
+        && let Some(end) = notes[start..].find("-->")
+    {
+        notes.replace_range(start..start + end + 3, "");
     }
 
-    let mut text = String::new();
-    let mut remaining = limit;
-    let mut last_body = 0;
-    let mut blank = false;
-    for line in notes.lines().map(str::trim) {
-        let (plain, heading) = plain_line(line);
-        let line = plain.trim();
+    let mut blocks = Vec::new();
+    let mut continuation = false;
+    let mut lines = notes.lines();
+    'blocks: while let Some(raw) = lines.next() {
+        let line = raw.trim();
         if line.is_empty() {
-            blank = true;
+            continuation = false;
             continue;
         }
-        let separator = if text.is_empty() {
-            ""
-        } else if blank {
-            "\n\n"
-        } else {
-            "\n"
-        };
-        let chars = line.chars().count();
-        let length = separator.len() + chars;
-        if length > remaining {
-            if last_body == 0 && chars > limit {
-                let mut start: String = line.chars().take(limit).collect();
-                if let Some(space) = start.rfind(' ').filter(|&i| &start[..i] != "•") {
-                    start.truncate(space);
-                } else {
-                    start.pop();
+        if line.starts_with("```") {
+            let mut rest = lines.clone();
+            let mut code = Vec::new();
+            for row in rest.by_ref() {
+                if row.trim() == "```" {
+                    blocks.push(Block {
+                        kind: Kind::Code,
+                        spans: vec![Span {
+                            text: code.join("\n"),
+                            code: true,
+                            ..Span::default()
+                        }],
+                    });
+                    continuation = false;
+                    lines = rest;
+                    continue 'blocks;
                 }
-                start.push('…');
-                return (start, true);
+                code.push(row);
             }
-            text.truncate(last_body);
-            return (text, true);
         }
-        text.push_str(separator);
-        text.push_str(line);
-        remaining -= length;
-        blank = false;
-        if !heading {
-            last_body = text.len();
+        let title = line.trim_start_matches('#');
+        let (mut kind, body) = if (1..=3).contains(&(line.len() - title.len()))
+            && title.starts_with(char::is_whitespace)
+        {
+            (
+                Kind::Heading,
+                title
+                    .trim()
+                    .rsplit_once(' ')
+                    .filter(|(_, end)| end.chars().all(|c| c == '#'))
+                    .map_or(title.trim(), |(text, _)| text.trim_end()),
+            )
+        } else if let Some((marker, body)) = item(line) {
+            (
+                Kind::Item {
+                    marker: marker.into(),
+                    nested: raw.starts_with(char::is_whitespace),
+                },
+                body,
+            )
+        } else {
+            (Kind::Paragraph, line)
+        };
+        let mut spans = Vec::new();
+        inline(body, Span::default(), &mut spans);
+        if spans.is_empty() {
+            continue;
         }
+        if kind == Kind::Paragraph && spans.iter().all(|s| s.bold) {
+            kind = Kind::Heading;
+        }
+        if continuation
+            && kind == Kind::Paragraph
+            && let Some(previous) = blocks.last_mut()
+        {
+            previous.spans.push(Span {
+                text: " ".into(),
+                ..Span::default()
+            });
+            previous.spans.extend(spans);
+            continue;
+        }
+        continuation = kind == Kind::Paragraph;
+        blocks.push(Block { kind, spans });
     }
-    (text, false)
+    blocks
 }
 
-fn plain_line(line: &str) -> (String, bool) {
-    let title = line.trim_start_matches('#');
-    if title.starts_with(char::is_whitespace) {
-        return (inline(title.trim_end_matches('#').trim()), true);
-    }
-    for bullet in ["- ", "* ", "+ "] {
-        if let Some(item) = line.strip_prefix(bullet) {
-            return (format!("• {}", inline(item.trim_start())), false);
+fn item(line: &str) -> Option<(&str, &str)> {
+    let (prefix, body) = line.split_once(char::is_whitespace)?;
+    let marker = match prefix {
+        "-" | "*" | "+" => "•",
+        _ => {
+            let number = prefix.strip_suffix('.')?;
+            if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            prefix
         }
-    }
-    // Releases also use a line in bold as a heading.
-    let heading = ["**", "__"]
-        .iter()
-        .any(|mark| line.starts_with(mark) && line.ends_with(mark));
-    (inline(line), heading)
+    };
+    Some((marker, body.trim_start()))
 }
 
-fn inline(mut line: &str) -> String {
-    let mut text = String::new();
+fn inline(mut line: &str, mut span: Span, out: &mut Vec<Span>) {
     while let Some(c) = line.chars().next() {
         let rest = &line[c.len_utf8()..];
         if c == '<'
-            && rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/')
-            && let Some((_, after)) = rest.split_once('>')
+            && let Some((tag, after)) = rest.split_once('>')
         {
-            line = after;
-            continue;
-        }
-        if c == '['
-            && let Some((label, url)) = rest.split_once("](")
-            && let Some((_, after)) = url.split_once(')')
-        {
-            text.push_str(&inline(label));
-            line = after;
-            continue;
-        }
-        if c == '`'
-            && let Some((code, after)) = rest.split_once('`')
-        {
-            text.push_str(code);
-            line = after;
-            continue;
-        }
-        if matches!(c, '*' | '_') && !text.ends_with(char::is_alphanumeric) {
-            let mark = &line[..if rest.starts_with(c) { 2 } else { 1 }];
-            let body = &line[mark.len()..];
-            if !body.starts_with(char::is_whitespace)
-                && let Some((i, _)) = body.match_indices(mark).find(|(i, _)| {
-                    !body[..*i].ends_with(char::is_whitespace)
-                        && !body[i + mark.len()..].starts_with(char::is_alphanumeric)
-                })
+            let name = tag
+                .trim_start_matches('/')
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches('/');
+            if !tag.starts_with(char::is_whitespace)
+                && name.starts_with(|c: char| c.is_ascii_alphabetic())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
             {
-                text.push_str(&inline(&body[..i]));
-                line = &body[i + mark.len()..];
+                line = after;
                 continue;
             }
         }
-        text.push(c);
-        line = rest;
+        if matches!(c, '*' | '_' | '[' | '`')
+            && let Some((body, after, mut style)) = marked(line, &span)
+        {
+            if !span.text.is_empty() {
+                let text = std::mem::take(&mut span.text);
+                out.push(Span {
+                    text,
+                    ..span.clone()
+                });
+            }
+            if style.code {
+                style.text = body.into();
+                out.push(style);
+            } else {
+                inline(body, style, out);
+            }
+            line = after;
+        } else {
+            span.text.push(c);
+            line = rest;
+        }
     }
-    text
+    if !span.text.is_empty() {
+        out.push(span);
+    }
+}
+
+fn marked<'a>(line: &'a str, span: &Span) -> Option<(&'a str, &'a str, Span)> {
+    let mut style = Span {
+        bold: span.bold,
+        italic: span.italic,
+        link: span.link.clone(),
+        ..Span::default()
+    };
+    let c = line.chars().next()?;
+    let (body, after) = match c {
+        '`' => {
+            style.code = true;
+            line[1..].split_once('`')?
+        }
+        '[' if span.link.is_none() && !span.text.ends_with('!') => {
+            let (body, url) = line[1..].split_once("](")?;
+            let (url, after) = url.split_once(')')?;
+            if body.contains(['[', ']']) || url.is_empty() {
+                return None;
+            }
+            style.link = Some(url.to_owned());
+            (body, after)
+        }
+        '*' | '_' if !span.text.ends_with(char::is_alphanumeric) && !span.text.ends_with(c) => {
+            let bold = line[1..].starts_with(c);
+            if bold && span.bold || !bold && span.italic {
+                return None;
+            }
+            style.bold |= bold;
+            style.italic |= !bold;
+            let mark = &line[..if bold { 2 } else { 1 }];
+            let rest = &line[mark.len()..];
+            if rest.starts_with(char::is_whitespace) || rest.starts_with(c) {
+                return None;
+            }
+            let (i, _) = rest.match_indices(mark).find(|(i, _)| {
+                !rest[..*i].ends_with(char::is_whitespace)
+                    && !rest[i + mark.len()..].starts_with(char::is_alphanumeric)
+            })?;
+            (&rest[..i], &rest[i + mark.len()..])
+        }
+        _ => return None,
+    };
+    (!body.is_empty()).then_some((body, after, style))
 }

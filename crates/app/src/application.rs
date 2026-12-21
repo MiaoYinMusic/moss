@@ -346,7 +346,10 @@ fn show_chooser(problem: Option<String>, page: Option<StartPage>, cx: &mut App) 
             let program = cx.global_mut::<Application>();
             program.is_busy = false;
             match view {
-                Ok(start) => program.start = Some(start),
+                Ok(start) => {
+                    program.start = Some(start);
+                    updates::welcome(cx);
+                }
                 Err(error) => {
                     eprintln!("Moss could not open its window. {error}");
                     #[cfg(target_os = "linux")]
@@ -696,6 +699,7 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
             close_start(cx);
             refresh_recent(cx);
             activate_project(cx);
+            updates::welcome(cx);
         });
     })
     .detach();
@@ -1621,37 +1625,68 @@ mod tests {
         // The start window is the only one.
         cx.update(updates::check);
         cx.run_until_parked();
-        let (message, detail) = cx.pending_prompt().unwrap();
-        assert_eq!(message, "Moss 99.1.0 is ready.");
-        assert_eq!(detail, "Louder.\n\nFaster.");
-        cx.simulate_prompt_answer("When I Quit");
+        updates::tests::assert_offer(cx, "Louder.\n\nFaster.");
+        updates::tests::click(cx, "later");
         cx.run_until_parked();
         cx.update(|cx| updates::at_quit(cx));
         assert_eq!(place.installed_version(), "Moss 99.1.0 (abc1234)");
     }
 
     #[gpui::test]
-    fn reading_release_notes_keeps_manual_updates_for_quit(cx: &mut TestAppContext) {
+    fn closing_the_offer_or_pressing_escape_decides_nothing(cx: &mut TestAppContext) {
+        let (rig, place) = (Rig::without_project("Ann"), Place::new());
+        begin(&rig, &[], cx);
+        let notes = include_str!("../../../scripts/ui-tests/notes-027.md");
+        cx.update(|cx| {
+            settings_window::change_settings(cx, |s| s.update_by_itself = false).unwrap();
+            place.stage_with_notes(notes, cx);
+        });
+        for escape in [false, true] {
+            cx.update(updates::check);
+            cx.run_until_parked();
+            let handle = updates::tests::assert_offer(cx, notes);
+            if escape {
+                cx.simulate_keystrokes(handle, "escape");
+            } else {
+                handle
+                    .update(cx, |_, window, _| window.remove_window())
+                    .unwrap();
+            }
+            cx.run_until_parked();
+            assert!(!cx.windows().contains(&handle));
+            assert!(cx.update(Place::take_restart).is_none());
+            cx.update(|cx| updates::at_quit(cx));
+            assert_eq!(place.installed_version(), "Moss 0.0.1 (abc1234)");
+        }
+    }
+
+    #[cfg(feature = "drive")]
+    #[gpui::test]
+    fn the_driver_answers_all_update_buttons_by_name(cx: &mut TestAppContext) {
         let (rig, place) = (Rig::without_project("Ann"), Place::new());
         begin(&rig, &[], cx);
         cx.update(|cx| {
             settings_window::change_settings(cx, |s| s.update_by_itself = false).unwrap();
-            let notes = format!("**New**\n- Faster.\n{}", "More. ".repeat(100));
-            place.stage_with_notes(&notes, cx);
-            updates::check(cx);
+            place.stage_with_notes("New", cx);
         });
-        cx.run_until_parked();
-        assert_eq!(cx.pending_prompt().unwrap().1, "New\n• Faster.");
-        cx.simulate_prompt_answer("Release Notes");
-        cx.run_until_parked();
-        assert_eq!(
-            cx.opened_url().unwrap(),
-            "https://github.com/MiaoYinMusic/moss/releases/tag/v99.1.0"
-        );
-        assert!(cx.update(Place::take_restart).is_none());
-        assert_eq!(place.installed_version(), "Moss 0.0.1 (abc1234)");
-        cx.update(|cx| updates::at_quit(cx));
-        assert_eq!(place.installed_version(), "Moss 99.1.0 (abc1234)");
+        for button in ["OK", "When I Quit", "Restart Now"] {
+            cx.update(|cx| {
+                crate::drive::choose(button, cx);
+                if button == "OK" {
+                    updates::whats_new(cx);
+                } else {
+                    updates::check(cx);
+                }
+            });
+            cx.run_until_parked();
+            if button == "Restart Now" {
+                assert!(cx.update(Place::take_restart).is_some());
+            } else {
+                assert_eq!(cx.windows().len(), 1);
+                assert!(cx.update(Place::take_restart).is_none());
+                assert_eq!(cx.update(updates::tests::wanted), button == "When I Quit");
+            }
+        }
     }
 
     #[gpui::test]
@@ -1665,7 +1700,8 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(newest_notice(cx).contains("downloads version 99.1.0"));
-        cx.simulate_prompt_answer("Restart Now");
+        let offer = updates::tests::assert_offer(cx, "Louder.\n\nFaster.");
+        cx.simulate_keystrokes(offer, "enter");
         cx.run_until_parked();
         assert_eq!(open_project_name(cx), None, "it is closed and saved");
         let song = rig.folder().join("Song.moss").into_os_string();
@@ -1684,8 +1720,8 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(place.log(), ["latest", "file"]);
-        assert_eq!(cx.pending_prompt().unwrap().0, "Moss 99.1.0 is ready.");
-        cx.simulate_prompt_answer("When I Quit");
+        updates::tests::assert_offer(cx, "Louder.\n\nFaster.");
+        updates::tests::click(cx, "later");
         cx.run_until_parked();
         assert!(!cx.has_pending_prompt());
         assert_eq!(place.installed_version(), "Moss 0.0.1 (abc1234)");
@@ -1710,7 +1746,7 @@ mod tests {
             updates::check(cx);
         });
         cx.run_until_parked();
-        cx.simulate_prompt_answer("Restart Now");
+        updates::tests::click(cx, "accept");
         cx.run_until_parked();
         let args = Args::parse(cx.update(Place::take_restart).unwrap().into_iter()).unwrap();
         assert_eq!(args.profile.as_deref(), Some(rig.profile.folder()));
@@ -1749,7 +1785,7 @@ mod tests {
             updates::check(cx);
         });
         cx.run_until_parked();
-        cx.simulate_prompt_answer("Restart Now");
+        updates::tests::click(cx, "accept");
         cx.run_until_parked();
         assert!(cx.pending_prompt().unwrap().0.contains("Ben"));
         cx.simulate_prompt_answer("Cancel");

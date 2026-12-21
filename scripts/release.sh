@@ -12,8 +12,10 @@
 #   xcrun notarytool store-credentials moss-notary --team-id 4SXK77MBVA
 #
 # Keep NOTES.md outside the repository. GitHub displays it as Markdown.
-# Moss shows about the first 600 characters as plain text, so the first
-# paragraph and the first list must stand on their own.
+# Moss shows the full formatted notes in a scrollable window. It understands
+# headings (# through ### or a line in bold), paragraphs, bullets (-, *, +),
+# numbered items (1.), one level of nesting, fenced code blocks, bold, italics,
+# inline code and HTTP or HTTPS links. It hides HTML tags and comments.
 set -euo pipefail
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 repository=MiaoYinMusic/moss

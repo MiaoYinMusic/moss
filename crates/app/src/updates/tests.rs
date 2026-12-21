@@ -347,7 +347,7 @@ fn the_next_start_says_what_has_become_of_an_update() {
     let staged = source.fetch(&source.newest().unwrap()).unwrap();
     updates.change_places(&staged).unwrap();
     let updates = Updates::new(source.clone(), place.installed());
-    let news = format!("Moss was updated to version {current}.\nLouder.\n\nFaster.");
+    let news = format!("Moss was updated to version {current}.");
     assert_eq!(updates.news, [news]);
     assert!(updates.ready.is_none());
     assert!(!source.folder.exists(), "the old version is deleted");
@@ -633,141 +633,126 @@ fn a_signed_app_that_prints_the_version_but_exits_unsuccessfully_is_rejected() {
     assert_eq!(place.installed_version(), "Moss 0.0.1 (abc1234)");
 }
 
-#[test]
-fn the_notes_for_0_2_7_are_plain_text_and_the_preview_ends_before_calls() {
-    let markdown = "Talk to each other in a shared project, and cut, map and shape samples in the Sampler.
-
-- **Calls:** click the microphone beside **Play together**. Wear headphones. Everybody needs 0.2.7, and so does the sharing server.
-- **Sampler:** trim, zoom, and cut a loop into slices with their own keys. Drag the envelopes as curves, in the Synth too.
-- **Drag preview:** a dragged file shows where it lands and how long it is.
-- **Plug-ins:** Moss loads CLAP, and agents can write native plug-ins.
-
-Moss 0.2.6 and 0.2.7 can work on a project together until it gets a CLAP plug-in.
-
-**Calls**
-- The microphone is off until you click it. Recordings, meters and bounces contain nothing of a call.
-- The server stores no speech. There is no end-to-end encryption, so its owner could listen.
-- This is the first version with calls. Please tell us how they sound with your microphone and headset.
-
-**Sampler and Synth**
-- Every sample that you drop gets its own key, and pressing it plays only that one. Start and End cannot cross any more.
-- Slices come from transients, beats, equal parts or your own cuts, and each goes to a key.
-- Classic, One Shot and Slice are tabs above the waveform.
-
-**Plug-ins**
-- Update everybody before you add a CLAP plug-in to a shared project. Older copies of Moss stop receiving changes then, say so, and go on after their update.
-- Moss asks you before it adds a plug-in that an agent has written, and checks it in a separate process first.
-
-**More**
-- The keyboard of the Piano Roll shows the keys that you hold.
-- Space and the other key commands work again right after you type in a field.
-- A region with a missing or damaged recording is no longer silent after you convert it to the Sampler. Moss keeps it and names the recording.
-
-The [guides](https://github.com/MiaoYinMusic/moss/tree/main/docs) are sorted anew, in English and Chinese.
-";
-    let expected = "Talk to each other in a shared project, and cut, map and shape samples in the Sampler.
-
-• Calls: click the microphone beside Play together. Wear headphones. Everybody needs 0.2.7, and so does the sharing server.
-• Sampler: trim, zoom, and cut a loop into slices with their own keys. Drag the envelopes as curves, in the Synth too.
-• Drag preview: a dragged file shows where it lands and how long it is.
-• Plug-ins: Moss loads CLAP, and agents can write native plug-ins.
-
-Moss 0.2.6 and 0.2.7 can work on a project together until it gets a CLAP plug-in.
-
-Calls
-• The microphone is off until you click it. Recordings, meters and bounces contain nothing of a call.
-• The server stores no speech. There is no end-to-end encryption, so its owner could listen.
-• This is the first version with calls. Please tell us how they sound with your microphone and headset.
-
-Sampler and Synth
-• Every sample that you drop gets its own key, and pressing it plays only that one. Start and End cannot cross any more.
-• Slices come from transients, beats, equal parts or your own cuts, and each goes to a key.
-• Classic, One Shot and Slice are tabs above the waveform.
-
-Plug-ins
-• Update everybody before you add a CLAP plug-in to a shared project. Older copies of Moss stop receiving changes then, say so, and go on after their update.
-• Moss asks you before it adds a plug-in that an agent has written, and checks it in a separate process first.
-
-More
-• The keyboard of the Piano Roll shows the keys that you hold.
-• Space and the other key commands work again right after you type in a field.
-• A region with a missing or damaged recording is no longer silent after you convert it to the Sampler. Moss keeps it and names the recording.
-
-The guides are sorted anew, in English and Chinese.";
-    assert_eq!(
-        notes::preview(markdown, usize::MAX),
-        (expected.into(), false)
-    );
-    let (text, shortened) = notes::preview(markdown, NOTES_SHOWN);
-    assert!(!text.contains(['*', '`', '[', ']', '#']));
-    assert_eq!(text, expected.split_once("\n\nCalls\n").unwrap().0);
-    assert!(shortened);
-    assert_eq!(
-        buttons(shortened),
-        ["Restart Now", "When I Quit", "Release Notes"]
-    );
-    assert_eq!(
-        release::release_page(Version::parse("0.2.7").unwrap()),
-        "https://github.com/MiaoYinMusic/moss/releases/tag/v0.2.7"
-    );
+fn notes_window(cx: &TestAppContext) -> Option<gpui::WindowHandle<window::NotesWindow>> {
+    cx.windows().iter().find_map(|w| w.downcast())
 }
 
-#[test]
-fn short_notes_keep_names_and_formulas_and_need_only_two_buttons() {
-    let markdown = "## Changes ##\r\n<!-- a\ncomment -->\n\n\n* __Open__ `moss_server`\n+ _Try_ <b>my_file_1.wav</b>\n1. [*Read*](url) a*b*c and 2 * 3 * 4";
-    let (text, shortened) = notes::preview(markdown, NOTES_SHOWN);
-    assert_eq!(
-        text,
-        "Changes\n\n• Open moss_server\n• Try my_file_1.wav\n1. Read a*b*c and 2 * 3 * 4"
-    );
-    assert!(!text.contains(['`', '[', ']', '#', '…']));
-    assert!(!shortened);
-    assert_eq!(buttons(shortened), ["Restart Now", "When I Quit"]);
+pub fn assert_offer(cx: &mut TestAppContext, notes: &str) -> gpui::AnyWindowHandle {
+    assert!(!cx.has_pending_prompt());
+    let handle = notes_window(cx).unwrap();
+    handle
+        .update(cx, |view, _, _| {
+            assert_eq!(view.title, "Moss 99.1.0 is ready.");
+            assert_eq!(view.blocks, notes::parse(notes));
+        })
+        .unwrap();
+    *handle
 }
 
-#[test]
-fn a_list_item_and_its_heading_fit_together_or_are_left_out() {
-    let notes = "New\n\n# Keys\n- Play";
-    assert_eq!(
-        notes::preview(notes, 16),
-        ("New\n\nKeys\n• Play".into(), false)
-    );
-    assert_eq!(notes::preview(notes, 15), ("New".into(), true));
+pub fn click(cx: &mut TestAppContext, id: &'static str) {
+    let mut visual = gpui::VisualTestContext::from_window(*notes_window(cx).unwrap(), cx);
+    let point = visual.debug_bounds(id).unwrap().center();
+    visual.simulate_click(point, Default::default());
 }
 
-#[test]
-fn long_lines_end_at_a_word_or_a_whole_character() {
-    assert_eq!(
-        notes::preview("One two three", 10),
-        ("One two…".into(), true)
-    );
-    assert_eq!(
-        notes::preview("更新\n说明", 5),
-        ("更新\n说明".into(), false)
-    );
-    assert_eq!(notes::preview("- 更新说明", 5), ("• 更新…".into(), true));
-    assert_eq!(notes::preview("更新\n说明", 4), ("更新".into(), true));
-    assert_eq!(
-        notes::preview("新的更新说明", 5),
-        ("新的更新…".into(), true)
-    );
-}
-
-#[test]
-fn only_the_notice_shortens_the_recorded_notes_and_points_to_all_releases() {
+#[gpui::test]
+fn the_first_start_shows_the_installed_notes_once_and_the_menu_reopens_them(
+    cx: &mut TestAppContext,
+) {
     let place = Place::new();
     let current = Version::current().to_string();
     let source = place.publish(&current, &current);
     let mut release = source.newest().unwrap();
-    release.notes = format!("**New**\n- Faster.\n{}", "More. ".repeat(100));
+    release.notes = include_str!("../../../../scripts/ui-tests/notes-027.md").to_owned();
     source.fetch(&release).unwrap();
     source.mark_installed().unwrap();
-    assert_eq!(source.installed().unwrap().notes, release.notes);
-    let updates = Updates::new(source, place.installed());
+    let start = |cx: &mut App| {
+        cx.set_global(Updates::new(source.clone(), place.installed()));
+        welcome(cx);
+        take_news(cx)
+    };
+    cx.update(crate::commands::listen);
     assert_eq!(
-        updates.news,
-        [format!(
-            "Moss was updated to version {current}.\nNew\n• Faster.\nAll notes: github.com/MiaoYinMusic/moss/releases"
-        )]
+        cx.update(start),
+        [format!("Moss was updated to version {current}.")]
     );
+    cx.run_until_parked();
+    for first in [true, false] {
+        let handle = notes_window(cx).unwrap();
+        handle
+            .update(cx, |view, _, _| {
+                assert_eq!(view.title, format!("What's New in Moss {current}"));
+                assert_eq!(view.blocks, notes::parse(&release.notes));
+            })
+            .unwrap();
+        click(cx, "accept");
+        cx.run_until_parked();
+        assert!(notes_window(cx).is_none());
+        if first {
+            cx.update(welcome);
+            assert!(cx.update(start).is_empty());
+            cx.run_until_parked();
+            assert!(notes_window(cx).is_none());
+            cx.update(|cx| cx.dispatch_action(&crate::commands::WhatsNew));
+            cx.run_until_parked();
+        }
+    }
+}
+
+#[gpui::test]
+fn without_notes_the_menu_explains_and_opens_only_one_window(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        whats_new(cx);
+        whats_new(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    notes_window(cx)
+        .unwrap()
+        .update(cx, |view, _, _| {
+            assert_eq!(
+                view.blocks,
+                notes::parse("No release notes are available for this version.")
+            );
+        })
+        .unwrap();
+}
+
+#[cfg(feature = "drive")]
+pub fn wanted(cx: &mut App) -> bool {
+    cx.global::<Updates>().is_wanted
+}
+
+#[gpui::test]
+fn only_web_links_open_and_scrolling_keeps_the_buttons_in_reach(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, VisualTestContext, point, px};
+
+    let notes = format!(
+        "[local](file:///tmp)\n\n[guide](https://example.org)\n\n[more](http://example.org)\n{}",
+        "- More\n".repeat(100)
+    );
+    cx.update(|cx| window::show_offer(Version::current(), &notes, cx));
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(*notes_window(cx).unwrap(), cx);
+    for (id, url) in [
+        ("note-0", None),
+        ("note-1", Some("https://example.org")),
+        ("note-2", Some("http://example.org")),
+    ] {
+        let row = visual.debug_bounds(id).unwrap();
+        visual.simulate_click(
+            point(row.origin.x + px(8.), row.center().y),
+            Default::default(),
+        );
+        assert_eq!(cx.opened_url().as_deref(), url);
+    }
+    let button = visual.debug_bounds("accept").unwrap();
+    let before = visual.debug_bounds("note-2").unwrap();
+    visual.simulate_event(ScrollEvent {
+        position: before.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-48.))),
+        ..Default::default()
+    });
+    assert!(visual.debug_bounds("note-2").unwrap().origin.y < before.origin.y);
+    assert_eq!(visual.debug_bounds("accept").unwrap(), button);
 }

@@ -7,9 +7,15 @@
 
 mod bundle;
 mod notes;
+#[cfg(test)]
+mod notes_tests;
 mod release;
 #[cfg(test)]
 pub mod tests;
+mod window;
+
+#[cfg(feature = "drive")]
+pub use window::show_offer;
 
 use std::ffi::OsString;
 use std::fs;
@@ -32,8 +38,6 @@ pub const RELEASE: Option<&str> = option_env!("MOSS_RELEASE");
 /// Opening the project comes first.
 const FIRST_LOOK: Duration = Duration::from_secs(5);
 const INTERVAL: Duration = Duration::from_secs(60 * 60);
-/// More than that is better read on GitHub.
-const NOTES_SHOWN: usize = 600;
 
 struct Updates {
     source: Source,
@@ -50,6 +54,8 @@ struct Updates {
     problem: Option<String>,
     /// For the next project that is opened.
     news: Vec<String>,
+    installed_notes: String,
+    show_notes: bool,
 }
 
 impl Global for Updates {}
@@ -66,6 +72,8 @@ impl Updates {
             restart: None,
             problem: None,
             news: Vec::new(),
+            installed_notes: String::new(),
+            show_notes: false,
         };
         updates.look_back();
         updates
@@ -78,18 +86,24 @@ impl Updates {
             self.news.push(problem);
             let _ = fs::remove_file(report);
         }
+        // The installed record goes away with the old app. Keep the notes for the menu.
+        let saved = self.source.folder.with_file_name("Release Notes.txt");
+        let current = Version::current();
         if let Some(installed) = self.source.installed()
-            && installed.version == Version::current()
+            && installed.version == current
         {
-            let (mut notes, shortened) = notes::preview(&installed.notes, NOTES_SHOWN);
-            if shortened {
-                notes.push_str(&format!("\nAll notes: github.com/{REPOSITORY}/releases"));
+            self.installed_notes = installed.notes;
+            self.show_notes = true;
+            self.news
+                .push(format!("Moss was updated to version {current}."));
+            if let Err(error) = fs::write(saved, format!("{current}\n{}", self.installed_notes)) {
+                eprintln!("Could not save the release notes. {error}");
             }
-            let news = format!(
-                "Moss was updated to version {}.\n{notes}",
-                installed.version
-            );
-            self.news.push(news.trim().to_owned());
+        } else if let Ok(record) = fs::read_to_string(saved)
+            && let Some((version, notes)) = record.split_once('\n')
+            && Version::parse(version) == Some(current)
+        {
+            self.installed_notes = notes.to_owned();
         }
         self.ready = (self.source.staged()).filter(|staged| staged.version > Version::current());
         // The old version may be there. The new one works, or nobody would be here.
@@ -285,35 +299,26 @@ fn say(text: String, cx: &mut App) {
     }
 }
 
-fn buttons(shortened: bool) -> &'static [&'static str] {
-    if shortened {
-        &["Restart Now", "When I Quit", "Release Notes"]
-    } else {
-        &["Restart Now", "When I Quit"]
+fn offer(cx: &mut App) {
+    if let Some(staged) = cx.global::<Updates>().ready.clone() {
+        window::show_offer(staged.version, &staged.notes, cx);
     }
 }
 
-fn offer(cx: &mut App) {
-    let Some(staged) = cx.global::<Updates>().ready.clone() else {
-        return;
-    };
-    let message = format!("Moss {} is ready.", staged.version);
-    let (notes, shortened) = notes::preview(&staged.notes, NOTES_SHOWN);
-    let answer = application::ask(&message, &notes, buttons(shortened), cx);
-    cx.spawn(async move |cx| {
-        let answer = answer.await;
-        cx.update(|cx| match answer {
-            Some(0) => application::restart(cx),
-            Some(index) => {
-                cx.global_mut::<Updates>().is_wanted = true;
-                if index == 2 {
-                    cx.open_url(&release::release_page(staged.version));
-                }
-            }
-            None => {}
-        });
-    })
-    .detach();
+/// After the first project or start window has opened.
+pub fn welcome(cx: &mut App) {
+    if cx.has_global::<Updates>() && std::mem::take(&mut cx.global_mut::<Updates>().show_notes) {
+        whats_new(cx);
+    }
+}
+
+pub fn whats_new(cx: &mut App) {
+    let notes = cx
+        .try_global::<Updates>()
+        .map(|u| u.installed_notes.as_str())
+        .unwrap_or_default();
+    let blocks = notes::parse(notes);
+    window::open(None, blocks, cx);
 }
 
 /// Opens Moss again with these options after it has quit.

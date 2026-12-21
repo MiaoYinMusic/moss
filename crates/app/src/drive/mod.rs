@@ -100,6 +100,13 @@ pub fn panel_answer(cx: &App) -> Option<Task<String>> {
     }))
 }
 
+pub fn choose(name: &str, cx: &mut App) {
+    cx.default_global::<Answers>()
+        .0
+        .borrow_mut()
+        .push_back(name.to_owned());
+}
+
 /// As many as many audio interfaces have.
 const INPUTS: usize = 8;
 
@@ -374,6 +381,7 @@ enum Action<'a> {
     Idle,
     Save(&'a str, &'a str),
     Choose(&'a str),
+    Offer(crate::updates::Version, &'a str),
     Microphone(Option<f32>),
     Size(Position),
     Quit,
@@ -467,6 +475,12 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
     let verb = word(&mut line)?;
     let action = match verb {
         "windows" => Action::Windows,
+        "offer" => {
+            let version =
+                crate::updates::Version::parse(word(&mut line)?).context("Supply a version.")?;
+            ensure!(!line.is_empty(), "Supply a release notes file.");
+            return Ok(Action::Offer(version, line));
+        }
         "drag-file" => {
             let at = target(&mut line)?;
             ensure!(!line.is_empty(), "Supply a path for drag-file.");
@@ -566,7 +580,10 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
 
 impl Script {
     async fn play(&mut self, cx: &mut AsyncApp) -> Result<()> {
-        let mut driver = Driver::default();
+        let mut driver = Driver {
+            script: self.options.path.clone(),
+            ..Default::default()
+        };
         let mut pending = Vec::new();
         let mut n = 0;
         loop {
@@ -634,6 +651,7 @@ fn windows(cx: &mut AsyncApp) -> Result<Vec<(AnyWindowHandle, String)>> {
             let alias = match handle.root_entity_type_name().rsplit("::").next() {
                 Some("ProjectWindow") => "main",
                 Some("SettingsWindow") => "Settings",
+                Some("NotesWindow") => "Notes",
                 Some("StartWindow") => "Start",
                 _ => "",
             };
@@ -701,6 +719,7 @@ fn dump(controls: &[widgets::Control]) -> String {
 }
 
 struct Driver {
+    script: PathBuf,
     /// `None` before the first one is there.
     window: Option<AnyWindowHandle>,
     pointer: Position,
@@ -710,6 +729,7 @@ struct Driver {
 impl Default for Driver {
     fn default() -> Self {
         Self {
+            script: PathBuf::new(),
             window: None,
             pointer: point(px(8.), px(8.)),
             pressed: false,
@@ -842,9 +862,12 @@ impl Driver {
                     w.bounds_changed(cx);
                 })?;
             }
+            Action::Offer(version, path) => {
+                let notes = fs::read_to_string(self.script.with_file_name(path))?;
+                cx.update(|cx| crate::updates::show_offer(version, &notes, cx));
+            }
             Action::Choose(answer) => {
-                let answers = cx.update(|cx| cx.global::<Answers>().clone());
-                answers.0.borrow_mut().push_back(answer.to_owned());
+                cx.update(|cx| choose(answer, cx));
             }
             Action::Microphone(pitch) => {
                 cx.update(|cx| cx.global::<Device>().pitch.set(pitch));
@@ -1359,6 +1382,40 @@ mod tests {
             )
         });
         cx
+    }
+
+    #[gpui::test]
+    fn the_release_notes_story_finds_and_answers_the_offer(cx: &mut gpui::TestAppContext) {
+        let cx = start_window(cx);
+        let finished = Rc::new(Cell::new(false));
+        let done = finished.clone();
+        cx.update(|_, cx| {
+            cx.set_global(Answers::default());
+            cx.spawn(async move |cx| {
+                let mut driver = Driver {
+                    script: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../scripts/ui-tests/release-notes.txt"),
+                    ..Default::default()
+                };
+                let story = fs::read_to_string(&driver.script).unwrap();
+                for line in story.lines() {
+                    driver.follow_windows(cx).await.unwrap();
+                    let action = parse(line).unwrap();
+                    // TestAppContext has no renderer for pictures.
+                    if !matches!(action, Action::Save("shot", _)) {
+                        driver.execute(action, cx).await.unwrap();
+                    }
+                }
+                assert_eq!(windows(cx).unwrap().len(), 1);
+                done.set(true);
+            })
+            .detach();
+        });
+        for _ in 0..12 {
+            cx.run_until_parked();
+            cx.executor().advance_clock(FRAME);
+        }
+        assert!(finished.get());
     }
 
     #[gpui::test]
