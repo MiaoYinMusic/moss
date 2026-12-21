@@ -637,6 +637,12 @@ fn notes_window(cx: &TestAppContext) -> Option<gpui::WindowHandle<window::NotesW
     cx.windows().iter().find_map(|w| w.downcast())
 }
 
+pub fn notes_title(cx: &mut TestAppContext) -> Option<String> {
+    notes_window(cx)?
+        .update(cx, |view, _, _| view.title.clone())
+        .ok()
+}
+
 pub fn assert_offer(cx: &mut TestAppContext, notes: &str) -> gpui::AnyWindowHandle {
     assert!(!cx.has_pending_prompt());
     let handle = notes_window(cx).unwrap();
@@ -653,6 +659,58 @@ pub fn click(cx: &mut TestAppContext, id: &'static str) {
     let mut visual = gpui::VisualTestContext::from_window(*notes_window(cx).unwrap(), cx);
     let point = visual.debug_bounds(id).unwrap().center();
     visual.simulate_click(point, Default::default());
+}
+
+#[test]
+fn a_newer_staged_release_does_not_repeat_whats_new() {
+    let place = Place::new();
+    let current = Version::current().to_string();
+    let source = place.publish(&current, &current);
+    source.fetch(&source.newest().unwrap()).unwrap();
+    source.mark_installed().unwrap();
+    let source = place.stage();
+    let start = || Updates::new(source.clone(), place.installed());
+    assert!(start().show_notes);
+    let again = start();
+    assert_eq!(again.ready.unwrap().version.to_string(), NEW);
+    assert!(!again.show_notes);
+}
+
+#[test]
+fn a_second_profile_shows_and_keeps_the_notes_once() {
+    let place = Place::new();
+    let current = Version::current().to_string();
+    let ann = place.publish(&current, &current);
+    let mut ben = ann.clone();
+    ben.folder = place.0.join("Ben/Updates");
+    let a = Updates::new(ann.clone(), place.installed());
+    let b = Updates::new(ben.clone(), place.installed());
+    let mut release = ann.newest().unwrap();
+    let first = ann.fetch(&release).unwrap();
+    release.notes = "Ben's notes".into();
+    let second = ben.fetch(&release).unwrap();
+    a.change_places(&first).unwrap();
+    b.change_places(&second).unwrap();
+    assert!(ben.installed().is_none());
+    let start = || Updates::new(ben.clone(), place.installed());
+    let first = start();
+    assert!(first.show_notes);
+    assert_eq!(first.installed_notes, release.notes);
+    let again = start();
+    assert!(!again.show_notes);
+    assert_eq!(again.installed_notes, release.notes);
+}
+
+#[gpui::test]
+fn the_last_request_while_opening_wins(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        whats_new(cx);
+        window::show_offer(Version::current(), "First", cx);
+        window::show_offer(Version::parse(NEW).unwrap(), "Last", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    assert_offer(cx, "Last");
 }
 
 #[gpui::test]

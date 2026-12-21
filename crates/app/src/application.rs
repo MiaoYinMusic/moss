@@ -1798,6 +1798,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_open_offer_follows_automatic_checks(cx: &mut TestAppContext) {
+        let (rig, place) = (Rig::without_project("Ann"), Place::new());
+        begin(&rig, &[], cx);
+        cx.update(|cx| {
+            place.stage_with_notes("First", cx);
+            updates::check(cx);
+        });
+        cx.run_until_parked();
+        updates::tests::assert_offer(cx, "First");
+        place.replace_release("99.2.0");
+        cx.update(updates::look);
+        cx.run_until_parked();
+        assert_eq!(
+            updates::tests::notes_title(cx).as_deref(),
+            Some("Moss 99.2.0 is ready.")
+        );
+        place.take_release_back();
+        cx.update(updates::look);
+        cx.run_until_parked();
+        assert!(updates::tests::notes_title(cx).is_none());
+    }
+
+    #[gpui::test]
     fn a_republished_version_uses_the_new_digest(cx: &mut TestAppContext) {
         let (rig, place) = (Rig::without_project("Ann"), Place::new());
         begin(&rig, &[], cx);

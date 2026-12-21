@@ -9,7 +9,7 @@ Release builds update themselves. The code lives in `crates/app/src/updates`. Th
 3. On quit, Moss installs the update if automatic updates are on or the user requested installation. It waits for projects and plug-ins to close, then checks the downloaded app again (about 0.2 seconds). It swaps the two copies of Moss.app with `renamex_np(RENAME_SWAP)` so a complete app is always in place. Swapping during use would break plug-in launches, which use the same executable.
 4. On the next launch, Moss removes the old version and opens **What's New in Moss** once. Choose **Moss → What's New in Moss** to read the installed version’s notes again.
 
-When you check manually and an update is ready, Moss shows the full formatted notes in a scrollable window. Choose **Restart Now** (Return) or **When I Quit**. Escape or closing the window leaves your update preference in effect.
+When you check manually and an update is ready, Moss shows the full formatted notes in a scrollable window. Choose **Restart Now** (Return) or **When I Quit**. Escape or closing the window leaves your update preference in effect. If the release is withdrawn while the window is open, the window closes; if a newer one becomes ready, the window shows that one instead. Each profile shows What's New once per version.
 
 If the next successful check finds no release newer than the running version, Moss discards the staged update. If you quit before then, Moss can still install a withdrawn release. Moss never rolls back an installed update automatically. Publish a higher version to replace it.
 

@@ -18,6 +18,7 @@ application::tests::a_manual_check_joins_the_automatic_one
 application::tests::a_release_that_was_taken_back_is_not_installed
 application::tests::a_republished_version_uses_the_new_digest
 application::tests::a_restart_opens_the_same_project_again
+application::tests::an_open_offer_follows_automatic_checks
 application::tests::an_update_that_moss_finds_by_itself_is_installed_at_the_end
 application::tests::cancelling_a_restart_keeps_the_shared_project_open
 application::tests::closing_the_offer_or_pressing_escape_decides_nothing
@@ -33,7 +34,9 @@ updates::tests::a_failed_swap_is_reported_and_can_be_retried
 updates::tests::a_full_disk_does_not_mean_github_is_offline
 updates::tests::a_gh_that_cannot_run_needs_attention
 updates::tests::a_new_tag_on_an_old_zip_does_not_pass_the_version_check
+updates::tests::a_newer_staged_release_does_not_repeat_whats_new
 updates::tests::a_release_is_downloaded_once_and_takes_the_place_of_the_old_one
+updates::tests::a_second_profile_shows_and_keeps_the_notes_once
 updates::tests::a_signed_app_that_prints_the_version_but_exits_unsuccessfully_is_rejected
 updates::tests::an_app_on_another_disk_is_replaced_too
 updates::tests::an_app_that_somebody_else_has_signed_is_not_even_started

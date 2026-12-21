@@ -89,11 +89,18 @@ impl Global for Hidden {}
 
 /// Waits for the next answer of the script. `None` if a person sits here.
 pub fn panel_answer(cx: &App) -> Option<Task<String>> {
+    panel_answer_if(cx, |_| true)
+}
+
+pub fn panel_answer_if(cx: &App, accepts: impl Fn(&str) -> bool + 'static) -> Option<Task<String>> {
     let answers = cx.try_global::<Answers>()?.clone();
     Some(cx.spawn(async move |cx| {
         loop {
-            if let Some(answer) = answers.0.borrow_mut().pop_front() {
-                return answer;
+            {
+                let mut queue = answers.0.borrow_mut();
+                if let Some(index) = queue.iter().position(|name| accepts(name)) {
+                    return queue.remove(index).unwrap();
+                }
             }
             cx.background_executor().timer(FRAME).await;
         }
@@ -1382,6 +1389,22 @@ mod tests {
             )
         });
         cx
+    }
+
+    #[gpui::test]
+    fn whats_new_leaves_other_panel_answers_in_order(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            for name in ["Mix.wav", "Restart Now", "OK", "Save"] {
+                choose(name, cx);
+            }
+            crate::updates::whats_new(cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+        cx.update(|cx| {
+            let answers = cx.global::<Answers>().0.borrow();
+            assert_eq!(*answers, ["Mix.wav", "Restart Now", "Save"]);
+        });
     }
 
     #[gpui::test]

@@ -20,7 +20,16 @@ const MONO: &str = if cfg!(target_os = "macos") {
 };
 
 #[derive(Default)]
-struct Opening(bool);
+struct Opening {
+    busy: bool,
+    next: Option<Request>,
+}
+
+enum Request {
+    Open(Option<Version>, Vec<Block>),
+    RefreshOffer,
+}
+
 impl Global for Opening {}
 
 pub(super) struct NotesWindow {
@@ -36,15 +45,49 @@ pub fn show_offer(version: Version, markdown: &str, cx: &mut App) {
     open(Some(version), notes::parse(markdown), cx);
 }
 
+fn handle(cx: &App) -> Option<gpui::WindowHandle<NotesWindow>> {
+    cx.windows().iter().find_map(|w| w.downcast())
+}
+
+pub(super) fn refresh_offer(cx: &mut App) {
+    let ready = super::ready(cx);
+    let opening = cx.default_global::<Opening>();
+    if opening.busy {
+        match opening.next {
+            Some(Request::Open(None, _)) => return,
+            Some(Request::Open(Some(_), _)) if ready.is_some() => {
+                return super::offer(cx);
+            }
+            _ => opening.next = Some(Request::RefreshOffer),
+        }
+        return;
+    }
+    let Some(handle) = handle(cx) else { return };
+    let replace = handle.update(cx, |view, window, _| {
+        if view.offer.is_none() {
+            return false;
+        }
+        if ready.is_none() {
+            window.remove_window();
+            return false;
+        }
+        true
+    });
+    if replace.unwrap_or(false) {
+        super::offer(cx);
+    }
+}
+
 pub(super) fn open(offer: Option<Version>, mut blocks: Vec<Block>, cx: &mut App) {
+    let opening = cx.default_global::<Opening>();
+    if opening.busy {
+        opening.next = Some(Request::Open(offer, blocks));
+        return;
+    }
     if blocks.is_empty() {
         blocks = notes::parse("No release notes are available for this version.");
     }
-    if let Some(handle) = cx
-        .windows()
-        .iter()
-        .find_map(|w| w.downcast::<NotesWindow>())
-    {
+    if let Some(handle) = handle(cx) {
         let same = handle.update(cx, |view, window, _| {
             if view.offer == offer && view.blocks == blocks {
                 window.activate_window();
@@ -58,9 +101,7 @@ pub(super) fn open(offer: Option<Version>, mut blocks: Vec<Block>, cx: &mut App)
             return;
         }
     }
-    if std::mem::replace(&mut cx.default_global::<Opening>().0, true) {
-        return;
-    }
+    cx.global_mut::<Opening>().busy = true;
     let title = match offer {
         Some(version) => format!("Moss {version} is ready."),
         None => format!("What's New in Moss {}", Version::current()),
@@ -85,7 +126,14 @@ pub(super) fn open(offer: Option<Version>, mut blocks: Vec<Block>, cx: &mut App)
             offer,
             focus,
             #[cfg(feature = "drive")]
-            _answer: crate::drive::panel_answer(_cx).map(|answer| {
+            _answer: crate::drive::panel_answer_if(_cx, move |name| {
+                if offer.is_some() {
+                    matches!(name, "Restart Now" | "When I Quit")
+                } else {
+                    name == "OK"
+                }
+            })
+            .map(|answer| {
                 _cx.spawn_in(window, async move |view, cx| {
                     let name = answer.await;
                     let _ = view.update_in(cx, |view, window, cx| view.answer(&name, window, cx));
@@ -95,7 +143,15 @@ pub(super) fn open(offer: Option<Version>, mut blocks: Vec<Block>, cx: &mut App)
     });
     cx.spawn(async move |cx| {
         let result = opening.await;
-        cx.update(|cx| cx.global_mut::<Opening>().0 = false);
+        cx.update(|cx| {
+            let opening = cx.global_mut::<Opening>();
+            opening.busy = false;
+            match opening.next.take() {
+                Some(Request::Open(offer, blocks)) => open(offer, blocks, cx),
+                Some(Request::RefreshOffer) => refresh_offer(cx),
+                None => {}
+            }
+        });
         if let Err(error) = result {
             eprintln!("Could not open the release notes. {error}");
         }

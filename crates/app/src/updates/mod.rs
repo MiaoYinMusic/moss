@@ -89,23 +89,32 @@ impl Updates {
         // The installed record goes away with the old app. Keep the notes for the menu.
         let saved = self.source.folder.with_file_name("Release Notes.txt");
         let current = Version::current();
-        if let Some(installed) = self.source.installed()
-            && installed.version == current
+        let record = fs::read_to_string(&saved).ok();
+        let previous = record
+            .as_deref()
+            .and_then(|text| text.split_once('\n'))
+            .filter(|(version, _)| Version::parse(version) == Some(current));
+        let installed = self.source.installed();
+        let staged = self.source.staged();
+        // Another profile may have installed the same release.
+        if let Some(release) = installed
+            .iter()
+            .chain(&staged)
+            .find(|release| release.version == current)
         {
-            self.installed_notes = installed.notes;
-            self.show_notes = true;
-            self.news
-                .push(format!("Moss was updated to version {current}."));
+            self.installed_notes = release.notes.clone();
+            self.show_notes = previous.is_none();
+            if self.show_notes {
+                self.news
+                    .push(format!("Moss was updated to version {current}."));
+            }
             if let Err(error) = fs::write(saved, format!("{current}\n{}", self.installed_notes)) {
                 eprintln!("Could not save the release notes. {error}");
             }
-        } else if let Ok(record) = fs::read_to_string(saved)
-            && let Some((version, notes)) = record.split_once('\n')
-            && Version::parse(version) == Some(current)
-        {
+        } else if let Some((_, notes)) = previous {
             self.installed_notes = notes.to_owned();
         }
-        self.ready = (self.source.staged()).filter(|staged| staged.version > Version::current());
+        self.ready = staged.filter(|release| release.version > current);
         // The old version may be there. The new one works, or nobody would be here.
         if self.ready.is_none()
             && let Err(error) = self.source.clear()
@@ -246,6 +255,9 @@ fn finish(result: Result<Option<Staged>, Problem>, cx: &mut App) {
             updates.ready = Some(staged);
             updates.problem = None;
             show_what_is_ready(cx);
+            if is_new && !is_awaited {
+                window::refresh_offer(cx);
+            }
             if is_awaited {
                 offer(cx);
             } else if is_new && application::updates_by_itself(cx) {
@@ -262,6 +274,7 @@ fn finish(result: Result<Option<Staged>, Problem>, cx: &mut App) {
             if updates.ready.take().is_some() {
                 let _ = updates.source.clear();
                 show_what_is_ready(cx);
+                window::refresh_offer(cx);
             }
             if is_awaited {
                 let message = format!("Moss {} is the newest version.", Version::current());
