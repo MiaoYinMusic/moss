@@ -1,8 +1,8 @@
 //! Takes of notes. Each is a whole source: notes cannot be put together from parts of
 //! takes, as recordings can. What takes of both kinds have in common is in `takes.rs`.
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::check_kind;
@@ -509,11 +509,14 @@ impl Editor {
     /// computer can bring back one that is gone.
     pub(super) fn shares_notes(&self, clip: &Clip) -> bool {
         let folder = clip.chosen.map(|chosen| chosen.folder);
+        let sources: BTreeSet<_> = self.project.sources_of(clip).map(|s| s.0).collect();
         let mut others = self.document.objects().filter(|(id, _)| *id != clip.id.0);
-        others.any(|(_, record)| {
+        others.any(|(id, record)| {
+            let uses = |field| record.object(field).is_some_and(|s| sources.contains(&s));
             let take = record.object(Field::TAKE).filter(|_| folder.is_some());
-            record.object(Field::SOURCE) == Some(clip.source.0)
+            uses(Field::SOURCE)
                 || take.is_some_and(|take| folder_of(take, &self.document) == folder)
+                || uses(Field::NOTES) && folder_of(id, &self.document) != folder
         })
     }
 }

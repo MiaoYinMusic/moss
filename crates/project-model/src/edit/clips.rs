@@ -437,13 +437,14 @@ impl Editor {
         let (mut played, mut folders) = (BTreeSet::new(), BTreeSet::new());
         for c in self.project.clips() {
             if self.plays_for_others(c.sound_from) == from_others {
-                played.insert(c.source);
+                played.extend(self.project.sources_of(c));
                 folders.extend(folder(c));
             }
         }
         let shared: Vec<_> = { self.find_clips(clips)?.into_iter() }
             .filter(|c| {
-                played.contains(&c.source) || folder(c).is_some_and(|f| folders.contains(&f))
+                self.project.sources_of(c).any(|s| played.contains(&s))
+                    || folder(c).is_some_and(|f| folders.contains(&f))
             })
             .collect();
         self.detach(&shared)
@@ -1470,10 +1471,7 @@ impl Editor {
         let position = |tick| start + scale(tick - c.source_start);
         // The other takes stay in step with the one that is heard.
         let c = &self.find_clip(c.id)?;
-        let sources: Vec<_> = match self.project.takes_of(c) {
-            Some(folder) => folder.takes.iter().map(|take| take.source).collect(),
-            None => vec![c.source],
-        };
+        let sources: BTreeSet<_> = self.project.sources_of(c).collect();
         for source in sources {
             for note in self.project.notes(source).iter() {
                 let tick = position(note.start).max(0);

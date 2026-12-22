@@ -1198,6 +1198,67 @@ fn a_large_edit_that_would_still_be_too_large_gets_no_preparation_steps() {
 }
 
 #[test]
+fn stretching_a_folder_leaves_an_ordinary_alias_of_either_take_alone() {
+    for selected in [false, true] {
+        let mut e = editor(0);
+        let track = e.keys_track();
+        let clip = e.play_in(track, None, &[pass(0, BAR, &[(BEAT, 60)])]);
+        let alias = e
+            .copy_clips(
+                &[ClipTarget {
+                    clip,
+                    track,
+                    start: BAR,
+                }],
+                true,
+            )
+            .unwrap()[0];
+        e.play_in(track, Some(clip), &[pass(0, BAR, &[(BEAT, 62)])]);
+        if selected {
+            e.choose(clip, 0).unwrap();
+        }
+        let source = e.source_of(alias);
+        e.stretch_regions(&[clip], 0.5).unwrap();
+        assert_eq!(played(&e, track)[1], (BAR + BEAT, BAR + 2 * BEAT, 60));
+        assert_eq!(e.source_of(alias), source);
+        for take in e.takes_in(clip).takes {
+            let notes = e.project().notes(take.source);
+            assert_eq!((notes[0].start, notes[0].length), (BEAT / 2, BEAT / 2));
+        }
+        check(&e);
+    }
+}
+
+#[test]
+fn stretching_a_folder_leaves_a_take_shared_with_another_folder_alone() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.play_in(track, None, &passes(0, &[60, 62]));
+    let alias = e
+        .copy_clips(
+            &[ClipTarget {
+                clip,
+                track,
+                start: BAR,
+            }],
+            true,
+        )
+        .unwrap()[0];
+    e.flatten_takes(&[alias]).unwrap();
+    e.play_in(track, Some(alias), &passes(BAR, &[70]));
+    e.choose(clip, 0).unwrap();
+    let source = e.takes_in(clip).takes[1].source;
+    assert_eq!(e.takes_in(alias).takes[0].source, source);
+    e.stretch_regions(&[alias], 0.5).unwrap();
+    assert_eq!(e.project().notes(source)[0].length, BEAT);
+    assert_eq!(
+        e.project().notes(e.takes_in(alias).takes[0].source)[0].length,
+        BEAT / 2
+    );
+    check(&e);
+}
+
+#[test]
 fn a_copy_of_a_region_with_a_deleted_take_has_it_like_every_other_one() {
     let mut band = Band::new(2);
     let anna = &mut band.editors[0];

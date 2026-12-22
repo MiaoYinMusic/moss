@@ -248,6 +248,14 @@ impl Project {
             .or_else(|| self.take_folder(id))
     }
 
+    /// All the music that this region can play, including the other takes.
+    pub(crate) fn sources_of(&self, clip: &Clip) -> impl Iterator<Item = SourceId> + '_ {
+        let own = clip.source;
+        let takes = self.takes_of(clip).into_iter().flat_map(|f| &f.takes);
+        let others = takes.map(|t| t.source).filter(move |source| *source != own);
+        std::iter::once(own).chain(others)
+    }
+
     /// How far the edges of a region could be pulled, in time of its source. Notes
     /// have no such limit.
     pub fn limits(&self, clip: &Clip) -> Option<(Ticks, Ticks)> {

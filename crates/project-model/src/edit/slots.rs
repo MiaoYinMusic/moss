@@ -148,10 +148,7 @@ impl Editor {
                 .project
                 .clips()
                 .filter(|c| c.sound_from == t)
-                .flat_map(|c| {
-                    let takes = self.project.takes_of(c).into_iter().flat_map(|f| &f.takes);
-                    takes.map(|t| t.source).chain([c.source])
-                })
+                .flat_map(|c| self.project.sources_of(c))
                 .collect();
             for source in sources {
                 for c in self.project.controls(source).iter() {
