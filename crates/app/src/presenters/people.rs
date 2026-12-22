@@ -429,19 +429,19 @@ fn person(project: &Project, state: PersonState) -> PersonData {
 }
 
 /// The call, if people elsewhere can be in the project. On one Mac, they sit beside each
-/// other.
+/// other, and there is none.
 pub fn call(session: &Session) -> Option<&CallState> {
     let call = session.call();
-    (session.sharing().invite.is_some()
-        && session.sharing_through_server()
-        && call.status != CallStatus::NotShared)
-        .then_some(call)
+    let is_there = !matches!(call.status, CallStatus::NotShared | CallStatus::OnlyHere);
+    (session.sharing().invite.is_some() && is_there).then_some(call)
 }
 
 pub fn call_problem(session: &Session) -> Option<&'static str> {
     match call(session) {
         Some(call) => call.status.problem(),
+        // Only who shares it here can take it to a server.
         None if session.sharing().is_host => Some(ONLY_HERE),
+        None if session.call().status == CallStatus::OnlyHere => CallStatus::OnlyHere.problem(),
         None => CallStatus::NotShared.problem(),
     }
 }
@@ -545,12 +545,20 @@ fn presence(
     )
 }
 
-/// Anna shares a project, and Ben is in the call with her. For her, the project is only on
-/// this Mac.
+/// Anna shares a project through a server, and Ben is in the call with her.
 #[cfg(test)]
 pub(crate) fn in_a_call() -> [super::support::Rig; 2] {
+    in_a_call_through(&super::test_server::TestServer::start())
+}
+
+#[cfg(test)]
+pub(crate) fn in_a_call_through(
+    server: &std::rc::Rc<super::test_server::TestServer>,
+) -> [super::support::Rig; 2] {
     use super::support::{Rig, until};
     let (mut anna, mut ben) = (Rig::new("Anna"), Rig::without_project("Ben"));
+    anna.use_server(server);
+    ben.use_server(server);
     anna.share().unwrap();
     anna.until("the invitation", |s| s.sharing().unsent == 0);
     let invite = anna.sharing().invite.clone().unwrap();
@@ -590,6 +598,34 @@ mod tests {
     }
 
     #[test]
+    fn two_copies_of_moss_on_one_mac_show_no_call_on_either_side() {
+        use crate::presenters::support::until;
+        let (mut anna, mut ben) = (Rig::new("Anna"), Rig::without_project("Ben"));
+        anna.share().unwrap();
+        anna.until("the invitation", |s| {
+            s.sharing().status == SharingStatus::Connected && s.sharing().unsent == 0
+        });
+        ben.join(&anna.sharing().invite.clone().unwrap());
+        until([&mut anna, &mut ben], "both are there", |rigs| {
+            let online = |rig: &Rig| rig.people().iter().filter(|p| p.is_online).count();
+            rigs.iter().all(|rig| online(rig) == 2)
+        });
+        let people = People::default();
+        for rig in [&anna, &ben] {
+            let name = rig.profile.me().name.clone();
+            assert!(people.microphone_button(rig).is_none(), "{name}");
+            assert!(call(rig).is_none(), "{name}");
+            assert_eq!(rig.call().status, CallStatus::OnlyHere, "{name}");
+            assert!(rig.call().callers.is_empty(), "{name}");
+            let problem = call_problem(rig).unwrap_or_default();
+            assert!(problem.contains("on this Mac only"), "{name}: {problem}");
+        }
+        // Only Anna can take it to a server.
+        assert_eq!(call_problem(&anna), Some(ONLY_HERE));
+        assert_eq!(call_problem(&ben), CallStatus::OnlyHere.problem());
+    }
+
+    #[test]
     fn a_long_name_still_fits_into_the_button() {
         assert_eq!(short("Anna B."), "Anna");
         assert_eq!(short("妙音"), "妙音");
@@ -601,7 +637,8 @@ mod tests {
     #[gpui::test]
     fn the_bar_is_drawn_again_for_its_microphone_and_not_for_every_word(cx: &mut TestAppContext) {
         use crate::presenters::support::{LIMIT, TICK};
-        let [mut anna, mut ben] = in_a_call();
+        let server = crate::presenters::test_server::TestServer::start();
+        let [mut anna, mut ben] = in_a_call_through(&server);
         let [mut her_voice, _his] = [&mut anna, &mut ben].map(|it| it.use_offline_input(1));
         let mut bridge = People::default();
         let mut redraws = |ben: &Rig, changed: &Changed| {
@@ -629,8 +666,8 @@ mod tests {
         assert!(!redraws(&ben, &Changed::default()));
 
         // While the line is away, nothing else tells that the microphone is on.
-        anna.close();
-        ben.until("Anna is away", |s| {
+        server.stop();
+        ben.until("the server is away", |s| {
             s.call().status == CallStatus::Connecting
         });
         redraws(&ben, &news());

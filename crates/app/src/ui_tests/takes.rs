@@ -167,23 +167,36 @@ fn recording_round_a_cycle_opens_a_folder_with_a_take_for_each_pass(cx: &mut Tes
     let bar = 4.0 * 60.0 / r.project(Project::bpm).get();
     // A bar to count in, two passes, and a little too much.
     let steps = (3.1 * bar * 100.0) as usize;
+    let shown = |r: &Rig| {
+        r.document.read_with(r.cx, |w, _| {
+            let preview = &w.recording()[0];
+            let previous = preview.previous.map(|it| (it.start, it.end));
+            (preview.pass, previous)
+        })
+    };
     let mut passes = Vec::new();
     for _ in 0..steps {
         let host_time = r.document.read_with(r.cx, |w, _| w.session().host_time());
         // It goes on by whole buffers.
         let heard = r.advance(10);
         interface.feed(&vec![0.2; heard.len() / 2], host_time);
-        r.document.read_with(r.cx, |w, _| {
-            let preview = &w.recording()[0];
-            let previous = preview.previous.map(|it| (it.start, it.end));
-            if preview.pass > 0 && previous.is_none() {
-                // The file is far behind, as this test is faster than a song.
-                return;
-            }
-            if passes.last() != Some(&(preview.pass, previous)) {
-                passes.push((preview.pass, previous));
-            }
-        });
+        // The file is far behind, as this test is faster than a song, and a slow
+        // computer can keep its thread waiting for long. The song waits for it.
+        let until = std::time::Instant::now() + support::LIMIT;
+        let mut now = shown(&r);
+        while now.0 > 0 && now.1.is_none() {
+            let pass = now.0;
+            assert!(
+                std::time::Instant::now() < until,
+                "pass {pass} never shows the one before it: {passes:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            r.tick();
+            now = shown(&r);
+        }
+        if passes.last() != Some(&now) {
+            passes.push(now);
+        }
     }
     // The pass before is still shown.
     let whole = Some((start, start + BAR));
