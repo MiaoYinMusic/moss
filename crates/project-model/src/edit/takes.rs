@@ -119,6 +119,16 @@ struct Place {
     until: Ticks,
 }
 
+/// A take of a recording that a region has got already.
+struct MadeTake {
+    folder: TakeFolderId,
+    pass: usize,
+    stroke: Stroke,
+    tempo: crate::TempoMap,
+    /// The frame of the file, before rounding.
+    beat_zero: f64,
+}
+
 impl Clip {
     /// A take folder has one set of playback settings for all recordings.
     /// Compare before moving parallel recordings onto their common track.
@@ -461,13 +471,13 @@ impl Editor {
     }
 
     /// `below` is where the region before it begins, which it may lie on. `made` has the
-    /// takes of this recording until now, each with its folder and its pass.
+    /// takes of this recording until now.
     fn add_takes_to(
         &mut self,
         place: &Place,
         new: &NewTakes,
         below: Ticks,
-        made: &mut Vec<(TakeFolderId, usize, Stroke)>,
+        made: &mut Vec<MadeTake>,
     ) -> Result<(), EditError> {
         self.make_take_folder(&place.clip)?;
         self.settle();
@@ -478,6 +488,9 @@ impl Editor {
         // What is not stretched keeps to the seconds of the region, whatever the
         // tempo was.
         let zero = clip.start - clip.source_start;
+        // In frames. A split rounds the start of the right half to a tick of the song.
+        let song = self.project.tempo();
+        let tick = song.frames_between(clip.start, clip.start + 1);
         let mut recorded = Vec::new();
         for (pass, take) in new.takes.iter().enumerate() {
             let start = clip.source_at(clip.start, take.start as f64);
@@ -494,24 +507,29 @@ impl Editor {
             } else {
                 folder.tempo.clone()
             };
+            let beat_zero = take.frame - tempo.frames_at(start);
             let birth = RecordingBirth {
                 file: new.file,
                 frames: new.frames,
-                beat_zero: (take.frame - tempo.frames_at(start)).round() as i64,
+                beat_zero: beat_zero.round() as i64,
                 bpm: tempo.first().get(),
                 author: self.me,
             };
             let (start, end) = (start.round() as Ticks, (start + length).round() as Ticks);
             if start < clip.to_source(place.until) && clip.to_source(place.from) < end {
                 let near = |a: Ticks, b: Ticks| (a - b).abs() < TICKS_PER_SHOWN_TICK;
-                // The other half of a region that was split may have it already.
-                let same = made.iter().find(|(of, number, stroke)| {
-                    (*of, *number) == (folder.id, pass)
-                        && near(stroke.start, start)
-                        && near(stroke.end, end)
+                // The other half of a region that was split may have it already. If one
+                // of them was moved since, however little, it needs the file from another
+                // frame on, or would repeat or skip some of it.
+                let same = made.iter().find(|other| {
+                    (other.folder, other.pass) == (folder.id, pass)
+                        && near(other.stroke.start, start)
+                        && near(other.stroke.end, end)
+                        && (other.beat_zero - beat_zero).abs() < tick
+                        && other.tempo == tempo
                 });
-                if let Some((.., stroke)) = same {
-                    recorded.push(*stroke);
+                if let Some(other) = same {
+                    recorded.push(other.stroke);
                     continue;
                 }
                 let source = self.put_recording(birth);
@@ -523,7 +541,13 @@ impl Editor {
                     take: Some(id),
                 };
                 recorded.push(stroke);
-                made.push((folder.id, pass, stroke));
+                made.push(MadeTake {
+                    folder: folder.id,
+                    pass,
+                    stroke,
+                    tempo,
+                    beat_zero,
+                });
             }
         }
 

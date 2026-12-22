@@ -351,6 +351,108 @@ fn both_halves_of_a_take_folder_have_the_recording_as_one_take() {
 }
 
 #[test]
+fn recording_over_a_moved_half_plays_from_the_right_frame() {
+    for (bpm, follow, change) in [
+        (120., false, false),
+        (150., false, false),
+        (120., true, false),
+        (150., true, false),
+        (120., true, true),
+    ] {
+        for by in [12, 2, 15, -12] {
+            let mut e = editor(0);
+            let track = e.audio_track();
+            let left = e.record(track, &passes(1, &[(0., 4.); 2]))[0];
+            e.set_follow_tempo(&[left], follow).unwrap();
+            let bpm = Bpm::new(bpm).unwrap();
+            e.set_bpm(bpm).unwrap();
+            if change {
+                e.add_tempo_point(BAR, Bpm::new(90.)).unwrap();
+            }
+            let right = e.split_clips(&[left], 2 * BAR).unwrap()[0];
+            e.move_clips(&[ClipTarget {
+                clip: right,
+                track,
+                start: 2 * BAR + by,
+            }])
+            .unwrap();
+            let song = e.project().tempo().clone();
+            let new = NewTakes {
+                bpm,
+                ..passes(2, &[(0., 4.)])
+            };
+            e.record_takes_over(track, &new, "", &song, OverlappingAudio::TakeFolder)
+                .unwrap();
+            // Listen separately so playback does not join continuous spans.
+            for id in [left, right] {
+                let spans = e.project().heard_spans(track, |clip| clip.id == id);
+                assert!(spans.iter().any(|s| s.file == hash(2)));
+                for span in spans.iter().filter(|s| s.file == hash(2)) {
+                    let expected = song.frames_at(span.start as f64);
+                    assert!(
+                        (span.first_frame as f64 - expected).abs() <= 1.,
+                        "{bpm:?}, follow {follow}, change {change}, moved {by}, at {} heard {} instead of {expected}",
+                        span.start,
+                        span.first_frame
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_half_with_another_clock_gets_a_take_of_its_own() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let left = e.record(track, &passes(1, &[(0., 4.); 2]))[0];
+    let right = e.split_clips(&[left], 2 * BAR).unwrap()[0];
+    e.set_follow_tempo(&[left], false).unwrap();
+    e.set_follow_tempo(&[right], true).unwrap();
+    // The third and the fourth bar last as long as two bars at 120 bpm, so that both
+    // edges of the take are the same in both halves.
+    for (bar, bpm) in [(2, 100.), (3, 150.), (4, 120.)] {
+        e.add_tempo_point(bar * BAR, Bpm::new(bpm)).unwrap();
+    }
+    let song = e.project().tempo().clone();
+    let new = passes(2, &[(0., 4.)]);
+    e.record_takes_over(track, &new, "", &song, OverlappingAudio::TakeFolder)
+        .unwrap();
+    let spans = e.project().audio_spans(track);
+    assert_eq!(spans.last().unwrap().end, 4 * BAR);
+    for span in spans {
+        // It is played as it was recorded.
+        assert_eq!((span.file, span.speed, &span.flex), (hash(2), 1., &None));
+        let expected = song.frames_at(span.start as f64);
+        assert!((span.first_frame as f64 - expected).abs() <= 1., "{span:?}");
+    }
+}
+
+#[test]
+fn all_parts_of_a_split_folder_share_the_new_take() {
+    for bpm in [40., 61.7, 97.3, 133.7, 200., 260.] {
+        for trim in [0, BEAT / 3 + 1] {
+            for cut in [BEAT, BEAT + 7, BAR / 2 - 1, BAR / 2 + 13] {
+                let mut e = editor(0);
+                let track = e.audio_track();
+                let left = e.record(track, &passes(1, &[(0., 4.); 2]))[0];
+                e.set_bpm(Bpm::new(bpm).unwrap()).unwrap();
+                if trim > 0 {
+                    e.trim_left(&[(left, trim)]).unwrap();
+                }
+                let middle = e.split_clips(&[left], cut).unwrap()[0];
+                let right = e.split_clips(&[middle], BAR + 3).unwrap()[0];
+                let end = e.span(right).1 as f64 / BAR as f64;
+                let clips = e.record(track, &passes(2, &[(0., end)]));
+                assert_eq!(clips, [left, middle, right]);
+                let count = e.takes(left).takes.len();
+                assert_eq!(count, 3, "{bpm}, trim {trim}, cut {cut}");
+            }
+        }
+    }
+}
+
+#[test]
 fn two_people_who_record_at_both_ends_of_a_region_are_both_heard() {
     let mut band = Band::new(2);
     let track = band.editors[0].audio_track();
