@@ -128,8 +128,9 @@ impl Change {
 const ORIGINAL: u8 = 1;
 const EXTENDED: u8 = 2;
 const PLUGINS: u8 = 3;
+const MIDI_TAKES: u8 = 4;
 /// An older Moss stops at a change with a greater number.
-pub const NEWEST_FORMAT: u8 = PLUGINS;
+pub const NEWEST_FORMAT: u8 = MIDI_TAKES;
 
 impl Value {
     pub(crate) fn needs_format_three(&self) -> bool {
@@ -290,8 +291,12 @@ impl Change {
     // must never raise or lower the version chosen by another writer.
     pub(crate) fn finish(&mut self, seen: u64, document: &crate::Document) {
         self.seen = seen;
-        // Undo and history restore a birth by clearing its deletion flag.
-        if self.writes.iter().any(|w| {
+        // A take of notes cannot be restored without an earlier write of NOTES.
+        // Older readers must stop there, before they can edit away the other takes.
+        if self.writes.iter().any(|w| w.field == Field::NOTES) {
+            self.format = MIDI_TAKES;
+        } else if self.writes.iter().any(|w| {
+            // Undo and history restore a birth by clearing its deletion flag.
             w.field == Field::PLUGIN_BUILD
                 || w.value.needs_format_three()
                 || w.field == Field::DELETED
@@ -343,7 +348,7 @@ impl Change {
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChangeError> {
         let (&format, bytes) = bytes.split_first().ok_or(ChangeError::Damaged)?;
-        if !matches!(format, ORIGINAL | EXTENDED | PLUGINS) {
+        if !matches!(format, ORIGINAL | EXTENDED | PLUGINS | MIDI_TAKES) {
             return Err(ChangeError::TooNew);
         }
         let (wire, rest) =
@@ -473,7 +478,7 @@ mod tests {
         let mut bytes = newer.to_bytes();
         bytes.extend([7, 7, 7]);
 
-        for format in [ORIGINAL, EXTENDED, PLUGINS] {
+        for format in [ORIGINAL, EXTENDED, PLUGINS, MIDI_TAKES] {
             bytes[0] = format;
             let read = Change::from_bytes(&bytes).unwrap();
             assert_eq!(read.kind, newer.kind);
@@ -556,7 +561,7 @@ mod tests {
             assert!(Change::from_bytes(&good[..length]).is_err(), "{length}");
         }
         let mut newer = good.clone();
-        newer[0] = PLUGINS + 1;
+        newer[0] = NEWEST_FORMAT + 1;
         assert_eq!(Change::from_bytes(&newer), Err(ChangeError::TooNew));
 
         // A clock at the end of time would stop all others.

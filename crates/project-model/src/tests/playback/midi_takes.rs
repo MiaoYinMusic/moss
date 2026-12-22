@@ -3,8 +3,8 @@
 use super::*;
 use crate::project::takes::folder_of;
 use crate::{
-    Choice, EditError, Field, NewMidiTake, ObjectId, SourceId, TICKS_PER_SHOWN_TICK, TakeFolder,
-    UndoScope, Value,
+    Choice, EditError, Field, NewMidiTake, SourceId, TICKS_PER_SHOWN_TICK, TakeFolder, UndoScope,
+    Value,
 };
 
 const PEDAL: ControlKind = ControlKind::Controller(64);
@@ -490,21 +490,17 @@ fn takes_are_chosen_deleted_and_played_at_the_same_time() {
     }
 }
 
-// ---- Moss 0.2.8 ------------------------------------------------------------
-
 #[test]
-fn an_older_moss_finds_no_recording_in_a_take_of_notes() {
+fn a_take_holds_its_notes_and_the_region_names_the_source_it_plays() {
     let mut e = editor(0);
     let track = e.keys_track();
     let clip = e.play_in(track, None, &passes(0, &[60, 62]));
     let folder = e.takes_in(clip);
     for take in &folder.takes {
         let record = e.document().record(take.id.0).unwrap();
-        // It looks here, and shows an ordinary region if there is nothing.
         assert_eq!(record.object(Field::SOURCE), None);
         assert_eq!(record.object(Field::NOTES), Some(take.source.0));
     }
-    // What that region plays there is what it plays here.
     for index in [0, 1] {
         e.choose(clip, index).unwrap();
         let written = e.document().record(clip.0).unwrap().object(Field::SOURCE);
@@ -512,55 +508,6 @@ fn an_older_moss_finds_no_recording_in_a_take_of_notes() {
         let edges = [Field::LEFT, Field::RIGHT].map(|f| e.document().value(clip.0, f).clone());
         assert_eq!(edges, [Value::Integer(0), Value::Integer(BAR)]);
     }
-}
-
-/// Gives a region other notes, as Moss 0.2.8 does: it knows nothing of its takes.
-fn give_notes(e: &mut Editor, clip: ClipId, key: u8) {
-    e.group("Convert Alias to Region Copy", |e| {
-        let source = SourceId(e.new_id());
-        let birth = crate::project::value::Birth::Midi {
-            copied_from: None,
-            signature: (4, 4),
-        };
-        e.put(source, Field::BIRTH, birth);
-        e.put(source, Field::LENGTH, BAR);
-        e.put_note(source, &note(0, BEAT, key))?;
-        e.put(clip, Field::SOURCE, Value::Object(source.0));
-        Ok(())
-    })
-    .unwrap();
-}
-
-#[test]
-fn a_region_that_an_older_moss_gave_other_notes_plays_them() {
-    let mut e = editor(0);
-    let track = e.keys_track();
-    let clip = e.play_in(track, None, &passes(0, &[60, 62]));
-    let start = 2 * BAR;
-    let alias = e.copy_clips(&[ClipTarget { clip, track, start }], true);
-    let alias = alias.unwrap()[0];
-    give_notes(&mut e, alias, 80);
-    assert_eq!(keys(&e, track), [62, 80]);
-    assert!(e.project().clip(alias).unwrap().chosen.is_none());
-    assert_eq!(e.takes_in(clip).takes.len(), 2);
-    // A copy of it is an ordinary region, too, and new takes do not go to the old ones.
-    let start = 4 * BAR;
-    let copy = e.copy_clips(
-        &[ClipTarget {
-            clip: alias,
-            track,
-            start,
-        }],
-        false,
-    );
-    let copy = copy.unwrap()[0];
-    let written: Option<ObjectId> = e.document().record(copy.0).unwrap().object(Field::TAKE);
-    assert_eq!(written, None);
-    e.play_in(track, Some(alias), &passes(2 * BAR, &[90]));
-    assert_eq!(names(&e.takes_in(alias)), ["Take 1", "Take 2"]);
-    assert_ne!(e.takes_in(alias).id, e.takes_in(clip).id);
-    assert_eq!(keys(&e, track), [62, 90, 80]);
-    check(&e);
 }
 
 #[test]
@@ -574,62 +521,6 @@ fn a_shown_tick_is_not_lost_at_the_edge_of_a_take() {
     assert_eq!(keys(&e, track), [72]);
     let take = e.takes_in(clip).takes[1].id;
     assert_eq!(folder_of(take.0, e.document()), Some(e.takes_in(clip).id));
-}
-
-#[test]
-fn takes_that_an_older_moss_has_pushed_aside_come_back() {
-    // Ben has Moss 0.2.8. He has seen the takes or not when he gives the region other notes.
-    for has_seen in [true, false] {
-        let mut band = Band::new(3);
-        let track = band.editors[0].keys_track();
-        let clip = band.editors[0].chords(track, 0, BAR);
-        band.sync_all();
-        band.editors[1].set_clock_correction(60_000);
-        let new = passes(0, &[70, 72]);
-        band.editors[0].play_in(track, Some(clip), &new);
-        if has_seen {
-            band.sync_all();
-        }
-        give_notes(&mut band.editors[1], clip, 80);
-        if has_seen {
-            let ben = &mut band.editors[1];
-            ben.rename_clips(&[clip], "Copy").unwrap();
-            ben.move_clips(&[ClipTarget {
-                clip,
-                track,
-                start: 2 * BAR,
-            }])
-            .unwrap();
-        }
-        let mut told = Vec::new();
-        for _ in 0..3 {
-            for i in [0, 1, 2] {
-                band.sync(i);
-                told.extend(band.editors[i].settle_crossings().unwrap());
-            }
-        }
-        band.sync_all();
-        let e = &band.editors[2];
-        assert!(e.project().clip(clip).unwrap().chosen.is_none());
-        let mut others = e.project().clips().filter(|c| c.id != clip);
-        let kept = others.next().unwrap();
-        assert!(
-            others.next().is_none(),
-            "only the one who has played them does it"
-        );
-        assert_eq!(names(&e.takes_in(kept.id)), ["Take 1", "Take 2", "Take 3"]);
-        assert_eq!(e.chosen_name(kept.id), "Take 3");
-        // What somebody has heard since is not doubled.
-        assert_eq!(kept.muted, has_seen);
-        if has_seen {
-            assert_eq!((kept.start, kept.name.as_str()), (0, "Chords"));
-        }
-        assert!(keys(e, track).contains(&80));
-        let [told] = &told[..] else {
-            panic!("{told:?}")
-        };
-        assert_eq!(told.outcome, crate::Outcome::Recovered);
-    }
 }
 
 fn visible_keys(e: &Editor) -> Vec<u8> {
@@ -810,54 +701,6 @@ fn a_split_and_stretch_cannot_hide_takes_recorded_before_another_split() {
 }
 
 #[test]
-fn two_macs_keep_only_one_copy_of_the_folder_an_older_moss_replaced() {
-    let mut band = Band::new(3);
-    band.editors[2] = Editor::with_session(person(0), 102 << 40, Clock::fixed(1_000_000));
-    let track = band.editors[0].keys_track();
-    let clip = band.editors[0].play_in(track, None, &passes(0, &[60, 62]));
-    band.sync_all();
-    give_notes(&mut band.editors[1], clip, 80);
-    band.sync_all();
-    for i in [0, 2] {
-        band.editors[i].settle_crossings().unwrap();
-    }
-    band.sync_all();
-    assert_eq!(
-        band.editors[0]
-            .project()
-            .clips()
-            .filter(|c| c.muted)
-            .count(),
-        1
-    );
-}
-
-#[test]
-fn an_older_copy_left_after_deleting_the_original_does_not_recover_the_folder() {
-    let mut band = Band::new(2);
-    let track = band.editors[0].keys_track();
-    let clip = band.editors[0].play_in(track, None, &passes(0, &[60, 62]));
-    band.sync_all();
-    let ben = &mut band.editors[1];
-    let alias = ben
-        .copy_clips(
-            &[ClipTarget {
-                clip,
-                track,
-                start: 2 * BAR,
-            }],
-            true,
-        )
-        .unwrap()[0];
-    give_notes(ben, alias, 62);
-    band.sync_all();
-    band.editors[0].settle_crossings().unwrap();
-    band.editors[1].delete_clips(&[clip]).unwrap();
-    settle_pair(&mut band, 1);
-    assert!(!visible_keys(&band.editors[0]).contains(&60));
-}
-
-#[test]
 fn a_long_region_with_twelve_takes_and_its_undo_can_be_shared() {
     let mut e = editor(0);
     let track = e.keys_track();
@@ -895,6 +738,10 @@ fn a_long_region_with_twelve_takes_and_its_undo_can_be_shared() {
     assert!(e.project().clip(copy).is_none());
     check(&e);
     let changes = e.take_outgoing();
+    for step in changes.iter().filter(|c| c.label == "Prepare MIDI Takes") {
+        assert!(step.writes.iter().all(|w| w.field != Field::NOTES));
+        assert!(step.to_bytes()[0] < 4);
+    }
     let sizes = changes.iter().map(|change| change.to_bytes().len());
     assert!(sizes.max().unwrap() <= 3584 * 1024);
     // The others see nothing until the takes are complete.
@@ -906,20 +753,6 @@ fn a_long_region_with_twelve_takes_and_its_undo_can_be_shared() {
             assert_eq!(other.takes_in(clip.id).takes.len(), 13);
         }
     }
-}
-
-#[test]
-fn an_older_join_keeps_the_takes_even_when_the_last_player_is_away() {
-    let mut band = Band::new(3);
-    let track = band.editors[0].keys_track();
-    let clip = band.editors[0].play_in(track, None, &passes(0, &[60, 62]));
-    let other = band.editors[0].play_in(track, None, &passes(BAR, &[70]));
-    band.sync_all();
-    band.editors[2].play_in(track, Some(clip), &passes(0, &[64]));
-    band.sync_all();
-    old_join(&mut band.editors[1], &[clip, other]);
-    settle_pair(&mut band, 1);
-    assert!(visible_keys(&band.editors[0]).contains(&60));
 }
 
 #[test]
@@ -1317,234 +1150,6 @@ fn redo_of_flatten_checks_bens_later_notes_and_controls_in_the_other_take() {
     redo_that_hides_a_take(true);
 }
 
-fn old_join(e: &mut Editor, ids: &[ClipId]) -> ClipId {
-    let clips: Vec<_> = ids
-        .iter()
-        .map(|id| e.project().clip(*id).unwrap().clone())
-        .collect();
-    e.group("Join Regions", |e| e.join_midi_clips(&clips))
-        .unwrap()
-}
-
-#[test]
-fn an_older_join_keeps_every_lost_region_in_its_own_place() {
-    for folders in [vec![0], vec![1], vec![2], vec![0, 2]] {
-        for first in 0..2 {
-            let mut band = Band::new(2);
-            let anna = &mut band.editors[0];
-            let track = anna.keys_track();
-            let ids = [0, 1, 2].map(|i| {
-                let start = i * BAR;
-                let keys = if folders.contains(&i) {
-                    vec![60 + i as u8, 70 + i as u8]
-                } else {
-                    vec![50]
-                };
-                anna.play_in(track, None, &passes(start, &keys))
-            });
-            band.sync_all();
-            let joined = old_join(&mut band.editors[1], &ids);
-            settle_pair(&mut band, first);
-            for e in &band.editors {
-                assert!(e.project().clip(joined).is_some());
-                let mut places: Vec<_> = e
-                    .project()
-                    .clips()
-                    .filter(|c| c.muted)
-                    .map(|c| {
-                        assert_eq!(e.chosen_name(c.id), "Take 2");
-                        assert_eq!(e.takes_in(c.id).takes.len(), 2);
-                        c.start / BAR
-                    })
-                    .collect();
-                places.sort();
-                assert_eq!(places, folders);
-            }
-        }
-    }
-}
-
-#[test]
-fn an_older_join_of_two_halves_keeps_both_windows_of_the_folder() {
-    let mut band = Band::new(2);
-    let anna = &mut band.editors[0];
-    let track = anna.keys_track();
-    let clip = anna.play_in(track, None, &passes(0, &[60, 62]));
-    let right = anna.split_clips(&[clip], BAR / 2).unwrap()[0];
-    anna.choose(right, 0).unwrap();
-    band.sync_all();
-    old_join(&mut band.editors[1], &[clip, right]);
-    settle_pair(&mut band, 0);
-    let e = &band.editors[0];
-    let mut windows: Vec<_> = e
-        .project()
-        .clips()
-        .filter(|c| c.muted)
-        .map(|c| (c.source_start, c.source_end))
-        .collect();
-    windows.sort();
-    assert_eq!(windows, [(0, BAR / 2), (BAR / 2, BAR)]);
-}
-
-fn two_macs_after_an_older_moss_replaces_the_notes() -> (Band, TrackId, ClipId) {
-    let mut band = Band::new(3);
-    band.editors[2] = Editor::with_session(person(0), 102 << 40, Clock::fixed(1_000_000));
-    let track = band.editors[0].keys_track();
-    let clip = band.editors[0].play_in(track, None, &passes(0, &[60, 62]));
-    band.sync_all();
-    give_notes(&mut band.editors[1], clip, 80);
-    band.sync_all();
-    (band, track, clip)
-}
-
-#[test]
-fn a_delayed_rescue_cannot_undo_a_deletion_or_an_edit_on_another_mac() {
-    for delete in [true, false] {
-        for first in [0, 2] {
-            let (mut band, track, clip) = two_macs_after_an_older_moss_replaces_the_notes();
-            let a = &mut band.editors[0];
-            assert_eq!(a.settle_crossings().unwrap().len(), 1);
-            let kept = a.project().clips().find(|c| c.muted).unwrap().id;
-            if delete {
-                a.delete_clips(&[kept]).unwrap();
-            } else {
-                a.rename_clips(&[kept], "Solo").unwrap();
-                a.move_clips(&[ClipTarget {
-                    clip: kept,
-                    track,
-                    start: BAR,
-                }])
-                .unwrap();
-                a.mute_clips(&[kept], false).unwrap();
-            }
-            if first == 0 {
-                band.sync(0);
-            }
-            band.editors[2].set_clock_correction(60_000);
-            assert_eq!(band.editors[2].settle_crossings().unwrap().len(), 1);
-            band.sync(first);
-            band.sync_all();
-            for e in &mut band.editors {
-                e.settle_crossings().unwrap();
-                assert!(e.project().clip(clip).is_some());
-                if delete {
-                    assert!(e.project().clip(kept).is_none());
-                } else {
-                    let kept = e.project().clip(kept).unwrap();
-                    assert_eq!(
-                        (kept.start, kept.name.as_str(), kept.muted),
-                        (BAR, "Solo", false)
-                    );
-                }
-            }
-            band.sync_all();
-        }
-    }
-}
-
-#[test]
-fn an_older_copy_and_deletion_cannot_move_or_repeat_a_rescue() {
-    for first in [0, 2] {
-        let (mut band, track, clip) = two_macs_after_an_older_moss_replaces_the_notes();
-        band.editors[0].settle_crossings().unwrap();
-        let ben = &mut band.editors[1];
-        ben.copy_clips(
-            &[ClipTarget {
-                clip,
-                track,
-                start: 2 * BAR,
-            }],
-            true,
-        )
-        .unwrap();
-        ben.delete_clips(&[clip]).unwrap();
-        band.sync(1);
-        band.sync(2);
-        band.editors[2].settle_crossings().unwrap();
-        band.sync(first);
-        band.sync_all();
-        for e in &mut band.editors {
-            e.settle_crossings().unwrap();
-            let places: Vec<_> = e
-                .project()
-                .clips()
-                .filter(|c| c.muted)
-                .map(|c| c.start)
-                .collect();
-            assert_eq!(places, [0]);
-        }
-        band.sync_all();
-    }
-}
-#[test]
-fn deleting_the_last_alias_on_purpose_never_rescues_an_older_copy() {
-    for batch in [true, false] {
-        for copy in [true, false] {
-            let mut band = Band::new(2);
-            let anna = &mut band.editors[0];
-            let track = anna.keys_track();
-            let clip = anna.play_in(track, None, &passes(0, &[60, 62]));
-            let target = ClipTarget {
-                clip,
-                track,
-                start: BAR,
-            };
-            let alias = anna.copy_clips(&[target], true).unwrap()[0];
-            band.sync_all();
-            if copy {
-                let ben = &mut band.editors[1];
-                let other = ben
-                    .copy_clips(
-                        &[ClipTarget {
-                            start: 2 * BAR,
-                            ..target
-                        }],
-                        true,
-                    )
-                    .unwrap()[0];
-                give_notes(ben, other, 62);
-                band.sync_all();
-                if !batch {
-                    band.editors[0].settle_crossings().unwrap();
-                }
-            }
-            band.editors[0].delete_clips(&[clip, alias]).unwrap();
-            settle_pair(&mut band, 0);
-            assert_eq!(band.editors[0].project().clips().count(), usize::from(copy));
-        }
-    }
-}
-
-#[test]
-fn a_rescue_survives_reopening_and_does_not_take_back_the_edit() {
-    let scratch = crate::tests::project_folder::Scratch::new("midi-takes");
-    let path = scratch.project();
-    let mut band = Band::new(2);
-    band.editors[0] = Editor::create(&path, person(0)).unwrap();
-    let track = band.editors[0].keys_track();
-    let clip = band.editors[0].play_in(track, None, &passes(0, &[60, 62]));
-    band.sync_all();
-    give_notes(&mut band.editors[1], clip, 80);
-    band.sync_all();
-    let loss = band.server.last().unwrap().id;
-    settle_pair(&mut band, 0);
-    let kept = band.server.last().unwrap();
-    assert_eq!(kept.kind, crate::ChangeKind::Automatic);
-    assert!(kept.id.is_behind(loss));
-    assert!(!kept.writes.iter().any(|w| w.field == Field::DELETED));
-    let doc = band.editors[0].document().clone();
-    drop(std::mem::replace(&mut band.editors[0], editor(0)));
-    let (mut anna, repaired) = Editor::open(&path, person(0)).unwrap();
-    assert!(repaired.is_none());
-    assert_eq!(anna.document(), &doc);
-    assert!(anna.settle_crossings().unwrap().is_empty());
-    assert!(!anna.history.taken_back.contains_key(&loss));
-    band.editors[0] = anna;
-    band.editors[1].undo(UndoScope::Edits).unwrap();
-    settle_pair(&mut band, 1);
-    assert_eq!(keys(&band.editors[0], track), [62]);
-}
-
 #[test]
 fn stretching_a_folder_leaves_an_ordinary_alias_of_either_take_alone() {
     for selected in [false, true] {
@@ -1649,30 +1254,6 @@ fn undo_of_an_independent_copy_checks_later_notes_with_or_without_takes() {
 }
 
 #[test]
-fn takes_that_were_shown_again_and_deleted_on_purpose_stay_away_on_a_new_mac() {
-    let mut band = Band::new(3);
-    let track = band.editors[0].keys_track();
-    let clip = band.editors[0].play_in(track, None, &passes(0, &[60, 62]));
-    band.sync_all();
-    // Anna has just made an alias when an older Moss gives the region other notes.
-    let start = BAR;
-    let alias = ClipTarget { clip, track, start };
-    let alias = band.editors[0].copy_clips(&[alias], true).unwrap()[0];
-    give_notes(&mut band.editors[1], clip, 80);
-    settle_pair(&mut band, 1);
-    let count = |e: &Editor| e.project().clips().count();
-    assert_eq!(count(&band.editors[0]), 2);
-    band.editors[0].delete_clips(&[alias]).unwrap();
-    settle_pair(&mut band, 0);
-    assert_eq!(count(&band.editors[0]), 1);
-    // Her other Mac gets everything at once.
-    band.editors[2] = Editor::with_session(person(0), 102 << 40, Clock::fixed(1_000_000));
-    band.sync(2);
-    assert!(band.editors[2].settle_crossings().unwrap().is_empty());
-    assert_eq!(count(&band.editors[2]), 1);
-}
-
-#[test]
 fn a_copy_of_a_region_with_a_deleted_take_has_it_like_every_other_one() {
     let mut band = Band::new(2);
     let anna = &mut band.editors[0];
@@ -1717,57 +1298,68 @@ fn undo_asks_only_for_notes_that_nobody_could_reach_afterwards() {
 }
 
 #[test]
-fn two_people_bring_back_takes_of_theirs_at_the_same_time() {
-    let mut band = Band::new(3);
-    let track = band.editors[0].keys_track();
-    let mut clips = Vec::new();
-    for (i, start) in [(0, 0), (2, BAR)] {
-        let clip = band.editors[i].play_in(track, None, &passes(start, &[60, 62]));
-        clips.push(clip);
-        band.sync_all();
-    }
-    old_join(&mut band.editors[1], &clips);
-    band.sync_all();
-    // Each of them has played one of the two folders.
-    for i in [0, 2] {
-        assert_eq!(band.editors[i].settle_crossings().unwrap().len(), 1);
-    }
-    band.sync_all();
-    let kept = band.editors[0].project().clips().filter(|clip| clip.muted);
-    let mut kept: Vec<_> = kept.map(|clip| clip.start).collect();
-    kept.sort_unstable();
-    assert_eq!(kept, [0, BAR]);
+fn an_older_reader_stops_at_the_first_take_of_notes() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.play_in(track, None, &passes(0, &[60]));
+    e.take_outgoing();
+    e.record_midi(track, Some(clip), 0, BAR, &[note(0, BEAT, 62)], &[])
+        .unwrap();
+    e.play_in(track, Some(clip), &passes(0, &[64]));
+    let changes = e.take_outgoing();
+    let read = |bytes: &[u8]| match bytes[0] {
+        1..=3 => crate::Change::from_bytes(bytes),
+        _ => Err(crate::ChangeError::TooNew),
+    };
+    let [merge, take] = changes.as_slice() else {
+        panic!()
+    };
+    assert_eq!(merge.to_bytes()[0], 1);
+    assert_eq!(read(&merge.to_bytes()).as_ref(), Ok(merge));
+    assert_eq!(take.to_bytes()[0], 4);
+    assert_eq!(read(&take.to_bytes()), Err(crate::ChangeError::TooNew));
+    assert_eq!(
+        crate::Change::from_bytes(&take.to_bytes()).as_ref(),
+        Ok(take)
+    );
 }
 
 #[test]
-fn takes_that_only_an_edit_on_its_way_shows_come_back_if_that_loses() {
-    let mut band = Band::new(3);
-    let anna = &mut band.editors[0];
-    let track = anna.keys_track();
-    let clip = anna.play_in(track, None, &passes(0, &[60, 62]));
-    let start = BAR;
-    let alias = ClipTarget { clip, track, start };
-    let alias = anna.copy_clips(&[alias], true).unwrap()[0];
-    band.sync_all();
-    // Anna and Cleo both delete the alias, and an older Moss gives the region other notes.
-    band.editors[2].set_clock_correction(120_000);
-    band.editors[2].delete_clips(&[alias]).unwrap();
-    band.editors[0].delete_clips(&[alias]).unwrap();
-    band.sync(0);
-    band.sync(1);
-    give_notes(&mut band.editors[1], clip, 80);
-    band.sync(1);
-    band.sync(0);
-    // Anna brings the alias back, but Cleo's deletion is the last word.
-    let anna = &mut band.editors[0];
-    anna.set_clock_correction(60_000);
-    anna.undo(UndoScope::Edits).unwrap();
-    assert!(anna.settle_crossings().unwrap().is_empty());
-    assert_eq!(anna.chosen_name(alias), "Take 2");
-    band.sync(2);
-    settle_pair(&mut band, 0);
-    let e = &band.editors[0];
-    assert_eq!(keys(e, track), [80]);
-    let kept = e.project().clips().find(|clip| clip.muted).unwrap();
-    assert_eq!(names(&e.takes_in(kept.id)), ["Take 1", "Take 2"]);
+fn a_blind_edit_of_a_region_cannot_hide_what_somebody_is_recording() {
+    for late in 0..2 {
+        for first in 0..2 {
+            for edit in ["source", "join", "stretch"] {
+                let mut band = Band::new(2);
+                let anna = &mut band.editors[0];
+                let track = anna.keys_track();
+                let clip = anna.play_in(track, None, &passes(0, &[60]));
+                let other = anna.play_in(track, None, &passes(BAR, &[62]));
+                band.sync_all();
+                band.editors[late].set_clock_correction(60_000);
+                band.editors[0].play_in(track, Some(clip), &passes(0, &[70, 72]));
+                let ben = &mut band.editors[1];
+                match edit {
+                    "source" => {
+                        // An offline copy in 0.2.8 says nothing about TAKE.
+                        let source = ben.source_of(other);
+                        ben.group("Convert Alias to Region Copy", |e| {
+                            e.put(clip, Field::SOURCE, Value::Object(source.0));
+                            Ok(())
+                        })
+                        .unwrap();
+                    }
+                    "join" => {
+                        ben.join_clips(&[clip, other]).unwrap();
+                    }
+                    _ => ben.stretch_regions(&[clip], 0.5).unwrap(),
+                }
+                settle_pair(&mut band, first);
+                let keys = visible_keys(&band.editors[0]);
+                assert!(
+                    keys.contains(&70) && keys.contains(&72),
+                    "{edit} {late} {first} {keys:?}"
+                );
+            }
+        }
+    }
 }

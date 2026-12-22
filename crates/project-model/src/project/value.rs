@@ -89,9 +89,7 @@ impl Field {
     /// Of a comp that came with a copy of a region: that copy. Not set: somebody made it,
     /// or gave it a name.
     pub const MADE_FOR: Self = Self(54);
-    /// Of a take of notes: its source. Moss 0.2.8 and older only know takes with a recording
-    /// in [`Self::SOURCE`], and must not find anything there. So they show a region that has
-    /// takes of notes as an ordinary one, which plays its own source.
+    /// The source of a take of notes. Only audio takes use [`Self::SOURCE`].
     pub const NOTES: Self = Self(55);
 
     // Sources, notes, controller events and points of automation. A note is

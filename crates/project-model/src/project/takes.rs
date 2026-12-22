@@ -10,8 +10,8 @@
 //!
 //! A take can also be a source of notes. It is as long as the region, whatever that shows,
 //! and there are no comps of such takes. Which one the region plays is said by its source, also
-//! if that take has been deleted. If the source is of no take, because an older Moss has made a
-//! copy of it, it is no take folder.
+//! if that take has been deleted. If no take in the folder has this source, the region
+//! is an ordinary one.
 
 use std::collections::{BTreeSet, HashSet};
 

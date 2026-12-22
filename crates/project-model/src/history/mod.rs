@@ -2392,7 +2392,7 @@ impl Editor {
                 .filter_map(|take| Some(source_of_take(at.record(take.0)?)?.0))
                 .chain(folder.map(|folder| folder.0))
                 .collect();
-            // Also if an older Moss has given it other notes than those of its takes.
+            // A simultaneous edit can give it other notes than those of its takes.
             let own = r.object(Field::SOURCE);
             let is_midi = |id: &ObjectId| matches!(self.birth(*id), Some(Birth::Midi { .. }));
             shown.extend(own.filter(|id| match is_midi(id) {

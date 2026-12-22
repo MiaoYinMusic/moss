@@ -35,8 +35,8 @@ pub use timing::{Moves, Retimed, Retiming};
 
 use crate::project::value::Birth;
 use crate::{
-    ChangeId, Clip, ClipId, EditError, Editor, Field, MAX_TIME, ObjectId, PersonId, Slot, SlotId,
-    Source, SourceId, TakeFolderId, Ticks, Track, TrackId, TrackKind, Value,
+    Clip, ClipId, EditError, Editor, Field, MAX_TIME, ObjectId, PersonId, Slot, SlotId, Source,
+    SourceId, Ticks, Track, TrackId, TrackKind, Value,
 };
 
 impl Editor {
@@ -222,14 +222,6 @@ enum Made {
     Joined = 3,
     Flattened = 4,
     Unpacked = 5,
-    KeptTakes = 6,
-}
-
-/// The region that brings the takes of `folder` back, which `region` has lost by a change. All
-/// who do it at the same time make the same one.
-pub(crate) fn kept_takes(folder: TakeFolderId, region: ClipId, by: ChangeId) -> ClipId {
-    let what = [Made::KeptTakes as u64, by.time, by.session];
-    ClipId(ObjectId::same_edit(&[folder.0, region.0], &what, 0))
 }
 
 /// What a region that is cut in two at this time of its source has on its right, see
