@@ -536,14 +536,19 @@ fn visible_keys(e: &Editor) -> Vec<u8> {
         .collect()
 }
 
-fn settle_pair(band: &mut Band, first: usize) {
+fn settle_pair(band: &mut Band, first: usize) -> Vec<crate::Outcome> {
+    let mut told = Vec::new();
     for _ in 0..4 {
         for i in [first, 1 - first] {
             band.sync(i);
-            band.editors[i].settle_crossings().unwrap();
+            let met = band.editors[i].settle_crossings().unwrap();
+            if i == 1 {
+                told.extend(met.into_iter().map(|m| m.outcome));
+            }
         }
     }
     band.sync_all();
+    told
 }
 
 #[test]
@@ -1414,4 +1419,136 @@ fn a_longer_take_leaves_an_alias_of_the_original_as_long_as_it_was() {
     e.play_in(track, Some(clip), &[pass(0, 2 * BAR, &[(0, 61)])]);
     assert_eq!(e.project().clip(clip).unwrap().length, 2 * BAR);
     assert_eq!(e.project().clip(alias).cloned(), before);
+}
+
+#[test]
+fn notes_drawn_in_an_independent_alias_survive_a_simultaneous_recording() {
+    for late in 0..2 {
+        for first in 0..2 {
+            for (folder, stretch) in [(false, false), (true, false), (false, true), (true, true)] {
+                let mut band = Band::new(2);
+                let anna = &mut band.editors[0];
+                let track = anna.keys_track();
+                let keys = if folder { &[60, 62][..] } else { &[60][..] };
+                let clip = anna.play_in(track, None, &passes(0, keys));
+                let to = ClipTarget {
+                    clip,
+                    track,
+                    start: 2 * BAR,
+                };
+                let alias = anna.copy_clips(&[to], true).unwrap()[0];
+                band.sync_all();
+                band.editors[late].set_clock_correction(60_000);
+                let ben = &mut band.editors[1];
+                if stretch {
+                    ben.stretch_regions(&[alias], 0.5).unwrap();
+                } else {
+                    ben.make_independent(&[alias]).unwrap();
+                }
+                let conversion = ben.next_undo(UndoScope::Edits).unwrap();
+                let source = ben.source_of(alias);
+                ben.add_notes(source, &[note(BEAT, BEAT, 90)]).unwrap();
+                band.editors[0].play_in(track, Some(alias), &passes(to.start, &[70]));
+                let told = settle_pair(&mut band, first);
+                let ben = &mut band.editors[1];
+                let heard = visible_keys(ben);
+                assert!(
+                    heard.contains(&90) && heard.contains(&70),
+                    "{heard:?} {told:?}"
+                );
+                if late == 0 {
+                    assert_eq!(told, [crate::Outcome::Recovered]);
+                    let takes = ben.takes_in(alias);
+                    let take = takes.takes.iter().find(|t| t.source == source).unwrap();
+                    assert!(take.id.0.is_original_take());
+                    assert_eq!(take.author, ben.me());
+                    let kept = band.server.last().unwrap();
+                    assert_eq!(kept.writes.len(), 3);
+                    assert!(
+                        kept.writes
+                            .iter()
+                            .all(|w| matches!(w.field, Field::BIRTH | Field::NOTES | Field::OWNER))
+                    );
+                }
+                ben.undo(UndoScope::Edits).unwrap();
+                let undo = ben.undo_changes(&[conversion]);
+                if late == 0 {
+                    assert!(matches!(undo, Err(EditError::UndoBlocked { .. })));
+                } else {
+                    undo.unwrap();
+                }
+                settle_pair(&mut band, first);
+                assert!(visible_keys(&band.editors[0]).contains(&70));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_split_and_a_conversion_cannot_hide_a_simultaneous_take() {
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut band = Band::new(3);
+        let track = band.editors[0].keys_track();
+        let clip = band.editors[0].play_in(track, None, &passes(0, &[60, 62]));
+        band.sync_all();
+        band.editors[0].play_in(track, Some(clip), &passes(0, &[70]));
+        band.editors[1].split_clips(&[clip], BAR / 2).unwrap();
+        band.editors[2].make_independent(&[clip]).unwrap();
+        for _ in 0..4 {
+            for i in order {
+                band.sync(i);
+                band.editors[i].settle_crossings().unwrap();
+            }
+        }
+        band.sync_all();
+        let keys = visible_keys(&band.editors[0]);
+        assert!(keys.contains(&70), "{order:?} {keys:?}");
+    }
+}
+
+#[test]
+fn a_pedal_recorded_into_a_take_while_it_is_deleted_comes_back() {
+    for first in 0..2 {
+        let mut band = Band::new(2);
+        let anna = &mut band.editors[0];
+        let track = anna.keys_track();
+        let clip = anna.play_in(track, None, &passes(0, &[60, 62]));
+        let take = anna.takes_in(clip).takes[1].id;
+        band.sync_all();
+        band.editors[0].delete_take(Choice::Take(take)).unwrap();
+        let pedal = control(BEAT, PEDAL, 1.);
+        band.editors[1]
+            .record_midi(track, Some(clip), 0, BAR, &[], &[pedal])
+            .unwrap();
+        let told = settle_pair(&mut band, first);
+        let played = band.editors[0].project().performance(track);
+        assert!(
+            played
+                .controls
+                .iter()
+                .any(|c| c.kind == PEDAL && c.amount == 1.),
+            "{told:?}"
+        );
+        assert_eq!(told, [crate::Outcome::Recovered]);
+    }
+}
+
+#[test]
+fn converting_an_alias_without_changing_its_notes_does_not_double_the_original() {
+    let mut band = Band::new(2);
+    let track = band.editors[0].keys_track();
+    let clip = band.editors[0].play_in(track, None, &passes(0, &[60]));
+    band.sync_all();
+    band.editors[0].set_clock_correction(60_000);
+    band.editors[1].make_independent(&[clip]).unwrap();
+    band.editors[0].play_in(track, Some(clip), &passes(0, &[70]));
+    settle_pair(&mut band, 0);
+    assert_eq!(band.editors[0].takes_in(clip).takes.len(), 2);
 }

@@ -460,7 +460,7 @@ impl Editor {
         }
     }
 
-    fn put_midi_take(
+    pub(crate) fn put_midi_take(
         &mut self,
         take: TakeId,
         folder: TakeFolderId,

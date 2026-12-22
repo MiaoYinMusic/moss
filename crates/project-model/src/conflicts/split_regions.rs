@@ -119,6 +119,36 @@ fn goes(field: Field) -> Goes {
     }
 }
 
+impl Change {
+    /// When an edit goes to the other half, only the recordings its author
+    /// knew at the time of the original edit could have been hidden on purpose.
+    pub(super) fn seen_when_copying(&self, editor: &Editor) -> u64 {
+        if self.kind != crate::ChangeKind::Edit {
+            return self.seen;
+        }
+        let parts = self
+            .writes
+            .iter()
+            .filter(|w| w.field == Field::TAKE && w.object.is_of_same_edit());
+        let earlier = parts.filter_map(|w| {
+            let Value::Object(take) = w.value else {
+                return None;
+            };
+            let record = editor.document.record(take)?;
+            record.object(Field::NOTES)?;
+            let made = &editor.history.step(record.created())?.change;
+            let same = made.id.session == self.id.session
+                && made.id != self.id
+                && (self.label == SEVERAL || self.label == made.label);
+            let gave = |it: &Write| {
+                it.field == Field::TAKE && it.value == w.value && it.object != w.object
+            };
+            (same && made.writes.iter().any(gave)).then_some(made.seen)
+        });
+        earlier.fold(self.seen, u64::min)
+    }
+}
+
 impl Editor {
     /// The parts that a change has cut off from regions. `old` says what was there before.
     pub(super) fn cut_by<'a>(
@@ -732,6 +762,7 @@ impl Editor {
     fn played_in(&self, change: &Change) -> BTreeMap<ObjectId, Vec<Played>> {
         let mut played = BTreeMap::<_, Vec<_>>::new();
         let mut notes = HashSet::new();
+        let mut controls = BTreeMap::<_, HashSet<_>>::new();
         // Notes of a new take count as that take. Most of them are not heard, and that is
         // meant.
         let takes = change.writes.iter().filter(|w| w.field == Field::NOTES);
@@ -759,11 +790,34 @@ impl Editor {
                             source: take.source,
                         }));
                 }
+                Value::Birth(Birth::Control { source, .. }) if !takes.contains(&source.0) => {
+                    controls.entry(source).or_default().insert(write.object);
+                }
                 Value::Birth(Birth::Note { source, .. }) if !takes.contains(&source.0) => {
                     played.entry(source.0).or_default();
                     notes.insert(write.object);
                 }
                 _ => {}
+            }
+        }
+        // A deleted take can leave a pedal without a region to bring back.
+        for (source, ids) in controls {
+            let mut members = self.project.members.values().flat_map(|m| &m.takes);
+            let deleted = members.any(|t| {
+                self.is_deleted(t.0)
+                    && self.document.value(t.0, Field::NOTES) == &Value::Object(source.0)
+            });
+            if deleted && let Some(it) = self.project.source(source) {
+                let events = self.project.controls(source);
+                let mine = events.iter().filter(|c| ids.contains(&c.id.0));
+                played
+                    .entry(source.0)
+                    .or_default()
+                    .extend(mine.map(|c| Played {
+                        id: c.id.0,
+                        span: c.tick..it.end.max(c.tick + 1),
+                        source,
+                    }));
             }
         }
         if !notes.is_empty() {

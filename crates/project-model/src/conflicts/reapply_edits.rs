@@ -722,7 +722,7 @@ impl Editor {
         others.filter(|(_, source)| known.insert(*source)).collect()
     }
 
-    fn music_in(&self, source: SourceId) -> Music {
+    pub(super) fn music_in(&self, source: SourceId) -> Music {
         let notes = self.project.notes(source);
         let notes = notes.iter().map(|note| NewNote {
             start: note.start,
