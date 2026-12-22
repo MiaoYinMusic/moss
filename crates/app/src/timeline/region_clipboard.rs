@@ -28,6 +28,8 @@ struct Saved {
 #[derive(PartialEq)]
 struct TakeEdits {
     id: TakeId,
+    notes: Arc<Vec<Note>>,
+    controls: Arc<Vec<Control>>,
     recording: Option<Recording>,
     flex: FlexMap,
     pitches: Vec<PitchNote>,
@@ -40,6 +42,8 @@ fn take_edits(project: &Project, clip: &Clip) -> Vec<TakeEdits> {
         .flat_map(|f| &f.takes)
         .map(|t| TakeEdits {
             id: t.id,
+            notes: project.notes(t.source),
+            controls: project.controls(t.source),
             recording: project.recording(t.source).cloned(),
             flex: project.flex(t.source),
             pitches: project.pitch_notes(t.source, &[]),

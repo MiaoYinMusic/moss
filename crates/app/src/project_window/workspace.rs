@@ -1026,6 +1026,12 @@ impl Workspace {
     }
 
     /// Whether a change of its notes changes another region as well.
+    /// Whether a selected take folder can have comps. Takes of notes play as a whole.
+    pub fn has_audio_takes(&self) -> bool {
+        let mut folders = self.selected_regions().filter(|clip| clip.chosen.is_some());
+        folders.any(|clip| clip.kind == TrackKind::Audio)
+    }
+
     pub fn is_alias(&self, id: ClipId) -> bool {
         self.aliases.contains(&id)
     }

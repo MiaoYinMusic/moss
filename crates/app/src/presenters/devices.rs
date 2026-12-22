@@ -23,6 +23,7 @@ impl Settings {
             recording_delay: self.recording_delay,
             input_quantize: self.input_quantize,
             overlapping_audio: self.overlapping_audio,
+            overlapping_midi: self.overlapping_midi,
             hears_call: self.hears_call,
             call_input: self.call_input,
             voice_volumes: self.voice_volumes.clone(),
@@ -54,6 +55,7 @@ impl Settings {
     /// What agents and the project's window change in the session itself.
     pub fn set_session_choices(&mut self, preferences: &Preferences) {
         self.overlapping_audio = preferences.overlapping_audio;
+        self.overlapping_midi = preferences.overlapping_midi;
         self.hears_call = preferences.hears_call;
         self.voice_volumes.clone_from(&preferences.voice_volumes);
     }
@@ -258,6 +260,7 @@ mod tests {
             metronome_while_recording: false,
             input_quantize: Some(moss_project_model::TICKS_PER_QUARTER / 4),
             overlapping_audio: moss_project_model::OverlappingAudio::NewRegion,
+            overlapping_midi: moss_project_model::OverlappingMidi::TakeFolder,
             call_input: Some(InputChannels {
                 first: 3,
                 stereo: false,

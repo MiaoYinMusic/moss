@@ -57,6 +57,7 @@ pub fn capture(show: &str, args: &Args) -> Result<(), String> {
                         first_frame: 0,
                         frames: 4 * 48_000,
                         pass: 0,
+                        makes_takes: false,
                         previous: None,
                     });
                 }

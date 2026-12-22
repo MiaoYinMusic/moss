@@ -1428,6 +1428,7 @@ fn preview_of_notes(core: &Core, take: &NoteTake, is_over: bool) -> RecordingPre
         first_frame: 0,
         frames: 0,
         pass: take.pass(),
+        makes_takes: take.makes_takes(),
         previous: None,
     }
 }
@@ -1456,6 +1457,7 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
         first_frame: 0,
         frames: 0,
         pass,
+        makes_takes: true,
         previous: None,
     };
     let frames =

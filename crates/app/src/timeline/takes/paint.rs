@@ -43,9 +43,9 @@ fn part(body: &Body, piece: &Clip, shift: Ticks) -> Bounds<Pixels> {
     )
 }
 
-/// The waveform of a piece, `shift` later than it lies. Nothing if its file is not
-/// here.
-fn wave(
+/// The notes or the waveform of a piece, `shift` later than it lies. Nothing if its file is
+/// not here.
+fn sound(
     t: &Timeline,
     w: &Workspace,
     body: &Body,
@@ -60,7 +60,13 @@ fn wave(
         return;
     }
     let Some(recording) = project.recording(piece.source) else {
-        return;
+        let start = piece.start + shift;
+        return Body {
+            bounds,
+            ink,
+            ..*body
+        }
+        .notes_of(project, piece, start, p);
     };
     let Some(peaks) = w.peaks(recording.file) else {
         return;
@@ -90,7 +96,7 @@ pub fn comp(
 ) {
     for section in sections {
         let piece = piece(clip, section);
-        wave(t, w, body, &piece, shift, body.ink, p);
+        sound(t, w, body, &piece, shift, body.ink, p);
         let bounds = part(body, &piece, shift);
         let edges = [
             (bounds.left(), section.start > clip.source_start),
@@ -107,7 +113,7 @@ pub fn comp(
 
 /// The buttons in the title of a take folder. The name before them is cut off.
 pub fn title_buttons(t: &Timeline, clip: &Clip, title: Bounds<Pixels>, ink: Hsla, p: &mut Painter) {
-    let buttons = buttons(title);
+    let buttons = buttons(title, clip.kind);
     // The others are at the right end, the last one leftmost.
     if let Some((_, last)) = buttons.last().filter(|_| buttons.len() > 1) {
         p.cover_labels(Bounds::from_corners(last.origin, title.bottom_right()));
@@ -208,7 +214,7 @@ pub fn lanes(
             at = section.end;
             if before.start < before.end {
                 let ink = colors.wave.opacity(0.45);
-                wave(t, w, &body, &piece(clip, &before), 0, ink, p);
+                sound(t, w, &body, &piece(clip, &before), 0, ink, p);
             }
             let piece = piece(clip, section);
             let full = from_top(part(&body, &piece, 0));
@@ -223,7 +229,7 @@ pub fn lanes(
                 Bounds::new(bounds.origin, size(bounds.size.width, px(2.0))),
                 colors.wave,
             );
-            wave(t, w, &body, &piece, 0, colors.wave, p);
+            sound(t, w, &body, &piece, 0, colors.wave, p);
             for x in [full.left(), full.right()] {
                 if area.left() <= x && x < area.right() {
                     p.vertical_line(x, lane.top(), bounds.bottom(), colors.wave);
@@ -233,7 +239,7 @@ pub fn lanes(
         let rest = Section { start: at, ..all };
         if rest.start < rest.end {
             let ink = colors.wave.opacity(0.45);
-            wave(t, w, &body, &piece(clip, &rest), 0, ink, p);
+            sound(t, w, &body, &piece(clip, &rest), 0, ink, p);
         }
 
         let author = (shows_people && take.author != w.me()).then(|| w.colour_of(take.author));

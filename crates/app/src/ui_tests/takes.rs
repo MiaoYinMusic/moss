@@ -1,9 +1,14 @@
 //! Check how the tracks area shows and edits take folders, and how takes are chosen and combined.
 
-use moss_project_model::{Choice, Clip, FileHash, NewTake, NewTakes, OverlappingAudio, TakeId};
+use moss_project_model::{
+    Choice, Clip, FileHash, NewMidiTake, NewNote, NewTake, NewTakes, OverlappingAudio,
+    OverlappingMidi, TakeId,
+};
 
 use super::*;
-use crate::commands::{OVERLAPPING_AUDIO, SetOverlappingAudio};
+use crate::commands::{
+    OVERLAPPING_AUDIO, OVERLAPPING_MIDI, SetOverlappingAudio, SetOverlappingMidi,
+};
 use crate::timeline::takes::{Button, TAKE_HEIGHT};
 
 const BEAT: Ticks = TICKS_PER_QUARTER;
@@ -45,6 +50,35 @@ impl<'a> Folder<'a> {
             let clips = w.edit(cx, |e| e.record_takes(track, &new, "")).unwrap();
             w.select(Some(track), clips, cx);
         });
+        Self::selected(rig, track, start)
+    }
+
+    /// Three passes of two bars with a note of a beat, behind the regions of an instrument.
+    fn of_notes(cx: &'a mut TestAppContext) -> Self {
+        let mut rig = Rig::new(cx);
+        let track = rig.clip(MIDI).0;
+        let start = rig.project(|p| p.clips_on(track).map(|c| c.repeats_until).max().unwrap());
+        let start = (start / BAR + 1) * BAR;
+        let takes = [60, 62, 64].map(|key| NewMidiTake {
+            start,
+            end: start + 2 * BAR,
+            notes: vec![NewNote {
+                start: start + BEAT,
+                length: BEAT,
+                key,
+                velocity: 100,
+            }],
+            controls: Vec::new(),
+        });
+        rig.document.update(rig.cx, |w, cx| {
+            let clip = w.edit(cx, |e| e.record_midi_takes(track, None, &takes, 2));
+            w.select(Some(track), vec![clip.unwrap()], cx);
+        });
+        Self::selected(rig, track, start)
+    }
+
+    /// The selected one, half a bar behind the left edge of the window.
+    fn selected(mut rig: Rig<'a>, track: TrackId, start: Ticks) -> Self {
         let clip = rig.selected()[0];
         let row = rig.project(|p| {
             let tracks = p.tracks_in_order();
@@ -140,7 +174,7 @@ impl<'a> Folder<'a> {
                 point(x(clip.start), lane.top()),
                 point(x(clip.end()), lane.top() + px(16.0)),
             );
-            let mut buttons = crate::timeline::takes::buttons(title).into_iter();
+            let mut buttons = crate::timeline::takes::buttons(title, clip.kind).into_iter();
             buttons.find(|it| it.0 == button).unwrap().1.center()
         });
         self.rig.click(at);
@@ -254,7 +288,9 @@ fn the_record_button_has_a_menu_for_what_a_recording_does_over_others(cx: &mut T
     assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Record));
     let labels =
         (r.shell.clone()).update_in(r.cx, |s, window, cx| s.labels(Popup::Record, window, cx));
-    assert_eq!(labels, [OVERLAPPING_AUDIO, "Take Folder", "New Region"]);
+    let audio = [OVERLAPPING_AUDIO, "Take Folder", "New Region"];
+    let midi = [OVERLAPPING_MIDI, "Take Folder", "Merge"];
+    assert_eq!(labels, [audio, midi].concat());
     // The heading is no button.
     r.click_widget(OVERLAPPING_AUDIO);
     assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Record));
@@ -266,7 +302,9 @@ fn the_record_button_has_a_menu_for_what_a_recording_does_over_others(cx: &mut T
     r.cx.simulate_click(button, Modifiers::control());
     r.frames();
     assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Record));
-    r.click_widget("Take Folder");
+    // The group for notes has an item with the same name. This one is above New Region.
+    let [heading, below] = [OVERLAPPING_AUDIO, "New Region"].map(|it| r.center(it));
+    r.click(point(below.x, (heading.y + below.y) / 2.0));
     assert_eq!(chosen(&mut r), TakeFolder);
     assert!(!r.transport().recording && !r.is_playing());
 
@@ -291,6 +329,170 @@ fn what_an_agent_chooses_for_recordings_is_kept(cx: &mut TestAppContext) {
     r.cx.update(|window, cx| r.shell.update(cx, |s, cx| s.put_away(window, cx)));
     let (saved, _) = crate::settings::Settings::load(r.parts.folder()).unwrap();
     assert_eq!(saved.overlapping_audio, other);
+}
+
+#[gpui::test]
+fn whether_notes_become_takes_is_chosen_in_the_same_menus(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let chosen = |r: &mut Rig| {
+        let (saved, _) = crate::settings::Settings::load(r.parts.folder()).unwrap();
+        let session = r
+            .document
+            .read_with(r.cx, |w, _| w.session().preferences().clone());
+        assert_eq!(saved.overlapping_midi, session.overlapping_midi);
+        assert_eq!(session.overlapping_audio, OverlappingAudio::TakeFolder);
+        session.overlapping_midi
+    };
+    assert_eq!(chosen(&mut r), OverlappingMidi::Merge);
+    let overlapping = OverlappingMidi::TakeFolder;
+    r.cx.dispatch_action(SetOverlappingMidi { overlapping });
+    assert_eq!(chosen(&mut r), OverlappingMidi::TakeFolder);
+    let button = r.center("record");
+    r.right_click(button);
+    r.click_widget("Merge");
+    assert_eq!(chosen(&mut r), OverlappingMidi::Merge);
+}
+
+#[gpui::test]
+fn playing_round_a_cycle_opens_a_folder_with_the_takes(cx: &mut TestAppContext) {
+    use moss_project_session::LiveEvent;
+    let mut r = Rig::new(cx);
+    let track = r.clip(MIDI).0;
+    let start = r.project(|p| p.end()) + BAR;
+    let overlapping = OverlappingMidi::TakeFolder;
+    r.cx.dispatch_action(SetOverlappingMidi { overlapping });
+    r.document.update(r.cx, |w, cx| {
+        let synth = moss_project_model::Device::Instrument {
+            number: moss_project_session::Instrument::Synth.number(),
+            name: "Synth".into(),
+        };
+        w.edit(cx, |e| e.add_slot(track, synth, None, None));
+        w.select_track(track, cx);
+        let cycle = Some((start, start + BAR));
+        w.with_session(cx, |session| session.set_cycle(cycle, true));
+        w.session_mut().seek(start);
+    });
+    r.press("r", false);
+    let bar = 4.0 * 60.0 / r.project(Project::bpm).get();
+    let millis = |bars: f64| (bars * bar * 1000.0) as u64;
+    // A bar to count in, and a key in the middle of each pass.
+    r.advance(millis(1.5));
+    for key in [60, 62] {
+        let velocity = 100;
+        let mut play = |event| {
+            r.document
+                .update(r.cx, |w, _| w.session_mut().play_live(event));
+        };
+        play(LiveEvent::NoteOn { key, velocity });
+        play(LiveEvent::NoteOff { key });
+        r.advance(millis(1.0));
+    }
+    r.press("space", false);
+    r.tick();
+    let [clip] = r.selected()[..] else {
+        panic!("{:?}", r.selected())
+    };
+    let takes = r.project(|p| {
+        let folder = p.takes_of(p.clip(clip).unwrap()).unwrap();
+        folder.takes.len()
+    });
+    assert_eq!(takes, 2);
+    assert!(r.timeline(|t| t.shows_takes(clip)));
+}
+
+#[gpui::test]
+fn takes_of_notes_are_chosen_as_a_whole(cx: &mut TestAppContext) {
+    let mut f = Folder::of_notes(cx);
+    f.click_button(Button::Triangle);
+    assert!(f.is_open());
+    assert_eq!((f.name(), f.played()), ("Take 3".into(), vec![(0, 8, 3)]));
+    // A drag does the same as a click.
+    f.swipe(1, 2.0, 5.0);
+    assert_eq!((f.name(), f.played()), ("Take 1".into(), vec![(0, 8, 1)]));
+    let at = f.in_lane(2, 7.0);
+    f.rig.click(at);
+    assert_eq!(f.name(), "Take 2");
+    f.swipe(2, 0.0, 6.0);
+    assert_eq!(f.name(), "Take 2");
+    f.rig.press("cmd-z", false);
+    assert_eq!(f.name(), "Take 1", "what is chosen already is no edit");
+    f.rig.press("shift-cmd-up", false);
+    assert_eq!(f.name(), "Take 2");
+
+    // Two clicks also open the Piano Roll for it, as in Logic.
+    let (clip, at) = (f.clip, f.in_lane(3, 7.0));
+    let opened = std::rc::Rc::new(std::cell::Cell::new(None));
+    let result = opened.clone();
+    f.rig.shell.update(f.rig.cx, |_, cx| {
+        cx.subscribe(
+            &f.rig.timeline,
+            move |_, _, event: &crate::timeline::OpenEditor, _| result.set(Some(event.0)),
+        )
+        .detach();
+    });
+    f.rig.double_click(at);
+    assert_eq!(f.name(), "Take 3");
+    assert_eq!(opened.get(), Some(clip));
+}
+
+#[gpui::test]
+fn the_menus_offer_for_takes_of_notes_only_what_they_can_do(cx: &mut TestAppContext) {
+    let mut f = Folder::of_notes(cx);
+    let menus = [
+        Popup::Takes {
+            clip: f.clip,
+            take: None,
+        },
+        Popup::Region,
+    ];
+    let (shell, rig) = (f.rig.shell.clone(), &mut f.rig);
+    for menu in menus {
+        let labels = shell.update_in(rig.cx, |s, window, cx| s.labels(menu, window, cx));
+        let has = |label: &str| labels.iter().any(|it| it.contains(label));
+        assert!(has("Flatten") && has("Unpack"), "{labels:?}");
+        for wrong in ["New Comp", "New Tracks", "Quick Swipe"] {
+            assert!(!has(wrong), "{wrong} in {labels:?}");
+        }
+    }
+    let clip = f.clip;
+    let title = f.rig.project(|p| p.clip(clip).unwrap().kind);
+    let title = crate::timeline::takes::buttons(
+        gpui::Bounds::from_corners(point(px(0.), px(0.)), point(px(300.), px(16.))),
+        title,
+    );
+    let buttons: Vec<_> = title.iter().map(|it| it.0).collect();
+    assert_eq!(buttons, [Button::Triangle, Button::Menu]);
+}
+
+#[gpui::test]
+fn takes_of_notes_are_cut_and_pasted_with_the_region(cx: &mut TestAppContext) {
+    let mut f = Folder::of_notes(cx);
+    let (old, start) = (f.clip, f.start);
+    f.rig.press("cmd-x", false);
+    assert!(f.rig.project(|p| p.clip(old).is_none()));
+    f.rig
+        .document
+        .update(f.rig.cx, |w, _| w.session_mut().seek(start + 4 * BAR));
+    f.rig.press("cmd-v", false);
+    let new = f.rig.selected()[0];
+    let shown = |p: &Project, clip: &Clip| {
+        let folder = p.takes_of(clip).unwrap();
+        let keys = folder.takes.iter().map(|take| p.notes(take.source)[0].key);
+        let name = folder.name_of(clip.chosen.unwrap().choice).to_owned();
+        (clip.start, clip.length, keys.collect::<Vec<_>>(), name)
+    };
+    let pasted = f.rig.project(|p| shown(p, p.clip(new).unwrap()));
+    let expected = (start + 4 * BAR, 2 * BAR, vec![60, 62, 64], "Take 3".into());
+    assert_eq!(pasted, expected);
+    // It has notes of its own if the first one comes back.
+    f.rig.press("cmd-z", false);
+    f.rig.press("cmd-z", false);
+    f.rig.press("shift-cmd-z", false);
+    f.rig.press("cmd-v", false);
+    let folders = f
+        .rig
+        .project(|p| p.clips().filter(|c| c.chosen.is_some()).count());
+    assert_eq!(folders, 1);
 }
 
 #[gpui::test]

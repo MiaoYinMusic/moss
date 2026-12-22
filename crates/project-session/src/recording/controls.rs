@@ -49,6 +49,8 @@ pub struct RecordingPreview {
     pub frames: u64,
     /// Counts the passes of the cycle, from 0.
     pub pass: u32,
+    /// Whether each pass becomes a take. Notes can go together instead.
+    pub makes_takes: bool,
     /// The pass before this one, which will be a take of its own. Only for audio.
     pub previous: Option<PreviousPass>,
 }

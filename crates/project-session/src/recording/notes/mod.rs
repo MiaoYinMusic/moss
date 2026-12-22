@@ -390,6 +390,10 @@ impl NoteTake {
             .collect()
     }
 
+    pub fn makes_takes(&self) -> bool {
+        self.overlapping == OverlappingMidi::TakeFolder
+    }
+
     /// What is drawn while it grows. Of takes only the one that is played now, or that will
     /// be heard when `is_over`.
     pub fn shown(&self, is_over: bool) -> Vec<NewNote> {

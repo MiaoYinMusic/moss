@@ -48,6 +48,9 @@ impl ProjectWindow {
             .on_action(cx.listener(|this, action: &SetOverlappingAudio, _, cx| {
                 this.set_overlapping_audio(action.overlapping, cx);
             }))
+            .on_action(cx.listener(|this, action: &SetOverlappingMidi, _, cx| {
+                this.set_overlapping_midi(action.overlapping, cx);
+            }))
             .on_action(in_shell::<ToggleAutoInputMonitoring>(
                 cx,
                 Self::toggle_auto_input,
@@ -282,14 +285,11 @@ impl ProjectWindow {
                 .next()
                 .is_some_and(|first| selected.all(|c| c.track == first.track));
         let has_takes = w.selected_regions().any(|clip| clip.chosen.is_some());
+        let has_audio_takes = w.has_audio_takes();
         let with_takes = |root: Div| {
             root.on_action(in_timeline::<ToggleTakes>(cx, |t, cx| t.toggle_takes(cx)))
                 .on_action(in_timeline::<PreviousTake>(cx, |t, cx| t.step_take(-1, cx)))
                 .on_action(in_timeline::<NextTake>(cx, |t, cx| t.step_take(1, cx)))
-                .on_action(in_timeline::<ToggleQuickSwipe>(cx, |t, cx| {
-                    t.toggle_quick_swipe(cx);
-                }))
-                .on_action(in_timeline::<NewComp>(cx, |t, cx| t.new_comp(cx)))
                 .on_action(in_window::<RenameTake>(cx, |this, window, cx| {
                     (this.timeline).update(cx, |t, cx| t.rename_chosen_take(window, cx));
                 }))
@@ -302,9 +302,15 @@ impl ProjectWindow {
                 .on_action(in_timeline::<UnpackTakes>(cx, |t, cx| {
                     t.unpack_takes(false, cx);
                 }))
-                .on_action(in_timeline::<UnpackTakesToTracks>(cx, |t, cx| {
-                    t.unpack_takes(true, cx);
-                }))
+        };
+        let with_audio_takes = |root: Div| {
+            root.on_action(in_timeline::<ToggleQuickSwipe>(cx, |t, cx| {
+                t.toggle_quick_swipe(cx);
+            }))
+            .on_action(in_timeline::<NewComp>(cx, |t, cx| t.new_comp(cx)))
+            .on_action(in_timeline::<UnpackTakesToTracks>(cx, |t, cx| {
+                t.unpack_takes(true, cx);
+            }))
         };
         root.on_action(in_shell::<Cut>(cx, |s, cx| s.copy_regions(true, cx)))
             .on_action(in_shell::<Copy>(cx, |s, cx| s.copy_regions(false, cx)))
@@ -340,6 +346,7 @@ impl ProjectWindow {
                 root.on_action(in_timeline::<PackTakes>(cx, |t, cx| t.pack_takes(cx)))
             })
             .when(has_takes, with_takes)
+            .when(has_audio_takes, with_audio_takes)
             .when(midi, |root| {
                 root.on_action(in_shell::<TransposeUp>(cx, |this, cx| {
                     this.transpose(1, cx);

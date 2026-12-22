@@ -156,10 +156,10 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
 
     let devices = Rc::new(SessionDevices::new(profile.clone(), keyboards.clone()));
     let settings = settings_window::install(store.profile.clone(), devices.clone(), cx);
-    let mut overlapping = settings.read(cx).overlapping_audio;
+    let mut overlapping = commands::Overlapping::of(settings.read(cx));
     cx.set_menus(commands::app_menus(&[], None, overlapping));
     cx.observe(&settings, move |settings, cx| {
-        let now = settings.read(cx).overlapping_audio;
+        let now = commands::Overlapping::of(settings.read(cx));
         if std::mem::replace(&mut overlapping, now) != now {
             // For the check mark.
             refresh_recent(cx);
@@ -540,7 +540,7 @@ pub fn refresh_recent(cx: &mut App) {
         let paths: Vec<_> = there.map(|recent| recent.path).collect();
         cx.update(|cx| {
             let settings = cx.global::<Application>().settings.read(cx);
-            let overlapping = settings.overlapping_audio;
+            let overlapping = commands::Overlapping::of(settings);
             cx.set_menus(commands::app_menus(&paths, updates::ready(cx), overlapping));
         });
     })
@@ -1036,6 +1036,10 @@ mod tests {
 
     /// What has a check mark in Record > Overlapping Audio Recordings.
     fn checked(cx: &mut TestAppContext) -> Vec<String> {
+        checked_in(commands::OVERLAPPING_AUDIO, cx)
+    }
+
+    fn checked_in(submenu: &str, cx: &mut TestAppContext) -> Vec<String> {
         use gpui::OwnedMenuItem::{Action, Submenu};
         let menus = cx.update(|cx| cx.get_menus()).unwrap();
         let record = menus.into_iter().find(|menu| menu.name == "Record");
@@ -1044,7 +1048,7 @@ mod tests {
             .items
             .into_iter()
             .find_map(|item| match item {
-                Submenu(menu) if menu.name == commands::OVERLAPPING_AUDIO => Some(menu.items),
+                Submenu(menu) if menu.name == submenu => Some(menu.items),
                 _ => None,
             });
         let choices = choices.unwrap();
@@ -1082,6 +1086,14 @@ mod tests {
 
         begin(&rig, &[], cx);
         assert_eq!(checked(cx), ["New Region"]);
+        // Notes have a choice of their own.
+        let midi = commands::OVERLAPPING_MIDI;
+        assert_eq!(checked_in(midi, cx), ["Merge"]);
+        let takes = moss_project_model::OverlappingMidi::TakeFolder;
+        cx.update(|cx| settings_window::change_settings(cx, |s| s.overlapping_midi = takes))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(checked_in(midi, cx), ["Take Folder"]);
         new_project(&rig, "Two", cx);
         let next = cx.update(|cx| {
             let session = super::project(cx).unwrap().read(cx).session();
