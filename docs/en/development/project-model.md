@@ -53,8 +53,8 @@ If an older version could damage a new field or value when editing the project, 
 
 - A take of notes is a whole MIDI source. `Field::NOTES` names it and `Field::OWNER` says who played it. The region plays its own `Field::SOURCE`. That also decides which take is the chosen one, while `Field::TAKE` names the folder.
 - **Moss 0.2.2 through 0.2.8 look for a recording in `Field::SOURCE` of a take.** They find none in a take of notes, so there the region is an ordinary one that plays the same source. That is why the notes have a field of their own. Do not write `SOURCE` on such a take.
-- If the source of a region belongs to no take of its folder, the region is no take folder. That happens when an older version copies the region, or gives it notes of its own. If no other region has the folder then, `Editor::keep_lost_takes` runs on the computer of whoever played the newest take and shows the folder in a muted region.
-- Independent copies get a folder of their own with copies of all sources (`Editor::own_notes`). Aliases and the halves of a split share the folder.
+- If the source of a region belongs to no take of its folder, the region is no take folder. That happens when an older version copies the region, or gives it notes of its own. If a copy or join leaves no region showing the folder, `Editor::keep_lost_takes` shows the folder in a muted region. It runs for everybody who recorded one of the takes. The ID of that region comes from the folder and the region (`Made::KeptTakes`, 6), so several Macs make the same one, and it does not come back once somebody has deleted it.
+- Independent copies get a folder of their own with copies of all sources (`Editor::own_notes`). Aliases and the halves of a split share the folder. If an alias is created while its take is being deleted, it keeps playing its source as an ordinary region. That way edits made in Moss 0.2.8 stay audible.
 - These folders have no comps. `Project::sections` gives one section for the whole region.
 
 ## Audio regions

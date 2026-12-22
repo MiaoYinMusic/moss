@@ -99,7 +99,7 @@ See [Key commands and mouse gestures](../guide/key-commands.md#current-limitatio
 | Select a take or flatten to regular regions before using Flex on a comp | Flex works on comps | Markers belong to recordings |
 | Only the person who recorded a take can delete it | No other member | Someone else may still need it |
 | MIDI cycle recording merges the passes unless you choose Take Folder in the menu of the Record button. One choice covers cycle on and off and stays on each Mac | Separate project settings for cycle on and off, with more choices such as joining regions or adding tracks | Adding notes on each pass stays the default. Both kinds of recording are set in the same place |
-| A MIDI take plays as a whole, and holds what the region played before and after the part you recorded | The guide does not specify | Notes across a join have no clear end, and no gap opens in a longer region |
+| MIDI takes play as a whole. Outside the recorded part, each pass keeps the previous pass, starting with the original region | The guide does not specify | Notes across a join have no clear end, and no gap opens in a longer region |
 | After flattening, fades across joins remain only on the first and last parts | The guide does not specify | Regular regions cannot start partway through a fade |
 | One input menu offers mono and stereo with no “No Input” option | A separate format button sits beside the menu | Saves a click |
 | With the built-in microphone and speakers, monitoring starts muted. Monitor Anyway allows it until you quit. About a second of continuous full-scale monitoring also triggers mute | Supports software monitoring | Prevents feedback. Monitoring uses local effects. You hear a collaborator’s exclusive plug-ins only in region renders |

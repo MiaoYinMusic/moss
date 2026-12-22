@@ -160,8 +160,8 @@ Choose **Take Folder** under Overlapping MIDI Recordings to keep each performanc
 - **With cycle on**, each pass in which you play something becomes a take. If you only listen for a pass, nothing is added. **With cycle off**, one recording is one take. An existing region becomes Take 1. An empty region takes the first pass.
 - While you record, you hear only what you play now on that track. The region and the passes before it are silent until you stop.
 - The newest take plays. If you stop less than a bar into a later pass, Moss keeps that take but plays the one before it.
-- A take holds all of the region. Before and after the part you recorded, it has what the region played until then. Knob movements of plug-ins go into the take that plays.
-- If the recording runs over several regions, each gets its part as takes.
+- A take holds all of the region. Outside the part you record, the first pass keeps what the region played, and each later pass keeps the pass before it. So you still hear a lead-in from before the cycle and, if you stop early, the end of the previous pass. Plug-in knob movements go into the take that plays.
+- If the recording runs over several regions, each gets its part as takes. Held notes end at the region edge, but pedals and other held controllers carry over.
 - Click a take, or swipe across it, to choose the whole take. MIDI takes have no comps. ⌃⌘U unpacks them on the same track, but not to new tracks. You cannot pack MIDI regions into a folder.
 - The Piano Roll, quantize, transpose and export work on the take that plays. Double-click a take in the open folder to edit it. Stretching a region stretches all its takes.
 - A copy of the region has its own takes. An alias and the halves of a split share them, but each can play a different one.
