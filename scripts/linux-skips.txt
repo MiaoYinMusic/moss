@@ -18,10 +18,13 @@ application::tests::a_manual_check_joins_the_automatic_one
 application::tests::a_release_that_was_taken_back_is_not_installed
 application::tests::a_republished_version_uses_the_new_digest
 application::tests::a_restart_opens_the_same_project_again
+application::tests::an_open_offer_follows_automatic_checks
 application::tests::an_update_that_moss_finds_by_itself_is_installed_at_the_end
 application::tests::cancelling_a_restart_keeps_the_shared_project_open
+application::tests::closing_the_offer_or_pressing_escape_decides_nothing
 application::tests::restart_after_save_as_reopens_the_edited_copy_with_its_profile
 application::tests::switching_off_updates_during_a_check_must_not_promise_installation
+application::tests::the_driver_answers_all_update_buttons_by_name
 application::tests::who_does_not_want_updates_gets_one_only_after_asking
 updates::tests::a_damaged_download_is_not_used
 updates::tests::a_disappearing_asset_is_not_a_missing_invitation
@@ -31,8 +34,11 @@ updates::tests::a_failed_swap_is_reported_and_can_be_retried
 updates::tests::a_full_disk_does_not_mean_github_is_offline
 updates::tests::a_gh_that_cannot_run_needs_attention
 updates::tests::a_new_tag_on_an_old_zip_does_not_pass_the_version_check
+updates::tests::a_newer_staged_release_does_not_repeat_whats_new
 updates::tests::a_release_is_downloaded_once_and_takes_the_place_of_the_old_one
+updates::tests::a_second_profile_shows_and_keeps_the_notes_once
 updates::tests::a_signed_app_that_prints_the_version_but_exits_unsuccessfully_is_rejected
+updates::tests::an_app_on_another_disk_is_replaced_too
 updates::tests::an_app_that_somebody_else_has_signed_is_not_even_started
 updates::tests::an_app_that_was_changed_or_is_another_version_is_not_used
 updates::tests::an_incomplete_record_is_never_an_offer
@@ -42,9 +48,11 @@ updates::tests::automatic_checks_say_a_lasting_problem_once_and_recover
 updates::tests::downloading_must_leave_projects_in_a_preexisting_updates_folder_alone
 updates::tests::it_says_what_has_to_be_done_about_github
 updates::tests::losing_the_staged_executable_before_quit_keeps_the_working_app
+updates::tests::the_first_start_shows_the_installed_notes_once_and_the_menu_reopens_them
 updates::tests::the_last_profile_to_quit_must_not_downgrade_the_first
 updates::tests::the_next_start_says_what_has_become_of_an_update
 updates::tests::the_old_digest_does_not_accept_a_replacement_during_download
+updates::tests::the_real_signature_is_accepted
 
 # Plug-ins.
 agents::plugins::tests::damaged_records_can_be_replaced_without_hiding_other_bundles

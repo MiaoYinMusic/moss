@@ -122,6 +122,14 @@ impl Place {
         cx.set_global(Updates::new(source, self.installed()));
     }
 
+    pub fn stage_with_notes(&self, notes: &str, cx: &mut App) {
+        let source = self.publish("v99.1.0", NEW);
+        let mut release = source.newest().unwrap();
+        release.notes = notes.to_owned();
+        source.fetch(&release).unwrap();
+        cx.set_global(Updates::new(source, self.installed()));
+    }
+
     /// The newest release is older than any Moss that has this test in it.
     pub fn take_release_back(&self) {
         self.answer("printf '%s\\n' v0.0.1 '' ''");
@@ -339,7 +347,7 @@ fn the_next_start_says_what_has_become_of_an_update() {
     let staged = source.fetch(&source.newest().unwrap()).unwrap();
     updates.change_places(&staged).unwrap();
     let updates = Updates::new(source.clone(), place.installed());
-    let news = format!("Moss was updated to version {current}.\nLouder.\n\nFaster.");
+    let news = format!("Moss was updated to version {current}.");
     assert_eq!(updates.news, [news]);
     assert!(updates.ready.is_none());
     assert!(!source.folder.exists(), "the old version is deleted");
@@ -623,4 +631,186 @@ fn a_signed_app_that_prints_the_version_but_exits_unsuccessfully_is_rejected() {
     assert!(problem.text().contains("startup failed"), "{problem:?}");
     assert_eq!(source.staged(), None);
     assert_eq!(place.installed_version(), "Moss 0.0.1 (abc1234)");
+}
+
+fn notes_window(cx: &TestAppContext) -> Option<gpui::WindowHandle<window::NotesWindow>> {
+    cx.windows().iter().find_map(|w| w.downcast())
+}
+
+pub fn notes_title(cx: &mut TestAppContext) -> Option<String> {
+    notes_window(cx)?
+        .update(cx, |view, _, _| view.title.clone())
+        .ok()
+}
+
+pub fn assert_offer(cx: &mut TestAppContext, notes: &str) -> gpui::AnyWindowHandle {
+    assert!(!cx.has_pending_prompt());
+    let handle = notes_window(cx).unwrap();
+    handle
+        .update(cx, |view, _, _| {
+            assert_eq!(view.title, "Moss 99.1.0 is ready.");
+            assert_eq!(view.blocks, notes::parse(notes));
+        })
+        .unwrap();
+    *handle
+}
+
+pub fn click(cx: &mut TestAppContext, id: &'static str) {
+    let mut visual = gpui::VisualTestContext::from_window(*notes_window(cx).unwrap(), cx);
+    let point = visual.debug_bounds(id).unwrap().center();
+    visual.simulate_click(point, Default::default());
+}
+
+#[test]
+fn a_newer_staged_release_does_not_repeat_whats_new() {
+    let place = Place::new();
+    let current = Version::current().to_string();
+    let source = place.publish(&current, &current);
+    source.fetch(&source.newest().unwrap()).unwrap();
+    source.mark_installed().unwrap();
+    let source = place.stage();
+    let start = || Updates::new(source.clone(), place.installed());
+    assert!(start().show_notes);
+    let again = start();
+    assert_eq!(again.ready.unwrap().version.to_string(), NEW);
+    assert!(!again.show_notes);
+}
+
+#[test]
+fn a_second_profile_shows_and_keeps_the_notes_once() {
+    let place = Place::new();
+    let current = Version::current().to_string();
+    let ann = place.publish(&current, &current);
+    let mut ben = ann.clone();
+    ben.folder = place.0.join("Ben/Updates");
+    let a = Updates::new(ann.clone(), place.installed());
+    let b = Updates::new(ben.clone(), place.installed());
+    let mut release = ann.newest().unwrap();
+    let first = ann.fetch(&release).unwrap();
+    release.notes = "Ben's notes".into();
+    let second = ben.fetch(&release).unwrap();
+    a.change_places(&first).unwrap();
+    b.change_places(&second).unwrap();
+    assert!(ben.installed().is_none());
+    let start = || Updates::new(ben.clone(), place.installed());
+    let first = start();
+    assert!(first.show_notes);
+    assert_eq!(first.installed_notes, release.notes);
+    let again = start();
+    assert!(!again.show_notes);
+    assert_eq!(again.installed_notes, release.notes);
+}
+
+#[gpui::test]
+fn the_last_request_while_opening_wins(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        whats_new(cx);
+        window::show_offer(Version::current(), "First", cx);
+        window::show_offer(Version::parse(NEW).unwrap(), "Last", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    assert_offer(cx, "Last");
+}
+
+#[gpui::test]
+fn the_first_start_shows_the_installed_notes_once_and_the_menu_reopens_them(
+    cx: &mut TestAppContext,
+) {
+    let place = Place::new();
+    let current = Version::current().to_string();
+    let source = place.publish(&current, &current);
+    let mut release = source.newest().unwrap();
+    release.notes = include_str!("../../../../scripts/ui-tests/notes-027.md").to_owned();
+    source.fetch(&release).unwrap();
+    source.mark_installed().unwrap();
+    let start = |cx: &mut App| {
+        cx.set_global(Updates::new(source.clone(), place.installed()));
+        welcome(cx);
+        take_news(cx)
+    };
+    cx.update(crate::commands::listen);
+    assert_eq!(
+        cx.update(start),
+        [format!("Moss was updated to version {current}.")]
+    );
+    cx.run_until_parked();
+    for first in [true, false] {
+        let handle = notes_window(cx).unwrap();
+        handle
+            .update(cx, |view, _, _| {
+                assert_eq!(view.title, format!("What's New in Moss {current}"));
+                assert_eq!(view.blocks, notes::parse(&release.notes));
+            })
+            .unwrap();
+        click(cx, "accept");
+        cx.run_until_parked();
+        assert!(notes_window(cx).is_none());
+        if first {
+            cx.update(welcome);
+            assert!(cx.update(start).is_empty());
+            cx.run_until_parked();
+            assert!(notes_window(cx).is_none());
+            cx.update(|cx| cx.dispatch_action(&crate::commands::WhatsNew));
+            cx.run_until_parked();
+        }
+    }
+}
+
+#[gpui::test]
+fn without_notes_the_menu_explains_and_opens_only_one_window(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        whats_new(cx);
+        whats_new(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    notes_window(cx)
+        .unwrap()
+        .update(cx, |view, _, _| {
+            assert_eq!(
+                view.blocks,
+                notes::parse("No release notes are available for this version.")
+            );
+        })
+        .unwrap();
+}
+
+#[cfg(feature = "drive")]
+pub fn wanted(cx: &mut App) -> bool {
+    cx.global::<Updates>().is_wanted
+}
+
+#[gpui::test]
+fn only_web_links_open_and_scrolling_keeps_the_buttons_in_reach(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, VisualTestContext, point, px};
+
+    let notes = format!(
+        "[local](file:///tmp)\n\n[guide](https://example.org)\n\n[more](http://example.org)\n{}",
+        "- More\n".repeat(100)
+    );
+    cx.update(|cx| window::show_offer(Version::current(), &notes, cx));
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(*notes_window(cx).unwrap(), cx);
+    for (id, url) in [
+        ("note-0", None),
+        ("note-1", Some("https://example.org")),
+        ("note-2", Some("http://example.org")),
+    ] {
+        let row = visual.debug_bounds(id).unwrap();
+        visual.simulate_click(
+            point(row.origin.x + px(8.), row.center().y),
+            Default::default(),
+        );
+        assert_eq!(cx.opened_url().as_deref(), url);
+    }
+    let button = visual.debug_bounds("accept").unwrap();
+    let before = visual.debug_bounds("note-2").unwrap();
+    visual.simulate_event(ScrollEvent {
+        position: before.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-48.))),
+        ..Default::default()
+    });
+    assert!(visual.debug_bounds("note-2").unwrap().origin.y < before.origin.y);
+    assert_eq!(visual.debug_bounds("accept").unwrap(), button);
 }

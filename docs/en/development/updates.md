@@ -7,7 +7,9 @@ Release builds update themselves. The code lives in `crates/app/src/updates`. Th
 1. With automatic updates on, Moss asks the GitHub CLI (`gh`) for the latest release every hour. With them off, it asks only when you choose **Moss → Check for Updates…**. Sign in to GitHub with `gh auth login` first. Moss never handles your password or token.
 2. If the version is newer, Moss downloads the zip, compares its SHA-256 digest with GitHub’s and unpacks it. It checks the signature for integrity and verifies that the Moss team signed the app. It runs the app once with `--version` to check that it works on this Mac. Moss stages the update in `Updates` in the user’s settings folder.
 3. On quit, Moss installs the update if automatic updates are on or the user requested installation. It waits for projects and plug-ins to close, then checks the downloaded app again (about 0.2 seconds). It swaps the two copies of Moss.app with `renamex_np(RENAME_SWAP)` so a complete app is always in place. Swapping during use would break plug-in launches, which use the same executable.
-4. On the next launch, the new version shows the release notes and removes the old version.
+4. On the next launch, Moss removes the old version and opens **What's New in Moss** once. Choose **Moss → What's New in Moss** to read the installed version’s notes again.
+
+When you check manually and an update is ready, Moss shows the full formatted notes in a scrollable window. Choose **Restart Now** (Return) or **When I Quit**. Escape or closing the window leaves your update preference in effect. If the release is withdrawn while the window is open, the window closes; if a newer one becomes ready, the window shows that one instead. Each profile shows What's New once per version.
 
 If the next successful check finds no release newer than the running version, Moss discards the staged update. If you quit before then, Moss can still install a withdrawn release. Moss never rolls back an installed update automatically. Publish a higher version to replace it.
 

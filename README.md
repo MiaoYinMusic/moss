@@ -310,7 +310,9 @@ Update both languages together. Run `scripts/test-all.sh docs` to check paired f
 
 After changing dependencies, run `python3 scripts/notices.py` to refresh [the third-party notices](THIRD_PARTY_NOTICES.md).
 
-To release, bump `version` in `Cargo.toml`, commit and push. Write release notes outside the repository. Run `scripts/release.sh NOTES.md` with the path to that file. The script builds, signs, submits to Apple for notarization, verifies and publishes Moss. It requires a Developer ID certificate and a saved notary service password. See the script header for setup. **Since 0.2.5, Moss accepts only updates signed by the same team.** Versions through 0.2.4 skip the team check, so anyone with release access can replace those installations.
+To release, bump `version` in `Cargo.toml`, commit and push. Write release notes outside the repository. GitHub displays them as Markdown. Moss shows the full notes in a scrollable window. It formats headings (`#` through `###` or a line in bold), paragraphs, bulleted lists (`-`, `*`, `+`), numbered lists (`1.`), one level of nested items, fenced code blocks, bold, italics, inline code and HTTP or HTTPS links. Moss hides HTML tags and comments.
+
+Run `scripts/release.sh NOTES.md` with the path to that file. The script builds, signs, submits to Apple for notarization, verifies and publishes Moss. It requires a Developer ID certificate and a saved notary service password. See the script header for setup. **Since 0.2.5, Moss accepts only updates signed by the same team.** Versions through 0.2.4 skip the team check, so anyone with release access can replace those installations.
 
 Before publishing, the release script saves both dSYMs and their UUIDs in `~/Library/Application Support/Moss Releases/<version>-<short commit>/`. They may contain local paths and stay private on the build Mac. Run `scripts/symbolicate.sh REPORT` there to see source lines for Moss and moss-server in a macOS `.ips` or text crash report. Set `MOSS_SYMBOLS_DIR` for both scripts to use another directory outside the repository.
 

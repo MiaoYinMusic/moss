@@ -151,6 +151,7 @@ actions!(
         ThinAutomation,
         Settings,
         CheckForUpdates,
+        WhatsNew,
         ReportProblem,
         Quit
     ]
@@ -325,6 +326,7 @@ pub const COMMANDS: &[Command] = &[
     command::<Redo>("Redo", "cmd-shift-z"),
     command::<Settings>("Settings…", "cmd-,"),
     command::<CheckForUpdates>("Check for Updates…", ""),
+    command::<WhatsNew>("What's New in Moss", ""),
     command::<ReportProblem>("Report a Problem…", ""),
     command::<Quit>("Quit Moss", "cmd-q"),
 ];
@@ -502,6 +504,7 @@ pub fn listen(cx: &mut App) {
         cx.defer(|cx| application::perform(StartEvent::Open { path }, cx));
     });
     cx.on_action(|_: &CheckForUpdates, cx| cx.defer(updates::check));
+    cx.on_action(|_: &WhatsNew, cx| cx.defer(updates::whats_new));
     cx.on_action(|_: &ReportProblem, cx| issue_report::open(cx));
     cx.on_action(|_: &Quit, cx| cx.defer(application::quit));
 }
@@ -563,6 +566,7 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
     vec![
         Menu::new("Moss").items([
             update,
+            item::<WhatsNew>(),
             item::<ReportProblem>(),
             line(),
             item::<Settings>(),
@@ -767,6 +771,21 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn whats_new_follows_the_update_command_even_when_a_release_is_ready() {
+        for ready in [None, Some(Version::current())] {
+            let moss = &app_menus(&[], ready)[0];
+            assert_eq!(moss.name, "Moss");
+            assert!(
+                matches!(&moss.items[0], MenuItem::Action { action, .. } if action.partial_eq(&CheckForUpdates))
+            );
+            assert!(
+                matches!(&moss.items[1], MenuItem::Action { name, action, .. }
+                if name.as_ref() == "What's New in Moss" && action.partial_eq(&WhatsNew))
+            );
+        }
+    }
 
     #[test]
     fn midi_file_menus_and_shortcuts() {
