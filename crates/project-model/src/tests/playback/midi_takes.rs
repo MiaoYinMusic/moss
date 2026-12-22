@@ -386,6 +386,31 @@ fn takes_that_two_people_play_at_once_go_into_one_folder() {
 }
 
 #[test]
+fn only_the_owner_of_the_instrument_says_which_take_it_plays() {
+    let mut band = Band::new(2);
+    let track = band.editors[0].synth_track("Serum");
+    let clip = band.editors[0].play_in(track, None, &passes(0, &[60, 62]));
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let error = ben.choose(clip, 0).unwrap_err();
+    assert!(matches!(error, EditError::Locked { .. }), "{error}");
+    let new = passes(0, &[64]);
+    assert!(ben.record_midi_takes(track, Some(clip), &new, 0).is_err());
+    assert_eq!(keys(ben, track), [62]);
+    // On an instrument of his own, he has takes of his own.
+    let own = ben.synth_track("Diva");
+    let to = ClipTarget {
+        clip,
+        track: own,
+        start: 0,
+    };
+    let copy = ben.copy_clips(&[to], false).unwrap()[0];
+    ben.choose(copy, 0).unwrap();
+    assert_eq!(keys(ben, own), [60]);
+    assert_eq!(keys(ben, track), [62]);
+}
+
+#[test]
 fn takes_are_chosen_deleted_and_played_at_the_same_time() {
     // What Ben does while Anna records.
     type Edit = fn(&mut Editor, TrackId, ClipId);

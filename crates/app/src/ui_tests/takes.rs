@@ -1193,3 +1193,31 @@ fn a_part_stays_under_the_pointer_in_another_tempo(cx: &mut TestAppContext) {
     f.swipe(1, 5.0, 7.0);
     assert_eq!(f.played(), [(0, 6, 3), (6, 8, 1), (8, 14, 3)]);
 }
+
+#[gpui::test]
+fn an_alias_that_plays_another_take_is_still_one(cx: &mut TestAppContext) {
+    let mut f = Folder::of_notes(cx);
+    let (clip, start) = (f.clip, f.start);
+    let track = f.rig.clip(clip).0;
+    let target = moss_project_model::ClipTarget {
+        clip,
+        track,
+        start: start + 4 * BAR,
+    };
+    let edit = f.rig.document.update(f.rig.cx, |w, cx| {
+        w.edit(cx, |e| {
+            let alias = e.copy_clips(&[target], true)?[0];
+            let folder = e.project().takes_of(e.project().clip(alias).unwrap());
+            let first = Choice::Take(folder.unwrap().takes[0].id);
+            e.choose_take(alias, first)?;
+            Ok(alias)
+        })
+    });
+    let alias = edit.unwrap();
+    let is_alias = |f: &Folder, id| f.rig.document.read_with(&*f.rig.cx, |w, _| w.is_alias(id));
+    assert!(is_alias(&f, clip) && is_alias(&f, alias));
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.edit(cx, |e| e.make_independent(&[alias]));
+    });
+    assert!(!is_alias(&f, clip) && !is_alias(&f, alias));
+}
