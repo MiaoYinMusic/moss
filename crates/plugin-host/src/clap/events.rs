@@ -211,7 +211,36 @@ pub struct Output<'a> {
     start: u64,
     rate: f64,
     /// `None` outside of a block, or without a port for them.
-    notes: Option<RefCell<&'a mut SentNotes>>,
+    notes: Option<RefCell<Notes<'a>>>,
+}
+
+type Notes<'a> = (&'a mut SentNotes, &'a mut Voices);
+
+/// The number that the plugin has given to the newest note of each key, or -1. It can
+/// end a note by this number alone.
+pub struct Voices([i32; 128]);
+
+impl Default for Voices {
+    fn default() -> Self {
+        Self([-1; 128])
+    }
+}
+
+impl Voices {
+    fn start(&mut self, key: u8, id: i32) {
+        // A number can be used again.
+        for voice in &mut self.0 {
+            if *voice == id {
+                *voice = -1;
+            }
+        }
+        self.0[usize::from(key)] = id;
+    }
+
+    fn key_of(&self, id: i32) -> Option<u8> {
+        let key = self.0.iter().position(|voice| *voice == id)?;
+        Some(key as u8)
+    }
 }
 
 impl<'a> Output<'a> {
@@ -222,7 +251,7 @@ impl<'a> Output<'a> {
         frames: u32,
         muted: bool,
         rate: f64,
-        notes: Option<&'a mut SentNotes>,
+        notes: Option<Notes<'a>>,
     ) -> Self {
         Self {
             requests,
@@ -243,18 +272,47 @@ impl<'a> Output<'a> {
     }
 
     /// Returns `false` if there is no room for it.
-    fn send(&self, note: Option<moss_audio_engine::NoteEvent>) -> bool {
-        let (Some(notes), Some(note)) = (&self.notes, note) else {
-            // It is fine, but no device behind this one gets it.
+    fn send(&self, note: Sent) -> bool {
+        let Some(notes) = &self.notes else {
             return true;
         };
-        notes.borrow_mut().push(note)
+        let (sent, voices) = &mut *notes.borrow_mut();
+        let note = match note {
+            // It is fine, but no device behind this one gets it.
+            Sent::Nothing => None,
+            Sent::Event(event) => Some(event),
+            Sent::Voice(id, event) => {
+                voices.start(event.key, id);
+                Some(event)
+            }
+            // Without its key it has ended before.
+            Sent::EndOf(id, event) => voices
+                .key_of(id)
+                .map(|key| moss_audio_engine::NoteEvent { key, ..event }),
+        };
+        note.is_none_or(|note| sent.push(note))
     }
 }
 
-/// `None` for what the engine does not pass on, such as another port, or an expression
-/// of one note.
-fn note_of(e: &NoteEvent, frames: u32) -> Option<moss_audio_engine::NoteEvent> {
+/// What an event says to the devices behind the plugin.
+enum Sent {
+    /// The engine does not pass it on, such as another port, or an expression of one
+    /// note.
+    Nothing,
+    Event(moss_audio_engine::NoteEvent),
+    /// A note starts that has this number.
+    Voice(i32, moss_audio_engine::NoteEvent),
+    /// The end of the note with this number, whose key the plugin does not say.
+    EndOf(i32, moss_audio_engine::NoteEvent),
+}
+
+impl From<Option<moss_audio_engine::NoteEvent>> for Sent {
+    fn from(event: Option<moss_audio_engine::NoteEvent>) -> Self {
+        event.map_or(Self::Nothing, Self::Event)
+    }
+}
+
+fn note_of(e: &NoteEvent, frames: u32) -> Sent {
     let key = u8::try_from(e.key).ok().filter(|key| *key < 128);
     let kind = match e.header.kind {
         EVENT_NOTE_ON if e.velocity > 0. => NoteKind::On {
@@ -262,20 +320,25 @@ fn note_of(e: &NoteEvent, frames: u32) -> Option<moss_audio_engine::NoteEvent> {
         },
         EVENT_NOTE_ON | EVENT_NOTE_OFF | EVENT_NOTE_CHOKE => NoteKind::Off,
         // The voice of a note has ended, but perhaps not its key.
-        _ => return None,
+        _ => return Sent::Nothing,
     };
-    let every_key = e.key == -1 && kind == NoteKind::Off;
-    let (key, kind) = if every_key {
-        let (controller, value) = (123, 0.);
-        (0, NoteKind::Control { controller, value })
-    } else {
-        (key?, kind)
-    };
-    is_first_port(e.port_index).then_some(moss_audio_engine::NoteEvent {
-        offset: at(e.header.time, frames),
-        key,
-        kind,
-    })
+    if !is_first_port(e.port_index) {
+        return Sent::Nothing;
+    }
+    let offset = at(e.header.time, frames);
+    let event = |key, kind| moss_audio_engine::NoteEvent { offset, key, kind };
+    match (key, kind) {
+        (Some(key), NoteKind::Off) => Sent::Event(event(key, kind)),
+        (Some(key), _) => Sent::Voice(e.note_id, event(key, kind)),
+        (None, NoteKind::Off) if e.key == -1 && e.note_id >= 0 => {
+            Sent::EndOf(e.note_id, event(0, kind))
+        }
+        (None, NoteKind::Off) if e.key == -1 => {
+            let (controller, value) = (123, 0.);
+            Sent::Event(event(0, NoteKind::Control { controller, value }))
+        }
+        _ => Sent::Nothing,
+    }
 }
 
 fn expression_of(e: &NoteExpressionEvent, frames: u32) -> Option<moss_audio_engine::NoteEvent> {
@@ -327,18 +390,18 @@ extern "C" fn push(list: *const OutputEvents, event: *const EventHeader) -> bool
     // SAFETY: each checks the kind of the event and its size before reading it.
     let sent = unsafe {
         match h.kind {
-            EVENT_NOTE_ON..=EVENT_NOTE_END if size == size_of::<NoteEvent>() => Some(note_of(
-                &event.cast::<NoteEvent>().read_unaligned(),
-                out.frames,
-            )),
+            EVENT_NOTE_ON..=EVENT_NOTE_END if size == size_of::<NoteEvent>() => {
+                let e = event.cast::<NoteEvent>().read_unaligned();
+                Some(note_of(&e, out.frames))
+            }
             EVENT_NOTE_EXPRESSION if size == size_of::<NoteExpressionEvent>() => {
                 let e = event.cast::<NoteExpressionEvent>().read_unaligned();
-                Some(expression_of(&e, out.frames))
+                Some(expression_of(&e, out.frames).into())
             }
             EVENT_MIDI if size == size_of::<MidiEvent>() => {
                 let e = event.cast::<MidiEvent>().read_unaligned();
                 let note = midi::event(at(h.time, out.frames), e.data);
-                Some(note.filter(|_| e.port_index == 0))
+                Some(note.filter(|_| e.port_index == 0).into())
             }
             _ => None,
         }

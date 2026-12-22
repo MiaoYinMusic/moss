@@ -162,6 +162,7 @@ fn main() {
     assert!(check.takes_notes && check.sends_notes && check.heard);
     let (p, mut a) = request(PluginProcess::load(octave, CONFIG));
     assert!(p.takes_notes() && p.sends_notes() && a.sends_notes());
+    assert!(a.only_makes_notes());
     let pass = |a: &mut dyn AudioProcessor, notes: &[NoteEvent]| {
         let (mut l, mut r) = ([0.25; 128], [0.75; 128]);
         a.process(&CLOCK, notes, Instant::now() + LONG, &mut l, &mut r);

@@ -246,7 +246,8 @@ impl crate::hosted::Hosted for Plugin {
         self.has_side_chain
     }
     fn note_ports(&self) -> u32 {
-        note_ports(self.instance.takes_notes(), self.instance.sends_notes())
+        let it = &self.instance;
+        note_ports(it.takes_notes(), it.sends_notes(), !it.only_makes_notes())
     }
     fn output_names(&self) -> &[String] {
         &self.output_names

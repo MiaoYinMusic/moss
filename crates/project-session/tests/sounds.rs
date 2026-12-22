@@ -492,6 +492,8 @@ struct StrangeHost {
     is_stuck: Rc<Cell<bool>>,
     /// Those that render do not keep up.
     is_late: Cell<bool>,
+    /// New ones hear no notes, as with Moss 0.2.8.
+    is_deaf: Cell<bool>,
     loaded: RefCell<Vec<(String, bool)>>,
 }
 
@@ -638,6 +640,7 @@ impl PluginHost for StrangeHost {
         let mut reply = self.fakes.load(plugin, config, offline);
         let is_stuck = self.is_stuck.clone();
         let is_late = self.is_late.get();
+        let is_deaf = self.is_deaf.get();
         let name = plugin.name().to_owned();
         Box::pin(poll_fn(move |context| {
             if is_stuck.get() {
@@ -656,7 +659,8 @@ impl PluginHost for StrangeHost {
                     "+1" => arithmetic(1.0, 0.125),
                     "x2" => arithmetic(2.0, 0.0),
                     "x0" => arithmetic(0.0, 0.0),
-                    "Reed" => Box::new(Reed::default()),
+                    "Reed" if !is_deaf => Box::new(Reed::default()),
+                    "Reed" => arithmetic(1.0, 0.0),
                     "Octave" => Box::new(Octave(Vec::with_capacity(MAX_EVENTS))),
                     _ => processor,
                 };
@@ -743,6 +747,33 @@ fn an_effect_hears_the_notes_of_its_track_and_of_the_note_effect_before_it() {
     rig.remove_plugin(slots[1]).unwrap();
     fade(&mut rig);
     check(&listen(&mut rig), 69.0);
+}
+
+#[test]
+fn a_bounce_does_not_take_the_file_of_a_moss_whose_effects_heard_no_notes() {
+    let host = Rc::new(StrangeHost::default());
+    let mut rig = strange_rig(&host);
+    let (track, _, clip) = song(&mut rig);
+    // With a MIDI effect, a bounce would rather take the file.
+    rig.insert_midi_effect(track, moss_project_model::MidiEffect::Transposer, None)
+        .unwrap();
+    host.fakes.note_ports.set([true, false]);
+    for (name, id) in [("x0", 20), ("Reed", 21)] {
+        let slot = rig.insert_plugin(track, arithmetic(id, name), None);
+        let slot = slot.unwrap();
+        rig.until("it is ready", |session| is_ready(session, slot));
+    }
+    fade(&mut rig);
+    host.is_deaf.set(true);
+    render(&mut rig, track);
+    host.is_deaf.set(false);
+    rig.until("the file is loaded", |session| {
+        session.region_sound(clip) == Some(RegionSound::UpToDate)
+    });
+    let live = listen(&mut rig);
+    assert_eq!(peak(&live), 69.0 / 128.0);
+    let file = bounce(&mut rig, "Bounce.wav", Format::Float32);
+    assert_eq!(difference(&live, &file[..live.len()]), 0.0);
 }
 
 #[test]

@@ -181,6 +181,11 @@ impl AudioProcessor for Lent {
         processor.is_some_and(|processor| processor.sends_notes())
     }
 
+    fn only_makes_notes(&self) -> bool {
+        let processor = self.processor.as_ref();
+        processor.is_some_and(|processor| processor.only_makes_notes())
+    }
+
     fn sent_notes(&self) -> &[NoteEvent] {
         let processor = self.processor.as_ref();
         processor.map_or(&[], |processor| processor.sent_notes())

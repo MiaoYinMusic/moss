@@ -196,9 +196,10 @@ fn events_keep_ties_use_plain_values_and_follow_the_first_note_port_without_allo
 #[test]
 fn a_note_effect_sends_notes_and_lets_the_sound_pass() {
     use crate::process::note_ports;
-    assert_eq!(rig(false).main.note_ports(), note_ports(true, false));
+    let ports = note_ports(true, false, true);
+    assert_eq!(rig(false).main.note_ports(), ports);
     let mut f = rig_of(("org.moss.octave", "Fx|MIDI"), false);
-    assert_eq!(f.main.note_ports(), note_ports(true, true));
+    assert_eq!(f.main.note_ports(), note_ports(true, true, false));
     let wheel = NoteEvent {
         offset: 5,
         key: 0,
@@ -219,15 +220,16 @@ fn a_note_effect_sends_notes_and_lets_the_sound_pass() {
     // A restart lets it forget the key that is down.
     f.main.requests().restart.store(true, Release);
     assert_eq!(f.audio(|a| play(a, &[])), (0., 0.));
-    let all_off = NoteEvent {
+    let zero = |controller| Control {
+        controller,
+        value: 0.,
+    };
+    let [keys, pedal, bend] = [zero(123), zero(64), PitchBend(0.)].map(|kind| NoteEvent {
         offset: 0,
         key: 0,
-        kind: Control {
-            controller: 123,
-            value: 0.,
-        },
-    };
-    assert_eq!(f.audio.sent_notes(), [all_off]);
+        kind,
+    });
+    assert_eq!(f.audio.sent_notes(), [keys, pedal, bend]);
     f.idle();
     assert_eq!(f.audio(|a| play(a, &[])), (0.25, 0.75));
     assert_eq!(f.audio.sent_notes(), []);
@@ -235,7 +237,20 @@ fn a_note_effect_sends_notes_and_lets_the_sound_pass() {
     f.restart();
     f.audio(|a| play(a, &[note(0, On { velocity: 0.5 })]));
     let first = NoteEvent { offset: 0, ..on };
-    assert_eq!(f.audio.sent_notes(), [all_off, higher(first)]);
+    assert_eq!(f.audio.sent_notes(), [keys, pedal, bend, higher(first)]);
+    f.finish();
+}
+
+#[test]
+fn a_note_effect_without_an_output_for_sound_can_still_listen_to_the_track() {
+    let mut f = rig_of(("org.moss.octave", "Fx|MIDI"), false);
+    f.trace.habits.store(fixture::LISTENS, Relaxed);
+    f.restart();
+    let on = note(2, On { velocity: 0.5 });
+    assert_eq!(f.audio(|a| play(a, &[on])), (0.25, 0.75));
+    // Its input is mono.
+    assert_eq!(f32::from_bits(f.trace.sample.load(Relaxed)), 0.5);
+    assert_eq!(f.audio.sent_notes().last().unwrap().key, 72);
     f.finish();
 }
 
@@ -243,7 +258,7 @@ fn a_note_effect_sends_notes_and_lets_the_sound_pass() {
 fn only_what_the_engine_understands_is_taken_from_the_first_note_port() {
     let requests = host::Requests::new();
     let (ranges, input) = (Default::default(), events::Events::new());
-    let mut sent = crate::sent_notes::SentNotes::new();
+    let (mut sent, mut voices) = (crate::sent_notes::SentNotes::new(), Default::default());
     let output = events::Output::new(
         &requests,
         &ranges,
@@ -251,7 +266,7 @@ fn only_what_the_engine_understands_is_taken_from_the_first_note_port() {
         32,
         true,
         48000.,
-        Some(&mut sent),
+        Some((&mut sent, &mut voices)),
     );
     let list = output.list();
     let push = |event: *const EventHeader| {
@@ -260,7 +275,7 @@ fn only_what_the_engine_understands_is_taken_from_the_first_note_port() {
     };
     let strike = |kind, time, key, port_index, velocity| abi::NoteEvent {
         header: events::header::<abi::NoteEvent>(kind, time),
-        note_id: 9,
+        note_id: -1,
         port_index,
         channel: 3,
         key,
@@ -324,6 +339,51 @@ fn only_what_the_engine_understands_is_taken_from_the_first_note_port() {
             at(31, 60, Off),
         ]
     );
+}
+
+#[test]
+fn a_note_can_end_by_its_number_alone() {
+    let requests = host::Requests::new();
+    let (ranges, input) = (Default::default(), events::Events::new());
+    let mut sent = crate::sent_notes::SentNotes::new();
+    let mut voices = events::Voices::default();
+    let mut time = 0;
+    let mut play = |kind, note_id, key| {
+        let notes = Some((&mut sent, &mut voices));
+        let output = events::Output::new(&requests, &ranges, &input, 32, true, 48000., notes);
+        let list = output.list();
+        time += 1;
+        let event = abi::NoteEvent {
+            header: events::header::<abi::NoteEvent>(kind, time),
+            note_id,
+            port_index: 0,
+            channel: 0,
+            key,
+            velocity: 0.5,
+        };
+        // SAFETY: the list and a complete event, both alive.
+        assert!(unsafe { list.try_push.unwrap()(&list, ptr::from_ref(&event).cast()) });
+    };
+    for (id, key) in [(5, 60), (6, 64), (7, 67)] {
+        play(EVENT_NOTE_ON, id, key);
+    }
+    play(EVENT_NOTE_OFF, 7, -1);
+    play(EVENT_NOTE_CHOKE, 5, -1);
+    // Nobody has this one, and a number that comes again is the newer note.
+    play(EVENT_NOTE_OFF, 8, -1);
+    play(EVENT_NOTE_ON, 7, 72);
+    play(EVENT_NOTE_OFF, 7, -1);
+    play(EVENT_NOTE_OFF, -1, -1);
+    let ends: Vec<_> = { sent.as_slice().iter() }
+        .filter(|event| !matches!(event.kind, On { .. }))
+        .map(|event| (event.offset, event.key, event.kind))
+        .collect();
+    let all = Control {
+        controller: 123,
+        value: 0.,
+    };
+    let wanted = [(4, 67, Off), (5, 60, Off), (8, 72, Off), (9, 0, all)];
+    assert_eq!(ends, wanted);
 }
 
 #[test]

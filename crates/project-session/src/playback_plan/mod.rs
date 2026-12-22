@@ -67,8 +67,9 @@ pub(crate) trait Material {
     /// Where in the engine the effect of a slot is, if it runs.
     fn place_of(&self, slot: SlotId) -> Option<usize>;
 
-    /// Whether an effect that is not in the files of the instrument hears the notes of
-    /// this track. Then these files are no substitute for the instrument.
+    /// Whether an effect on this track hears its notes. Then the files of the instrument
+    /// are no substitute for it: they bring no notes for an effect behind them, and up to
+    /// Moss 0.2.8 an effect in them did not hear any either.
     fn has_note_effect(&self, _: TrackId) -> bool {
         false
     }

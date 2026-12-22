@@ -71,9 +71,12 @@ fn listener() -> (Heard, Option<Box<dyn AudioProcessor>>) {
     (heard.clone(), Some(Box::new(Listener(heard))))
 }
 
-/// Sends the notes that it hears, but higher. Its sound and its notes are late.
+/// Has no sound, and sends the notes that it hears, but higher. The sound that passes and
+/// its notes are late.
 struct Transposer {
     by: u8,
+    /// As the processor of a plugin keeps them.
+    down: u128,
     late: Late,
     waiting: std::collections::VecDeque<(i64, NoteEvent)>,
     sent: Vec<NoteEvent>,
@@ -82,6 +85,7 @@ struct Transposer {
 fn transposer(by: u8, latency: usize) -> Option<Box<dyn AudioProcessor>> {
     Some(Box::new(Transposer {
         by,
+        down: 0,
         late: Late::new(latency),
         waiting: std::collections::VecDeque::with_capacity(4096),
         sent: Vec::with_capacity(crate::MAX_EVENTS),
@@ -97,8 +101,16 @@ impl AudioProcessor for Transposer {
         true
     }
 
+    fn only_makes_notes(&self) -> bool {
+        true
+    }
+
     fn sent_notes(&self) -> &[NoteEvent] {
         &self.sent
+    }
+
+    fn silence(&mut self) {
+        self.down = 0;
     }
 
     fn latency(&self) -> u32 {
@@ -127,6 +139,14 @@ impl AudioProcessor for Transposer {
             && at < start + left.len() as i64
         {
             self.waiting.pop_front();
+            let bit = 1 << event.key;
+            match event.kind {
+                NoteKind::On { .. } => self.down |= bit,
+                // Nobody behind it knows this key.
+                NoteKind::Off if self.down & bit == 0 => continue,
+                NoteKind::Off => self.down &= !bit,
+                _ => {}
+            }
             let offset = (at - start) as u32;
             self.sent.push(NoteEvent { offset, ..event });
         }
@@ -201,6 +221,10 @@ fn effects_behind_a_note_effect_hear_only_what_it_sends() {
 struct Riff(Vec<NoteEvent>, usize);
 
 impl AudioProcessor for Riff {
+    fn takes_notes(&self) -> bool {
+        true
+    }
+
     fn sends_notes(&self) -> bool {
         true
     }
@@ -228,19 +252,144 @@ impl AudioProcessor for Riff {
 }
 
 #[test]
-fn an_instrument_with_an_unused_note_output_does_not_keep_the_notes() {
-    let mut rig = Rig::new(notes_plan(&[(0, 100 * T, 60), (30 * T, 40 * T, 64)]));
-    rig.insert(0, Some(Box::new(Riff(Vec::with_capacity(64), 0))));
+fn a_plugin_with_an_unused_note_output_does_not_keep_the_notes() {
+    for slot in [0, 1] {
+        let mut rig = Rig::new(notes_plan(&[(0, 100 * T, 60), (30 * T, 40 * T, 64)]));
+        rig.insert(0, Some(Box::new(Late::new(0))));
+        rig.insert(slot, Some(Box::new(Riff(Vec::with_capacity(64), 0))));
+        let (heard, processor) = listener();
+        rig.insert(2, processor);
+        rig.send(Message::Play);
+        run(&mut rig, 700, 100);
+        expect(&heard, &[(0, 60, ON)]);
+        // From here on it plays by itself, so the key of the track has to end.
+        run(&mut rig, 4000, 100);
+        expect(&heard, &[(720, 100, ON), (960, 100, OFF)]);
+        let heard = heard.lock().unwrap();
+        assert_eq!((heard.down, heard.resets), (0, 1));
+    }
+}
+
+const SILENT: usize = 0;
+const HIGHER: usize = 1;
+const CLICK: usize = 2;
+
+/// Makes sound, and sends notes in some of its modes only: an octave higher, or once
+/// that of a click on a key in its window.
+struct Sometimes(Arc<std::sync::atomic::AtomicUsize>, Vec<NoteEvent>);
+
+impl AudioProcessor for Sometimes {
+    fn takes_notes(&self) -> bool {
+        true
+    }
+
+    fn sends_notes(&self) -> bool {
+        true
+    }
+
+    fn sent_notes(&self) -> &[NoteEvent] {
+        &self.1
+    }
+
+    fn process(
+        &mut self,
+        _: &Transport,
+        notes: &[NoteEvent],
+        _: Instant,
+        _: &mut [f32],
+        _: &mut [f32],
+    ) {
+        self.1.clear();
+        match self.0.load(std::sync::atomic::Ordering::Relaxed) {
+            HIGHER => self.1.extend(notes.iter().map(|&note| NoteEvent {
+                key: note.key + 12,
+                ..note
+            })),
+            CLICK => {
+                self.0.store(SILENT, std::sync::atomic::Ordering::Relaxed);
+                self.1.extend([HIT, NoteKind::Off].map(|kind| NoteEvent {
+                    offset: 0,
+                    key: 90,
+                    kind,
+                }));
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_plugin_that_stops_to_send_notes_does_not_keep_them_for_good() {
+    let song = notes_plan(&[(0, 10 * T, 60)]);
+    let first = [(60, ON), (60, OFF)];
+    for slot in [0, 1] {
+        let mode = Arc::new(std::sync::atomic::AtomicUsize::new(HIGHER));
+        let set = |new| mode.store(new, std::sync::atomic::Ordering::Relaxed);
+        let sometimes = || Box::new(Sometimes(mode.clone(), Vec::with_capacity(64))) as Box<_>;
+        let mut rig = Rig::new(song.clone());
+        rig.insert(0, Some(Box::new(Late::new(0))));
+        rig.insert(slot, Some(sometimes()));
+        let (heard, processor) = listener();
+        rig.insert(2, processor);
+        let keys = |rig: &mut Rig| {
+            run(rig, 1000, 250);
+            let heard = heard.lock().unwrap().take().into_iter();
+            heard.map(|(_, key, on)| (key, on)).collect::<Vec<_>>()
+        };
+        rig.send(Message::Play);
+        assert_eq!(keys(&mut rig), [(72, ON), (72, OFF)]);
+
+        // After a stop, a jump and in the next pass of a cycle it is as in an export.
+        rig.send(Message::Stop(0));
+        set(SILENT);
+        rig.send(Message::Seek(0));
+        rig.send(Message::Play);
+        assert_eq!(keys(&mut rig), first);
+        set(HIGHER);
+        rig.send(Message::Loop(Some((0, BEAT))));
+        rig.send(Message::Seek(0));
+        assert_eq!(keys(&mut rig), [(72, ON), (72, OFF)]);
+        set(SILENT);
+        run(&mut rig, FRAMES_PER_BEAT - 1000, 480);
+        assert_eq!(keys(&mut rig), first);
+
+        // A click while the song stands.
+        rig.send(Message::Stop(0));
+        rig.send(Message::Seek(0));
+        set(CLICK);
+        assert_eq!(keys(&mut rig), [(90, ON), (90, OFF)]);
+        rig.send(Message::Play);
+        assert_eq!(keys(&mut rig), first);
+
+        let (exported, processor) = listener();
+        let mut processors = vec![(TRACK, slot, sometimes()), (TRACK, 2, processor.unwrap())];
+        if slot != 0 {
+            processors.push((TRACK, 0, Box::new(Late::new(0))));
+        }
+        render_offline(&song, processors, 0..BEAT, RATE, |_| true);
+        expect(&exported, &[(0, 60, ON), (240, 60, OFF)]);
+    }
+}
+
+#[test]
+fn a_key_that_is_held_live_goes_on_in_the_next_pass_of_a_cycle() {
+    let mode = Arc::new(std::sync::atomic::AtomicUsize::new(HIGHER));
+    let mut rig = Rig::new(notes_plan(&[]));
+    rig.insert(0, Some(Box::new(Sometimes(mode, Vec::with_capacity(64)))));
     let (heard, processor) = listener();
     rig.insert(1, processor);
+    rig.listen(&[TRACK]);
+    rig.send(Message::Loop(Some((0, BEAT))));
+    rig.play_live(HIT, 60);
+    run(&mut rig, 1000, 250);
+    let resets = heard.lock().unwrap().resets;
     rig.send(Message::Play);
-    run(&mut rig, 700, 100);
-    expect(&heard, &[(0, 60, ON)]);
-    // From here on it plays by itself, so the key of the track has to end.
-    run(&mut rig, 4000, 100);
-    expect(&heard, &[(720, 100, ON), (960, 100, OFF)]);
-    let heard = heard.lock().unwrap();
-    assert_eq!((heard.down, heard.resets), (0, 1));
+    run(&mut rig, 3 * FRAMES_PER_BEAT, 480);
+    assert_eq!(heard.lock().unwrap().down, 1 << 72);
+    assert_eq!(heard.lock().unwrap().resets, resets);
+    rig.play_live(NoteKind::Off, 60);
+    run(&mut rig, 1000, 250);
+    assert_eq!(heard.lock().unwrap().down, 0);
 }
 
 #[test]
@@ -333,6 +482,82 @@ fn nothing_hangs_when_the_way_of_the_notes_changes() {
     assert_eq!(down(&mut rig), key(60));
     rig.send(Message::Stop(0));
     assert_eq!(down(&mut rig), 0);
+}
+
+#[test]
+fn an_effect_that_leaves_its_slot_lets_go_of_its_keys() {
+    let mut rig = Rig::new(notes_plan(&[(0, 100 * BEAT, 60)]));
+    rig.insert(0, Some(Box::new(Late::new(0))));
+    let (heard, processor) = listener();
+    rig.insert(1, processor);
+    rig.send(Message::Play);
+    run(&mut rig, 1024, 1024);
+    assert_eq!(heard.lock().unwrap().down, 1 << 60);
+    // With long callbacks nothing is rendered between the two.
+    rig.send(Message::Bypass(TRACK, 1, true));
+    rig.insert(1, None);
+    run(&mut rig, 1024, 1024);
+    assert_eq!(heard.lock().unwrap().down, 0);
+}
+
+#[test]
+fn nothing_hangs_if_a_note_effect_is_off_only_for_a_moment() {
+    // Its second one passes on notes, but could have a sound of its own.
+    for only_makes_notes in [true, false] {
+        for blocks in 1..5 {
+            let mut rig = Rig::new(notes_plan(&[(0, 100 * T, 60)]));
+            rig.insert(0, Some(Box::new(Late::new(0))));
+            let effect = transposer(12, 0).unwrap();
+            rig.insert(1, Some(Box::new(Told(effect, only_makes_notes))));
+            let (heard, processor) = listener();
+            rig.insert(2, processor);
+            rig.send(Message::Play);
+            run(&mut rig, 1024, 256);
+            assert_eq!(heard.lock().unwrap().down, 1 << 72);
+            // The fade takes 240 frames.
+            rig.send(Message::Bypass(TRACK, 1, true));
+            run(&mut rig, 256 * blocks, 256);
+            rig.send(Message::Bypass(TRACK, 1, false));
+            run(&mut rig, 4096, 256);
+            assert_eq!(heard.lock().unwrap().down, 0, "after {blocks} blocks");
+        }
+    }
+}
+
+/// Says by itself whether it only makes notes.
+struct Told(Box<dyn AudioProcessor>, bool);
+
+impl AudioProcessor for Told {
+    fn takes_notes(&self) -> bool {
+        true
+    }
+
+    fn sends_notes(&self) -> bool {
+        true
+    }
+
+    fn only_makes_notes(&self) -> bool {
+        self.1
+    }
+
+    fn sent_notes(&self) -> &[NoteEvent] {
+        self.0.sent_notes()
+    }
+
+    fn silence(&mut self) {
+        self.0.silence();
+    }
+
+    fn process(
+        &mut self,
+        t: &Transport,
+        notes: &[NoteEvent],
+        deadline: Instant,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        self.0.process(t, notes, deadline, left, right);
+    }
 }
 
 #[test]

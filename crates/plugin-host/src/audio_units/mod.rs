@@ -116,7 +116,8 @@ impl Plugin {
             main,
             info: info.clone(),
             v3,
-            note_ports: note_ports(midi, sends_notes),
+            // Moss lists none without sound.
+            note_ports: note_ports(midi, sends_notes, true),
             rate,
             editor: RefCell::default(),
             changes,

@@ -29,11 +29,15 @@ pub const QUIT: u32 = u32::from_le_bytes(*b"QUIT");
 /// The bits of [`Shared::note_ports`].
 pub const TAKES_NOTES: u32 = 1;
 pub const SENDS_NOTES: u32 = 2;
+/// It has a note output, but none for sound.
+pub const ONLY_MAKES_NOTES: u32 = 4;
 
-/// For a plugin with an input or an output for notes.
-pub fn note_ports(takes_notes: bool, sends_notes: bool) -> u32 {
+/// For a plugin with an input or an output for notes, and with one for sound.
+pub fn note_ports(takes_notes: bool, sends_notes: bool, has_sound: bool) -> u32 {
     let bit = |has_port, bit| if has_port { bit } else { 0 };
-    bit(takes_notes, TAKES_NOTES) | bit(sends_notes, SENDS_NOTES)
+    bit(takes_notes, TAKES_NOTES)
+        | bit(sends_notes, SENDS_NOTES)
+        | bit(sends_notes && !has_sound, ONLY_MAKES_NOTES)
 }
 
 /// Keeps the counters of the two sides in different cache lines.

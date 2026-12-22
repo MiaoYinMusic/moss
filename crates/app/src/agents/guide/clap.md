@@ -44,8 +44,8 @@ EXAMPLE
 
 ## Notes in and out of an effect
 - An effect with an input note port hears the notes of an instrument track, as an instrument does.
-- With an output note port, it decides what the effects after it hear. Push `NOTE_ON`, `NOTE_OFF` and `clap_event_midi_t` for port 0 to `out_events` in the order of time, and pass on what you do not change, such as the pedal. Release every key that you press, also when playback stops. All channels become one.
-- One that only makes notes has the feature `CLAP_PLUGIN_FEATURE_NOTE_EFFECT` and no audio ports. The sound of the track then passes by it.
+- With an output note port, it decides what the effects after it hear, from the first note that it sends after each start of playback. Push `NOTE_ON`, `NOTE_OFF` and `clap_event_midi_t` for port 0 to `out_events` in the order of time, and pass on what you do not change, such as the pedal. Release every key that you press, also when playback stops. All channels become one.
+- One that only makes notes has the feature `CLAP_PLUGIN_FEATURE_NOTE_EFFECT` and no audio ports. The sound of the track then passes by it, and the effects after it hear only its notes. One that finds notes in the sound has one input port for audio.
 
 ## More
 - A switch or a list: flags `CLAP_PARAM_IS_STEPPED`, for a list also `CLAP_PARAM_IS_ENUM`, whole numbers as range, and names from `value_to_text`.

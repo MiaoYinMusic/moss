@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use moss_audio_engine::{AudioProcessor, MAX_EVENTS, NoteEvent, NoteKind, Transport};
 
 use super::client::Link;
-use super::shared_memory::{SENDS_NOTES, TAKES_NOTES};
+use super::shared_memory::{ONLY_MAKES_NOTES, SENDS_NOTES, TAKES_NOTES};
 use crate::midi::{CONTROLLERS, controller};
 use crate::sent_notes::NoteOutput;
 
@@ -97,6 +97,10 @@ impl AudioProcessor for RemoteProcessor {
 
     fn sends_notes(&self) -> bool {
         self.has_note_port(SENDS_NOTES)
+    }
+
+    fn only_makes_notes(&self) -> bool {
+        self.has_note_port(ONLY_MAKES_NOTES)
     }
 
     fn sent_notes(&self) -> &[NoteEvent] {

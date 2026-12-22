@@ -74,6 +74,14 @@ struct NotePort {
     has_sent: bool,
 }
 
+impl NotePort {
+    /// The processor has forgotten the keys that it has sent.
+    fn begin_anew(&mut self) {
+        self.generation += 1;
+        self.has_sent = false;
+    }
+}
+
 #[derive(Default)]
 struct Detector {
     source: Option<TrackKey>,
@@ -402,15 +410,16 @@ impl Track {
         slot: usize,
         processor: Option<Box<dyn AudioProcessor>>,
     ) -> Option<Box<dyn AudioProcessor>> {
-        if slot == 0 {
-            if let Some(old) = &mut self.slots[0].processor {
-                old.silence();
-            }
-            self.performance.forget();
-        }
         let Some(place) = self.slots.get_mut(slot) else {
             return processor;
         };
+        if let Some(old) = &mut place.processor {
+            // It may come back in another slot, and will not see the ends of its notes.
+            old.silence();
+        }
+        if slot == 0 {
+            self.performance.forget();
+        }
         place.knobs.forget();
         self.note_ports[slot] = NotePort {
             generation: self.note_ports[slot].generation + 1,
@@ -427,10 +436,12 @@ impl Track {
         let Some(place) = self.slots.get_mut(slot) else {
             return;
         };
-        if slot == 0 && !bypassed && place.wet == 0.0 {
+        if !bypassed && place.wet == 0.0 {
             // It was told nothing meanwhile.
-            self.performance.forget();
-            self.note_ports[0].generation += 1;
+            if slot == 0 {
+                self.performance.forget();
+            }
+            self.note_ports[slot].begin_anew();
         }
         place.bypassed = bypassed;
     }
@@ -565,7 +576,21 @@ impl Track {
         if !tail && !self.carries_input && (stop_live || !self.performance.is_played_live()) {
             self.processors().for_each(|processor| processor.reset());
             self.performance.processors_reset();
+            self.hear_the_track();
         }
+    }
+
+    /// Playback starts. What was sent before, perhaps by a click on a key in a window,
+    /// must not make it another one than an export.
+    pub fn begin_to_play(&mut self) {
+        if !self.performance.is_played_live() {
+            self.hear_the_track();
+        }
+    }
+
+    /// Until a processor sends a note, the effects behind it hear those before it.
+    fn hear_the_track(&mut self) {
+        (self.note_ports.iter_mut()).for_each(|port| port.has_sent = false);
     }
 
     /// The track is no longer in the plan. It fades out, and then it can go.
@@ -879,7 +904,7 @@ impl Track {
         self.skip_empty_slots(automation);
     }
 
-    /// The effects behind the current slot hear the notes that it has sent, if it
+    /// The effects behind the current slot hear the notes that it has sent, once it
     /// sends any.
     fn send_notes(&mut self) {
         let slot = &self.slots[self.stage];
@@ -888,8 +913,8 @@ impl Track {
         };
         let sent = processor.sent_notes();
         let port = &mut self.note_ports[self.stage];
-        port.has_sent |=
-            self.stage != 0 || (sent.iter()).any(|event| matches!(event.kind, NoteKind::On { .. }));
+        port.has_sent |= processor.only_makes_notes()
+            || (sent.iter()).any(|event| matches!(event.kind, NoteKind::On { .. }));
         if self.has_listener && port.has_sent {
             let source = Source {
                 slot: Some(self.stage as u8),

@@ -116,10 +116,17 @@ pub trait AudioProcessor: Send {
         false
     }
 
-    /// Whether it has a note output. The effects behind an effect with one hear only
-    /// what that sends. Many instruments have an output that they never use, so the
-    /// effects behind an instrument hear the track until it sends its first note.
+    /// Whether it has a note output. The effects behind it then hear what it sends in
+    /// place of the notes before it. Many plugins have an output that they never use, so
+    /// this begins with its first note after a start or a jump, unless it
+    /// [`only_makes_notes`](Self::only_makes_notes).
     fn sends_notes(&self) -> bool {
+        false
+    }
+
+    /// Whether it has a note output and no sound of its own. Then it is there for its
+    /// notes, also as long as it sends none.
+    fn only_makes_notes(&self) -> bool {
         false
     }
 

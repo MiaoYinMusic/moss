@@ -201,6 +201,7 @@ pub(super) fn fixture(_: &Plugins) {
     }
     let mut octave = load(&fixture_unit(*b"octv"), false);
     assert!(octave.process.takes_notes() && octave.process.sends_notes());
+    assert!(!octave.processor.only_makes_notes());
     // The point divides the block, and the notes keep their place in it.
     let notes = [
         super::at(7, note(60, true)),

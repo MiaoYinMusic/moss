@@ -606,6 +606,7 @@ fn a_note_effect_sends_notes(plugins: &Plugins) {
         let process = (rig.process.takes_notes(), rig.process.sends_notes());
         let processor = (rig.processor.takes_notes(), rig.processor.sends_notes());
         assert_eq!((process, processor), (ports, ports));
+        assert_eq!(rig.processor.only_makes_notes(), class == OCTAVE);
         rig.block(Instant::now() + LONG, &[note(60, true)]);
         assert_eq!(rig.processor.sent_notes().is_empty(), class != OCTAVE);
     }

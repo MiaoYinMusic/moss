@@ -460,7 +460,6 @@ impl Slots {
         self.live.iter().any(|live| {
             live.track == track
                 && !live.device.is_instrument()
-                && !live.is_in_files
                 && !live.bypassed
                 && live.running().is_some_and(|r| r.plugin.takes_notes())
         })

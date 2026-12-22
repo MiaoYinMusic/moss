@@ -217,7 +217,7 @@ impl AudioProcessor for Processor {
         }
         if result == kResultOk {
             // One that only makes notes lets the sound pass.
-            if self.outputs.count() > 0 || !self.instance.sends_notes() {
+            if !self.instance.only_makes_notes() {
                 self.outputs.read_main(left, right);
             }
             for (id, value) in self.parameters.played_values() {
@@ -557,6 +557,7 @@ pub(crate) mod tests {
         for (outputs, sound) in [(&[][..], (0.5, 1.0)), (&[MAIN_STEREO], (1.0, 2.0))] {
             let mut fixture = Fixture::with_events(&[], outputs, [1, 1]);
             assert!(fixture.instance.takes_notes() && fixture.instance.sends_notes());
+            assert_eq!(fixture.instance.only_makes_notes(), outputs.is_empty());
             let on = NoteEvent {
                 offset: 3,
                 key: 60,

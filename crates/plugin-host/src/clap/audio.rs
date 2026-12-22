@@ -3,7 +3,7 @@
 use super::{
     Shared,
     abi::*,
-    events::{self, Events, Output},
+    events::{self, Events, Output, Voices},
     parameters::{Ranges, label},
 };
 use crate::{
@@ -165,15 +165,16 @@ impl Layout {
             // SAFETY: inactive plugin, main thread.
             count.is_some_and(|count| unsafe { count(p, input) } != 0)
         };
-        // One that only makes notes needs no ports for sound.
-        let (inputs, outputs) = if sends_notes && !has_sound(false) {
-            Default::default()
-        } else {
-            (Ports::read(p, true)?, Ports::read(p, false)?)
+        // One that only makes notes needs no ports for sound. It may still listen to
+        // some, as one that finds the notes in it does.
+        let only_makes_notes = sends_notes && !has_sound(false);
+        let read = |input| match only_makes_notes && !has_sound(input) {
+            true => Ok(Ports::default()),
+            false => Ports::read(p, input),
         };
         Ok(Self {
-            inputs,
-            outputs,
+            inputs: read(true)?,
+            outputs: read(false)?,
             dialects,
             sends_notes,
             ranges,
@@ -193,7 +194,7 @@ impl Layout {
     }
     pub fn note_ports(&self) -> u32 {
         let takes = self.dialects & (DIALECT_CLAP | DIALECT_MIDI) != 0;
-        note_ports(takes, self.sends_notes)
+        note_ports(takes, self.sends_notes, !self.outputs.ports.is_empty())
     }
     pub fn side_chain(&self) -> bool {
         self.effect && self.inputs.ports.len() > 1
@@ -209,6 +210,7 @@ pub struct Processor {
     events: Events,
     /// Those of the last block.
     sent: SentNotes,
+    voices: Voices,
     has_restarted: bool,
     /// What came while the plugin was restarting.
     missed: MissedNotes,
@@ -241,6 +243,7 @@ impl Processor {
             edits,
             events: Events::new(),
             sent: SentNotes::new(),
+            voices: Voices::default(),
             has_restarted: false,
             missed: MissedNotes::default(),
             offline,
@@ -289,16 +292,21 @@ impl Processor {
         true
     }
 
-    /// After a restart the plugin has forgotten the notes that it has sent, and nobody
-    /// else would end them.
+    /// After a restart the plugin has forgotten the notes, the pedal and the wheel that it
+    /// has sent, and nobody else would end them.
     fn end_notes(&mut self) {
         if std::mem::take(&mut self.has_restarted) {
-            let (controller, value) = (123, 0.);
-            self.sent.push(NoteEvent {
-                offset: 0,
-                key: 0,
-                kind: NoteKind::Control { controller, value },
-            });
+            let control = |controller| NoteKind::Control {
+                controller,
+                value: 0.,
+            };
+            for kind in [control(123), control(64), NoteKind::PitchBend(0.)] {
+                self.sent.push(NoteEvent {
+                    offset: 0,
+                    key: 0,
+                    kind,
+                });
+            }
         }
     }
 
@@ -361,7 +369,8 @@ impl Processor {
             if process { frames } else { 1 },
             requests.loaded.swap(false, Acquire),
             rate,
-            (transport.is_some() && layout.sends_notes).then_some(&mut self.sent),
+            (transport.is_some() && layout.sends_notes)
+                .then_some((&mut self.sent, &mut self.voices)),
         );
         let out = output.list();
         let success = if process {

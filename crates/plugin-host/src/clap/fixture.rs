@@ -62,6 +62,8 @@ pub const NEVER_CONTENT: u32 = 2;
 pub const METER: u32 = 4;
 /// Saves nothing and refuses to read that.
 pub const NO_SETTINGS: u32 = 8;
+/// The note effect has an input for sound, as one that finds the notes in it.
+pub const LISTENS: u32 = 16;
 
 #[derive(Default)]
 pub struct Trace {
@@ -85,6 +87,8 @@ pub struct Trace {
     pub shown: AtomicU32,
     pub closed: AtomicU32,
     pub silent: AtomicU64,
+    /// The first sample that the note effect has heard.
+    pub sample: AtomicU32,
 }
 
 struct Data {
@@ -277,7 +281,7 @@ extern "C" fn ports(p: *const Plugin, input: bool) -> u32 {
         return u32::MAX;
     }
     if d.octave {
-        return 0;
+        return u32::from(input && d.has(LISTENS));
     }
     match (input, d.instrument) {
         (true, true) => 0,
@@ -625,6 +629,13 @@ extern "C" fn process(p: *const Plugin, block: *const Process) -> i32 {
         let count = (*input).size.unwrap()(input);
         t.event_count.store(count as usize, Relaxed);
         if d.octave {
+            if d.has(LISTENS) {
+                let sample = match b.input_count {
+                    1 => *(*(*b.inputs).data32),
+                    _ => f32::NAN,
+                };
+                t.sample.store(sample.to_bits(), Relaxed);
+            }
             // The last ones first.
             for i in (0..count).rev() {
                 let event = (*input).get.unwrap()(input, i);

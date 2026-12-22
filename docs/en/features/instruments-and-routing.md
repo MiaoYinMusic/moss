@@ -77,7 +77,7 @@ On an instrument track, an Audio FX plug-in with a note input hears the track’
 
 If a VST3, CLAP or Audio Units plug-in sends notes, the effects after it hear those notes in place of the track’s. This lets a third-party MIDI effect in an Audio FX slot drive a vocoder in a later slot. It leaves the instrument unchanged because the instrument comes first. To change what the instrument plays, use the built-in MIDI effects above.
 
-When an instrument sends notes, effects switch to them at its first note. Many instruments have a note output but never use it, and effects then keep hearing the track.
+Many plug-ins have a note output but never use it. The effects after them keep hearing the track and switch over at the first note that the plug-in sends. Every start of playback begins with the track again. After a plug-in without any audio output, such as a CLAP note effect, effects hear only what it sends.
 
 An effect hears notes only on the Mac that plays the instrument live. After somebody else’s instrument, which comes as a file, it hears none.
 
