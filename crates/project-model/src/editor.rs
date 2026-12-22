@@ -2,7 +2,7 @@
 //!
 //! The only way to change a project.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::path::Path;
@@ -67,28 +67,63 @@ struct Draft {
     original: Option<Arc<Project>>,
     /// Where the writes of each action begin, see [`Editor::begin_action`].
     actions: Vec<(String, usize)>,
+    /// If it takes back only some actions of a step, see [`Change::undone_actions`].
+    undone_actions: Vec<(ChangeId, Vec<usize>)>,
+}
+
+type Written = Vec<(Write, Option<Entry>)>;
+
+/// One write per value, with what was there before all of them. Those that changed nothing in
+/// the end come second.
+fn compacted(writes: impl IntoIterator<Item = (Write, Option<Entry>)>) -> (Written, Written) {
+    let mut places: HashMap<(ObjectId, Field), usize> = HashMap::new();
+    let mut last = Written::new();
+    for (write, before) in writes {
+        match places.get(&(write.object, write.field)) {
+            Some(&place) => last[place].0 = write,
+            None => {
+                places.insert((write.object, write.field), last.len());
+                last.push((write, before));
+            }
+        }
+    }
+    last.into_iter().partition(|(write, before)| match before {
+        Some(before) => {
+            let origin = write.origin.unwrap_or(before.origin);
+            (&before.value, before.origin) != (&write.value, origin)
+        }
+        None => write.value != Value::Unset,
+    })
 }
 
 impl Draft {
-    /// The name of each action and what it has changed, without what it has put back itself.
-    fn changed_by_actions(&mut self) -> Vec<(String, Vec<(ObjectId, Field)>)> {
+    /// The name of each action and what it has written, as if it had been a change of its own.
+    fn writes_of_actions(&mut self) -> Vec<(String, Vec<Write>)> {
         let mut end = self.before.len();
         let actions = std::mem::take(&mut self.actions).into_iter().rev();
-        let changed = actions.map(|(name, start)| {
+        let actions = actions.map(|(name, start)| {
             let own = start..std::mem::replace(&mut end, start);
-            let writes = self.change.writes[own.clone()].iter();
-            let mut values = HashMap::new();
-            for (write, before) in writes.zip(&self.before[own]) {
-                let old = before.as_ref().map_or(&Value::Unset, |entry| &entry.value);
-                let value = values.entry((write.object, write.field));
-                value.or_insert((old, old)).1 = &write.value;
-            }
-            let changed = values.into_iter().filter(|(_, (old, new))| old != new);
-            (name, changed.map(|(key, _)| key).collect())
+            let writes = self.change.writes[own.clone()].iter().cloned();
+            let (writes, _) = compacted(writes.zip(self.before[own].iter().cloned()));
+            (name, writes.into_iter().map(|(write, _)| write).collect())
         });
-        let mut changed: Vec<_> = changed.collect();
-        changed.reverse();
-        changed
+        let mut actions: Vec<_> = actions.collect();
+        actions.reverse();
+        actions
+    }
+
+    /// At most how many bytes [`Change::note_actions`] adds, besides the values that are
+    /// written more than once.
+    fn size_of_notes(&self) -> usize {
+        if self.actions.is_empty() {
+            return 0;
+        }
+        let names = self.actions.iter().map(|(name, _)| name.len());
+        let writes = &self.change.writes;
+        let values: HashSet<_> = writes.iter().map(|w| (w.object, w.field)).collect();
+        names.sum::<usize>()
+            + self.actions.len() * crate::change::ACTION_BYTES
+            + (writes.len() - values.len()) * crate::change::REPLACED_BYTES
     }
 
     /// An undo writes one deletion per new object, each with the change that it
@@ -500,10 +535,8 @@ impl Editor {
             let result = edits(editor)?;
             if let Some(draft) = &editor.draft {
                 // `finish` can add a byte, and the actions.
-                let actions = draft.actions.iter();
-                let actions = actions.map(|(name, _)| name.len() + crate::change::ACTION_BYTES);
-                let size = draft.change.to_bytes().len() + 1 + actions.sum::<usize>();
-                if size.max(draft.size_of_undo()) > limit {
+                let size = draft.change.to_bytes().len() + 1;
+                if size.max(draft.size_of_undo()) + draft.size_of_notes() > limit {
                     return Err(EditError::Impossible(
                         "this is too large to share as one change. Do it in several parts",
                     ));
@@ -518,6 +551,16 @@ impl Editor {
     pub fn begin_action(&mut self, name: &str) {
         if let Some(draft) = &mut self.draft {
             draft.actions.push((name.to_owned(), draft.before.len()));
+        }
+    }
+
+    /// Within an undo that was done in a copy of the history, see `single_actions`: it takes
+    /// back only these actions of the steps. All that it has written stays, also a value that
+    /// is the same as before but comes from another action now.
+    pub(crate) fn note_undone_actions(&mut self, actions: Vec<(ChangeId, Vec<usize>)>) {
+        if let Some(draft) = &mut self.draft {
+            draft.undone_actions = actions;
+            draft.needs_compaction = false;
         }
     }
 
@@ -776,6 +819,7 @@ impl Editor {
                 dirty: Dirty::default(),
                 original: None,
                 actions: Vec::new(),
+                undone_actions: Vec::new(),
             });
         }
         let start = self.draft.as_ref().map_or(0, |draft| draft.before.len());
@@ -949,34 +993,13 @@ impl Editor {
     }
 
     fn compact(&mut self, draft: &mut Draft) {
-        // One write per value, with what was there before all of them.
-        let mut places: HashMap<(ObjectId, Field), usize> = HashMap::new();
-        let mut writes: Vec<(Write, Option<Entry>)> = Vec::new();
-        for (write, before) in draft.change.writes.drain(..).zip(draft.before.drain(..)) {
-            match places.get(&(write.object, write.field)) {
-                Some(&place) => writes[place].0 = write,
-                None => {
-                    places.insert((write.object, write.field), writes.len());
-                    writes.push((write, before));
-                }
-            }
-        }
+        let writes = draft.change.writes.drain(..).zip(draft.before.drain(..));
+        let (writes, same) = compacted(writes);
         let mut restored = Vec::new();
-        writes.retain(|(write, before)| {
-            let is_new = match before {
-                Some(before) => {
-                    let origin = write.origin.unwrap_or(before.origin);
-                    (&before.value, before.origin) != (&write.value, origin)
-                }
-                None => write.value != Value::Unset,
-            };
-            if !is_new {
-                self.document
-                    .restore(write.object, write.field, before.clone());
-                restored.push(write.object);
-            }
-            is_new
-        });
+        for (write, before) in same {
+            self.document.restore(write.object, write.field, before);
+            restored.push(write.object);
+        }
         // The original writer can decide which route wins a circle.
         if !restored.is_empty() {
             draft
@@ -1006,7 +1029,7 @@ impl Editor {
         let Some(mut draft) = self.draft.take() else {
             return Ok(());
         };
-        let actions = draft.changed_by_actions();
+        let actions = draft.writes_of_actions();
         if draft.needs_compaction {
             self.compact(&mut draft);
         }
@@ -1014,6 +1037,7 @@ impl Editor {
             mut change,
             before,
             dirty,
+            undone_actions,
             ..
         } = draft;
         // Even a create-then-delete task needs a durable undo receipt.
@@ -1030,6 +1054,9 @@ impl Editor {
         }
         if !actions.is_empty() {
             change.note_actions(actions);
+        }
+        if !undone_actions.is_empty() {
+            change.note_undone_actions(undone_actions);
         }
 
         if let Err(error) = self.store_change(&change) {

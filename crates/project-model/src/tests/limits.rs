@@ -123,3 +123,50 @@ fn interrupted_local_and_keep_records_preserve_the_last_complete_edit() {
         assert_eq!(opened.project().name(), "After");
     }
 }
+
+/// The change also has what its actions have written over. That counts before it is made.
+#[test]
+fn the_share_limit_includes_the_actions_of_a_request() {
+    // Each action adds a track and renames so many of the last ones, so what is in the change
+    // in the end belongs to many actions. The names are longer than their undo.
+    let make = |limit: usize, renamed: &[usize]| {
+        let mut e = editor(0);
+        e.set_agent(Some(crate::Agent {
+            task: 1,
+            name: "Band".into(),
+        }));
+        let done = e.group_within(limit, "Tracks", |e| {
+            let mut tracks = Vec::new();
+            for (action, renamed) in renamed.iter().enumerate() {
+                e.begin_action("add_track");
+                let name = format!("{action:02}{}", "A".repeat(150));
+                tracks.push(e.add_track(TrackKind::Audio, &name, None)?);
+                for track in tracks.iter().rev().skip(1).step_by(2).take(*renamed) {
+                    e.rename_track(*track, &name)?;
+                }
+            }
+            Ok(())
+        });
+        done.map(|()| {
+            let change = e.unsent().last().unwrap();
+            assert_eq!(change.actions().len(), renamed.len());
+            change.to_bytes().len()
+        })
+    };
+    for renamed in [&[0; 40][..], &[1; 40], &[0, 3, 1, 5].repeat(10)] {
+        let size = make(usize::MAX, renamed).unwrap();
+        // The smallest limit that is enough.
+        let (mut below, mut limit) = (0, 4 * size);
+        while limit - below > 1 {
+            let middle = (below + limit) / 2;
+            match make(middle, renamed) {
+                Ok(_) => limit = middle,
+                Err(_) => below = middle,
+            }
+        }
+        assert!(
+            size <= limit,
+            "{size} bytes with a limit of {limit}: {renamed:?}"
+        );
+    }
+}

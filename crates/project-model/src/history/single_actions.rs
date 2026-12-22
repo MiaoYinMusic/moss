@@ -2,11 +2,13 @@
 //!
 //! One change has all actions of a request. To undo some of them, the history is played again
 //! with a change for each action. There they are undone like steps of their own, with the same
-//! rules for what was built on them, and the step here gets the same values back.
+//! rules for what was built on them, and the step here gets the same values back. What is
+//! left of such a step goes the same way, and so does the redo.
 
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::change::Action;
 use crate::editor::Clock;
 
 /// The task of the actions that stay. Steps count from 1.
@@ -26,44 +28,198 @@ pub struct StepAction {
     pub is_undone: bool,
 }
 
-/// The ids in a copy of the history where one change has become several. They follow each
-/// other in time, so all later changes are that much later.
-#[derive(Clone, Copy)]
-struct Shift {
+/// A step that is several changes in a copy of the history.
+struct Split {
     of: ChangeId,
-    /// How many actions there are, less one.
-    by: u64,
+    actions: Vec<Action>,
+    /// Which of them an undo or redo is about. None if it is not about this step.
+    chosen: Option<BTreeSet<usize>>,
 }
 
-impl Shift {
-    fn action(self, i: usize) -> ChangeId {
-        ChangeId {
-            time: self.of.time + i as u64,
-            ..self.of
-        }
+/// The steps that are taken apart in a copy of the history, in their order. Their actions
+/// follow each other in time, so all later changes are that much later.
+pub(super) struct Apart(Vec<Split>);
+
+impl Split {
+    fn more(&self) -> u64 {
+        self.actions.len() as u64 - 1
+    }
+}
+
+/// Which actions have written a value, in their order, and what.
+type Writers<'a> = HashMap<(ObjectId, Field), Vec<(usize, &'a Value)>>;
+
+/// The action from which a later write had its value, if `gone` were undone then.
+fn origin(writers: &Writers, write: &Write, gone: &BTreeSet<usize>) -> Option<usize> {
+    let all = writers.get(&(write.object, write.field));
+    let last = |is_it: &dyn Fn(usize, &Value) -> bool| {
+        let mut all = all.into_iter().flatten().rev();
+        all.find(|(i, value)| is_it(*i, value)).map(|(i, _)| *i)
+    };
+    // What has moved with its section has another value. A birth is undone by a deletion.
+    last(&|i, value| *value == write.value && !gone.contains(&i))
+        .or_else(|| last(&|_, value| *value == write.value))
+        .or_else(|| last(&|i, _| !gone.contains(&i)))
+        .or_else(|| last(&|_, _| true))
+        .or_else(|| {
+            let birth = writers.get(&(write.object, Field::BIRTH));
+            birth.and_then(|all| Some(all.last()?.0))
+        })
+}
+
+impl Apart {
+    fn split(&self, id: ChangeId) -> Option<&Split> {
+        self.0.iter().find(|split| split.of == id)
     }
 
-    /// Where a change is in the copy. For the one with the actions it is the last of them.
-    fn there(self, id: ChangeId) -> ChangeId {
-        let by = if id < self.of { 0 } else { self.by };
+    /// Where a change is in the copy. For one that is taken apart it is the last action.
+    pub fn there(&self, id: ChangeId) -> ChangeId {
+        let earlier = self.0.iter().take_while(|split| split.of <= id);
         ChangeId {
-            time: id.time + by,
+            time: id.time + earlier.map(Split::more).sum::<u64>(),
             ..id
         }
     }
 
-    fn back(self, id: ChangeId) -> ChangeId {
-        let last = self.of.time + self.by;
-        if id.session == self.of.session && (self.of.time..=last).contains(&id.time) {
-            self.of
-        } else if id > self.there(self.of) {
-            ChangeId {
-                time: id.time - self.by,
-                ..id
-            }
-        } else {
-            id
+    fn action(&self, split: &Split, i: usize) -> ChangeId {
+        let last = self.there(split.of);
+        ChangeId {
+            time: last.time - split.more() + i as u64,
+            ..last
         }
+    }
+
+    /// The change here, and which of its actions it is in the copy.
+    fn back(&self, id: ChangeId) -> (ChangeId, Option<usize>) {
+        let mut more = 0;
+        for split in &self.0 {
+            let first = split.of.time + more;
+            let last = first + split.more();
+            if id.session == split.of.session && (first..=last).contains(&id.time) {
+                return (split.of, Some((id.time - first) as usize));
+            }
+            if (id.time, id.session) < (last, split.of.session) {
+                break;
+            }
+            more += split.more();
+        }
+        let time = id.time - more;
+        (ChangeId { time, ..id }, None)
+    }
+
+    /// Names the step here if something in the copy was in the way.
+    fn error_here(&self, error: EditError) -> EditError {
+        match error {
+            EditError::UndoBlocked {
+                label,
+                who,
+                what,
+                blocking,
+            } => EditError::UndoBlocked {
+                label,
+                who,
+                what,
+                blocking: blocking.map(|id| self.back(id).0),
+            },
+            error => error,
+        }
+    }
+}
+
+impl History {
+    /// Which actions of a step an undo has taken back. None if it says nothing about that.
+    pub(super) fn actions_undone_by(&self, undo: ChangeId, id: ChangeId) -> Option<Vec<usize>> {
+        let undone = self.step(undo)?.change.undone_actions();
+        let mut undone = undone.into_iter().filter(|(of, _)| *of == id);
+        undone.next().map(|(_, actions)| actions)
+    }
+
+    /// A value is undone if all actions that wrote it are, and a step if nothing is left.
+    pub(super) fn include_actions(&self, state: &mut Undone) {
+        for (&id, gone) in state.actions.iter().filter(|(_, gone)| !gone.is_empty()) {
+            let Some(change) = self.step(id).map(|step| &step.change) else {
+                continue;
+            };
+            let (mut out, mut left) = (Mask::new(), Mask::new());
+            for (i, action) in change.actions().iter().enumerate() {
+                let keys = action.writes(change).map(|w| (w.object, w.field));
+                match gone.contains(&i) {
+                    true => out.extend(keys),
+                    false => left.extend(keys),
+                }
+            }
+            let parts = state.parts.entry(id).or_default();
+            parts.extend(out.difference(&left));
+            if left.is_subset(parts) {
+                state.whole.insert(id);
+            }
+        }
+    }
+
+    /// Which actions of a step an undo has taken back, or a redo has done again.
+    fn actions_in(&self, change: &Change, split: &Split) -> BTreeSet<usize> {
+        let of = |id: &ChangeId| self.step(*id).map(|step| &step.change);
+        let undo_of = |change: &Change| match &change.kind {
+            ChangeKind::Redo(undo) => of(undo),
+            _ => None,
+        };
+        // What takes back a redo names that as well.
+        let undo = undo_of(change).or_else(|| match &change.kind {
+            ChangeKind::Undo(ids) => ids.iter().filter_map(of).find_map(undo_of),
+            _ => None,
+        });
+        let undo = undo.unwrap_or(change);
+        let count = split.actions.len();
+        let said = |change: &Change| {
+            let mut actions = change.undone_actions().into_iter();
+            let actions = actions.find(|(id, _)| *id == split.of);
+            actions.map(|(_, actions)| actions.into_iter().filter(|i| *i < count))
+        };
+        if let Some(actions) = said(undo) {
+            return actions.collect();
+        }
+        // It has taken back what was left then, or with `partly` some of that.
+        let mut left: BTreeSet<_> = (0..count).collect();
+        let earlier = self.place(undo.id).unwrap_or_default();
+        for change in self.steps[..earlier].iter().map(|step| &step.change) {
+            match undo_of(change) {
+                Some(undo) => left.extend(said(undo).into_iter().flatten()),
+                None => said(change).into_iter().flatten().for_each(|i| {
+                    left.remove(&i);
+                }),
+            }
+        }
+        if let Some(step) = of(&split.of)
+            && undo.label == part_of(&step.label)
+        {
+            let covered = self.covered(split.of, undo);
+            left.retain(|i| {
+                let mut writes = split.actions[*i].writes(step);
+                writes.any(|w| covered.contains(&(w.object, w.field)))
+            });
+        }
+        left
+    }
+}
+
+/// What an undo in the copy is allowed is checked here. This is no closure, because the undo
+/// calls itself with it.
+pub(super) fn unchecked(_: &Project) -> Result<(), EditError> {
+    Ok(())
+}
+
+/// The label of an undo that leaves something of a step.
+fn part_of(label: &str) -> String {
+    format!("Undo Part of {label}")
+}
+
+impl Undone {
+    fn has_action(&self, step: &Change, actions: &[Action], i: usize) -> bool {
+        let id = step.id;
+        let mut writes = actions[i].writes(step);
+        self.whole.contains(&id)
+            || (self.actions.get(&id)).is_some_and(|gone| gone.contains(&i))
+            || !actions[i].is_empty() && writes.all(|w| self.includes(id, (w.object, w.field)))
     }
 }
 
@@ -71,14 +227,17 @@ impl Editor {
     /// The actions of a step in the order of the request, also after an undo. None if it was
     /// no request, or one of an older version.
     pub fn actions_of(&self, id: ChangeId) -> Vec<StepAction> {
+        let Some(step) = self.history.step(id).map(|step| &step.change) else {
+            return Vec::new();
+        };
         let undone = self.history.undone();
-        let actions = self.history.step(id).map(Step::actions).unwrap_or_default();
-        let actions = actions.into_iter().map(|action| StepAction {
-            name: action.name,
-            is_undone: is_undone(id, &action.keys, &undone),
-            things: self.things(action.keys),
+        let actions = step.actions();
+        let rows = actions.iter().enumerate().map(|(i, action)| StepAction {
+            name: action.name.clone(),
+            is_undone: undone.has_action(step, &actions, i),
+            things: self.things(action.writes(step).map(|w| (w.object, w.field))),
         });
-        actions.collect()
+        rows.collect()
     }
 
     /// As [`Self::undo_agent_changes_checked`], but only `actions` of the step that the first
@@ -105,164 +264,336 @@ impl Editor {
         actions: &[usize],
         check: impl FnOnce(&Project) -> Result<(), EditError>,
     ) -> Result<LeftOut, EditError> {
-        let (sorted, label) = self.selected(ids, by)?;
+        let (_, label) = self.selected(ids, by)?;
         let (of, others) = (ids[0], &ids[1..]);
-        let undone = self.history.undone();
-        let step = self.history.step(of).ok_or(EditError::NothingToUndo)?;
-        let task = step.change.author.agent.as_ref().map(|agent| agent.task);
-        let mut left = step.actions();
+        let step = &self
+            .history
+            .step(of)
+            .ok_or(EditError::NothingToUndo)?
+            .change;
+        let task = step.author.agent.as_ref().map(|agent| agent.task);
+        let all = step.actions();
         let refuse = |who: String, what: String| EditError::UndoBlocked {
             label: label.replacen("Undo ", "Undo Part of ", 1),
             who,
             what,
             blocking: None,
         };
-        if left.is_empty() {
+        if all.is_empty() {
             let what = "has no list of its actions. Undo the whole step.";
             return Err(refuse("it".to_owned(), what.to_owned()));
         }
-        if actions.iter().any(|n| !(1..=left.len()).contains(n)) {
-            let what = format!("has only actions 1 to {}", left.len());
+        if actions.iter().any(|n| !(1..=all.len()).contains(n)) {
+            let what = format!("has only actions 1 to {}", all.len());
             return Err(refuse("it".to_owned(), what));
         }
         let mut gone: BTreeSet<usize> = actions.iter().map(|n| n - 1).collect();
-        if let Some(i) = (gone.iter()).find(|i| is_undone(of, &left[**i].keys, &undone)) {
+        let undone = self.history.undone();
+        let undone = (0..all.len()).filter(|i| undone.has_action(step, &all, *i));
+        let undone: BTreeSet<_> = undone.collect();
+        if let Some(i) = gone.intersection(&undone).next() {
             let what = "was already undone. Read this step in the history again.";
             return Err(refuse(format!("action {}", i + 1), what.to_owned()));
         }
-        if let Some(i) = gone
-            .first()
-            .filter(|_| gone.iter().all(|i| left[*i].keys.is_empty()))
-        {
-            let what = "changed nothing that is still there".to_owned();
+        // What has written nothing is not in the way of anything.
+        let first = gone.first().copied();
+        gone.retain(|i| !all[*i].is_empty());
+        if let Some(i) = first.filter(|_| gone.is_empty()) {
+            let what = "changed nothing".to_owned();
             return Err(refuse(format!("action {}", i + 1), what));
         }
-        for action in &mut left {
-            action.keys.retain(|key| !undone.includes(of, *key));
-        }
-        // If nothing of the step stays, it is undone as a whole.
-        let mut others_left = left.iter().enumerate().filter(|(i, _)| !gone.contains(i));
-        let is_whole = others_left.all(|(_, action)| action.keys.is_empty());
 
-        let shift = Shift {
+        let split = Split {
             of,
-            by: left.len() as u64 - 1,
+            actions: all,
+            chosen: Some(gone.clone()),
         };
-        let mut copy = self.with_actions_apart(shift);
-        copy.set_agent(self.agent.clone());
+        let apart = self.apart_with(others, Some(split));
+        let mut copy = self.taken_apart(&apart);
         let (search, start) = (Instant::now(), copy.history.steps.len());
         // The first reason, and all actions that would have to go as well.
         let mut first = None;
-        let refused = |first: Option<(usize, String)>, gone: &BTreeSet<usize>| {
-            let (i, what) = first?;
+        let refused = |(i, what): (usize, String), gone: &BTreeSet<usize>| {
             let all: Vec<_> = gone.iter().map(|i| i + 1).collect();
             let what = format!("{what}. Use actions:{all:?} to undo them together.");
-            Some(refuse(format!("action {}", i + 1), what))
+            refuse(format!("action {}", i + 1), what)
         };
         let notices = loop {
-            let (needed, why) = if let Some((i, key)) = same_value(&left, &gone) {
-                let of = key.map(|(object, field)| self.describe_field(object, field));
-                let of = of.map_or(String::new(), |what| format!(" of {what}"));
-                (i, format!("has changed the same value{of}"))
-            } else {
-                let mut now: Vec<_> = others.iter().map(|id| shift.there(*id)).collect();
-                now.extend(gone.iter().map(|i| shift.action(*i)));
-                now.sort_unstable_by(|a, b| b.cmp(a));
+            let mut now = self.there(&apart, others);
+            if let Some(split) = apart.split(of) {
+                now.extend(gone.iter().map(|i| apart.action(split, *i)));
                 // Those that stay belong to somebody else, whose work is protected.
-                for i in 0..left.len() {
+                for i in 0..split.actions.len() {
                     let task = task.filter(|_| gone.contains(&i));
-                    copy.give_to(shift.action(i), task.unwrap_or(ANOTHER_ACTION));
+                    copy.give_to(apart.action(split, i), task.unwrap_or(ANOTHER_ACTION));
                 }
-                match copy.undo_steps(&now, &label, by, &HashSet::new(), |_| Ok(())) {
-                    Ok(notices) if first.is_none() => break notices,
-                    Err(EditError::UndoBlocked {
-                        what,
-                        blocking: Some(id),
-                        ..
-                    }) if shift.back(id) == of => ((id.time - of.time) as usize, what),
-                    Err(EditError::UndoBlocked {
-                        label,
-                        who,
-                        what,
-                        blocking,
-                    }) if first.is_none() => {
-                        return Err(EditError::UndoBlocked {
-                            label,
-                            who,
-                            what,
-                            blocking: blocking.map(|id| shift.back(id)),
-                        });
-                    }
-                    Err(error) if first.is_none() => return Err(error),
-                    _ => return Err(refused(first, &gone).unwrap_or(EditError::NothingToUndo)),
-                }
+            }
+            now.sort_unstable_by(|a, b| b.cmp(a));
+            let error = match copy.undo_steps(&now, &label, by, &HashSet::new(), unchecked) {
+                Ok(notices) if first.is_none() => break notices,
+                Ok(_) => EditError::NothingToUndo,
+                Err(error) => error,
             };
-            first.get_or_insert((needed, why));
-            if !gone.insert(needed) || search.elapsed() > SEARCH {
-                return Err(refused(first, &gone).unwrap_or(EditError::NothingToUndo));
+            if let EditError::UndoBlocked {
+                what,
+                blocking: Some(id),
+                ..
+            } = &error
+                && let (id, Some(i)) = apart.back(*id)
+                && id == of
+                && !gone.contains(&i)
+            {
+                if undone.contains(&i) {
+                    let what = format!("{what}, even while it is undone. Redo it first");
+                    return Err(refuse(format!("action {}", i + 1), what));
+                }
+                gone.insert(i);
+                first.get_or_insert((i, what.clone()));
+                if search.elapsed() <= SEARCH {
+                    continue;
+                }
             }
+            return Err(match first {
+                Some(first) => refused(first, &gone),
+                None => apart.error_here(error),
+            });
         };
-
-        let label = match is_whole {
-            true => label,
-            false => label.replacen("Undo ", "Undo Part of ", 1),
-        };
-        let writes = std::mem::take(&mut copy.history.steps[start].change.writes);
-        self.edit(ChangeKind::Undo(sorted), &label, |editor| {
-            for write in writes {
-                let origin = write.origin.map(|id| shift.back(id));
-                editor.put_from(write.object, write.field, write.value, origin);
-            }
-            editor.settle();
-            check(&editor.project)
-        })?;
+        let made = copy.history.steps.drain(start..).next();
+        if let Some(made) = made {
+            self.take_over(&apart, made.change, check)?;
+        }
         Ok(notices)
     }
 
-    /// The same project, as if each action of a step had been a change of its own.
-    fn with_actions_apart(&self, shift: Shift) -> Editor {
-        let mut copy = Editor::empty(self.me, self.session(), Clock::system());
-        let parts = self.history.step(shift.of).map(Step::actions);
-        let parts = parts.unwrap_or_default();
-        // Later undos put back what the last one of them had written.
-        let origin = |id: ChangeId, object, field| {
-            let wrote = |action: &Action| {
-                action.keys.contains(&(object, field))
-                    || field == Field::DELETED && action.keys.contains(&(object, Field::BIRTH))
+    /// The steps whose actions an undo or redo of `ids` has to see as changes of their own.
+    /// So it is as soon as one of them was undone without the others.
+    pub(super) fn apart(&self, ids: &[ChangeId]) -> Option<Apart> {
+        if self.history.in_parts.is_empty() {
+            return None;
+        }
+        Some(self.apart_with(ids, None)).filter(|apart| !apart.0.is_empty())
+    }
+
+    fn apart_with(&self, ids: &[ChangeId], chosen: Option<Split>) -> Apart {
+        let history = &self.history;
+        let undone = history.undone();
+        let of = chosen.as_ref().map(|split| split.of);
+        let others = history.in_parts.iter().filter(|id| Some(**id) != of);
+        let splits = others.filter_map(|&id| {
+            let step = &history.step(id)?.change;
+            let actions = step.actions();
+            let all = 0..actions.len();
+            let is_gone = |i: &usize| undone.has_action(step, &actions, *i);
+            let is_in_parts = all.clone().any(|i| is_gone(&i));
+            let left = all
+                .clone()
+                .filter(|i| !actions[*i].is_empty() && !is_gone(i));
+            let left: BTreeSet<_> = left.collect();
+            let mut split = Split {
+                of: id,
+                actions,
+                chosen: None,
             };
-            let part = Some(id).filter(|id| *id == shift.of);
-            let part = part.and_then(|_| parts.iter().rposition(wrote));
-            part.map_or_else(|| shift.there(id), |i| shift.action(i))
-        };
-        for step in &self.history.steps {
-            let mut change = step.change.clone();
-            for w in &mut change.writes {
-                w.origin = w.origin.map(|id| origin(id, w.object, w.field));
-            }
-            match &mut change.kind {
-                ChangeKind::Undo(ids) | ChangeKind::Kept(ids) | ChangeKind::Other(_, ids) => {
-                    let apart = ids.iter().flat_map(|id| match *id == shift.of {
-                        true => (0..parts.len()).rev().map(|i| shift.action(i)).collect(),
-                        false => vec![shift.there(*id)],
-                    });
-                    *ids = apart.collect();
+            let mut receipts = ids.iter().filter_map(|id| Some(&history.step(*id)?.change));
+            let receipt = receipts.find(|change| history.edits_of(change).contains(&id));
+            if ids.contains(&id) {
+                split.chosen = Some(match left.is_empty() {
+                    true => all.collect(),
+                    false => left,
+                });
+            } else if let Some(receipt) = receipt {
+                split.chosen = Some(history.actions_in(receipt, &split));
+            } else {
+                // Its sections have taken along what is here, but not what was away.
+                let is_in_parts = is_in_parts && !left.is_empty();
+                if !is_in_parts || !step.writes.iter().any(|w| self.is_section(w.object)) {
+                    return None;
                 }
-                ChangeKind::Redo(id) | ChangeKind::GoBack(id) => *id = shift.there(*id),
-                _ => {}
             }
+            (!split.actions.is_empty()).then_some(split)
+        });
+        let mut splits: Vec<_> = splits.chain(chosen).collect();
+        splits.sort_unstable_by_key(|split| split.of);
+        Apart(splits)
+    }
+
+    /// These changes in the copy, newest first. Of a step it is what is left of it.
+    pub(super) fn there(&self, apart: &Apart, ids: &[ChangeId]) -> Vec<ChangeId> {
+        let there = ids.iter().flat_map(|id| match apart.split(*id) {
+            Some(split) => {
+                let chosen = split.chosen.iter().flatten();
+                chosen.map(|i| apart.action(split, *i)).collect()
+            }
+            None => vec![apart.there(*id)],
+        });
+        let mut there: Vec<_> = there.collect();
+        there.sort_unstable_by(|a, b| b.cmp(a));
+        there
+    }
+
+    /// Does an undo or redo in the copy, and then here what that has written there.
+    pub(super) fn undo_apart<R>(
+        &mut self,
+        apart: &Apart,
+        undo: impl FnOnce(&mut Self) -> Result<R, EditError>,
+        check: impl FnOnce(&Project) -> Result<(), EditError>,
+    ) -> Result<R, EditError> {
+        let mut copy = self.taken_apart(apart);
+        let start = copy.history.steps.len();
+        let result = undo(&mut copy).map_err(|error| apart.error_here(error))?;
+        let made = copy.history.steps.drain(start..).next();
+        if let Some(made) = made {
+            self.take_over(apart, made.change, check)?;
+        }
+        Ok(result)
+    }
+
+    fn take_over(
+        &mut self,
+        apart: &Apart,
+        change: Change,
+        check: impl FnOnce(&Project) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
+        let mut label = change.label;
+        let mut undone = BTreeMap::<ChangeId, Vec<usize>>::new();
+        let kind = match change.kind {
+            ChangeKind::Undo(there) => {
+                let mut ids = Vec::new();
+                for (id, action) in there.into_iter().map(|id| apart.back(id)) {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                    if let Some(i) = action {
+                        undone.entry(id).or_default().push(i);
+                    }
+                }
+                ChangeKind::Undo(ids)
+            }
+            ChangeKind::Redo(undo) => ChangeKind::Redo(apart.back(undo).0),
+            kind => kind,
+        };
+        let before = self.history.undone();
+        let step = |id: &ChangeId| self.history.step(*id).map(|step| &step.change);
+        // An undo with `partly` goes by the values.
+        if (undone.keys().filter_map(step)).any(|step| label == part_of(&step.label)) {
+            undone.clear();
+        }
+        let has_more = undone.iter().any(|(id, gone)| {
+            let (Some(split), Some(step)) = (apart.split(*id), step(id)) else {
+                return false;
+            };
+            let actions = &split.actions;
+            let is_left = |i: &usize| {
+                let is_gone = gone.contains(i) || before.has_action(step, actions, *i);
+                !actions[*i].is_empty() && !is_gone
+            };
+            (0..actions.len()).any(|i| is_left(&i))
+        });
+        if has_more {
+            label = label.replacen("Undo ", "Undo Part of ", 1);
+        }
+        self.edit(kind, &label, |editor| {
+            for write in change.writes {
+                let origin = write.origin.map(|id| apart.back(id).0);
+                editor.put_from(write.object, write.field, write.value, origin);
+            }
+            editor.note_undone_actions(undone.into_iter().collect());
+            editor.settle();
+            check(&editor.project)
+        })
+    }
+
+    /// The same project, as if each action of these steps had been a change of its own.
+    pub(super) fn taken_apart(&self, apart: &Apart) -> Editor {
+        let mut copy = Editor::empty(self.me, self.session(), Clock::system());
+        let place = |id: ChangeId| apart.0.iter().position(|split| split.of == id);
+        let writers = apart.0.iter().map(|split| {
+            let mut writers = Writers::new();
+            let step = self.history.step(split.of).map(|step| &step.change);
+            for (i, action) in split.actions.iter().enumerate() {
+                for w in step.into_iter().flat_map(|step| action.writes(step)) {
+                    let all = writers.entry((w.object, w.field)).or_default();
+                    all.push((i, &w.value));
+                }
+            }
+            writers
+        });
+        let writers: Vec<_> = writers.collect();
+        // Which actions of each were undone at that time.
+        let mut gone = vec![BTreeSet::new(); apart.0.len()];
+        for step in &self.history.steps {
+            let change = &step.change;
+            let mut label = change.label.clone();
+            let kind = match &change.kind {
+                ChangeKind::Undo(ids) => {
+                    if !change.undone_actions().is_empty() {
+                        label = label.replacen("Undo Part of ", "Undo ", 1);
+                    }
+                    let mut there = Vec::new();
+                    for id in ids {
+                        let Some(at) = place(*id) else {
+                            there.push(apart.there(*id));
+                            continue;
+                        };
+                        let split = &apart.0[at];
+                        let actions = self.history.actions_in(change, split);
+                        let all = actions.iter().map(|i| apart.action(split, *i));
+                        // What takes back a change names it last, see [`Change::takes_back`].
+                        match change.takes_back() == Some(*id) {
+                            true => there.extend(all),
+                            false => there.extend(all.rev()),
+                        }
+                        gone[at].extend(actions);
+                    }
+                    ChangeKind::Undo(there)
+                }
+                ChangeKind::Redo(undo) => {
+                    let again = self.history.undone_by(*undo).iter();
+                    for at in again.filter_map(|id| place(*id)) {
+                        let again = self.history.actions_in(change, &apart.0[at]);
+                        gone[at].retain(|i| !again.contains(i));
+                    }
+                    ChangeKind::Redo(apart.there(*undo))
+                }
+                ChangeKind::GoBack(id) => ChangeKind::GoBack(apart.there(*id)),
+                ChangeKind::Kept(ids) => {
+                    ChangeKind::Kept(ids.iter().map(|id| apart.there(*id)).collect())
+                }
+                ChangeKind::Other(kind, ids) => {
+                    ChangeKind::Other(*kind, ids.iter().map(|id| apart.there(*id)).collect())
+                }
+                kind => kind.clone(),
+            };
+            let origin_of = |write: &Write, id: ChangeId| {
+                let Some(at) = place(id) else {
+                    return apart.there(id);
+                };
+                let of = origin(&writers[at], write, &gone[at]);
+                of.map_or(apart.there(id), |i| apart.action(&apart.0[at], i))
+            };
+            let write_there = |write: &Write| Write {
+                origin: write.origin.map(|id| origin_of(write, id)),
+                ..write.clone()
+            };
+            let new = |id: ChangeId, writes: Vec<Write>| {
+                let mut new = Change::new(id, change.author.clone(), kind.clone(), &label);
+                (new.seen, new.writes) = (change.seen, writes);
+                new
+            };
             let mut changes = Vec::new();
-            if change.id == shift.of {
-                let writes = std::mem::take(&mut change.writes);
-                for (i, action) in step.change.actions().into_iter().enumerate() {
-                    let mut part = change.clone();
-                    part.id = shift.action(i);
-                    let own = action.writes.into_iter().map(|at| writes[at].clone());
-                    part.writes = own.collect();
+            if let Some(split) = apart.split(change.id) {
+                for (i, action) in split.actions.iter().enumerate() {
+                    let writes = action.writes(change).map(write_there).collect();
+                    let mut part = new(apart.action(split, i), writes);
+                    let stays = split.chosen.as_ref().is_some_and(|it| !it.contains(&i));
+                    if let Some(agent) = part.author.agent.as_mut().filter(|_| stays) {
+                        agent.task = ANOTHER_ACTION;
+                    }
                     changes.push(part);
                 }
             } else {
-                change.id = shift.there(change.id);
-                changes.push(change);
+                let writes = change.writes.iter().map(write_there).collect();
+                changes.push(new(apart.there(change.id), writes));
             }
             for change in changes {
                 copy.merge(change, &mut Vec::new());
@@ -271,7 +602,12 @@ impl Editor {
                 }
             }
         }
+        // The person can have gone past some of them without undoing them.
+        let there = |ids: &[ChangeId]| ids.iter().map(|id| apart.there(*id)).collect();
+        copy.history.undo = there(&self.history.undo);
+        copy.history.redo = there(&self.history.redo);
         copy.project = Project::of(&copy.document);
+        copy.set_agent(self.agent.clone());
         copy
     }
 
@@ -283,53 +619,4 @@ impl Editor {
             agent.task = task;
         }
     }
-}
-
-/// One action of a step, see [`crate::change::Action`].
-struct Action {
-    name: String,
-    keys: Mask,
-    put_back: Vec<usize>,
-}
-
-impl Step {
-    fn actions(&self) -> Vec<Action> {
-        let actions = self.change.actions().into_iter().map(|action| {
-            let writes = action.writes.into_iter().map(|at| &self.change.writes[at]);
-            Action {
-                name: action.name,
-                keys: writes.map(|w| (w.object, w.field)).collect(),
-                put_back: action.put_back,
-            }
-        });
-        actions.collect()
-    }
-}
-
-fn is_undone(id: ChangeId, keys: &Mask, undone: &Undone) -> bool {
-    !keys.is_empty() && keys.iter().all(|key| undone.includes(id, *key))
-}
-
-/// An action that stays, though nobody knows any more what a value was between it and one that
-/// goes. That is the last write of the two, or there is none if one of them put it back.
-fn same_value(
-    actions: &[Action],
-    gone: &BTreeSet<usize>,
-) -> Option<(usize, Option<(ObjectId, Field)>)> {
-    let kept = || (0..actions.len()).rev().filter(|i| !gone.contains(i));
-    let has_put_back = |i: usize, j: usize| actions[i].put_back.contains(&j);
-    let mut pairs = kept().flat_map(|i| gone.iter().map(move |j| (i, *j)));
-    if let Some((i, _)) = pairs.find(|(i, j)| has_put_back(*i, *j) || has_put_back(*j, *i)) {
-        return Some((i, None));
-    }
-    kept().find_map(|i| {
-        let keys = &actions[i].keys;
-        let mut later = gone.range(i..).flat_map(|later| &actions[*later].keys);
-        later.find_map(|&(object, field)| {
-            // What an action has made and a later one deleted has no life of its own.
-            let is_same = keys.contains(&(object, field))
-                || field == Field::DELETED && keys.contains(&(object, Field::BIRTH));
-            is_same.then_some((i, Some((object, field))))
-        })
-    })
 }

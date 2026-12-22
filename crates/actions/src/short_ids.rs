@@ -68,7 +68,7 @@ impl ShortIds {
             }
         }
         let mut row = json!({"ids":ids});
-        if ids.is_empty() {
+        if ids.is_empty() && !kinds.is_empty() {
             row["what"] = json!(kinds);
         }
         row

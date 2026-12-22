@@ -1,5 +1,7 @@
-//! An agent takes back one action of a step. It has to go, or to stay for the same reason, as
-//! if each action had been a step of its own.
+//! An agent takes back some actions of a step, and it and others go on. All that is undone
+//! and redone then has to end as if each action had been a step of its own.
+
+use std::collections::BTreeSet;
 
 use super::partial_undo::{act, state};
 use super::*;
@@ -12,15 +14,17 @@ fn agent(task: u64) -> Agent {
     }
 }
 
+const ACTIONS: usize = 4;
+
 /// What the agent has done: one change for each action, or a single one for all.
 struct Work {
     session: Session,
     changes: Vec<ChangeId>,
+    /// Its undos, and what has undone those.
+    receipts: Vec<ChangeId>,
+    /// The number of its last step.
+    task: u64,
 }
-
-const ACTIONS: usize = 4;
-/// The first number of the undos.
-const UNDOS: u64 = 100;
 
 fn work(seed: u64, is_apart: bool) -> Work {
     let mut s = Session::with_people(seed, SplitMix64(seed), 2);
@@ -61,17 +65,11 @@ fn work(seed: u64, is_apart: bool) -> Work {
     anna.set_agent(None);
     s.editors[0] = anna;
     s.exchange_now();
-    let mut later = SplitMix64(!seed);
-    for _ in 0..later.below(3) {
-        // How much is sent decides how far that has drawn random numbers.
-        s.rng = SplitMix64(later.next());
-        let who = s.below(2);
-        act(&mut s, seed, who);
-        s.exchange_now();
-    }
     Work {
         session: s,
         changes,
+        receipts: Vec::new(),
+        task: 100,
     }
 }
 
@@ -89,98 +87,182 @@ fn song(e: &Editor) -> BTreeMap<ObjectId, BTreeMap<Field, Value>> {
     states.filter(|(_, fields)| !fields.is_empty()).collect()
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Outcome {
-    NothingDone,
-    /// Within one gesture an edit can choose another way or another id.
-    OtherSong,
-    Gone,
-    Refused,
-    /// The value before is not known any more.
-    WroteTheSame,
-    /// Another action has put back what this one or a later one had changed.
-    NothingLeft,
+fn is_active(e: &Editor, id: ChangeId) -> bool {
+    e.history().iter().any(|h| h.id == id && !h.is_undone)
 }
 
-fn round(seed: u64) -> Vec<Outcome> {
-    let mut together = work(seed, false);
-    let mut apart = work(seed, true);
-    let [whole] = together.changes[..] else {
-        return vec![Outcome::NothingDone];
-    };
-    if song(&together.session.editors[0]) != song(&apart.session.editors[0]) {
-        return vec![Outcome::OtherSong];
-    }
-    let mut rng = SplitMix64(seed ^ 0x5eed);
-    let mut outcomes = Vec::new();
-    for nth in 0..3 {
-        let i = rng.below(ACTIONS as u64) as usize;
-        let (a, b) = (
-            &mut together.session.editors[0],
-            &mut apart.session.editors[0],
-        );
-        let is_there = |e: &Editor, id| e.history().iter().any(|h| h.id == id && !h.is_undone);
-        if !is_there(a, whole) || !is_there(b, apart.changes[i]) {
-            outcomes.push(Outcome::NothingDone);
-            continue;
+/// Whoever is told what has to go as well can do that, or hears what is in the way.
+fn follow_advice(e: &mut Editor, step: ChangeId, mut why: String) {
+    let mut before = Vec::new();
+    while let Some((_, list)) = why.split_once("Use actions:[") {
+        let list = list.split_once(']').unwrap().0;
+        let actions: Vec<usize> = list.split(", ").map(|n| n.parse().unwrap()).collect();
+        assert!(actions.len() > before.len(), "{why}");
+        let mut can_go = false;
+        let tried = e.undo_agent_actions(&[step], agent(99), &[1], &actions, |_| {
+            can_go = true;
+            Err(EditError::NothingToUndo)
+        });
+        if can_go {
+            return;
         }
-        let before = song(a);
-        let (task, len) = (UNDOS + 2 * nth, a.history_len());
-        let actions = a.history.step(whole).unwrap().change.actions();
-        let has_put_back = actions.iter().any(|action| !action.put_back.is_empty());
+        (why, before) = (tried.unwrap_err().to_string(), actions);
+    }
+    let is_told = ["Undo step ", "Only they can", "Undo that change", "Redo it"];
+    assert!(is_told.iter().any(|told| why.contains(told)), "{why}");
+}
+
+fn round(seed: u64, count: &mut BTreeMap<&str, usize>) {
+    let (mut a, mut b) = (work(seed, false), work(seed, true));
+    let [whole] = a.changes[..] else { return };
+    // Within one gesture an edit can choose another way or another id.
+    if song(&a.session.editors[0]) != song(&b.session.editors[0]) {
+        return;
+    }
+    let steps = b.changes.clone();
+    let is_empty = |i: &usize| steps[*i] == ChangeId::NOBODY;
+    let mut rng = SplitMix64(seed ^ 0x5eed);
+    for _ in 0..7 {
+        let (wanted, next, who) = (rng.below(8), rng.next(), rng.below(2) as usize);
+        let nth = rng.below(100) as usize;
+        a.task += 1;
+        b.task += 1;
+        let (task, before) = (a.task, song(&a.session.editors[0]));
+        let len = a.session.editors[0].history_len();
+        let is_gone: Vec<_> = (a.session.editors[0].actions_of(whole).iter())
+            .map(|action| action.is_undone)
+            .collect();
+        let is_in_parts = is_gone.contains(&true) && is_active(&a.session.editors[0], whole);
         let ok = |_: &_| Ok(());
-        let undone = a.undo_agent_actions(&[whole], agent(task), &[1], &[i + 1], ok);
-        let as_step = b.undo_agent_changes(&[apart.changes[i]], agent(task), i as u64 + 1);
-        match (undone, as_step) {
-            (Ok(_), Ok(())) => {
-                check(a);
-                assert_eq!(a.history_len(), len + 1);
-                assert_eq!(song(a), song(b), "action {i}");
-                outcomes.push(Outcome::Gone);
-                if rng.below(2) == 0 {
-                    let last = |e: &Editor| e.history().last().unwrap().id;
-                    let (one, other) = (last(a), last(b));
-                    let again = a.undo_agent_changes(&[one], agent(task + 1), task);
-                    let as_step = b.undo_agent_changes(&[other], agent(task + 1), task);
-                    check(a);
-                    // Somebody can have deleted where it would go.
-                    assert_eq!(again.is_ok(), as_step.is_ok(), "{again:?} {as_step:?}");
-                    if again.is_ok() {
-                        assert_eq!(song(a), before, "action {i} did not come back");
+        let (one, other, what) = {
+            let (e, f) = (&mut a.session.editors[0], &mut b.session.editors[0]);
+            match wanted {
+                0..=3 => {
+                    let chosen = BTreeSet::from([next as usize % ACTIONS, nth % ACTIONS]);
+                    let actions: Vec<_> = chosen.iter().map(|i| i + 1).collect();
+                    let one = e.undo_agent_actions(&[whole], agent(task), &[1], &actions, ok);
+                    if chosen.iter().any(|i| is_gone[*i]) || chosen.iter().all(is_empty) {
+                        let why = one.unwrap_err().to_string();
+                        assert!(why.contains("already undone") || why.contains("changed nothing"));
+                        continue;
+                    }
+                    let chosen = chosen.iter().filter(|i| !is_empty(i));
+                    let (ids, tasks): (Vec<_>, Vec<_>) =
+                        chosen.map(|i| (steps[*i], *i as u64 + 1)).unzip();
+                    let other = f.undo_agent_changes_checked(&ids, agent(task), &tasks, ok);
+                    if let Err(why) = &one {
+                        follow_advice(e, whole, why.to_string());
+                    }
+                    (one, other, "actions")
+                }
+                4 if !a.receipts.is_empty() => {
+                    let nth = nth % a.receipts.len();
+                    let undo = |e: &mut Editor, id| {
+                        let of = &e.history.step(id).unwrap().change.author.agent;
+                        let of = of.as_ref().unwrap().task;
+                        e.undo_agent_changes_checked(&[id], agent(task), &[of], ok)
+                    };
+                    let (id, as_step) = (a.receipts[nth], b.receipts[nth]);
+                    assert_eq!(is_active(e, id), is_active(f, as_step), "receipt {nth}");
+                    if !is_active(e, id) {
+                        continue;
+                    }
+                    (undo(e, id), undo(f, as_step), "receipt")
+                }
+                5 if is_in_parts => {
+                    let left = (0..ACTIONS).filter(|i| !is_empty(i) && !is_gone[*i]);
+                    let (ids, tasks): (Vec<_>, Vec<_>) =
+                        left.map(|i| (steps[i], i as u64 + 1)).unzip();
+                    if who == 0 {
+                        let none = |_| Vec::new();
+                        let one = e.undo_changes(&[whole]).map(none);
+                        (one, f.undo_changes(&ids).map(none), "rest by hand")
+                    } else {
+                        let one = e.undo_agent_changes_checked(&[whole], agent(task), &[1], ok);
+                        let other = f.undo_agent_changes_checked(&ids, agent(task), &tasks, ok);
+                        (one, other, "rest")
                     }
                 }
-            }
-            (Err(EditError::UndoBlocked { who, what, .. }), as_step) => {
-                assert_eq!(song(a), before);
-                assert_eq!(a.history_len(), len);
-                if what.contains("changed nothing") {
-                    outcomes.push(Outcome::NothingLeft);
-                    break;
+                6 if is_in_parts => {
+                    let [e, f] = [&mut a, &mut b].map(|side| &mut side.session.editors[who]);
+                    let key = |e: &mut Editor| match nth % 3 {
+                        0 => e.redo(UndoScope::Edits).map(|_| Vec::new()),
+                        _ => e.undo(UndoScope::Edits).map(|_| Vec::new()),
+                    };
+                    (key(e), key(f), "key")
                 }
-                if let Ok(()) = as_step {
-                    let is_same =
-                        who.starts_with("action ") && what.contains("changed the same value");
-                    assert!(is_same, "action {i}: {who} {what}");
-                    // From here on the two are not the same any more.
-                    outcomes.push(Outcome::WroteTheSame);
-                    break;
+                7 if is_in_parts && who == 0 => {
+                    // This goes by the values, so there are no steps to compare it with.
+                    let can_go = e.can_undo_partly(&[whole], agent(task), 1);
+                    let part = e.undo_agent_partly(&[whole], agent(task), 1, ok);
+                    assert_eq!(part.is_ok(), can_go, "{part:?}");
+                    if part.is_ok() {
+                        check(e);
+                        let receipt = e.history().last().unwrap().id;
+                        a.task += 1;
+                        e.undo_agent_changes(&[receipt], agent(a.task), task)
+                            .unwrap();
+                        assert_eq!(song(e), before, "what was undone partly has not come back");
+                        let again = e.actions_of(whole).into_iter().map(|it| it.is_undone);
+                        assert!(again.eq(is_gone), "partly");
+                        *count.entry("partly").or_insert(0) += 1;
+                    }
+                    b.task = a.task;
+                    continue;
                 }
-                outcomes.push(Outcome::Refused);
+                _ => {
+                    // Somebody goes on.
+                    for side in [&mut a, &mut b] {
+                        let agent = (who == 0 && next.is_multiple_of(2)).then(|| agent(task));
+                        side.session.rng = SplitMix64(next);
+                        side.session.editors[0].set_agent(agent);
+                        act(&mut side.session, seed, who);
+                        side.session.editors[0].set_agent(None);
+                        side.session.exchange_now();
+                    }
+                    if song(&a.session.editors[0]) != song(&b.session.editors[0]) {
+                        return;
+                    }
+                    continue;
+                }
             }
-            // What two later actions have put back is in nobody's way.
-            (Ok(_), Err(_)) if has_put_back => {
-                outcomes.push(Outcome::NothingLeft);
-                break;
+        };
+        let at = format!("{what} {task} after {is_gone:?}: {one:?} {other:?}");
+        assert_eq!(one.is_ok(), other.is_ok(), "{at}");
+        let outcome = count.entry(if one.is_ok() { what } else { "refused" });
+        *outcome.or_insert(0) += 1;
+        if let (Ok(left), Ok(as_step)) = (&one, &other) {
+            assert_eq!(left.len(), as_step.len(), "{at}");
+            if matches!(what, "actions" | "receipt" | "rest") {
+                for side in [&mut a, &mut b] {
+                    let last = side.session.editors[0].history().last().unwrap().id;
+                    side.receipts.push(last);
+                }
             }
-            (undone, as_step) => panic!("action {i}: {undone:?}, but as a step {as_step:?}"),
+        } else {
+            let e = &a.session.editors[0];
+            assert_eq!((&song(e), e.history_len()), (&before, len), "{at}");
         }
-        let s = &mut together.session;
-        s.exchange_now();
-        assert_eq!(s.editors[0].document(), s.editors[1].document());
-        assert_eq!(s.editors[0].project(), s.editors[1].project());
-        apart.session.exchange_now();
+        for side in [&mut a, &mut b] {
+            side.session.exchange_now();
+            let [anna, ben] = &side.session.editors[..] else {
+                unreachable!()
+            };
+            assert_eq!(anna.document(), ben.document());
+            assert_eq!(anna.project(), ben.project());
+            check(anna);
+        }
+        for who in 0..2 {
+            let (e, f) = (&a.session.editors[who], &b.session.editors[who]);
+            assert_eq!(song(e), song(f), "{at}");
+            for (i, action) in e.actions_of(whole).iter().enumerate() {
+                let is_undone = is_empty(&i) || action.is_undone;
+                assert_eq!(is_undone, !is_active(f, steps[i]), "action {i}, {at}");
+            }
+            let is_left = steps.iter().any(|id| is_active(f, *id));
+            assert_eq!(is_active(e, whole), is_left, "{at}");
+        }
     }
-    outcomes
 }
 
 #[test]
@@ -189,18 +271,24 @@ fn an_action_goes_as_if_it_had_been_a_step() {
         .ok()
         .and_then(|n| n.parse().ok());
     let seeds: u64 = seeds.unwrap_or(5) * 200;
-    let (mut outcomes, mut failed) = (BTreeMap::new(), Vec::new());
-    for seed in seed_range(seeds) {
-        match std::panic::catch_unwind(|| round(seed)) {
-            Ok(round) => {
-                for outcome in round {
-                    *outcomes.entry(outcome).or_insert(0) += 1;
-                }
-            }
-            Err(_) => failed.push(seed),
+    let (mut count, mut failed) = (BTreeMap::new(), Vec::new());
+    // A redo after `partly` once brought back what had been undone before.
+    for seed in seed_range(seeds).chain([55_612]) {
+        let one = std::panic::AssertUnwindSafe(|| round(seed, &mut count));
+        if std::panic::catch_unwind(one).is_err() {
+            failed.push(seed);
         }
     }
-    println!("{outcomes:?}");
+    println!("{count:?}");
     assert!(failed.is_empty(), "seeds {failed:?}");
-    assert!(outcomes[&Outcome::Gone] > 50 && outcomes[&Outcome::Refused] > 10);
+    let least = [("actions", 500), ("receipt", 50), ("refused", 100)];
+    let rest = [
+        ("rest", 20),
+        ("rest by hand", 20),
+        ("key", 50),
+        ("partly", 20),
+    ];
+    for (what, least) in least.into_iter().chain(rest) {
+        assert!(count[what] > least, "{what}: {count:?}");
+    }
 }

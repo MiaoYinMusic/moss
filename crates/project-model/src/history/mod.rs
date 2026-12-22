@@ -19,7 +19,7 @@ mod dependencies;
 mod partial_undo;
 mod single_actions;
 
-use single_actions::ANOTHER_ACTION;
+use single_actions::{ANOTHER_ACTION, unchecked};
 
 pub use partial_undo::LeftOut;
 pub use single_actions::StepAction;
@@ -49,6 +49,8 @@ pub(crate) struct History {
     /// change that takes them back.
     pub taken_back: HashMap<ChangeId, usize>,
     kept: HashSet<ChangeId>,
+    /// Steps of which an undo has taken back only some actions, also if they are here again.
+    in_parts: HashSet<ChangeId>,
 }
 
 pub(crate) struct Step {
@@ -215,6 +217,8 @@ impl History {
         if let ChangeKind::Kept(about) = &step.change.kind {
             self.kept.extend(about.first());
         }
+        let in_parts = step.change.undone_actions().into_iter();
+        self.in_parts.extend(in_parts.map(|(id, _)| id));
         if step.change.author.person == me {
             if step.change.is_looked_after() {
                 self.rebuilt.push(self.steps.len());
@@ -477,10 +481,13 @@ impl History {
             }
             match &change.kind {
                 ChangeKind::Undo(ids) => {
+                    let actions: HashMap<_, _> = change.undone_actions().into_iter().collect();
                     for &id in ids {
                         // The inverse writes are the durable record of which objects
                         // went. A birth is taken back by writing its deletion.
-                        if change.author.agent.is_some()
+                        if let Some(actions) = actions.get(&id) {
+                            state.actions.entry(id).or_default().extend(actions);
+                        } else if change.author.agent.is_some()
                             && change.label.starts_with("Undo Part of ")
                             && self.step(id).is_some_and(|s| {
                                 change.label.strip_prefix("Undo ") != Some(&s.change.label)
@@ -501,6 +508,12 @@ impl History {
                         state.whole.insert(*undo);
                     }
                     for &id in self.undone_by(*undo) {
+                        if let Some(actions) = self.actions_undone_by(*undo, id) {
+                            if let Some(gone) = state.actions.get_mut(&id) {
+                                gone.retain(|i| !actions.contains(i));
+                            }
+                            continue;
+                        }
                         let whole = state.whole.remove(&id);
                         if let Some(parts) = state.parts.get_mut(&id) {
                             if whole && let Some(original) = self.step(id) {
@@ -517,7 +530,12 @@ impl History {
                 _ => {}
             }
         }
+        self.include_actions(&mut state);
         for (&id, parts) in &state.parts {
+            // What two actions have done and put back is not in the step.
+            if state.actions.get(&id).is_some_and(|gone| !gone.is_empty()) {
+                continue;
+            }
             if self.step(id).is_some_and(|s| {
                 s.change
                     .writes
@@ -530,6 +548,10 @@ impl History {
         for step in &self.steps {
             if let ChangeKind::Redo(undo) = step.change.kind
                 && self.undone_by(undo).iter().all(|id| {
+                    if let Some(actions) = self.actions_undone_by(undo, *id) {
+                        let gone = state.actions.get(id);
+                        return gone.is_some_and(|gone| actions.iter().all(|i| gone.contains(i)));
+                    }
                     state.whole.contains(id)
                         || state
                             .parts
@@ -550,6 +572,8 @@ type Mask = HashSet<(ObjectId, Field)>;
 pub(crate) struct Undone {
     whole: HashSet<ChangeId>,
     parts: HashMap<ChangeId, Mask>,
+    /// Those that were undone by their numbers, see [`Change::undone_actions`].
+    actions: HashMap<ChangeId, BTreeSet<usize>>,
 }
 
 impl Undone {
@@ -992,29 +1016,41 @@ impl Editor {
     pub fn redo(&mut self, scope: UndoScope) -> Result<String, EditError> {
         loop {
             let next = self.history.next_redo(scope);
-            let (step, undone) = next.ok_or(EditError::NothingToRedo)?;
-            let (undo, undone) = (step.change.id, undone.to_vec());
-            let newest = undone.first().and_then(|id| self.history.step(*id));
-            let label = newest.map(|step| step.change.label.clone());
-            let label = label.unwrap_or_default();
-            let values = self.redo_values(step);
-            let by = if undone.iter().any(|id| self.is_my_agent(*id)) {
-                UndoBy::History
-            } else {
-                UndoBy::Keyboard
-            };
-            self.edit(ChangeKind::Redo(undo), &format!("Redo {label}"), |editor| {
-                for id in &undone {
-                    editor.check_untouched(*id, by, true, &HashSet::new())?;
+            let undo = next.ok_or(EditError::NothingToRedo)?.0.change.id;
+            let label = match self.apart(&[undo]) {
+                Some(apart) => {
+                    let there = apart.there(undo);
+                    self.undo_apart(&apart, |copy| copy.redo_step(there), unchecked)?
                 }
-                let first = undone.first().copied().unwrap_or(undo);
-                editor.restore(first, &[undo], values, &HashSet::new())
-            })?;
+                None => self.redo_step(undo)?,
+            };
             if !self.history.redo.contains(&undo) {
                 return Ok(label);
             }
             self.history.redo.retain(|other| *other != undo);
         }
+    }
+
+    fn redo_step(&mut self, undo: ChangeId) -> Result<String, EditError> {
+        let undone = self.history.undone_by(undo).to_vec();
+        let newest = undone.first().and_then(|id| self.history.step(*id));
+        let label = newest.map(|step| step.change.label.clone());
+        let label = label.unwrap_or_default();
+        let step = self.history.step(undo).ok_or(EditError::NothingToRedo)?;
+        let values = self.redo_values(step);
+        let by = if undone.iter().any(|id| self.is_my_agent(*id)) {
+            UndoBy::History
+        } else {
+            UndoBy::Keyboard
+        };
+        self.edit(ChangeKind::Redo(undo), &format!("Redo {label}"), |editor| {
+            for id in &undone {
+                editor.check_untouched(*id, by, true, &HashSet::new())?;
+            }
+            let first = undone.first().copied().unwrap_or(undo);
+            editor.restore(first, &[undo], values, &HashSet::new())
+        })?;
+        Ok(label)
     }
 
     fn redo_values(&self, step: &Step) -> Vec<Restored> {
@@ -1061,6 +1097,11 @@ impl Editor {
         keep: &Mask,
         check: impl FnOnce(&Project) -> Result<(), EditError>,
     ) -> Result<LeftOut, EditError> {
+        if let Some(apart) = self.apart(ids) {
+            let there = self.there(&apart, ids);
+            let undo = |copy: &mut Self| copy.undo_steps(&there, label, by, keep, unchecked);
+            return self.undo_apart(&apart, undo, check);
+        }
         // A redo receipt names the edits that were reactivated. Check the
         // ownership of the receipt first (selected), then of the original steps.
         if matches!(by, UndoBy::Agent(_))
