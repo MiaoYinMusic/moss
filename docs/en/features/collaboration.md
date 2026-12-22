@@ -92,7 +92,7 @@ While B records, others see that B is recording. Moss writes files locally first
 
 If both people record over the same region at once, both takes go into one folder. You hear the take that finished last. Neither person can undo the folder with ⌘Z. Each can delete their own take.
 
-**Moss 0.2.8 and older** show a region with [MIDI takes](../guide/key-commands.md#midi-takes) as an ordinary region with the notes of the take that plays. Edits there change that take, and the others stay in the project. A copy made there is an ordinary region. If joining regions, stretching or Convert Alias to Region Copy there leaves no region with the takes, the Moss of anyone who recorded one of them brings them back in a muted region. It never brings back takes after somebody deleted the region, and Cut and Paste there looks the same. In that case, undo the cut in History to get the other takes back.
+**[MIDI takes](../guide/key-commands.md#midi-takes) need a Moss newer than 0.2.8 on every Mac.** Moss tells you when somebody in the song has an older version. As soon as anybody records MIDI takes, an older Moss stops syncing this song and asks for an update. It can go on with its own copy until then, and that work is merged after the update. Merge, the default, works with older versions.
 
 If both swipe for the first time together, each gets a comp. You hear the later one and can choose the other from the menu. If a comp already exists, Moss combines the edits. At the same position, the later edit wins.
 
