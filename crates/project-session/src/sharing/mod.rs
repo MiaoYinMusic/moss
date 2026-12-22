@@ -28,9 +28,11 @@ mod upload_receipts;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use moss_project_model::{Change, ChangeError, ChangeId, FileHash, PersonId, Ticks, TrackId};
+use moss_project_model::{
+    Change, ChangeError, ChangeId, Editor, FileHash, PersonId, Ticks, TrackId,
+};
 use moss_sharing::{Address, Client, ClientConfig, Event, Invite, MAX_CHANGE};
 
 pub use controls::{
@@ -39,7 +41,7 @@ pub use controls::{
 
 use crate::plugin_ownership::Belongings;
 use crate::state::{Core, media_hash};
-use crate::{FileState, Job, SessionError};
+use crate::{FileState, Job, Profile, SessionError};
 use file_transfers::Files;
 use local_server::{Closed, LocalServer};
 use presence::People;
@@ -417,18 +419,35 @@ impl Sharing {
             _ => Vec::new(),
         };
         self.hear(core, events);
-        if let Some(client) = connected(&self.client, &self.state) {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH);
-            let now = now.map_or(0, |now| now.as_micros() as i64);
-            let correction = client.server_time_us().saturating_sub(now) / 1_000;
-            core.editor.set_clock_correction(correction);
-        }
+        self.set_clock(core);
         self.files.collect(core);
         if !core.transport.recording {
             self.come_back(core);
         }
         let is_connected = self.is_connected();
         self.room.tick(core, self.client.as_ref(), is_connected);
+    }
+
+    /// Dates the next edits in the time of the server: by its last answer, or as it was in the
+    /// connections before. See [`ClockCorrection`](moss_sharing::ClockCorrection).
+    fn set_clock(&self, core: &mut Core) {
+        let Some(invite) = self.invite.as_ref().or(self.former.as_ref()) else {
+            return;
+        };
+        let client = self.client.as_ref();
+        let measured = client.and_then(Client::clock_correction);
+        // Without a round trip, the answer has waited behind something large. And a server in
+        // a copy of Moss on this Mac has the same clock.
+        if let Some(correction) = measured
+            && client.and_then(Client::rtt_us).is_some()
+            && !self.is_only_here(core)
+        {
+            core.profile.remember_clock(&invite.address, correction);
+        }
+        let correction = measured.or_else(|| core.profile.clock_correction(&invite.address));
+        if let Some(correction) = correction {
+            core.editor.set_clock_correction(correction.now());
+        }
     }
 
     /// What has come in one tick.
@@ -1323,6 +1342,15 @@ impl Sharing {
                 false => self.room.wait(core),
             }
         }
+    }
+}
+
+/// Dates the edits in the time of the server from the start, before there is a connection.
+pub(crate) fn recall_clock(editor: &mut Editor, profile: &Profile) {
+    let invite = editor.folder().and_then(invite::last_known);
+    let correction = invite.and_then(|invite| profile.clock_correction(&invite.address));
+    if let Some(correction) = correction {
+        editor.set_clock_correction(correction.now());
     }
 }
 

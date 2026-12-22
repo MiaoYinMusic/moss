@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use moss_project_model::{Person, PersonId};
 
 use crate::SessionError;
-use moss_sharing::{Address, ServerLink, TlsOptions};
+use moss_sharing::{Address, ClockCorrection, ServerLink, TlsOptions};
 
 const MAX_SERVERS: usize = 16;
 
@@ -123,6 +123,8 @@ struct Data {
     chosen: Option<usize>,
     server_incomplete: bool,
     connections: BTreeMap<(u128, String), bool>,
+    /// By the address of the server.
+    clocks: BTreeMap<String, ClockCorrection>,
     /// Lines of a newer version of Moss.
     unknown: Vec<String>,
 }
@@ -368,6 +370,25 @@ impl Profile {
         Ok(())
     }
 
+    /// From the last connection to that server, for edits without one.
+    pub(crate) fn clock_correction(&self, server: &Address) -> Option<ClockCorrection> {
+        self.data.borrow().clocks.get(&server_id(server)).copied()
+    }
+
+    /// Call it as often as you like. It only writes what makes a difference.
+    pub(crate) fn remember_clock(&self, server: &Address, correction: ClockCorrection) {
+        let known = self.clock_correction(server);
+        let change = correction.now() - known.map_or(0, |known| known.now());
+        if change.abs() < ClockCorrection::TOLERANCE_MS {
+            return;
+        }
+        let mut data = self.data.borrow_mut();
+        data.clocks.insert(server_id(server), correction);
+        // Nobody can do anything about an error here. The next change of the profile brings it
+        // to the disk, too.
+        let _ = self.save(&data);
+    }
+
     /// Only for this launch. Trust anchors and name overrides never travel
     /// with an invitation or a project.
     pub fn set_tls_options(&self, options: moss_sharing::TlsOptions) {
@@ -433,8 +454,12 @@ impl Profile {
 fn connection_id(invite: &moss_sharing::Invite) -> (u128, String) {
     (
         u128::from_be_bytes(invite.project),
-        invite.address.to_string().to_ascii_lowercase(),
+        server_id(&invite.address),
     )
+}
+
+fn server_id(address: &Address) -> String {
+    address.to_string().to_ascii_lowercase()
 }
 
 impl Data {
@@ -450,6 +475,7 @@ impl Data {
             chosen: None,
             server_incomplete: false,
             connections: BTreeMap::new(),
+            clocks: BTreeMap::new(),
             unknown: Vec::new(),
         }
     }
@@ -492,6 +518,10 @@ impl Data {
         for ((project, server), allow) in &self.connections {
             lines.push(format!("server.connect = {project:032x} {server} {allow}"));
         }
+        for (server, clock) in &self.clocks {
+            let (by, started) = (clock.milliseconds, clock.started_ms);
+            lines.push(format!("server.clock = {server} {by} {started}"));
+        }
         lines.extend_from_slice(&self.unknown);
         lines.join("\n") + "\n"
     }
@@ -528,6 +558,20 @@ impl Data {
                     let project = u128::from_str_radix(project, 16).ok()?;
                     data.connections
                         .insert((project, server.into()), allow.parse().ok()?);
+                }
+                "server.clock" => {
+                    // Not worth a new profile if it is damaged.
+                    let mut parts = value.split(' ');
+                    if let Some(server) = parts.next()
+                        && let Some(Ok(milliseconds)) = parts.next().map(str::parse)
+                        && let Some(Ok(started_ms)) = parts.next().map(str::parse)
+                    {
+                        let clock = ClockCorrection {
+                            milliseconds,
+                            started_ms,
+                        };
+                        data.clocks.insert(server.into(), clock);
+                    }
                 }
                 "server.port" => data.server_port = Some(value.parse().ok()?),
                 _ => data.unknown.push(line.into()),
@@ -646,6 +690,47 @@ mod tests {
         assert_eq!(profile.connection(&first), None);
         first.address = "other.moss.test:8443".parse().unwrap();
         assert_eq!(profile.connection(&first), None);
+    }
+
+    #[test]
+    fn the_clock_of_a_server_survives_restart_and_is_written_only_when_it_matters() {
+        let folder = TempFolder::new("clock");
+        let path = folder.path().join(FILE);
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        let server: Address = "Relay.moss.test:8443".parse().unwrap();
+        let other: Address = "relay.moss.test:9443".parse().unwrap();
+        // A clock that is right leaves no trace.
+        profile.remember_clock(&server, ClockCorrection::new(400));
+        assert_eq!(profile.clock_correction(&server), None);
+        let fast = ClockCorrection::new(-180_000);
+        profile.remember_clock(&server, fast);
+        profile.remember_clock(&server, ClockCorrection::new(-180_400));
+        assert_eq!(profile.clock_correction(&server), Some(fast));
+        drop(profile);
+
+        let (profile, repaired) = Profile::open(folder.path()).unwrap();
+        assert_eq!(repaired, None);
+        assert_eq!(profile.clock_correction(&server), Some(fast));
+        assert_eq!(profile.clock_correction(&other), None);
+        // The same correction counts again when somebody has set the clock since.
+        let old = ClockCorrection {
+            started_ms: fast.started_ms - 60_000,
+            ..fast
+        };
+        profile.data.borrow_mut().clocks = BTreeMap::from([(server_id(&server), old)]);
+        profile.remember_clock(&server, fast);
+        assert_eq!(profile.clock_correction(&server), Some(fast));
+        // The clock is right now.
+        let right = ClockCorrection::new(0);
+        profile.remember_clock(&server, right);
+        assert_eq!(profile.clock_correction(&server), Some(right));
+        drop(profile);
+
+        let text = fs::read_to_string(&path).unwrap() + "server.clock = a.test:1 soon\n";
+        fs::write(&path, text).unwrap();
+        let (profile, repaired) = Profile::open(folder.path()).unwrap();
+        assert_eq!(repaired, None);
+        assert_eq!(profile.clock_correction(&server), Some(right));
     }
 
     #[test]

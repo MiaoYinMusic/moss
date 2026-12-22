@@ -7,6 +7,7 @@
 
 mod change_log;
 mod client;
+mod clock_correction;
 mod connection;
 mod files;
 mod server;
@@ -25,6 +26,7 @@ use serde::{Deserialize, Serialize};
 pub use client::{
     Client, ClientConfig, Event, check_key, check_listener, check_server, list_sessions,
 };
+pub use clock_correction::ClockCorrection;
 pub use connection::{Address, TlsOptions, UNENCRYPTED};
 pub use moss_sharing_network::Route;
 pub use server::{ClosedProject, ProjectLimits, Server, retire_project};

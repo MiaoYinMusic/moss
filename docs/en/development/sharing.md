@@ -53,6 +53,10 @@ Each Mac merges documents and renders audio locally.
 
 **Offline editing works.** Each computer has the full document and the audio it has used. Edits queue while offline and merge automatically on reconnect. A project starts as a local folder. Uploads start only when you share it.
 
+**Offline edits keep the server’s time.** Edits carry timestamps corrected to the server’s clock, because the later one wins. Each computer keeps the last correction for each server in its settings folder. The project never contains it. Moss applies it from the first edit after opening a project offline and measures again on reconnect.
+
+A saved correction only fits the clock it was measured with. If someone puts a fast clock right, the old correction would make it slow. So it counts until someone sets the clock or restarts the computer, both of which change the start time the system reports. After that, Moss uses the computer’s own time until the server answers, as if nothing had been saved.
+
 ### File transfers
 
 - A file’s SHA-256 content hash is its name. Moss uploads small chunks and resumes with only the missing chunks after a disconnect.

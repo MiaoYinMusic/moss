@@ -135,6 +135,17 @@ impl Rig {
         self.session.take().unwrap().close().unwrap();
     }
 
+    /// Starts Moss again: it knows only what is on disk. The project must be closed.
+    pub fn restart(&mut self) {
+        let folder = self.profile.folder().to_owned();
+        let nobody = Profile::open(&self.folder().join("nobody")).unwrap().0;
+        assert!(Rc::strong_count(&self.profile) == 1, "Moss still runs");
+        self.profile = Rc::new(nobody);
+        let (profile, repaired) = Profile::open(&folder).unwrap();
+        assert_eq!(repaired, None);
+        self.profile = Rc::new(profile);
+    }
+
     /// Opens `Song.moss`, after closing it if it is open.
     pub fn open(&mut self) {
         if let Some(session) = self.session.take() {

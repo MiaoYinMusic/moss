@@ -56,18 +56,15 @@ pub(super) fn prepare_join(
     // The folder may have changed while the server answered.
     let mut editor = if rejoin {
         super::SharedCopy::check(path, invite, true)?;
-        open_copy(path, me.clone(), invite, false)?
+        open_copy(path, me, invite, false)?
     } else {
         match Editor::create(path, me.clone()) {
-            Err(FolderError::AlreadyExists(_)) => open_copy(path, me.clone(), invite, true)?,
+            Err(FolderError::AlreadyExists(_)) => open_copy(path, me, invite, true)?,
             made => made?,
         }
     };
     if let Some(folder) = editor.folder_mut() {
         remember(folder, invite)?;
-    }
-    if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
-        editor.introduce(&me)?;
     }
     Ok(editor)
 }
