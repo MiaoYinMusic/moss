@@ -1415,7 +1415,7 @@ fn note_kind(kind: ControlKind, value: f32) -> Option<NoteKind> {
 
 /// The lowest volume of a fader is silence.
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 mod tempo_tests {

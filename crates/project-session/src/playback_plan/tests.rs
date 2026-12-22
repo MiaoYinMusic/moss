@@ -1103,3 +1103,15 @@ fn a_new_take_silences_the_files_of_the_ones_before_it() {
     overlay.silences = None;
     assert!(Arc::ptr_eq(&overlay.outside(&clips), &clips));
 }
+
+pub(crate) fn live_track(
+    project: &Project,
+    track: TrackId,
+    overlay: Option<&BTreeMap<TrackId, Overlay>>,
+) -> PlanTrack {
+    let mut material = Fake::default();
+    material.live.insert(track);
+    let mut planner = Planner::default();
+    let mut plan = planner.plan(project, &material, &Mix::default(), overlay, false);
+    plan.tracks.remove(0)
+}

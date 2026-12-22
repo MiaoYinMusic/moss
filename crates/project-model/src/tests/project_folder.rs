@@ -571,3 +571,37 @@ fn opening_never_repairs_a_linked_log() {
     assert!(Editor::open(&path, person(1)).is_err());
     assert_eq!(fs::read(victim).unwrap(), bytes);
 }
+
+#[test]
+fn previewing_an_edit_leaves_the_document_history_and_pending_changes_alone() {
+    let scratch = Scratch::new("preview");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let track = e.synth_track("Keys");
+    let before = e.project().clone();
+    let document = e.document().clone();
+    let history = e.history().len();
+    e.take_dirty();
+    e.take_outgoing();
+    for fails in [false, true] {
+        let result = e.preview(|editor| {
+            editor.chords(track, 0, BAR);
+            if fails {
+                return Err(EditError::Impossible("no room"));
+            }
+            Ok(())
+        });
+        if fails {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result.unwrap().performance(track).notes.len(), 4);
+        }
+        assert_eq!(e.history().len(), history);
+        assert_eq!(e.project(), &before);
+        assert_eq!(e.document(), &document);
+        assert!(e.take_dirty().is_empty());
+        assert!(e.take_outgoing().is_empty());
+    }
+    drop(e);
+    assert_eq!(open(&path).document(), &document);
+}

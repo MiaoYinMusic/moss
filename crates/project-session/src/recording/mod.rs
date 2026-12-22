@@ -43,7 +43,9 @@ use moss_audio_engine::{
     host_time_from_nanos,
 };
 use moss_midi_input::InputId;
-use moss_project_model::{EditError, InputChannels, Ticks, TrackId, TrackKind, UndoScope};
+use moss_project_model::{
+    EditError, Editor, InputChannels, Project, Ticks, TrackId, TrackKind, UndoScope,
+};
 
 pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview};
 pub use input_monitoring::SPEAKERS as MONITORING_NOTICE;
@@ -121,6 +123,10 @@ pub(crate) struct Recording {
     interrupted: Vec<InterruptedRecording>,
 
     previews: Vec<RecordingPreview>,
+    /// The tracks of takes of notes that wait for the audio files of the same recording.
+    waiting: Vec<TrackId>,
+    /// The project as it will be with them. That is what plays until then.
+    landed: Option<Project>,
     unsaved: BTreeMap<TrackId, Unsaved>,
     overlay: Option<BTreeMap<TrackId, Overlay>>,
 }
@@ -138,6 +144,18 @@ struct Talking {
     device: Option<String>,
     /// For the thread of the call, until it takes it.
     voice: Option<VoiceIn>,
+}
+
+impl NoteTake {
+    /// Also what the hands have done to plug-ins. Returns what to tell about that.
+    fn land_with_rides(&self, editor: &mut Editor) -> Result<Vec<String>, EditError> {
+        self.land(editor)?;
+        Ok(self
+            .rides
+            .as_ref()
+            .map(|rides| rides.land(editor))
+            .unwrap_or_default())
+    }
 }
 
 impl Recording {
@@ -689,14 +707,7 @@ impl Recording {
             let notes = takes
                 .notes
                 .iter()
-                .map(|take| {
-                    take.land(editor).map(|_| {
-                        take.rides
-                            .as_ref()
-                            .map(|rides| rides.land(editor))
-                            .unwrap_or_default()
-                    })
-                })
+                .map(|take| take.land_with_rides(editor))
                 .collect::<Vec<_>>();
             let audio = takes
                 .audio
@@ -831,6 +842,45 @@ impl Recording {
         core.notice(text);
     }
 
+    /// While takes of notes wait for the audio files, tries how the project will be with them.
+    /// `changed` says that somebody has edited it. The planner has to `forget` their tracks
+    /// when that begins, changes or ends.
+    pub fn preview_takes(&mut self, editor: &mut Editor, changed: bool, forget: &mut Vec<TrackId>) {
+        let notes = &self.finishing.notes;
+        let waiting = !self.is_undone && notes.iter().any(NoteTake::makes_takes);
+        if !waiting {
+            forget.append(&mut self.waiting);
+            self.landed = None;
+            return;
+        }
+        if !changed && !self.waiting.is_empty() {
+            return;
+        }
+        if changed && !self.waiting.is_empty() {
+            for (preview, take) in self.previews.iter_mut().zip(notes) {
+                preview.notes = take.shown(editor, true);
+            }
+        }
+        self.waiting = notes.iter().map(|take| take.track).collect();
+        forget.extend(&self.waiting);
+        self.landed = editor
+            .preview(|editor| {
+                for take in notes {
+                    if !take.is_empty() && !take.can_use_track(editor) {
+                        return Err(EditError::Impossible("the recording needs a new track"));
+                    }
+                    take.land_with_rides(editor)?;
+                }
+                Ok(())
+            })
+            .ok();
+    }
+
+    /// What the playback plan is made of.
+    pub fn project_for_playback<'a>(&'a self, editor: &'a Editor) -> &'a Project {
+        self.landed.as_ref().unwrap_or_else(|| editor.project())
+    }
+
     /// What the plan must add during cycles and while the files are being completed.
     /// `None` unless it is different from the last time.
     pub fn take_overlay(&mut self) -> Option<BTreeMap<TrackId, Overlay>> {
@@ -844,6 +894,7 @@ impl Recording {
             self.finishing
                 .notes
                 .iter()
+                .filter(|take| !take.makes_takes())
                 .map(|take| (take.track, take.finished()))
                 .collect()
         } else {
@@ -900,8 +951,13 @@ impl Recording {
         };
         let mut new = Vec::new();
         if !self.is_undone {
-            for notes in &takes.notes {
-                new.push(preview_of_notes(core, notes, self.is_finishing()));
+            if self.is_finishing() && !self.waiting.is_empty() && !self.previews.is_empty() {
+                new = std::mem::take(&mut self.previews);
+                new.truncate(takes.notes.len());
+            } else {
+                for notes in &takes.notes {
+                    new.push(preview_of_notes(core, notes, self.is_finishing()));
+                }
             }
             new.extend(takes.audio.iter().map(|take| preview_of_audio(take, heard)));
         }
@@ -1426,7 +1482,7 @@ fn preview_of_notes(core: &Core, take: &NoteTake, is_over: bool) -> RecordingPre
         start,
         // Equal until it begins.
         end: if end > take.from { end } else { start },
-        notes: take.shown(is_over),
+        notes: take.shown(&core.editor, is_over),
         peaks: None,
         first_frame: 0,
         frames: 0,

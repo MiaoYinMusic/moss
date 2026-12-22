@@ -423,10 +423,22 @@ impl NoteTake {
 
     /// What is drawn while it grows. Of takes only the one that is played now, or that will
     /// be heard when `is_over`.
-    pub fn shown(&self, is_over: bool) -> Vec<NewNote> {
+    pub fn shown(&self, editor: &Editor, is_over: bool) -> Vec<NewNote> {
         match self.overlapping {
             OverlappingMidi::Merge => self.notes(),
-            OverlappingMidi::TakeFolder if is_over => self.finished().notes,
+            OverlappingMidi::TakeFolder if is_over => self
+                .regions(editor, self.track)
+                .into_iter()
+                .filter_map(|region| {
+                    let plays = region.plays?;
+                    region
+                        .takes
+                        .into_iter()
+                        .take(plays + 1)
+                        .reduce(|before, take| take.over(&before))
+                })
+                .flat_map(|take| take.notes)
+                .collect(),
             OverlappingMidi::TakeFolder => {
                 let notes = self.notes_at(self.now);
                 let notes = notes.filter(|(place, _)| place.pass == self.now.pass);
@@ -662,30 +674,8 @@ impl NoteTake {
         })
     }
 
-    /// All passes after punch-out, including the last key and pedal releases, or the take
-    /// that will be heard. Playback may restart anywhere before the audio files are ready.
+    /// All merged passes after punch-out, including the last key and pedal releases.
     pub fn finished(&self) -> Unsaved {
-        if self.overlapping == OverlappingMidi::TakeFolder {
-            let passes = self.passes();
-            let plays = self.plays(&passes);
-            let takes = passes
-                .into_iter()
-                .take_while(|p| p.number <= plays)
-                .map(|p| NewMidiTake {
-                    start: p.start,
-                    end: p.end,
-                    notes: p.notes.into_iter().map(|n| n.snapped).collect(),
-                    controls: p.controls,
-                });
-            let Some(take) = takes.reduce(|before, take| take.over(&before)) else {
-                return Unsaved::default();
-            };
-            return Unsaved {
-                notes: take.notes,
-                controls: take.controls,
-                silences: Some((take.start, take.end)),
-            };
-        }
         let controls = self.controls_at(self.now, true);
         Unsaved {
             notes: self.notes(),
@@ -748,17 +738,19 @@ impl NoteTake {
     }
 
     /// Somebody can have deleted the track meanwhile, or taken over its instrument.
-    fn usable_track(&self, editor: &mut Editor) -> Result<TrackId, EditError> {
+    pub fn can_use_track(&self, editor: &Editor) -> bool {
         let project = editor.project();
         let is_mine = (project.instrument(self.track))
             .is_none_or(|slot| editor.slot_locked_by(slot.id).is_none());
-        match project.track(self.track) {
-            Some(_) if is_mine => Ok(self.track),
-            found => {
-                let after = found.map(|track| track.id);
-                editor.add_track(TrackKind::Instrument, &self.track_name, after)
-            }
+        project.track(self.track).is_some() && is_mine
+    }
+
+    fn usable_track(&self, editor: &mut Editor) -> Result<TrackId, EditError> {
+        if self.can_use_track(editor) {
+            return Ok(self.track);
         }
+        let after = editor.project().track(self.track).map(|track| track.id);
+        editor.add_track(TrackKind::Instrument, &self.track_name, after)
     }
 }
 

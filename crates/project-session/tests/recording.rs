@@ -2326,3 +2326,46 @@ fn the_old_pedal_is_released_when_recording_a_take() {
         assert_eq!(peak(&rest) > 0.001, before || during, "{}", peak(&rest));
     }
 }
+
+#[test]
+fn the_finishing_duet_plays_the_same_take_after_redo_and_after_the_file_arrives() {
+    let (mut singer, keys) = duet();
+    let voice = singer.track;
+    singer.rig.edit(|e| e.mute_tracks(&[voice], true)).unwrap();
+    singer
+        .rig
+        .set_preferences(Preferences {
+            metronome_while_recording: false,
+            count_in_bars: 0,
+            input_quantize: Some(BEAT),
+            overlapping_midi: OverlappingMidi::TakeFolder,
+            ..Preferences::default()
+        })
+        .unwrap();
+    singer.rig.record().unwrap();
+    singer.listen(Duration::from_millis(1880));
+    let start = press(&singer.rig, 62);
+    singer.listen(Duration::from_millis(60));
+    release(&singer.rig, 62);
+    singer.rig.stop();
+    // The writer waits for its last buffer while only the output advances.
+    let listen = |rig: &mut Rig| {
+        rig.play_from(0);
+        let heard = rig.play_for(BAR_TIME);
+        rig.stop();
+        peak(&heard[2 * frames(3 * BEAT)..])
+    };
+    assert!(listen(&mut singer.rig) > 0.01);
+    assert!(clips(&singer.rig, keys).is_empty());
+    assert!(near(singer.rig.recording()[0].notes[0].start, start));
+    singer.rig.undo(UndoScope::Edits).unwrap();
+    assert!(singer.rig.recording().is_empty());
+    assert_eq!(listen(&mut singer.rig), 0.);
+    singer.rig.redo(UndoScope::Edits).unwrap();
+    assert!(listen(&mut singer.rig) > 0.01);
+    assert!(clips(&singer.rig, keys).is_empty());
+    singer.wait();
+    assert_eq!(singer.clips().len(), 1);
+    assert!(near(played(&singer.rig, keys)[0].0, start));
+    assert!(listen(&mut singer.rig) > 0.01);
+}

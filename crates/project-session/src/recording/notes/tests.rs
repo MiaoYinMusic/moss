@@ -344,7 +344,7 @@ fn a_last_pass_that_was_cut_off_in_its_first_bar_does_not_play() {
     for (key, pass) in [(60, 0), (62, 1), (64, 2)] {
         player.tap(key, pass, BEAT);
     }
-    assert_eq!(player.take.finished().notes[0].key, 62);
+    assert_eq!(player.take.shown(&player.editor, true)[0].key, 62);
     let played = player.played();
     assert_eq!(played, [(BEAT, BEAT + BEAT / 2, 62)]);
     let takes = vec![vec![60], vec![62], vec![64]];
@@ -373,7 +373,7 @@ fn while_a_take_is_played_nothing_else_of_its_track_is_heard() {
     player.tap(62, 1, BEAT);
     assert_eq!(now(&player), silent(0, BAR), "not even the pass before");
     let shown = |player: &Player| -> Vec<u8> {
-        let notes = player.take.shown(false).into_iter();
+        let notes = player.take.shown(&player.editor, false).into_iter();
         notes.map(|note| note.key).collect()
     };
     assert_eq!(shown(&player), [62]);
@@ -384,8 +384,8 @@ fn while_a_take_is_played_nothing_else_of_its_track_is_heard() {
     player.take.overlapping = OverlappingMidi::TakeFolder;
     player.tap(60, 0, BAR + BEAT);
     assert_eq!(now(&player), silent(BAR, MAX_TIME));
-    let finished = player.take.finished();
-    assert_eq!(finished.silences, Some((BAR, BAR + BEAT + BEAT / 2)));
+    let shown = player.take.shown(&player.editor, true);
+    assert_eq!((shown[0].start, shown[0].length), (BAR + BEAT, BEAT / 2));
 }
 
 #[test]
@@ -590,7 +590,12 @@ fn the_last_take_keeps_the_intro_and_the_end_of_the_previous_pass_even_before_la
         p.tap(62, 0, 2 * BAR + BEAT);
         p.tap(63, 1, BAR);
         p.take.look(heard(1, 2 * BAR), 0., p.cycle);
-        let mut finished: Vec<_> = p.take.finished().notes.iter().map(|n| n.key).collect();
+        let mut finished: Vec<_> = p
+            .take
+            .shown(&p.editor, true)
+            .iter()
+            .map(|n| n.key)
+            .collect();
         finished.sort();
         let played = p.played();
         assert_eq!(played.iter().map(|n| n.2).collect::<Vec<_>>(), [60, 63, 62]);
@@ -787,6 +792,143 @@ fn selecting_a_parameter_and_setting_it_at_the_same_tick_keeps_the_input_order()
             .map(|c| c.kind)
             .eq([101, 100, 6, 38].map(ControlKind::Controller))
     );
+}
+
+impl Player {
+    fn compare_plans(mut self) {
+        use crate::playback_plan::tests::live_track;
+        let mut recording = crate::recording::Recording::default();
+        recording.finishing.notes.push(self.take);
+        recording.update_overlay();
+        let overlay = recording.take_overlay();
+        recording.preview_takes(&mut self.editor, false, &mut Vec::new());
+        let project = recording.project_for_playback(&self.editor);
+        let before = live_track(project, self.track, overlay.as_ref());
+        let take = &recording.finishing.notes[0];
+        take.land(&mut self.editor).unwrap();
+        let after = live_track(self.editor.project(), self.track, None);
+        assert_eq!(before.notes, after.notes);
+        assert_eq!(before.controls, after.controls);
+    }
+}
+
+#[test]
+fn the_finishing_plan_ends_a_held_note_at_the_region_edge() {
+    let mut p = Player::of_takes(2);
+    p.cycle = None;
+    for start in [0, BAR] {
+        p.editor.add_midi_clip(p.track, start, BAR, "").unwrap();
+    }
+    p.play(ON, 60, heard(0, 3 * BEAT));
+    p.play(NoteKind::Off, 60, heard(0, 5 * BEAT));
+    p.tap(62, 0, 5 * BEAT);
+    p.compare_plans();
+}
+
+#[test]
+fn the_finishing_plan_keeps_the_attack_that_would_snap_past_the_end() {
+    let mut p = Player::of_takes(1);
+    p.cycle = None;
+    p.take.grid = Some(BEAT);
+    p.play(ON, 62, heard(0, 57_600));
+    p.play(NoteKind::Off, 62, heard(0, 59_520));
+    p.compare_plans();
+}
+
+#[test]
+fn the_finishing_plan_plays_both_notes_after_the_grid_moves_one_across_the_jump() {
+    let mut p = Player::of_takes(1);
+    p.take.grid = Some(BEAT);
+    p.play(ON, 62, heard(0, BAR - BEAT / 4));
+    p.play(NoteKind::Off, 62, heard(1, BEAT / 2));
+    p.tap(64, 1, BEAT);
+    p.compare_plans();
+}
+
+#[test]
+fn the_finishing_plan_matches_landing_for_random_keys_and_pedals() {
+    let mut seed = 0x1273_506b_u64;
+    let mut draw = |limit: Ticks| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 32) as Ticks % limit
+    };
+    for _ in 0..400 {
+        let bars = 1 + draw(3);
+        let mut p = Player::of_takes(bars);
+        if draw(2) == 0 {
+            p.cycle = None;
+        }
+        p.take.grid = (draw(2) == 0).then_some(BEAT);
+        for bar in 0..bars {
+            if draw(3) != 0 {
+                let clip = p.region_with_note(bar * BAR, 40 + bar as u8);
+                let source = p.editor.project().clip(clip).unwrap().source;
+                let pedal = |tick, amount| NewControl {
+                    tick,
+                    amount,
+                    kind: ControlKind::Controller(64),
+                };
+                p.editor
+                    .add_controls(source, &[pedal(0, 1.), pedal(3 * BEAT, 0.)])
+                    .unwrap();
+            }
+        }
+        let last = if p.cycle.is_some() { 2 } else { 0 };
+        for pass in 0..=last {
+            let end = if pass == last && last > 0 {
+                BEAT + draw(2 * BEAT)
+            } else {
+                bars * BAR
+            };
+            for tick in (0..end).step_by((BEAT / 4) as usize) {
+                let kind = match draw(8) {
+                    0 => PEDAL_DOWN,
+                    1 => PEDAL_UP,
+                    2 | 3 => ON,
+                    4 | 5 => NoteKind::Off,
+                    _ => continue,
+                };
+                p.play(kind, 60 + draw(4) as u8, heard(pass, tick));
+            }
+            p.take.look(heard(pass, end), 0., p.cycle);
+        }
+        p.compare_plans();
+    }
+}
+
+#[test]
+fn edits_while_waiting_change_the_preview_and_losing_the_track_ends_it() {
+    let mut p = Player::of_takes(2);
+    p.cycle = None;
+    p.play(ON, 60, heard(0, 3 * BEAT));
+    p.play(NoteKind::Off, 60, heard(0, 5 * BEAT));
+    let mut recording = crate::recording::Recording::default();
+    recording.finishing.notes.push(p.take);
+    let mut forget = Vec::new();
+    recording.preview_takes(&mut p.editor, false, &mut forget);
+    assert_eq!(forget, [p.track]);
+    let project = recording.project_for_playback(&p.editor);
+    assert_eq!(project.performance(p.track).notes[0].end, 5 * BEAT);
+    forget.clear();
+    recording.preview_takes(&mut p.editor, false, &mut forget);
+    assert!(forget.is_empty());
+
+    p.editor.add_midi_clip(p.track, BAR, BAR, "").unwrap();
+    recording.preview_takes(&mut p.editor, true, &mut forget);
+    assert_eq!(forget, [p.track]);
+    let project = recording.project_for_playback(&p.editor);
+    assert_eq!(project.performance(p.track).notes[0].end, BAR);
+    p.editor.delete_tracks(&[p.track]).unwrap();
+    recording.preview_takes(&mut p.editor, true, &mut forget);
+    assert_eq!(
+        recording.project_for_playback(&p.editor),
+        p.editor.project()
+    );
+
+    forget.clear();
+    recording.finishing.notes.clear();
+    recording.preview_takes(&mut p.editor, false, &mut forget);
+    assert_eq!(forget, [p.track]);
 }
 
 #[test]

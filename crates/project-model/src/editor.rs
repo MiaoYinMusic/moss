@@ -463,6 +463,32 @@ impl Editor {
             && !self.folder().is_some_and(ProjectFolder::is_read_only)
     }
 
+    /// The project as it would be after these edits. Nothing is changed, saved or shared.
+    pub fn preview(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<(), EditError>,
+    ) -> Result<Project, EditError> {
+        if self.draft.is_some() {
+            return Err(EditError::Impossible("a part of an edit cannot be tried"));
+        }
+        let before = (self.clock.last, self.next_number);
+        let mut after = None;
+        let result = self.group("", |editor| {
+            editor.keep_project();
+            edit(editor)?;
+            editor.settle();
+            after = Some(editor.project.clone());
+            // This takes all of it back, as if it had failed.
+            Err::<(), _>(EditError::Impossible("this was only tried"))
+        });
+        (self.clock.last, self.next_number) = before;
+        match (after, result) {
+            (Some(project), _) => Ok(project),
+            (None, Err(error)) => Err(error),
+            (None, Ok(())) => unreachable!("it always fails"),
+        }
+    }
+
     /// Several edits as one gesture: one step in the history, all or nothing.
     /// Inside, every edit sees the ones before it. Undo, redo, going back and
     /// saving are steps of their own and fail inside.
