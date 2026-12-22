@@ -265,7 +265,8 @@ impl Editor {
                 && plays.is_some()
                 && let Some(first) = others.split_off_first()
             {
-                editor.fill_clip(clip.id, first.end, &first.notes, &first.controls)?;
+                // Even a single tick can finish a note cut at the edge.
+                editor.fill_clip(clip.id, first.end, &first.notes, &first.controls, 1)?;
                 editor.settle();
                 if others.is_empty() {
                     return Ok(clip.id);
@@ -298,7 +299,7 @@ impl Editor {
             };
             let mut made = Vec::new();
             for take in others {
-                let (notes, controls) = in_source_time(&clip, &take.notes, &take.controls);
+                let (notes, controls) = in_source_time(&clip, &take.notes, &take.controls, 1);
                 let next = NewMidiTake {
                     alternative: take.alternative,
                     start: clip.to_source(take.start),

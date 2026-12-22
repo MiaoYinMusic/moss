@@ -2344,20 +2344,20 @@ fn the_finishing_duet_plays_the_same_take_after_redo_and_after_the_file_arrives(
         .unwrap();
     singer.rig.record().unwrap();
     singer.listen(Duration::from_millis(1880));
-    let start = press(&singer.rig, 62);
+    press(&singer.rig, 62);
     singer.listen(Duration::from_millis(60));
     release(&singer.rig, 62);
     singer.rig.stop();
     // The writer waits for its last buffer while only the output advances.
     let listen = |rig: &mut Rig| {
         rig.play_from(0);
-        let heard = rig.play_for(BAR_TIME);
+        let heard = rig.play_for(BAR_TIME + BEAT_TIME / 2);
         rig.stop();
-        peak(&heard[2 * frames(3 * BEAT)..])
+        peak(&heard[2 * frames(BAR)..])
     };
     assert!(listen(&mut singer.rig) > 0.01);
     assert!(clips(&singer.rig, keys).is_empty());
-    assert!(near(singer.rig.recording()[0].notes[0].start, start));
+    assert!(near(singer.rig.recording()[0].notes[0].start, BAR));
     singer.rig.undo(UndoScope::Edits).unwrap();
     assert!(singer.rig.recording().is_empty());
     assert_eq!(listen(&mut singer.rig), 0.);
@@ -2366,7 +2366,7 @@ fn the_finishing_duet_plays_the_same_take_after_redo_and_after_the_file_arrives(
     assert!(clips(&singer.rig, keys).is_empty());
     singer.wait();
     assert_eq!(singer.clips().len(), 1);
-    assert!(near(played(&singer.rig, keys)[0].0, start));
+    assert!(near(played(&singer.rig, keys)[0].0, BAR));
     assert!(listen(&mut singer.rig) > 0.01);
 }
 

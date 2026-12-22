@@ -574,7 +574,10 @@ fn a_take_keeps_a_last_note_that_would_snap_past_the_right_edge() {
         p.tap(60, 0, BEAT);
         p.play(ON, 62, heard(0, BAR - BEAT / 4));
         p.play(NoteKind::Off, 62, heard(0, BAR - BEAT / 8));
-        assert_eq!(p.played().last().unwrap().0, BAR - BEAT / 4);
+        assert_eq!(
+            p.played(),
+            [(BEAT, BEAT + BEAT / 2, 60), (BAR, BAR + BEAT / 8, 62)]
+        );
     }
 }
 
@@ -620,24 +623,28 @@ fn a_pedal_held_over_two_regions_starts_the_second_take_down() {
 }
 
 #[test]
-fn a_note_a_little_before_the_next_region_is_a_note_of_that_region() {
-    let mut p = Player::of_takes(2);
-    p.cycle = None;
-    for start in [0, BAR] {
-        p.editor.add_midi_clip(p.track, start, BAR, "").unwrap();
+fn a_tied_sixteenth_and_an_early_downbeat_keep_their_own_attacks() {
+    for early in [BEAT / 4, BEAT / 4 - 60, BEAT / 8] {
+        for alone in [false, true] {
+            let mut p = Player::of_takes(2);
+            p.cycle = None;
+            for start in [0, BAR] {
+                p.editor.add_midi_clip(p.track, start, BAR, "").unwrap();
+            }
+            let mut expected = Vec::new();
+            if !alone {
+                p.tap(60, 0, 0);
+                expected.push((0, BEAT / 2, 60));
+            }
+            p.play(ON, 62, heard(0, BAR - early));
+            p.play(NoteKind::Off, 62, heard(0, BAR + BEAT));
+            p.take.look(heard(0, 2 * BAR - 1), 0., None);
+            let next = alone && early <= BEAT / 8;
+            expected.push((if next { BAR } else { BAR - early }, BAR + BEAT, 62));
+            assert_eq!(p.played(), expected);
+            assert_eq!(p.takes()[0].0.len(), if next { 1 } else { 2 });
+        }
     }
-    p.tap(60, 0, 0);
-    p.play(ON, 62, heard(0, BAR - BEAT / 8));
-    p.play(NoteKind::Off, 62, heard(0, BAR + BEAT));
-    p.take.look(heard(0, 2 * BAR - 1), 0.0, None);
-    let played = p.played();
-    assert_eq!(played.len(), 2);
-    assert_eq!(
-        (played[1].0, played[1].1, played[1].2),
-        (BAR, BAR + BEAT, 62)
-    );
-    let starts: Vec<_> = p.regions().iter().map(|region| region.0).collect();
-    assert_eq!(starts, [0, BAR]);
 }
 
 impl Player {
@@ -742,7 +749,7 @@ fn a_new_region_ends_at_the_next_one_and_keeps_the_whole_note() {
     p.tap(62, 0, BAR);
     assert_eq!(
         p.played(),
-        [(BEAT, 2 * BEAT, 60), (BAR, BAR + BEAT / 2, 62)]
+        [(BEAT, 3 * BEAT, 60), (BAR, BAR + BEAT / 2, 62)]
     );
     let project = p.editor.project();
     let clip = project.clips_on(p.track).find(|c| c.start == 0).unwrap();
@@ -812,7 +819,7 @@ impl Player {
 }
 
 #[test]
-fn the_finishing_plan_ends_a_held_note_at_the_region_edge() {
+fn the_finishing_plan_plays_a_held_note_across_the_region_edge() {
     let mut p = Player::of_takes(2);
     p.cycle = None;
     for start in [0, BAR] {
@@ -916,7 +923,7 @@ fn edits_while_waiting_change_the_preview_and_losing_the_track_ends_it() {
     recording.preview_takes(&mut p.editor, true, &mut forget);
     assert_eq!(forget, [p.track]);
     let project = recording.project_for_playback(&p.editor);
-    assert_eq!(project.performance(p.track).notes[0].end, BAR);
+    assert_eq!(project.performance(p.track).notes[0].end, 5 * BEAT);
     p.editor.delete_tracks(&[p.track]).unwrap();
     recording.preview_takes(&mut p.editor, true, &mut forget);
     assert_eq!(
@@ -1116,4 +1123,409 @@ fn a_key_held_from_a_thirty_second_before_the_jump_belongs_to_the_next_pass_if_p
             assert_eq!(p.played(), [(0, BEAT, 50), (BAR - early, BAR, 60)]);
         }
     }
+}
+
+#[test]
+fn a_long_region_under_a_short_one_gets_one_take_with_both_its_parts() {
+    let mut p = Player::of_takes(4);
+    p.cycle = None;
+    let id = p.editor.add_midi_clip(p.track, 0, 4 * BAR, "").unwrap();
+    let source = p.editor.project().clip(id).unwrap().source;
+    let old: Vec<_> = (0..16)
+        .map(|i| NewNote {
+            start: i * BEAT,
+            length: BEAT - 100,
+            key: 40,
+            velocity: 100,
+        })
+        .collect();
+    p.editor.add_notes(source, &old).unwrap();
+    p.region_with_note(BAR, 45);
+    let expected: Vec<_> = (0..16)
+        .map(|i| {
+            let key = 60 + i as u8;
+            p.tap(key, 0, i * BEAT);
+            (i * BEAT, i * BEAT + BEAT / 2, key)
+        })
+        .collect();
+    p.take.look(heard(0, 4 * BAR), 0., None);
+    assert_eq!(p.played(), expected);
+    assert_eq!(p.regions(), [(0, 4 * BAR), (BAR, 2 * BAR)]);
+    let takes = p.takes();
+    assert_eq!(takes[0].0.len(), 2);
+    assert_eq!(takes[0].0[1].len(), 12);
+    assert_eq!(takes[1].0[1], [64, 65, 66, 67]);
+}
+
+#[test]
+fn a_key_goes_on_across_short_regions_until_only_a_sixteenth_is_left() {
+    let mut p = Player::of_takes(2);
+    p.cycle = None;
+    let step = BEAT / 4;
+    for i in 0..8 {
+        p.editor
+            .add_midi_clip(p.track, BAR + i * step, step, "")
+            .unwrap();
+    }
+    p.play(ON, 60, heard(0, BAR));
+    p.play(NoteKind::Off, 60, heard(0, BAR + 2 * BEAT));
+    assert_eq!(p.played(), [(BAR, BAR + 7 * step, 60)]);
+    assert_eq!(p.takes()[7].0.len(), 1);
+}
+
+#[test]
+fn a_short_overhang_of_a_key_and_pedal_only_plays_if_the_next_region_gets_a_take() {
+    for more in [false, true] {
+        let mut p = Player::of_takes(2);
+        p.cycle = None;
+        p.region_with_note(0, 40);
+        p.region_with_note(BAR, 41);
+        p.play(ON, 60, heard(0, 3 * BEAT));
+        p.play(PEDAL_DOWN, 0, heard(0, 3 * BEAT));
+        let up = BAR + BEAT / 4;
+        p.play(NoteKind::Off, 60, heard(0, up));
+        p.play(PEDAL_UP, 0, heard(0, up));
+        let (end, next) = if more {
+            p.tap(62, 0, BAR + BEAT);
+            (up, (BAR + BEAT, BAR + BEAT + BEAT / 2, 62))
+        } else {
+            (BAR, (BAR, BAR + BEAT, 41))
+        };
+        assert_eq!(p.played(), [(3 * BEAT, end, 60), next]);
+        assert_eq!(p.pedal(), [(3 * BEAT, true), (end, false)]);
+    }
+}
+
+#[test]
+fn keys_struck_when_the_output_stops_are_all_inside_the_last_take() {
+    let mut p = Player::of_takes(2);
+    p.cycle = None;
+    p.region_with_note(0, 40);
+    p.tap(60, 0, BEAT);
+    let stop = BAR + BEAT;
+    let mut expected = vec![(BEAT, BEAT + BEAT / 2, 60)];
+    for key in 61..=64 {
+        p.play(ON, key, if key == 61 { heard(0, stop) } else { None });
+        p.play(NoteKind::Off, key, None);
+        expected.push((stop, stop + SHORTEST, key));
+    }
+    assert_eq!(p.played(), expected);
+}
+
+#[test]
+fn a_key_struck_on_the_edge_at_stop_plays_in_the_region_that_begins_there() {
+    for first in [false, true] {
+        for advance in [0, 1] {
+            let mut p = Player::of_takes(2);
+            p.cycle = None;
+            let mut expected = Vec::new();
+            if first {
+                p.region_with_note(0, 40);
+                p.tap(58, 0, BEAT);
+                expected.push((BEAT, BEAT + BEAT / 2, 58));
+            }
+            p.region_with_note(BAR, 41);
+            p.play(ON, 60, heard(0, BAR));
+            p.take.look(heard(0, BAR + advance), 0., None);
+            expected.push((BAR, BAR + SHORTEST, 60));
+            assert_eq!(p.played(), expected);
+        }
+    }
+}
+
+#[test]
+fn the_last_attack_snapped_past_stop_plays_in_the_gap_even_when_chosen_later() {
+    for (edge, next) in [
+        (2 * BAR, 3 * BAR),
+        (2 * BAR, 2 * BAR + BEAT),
+        (BAR, BAR + BEAT),
+    ] {
+        for existing in [true, false] {
+            let mut p = Player::of_takes(next / BAR + 1);
+            p.take.grid = Some(BEAT);
+            if existing {
+                p.editor.add_midi_clip(p.track, 0, edge, "").unwrap();
+            }
+            p.region_with_note(next, 41);
+            let first = next.max(6 * BEAT);
+            p.play(ON, 61, heard(0, first));
+            p.play(NoteKind::Off, 61, heard(0, first + BEAT));
+            p.play(ON, 62, heard(1, edge - BEAT / 4));
+            p.play(NoteKind::Off, 62, heard(1, edge - BEAT / 8));
+            let mut played = p.played();
+            if edge == BAR {
+                assert_eq!(played, [(first, first + BEAT, 61)]);
+                p.choose(0, 1);
+                played = p.music();
+            }
+            assert_eq!(
+                played,
+                [(edge, edge + BEAT / 8, 62), (first, first + BEAT, 61)]
+            );
+        }
+    }
+}
+
+#[test]
+fn the_grid_can_grow_a_region_into_the_gap_after_a_shorter_last_pass() {
+    let mut p = Player::of_takes(2);
+    p.take.grid = Some(BEAT);
+    let id = p.editor.add_midi_clip(p.track, 0, BAR, "").unwrap();
+    p.editor.trim_right(&[(id, BAR)]).unwrap();
+    let next = BAR + 3 * BEAT;
+    p.editor.add_midi_clip(p.track, next, BEAT, "").unwrap();
+    p.tap(60, 0, next);
+    p.play(ON, 62, heard(1, BAR + BEAT * 5 / 8));
+    p.play(NoteKind::Off, 62, heard(1, BAR + BEAT * 6 / 8));
+    p.take.look(heard(1, BAR + BEAT * 7 / 8), 0., p.cycle);
+    assert_eq!(
+        p.played(),
+        [
+            (5 * BEAT, 5 * BEAT + BEAT / 8, 62),
+            (next, next + BEAT / 2, 60)
+        ]
+    );
+}
+
+impl Player {
+    /// Repeating the current value at a region edge leaves the pedal where it is.
+    fn pedal(&self) -> Vec<(Ticks, bool)> {
+        let mut down = false;
+        self.controls(ControlKind::Controller(64))
+            .into_iter()
+            .filter_map(|(tick, value)| {
+                let before = std::mem::replace(&mut down, value != 0.);
+                (down != before).then_some((tick, down))
+            })
+            .collect()
+    }
+}
+
+struct Dice(u64);
+
+impl Dice {
+    fn draw(&mut self, limit: Ticks) -> Ticks {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (self.0 >> 32) as Ticks % limit
+    }
+
+    /// Old notes have keys below 60. Some lie behind a trimmed edge.
+    fn player(&mut self) -> Player {
+        let mut p = Player::of_takes(3);
+        let mut left = self.draw(6);
+        while left > 0 {
+            let start = self.draw(20) * BEAT / 2;
+            let length = (1 + self.draw(6)) * BEAT;
+            let id = p.editor.add_midi_clip(p.track, start, length, "").unwrap();
+            let clip = p.editor.project().clip(id).unwrap();
+            let notes = [start, start + length / 2].map(|tick| NewNote {
+                start: clip.to_source(tick),
+                length: BEAT / 4,
+                key: 40 + left as u8,
+                velocity: 90,
+            });
+            p.editor.add_notes(clip.source, &notes).unwrap();
+            let middle = start + length / 2;
+            match self.draw(5) {
+                0 => p.editor.trim_left(&[(id, middle)]).unwrap(),
+                1 => p.editor.trim_right(&[(id, middle)]).unwrap(),
+                2 if left > 1 => {
+                    p.editor.split_clips(&[id], middle).unwrap();
+                    left -= 1;
+                }
+                _ => {}
+            }
+            left -= 1;
+        }
+        p
+    }
+}
+
+#[test]
+fn random_keys_and_pedals_play_once_at_their_own_times_across_regions() {
+    for seed in 1..=2000 {
+        let mut dice = Dice(seed);
+        let mut p = dice.player();
+        p.cycle = None;
+        let regions = p.regions();
+        let mut events = Vec::new();
+        let mut expected = Vec::new();
+        let stop = 3 * BAR;
+        let mut foot = Vec::new();
+        let mut tick = dice.draw(48);
+        while tick < 192 {
+            let down = foot.len() % 2 == 0;
+            let at = tick * BEAT / 16;
+            foot.push((at, down));
+            events.push((at, 0, if down { PEDAL_DOWN } else { PEDAL_UP }));
+            tick += 1 + dice.draw(96);
+        }
+        if foot.len() % 2 == 1 {
+            foot.push((stop, false));
+        }
+        for key in 60..61 + dice.draw(9) as u8 {
+            let start = dice.draw(192) * BEAT / 16;
+            let end = (start + (1 + dice.draw(80)) * BEAT / 16).min(stop);
+            events.extend([(start, key, ON), (end, key, NoteKind::Off)]);
+            expected.push((start, end, key));
+        }
+        events.sort_by_key(|e| e.0);
+        for (tick, key, kind) in events {
+            p.play(kind, key, heard(0, tick));
+        }
+        p.take.look(heard(0, stop), 0., None);
+        // A region under another only records from its first part to its last.
+        let spans: BTreeMap<_, _> = p
+            .take
+            .regions(&p.editor, p.track)
+            .into_iter()
+            .filter_map(|r| Some((r.into?, r.start..r.until)))
+            .collect();
+        let played = p.played();
+        let new: Vec<_> = played.iter().filter(|n| n.2 >= 60).collect();
+        let edge = |tick| regions.iter().any(|&(a, b)| tick == a || tick == b);
+        let ends =
+            |heard, end| heard == end || (heard < end && end - heard <= EARLY && edge(heard));
+        let once = |&(start, end, key): &(Ticks, Ticks, u8)| {
+            new.iter().any(|&&(a, b, k)| {
+                k == key
+                    && ends(b, end)
+                    && (a == start || (start < a && a < end && a - start <= DOWNBEAT && edge(a)))
+            })
+        };
+        assert!(
+            new.len() == expected.len() && expected.iter().all(once),
+            "{seed}: {regions:?} {expected:?} played {played:?}"
+        );
+        let pedal = p.pedal();
+        let right = pedal.iter().zip(&foot).all(|(&(a, down), &(b, pressed))| {
+            down == pressed && if down { a == b } else { ends(a, b) }
+        });
+        assert!(
+            right && foot.len() == pedal.len(),
+            "{seed}: {regions:?} {expected:?} pedal {foot:?} played {pedal:?}"
+        );
+        let project = p.editor.project();
+        for clip in project.clips_on(p.track).filter(|c| c.chosen.is_some()) {
+            let old = project.performance_alone(&[clip]).notes;
+            let span = &spans[&clip.id];
+            assert!(
+                old.iter()
+                    .all(|n| n.start >= span.end || n.end <= span.start || n.key >= 60),
+                "{seed}: {regions:?} old notes in {old:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn random_passes_keep_every_key_and_move_in_view_and_play_the_chosen_attacks() {
+    for seed in 1..=1000 {
+        let mut dice = Dice(seed);
+        let mut p = dice.player();
+        p.take.grid = Some([BEAT / 4, BEAT, BAR][dice.draw(3) as usize]);
+        let start = dice.draw(5) * BEAT / 2;
+        p.take.from = start;
+        p.cycle = Some((start, 3 * BAR));
+        let last = dice.draw(4) as u32;
+        let mut key = 60;
+        let mut moves = Vec::new();
+        for pass in 0..=last {
+            let end = if pass == last {
+                start + 1 + dice.draw(3 * BAR - start)
+            } else {
+                3 * BAR - 1
+            };
+            let mut events = Vec::new();
+            for _ in 0..dice.draw(7) {
+                let start = start + dice.draw(end - start + 1);
+                events.push((start, key, ON));
+                events.push(((start + dice.draw(BEAT)).min(end), key, NoteKind::Off));
+                key += 1;
+            }
+            let tick = start + dice.draw(end - start + 1);
+            let value = (pass + 1) as f32 / 4.;
+            moves.push((tick, value));
+            events.push((
+                tick,
+                0,
+                NoteKind::Control {
+                    controller: 11,
+                    value,
+                },
+            ));
+            events.sort_by_key(|e| e.0);
+            for (tick, key, kind) in events {
+                p.play(kind, key, heard(pass, tick));
+            }
+            p.take.look(heard(pass, end), 0., p.cycle);
+        }
+        let passes = p.take.passes();
+        let chosen = p.take.plays(&passes);
+        let played = p.played();
+        let project = p.editor.project();
+        let mut visible = BTreeSet::new();
+        let mut controls = Vec::new();
+        for clip in project.clips_on(p.track) {
+            let takes = project.takes_of(clip).into_iter().flat_map(|f| &f.takes);
+            for source in takes.map(|t| t.source).chain([clip.source]) {
+                let shown = clip.source_start..clip.source_end;
+                let notes = project.notes(source);
+                visible.extend(
+                    notes
+                        .iter()
+                        .filter(|n| shown.contains(&n.start))
+                        .map(|n| n.key),
+                );
+                let events = project.controls(source);
+                controls.extend(
+                    events
+                        .iter()
+                        .filter(|c| shown.contains(&c.tick))
+                        .map(|c| (clip.to_timeline(c.tick), c.amount)),
+                );
+            }
+        }
+        assert!(
+            (60..key).all(|k| visible.contains(&k)),
+            "{seed}: {key} {visible:?}"
+        );
+        assert!(
+            moves.iter().all(|m| controls.contains(m)),
+            "{seed}: {moves:?} {controls:?}"
+        );
+        let pass = passes.iter().find(|pass| pass.number == chosen).unwrap();
+        for note in &pass.notes {
+            assert!(played.iter().any(|n| n.2 == note.key), "{seed}: {played:?}");
+        }
+    }
+}
+
+#[test]
+fn even_one_tick_of_a_key_goes_on_if_the_next_region_has_an_attack() {
+    let mut p = Player::of_takes(2);
+    p.cycle = None;
+    p.region_with_note(0, 40);
+    p.region_with_note(BAR, 41);
+    p.play(ON, 60, heard(0, BEAT));
+    p.play(NoteKind::Off, 60, heard(0, BAR + 1));
+    p.tap(62, 0, BAR + BEAT);
+    assert_eq!(
+        p.played(),
+        [(BEAT, BAR + 1, 60), (BAR + BEAT, BAR + BEAT + BEAT / 2, 62)]
+    );
+}
+
+#[test]
+fn a_key_and_pedal_go_on_when_the_lower_region_ends_under_the_upper_one() {
+    let mut p = Player::of_takes(2);
+    p.cycle = None;
+    p.region_with_note(0, 40);
+    p.region_with_note(2 * BEAT, 41);
+    p.play(ON, 60, heard(0, BEAT));
+    p.play(PEDAL_DOWN, 0, heard(0, BEAT));
+    p.play(NoteKind::Off, 60, heard(0, 5 * BEAT));
+    p.play(PEDAL_UP, 0, heard(0, 5 * BEAT));
+    assert_eq!(p.played(), [(BEAT, 5 * BEAT, 60)]);
+    assert_eq!(p.pedal(), [(BEAT, true), (5 * BEAT, false)]);
 }

@@ -369,20 +369,24 @@ impl Project {
             .zip(windows.last())
             .is_some_and(|(a, b)| a.source != b.source)
             && windows.iter().any(|w| self.goes_on(w.source));
+        // A cut can fall inside another region when the two overlap.
+        if join {
+            for window in windows {
+                edges.entry(window.to).or_default();
+            }
+        }
         for &window in windows {
             self.play_notes(window, &mut performance.notes, join.then_some(&mut edges));
             let first = performance.controls.len();
             self.play_controls(window, &mut performance.controls, &mut releases);
             if join {
-                let at = performance.controls[first..]
-                    .iter()
-                    .take_while(|c| c.tick == window.from);
-                for c in at.filter(|c| c.kind.is_held() && c.amount != 0.) {
-                    edges
-                        .entry(window.from)
-                        .or_default()
-                        .held
-                        .push((window.source, c.kind));
+                for c in &performance.controls[first..] {
+                    if c.kind.is_held()
+                        && c.amount != 0.
+                        && let Some(edge) = edges.get_mut(&c.tick)
+                    {
+                        edge.held.push((window.source, c.kind));
+                    }
                 }
             }
         }
@@ -674,8 +678,8 @@ impl Project {
             if start < end {
                 if let Some(edges) = edges.as_deref_mut() {
                     let event = (window.source, played.len(), whole);
-                    if start == window.from {
-                        edges.entry(start).or_default().attacks.push(event);
+                    if let Some(edge) = edges.get_mut(&start) {
+                        edge.attacks.push(event);
                     }
                     if whole > end {
                         edges.entry(end).or_default().cuts.push(event);

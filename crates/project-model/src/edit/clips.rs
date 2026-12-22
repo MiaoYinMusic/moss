@@ -233,7 +233,7 @@ impl Editor {
         self.edit(ChangeKind::Edit, "Record", |editor| {
             let Some(into) = into else {
                 let clip = editor.new_bars((track, track), start, end)?;
-                return editor.fill_clip(clip, end, notes, controls);
+                return editor.fill_clip(clip, end, notes, controls, SHORTEST);
             };
             let clip = editor.find_clip(into)?;
             let zero = clip.to_timeline(0);
@@ -244,9 +244,9 @@ impl Editor {
                     .filter(|control| control.tick < zero)
                     .collect();
                 let before = editor.new_bars((clip.track, clip.sound_from), first, zero)?;
-                editor.fill_clip(before, zero, &early, &controls)?;
+                editor.fill_clip(before, zero, &early, &controls, SHORTEST)?;
             }
-            editor.fill_clip(into, end, &notes, controls)
+            editor.fill_clip(into, end, &notes, controls, SHORTEST)
         })
     }
 
@@ -272,11 +272,12 @@ impl Editor {
         end: Ticks,
         notes: &[NewNote],
         controls: &[NewControl],
+        shortest: Ticks,
     ) -> Result<ClipId, EditError> {
         let first = notes.iter().map(|note| note.start);
         let first = first.chain(controls.iter().map(|control| control.tick));
         let clip = self.fit_edges(clip, first.min(), end)?;
-        let (notes, controls) = in_source_time(&clip, notes, controls);
+        let (notes, controls) = in_source_time(&clip, notes, controls, shortest);
         for note in &notes {
             self.put_note(clip.source, note)?;
         }
@@ -1610,12 +1611,13 @@ pub(super) fn in_source_time(
     clip: &Clip,
     notes: &[NewNote],
     controls: &[NewControl],
+    shortest: Ticks,
 ) -> (Vec<NewNote>, Vec<NewControl>) {
     let notes = notes.iter().map(|note| {
         // Somebody who plays a little before the beginning means it.
         let start = clip.to_source(note.start).max(0);
         let end = clip.to_source(note.start.saturating_add(note.length));
-        let length = (end - start).max(SHORTEST);
+        let length = (end - start).max(shortest);
         NewNote {
             start,
             length,
