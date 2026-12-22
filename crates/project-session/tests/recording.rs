@@ -2369,3 +2369,39 @@ fn the_finishing_duet_plays_the_same_take_after_redo_and_after_the_file_arrives(
     assert!(near(played(&singer.rig, keys)[0].0, start));
     assert!(listen(&mut singer.rig) > 0.01);
 }
+
+fn recording_over_an_attack(start: Ticks, count_in_bars: u32) -> Rig {
+    let (mut rig, track) = pianist();
+    rig.set_preferences(Preferences {
+        metronome_while_recording: false,
+        count_in_bars,
+        overlapping_midi: OverlappingMidi::TakeFolder,
+        ..Preferences::default()
+    })
+    .unwrap();
+    rig.edit(|e| {
+        let clip = e.add_midi_clip(track, 0, 2 * BAR, "")?;
+        let source = e.project().clip(clip).unwrap().source;
+        let note = NewNote {
+            start,
+            length: BEAT,
+            key: 60,
+            velocity: 127,
+        };
+        e.add_notes(source, &[note])
+    })
+    .unwrap();
+    rig
+}
+
+#[test]
+fn an_old_attack_just_before_the_jump_or_stop_is_silent_while_recording() {
+    for cycling in [false, true] {
+        let mut rig = recording_over_an_attack(BAR - BEAT / 8, 0);
+        rig.set_cycle(Some((0, BAR)), cycling);
+        rig.record().unwrap();
+        let heard = rig.play_for(BAR_TIME);
+        rig.stop();
+        assert_eq!(peak(&heard), 0., "cycle on: {cycling}");
+    }
+}

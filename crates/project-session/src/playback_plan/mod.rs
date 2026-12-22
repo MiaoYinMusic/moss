@@ -564,18 +564,18 @@ impl Mix {
 
 impl Overlay {
     fn onto(&self, planned: &Planned) -> (Arc<[PlanNote]>, Arc<[PlanControl]>) {
-        let (from, until) = self.silences.unwrap_or((0, 0));
-        // As the take will have it, see `Editor::record_midi_takes`.
-        let left = planned.notes.iter().filter_map(|note| {
-            let begins = |edge| begins_behind(note.start, note.end, edge);
-            match begins(from) && !begins(until) {
-                true => None,
-                false if note.start < from => Some(PlanNote {
-                    end: note.end.min(from),
-                    ..*note
-                }),
-                false => Some(*note),
+        let left = planned.notes.iter().copied().filter_map(|mut note| {
+            let Some((from, until)) = self.silences else {
+                return Some(note);
+            };
+            // Even an early attack for the next bar would sound before the jump.
+            if note.start < until && begins_behind(note.start, note.end, from) {
+                return None;
             }
+            if note.start < from {
+                note.end = note.end.min(from);
+            }
+            Some(note)
         });
         let (planned, new) = (&planned.controls, &self.controls);
         let mut controls: Vec<_> = match self.silences {
