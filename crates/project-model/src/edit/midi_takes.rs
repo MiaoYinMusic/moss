@@ -113,19 +113,19 @@ struct Rest {
 }
 
 impl Rest {
-    /// `goes_on` says that the region is longer than the new part, and `new` is in it.
-    fn around(
-        (notes, controls): (&[NewNote], &[NewControl]),
-        (from, to): (Ticks, Ticks),
-        goes_on: bool,
-        new: &[NewControl],
-    ) -> Self {
+    fn around(before: &NewMidiTake, take: &NewMidiTake) -> Self {
+        let (from, to) = (take.start, take.end);
+        let goes_on = to < before.end;
+        let controls = &before.controls;
+        let new = &take.controls;
+        let last = take.notes.iter().map(|note| note.start).max();
         let mut rest = Self::default();
-        for note in notes {
-            let stays = match goes_on {
-                true => begins_behind(note.start, note.start + note.length, to),
-                false => note.start >= to,
-            };
+        for note in &before.notes {
+            // A late stop can leave the downbeat to the old take, unless it was played again.
+            let stays = note.start >= to
+                || goes_on
+                    && begins_behind(note.start, note.start + note.length, to)
+                    && last.is_none_or(|at| at < note.start.saturating_sub(A_LITTLE));
             let length = match begins_behind(note.start, note.start + note.length, from) {
                 _ if stays => note.length,
                 true => continue,
@@ -210,12 +210,7 @@ impl NewMidiTake {
     /// This one with what `before` has outside its part. That is what somebody would hear who
     /// had recorded one after the other.
     pub fn over(self, before: &Self) -> Self {
-        let rest = Rest::around(
-            (&before.notes, &before.controls),
-            (self.start, self.end),
-            self.end < before.end,
-            &self.controls,
-        );
+        let rest = Rest::around(before, &self);
         let mut notes = rest.notes;
         notes.extend(self.notes);
         notes.sort_by_key(|n| n.start);

@@ -1012,6 +1012,7 @@ impl Editor {
                 editor.check_player(&clip)?;
                 // An alias plays the notes of the deleted take until this is written.
                 if folder.kind == TrackKind::Instrument {
+                    editor.put(id, Field::VERSION, Value::Unset);
                     editor.put_choice(id, replacement)?;
                     continue;
                 }

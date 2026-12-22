@@ -1613,3 +1613,63 @@ fn ordinary_passes_in_the_same_recording_as_takes_are_prepared_too() {
         .collect();
     assert!(sizes.iter().all(|&n| n <= 4_194_304), "{sizes:?}");
 }
+
+#[test]
+fn deleting_the_pinned_take_lets_the_replacement_play() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = e.play_in(track, None, &passes(0, &[60, 62]));
+    let version = e.render(clip).unwrap();
+    e.pin_version(clip, Some(version)).unwrap();
+    e.delete_take(Choice::Take(e.takes_in(clip).takes[1].id))
+        .unwrap();
+    assert_eq!(e.project().clip(clip).unwrap().pinned, None);
+    assert_eq!(keys(&e, track), [60]);
+}
+
+#[test]
+fn stopping_a_little_late_keeps_the_downbeat_unless_there_is_a_new_attack() {
+    let old = pass(0, 2 * BAR, &[(BAR, 60)]);
+    for attack in [false, true] {
+        let mut new = pass(0, BAR + BEAT / 8, &[(0, 62)]);
+        let expected = if attack {
+            new.notes.push(note(BAR - BEAT / 4, BEAT, 60));
+            BAR - BEAT / 4
+        } else {
+            BAR
+        };
+        let combined = new.clone().over(&old);
+        let starts: Vec<_> = combined.notes.iter().map(|n| n.start).collect();
+        assert_eq!(starts, [0, expected]);
+        let mut e = editor(0);
+        let track = e.keys_track();
+        let clip = e.play_in(track, None, std::slice::from_ref(&old));
+        e.play_in(track, Some(clip), &[new]);
+        assert_eq!(
+            played(&e, track),
+            [(0, BEAT, 62), (expected, expected + BEAT, 60)]
+        );
+    }
+}
+
+#[test]
+fn undo_cannot_restore_a_take_that_somebody_has_already_brought_back() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let track = anna.keys_track();
+    let clip = anna.play_in(track, None, &passes(0, &[60, 62]));
+    let take = anna.takes_in(clip).takes[0].id;
+    band.sync_all();
+    band.editors[0].delete_take(Choice::Take(take)).unwrap();
+    band.editors[1].choose(clip, 0).unwrap();
+    settle_pair(&mut band, 0);
+    band.editors[1].choose(clip, 1).unwrap();
+    settle_pair(&mut band, 1);
+    let anna = &mut band.editors[0];
+    assert!(!anna.is_deleted(take.0));
+    assert_eq!(anna.takes_in(clip).takes.len(), 2);
+    assert!(matches!(
+        anna.undo(UndoScope::Edits),
+        Err(EditError::UndoBlocked { .. })
+    ));
+}
