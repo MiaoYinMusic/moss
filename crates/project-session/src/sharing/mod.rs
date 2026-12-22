@@ -370,10 +370,20 @@ impl Sharing {
     }
 
     /// The client for the call, with a number that tells it from the ones before. Not for a
-    /// project that the server has not accepted yet.
-    pub fn calls_through(&self) -> Option<(u64, &Client)> {
+    /// project that the server has not accepted yet, and never for one on this Mac only.
+    pub fn calls_through(&self, core: &Core) -> Option<(u64, &Client)> {
         let client = self.client.as_ref().filter(|_| self.creating.is_none())?;
-        Some((self.client_number, client))
+        (!self.is_only_here(core)).then_some((self.client_number, client))
+    }
+
+    /// Shared by a copy of Moss on this Mac, this one or another. Its people sit beside each
+    /// other, so it has no call.
+    pub fn is_only_here(&self, core: &Core) -> bool {
+        let Some(invite) = &self.invite else {
+            return false;
+        };
+        // Whatever the settings say, the server is inside this copy.
+        self.host.is_some() || is_only_here(core, invite)
     }
 
     fn is_connected(&self) -> bool {
@@ -1314,6 +1324,12 @@ impl Sharing {
             }
         }
     }
+}
+
+/// A moss:// invitation is for the server inside a copy of Moss on this Mac, unless a
+/// server in the settings has its address. A server on 127.0.0.1 can be added with its key.
+fn is_only_here(core: &Core, invite: &Invite) -> bool {
+    matches!(invite.address, Address::Local(_)) && !core.profile.has_server(&invite.address)
 }
 
 fn is_from_here(core: &Core, invite: &Invite) -> bool {

@@ -14,7 +14,8 @@ fn window(cx: &mut TestAppContext) -> (support::Rig, Rig<'_>, OfflineInput) {
     let (session, _) = Session::open(&ben.song(), ben.setup()).unwrap();
     let mut rig = Rig::with(session, ben, cx);
     let started = std::time::Instant::now();
-    while rig.call().status != CallStatus::Ready {
+    // The others come in a message after the one that opens the call.
+    while rig.call().status != CallStatus::Ready || rig.call().callers.is_empty() {
         assert!(started.elapsed() < support::LIMIT);
         rig.tick();
         std::thread::sleep(support::TICK);
@@ -76,16 +77,47 @@ fn the_microphone_is_there_only_where_people_elsewhere_can_listen(cx: &mut TestA
             session.share().unwrap();
         });
     });
-    let started = std::time::Instant::now();
-    while rig.call().status != CallStatus::Ready {
-        assert!(started.elapsed() < support::LIMIT);
-        rig.tick();
-        std::thread::sleep(support::TICK);
-    }
+    rig.tick();
+    assert_eq!(rig.call().status, CallStatus::OnlyHere);
     assert!(rig.cx.debug_bounds("call-microphone").is_none());
     rig.cx.dispatch_action(ToggleCallMicrophone);
     rig.tick();
     assert!(!rig.call().microphone, "nothing would show that it is on");
+    assert!(rig.said().contains("on this Mac only"), "{}", rig.said());
+}
+
+#[gpui::test]
+fn whoever_joins_on_the_same_mac_has_no_microphone_either(cx: &mut TestAppContext) {
+    let mut anna = support::Rig::new("Anna");
+    anna.share().unwrap();
+    anna.until("the invitation", |s| s.sharing().unsent == 0);
+    let mut ben = support::Rig::without_project("Ben");
+    ben.join(&anna.sharing().invite.clone().unwrap());
+    ben.close();
+    let (session, _) = Session::open(&ben.song(), ben.setup()).unwrap();
+    let mut rig = Rig::with(session, ben, cx);
+    let _microphone = rig.microphone();
+    let online = |rig: &Rig| {
+        rig.cx.read(|cx| {
+            let people = rig.document.read(cx).session().people();
+            people.iter().filter(|person| person.is_online).count()
+        })
+    };
+    let started = std::time::Instant::now();
+    while online(&rig) < 2 {
+        assert!(started.elapsed() < support::LIMIT);
+        anna.tick();
+        rig.tick();
+        std::thread::sleep(support::TICK);
+    }
+    assert_eq!(rig.call().status, CallStatus::OnlyHere);
+    rig.click_widget("side-people");
+    rig.frames();
+    assert!(rig.cx.debug_bounds("call-microphone").is_none());
+    assert!(rig.cx.debug_bounds("hear-call").is_none());
+    rig.cx.dispatch_action(ToggleCallMicrophone);
+    rig.tick();
+    assert!(!rig.call().microphone);
     assert!(rig.said().contains("on this Mac only"), "{}", rig.said());
 }
 
