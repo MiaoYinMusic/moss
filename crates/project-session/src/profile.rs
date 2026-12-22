@@ -211,6 +211,12 @@ impl Profile {
         !self.server_unsaved() && data.chosen.is_some_and(|i| data.servers[i].key.is_some())
     }
 
+    /// Whether one of the servers in the settings has this address.
+    pub(crate) fn has_server(&self, address: &Address) -> bool {
+        let data = self.data.borrow();
+        data.servers.iter().any(|server| server.address == *address)
+    }
+
     pub fn chosen_server(&self) -> Option<SavedServer> {
         if self.server_unsaved() {
             return None;

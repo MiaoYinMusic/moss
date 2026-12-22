@@ -81,6 +81,7 @@ AudioInput ─► VoiceIn ─► Gate ─► Encoder ─► VoiceConnection::say
 ```
 
 - `Call` in `Session` tracks the `Sharing` client on each tick. A client change ends the call and rejoins with the microphone off. The `moss call` thread keeps sending and receiving even if the window stalls. On sleep, prolonged disconnection or input removal, the thread stops sending first. The window explains why later.
+- A project shared on this Mac only has no call. There `Sharing::calls_through` gives `Call` no client, on either side, and the status is `CallStatus::OnlyHere`. A `moss://` invitation counts as this Mac only, unless its address is a server in Settings → Sharing, like the loopback server of the stories. For the copy of Moss that runs the server, it always counts.
 - Voice uses its own connection. It requests one with the reserved `wire::VOICE` value in `Hello.seen`. Older servers reject this under their existing rules. Only that exact reply means the server is too old.
 - Packet numbers advance with the speaker’s clock even during silence. The listener uses them to estimate each packet’s delay and decide how long to wait.
 - `VoiceOut` enters the output after metering and limiting. It stays out of mixes, renders and measurements. `VoiceIn` has its own recording input slot, leaving all 64 recording slots available.

@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use gpui::App;
 use moss_project_model::{Automated, MIN_VOLUME_DB, Project, Track, TrackId};
-use moss_project_session::{AutomationMode, Session, SharingStatus};
+use moss_project_session::{AutomationMode, CallStatus, Session, SharingStatus};
 
 use crate::application;
 use crate::project_window::workspace::Workspace;
@@ -393,7 +393,8 @@ fn write_people(out: &mut String, session: &Session, include_invite: bool) -> st
         (follow.leader).and_then(|id| Some(session.project().person(id)?.name.as_str()))
     )?;
     let call = session.call();
-    if call.status != moss_project_session::CallStatus::NotShared {
+    // On one Mac only, there is no call to show.
+    if !matches!(call.status, CallStatus::NotShared | CallStatus::OnlyHere) {
         let microphone = if call.microphone { "on" } else { "off" };
         writeln!(out, "call {:?} microphone {microphone}", call.status)?;
     }
