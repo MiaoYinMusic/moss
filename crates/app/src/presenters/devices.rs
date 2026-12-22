@@ -22,6 +22,7 @@ impl Settings {
             metronome_while_recording: self.metronome_while_recording,
             recording_delay: self.recording_delay,
             input_quantize: self.input_quantize,
+            overlapping_audio: self.overlapping_audio,
             hears_call: self.hears_call,
             call_input: self.call_input,
             voice_volumes: self.voice_volumes.clone(),
@@ -47,10 +48,12 @@ impl Settings {
         self.recording_delay = preferences.recording_delay;
         self.input_quantize = preferences.input_quantize;
         self.call_input = preferences.call_input;
-        self.set_listening(preferences);
+        self.set_session_choices(preferences);
     }
 
-    pub fn set_listening(&mut self, preferences: &Preferences) {
+    /// What agents and the project's window change in the session itself.
+    pub fn set_session_choices(&mut self, preferences: &Preferences) {
+        self.overlapping_audio = preferences.overlapping_audio;
         self.hears_call = preferences.hears_call;
         self.voice_volumes.clone_from(&preferences.voice_volumes);
     }
@@ -158,9 +161,9 @@ impl Devices for SessionDevices {
             .map_err(|e| e.to_string())
     }
 
-    fn read_listening(&self, settings: &mut Settings, cx: &App) {
+    fn read_session_choices(&self, settings: &mut Settings, cx: &App) {
         if let Some(project) = self.project(cx) {
-            settings.set_listening(project.read(cx).session().preferences());
+            settings.set_session_choices(project.read(cx).session().preferences());
         }
     }
 
@@ -254,6 +257,7 @@ mod tests {
             count_in_bars: 2,
             metronome_while_recording: false,
             input_quantize: Some(moss_project_model::TICKS_PER_QUARTER / 4),
+            overlapping_audio: moss_project_model::OverlappingAudio::NewRegion,
             call_input: Some(InputChannels {
                 first: 3,
                 stereo: false,

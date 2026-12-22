@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use moss_midi_input::InputId;
-use moss_project_model::{InputChannels, PersonId};
+use moss_project_model::{InputChannels, OverlappingAudio, PersonId};
 use moss_project_session::MOST_VOLUME_DB;
 
 pub const BUFFER_SIZES: [u32; 6] = [32, 64, 128, 256, 512, 1024];
@@ -48,6 +48,7 @@ pub struct Settings {
     pub auto_input_monitoring: bool,
     pub count_in_bars: u8,
     pub input_quantize: Option<moss_project_model::Ticks>,
+    pub overlapping_audio: OverlappingAudio,
     pub metronome_while_recording: bool,
     /// Samples, signed.
     pub recording_delay: i32,
@@ -73,6 +74,7 @@ impl Default for Settings {
             auto_input_monitoring: true,
             count_in_bars: 1,
             input_quantize: None,
+            overlapping_audio: OverlappingAudio::default(),
             metronome_while_recording: true,
             recording_delay: 0,
             disabled_midi: BTreeMap::new(),
@@ -208,6 +210,10 @@ impl Settings {
                 self.auto_input_monitoring
             ),
             format!("recording.count_in_bars = {}", self.count_in_bars),
+            format!(
+                "recording.overlapping_audio = {}",
+                self.overlapping_audio.name()
+            ),
             format!("recording.metronome = {}", self.metronome_while_recording),
             format!("recording.delay = {}", self.recording_delay),
             format!("call.hear = {}", self.hears_call),
@@ -267,6 +273,9 @@ impl Settings {
                 "recording.metronome" => settings.metronome_while_recording = value.parse().ok()?,
                 "recording.delay" => settings.recording_delay = value.parse().ok()?,
                 // A later version may write these in another way. That is no damage.
+                "recording.overlapping_audio" => {
+                    settings.overlapping_audio = OverlappingAudio::named(value).unwrap_or_default();
+                }
                 "call.hear" => settings.hears_call = value.parse().unwrap_or(true),
                 "call.input" => settings.call_input = input_channels(value),
                 "me.name" => settings.name = unquote(value)?,
@@ -372,6 +381,12 @@ call.hear = false",
     }
 
     #[test]
+    fn a_way_to_record_that_only_a_later_version_knows_is_no_damage() {
+        let settings = Settings::parse("recording.overlapping_audio = tracks").unwrap();
+        assert_eq!(settings.overlapping_audio, OverlappingAudio::TakeFolder);
+    }
+
+    #[test]
     fn settings_from_0_2_1_keep_the_input_and_disabled_keyboards() {
         let old = include_str!("../../../project-session/tests/fixtures/0.2.1/settings.txt");
         let settings = Settings::parse(old).unwrap();
@@ -405,6 +420,8 @@ call.hear = false",
         settings.audio.input = Some("in = 3".into());
         settings.audio.buffer_frames = 32;
         settings.count_in_bars = 0;
+        assert_eq!(settings.overlapping_audio, OverlappingAudio::TakeFolder);
+        settings.overlapping_audio = OverlappingAudio::NewRegion;
         settings.metronome_while_recording = false;
         settings.recording_delay = -5000;
         settings.disabled_midi.insert(-31, "Keys = \"A\"".into());

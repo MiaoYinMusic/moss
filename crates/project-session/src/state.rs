@@ -8,8 +8,8 @@ use moss_audio_engine::{Engine, TrackKey};
 use moss_media_files::Store;
 use moss_plugin_host::KeyPress;
 use moss_project_model::{
-    Automated, Dirty, Editor, FileHash, InputChannels, PersonId, Project, SlotId, Ticks, TrackId,
-    TrackKind,
+    Automated, Dirty, Editor, FileHash, InputChannels, OverlappingAudio, PersonId, Project, SlotId,
+    Ticks, TrackId, TrackKind,
 };
 
 use crate::{AutomationMode, Keyboards, PluginHost, Profile, SessionError, Transport};
@@ -61,6 +61,9 @@ pub struct Preferences {
     pub recording_delay: i32,
     /// Recorded notes snap to this grid. `None` keeps them as they were played.
     pub input_quantize: Option<Ticks>,
+    /// What recorded audio does where regions are already. A recording keeps to what was
+    /// chosen when it began.
+    pub overlapping_audio: OverlappingAudio,
 }
 
 impl Preferences {
@@ -91,6 +94,7 @@ impl Default for Preferences {
             metronome_while_recording: true,
             recording_delay: 0,
             input_quantize: None,
+            overlapping_audio: OverlappingAudio::default(),
         }
     }
 }

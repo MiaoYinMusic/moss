@@ -10,8 +10,8 @@ use std::time::Duration;
 use moss_media_files::{Sound, Store};
 use moss_midi_input::Message;
 use moss_project_model::{
-    Choice, Clip, ControlKind, EditError, FileHash, Person, PersonId, TICKS_PER_QUARTER as BEAT,
-    Ticks, TrackId, TrackKind, UndoScope,
+    Choice, Clip, ClipTarget, ControlKind, EditError, FileHash, OverlappingAudio, Person, PersonId,
+    TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
     LiveEvent, MidiEvent, OfflineInput, Preferences, SAMPLE_RATE, SessionError,
@@ -841,6 +841,98 @@ fn a_recording_covers_the_old_one_only_where_it_was_recorded() {
     assert_eq!(singer.clips(), [old]);
 }
 
+/// Records a bar and a half from half a bar before the end of a region of two bars.
+fn overdub(singer: &mut Singer) {
+    singer.rig.seek(BAR + BAR / 2);
+    singer.rig.record().unwrap();
+    singer.sing(6 * BEAT_TIME, 0.3);
+}
+
+/// A region of two bars on the track, and no count-in.
+fn sung(overlapping: OverlappingAudio) -> (Singer, Clip) {
+    let mut singer = Singer::new();
+    let preferences = Preferences {
+        count_in_bars: 0,
+        overlapping_audio: overlapping,
+        ..singer.rig.preferences().clone()
+    };
+    singer.rig.set_preferences(preferences).unwrap();
+    singer.rig.record().unwrap();
+    singer.sing(2 * BAR_TIME, 0.2);
+    singer.rig.stop();
+    singer.wait();
+    let clips = singer.clips();
+    let [clip] = &clips[..] else {
+        panic!("{clips:?}")
+    };
+    (singer, clip.clone())
+}
+
+#[test]
+fn the_end_of_a_region_gets_a_take_or_a_new_region_as_was_chosen() {
+    for overlapping in OverlappingAudio::ALL {
+        let (mut singer, old) = sung(overlapping);
+        assert!(old.chosen.is_none() && (old.end() - 2 * BAR).abs() < 1_000);
+        let steps = singer.rig.history().len();
+        overdub(&mut singer);
+        singer.rig.stop();
+        singer.wait();
+        let clips = singer.clips();
+        match overlapping {
+            OverlappingAudio::TakeFolder => {
+                let [clip] = &clips[..] else {
+                    panic!("{clips:?}")
+                };
+                assert_eq!((clip.id, clip.start), (old.id, 0));
+                assert!((clip.end() - 3 * BAR).abs() < 1_000, "{clip:?}");
+                let folder = singer.rig.project().takes_of(clip).unwrap();
+                assert_eq!(folder.takes.len(), 2);
+            }
+            OverlappingAudio::NewRegion => {
+                assert_eq!((clips.len(), &clips[0]), (2, &old));
+                assert_eq!(clips[1].start, BAR + BAR / 2);
+                assert!((clips[1].end() - 3 * BAR).abs() < 1_000, "{clips:?}");
+                assert!(clips.iter().all(|clip| clip.chosen.is_none()));
+            }
+        }
+        // It is heard, and it is one step.
+        let spans = singer.rig.project().audio_spans(singer.track);
+        assert_eq!(spans.last().unwrap().start, BAR + BAR / 2);
+        assert_eq!(singer.rig.history().len(), steps + 1);
+        singer.rig.undo(UndoScope::Edits).unwrap();
+        assert_eq!(singer.clips(), [old]);
+    }
+}
+
+#[test]
+fn a_recording_keeps_to_what_was_chosen_when_it_began_on_all_its_tracks() {
+    for chosen in OverlappingAudio::ALL {
+        let (mut singer, old) = sung(chosen);
+        // The other track has a region of its own there.
+        let room = singer.add_room();
+        let target = ClipTarget {
+            clip: old.id,
+            track: room,
+            start: 0,
+        };
+        let copy = singer.rig.edit(|e| e.copy_clips(&[target], false));
+        let copy = copy.unwrap()[0];
+        overdub(&mut singer);
+        // That is for the next recording.
+        let other = OverlappingAudio::ALL.into_iter().find(|it| *it != chosen);
+        singer.rig.set_overlapping_audio(other.unwrap());
+        singer.rig.stop();
+        singer.wait();
+        for (track, old) in [(singer.track, old.id), (room, copy)] {
+            let project = singer.rig.project();
+            let has_takes = project.clip(old).unwrap().chosen.is_some();
+            assert_eq!(has_takes, chosen == OverlappingAudio::TakeFolder);
+            let regions = if has_takes { 1 } else { 2 };
+            assert_eq!(project.clips_on(track).count(), regions, "{chosen:?}");
+        }
+    }
+}
+
 #[test]
 fn punching_in_and_out_while_playing() {
     let mut singer = Singer::new();
@@ -1083,14 +1175,21 @@ fn closing_keeps_what_was_sung() {
 /// region that would have been there.
 fn after_a_crash(cycle: Option<(Ticks, Ticks)>) -> (Singer, PathBuf, Vec<Clip>) {
     let mut singer = Singer::new();
-    let unfinished = singer.rig.song().join("unfinished");
     singer.rig.set_cycle(cycle, cycle.is_some());
     singer.rig.record().unwrap();
     singer.sing(BAR_TIME + 3 * BEAT_TIME, 0.2);
+    let (unfinished, clips) = crash(&mut singer, 96_000 + 71_500);
+    (singer, unfinished, clips)
+}
+
+/// The project as it is after a crash when so many frames have been recorded. Returns the
+/// folder with the files that are left, and the regions that would have been there.
+fn crash(singer: &mut Singer, frames: usize) -> (PathBuf, Vec<Clip>) {
     singer.rig.until("all is written", |session| {
         let peaks = session.recording().first().and_then(|r| r.peaks.as_ref());
-        peaks.is_some_and(|peaks| peaks.frames() >= 96_000 + 71_500)
+        peaks.is_some_and(|peaks| peaks.frames() >= frames)
     });
+    let unfinished = singer.rig.song().join("unfinished");
     let copy = singer.rig.folder().join("crashed");
     std::fs::create_dir(&copy).unwrap();
     let mut files = 0;
@@ -1110,7 +1209,7 @@ fn after_a_crash(cycle: Option<(Ticks, Ticks)>) -> (Singer, PathBuf, Vec<Clip>) 
         std::fs::copy(file.path(), unfinished.join(file.file_name())).unwrap();
     }
     singer.rig.open();
-    (singer, unfinished, clips)
+    (unfinished, clips)
 }
 
 #[test]
@@ -1143,6 +1242,39 @@ fn a_recording_that_a_crash_has_interrupted_is_offered_and_recovered() {
     assert_eq!(std::fs::read_dir(unfinished).unwrap().count(), 0);
     singer.rig.open();
     assert!(singer.rig.interrupted_recordings().is_empty());
+}
+
+#[test]
+fn a_recovered_recording_does_what_was_chosen_when_it_began() {
+    for chosen in OverlappingAudio::ALL {
+        let (mut singer, old) = sung(chosen);
+        overdub(&mut singer);
+        let (files, expected) = crash(&mut singer, 143_000);
+        let other = OverlappingAudio::ALL.into_iter().find(|it| *it != chosen);
+        singer.rig.set_overlapping_audio(other.unwrap());
+        assert_eq!(singer.clips(), std::slice::from_ref(&old));
+        let found = singer.rig.interrupted_recordings()[0].path.clone();
+        assert_eq!(found.parent(), Some(&*files));
+        singer.rig.recover_recording(&found).unwrap();
+        (singer.rig).until("it is recovered", |session| {
+            !session.has_pending_recording()
+        });
+        let clips = singer.clips();
+        let places = |clips: &[Clip]| -> Vec<_> {
+            let clips = clips.iter().map(|c| (c.start, c.chosen.is_some()));
+            clips.collect()
+        };
+        assert_eq!(places(&clips), places(&expected), "{chosen:?}");
+        assert!(clips.last().unwrap().end() > old.end() + BAR / 2);
+        assert_eq!(
+            clips.len(),
+            if chosen == OverlappingAudio::NewRegion {
+                2
+            } else {
+                1
+            }
+        );
+    }
 }
 
 #[test]

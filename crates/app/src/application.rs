@@ -153,10 +153,19 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
     } = parts;
     commands::bind_keys(cx);
     commands::listen(cx);
-    cx.set_menus(commands::app_menus(&[], None));
 
     let devices = Rc::new(SessionDevices::new(profile.clone(), keyboards.clone()));
     let settings = settings_window::install(store.profile.clone(), devices.clone(), cx);
+    let mut overlapping = settings.read(cx).overlapping_audio;
+    cx.set_menus(commands::app_menus(&[], None, overlapping));
+    cx.observe(&settings, move |settings, cx| {
+        let now = settings.read(cx).overlapping_audio;
+        if std::mem::replace(&mut overlapping, now) != now {
+            // For the check mark.
+            refresh_recent(cx);
+        }
+    })
+    .detach();
     plugins_tab::install(&args, &store.profile, cx);
     let library = Rc::new(Library::new(system, cx));
     cx.set_global(Application {
@@ -529,7 +538,11 @@ pub fn refresh_recent(cx: &mut App) {
         let Ok(data) = data.await else { return };
         let there = data.recents.into_iter().filter(|recent| !recent.missing);
         let paths: Vec<_> = there.map(|recent| recent.path).collect();
-        cx.update(|cx| cx.set_menus(commands::app_menus(&paths, updates::ready(cx))));
+        cx.update(|cx| {
+            let settings = cx.global::<Application>().settings.read(cx);
+            let overlapping = settings.overlapping_audio;
+            cx.set_menus(commands::app_menus(&paths, updates::ready(cx), overlapping));
+        });
     })
     .detach();
 }
@@ -1019,6 +1032,62 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(open_project_name(cx).as_deref(), Some("One"));
         assert_eq!(cx.windows().len(), 1);
+    }
+
+    /// What has a check mark in Record > Overlapping Audio Recordings.
+    fn checked(cx: &mut TestAppContext) -> Vec<String> {
+        use gpui::OwnedMenuItem::{Action, Submenu};
+        let menus = cx.update(|cx| cx.get_menus()).unwrap();
+        let record = menus.into_iter().find(|menu| menu.name == "Record");
+        let choices = record
+            .unwrap()
+            .items
+            .into_iter()
+            .find_map(|item| match item {
+                Submenu(menu) if menu.name == commands::OVERLAPPING_AUDIO => Some(menu.items),
+                _ => None,
+            });
+        let choices = choices.unwrap();
+        assert_eq!(choices.len(), 2);
+        let checked = choices.into_iter().filter_map(|item| match item {
+            Action { name, checked, .. } => checked.then_some(name),
+            _ => None,
+        });
+        checked.collect()
+    }
+
+    #[gpui::test]
+    fn the_way_to_record_is_checked_in_the_menu_and_kept_after_a_restart(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        assert_eq!(checked(cx), ["Take Folder"]);
+        new_project(&rig, "One", cx);
+        let new_region = moss_project_model::OverlappingAudio::NewRegion;
+        // As an agent does it, and as the menu does it.
+        let project = cx.update(|cx| project(cx).unwrap().clone());
+        project.update(cx, |w, _| w.session_mut().set_overlapping_audio(new_region));
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        assert_eq!(checked(cx), ["New Region"]);
+        cx.update(|cx| {
+            settings_window::change_settings(cx, |s| s.overlapping_audio = Default::default())
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(checked(cx), ["Take Folder"]);
+        cx.update(|cx| settings_window::change_settings(cx, |s| s.overlapping_audio = new_region))
+            .unwrap();
+        cx.update(close_project);
+        cx.run_until_parked();
+
+        begin(&rig, &[], cx);
+        assert_eq!(checked(cx), ["New Region"]);
+        new_project(&rig, "Two", cx);
+        let next = cx.update(|cx| {
+            let session = super::project(cx).unwrap().read(cx).session();
+            session.preferences().overlapping_audio
+        });
+        assert_eq!(next, new_region);
     }
 
     #[gpui::test]

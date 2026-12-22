@@ -431,7 +431,8 @@ pub(super) fn remove(path: &Path) {
 }
 
 /// Puts a complete file into the project, as one step. Each pass of the cycle is a
-/// take, and so is what was recorded over something. `false` if it has no music.
+/// take, and so is what was recorded over something, unless it was to be a new region.
+/// `false` if it has no music.
 pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<bool, EditError> {
     let facts = &written.facts;
     let stretches = facts.stretches(written.frames);
@@ -472,7 +473,7 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<bool, EditE
     editor.group("Record", |editor| {
         let track = usable_track(editor, facts)?;
         let name = (editor.project().track(track)).map_or(String::new(), |t| t.name.clone());
-        editor.record_takes_with_tempo(track, &new, &name, &facts.tempo)
+        editor.record_takes_over(track, &new, &name, &facts.tempo, facts.overlapping)
     })?;
     Ok(true)
 }
