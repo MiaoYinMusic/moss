@@ -1197,6 +1197,128 @@ fn a_large_edit_that_would_still_be_too_large_gets_no_preparation_steps() {
     assert_eq!(e.take_outgoing().len(), 1);
 }
 
+fn blocked_by_ben(result: Result<String, EditError>) {
+    assert!(
+        matches!(&result, Err(EditError::UndoBlocked{who,..}) if who=="Ben"),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn undo_of_a_recording_checks_bens_later_notes_even_in_prepared_sources() {
+    for (count, edited) in [(150_000, true), (3, true), (150_000, false), (3, false)] {
+        let mut band = Band::new(2);
+        let anna = &mut band.editors[0];
+        let track = anna.keys_track();
+        let clip = anna.play_in(track, None, &two_passes_with_controls(count));
+        if !edited {
+            let before = anna.project().clone();
+            anna.undo(UndoScope::Edits).unwrap();
+            anna.redo(UndoScope::Edits).unwrap();
+            assert_eq!(*anna.project(), before);
+            continue;
+        }
+        band.sync_all();
+        let ben = &mut band.editors[1];
+        ben.add_notes(ben.source_of(clip), &[note(BEAT, BEAT, 90)])
+            .unwrap();
+        band.sync_all();
+        blocked_by_ben(band.editors[0].undo(UndoScope::Edits));
+        assert_eq!(keys(&band.editors[0], track), [62, 90]);
+    }
+}
+
+#[test]
+fn undo_of_a_recording_can_leave_bens_notes_in_a_surviving_alias() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let track = anna.keys_track();
+    let clip = anna.play_in(track, None, &two_passes_with_controls(150_000));
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let alias = ben
+        .copy_clips(
+            &[ClipTarget {
+                clip,
+                track,
+                start: 128 * BAR,
+            }],
+            true,
+        )
+        .unwrap()[0];
+    ben.flatten_takes(&[alias]).unwrap();
+    ben.add_notes(ben.source_of(clip), &[note(BEAT, BEAT, 90)])
+        .unwrap();
+    band.sync_all();
+    band.editors[0].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    assert_eq!(keys(&band.editors[1], track), [62, 90]);
+}
+
+fn redo_that_hides_a_take(flatten: bool) {
+    for edit in ["none", "note", "control", "alias", "other half"] {
+        let mut band = Band::new(2);
+        let anna = &mut band.editors[0];
+        let track = anna.keys_track();
+        let clip = anna.play_in(track, None, &passes(0, &[60, 62]));
+        let take = anna.takes_in(clip).takes[usize::from(!flatten)].clone();
+        if flatten {
+            anna.flatten_takes(&[clip]).unwrap();
+        } else {
+            anna.delete_take(Choice::Take(take.id)).unwrap();
+        }
+        anna.undo(UndoScope::Edits).unwrap();
+        band.sync_all();
+        let ben = &mut band.editors[1];
+        if matches!(edit, "alias" | "other half") {
+            let alias = ben
+                .copy_clips(
+                    &[ClipTarget {
+                        clip,
+                        track,
+                        start: BAR,
+                    }],
+                    true,
+                )
+                .unwrap()[0];
+            if !flatten {
+                ben.flatten_takes(&[alias]).unwrap();
+            }
+            if edit == "other half" {
+                ben.trim_left(&[(alias, BAR + 2 * BEAT)]).unwrap();
+            }
+        }
+        match edit {
+            "none" => {}
+            "control" => {
+                ben.add_controls(take.source, &[control(BEAT, PEDAL, 1.)])
+                    .unwrap();
+            }
+            _ => {
+                ben.add_notes(take.source, &[note(BEAT, BEAT, 90)]).unwrap();
+            }
+        }
+        band.sync_all();
+        let result = band.editors[0].redo(UndoScope::Edits);
+        if matches!(edit, "none" | "alias") {
+            result.unwrap();
+        } else {
+            blocked_by_ben(result);
+        }
+        band.sync_all();
+    }
+}
+
+#[test]
+fn redo_of_delete_take_checks_bens_later_notes_and_controls() {
+    redo_that_hides_a_take(false);
+}
+
+#[test]
+fn redo_of_flatten_checks_bens_later_notes_and_controls_in_the_other_take() {
+    redo_that_hides_a_take(true);
+}
+
 #[test]
 fn stretching_a_folder_leaves_an_ordinary_alias_of_either_take_alone() {
     for selected in [false, true] {
@@ -1259,6 +1381,23 @@ fn stretching_a_folder_leaves_a_take_shared_with_another_folder_alone() {
 }
 
 #[test]
+fn undo_of_an_independent_copy_checks_later_notes_with_or_without_takes() {
+    for keys in [&[60][..], &[60, 62][..]] {
+        let mut band = Band::new(2);
+        let anna = &mut band.editors[0];
+        let track = anna.keys_track();
+        let clip = anna.play_in(track, None, &passes(0, keys));
+        anna.make_independent(&[clip]).unwrap();
+        band.sync_all();
+        let ben = &mut band.editors[1];
+        ben.add_notes(ben.source_of(clip), &[note(BEAT, BEAT, 90)])
+            .unwrap();
+        band.sync_all();
+        blocked_by_ben(band.editors[0].undo(UndoScope::Edits));
+    }
+}
+
+#[test]
 fn a_copy_of_a_region_with_a_deleted_take_has_it_like_every_other_one() {
     let mut band = Band::new(2);
     let anna = &mut band.editors[0];
@@ -1283,4 +1422,21 @@ fn a_copy_of_a_region_with_a_deleted_take_has_it_like_every_other_one() {
         assert_eq!(names, ["Take 1", "Take 2", "Take 3"]);
     }
     check(e);
+}
+
+#[test]
+fn undo_asks_only_for_notes_that_nobody_could_reach_afterwards() {
+    // Ben writes into a region that Anna has recorded, and then its track goes for a while.
+    let mut band = Band::new(2);
+    let track = band.editors[0].keys_track();
+    let clip = band.editors[0].play_in(track, None, &passes(0, &[60]));
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    ben.add_notes(ben.source_of(clip), &[note(BEAT, BEAT, 90)])
+        .unwrap();
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    let recorded = anna.next_undo(UndoScope::Edits).unwrap();
+    anna.delete_tracks(&[track]).unwrap();
+    blocked_by_ben(anna.undo_changes(&[recorded]).map(|_| String::new()));
 }
