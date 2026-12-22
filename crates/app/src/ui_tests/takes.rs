@@ -344,13 +344,19 @@ fn whether_notes_become_takes_is_chosen_in_the_same_menus(cx: &mut TestAppContex
         session.overlapping_midi
     };
     assert_eq!(chosen(&mut r), OverlappingMidi::Merge);
-    let overlapping = OverlappingMidi::TakeFolder;
-    r.cx.dispatch_action(SetOverlappingMidi { overlapping });
-    assert_eq!(chosen(&mut r), OverlappingMidi::TakeFolder);
     let button = r.center("record");
+    r.right_click(button);
+    // The group for audio has an item with the same name. This one is above Merge.
+    let [heading, below] = [OVERLAPPING_MIDI, "Merge"].map(|it| r.center(it));
+    r.click(point(below.x, (heading.y + below.y) / 2.0));
+    assert_eq!(chosen(&mut r), OverlappingMidi::TakeFolder);
     r.right_click(button);
     r.click_widget("Merge");
     assert_eq!(chosen(&mut r), OverlappingMidi::Merge);
+    // The Record menu of the menu bar.
+    let overlapping = OverlappingMidi::TakeFolder;
+    r.cx.dispatch_action(SetOverlappingMidi { overlapping });
+    assert_eq!(chosen(&mut r), OverlappingMidi::TakeFolder);
 }
 
 #[gpui::test]

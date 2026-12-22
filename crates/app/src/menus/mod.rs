@@ -542,6 +542,8 @@ impl ProjectWindow {
             .text_size(px(13.0))
             .children(sections.map(|(index, items)| {
                 div()
+                    // Two items can have the same name, such as takes or choices in two groups.
+                    .id(index)
                     .flex()
                     .flex_col()
                     .when(index > 0, |section| {
@@ -551,7 +553,10 @@ impl ProjectWindow {
                             .border_t_1()
                             .border_color(theme::divider())
                     })
-                    .children(items.into_iter().map(|item| popup_row(item, window, cx)))
+                    .children(
+                        (items.into_iter().enumerate())
+                            .map(|(row, item)| popup_row(row, item, window, cx)),
+                    )
             }));
         // Covers the window, so that a click next to the menu only closes it.
         let backdrop =
@@ -1427,7 +1432,12 @@ impl ProjectWindow {
     }
 }
 
-fn popup_row(item: Item, window: &Window, cx: &Context<ProjectWindow>) -> impl IntoElement + use<> {
+fn popup_row(
+    row: usize,
+    item: Item,
+    window: &Window,
+    cx: &Context<ProjectWindow>,
+) -> impl IntoElement + use<> {
     let Item {
         label,
         key,
@@ -1438,7 +1448,7 @@ fn popup_row(item: Item, window: &Window, cx: &Context<ProjectWindow>) -> impl I
     } = item;
     let enabled = action.is_none_or(|make| window.is_action_available(&*make(), cx));
     let row = div()
-        .id(label.clone())
+        .id(row)
         .debug_selector(|| label.to_string())
         .relative()
         .h(px(24.0))

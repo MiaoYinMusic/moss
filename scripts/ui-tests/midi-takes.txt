@@ -1,0 +1,69 @@
+# scripts/ui-tests/run-one-window.sh target/midi-takes scripts/ui-tests/midi-takes.txt --demo --clips 0
+window main
+size 1440,900
+wait-idle
+key alt-cmd-s
+wait-idle
+click #instrument-slot
+type Synth
+key enter
+wait-idle
+# Close its panel, and make the cycle two bars long.
+click 1148,207
+drag 953,100 715,100
+wait-idle
+key c
+right #record
+wait-for "Overlapping MIDI Recordings"
+shot menu.png
+# The group for audio has an item with the same name.
+click "Merge"+0,-24
+wait-gone "Overlapping MIDI Recordings"
+key cmd-k
+key enter
+key r
+# A bar to count in, and a key in the first bar of each pass.
+wait 3
+keydown a
+wait 0.5
+keyup a
+wait 3.5
+keydown d
+wait 0.5
+keyup d
+shot second-pass.png
+wait 3.5
+keydown g
+wait 0.5
+keyup g
+# Less than a bar would leave the second one playing.
+wait 1.8
+key space
+wait-recorded
+key cmd-k
+wait-state 3 "    take "
+wait-state 3 " with 1 notes"
+# What plays stands there three times: as what plays, as a take and as the part.
+wait-state 3 "Take 3"
+shot open.png
+state recorded.txt
+click 576,397
+wait-state 3 "Take 1"
+right 576,397
+wait-for "Flatten"
+wait-gone "New Comp" 0
+wait-gone "Quick Swipe" 0
+shot take-menu.png
+key escape
+# As in Logic, two clicks open the notes.
+double 576,358
+wait-state 3 "Take 2"
+wait-idle
+shot editor.png
+key cmd-z
+wait-state 3 "Take 1"
+key cmd-z
+key cmd-z
+wait-idle
+state undone.txt
+quit
