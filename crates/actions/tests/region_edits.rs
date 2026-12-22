@@ -93,6 +93,92 @@ fn microphones(hits: &[&[usize]]) -> (ActionRunner, Rig) {
     d.look(&r, &Pointing::default());
     (d, r)
 }
+/// A MIDI region with a take of one note for each of these keys. The last one plays.
+fn midi_takes(r: &mut Rig, keys: &[u8]) -> moss_project_model::ClipId {
+    let bar = moss_project_model::TICKS_PER_WHOLE;
+    let takes: Vec<_> = (keys.iter())
+        .map(|&key| moss_project_model::NewMidiTake {
+            start: 0,
+            end: bar,
+            notes: vec![moss_project_model::NewNote {
+                start: 0,
+                length: bar / 4,
+                key,
+                velocity: 100,
+            }],
+            controls: Vec::new(),
+        })
+        .collect();
+    r.edit(|e| {
+        let track = e.add_track(moss_project_model::TrackKind::Instrument, "Keys", None)?;
+        e.record_midi_takes(track, None, &takes, takes.len() - 1)
+    })
+    .unwrap()
+}
+
+#[test]
+fn an_agent_reads_chooses_renames_and_deletes_takes_of_notes() {
+    let (mut d, mut r) = (ActionRunner::new("Agent"), Rig::new("Anna"));
+    let clip = midi_takes(&mut r, &[60, 62, 64]);
+    let look = d.look(&r, &Pointing::default()).to_string();
+    assert!(look.contains(r#""plays":"Take 3""#), "{look}");
+    let read =
+        |d: &mut ActionRunner, r: &mut Rig, what: Value| d.read(r, &Pointing::default(), what);
+    let takes = json!({"kind":"takes","region":"r1"});
+    let items = read(&mut d, &mut r, takes.clone()).unwrap()["items"].clone();
+    let expected = json!({"take":2,"name":"Take 2","author":"Anna","chosen":false,"from":"1","to":"2","notes":1});
+    assert_eq!(items[1], expected);
+    assert_eq!(items[2]["chosen"], true);
+    // It compares takes without a change of the song.
+    let region = |take: Option<usize>| json!({"kind":"region","region":"r1","take":take});
+    let one = read(&mut d, &mut r, region(Some(1))).unwrap();
+    assert_eq!(
+        (&one["take"], &one["events"][0][2]),
+        (&json!(1), &json!("C3"))
+    );
+    assert!(one["remark"].is_string());
+    let now = read(&mut d, &mut r, region(None)).unwrap();
+    assert_eq!(now["events"][0][2], "E3");
+    assert!(read(&mut d, &mut r, region(Some(4))).is_err());
+    // A number still means the note that plays.
+    let raise = json!({"do":"change_notes","regions":"r1","choose":{"numbers":[1]},"pitch":"F3"});
+    perform(&mut d, &mut r, json!([raise])).unwrap();
+    let played = |r: &Rig| {
+        let project = r.project();
+        project.notes(project.clip(clip).unwrap().source)[0].key
+    };
+    assert_eq!(played(&r), 65);
+
+    let answers = json!([
+        {"do":"edit_take","region":"r1","take":1,"name":"Soft"},
+        {"do":"choose_take","region":"r1","take":1},
+        {"do":"edit_take","region":"r1","take":2,"delete":true}
+    ]);
+    perform(&mut d, &mut r, answers).unwrap();
+    assert_eq!(played(&r), 60);
+    let items = read(&mut d, &mut r, takes).unwrap()["items"].clone();
+    let names: Vec<_> = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| &it["name"])
+        .collect();
+    assert_eq!(names, ["Soft", "Take 3"]);
+    for (wrong, why) in [
+        (json!({"do":"comp","region":"r1","new":true}), "choose_take"),
+        (
+            json!({"do":"unpack_takes","regions":"r1","new_tracks":true}),
+            "their own track",
+        ),
+    ] {
+        refused(&mut d, &mut r, wrong, &[why]);
+    }
+    let flat = json!([{"do":"flatten_takes","regions":"r1"}]);
+    perform(&mut d, &mut r, flat).unwrap();
+    assert!(r.project().clip(clip).unwrap().chosen.is_none());
+    assert_eq!(played(&r), 60);
+}
+
 #[test]
 fn pack_clone_comp_and_unpack() {
     for new_tracks in [false, true] {
