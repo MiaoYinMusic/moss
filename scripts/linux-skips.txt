@@ -403,8 +403,13 @@ sounds::tests::flex::two_people_edit_one_pitch_note_and_bounce_identically
 sounds::tests::imports_go_on_after_the_project_was_closed
 sounds::tests::sampler_uses_the_recording_available_at_render_time
 sounds::tests::tempo::a_cut_through_a_stretched_tone_is_inaudible
+sounds::tests::tempo::a_loop_meets_its_peak_target_across_cuts
 sounds::tests::tempo::a_region_meets_its_peak_target_between_the_samples
 sounds::tests::tempo::a_render_plays_at_the_new_tempo_without_the_instrument
+sounds::tests::tempo::a_reversed_hit_keeps_its_full_peak_at_a_split
+sounds::tests::tempo::a_split_bass_gets_the_same_gain_on_each_piece
+sounds::tests::tempo::a_split_tone_meets_its_target_together_and_apart
+sounds::tests::tempo::clicks_outside_a_slice_do_not_set_its_gain
 sounds::tests::tempo::equal_loudness_gain_includes_a_short_non_silent_region
 sounds::tests::tempo::fourth_beat_follows_tempo_only_when_asked
 sounds::tests::tempo::level_jobs_measure_the_window_and_only_write_gain

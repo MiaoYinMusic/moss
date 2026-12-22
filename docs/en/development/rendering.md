@@ -243,7 +243,7 @@ A worker measures the in-memory render in blocks without writing a temporary fil
 
   With a project window open, `Workspace::tick` collects the results. Other callers in the same session cannot collect them again.
 
-`Session::levels` and `normalize_regions` return job IDs. `tick` waits for `Files` to finish reading and stretching. A worker measures peak, true peak, linear RMS and integrated loudness over the original region window, excluding region gain and fades.
+`Session::levels` and `normalize_regions` return job IDs. `tick` waits for `Files` to finish reading and stretching. A worker measures peak, true peak, linear RMS and integrated loudness over the original region window, excluding region gain and fades. Internal cuts use the same ramps as playback. At the outer edges, true peak uses adjacent samples from the recording.
 
 `take_levels` retrieves the results. Normalization rechecks the windows and gain, uses the highest true peak or loudness in each group as its reference and updates gain for the group in a single edit.
 

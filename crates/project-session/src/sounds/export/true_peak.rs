@@ -14,6 +14,8 @@ pub(in crate::sounds) struct TruePeak {
     last: [[f64; TAPS]; 2],
     /// For how many frames a sample stays in the filter that can raise the peak.
     near: usize,
+    /// How many frames still come before the first top that counts.
+    skip: usize,
     peak: f64,
 }
 
@@ -27,16 +29,44 @@ impl TruePeak {
         meter.finish()
     }
 
+    /// Silence at a cut would add a click that nobody hears, so the filter gets the
+    /// recording beyond it. `at` counts from the first frame of the region.
+    pub fn start_region(&mut self, at: impl Fn(i64) -> [f64; 2]) {
+        // With frame n in the filter, the tops lie between n−6 and n−5.
+        self.skip = TAPS - usize::from(top(at(0)) > top(at(-1)));
+        for i in -(TAPS as i64 / 2)..0 {
+            self.filter(at(i));
+        }
+    }
+
+    /// Here `at` counts from the first frame after the region. A top right on a cut
+    /// belongs to its louder side: the next hit must not set the level before it.
+    pub fn finish_region(mut self, at: impl Fn(i64) -> [f64; 2]) -> f64 {
+        let on_cut = i64::from(top(at(-1)) >= top(at(0)));
+        for i in 0..TAPS as i64 / 2 - 1 + on_cut {
+            self.filter(at(i));
+        }
+        self.peak
+    }
+
     pub fn add(&mut self, frame: [f64; 2]) {
+        self.peak = self.peak.max(top(frame));
+        self.filter(frame);
+    }
+
+    fn filter(&mut self, frame: [f64; 2]) {
         for (last, x) in self.last.iter_mut().zip(frame) {
             last.copy_within(1.., 0);
             last[TAPS - 1] = x;
-            self.peak = self.peak.max(x.abs());
         }
         // Most samples lie so far below the peak that nothing between them can
         // exceed it. Leaving them out makes the meter several times faster.
-        if frame.iter().any(|x| x.abs() * GAIN > self.peak) {
+        if top(frame) * GAIN > self.peak {
             self.near = TAPS;
+        }
+        if self.skip > 0 {
+            self.skip -= 1;
+            return;
         }
         if self.near == 0 {
             return;
@@ -64,6 +94,10 @@ impl TruePeak {
         }
         self.peak
     }
+}
+
+fn top([l, r]: [f64; 2]) -> f64 {
+    l.abs().max(r.abs())
 }
 
 #[cfg(test)]
@@ -128,6 +162,42 @@ mod tests {
             assert_eq!(meter.peak, every.peak);
             assert_eq!(meter.finish(), every.finish());
         }
+    }
+
+    #[test]
+    fn a_top_on_a_cut_belongs_to_its_louder_side() {
+        let piece = |wave: &[f64], from: usize, to: usize| {
+            let at = |i: i64| [0., wave.get(i as usize).copied().unwrap_or(0.)];
+            let mut meter = TruePeak::default();
+            meter.start_region(|i| at(from as i64 + i));
+            (from..to).for_each(|i| meter.add(at(i as i64)));
+            meter.finish_region(|i| at(to as i64 + i))
+        };
+        // The highest top lies between the frames 19 and 20.
+        for (left, right) in [(0.5, 0.5), (0.5, 0.45), (0.45, 0.5)] {
+            let mut wave = [0.; 40];
+            (wave[19], wave[20]) = (left, right);
+            let whole = piece(&wave, 0, 40);
+            assert!(whole > 0.55);
+            let sides = [piece(&wave, 0, 20), piece(&wave, 20, 40)];
+            assert_eq!(sides[0].max(sides[1]), whole);
+            assert_eq!(sides[0] == whole, left >= right, "{sides:?}");
+        }
+        // A hit begins or ends right at the cut.
+        for hit in [19, 20] {
+            let mut wave = [0.; 40];
+            wave[hit] = 1.;
+            let sides = [piece(&wave, 0, 20), piece(&wave, 20, 40)];
+            assert_eq!(sides[hit - 19], 1.);
+            assert!(sides[20 - hit] < 0.21, "{sides:?}");
+        }
+        // Where the recording itself begins, nothing changes.
+        let wave = [0.8, -0.8, 0.8, 0.1];
+        let mut meter = TruePeak::default();
+        wave.iter().for_each(|&x| meter.add([0., x]));
+        let whole = meter.finish();
+        assert!(whole > 0.85, "{whole}");
+        assert_eq!(piece(&wave, 0, 4), whole);
     }
 
     #[test]

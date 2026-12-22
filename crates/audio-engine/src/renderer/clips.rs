@@ -72,6 +72,8 @@ pub(crate) struct Fades {
     pub seam: i64,
     pub jump: i64,
     pub margin: i64,
+    /// A cut on the first frame keeps its full level.
+    pub open_start: bool,
 }
 
 impl Fades {
@@ -81,6 +83,7 @@ impl Fades {
             seam: (SEAM_SECONDS * sample_rate) as i64,
             margin: 0,
             jump: (JUMP_SECONDS * sample_rate) as i64,
+            open_start: false,
         }
     }
 
@@ -145,7 +148,11 @@ impl<'a> Placed<'a> {
         Self {
             clip,
             fades,
-            mix_in: fades.at(clip.fade_in),
+            mix_in: if fades.open_start && start == 0 && !clip.fade_in.is_seam {
+                0
+            } else {
+                fades.at(clip.fade_in)
+            },
             mix_out: fades.at(clip.fade_out),
             start,
             end,
@@ -397,8 +404,9 @@ pub(crate) fn add_started_clips(
 }
 
 impl PlanClip {
-    /// Visit one region on a worker, before its gain and fades. Comp seams are
-    /// part of the sound. Do not add the click protection at transport cuts.
+    /// Visit one region on a worker, before its gain and fades. Comp seams and the
+    /// cuts between the passes of a loop are part of the sound. The two ends of the
+    /// region keep their full level, because another piece may continue it there.
     pub fn visit_region(
         clips: &[Self],
         tempo: &TempoMap,
@@ -411,7 +419,7 @@ impl PlanClip {
             rate: SAMPLE_RATE,
         };
         let mut fades = Fades::new(SAMPLE_RATE);
-        fades.cut = 0;
+        fades.open_start = true;
         let length = stretch.frame_of(range.end as f64).max(0) as u64;
         let mut first = 0;
         for from in (0..length).step_by(1024) {
@@ -448,6 +456,7 @@ mod tests {
         seam: 40,
         margin: 0,
         jump: 20,
+        open_start: false,
     };
     /// One tick for each frame.
     static STRETCH: std::sync::LazyLock<Stretch> = std::sync::LazyLock::new(|| Stretch {

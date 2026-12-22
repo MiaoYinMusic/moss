@@ -1,7 +1,8 @@
 //! Follow Tempo through the offline engine and through a bounce.
 
 use moss_media_files::Sound;
-use moss_project_model::{Bpm, ClipId, UndoScope};
+use moss_project_model::{Bpm, ClipId, Loop, UndoScope};
+use std::f64::consts::TAU;
 
 use super::*;
 use crate::support::instrument;
@@ -286,12 +287,16 @@ fn level_jobs_measure_the_window_and_only_write_gain() {
 
 /// A quarter of the rate, 45 degrees late. Every sample is 3 dB under the top.
 fn import_tops_between_samples(rig: &mut Rig, top: f64) -> ClipId {
+    import_wave(rig, |i| {
+        let x = top * (std::f64::consts::FRAC_PI_4 * f64::from(2 * i + 1)).sin();
+        assert!(x.abs() < 0.71 * top);
+        x
+    })
+}
+
+fn import_wave(rig: &mut Rig, wave: impl Fn(i32) -> f64) -> ClipId {
     let path = rig.folder().join("Tops.wav");
-    let samples: Vec<_> = (0..48000)
-        .map(|i| (top * (std::f64::consts::FRAC_PI_4 * f64::from(2 * i + 1)).sin()) as f32)
-        .flat_map(|x| [x, x])
-        .collect();
-    assert!(f64::from(peak(&samples)) < 0.71 * top);
+    let samples: Vec<_> = (0..48000).flat_map(|i| [wave(i) as f32; 2]).collect();
     write_wav(&path, &samples, SAMPLE_RATE, 2, Format::Float32).unwrap();
     rig.import_audio(&path, None, 0).unwrap();
     rig.until("the import", |s| s.project().clips().next().is_some());
@@ -335,15 +340,116 @@ fn normalized_exports_stay_at_or_below_0_dbtp() {
 fn a_region_meets_its_peak_target_between_the_samples() {
     let mut rig = Rig::new("Anna");
     let id = import_tops_between_samples(&mut rig, 0.5);
-    let target = GainTarget {
-        method: GainMethod::Peak,
-        process: GainProcess::Individually,
-        level: -1.,
-    };
-    rig.normalize_regions(&[id], target).unwrap();
-    rig.until("normalize", |s| s.jobs().is_empty());
+    normalize(&mut rig, &[id], GainProcess::Individually);
     let level = true_peak(&bounce_now(&mut rig));
     assert!((level + 1.).abs() < 0.001, "{level} dBTP");
+}
+
+fn normalize(rig: &mut Rig, ids: &[ClipId], process: GainProcess) -> crate::LevelResult {
+    let target = GainTarget {
+        method: GainMethod::Peak,
+        process,
+        level: -1.,
+    };
+    rig.normalize_regions(ids, target).unwrap();
+    rig.until("normalize", |s| s.jobs().is_empty());
+    rig.take_levels().remove(0).1.unwrap()
+}
+
+#[test]
+fn a_split_tone_meets_its_target_together_and_apart() {
+    let mut rig = Rig::new("Anna");
+    let left = import_wave(&mut rig, |i| 0.5 * (TAU * f64::from(i) / 48.).sin());
+    let right = rig.edit(|e| e.split_clips(&[left], BEAT + 8)).unwrap()[0];
+    let ids = [left, right];
+    let result = normalize(&mut rig, &ids, GainProcess::Individually);
+    let gains = ids.map(|id| result.gain_db[&id]);
+    let together = true_peak(&bounce_now(&mut rig));
+    let alone = ids.map(|id| {
+        rig.edit(|e| e.delete_clips(&[id])).unwrap();
+        let level = true_peak(&bounce_now(&mut rig));
+        rig.undo(UndoScope::Edits).unwrap();
+        level
+    });
+    assert!((gains[0] - gains[1]).abs() < 0.001, "{gains:?}");
+    for level in [together, alone[0], alone[1]] {
+        assert!((level + 1.).abs() < 0.02, "{level}");
+    }
+}
+
+#[test]
+fn a_split_bass_gets_the_same_gain_on_each_piece() {
+    let mut rig = Rig::new("Anna");
+    let a = import_wave(&mut rig, |i| {
+        let phase = TAU * 55. * f64::from(i) / SAMPLE_RATE;
+        (1..=12)
+            .map(f64::from)
+            .map(|n| (phase * n).sin() / n)
+            .sum::<f64>()
+            * 0.25
+    });
+    let b = rig
+        .edit(|e| e.split_clips(&[a], 2 * BEAT / 5 + 22))
+        .unwrap()[0];
+    let c = rig.edit(|e| e.split_clips(&[b], BEAT)).unwrap()[0];
+    let ids = [a, b, c];
+    let result = normalize(&mut rig, &ids, GainProcess::Individually);
+    let gains = ids.map(|id| result.gain_db[&id]);
+    assert!(gains.iter().all(|g| (g - 6.269).abs() < 0.01), "{gains:?}");
+}
+
+#[test]
+fn a_loop_meets_its_peak_target_across_cuts() {
+    let mut rig = Rig::new("Anna");
+    let id = import_wave(&mut rig, |i| {
+        0.5 * (TAU * 82.4 * f64::from(i) / SAMPLE_RATE).sin()
+    });
+    rig.edit(|e| {
+        e.trim_right(&[(id, 3 * BEAT / 2)])?;
+        e.trim_left(&[(id, BEAT)])?;
+        e.loop_clips(&[id], Loop::Until(13 * BEAT / 4))
+    })
+    .unwrap();
+    normalize(&mut rig, &[id], GainProcess::Individually);
+    let level = true_peak(&bounce_now(&mut rig));
+    assert!((level + 1.).abs() < 0.02, "{level}");
+}
+
+#[test]
+fn a_reversed_hit_keeps_its_full_peak_at_a_split() {
+    let mut rig = Rig::new("Anna");
+    let left = import_wave(&mut rig, |i| match 47999 - i {
+        23999 => -0.3,
+        24000 | 24001 => 0.5,
+        _ => 0.,
+    });
+    rig.edit(|e| e.set_region_reverse(&[left], true)).unwrap();
+    let full = true_peak(&bounce_now(&mut rig));
+    let right = rig.edit(|e| e.split_clips(&[left], BEAT)).unwrap()[0];
+    let result = normalize(&mut rig, &[left, right], GainProcess::AllEqually);
+    let hit = result.regions[&right];
+    let level = true_peak(&bounce_now(&mut rig));
+    assert!(full > hit.peak_dbfs + 1.);
+    assert!((hit.true_peak_dbtp - full).abs() < 0.001, "{hit:?}, {full}");
+    assert!((level + 1.).abs() < 0.02, "{level}");
+}
+
+#[test]
+fn clicks_outside_a_slice_do_not_set_its_gain() {
+    let mut rig = Rig::new("Anna");
+    let id = import_wave(&mut rig, |i| match i {
+        11999 | 36000 => 1.,
+        20000 => 0.4,
+        _ => 0.,
+    });
+    rig.edit(|e| {
+        e.trim_right(&[(id, 3 * BEAT / 2)])?;
+        e.trim_left(&[(id, BEAT / 2)])
+    })
+    .unwrap();
+    let result = normalize(&mut rig, &[id], GainProcess::Individually);
+    let gain = result.gain_db[&id];
+    assert!((gain - 6.959).abs() < 0.001, "{gain}");
 }
 
 #[test]
