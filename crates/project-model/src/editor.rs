@@ -62,6 +62,7 @@ struct Draft {
     stale: Vec<ObjectId>,
     /// Most edits, even large rearrangements, write each field just once.
     needs_compaction: bool,
+    stretches_takes: bool,
     dirty: Dirty,
     /// The project before the first write, see [`Editor::keep_project`].
     original: Option<Arc<Project>>,
@@ -74,18 +75,34 @@ const LARGE: usize = 3584 * 1024;
 const WRITES_IN_A_PART: usize = 24_000;
 
 impl Draft {
-    /// What it has made for new takes of notes. Each can hold a copy of a long region.
+    /// All new sources in the same recording can be prepared together.
     fn sources_of_new_takes(&self) -> BTreeSet<ObjectId> {
         let writes = &self.change.writes;
-        let takes = writes.iter().filter(|w| w.field == Field::NOTES);
-        let sources = takes.filter_map(|w| match w.value {
-            Value::Object(source) => Some(source),
-            _ => None,
-        });
-        let sources: BTreeSet<_> = sources.collect();
-        let is_new = |w: &&Write| matches!(w.value, Value::Birth(Birth::Midi { .. }));
-        let born = writes.iter().filter(is_new).map(|w| w.object);
-        born.filter(|source| sources.contains(source)).collect()
+        if !writes.iter().any(|w| w.field == Field::NOTES) {
+            return BTreeSet::new();
+        }
+        let born = writes
+            .iter()
+            .filter(|w| matches!(w.value, Value::Birth(Birth::Midi { .. })));
+        born.map(|w| w.object).collect()
+    }
+
+    /// A redo has an origin even for values written for the first time.
+    fn size_of_redo(&self) -> usize {
+        let of = self.change.id;
+        let latest = ChangeId {
+            time: crate::change::LATEST,
+            ..of
+        };
+        let mut redo = self.change.clone();
+        redo.id = latest;
+        redo.seen = u64::MAX;
+        redo.kind = ChangeKind::Redo(latest);
+        redo.label = format!("Redo {}", redo.label);
+        for write in &mut redo.writes {
+            write.origin.get_or_insert(of);
+        }
+        redo.to_bytes().len()
     }
 
     /// Whether the others could not get it, or its undo.
@@ -791,6 +808,7 @@ impl Editor {
                 before: Vec::new(),
                 stale: Vec::new(),
                 needs_compaction: false,
+                stretches_takes: false,
                 dirty: Dirty::default(),
                 original: None,
             });
@@ -1070,6 +1088,13 @@ impl Editor {
         })
     }
 
+    /// Check the whole gesture, including other regions stretched with these.
+    pub(crate) fn stretching_takes(&mut self) {
+        if let Some(draft) = &mut self.draft {
+            draft.stretches_takes = true;
+        }
+    }
+
     fn finish(&mut self) -> Result<(), EditError> {
         let Some(mut draft) = self.draft.take() else {
             return Ok(());
@@ -1077,7 +1102,20 @@ impl Editor {
         if draft.needs_compaction {
             self.compact(&mut draft);
         }
-        if draft.change.kind == ChangeKind::Edit {
+        if draft.stretches_takes {
+            const LIMIT: usize = 4 * 1024 * 1024;
+            if draft.change.to_bytes().len() + 1 > LIMIT
+                || draft.size_of_undo() > LIMIT
+                || draft.size_of_redo() > LIMIT
+            {
+                self.draft = Some(draft);
+                self.withdraw(0);
+                self.draft = None;
+                return Err(EditError::Impossible(
+                    "These takes are too large to stretch together. Flatten the take folder first.",
+                ));
+            }
+        } else if draft.change.kind == ChangeKind::Edit {
             let sources = draft.sources_of_new_takes();
             if !sources.is_empty() && draft.is_large() {
                 return self.finish_in_parts(draft, &sources);

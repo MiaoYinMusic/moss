@@ -1469,15 +1469,19 @@ impl Editor {
         let length = scale(c.length).max(1);
         let at = if left { c.end() - length } else { c.start };
         check_range(at, length)?;
-        if self.shares_notes(c) {
+        let mut sources = self.sources_to_stretch(c);
+        if self.shares_notes(c, &sources) {
             self.own_notes(c, c.id, &mut NoteCopies::default())?;
             self.settle();
+            sources = self.sources_to_stretch(&self.find_clip(c.id)?);
         }
         let start = scale(c.source_start);
         let position = |tick| start + scale(tick - c.source_start);
         // The other takes stay in step with the one that is heard.
         let c = &self.find_clip(c.id)?;
-        let sources: BTreeSet<_> = self.project.sources_of(c).collect();
+        if c.chosen.is_some() {
+            self.stretching_takes();
+        }
         for source in sources {
             for note in self.project.notes(source).iter() {
                 let tick = position(note.start).max(0);

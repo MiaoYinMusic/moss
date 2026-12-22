@@ -733,6 +733,10 @@ fn a_long_region_with_twelve_takes_and_its_undo_can_be_shared() {
     e.redo(UndoScope::Edits).unwrap();
     assert_eq!(e.takes_in(clip).takes.len(), 13);
     check(&e);
+    assert!(matches!(
+        e.stretch_regions(&[clip], 0.5),
+        Err(EditError::Impossible(_))
+    ));
     // A copy has takes of its own.
     let start = 200 * BAR;
     let to = [ClipTarget { clip, track, start }];
@@ -1551,4 +1555,61 @@ fn converting_an_alias_without_changing_its_notes_does_not_double_the_original()
     band.editors[0].play_in(track, Some(clip), &passes(0, &[70]));
     settle_pair(&mut band, 0);
     assert_eq!(band.editors[0].takes_in(clip).takes.len(), 2);
+}
+
+#[test]
+fn undo_of_delete_take_after_a_stretch_brings_back_a_take_that_fits() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let track = anna.keys_track();
+    let clip = anna.play_in(
+        track,
+        None,
+        &[pass(0, BAR, &[(3 * BEAT, 60)]), pass(0, BAR, &[(0, 62)])],
+    );
+    let take = anna.takes_in(clip).takes[0].id;
+    anna.delete_take(Choice::Take(take)).unwrap();
+    band.sync_all();
+    band.editors[1].stretch_regions(&[clip], 0.5).unwrap();
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    anna.undo(UndoScope::Edits).unwrap();
+    anna.choose(clip, 0).unwrap();
+    assert_eq!(played(anna, track), [(3 * BEAT / 2, BAR / 2, 60)]);
+}
+
+#[test]
+fn a_stretch_too_large_to_share_or_redo_leaves_the_folder_alone() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.play_in(track, None, &two_passes_with_controls(150_000));
+    e.take_outgoing();
+    let before = e.document().clone();
+    let result = e.stretch_regions(&[clip], 0.5);
+    assert!(matches!(result, Err(EditError::Impossible(s)) if s.contains("Flatten")));
+    assert_eq!(e.document(), &before);
+    assert!(e.take_outgoing().is_empty());
+    e.flatten_takes(&[clip]).unwrap();
+    e.stretch_regions(&[clip], 0.5).unwrap();
+}
+
+#[test]
+fn ordinary_passes_in_the_same_recording_as_takes_are_prepared_too() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let takes = two_passes_with_controls(150_000);
+    e.take_outgoing();
+    e.group("Record", |e| {
+        e.record_midi_takes(track, None, &takes[..1], Some(0))?;
+        e.record_midi_takes(track, Some(clip), &passes(0, &[70]), Some(0))
+    })
+    .unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    let sizes: Vec<_> = e
+        .take_outgoing()
+        .iter()
+        .map(|c| c.to_bytes().len())
+        .collect();
+    assert!(sizes.iter().all(|&n| n <= 4_194_304), "{sizes:?}");
 }

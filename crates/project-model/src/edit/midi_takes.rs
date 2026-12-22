@@ -522,14 +522,27 @@ impl Editor {
         id
     }
 
+    /// Undo of Delete Take must bring back notes that still fit.
+    pub(super) fn sources_to_stretch(&self, clip: &Clip) -> BTreeSet<SourceId> {
+        let mut sources = BTreeSet::from([clip.source]);
+        if let Some(chosen) = clip.chosen {
+            let takes = self.project.takes_of_notes(chosen.folder, &self.document);
+            sources.extend(takes.map(|(_, source)| source));
+        }
+        sources
+    }
+
     /// Whether another region can play the notes of this one, or its takes. Undo on another
     /// computer can bring back one that is gone.
-    pub(super) fn shares_notes(&self, clip: &Clip) -> bool {
+    pub(super) fn shares_notes(&self, clip: &Clip, sources: &BTreeSet<SourceId>) -> bool {
         let folder = clip.chosen.map(|chosen| chosen.folder);
-        let sources: BTreeSet<_> = self.project.sources_of(clip).map(|s| s.0).collect();
         let mut others = self.document.objects().filter(|(id, _)| *id != clip.id.0);
         others.any(|(id, record)| {
-            let uses = |field| record.object(field).is_some_and(|s| sources.contains(&s));
+            let uses = |field| {
+                record
+                    .object(field)
+                    .is_some_and(|s| sources.contains(&SourceId(s)))
+            };
             let take = record.object(Field::TAKE).filter(|_| folder.is_some());
             uses(Field::SOURCE)
                 || take.is_some_and(|take| folder_of(take, &self.document) == folder)
