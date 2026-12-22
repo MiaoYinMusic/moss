@@ -389,6 +389,7 @@ impl Editor {
         };
         self.put(source, Field::BIRTH, birth);
         self.put(source, Field::LENGTH, length);
+        self.put(source, Field::GOES_ON, true);
         for note in notes {
             self.put_note(source, note)?;
         }

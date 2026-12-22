@@ -1673,3 +1673,119 @@ fn undo_cannot_restore_a_take_that_somebody_has_already_brought_back() {
         Err(EditError::UndoBlocked { .. })
     ));
 }
+
+#[test]
+fn a_chord_and_pedal_go_on_across_two_or_three_regions_of_a_recording() {
+    for count in [2, 3] {
+        let mut e = editor(0);
+        let track = e.keys_track();
+        let end = count * BAR - BEAT;
+        let mut clips = Vec::new();
+        for start in (0..count).map(|i| i * BAR) {
+            let clip = e.add_midi_clip(track, start, BAR, "").unwrap();
+            let take = NewMidiTake {
+                start,
+                end: start + BAR,
+                notes: [60, 64, 67]
+                    .map(|key| note(start, end - start, key))
+                    .to_vec(),
+                controls: vec![control(start, PEDAL, 1.)],
+            };
+            e.play_in(track, Some(clip), &[take]);
+            clips.push(clip);
+        }
+        let music = e.project().performance(track);
+        let releases: Vec<_> = music
+            .controls
+            .iter()
+            .filter(|c| c.amount == 0.)
+            .map(|c| c.tick)
+            .collect();
+        assert_eq!(releases, [count * BAR]);
+        let regions: Vec<_> = e.project().clips_on(track).collect();
+        assert_eq!(e.project().performance_alone(&regions), music);
+        assert_eq!(music.midi_ends(regions), [count * BAR]);
+        let chord = [60, 64, 67].map(|key| (0, end, key));
+        assert_eq!(played(&e, track), chord);
+        e.insert_midi_effect(track, crate::MidiEffect::Transposer, None)
+            .unwrap();
+        assert_eq!(played(&e, track), chord);
+        let parts = clips.iter().flat_map(|id| {
+            let clip = e.project().clip(*id).unwrap();
+            e.project().midi_part(clip, clip.start).unwrap()
+        });
+        assert_eq!(parts.collect::<Vec<_>>(), music.notes);
+        e.unpack_takes(clips[0], false).unwrap();
+        assert_eq!(played(&e, track), chord);
+        e.flatten_takes(&clips).unwrap();
+        e.join_clips(&clips).unwrap();
+        assert_eq!(played(&e, track), chord);
+    }
+}
+
+#[test]
+fn a_note_over_a_split_survives_recording_in_one_half_and_copying_both() {
+    for half in 0..2 {
+        let mut e = editor(0);
+        let track = e.keys_track();
+        let clip = clip_with(&mut e, track, 0, &[note(BAR - BEAT, 2 * BEAT, 60)]);
+        let right = e.split_clips(&[clip], BAR).unwrap()[0];
+        let clips = [clip, right];
+        let start = [0, BAR + 2 * BEAT][half];
+        e.play_in(
+            track,
+            Some(clips[half]),
+            &[pass(start, start + BEAT, &[(start, 72)])],
+        );
+        let check = |e: &Editor| {
+            let notes = played(e, track);
+            assert_eq!(notes.len(), 2, "{notes:?}");
+            assert!(notes.contains(&(BAR - BEAT, BAR + BEAT, 60)));
+        };
+        check(&e);
+        e.make_independent(&clips).unwrap();
+        check(&e);
+        e.flatten_takes(&clips).unwrap();
+        e.make_independent(&clips).unwrap();
+        check(&e);
+    }
+}
+
+#[test]
+fn a_loop_or_two_ordinary_regions_strike_the_key_again() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let left = clip_with(&mut e, track, 0, &[note(0, BAR + BEAT, 60)]);
+    e.trim_right(&[(left, BAR)]).unwrap();
+    clip_with(&mut e, track, BAR, &[note(0, BEAT, 60)]);
+    assert_eq!(played(&e, track), [(0, BAR, 60), (BAR, BAR + BEAT, 60)]);
+    let track = e.keys_track();
+    let clip = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let mut take = pass(0, BAR, &[]);
+    take.notes = vec![note(0, BAR + BEAT, 60)];
+    take.controls.push(control(0, PEDAL, 1.));
+    e.play_in(track, Some(clip), &[take]);
+    e.loop_clips(&[clip], Loop::Until(2 * BAR)).unwrap();
+    assert_eq!(played(&e, track), [(0, BAR, 60), (BAR, 2 * BAR, 60)]);
+    let music = e.project().performance(track);
+    assert!(
+        music
+            .controls
+            .iter()
+            .any(|c| c.tick == BAR && c.amount == 0.)
+    );
+}
+
+#[test]
+fn a_new_velocity_or_end_at_the_edge_of_a_take_is_another_attack() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let mut take = pass(0, BAR, &[]);
+    take.notes = vec![note(0, BAR + BEAT, 60), note(0, BAR + BEAT, 62)];
+    e.play_in(track, Some(clip), &[take]);
+    let mut other = note(0, BEAT, 60);
+    other.velocity -= 1;
+    clip_with(&mut e, track, BAR, &[other, note(0, 2 * BEAT, 62)]);
+    assert_eq!(keys(&e, track), [60, 62, 60, 62]);
+}

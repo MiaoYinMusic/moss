@@ -40,6 +40,8 @@ pub struct Performance {
     pub controls: Vec<PlayControl>,
     /// Plug-in parameters in project time. Keys include the plug-in format.
     pub parameters: BTreeMap<ControlKind, Curve>,
+    /// A MIDI effect must leave its gate open across these edges.
+    pub joined: BTreeSet<Ticks>,
 }
 
 /// A stretch of a file on an audio track. Those of one track never overlap.
@@ -133,8 +135,18 @@ struct Window {
     to: Ticks,
 }
 
+/// Notes meeting at one tick, each with its source, index in the performance
+/// and end without the edges. Also the pedals held down at the new start.
+#[derive(Default)]
+struct Edge {
+    attacks: Vec<(SourceId, usize, Ticks)>,
+    cuts: Vec<(SourceId, usize, Ticks)>,
+    held: Vec<(SourceId, ControlKind)>,
+}
+
 #[derive(Clone)]
 struct MidiPlacement {
+    goes_on: bool,
     source: SourceId,
     start: Ticks,
     offset: Ticks,
@@ -147,6 +159,7 @@ struct MidiPlacement {
 impl PartialEq for MidiPlacement {
     fn eq(&self, other: &Self) -> bool {
         self.source == other.source
+            && self.goes_on == other.goes_on
             && self.start == other.start
             && self.offset == other.offset
             && self.length == other.length
@@ -190,16 +203,17 @@ impl Project {
         self.process_midi(sound_from, &mut music, clips);
         music
     }
+}
 
-    /// Close the gate at each pass end, except where the same source
-    /// continues over a split or another region is still playing.
-    pub fn midi_ends<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Ticks> {
-        let mut windows = Self::windows(clips);
+impl Performance {
+    /// Close the gate at a pass end unless another region plays on.
+    pub fn midi_ends<'a>(&self, clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Ticks> {
+        let mut windows = Project::windows(clips);
         windows.sort_by_key(|w| w.from);
-        Self::window_ends(&windows)
+        self.window_ends(&windows)
     }
 
-    fn window_ends(windows: &[Window]) -> Vec<Ticks> {
+    fn window_ends(&self, windows: &[Window]) -> Vec<Ticks> {
         let mut ends = Vec::<Ticks>::new();
         for w in windows {
             if let Some(last) = ends.last_mut()
@@ -210,9 +224,12 @@ impl Project {
                 ends.push(w.to);
             }
         }
+        ends.retain(|end| !self.joined.contains(end));
         ends
     }
+}
 
+impl Project {
     pub fn process_midi<'a>(
         &self,
         track: TrackId,
@@ -220,7 +237,7 @@ impl Project {
         clips: impl IntoIterator<Item = &'a Clip>,
     ) {
         if let Some(chain) = self.midi_chain(track) {
-            chain.process(music, Self::midi_ends(clips));
+            chain.process(music, music.midi_ends(clips));
         }
     }
 
@@ -248,6 +265,7 @@ impl Project {
         };
         let inputs = || {
             clips().map(|c| MidiPlacement {
+                goes_on: self.goes_on(c.source),
                 source: c.source,
                 start: c.start,
                 offset: c.source_start,
@@ -296,9 +314,8 @@ impl Project {
         windows.sort_by_key(|w| w.from);
         #[cfg(test)]
         MIDI_PART_RUNS.set(MIDI_PART_RUNS.get() + 1);
-        chain
-            .clone()
-            .process(&mut music, Self::window_ends(&windows));
+        let ends = music.window_ends(&windows);
+        chain.clone().process(&mut music, ends);
 
         // At each attack the window with the furthest end owns the gate.
         // Starts are sorted, so a shorter window can never take over later.
@@ -335,16 +352,75 @@ impl Project {
         self.performance_in(&Self::windows(clips))
     }
 
+    fn goes_on(&self, source: SourceId) -> bool {
+        self.source(source).is_some_and(|s| s.goes_on)
+    }
+
     fn performance_in(&self, windows: &[Window]) -> Performance {
         let mut performance = Performance {
             parameters: self.play_parameters(windows),
             ..Performance::default()
         };
         let mut releases = Vec::new();
+        let mut edges = BTreeMap::<Ticks, Edge>::new();
+        // Windows are sorted by source. A loop alone never needs this.
+        let join = windows
+            .first()
+            .zip(windows.last())
+            .is_some_and(|(a, b)| a.source != b.source)
+            && windows.iter().any(|w| self.goes_on(w.source));
         for &window in windows {
-            self.play_notes(window, &mut performance.notes);
+            self.play_notes(window, &mut performance.notes, join.then_some(&mut edges));
+            let first = performance.controls.len();
             self.play_controls(window, &mut performance.controls, &mut releases);
+            if join {
+                let at = performance.controls[first..]
+                    .iter()
+                    .take_while(|c| c.tick == window.from);
+                for c in at.filter(|c| c.kind.is_held() && c.amount != 0.) {
+                    edges
+                        .entry(window.from)
+                        .or_default()
+                        .held
+                        .push((window.source, c.kind));
+                }
+            }
         }
+        let meets = |a, b| a != b && (self.goes_on(a) || self.goes_on(b));
+        // Work backwards so a note can go on through any number of short regions.
+        for (&tick, edge) in edges.iter().rev() {
+            for &(source, i, end) in &edge.cuts {
+                let note = performance.notes[i];
+                for &(other, j, until) in &edge.attacks {
+                    let next = performance.notes[j];
+                    if (note.key, note.velocity, end) == (next.key, next.velocity, until)
+                        && meets(source, other)
+                    {
+                        performance.notes[i].end = performance.notes[i].end.max(next.end);
+                        performance.notes[j].end = next.start;
+                        performance.joined.insert(tick);
+                    }
+                }
+            }
+        }
+        if !performance.joined.is_empty() {
+            performance.notes.retain(|n| n.start < n.end);
+        }
+        let mut releases: Vec<_> = releases
+            .into_iter()
+            .filter_map(|(source, release)| {
+                if let Some(edge) = edges.get(&release.tick)
+                    && edge
+                        .held
+                        .iter()
+                        .any(|&(other, kind)| kind == release.kind && meets(source, other))
+                {
+                    performance.joined.insert(release.tick);
+                    return None;
+                }
+                Some(release)
+            })
+            .collect();
         performance.notes = one_per_key(performance.notes);
         // The pedal of one region goes up before that of the next goes down.
         releases.append(&mut performance.controls);
@@ -579,7 +655,12 @@ impl Project {
             .collect()
     }
 
-    fn play_notes(&self, window: Window, played: &mut Vec<PlayNote>) {
+    fn play_notes(
+        &self,
+        window: Window,
+        played: &mut Vec<PlayNote>,
+        mut edges: Option<&mut BTreeMap<Ticks, Edge>>,
+    ) {
         let Some(events) = self.events.get(&window.source) else {
             return;
         };
@@ -588,8 +669,18 @@ impl Project {
             if start >= window.to {
                 break;
             }
-            let (start, end) = (start.max(window.from), (start + note.length).min(window.to));
+            let whole = start + note.length;
+            let (start, end) = (start.max(window.from), whole.min(window.to));
             if start < end {
+                if let Some(edges) = edges.as_deref_mut() {
+                    let event = (window.source, played.len(), whole);
+                    if start == window.from {
+                        edges.entry(start).or_default().attacks.push(event);
+                    }
+                    if whole > end {
+                        edges.entry(end).or_default().cuts.push(event);
+                    }
+                }
                 played.push(PlayNote {
                     start,
                     end,
@@ -604,7 +695,7 @@ impl Project {
         &self,
         window: Window,
         played: &mut Vec<PlayControl>,
-        releases: &mut Vec<PlayControl>,
+        releases: &mut Vec<(SourceId, PlayControl)>,
     ) {
         let Some(events) = self.events.get(&window.source) else {
             return;
@@ -639,7 +730,7 @@ impl Project {
             ));
         }
         let held = (last.into_iter()).filter(|(kind, c)| kind.is_held() && c.amount != 0.0);
-        releases.extend(held.map(|(kind, _)| play(window.to, kind, 0.0)));
+        releases.extend(held.map(|(kind, _)| (window.source, play(window.to, kind, 0.0))));
     }
 
     /// What an audio track plays. Only one region sounds at a time: the one that

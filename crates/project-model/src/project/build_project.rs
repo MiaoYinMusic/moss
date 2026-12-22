@@ -562,6 +562,7 @@ impl Project {
         Some(Source {
             id,
             kind,
+            goes_on: record.flag(Field::GOES_ON),
             start,
             end: end.clamp(start + 1, MAX_TIME),
         })

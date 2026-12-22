@@ -783,10 +783,11 @@ impl Planned {
                 material.includes_clip(c.id) && !c.muted && !is_from_file(c) && !is_printed(c)
             });
             let clips: Vec<_> = clips.collect();
+            let music = material.performance(project, &clips);
             if project.has_midi_fx(track) {
-                ends = Project::midi_ends(clips.iter().copied()).into();
+                ends = music.midi_ends(clips.iter().copied()).into();
             }
-            material.performance(project, &clips)
+            music
         } else {
             Performance::default()
         };

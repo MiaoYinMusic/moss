@@ -114,6 +114,8 @@ pub struct Slot {
 pub struct Source {
     pub id: SourceId,
     pub kind: SourceKind,
+    /// A recording divided between regions can hold a key or a pedal across their edges.
+    pub goes_on: bool,
     /// Where it begins. Zero, or less for a recording that has something before
     /// its beat zero.
     pub start: Ticks,
