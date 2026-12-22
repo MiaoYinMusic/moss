@@ -74,7 +74,7 @@ Others join automatically only when someone clicks Play together to start a room
 
 ## Calls
 
-Calls need a project shared through a server. If you choose **This Mac only**, the microphone button stays hidden. Put on headphones. Click the microphone to the left of Play together or choose File → Microphone On/Off in Call. A crossed-out gray microphone means off, green means on and yellow means still connecting. Calls have no key command. Use the buttons on the right of the control bar to open People, History or Messages. A dot marks unread messages.
+Calls need a project shared through a server. A project shared with **This Mac only** has no call: neither copy of Moss joins one, and neither shows the microphone button. Put on headphones. Click the microphone to the left of Play together or choose File → Microphone On/Off in Call. A crossed-out gray microphone means off, green means on and yellow means still connecting. Calls have no key command. Use the buttons on the right of the control bar to open People, History or Messages. A dot marks unread messages.
 
 A green ring in People shows who is speaking. Adjust each person’s volume here or turn off Hear the call. Master volume leaves calls alone. Call audio stays out of recordings, meters and bounce files. Uploads and downloads give speech priority.
 

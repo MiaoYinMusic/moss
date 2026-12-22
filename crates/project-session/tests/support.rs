@@ -68,6 +68,9 @@ pub struct Rig {
     /// Frames that the engine is behind the clock. Negative if it is ahead: it only
     /// renders whole blocks.
     behind: f64,
+    /// The sharing server of the test that this person uses, see `support/server.rs`. It
+    /// runs as long as somebody uses it.
+    pub server: Option<Rc<dyn std::any::Any>>,
     // Last, so that it goes when nothing uses it any more.
     folder: TempFolder,
 }
@@ -101,6 +104,7 @@ impl Rig {
             profile: Rc::new(profile),
             changes: Vec::new(),
             behind: 0.0,
+            server: None,
             folder,
         }
     }
