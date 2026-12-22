@@ -88,3 +88,6 @@ extern crate self as moss_project_session;
 #[cfg(test)]
 #[path = "../tests/support.rs"]
 mod support;
+#[cfg(test)]
+#[path = "../tests/support/server.rs"]
+mod test_server;

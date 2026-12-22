@@ -66,7 +66,7 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 
 `db` 从 −36 到 12，0 是原来的音量。都返回 `status`、`my_microphone` 和 `people`，每人有 `name`、`microphone`、`talking`、`db` 和 `silent`。
 
-`status` 为 `ready` 时可以通话，其余是 `not_shared`、`connecting`、`left`（这台 Mac 关掉了 Hear the call）、`server_too_old` 和 `full`。
+`status` 为 `ready` 时可以通话，其余是 `not_shared`、`this_mac_only`（只在这台 Mac 上分享，没有通话）、`connecting`、`left`（这台 Mac 关掉了 Hear the call）、`server_too_old` 和 `full`。
 
 能关本人的麦克风，不能打开，也没有别的操作能打开。音量只在本机生效，不进工程，不能撤销。
 

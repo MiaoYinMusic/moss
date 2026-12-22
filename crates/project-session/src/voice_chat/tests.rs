@@ -6,10 +6,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::*;
 use crate::support::Rig;
+use crate::test_server::TestServer;
 
-/// Anna with a microphone that is on, in a project that she shares on this Mac.
+/// Anna with a microphone that is on, in a project that she shares through a server.
 fn talking() -> (Rig, moss_audio_engine::OfflineInput) {
     let mut rig = Rig::new("Anna");
+    rig.use_server(&TestServer::start());
     let microphone = rig.use_offline_input(1);
     rig.share().unwrap();
     rig.until("the call is there", |s| {
@@ -408,6 +410,57 @@ fn whoever_stops_sharing_is_heard_no_longer_while_the_last_edits_go_out() {
     assert_eq!(rig.notices().len(), notices, "she knows why");
 }
 
+/// Anna shares on this Mac only, and Ben works beside her in another copy of Moss.
+fn side_by_side() -> [Rig; 2] {
+    let (mut a, mut b) = (Rig::new("Anna"), Rig::without_project("Ben"));
+    a.share().unwrap();
+    a.until("Anna can copy the invitation", |a| {
+        a.sharing().status == crate::SharingStatus::Connected && a.sharing().unsent == 0
+    });
+    b.join(&a.sharing().invite.clone().unwrap());
+    crate::support::until([&mut a, &mut b], "both are there", |rigs| {
+        let online = |rig: &Rig| rig.people().iter().filter(|p| p.is_online).count();
+        rigs.iter().all(|rig| online(rig) == 2)
+    });
+    [a, b]
+}
+
+#[test]
+fn two_copies_of_moss_on_one_mac_never_join_a_call() {
+    let mut rigs = side_by_side();
+    let _microphones = rigs.each_mut().map(|rig| rig.use_offline_input(1));
+    for rig in &mut rigs {
+        rig.tick();
+        assert!(rig.call.line.is_none(), "{:?} is in a call", rig.sharing());
+        assert_eq!(rig.call().status, CallStatus::OnlyHere);
+        assert!(rig.call().callers.is_empty());
+        let error = rig.set_microphone(true).unwrap_err();
+        assert_eq!(error.to_string(), ONLY_HERE);
+        assert!(!rig.call().microphone);
+        assert!(rig.recording.talks_on().is_none());
+        assert!(rig.call.line.is_none());
+        // Hearing the call is a wish for the next project shared through a server.
+        rig.set_hears_call(false);
+        rig.set_hears_call(true);
+        rig.tick();
+        assert!(rig.call.line.is_none());
+        assert_eq!(rig.call().status, CallStatus::OnlyHere);
+    }
+    // Anna's copy of Moss runs the server, whatever an old entry in her settings says.
+    let [anna, _] = &mut rigs;
+    let invite = anna.sharing().invite.clone().unwrap();
+    let (address, _) = invite["moss://".len()..].split_once('/').unwrap();
+    let address: std::net::SocketAddr = address.parse().unwrap();
+    let link = moss_sharing::ServerLink {
+        address: address.into(),
+        key: [1; 32],
+    };
+    anna.profile.add_server(link.into()).unwrap();
+    anna.tick();
+    assert!(anna.call.line.is_none());
+    assert_eq!(anna.call().status, CallStatus::OnlyHere);
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
@@ -442,6 +495,9 @@ mod linux {
     #[test]
     fn what_another_says_arrives_and_is_never_played() {
         let (mut a, mut b) = (Rig::new("Anna"), Rig::without_project("Ben"));
+        let server = TestServer::start();
+        a.use_server(&server);
+        b.use_server(&server);
         let _microphone = a.use_offline_input(1);
         a.share().unwrap();
         a.until("Anna can copy the invitation", |a| {
