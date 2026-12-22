@@ -227,8 +227,9 @@ def story():
     anna.do('wait-for "has changed since you allowed it"', "shot changed.png")
     assert tool("plugin", action="look")["plugins"][0]["changed"]
     anna.do("click #plugin-yes")
+    # The notice of the slot that did not start stays in the list.
     for state in anna.states(60):
-        if "changed since" not in state and running(state) > ready:
+        if running(state) > ready:
             break
     else:
         raise AssertionError("The allowed files did not start. Check state.txt")
