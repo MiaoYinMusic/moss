@@ -389,6 +389,7 @@ slices_start_on_beat_two
 slicing_refuses_to_mute_a_region_ben_just_edited
 sounds::audio_cache::tests::a_missing_mono_take_is_analysed_and_warped_when_it_arrives
 sounds::audio_cache::tests::an_earlier_read_cannot_mark_a_downloaded_sound_missing
+sounds::audio_cache::tests::an_earlier_read_cannot_mark_a_rendered_sound_missing
 sounds::tests::files_come_in_the_order_in_which_they_are_heard
 sounds::tests::flex::a_bounce_at_another_tempo_has_the_hit_where_the_markers_say
 sounds::tests::flex::a_file_is_analysed_when_it_comes
