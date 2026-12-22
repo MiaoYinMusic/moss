@@ -121,22 +121,366 @@ fn a_recording_is_heard_where_it_was_played_also_if_an_alias_shows_it_elsewhere(
     });
 }
 
-/// Anna plays a note into a region and splits it. Ben cuts off that end at the same moment, and
-/// his Moss does it again to the parts. Then it looks as if he had known the recording: if
-/// Anna's clock is ahead, the note is silent, and nobody is told.
+/// Check the song on every computer, also after closing and opening it.
+fn after_trimming(people: usize, test: impl Fn(&mut Band, &Way)) {
+    every_way(people, |band, way| {
+        let folders: Vec<_> = (0..people)
+            .map(|who| {
+                let name = format!("trim-{who}-{:?}", std::thread::current().id());
+                let scratch = Scratch::new(&name);
+                on_disk(band, who, &scratch);
+                scratch
+            })
+            .collect();
+        test(band, way);
+        let sent = band.server.len();
+        let before = band.editors[0].project().clone();
+        assert!(way.settle(band).iter().all(Vec::is_empty));
+        assert_eq!(band.server.len(), sent);
+        for (who, folder) in folders.iter().enumerate() {
+            reopen(band, who, folder);
+            let e = &mut band.editors[who];
+            opens_in_silence(e);
+            assert_eq!(e.project(), &before);
+        }
+        assert!(way.settle(band).iter().all(Vec::is_empty));
+        assert_eq!(band.server.len(), sent);
+    });
+}
+
+fn across_sections(band: &mut Band, way: &Way) -> (Song, ClipId) {
+    let song = song(&mut band.editors[0]);
+    let region = band.editors[0].join_clips(&song.clips[..2]).unwrap();
+    way.part(band);
+    (song, region)
+}
+
+fn joined(band: &mut Band, way: &Way) -> (TrackId, ClipId) {
+    let (song, region) = across_sections(band, way);
+    (song.track, region)
+}
+
+fn cut(e: &mut Editor, region: ClipId, bar: Ticks) -> ClipId {
+    e.split_clips(&[region], bar * BAR).unwrap()[0]
+}
+
+fn trim(e: &mut Editor, region: ClipId, bar: Ticks) {
+    e.trim_right(&[(region, bar * BAR)]).unwrap();
+}
+
+fn check_note(band: &mut Band, way: &Way, track: TrackId, bars: &[Ticks]) {
+    let told = way.settle(band);
+    assert_eq!(bars_of(&band.editors[0], track, 99), bars);
+    let recovered = vec![Outcome::Recovered; usize::from(!bars.is_empty())];
+    assert_eq!(outcomes(&told[0]), recovered, "{told:?}");
+}
+
+/// Ben's computer has heard the note when it repeats the trim. Ben had not.
 #[test]
-#[ignore = "known to fail, see the comment"]
 fn a_recording_is_heard_after_its_region_was_split_and_trimmed() {
-    every_way(2, |band, way| {
-        let song = song(&mut band.editors[0]);
-        let region = band.editors[0].join_clips(&song.clips[..2]).unwrap();
+    after_trimming(2, |band, way| {
+        let (track, region) = joined(band, way);
+        let anna = &mut band.editors[0];
+        play(anna, track, region, 3);
+        cut(anna, region, 4);
+        trim(&mut band.editors[1], region, 2);
+        check_note(band, way, track, &[300]);
+    });
+}
+
+#[test]
+fn the_left_edge_of_the_new_part_does_not_hide_a_recording() {
+    after_trimming(2, |band, way| {
+        let (track, region) = joined(band, way);
+        let anna = &mut band.editors[0];
+        play(anna, track, region, 3);
+        cut(anna, region, 2);
+        band.editors[1].trim_left(&[(region, 4 * BAR)]).unwrap();
+        check_note(band, way, track, &[300]);
+    });
+}
+
+#[test]
+fn a_recording_is_heard_after_two_cuts_and_a_trim() {
+    after_trimming(2, |band, way| {
+        let (track, region) = joined(band, way);
+        let anna = &mut band.editors[0];
+        play(anna, track, region, 3);
+        let part = cut(anna, region, 2);
+        cut(anna, part, 3);
+        band.editors[1].trim_left(&[(region, 4 * BAR)]).unwrap();
+        check_note(band, way, track, &[300]);
+    });
+}
+
+#[test]
+fn a_trim_repeated_for_a_second_cut_still_knows_only_the_first_edit() {
+    after_trimming(3, |band, way| {
+        let (track, region) = joined(band, way);
+        let anna = &mut band.editors[0];
+        play(anna, track, region, 5);
+        let part = cut(anna, region, 2);
+        band.sync(0);
+        band.sync(2);
+        trim(&mut band.editors[1], region, 4);
+        let first = band.editors[1].history.steps.last().unwrap().change.id;
+        band.sync(1);
+        let ben = &mut band.editors[1];
+        ben.settle_crossings().unwrap();
+        assert_eq!(ben.project().clip(part).unwrap().end(), 4 * BAR);
+        // Carla has Anna's cut but neither of Ben's steps.
+        let next = cut(&mut band.editors[2], part, 3);
+        band.sync(2);
+        check_note(band, way, track, &[500]);
+        let repeats: Vec<_> = band
+            .server
+            .iter()
+            .flat_map(Change::mix_edits)
+            .filter_map(|edit| match edit {
+                crate::change::MixEdit::Repeats(edits) => Some(edits),
+                _ => None,
+            })
+            .collect();
+        // The edges put back where the cuts were are not trims.
+        let right = |clip: ClipId| vec![(first, vec![(clip.0, crate::Field::RIGHT)])];
+        assert_eq!(repeats, [right(part), right(next)]);
+    });
+}
+
+fn sing(e: &mut Editor, track: TrackId, file: u8) {
+    let new = NewTakes {
+        file: hash(file),
+        frames: 96_000,
+        bpm: e.project().bpm(),
+        takes: vec![NewTake {
+            start: 3 * BAR,
+            end: 4 * BAR,
+            frame: 0.0,
+        }],
+    };
+    e.record_takes(track, &new, "Take").unwrap();
+}
+
+fn a_take_is_heard(in_folder: bool) {
+    after_trimming(2, |band, way| {
+        let anna = &mut band.editors[0];
+        let track = anna.audio_track();
+        let mut new = two_bars(1);
+        new.frames *= 4;
+        let region = anna.add_recording(track, new, 0, 0, "Voice").unwrap();
+        if in_folder {
+            sing(anna, track, 2);
+        }
         way.part(band);
         let anna = &mut band.editors[0];
-        play(anna, song.track, region, 3);
-        anna.split_clips(&[region], 4 * BAR).unwrap();
-        band.editors[1].trim_right(&[(region, 2 * BAR)]).unwrap();
-        way.settle(band);
-        assert_eq!(bars_of(&band.editors[0], song.track, 99), [300]);
+        sing(anna, track, 3);
+        cut(anna, region, 5);
+        trim(&mut band.editors[1], region, 2);
+        let told = way.settle(band);
+        let spans = band.editors[0].project().audio_spans(track);
+        let heard = spans.iter().filter(|s| s.file == hash(3));
+        let heard: Vec<_> = heard.map(|s| (s.start, s.frames)).collect();
+        assert_eq!(heard, [(3 * BAR, 96_000)]);
+        assert_eq!(outcomes(&told[0]), [Outcome::Recovered]);
+    });
+}
+
+#[test]
+fn a_take_is_heard_after_a_cut_and_a_trim() {
+    a_take_is_heard(false);
+}
+
+#[test]
+fn a_take_in_a_folder_is_heard_after_a_cut_and_a_trim() {
+    a_take_is_heard(true);
+}
+
+#[test]
+fn a_recording_is_heard_after_a_cut_and_the_removal_of_a_section() {
+    after_trimming(2, |band, way| {
+        let (song, region) = across_sections(band, way);
+        let anna = &mut band.editors[0];
+        play(anna, song.track, region, 5);
+        cut(anna, region, 6);
+        band.editors[1]
+            .remove_song_sections(&song.sections[1..2])
+            .unwrap();
+        let told = way.settle(band);
+        assert_eq!(bars_of(&band.editors[0], song.track, 99), [500]);
+        // Only if the removal came first does the split go and the note need a region.
+        let recovered = told[0].iter().filter(|it| it.outcome == Outcome::Recovered);
+        assert_eq!(
+            recovered.count(),
+            usize::from(way.order[0] == 1),
+            "{told:?}"
+        );
+    });
+}
+
+#[test]
+fn a_recording_is_heard_when_the_section_is_cleared() {
+    after_trimming(2, |band, way| {
+        let (song, region) = across_sections(band, way);
+        let anna = &mut band.editors[0];
+        play(anna, song.track, region, 5);
+        cut(anna, region, 3);
+        band.editors[1]
+            .clear_song_sections(&song.sections[1..2])
+            .unwrap();
+        check_note(band, way, song.track, &[500]);
+    });
+}
+
+#[test]
+fn a_recording_is_heard_when_both_parts_get_independent_notes() {
+    after_trimming(2, |band, way| {
+        let (track, region) = joined(band, way);
+        let anna = &mut band.editors[0];
+        play(anna, track, region, 5);
+        cut(anna, region, 4);
+        band.editors[1].make_independent(&[region]).unwrap();
+        check_note(band, way, track, &[500]);
+    });
+}
+
+/// Anna moves a section, which cuts the region, and splits the part in there. The trim leaves
+/// nothing of its first half, so Ben's computer deletes that.
+#[test]
+fn a_recording_is_heard_when_a_repeated_trim_deletes_its_region() {
+    after_trimming(2, |band, way| {
+        let (song, region) = across_sections(band, way);
+        let anna = &mut band.editors[0];
+        play(anna, song.track, region, 4);
+        anna.move_song_sections(&song.sections[1..2], None).unwrap();
+        let clips = anna.project().clips_on(song.track);
+        let part = clips.max_by_key(|clip| clip.start).unwrap().id;
+        cut(anna, part, 13);
+        band.editors[1].trim_left(&[(region, 5 * BAR)]).unwrap();
+        check_note(band, way, song.track, &[1200]);
+    });
+}
+
+/// Anna trims the region, and gets Ben's cut while she records into the part behind it. Then her
+/// own computer does the trim again.
+#[test]
+fn an_earlier_trim_of_the_performer_does_not_hide_the_recording() {
+    after_trimming(2, |band, way| {
+        let (track, region) = joined(band, way);
+        trim(&mut band.editors[0], region, 4);
+        let part = cut(&mut band.editors[1], region, 2);
+        band.sync(1);
+        band.sync(0);
+        play(&mut band.editors[0], track, part, 5);
+        check_note(band, way, track, &[500]);
+    });
+}
+
+#[test]
+fn a_renewed_trim_does_not_hide_a_recording() {
+    after_trimming(2, |band, way| {
+        let (track, region) = joined(band, way);
+        let anna = &mut band.editors[0];
+        let part = cut(anna, region, 2);
+        play(anna, track, part, 5);
+        let ben = &mut band.editors[1];
+        let part = cut(ben, region, 2);
+        ben.trim_left(&[(part, 6 * BAR)]).unwrap();
+        check_note(band, way, track, &[500]);
+        let renewed = band.server.iter().any(|c| c.label == "Keep Edit");
+        assert_eq!(renewed, way.late == 0);
+    });
+}
+
+/// Anna has heard the note after Ben's first step. Only the next one hides it.
+fn trim_in_two_passes(band: &mut Band, way: &Way) -> TrackId {
+    let (track, region) = joined(band, way);
+    let anna = &mut band.editors[0];
+    play(anna, track, region, 5);
+    cut(anna, region, 2);
+    trim(&mut band.editors[1], region, 4);
+    way.meet(band);
+    assert!(band.editors[0].settle_crossings().unwrap().is_empty());
+    assert_eq!(bars_of(&band.editors[0], track, 99), [500]);
+    band.editors[1].settle_crossings().unwrap();
+    track
+}
+
+#[test]
+fn a_recording_is_heard_when_the_repeated_trim_arrives_later() {
+    after_trimming(2, |band, way| {
+        let track = trim_in_two_passes(band, way);
+        check_note(band, way, track, &[500]);
+    });
+}
+
+#[test]
+fn a_trim_repeated_by_0_2_8_still_counts_as_made_on_purpose() {
+    after_trimming(2, |band, way| {
+        let track = trim_in_two_passes(band, way);
+        let mut sent = band.editors[1].take_outgoing();
+        assert_eq!(sent.len(), 1);
+        let trim = &mut sent[0];
+        assert_eq!(trim.rest[1], 4);
+        trim.rest.truncate(usize::from(trim.is_looked_after()));
+        band.server.extend(sent);
+        check_note(band, way, track, &[]);
+    });
+}
+
+#[test]
+fn a_trim_after_hearing_the_recording_stands() {
+    after_trimming(2, |band, way| {
+        let (track, region) = joined(band, way);
+        play(&mut band.editors[0], track, region, 5);
+        way.meet(band);
+        cut(&mut band.editors[0], region, 2);
+        trim(&mut band.editors[1], region, 4);
+        check_note(band, way, track, &[]);
+    });
+}
+
+#[test]
+fn a_second_trim_after_drawing_out_the_edge_stands() {
+    after_trimming(2, |band, way| {
+        let (track, region) = joined(band, way);
+        play(&mut band.editors[0], track, region, 5);
+        trim(&mut band.editors[1], region, 4);
+        band.sync(0);
+        band.sync(1);
+        let ben = &mut band.editors[1];
+        trim(ben, region, 7);
+        trim(ben, region, 4);
+        cut(&mut band.editors[0], region, 2);
+        check_note(band, way, track, &[]);
+    });
+}
+
+#[test]
+fn the_performers_own_trim_stands() {
+    after_trimming(2, |band, way| {
+        let (track, region) = joined(band, way);
+        let anna = &mut band.editors[0];
+        play(anna, track, region, 5);
+        trim(anna, region, 4);
+        cut(&mut band.editors[1], region, 2);
+        check_note(band, way, track, &[]);
+    });
+}
+
+#[test]
+fn only_the_edge_trimmed_after_hearing_the_recording_counts() {
+    after_trimming(2, |band, way| {
+        let (track, region) = joined(band, way);
+        let notes = [3, 6].map(|bar| note(bar * BAR, BEAT, 99));
+        band.editors[0]
+            .record_midi(track, Some(region), 3 * BAR, 7 * BAR, &notes, &[])
+            .unwrap();
+        band.editors[1].trim_left(&[(region, 4 * BAR)]).unwrap();
+        band.sync(0);
+        band.sync(1);
+        trim(&mut band.editors[1], region, 5);
+        cut(&mut band.editors[0], region, 2);
+        check_note(band, way, track, &[300]);
     });
 }
 

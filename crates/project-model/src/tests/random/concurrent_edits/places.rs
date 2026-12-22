@@ -532,10 +532,9 @@ impl Partners {
 }
 
 /// Songs in which a note is not where it was heard, and nobody took it away or was told. The
-/// rules are those of 0.2.8. In most of these it is still heard at another of its places, in
-/// a region or in its alias, and Moss does not ask for more. In 84 a trim that was made again
-/// has silenced a recording. See the two ignored tests in `nothing_is_lost`.
-const KNOWN: &[u64] = &[15, 37, 61, 63, 78, 84, 93, 103, 157, 197];
+/// note is still heard at another of its places, in a region or in its alias, and Moss
+/// does not ask for more. See the ignored test in `nothing_is_lost`.
+const KNOWN: &[u64] = &[15, 37, 61, 63, 78, 93, 103, 157, 197];
 
 #[test]
 fn what_was_heard_stays_in_place() {

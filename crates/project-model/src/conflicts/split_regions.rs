@@ -13,7 +13,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
-use super::Frames;
+use super::{Frames, can_hide};
 use crate::change::Write;
 use crate::change_table::Entry;
 use crate::edit::half_of;
@@ -64,6 +64,9 @@ struct Wanted {
     old: Value,
     /// The last change of mine that has done so.
     by: ChangeId,
+    /// The edit that has given it first, also if my computer has repeated that before. None if
+    /// it is only what the one who has cut the region had left.
+    first: Option<ChangeId>,
 }
 
 type AllWanted = BTreeMap<(ObjectId, Field), Wanted>;
@@ -191,6 +194,7 @@ impl Editor {
         for step in mine.iter().filter_map(|id| self.history.step(*id)) {
             let shape = self.shape_of(step);
             let born = step.born();
+            let first = self.first_edits(&step.change);
             for (write, before) in step.change.writes.iter().zip(&step.before) {
                 let region = write.object;
                 let is_cut = || born.contains(&region) || shape.heirs.contains_key(&region);
@@ -208,13 +212,16 @@ impl Editor {
                     continue;
                 }
                 let before = before.as_ref().map(|entry| entry.value.clone());
-                let entry = wanted.entry((region, write.field));
+                let key = (region, write.field);
+                let entry = wanted.entry(key);
                 let entry = entry.or_insert_with(|| Wanted {
                     new: Value::Unset,
                     old: before.unwrap_or(Value::Unset),
                     by: edit.id,
+                    first: None,
                 });
                 (entry.new, entry.by) = (write.value.clone(), edit.id);
+                entry.first = first.get(&key).copied().unwrap_or(Some(edit.id));
             }
         }
         wanted
@@ -401,6 +408,12 @@ impl Editor {
             .iter()
             .map(|w| ((w.object, w.field), &w.value));
         let values: HashMap<_, _> = values.collect();
+        let unmarked = |new, old| Wanted {
+            new,
+            old,
+            by,
+            first: None,
+        };
         let mut regions = BTreeMap::<_, Vec<_>>::new();
         let parts = self.cut_by(&change, |object, field| {
             let wanted = todo.wanted.get(&(object, field));
@@ -462,7 +475,7 @@ impl Editor {
                                 true => *to <= edge,
                                 false => edge <= *from,
                             });
-                            gone.extend(outside.map(|(object, ..)| *object));
+                            gone.extend(outside.map(|(object, ..)| (*object, wanted.first)));
                         }
                     }
                     Goes::Outer { is_end } => {
@@ -479,7 +492,13 @@ impl Editor {
                     } else {
                         left(*object, *field)
                     };
-                    puts.push((*object, *field, value, left(*object, *field)));
+                    let give = Wanted {
+                        new: value,
+                        old: left(*object, *field),
+                        by,
+                        first: if gets { wanted.first } else { None },
+                    };
+                    puts.push((*object, *field, give));
                     if gets && matches!(new, Value::Loop(Loop::Until(_))) {
                         loops.push((*object, wanted.clone()));
                     }
@@ -488,11 +507,14 @@ impl Editor {
                     }
                 }
             }
-            for (object, field, value, old) in puts {
-                self.give(todo, by, object != region, (object, field), value, old);
+            for (object, field, give) in puts {
+                self.give(todo, object != region, (object, field), give);
             }
-            for object in gone {
+            for (object, first) in gone {
                 self.put(object, Field::DELETED, true);
+                if let Some(first) = first {
+                    self.note_repeated(object, Field::DELETED, first);
+                }
             }
             for key in spent {
                 todo.wanted.remove(&key);
@@ -521,14 +543,14 @@ impl Editor {
                     let place = half.or_else(|| Some(old.later(moved.filter(|_| is_whole)?)));
                     if let Some(place) = place {
                         let key = (part.region, Field::PLACEMENT);
-                        self.give(todo, by, true, key, place.into(), old.into());
+                        self.give(todo, true, key, unmarked(place.into(), old.into()));
                     }
                 }
             }
             for (part, looped) in loops {
                 if let Some(value) = self.loop_of(part, region, &looped) {
                     let key = (part, Field::LOOP);
-                    self.give(todo, by, part != region, key, value, Value::Unset);
+                    self.give(todo, part != region, key, unmarked(value, Value::Unset));
                 }
             }
         }
@@ -550,7 +572,7 @@ impl Editor {
                 {
                     let key = (write.object, Field::PLACEMENT);
                     let place = old.later(by_ticks);
-                    self.give(todo, by, true, key, place.into(), old.into());
+                    self.give(todo, true, key, unmarked(place.into(), old.into()));
                 }
             }
         }
@@ -778,12 +800,11 @@ impl Editor {
     fn give(
         &mut self,
         todo: &mut Todo,
-        by: ChangeId,
         is_part: bool,
         (object, field): (ObjectId, Field),
-        new: Value,
-        old: Value,
+        wanted: Wanted,
     ) {
+        let by = wanted.by;
         let is_mine = |entry: &Entry| match self.history.step(entry.stamp) {
             Some(step) => !is_part && self.is_by_me(step),
             // It was written just now.
@@ -807,11 +828,13 @@ impl Editor {
         if is_free {
             match is_going {
                 // Also if it is the same, or it would go with that step.
-                true => self.put_from(object, field, new.clone(), None),
-                false => self.put(object, field, new.clone()),
+                true => self.put_from(object, field, wanted.new.clone(), None),
+                false => self.put(object, field, wanted.new.clone()),
+            }
+            if let Some(first) = wanted.first.filter(|_| can_hide(field)) {
+                self.note_repeated(object, field, first);
             }
             if is_part {
-                let wanted = Wanted { new, old, by };
                 todo.wanted.insert((object, field), wanted.clone());
                 todo.given.insert((object, field), wanted);
             }
