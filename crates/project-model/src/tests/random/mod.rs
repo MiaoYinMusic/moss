@@ -472,7 +472,7 @@ impl Session {
                     };
                     let takes = [pass(62), pass(65), pass(68)];
                     let count = 1 + number / 2 % 3;
-                    e.record_midi_takes(track, into, &takes[..count], number % count)?;
+                    e.record_midi_takes(track, into, &takes[..count], Some(number % count))?;
                 } else {
                     e.record_midi(track, into, tick, tick + 2 * BAR, &played, &[pedal])?;
                 }

@@ -39,7 +39,7 @@ impl Editor {
 
     /// Plays the last one.
     fn play_in(&mut self, track: TrackId, into: Option<ClipId>, takes: &[NewMidiTake]) -> ClipId {
-        self.record_midi_takes(track, into, takes, takes.len() - 1)
+        self.record_midi_takes(track, into, takes, Some(takes.len() - 1))
             .unwrap()
     }
 
@@ -130,15 +130,16 @@ fn a_region_with_notes_becomes_the_first_take_and_undo_brings_it_back() {
     assert_eq!(e.project().clip(clip).cloned(), before);
     check(&e);
 
-    // An empty one has nothing to keep. A single pass makes no folder at all.
+    // Somebody else may be drawing into the empty one.
     let empty = e.add_midi_clip(track, 4 * BAR, BAR, "").unwrap();
     e.play_in(track, Some(empty), &passes(4 * BAR, &[60]));
-    assert!(e.project().clip(empty).unwrap().chosen.is_none());
+    assert_eq!(names(&e.takes_in(empty)), ["Take 1", "Take 2"]);
     let empty = e.add_midi_clip(track, 6 * BAR, BAR, "").unwrap();
     let new = passes(6 * BAR, &[60, 62]);
-    e.record_midi_takes(track, Some(empty), &new, 0).unwrap();
-    assert_eq!(names(&e.takes_in(empty)), ["Take 1", "Take 2"]);
-    assert_eq!(e.chosen_name(empty), "Take 1");
+    e.record_midi_takes(track, Some(empty), &new, Some(0))
+        .unwrap();
+    assert_eq!(names(&e.takes_in(empty)), ["Take 1", "Take 2", "Take 3"]);
+    assert_eq!(e.chosen_name(empty), "Take 2");
 }
 
 #[test]
@@ -310,7 +311,7 @@ fn what_takes_of_notes_cannot_do_says_so() {
     assert!(e.unpack_takes(clip, true).is_err());
     assert!(e.pack_takes(&[clip, other]).is_err());
     assert!(e.join_clips(&[clip, other]).is_err());
-    assert!(e.record_midi_takes(track, None, &[], 0).is_err());
+    assert!(e.record_midi_takes(track, None, &[], Some(0)).is_err());
     assert_eq!(*e.project(), before);
     // The halves of a split are one again.
     let right = e.split_clips(&[clip], 2 * BEAT).unwrap()[0];
@@ -395,7 +396,10 @@ fn only_the_owner_of_the_instrument_says_which_take_it_plays() {
     let error = ben.choose(clip, 0).unwrap_err();
     assert!(matches!(error, EditError::Locked { .. }), "{error}");
     let new = passes(0, &[64]);
-    assert!(ben.record_midi_takes(track, Some(clip), &new, 0).is_err());
+    assert!(
+        ben.record_midi_takes(track, Some(clip), &new, Some(0))
+            .is_err()
+    );
     assert_eq!(keys(ben, track), [62]);
     // On an instrument of his own, he has takes of his own.
     let own = ben.synth_track("Diva");
@@ -710,7 +714,9 @@ fn the_first_pass_in_somebody_elses_empty_region_belongs_to_the_player() {
     band.sync_all();
     let ben = &mut band.editors[1];
     ben.play_in(track, Some(clip), &passes(0, &[60, 62]));
-    let first = ben.takes_in(clip).takes[0].id;
+    let folder = ben.takes_in(clip);
+    assert!(folder.takes[1..].iter().all(|take| take.author == ben.me()));
+    let first = folder.takes[1].id;
     band.sync_all();
     assert!(band.editors[0].delete_take(Choice::Take(first)).is_err());
     band.editors[1].delete_take(Choice::Take(first)).unwrap();
@@ -857,7 +863,7 @@ fn a_long_region_with_twelve_takes_and_its_undo_can_be_shared() {
     }
     e.take_outgoing();
     e.group("Record", |e| {
-        e.record_midi_takes(track, Some(clip), &passes(0, &[60; 12]), 11)
+        e.record_midi_takes(track, Some(clip), &passes(0, &[60; 12]), Some(11))
     })
     .unwrap();
     assert_eq!(e.takes_in(clip).takes.len(), 13);
@@ -1073,6 +1079,122 @@ fn a_deleted_selection_in_a_new_or_restored_alias_survives_another_recording() {
         assert_eq!(keys(e, track), [60, 62]);
         band.sync_all();
     }
+}
+
+#[test]
+fn recording_into_an_empty_region_keeps_each_players_passes_apart() {
+    for late in 0..2 {
+        for first in 0..2 {
+            for other in ["one", "two", "draw", "merge"] {
+                let mut band = Band::new(2);
+                let anna = &mut band.editors[0];
+                let track = anna.keys_track();
+                let clip = anna.add_midi_clip(track, 0, BAR, "").unwrap();
+                let source = anna.source_of(clip);
+                band.sync_all();
+                band.editors[late].set_clock_correction(60_000);
+                let count = if other == "two" { 2 } else { 1 };
+                band.editors[0].play_in(track, Some(clip), &passes(0, &[60, 62][..count]));
+                let ben = &mut band.editors[1];
+                let notes = [note(0, BEAT, 70)];
+                match other {
+                    "draw" => {
+                        ben.add_notes(source, &notes).unwrap();
+                    }
+                    "merge" => {
+                        ben.record_midi(track, Some(clip), 0, BAR, &notes, &[])
+                            .unwrap();
+                    }
+                    _ => {
+                        ben.play_in(track, Some(clip), &passes(0, &[70, 72][..count]));
+                    }
+                }
+                settle_pair(&mut band, first);
+                for e in &band.editors {
+                    let folder = e.takes_in(clip);
+                    assert_eq!(folder.takes[0].source, source);
+                    let keys = folder.takes.iter().map(|take| {
+                        e.project()
+                            .notes(take.source)
+                            .iter()
+                            .map(|n| n.key)
+                            .collect::<Vec<_>>()
+                    });
+                    let mut keys: Vec<_> = keys.collect();
+                    keys.sort();
+                    let expected = match other {
+                        "one" => vec![vec![], vec![60], vec![70]],
+                        "two" => vec![vec![], vec![60], vec![62], vec![70], vec![72]],
+                        _ => vec![vec![60], vec![70]],
+                    };
+                    assert_eq!(keys, expected);
+                }
+            }
+        }
+    }
+}
+
+fn two_passes_with_controls(count: Ticks) -> Vec<NewMidiTake> {
+    let mut takes = passes(0, &[60, 62]);
+    for take in &mut takes {
+        take.end = 128 * BAR;
+    }
+    takes[0].controls = (0..count)
+        .map(|i| control(i * 50, CUTOFF, (i % 100) as f32 / 100.))
+        .collect();
+    takes
+}
+
+#[test]
+fn recording_into_an_empty_region_with_a_large_first_pass_and_its_undo_fit_on_the_server() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.add_midi_clip(track, 0, 128 * BAR, "").unwrap();
+    let before = e.project().clip(clip).cloned();
+    e.take_outgoing();
+    e.play_in(track, Some(clip), &two_passes_with_controls(150_000));
+    e.undo(UndoScope::Edits).unwrap();
+    let sizes: Vec<_> = e
+        .take_outgoing()
+        .iter()
+        .map(|c| c.to_bytes().len())
+        .collect();
+    assert!(sizes.iter().all(|size| *size < 4_194_304), "{sizes:?}");
+    assert_eq!(e.project().clip(clip).cloned(), before);
+    assert!(e.project().controls(e.source_of(clip)).is_empty());
+}
+
+#[test]
+fn recording_takes_can_leave_the_region_playing_what_it_had_even_silence() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e
+        .record_midi_takes(track, None, &passes(0, &[60]), None)
+        .unwrap();
+    assert!(keys(&e, track).is_empty());
+    assert_eq!(e.chosen_name(clip), "Take 1");
+    e.choose(clip, 1).unwrap();
+    e.record_midi_takes(track, Some(clip), &passes(0, &[62]), None)
+        .unwrap();
+    assert_eq!(keys(&e, track), [60]);
+    assert_eq!(names(&e.takes_in(clip)), ["Take 1", "Take 2", "Take 3"]);
+}
+
+#[test]
+fn a_large_edit_that_would_still_be_too_large_gets_no_preparation_steps() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.add_midi_clip(track, 0, 128 * BAR, "").unwrap();
+    e.take_outgoing();
+    e.group("Record", |e| {
+        e.add_controls(
+            e.source_of(clip),
+            &two_passes_with_controls(150_000)[0].controls,
+        )?;
+        e.record_midi_takes(track, Some(clip), &passes(0, &[60]), Some(0))
+    })
+    .unwrap();
+    assert_eq!(e.take_outgoing().len(), 1);
 }
 
 #[test]

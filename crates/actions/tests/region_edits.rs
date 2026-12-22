@@ -111,7 +111,7 @@ fn midi_takes(r: &mut Rig, keys: &[u8]) -> moss_project_model::ClipId {
         .collect();
     r.edit(|e| {
         let track = e.add_track(moss_project_model::TrackKind::Instrument, "Keys", None)?;
-        e.record_midi_takes(track, None, &takes, takes.len() - 1)
+        e.record_midi_takes(track, None, &takes, Some(takes.len() - 1))
     })
     .unwrap()
 }

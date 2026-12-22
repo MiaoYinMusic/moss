@@ -997,21 +997,33 @@ impl Editor {
     /// was meant. Until that is there, nothing shows them. So it can also fail in between.
     fn finish_in_parts(
         &mut self,
-        draft: Draft,
+        mut draft: Draft,
         sources: &BTreeSet<ObjectId>,
     ) -> Result<(), EditError> {
-        let Draft { change, before, .. } = draft;
-        for (write, before) in change.writes.iter().zip(before) {
-            self.document.restore(write.object, write.field, before);
-        }
-        self.project = Project::of(&self.document);
         let is_music = |write: &Write| match write.value {
             Value::Birth(Birth::Note { source, .. } | Birth::Control { source, .. }) => {
                 sources.contains(&source.0)
             }
             _ => sources.contains(&write.object),
         };
-        let (music, others): (Vec<_>, Vec<_>) = change.writes.into_iter().partition(is_music);
+        // If the last step would still be too large, keep the gesture in one piece.
+        let writes = std::mem::take(&mut draft.change.writes);
+        let before = std::mem::take(&mut draft.before);
+        for (write, old) in writes.iter().zip(&before).filter(|(w, _)| !is_music(w)) {
+            draft.change.writes.push(write.clone());
+            draft.before.push(old.clone());
+        }
+        if draft.is_large() {
+            draft.change.writes = writes;
+            draft.before = before;
+            return self.finish_whole(draft);
+        }
+        for (write, before) in writes.iter().zip(before) {
+            self.document.restore(write.object, write.field, before);
+        }
+        self.project = Project::of(&self.document);
+        let change = draft.change;
+        let music: Vec<_> = writes.into_iter().filter(is_music).collect();
         let write = |editor: &mut Self, writes: &[Write]| {
             for w in writes {
                 editor.put_from(w.object, w.field, w.value.clone(), w.origin);
@@ -1024,7 +1036,7 @@ impl Editor {
             })?;
         }
         self.edit(change.kind, &change.label, |editor| {
-            write(editor, &others);
+            write(editor, &change.writes);
             if let Some(draft) = &mut editor.draft {
                 draft.change.rest = change.rest;
             }
@@ -1045,6 +1057,10 @@ impl Editor {
                 return self.finish_in_parts(draft, &sources);
             }
         }
+        self.finish_whole(draft)
+    }
+
+    fn finish_whole(&mut self, draft: Draft) -> Result<(), EditError> {
         let Draft {
             mut change,
             before,

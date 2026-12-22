@@ -71,7 +71,7 @@ impl<'a> Folder<'a> {
             controls: Vec::new(),
         });
         rig.document.update(rig.cx, |w, cx| {
-            let clip = w.edit(cx, |e| e.record_midi_takes(track, None, &takes, 2));
+            let clip = w.edit(cx, |e| e.record_midi_takes(track, None, &takes, Some(2)));
             w.select(Some(track), vec![clip.unwrap()], cx);
         });
         Self::selected(rig, track, start)
@@ -1249,7 +1249,7 @@ fn pasting_takes_of_notes_restores_what_was_copied_before_the_edits(cx: &mut Tes
                 }],
                 controls: vec![],
             };
-            e.record_midi_takes(track, Some(old), &[pass], 0)
+            e.record_midi_takes(track, Some(old), &[pass], Some(0))
         })
         .unwrap();
         w.session_mut().seek(f.start + 4 * BAR);

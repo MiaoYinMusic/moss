@@ -235,8 +235,9 @@ impl NewMidiTake {
 impl Editor {
     /// Adds what was played as takes of the region `into`, which grows to fit unless it
     /// loops, and lets it play the one with the number `plays`. What it had is its first take.
-    /// If it was empty, or without a region, the first of the new ones is that. So a single
-    /// one makes an ordinary region.
+    /// Without a region, the first of the new ones is that, so a single one makes an ordinary
+    /// region. If `plays` is `None`, it goes on with what it played, and a new region is
+    /// silent.
     ///
     /// Outside its own part, a take has what the one before it had there, and the first one
     /// what the region played.
@@ -245,12 +246,14 @@ impl Editor {
         track: TrackId,
         into: Option<ClipId>,
         takes: &[NewMidiTake],
-        plays: usize,
+        plays: Option<usize>,
     ) -> Result<ClipId, EditError> {
         self.edit(ChangeKind::Edit, "Record", |editor| {
             let start = takes.iter().map(|take| take.start).min();
             let end = takes.iter().map(|take| take.end).max();
-            let (Some(start), Some(end)) = (start, end.filter(|_| plays < takes.len())) else {
+            let (Some(start), Some(end)) =
+                (start, end.filter(|_| plays.is_none_or(|i| i < takes.len())))
+            else {
                 return Err(EditError::OutOfRange("the recording is empty"));
             };
             let clip = match into {
@@ -260,9 +263,8 @@ impl Editor {
             let clip = editor.find_clip(clip)?;
             editor.check_notes(clip.source)?;
             let mut others = takes;
-            if clip.chosen.is_none()
-                && editor.project.notes(clip.source).is_empty()
-                && editor.project.controls(clip.source).is_empty()
+            if into.is_none()
+                && plays.is_some()
                 && let Some(first) = others.split_off_first()
             {
                 editor.fill_clip(clip.id, first.end, &first.notes, &first.controls)?;
@@ -309,7 +311,9 @@ impl Editor {
             }
             editor.settle();
             // If the first one has filled the region, it is the take that was there already.
-            let made = plays.checked_sub(takes.len() - made.len()).map(|i| made[i]);
+            let made = plays
+                .and_then(|i| i.checked_sub(takes.len() - made.len()))
+                .map(|i| made[i]);
             let choice = made.map_or(choice, Choice::Take);
             editor.put_choice(clip.id, choice)?;
             Ok(clip.id)

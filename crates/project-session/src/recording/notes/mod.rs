@@ -947,7 +947,7 @@ fn lay_takes(
             });
         }
         if let Some(heard) = heard {
-            editor.record_midi_takes(track, into, &takes, heard)?;
+            editor.record_midi_takes(track, into, &takes, Some(heard))?;
         }
         start = until;
     }
