@@ -60,6 +60,10 @@ Moss tools return only text and numbers. The agent can’t hear the audio. Call 
 
 Set `action` in `transport` to `play` (optional `at`), `stop`, `seek` (requires `at`), `cycle` (requires `from` and `to`) or `cycle_off`. This controls only this Mac. Moss refuses during recording or shared playback.
 
+`{"action":"overlapping_audio"}` tells what the person’s next recording does where audio regions already are. Add `mode` to change it. With `take_folder` the recording becomes [a take of every region it overlaps](../guide/key-commands.md#what-becomes-a-take). With `new_region` it becomes a region of its own. The setting stays on this Mac, outside the project, and can’t be undone. It also works during recording but leaves the current recording alone.
+
+Every action returns `playing`, `cycle_is_on` and `overlapping_audio`.
+
 ### Voice chat
 
 Use `call` for the project’s voice chat. Set `action` to `look`, `mute_microphone` or `volume`. For `volume`, give `person` and either `db` or `"silent":true`.
@@ -96,7 +100,7 @@ Jobs continue after an ordinary connection loss. An authorized agent with the sa
 
 - Agents and people use the same editing interface and follow the same plug-in ownership rules.
 - Installing a native plug-in requires approval in the window. MCP gives agents no way to turn on the microphone, send invitations or export audio to arbitrary directories.
-- Agents can’t start recording, delete files from the computer or change options in Settings. `arm_tracks` and `set_track_inputs` prepare tracks for recording. A person must start recording. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place.
+- Agents can’t start recording, delete files from the computer or change options in Settings. `arm_tracks`, `set_track_inputs` and `overlapping_audio` in `transport` prepare for recording. A person must start recording. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place.
 
 Import only files the person explicitly specifies. A shared project sends those files to the collaborator.
 

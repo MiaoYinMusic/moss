@@ -93,7 +93,8 @@ See [Key commands and mouse gestures](../guide/key-commands.md#current-limitatio
 | Moss | Logic | Why |
 | --- | --- | --- |
 | Each Mac keeps its own track input choices | The project stores them | Each person has a different audio interface |
-| If recording starts before a region, Moss usually extends it left and adds the audio to its take folder. It mutes looped, reversed or stretched originals. If recording ends less than a bar into the next region and before its end, Moss keeps that region’s beginning | The guide does not specify | Takes of a phrase stay together |
+| Right-click the Record button to choose Take Folder or New Region for overlapping audio. The button shows the mode. One choice covers cycle on and off and stays on each Mac | Overlapping Track Recordings in the project settings, with separate menus for cycle on and off | You see what the next recording will do. Each person can choose |
+| In Take Folder mode, every audio region the recording overlaps gets the take. If recording starts earlier, the region grows to the left. If it ends less than a bar into the next region, that region keeps playing its beginning. [Looped, reversed and stretched regions](../guide/key-commands.md#what-becomes-a-take) stay out | The guide does not specify | Takes of a phrase stay together, and one rule explains when |
 | Comp joins use a fixed 10 ms transition | Uses the project crossfade setting | The transition stays the same after flattening |
 | Select a take or flatten to regular regions before using Flex on a comp | Flex works on comps | Markers belong to recordings |
 | Only the person who recorded a take can delete it | No other member | Someone else may still need it |
