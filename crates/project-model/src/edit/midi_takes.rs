@@ -2,14 +2,17 @@
 //! takes, as recordings can. What takes of both kinds have in common is in `takes.rs`.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use super::check_kind;
 use super::clips::{A_LITTLE, in_source_time};
 use crate::project::takes::folder_of;
 use crate::project::value::Birth;
 use crate::{
     Bpm, ChangeId, ChangeKind, Choice, Clip, ClipId, Control, ControlKind, EditError, Editor,
-    Field, NewControl, NewNote, Note, ObjectId, PersonId, SourceId, SourceKind, TakeFolder,
-    TakeFolderId, TakeId, Ticks, TrackId, TrackKind, Value,
+    Field, NewControl, NewNote, Note, ObjectId, PersonId, Placement, Project, Source, SourceId,
+    SourceKind, Take, TakeFolder, TakeFolderId, TakeId, Ticks, TimeSignature, TrackId, TrackKind,
+    Value,
 };
 
 /// What recorded notes do where a region is already, as in Logic's setting Overlapping Track
@@ -58,6 +61,33 @@ pub struct NewMidiTake {
     pub controls: Vec<NewControl>,
 }
 
+/// A take of notes as it is when somebody copies its region.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedMidiTake {
+    take: Take,
+    source: Source,
+    notes: Arc<Vec<Note>>,
+    controls: Arc<Vec<Control>>,
+}
+
+impl Project {
+    /// The takes of a region of notes, for [`Editor::paste_midi_takes`]. Empty if it has none.
+    pub fn saved_midi_takes(&self, clip: &Clip) -> Vec<SavedMidiTake> {
+        let folder = self.takes_of(clip);
+        let folder = folder.filter(|folder| folder.kind == TrackKind::Instrument);
+        let takes = folder.into_iter().flat_map(|folder| &folder.takes);
+        let takes = takes.filter_map(|take| {
+            Some(SavedMidiTake {
+                take: take.clone(),
+                source: self.source(take.source)?.clone(),
+                notes: self.notes(take.source),
+                controls: self.controls(take.source),
+            })
+        });
+        takes.collect()
+    }
+}
+
 /// The copies that one edit has made. What shared notes or takes goes on sharing them.
 #[derive(Default)]
 pub(super) struct NoteCopies {
@@ -84,7 +114,7 @@ struct Rest {
 impl Rest {
     /// `goes_on` says that the region is longer than the new part, and `new` is in it.
     fn around(
-        (notes, controls): (&[Note], &[Control]),
+        (notes, controls): (&[NewNote], &[NewControl]),
         (from, to): (Ticks, Ticks),
         goes_on: bool,
         new: &[NewControl],
@@ -92,32 +122,22 @@ impl Rest {
         let mut rest = Self::default();
         for note in notes {
             let stays = match goes_on {
-                true => begins_behind(note.start, note.end(), to),
+                true => begins_behind(note.start, note.start + note.length, to),
                 false => note.start >= to,
             };
-            let length = match begins_behind(note.start, note.end(), from) {
+            let length = match begins_behind(note.start, note.start + note.length, from) {
                 _ if stays => note.length,
                 true => continue,
-                false => note.end().min(from) - note.start,
+                false => (note.start + note.length).min(from) - note.start,
             };
-            rest.notes.push(NewNote {
-                start: note.start,
-                length,
-                key: note.key,
-                velocity: note.velocity,
-            });
+            rest.notes.push(NewNote { length, ..*note });
         }
-        let control = |c: &Control| NewControl {
-            tick: c.tick,
-            kind: c.kind,
-            amount: c.amount,
-        };
         // Plug-in automation is no part of what the hands have played. It is heard during a
         // recording, so every take has it.
-        let is_automation = |c: &&Control| matches!(c.kind, ControlKind::Parameter { .. });
-        let stays_before = |c: &&Control| c.tick < from || (is_automation(c) && c.tick < to);
+        let is_automation = |c: &&NewControl| matches!(c.kind, ControlKind::Parameter { .. });
+        let stays_before = |c: &&NewControl| c.tick < from || (is_automation(c) && c.tick < to);
         let before = controls.iter().filter(stays_before);
-        rest.before = before.map(control).collect();
+        rest.before = before.copied().collect();
 
         let (mut then, mut now) = (BTreeMap::new(), BTreeMap::new());
         for c in controls.iter().filter(|c| c.tick < to && !is_automation(c)) {
@@ -151,8 +171,63 @@ impl Rest {
             }));
         }
         let behind = controls.iter().filter(|c| c.tick >= to);
-        rest.behind.extend(behind.map(control));
+        rest.behind.extend(behind.copied());
         rest
+    }
+}
+
+/// What a new folder is born as. Nobody uses its clock, but it must be the same for all who
+/// make it.
+fn folder_of_notes() -> Birth {
+    let bpm = Bpm::default().get();
+    Birth::TakeFolder { bpm }
+}
+
+fn signature_of(source: &Source) -> Result<TimeSignature, EditError> {
+    match source.kind {
+        SourceKind::Midi { signature, .. } => Ok(signature),
+        SourceKind::Recording(_) => Err(EditError::WrongKind("a recording has no notes")),
+    }
+}
+
+fn to_add(notes: &[Note], controls: &[Control]) -> (Vec<NewNote>, Vec<NewControl>) {
+    let notes = notes.iter().map(|note| NewNote {
+        start: note.start,
+        length: note.length,
+        key: note.key,
+        velocity: note.velocity,
+    });
+    let controls = controls.iter().map(|control| NewControl {
+        tick: control.tick,
+        kind: control.kind,
+        amount: control.amount,
+    });
+    (notes.collect(), controls.collect())
+}
+
+impl NewMidiTake {
+    /// This one with what `before` has outside its part. That is what somebody would hear who
+    /// had recorded one after the other.
+    pub fn over(self, before: &Self) -> Self {
+        let rest = Rest::around(
+            (&before.notes, &before.controls),
+            (self.start, self.end),
+            self.end < before.end,
+            &self.controls,
+        );
+        let mut notes = rest.notes;
+        notes.extend(self.notes);
+        notes.sort_by_key(|n| n.start);
+        let mut controls = rest.before;
+        controls.extend(self.controls);
+        controls.extend(rest.behind);
+        controls.sort_by_key(|c| c.tick);
+        Self {
+            start: before.start.min(self.start),
+            end: before.end.max(self.end),
+            notes,
+            controls,
+        }
     }
 }
 
@@ -162,7 +237,8 @@ impl Editor {
     /// If it was empty, or without a region, the first of the new ones is that. So a single
     /// one makes an ordinary region.
     ///
-    /// A take has all that the region played before and after the new part.
+    /// Outside its own part, a take has what the one before it had there, and the first one
+    /// what the region played.
     pub fn record_midi_takes(
         &mut self,
         track: TrackId,
@@ -182,12 +258,10 @@ impl Editor {
             };
             let clip = editor.find_clip(clip)?;
             editor.check_notes(clip.source)?;
-            let old = editor.project.notes(clip.source).to_vec();
-            let old_controls = editor.project.controls(clip.source).to_vec();
-
             let mut others = takes;
-            if old.is_empty()
-                && old_controls.is_empty()
+            if clip.chosen.is_none()
+                && editor.project.notes(clip.source).is_empty()
+                && editor.project.controls(clip.source).is_empty()
                 && let Some(first) = others.split_off_first()
             {
                 editor.fill_clip(clip.id, first.end, &first.notes, &first.controls)?;
@@ -204,32 +278,29 @@ impl Editor {
             let clip = editor.find_clip(clip.id)?;
             let (folder, choice) = editor.find_takes(&clip)?;
             let source = editor.find_source(clip.source)?;
-            let SourceKind::Midi { signature, .. } = source.kind else {
-                return Err(EditError::WrongKind("a recording has no notes"));
-            };
+            let signature = signature_of(source)?;
             let length = source.end.max(clip.source_end);
+            let (notes, controls) = to_add(
+                &editor.project.notes(clip.source),
+                &editor.project.controls(clip.source),
+            );
+            let mut base = NewMidiTake {
+                start: clip.source_start,
+                end: clip.source_end,
+                notes,
+                controls,
+            };
             let mut made = Vec::new();
             for take in others {
-                let source = SourceId(editor.new_id());
-                let birth = Birth::Midi {
-                    // It is something else than the first take, so nobody may hear a version
-                    // of that one instead.
-                    copied_from: None,
-                    signature: (signature.beats(), signature.unit()),
-                };
-                editor.put(source, Field::BIRTH, birth);
-                editor.put(source, Field::LENGTH, length);
                 let (notes, controls) = in_source_time(&clip, &take.notes, &take.controls);
-                let part = (clip.to_source(take.start), clip.to_source(take.end));
-                let goes_on = part.1 < clip.source_end;
-                let rest = Rest::around((&old, &old_controls), part, goes_on, &controls);
-                for note in rest.notes.iter().chain(&notes) {
-                    editor.put_note(source, note)?;
+                base = NewMidiTake {
+                    start: clip.to_source(take.start),
+                    end: clip.to_source(take.end),
+                    notes,
+                    controls,
                 }
-                let controls = rest.before.iter().chain(&controls).chain(&rest.behind);
-                for control in controls {
-                    editor.put_control(source, control)?;
-                }
+                .over(&base);
+                let source = editor.new_notes(signature, length, &base.notes, &base.controls)?;
                 let id = TakeId(editor.new_id());
                 editor.put_midi_take(id, folder.id, source, editor.me);
                 made.push(id);
@@ -243,17 +314,83 @@ impl Editor {
         })
     }
 
+    /// The same as [`Self::paste_takes`] for takes of notes. The new region gets `takes`, as
+    /// they were when it was copied.
+    pub fn paste_midi_takes(
+        &mut self,
+        copied: &Clip,
+        takes: &[SavedMidiTake],
+        track: TrackId,
+        start: Ticks,
+    ) -> Result<ClipId, EditError> {
+        self.edit(ChangeKind::Edit, "Paste Regions", |editor| {
+            check_kind(editor.find_track(track)?, TrackKind::Instrument)?;
+            let folder = TakeFolderId(editor.new_id());
+            editor.put(folder, Field::BIRTH, folder_of_notes());
+            let mut chosen = None;
+            for (index, saved) in takes.iter().enumerate() {
+                let signature = signature_of(&saved.source)?;
+                let (notes, controls) = to_add(&saved.notes, &saved.controls);
+                let source = editor.new_notes(signature, saved.source.end, &notes, &controls)?;
+                let take = editor.copy_midi_take(&saved.take, index, folder, source);
+                let choice = Choice::Take(saved.take.id);
+                if copied.chosen.is_some_and(|it| it.choice == choice) {
+                    chosen = Some((take, source));
+                }
+            }
+            let missing = EditError::Impossible("this take has been deleted");
+            let (take, source) = chosen.ok_or(missing)?;
+            let placement = Placement {
+                track,
+                sound_from: track,
+                source_tick: copied.source_start,
+                at: start,
+                layer: editor.layer_at(track, start, &[]),
+            };
+            let clip = editor.new_clip(source, placement, &copied.name);
+            editor.put(clip, Field::TAKE, Value::Object(take.0));
+            editor.put(clip, Field::LEFT, copied.source_start);
+            editor.put(clip, Field::RIGHT, copied.source_end);
+            Ok(clip)
+        })
+    }
+
+    /// A source with these notes. It counts as no copy, so nobody may hear a version of
+    /// another one instead.
+    fn new_notes(
+        &mut self,
+        signature: TimeSignature,
+        length: Ticks,
+        notes: &[NewNote],
+        controls: &[NewControl],
+    ) -> Result<SourceId, EditError> {
+        let source = SourceId(self.new_id());
+        let birth = Birth::Midi {
+            copied_from: None,
+            signature: (signature.beats(), signature.unit()),
+        };
+        self.put(source, Field::BIRTH, birth);
+        self.put(source, Field::LENGTH, length);
+        for note in notes {
+            self.put_note(source, note)?;
+        }
+        for control in controls {
+            self.put_control(source, control)?;
+        }
+        Ok(source)
+    }
+
     /// As for recordings: what the region has now becomes its first take.
     fn make_midi_folder(&mut self, clip: &Clip) -> Result<(), EditError> {
         if clip.chosen.is_some() {
             return Ok(());
         }
         let folder = self.folder_for(clip);
-        // Nobody uses its clock. It must be the same for all who make it.
-        let bpm = Bpm::default().get();
-        self.put(folder, Field::BIRTH, Birth::TakeFolder { bpm });
+        self.put(folder, Field::BIRTH, folder_of_notes());
         let take = TakeId(ObjectId::original_take(folder.0));
         self.put_midi_take(take, folder, clip.source, self.player_of(clip.source));
+        // Somebody can have made it, too, and undone it. See `bear_once`.
+        self.put(take, Field::DELETED, Value::Flag(false));
         self.put(clip.id, Field::TAKE, Value::Object(take.0));
         self.put(clip.id, Field::LEFT, clip.source_start);
         self.put(clip.id, Field::RIGHT, clip.source_end);
@@ -268,11 +405,25 @@ impl Editor {
         TakeFolderId(ObjectId::folder_of(clip.id.0, since))
     }
 
-    /// Who has made a source of notes.
+    /// Who has played what is in a source of notes. Somebody else can have made it when it was
+    /// empty. If several people have, it is the one who made it.
     fn player_of(&self, source: SourceId) -> PersonId {
-        let record = self.document.record(source.0);
-        let step = record.and_then(|record| self.history.step(record.created()));
-        step.map_or(self.me, |step| step.change.author.person)
+        let author = |id: ObjectId| {
+            let step = self.history.step(self.document.record(id)?.created());
+            Some(step.map_or(self.me, |step| step.change.author.person))
+        };
+        let maker = author(source.0).unwrap_or(self.me);
+        let (notes, controls) = (self.project.notes(source), self.project.controls(source));
+        let notes = notes.iter().map(|note| note.id.0);
+        let mut players = notes
+            .chain(controls.iter().map(|control| control.id.0))
+            .filter_map(author)
+            .peekable();
+        let first = players.peek().copied().unwrap_or(maker);
+        match players.any(|player| player == maker) {
+            true => maker,
+            false => first,
+        }
     }
 
     fn put_midi_take(
@@ -332,15 +483,26 @@ impl Editor {
         let mut takes = BTreeMap::new();
         for (index, take) in folder.takes.iter().enumerate() {
             let source = self.copy_of_source(take.source, &mut copies.sources)?;
-            let id = TakeId(self.new_id());
-            self.put_midi_take(id, copy, source, take.author);
-            // Those that are deleted are not in the copy, and must not change its numbers.
-            if take.name != format!("Take {}", index + 1) {
-                self.put(id, Field::NAME, take.name.as_str());
-            }
-            takes.insert(take.id, id);
+            takes.insert(take.id, self.copy_midi_take(take, index, copy, source));
         }
         Ok(takes)
+    }
+
+    /// `index` is its place in the new folder.
+    fn copy_midi_take(
+        &mut self,
+        take: &Take,
+        index: usize,
+        folder: TakeFolderId,
+        source: SourceId,
+    ) -> TakeId {
+        let id = TakeId(self.new_id());
+        self.put_midi_take(id, folder, source, take.author);
+        // Those that are deleted are not in the copy, and must not change its numbers.
+        if take.name != format!("Take {}", index + 1) {
+            self.put(id, Field::NAME, take.name.as_str());
+        }
+        id
     }
 
     /// Whether another region can play the notes of this one, or its takes. Undo on another

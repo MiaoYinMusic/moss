@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::midi_takes::NoteCopies;
 use super::multitrack_takes::Partner;
 use super::{Made, check_kind, title};
 use crate::project::takes::{SEAM_MS, cover, folder_of};
@@ -978,6 +977,11 @@ impl Editor {
             for (id, replacement) in players {
                 let clip = editor.find_clip(id)?;
                 editor.check_player(&clip)?;
+                // An alias plays the notes of the deleted take until this is written.
+                if folder.kind == TrackKind::Instrument {
+                    editor.put_choice(id, replacement)?;
+                    continue;
+                }
                 // Others go along where they can. This must not keep a take from being
                 // deleted.
                 let parts = editor.find_takes(&clip)?.0.parts(replacement);
@@ -1379,16 +1383,13 @@ impl Editor {
         start: Ticks,
     ) -> Result<ClipId, EditError> {
         self.edit(ChangeKind::Edit, "Paste Regions", |editor| {
-            check_kind(editor.find_track(track)?, copied.kind)?;
-            let chosen = (copied.chosen).ok_or(EditError::WrongKind("it has no takes"))?;
+            check_kind(editor.find_track(track)?, TrackKind::Audio)?;
+            let chosen = (copied.chosen).ok_or(EditError::WrongKind("only audio has takes"))?;
             let folder = editor.project.take_folder(chosen.folder);
             let gone = EditError::Impossible("the takes of this region are gone");
             let folder = folder.ok_or(gone)?.clone();
             let choice = match chosen.choice {
                 Choice::Take(id) if folder.take(id).is_some() => chosen.choice,
-                _ if folder.kind == TrackKind::Instrument => {
-                    return Err(EditError::Impossible("this take has been deleted"));
-                }
                 _ => Choice::Comp(editor.put_comp(folder.id, parts)),
             };
             let placement = Placement {
@@ -1405,11 +1406,6 @@ impl Editor {
             }
             editor.put(clip, Field::LEFT, copied.source_start);
             editor.put(clip, Field::RIGHT, copied.source_end);
-            if folder.kind == TrackKind::Instrument {
-                // Undo can bring back the region that was cut out.
-                editor.own_notes(copied, clip, &mut NoteCopies::default())?;
-                return Ok(clip);
-            }
             editor.put(clip, Field::FOLLOW_TEMPO, copied.follow_tempo);
             editor.put(clip, Field::TRANSPOSE, i64::from(copied.transpose));
             editor.put(clip, Field::FINE_TUNE, i64::from(copied.fine_tune));

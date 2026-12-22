@@ -1221,3 +1221,54 @@ fn an_alias_that_plays_another_take_is_still_one(cx: &mut TestAppContext) {
     });
     assert!(!is_alias(&f, clip) && !is_alias(&f, alias));
 }
+
+#[gpui::test]
+fn pasting_takes_of_notes_restores_what_was_copied_before_the_edits(cx: &mut TestAppContext) {
+    let mut f = Folder::of_notes(cx);
+    let old = f.clip;
+    f.rig.press("cmd-c", false);
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.edit(cx, |e| {
+            let clip = e.project().clip(old).unwrap();
+            let track = clip.track;
+            let takes = e.project().takes_of(clip).unwrap().takes.clone();
+            let source = takes[0].source;
+            let mut note = e.project().notes(source)[0];
+            note.key = 80;
+            e.change_notes(source, &[note], "Transpose")?;
+            e.rename_take(Choice::Take(takes[0].id), "Later")?;
+            e.delete_take(Choice::Take(takes[1].id))?;
+            let pass = NewMidiTake {
+                start: f.start,
+                end: f.start + BAR,
+                notes: vec![NewNote {
+                    start: f.start,
+                    length: BEAT,
+                    key: 90,
+                    velocity: 90,
+                }],
+                controls: vec![],
+            };
+            e.record_midi_takes(track, Some(old), &[pass], 0)
+        })
+        .unwrap();
+        w.session_mut().seek(f.start + 4 * BAR);
+    });
+    f.rig.press("cmd-v", false);
+    let new = f.rig.selected()[0];
+    assert_ne!(old, new);
+    f.rig.project(|p| {
+        let clip = p.clip(new).unwrap();
+        let folder = p.takes_of(clip).unwrap();
+        assert_eq!(folder.takes[0].name, "Take 1");
+        assert_eq!(
+            folder
+                .takes
+                .iter()
+                .map(|t| p.notes(t.source)[0].key)
+                .collect::<Vec<_>>(),
+            [60, 62, 64]
+        );
+        assert_eq!(p.notes(clip.source)[0].key, 64);
+    });
+}

@@ -67,7 +67,32 @@ struct Draft {
     original: Option<Arc<Project>>,
 }
 
+/// The server takes changes of up to 4 MiB. This leaves some room.
+const LARGE: usize = 3584 * 1024;
+
+/// About 2.5 MiB if each of them moves a knob of a plug-in.
+const WRITES_IN_A_PART: usize = 24_000;
+
 impl Draft {
+    /// What it has made for new takes of notes. Each can hold a copy of a long region.
+    fn sources_of_new_takes(&self) -> BTreeSet<ObjectId> {
+        let writes = &self.change.writes;
+        let takes = writes.iter().filter(|w| w.field == Field::NOTES);
+        let sources = takes.filter_map(|w| match w.value {
+            Value::Object(source) => Some(source),
+            _ => None,
+        });
+        let sources: BTreeSet<_> = sources.collect();
+        let is_new = |w: &&Write| matches!(w.value, Value::Birth(Birth::Midi { .. }));
+        let born = writes.iter().filter(is_new).map(|w| w.object);
+        born.filter(|source| sources.contains(source)).collect()
+    }
+
+    /// Whether the others could not get it, or its undo.
+    fn is_large(&self) -> bool {
+        self.change.to_bytes().len() > LARGE || self.size_of_undo() > LARGE
+    }
+
     /// An undo writes one deletion per new object, each with the change that it
     /// came from. For many short notes that can be more than the edit itself.
     fn size_of_undo(&self) -> usize {
@@ -968,12 +993,57 @@ impl Editor {
         Ok(())
     }
 
+    /// Writes the notes of `sources` in steps of their own, and then the rest as the step that
+    /// was meant. Until that is there, nothing shows them. So it can also fail in between.
+    fn finish_in_parts(
+        &mut self,
+        draft: Draft,
+        sources: &BTreeSet<ObjectId>,
+    ) -> Result<(), EditError> {
+        let Draft { change, before, .. } = draft;
+        for (write, before) in change.writes.iter().zip(before) {
+            self.document.restore(write.object, write.field, before);
+        }
+        self.project = Project::of(&self.document);
+        let is_music = |write: &Write| match write.value {
+            Value::Birth(Birth::Note { source, .. } | Birth::Control { source, .. }) => {
+                sources.contains(&source.0)
+            }
+            _ => sources.contains(&write.object),
+        };
+        let (music, others): (Vec<_>, Vec<_>) = change.writes.into_iter().partition(is_music);
+        let write = |editor: &mut Self, writes: &[Write]| {
+            for w in writes {
+                editor.put_from(w.object, w.field, w.value.clone(), w.origin);
+            }
+        };
+        for part in music.chunks(WRITES_IN_A_PART) {
+            self.edit(ChangeKind::Automatic, "Prepare MIDI Takes", |editor| {
+                write(editor, part);
+                Ok(())
+            })?;
+        }
+        self.edit(change.kind, &change.label, |editor| {
+            write(editor, &others);
+            if let Some(draft) = &mut editor.draft {
+                draft.change.rest = change.rest;
+            }
+            Ok(())
+        })
+    }
+
     fn finish(&mut self) -> Result<(), EditError> {
         let Some(mut draft) = self.draft.take() else {
             return Ok(());
         };
         if draft.needs_compaction {
             self.compact(&mut draft);
+        }
+        if draft.change.kind == ChangeKind::Edit {
+            let sources = draft.sources_of_new_takes();
+            if !sources.is_empty() && draft.is_large() {
+                return self.finish_in_parts(draft, &sources);
+            }
         }
         let Draft {
             mut change,

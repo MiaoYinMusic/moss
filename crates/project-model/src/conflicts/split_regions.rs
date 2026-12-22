@@ -22,7 +22,7 @@ use crate::project::takes::folder_of;
 use crate::project::value::Birth;
 use crate::{
     Change, ChangeId, ChangeKind, Clip, ClipId, EditError, Editor, Field, Loop, Note, ObjectId,
-    Placement, Section, SourceId, TakeId, Ticks, TrackKind, Value,
+    Placement, Section, SourceId, TakeFolder, TakeFolderId, TakeId, Ticks, TrackKind, Value,
 };
 
 /// The label of a step that does to parts what several edits have done to their regions.
@@ -473,6 +473,11 @@ impl Editor {
                     Goes::Place => is_placed = true,
                     Goes::Nowhere => {}
                 }
+                if matches!(*field, Field::TAKE | Field::SOURCE) {
+                    for (part, gets) in parts.iter().zip(gets.iter_mut().skip(1)) {
+                        *gets &= !self.is_for_other_half(wanted.by, part);
+                    }
+                }
                 for ((object, ..), gets) in all.iter().zip(gets) {
                     let value = if gets {
                         new.clone()
@@ -557,6 +562,18 @@ impl Editor {
         Ok(())
     }
 
+    /// Whether this change has given a region takes of notes of its own when that part was cut
+    /// off already, as stretching one half does. Two people can have made the same cut. The
+    /// part goes on with the takes that were there.
+    fn is_for_other_half(&self, by: ChangeId, part: &Part) -> bool {
+        let Some(step) = self.history.step(by).filter(|_| part.cut.is_some()) else {
+            return false;
+        };
+        let has_takes = step.change.writes.iter().any(|w| w.field == Field::NOTES);
+        let makers = self.past().makers([&part.region]);
+        has_takes && makers.into_iter().any(|at| self.knew(&step.change, at))
+    }
+
     /// How far a region is now from where the author of this change had it, whoever has moved
     /// it. So everybody who has done it gives the same place to what was made from it.
     fn shifted(&self, region: ObjectId, by: ChangeId) -> Option<Ticks> {
@@ -627,65 +644,123 @@ impl Editor {
         shown
     }
 
-    /// An older Moss can give a region other notes, and does not know that it has takes of
-    /// notes. If no other region has them, whoever has played the newest one gets them back in
-    /// a region of their own. It is muted: the other one has a copy of what was heard.
+    /// An older Moss does not know that a region has takes of notes. It can put a copy with
+    /// other notes in its place, so that no region has the takes any more. Whoever has played
+    /// one of them brings them back in a region of their own. It is muted, because the copy
+    /// has what was heard.
     pub(super) fn keep_lost_takes(
         &mut self,
         news: Range<usize>,
         met: &mut Vec<Met>,
     ) -> Result<(), EditError> {
         let mut lost = BTreeMap::new();
-        let steps = self.history.steps.iter().enumerate();
-        let news = steps.skip(news.start).take(news.len());
-        for (_, step) in news.filter(|(at, step)| step.has_arrived && self.stays(*at, step)) {
-            let writes = &step.change.writes;
-            let gives = |field| writes.iter().filter(move |w| w.field == field);
-            let regions = gives(Field::SOURCE).map(|w| w.object);
-            for region in regions.filter(|it| gives(Field::TAKE).all(|w| w.object != *it)) {
-                let clip = self.project.clip(ClipId(region));
-                let record = self.document.record(region);
-                let take = record.and_then(|record| record.object(Field::TAKE));
-                let folder = take.and_then(|take| folder_of(take, &self.document));
+        for at in news {
+            let step = &self.history.steps[at];
+            if !step.has_arrived || !self.stays(at, step) {
+                continue;
+            }
+            let writes = step.change.writes.iter();
+            for w in writes.filter(|w| w.field == Field::SOURCE || w.deletes()) {
+                let folder = self.written_folder(w.object);
                 let folder = folder.and_then(|id| self.project.take_folder(id));
-                let Some((clip, folder)) = clip.zip(folder) else {
+                let folder = folder.filter(|folder| folder.kind == TrackKind::Instrument);
+                let mine = |folder: &TakeFolder| {
+                    let mine = folder.takes.iter().find(|take| take.author == self.me)?;
+                    Some(self.document.record(mine.id.0)?.created())
+                };
+                let Some((folder, mine)) = folder.and_then(|it| Some((it, mine(it)?))) else {
                     continue;
                 };
                 let is_shown = |clip: &Clip| clip.chosen.is_some_and(|it| it.folder == folder.id);
-                if let Some(newest) = folder.takes.last()
-                    && folder.kind == TrackKind::Instrument
-                    && newest.author == self.me
-                    && !self.project.clips().any(is_shown)
-                {
-                    let section = Section {
-                        start: clip.source_start,
-                        end: clip.source_end,
-                        source: newest.source,
-                        take: Some(newest.id),
-                    };
-                    lost.insert(folder.id, (clip.clone(), section, step.change.id));
+                if self.project.clips().any(is_shown) {
+                    continue;
+                }
+                let is_joined = w.deletes() && self.joins_takes(&step.change, folder);
+                let place = match is_joined {
+                    true => Some(ClipId(w.object)),
+                    false => self.copy_of_takes(folder.id),
+                };
+                if let Some(place) = place {
+                    lost.insert(folder.id, (place, is_joined, at, mine));
                 }
             }
         }
-        if lost.is_empty() {
-            return Ok(());
-        }
-        let regions = self.edit(ChangeKind::Automatic, "Keep Recording", |editor| {
-            let regions = lost.values().map(|(clip, section, _)| {
-                let region = editor.show_take(clip, section);
+        for (folder, (place, is_joined, at, mine)) in lost {
+            let look = |editor: &Self| {
+                let clip = editor.project.clip(place)?.clone();
+                let newest = editor.project.take_folder(folder)?.takes.last()?;
+                Some((clip, newest.id, newest.source))
+            };
+            // Several people can do it at the same time, and should write the same. So it is
+            // made of what was known where the copy was made, if the takes were there.
+            let change = self.history.steps[at].change.clone();
+            let known =
+                |i, step: &Step| change.is_made_after(at, i, step) || (!is_joined && i == at);
+            let saved = self.as_if(true, known, |editor| look(editor));
+            let saved = saved.or_else(|| look(self));
+            let Some((clip, take, source)) = saved else {
+                continue;
+            };
+            let kept = self.edit(ChangeKind::Automatic, "Keep Recording", |editor| {
+                let Some(region) = editor.bear_kept_takes(folder, place) else {
+                    return Ok(None);
+                };
+                editor.put(region, Field::PLACEMENT, clip.placement());
+                editor.put(region, Field::NAME, clip.name.as_str());
+                editor.put(region, Field::LEFT, clip.source_start);
+                editor.put(region, Field::RIGHT, clip.source_end);
+                editor.put(region, Field::TAKE, Value::Object(take.0));
+                editor.put(region, Field::SOURCE, Value::Object(source.0));
                 editor.put(region, Field::MUTED, true);
-                region
-            });
-            Ok(regions.collect::<Vec<_>>())
-        })?;
-        for ((_, section, by), region) in lost.values().zip(regions) {
-            let take = section.take.and_then(|take| self.document.record(take.0));
-            if let Some(take) = take {
+                Ok(Some(region))
+            })?;
+            if let Some(region) = kept {
                 let what = self.describe(region.0);
-                self.meet(met, take.created(), *by, Outcome::Recovered, what);
+                self.meet(met, mine, change.id, Outcome::Recovered, what);
             }
         }
         Ok(())
+    }
+
+    /// The take folder that is written on a region, which can play something else.
+    fn written_folder(&self, region: ObjectId) -> Option<TakeFolderId> {
+        let take = self.document.record(region)?.object(Field::TAKE)?;
+        folder_of(take, &self.document)
+    }
+
+    /// Whether a change has made an ordinary region of one that had these takes, as an older
+    /// Moss does when it joins regions.
+    fn joins_takes(&self, change: &Change, folder: &TakeFolder) -> bool {
+        let writes = &change.writes;
+        let is_copy = |w: &&Write| match w.value {
+            Value::Birth(Birth::Midi {
+                copied_from: Some(of),
+                ..
+            }) => folder.takes.iter().any(|take| take.source == of),
+            _ => false,
+        };
+        let is_born = |region| {
+            let mut births = writes.iter().filter(|w| w.object == region);
+            births.any(|w| w.value == Value::Birth(Birth::Clip))
+        };
+        writes.iter().filter(is_copy).any(|copy| {
+            let mut regions = writes
+                .iter()
+                .filter(|w| w.field == Field::SOURCE && w.value == Value::Object(copy.object));
+            regions.any(|w| is_born(w.object) && self.written_folder(w.object).is_none())
+        })
+    }
+
+    /// A region that still names this folder, but has got other notes from an older Moss.
+    fn copy_of_takes(&self, folder: TakeFolderId) -> Option<ClipId> {
+        let takes = self.project.takes_of_notes(folder, &self.document);
+        let sources: Vec<_> = takes.map(|(_, source)| source).collect();
+        let copies = self.project.clips().filter(|clip| {
+            clip.chosen.is_none()
+                && !sources.contains(&clip.source)
+                && self.written_folder(clip.id.0) == Some(folder)
+        });
+        copies.map(|clip| clip.id).min()
     }
 
     /// Of a take of notes, the new region has all the takes of its folder. Those of the same

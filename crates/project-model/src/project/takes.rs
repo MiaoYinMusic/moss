@@ -460,6 +460,19 @@ impl Project {
             let source = SourceId(region.object(Field::SOURCE)?);
             let mut takes = self.takes_of_notes(id, document);
             written = takes.find(|(_, of)| *of == source)?.0.0;
+            // An alias born while its take was deleted never got a fallback.
+            // Keep it as the ordinary region that 0.2.8 still plays and edits.
+            if folder.take(TakeId(written)).is_none()
+                && document.record(written)?.created() != region.created()
+                && region
+                    .entry(Field::SOURCE)
+                    .is_some_and(|e| e.origin == region.created())
+                && region
+                    .entry(Field::TAKE)
+                    .is_some_and(|e| e.origin == region.created())
+            {
+                return None;
+            }
         }
         let choice = folder.choice(written)?;
         Some((Chosen { folder: id, choice }, folder))

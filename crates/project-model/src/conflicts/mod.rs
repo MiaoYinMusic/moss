@@ -43,7 +43,8 @@ use crate::project::value::Birth;
 use crate::time::chord::chord_start;
 use crate::{
     Author, Automated, Change, ChangeId, ChangeKind, Clip, ClipId, Document, EditError, Editor,
-    Field, ObjectId, PersonId, Project, SongSectionId, SourceId, TakeFolderId, Ticks, Value,
+    Field, ObjectId, PersonId, Project, SongSectionId, SourceId, TakeFolderId, Ticks, TrackKind,
+    Value,
 };
 
 /// Edits of mine that have crossed one of somebody else, and what has become of them.
@@ -2012,9 +2013,17 @@ impl Editor {
         let mine: HashSet<_> = mine.filter(|w| w.deletes()).map(|w| w.object).collect();
         gone.retain(|_, back| !back.iter().all(|object| mine.contains(object)));
 
+        // With a take of notes, those go that somebody has drawn into it.
+        let deleted = change.writes.iter().filter(|w| w.deletes());
+        let deleted = deleted.filter_map(|w| self.document.record(w.object)?.object(Field::NOTES));
+        let deleted: HashSet<_> = deleted.collect();
+        let is_gone = |w: &Write| match w.value {
+            Value::Birth(Birth::Note { source, .. }) => deleted.contains(&source.0),
+            _ => false,
+        };
         for step in blind {
             let id = step.change.id;
-            if step.change.is_recording() {
+            if step.change.is_recording() || step.change.writes.iter().any(is_gone) {
                 found.recorded.insert(id, change.id);
             }
             let is_later = step.number.is_some() && step.number < theirs.number;
@@ -2278,7 +2287,15 @@ impl Editor {
     /// sources of all the others.
     fn contents(&self, clip: ObjectId) -> Vec<ObjectId> {
         let object = |field| self.document.record(clip)?.object(field);
-        let source = object(Field::SOURCE);
+        // If its take has been deleted, a region of notes plays another one than is written.
+        let shown = self.project.clip(ClipId(clip));
+        let shown = shown.filter(|clip| clip.kind == TrackKind::Instrument);
+        if let Some(shown) = shown.filter(|clip| clip.chosen.is_none()) {
+            return vec![shown.source.0];
+        }
+        let source = shown
+            .map(|clip| clip.source.0)
+            .or_else(|| object(Field::SOURCE));
         let folder = object(Field::TAKE).and_then(|take| self.holder(take));
         let takes = folder.into_iter().flat_map(|folder| {
             let takes = self

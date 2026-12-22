@@ -4,7 +4,8 @@
 use crate::project_window::workspace::Workspace;
 use moss_project_model::{
     Clip, ClipId, ClipTarget, CompPart, Control, EditError, Editor, FlexMap, Loop, NewControl,
-    NewNote, NewRecording, Note, PitchNote, Project, Recording, TakeId, Ticks, TrackId,
+    NewNote, NewRecording, Note, PitchNote, Project, Recording, SavedMidiTake, TakeId, Ticks,
+    TrackId,
 };
 use std::sync::Arc;
 
@@ -23,13 +24,13 @@ struct Saved {
     /// What it played if it had takes.
     takes: Vec<CompPart>,
     take_edits: Vec<TakeEdits>,
+    /// All its takes if they are of notes.
+    midi_takes: Vec<SavedMidiTake>,
 }
 
 #[derive(PartialEq)]
 struct TakeEdits {
     id: TakeId,
-    notes: Arc<Vec<Note>>,
-    controls: Arc<Vec<Control>>,
     recording: Option<Recording>,
     flex: FlexMap,
     pitches: Vec<PitchNote>,
@@ -42,8 +43,6 @@ fn take_edits(project: &Project, clip: &Clip) -> Vec<TakeEdits> {
         .flat_map(|f| &f.takes)
         .map(|t| TakeEdits {
             id: t.id,
-            notes: project.notes(t.source),
-            controls: project.controls(t.source),
             recording: project.recording(t.source).cloned(),
             flex: project.flex(t.source),
             pitches: project.pitch_notes(t.source, &[]),
@@ -85,6 +84,7 @@ impl Clipboard {
                     length: project.source(clip.source)?.end,
                     takes: played(project, clip),
                     take_edits: take_edits(project, clip),
+                    midi_takes: project.saved_midi_takes(clip),
                 })
             })
             .collect();
@@ -105,9 +105,10 @@ impl Clipboard {
             moss_project_session::Session::paste_tracks(editor.project(), track, &rows)?;
         let mut targets = Vec::new();
         for (saved, destination) in self.0.iter().zip(destinations) {
-            // A pasted folder shares its takes. Rewriting one here would
+            // A pasted folder of audio shares its takes. Rewriting one here would
             // also undo edits in every other region using that folder.
-            if saved.clip.chosen.is_some()
+            if saved.recording.is_some()
+                && saved.clip.chosen.is_some()
                 && take_edits(editor.project(), &saved.clip) != saved.take_edits
             {
                 return Err(EditError::Impossible(
@@ -146,12 +147,15 @@ impl Saved {
             && project.notes(self.clip.source) == self.notes
             && project.controls(self.clip.source) == self.controls
             && played(project, &self.clip) == self.takes
+            && project.saved_midi_takes(&self.clip) == self.midi_takes
     }
 
     fn restore(&self, editor: &mut Editor, target: ClipTarget) -> Result<ClipId, EditError> {
         let c = &self.clip;
         let track = target.track;
-        let id = if c.chosen.is_some() {
+        let id = if !self.midi_takes.is_empty() {
+            editor.paste_midi_takes(c, &self.midi_takes, track, target.start)?
+        } else if c.chosen.is_some() {
             editor.paste_takes(c, &self.takes, track, target.start)?
         } else if let Some(r) = &self.recording {
             let recording = NewRecording {

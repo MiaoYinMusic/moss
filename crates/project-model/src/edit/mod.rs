@@ -25,7 +25,7 @@ mod tracks;
 pub use automation::AutomationPass;
 pub use clips::{ClipTarget, NewRecording};
 pub use flex::NO_CUT;
-pub use midi_takes::{NewMidiTake, OverlappingMidi, begins_behind};
+pub use midi_takes::{NewMidiTake, OverlappingMidi, SavedMidiTake, begins_behind};
 pub use multitrack_takes::{Apart, OutOfStep, Step};
 pub use notes::{NewControl, NewNote, QuantizeOptions, passed_controls};
 pub use routing::MAX_SENDS;
@@ -36,7 +36,7 @@ pub use timing::{Moves, Retimed, Retiming};
 use crate::project::value::Birth;
 use crate::{
     Clip, ClipId, EditError, Editor, Field, MAX_TIME, ObjectId, PersonId, Slot, SlotId, Source,
-    SourceId, Ticks, Track, TrackId, TrackKind, Value,
+    SourceId, TakeFolderId, Ticks, Track, TrackId, TrackKind, Value,
 };
 
 impl Editor {
@@ -199,6 +199,15 @@ impl Editor {
         id
     }
 
+    /// A region for takes that an older Moss has pushed aside at `place`. None if somebody
+    /// has made it already, also if it has been deleted since.
+    pub(crate) fn bear_kept_takes(&mut self, takes: TakeFolderId, place: ClipId) -> Option<ClipId> {
+        let parents = [takes.0, place.0];
+        let id = ObjectId::same_edit(&parents, &[Made::KeptTakes as u64, 0], 0);
+        let is_new = self.document.record(id).is_none();
+        is_new.then(|| ClipId(self.bear_once(Made::KeptTakes, &parents, 0, Birth::Clip)))
+    }
+
     /// Copies the values of an object, also those that only a newer Moss knows,
     /// except for `skipped`.
     fn copy_values(&mut self, from: ObjectId, to: ObjectId, skipped: &[Field]) {
@@ -222,6 +231,7 @@ enum Made {
     Joined = 3,
     Flattened = 4,
     Unpacked = 5,
+    KeptTakes = 6,
 }
 
 /// What a region that is cut in two at this time of its source has on its right, see
