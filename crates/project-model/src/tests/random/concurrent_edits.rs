@@ -1078,11 +1078,22 @@ fn a_recording_that_got_a_region_of_its_own_is_heard_once() {
     }
 }
 
-/// Still wrong: in 10166242 a cut that is made again lands in a region that another has drawn
-/// out while the section moved, and in 1961922 a recording is copied twice, by two joins.
+/// Still wrong, also before the rules above. In 10166242 a cut that is made again lands in
+/// a region that another has drawn out while the section moved, and nobody is told. In
+/// 1961922 a recording is copied twice, by two joins, and plays twice. The sweep found the
+/// others: 40265478 leaves a region in another section, 40383294 plays a recording twice,
+/// and 40191526 (with chords and keys) plays a note twice after a join was undone.
 #[test]
 #[ignore = "known to fail; see the comment"]
 fn still_in_another_section_or_twice() {
-    Partners::new(10166242).run();
-    Partners::who_record(1961922).run();
+    for seed in [10166242, 40265478] {
+        eprintln!("seed {seed}");
+        Partners::new(seed).run();
+    }
+    for seed in [1961922, 40383294] {
+        eprintln!("seed {seed} who record");
+        Partners::who_record(seed).run();
+    }
+    eprintln!("seed 40191526 with harmony");
+    Partners::with_harmony(40191526).run();
 }
