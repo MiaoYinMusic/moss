@@ -651,7 +651,7 @@ fn an_octave_is_twelve_semitones_inside_keys_0_to_127() {
         .unwrap();
     assert_eq!(pitches(&mut d, &r), ["C1", "G1"]);
 
-    // Nothing moves if one note would leave the keys, as with the octave keys of Moss.
+    // A region given by name fails the request if one note would leave the keys.
     let wide = json!([["5", "1/8", "C8", 80], ["5.2", "1/8", "C-1", 80]]);
     let add = json!({"do":"add_region","track":"Keys","at":"5","length":"1 bar","notes":wide});
     perform(&mut d, &mut r, json!([add])).unwrap();
@@ -664,6 +664,15 @@ fn an_octave_is_twelve_semitones_inside_keys_0_to_127() {
         (&events[0][2], &events[1][2]),
         (&json!("C7"), &json!("C-2"))
     );
+    // Of all regions, only that one stays, and the answer lists it.
+    let all = json!({"do":"transpose","regions":"all","semitones":-12});
+    let answer = perform(&mut d, &mut r, json!([all])).unwrap();
+    let left_out = answer[0]["left_out"].as_array().unwrap();
+    assert_eq!(left_out.len(), 1, "{answer}");
+    assert_eq!(left_out[0]["region"], "r3");
+    assert_eq!(pitches(&mut d, &r), ["C0", "G0"]);
+    let events = d.read_region(&r, "r3", 0).unwrap()["events"].clone();
+    assert_eq!(events[0][2], "C7");
 }
 
 #[test]
