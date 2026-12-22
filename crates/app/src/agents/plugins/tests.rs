@@ -477,6 +477,7 @@ fn asked_after_start(queue: &mut Queue, s: &mut Session, cx: &mut App) -> Option
 /// Until Moss has hashed the files that the person allowed again.
 fn allow_changed(queue: &mut Queue, asked: &Question, s: &mut Session, cx: &mut App) {
     queue.answer(asked, true, cx);
+    assert!(queue.again.is_some());
     let deadline = Instant::now() + Duration::from_secs(30);
     while queue.again.is_some() {
         assert_eq!(queue.changed(s, cx), None, "asked while hashing");
@@ -505,10 +506,13 @@ fn only_the_files_that_the_person_allowed_load_without_a_question(cx: &mut gpui:
         wait(guard(&info).unwrap()).unwrap();
         assert_eq!(queue.changed(&mut rig, cx), None);
 
+        // A check that began earlier does not load it either, whatever it saw.
+        let earlier = guard(&info).unwrap();
         fs::write(&code, b"other").unwrap();
         let Err(PluginError::NotStarted(why)) = wait(guard(&info).unwrap()) else {
             panic!("a changed build must not load");
         };
+        assert!(wait(earlier).is_err());
         assert!(why.contains("Gain changed since you allowed it"), "{why}");
         // Even if the person declined another client with the same name.
         queue.refused.insert(("A".into(), path.clone()));
@@ -555,7 +559,28 @@ fn only_the_files_that_the_person_allowed_load_without_a_question(cx: &mut gpui:
         assert_eq!(queue.changed(&mut rig, cx), None);
         assert!(queue.has_declines());
         queue.retry();
-        assert_eq!(queue.changed(&mut rig, cx), Some(asked));
+        assert_eq!(queue.changed(&mut rig, cx), Some(asked.clone()));
+
+        // A new build ends a decline, so the next change asks again.
+        queue.answer(&asked, false, cx);
+        let trust = cx.global::<Home>().trust.clone();
+        trust.borrow_mut().changed.remove(&path);
+        assert_eq!(queue.changed(&mut rig, cx), None);
+        assert!(!queue.has_declines());
+        trust.borrow_mut().changed.insert(path.clone());
+        assert_eq!(queue.changed(&mut rig, cx), Some(asked.clone()));
+
+        // Files that cannot be read are not allowed, and Settings → Plug-ins tells.
+        fs::remove_dir_all(r.bundle(&root)).unwrap();
+        queue.answer(&asked, true, cx);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while queue.again.is_some() {
+            assert_eq!(queue.changed(&mut rig, cx), None);
+            assert!(Instant::now() < deadline, "the hash takes too long");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(queue.has_declines());
+        assert_eq!(cx.global::<Home>().skipped, [r.folder(&root)]);
     });
 }
 

@@ -324,6 +324,10 @@ fn check(trust: &Rc<RefCell<Trust>>, path: &Path, name: &str) -> Option<Reply<()
             Some(now) if *now != allowed => Err(PluginError::NotStarted(format!(
                 "A new build of {name} arrived"
             ))),
+            // Another check saw other files meanwhile.
+            Some(_) if trust.changed.contains(&allowed.origin) => {
+                Err(PluginError::NotStarted(changed))
+            }
             Some(now) if now.sha256.eq_ignore_ascii_case(&hex(&hash)) => Ok(()),
             Some(_) => {
                 trust.changed.insert(allowed.origin);
@@ -659,19 +663,11 @@ impl Queue {
         let Some(a) = &mut self.again else {
             return;
         };
-        let hash = match a.hash {
-            Some(hash) => hash,
+        let hashed = match a.hash {
+            Some(hash) => Ok(hash),
             None => match hashed(&a.rx) {
                 Poll::Pending => return,
-                Poll::Ready(Ok(hash)) => {
-                    a.start = Instant::now();
-                    *a.hash.insert(hash)
-                }
-                Poll::Ready(Err(_)) => {
-                    self.kept_out.insert(a.was.origin.clone());
-                    self.again = None;
-                    return;
-                }
+                Poll::Ready(hashed) => hashed,
             },
         };
         let home = cx.global::<Home>();
@@ -680,18 +676,45 @@ impl Queue {
             self.again = None;
             return;
         };
+        let origin = a.was.origin.clone();
+        let Ok(hash) = hashed else {
+            // Settings → Plug-ins tells that Moss cannot read it.
+            let folder = r.folder(&home.root);
+            let home = cx.global_mut::<Home>();
+            home.skipped.retain(|p| *p != folder);
+            home.skipped.push(folder);
+            let skipped = home.skipped.clone();
+            crate::settings::plugins_tab::show_skipped(&skipped, cx);
+            self.kept_out.insert(origin);
+            self.again = None;
+            return;
+        };
+        if a.hash.is_none() {
+            a.hash = Some(hash);
+            a.start = Instant::now();
+        }
+        // A build of the agent that is on its way takes its place, or follows it.
+        if self
+            .requests
+            .iter()
+            .any(|r| r.question.path == origin && (r.worker.is_some() || r.tested.is_some()))
+        {
+            return;
+        }
         let ids: Vec<_> = r.infos(&home.root).iter().map(|p| p.id).collect();
         let mut state = json!({});
         let ready = prepare(&mut a.start, &mut state, |give_up| {
             s.prepare_plugin_build(&ids, give_up)
         });
-        let origin = a.was.origin.clone();
         match ready {
             Ok(None) => return,
-            Ok(Some(_)) if allow_again(&origin, hash, cx).is_ok() => {}
-            _ => {
-                self.kept_out.insert(origin);
+            Ok(Some(_)) => {
+                if allow_again(&origin, hash, cx).is_err() {
+                    self.kept_out.insert(origin);
+                }
             }
+            // The settings could not be saved. The person is asked again.
+            Err(_) => {}
         }
         self.again = None;
     }
@@ -732,6 +755,9 @@ impl Queue {
                 .is_pending()
         });
         let trust = home.trust.borrow();
+        // A new build or a removal ends a decline.
+        self.kept_out
+            .retain(|origin| trust.changed.contains(origin));
         let r = home
             .records
             .iter()
