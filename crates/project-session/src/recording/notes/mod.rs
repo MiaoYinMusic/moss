@@ -1006,12 +1006,15 @@ impl Pass {
         for tick in self.moves {
             played[at(tick).region] = true;
         }
-        let early = |n: &NewNote, part: &Part| {
-            n.start + n.length > part.end && part.end - n.start <= DOWNBEAT
-        };
-        for note in &self.notes {
+        let mut notes = self.notes;
+        let mut downbeats = BTreeMap::<_, Vec<_>>::new();
+        for note in &mut notes {
             let part = at(note.start);
-            played[part.region] |= !early(note, part);
+            if note.start + note.length > part.end && part.end - note.start <= DOWNBEAT {
+                downbeats.entry(part.end).or_default().push(note);
+            } else {
+                played[part.region] = true;
+            }
         }
         let mut releases = Vec::new();
         let mut held = BTreeMap::new();
@@ -1028,6 +1031,16 @@ impl Pass {
                 break;
             }
             let next = at(tick).region;
+            // A downbeat on its own belongs to the next part. What is held
+            // there can then carry on into the parts after it.
+            if !played[i]
+                && let Some(notes) = downbeats.remove(&tick)
+            {
+                for note in notes {
+                    *note = from_there(*note, tick);
+                }
+                played[next] = true;
+            }
             for (&kind, &amount) in &held {
                 if amount == 0. {
                     continue;
@@ -1048,15 +1061,8 @@ impl Pass {
             }
         }
 
-        for mut note in self.notes {
-            let part = at(note.start);
-            let mut i = part.region;
-            // Only a downbeat on its own belongs to the next region.
-            if !played[i] {
-                note = from_there(note, part.end);
-                i = at(note.start).region;
-                played[i] = true;
-            }
+        for mut note in notes {
+            let mut i = at(note.start).region;
             loop {
                 takes[i].notes.push(note);
                 let edge = regions[i].end;

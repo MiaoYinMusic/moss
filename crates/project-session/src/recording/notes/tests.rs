@@ -1671,3 +1671,21 @@ fn a_repeated_attack_on_the_grid_survives_the_tail_of_the_first_note() {
     }
     assert_eq!(results[1], results[0]);
 }
+
+#[test]
+fn an_early_downbeat_carries_the_pedal_as_far_as_one_on_the_beat() {
+    for early in [0, BEAT / 8] {
+        let mut p = Player::of_takes(3);
+        p.cycle = None;
+        for start in [0, BAR, 2 * BAR] {
+            p.editor.add_midi_clip(p.track, start, BAR, "").unwrap();
+        }
+        p.play(PEDAL_DOWN, 0, heard(0, -BEAT));
+        p.play(ON, 60, heard(0, BAR - early));
+        p.play(NoteKind::Off, 60, heard(0, 5 * BEAT));
+        p.play(PEDAL_UP, 0, heard(0, 10 * BEAT));
+        p.take.look(heard(0, 3 * BAR), (3 * BAR) as f64, None);
+        assert_eq!(p.played(), [(BAR, 5 * BEAT, 60)]);
+        assert_eq!(p.pedal(), [(BAR, true), (10 * BEAT, false)], "{early}");
+    }
+}
