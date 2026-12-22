@@ -242,9 +242,9 @@ Limiter 的 Ceiling 是峰值上限。现在用八倍过采样。最高频率的
 
   开着工程窗口时，`Workspace::tick` 会取走结果，同一会话的其他调用者不能再取一次。
 
-`Session::levels` 和 `normalize_regions` 返回任务号。`tick` 等 `Files` 读好并完成拉伸，后台按原窗口测峰值、线性 RMS 和综合响度，不计片段增益和渐变。
+`Session::levels` 和 `normalize_regions` 返回任务号。`tick` 等 `Files` 读好并完成拉伸，后台按原窗口测峰值、真峰值、线性 RMS 和综合响度，不计片段增益和渐变。
 
-`take_levels` 取回任务结果。归一化前再核对窗口和增益，按组内最高值计算，整组只改一次增益。
+`take_levels` 取回任务结果。归一化前再核对窗口和增益，按组内最高的真峰值或响度计算，整组只改一次增益。
 
 ## 风险
 

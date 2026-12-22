@@ -24,7 +24,9 @@ pub enum GainProcess {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GainMethod {
+    /// True peak in dBTP.
     Peak,
+    /// Integrated, in LUFS.
     Loudness,
 }
 
@@ -339,7 +341,7 @@ fn apply(
     let level = |c: &Clip| {
         let l = result.regions[&c.id];
         match target.method {
-            GainMethod::Peak => l.peak_dbfs,
+            GainMethod::Peak => l.true_peak_dbtp,
             GainMethod::Loudness => l.loudness_lufs,
         }
     };

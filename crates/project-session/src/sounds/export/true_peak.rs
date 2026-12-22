@@ -18,6 +18,15 @@ pub(in crate::sounds) struct TruePeak {
 }
 
 impl TruePeak {
+    /// Of a whole sound with two channels.
+    pub fn of(samples: &[f32]) -> f64 {
+        let mut meter = Self::default();
+        for &[l, r] in samples.as_chunks().0 {
+            meter.add([l.into(), r.into()]);
+        }
+        meter.finish()
+    }
+
     pub fn add(&mut self, frame: [f64; 2]) {
         for (last, x) in self.last.iter_mut().zip(frame) {
             last.copy_within(1.., 0);

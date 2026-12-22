@@ -538,7 +538,7 @@ impl Render for Dialog {
                         .items_center()
                         .gap_2()
                         .child(div().w(px(92.)).child(self.name.clone()))
-                        .child(if self.method == 0 { "dBFS" } else { "LUFS" }),
+                        .child(if self.method == 0 { "dBTP" } else { "LUFS" }),
                 ));
         } else if place {
             panel = panel

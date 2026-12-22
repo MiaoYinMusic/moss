@@ -241,6 +241,11 @@ fn tops_between_the_samples_are_measured() {
         region["true_peak_dbtp"].as_f64().unwrap() > -0.4,
         "{region}"
     );
+    // Normalizing goes by the same peak.
+    let normalize = json!({"do":"normalize_regions","regions":"r1","true_peak_dbtp":-1});
+    let gain = job(&mut d, &mut s, normalize)["gain_db"]["r1"].clone();
+    let top = gain.as_f64().unwrap() + region["true_peak_dbtp"].as_f64().unwrap();
+    assert!((top + 1.).abs() < 0.06, "{gain}");
     for what in [json!({}), json!({"track":"Tone"})] {
         let mut measure = json!({"do":"measure","from":"1.2","to":"2.2"});
         (measure.as_object_mut().unwrap()).extend(what.as_object().unwrap().clone());

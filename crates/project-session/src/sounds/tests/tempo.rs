@@ -284,6 +284,68 @@ fn level_jobs_measure_the_window_and_only_write_gain() {
     assert!(rig.take_levels().remove(0).1.is_err());
 }
 
+/// A quarter of the rate, 45 degrees late. Every sample is 3 dB under the top.
+fn import_tops_between_samples(rig: &mut Rig, top: f64) -> ClipId {
+    let path = rig.folder().join("Tops.wav");
+    let samples: Vec<_> = (0..48000)
+        .map(|i| (top * (std::f64::consts::FRAC_PI_4 * f64::from(2 * i + 1)).sin()) as f32)
+        .flat_map(|x| [x, x])
+        .collect();
+    assert!(f64::from(peak(&samples)) < 0.71 * top);
+    write_wav(&path, &samples, SAMPLE_RATE, 2, Format::Float32).unwrap();
+    rig.import_audio(&path, None, 0).unwrap();
+    rig.until("the import", |s| s.project().clips().next().is_some());
+    rig.project().clips().next().unwrap().id
+}
+
+fn true_peak(samples: &[f32]) -> f64 {
+    let mut meter = crate::LevelMeter::default();
+    for &[l, r] in samples.as_chunks().0 {
+        meter.add(l.into(), r.into());
+    }
+    meter.finish().true_peak_dbtp
+}
+
+#[test]
+fn normalized_exports_stay_at_or_below_0_dbtp() {
+    let mut rig = Rig::new("Anna");
+    let id = import_tops_between_samples(&mut rig, 1.2);
+    let folder = rig.folder().join("Exports");
+    std::fs::create_dir(&folder).unwrap();
+    for format in [Format::Pcm24, Format::Float32] {
+        for normalize in [Normalize::OverloadProtection, Normalize::On] {
+            let mut options = ExportOptions {
+                format,
+                ..Default::default()
+            };
+            options.render.normalize = normalize;
+            rig.export_regions(&[id], &folder, options).unwrap();
+            rig.until("the export", |s| s.jobs().is_empty());
+            let file = rig.take_finished().remove(0).1.unwrap().files.remove(0);
+            let level = true_peak(&Sound::load(file, SAMPLE_RATE, |_| true).unwrap().samples);
+            assert!(
+                (-0.001..=0.).contains(&level),
+                "{format:?}, {normalize:?}: {level} dBTP"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_region_meets_its_peak_target_between_the_samples() {
+    let mut rig = Rig::new("Anna");
+    let id = import_tops_between_samples(&mut rig, 0.5);
+    let target = GainTarget {
+        method: GainMethod::Peak,
+        process: GainProcess::Individually,
+        level: -1.,
+    };
+    rig.normalize_regions(&[id], target).unwrap();
+    rig.until("normalize", |s| s.jobs().is_empty());
+    let level = true_peak(&bounce_now(&mut rig));
+    assert!((level + 1.).abs() < 0.001, "{level} dBTP");
+}
+
 #[test]
 fn region_export_and_in_place_bake_the_same_reversed_stretch_and_curve() {
     let mut rig = Rig::new("Anna");
