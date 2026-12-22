@@ -103,6 +103,41 @@ fn a_keyboard_lets_go_of_its_own_keys_only() {
 }
 
 #[test]
+fn a_key_that_ended_with_all_notes_off_ends_no_other_note_later() {
+    for controller in [120, 123, 124, 125, 126, 127] {
+        let mut rig = Rig::new("Lee");
+        let send = |rig: &Rig, source, channel, message| {
+            rig.keyboards.inject(MidiEvent {
+                source,
+                host_time: rig.host_time(),
+                channel,
+                message,
+            })
+        };
+        let on = |key| Message::NoteOn { key, velocity: 90 };
+        let off = |key| Message::NoteOff { key, velocity: 0 };
+        rig.set_keyboard_transpose(2);
+        for (source, channel) in [(1, 0), (1, 1), (2, 0)] {
+            send(&rig, source, channel, on(60));
+        }
+        let value = 0;
+        send(&rig, 1, 0, Message::Control { controller, value });
+        rig.set_keyboard_transpose(0);
+        // Now C is a new key on the first channel. The other two still play their D.
+        send(&rig, 1, 0, on(62));
+        send(&rig, 1, 0, on(60));
+        send(&rig, 1, 1, off(60));
+        send(&rig, 2, 0, off(60));
+        rig.tick();
+        assert!(rig.held_keys().eq([60, 62]), "{controller}");
+        send(&rig, 1, 0, off(60));
+        send(&rig, 1, 0, off(62));
+        rig.tick();
+        assert!(rig.held_keys().next().is_none());
+    }
+}
+
+#[test]
 fn stopping_releases_the_instrument_but_the_key_stays_down_until_lifted() {
     let mut rig = Rig::new("Lee");
     let (track, _) = rig.add_instrument("Keys");

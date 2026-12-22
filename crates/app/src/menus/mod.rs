@@ -302,14 +302,15 @@ impl ProjectWindow {
         if self.layout.side.is_some() {
             available -= crate::project_window::layout::SIDE_WIDTH;
         }
-        let compact = available < 810.;
+        let transpose = self.keyboard_transpose(cx);
+        // One more button, with a text as long as "−11  C→C♯".
+        let compact = available < if transpose == 0 { 810. } else { 920. };
         let drag_label = match drag_mode {
             _ if compact => "Drag",
             moss_project_model::DragMode::Overlap => "Drag: Overlap",
             moss_project_model::DragMode::NoOverlap => "Drag: No Overlap",
             moss_project_model::DragMode::XFade => "Drag: X-Fade",
         };
-        let transpose = self.keyboard_transpose(cx);
         let levels = timeline.viewport.zoom_levels();
         let mut slider = |id, value, change: fn(ZoomLevels, f32) -> ZoomLevels| {
             let timeline = self.timeline.clone();

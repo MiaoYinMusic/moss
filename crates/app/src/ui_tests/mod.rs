@@ -2775,6 +2775,22 @@ fn the_toolbar_fits_between_the_panels(cx: &mut TestAppContext) {
         middle,
         &[&all[..], &[Popup::Transpose.id()]].concat(),
     );
+
+    // The long labels come only where there is room for them, also with one more button.
+    (rig.timeline.clone()).update(rig.cx, |timeline, _| {
+        timeline.drag_mode = moss_project_model::DragMode::NoOverlap;
+    });
+    for semitones in [0, -11] {
+        (rig.document).update(rig.cx, |w, _| {
+            w.session_mut().set_keyboard_transpose(semitones);
+        });
+        rig.tick();
+        for width in (1120..1480).step_by(8) {
+            rig.cx.simulate_resize(size(px(width as f32), px(480.0)));
+            rig.frames();
+            lie_apart(&mut rig, width as f32 - SIDE_WIDTH, &all);
+        }
+    }
 }
 
 /// The tracks have almost no room here.

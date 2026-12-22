@@ -90,6 +90,15 @@ impl Router {
                 new
             }
             NoteKind::Off => transposer.down.remove(&id).unwrap_or(new),
+            // All notes off, in its different forms. No release has to follow.
+            NoteKind::Control {
+                controller: 120 | 123..=127,
+                ..
+            } => {
+                let from = (event.source, event.channel);
+                transposer.down.retain(|id, _| (id.0, id.1) != from);
+                Some(key)
+            }
             _ => Some(key),
         };
         if let Some(key) = key {
