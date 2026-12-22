@@ -476,6 +476,8 @@ struct Shared {
 
 struct Current {
     state: VoiceState,
+    last_message: Instant,
+    longest_gap: Duration,
     microphone: bool,
     socket: Option<Arc<Connection>>,
     /// Only while the state is `On`.
@@ -486,6 +488,13 @@ struct Current {
     woken: bool,
 }
 
+impl Current {
+    fn received(&mut self, now: Instant) {
+        self.longest_gap = self.longest_gap.max(now.duration_since(self.last_message));
+        self.last_message = now;
+    }
+}
+
 impl VoiceConnection {
     pub(crate) fn join(client: Arc<client::Shared>, config: ClientConfig) -> Self {
         let shared = Arc::new(Shared {
@@ -493,6 +502,8 @@ impl VoiceConnection {
             stop: AtomicBool::new(false),
             current: Mutex::new(Current {
                 state: VoiceState::Connecting,
+                last_message: Instant::now(),
+                longest_gap: Duration::ZERO,
                 microphone: false,
                 socket: None,
                 outbox: None,
@@ -515,6 +526,23 @@ impl VoiceConnection {
         self.shared.current().state
     }
 
+    /// The longest silence since the microphone went on, including one that just ended.
+    pub fn state_and_gap(&self) -> (VoiceState, Duration) {
+        let current = self.shared.current();
+        let gap = current.longest_gap.max(current.last_message.elapsed());
+        (current.state, gap)
+    }
+
+    #[cfg(feature = "test-relay")]
+    pub fn advance_silence(&self, time: Duration) {
+        self.shared.current().last_message -= time;
+    }
+
+    #[cfg(feature = "test-relay")]
+    pub fn last_message(&self) -> Instant {
+        self.shared.current().last_message
+    }
+
     /// Without the connections of this person. Empty while the state is not `On`.
     pub fn others(&self) -> Vec<Talker> {
         self.shared.current().others.clone()
@@ -527,6 +555,10 @@ impl VoiceConnection {
             return;
         }
         current.microphone = on;
+        if on {
+            current.last_message = Instant::now();
+            current.longest_gap = Duration::ZERO;
+        }
         if let Some(outbox) = &current.outbox {
             if !on {
                 outbox.change(|waiting| waiting.frames.clear());
@@ -698,6 +730,7 @@ impl Shared {
             if self.stopped() {
                 return Err(io::ErrorKind::ConnectionAborted.into());
             }
+            current.received(Instant::now());
             tell_microphone(&outbox, current.microphone);
             current.state = VoiceState::On;
             current.outbox = Some(outbox.clone());
@@ -725,13 +758,15 @@ impl Shared {
     ) -> io::Result<()> {
         loop {
             let until = wire::Deadline::Frame(Instant::now());
-            match wire::read(socket, LIMIT, until)? {
+            let message = wire::read(socket, LIMIT, until)?;
+            let arrived = Instant::now();
+            self.current().received(arrived);
+            match message {
                 Down::Frame {
                     from,
                     number,
                     packet,
                 } => {
-                    let arrived = Instant::now();
                     outbox.count_arrived();
                     client.spoke();
                     if packet.len() > MAX_PACKET {

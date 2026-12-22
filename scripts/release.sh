@@ -101,5 +101,8 @@ for name in moss moss-server; do
     [ "$(lipo -archs "$check/Moss.app/Contents/MacOS/$name")" = arm64 ] || stop "$name is not for Apple silicon."
 done
 
+source scripts/symbols.sh
+keep_symbols "$version" "$commit" "$check/Moss.app"
+
 gh release create "v$version" "$zip" -R "$repository" --target "$commit" \
     --title "Moss $version" --notes-file "$notes" ${draft[@]+"${draft[@]}"}

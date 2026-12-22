@@ -314,6 +314,8 @@ MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-plugin-host
 
 运行 `scripts/release.sh NOTES.md` 时把 `NOTES.md` 换成文件路径。脚本会编译并签名 Moss，送 Apple 公证，检查结果并发布。这台 Mac 需要 Developer ID 证书和公证服务的密码，脚本开头写了怎样保存密码。**从 0.2.5 开始，Moss 只安装用这个证书所属团队签名的更新**。0.2.4 和更早的版本不检查是谁签的，所以有权发布新版本的人仍然能更换那些 Mac 上的 Moss。
 
+发布前，脚本把两个程序的 dSYM 和 UUID 保存在 `~/Library/Application Support/Moss Releases/<版本号>-<短提交号>/`。这些文件可能含有本机路径，只留在构建用的 Mac 上，不会上传。在这台 Mac 上运行 `scripts/symbolicate.sh REPORT`，把 `REPORT` 换成 macOS 的 `.ips` 或文本崩溃报告路径，就能看到 Moss 和 moss-server 对应的源码行。要改用仓库外的其他目录，请为两个脚本设置相同的 `MOSS_SYMBOLS_DIR`。
+
 </details>
 
 ## 致谢
