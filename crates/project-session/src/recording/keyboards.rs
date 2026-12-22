@@ -1,10 +1,13 @@
 //! MIDI keyboards. They stay connected while projects come and go.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
 use moss_audio_engine::{Heard, LiveInput, NoteKind};
 use moss_midi_input::{InputId, InputInfo, Message, MidiEvent, MidiInput};
+
+use crate::transposed;
 
 /// All MIDI inputs of this computer.
 ///
@@ -20,8 +23,18 @@ pub struct Keyboards {
 /// Where events go. CoreMIDI's threads use it, so it is locked only for a moment.
 #[derive(Default)]
 struct Router {
+    transposer: Mutex<Transposer>,
     target: Mutex<Option<Target>>,
     has_changed: AtomicBool,
+}
+
+/// See [`Preferences::keyboard_transpose`](crate::Preferences::keyboard_transpose).
+#[derive(Default)]
+struct Transposer {
+    semitones: i8,
+    /// What was played with each key that is down, so that its release goes there too.
+    /// `None` if there is no such note.
+    down: BTreeMap<(InputId, u8, u8), Option<u8>>,
 }
 
 struct Target {
@@ -64,6 +77,27 @@ impl Router {
         let Some((kind, key)) = translate(event.message) else {
             return;
         };
+        let id = (event.source, event.channel, key);
+        let mut transposer = (self.transposer.lock()).unwrap_or_else(PoisonError::into_inner);
+        let new = transposed(key, transposer.semitones);
+        let key = match kind {
+            NoteKind::On { .. } => {
+                let old = transposer.down.insert(id, new).flatten();
+                if let Some(old) = old.filter(|_| old != new) {
+                    // Its release never came.
+                    self.pass(event, NoteKind::Off, old);
+                }
+                new
+            }
+            NoteKind::Off => transposer.down.remove(&id).unwrap_or(new),
+            _ => Some(key),
+        };
+        if let Some(key) = key {
+            self.pass(event, kind, key);
+        }
+    }
+
+    fn pass(&self, event: MidiEvent, kind: NoteKind, key: u8) {
         let mut target = self.target.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(Target { live, events }) = &*target else {
             return;
@@ -146,6 +180,12 @@ impl Keyboards {
         if let Some(input) = &self.input {
             input.set_disabled(ids);
         }
+    }
+
+    /// For keys that go down from now on.
+    pub(crate) fn set_transpose(&self, semitones: i8) {
+        let transposer = self.router.transposer.lock();
+        transposer.unwrap_or_else(PoisonError::into_inner).semitones = semitones;
     }
 
     /// Whether an input has come or gone since the last call.

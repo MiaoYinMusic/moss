@@ -1,6 +1,7 @@
 //! What the parts of a session share, and the small public types.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -61,10 +62,23 @@ pub struct Preferences {
     pub recording_delay: i32,
     /// Recorded notes snap to this grid. `None` keeps them as they were played.
     pub input_quantize: Option<Ticks>,
+    /// Semitones between a key that is played and what sounds and is recorded, in
+    /// [`KEYBOARD_TRANSPOSE`]. See [`transposed`].
+    pub keyboard_transpose: i8,
+}
+
+/// What [`Preferences::keyboard_transpose`] can be.
+pub const KEYBOARD_TRANSPOSE: RangeInclusive<i8> = -24..=24;
+
+/// What sounds when `key` is played on a keyboard. `None` if there is no such note.
+pub fn transposed(key: u8, semitones: i8) -> Option<u8> {
+    key.checked_add_signed(semitones).filter(|key| *key < 128)
 }
 
 impl Preferences {
-    pub(crate) fn check_voice_volumes(&mut self) {
+    pub(crate) fn check_ranges(&mut self) {
+        let (least, most) = KEYBOARD_TRANSPOSE.into_inner();
+        self.keyboard_transpose = self.keyboard_transpose.clamp(least, most);
         self.voice_volumes.retain(|_, db| {
             if db.is_nan() || *db == 0.0 {
                 return false;
@@ -91,6 +105,7 @@ impl Default for Preferences {
             metronome_while_recording: true,
             recording_delay: 0,
             input_quantize: None,
+            keyboard_transpose: 0,
         }
     }
 }

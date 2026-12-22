@@ -17,7 +17,7 @@
 
 | kind | 还要给什么 |
 | --- | --- |
-| `pointing` | 无需参数。返回当前选择、播放头位置和循环范围。按住琴键时，`held_keys` 按从低到高的顺序列出音名。 |
+| `pointing` | 无需参数。返回当前选择、播放头位置和循环范围。按住琴键时，`held_keys` 按从低到高的顺序列出响的音。[Keyboard Transpose](../features/instruments-and-routing.md#换一个调弹) 不是 0 时，`keyboard_transpose` 给出半音数。 |
 | `project`、`tempo`、`signatures`、`history`、`plugins` | 无。`plugins` 的 `items` 只读已安装插件的缓存，`format` 是 AU、VST3 或 CLAP。另列 `built_in` 下的乐器 `instruments`、音频效果 `effects` 和 MIDI 效果 `midi_effects` |
 | `keys`、`chords` | 无。调号按位置列出，如 `["1","Am"]`。没人定过调时是空的，从某处起又没有调时写 `not set`。和弦有短编号、位置、和弦符号、长度和组成音，指定的低音排在最前面 |
 | `markers`、`sections` | 无。选过颜色的给出 `colour`。段落里有和弦时给出 `chords`，每小节一格，用 `\|` 隔开。写这一小节开始的和弦，第一格也写从前面延续过来的和弦。只有延续的和弦写 `%`，整小节没有和弦写 `N.C.`。超过 64 小节，后面用 `…` 代替 |

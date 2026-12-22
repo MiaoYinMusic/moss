@@ -145,6 +145,34 @@ fn a_new_project_does_not_inherit_keys_from_the_last_one() {
     assert!(next.held_keys().next().is_none());
 }
 
+#[test]
+fn a_new_project_takes_the_keyboard_transpose_from_the_settings() {
+    let mut rig = Rig::new("Lee");
+    let mut setup = rig.setup();
+    setup.preferences.keyboard_transpose = -3;
+    rig.close();
+    let mut next = crate::Session::create(&rig.folder().join("Next.moss"), setup).unwrap();
+    let send = |message| {
+        rig.keyboards.inject(MidiEvent {
+            source: 1,
+            host_time: 0,
+            channel: 0,
+            message,
+        });
+    };
+    send(Message::NoteOn {
+        key: 60,
+        velocity: 80,
+    });
+    // This is no key.
+    send(Message::Control {
+        controller: 60,
+        value: 127,
+    });
+    next.tick();
+    assert!(next.held_keys().eq([57]));
+}
+
 /// An effect that gives its input back later, as a limiter does.
 struct Limiter(VecDeque<f32>);
 

@@ -120,6 +120,7 @@
 | 电脑键盘 | ⌘K | 显示或隐藏演奏键盘。打开后演奏键优先，空格、R 仍能用 |
 | 演奏键盘 | A W S E D F T G Y H U J K O L P ; ' | 从左到右连续 18 个半音，也能用鼠标按琴键 |
 | 演奏键盘 | Z / X，C / V，Tab，1 / 2 | 降 / 升八度，减 / 加力度，按住延音，向下 / 向上弯音 |
+| MIDI 键盘和演奏键盘 | Record → Keyboard Transpose +1 Semitone / Keyboard Transpose −1 Semitone / Reset Keyboard Transpose | 弹 C 响 D。演奏键盘面板和 Settings → MIDI 里也有 − 和 +，双击数值归零。这几条命令没有快捷键。见[换一个调弹](../features/instruments-and-routing.md#换一个调弹) |
 | 插件 | V | 隐藏或恢复插件窗口。没有上次记录时打开所选轨道的插件 |
 
 ## 录音和分段文件夹

@@ -14,7 +14,7 @@
 
 ### 查看工程
 
-`look` 不带参数，传 `{}`。结果的 `pointing` 里有选中的轨道和片段、选中的段落、标记和和弦的短编号及它们合在一起的起止位置、钢琴卷帘里音符的片段号和序号、自动化目标和选中点的序号及位置、播放头和循环范围及开关。按住琴键时，`pointing.held_keys` 按从低到高的顺序列出音名。
+`look` 不带参数，传 `{}`。结果的 `pointing` 里有选中的轨道和片段、选中的段落、标记和和弦的短编号及它们合在一起的起止位置、钢琴卷帘里音符的片段号和序号、自动化目标和选中点的序号及位置、播放头和循环范围及开关。按住琴键时，`pointing.held_keys` 按从低到高的顺序列出响的音。
 
 ### 读取详情
 
@@ -59,6 +59,10 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 ### 本机走带
 
 `transport` 的 `action` 可以是 `play`（可给 `at`）、`stop`、`seek`（给 `at`）、`cycle`（给 `from` 和 `to`）、`cycle_off`。只在本机操作，录音和一起播放时拒绝。
+
+`keyboard_transpose` 这个 `action` 设置 [Keyboard Transpose](../features/instruments-and-routing.md#换一个调弹)。`semitones` 从 −24 到 24，例如 `{"action":"keyboard_transpose","semitones":2}`。从用户下一次按键起生效，录音时也可以改。它不改工程，也不占撤销步骤。要移动已有的音符，用 `do`。
+
+每次都返回 `playing`、`cycle_is_on` 和 `keyboard_transpose`。`look` 里的 `pointing.keyboard_transpose` 只在不是 0 时出现。
 
 ### 语音通话
 

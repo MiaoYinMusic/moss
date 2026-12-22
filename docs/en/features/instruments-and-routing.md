@@ -12,6 +12,19 @@ Different formats of the same plug-in cannot share settings. Take Over requires 
 
 Keys you hold on a MIDI keyboard or in Musical Typing light up on the left of the Piano Roll.
 
+### Play in another key
+
+**Keyboard Transpose moves what you play by up to 24 semitones.** At +2 you play in C and hear D. It works for every MIDI keyboard and for Musical Typing, on top of its octave keys.
+
+- Set it with − and + in the Musical Typing panel (⌘K), in Settings → MIDI or in the Record menu. Double-click the value to return to 0.
+- While it is not 0, a yellow button above the tracks shows it, such as +2 C→D. Click it to change or reset the value.
+- You record what you hear. The Piano Roll lights D and Learn Key in the Sampler takes D.
+- A key you hold keeps its note until you release it, even if you change the value meanwhile. Notes beyond the range of MIDI stay silent.
+- Regions, keys you click in the Piano Roll, drum pads you click, pedals, wheels and knobs stay as they are.
+- The value belongs to this Mac. It applies to all projects, survives a restart, never reaches the people you share with and has no undo step.
+
+The [Transposer](#midi-effects) MIDI effect does something else. It changes the sound of one track, including its regions, for everyone in the project. The region keeps the notes you pressed.
+
 ## Built-in instruments
 
 Only the owner of a third-party instrument can edit its notes and settings. Others hear a rendered file. **Built-in instruments have no owner.** Each Mac generates the sound locally. Both people can edit notes, turn knobs and hear changes immediately. Start with these instruments when writing together or asking an agent to arrange music.

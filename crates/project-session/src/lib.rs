@@ -57,7 +57,10 @@ pub use sounds::{
     RegionLevels, RenderOptions, Reply, SampleTarget, SliceAt, SliceBy, SlotState, SlotStatus,
     SourceAction, SystemPlugins, UnavailableAudio, has_regions, recorded_tempos, slice_tempo,
 };
-pub use state::{Changed, InputMonitoring, Job, JobKind, Output, Preferences, Setup, TrackState};
+pub use state::{
+    Changed, InputMonitoring, Job, JobKind, KEYBOARD_TRANSPOSE, Output, Preferences, Setup,
+    TrackState, transposed,
+};
 pub use transport::{Audition, Transport};
 pub use voice_chat::{CallState, CallStatus, Caller, MOST_VOLUME_DB};
 
