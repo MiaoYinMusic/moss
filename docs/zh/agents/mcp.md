@@ -62,7 +62,9 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 
 `{"action":"overlapping_audio"}` 返回本人下一次录音碰到已有音频片段时怎么办，加上 `mode` 就改它。`take_folder` 让录音成为[每个重叠片段的分段](../guide/key-commands.md#什么时候算分段)，`new_region` 让它单独成为一个片段。这项设置只在本机，不进工程，不能撤销。录音时也能改，但不影响正在录的这一次。
 
-每个操作都返回 `playing`、`cycle_is_on` 和 `overlapping_audio`。
+`{"action":"overlapping_midi"}` 是音符的同一项选择。`take_folder` 让循环的每一圈成为一个 [MIDI 分段](../guide/key-commands.md#midi-分段)。默认的 `merge` 把各圈都写进片段。
+
+每个操作都返回 `playing`、`cycle_is_on`、`overlapping_audio` 和 `overlapping_midi`。
 
 ### 语音通话
 
@@ -100,7 +102,7 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 
 - 智能体和人走同一个编辑入口，遵守同样的插件归属规则。
 - 安装原生插件需要本人在窗口同意。智能体不能通过 MCP 打开麦克风、发邀请或把音频导出到任意目录。
-- 智能体不能开始录音、删除电脑上的文件，或改 Settings 窗口里的选项。`arm_tracks`、`set_track_inputs` 和 `transport` 的 `overlapping_audio` 只准备录音，要由人按下录音。`plugin` 的 `remove` 只把 Moss 自己复制的那一份插件移到废纸篓，原来的文件还在。
+- 智能体不能开始录音、删除电脑上的文件，或改 Settings 窗口里的选项。`arm_tracks`、`set_track_inputs` 和 `transport` 的 `overlapping_audio`、`overlapping_midi` 只准备录音，要由人按下录音。`plugin` 的 `remove` 只把 Moss 自己复制的那一份插件移到废纸篓，原来的文件还在。
 
 只导入用户明确指定的文件，共享工程会把文件传给搭档。
 

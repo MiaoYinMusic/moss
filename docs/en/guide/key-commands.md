@@ -132,6 +132,8 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Recording | R / Space / ⌘. | Start recording. Press R again to end recording and keep playing. Space stops and keeps the recording. ⌘. discards it and returns to the previous position. ⌘。 also discards it |
 | Recording | Record audio with cycle on | Each pass becomes a take in the same folder. The folder opens when you stop, with the newest take on top and playing. During recording you can still see the previous pass behind the current one. From the second pass on, Moss skips the final pass only if it is incomplete and shorter than one bar |
 | Recording | Record over audio regions | Add a take to every region the recording overlaps. Recording only the middle creates a comp with the new middle and the original ends. See [What becomes a take](#what-becomes-a-take) |
+| Recording | Record MIDI with cycle on | By default every pass goes into the same region and you hear the earlier ones. With **Take Folder** each pass becomes a take. See [MIDI takes](#midi-takes) |
+| Record button | Right-click, or Record → Overlapping MIDI Recordings | Choose **Merge** (default) or **Take Folder** for notes. The button looks the same in both |
 | Record button | Right-click, or Record → Overlapping Audio Recordings | Choose **Take Folder** (default) or **New Region** for the next recording. A small plus on the red dot means New Region. Hover over the button to see the mode |
 | Take folder | Triangle left of title, double-click region body or ⌥F | Expand or collapse. Lower tracks move down to make room |
 | Take folder | Swipe across a take | Use this take for that passage. Release the mouse to apply the edit. Undo it in one step. Several passages make a comp. Each join starts a 10 ms transition that survives flattening |
@@ -149,6 +151,21 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 - Muted regions are ignored. Where regions lie on top of each other, the upper one gets the take. Looped, reversed and stretched regions cannot hold takes. If one is already playing where the recording begins and nothing else can hold the take, the recording becomes a region on top of it. Moss mutes one that begins later, unless you stop less than a bar into it.
 - **New Region.** The recording becomes a region of its own on top. Older regions stay unchanged. With cycle on, the passes of this recording share a new take folder. Of overlapping regions you always hear the one that begins last, so Moss cuts the new region wherever an older one begins under it. That way you hear all of the recording.
 - The choice applies to all armed tracks. It stays on this Mac after a restart, outside the project and its undo history. A recording keeps the mode it began with, even if you change the mode meanwhile or recover it after a crash.
+
+### MIDI takes
+
+Choose **Take Folder** under Overlapping MIDI Recordings to keep each performance apart, notes, pedals and controllers included.
+
+- **With cycle on**, each pass in which you play something becomes a take. If you only listen for a pass, nothing is added. **With cycle off**, one recording is one take. An existing region becomes Take 1. An empty region takes the first pass.
+- While you record, you hear only what you play now on that track. The region and the passes before it are silent until you stop.
+- The newest take plays. If you stop less than a bar into a later pass, Moss keeps that take but plays the one before it.
+- A take holds all of the region. Before and after the part you recorded, it has what the region played until then. Knob movements of plug-ins go into the take that plays.
+- If the recording runs over several regions, each gets its part as takes.
+- Click a take, or swipe across it, to choose the whole take. MIDI takes have no comps. ⌃⌘U unpacks them on the same track, but not to new tracks. You cannot pack MIDI regions into a folder.
+- The Piano Roll, quantize, transpose and export work on the take that plays. Double-click a take in the open folder to edit it. Stretching a region stretches all its takes.
+- A copy of the region has its own takes. An alias and the halves of a split share them, but each can play a different one.
+
+This choice stays on this Mac too, and a recording keeps the mode it began with.
 
 ## Audio and Flex
 
@@ -255,7 +272,7 @@ Drag an audio or MIDI file over Tracks to see where each region will land and ho
 | Chords | Moss has no Session Players, chord groups, preset progressions, scales or chord entry from a MIDI keyboard. Repeat chords with ⌥-drag or copy and paste |
 | Global tracks | Scale a group of tempo points proportionally, smooth or average tempos, drag a cycle range into a marker, copy markers via the clipboard, marker list, number keys to jump to markers, ⌥/ to enter a marker |
 | Snap, LCD and cycle | Tick, frame or sample snap modes, custom displays, dragging backward to create a skip range |
-| Takes | Delete other comps, export takes, audition unused takes directly |
+| Takes | Delete other comps, export takes, audition unused takes directly. For MIDI, comps, packing regions into a folder and unpacking to new tracks |
 | Audio Editor and Drag | File and tempo tabs, separate waveforms for stereo channels, automatic page scrolling during playback, Shuffle L and Shuffle R |
 | Plug-ins and track stacks | Audio Units side chain inputs, Patch and Smart Controls |
 | MIDI | Activity display in the control bar (see MIDI settings for now), importing program changes, polyphonic key pressure and system exclusive messages |

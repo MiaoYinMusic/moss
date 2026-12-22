@@ -27,7 +27,7 @@ If an older version could damage a new field or value when editing the project, 
 | Region | Sound choice (one value, see below), placement, left and right edges, loop, name, color, mute and gain. Audio also has fades, tempo following, transpose, fine tune, reverse and stretch. MIDI quantization, transposition and velocity edits change notes directly |
 | MIDI source | Notes, controllers (sustain pedal, pitch bend, modulation wheel and aftertouch), total length, time signature at creation and source copied from |
 | Audio source | File, recorded tempo and performer, fixed once written. Each **flex marker** and Flex Pitch note is a separate object |
-| Take folder | BPM. Each **take** has a name and refers to a range of one recording. Each **comp** has a name and strokes that select takes for ranges. Later strokes cover earlier ones |
+| Take folder | BPM. Each **take** has a name and refers to a range of one recording or to a [MIDI source](#take-folders-of-notes). Each **comp** has a name and strokes that select takes for ranges. Later strokes cover earlier ones |
 | Version | Output of a rendered segment of a plug-in chain. Records source, slots, recipe, file hash, gain, start sample, length, tempo and start of tail. Only the name can change |
 
 - The edit entry point checks permissions such as plug-in ownership. Merging skips those checks.
@@ -48,6 +48,14 @@ If an older version could damage a new field or value when editing the project, 
 - **Looping** has three settings. Turn it off, repeat to the next region or repeat to a specified beat. Moss derives repeats without creating objects for them.
 - **Overlaps** work as in Logic Pro. An audio track plays one region at a time. The region that starts later wins regardless of when someone put it there. Ties go to the higher layer, then the later source start, then the greater region ID. Playback, the window and `read check` all use `Clip::height`.
 - Trimming or extending the left edge recalculates start and stacking order. After a cut inside a loop, later repeats remember the original start to preserve stacking. Moving, copying or splitting stacked regions together preserves their relative order. Overlapping MIDI regions on an instrument track play together. Two perfectly aligned windows onto one source play their overlap only once. Otherwise two people splitting the same region at once would double the sound.
+
+### Take folders of notes
+
+- A take of notes is a whole MIDI source. `Field::NOTES` names it and `Field::OWNER` says who played it. The region plays its own `Field::SOURCE`. That also decides which take is the chosen one, while `Field::TAKE` names the folder.
+- **Moss 0.2.2 through 0.2.8 look for a recording in `Field::SOURCE` of a take.** They find none in a take of notes, so there the region is an ordinary one that plays the same source. That is why the notes have a field of their own. Do not write `SOURCE` on such a take.
+- If the source of a region belongs to no take of its folder, the region is no take folder. That happens when an older version copies the region, or gives it notes of its own. If no other region has the folder then, `Editor::keep_lost_takes` runs on the computer of whoever played the newest take and shows the folder in a muted region.
+- Independent copies get a folder of their own with copies of all sources (`Editor::own_notes`). Aliases and the halves of a split share the folder.
+- These folders have no comps. `Project::sections` gives one section for the whole region.
 
 ## Audio regions
 

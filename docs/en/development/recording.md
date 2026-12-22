@@ -8,7 +8,7 @@
 
 Pressing Record fixes the tracks for this pass. Each instrument track has a `NoteTake` for raw notes and controllers, a `RecordedAutomation` for plug-in knob movements and a backward-compatible recovery log for notes and controllers.
 
-For multitrack overdubs, the log also records shared MIDI sources. Moss makes an alias an independent copy before writing to it. Both audio and MIDI align to the position the performer heard. Count-in, latency compensation and cycle playback share one timeline. In cycle mode Moss stores audio by pass, with one exception for a short final pass (see below). MIDI notes merge across passes.
+For multitrack overdubs, the log also records shared MIDI sources. Moss makes an alias an independent copy before writing to it. Both audio and MIDI align to the position the performer heard. Count-in, latency compensation and cycle playback share one timeline. In cycle mode Moss stores audio by pass, with one exception for a short final pass (see below). MIDI notes merge across passes unless each pass becomes a take.
 
 The recovery file includes the tempo map at the start of recording. Recordings, take folders, instrument renders and effect prints each use their own beat zero. Moss writes `Field::TEMPO` only for tempo changes. When a region does not follow tempo, Moss matches elapsed seconds between the two maps and repeats the calculation for each loop.
 
@@ -65,7 +65,15 @@ In a playback plan, a comp consists of consecutive `PlanClip` entries. `Fade::is
 - If two people record over one region at once, both takes enter the same folder. The pass that finishes last plays. Neither person can undo the folder with ⌘Z, but each can delete their own take.
 - Simultaneous first swipes create two comps. The later one plays and the menu lists the other. On an existing comp the strokes merge. The later edit wins where strokes overlap.
 - If someone deletes a take a comp uses, the newest take covering that range plays instead. If none exists, that range is silent and the region shows no waveform there. The comp itself stays intact.
-- A folder can hold several **comps**. The region selects one, so moving it takes one write. Swipe selection works only for audio. MIDI cycle recording merges every pass into one region.
+- A folder can hold several **comps**. The region selects one, so moving it takes one write. Swipe selection works only for audio.
+
+### Takes of notes
+
+- `OverlappingMidi` holds the choice between Merge and Take Folder. `Recording::start` copies it to each `NoteTake`, and the recovery log gets the line `takes = 0 0`. Moss 0.2.8 skips an unknown line only if it holds two numbers of which the first is a pass that there was. It then merges the passes.
+- `NoteTake::passes` groups what was played by pass. A pass counts if a note begins in it. If there are no notes at all, moving a controller counts. Each take begins with the controllers as they are at that moment. The grid of Input Quantize moves a note into the next pass only if somebody played there.
+- `lay_takes` gives every region that lies under the recording its part. A take covers what was recorded, from its start to its stop, and has the rest of the region from before. `Rest::around` in `edit/midi_takes.rs` cuts notes at the start, lets go of pedals there and says at the end again what the controllers were.
+- During the recording, `Overlay::silences` takes everything else of the track out of the playback plan, also files of regions. It is there from the first pass on, so nobody has to change the plan at a jump.
+- Bringing back what nobody shows after simultaneous edits works as for audio, but with all passes. See [Take folders of notes](project-model.md#take-folders-of-notes) for the format.
 
 ## Linking multitrack recordings
 
