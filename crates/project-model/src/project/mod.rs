@@ -571,6 +571,8 @@ pub struct Project {
     pub(crate) flexes: BTreeMap<SourceId, FlexMap>,
     /// Those with at least one take.
     pub(crate) take_folders: BTreeMap<TakeFolderId, TakeFolder>,
+    /// The same for regions that play a take of notes which has been deleted: with that one.
+    pub(crate) with_deleted: BTreeMap<ClipId, TakeFolder>,
     /// Also of folders that have not arrived yet, and what is deleted.
     pub(crate) members: BTreeMap<TakeFolderId, Members>,
     /// What has been chosen for each comp, one thing over the other.

@@ -723,6 +723,9 @@ impl Editor {
                 // It is a version of the take that was chosen before.
                 editor.put(clip.id, Field::VERSION, Value::Unset);
             }
+            if clip.chosen.is_some_and(|c| c.choice != choice) {
+                editor.keep_playing_take(&clip);
+            }
             let partners = editor.partners_in_choice(&clip, None, &folder.parts(choice))?;
             editor.choose_along(&partners, &folder, choice)?;
             editor.put_choice(clip.id, choice)?;
@@ -929,10 +932,16 @@ impl Editor {
             let gone = EditError::Impossible("this take has been deleted");
             let folder = folder_of(choice.into(), &editor.document);
             let folder = folder.and_then(|id| editor.project.take_folder(id));
+            let folder = folder
+                .filter(|f| f.choices().any(|c| c == choice))
+                .or_else(|| {
+                    editor
+                        .project
+                        .with_deleted
+                        .values()
+                        .find(|f| f.choices().any(|c| c == choice))
+                });
             let folder = folder.ok_or(gone)?.clone();
-            if !folder.choices().any(|member| member == choice) {
-                return Err(EditError::Impossible("this take has been deleted"));
-            }
             let mut left = folder.takes.iter().rev();
             let next = left.find(|take| Choice::Take(take.id) != choice);
             let Some(next) = next.map(|take| Choice::Take(take.id)) else {

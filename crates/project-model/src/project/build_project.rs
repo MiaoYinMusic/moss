@@ -573,6 +573,13 @@ impl Project {
                 continue;
             };
             let clip = self.describe_clip(*id, record, document);
+            self.with_deleted.remove(id);
+            if let Some(folder) = clip
+                .as_ref()
+                .and_then(|c| self.including_deleted(c, document))
+            {
+                self.with_deleted.insert(*id, folder);
+            }
             if clip.is_some() || record.is_deleted() {
                 self.hidden.remove(id);
             } else {
@@ -609,7 +616,10 @@ impl Project {
         };
         self.track(placement.track)
             .filter(|track| track.kind.has_clips())?;
-        let takes = self.chosen(record, document);
+        let chosen = self.chosen(record, document);
+        let takes = chosen
+            .and_then(|it| Some((it, self.take_folder(it.folder)?)))
+            .filter(|(_, folder)| folder.kind == TrackKind::Audio);
         let source = match takes {
             Some((chosen, folder)) => {
                 let first = match chosen.choice {
@@ -657,7 +667,7 @@ impl Project {
             && takes.is_none()
             && FlexMode::allows_reverse(self.track(placement.track)?.flex);
         let (whole_start, whole_end) = match takes {
-            Some((_, folder)) if kind == TrackKind::Audio => (folder.start, folder.end),
+            Some((_, folder)) => (folder.start, folder.end),
             _ => (source.start, source.end),
         };
 
@@ -758,7 +768,7 @@ impl Project {
             length,
             kind,
             source: source.id,
-            chosen: takes.map(|(chosen, _)| chosen),
+            chosen,
             source_start: from,
             source_end: to,
             is_open_ended: right.is_none(),

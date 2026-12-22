@@ -983,3 +983,121 @@ fn the_notes_of_a_region_stay_if_somebody_undoes_the_first_recording_over_them()
         }
     }
 }
+
+#[test]
+fn a_deleted_selection_still_plays_its_written_notes_and_keeps_its_place() {
+    for late in 0..2 {
+        for first in 0..2 {
+            let mut band = Band::new(2);
+            let anna = &mut band.editors[0];
+            let track = anna.keys_track();
+            let clip = anna.play_in(track, None, &passes(0, &[60, 62]));
+            let take = Choice::Take(anna.takes_in(clip).takes[0].id);
+            let target = |clip, start| ClipTarget { clip, track, start };
+            let alias = anna.copy_clips(&[target(clip, BAR)], true).unwrap()[0];
+            band.sync_all();
+            band.editors[late].set_clock_correction(60_000);
+            band.editors[0].delete_take(take).unwrap();
+            band.editors[1].choose(clip, 0).unwrap();
+            settle_pair(&mut band, first);
+            for e in &band.editors {
+                assert_eq!(keys(e, track), [60, 62]);
+                assert_eq!(names(&e.takes_in(clip)), ["Take 1", "Take 2"]);
+                assert_eq!(names(&e.takes_in(alias)), ["Take 2"]);
+                check(e);
+            }
+            let e = &mut band.editors[0];
+            e.rename_take(take, "First").unwrap();
+            assert_eq!(e.chosen_name(clip), "First");
+            let copies = e
+                .copy_clips(&[target(alias, 2 * BAR), target(clip, 3 * BAR)], false)
+                .unwrap();
+            assert_eq!(e.chosen_name(copies[1]), "First");
+            assert_ne!(e.takes_in(copies[1]).id, e.takes_in(clip).id);
+            let right = e.split_clips(&[clip], BAR / 2).unwrap()[0];
+            assert_eq!(e.takes_in(right), e.takes_in(clip));
+            e.flatten_takes(&[right]).unwrap();
+            assert_eq!(e.source_of(right), e.source_of(clip));
+            e.undo(UndoScope::Edits).unwrap();
+            assert_eq!(e.unpack_takes(right, false).unwrap().len(), 2);
+            e.undo(UndoScope::Edits).unwrap();
+            e.delete_take(take).unwrap();
+            for id in [clip, right] {
+                assert_eq!(e.chosen_name(id), "Take 2");
+            }
+            e.undo(UndoScope::Edits).unwrap();
+            e.choose(clip, 1).unwrap();
+            e.choose_take(clip, take).unwrap();
+            assert_eq!(e.chosen_name(clip), "First");
+            check(e);
+        }
+    }
+}
+
+#[test]
+fn a_deleted_selection_in_a_new_or_restored_alias_survives_another_recording() {
+    for restored in [false, true] {
+        let mut band = Band::new(2);
+        let anna = &mut band.editors[0];
+        let track = anna.keys_track();
+        let clip = anna.play_in(track, None, &passes(0, &[60, 62]));
+        let take = Choice::Take(anna.takes_in(clip).takes[1].id);
+        let copy = |e: &mut Editor| {
+            e.copy_clips(
+                &[ClipTarget {
+                    clip,
+                    track,
+                    start: BAR,
+                }],
+                true,
+            )
+            .unwrap()[0]
+        };
+        band.sync_all();
+        let alias = copy(&mut band.editors[1]);
+        if restored {
+            band.editors[1].delete_clips(&[alias]).unwrap();
+            band.sync_all();
+        }
+        band.editors[0].delete_take(take).unwrap();
+        settle_pair(&mut band, 0);
+        if restored {
+            band.editors[1].undo(UndoScope::Edits).unwrap();
+            settle_pair(&mut band, 1);
+        }
+        let e = &mut band.editors[1];
+        assert_eq!(e.chosen_name(alias), "Take 2");
+        e.play_in(track, Some(alias), &passes(BAR, &[70]));
+        assert_eq!(names(&e.takes_in(alias)), ["Take 1", "Take 2", "Take 3"]);
+        e.choose_take(alias, take).unwrap();
+        assert_eq!(keys(e, track), [60, 62]);
+        band.sync_all();
+    }
+}
+
+#[test]
+fn a_copy_of_a_region_with_a_deleted_take_has_it_like_every_other_one() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let track = anna.keys_track();
+    let clip = anna.play_in(track, None, &passes(0, &[60, 62, 64]));
+    let at = |clip, start| ClipTarget { clip, track, start };
+    let alias = anna.copy_clips(&[at(clip, BAR)], true).unwrap()[0];
+    let take = Choice::Take(anna.takes_in(clip).takes[0].id);
+    band.sync_all();
+    band.editors[0].delete_take(take).unwrap();
+    band.editors[1].choose(clip, 0).unwrap();
+    settle_pair(&mut band, 0);
+    let e = &mut band.editors[1];
+    assert_eq!(names(&e.takes_in(alias)), ["Take 2", "Take 3"]);
+    let copied = [at(alias, 2 * BAR), at(clip, 3 * BAR)];
+    let copies = e.copy_clips(&copied, false).unwrap();
+    for (copy, name) in copies.iter().zip(["Take 3", "Take 1"]) {
+        assert_eq!(e.chosen_name(*copy), name);
+        let folder = e.takes_in(*copy);
+        let mut names = names(&folder);
+        names.sort_unstable();
+        assert_eq!(names, ["Take 1", "Take 2", "Take 3"]);
+    }
+    check(e);
+}

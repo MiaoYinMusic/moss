@@ -241,7 +241,11 @@ impl Project {
 
     /// The takes of a region. `None` if it is an ordinary one.
     pub fn takes_of(&self, clip: &Clip) -> Option<&TakeFolder> {
-        self.take_folder(clip.chosen?.folder)
+        let id = clip.chosen?.folder;
+        self.with_deleted
+            .get(&clip.id)
+            .filter(|f| f.id == id)
+            .or_else(|| self.take_folder(id))
     }
 
     /// How far the edges of a region could be pulled, in time of its source. Notes
@@ -305,7 +309,7 @@ impl Project {
     /// Returns whether only names changed. A different flex map can still
     /// change the sound, so the caller checks for source edits separately.
     pub(crate) fn refresh_take_folder(&mut self, id: TakeFolderId, document: &Document) -> bool {
-        let Some(folder) = self.describe_take_folder(id, document) else {
+        let Some(folder) = self.describe_take_folder(id, document, None) else {
             self.take_folders.remove(&id);
             return false;
         };
@@ -322,10 +326,15 @@ impl Project {
                 && *old != folder
         });
         self.take_folders.insert(id, folder);
-        renamed
+        renamed && !self.with_deleted.values().any(|folder| folder.id == id)
     }
 
-    fn describe_take_folder(&self, id: TakeFolderId, document: &Document) -> Option<TakeFolder> {
+    fn describe_take_folder(
+        &self,
+        id: TakeFolderId,
+        document: &Document,
+        playing: Option<TakeId>,
+    ) -> Option<TakeFolder> {
         let Birth::TakeFolder { bpm } = document.record(id.0)?.birth()? else {
             return None;
         };
@@ -335,7 +344,7 @@ impl Project {
         // Numbers go on counting what is deleted, so that nothing changes its name.
         let mut visible: Vec<_> = takes
             .clone()
-            .filter(|(_, (_, record))| !record.is_deleted())
+            .filter(|(_, (id, record))| !record.is_deleted() || playing == Some(TakeId(*id)))
             .filter_map(|(index, (id, record))| self.describe_take(TakeId(id), index, record))
             .collect();
         // Two people can each delete what looked like the next-to-last
@@ -349,6 +358,9 @@ impl Project {
                 }
                 self.describe_take(TakeId(id), index, record)
             })?;
+            if newest.1 != TrackKind::Audio {
+                return None;
+            }
             visible.push(newest);
         }
         let kind = visible.first()?.1;
@@ -447,39 +459,34 @@ impl Project {
     }
 
     /// What a region plays from a take folder if this is what is written about it.
-    pub(crate) fn chosen(
-        &self,
-        region: &Record,
-        document: &Document,
-    ) -> Option<(Chosen, &TakeFolder)> {
-        let mut written = region.object(Field::TAKE)?;
+    pub(crate) fn chosen(&self, region: &Record, document: &Document) -> Option<Chosen> {
+        let written = region.object(Field::TAKE)?;
         let id = folder_of(written, document)?;
-        let folder = self.take_folder(id)?;
-        if folder.kind == TrackKind::Instrument {
-            // Then an older Moss always plays the same.
-            let source = SourceId(region.object(Field::SOURCE)?);
-            let mut takes = self.takes_of_notes(id, document);
-            written = takes.find(|(_, of)| *of == source)?.0.0;
-            // An alias born while its take was deleted never got a fallback.
-            // Keep it as the ordinary region that 0.2.8 still plays and edits.
-            if folder.take(TakeId(written)).is_none()
-                && document.record(written)?.created() != region.created()
-                && region
-                    .entry(Field::SOURCE)
-                    .is_some_and(|e| e.origin == region.created())
-                && region
-                    .entry(Field::TAKE)
-                    .is_some_and(|e| e.origin == region.created())
-            {
-                return None;
+        let choice = match self.take_folder(id) {
+            Some(folder) if folder.kind == TrackKind::Audio => folder.choice(written)?,
+            _ => {
+                let source = SourceId(region.object(Field::SOURCE)?);
+                let mut takes = self.takes_of_notes(id, document);
+                Choice::Take(takes.find(|(_, of)| *of == source)?.0)
             }
-        }
-        let choice = folder.choice(written)?;
-        Some((Chosen { folder: id, choice }, folder))
+        };
+        Some(Chosen { folder: id, choice })
     }
-}
 
-impl Project {
+    pub(super) fn including_deleted(&self, clip: &Clip, document: &Document) -> Option<TakeFolder> {
+        let Chosen {
+            folder,
+            choice: Choice::Take(id),
+        } = clip.chosen?
+        else {
+            return None;
+        };
+        if clip.kind != TrackKind::Instrument || !document.record(id.0)?.is_deleted() {
+            return None;
+        }
+        self.describe_take_folder(folder, document, Some(id))
+    }
+
     /// All takes of notes that were ever in this folder, also those that are deleted.
     pub(crate) fn takes_of_notes<'a>(
         &'a self,

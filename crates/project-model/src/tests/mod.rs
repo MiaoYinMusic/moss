@@ -233,6 +233,10 @@ fn check(editor: &Editor) {
     for clip in project.clips() {
         assert!(project.track(clip.track).unwrap().kind.has_clips());
         assert!(project.source(clip.source).is_some());
+        if clip.kind == TrackKind::Instrument {
+            let written = editor.document().record(clip.id.0).unwrap();
+            assert_eq!(written.object(crate::Field::SOURCE), Some(clip.source.0));
+        }
         assert!(clip.start >= 0 && clip.length > 0 && clip.end() <= crate::MAX_TIME);
         assert!(clip.source_start < clip.source_end);
         assert!(clip.repeats_until >= clip.end());

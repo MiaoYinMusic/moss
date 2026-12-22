@@ -2,6 +2,7 @@
 //! takes, as recordings can. What takes of both kinds have in common is in `takes.rs`.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::sync::Arc;
 
 use super::check_kind;
@@ -11,8 +12,7 @@ use crate::project::value::Birth;
 use crate::{
     Bpm, ChangeId, ChangeKind, Choice, Clip, ClipId, Control, ControlKind, EditError, Editor,
     Field, NewControl, NewNote, Note, ObjectId, PersonId, Placement, Project, Source, SourceId,
-    SourceKind, Take, TakeFolder, TakeFolderId, TakeId, Ticks, TimeSignature, TrackId, TrackKind,
-    Value,
+    SourceKind, Take, TakeFolderId, TakeId, Ticks, TimeSignature, TrackId, TrackKind, Value,
 };
 
 /// What recorded notes do where a region is already, as in Logic's setting Overlapping Track
@@ -92,7 +92,8 @@ impl Project {
 #[derive(Default)]
 pub(super) struct NoteCopies {
     pub sources: BTreeMap<SourceId, SourceId>,
-    folders: BTreeMap<TakeFolderId, BTreeMap<TakeId, TakeId>>,
+    folders: BTreeMap<TakeFolderId, TakeFolderId>,
+    takes: BTreeMap<TakeId, TakeId>,
 }
 
 /// Whether something begins at `edge` or later. Who plays a note a little before a time
@@ -273,6 +274,7 @@ impl Editor {
 
             let first = others.iter().filter_map(NewMidiTake::first).min();
             let clip = editor.fit_edges(clip.id, first, end)?;
+            editor.keep_playing_take(&clip);
             editor.make_midi_folder(&clip)?;
             editor.settle();
             let clip = editor.find_clip(clip.id)?;
@@ -328,11 +330,11 @@ impl Editor {
             let folder = TakeFolderId(editor.new_id());
             editor.put(folder, Field::BIRTH, folder_of_notes());
             let mut chosen = None;
-            for (index, saved) in takes.iter().enumerate() {
+            for saved in takes {
                 let signature = signature_of(&saved.source)?;
                 let (notes, controls) = to_add(&saved.notes, &saved.controls);
                 let source = editor.new_notes(signature, saved.source.end, &notes, &controls)?;
-                let take = editor.copy_midi_take(&saved.take, index, folder, source);
+                let take = editor.copy_midi_take(&saved.take, folder, source);
                 let choice = Choice::Take(saved.take.id);
                 if copied.chosen.is_some_and(|it| it.choice == choice) {
                     chosen = Some((take, source));
@@ -378,6 +380,17 @@ impl Editor {
             self.put_control(source, control)?;
         }
         Ok(source)
+    }
+
+    /// Somebody can have deleted the take that this region still plays. If the region plays
+    /// another one from now on, it must be possible to go back.
+    pub(super) fn keep_playing_take(&mut self, clip: &Clip) {
+        if let Some(chosen) = clip.chosen
+            && clip.kind == TrackKind::Instrument
+            && self.is_deleted(chosen.choice.into())
+        {
+            self.put(chosen.choice, Field::DELETED, false);
+        }
     }
 
     /// As for recordings: what the region has now becomes its first take.
@@ -464,44 +477,27 @@ impl Editor {
             self.put(to, Field::TAKE, Value::Unset);
             return Ok(());
         };
-        if !copies.folders.contains_key(&folder.id) {
-            let takes = self.copy_midi_folder(&folder, copies)?;
-            copies.folders.insert(folder.id, takes);
+        let copy = *copies.folders.entry(folder.id).or_insert_with(|| {
+            let copy = TakeFolderId(self.new_id());
+            self.copy_values(folder.id.0, copy.0, &[Field::DELETED]);
+            copy
+        });
+        // This one can have a deleted take that the others do not have.
+        for take in &folder.takes {
+            if let Entry::Vacant(entry) = copies.takes.entry(take.id) {
+                let source = self.copy_of_source(take.source, &mut copies.sources)?;
+                entry.insert(self.copy_midi_take(take, copy, source));
+            }
         }
-        let take = copies.folders[&folder.id][&plays];
-        self.put(to, Field::TAKE, Value::Object(take.0));
+        self.put(to, Field::TAKE, Value::Object(copies.takes[&plays].0));
         Ok(())
     }
 
-    fn copy_midi_folder(
-        &mut self,
-        folder: &TakeFolder,
-        copies: &mut NoteCopies,
-    ) -> Result<BTreeMap<TakeId, TakeId>, EditError> {
-        let copy = TakeFolderId(self.new_id());
-        self.copy_values(folder.id.0, copy.0, &[Field::DELETED]);
-        let mut takes = BTreeMap::new();
-        for (index, take) in folder.takes.iter().enumerate() {
-            let source = self.copy_of_source(take.source, &mut copies.sources)?;
-            takes.insert(take.id, self.copy_midi_take(take, index, copy, source));
-        }
-        Ok(takes)
-    }
-
-    /// `index` is its place in the new folder.
-    fn copy_midi_take(
-        &mut self,
-        take: &Take,
-        index: usize,
-        folder: TakeFolderId,
-        source: SourceId,
-    ) -> TakeId {
+    fn copy_midi_take(&mut self, take: &Take, folder: TakeFolderId, source: SourceId) -> TakeId {
         let id = TakeId(self.new_id());
         self.put_midi_take(id, folder, source, take.author);
-        // Those that are deleted are not in the copy, and must not change its numbers.
-        if take.name != format!("Take {}", index + 1) {
-            self.put(id, Field::NAME, take.name.as_str());
-        }
+        // It can have another place in the new folder, and so another number.
+        self.put(id, Field::NAME, take.name.as_str());
         id
     }
 
