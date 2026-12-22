@@ -1430,7 +1430,8 @@ fn a_longer_take_leaves_an_alias_of_the_original_as_long_as_it_was() {
 fn notes_drawn_in_an_independent_alias_survive_a_simultaneous_recording() {
     for late in 0..2 {
         for first in 0..2 {
-            for (folder, stretch) in [(false, false), (true, false), (false, true), (true, true)] {
+            for case in 0..8 {
+                let [folder, stretch, both] = [1, 2, 4].map(|bit| case & bit > 0);
                 let mut band = Band::new(2);
                 let anna = &mut band.editors[0];
                 let track = anna.keys_track();
@@ -1453,12 +1454,19 @@ fn notes_drawn_in_an_independent_alias_survive_a_simultaneous_recording() {
                 let conversion = ben.next_undo(UndoScope::Edits).unwrap();
                 let source = ben.source_of(alias);
                 ben.add_notes(source, &[note(BEAT, BEAT, 90)]).unwrap();
-                band.editors[0].play_in(track, Some(alias), &passes(to.start, &[70]));
+                let anna = &mut band.editors[0];
+                if both {
+                    anna.make_independent(&[alias]).unwrap();
+                    anna.add_notes(anna.source_of(alias), &[note(BEAT, BEAT, 80)])
+                        .unwrap();
+                }
+                anna.play_in(track, Some(alias), &passes(to.start, &[70]));
                 let told = settle_pair(&mut band, first);
                 let ben = &mut band.editors[1];
                 let heard = visible_keys(ben);
                 assert!(
-                    heard.contains(&90) && heard.contains(&70),
+                    [90, 70].iter().all(|key| heard.contains(key))
+                        && (!both || heard.contains(&80)),
                     "{heard:?} {told:?}"
                 );
                 if late == 0 {
