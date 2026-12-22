@@ -23,7 +23,7 @@ pub use engine::playhead::Heard;
 pub use engine::realtime::{AudioThreadGuard, CheckedAllocator, allocation_violations};
 pub use engine::{Engine, EngineOptions, Meters, OutputInfo};
 pub use processor::{
-    AudioProcessor, MAX_BLOCK, MAX_EVENTS, MAX_LATENCY, NoteEvent, NoteKind, Transport,
+    AudioProcessor, MAX_BLOCK, MAX_EVENTS, MAX_LATENCY, NoteEvent, NoteKind, Transport, is_usable,
 };
 pub use renderer::clips::FRAME_EPSILON;
 pub use renderer::live_input::LiveInput;

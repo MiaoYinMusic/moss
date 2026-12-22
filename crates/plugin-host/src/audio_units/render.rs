@@ -97,7 +97,8 @@ pub(crate) struct Processor {
     instance: Arc<MainThreadDrop<Instance>>,
     channels: u32,
     midi: bool,
-    offline: bool,
+    /// Whether there is time to wait for a unit that is busy with itself.
+    waits: bool,
     /// The last block, or a part of it.
     refused: bool,
     ranges: Ranges,
@@ -127,7 +128,7 @@ impl Processor {
             instance,
             channels,
             midi,
-            offline,
+            waits: offline,
             refused: false,
             ranges,
             updates,
@@ -275,6 +276,43 @@ fn channel_messages_use_midi_byte_ranges() {
     );
 }
 
+/// Renders again as long as the unit is changing something of its own, which it can
+/// tell. A file has the time for that. But one that is not done with it by the deadline
+/// has spoiled the file, and does not hold up the rest of it.
+fn until_free(waits: &mut bool, deadline: Instant, mut render: impl FnMut() -> i32) -> i32 {
+    loop {
+        let status = render();
+        if !*waits || status != kAudioUnitErr_CannotDoInCurrentContext {
+            return status;
+        }
+        if Instant::now() >= deadline {
+            *waits = false;
+            return status;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_unit_that_stays_busy_holds_up_one_block_only() {
+    const BUSY: i32 = kAudioUnitErr_CannotDoInCurrentContext;
+    let soon = || Instant::now() + Duration::from_millis(50);
+    let mut waits = true;
+    let mut answers = [BUSY, BUSY, 0].into_iter();
+    let later = Instant::now() + Duration::from_secs(30);
+    assert_eq!(until_free(&mut waits, later, || answers.next().unwrap()), 0);
+    let deadline = soon();
+    assert_eq!(until_free(&mut waits, deadline, || BUSY), BUSY);
+    assert!(Instant::now() >= deadline);
+    let mut count = 0;
+    let mut render = || {
+        count += 1;
+        BUSY
+    };
+    assert_eq!(until_free(&mut waits, later, &mut render), BUSY);
+    assert_eq!(count, 1);
+}
+
 impl crate::hosted::HostedProcessor for Processor {
     fn has_refused(&self) -> bool {
         self.refused
@@ -365,7 +403,8 @@ impl Processor {
         stamp.mFlags = AudioTimeStampFlags::SampleTimeValid;
         stamp.mSampleTime = self.sample as f64;
         self.sample += frames as i64;
-        let (status, flags) = loop {
+        let mut flags = AudioUnitRenderActionFlags::empty();
+        let status = until_free(&mut self.waits, deadline, || {
             let mut list = Buffers {
                 count: self.channels,
                 buffers: [left.as_mut_ptr(), right.as_mut_ptr()].map(|p| AudioBuffer {
@@ -374,10 +413,10 @@ impl Processor {
                     mDataByteSize: (frames * 4) as u32,
                 }),
             };
-            let mut flags = AudioUnitRenderActionFlags::empty();
+            flags = AudioUnitRenderActionFlags::empty();
             // SAFETY: initialized unit, increasing sample times and writable,
             // non-overlapping buffers for all negotiated output channels.
-            let status = unsafe {
+            unsafe {
                 AudioUnitRender(
                     self.instance.unit,
                     &mut flags,
@@ -386,15 +425,8 @@ impl Processor {
                     frames as u32,
                     NonNull::from(&mut list).cast(),
                 )
-            };
-            // The unit is changing something of its own, and can render again soon.
-            // A file has the time to wait for that.
-            let is_busy = status == kAudioUnitErr_CannotDoInCurrentContext;
-            if !(is_busy && self.offline && Instant::now() < deadline) {
-                break (status, flags);
             }
-            thread::sleep(Duration::from_millis(1));
-        };
+        });
         self.refused |= status != 0;
         if status != 0
             || flags.contains(AudioUnitRenderActionFlags::UnitRenderAction_OutputIsSilence)

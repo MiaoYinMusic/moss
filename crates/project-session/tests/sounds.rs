@@ -494,6 +494,8 @@ struct StrangeHost {
     is_late: Cell<bool>,
     /// Those that render refuse a block.
     is_unwilling: Cell<bool>,
+    /// Those that render give this many frames with values that are no sound.
+    unusable: Cell<u64>,
     loaded: RefCell<Vec<(String, bool)>>,
 }
 
@@ -533,8 +535,8 @@ impl AudioProcessor for Arithmetic {
 }
 
 /// Like a fake one, but too slow for a render.
-/// With how many blocks were late, and how many it has refused.
-struct Late(Box<dyn LoadedPlugin>, [u64; 2]);
+/// With how many blocks were late, how many it has refused, and its unusable frames.
+struct Late(Box<dyn LoadedPlugin>, [u64; 3]);
 
 #[rustfmt::skip]
 impl LoadedPlugin for Late {
@@ -549,8 +551,8 @@ impl LoadedPlugin for Late {
     fn take_quit_request(&self) -> bool { self.0.take_quit_request() }
     fn latency(&self) -> u32 { u32::MAX }
     fn timing(&self) -> moss_plugin_host::Timing {
-        let [late, refused] = self.1;
-        moss_plugin_host::Timing { late, refused, ..self.0.timing() }
+        let [late, refused, unusable] = self.1;
+        moss_plugin_host::Timing { late, refused, unusable, ..self.0.timing() }
     }
 }
 
@@ -572,7 +574,8 @@ impl PluginHost for StrangeHost {
         (self.loaded.borrow_mut()).push((plugin.name().to_owned(), offline));
         let mut reply = self.fakes.load(plugin, config, offline);
         let is_stuck = self.is_stuck.clone();
-        let missing = [&self.is_late, &self.is_unwilling].map(|it| u64::from(it.get()));
+        let [late, refused] = [&self.is_late, &self.is_unwilling].map(|it| it.get().into());
+        let missing = [late, refused, self.unusable.get()];
         let name = plugin.name().to_owned();
         Box::pin(poll_fn(move |context| {
             if is_stuck.get() {
@@ -583,7 +586,7 @@ impl PluginHost for StrangeHost {
             };
             Poll::Ready(result.map(|(plugin, processor)| {
                 let plugin = match missing {
-                    [0, 0] => plugin,
+                    [0, 0, 0] => plugin,
                     _ => Box::new(Late(plugin, missing)) as Box<dyn LoadedPlugin>,
                 };
                 let arithmetic = |times, plus| Box::new(Arithmetic { times, plus }) as Box<_>;
@@ -1073,6 +1076,46 @@ fn a_render_with_a_hole_is_thrown_away() {
     // Asking again is trying again.
     render(&mut rig, track);
     assert_eq!(rig.project().versions_of(source).count(), 1);
+}
+
+#[test]
+fn a_gap_of_unusable_values_is_mentioned() {
+    let host = Rc::new(StrangeHost::default());
+    let mut rig = strange_rig(&host);
+    let (track, _, clip) = song(&mut rig);
+    let source = rig.project().clip(clip).unwrap().source;
+    // A few wrong values are not heard as a gap.
+    for (count, frames) in [(1, 20), (2, 4_608)] {
+        host.unusable.set(frames);
+        render(&mut rig, track);
+        assert_eq!(rig.project().versions_of(source).count(), count);
+        let mut notices = rig.notices();
+        assert!(notices.pop().unwrap().contains("“Keys” is rendered"));
+        let gap = "gave no usable sound for 96 ms when “Keys” was rendered";
+        let is_told = notices.iter().any(|notice| notice.contains(gap));
+        assert_eq!(is_told, frames > 20, "{notices:?}");
+    }
+    bounce(&mut rig, "Song.wav", Format::Float32);
+    let notice = rig.notices().pop().unwrap();
+    assert!(notice.contains("there can be a gap in it"), "{notice}");
+}
+
+#[test]
+fn a_bounce_says_how_to_go_on_without_a_plugin_that_refuses() {
+    let host = Rc::new(StrangeHost::default());
+    let mut rig = strange_rig(&host);
+    let (_, slot, _) = song(&mut rig);
+    host.is_unwilling.set(true);
+    let path = rig.folder().join("Song.wav");
+    rig.bounce(&path, BounceRange::Song, Format::Float32)
+        .unwrap();
+    rig.until("the bounce has failed", |session| !has_job(session));
+    let notice = rig.notices().pop().unwrap();
+    assert!(notice.contains("left out a part"), "{notice}");
+    assert!(notice.contains("bypass the plug-in"), "{notice}");
+    assert!(!path.exists());
+    rig.bypass_plugin(slot, true).unwrap();
+    bounce(&mut rig, "Song.wav", Format::Float32);
 }
 
 #[test]

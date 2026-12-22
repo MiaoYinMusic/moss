@@ -868,26 +868,35 @@ mod tests {
             continuous_samples: 0,
             loop_beats: None,
         };
-        let mut play = |input: f32, refuses: bool| {
+        // `None` refuses the block.
+        let mut play = |input: f32, answer: Option<f32>| {
             let shared = &plugin.link.process.shared;
             thread::scope(|scope| {
                 scope.spawn(|| {
                     let answer = |block: ReceivedBlock| {
-                        block.left.fill(1.0);
-                        shared.refused.store(refuses.into(), Ordering::Relaxed);
+                        block.left.fill(answer.unwrap_or(1.0));
+                        shared
+                            .refused
+                            .store(answer.is_none().into(), Ordering::Relaxed);
                     };
                     while !shared.serve(wait, answer) {}
                 });
                 let (mut left, mut right) = ([input], [input]);
                 processor.process(&transport, &[], Instant::now(), &mut left, &mut right);
-                (left, plugin.timing().refused)
+                let timing = plugin.timing();
+                (left, timing.refused, timing.unusable)
             })
         };
-        assert_eq!(play(0.0, true), ([0.0], 0));
-        assert_eq!(play(0.0, false), ([1.0], 0));
-        assert_eq!(play(0.0, true), ([0.0], 1));
-        assert_eq!(play(0.5, true), ([0.0], 2));
-        assert_eq!(play(0.5, false), ([1.0], 2));
+        assert_eq!(play(0.0, None), ([0.0], 0, 0));
+        assert_eq!(play(0.0, Some(1.0)), ([1.0], 0, 0));
+        assert_eq!(play(0.0, None), ([0.0], 1, 0));
+        assert_eq!(play(0.5, None), ([0.0], 2, 0));
+        assert_eq!(play(0.5, Some(1.0)), ([1.0], 2, 0));
+        // The engine makes silence of these.
+        for (count, value) in (1..).zip([f32::INFINITY, f32::NAN, -2e6]) {
+            assert_eq!(play(0.5, Some(value)).2, count);
+        }
+        assert_eq!(play(0.5, Some(-1.0)), ([-1.0], 2, 3));
     }
 
     #[test]

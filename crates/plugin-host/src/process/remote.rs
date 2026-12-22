@@ -8,7 +8,7 @@ use std::sync::atomic::{
 };
 use std::time::{Duration, Instant};
 
-use moss_audio_engine::{AudioProcessor, MAX_EVENTS, NoteEvent, NoteKind, Transport};
+use moss_audio_engine::{AudioProcessor, MAX_EVENTS, NoteEvent, NoteKind, Transport, is_usable};
 
 use super::client::Link;
 use crate::midi::{CONTROLLERS, controller};
@@ -57,6 +57,7 @@ impl AudioProcessor for RemoteProcessor {
     fn output_pair(&self, pair: u8, l: &mut [f32], r: &mut [f32]) {
         if self.completed {
             self.link.process.shared.read_output(pair, l, r);
+            self.count_unusable(l, r);
         }
     }
 
@@ -163,6 +164,7 @@ impl AudioProcessor for RemoteProcessor {
             self.has_begun |= has_result;
             if has_result && (self.offline_timeout.is_none() || finished < deadline) {
                 self.completed = true;
+                self.count_unusable(left, right);
                 return true;
             }
         }
@@ -248,6 +250,20 @@ impl RemoteProcessor {
         // Even if the result is late, these notes reached the plugin.
         self.missed.sent(notes);
         true
+    }
+
+    /// A render says how much of the sound is missing for that reason.
+    fn count_unusable(&self, left: &[f32], right: &[f32]) {
+        if self.offline_timeout.is_some() {
+            let frames = left.iter().zip(right);
+            let unusable = frames.filter(|(l, r)| !is_usable(**l) || !is_usable(**r));
+            let unusable = unusable.count() as u64;
+            self.link
+                .process
+                .timing
+                .unusable
+                .fetch_add(unusable, Relaxed);
+        }
     }
 
     /// Several blocks can share a deadline. All of them are silent if the first
@@ -387,6 +403,9 @@ pub struct Timing {
     pub late: u64,
     /// Blocks that the plugin has refused in a render. They are silent.
     pub refused: u64,
+    /// Frames of a render with values in them that are no sound, such as infinity.
+    /// They are silent.
+    pub unusable: u64,
     /// Mean time that the plugin itself took for a block.
     pub plugin: Duration,
     /// What its being in another process added to that, on average and at most.
@@ -400,6 +419,7 @@ pub struct TimingCounters {
     blocks: AtomicU64,
     late: AtomicU64,
     refused: AtomicU64,
+    unusable: AtomicU64,
     plugin_nanos: AtomicU64,
     overhead_nanos: AtomicU64,
     worst_overhead_nanos: AtomicU64,
@@ -423,6 +443,7 @@ impl TimingCounters {
             blocks,
             late: self.late.load(Relaxed),
             refused: self.refused.load(Relaxed),
+            unusable: self.unusable.load(Relaxed),
             plugin: mean(&self.plugin_nanos),
             overhead: mean(&self.overhead_nanos),
             worst_overhead: Duration::from_nanos(self.worst_overhead_nanos.load(Relaxed)),

@@ -7,7 +7,7 @@ use std::time::Instant;
 use moss_project_model::Ticks;
 
 use crate::engine::playback_plan::{Compiled, Facts, PlanClip, PlanTrack, TrackKey, same_clips};
-use crate::processor::{AudioProcessor, MAX_BLOCK, MAX_LATENCY, NoteEvent, Transport};
+use crate::processor::{AudioProcessor, MAX_BLOCK, MAX_LATENCY, NoteEvent, Transport, is_usable};
 use crate::renderer::automation::{Automation, Knobs, Timeline};
 use crate::renderer::clips::{Fades, Stretch, add_clips, add_started_clips, skip_past};
 use crate::renderer::midi_performance::{Performance, Scratch, Window};
@@ -795,9 +795,7 @@ impl Track {
         let slot = &mut self.slots[self.stage];
         let [left, right] = &mut *self.signal;
         for sample in left[..frames].iter_mut().chain(&mut right[..frames]) {
-            // Even a finite sample can overflow in a feedback loop. Leave 120 dB
-            // of headroom for effects that expect a hot input.
-            if !sample.is_finite() || sample.abs() > 1_000_000.0 {
+            if !is_usable(*sample) {
                 *sample = 0.0;
             }
         }
