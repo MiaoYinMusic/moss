@@ -1607,6 +1607,31 @@ fn stretching_a_folder_leaves_a_take_shared_with_another_folder_alone() {
 }
 
 #[test]
+fn pasted_halves_of_a_midi_folder_share_all_takes_but_choose_independently() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let left = e.play_in(track, None, &passes(0, &[60, 62]));
+    let right = e.split_clips(&[left], BAR / 2).unwrap()[0];
+    e.choose(right, 0).unwrap();
+    let saved = [left, right].map(|id| {
+        let clip = e.project().clip(id).unwrap();
+        (clip.clone(), e.project().saved_midi_takes(clip))
+    });
+    e.delete_clips(&[left, right]).unwrap();
+    let mut copies = crate::NoteCopies::default();
+    let ids = saved.map(|(clip, takes)| {
+        e.paste_midi_takes(&clip, &takes, &mut copies, track, clip.start + BAR)
+            .unwrap()
+    });
+    assert_eq!(e.takes_in(ids[0]), e.takes_in(ids[1]));
+    assert_eq!(e.chosen_name(ids[0]), "Take 2");
+    assert_eq!(e.chosen_name(ids[1]), "Take 1");
+    e.choose(ids[1], 1).unwrap();
+    e.join_clips(&ids).unwrap();
+    check(&e);
+}
+
+#[test]
 fn undo_of_an_independent_copy_checks_later_notes_with_or_without_takes() {
     for keys in [&[60][..], &[60, 62][..]] {
         let mut band = Band::new(2);

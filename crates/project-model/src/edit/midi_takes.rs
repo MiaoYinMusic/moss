@@ -90,8 +90,8 @@ impl Project {
 
 /// The copies that one edit has made. What shared notes or takes goes on sharing them.
 #[derive(Default)]
-pub(super) struct NoteCopies {
-    pub sources: BTreeMap<SourceId, SourceId>,
+pub struct NoteCopies {
+    pub(super) sources: BTreeMap<SourceId, SourceId>,
     folders: BTreeMap<TakeFolderId, TakeFolderId>,
     takes: BTreeMap<TakeId, TakeId>,
 }
@@ -321,31 +321,47 @@ impl Editor {
     }
 
     /// The same as [`Self::paste_takes`] for takes of notes. The new region gets `takes`, as
-    /// they were when it was copied.
+    /// they were when it was copied. Use one `copies` for the whole paste.
     pub fn paste_midi_takes(
         &mut self,
         copied: &Clip,
         takes: &[SavedMidiTake],
+        copies: &mut NoteCopies,
         track: TrackId,
         start: Ticks,
     ) -> Result<ClipId, EditError> {
         self.edit(ChangeKind::Edit, "Paste Regions", |editor| {
             check_kind(editor.find_track(track)?, TrackKind::Instrument)?;
-            let folder = TakeFolderId(editor.new_id());
-            editor.put(folder, Field::BIRTH, folder_of_notes());
-            let mut chosen = None;
+            const MISSING: EditError = EditError::Impossible("this take has been deleted");
+            let chosen = copied.chosen.ok_or(MISSING)?;
+            let folder = *copies.folders.entry(chosen.folder).or_insert_with(|| {
+                let id = TakeFolderId(editor.new_id());
+                editor.put(id, Field::BIRTH, folder_of_notes());
+                id
+            });
+            let mut playing = None;
             for saved in takes {
-                let signature = signature_of(&saved.source)?;
-                let (notes, controls) = to_add(&saved.notes, &saved.controls);
-                let source = editor.new_notes(signature, saved.source.end, &notes, &controls)?;
-                let take = editor.copy_midi_take(&saved.take, folder, source);
-                let choice = Choice::Take(saved.take.id);
-                if copied.chosen.is_some_and(|it| it.choice == choice) {
-                    chosen = Some((take, source));
+                let source = match copies.sources.entry(saved.source.id) {
+                    Entry::Occupied(entry) => *entry.get(),
+                    Entry::Vacant(entry) => {
+                        let signature = signature_of(&saved.source)?;
+                        let (notes, controls) = to_add(&saved.notes, &saved.controls);
+                        *entry.insert(editor.new_notes(
+                            signature,
+                            saved.source.end,
+                            &notes,
+                            &controls,
+                        )?)
+                    }
+                };
+                let take = copies.takes.entry(saved.take.id);
+                let take =
+                    *take.or_insert_with(|| editor.copy_midi_take(&saved.take, folder, source));
+                if chosen.choice == Choice::Take(saved.take.id) {
+                    playing = Some((take, source));
                 }
             }
-            let missing = EditError::Impossible("this take has been deleted");
-            let (take, source) = chosen.ok_or(missing)?;
+            let (take, source) = playing.ok_or(MISSING)?;
             let placement = Placement {
                 track,
                 sound_from: track,

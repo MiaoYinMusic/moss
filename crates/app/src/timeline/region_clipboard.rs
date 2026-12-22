@@ -4,8 +4,8 @@
 use crate::project_window::workspace::Workspace;
 use moss_project_model::{
     Clip, ClipId, ClipTarget, CompPart, Control, EditError, Editor, FlexMap, Loop, NewControl,
-    NewNote, NewRecording, Note, PitchNote, Project, Recording, SavedMidiTake, TakeId, Ticks,
-    TrackId,
+    NewNote, NewRecording, Note, NoteCopies, PitchNote, Project, Recording, SavedMidiTake, TakeId,
+    Ticks, TrackId,
 };
 use std::sync::Arc;
 
@@ -129,10 +129,11 @@ impl Clipboard {
             return editor.copy_clips(&targets, false);
         }
         editor.group("Paste Regions", |editor| {
+            let mut copies = NoteCopies::default();
             self.0
                 .iter()
                 .zip(targets)
-                .map(|(saved, target)| saved.restore(editor, target))
+                .map(|(saved, target)| saved.restore(editor, target, &mut copies))
                 .collect()
         })
     }
@@ -150,11 +151,16 @@ impl Saved {
             && project.saved_midi_takes(&self.clip) == self.midi_takes
     }
 
-    fn restore(&self, editor: &mut Editor, target: ClipTarget) -> Result<ClipId, EditError> {
+    fn restore(
+        &self,
+        editor: &mut Editor,
+        target: ClipTarget,
+        copies: &mut NoteCopies,
+    ) -> Result<ClipId, EditError> {
         let c = &self.clip;
         let track = target.track;
         let id = if !self.midi_takes.is_empty() {
-            editor.paste_midi_takes(c, &self.midi_takes, track, target.start)?
+            editor.paste_midi_takes(c, &self.midi_takes, copies, track, target.start)?
         } else if c.chosen.is_some() {
             editor.paste_takes(c, &self.takes, track, target.start)?
         } else if let Some(r) = &self.recording {
@@ -467,5 +473,54 @@ mod tests {
         assert!(
             matches!(saved.paste(&mut e, BASS, 0), Err(EditError::Impossible(message)) if message.contains("take"))
         );
+    }
+
+    #[test]
+    fn pasted_halves_of_a_midi_folder_can_be_joined_after_a_cut() {
+        use moss_project_model::{NewMidiTake, TICKS_PER_WHOLE as BAR, TrackKind};
+        for cut in [false, true] {
+            let mut e = demo::editor(2, 7);
+            let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+            let takes = [60, 62].map(|key| NewMidiTake {
+                start: 0,
+                end: 2 * BAR,
+                notes: [0, BAR]
+                    .map(|start| NewNote {
+                        start,
+                        length: BAR / 4,
+                        key,
+                        velocity: 90,
+                    })
+                    .to_vec(),
+                controls: Vec::new(),
+            });
+            let left = e.record_midi_takes(track, None, &takes, Some(1)).unwrap();
+            let right = e.split_clips(&[left], BAR).unwrap()[0];
+            let alias = e
+                .copy_clips(
+                    &[ClipTarget {
+                        clip: left,
+                        track,
+                        start: 2 * BAR,
+                    }],
+                    true,
+                )
+                .unwrap()[0];
+            let clipboard = Clipboard::regions(e.project(), e.project().clips_on(track));
+            if cut {
+                e.delete_clips(&[left, right, alias]).unwrap();
+            }
+            let mut last = None;
+            for at in [3 * BAR, 6 * BAR] {
+                let ids = clipboard.paste(&mut e, track, at).unwrap();
+                assert_eq!(ids.len(), 3);
+                let choice = |id| e.project().clip(id).unwrap().chosen.unwrap();
+                assert_eq!(choice(ids[0]), choice(ids[1]));
+                assert_eq!(choice(ids[0]), choice(ids[2]));
+                assert_ne!(last, Some(choice(ids[0]).folder));
+                last = Some(choice(ids[0]).folder);
+                assert_eq!(e.join_clips(&ids[..2]).unwrap(), ids[0]);
+            }
+        }
     }
 }
