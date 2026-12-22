@@ -12,6 +12,7 @@ use moss_project_model::{TICKS_PER_QUARTER as BEAT, Ticks, TrackKind};
 use super::*;
 use crate::MidiEvent;
 use crate::support::{Rig, TICK, peak};
+use crate::test_server::TestServer;
 
 const BAR: Ticks = 4 * BEAT;
 /// At 120 bpm.
@@ -806,6 +807,7 @@ fn punch_out_keeps_playing_the_notes_until_the_audio_lands() {
 #[test]
 fn muting_a_call_leaves_recording_monitoring_and_the_input_test_alone() {
     let (mut rig, track, mut microphone) = singer();
+    rig.use_server(&TestServer::start());
     rig.share().unwrap();
     rig.until("ready", |s| s.call().status == crate::CallStatus::Ready);
     rig.test_input(true).unwrap();
@@ -830,6 +832,7 @@ fn muting_a_call_leaves_recording_monitoring_and_the_input_test_alone() {
 #[test]
 fn a_new_sample_rate_restarts_only_the_call_input() {
     let mut rig = Rig::new("Anna");
+    rig.use_server(&TestServer::start());
     rig.share().unwrap();
     rig.until("ready", |s| s.call().status == crate::CallStatus::Ready);
     assert!(rig.recording.input.is_none());

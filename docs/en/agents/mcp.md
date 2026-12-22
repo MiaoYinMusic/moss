@@ -70,7 +70,7 @@ Use `call` for the project’s voice chat. Set `action` to `look`, `mute_microph
 
 `db` ranges from −36 to 12. Use 0 for the original volume. All three actions return `status`, `my_microphone` and `people`. Each person has `name`, `microphone`, `talking`, `db` and `silent`.
 
-Voice chat is available when `status` is `ready`. Other values are `not_shared`, `connecting`, `left` (Hear the call is off on this Mac), `server_too_old` and `full`.
+Voice chat is available when `status` is `ready`. Other values are `not_shared`, `this_mac_only` (shared on this Mac only, so there is no call), `connecting`, `left` (Hear the call is off on this Mac), `server_too_old` and `full`.
 
 An agent can mute the local microphone. No action can turn it on. Volume changes apply only on this Mac, stay outside the project and can’t be undone.
 
