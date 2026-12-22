@@ -948,6 +948,7 @@ fn plan(project: &Project, job: &RenderJob) -> Option<Plan> {
             );
         } else {
             controls.push(moss_project_model::PlayControl {
+                hold: None,
                 tick: from,
                 kind,
                 amount: value as f32,
@@ -1068,6 +1069,7 @@ mod tests {
                 e.add_notes(
                     source,
                     &[moss_project_model::NewNote {
+                        hold: None,
                         start: 0,
                         length: BAR,
                         key: 48 + bar as u8,
@@ -1133,11 +1135,7 @@ mod tests {
         let knob = Automated::Parameter(slot, 7);
         rig.edit(|e| e.add_points(knob, &[(1, 0.25), (BAR / 2, 0.75)]))
             .unwrap();
-        let cc = |number| NewControl {
-            tick: 0,
-            kind: ControlKind::Controller(number),
-            amount: 0.5,
-        };
+        let cc = |number| NewControl::new(0, ControlKind::Controller(number), 0.5);
         rig.edit(|e| e.add_controls(source, &[cc(11), cc(64)]))
             .unwrap();
         let project = rig.project();

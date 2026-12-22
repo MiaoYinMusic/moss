@@ -277,8 +277,7 @@ impl Editor {
         let first = notes.iter().map(|note| note.start);
         let first = first.chain(controls.iter().map(|control| control.tick));
         let clip = self.fit_edges(clip, first.min(), end)?;
-        let (notes, controls) =
-            in_source_time(&clip, notes, controls, shortest, &mut BTreeSet::new());
+        let (notes, controls) = in_source_time(&clip, notes, controls, shortest);
         for note in &notes {
             self.put_note(clip.source, note)?;
         }
@@ -1188,17 +1187,20 @@ impl Editor {
             length: note.end - note.start,
             key: note.key,
             velocity: note.velocity,
+            hold: note.hold,
         });
-        let control = |tick, kind, amount| NewControl {
+        let control = |tick, kind, amount, hold| NewControl {
+            hold,
             tick: tick - from,
             kind,
             amount,
         };
         let controls = played.controls.iter();
-        let controls = controls.map(|event| control(event.tick, event.kind, event.amount));
+        let controls =
+            controls.map(|event| control(event.tick, event.kind, event.amount, event.hold));
         let parameters = played.parameters.iter().flat_map(|(kind, curve)| {
             let points = curve.points().iter();
-            points.map(|(tick, value)| control(*tick, *kind, *value as f32))
+            points.map(|(tick, value)| control(*tick, *kind, *value as f32, None))
         });
         (notes.collect(), controls.chain(parameters).collect())
     }
@@ -1589,6 +1591,9 @@ impl Editor {
         note.check()?;
         let id = NoteId(self.new_id());
         self.put(id, Field::BIRTH, note.birth(source));
+        if let Some(hold) = note.hold {
+            self.put(id, Field::HOLD, Value::Object(hold));
+        }
         Ok(id)
     }
 }
@@ -1599,7 +1604,6 @@ pub(super) fn in_source_time(
     notes: &[NewNote],
     controls: &[NewControl],
     shortest: Ticks,
-    held: &mut BTreeSet<usize>,
 ) -> (Vec<NewNote>, Vec<NewControl>) {
     let notes = notes.iter().map(|note| {
         // Somebody who plays a little before the beginning means it.
@@ -1613,36 +1617,22 @@ pub(super) fn in_source_time(
         }
     });
     // Of what was set before the beginning, only the last one counts.
-    let (early, controls): (Vec<_>, Vec<_>) = (controls.iter().copied())
-        .enumerate()
-        .map(|(i, control)| {
-            (
-                i,
-                NewControl {
-                    tick: clip.to_source(control.tick),
-                    ..control
-                },
-            )
+    let (early, controls): (Vec<_>, Vec<_>) = controls
+        .iter()
+        .map(|c| NewControl {
+            tick: clip.to_source(c.tick),
+            ..*c
         })
-        .partition(|(_, control)| control.tick < 0);
+        .partition(|c| c.tick < 0);
     let mut last = BTreeMap::new();
-    for (i, control) in early {
-        let last = last.entry(control.kind).or_insert((i, control));
-        if control.tick >= last.1.tick {
-            *last = (i, control);
+    for control in early {
+        let was = last.entry(control.kind).or_insert(control);
+        if control.tick >= was.tick {
+            *was = control;
         }
     }
-    let last = last
-        .into_values()
-        .map(|(i, control)| (i, NewControl { tick: 0, ..control }));
-    let old = std::mem::take(held);
-    let controls = last.chain(controls).enumerate().map(|(i, (was, control))| {
-        if old.contains(&was) {
-            held.insert(i);
-        }
-        control
-    });
-    (notes.collect(), controls.collect())
+    let last = last.into_values().map(|c| NewControl { tick: 0, ..c });
+    (notes.collect(), last.chain(controls).collect())
 }
 
 /// The value as it is written, which the project may show differently.

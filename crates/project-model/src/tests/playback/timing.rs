@@ -98,11 +98,7 @@ fn bent_time_takes_the_pedal_and_the_ends_along() {
         &[note(0, BEAT / 2, 60), note(BEAT / 2, BEAT / 2, 62)],
     )
     .unwrap();
-    let pedal = |tick, amount| NewControl {
-        tick,
-        kind: ControlKind::Controller(64),
-        amount,
-    };
+    let pedal = |tick, amount| NewControl::new(tick, ControlKind::Controller(64), amount);
     e.add_controls(source, &[pedal(0, 1.0), pedal(BEAT / 2, 0.0)])
         .unwrap();
     e.bend(&[region(clip)], swing(BEAT / 2, 0.75)).unwrap();
@@ -544,11 +540,7 @@ fn loop_pass_before_quantize_swing_humanize_and_record() {
             "Controller" => {
                 e.add_controls(
                     source,
-                    &[NewControl {
-                        tick: BAR + 1,
-                        kind: ControlKind::Pressure,
-                        amount: 0.5,
-                    }],
+                    &[NewControl::new(BAR + 1, ControlKind::Pressure, 0.5)],
                 )
                 .unwrap();
             }

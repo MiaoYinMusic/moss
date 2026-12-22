@@ -997,7 +997,7 @@ fn note(id: NoteId, document: &Document) -> Option<Note> {
     let length = record.integer(Field::LENGTH).unwrap_or(*length);
     Some(Note {
         id,
-        goes_on: record.flag(Field::GOES_ON),
+        hold: record.object(Field::HOLD),
         start,
         length: length.clamp(1, MAX_TIME - start),
         key: small(Field::KEY, *key).clamp(0, 127) as u8,
@@ -1017,7 +1017,7 @@ pub(crate) fn control(id: ControlId, document: &Document) -> Option<Control> {
     let amount = record.number(Field::AMOUNT).map_or(*amount, |n| n as f32);
     (!record.is_deleted()).then(|| Control {
         id,
-        goes_on: record.flag(Field::GOES_ON),
+        hold: record.object(Field::HOLD),
         tick: tick.clamp(0, MAX_TIME),
         kind: *kind,
         amount: kind.limit(amount),

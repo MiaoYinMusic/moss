@@ -160,6 +160,7 @@ impl Editor {
                 length: n.end - n.start,
                 key: n.key,
                 velocity: n.velocity,
+                hold: n.hold,
             });
         }
         for ((clip, ids), notes) in windows.iter().zip(parts) {
@@ -199,11 +200,7 @@ impl Editor {
         if carried.is_some_and(|c| c.amount != 0.) {
             self.add_controls(
                 source,
-                &[crate::NewControl {
-                    tick: clip.source_start,
-                    kind,
-                    amount: 0.,
-                }],
+                &[crate::NewControl::new(clip.source_start, kind, 0.)],
             )?;
         }
         Ok(())
@@ -228,8 +225,7 @@ impl Editor {
                     notes.push(NewNote {
                         start,
                         length: end - start,
-                        key: n.key,
-                        velocity: n.velocity,
+                        ..NewNote::from(n)
                     });
                 }
             }
@@ -277,6 +273,7 @@ mod tests {
         e.add_notes(
             source,
             &[NewNote {
+                hold: None,
                 start: 0,
                 length: 4 * BEAT,
                 key: 60,
@@ -309,6 +306,7 @@ mod tests {
         e.add_notes(
             source,
             &[NewNote {
+                hold: None,
                 start: BEAT,
                 length: BEAT,
                 key: 64,
@@ -347,6 +345,7 @@ mod tests {
                     .map(|_| {
                         let start = dice(8) * BEAT / 2 % length;
                         NewNote {
+                            hold: None,
                             start,
                             length: ((1 + dice(6)) * BEAT / 2).min(length - start),
                             key: 60 + dice(6) as u8,

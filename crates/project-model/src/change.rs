@@ -173,7 +173,7 @@ impl Write {
         use crate::project::value::Birth;
         use crate::{ControlKind, TrackId, TrackKind};
 
-        // GOES_ON alone needs no new format. An older player can still play each part.
+        // HOLD alone needs no new format. An older player can still play each part.
         if self.object == TrackId::OUTPUT.into()
             || !matches!(self.field.0, 0..=3 | 10..=11 | 20..=24 | 30..=33 | 40..=49 | 56 | 60..=64)
         {
@@ -547,7 +547,7 @@ mod tests {
             (Field::TAKE, 53),
             (Field::MADE_FOR, 54),
             (Field::NOTES, 55),
-            (Field::GOES_ON, 56),
+            (Field::HOLD, 56),
         ];
         for (field, number) in fields {
             assert_eq!(field.0, number);

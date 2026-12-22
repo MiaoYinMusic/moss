@@ -74,7 +74,7 @@ impl HeldMidiInput {
         self.controls
             .iter()
             .filter(|(kind, amount)| kind.is_held() && **amount != 0.0)
-            .map(|(&kind, &amount)| NewControl { tick, kind, amount })
+            .map(|(&kind, &amount)| NewControl::new(tick, kind, amount))
             .collect()
     }
 
@@ -433,7 +433,7 @@ impl NoteTake {
 
     /// What is drawn while it grows. Of takes only the one that is played now, or that will
     /// be heard when `is_over`.
-    pub fn shown(&self, editor: &Editor, is_over: bool) -> Vec<NewNote> {
+    pub fn shown(&self, editor: &mut Editor, is_over: bool) -> Vec<NewNote> {
         match self.overlapping {
             OverlappingMidi::Merge => self.notes(),
             OverlappingMidi::TakeFolder if is_over => self
@@ -553,6 +553,7 @@ impl NoteTake {
             }
         }
         let note = |start: Place, end: Ticks| NewNote {
+            hold: None,
             start: start.tick,
             length: (end - start.tick).max(SHORTEST),
             key: stroke.key,
@@ -787,8 +788,8 @@ impl Controls {
     }
 
     fn push(&mut self, place: Place, kind: ControlKind, amount: f32) {
-        let tick = place.tick;
-        self.list.push((place, NewControl { tick, kind, amount }));
+        let control = NewControl::new(place.tick, kind, amount);
+        self.list.push((place, control));
     }
 
     fn set_all(&mut self, place: Place) {
@@ -904,7 +905,7 @@ impl NoteTake {
     ///
     /// The pass that is heard is the same one in all regions, or the last one before it that
     /// has something in that region.
-    fn regions(&self, editor: &Editor, track: TrackId) -> Vec<RegionTakes> {
+    fn regions(&self, editor: &mut Editor, track: TrackId) -> Vec<RegionTakes> {
         let mut passes = self.passes();
         let plays = self.plays(&passes);
         for pass in &mut passes {
@@ -976,7 +977,7 @@ impl NoteTake {
             .chain(regions.iter().map(|r| r.end))
             .collect();
         for pass in passes {
-            pass.divide(&parts, &edges, &mut regions, plays);
+            pass.divide(editor, &parts, &edges, &mut regions, plays);
         }
         regions.retain(|r| !r.takes.is_empty());
         regions
@@ -987,6 +988,7 @@ impl Pass {
     /// Each region gets one take spanning all its parts.
     fn divide(
         self,
+        editor: &mut Editor,
         parts: &[Part],
         edges: &BTreeSet<Ticks>,
         regions: &mut [RegionTakes],
@@ -1017,15 +1019,20 @@ impl Pass {
             }
         }
         let mut releases = Vec::new();
-        let mut held = BTreeMap::new();
-        let mut controls = self.controls.iter().peekable();
+        // The region and the index of the last event, which gets a number at the first edge.
+        let mut held = BTreeMap::<_, (usize, usize)>::new();
+        let mut controls = self.controls.into_iter().peekable();
         for &tick in edges.range(self.start..self.end).chain([&self.end]) {
             let i = at(tick - 1).region;
-            while let Some(c) = controls.next_if(|c| c.tick < tick || tick == self.end) {
-                takes[i].controls.push(*c);
+            while let Some(mut c) = controls.next_if(|c| c.tick < tick || tick == self.end) {
                 if c.kind.is_held() {
-                    held.insert(c.kind, c.amount);
+                    if c.amount == 0. {
+                        held.remove(&c.kind);
+                    } else if let Some((r, n)) = held.insert(c.kind, (i, takes[i].controls.len())) {
+                        c.hold = takes[r].controls[n].hold;
+                    }
                 }
+                takes[i].controls.push(c);
             }
             if tick == self.end {
                 break;
@@ -1041,22 +1048,22 @@ impl Pass {
                 }
                 played[next] = true;
             }
-            for (&kind, &amount) in &held {
-                if amount == 0. {
-                    continue;
+            for (&kind, &(r, n)) in &held {
+                let mut later = controls.clone().filter(|c| c.kind == kind);
+                let up = later.clone().find(|c| c.amount == 0.);
+                let up = up.map_or(self.end, |c| c.tick);
+                let last = &mut takes[r].controls[n];
+                if up > tick {
+                    last.hold.get_or_insert_with(|| editor.new_id());
                 }
-                let until = controls
-                    .clone()
-                    .find(|c| c.kind == kind)
-                    .map_or(self.end, |c| c.tick);
+                let until = later.next().map_or(self.end, |c| c.tick);
                 if until > tick {
-                    let take = &mut takes[next];
-                    take.held.insert(take.controls.len());
-                    take.controls.push(NewControl { tick, kind, amount });
+                    let again = NewControl { tick, ..*last };
+                    takes[next].controls.push(again);
                     played[next] |= played[i] && until - tick > EARLY;
                 }
                 if i != next && regions[i].end > tick {
-                    releases.push((i, next, tick, kind));
+                    releases.push((i, next, tick, kind, up));
                 }
             }
         }
@@ -1064,35 +1071,30 @@ impl Pass {
         for mut note in notes {
             let mut i = at(note.start).region;
             loop {
-                takes[i].notes.push(note);
                 let edge = regions[i].end;
-                if note.start + note.length <= edge {
+                let crosses = note.start + note.length > edge;
+                if crosses {
+                    note.hold.get_or_insert_with(|| editor.new_id());
+                }
+                takes[i].notes.push(note);
+                if !crosses {
                     break;
                 }
                 note = from_there(note, edge);
                 i = at(edge).region;
-                let take = &mut takes[i];
-                take.continued.insert(take.notes.len());
                 played[i] |= note.length > EARLY;
             }
         }
 
-        // A lower region keeps sounding under the next one unless it lets go.
-        for (i, next, tick, kind) in releases {
-            if !played[next] {
-                let take = &mut takes[i];
-                let controls = &mut take.controls;
-                let at = controls.partition_point(|c| c.tick < tick);
-                let later = take.held.split_off(&at);
-                take.held.extend(later.into_iter().map(|i| i + 1));
-                controls.insert(
-                    at,
-                    NewControl {
-                        tick,
-                        kind,
-                        amount: 0.,
-                    },
-                );
+        // A lower region keeps sounding under the next one until the foot goes up there, or lets
+        // go at once if nobody plays there. Otherwise its end would release a later press.
+        for (i, next, tick, kind, up) in releases {
+            let up = if played[next] { up } else { tick };
+            let controls = &mut takes[i].controls;
+            let is_there = |c: &NewControl| c.kind == kind && (tick..=up).contains(&c.tick);
+            if up < regions[i].end && !controls.iter().any(is_there) {
+                let at = controls.partition_point(|c| c.tick < up);
+                controls.insert(at, NewControl::new(up, kind, 0.));
             }
         }
         for ((region, take), played) in regions.iter_mut().zip(takes).zip(played) {
@@ -1140,7 +1142,7 @@ impl RegionTakes {
             own_region_at(editor, shared, track, self.start)?;
         }
         let id = editor.record_midi_takes(track, self.into, &self.takes, self.plays)?;
-        // Keep the whole note in the source so it can join its continuation.
+        // A new region stops at the edge even if its source holds a longer note.
         let clip = editor.project().clip(id).filter(|_| self.into.is_none());
         if clip.is_some_and(|clip| clip.end() > self.end) {
             editor.trim_right(&[(id, self.end)])?;

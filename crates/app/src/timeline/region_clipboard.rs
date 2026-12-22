@@ -202,26 +202,9 @@ impl Saved {
                 .clip(id)
                 .ok_or(EditError::NoSuchClip(id))?
                 .source;
-            let notes: Vec<_> = self
-                .notes
-                .iter()
-                .map(|n| NewNote {
-                    start: n.start,
-                    length: n.length,
-                    key: n.key,
-                    velocity: n.velocity,
-                })
-                .collect();
+            let notes: Vec<_> = self.notes.iter().map(NewNote::from).collect();
             editor.add_notes(source, &notes)?;
-            let controls: Vec<_> = self
-                .controls
-                .iter()
-                .map(|n| NewControl {
-                    tick: n.tick,
-                    kind: n.kind,
-                    amount: n.amount,
-                })
-                .collect();
+            let controls: Vec<_> = self.controls.iter().map(NewControl::from).collect();
             editor.add_controls(source, &controls)?;
             // Make room on the left before restoring an extended MIDI window.
             let offset = (-c.source_start).max(0);
@@ -486,6 +469,7 @@ mod tests {
                 end: 2 * BAR,
                 notes: [0, BAR]
                     .map(|start| NewNote {
+                        hold: None,
                         start,
                         length: BAR / 4,
                         key,
@@ -523,5 +507,70 @@ mod tests {
                 assert_eq!(e.join_clips(&ids[..2]).unwrap(), ids[0]);
             }
         }
+    }
+
+    #[test]
+    fn cutting_and_pasting_flattened_takes_keeps_one_key_and_pedal() {
+        use moss_project_model::{ControlKind, NewMidiTake, TICKS_PER_QUARTER as Q, TrackKind};
+        let mut e = demo::editor(2, 7);
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let (key, pedal_id) = (e.new_id(), e.new_id());
+        let clips = [0, 4 * Q].map(|start| {
+            let clip = e.add_midi_clip(track, start, 4 * Q, "").unwrap();
+            let at = start.max(Q);
+            let down = NewControl {
+                tick: at,
+                kind: ControlKind::Controller(64),
+                amount: 1.,
+                hold: Some(pedal_id),
+            };
+            let mut take = NewMidiTake {
+                start,
+                end: start + 4 * Q,
+                notes: vec![NewNote {
+                    start: at,
+                    length: 5 * Q - at,
+                    key: 60,
+                    velocity: 127,
+                    hold: Some(key),
+                }],
+                controls: vec![down],
+                ..Default::default()
+            };
+            if start > 0 {
+                take.controls.push(NewControl {
+                    tick: 6 * Q,
+                    amount: 0.,
+                    hold: None,
+                    ..down
+                });
+            }
+            e.record_midi_takes(track, Some(clip), &[take], Some(0))
+                .unwrap()
+        });
+        e.flatten_takes(&clips).unwrap();
+        let clipboard = Clipboard::regions(e.project(), e.project().clips_on(track));
+        e.delete_clips(&clips).unwrap();
+        clipboard.paste(&mut e, track, 12 * Q).unwrap();
+        let music = e.project().performance(track);
+        assert_eq!(music.notes.len(), 1);
+        let n = music.notes[0];
+        assert_eq!(
+            (n.start, n.end, n.key, n.hold),
+            (13 * Q, 17 * Q, 60, Some(key))
+        );
+        let pedal: Vec<_> = music
+            .controls
+            .iter()
+            .map(|c| (c.tick, c.amount, c.hold))
+            .collect();
+        assert_eq!(
+            pedal,
+            [
+                (13 * Q, 1., Some(pedal_id)),
+                (16 * Q, 1., Some(pedal_id)),
+                (18 * Q, 0., None)
+            ]
+        );
     }
 }

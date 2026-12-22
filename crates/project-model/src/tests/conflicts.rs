@@ -1695,11 +1695,7 @@ fn edits_of_notes_are_in_the_region_that_somebody_else_has_joined() {
             let song = song(&mut band.editors[0]);
             let e = &mut band.editors[0];
             let source = e.project().clip(song.clips[1]).unwrap().source;
-            let bend = |tick, amount| NewControl {
-                tick,
-                kind: ControlKind::PitchBend,
-                amount,
-            };
+            let bend = |tick, amount| NewControl::new(tick, ControlKind::PitchBend, amount);
             e.add_controls(source, &[bend(0, 0.5), bend(BAR, 0.0)])
                 .unwrap();
             way.part(band);

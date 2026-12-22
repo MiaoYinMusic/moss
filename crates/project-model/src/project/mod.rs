@@ -147,8 +147,8 @@ pub struct Recording {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Note {
     pub id: NoteId,
-    /// This note continues across a region edge.
-    pub goes_on: bool,
+    /// See [`Field::HOLD`].
+    pub hold: Option<ObjectId>,
     /// In time of the source.
     pub start: Ticks,
     pub length: Ticks,
@@ -168,8 +168,8 @@ impl Note {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Control {
     pub id: ControlId,
-    /// This value is held across a region edge.
-    pub goes_on: bool,
+    /// See [`Field::HOLD`].
+    pub hold: Option<ObjectId>,
     /// In time of the source.
     pub tick: Ticks,
     pub kind: ControlKind,

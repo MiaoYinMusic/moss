@@ -91,8 +91,10 @@ impl Field {
     pub const MADE_FOR: Self = Self(54);
     /// The source of a take of notes. Only audio takes use [`Self::SOURCE`].
     pub const NOTES: Self = Self(55);
-    /// Flag on a note or controller event held across a region edge.
-    pub const GOES_ON: Self = Self(56);
+    /// Of a note or a controller event: the key, pedal or wheel that somebody held over the
+    /// edge of a region while recording takes. All its parts have the same ID, which names no
+    /// object. Only the recorder makes one, and every copy keeps it.
+    pub const HOLD: Self = Self(56);
 
     // Sources, notes, controller events and points of automation. A note is
     // created with all its values in one; these replace single ones later.

@@ -648,6 +648,7 @@ impl Planned {
         music
             .notes
             .extend(notes.iter().map(|n| moss_project_model::PlayNote {
+                hold: None,
                 start: n.start,
                 end: n.end,
                 key: n.key,
@@ -660,6 +661,7 @@ impl Planned {
                     controller: 64,
                     value,
                 } => Some(moss_project_model::PlayControl {
+                    hold: None,
                     tick: c.tick,
                     kind: ControlKind::Controller(64),
                     amount: value,
@@ -1397,11 +1399,7 @@ pub(crate) fn plan_control(control: &NewControl) -> Option<PlanControl> {
 
 fn new_control(control: &PlanControl) -> Option<NewControl> {
     let (kind, amount) = control_of(control.kind)?;
-    Some(NewControl {
-        tick: control.tick,
-        kind,
-        amount,
-    })
+    Some(NewControl::new(control.tick, kind, amount))
 }
 
 /// As the engine and plugins get it.

@@ -432,6 +432,7 @@ pub(super) fn finish(
                 slice.keys = (key, key);
                 e.add_named_zone(slot, slice, &piece.name)?;
                 notes.push(NewNote {
+                    hold: None,
                     start: offset + w[0].0 - start,
                     length: w[1].0 - w[0].0,
                     key,

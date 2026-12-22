@@ -41,11 +41,7 @@ fn at(rig: &Rig, s: SourceId, t: Ticks) -> f64 {
 }
 
 fn ramp(rig: &mut Rig, source: SourceId) {
-    let point = |tick, amount| NewControl {
-        kind: KNOB,
-        tick,
-        amount,
-    };
+    let point = |tick, amount| NewControl::new(tick, KNOB, amount);
     rig.edit(|e| e.add_controls(source, &[point(0, 0.0), point(2 * BEAT, 1.0)]))
         .unwrap();
 }

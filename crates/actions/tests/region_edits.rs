@@ -101,6 +101,7 @@ fn midi_takes(r: &mut Rig, keys: &[u8]) -> moss_project_model::ClipId {
             start: 0,
             end: bar,
             notes: vec![moss_project_model::NewNote {
+                hold: None,
                 start: 0,
                 length: bar / 4,
                 key,

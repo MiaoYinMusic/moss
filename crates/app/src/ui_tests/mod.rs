@@ -3389,6 +3389,7 @@ fn replace_selects_the_new_track_before_refresh(cx: &mut TestAppContext) {
             e.add_notes(
                 source,
                 &[moss_project_model::NewNote {
+                    hold: None,
                     start: 0,
                     length: 1000,
                     key: 60,

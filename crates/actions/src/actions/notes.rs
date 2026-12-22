@@ -239,6 +239,7 @@ impl Phrase {
                         return Err(Problem::new("choose a note inside the source time limits"));
                     }
                     notes.push(NewNote {
+                        hold: None,
                         start,
                         length,
                         key,

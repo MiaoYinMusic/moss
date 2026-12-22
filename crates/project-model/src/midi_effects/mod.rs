@@ -253,6 +253,7 @@ impl MidiChain {
         music
             .notes
             .extend([60, 67, 64, 71].map(|key| crate::PlayNote {
+                hold: None,
                 start: 0,
                 end,
                 key,

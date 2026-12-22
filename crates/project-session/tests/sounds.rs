@@ -30,6 +30,7 @@ const REST: Duration = Duration::from_millis(1_800);
 
 fn note(start: i64, length: i64, key: u8) -> NewNote {
     NewNote {
+        hold: None,
         start,
         length,
         key,

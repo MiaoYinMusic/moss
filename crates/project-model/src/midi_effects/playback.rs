@@ -216,6 +216,7 @@ impl MidiScore {
             if velocity != 0 {
                 *voice = Some(notes.len());
                 notes.push(PlayNote {
+                    hold: None,
                     start: at,
                     end: until,
                     key,

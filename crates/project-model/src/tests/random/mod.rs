@@ -376,6 +376,7 @@ impl Session {
             (24, Some(_), _, _, Some(source)) => {
                 e.add_notes(source, &[note(tick, BEAT, number as u8 % 128)])?;
                 let control = NewControl {
+                    hold: None,
                     tick,
                     kind: if number.is_multiple_of(3) {
                         ControlKind::Parameter {
@@ -439,7 +440,7 @@ impl Session {
                         source,
                         ControlKind::PitchBend,
                         tick..tick + BAR,
-                        &[(tick, 0.5), (tick + BEAT, -0.5)],
+                        &[(tick, 0.5, None), (tick + BEAT, -0.5, None)],
                     )?,
                     4 => {
                         let first = e.project().controls(source).first().copied();
@@ -458,11 +459,7 @@ impl Session {
             (40 | 41, _, Some(track), ..) => {
                 let into = clip.filter(|_| !number.is_multiple_of(3));
                 let played = [note(tick, BAR, 62), note(tick + BAR, BEAT, 64)];
-                let pedal = NewControl {
-                    tick,
-                    kind: ControlKind::Controller(64),
-                    amount: 1.0,
-                };
+                let pedal = NewControl::new(tick, ControlKind::Controller(64), 1.0);
                 if number.is_multiple_of(2) {
                     let pass = |key| NewMidiTake {
                         start: tick,

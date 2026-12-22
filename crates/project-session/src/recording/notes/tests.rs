@@ -343,7 +343,7 @@ fn a_last_pass_that_was_cut_off_in_its_first_bar_does_not_play() {
     for (key, pass) in [(60, 0), (62, 1), (64, 2)] {
         player.tap(key, pass, BEAT);
     }
-    assert_eq!(player.take.shown(&player.editor, true)[0].key, 62);
+    assert_eq!(player.take.shown(&mut player.editor, true)[0].key, 62);
     let played = player.played();
     assert_eq!(played, [(BEAT, BEAT + BEAT / 2, 62)]);
     let takes = vec![vec![60], vec![62], vec![64]];
@@ -371,11 +371,11 @@ fn while_a_take_is_played_nothing_else_of_its_track_is_heard() {
     assert_eq!(now(&player), silent(0, BAR));
     player.tap(62, 1, BEAT);
     assert_eq!(now(&player), silent(0, BAR), "not even the pass before");
-    let shown = |player: &Player| -> Vec<u8> {
-        let notes = player.take.shown(&player.editor, false).into_iter();
+    let shown = |player: &mut Player| -> Vec<u8> {
+        let notes = player.take.shown(&mut player.editor, false).into_iter();
         notes.map(|note| note.key).collect()
     };
-    assert_eq!(shown(&player), [62]);
+    assert_eq!(shown(&mut player), [62]);
     // Without a cycle, nobody knows yet where it will end.
     player.cycle = None;
     player.take.look(heard(1, 2 * BEAT), 0.0, None);
@@ -383,7 +383,7 @@ fn while_a_take_is_played_nothing_else_of_its_track_is_heard() {
     player.take.overlapping = OverlappingMidi::TakeFolder;
     player.tap(60, 0, BAR + BEAT);
     assert_eq!(now(&player), silent(BAR, MAX_TIME));
-    let shown = player.take.shown(&player.editor, true);
+    let shown = player.take.shown(&mut player.editor, true);
     assert_eq!((shown[0].start, shown[0].length), (BAR + BEAT, BEAT / 2));
 }
 
@@ -419,6 +419,7 @@ fn a_recording_over_several_regions_makes_takes_of_each_of_them() {
         let clip = (player.editor).add_midi_clip(player.track, start, length, "");
         let clip = player.editor.project().clip(clip.unwrap()).unwrap().source;
         let note = NewNote {
+            hold: None,
             start: 0,
             length: BEAT,
             key,
@@ -563,6 +564,7 @@ fn a_take_keeps_a_last_note_that_would_snap_past_the_right_edge() {
                 .add_notes(
                     source,
                     &[NewNote {
+                        hold: None,
                         start: 0,
                         length: BEAT,
                         key: 40,
@@ -594,7 +596,7 @@ fn the_last_take_keeps_the_intro_and_the_end_of_the_previous_pass_even_before_la
         p.take.look(heard(1, 2 * BAR), 0., p.cycle);
         let mut finished: Vec<_> = p
             .take
-            .shown(&p.editor, true)
+            .shown(&mut p.editor, true)
             .iter()
             .map(|n| n.key)
             .collect();
@@ -655,6 +657,7 @@ impl Player {
             .unwrap();
         let source = self.editor.project().clip(clip).unwrap().source;
         let note = NewNote {
+            hold: None,
             start: 0,
             length: BEAT,
             key,
@@ -869,11 +872,8 @@ fn the_finishing_plan_matches_landing_for_random_keys_and_pedals() {
             if draw(3) != 0 {
                 let clip = p.region_with_note(bar * BAR, 40 + bar as u8);
                 let source = p.editor.project().clip(clip).unwrap().source;
-                let pedal = |tick, amount| NewControl {
-                    tick,
-                    amount,
-                    kind: ControlKind::Controller(64),
-                };
+                let pedal =
+                    |tick, amount| NewControl::new(tick, ControlKind::Controller(64), amount);
                 p.editor
                     .add_controls(source, &[pedal(0, 1.), pedal(3 * BEAT, 0.)])
                     .unwrap();
@@ -1133,6 +1133,7 @@ fn a_long_region_under_a_short_one_gets_one_take_with_both_its_parts() {
     let source = p.editor.project().clip(id).unwrap().source;
     let old: Vec<_> = (0..16)
         .map(|i| NewNote {
+            hold: None,
             start: i * BEAT,
             length: BEAT - 100,
             key: 40,
@@ -1319,6 +1320,7 @@ impl Dice {
             let id = p.editor.add_midi_clip(p.track, start, length, "").unwrap();
             let clip = p.editor.project().clip(id).unwrap();
             let notes = [start, start + length / 2].map(|tick| NewNote {
+                hold: None,
                 start: clip.to_source(tick),
                 length: BEAT / 4,
                 key: 40 + left as u8,
@@ -1377,7 +1379,7 @@ fn random_keys_and_pedals_play_once_at_their_own_times_across_regions() {
         // A region under another only records from its first part to its last.
         let spans: BTreeMap<_, _> = p
             .take
-            .regions(&p.editor, p.track)
+            .regions(&mut p.editor, p.track)
             .into_iter()
             .filter_map(|r| Some((r.into?, r.start..r.until)))
             .collect();
@@ -1564,7 +1566,7 @@ fn a_key_held_across_an_edge_is_drawn_only_inside_each_region_while_finishing() 
     p.region_with_note(BAR, 41);
     p.play(ON, 62, heard(0, 3 * BEAT));
     p.play(NoteKind::Off, 62, heard(0, 5 * BEAT));
-    let shown = p.take.shown(&p.editor, true);
+    let shown = p.take.shown(&mut p.editor, true);
     let spans: Vec<_> = shown
         .iter()
         .map(|n| (n.start, n.start + n.length))
@@ -1579,7 +1581,7 @@ fn an_early_key_is_drawn_at_the_beginning_of_its_source_while_finishing() {
     p.take.overlapping = OverlappingMidi::TakeFolder;
     p.play(ON, 62, heard(0, BAR - BEAT / 8));
     p.play(NoteKind::Off, 62, heard(0, BAR + BEAT));
-    let shown = p.take.shown(&p.editor, true);
+    let shown = p.take.shown(&mut p.editor, true);
     assert_eq!(p.played(), [(BAR, BAR + BEAT, 62)]);
     assert_eq!((shown[0].start, shown[0].length), (BAR, BEAT));
 }
@@ -1621,7 +1623,7 @@ fn the_first_attack_snapped_before_a_loop_is_drawn_and_heard_where_it_lands() {
     let clip = p.editor.add_midi_clip(p.track, BEAT, BAR, "").unwrap();
     p.editor.loop_clips(&[clip], Loop::Until(3 * BAR)).unwrap();
     p.tap(60, 0, BEAT);
-    let shown = p.take.shown(&p.editor, true);
+    let shown = p.take.shown(&mut p.editor, true);
     assert_eq!(p.played(), [(0, BEAT / 2, 60)]);
     assert_eq!((shown[0].start, shown[0].length), (0, BEAT / 2));
 }
@@ -1688,4 +1690,177 @@ fn an_early_downbeat_carries_the_pedal_as_far_as_one_on_the_beat() {
         assert_eq!(p.played(), [(BAR, 5 * BEAT, 60)]);
         assert_eq!(p.pedal(), [(BAR, true), (10 * BEAT, false)], "{early}");
     }
+}
+
+impl Player {
+    fn bars<const N: usize>(&mut self) -> [ClipId; N] {
+        std::array::from_fn(|i| {
+            self.editor
+                .add_midi_clip(self.track, i as Ticks * BAR, BAR, "")
+                .unwrap()
+        })
+    }
+
+    fn hold_key(&mut self, end: Ticks) {
+        self.play(ON, 60, heard(0, BEAT));
+        self.play(NoteKind::Off, 60, heard(0, end));
+        assert_eq!(self.played(), [(BEAT, end, 60)]);
+    }
+}
+
+#[test]
+fn choosing_an_unrelated_take_keeps_both_attacks_in_playback_and_export() {
+    let mut p = Player::of_takes(2);
+    let clips = p.bars::<2>();
+    let source = p.editor.project().clip(clips[0]).unwrap().source;
+    p.editor
+        .add_notes(
+            source,
+            &[NewNote {
+                hold: None,
+                start: 2 * BEAT,
+                length: 3 * BEAT,
+                key: 60,
+                velocity: 127,
+            }],
+        )
+        .unwrap();
+    p.editor.trim_right(&[(clips[0], BAR)]).unwrap();
+    p.hold_key(5 * BEAT);
+    p.choose(0, 0);
+    assert_eq!(p.music(), [(2 * BEAT, BAR, 60), (BAR, 5 * BEAT, 60)]);
+    let file = crate::midi_files::export(p.editor.project(), &clips).unwrap();
+    let beat = u64::from(file.division);
+    let notes = file.tracks[0].notes.iter();
+    let notes: Vec<_> = notes.map(|n| (n.start, n.end)).collect();
+    assert_eq!(notes, [(2 * beat, 4 * beat), (4 * beat, 5 * beat)]);
+}
+
+fn join_two_of_three_takes(first: usize) {
+    use moss_project_model::UndoScope;
+    let mut p = Player::of_takes(3);
+    let clips = p.bars::<3>();
+    p.hold_key(9 * BEAT);
+    p.editor.flatten_takes(&clips).unwrap();
+    let expected = [(BEAT, 9 * BEAT, 60)];
+    assert_eq!(p.music(), expected);
+    p.editor.join_clips(&clips[first..first + 2]).unwrap();
+    assert_eq!(p.music(), expected);
+    p.editor.undo(UndoScope::Edits).unwrap();
+    assert_eq!(p.music(), expected);
+    p.editor.redo(UndoScope::Edits).unwrap();
+    assert_eq!(p.music(), expected);
+}
+
+#[test]
+fn joining_the_last_two_takes_keeps_the_held_key() {
+    join_two_of_three_takes(1);
+}
+
+#[test]
+fn joining_the_first_two_takes_keeps_the_held_key() {
+    join_two_of_three_takes(0);
+}
+
+#[test]
+fn only_strokes_across_a_take_edge_get_numbers() {
+    let mut p = Player::of_takes(4);
+    let clips = p.bars::<4>();
+    p.tap(50, 0, 0);
+    p.play(ON, 60, heard(1, BEAT));
+    p.play(PEDAL_DOWN, 0, heard(1, BEAT));
+    p.tap(62, 1, 2 * BEAT);
+    p.play(pedal(0.8), 0, heard(1, 5 * BEAT));
+    p.play(NoteKind::Off, 60, heard(1, 9 * BEAT));
+    p.play(PEDAL_UP, 0, heard(1, 9 * BEAT));
+    p.play(ON, 60, heard(1, 10 * BEAT));
+    p.play(PEDAL_DOWN, 0, heard(1, 10 * BEAT));
+    p.play(NoteKind::Off, 60, heard(1, 13 * BEAT));
+    p.play(PEDAL_UP, 0, heard(1, 13 * BEAT));
+    p.played();
+    assert_eq!(
+        p.pedal(),
+        [
+            (BEAT, true),
+            (9 * BEAT, false),
+            (10 * BEAT, true),
+            (13 * BEAT, false)
+        ]
+    );
+    let project = p.editor.project();
+    let clips = clips.map(|id| project.clip(id).unwrap());
+    let earlier = project.takes_of(clips[0]).unwrap().takes[1].source;
+    assert_eq!(project.notes(earlier)[0].key, 50);
+    assert_eq!(project.notes(earlier)[0].hold, None);
+    let mut keys = Vec::new();
+    let mut pedals = Vec::new();
+    for clip in clips {
+        for n in project.notes(clip.source).iter() {
+            match n.key {
+                60 => keys.push(n.hold.unwrap()),
+                62 => assert_eq!(n.hold, None),
+                _ => panic!("{n:?}"),
+            }
+        }
+        for c in project.controls(clip.source).iter() {
+            if c.amount == 0. {
+                assert_eq!(c.hold, None);
+            } else {
+                pedals.push(c.hold.unwrap());
+            }
+        }
+    }
+    assert_eq!(keys, [keys[0], keys[0], keys[0], keys[3], keys[3]]);
+    assert_eq!(
+        pedals,
+        [
+            pedals[0], pedals[0], pedals[0], pedals[0], pedals[4], pedals[4]
+        ]
+    );
+    assert_eq!(
+        BTreeSet::from([keys[0], keys[3], pedals[0], pedals[4]]).len(),
+        4
+    );
+}
+
+#[test]
+fn merge_never_numbers_a_held_key_or_pedal() {
+    let mut p = Player::new(0, true, None);
+    p.bars::<2>();
+    p.play(PEDAL_DOWN, 0, heard(0, BEAT));
+    p.play(ON, 60, heard(0, BEAT));
+    p.play(NoteKind::Off, 60, heard(0, 5 * BEAT));
+    p.play(PEDAL_UP, 0, heard(0, 6 * BEAT));
+    p.played();
+    let project = p.editor.project();
+    for clip in project.clips_on(p.track) {
+        assert!(project.notes(clip.source).iter().all(|n| n.hold.is_none()));
+        assert!(
+            project
+                .controls(clip.source)
+                .iter()
+                .all(|c| c.hold.is_none())
+        );
+    }
+}
+
+#[test]
+fn the_end_of_a_lower_region_does_not_release_a_second_press_above_it() {
+    let mut p = Player::of_takes(2);
+    p.region_with_note(0, 40);
+    p.region_with_note(2 * BEAT, 41);
+    p.play(PEDAL_DOWN, 0, heard(0, BEAT));
+    p.play(PEDAL_UP, 0, heard(0, 3 * BEAT));
+    p.play(PEDAL_DOWN, 0, heard(0, BAR - BEAT / 2));
+    p.play(PEDAL_UP, 0, heard(0, 5 * BEAT));
+    p.played();
+    assert_eq!(
+        p.pedal(),
+        [
+            (BEAT, true),
+            (3 * BEAT, false),
+            (BAR - BEAT / 2, true),
+            (5 * BEAT, false)
+        ]
+    );
 }

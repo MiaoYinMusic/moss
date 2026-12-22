@@ -61,10 +61,6 @@ pub struct NewMidiTake {
     pub end: Ticks,
     pub notes: Vec<NewNote>,
     pub controls: Vec<NewControl>,
-    /// Indices of notes struck in an earlier region.
-    pub continued: BTreeSet<usize>,
-    /// Indices of controller values repeated at a region edge.
-    pub held: BTreeSet<usize>,
 }
 
 /// A take of notes as it is when somebody copies its region.
@@ -108,110 +104,6 @@ pub fn begins_behind(start: Ticks, end: Ticks, edge: Ticks) -> bool {
     start >= edge || (end > edge && edge - start <= A_LITTLE)
 }
 
-/// What is left of a region whose part between two times was recorded again, in time of its
-/// source.
-#[derive(Default)]
-struct Rest {
-    notes: Vec<(NewNote, bool)>,
-    /// Those before the new ones, and those behind them. The order counts at the same tick.
-    before: Vec<(NewControl, bool)>,
-    behind: Vec<(NewControl, bool)>,
-}
-
-impl Rest {
-    fn around(before: &NewMidiTake, take: &NewMidiTake) -> Self {
-        let (from, to) = (take.start, take.end);
-        let goes_on = to < before.end;
-        let controls = &before.controls;
-        let new = &take.controls;
-        let last = take.notes.iter().map(|note| note.start).max();
-        let mut rest = Self::default();
-        for (i, note) in before.notes.iter().enumerate() {
-            // A late stop can leave the downbeat to the old take, unless it was played again.
-            let stays = note.start >= to
-                || goes_on
-                    && begins_behind(note.start, note.start + note.length, to)
-                    && last.is_none_or(|at| at < note.start.saturating_sub(A_LITTLE));
-            let length = match begins_behind(note.start, note.start + note.length, from) {
-                _ if stays => note.length,
-                true => continue,
-                false => (note.start + note.length).min(from) - note.start,
-            };
-            let crosses = |edge| note.start < edge && edge < note.start + length;
-            let held =
-                before.continued.contains(&i) || crosses(before.start) || crosses(before.end);
-            rest.notes.push((NewNote { length, ..*note }, held));
-        }
-        // Plug-in automation is no part of what the hands have played. It is heard during a
-        // recording, so every take has it.
-        let is_automation = |c: &NewControl| matches!(c.kind, ControlKind::Parameter { .. });
-        // Only the last value before each edge can be held over it.
-        let mut held = before.held.clone();
-        for edge in [before.start, before.end] {
-            let mut last = BTreeMap::new();
-            for (i, c) in controls
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| c.kind.is_held() && c.tick < edge)
-            {
-                last.insert(c.kind, i);
-            }
-            held.extend(last.into_values().filter(|&i| controls[i].amount != 0.));
-        }
-        let marked = controls
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (*c, held.contains(&i)));
-        rest.before.extend(
-            marked
-                .clone()
-                .filter(|(c, _)| c.tick < from || (is_automation(c) && c.tick < to)),
-        );
-
-        let (mut then, mut now) = (BTreeMap::new(), BTreeMap::new());
-        for c in controls.iter().filter(|c| c.tick < to && !is_automation(c)) {
-            then.insert(c.kind, c.amount);
-            if c.tick < from {
-                now.insert(c.kind, c.amount);
-            }
-        }
-        for (kind, amount) in &mut now {
-            let is_new = new.iter().any(|c| c.kind == *kind && c.tick <= from);
-            if kind.is_held() && *amount != 0. && !is_new {
-                *amount = 0.;
-                rest.before.push((
-                    NewControl {
-                        tick: from,
-                        kind: *kind,
-                        amount: 0.,
-                    },
-                    false,
-                ));
-            }
-        }
-        now.extend(new.iter().map(|c| (c.kind, c.amount)));
-        if goes_on {
-            // It goes on as it did, whatever the new part has left behind.
-            let changed = then.into_iter().filter(|(kind, amount)| {
-                let now = now.get(kind).copied();
-                now != Some(*amount) && (now.is_some() || *amount != 0.)
-            });
-            rest.behind.extend(changed.map(|(kind, amount)| {
-                (
-                    NewControl {
-                        tick: to,
-                        kind,
-                        amount,
-                    },
-                    false,
-                )
-            }));
-        }
-        rest.behind.extend(marked.filter(|(c, _)| c.tick >= to));
-        rest
-    }
-}
-
 /// What a new folder is born as. Nobody uses its clock, but it must be the same for all who
 /// make it.
 fn folder_of_notes() -> Birth {
@@ -226,92 +118,87 @@ fn signature_of(source: &Source) -> Result<TimeSignature, EditError> {
     }
 }
 
-/// Keep each mark with its event, even when two attacks coincide.
-fn sorted<T>(mut events: Vec<(T, bool)>, time: impl Fn(&T) -> Ticks) -> (Vec<T>, BTreeSet<usize>) {
-    events.sort_by_key(|(event, _)| time(event));
-    let marked = events
-        .iter()
-        .enumerate()
-        .filter_map(|(i, (_, mark))| mark.then_some(i))
-        .collect();
-    (events.into_iter().map(|(event, _)| event).collect(), marked)
-}
-
 impl NewMidiTake {
     fn copy(notes: &[Note], controls: &[Control]) -> Self {
         Self {
-            notes: notes
-                .iter()
-                .map(|n| NewNote {
-                    start: n.start,
-                    length: n.length,
-                    key: n.key,
-                    velocity: n.velocity,
-                })
-                .collect(),
-            controls: controls
-                .iter()
-                .map(|c| NewControl {
-                    tick: c.tick,
-                    kind: c.kind,
-                    amount: c.amount,
-                })
-                .collect(),
-            continued: notes
-                .iter()
-                .enumerate()
-                .filter_map(|(i, n)| n.goes_on.then_some(i))
-                .collect(),
-            held: controls
-                .iter()
-                .enumerate()
-                .filter_map(|(i, c)| c.goes_on.then_some(i))
-                .collect(),
+            notes: notes.iter().map(NewNote::from).collect(),
+            controls: controls.iter().map(NewControl::from).collect(),
             ..Self::default()
         }
     }
 
     fn in_source(&self, clip: &Clip) -> Self {
-        let mut held = self.held.clone();
-        let (notes, controls) = in_source_time(clip, &self.notes, &self.controls, 1, &mut held);
+        let (notes, controls) = in_source_time(clip, &self.notes, &self.controls, 1);
         Self {
             alternative: self.alternative,
             start: clip.to_source(self.start),
             end: clip.to_source(self.end),
             notes,
             controls,
-            continued: self.continued.clone(),
-            held,
         }
     }
 
     /// This one with what `before` has outside its part. That is what somebody would hear who
     /// had recorded one after the other.
     pub fn over(self, before: &Self) -> Self {
-        let rest = Rest::around(before, &self);
-        let mut notes = rest.notes;
-        notes.extend(
-            self.notes
-                .into_iter()
-                .enumerate()
-                .map(|(i, n)| (n, self.continued.contains(&i))),
-        );
-        let (notes, continued) = sorted(notes, |n| n.start);
-        let mut controls = rest.before;
-        controls.extend(
-            self.controls
-                .into_iter()
-                .enumerate()
-                .map(|(i, c)| (c, self.held.contains(&i))),
-        );
-        controls.extend(rest.behind);
-        let (controls, held) = sorted(controls, |c| c.tick);
+        let (from, to) = (self.start, self.end);
+        let goes_on = to < before.end;
+        let last = self.notes.iter().map(|note| note.start).max();
+        let mut notes = Vec::new();
+        for note in &before.notes {
+            // A late stop can leave the downbeat to the old take, unless it was played again.
+            let stays = note.start >= to
+                || goes_on
+                    && begins_behind(note.start, note.start + note.length, to)
+                    && last.is_none_or(|at| at < note.start.saturating_sub(A_LITTLE));
+            let length = match begins_behind(note.start, note.start + note.length, from) {
+                _ if stays => note.length,
+                true => continue,
+                false => (note.start + note.length).min(from) - note.start,
+            };
+            notes.push(NewNote { length, ..*note });
+        }
+        notes.extend(self.notes);
+        notes.sort_by_key(|note| note.start);
+
+        // Plug-in automation is no part of what the hands have played. It is heard during a
+        // recording, so every take has it.
+        let is_automation = |c: &NewControl| matches!(c.kind, ControlKind::Parameter { .. });
+        let old = before.controls.iter().copied();
+        // Those before the new ones, and later those behind them. The order counts at the same
+        // tick.
+        let is_before = |c: &NewControl| c.tick < from || is_automation(c) && c.tick < to;
+        let mut controls: Vec<_> = old.clone().filter(is_before).collect();
+        let (mut then, mut now) = (BTreeMap::new(), BTreeMap::new());
+        for c in old.clone().filter(|c| c.tick < to && !is_automation(c)) {
+            then.insert(c.kind, c);
+            if c.tick < from {
+                now.insert(c.kind, c);
+            }
+        }
+        for (&kind, c) in &mut now {
+            let is_new = |new: &NewControl| new.kind == kind && new.tick <= from;
+            if kind.is_held() && c.amount != 0. && !self.controls.iter().any(is_new) {
+                *c = NewControl::new(from, kind, 0.);
+                controls.push(*c);
+            }
+        }
+        now.extend(self.controls.iter().map(|c| (c.kind, *c)));
+        controls.extend(self.controls);
+        if goes_on {
+            // It goes on as it did, whatever the new part has left behind.
+            let changed = then.into_values().filter(|c| match now.get(&c.kind) {
+                Some(now) => now.amount != c.amount || c.hold.is_some() && now.hold != c.hold,
+                None => c.amount != 0.,
+            });
+            controls.extend(changed.map(|c| NewControl { tick: to, ..c }));
+        }
+        controls.extend(old.filter(|c| c.tick >= to));
+        controls.sort_by_key(|c| c.tick);
         Self {
             alternative: self.alternative,
-            start: before.start.min(self.start),
-            end: before.end.max(self.end),
-            continued,
-            held,
+            start: before.start.min(from),
+            end: before.end.max(to),
             notes,
             controls,
         }
@@ -487,17 +374,11 @@ impl Editor {
     }
 
     fn put_events(&mut self, source: SourceId, events: &NewMidiTake) -> Result<(), EditError> {
-        for (i, note) in events.notes.iter().enumerate() {
-            let id = self.put_note(source, note)?;
-            if events.continued.contains(&i) {
-                self.put(id, Field::GOES_ON, true);
-            }
+        for note in &events.notes {
+            self.put_note(source, note)?;
         }
-        for (i, control) in events.controls.iter().enumerate() {
-            let id = self.put_control(source, control)?;
-            if events.held.contains(&i) {
-                self.put(id, Field::GOES_ON, true);
-            }
+        for control in &events.controls {
+            self.put_control(source, control)?;
         }
         Ok(())
     }

@@ -52,6 +52,7 @@ fn plugin(name: &str, is_instrument: bool) -> Device {
 
 fn note(start: Ticks, length: Ticks, key: u8) -> NewNote {
     NewNote {
+        hold: None,
         start,
         length,
         key,
@@ -397,11 +398,7 @@ fn midi_fx_apply_consumes_only_an_arpeggiators_pedal() {
         let t = e.synth_track("Organ");
         let c = e.chords(t, 0, BAR);
         let source = e.project().clip(c).unwrap().source;
-        let pedal = |tick, amount| NewControl {
-            tick,
-            amount,
-            kind: Controller(64),
-        };
+        let pedal = |tick, amount| NewControl::new(tick, Controller(64), amount);
         e.add_controls(source, &[pedal(0, 1.), pedal(3 * BEAT, 0.)])
             .unwrap();
         e.insert_midi_effect(t, fx, None).unwrap();
@@ -422,11 +419,7 @@ fn midi_fx_trimmed_alias_cancels_the_carried_pedal_only_here() {
     let track = e.synth_track("Organ");
     let clip = e.chords(track, 0, BAR);
     let source = e.project().clip(clip).unwrap().source;
-    let pedal = |tick, amount| NewControl {
-        tick,
-        kind: Controller(64),
-        amount,
-    };
+    let pedal = |tick, amount| NewControl::new(tick, Controller(64), amount);
     e.add_controls(
         source,
         &[pedal(0, 1.), pedal(2 * BEAT, 0.), pedal(3 * BEAT, 1.)],

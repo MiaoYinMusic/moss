@@ -1486,7 +1486,7 @@ fn correct(input: &mut AudioInput, preferences: &Preferences) {
     input.set_correction(-f64::from(preferences.recording_delay) / SAMPLE_RATE);
 }
 
-fn preview_of_notes(core: &Core, take: &NoteTake, is_over: bool) -> RecordingPreview {
+fn preview_of_notes(core: &mut Core, take: &NoteTake, is_over: bool) -> RecordingPreview {
     let (start, end) = take.range();
     let bars = core.editor.project().bars();
     // A region that is there already does not become longer at its beginning.
@@ -1499,7 +1499,7 @@ fn preview_of_notes(core: &Core, take: &NoteTake, is_over: bool) -> RecordingPre
         start,
         // Equal until it begins.
         end: if end > take.from { end } else { start },
-        notes: take.shown(&core.editor, is_over),
+        notes: take.shown(&mut core.editor, is_over),
         peaks: None,
         first_frame: 0,
         frames: 0,

@@ -30,7 +30,7 @@ fn passes(start: Ticks, keys: &[u8]) -> Vec<NewMidiTake> {
 }
 
 fn control(tick: Ticks, kind: ControlKind, amount: f32) -> NewControl {
-    NewControl { tick, kind, amount }
+    NewControl::new(tick, kind, amount)
 }
 
 impl Editor {
@@ -1690,6 +1690,8 @@ fn a_chord_and_pedal_go_on_across_two_or_three_regions_of_a_recording() {
         let mut e = editor(0);
         let track = e.keys_track();
         let end = count * BAR - BEAT;
+        let holds = [(); 3].map(|()| e.new_id());
+        let pedal = e.new_id();
         let mut clips = Vec::new();
         for start in (0..count).map(|i| i * BAR) {
             let clip = e.add_midi_clip(track, start, BAR, "").unwrap();
@@ -1703,10 +1705,10 @@ fn a_chord_and_pedal_go_on_across_two_or_three_regions_of_a_recording() {
 
                 ..Default::default()
             };
-            if start > 0 {
-                take.continued.extend(0..3);
-                take.held.insert(0);
+            for (note, id) in take.notes.iter_mut().zip(holds) {
+                note.hold = Some(id);
             }
+            take.controls[0].hold = Some(pedal);
             e.play_in(track, Some(clip), &[take]);
             clips.push(clip);
         }
@@ -1750,7 +1752,7 @@ fn a_chord_and_pedal_go_on_across_two_or_three_regions_of_a_recording() {
 }
 
 #[test]
-fn a_note_over_a_split_survives_recording_in_one_half_and_copying_both() {
+fn an_old_note_strikes_again_after_recording_in_one_half_of_a_split_and_copying_both() {
     for half in 0..2 {
         let mut e = editor(0);
         let track = e.keys_track();
@@ -1773,11 +1775,15 @@ fn a_note_over_a_split_survives_recording_in_one_half_and_copying_both() {
         );
         let check = |e: &Editor| {
             let notes = played(e, track);
-            assert_eq!(notes.len(), 2, "{notes:?}");
-            assert!(notes.contains(&(BAR - BEAT, BAR + BEAT, 60)));
+            assert_eq!(notes.len(), 3, "{notes:?}");
+            assert!(notes.contains(&(BAR - BEAT, BAR, 60)));
+            assert!(notes.contains(&(BAR, BAR + BEAT, 60)));
             let music = e.project().performance(track);
             let releases = music.controls.iter().filter(|c| c.amount == 0.);
-            assert_eq!(releases.map(|c| c.tick).collect::<Vec<_>>(), [BAR + BEAT]);
+            assert_eq!(
+                releases.map(|c| c.tick).collect::<Vec<_>>(),
+                [BAR, BAR + BEAT]
+            );
         };
         check(&e);
         e.make_independent(&clips).unwrap();
@@ -1801,6 +1807,8 @@ fn a_loop_or_two_ordinary_regions_strike_the_key_again() {
     let mut take = pass(0, BAR, &[]);
     take.notes = vec![note(0, BAR + BEAT, 60)];
     take.controls.push(control(0, PEDAL, 1.));
+    take.notes[0].hold = Some(e.new_id());
+    take.controls[0].hold = Some(e.new_id());
     e.play_in(track, Some(clip), &[take]);
     e.loop_clips(&[clip], Loop::Until(2 * BAR)).unwrap();
     assert_eq!(played(&e, track), [(0, BAR, 60), (BAR, 2 * BAR, 60)]);
@@ -1814,7 +1822,7 @@ fn a_loop_or_two_ordinary_regions_strike_the_key_again() {
 }
 
 #[test]
-fn a_new_velocity_or_end_at_the_edge_of_a_take_is_another_attack() {
+fn a_stranger_at_the_edge_of_a_take_is_another_attack() {
     let mut e = editor(0);
     let track = e.keys_track();
     let clip = e.add_midi_clip(track, 0, BAR, "").unwrap();
@@ -1870,14 +1878,13 @@ fn a_later_punch_leaves_two_attacks_and_a_pedal_release_at_the_edge() {
 fn each_region_renders_its_part_of_a_held_note_with_a_transposer() {
     let mut e = editor(0);
     let track = e.keys_track();
+    let hold = e.new_id();
     for start in [0, BAR] {
         let clip = e.add_midi_clip(track, start, BAR, "").unwrap();
         let at = start.max(BAR - BEAT);
         let mut take = pass(start, start + BAR, &[]);
         take.notes.push(note(at, BAR + BEAT - at, 60));
-        if start == BAR {
-            take.continued.insert(0);
-        }
+        take.notes[0].hold = Some(hold);
         e.play_in(track, Some(clip), &[take]);
     }
     e.insert_midi_effect(track, crate::MidiEffect::Transposer, None)
@@ -2068,5 +2075,246 @@ fn a_trim_only_recovers_the_part_that_was_played_and_is_now_hidden() {
             assert!(!shows(e, track, 7 * BEAT, 50));
             assert_eq!(e.project().clips().count(), 1 + usize::from(hidden));
         }
+    }
+}
+
+#[test]
+fn independent_trims_keep_both_attacks_after_recording_a_take() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let [left, right] = [(); 2].map(|()| {
+        let id = clip_with(&mut e, track, 0, &[note(3 * BEAT, 2 * BEAT, 60)]);
+        e.add_controls(
+            e.source_of(id),
+            &[control(3 * BEAT, PEDAL, 1.), control(5 * BEAT, PEDAL, 0.)],
+        )
+        .unwrap();
+        id
+    });
+    e.trim_right(&[(left, BAR)]).unwrap();
+    e.trim_left(&[(right, BAR)]).unwrap();
+    let check = |e: &Editor| {
+        let mut notes = played(e, track);
+        notes.retain(|n| n.2 == 60);
+        let controls = e.project().performance(track).controls;
+        let pedal: Vec<_> = controls.iter().map(|c| (c.tick, c.amount)).collect();
+        assert_eq!(
+            (notes, pedal),
+            (
+                vec![(3 * BEAT, BAR, 60), (BAR, 5 * BEAT, 60)],
+                vec![(3 * BEAT, 1.), (BAR, 0.), (BAR, 1.), (5 * BEAT, 0.)]
+            )
+        );
+    };
+    check(&e);
+    e.play_in(track, Some(left), &[pass(0, BEAT, &[(0, 70)])]);
+    check(&e);
+    e.undo(UndoScope::Edits).unwrap();
+    check(&e);
+    e.redo(UndoScope::Edits).unwrap();
+    check(&e);
+}
+
+fn held_pair(e: &mut Editor, track: TrackId, same: bool) -> [ClipId; 2] {
+    let mut key = e.new_id();
+    let mut pedal = e.new_id();
+    [0, BAR].map(|start| {
+        let clip = e.add_midi_clip(track, start, BAR, "").unwrap();
+        let at = start.max(BEAT);
+        let mut take = pass(start, start + BAR, &[]);
+        let mut n = note(at, 5 * BEAT - at, 60);
+        let mut down = control(at, PEDAL, 1.);
+        if start == BAR {
+            if same {
+                n.velocity -= 10;
+                down.amount = 0.8;
+            } else {
+                key = e.new_id();
+                pedal = e.new_id();
+            }
+            take.controls.push(control(6 * BEAT, PEDAL, 0.));
+        }
+        n.hold = Some(key);
+        down.hold = Some(pedal);
+        take.notes.push(n);
+        take.controls.insert(0, down);
+        e.play_in(track, Some(clip), &[take])
+    })
+}
+
+#[test]
+fn only_the_same_hold_meeting_on_the_edge_goes_on() {
+    let mut e = editor(0);
+    let other = e.keys_track();
+    held_pair(&mut e, other, false);
+    assert_eq!(played(&e, other), [(BEAT, BAR, 60), (BAR, 5 * BEAT, 60)]);
+    let pedal = |track| {
+        e.project()
+            .performance(track)
+            .controls
+            .into_iter()
+            .map(|c| (c.tick, c.amount))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        pedal(other),
+        [(BEAT, 1.), (BAR, 0.), (BAR, 1.), (6 * BEAT, 0.)]
+    );
+
+    let track = e.keys_track();
+    let [left, right] = held_pair(&mut e, track, true);
+    let music = e.project().performance(track);
+    assert_eq!(played(&e, track), [(BEAT, 5 * BEAT, 60)]);
+    assert_eq!(
+        music
+            .controls
+            .iter()
+            .map(|c| (c.tick, c.amount))
+            .collect::<Vec<_>>(),
+        [(BEAT, 1.), (BAR, 0.8), (6 * BEAT, 0.)]
+    );
+    let (a, b) = (e.source_of(left), e.source_of(right));
+    let first = e.project().notes(a)[0];
+    let last = e.project().notes(b)[0];
+    e.move_notes(b, &[last.id], 1, 0).unwrap();
+    assert_eq!(
+        played(&e, track),
+        [(BEAT, BAR, 60), (BAR + 1, 5 * BEAT + 1, 60)]
+    );
+    e.move_notes(b, &[last.id], -1, 1).unwrap();
+    assert_eq!(played(&e, track), [(BEAT, BAR, 60), (BAR, 5 * BEAT, 61)]);
+    e.move_notes(b, &[last.id], 0, -1).unwrap();
+    e.resize_notes(a, &[first.id], -BEAT - 1).unwrap();
+    assert_eq!(
+        played(&e, track),
+        [(BEAT, BAR - 1, 60), (BAR, 5 * BEAT, 60)]
+    );
+    e.resize_notes(a, &[first.id], 1).unwrap();
+    assert_eq!(played(&e, track), [(BEAT, 5 * BEAT, 60)]);
+    e.delete_notes(b, &[last.id]).unwrap();
+    e.add_notes(b, &[note(0, BEAT, 60)]).unwrap();
+    assert_eq!(played(&e, track), [(BEAT, BAR, 60), (BAR, 5 * BEAT, 60)]);
+}
+
+#[test]
+fn holds_survive_copying_stretching_splitting_and_sharing() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.keys_track();
+    let clips = held_pair(e, track, true);
+    let music = e.project().performance(track);
+    for alias in [false, true] {
+        let copy = e.keys_track();
+        let targets = clips.map(|clip| ClipTarget {
+            clip,
+            track: copy,
+            start: e.project().clip(clip).unwrap().start,
+        });
+        let copies = e.copy_clips(&targets, alias).unwrap();
+        assert_eq!(e.project().performance(copy), music);
+        if alias {
+            e.make_independent(&copies).unwrap();
+            assert_eq!(e.project().performance(copy), music);
+        }
+        for &id in &copies {
+            e.unpack_takes(id, false).unwrap();
+        }
+        assert_eq!(e.project().performance(copy), music);
+    }
+    e.stretch_regions(&clips, 0.5).unwrap();
+    e.move_clips(&[ClipTarget {
+        clip: clips[1],
+        track,
+        start: BAR / 2,
+    }])
+    .unwrap();
+    let stretched = e.project().performance(track);
+    assert_eq!(played(e, track), [(BEAT / 2, 5 * BEAT / 2, 60)]);
+    assert_eq!(stretched.notes[0].hold, music.notes[0].hold);
+    assert_eq!(
+        stretched
+            .controls
+            .iter()
+            .filter(|c| c.amount == 0.)
+            .map(|c| c.tick)
+            .collect::<Vec<_>>(),
+        [3 * BEAT]
+    );
+    e.flatten_takes(&clips).unwrap();
+    assert_eq!(e.project().performance(track), stretched);
+    e.split_clips(&[clips[0]], BEAT).unwrap();
+    assert_eq!(e.project().performance(track), stretched);
+    let source = e.source_of(clips[0]);
+    let id = e.project().notes(source)[0].id;
+    let at = 3 * BEAT / 2;
+    e.split_notes(source, &[id], &[at], None).unwrap();
+    let expected = [(BEAT / 2, at, 60), (at, 5 * BEAT / 2, 60)];
+    assert_eq!(played(e, track), expected);
+    band.sync_all();
+    for e in &band.editors {
+        assert_eq!(played(e, track), expected);
+        assert_eq!(e.project().performance(track).controls, stretched.controls);
+    }
+}
+
+#[test]
+fn stacked_copies_of_a_hold_reach_the_furthest_end() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clips = held_pair(&mut e, track, true);
+    let targets = clips.map(|clip| ClipTarget {
+        clip,
+        track,
+        start: e.project().clip(clip).unwrap().start,
+    });
+    let copies = e.copy_clips(&targets, false).unwrap();
+    let source = e.source_of(copies[1]);
+    let id = e.project().notes(source)[0].id;
+    e.resize_notes(source, &[id], BEAT).unwrap();
+    assert_eq!(played(&e, track), [(BEAT, 6 * BEAT, 60)]);
+}
+
+#[test]
+fn a_join_under_the_region_that_goes_on_keeps_the_key_and_pedal_held() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let [left, right] = held_pair(&mut e, track, true);
+    let below = e.add_midi_clip(track, BAR, BAR, "").unwrap();
+    e.flatten_takes(&[left, right]).unwrap();
+    let music = e.project().performance(track);
+    e.join_clips(&[left, below]).unwrap();
+    let heard = |c: &crate::PlayControl| (c.tick, c.amount);
+    let joined = e.project().performance(track);
+    assert_eq!(joined.notes, music.notes);
+    assert!(
+        joined
+            .controls
+            .iter()
+            .map(heard)
+            .eq(music.controls.iter().map(heard))
+    );
+}
+
+#[test]
+fn edits_reapplied_to_a_join_keep_the_key_and_pedal_held() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.keys_track();
+    let clips = held_pair(e, track, true);
+    e.flatten_takes(&clips).unwrap();
+    let last = e.add_midi_clip(track, 2 * BAR, BAR, "").unwrap();
+    settle_pair(&mut band, 0);
+    let e = &mut band.editors[0];
+    let source = e.source_of(clips[1]);
+    let key = e.project().notes(source)[0].id;
+    let pedal = e.project().controls(source)[0].id;
+    e.resize_notes(source, &[key], BEAT).unwrap();
+    e.move_controls(source, &[pedal], 0, -0.1).unwrap();
+    let music = e.project().performance(track);
+    band.editors[1].join_clips(&[clips[1], last]).unwrap();
+    settle_pair(&mut band, 1);
+    for e in &band.editors {
+        assert_eq!(e.project().clips_on(track).count(), 2);
+        assert_eq!(e.project().performance(track), music);
     }
 }

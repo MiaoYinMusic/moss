@@ -141,6 +141,7 @@ impl Notes {
             notes
                 .iter()
                 .map(|n| RollNote {
+                    hold: n.hold,
                     id: n.id.raw(),
                     start: n.start,
                     length: n.length,
@@ -308,6 +309,7 @@ fn recording_notes(clip: &Clip, take: Option<&RecordingPreview>) -> Vec<RollNote
             let at = in_first_pass(clip, n.start as f64) as i64;
             let start = clip.to_source(at);
             (start >= 0).then(|| RollNote {
+                hold: n.hold,
                 id: 0,
                 start,
                 length: (clip.to_source(at.saturating_add(n.length)) - start).max(1),
@@ -481,6 +483,7 @@ fn apply_event(
             velocity,
         } => {
             let note = NewNote {
+                hold: None,
                 start,
                 length,
                 key,
@@ -493,9 +496,8 @@ fn apply_event(
                 .iter()
                 .map(|n| NewNote {
                     start: n.start.saturating_add(*ticks),
-                    length: n.length,
                     key: n.key.saturating_add_signed(*keys),
-                    velocity: n.velocity,
+                    ..NewNote::from(n)
                 })
                 .collect();
             return editor.add_notes(source, &copies).map(raw);
@@ -534,9 +536,7 @@ fn apply_event(
                         .iter()
                         .map(|n| NewNote {
                             start: n.start + by,
-                            length: n.length,
-                            key: n.key,
-                            velocity: n.velocity,
+                            ..NewNote::from(n)
                         })
                         .collect();
                     e.add_notes(source, &notes)
@@ -842,6 +842,7 @@ mod tests {
             .add_notes(
                 source,
                 &[NewNote {
+                    hold: None,
                     start: Q,
                     length: Q,
                     key: 36,
@@ -1046,6 +1047,7 @@ mod tests {
 
     fn note(start: Ticks, length: Ticks, key: u8, velocity: u8) -> NewNote {
         NewNote {
+            hold: None,
             start,
             length,
             key,
@@ -1198,12 +1200,14 @@ mod tests {
         let mut rig = Rig::new("Jo");
         let id = keys(&mut rig);
         let source = rig.project().clip(id).unwrap().source;
+        let mut first = note(0, Q + 1, 61, 95);
+        first.hold = Some(moss_project_model::ObjectId::from_raw(42));
         let ids = apply(
             &mut rig,
             id,
             4 * Q + 17,
             RollEvent::Paste {
-                notes: Arc::from([note(0, Q + 1, 61, 95), note(Q / 2, Q / 4, 60, 70)]),
+                notes: Arc::from([first, note(Q / 2, Q / 4, 60, 70)]),
             },
         );
         let copies = apply(
@@ -1219,6 +1223,7 @@ mod tests {
         assert_eq!(repeated[2].start, 17 + 3 * Q / 2);
         assert_eq!(repeated[3].start, 17 + 2 * Q);
         assert_eq!(repeated[2].velocity, 95);
+        assert_eq!(repeated[2].hold, first.hold);
         assert_eq!(copies, [repeated[2].id.raw(), repeated[3].id.raw()]);
         let moved = apply(
             &mut rig,
@@ -1249,6 +1254,7 @@ mod tests {
             },
         );
         assert_eq!(rig.project().notes(source).len(), 4);
+        assert_eq!(rig.project().notes(source)[2].hold, first.hold);
         assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Copy Notes");
         assert_eq!(rig.project().notes(source), originals);
     }
@@ -1336,6 +1342,7 @@ mod tests {
             start: 5 * Q,
             end: 7 * Q,
             notes: vec![NewNote {
+                hold: None,
                 start: 6 * Q,
                 length: Q,
                 key: 62,

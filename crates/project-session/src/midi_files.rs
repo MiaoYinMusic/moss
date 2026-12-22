@@ -252,6 +252,7 @@ fn track_notes(
         let off = time.tick(note.end)?.max(on + 1);
         end = end.max(off);
         notes.push(NewNote {
+            hold: None,
             start: on - start,
             length: off - on,
             key: note.key,
@@ -464,11 +465,7 @@ fn import_track(editor: &mut Editor, track: &Track, time: FileTime) -> Result<Cl
         };
         // The track end already includes the last control. A message
         // exactly on a bar line must not add a silent bar to every loop.
-        controls.push(NewControl {
-            tick: tick - start,
-            kind,
-            amount,
-        });
+        controls.push(NewControl::new(tick - start, kind, amount));
     }
     let end = track_end(bars, end)?;
     let id = editor.add_track(TrackKind::Instrument, &track.name, None)?;
@@ -483,7 +480,7 @@ fn import_track(editor: &mut Editor, track: &Track, time: FileTime) -> Result<Cl
     Ok(clip)
 }
 
-fn export(project: &Project, ids: &[ClipId]) -> Result<Song, EditError> {
+pub(crate) fn export(project: &Project, ids: &[ClipId]) -> Result<Song, EditError> {
     let mut groups = BTreeMap::<_, Vec<&Clip>>::new();
     let mut first = MAX_TIME;
     let mut end = 0;
@@ -1015,6 +1012,7 @@ mod tests {
         let a = e.add_midi_clip(t, 0, 8 * Q, "").unwrap();
         let b = e.add_midi_clip(t, 4 * Q, 8 * Q, "").unwrap();
         let note = |start, length, key| NewNote {
+            hold: None,
             start,
             length,
             key,
@@ -1062,16 +1060,8 @@ mod tests {
                 e.add_controls(
                     source,
                     &[
-                        NewControl {
-                            tick: 1,
-                            kind: ControlKind::Controller(11),
-                            amount: 1.0,
-                        },
-                        NewControl {
-                            tick: 1,
-                            kind: ControlKind::Controller(64),
-                            amount: 1.0,
-                        },
+                        NewControl::new(1, ControlKind::Controller(11), 1.0),
+                        NewControl::new(1, ControlKind::Controller(64), 1.0),
                     ],
                 )?;
                 e.set_signature(4 * Q, TimeSignature::new(3, 4))?;
@@ -1085,6 +1075,7 @@ mod tests {
                 let notes = e.add_notes(
                     source,
                     &[NewNote {
+                        hold: None,
                         start: 0,
                         length: 3 * Q,
                         key: 60,
@@ -1095,12 +1086,9 @@ mod tests {
                 e.add_controls(
                     source,
                     &[
+                        NewControl::new(0, ControlKind::Controller(7), 0.5),
                         NewControl {
-                            tick: 0,
-                            kind: ControlKind::Controller(7),
-                            amount: 0.5,
-                        },
-                        NewControl {
+                            hold: None,
                             tick: Q,
                             kind: ControlKind::Parameter {
                                 plugin: moss_project_model::PluginKey::Vst3([1; 16]),

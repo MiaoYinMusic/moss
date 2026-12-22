@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use moss_project_model::{Control, ControlId, ControlKind, NewControl, passed_controls};
+use moss_project_model::{Control, ControlId, ControlKind, NewControl, ObjectId, passed_controls};
 
 use super::controllers::{self, PEDAL};
 use super::pedal::{self, Edge, Press};
@@ -39,7 +39,7 @@ pub enum ControlEdit {
     /// See [`Editor::draw_controls`](moss_project_model::Editor::draw_controls).
     Draw {
         range: Range<Ticks>,
-        steps: Vec<(Ticks, f64)>,
+        steps: Vec<(Ticks, f64, Option<ObjectId>)>,
     },
     /// `up` lets go of a pedal that was pressed before the region began.
     Delete {
@@ -61,7 +61,7 @@ impl ControlEdit {
     ) -> Vec<Control> {
         let new = |tick, amount| Control {
             id: ControlId::from_raw(0),
-            goes_on: false,
+            hold: None,
             tick,
             kind,
             amount,
@@ -561,7 +561,7 @@ impl PianoRoll {
                 };
                 let from = Control {
                     id: ControlId::from_raw(0),
-                    goes_on: false,
+                    hold: None,
                     tick,
                     kind,
                     amount: amount?,
@@ -780,11 +780,6 @@ impl PianoRoll {
 
     /// What the strip does if the button is released now.
     fn edit_of(&self, kind: ControlKind, drag: &StripDrag) -> Option<(&'static str, ControlEdit)> {
-        let new = |c: &Control| NewControl {
-            tick: c.tick,
-            kind,
-            amount: c.amount,
-        };
         Some(match drag {
             StripDrag::Events { later: 0, up, .. } if *up == 0.0 => return None,
             StripDrag::Events {
@@ -804,17 +799,20 @@ impl PianoRoll {
                 });
                 let moved: Vec<_> = moved.collect();
                 match (copy, *up == 0.0) {
-                    (true, _) => ("Copy", ControlEdit::Add(moved.iter().map(new).collect())),
+                    (true, _) => (
+                        "Copy",
+                        ControlEdit::Add(moved.iter().map(NewControl::from).collect()),
+                    ),
                     (false, true) => ("Move", ControlEdit::Place(moved)),
                     (false, false) => ("Change", ControlEdit::Place(moved)),
                 }
             }
-            StripDrag::New { now, .. } => ("Add", ControlEdit::Add(vec![new(now)])),
+            StripDrag::New { now, .. } => ("Add", ControlEdit::Add(vec![NewControl::from(now)])),
             StripDrag::Course(course) => {
                 let range = *course.first_key_value()?.0..course.last_key_value()?.1.0;
                 let steps = course
                     .iter()
-                    .map(|(at, (_, value))| (*at, f64::from(*value)));
+                    .map(|(at, (_, value))| (*at, f64::from(*value), None));
                 let steps = steps.collect();
                 ("Draw", ControlEdit::Draw { range, steps })
             }
@@ -840,7 +838,7 @@ impl PianoRoll {
                     "Change",
                     ControlEdit::Draw {
                         range: *to..self.region().end,
-                        steps: vec![(*to, 0.0)],
+                        steps: vec![(*to, 0.0, None)],
                     },
                 ),
                 _ => ("Change", ControlEdit::Place(press.resized(*edge, *to))),
@@ -1119,14 +1117,10 @@ impl PianoRoll {
     fn copied_presses<'a>(&self, presses: impl Iterator<Item = &'a Press>) -> Vec<NewControl> {
         let mut copied = Vec::new();
         for press in presses {
-            let up = (press.end, 0.0);
-            let events = press.events.iter().map(|c| (c.tick, c.amount));
-            let events = events.chain(press.up.is_none().then_some(up));
-            copied.extend(events.map(|(tick, amount)| NewControl {
-                tick,
-                kind: PEDAL,
-                amount,
-            }));
+            copied.extend(press.events.iter().map(NewControl::from));
+            if press.up.is_none() {
+                copied.push(NewControl::new(press.end, PEDAL, 0.0));
+            }
         }
         copied
     }
@@ -1134,15 +1128,12 @@ impl PianoRoll {
     pub(super) fn copy_controls(&mut self, kind: ControlKind, cx: &mut Context<Self>) {
         let mut copied = match kind {
             PEDAL => self.copied_presses(self.strip.moving_presses()),
-            _ => {
-                let events = self.strip.selected_events().into_iter();
-                let new = |c: Control| NewControl {
-                    tick: c.tick,
-                    kind,
-                    amount: c.amount,
-                };
-                events.map(new).collect()
-            }
+            _ => self
+                .strip
+                .selected_events()
+                .iter()
+                .map(NewControl::from)
+                .collect(),
         };
         let Some(first) = copied.first().map(|c| c.tick) else {
             return;
@@ -1182,6 +1173,7 @@ impl PianoRoll {
                     true => c.amount,
                     false => controllers::at_height(kind, controllers::height(from, c.amount)),
                 },
+                hold: c.hold,
             });
             // The region does not grow for events that nobody hears after it.
             let pasted = pasted
@@ -1197,7 +1189,7 @@ impl PianoRoll {
 
 /// Holds the pedal down for this time.
 fn hold(range: Range<Ticks>) -> ControlEdit {
-    let steps = vec![(range.start, 1.0)];
+    let steps = vec![(range.start, 1.0, None)];
     ControlEdit::Draw { range, steps }
 }
 
@@ -1207,7 +1199,9 @@ fn course_of(copied: &[NewControl], later: Ticks, end: Ticks) -> Option<ControlE
     let (first, last) = copied.first().zip(copied.last())?;
     let start = first.tick + later;
     let range = start..(last.tick + later).min(end).max(start + 1);
-    let steps = copied.iter().map(|c| (c.tick + later, f64::from(c.amount)));
-    let steps = steps.filter(|(tick, _)| range.contains(tick)).collect();
+    let steps = copied
+        .iter()
+        .map(|c| (c.tick + later, f64::from(c.amount), c.hold));
+    let steps = steps.filter(|(tick, ..)| range.contains(tick)).collect();
     Some(ControlEdit::Draw { range, steps })
 }

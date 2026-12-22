@@ -21,7 +21,7 @@ const CONTROL: Modifiers = Modifiers {
 fn control(id: u128, tick: Ticks, kind: ControlKind, number: i32) -> Control {
     Control {
         id: ControlId::from_raw(id),
-        goes_on: false,
+        hold: None,
         tick,
         kind,
         amount: controllers::amount(kind, number),
@@ -136,12 +136,12 @@ fn drawn(kind: ControlKind, edit: ControlEdit) -> (Range<Ticks>, Vec<(Ticks, i32
         panic!("{edit:?}");
     };
     let steps = steps.iter();
-    let steps = steps.map(|(tick, value)| (*tick, controllers::number(kind, *value as f32)));
+    let steps = steps.map(|(tick, value, _)| (*tick, controllers::number(kind, *value as f32)));
     (range, steps.collect())
 }
 
 fn held(range: Range<Ticks>) -> ControlEdit {
-    let steps = vec![(range.start, 1.0)];
+    let steps = vec![(range.start, 1.0, None)];
     ControlEdit::Draw { range, steps }
 }
 
@@ -252,11 +252,7 @@ fn a_click_on_the_line_and_a_double_click_add_a_point(cx: &mut TestAppContext) {
         r.edit(),
         (
             "Add",
-            ControlEdit::Add(vec![NewControl {
-                tick: PART,
-                kind: BEND,
-                amount: 0.0,
-            }])
+            ControlEdit::Add(vec![NewControl::new(PART, BEND, 0.0)])
         )
     );
     // On a step it keeps the value of that step.
@@ -625,7 +621,7 @@ fn a_press_can_reach_over_the_edges_of_the_region(cx: &mut TestAppContext) {
     r.drag(r.on(right, 60) - side, r.on(right - PART, 60) - side, NONE);
     let up = ControlEdit::Draw {
         range: right - PART..right,
-        steps: vec![(right - PART, 0.0)],
+        steps: vec![(right - PART, 0.0, None)],
     };
     assert_eq!(r.edit(), ("Change", up));
 }
@@ -825,12 +821,8 @@ impl<'a> Song<'a> {
                 let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
                 let clip = e.add_midi_clip(track, 2 * BAR, 2 * BAR, "Verse")?;
                 let source = e.project().clip(clip).unwrap().source;
-                let new = controls().into_iter().map(|c| NewControl {
-                    tick: c.tick,
-                    kind: c.kind,
-                    amount: c.amount,
-                });
-                e.add_controls(source, &new.collect::<Vec<_>>())?;
+                let new: Vec<_> = controls().iter().map(NewControl::from).collect();
+                e.add_controls(source, &new)?;
                 match shape {
                     Shape::Plain => {}
                     Shape::Trimmed => {
@@ -1075,11 +1067,7 @@ fn events_are_pasted_only_into_the_region(cx: &mut TestAppContext) {
 fn delete_all_and_thin_out_leave_what_has_been_cut_off(cx: &mut TestAppContext) {
     let mut song = Song::new(cx, Shape::Trimmed, BEND);
     let source = song.source();
-    let wobble = (0..8).map(|i| NewControl {
-        tick: 3 * BEAT + PART + i * T,
-        kind: BEND,
-        amount: i as f32 * 0.002,
-    });
+    let wobble = (0..8).map(|i| NewControl::new(3 * BEAT + PART + i * T, BEND, i as f32 * 0.002));
     let wobble: Vec<_> = wobble.collect();
     song.session
         .edit(|e| e.add_controls(source, &wobble))
@@ -1123,11 +1111,7 @@ fn delete_all_lets_go_of_a_pedal_from_before_the_region(cx: &mut TestAppContext)
             .map(|c| c.id)
             .collect();
         let new: Vec<_> = (events.iter())
-            .map(|&(tick, amount)| NewControl {
-                tick,
-                kind: PEDAL,
-                amount,
-            })
+            .map(|&(tick, amount)| NewControl::new(tick, PEDAL, amount))
             .collect();
         song.session
             .edit(|e| {
@@ -1150,4 +1134,41 @@ fn delete_all_lets_go_of_a_pedal_from_before_the_region(cx: &mut TestAppContext)
         song.key("backspace");
         assert_eq!(song.lane(PEDAL), [(BEAT, 127), (start, 0)]);
     }
+}
+
+#[gpui::test]
+fn the_pedal_clipboard_keeps_the_recorded_hold(cx: &mut TestAppContext) {
+    let mut song = Song::new(cx, Shape::Plain, PEDAL);
+    let source = song.source();
+    let hold = Some(moss_project_model::ObjectId::from_raw(42));
+    song.session
+        .edit(|e| {
+            e.delete_control_kind(source, PEDAL)?;
+            let down = NewControl {
+                tick: BEAT,
+                kind: PEDAL,
+                amount: 1.,
+                hold,
+            };
+            let up = NewControl {
+                tick: 2 * BEAT,
+                amount: 0.,
+                hold: None,
+                ..down
+            };
+            e.add_controls(source, &[down, up])
+        })
+        .unwrap();
+    song.refresh();
+    song.key("cmd-a");
+    song.key("cmd-c");
+    song.session.seek(3 * BAR);
+    song.refresh();
+    song.key("cmd-v");
+    let controls = song.session.project().controls(source);
+    let copied = controls
+        .iter()
+        .find(|c| c.kind == PEDAL && c.tick == BAR)
+        .unwrap();
+    assert_eq!(copied.hold, hold);
 }

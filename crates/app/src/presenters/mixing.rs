@@ -1158,6 +1158,7 @@ mod tests {
             e.add_notes(
                 source,
                 &[NewNote {
+                    hold: None,
                     start: 5300,
                     length: 960,
                     key: 60,

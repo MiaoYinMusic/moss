@@ -1167,7 +1167,7 @@ impl Act for Write {
         }
         let mut points = Vec::new();
         for (at, ControllerValue(v)) in self.points {
-            points.push((c.to_source(at.read(s.bars())?), v));
+            points.push((c.to_source(at.read(s.bars())?), v, None));
         }
         let before = Linked::new(s, [c.id]);
         let at_end =
@@ -1226,11 +1226,7 @@ impl Act for Erase {
                 } else {
                     s.editor.add_controls(
                         c.source,
-                        &[moss_project_model::NewControl {
-                            tick,
-                            kind,
-                            amount: 0.,
-                        }],
+                        &[moss_project_model::NewControl::new(tick, kind, 0.)],
                     )?;
                 }
             }

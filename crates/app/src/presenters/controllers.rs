@@ -59,8 +59,7 @@ pub fn edit(
         ControlEdit::Delete { ids, up } => {
             editor.delete_controls(source, ids)?;
             if let Some(tick) = *up {
-                let amount = 0.0;
-                editor.add_controls(source, &[NewControl { tick, kind, amount }])?;
+                editor.add_controls(source, &[NewControl::new(tick, kind, 0.0)])?;
             }
             Ok(Vec::new())
         }

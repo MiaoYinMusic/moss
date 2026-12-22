@@ -934,7 +934,8 @@ impl Editor {
         self.session
     }
 
-    pub(crate) fn new_id(&mut self) -> ObjectId {
+    /// A fresh ID in this editing session.
+    pub fn new_id(&mut self) -> ObjectId {
         self.next_number += 1;
         ObjectId {
             session: self.session,

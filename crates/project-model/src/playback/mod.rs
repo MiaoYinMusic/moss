@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::sync::Arc;
 
 use crate::{
-    Clip, ClipId, ControlKind, Curve, FileHash, FlexMap, FlexMode, Motion, Project, SAMPLE_RATE,
-    Section, SourceId, TakeId, Ticks, TrackId, TrackKind,
+    Clip, ClipId, ControlKind, Curve, FileHash, FlexMap, FlexMode, Motion, ObjectId, Project,
+    SAMPLE_RATE, Section, SourceId, TakeId, Ticks, TrackId, TrackKind,
 };
 
 /// A note in time of the project.
@@ -20,6 +20,8 @@ pub struct PlayNote {
     pub end: Ticks,
     pub key: u8,
     pub velocity: u8,
+    /// See [`crate::Field::HOLD`].
+    pub hold: Option<ObjectId>,
 }
 
 /// A controller event in time of the project.
@@ -28,6 +30,7 @@ pub struct PlayControl {
     pub tick: Ticks,
     pub kind: ControlKind,
     pub amount: f32,
+    pub hold: Option<ObjectId>,
 }
 
 /// What an instrument has to play.
@@ -40,8 +43,20 @@ pub struct Performance {
     pub controls: Vec<PlayControl>,
     /// Plug-in parameters in project time. Keys include the plug-in format.
     pub parameters: BTreeMap<ControlKind, Curve>,
-    /// A MIDI effect must leave its gate open across these edges.
+    /// Edges of regions over which something held goes on.
     pub joined: BTreeSet<Ticks>,
+}
+
+impl Performance {
+    /// Close the gate at each pass end, except where the same source continues over a split,
+    /// another region is still playing or something held goes on in the next one.
+    pub fn midi_ends<'a>(&self, clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Ticks> {
+        let mut windows = Project::windows(clips);
+        windows.sort_by_key(|w| w.from);
+        let mut ends = Project::window_ends(&windows);
+        ends.retain(|end| !self.joined.contains(end));
+        ends
+    }
 }
 
 /// A stretch of a file on an audio track. Those of one track never overlap.
@@ -135,30 +150,6 @@ struct Window {
     to: Ticks,
 }
 
-/// Where a note or held value began, before the region cut it off.
-#[derive(Clone, Copy)]
-struct Origin {
-    source: SourceId,
-    at: Ticks,
-    goes_on: bool,
-}
-
-impl Origin {
-    fn continues(self, earlier: Self, edge: Ticks, same_value: bool) -> bool {
-        self.source != earlier.source
-            && (self.goes_on && self.at == edge
-                || (self.goes_on || earlier.goes_on) && self.at == earlier.at && same_value)
-    }
-}
-
-/// Notes meeting at one tick, with their index and uncut end.
-#[derive(Default)]
-struct Edge {
-    attacks: Vec<(Origin, usize, Ticks)>,
-    cuts: Vec<(Origin, usize, Ticks)>,
-    held: Vec<(Origin, ControlKind, f32)>,
-}
-
 #[derive(Clone)]
 struct MidiPlacement {
     source: SourceId,
@@ -216,17 +207,8 @@ impl Project {
         self.process_midi(sound_from, &mut music, clips);
         music
     }
-}
 
-impl Performance {
-    /// Close the gate at a pass end unless another region plays on.
-    pub fn midi_ends<'a>(&self, clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Ticks> {
-        let mut windows = Project::windows(clips);
-        windows.sort_by_key(|w| w.from);
-        self.window_ends(&windows)
-    }
-
-    fn window_ends(&self, windows: &[Window]) -> Vec<Ticks> {
+    fn window_ends(windows: &[Window]) -> Vec<Ticks> {
         let mut ends = Vec::<Ticks>::new();
         for w in windows {
             if let Some(last) = ends.last_mut()
@@ -237,12 +219,9 @@ impl Performance {
                 ends.push(w.to);
             }
         }
-        ends.retain(|end| !self.joined.contains(end));
         ends
     }
-}
 
-impl Project {
     pub fn process_midi<'a>(
         &self,
         track: TrackId,
@@ -263,15 +242,13 @@ impl Project {
         let zero = pass - clip.source_start;
         if clip.muted || clip.pinned.is_some() {
             let to = (pass + clip.length).min(clip.repeats_until);
-            let mut music = self.performance_in(
-                &[Window {
-                    source: clip.source,
-                    zero,
-                    from: pass,
-                    to,
-                }],
-                false,
-            );
+            let window = Window {
+                source: clip.source,
+                zero,
+                from: pass,
+                to,
+            };
+            let mut music = self.performance_in(&[window], false);
             chain.process(&mut music, [to]);
             return Some(music.notes);
         }
@@ -329,8 +306,9 @@ impl Project {
         windows.sort_by_key(|w| w.from);
         #[cfg(test)]
         MIDI_PART_RUNS.set(MIDI_PART_RUNS.get() + 1);
-        let ends = music.window_ends(&windows);
-        chain.clone().process(&mut music, ends);
+        chain
+            .clone()
+            .process(&mut music, Self::window_ends(&windows));
 
         // At each attack the window with the furthest end owns the gate.
         // Starts are sorted, so a shorter window can never take over later.
@@ -373,73 +351,59 @@ impl Project {
             ..Performance::default()
         };
         let mut releases = Vec::new();
-        let mut edges = BTreeMap::<Ticks, Edge>::new();
-        // Windows are sorted by source. A loop alone never needs this.
-        let join = join
-            && windows
-                .first()
-                .zip(windows.last())
-                .is_some_and(|(a, b)| a.source != b.source)
-            && windows.chunk_by(|a, b| a.source == b.source).any(|group| {
-                self.events.get(&group[0].source).is_some_and(|events| {
-                    events.notes.iter().any(|n| n.goes_on)
-                        || events.controls.iter().any(|c| c.goes_on)
-                })
-            });
-        // A cut can fall inside another region when the two overlap.
-        if join {
-            for window in windows {
-                edges.entry(window.to).or_default();
-            }
-        }
+        // Where the parts of what somebody held over an edge begin, see `Field::HOLD`.
+        let mut attacks = BTreeMap::<_, Vec<_>>::new();
+        let mut pedals = BTreeMap::<_, Vec<_>>::new();
+        let (notes, controls) = (&mut performance.notes, &mut performance.controls);
         for &window in windows {
-            self.play_notes(window, &mut performance.notes, join.then_some(&mut edges));
-            self.play_controls(
-                window,
-                &mut performance.controls,
-                &mut releases,
-                join.then_some(&mut edges),
-            );
+            let (first, from) = (notes.len(), controls.len());
+            self.play_notes(window, notes);
+            self.play_controls(window, controls, &mut releases);
+            if !join {
+                continue;
+            }
+            let new = notes.iter().enumerate().skip(first);
+            for (i, n) in new.filter(|(_, n)| n.hold.is_some()) {
+                let parts = attacks.entry((n.start, n.key, n.hold)).or_default();
+                parts.push((i, window.source));
+            }
+            for c in controls[from..].iter().filter(|c| c.hold.is_some()) {
+                let parts = pedals.entry((c.tick, c.kind, c.hold)).or_default();
+                parts.push(window.source);
+            }
         }
-        // Work backwards so a note can go on through any number of short regions.
-        for (&tick, edge) in edges.iter().rev() {
-            for &(source, i, end) in &edge.cuts {
-                let note = performance.notes[i];
-                for &(other, j, until) in &edge.attacks {
-                    let next = performance.notes[j];
-                    if (note.key, note.velocity, end) == (next.key, next.velocity, until)
-                        && other.continues(source, tick, true)
-                    {
-                        performance.notes[i].end = performance.notes[i].end.max(next.end);
-                        performance.notes[j].end = next.start;
-                        performance.joined.insert(tick);
-                    }
+        // Back to front, so that a note can go on through any number of short regions. Each of
+        // these has a source of its own. The same source again is a repeat, as in a loop.
+        let mut continued = BTreeSet::new();
+        for (&(_, key, hold), parts) in attacks.iter().rev() {
+            for &(i, source) in parts {
+                let edge = notes[i].end;
+                let next = attacks.get(&(edge, key, hold)).into_iter().flatten();
+                for &(j, _) in next.filter(|(_, other)| *other != source) {
+                    notes[i].end = notes[i].end.max(notes[j].end);
+                    continued.insert(j);
+                    performance.joined.insert(edge);
                 }
             }
         }
-        if !performance.joined.is_empty() {
-            performance.notes.retain(|n| n.start < n.end);
+        // Two regions on top of each other can both go on there, so it is only taken out now.
+        for j in continued {
+            notes[j].end = notes[j].start;
         }
-        let mut releases: Vec<_> = releases
-            .into_iter()
-            .filter_map(|(source, amount, release)| {
-                if let Some(edge) = edges.get(&release.tick)
-                    && edge.held.iter().any(|&(other, kind, value)| {
-                        kind == release.kind
-                            && other.continues(source, release.tick, value == amount)
-                    })
-                {
-                    performance.joined.insert(release.tick);
-                    return None;
-                }
-                Some(release)
-            })
-            .collect();
-        performance.notes = one_per_key(performance.notes);
+        notes.retain(|n| n.start < n.end);
+        *notes = one_per_key(std::mem::take(notes));
+        releases.retain(|(source, up)| {
+            let next = pedals.get(&(up.tick, up.kind, up.hold));
+            let goes_on = next.is_some_and(|next| next.iter().any(|other| other != source));
+            if goes_on {
+                performance.joined.insert(up.tick);
+            }
+            !goes_on
+        });
         // The pedal of one region goes up before that of the next goes down.
-        releases.append(&mut performance.controls);
-        releases.sort_by_key(|control| control.tick);
-        performance.controls = releases;
+        let releases = releases.into_iter().map(|(_, up)| up);
+        *controls = releases.chain(controls.drain(..)).collect();
+        controls.sort_by_key(|control| control.tick);
         performance
     }
 
@@ -528,7 +492,7 @@ impl Project {
         let mut played = Vec::new();
         let mut releases = Vec::new();
         for window in Self::windows(clips) {
-            self.play_controls(window, &mut played, &mut releases, None);
+            self.play_controls(window, &mut played, &mut releases);
         }
         played.retain(|c| persists(c.kind));
         played
@@ -669,12 +633,7 @@ impl Project {
             .collect()
     }
 
-    fn play_notes(
-        &self,
-        window: Window,
-        played: &mut Vec<PlayNote>,
-        mut edges: Option<&mut BTreeMap<Ticks, Edge>>,
-    ) {
+    fn play_notes(&self, window: Window, played: &mut Vec<PlayNote>) {
         let Some(events) = self.events.get(&window.source) else {
             return;
         };
@@ -683,24 +642,10 @@ impl Project {
             if start >= window.to {
                 break;
             }
-            let whole = start + note.length;
-            let (start, end) = (start.max(window.from), whole.min(window.to));
+            let (start, end) = (start.max(window.from), (start + note.length).min(window.to));
             if start < end {
-                if let Some(edges) = edges.as_deref_mut() {
-                    let origin = Origin {
-                        source: window.source,
-                        at: window.zero + note.start,
-                        goes_on: note.goes_on,
-                    };
-                    let event = (origin, played.len(), whole);
-                    if let Some(edge) = edges.get_mut(&start) {
-                        edge.attacks.push(event);
-                    }
-                    if whole > end {
-                        edges.entry(end).or_default().cuts.push(event);
-                    }
-                }
                 played.push(PlayNote {
+                    hold: note.hold,
                     start,
                     end,
                     key: note.key,
@@ -710,37 +655,26 @@ impl Project {
         }
     }
 
+    /// `releases` gets what the source lets go of at the end of the window, or where it was
+    /// cut off before a join. Something with a number can go on there.
     fn play_controls(
         &self,
         window: Window,
         played: &mut Vec<PlayControl>,
-        releases: &mut Vec<(Origin, f32, PlayControl)>,
-        mut edges: Option<&mut BTreeMap<Ticks, Edge>>,
+        releases: &mut Vec<(SourceId, PlayControl)>,
     ) {
         let Some(events) = self.events.get(&window.source) else {
             return;
         };
-        let origin = |c: &crate::Control| Origin {
-            source: window.source,
-            at: window.zero + c.tick,
-            goes_on: c.goes_on,
+        let event = |tick, c: &crate::Control| PlayControl {
+            tick,
+            kind: c.kind,
+            amount: c.amount,
+            hold: c.hold,
         };
-        let mut play = |c: &crate::Control| {
-            let tick = window.from.max(window.zero + c.tick);
-            if c.kind.is_held()
-                && let Some(edge) = edges.as_deref_mut().and_then(|edges| edges.get_mut(&tick))
-            {
-                edge.held
-                    .retain(|(from, kind, _)| from.source != window.source || *kind != c.kind);
-                if c.amount != 0. {
-                    edge.held.push((origin(c), c.kind, c.amount));
-                }
-            }
-            played.push(PlayControl {
-                tick,
-                kind: c.kind,
-                amount: c.amount,
-            });
+        let mut play = |tick, c: &crate::Control| match c.amount == 0.0 && c.hold.is_some() {
+            true => releases.push((window.source, event(tick, c))),
+            false => played.push(event(tick, c)),
         };
         let controls = events.controls.as_slice();
         let first = controls.partition_point(|c| window.zero + c.tick < window.from);
@@ -756,7 +690,7 @@ impl Project {
         // and deselection can both occur on that tick, around Data Entry.
         for c in &controls[..first] {
             if last.get(&c.kind).is_some_and(|event| event.tick == c.tick) {
-                play(c);
+                play(window.from, c);
             }
         }
         for control in controls[first..end]
@@ -764,19 +698,15 @@ impl Project {
             .filter(|c| c.kind.motion() == Motion::Step)
         {
             last.insert(control.kind, control);
-            play(control);
+            play(window.zero + control.tick, control);
         }
-        let held = (last.into_iter()).filter(|(kind, c)| kind.is_held() && c.amount != 0.0);
-        releases.extend(held.map(|(kind, c)| {
-            (
-                origin(c),
-                c.amount,
-                PlayControl {
-                    tick: window.to,
-                    kind,
-                    amount: 0.,
-                },
-            )
+        let held = (last.into_values()).filter(|c| c.kind.is_held() && c.amount != 0.0);
+        releases.extend(held.map(|c| {
+            let up = PlayControl {
+                amount: 0.0,
+                ..event(window.to, c)
+            };
+            (window.source, up)
         }));
     }
 
