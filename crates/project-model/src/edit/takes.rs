@@ -107,8 +107,6 @@ struct Place {
     clip: Clip,
     from: Ticks,
     until: Ticks,
-    /// It plays on as before from where it began, and has the rest of the takes to choose.
-    keeps_beginning: bool,
 }
 
 impl Clip {
@@ -162,7 +160,7 @@ impl Editor {
     /// Adds what was recorded to a track of audio. Every region that it overlaps becomes a
     /// take folder with the new takes, and plays the last one of them; so does a
     /// recording that went round in a cycle. Where nothing was recorded, nothing
-    /// changes. Returns the regions that have it.
+    /// changes. Returns the regions that play it.
     pub fn record_takes(
         &mut self,
         track: TrackId,
@@ -222,9 +220,7 @@ impl Editor {
             if places.is_empty() {
                 return editor.add_apart(track, new, name, tempo);
             }
-            for place in &places {
-                editor.add_takes(place, new)?;
-            }
+            editor.add_takes(&places, new)?;
             Ok(places.iter().map(|place| place.clip.id).collect())
         })
     }
@@ -259,18 +255,18 @@ impl Editor {
                 .max()
                 .unwrap_or(0)
                 .min(MAX_TIME),
-            keeps_beginning: false,
         };
         let others = NewTakes {
             takes: others.to_vec(),
             ..new.clone()
         };
-        self.add_takes(&place, &others)?;
+        self.add_takes(&[place], &others)?;
         Ok(vec![clip])
     }
 
-    /// Of regions that overlap, the one that begins last is heard. So this one begins
-    /// again wherever one of the others does, and lies over that. Returns its parts.
+    /// Of regions that overlap, the one that begins last is heard, in every version of Moss.
+    /// So this one begins again wherever one of the others does, and lies over that. Returns
+    /// its parts.
     fn bring_to_front(
         &mut self,
         clip: ClipId,
@@ -279,7 +275,7 @@ impl Editor {
         let mut parts = vec![clip];
         let mut rest = self.find_clip(clip)?;
         for &at in starts.range(rest.start + 1..) {
-            if !rest.can_split_at(at) {
+            if !rest.can_split_at(at) || rest.end() - at < TICKS_PER_SHOWN_TICK {
                 continue;
             }
             let mut cut = rest.to_source(at);
@@ -287,17 +283,22 @@ impl Editor {
             while rest.edge_at(cut) < at {
                 cut += 1;
             }
-            let part = self.split_in_source(vec![(rest, cut)])?[0];
-            rest = self.find_clip(part)?;
+            // Nobody would see a part that is so short. It begins a little later instead.
+            if at - rest.start < TICKS_PER_SHOWN_TICK {
+                self.cut_left(&rest, cut);
+            } else {
+                parts.push(self.split_in_source(vec![(rest, cut)])?[0]);
+            }
+            self.settle();
+            rest = self.find_clip(parts[parts.len() - 1])?;
             let placement = Placement {
-                layer: self.layer_at(rest.track, rest.start, &[part]),
+                layer: self.layer_at(rest.track, rest.start, &[rest.id]),
                 ..rest.placement()
             };
-            self.put(part, Field::LAYER_OFFSET, Value::Unset);
-            self.put(part, Field::PLACEMENT, placement);
+            self.put(rest.id, Field::LAYER_OFFSET, Value::Unset);
+            self.put(rest.id, Field::PLACEMENT, placement);
             self.settle();
-            rest = self.find_clip(part)?;
-            parts.push(part);
+            rest = self.find_clip(rest.id)?;
         }
         Ok(parts)
     }
@@ -363,9 +364,9 @@ impl Editor {
         Ok(clip)
     }
 
-    /// Which regions get a recording that goes from `start` to `end`: all that it overlaps.
-    /// Together they cover all of it. What cannot have takes is left alone, or muted if it
-    /// is in the way.
+    /// Which regions get a recording that goes from `start` to `end`: all that it overlaps,
+    /// but for one that has just begun when it stops. Together they cover all of it. A
+    /// region of something else that is in its way is muted.
     fn places(
         &mut self,
         track: TrackId,
@@ -384,25 +385,27 @@ impl Editor {
         under.sort_by_key(Clip::height);
         let mut places: Vec<Place> = Vec::new();
         let mut hidden = Vec::new();
-        // Where the first region begins that is left alone.
-        let mut alone = None;
         for clip in under {
             let bar = self.project.bars().at(clip.start).signature.bar_length();
             let goes_on = clip.repeats_until - end > TICKS_PER_SHOWN_TICK;
-            // Somebody who stops shortly after the next region has begun does not
-            // want to lose its beginning.
-            let keeps_beginning = clip.start > start && goes_on && end - clip.start < bar;
             // A fresh take must run forwards at recorded speed. Like a
             // loop, a region with a different clock cannot host that take.
-            if clip.looped != Loop::Off || clip.reverse || clip.stretch != 1. {
-                if clip.start <= start {
-                    // What lies under it would not be heard.
-                    places.clear();
-                } else if keeps_beginning {
-                    alone.get_or_insert(clip.start);
-                } else {
-                    self.mute_clips(&[clip.id], true)?;
-                }
+            let separate = clip.looped != Loop::Off || clip.reverse || clip.stretch != 1.;
+            // Rounding can put its beginning a little behind that of the recording.
+            let least = if separate { 1 } else { TICKS_PER_SHOWN_TICK };
+            // Somebody who stops shortly after the next region has begun does not
+            // want to lose its beginning. A take would also bring the fades and the
+            // sound of that region to all that was recorded before it.
+            if clip.start - start >= least && goes_on && end - clip.start < bar {
+                continue;
+            }
+            if separate && clip.start > start {
+                self.mute_clips(&[clip.id], true)?;
+                continue;
+            }
+            if separate {
+                // What lies under it would not be heard.
+                places.clear();
                 continue;
             }
             // It lies on top of the last one from here on.
@@ -415,16 +418,11 @@ impl Editor {
                 clip,
                 from,
                 until: end,
-                keeps_beginning,
             });
         }
         if let Some(first) = places.first_mut()
             && first.from > start
         {
-            if first.keeps_beginning && alone.is_some_and(|at| at <= first.from) {
-                // Pulled to the left, it would go under that one.
-                return Ok(Vec::new());
-            }
             // Moving just the top region left would bring its neighbours
             // to the front. Extend the stack together, bottom first, so
             // their tails keep the same order against regions further on.
@@ -441,9 +439,26 @@ impl Editor {
         Ok(places)
     }
 
-    /// Adds takes to a region, which grows if necessary, and lets it play the last
+    /// Adds takes to regions, which grow if necessary, and lets them play the last
     /// one of them wherever there is one.
-    fn add_takes(&mut self, place: &Place, new: &NewTakes) -> Result<(), EditError> {
+    fn add_takes(&mut self, places: &[Place], new: &NewTakes) -> Result<(), EditError> {
+        let (mut made, mut below) = (Vec::new(), 0);
+        for place in places {
+            self.add_takes_to(place, new, below, &mut made)?;
+            below = self.find_clip(place.clip.id)?.start;
+        }
+        Ok(())
+    }
+
+    /// `below` is where the region before it begins, which it may lie on. `made` has the
+    /// takes of this recording until now, each with its folder and its pass.
+    fn add_takes_to(
+        &mut self,
+        place: &Place,
+        new: &NewTakes,
+        below: Ticks,
+        made: &mut Vec<(TakeFolderId, usize, Stroke)>,
+    ) -> Result<(), EditError> {
         self.make_take_folder(&place.clip)?;
         self.settle();
         let clip = self.find_clip(place.clip.id)?;
@@ -454,7 +469,7 @@ impl Editor {
         // tempo was.
         let zero = clip.start - clip.source_start;
         let mut recorded = Vec::new();
-        for take in &new.takes {
+        for (pass, take) in new.takes.iter().enumerate() {
             let start = clip.source_at(clip.start, take.start as f64);
             let length = match clip.time.ratio() {
                 Some(ratio) => (take.end.min(MAX_TIME) - take.start) as f64 / ratio,
@@ -478,20 +493,28 @@ impl Editor {
             };
             let (start, end) = (start.round() as Ticks, (start + length).round() as Ticks);
             if start < clip.to_source(place.until) && clip.to_source(place.from) < end {
+                let near = |a: Ticks, b: Ticks| (a - b).abs() < TICKS_PER_SHOWN_TICK;
+                // The other half of a region that was split may have it already.
+                let same = made.iter().find(|(of, number, stroke)| {
+                    (*of, *number) == (folder.id, pass)
+                        && near(stroke.start, start)
+                        && near(stroke.end, end)
+                });
+                if let Some((.., stroke)) = same {
+                    recorded.push(*stroke);
+                    continue;
+                }
                 let source = self.put_recording(birth);
                 self.put_tempo(source, &tempo);
                 let id = self.put_take(folder.id, source, (start, end));
-                recorded.push(Stroke {
+                let stroke = Stroke {
                     start,
                     end,
                     take: Some(id),
-                });
+                };
+                recorded.push(stroke);
+                made.push((folder.id, pass, stroke));
             }
-        }
-
-        if place.keeps_beginning && place.from >= clip.start {
-            // Another region plays what comes before it.
-            return Ok(());
         }
 
         // What was cut off must not come out where the region grows.
@@ -499,6 +522,10 @@ impl Editor {
         if place.from < clip.start {
             cover(&mut parts, -MAX_TIME, first, None);
             first = clip.to_source(place.from);
+            // Rounding must not put it before the one that it lies on, and so under it.
+            while clip.to_timeline(first) < below {
+                first += 1;
+            }
         }
         if place.until > clip.end() {
             cover(&mut parts, last, MAX_TIME, None);
@@ -508,13 +535,8 @@ impl Editor {
         // The last frame can fall just short of the rounded punch end. Leave
         // the old take playing wherever the new file has no sound.
         if let Some(folder) = self.project.takes_of(&clip) {
-            let heard_until = match place.keeps_beginning {
-                true => clip.source_start,
-                false => MAX_TIME,
-            };
             for stroke in recorded.iter().filter_map(|s| folder.usable(s)) {
-                let end = stroke.end.min(heard_until);
-                cover(&mut parts, stroke.start, end, stroke.take);
+                cover(&mut parts, stroke.start, stroke.end, stroke.take);
             }
         }
         if first != clip.source_start {
