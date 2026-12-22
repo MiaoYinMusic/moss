@@ -478,10 +478,10 @@ fn a_looped_region_gets_only_what_was_played_in_its_first_pass() {
     }
     player.played();
     assert_eq!(player.regions(), [(0, BAR), (BAR, 2 * BAR)]);
-    let expected = [[60, 61], [70, 71]].map(|keys| {
-        let takes = keys.map(|key| vec![key]).to_vec();
-        (takes, "Take 2".to_owned())
-    });
+    let expected = [
+        (vec![vec![], vec![60], vec![61]], "Take 3".to_owned()),
+        (vec![vec![70], vec![71]], "Take 2".to_owned()),
+    ];
     assert_eq!(player.takes(), expected);
 }
 
@@ -548,7 +548,7 @@ fn each_take_keeps_the_beats_before_the_zero_of_a_region_pulled_left() {
         p.played().iter().map(|n| n.0).collect::<Vec<_>>(),
         [0, BEAT, 2 * BEAT, 3 * BEAT, BAR]
     );
-    assert_eq!(p.takes()[0].0.len(), 2);
+    assert_eq!(p.takes()[0].0.len(), 3);
 }
 
 #[test]
@@ -634,4 +634,169 @@ fn a_note_a_little_before_the_next_region_is_a_note_of_that_region() {
     );
     let starts: Vec<_> = p.regions().iter().map(|region| region.0).collect();
     assert_eq!(starts, [0, BAR]);
+}
+
+impl Player {
+    fn region_with_note(&mut self, start: Ticks, key: u8) -> ClipId {
+        let clip = self
+            .editor
+            .add_midi_clip(self.track, start, BAR, "")
+            .unwrap();
+        let source = self.editor.project().clip(clip).unwrap().source;
+        let note = NewNote {
+            start: 0,
+            length: BEAT,
+            key,
+            velocity: 100,
+        };
+        self.editor.add_notes(source, &[note]).unwrap();
+        clip
+    }
+}
+
+#[test]
+fn a_short_pass_is_only_an_alternative_where_no_earlier_pass_played() {
+    for existing in [true, false] {
+        let mut p = Player::of_takes(2);
+        if existing {
+            p.region_with_note(0, 40);
+        }
+        p.region_with_note(BAR, 41);
+        p.tap(60, 0, BAR);
+        p.tap(62, 1, 0);
+        let keys: Vec<_> = p.played().iter().map(|n| n.2).collect();
+        let first = if existing { vec![40] } else { vec![] };
+        assert_eq!(keys, [first.clone(), vec![60]].concat());
+        assert_eq!(p.takes()[0], (vec![first, vec![62]], "Take 1".into()));
+    }
+}
+
+#[test]
+fn a_pedal_alone_carries_the_take_across_every_region_until_its_release() {
+    for bars in [2, 3] {
+        let mut p = Player::of_takes(bars);
+        p.cycle = None;
+        for i in 0..bars {
+            p.region_with_note(i * BAR, 40 + i as u8);
+        }
+        p.play(PEDAL_DOWN, 0, heard(0, BEAT));
+        p.tap(60, 0, 2 * BEAT);
+        let up = (bars - 1) * BAR + BEAT;
+        p.play(PEDAL_UP, 0, heard(0, up));
+        assert_eq!(p.played(), [(2 * BEAT, 2 * BEAT + BEAT / 2, 60)]);
+        let project = p.editor.project();
+        for clip in project.clips_on(p.track).filter(|c| c.start > 0) {
+            let controls = project.controls(clip.source);
+            assert_eq!((controls[0].tick, controls[0].amount), (0, 1.));
+        }
+        let controls = project.performance(p.track).controls;
+        assert_eq!(controls.last().unwrap().tick, up);
+        assert_eq!(controls.last().unwrap().amount, 0.);
+    }
+}
+
+#[test]
+fn a_wheel_repeated_after_a_jump_leaves_the_first_region_playing_the_previous_pass() {
+    let mut p = Player::of_takes(2);
+    p.region_with_note(0, 40);
+    p.region_with_note(BAR, 41);
+    p.play(
+        NoteKind::Control {
+            controller: 1,
+            value: 0.5,
+        },
+        0,
+        heard(0, BEAT),
+    );
+    p.tap(60, 0, 2 * BEAT);
+    p.tap(62, 1, BAR);
+    p.played();
+    assert_eq!(p.takes()[0].0, [vec![40], vec![60]]);
+    assert_eq!(p.takes()[1].0, [vec![41], vec![], vec![62]]);
+}
+
+#[test]
+fn a_pass_emptied_by_the_grid_does_not_count_when_choosing_what_plays() {
+    let mut p = Player::of_takes(1);
+    p.take.grid = Some(BEAT);
+    p.play(ON, 62, heard(0, BAR - BEAT / 4));
+    p.play(NoteKind::Off, 62, heard(1, BEAT / 2));
+    p.tap(64, 1, BEAT);
+    let passes = p.take.passes();
+    assert_eq!(p.take.plays(&passes), 1);
+    assert_eq!(passes.len(), 1);
+    assert_eq!(p.played(), [(0, BEAT / 2, 62), (BEAT, BEAT + BEAT / 2, 64)]);
+}
+
+#[test]
+fn a_new_region_ends_at_the_next_one_and_keeps_the_whole_note() {
+    let mut p = Player::of_takes(2);
+    p.cycle = None;
+    p.region_with_note(2 * BEAT, 41);
+    p.play(ON, 60, heard(0, BEAT));
+    p.play(NoteKind::Off, 60, heard(0, 3 * BEAT));
+    p.tap(62, 0, BAR);
+    assert_eq!(
+        p.played(),
+        [(BEAT, 2 * BEAT, 60), (BAR, BAR + BEAT / 2, 62)]
+    );
+    let project = p.editor.project();
+    let clip = project.clips_on(p.track).find(|c| c.start == 0).unwrap();
+    assert_eq!(clip.end(), 2 * BEAT);
+    assert_eq!(project.notes(clip.source)[0].length, 2 * BEAT);
+}
+
+#[test]
+fn new_regions_before_between_and_after_loops_stop_at_the_next_region() {
+    let mut p = Player::of_takes(5);
+    p.cycle = None;
+    for start in [2 * BEAT, 2 * BAR + BEAT] {
+        let clip = p.region_with_note(start, 40);
+        p.editor.loop_clips(&[clip], Loop::UntilNext).unwrap();
+    }
+    for beat in [1, 3, 7, 10, 14] {
+        p.tap(60, 0, beat * BEAT);
+    }
+    p.played();
+    assert_eq!(
+        p.regions(),
+        [(0, 2), (2, 6), (4, 9), (9, 13), (12, 16)].map(|(a, b)| (a * BEAT, b * BEAT))
+    );
+}
+
+#[test]
+fn selecting_a_parameter_and_setting_it_at_the_same_tick_keeps_the_input_order() {
+    let mut p = Player::of_takes(1);
+    p.region_with_note(0, 40);
+    for controller in [101, 100, 6, 38] {
+        p.play(
+            NoteKind::Control {
+                controller,
+                value: 0.5,
+            },
+            0,
+            heard(0, BEAT),
+        );
+    }
+    p.tap(60, 0, 2 * BEAT);
+    p.played();
+    let controls = p.editor.project().performance(p.track).controls;
+    assert!(
+        controls
+            .iter()
+            .map(|c| c.kind)
+            .eq([101, 100, 6, 38].map(ControlKind::Controller))
+    );
+}
+
+#[test]
+fn a_foot_on_the_pedal_while_listening_makes_no_take_and_silences_nothing() {
+    let mut p = Player::of_takes(1);
+    p.tap(60, 0, BEAT);
+    // In the next two passes somebody only listens, and moves the pedal.
+    p.play(PEDAL_DOWN, 0, heard(1, BEAT));
+    p.play(PEDAL_UP, 0, heard(1, 2 * BEAT));
+    p.take.look(heard(2, BAR - 1), 0., p.cycle);
+    assert_eq!(p.played(), [(BEAT, BEAT + BEAT / 2, 60)]);
+    assert_eq!(p.takes(), [(vec![vec![60]], String::new())]);
 }
