@@ -45,6 +45,8 @@ const HOLD: Duration = Duration::from_millis(300);
 pub const MOST_VOLUME_DB: f32 = 12.0;
 
 const NOT_SHARED: &str = "Share this project first. Then everybody in it can talk.";
+const ONLY_HERE: &str = "This project is shared on this Mac only. Calls need a project that is \
+    shared through a server.";
 const TOO_OLD: &str =
     "This sharing server is too old for calls. Ask its owner to update it and start it again.";
 const FULL: &str = "Too many people are in calls on this sharing server. Try again later.";
@@ -65,6 +67,8 @@ const FAILED: &str = "Moss could not start the call. Close the project and open 
 pub enum CallStatus {
     #[default]
     NotShared,
+    /// Shared on this Mac only. Its people sit beside each other, so nobody joins a call.
+    OnlyHere,
     Connecting,
     Ready,
     /// This Mac has left the call, see [`Session::set_hears_call`].
@@ -78,6 +82,7 @@ impl CallStatus {
     pub fn problem(self) -> Option<&'static str> {
         match self {
             Self::NotShared => Some(NOT_SHARED),
+            Self::OnlyHere => Some(ONLY_HERE),
             Self::ServerTooOld => Some(TOO_OLD),
             Self::Full => Some(FULL),
             Self::Connecting | Self::Ready | Self::Left => None,
@@ -162,7 +167,7 @@ impl Call {
             core.notice(FAILED);
         }
         let takes_part = core.preferences.hears_call && !self.has_failed;
-        let client = sharing.calls_through().filter(|_| takes_part);
+        let client = sharing.calls_through(core).filter(|_| takes_part);
         let number = client.map(|(number, _)| number);
         if self.line.as_ref().map(|line| line.client) == number {
             return;
@@ -308,6 +313,8 @@ impl Call {
         let Some(line) = &self.line else {
             return if !sharing.is_shared() || self.has_failed {
                 CallStatus::NotShared
+            } else if sharing.is_only_here(core) {
+                CallStatus::OnlyHere
             } else if core.preferences.hears_call {
                 CallStatus::Connecting
             } else {
