@@ -1363,3 +1363,55 @@ fn a_blind_edit_of_a_region_cannot_hide_what_somebody_is_recording() {
         }
     }
 }
+
+#[test]
+fn simultaneous_recordings_keep_both_originals_if_their_notes_differ() {
+    for late in 0..2 {
+        for first in 0..2 {
+            let mut band = Band::new(2);
+            let anna = &mut band.editors[0];
+            let track = anna.keys_track();
+            let clip = anna.play_in(track, None, &passes(0, &[60]));
+            let to = ClipTarget {
+                clip,
+                track,
+                start: 2 * BAR,
+            };
+            let alias = anna.copy_clips(&[to], true).unwrap()[0];
+            band.sync_all();
+            band.editors[late].set_clock_correction(60_000);
+            let ben = &mut band.editors[1];
+            ben.make_independent(&[alias]).unwrap();
+            ben.add_notes(ben.source_of(alias), &[note(BEAT, BEAT, 90)])
+                .unwrap();
+            ben.play_in(track, Some(alias), &passes(to.start, &[91]));
+            band.editors[0].play_in(track, Some(alias), &passes(to.start, &[70]));
+            settle_pair(&mut band, first);
+            let e = &band.editors[0];
+            let folder = e.takes_in(alias);
+            let keys = visible_keys(e);
+            assert!(
+                [60, 70, 90, 91].iter().all(|k| keys.contains(k)),
+                "{keys:?}"
+            );
+            assert_eq!(folder.takes.len(), 4);
+        }
+    }
+}
+
+#[test]
+fn a_longer_take_leaves_an_alias_of_the_original_as_long_as_it_was() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.play_in(track, None, &passes(0, &[60]));
+    let to = ClipTarget {
+        clip,
+        track,
+        start: 4 * BAR,
+    };
+    let alias = e.copy_clips(&[to], true).unwrap()[0];
+    let before = e.project().clip(alias).cloned();
+    e.play_in(track, Some(clip), &[pass(0, 2 * BAR, &[(0, 61)])]);
+    assert_eq!(e.project().clip(clip).unwrap().length, 2 * BAR);
+    assert_eq!(e.project().clip(alias).cloned(), before);
+}

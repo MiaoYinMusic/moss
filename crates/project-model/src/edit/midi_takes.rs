@@ -260,7 +260,7 @@ impl Editor {
                 Some(clip) => clip,
                 None => editor.new_bars((track, track), start, end)?,
             };
-            let clip = editor.find_clip(clip)?;
+            let mut clip = editor.find_clip(clip)?;
             editor.check_notes(clip.source)?;
             let mut others = takes;
             if into.is_none()
@@ -272,14 +272,15 @@ impl Editor {
                 if others.is_empty() {
                     return Ok(clip.id);
                 }
+                clip = editor.find_clip(clip.id)?;
             }
 
-            let first = others.iter().filter_map(NewMidiTake::first).min();
-            let clip = editor.fit_edges(clip.id, first, end)?;
+            // Give the region its own edges before fitting them, so aliases stay as they are.
             editor.keep_playing_take(&clip);
             editor.make_midi_folder(&clip)?;
             editor.settle();
-            let clip = editor.find_clip(clip.id)?;
+            let first = others.iter().filter_map(NewMidiTake::first).min();
+            let clip = editor.fit_edges(clip.id, first, end)?;
             let (folder, choice) = editor.find_takes(&clip)?;
             let source = editor.find_source(clip.source)?;
             let signature = signature_of(source)?;
@@ -420,7 +421,7 @@ impl Editor {
         }
         let folder = self.folder_for(clip);
         self.put(folder, Field::BIRTH, folder_of_notes());
-        let take = TakeId(ObjectId::original_take(folder.0));
+        let take = TakeId(ObjectId::original_notes(folder.0, clip.source.0));
         self.put_midi_take(take, folder, clip.source, self.player_of(clip.source));
         // Somebody can have made it, too, and undone it. See `bear_once`.
         self.put(take, Field::DELETED, Value::Flag(false));
