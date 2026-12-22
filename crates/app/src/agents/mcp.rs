@@ -599,7 +599,8 @@ fn guide_topics_and_examples_work_without_a_project() {
         }
         if topic == "start" {
             for phrase in [
-                "Audio Unit music effects (`aumf`) on instrument tracks receive notes",
+                "On instrument tracks, effects with a note input receive them too",
+                "Audio Unit music effects (`aumf`)",
                 "On buses and Stereo Out they need the plug-in too",
                 "bounces and renders",
                 "parameters_swept",

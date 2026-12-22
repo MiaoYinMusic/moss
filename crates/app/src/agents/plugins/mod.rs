@@ -214,6 +214,7 @@ fn result(p: &PluginInfo, r: &moss_plugin_host::Check) -> Value {
         "parameters":params,"parameter_count":r.parameters.len(),"parameters_swept":r.parameters_swept,"parameters_eligible":r.parameters_eligible,"peak":r.peak,"rms":r.rms,"heard":r.heard,
         "quiet":r.quiet,"repeatable":r.repeatable,"settings_match":r.settings_match,
         "latency_frames":r.latency,"tail_frames":r.tail,"outputs":r.outputs,"side_chain":r.side_chain,
+        "takes_notes":r.takes_notes,"sends_notes":r.sends_notes,
         "blocks":r.blocks,"mean_block_fraction":r.mean,"worst_block_fraction":r.worst,
         "step":r.step,"ended":r.ended,"stderr":r.stderr,"problems":r.problems,
         "remarks":r.remarks.iter().take(500).collect::<Vec<_>>(),"remarks_count":r.remarks.len()})

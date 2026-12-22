@@ -50,7 +50,7 @@ The audio thread calls AudioUnitRender with a continuous sample clock. Callbacks
 
 The main thread listens for gestures and changes to parameter lists, presets, tails and latency. It releases the instance only after the audio thread returns the processor.
 
-Moss supports AUv2 and AUv3 instruments, effects and MIDI-controlled effects. An `aumf` effect can receive the same notes as the instrument on its channel strip. The inventory excludes AU MIDI processors.
+Moss supports AUv2 and AUv3 instruments, effects and MIDI-controlled effects (`aumf`). The inventory excludes AU MIDI processors.
 
 ### Component startup and shutdown
 
@@ -72,6 +72,18 @@ A plug-in can request a restart after latency, port or parameter list changes. A
 Offline rendering waits for restart so the file has no gaps. An idle `flush` delivers pending parameters so newly set values can go straight into saved state. Unused ports receive silence. Moss ignores or reports malformed replies about ports, parameters, events and state.
 
 Moss caps infinite tails at 30 seconds so a bounce can finish.
+
+### Notes between devices
+
+An effect with an event or note input hears the notes and controllers of its channel strip. For Audio Units that means `aumf`. What an effect sends from its own output replaces them for the devices after it, as with MIDI effects in Logic Pro. An effect without a note output passes them on. A note effect without audio outputs lets the sound pass.
+
+Many instruments declare a note output that they never use. Until an instrument sends its first note, effects therefore keep hearing the track. From then on they hear what the instrument sends. If it starts later than the notes that trigger it, as an arpeggiator can, effects hear the first of these notes too.
+
+- **Interface.** `AudioProcessor` in `audio-engine` has `takes_notes`, `sends_notes` and `sent_notes`. `Hosted::note_ports` reports the ports of each format to the app through shared memory. Playback, export and renders for others share this path.
+- **Timing.** `renderer/note_path.rs` holds notes back by the latency of the processors in between, so they arrive with their sound. A changing latency neither loses nor repeats a note.
+- **What passes.** Note on, note off, controllers, pitch bend and channel pressure from the first output, on one channel. Moss ignores pressure and expression for single notes, program changes and system exclusive data. A block has room for about 600 events from a plug-in. If there are more, Moss ends all its notes.
+- **No hanging notes.** `NoteOutput` in `sent_notes.rs` keeps track of the keys that devices after the plug-in believe are down. Events from a late block arrive with the next one. Moss releases the keys, pedal and pitch bend after a crash, after a second without a result and when a CLAP restarts. When you bypass, replace or remove a device, the effects that heard it release their keys. Stopping, seeking and cycling reset all of them.
+- **Renders for others.** Effects in a later [segment](rendering.md#how-moss-produces-sound) work on a file. Moss adds the notes of the track if the instrument has the same owner and no effect of another person comes between them. Otherwise the effect hears no notes, and its owner does not hear them either. If a note effect in the first segment changes the notes, effects in later segments still get those of the track in the render.
 
 ### Installation and replacement
 

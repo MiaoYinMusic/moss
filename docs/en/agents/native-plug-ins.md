@@ -23,7 +23,7 @@ Submit a bundle outside the Moss profile folder. The limits are 500 MB, 20,000 d
 
 Moss loads plug-ins only in child processes. Each plug-in gets up to 60 seconds in total. Opening a plug-in and loading settings each get up to 15 seconds. Other individual steps get up to 5 seconds. Cancelling the job stops the checks.
 
-- Moss checks loading, parameters, outputs, side chain support, latency and tail length.
+- Moss checks loading, parameters, outputs, side chain support, note input and output, latency and tail length.
 - It sends audio and notes in blocks ranging from 1 to 512 frames. After stopping, it checks whether the output goes quiet.
 - It tests up to 200 writable parameters at both extremes, then tries several combinations, with a 20-second budget. It skips hidden and read-only parameters and internal VST3 helpers. Results give the tested and eligible counts.
 - It reopens the plug-in and compares the sound.

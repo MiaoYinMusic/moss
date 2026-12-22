@@ -4,7 +4,7 @@
 
 New software instrument tracks start empty. Click an empty Instrument or Audio FX slot to search. On an occupied slot, click the left side to switch the plug-in on or off, the middle to open its window or the right side to replace or remove it. The menu lists Moss’s own plug-ins first, then recent choices, categories and manufacturers. Type to search all of them. Audio Units, VST3 or CLAP appears only when the same name has several formats. Scan or disable plug-ins in Settings → Plug-ins.
 
-Different formats of the same plug-in cannot share settings. Take Over requires the same format. MIDI-controlled Audio Units effects can receive notes from the instrument track.
+Different formats of the same plug-in cannot share settings. Take Over requires the same format.
 
 ## Play from a keyboard
 
@@ -70,6 +70,16 @@ Without an active arpeggiator, pedal events stay. Other controllers always stay.
 A key plays only once per tick at the last velocity. Region notes and live keys form one arpeggio. A key held by both counts once. Live playing and region playback each have independent key releases and pedal events. The end of a region clears only its notes.
 
 With Latch on, release all keys and lift the pedal on one side. The next key replaces only that side’s latched chord, regardless of what the other side holds. Live keys, pedal state and latched chords survive jumps, cycle returns and knob changes. Switching tracks releases only live keys. Stopping playback releases everything.
+
+### Notes for third-party effects
+
+On an instrument track, an Audio FX plug-in with a note input hears the track’s notes, pedal and wheels after MIDI effects. Use it for a vocoder that plays the notes or a filter that opens with each key. This works for VST3, CLAP and MIDI-controlled Audio Units. Notes arrive together with the sound they belong to, even if plug-ins before the effect add latency.
+
+If a VST3, CLAP or Audio Units plug-in sends notes, the effects after it hear those notes in place of the track’s. This lets a third-party MIDI effect in an Audio FX slot drive a vocoder in a later slot. It leaves the instrument unchanged because the instrument comes first. To change what the instrument plays, use the built-in MIDI effects above.
+
+When an instrument sends notes, effects switch to them at its first note. Many instruments have a note output but never use it, and effects then keep hearing the track.
+
+An effect hears notes only on the Mac that plays the instrument live. After somebody else’s instrument, which comes as a file, it hears none.
 
 ## Side chains
 

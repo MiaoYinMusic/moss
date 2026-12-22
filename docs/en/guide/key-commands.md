@@ -232,7 +232,7 @@ Drag an audio or MIDI file over Tracks to see where each region will land and ho
 
 | Key or gesture | Missing feature |
 | --- | --- |
-| Audio Units | Moss lists only AUv2 and AUv3 instruments (aumu), effects (aufx) and MIDI-controlled effects (aumf) registered by the system for the current architecture. MIDI-controlled effects receive their instrument track’s MIDI. Panners, generators, offline-only plug-ins and MIDI processors are unsupported. Only mono or stereo main buses work |
+| Audio Units | Moss lists only AUv2 and AUv3 instruments (aumu), effects (aufx) and MIDI-controlled effects (aumf) registered by the system for the current architecture. MIDI-controlled effects receive their instrument track’s MIDI, or the notes that a plug-in before them sends. Panners, generators, offline-only plug-ins and MIDI processors are unsupported. Only mono or stereo main buses work |
 | B / T / ⌃⌘P | Browser / tool menu / global plug-in search and insertion. For now, click an empty slot to search |
 | Tab | Switch focus between editing areas. Click with the mouse for now |
 | ⇧R | Capture what you just played without starting recording |

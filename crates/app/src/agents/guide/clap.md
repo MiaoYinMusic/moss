@@ -42,6 +42,11 @@ EXAMPLE
 - Extension `CLAP_EXT_TAIL`, or go on with `CLAP_PROCESS_CONTINUE` until the last release has ended.
 - Several outputs (drums): up to 16 stereo ports, each with a name.
 
+## Notes in and out of an effect
+- An effect with an input note port hears the notes of an instrument track, as an instrument does.
+- With an output note port, it decides what the effects after it hear. Push `NOTE_ON`, `NOTE_OFF` and `clap_event_midi_t` for port 0 to `out_events` in the order of time, and pass on what you do not change, such as the pedal. Release every key that you press, also when playback stops. All channels become one.
+- One that only makes notes has the feature `CLAP_PLUGIN_FEATURE_NOTE_EFFECT` and no audio ports. The sound of the track then passes by it.
+
 ## More
 - A switch or a list: flags `CLAP_PARAM_IS_STEPPED`, for a list also `CLAP_PARAM_IS_ENUM`, whole numbers as range, and names from `value_to_text`.
 - A side chain: a second stereo input port without the main flag. It is silent if nothing is connected.
