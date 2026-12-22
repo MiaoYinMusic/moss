@@ -20,6 +20,8 @@ if "anna" not in globals():
 profile = anna.folder / "settings"
 work = anna.folder / "work"
 number = 0
+# What Moss gives the agent when Anna allows it. Later builds bring it along.
+key = None
 
 
 def send(method, params, notify=False):
@@ -50,12 +52,18 @@ def tool(name, fails=False, **args):
 
 
 def complete(answer, fails=False):
+    global key
     while True:
         state = tool("job", fails=fails, job=answer["job"])
         if fails and state:
             return state
         if not fails and state["finished"]:
+            key = state.get("key", key)
             return state["result"]
+
+
+def add(bundle):
+    return tool("plugin", action="add", path=str(bundle), key=key)
 
 
 def build(code, command):
@@ -92,7 +100,7 @@ def bounce(name):
 
 
 def story():
-    global slot
+    global slot, client
     send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                         "clientInfo": {"name": "Codex", "version": "test"}})
     reply_line(client.stdout, time.monotonic() + 60, "initialize")
@@ -133,6 +141,7 @@ def story():
     result = complete(job)
     print(f"First build after {time.monotonic() - started:.1f} s", json.dumps(result))
     assert result["installed"] and result["build"] == 1 and not result["plugins"][0]["problems"]
+    assert key, "Allowing gives the agent a key"
 
     made = edit(
         "Play through the new plug-in",
@@ -160,12 +169,24 @@ def story():
     print(f"The knob: {before:.3f} to {softer:.3f}")
     assert abs(softer / before - 10 ** (-12 / 20)) < .02, "Expected -12 dB"
 
-    # The next build halves the sound. The knob stays where it is.
+    # Another client that calls itself Codex has no key, so Anna is asked for it.
+    agent = client
+    with mcp() as client:
+        send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                            "clientInfo": {"name": "Codex", "version": "other"}})
+        reply_line(client.stdout, time.monotonic() + 60, "initialize")
+        send("notifications/initialized", {}, True)
+        job = tool("plugin", action="add", path=str(bundle))
+        anna.do('wait-for "Codex wants to add"', "click #plugin-no")
+        print("Same name without the key:", complete(job, fails=True))
+    client = agent
+
+    # The next build halves the sound. The knob stays where it is. Nobody is asked.
     assert code.count("* (float)s->gain") == 1
     first = builds()
     half = code.replace("* (float)s->gain", "* (float)s->gain * 0.5f")
     build(half, command)
-    result = complete(tool("plugin", action="add", path=str(bundle)))
+    result = complete(add(bundle))
     assert result["installed"] and result["build"] == 2 and result["replaced"] == 1, result
     deadline = time.monotonic() + 60
     while builds() == first:
@@ -183,11 +204,28 @@ def story():
          "sound"),
     ]:
         build(bad, command)
-        answer = complete(tool("plugin", action="add", path=str(bundle)), fails=True)
+        answer = complete(add(bundle), fails=True)
         print(name, answer)
         assert word in answer, answer
     assert tool("plugin", action="look")["plugins"][0]["build"] == 2
     assert abs(bounce("kept.wav") - halved) < .001
+
+    # Somebody changes the copy in the profile. The next copy on the track does not start
+    # before Anna allows the changed files, the way she allowed the first build.
+    ready = anna.state().count("    here Ready")
+    installed = next((profile / "Plug-ins").glob("*/Name.clap"))
+    (installed / "Contents/changed.txt").write_text("changed", encoding="utf8")
+    edit("Second gain", dict(do="add_effect", track="keys", effect="Example Gain"))
+    print(anna.until("changed since you allowed it").partition("Second")[0][-600:])
+    anna.do('wait-for "has changed since you allowed it"', "shot changed.png")
+    assert tool("plugin", action="look")["plugins"][0]["changed"]
+    anna.do("click #plugin-yes")
+    for state in anna.states(60):
+        if "changed since" not in state and state.count("    here Ready") > ready:
+            break
+    else:
+        raise AssertionError("The allowed files did not start. Check state.txt")
+    assert not tool("plugin", action="look")["plugins"][0]["changed"]
 
     # The picture has to say "Added by Codex". Rows of the list are no controls.
     anna.do("key cmd-,", "wait-idle", "window settings", 'click "Plug-ins"', "wait-idle",

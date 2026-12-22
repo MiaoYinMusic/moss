@@ -214,9 +214,19 @@ pub struct SystemPlugins {
     builds: RefCell<HashMap<PluginId, ([u8; 16], u64)>>,
     revision: std::cell::Cell<u64>,
     installed: RefCell<HashMap<PluginId, PluginInfo>>,
+    check: RefCell<Option<Check>>,
 }
 
+/// Asked before each load. An answer that fails keeps the plug-in from starting.
+type Check = Box<dyn Fn(&PluginInfo) -> Option<Reply<()>>>;
+
 impl SystemPlugins {
+    /// For the builds that agents add: their files must still be the ones that
+    /// the person allowed.
+    pub fn check_before_load(&self, check: impl Fn(&PluginInfo) -> Option<Reply<()>> + 'static) {
+        self.check.replace(Some(Box::new(check)));
+    }
+
     pub fn set_builds(&self, entries: &[(PluginInfo, [u8; 16], u64)]) {
         let installed = self.installed.borrow();
         let next = entries
@@ -336,11 +346,18 @@ impl PluginHost for SystemPlugins {
         outputs: u16,
     ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
         let info = identity(plugin).and_then(|id| self.installed.borrow().get(&id).cloned());
+        let check = match (&info, &*self.check.borrow()) {
+            (Some(info), Some(check)) => check(info),
+            _ => None,
+        };
         let name = plugin.name().to_owned();
         Box::pin(async move {
             let info = info.ok_or_else(|| {
                 PluginError::NotStarted(format!("{name} is not installed on this Mac"))
             })?;
+            if let Some(check) = check {
+                check.await?;
+            }
             let (process, processor) =
                 PluginProcess::load_with_outputs(&info, config, offline, side_chain, outputs)
                     .await?;
@@ -405,4 +422,37 @@ fn clap_identity_comes_from_the_public_id_on_both_sides() {
     info.id = expected;
     host.add([info]);
     assert!(host.has_same_version(&read));
+}
+
+#[test]
+fn a_failed_check_keeps_the_plugin_from_starting() {
+    let info = PluginInfo {
+        path: "Gain.clap".into(),
+        id: PluginId::clap("org.gain"),
+        clap_id: "org.gain".into(),
+        name: "Gain".into(),
+        vendor: "Me".into(),
+        version: "1".into(),
+        categories: "Fx".into(),
+    };
+    let host = SystemPlugins::default();
+    host.add([info.clone()]);
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = asked.clone();
+    host.check_before_load(move |p| {
+        seen.set(seen.get() + 1);
+        let refused = async { Err(PluginError::NotStarted("Gain changed".into())) };
+        (p.path == info.path).then(|| Box::pin(refused) as Reply<()>)
+    });
+    let config = AudioConfig {
+        sample_rate: crate::SAMPLE_RATE,
+        buffer_frames: 512,
+    };
+    let device = SystemPlugins::describe(&host.installed.borrow()[&PluginId::clap("org.gain")]);
+    let mut reply = host.load(&device, config, false);
+    // A process would take longer than the first poll.
+    let Some(Err(PluginError::NotStarted(why))) = answer(&mut reply) else {
+        panic!("the check must answer first");
+    };
+    assert_eq!((why.as_str(), asked.get()), ("Gain changed", 1));
 }

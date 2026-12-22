@@ -294,14 +294,28 @@ impl Home {
                 _ => {}
             }
         }
-        Ok(Self {
+        let mut home = Self {
             root,
             records,
             skipped,
             grants: Default::default(),
             system: Default::default(),
-        })
+            trust: Default::default(),
+            checks: vec![],
+        };
+        home.check_all();
+        Ok(home)
     }
+}
+
+/// Replaces the record of an installed build. The bundle stays as it is.
+pub(super) fn rewrite(root: &Path, record: &Record) -> io::Result<()> {
+    let folder = record.folder(root);
+    let next = folder.join(".record.json");
+    let file = fs::File::create(&next)?;
+    serde_json::to_writer(&file, record)?;
+    file.sync_all()?;
+    fs::rename(next, folder.join("record.json"))
 }
 
 fn read_record(root: &Path, path: &Path) -> io::Result<Record> {
