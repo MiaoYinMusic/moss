@@ -12,6 +12,8 @@ use moss_project_model::{
 use super::*;
 use crate::support::{self, Rig};
 
+mod printed;
+
 const BAR: Ticks = 4 * TICKS_PER_QUARTER;
 /// At 120 BPM.
 const FRAMES_PER_BAR: u64 = 96_000;
