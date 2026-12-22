@@ -1,5 +1,6 @@
 //! One gesture of one person, as it is stored and sent.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -98,6 +99,8 @@ impl fmt::Display for ChangeError {
 impl std::error::Error for ChangeError {}
 
 const LOOKED_AFTER: u8 = 1;
+/// Only there if something follows.
+const NOT_LOOKED_AFTER: u8 = 0;
 
 // The guards of a ride lie outside what was written. A print can have any
 // name and looks just like a recording. Keep the intent after the wire
@@ -106,7 +109,35 @@ const LOOKED_AFTER: u8 = 1;
 pub(crate) enum MixEdit {
     Ride(crate::Automated, std::ops::Range<crate::Ticks>),
     Print(ObjectId),
+    /// Not about the mix: the actions of an agent's request. Always the last one, because
+    /// 0.2.8 does not read what comes after it.
+    Actions(Vec<ActionWrites>),
 }
+
+/// One action of a request, by what it has written.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ActionWrites {
+    /// Such as "add_region".
+    name: String,
+    /// How many writes of the change to skip and how many belong to it, by turns.
+    runs: Vec<(usize, usize)>,
+    put_back: Vec<usize>,
+}
+
+/// One action of a request, see [`Change::actions`].
+#[derive(Debug, PartialEq)]
+pub(crate) struct Action {
+    pub name: String,
+    /// The places of its writes in the change.
+    pub writes: Vec<usize>,
+    /// Earlier actions, from 0, with which it has changed a value that is in the end what it
+    /// was before the request. The change has no write of that.
+    pub put_back: Vec<usize>,
+}
+
+/// More than [`ActionWrites`] can add to a change, besides the name. All further numbers
+/// take less than the repeated writes that made them necessary.
+pub(crate) const ACTION_BYTES: usize = 32;
 
 impl Change {
     pub(crate) fn note_mix(&mut self, edit: MixEdit) {
@@ -116,12 +147,79 @@ impl Change {
     }
 
     pub(crate) fn mix_edits(&self) -> impl Iterator<Item = MixEdit> + '_ {
-        let mut rest = self.rest.strip_prefix(&[LOOKED_AFTER]).unwrap_or_default();
+        let mut rest = match self.rest.split_first() {
+            Some((&(LOOKED_AFTER | NOT_LOOKED_AFTER), rest)) => rest,
+            _ => &[],
+        };
         std::iter::from_fn(move || {
             let (edit, tail) = postcard::take_from_bytes(rest).ok()?;
             rest = tail;
             Some(edit)
         })
+    }
+
+    /// Which values each action of a request has changed, by the name of the action.
+    pub(crate) fn note_actions(&mut self, actions: Vec<(String, Vec<(ObjectId, Field)>)>) {
+        let writes = self.writes.iter().enumerate();
+        let places: HashMap<_, _> = writes.map(|(i, w)| ((w.object, w.field), i)).collect();
+        // Of these there is no write, see [`Action::put_back`].
+        let mut withdrawn = HashMap::new();
+        let actions = actions.into_iter().enumerate().map(|(i, (name, keys))| {
+            let (mut own, mut put_back) = (Vec::new(), Vec::new());
+            for key in keys {
+                match places.get(&key) {
+                    Some(place) => own.push(*place),
+                    None => put_back.extend(withdrawn.insert(key, i)),
+                }
+            }
+            own.sort_unstable();
+            put_back.sort_unstable();
+            put_back.dedup();
+            let mut runs: Vec<(usize, usize)> = Vec::new();
+            let mut next = 0;
+            for place in own {
+                match runs.last_mut() {
+                    Some((_, count)) if place == next => *count += 1,
+                    _ => runs.push((place - next, 1)),
+                }
+                next = place + 1;
+            }
+            ActionWrites {
+                name,
+                runs,
+                put_back,
+            }
+        });
+        let actions = MixEdit::Actions(actions.collect());
+        if self.rest.is_empty() {
+            self.rest.push(NOT_LOOKED_AFTER);
+        }
+        self.rest = postcard::to_extend(&actions, std::mem::take(&mut self.rest))
+            .expect("MixEdit contains only names and numbers");
+    }
+
+    /// The actions of an agent's request in their order. Empty for all other changes and
+    /// those of older versions.
+    pub(crate) fn actions(&self) -> Vec<Action> {
+        let actions = self.mix_edits().find_map(|edit| match edit {
+            MixEdit::Actions(actions) => Some(actions),
+            _ => None,
+        });
+        let end = self.writes.len();
+        let actions = actions.into_iter().flatten().map(|action| {
+            let mut next = 0usize;
+            let writes = action.runs.into_iter().flat_map(|(skipped, count)| {
+                let start = next.saturating_add(skipped);
+                next = start.saturating_add(count);
+                start.min(end)..next.min(end)
+            });
+            Action {
+                name: action.name,
+                writes: writes.collect(),
+                put_back: action.put_back,
+            }
+        });
+        actions.collect()
     }
 }
 
@@ -463,6 +561,52 @@ mod tests {
         6d6520526567696f6e0c024d0102080406e589afe6ad8c018080040900000a0903000000\
         000060574000\
         ";
+
+    /// An action can write again what an earlier one wrote. Moss 0.2.8 reads the ride before
+    /// the actions and does not look after a change because of them.
+    #[test]
+    fn a_change_remembers_what_each_action_wrote() {
+        let action = |name: &str, writes: &[usize], put_back: &[usize]| Action {
+            name: name.to_owned(),
+            writes: writes.to_vec(),
+            put_back: put_back.to_vec(),
+        };
+        let mut change = change();
+        let [name, bpm] = [0, 1].map(|i| (change.writes[i].object, change.writes[i].field));
+        let pan = (ObjectId::from_raw(5), Field::PAN);
+        change.note_actions(vec![
+            ("rename".to_owned(), vec![name, pan]),
+            ("nothing".to_owned(), vec![]),
+            ("tempo".to_owned(), vec![bpm]),
+            ("all".to_owned(), vec![pan, bpm, name]),
+        ]);
+        assert!(!change.is_looked_after());
+        let read = Change::from_bytes(&change.to_bytes()).unwrap();
+        assert_eq!(read, change);
+        let expected = [
+            action("rename", &[0], &[]),
+            action("nothing", &[], &[]),
+            action("tempo", &[1], &[]),
+            action("all", &[0, 1], &[0]),
+        ];
+        assert_eq!(read.actions(), expected);
+
+        let mut ride = self::change();
+        ride.note_mix(MixEdit::Ride(crate::Automated::Tempo, 0..9));
+        ride.note_actions(vec![
+            ("ride".to_owned(), vec![name]),
+            ("tempo".to_owned(), vec![bpm]),
+        ]);
+        assert!(ride.is_looked_after());
+        assert!(matches!(ride.mix_edits().next(), Some(MixEdit::Ride(..))));
+        let expected = [action("ride", &[0], &[]), action("tempo", &[1], &[])];
+        assert_eq!(ride.actions(), expected);
+
+        // What a damaged one says about writes that are not there does no harm.
+        ride.writes.truncate(1);
+        assert_eq!(ride.actions()[1], action("tempo", &[], &[]));
+        assert!(self::change().actions().is_empty());
+    }
 
     #[test]
     fn what_a_newer_version_added_is_passed_on() {

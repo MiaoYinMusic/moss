@@ -1,12 +1,13 @@
 //! Short names for what is in a project, such as `t3` and `r12`. Their ids have 26
 //! letters, which agents mistype and pay for.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Problem;
 use moss_project_model::{
-    ChordId, ClipId, MarkerId, Project, SendId, SlotId, SongSectionId, TrackId,
+    ChordId, ClipId, HistoryObject, MarkerId, Project, SendId, SlotId, SongSectionId, TrackId,
 };
+use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Thing {
@@ -53,6 +54,24 @@ impl ShortIds {
         self.by_thing.insert(thing, name.clone());
         self.by_name.insert(name.clone(), thing);
         name
+    }
+
+    /// A row with the ids of what a step wrote to. If nothing of it has one, "what" says
+    /// what it is.
+    pub fn row_of(&mut self, objects: &BTreeSet<HistoryObject>) -> Value {
+        let mut kinds = BTreeSet::new();
+        let mut ids = Vec::new();
+        for &object in objects {
+            match Thing::history_object(object) {
+                (_, Some(thing)) => ids.push(self.of(thing)),
+                (kind, None) => drop(kinds.insert(kind)),
+            }
+        }
+        let mut row = json!({"ids":ids});
+        if ids.is_empty() {
+            row["what"] = json!(kinds);
+        }
+        row
     }
 
     pub fn find(&self, name: &str) -> Option<Thing> {
@@ -127,10 +146,8 @@ pub(crate) fn names_in(project: &Project) -> impl Iterator<Item = &str> {
 impl Thing {
     /// The list in a history answer, and the id. Curves, tempo, signatures and keys have none,
     /// because requests name them by their target and position.
-    pub(crate) fn history_object(
-        object: moss_project_model::HistoryObject,
-    ) -> (&'static str, Option<Self>) {
-        use moss_project_model::HistoryObject as H;
+    pub(crate) fn history_object(object: HistoryObject) -> (&'static str, Option<Self>) {
+        use HistoryObject as H;
         match object {
             H::Project => ("project", None),
             H::Track(id) => ("tracks", Some(Thing::Track(id))),

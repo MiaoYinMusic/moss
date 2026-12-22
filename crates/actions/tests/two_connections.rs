@@ -59,6 +59,21 @@ fn notes(keys: &[&str]) -> (Rig, ActionRunner, ActionRunner) {
     (r, a, b)
 }
 
+/// Until both have everything of each other.
+fn agree(anna: &mut Rig, ben: &mut Rig) {
+    for () in support::attempts() {
+        anna.tick();
+        ben.tick();
+        if anna.sharing().unsent + ben.sharing().unsent == 0
+            && anna.editor().document() == ben.editor().document()
+        {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    panic!("they do not agree");
+}
+
 fn delete(number: usize) -> Value {
     json!({"do":"delete_notes","regions":"r1","choose":{"numbers":[number]}})
 }
@@ -665,19 +680,6 @@ fn a_step_of_somebody_else_has_their_name() {
             anna.sharing().status == SharingStatus::Connected && anna.sharing().unsent == 0
         });
         ben.join(&anna.sharing().invite.clone().unwrap());
-        let agree = |anna: &mut Rig, ben: &mut Rig| {
-            for () in support::attempts() {
-                anna.tick();
-                ben.tick();
-                if anna.sharing().unsent + ben.sharing().unsent == 0
-                    && anna.editor().document() == ben.editor().document()
-                {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
-            panic!("they do not agree");
-        };
         agree(&mut anna, &mut ben);
         assert!(a.others(&mut anna).is_none());
         let mut b = ActionRunner::new("Horns");
@@ -1589,4 +1591,67 @@ fn random_choices_of_hits_move_no_others() {
         held > 300 && moved > 100 && refused < 30,
         "{held} {moved} {refused}"
     );
+}
+
+#[test]
+fn one_undone_action_reaches_the_others_and_keeps_their_work() {
+    let (mut anna, mut a, _) = notes(&["C3", "D3"]);
+    let mut ben = Rig::without_project("Ben");
+    anna.share().unwrap();
+    anna.until("the invitation", |anna| {
+        anna.sharing().status == SharingStatus::Connected && anna.sharing().unsent == 0
+    });
+    ben.join(&anna.sharing().invite.clone().unwrap());
+    agree(&mut anna, &mut ben);
+    let actions = json!([
+        {"do":"set_strip","track":"Keys","pan":20},
+        {"do":"copy_regions","regions":"r1","to":"5"},
+        {"do":"change_notes","regions":"r1","choose":{"numbers":[1]},"pitch":"E3"}
+    ]);
+    let step = send(&mut a, &mut anna, actions).unwrap()["step"].take();
+    agree(&mut anna, &mut ben);
+    let mut b = ActionRunner::new("Horns");
+    let up = json!({"do":"change_notes","regions":{"from":"5"},"pitch":"G3"});
+    one(&mut b, &mut ben, up);
+    agree(&mut anna, &mut ben);
+
+    let first_notes = |rig: &Rig| -> Vec<u8> {
+        let first = rig.project().clips().find(|clip| clip.start == 0).unwrap();
+        let notes = rig.project().notes(first.source);
+        notes.iter().map(|note| note.key).collect()
+    };
+    assert_eq!(first_notes(&ben), [64, 62]);
+
+    let undo = |actions| Undo::parse(json!({"step":step,"actions":actions})).unwrap();
+    let error = a.undo(&mut anna, undo(json!([2]))).unwrap_err().text;
+    assert!(
+        error.contains("Ben") && error.contains("Only they can"),
+        "{error}"
+    );
+    let undone = a.undo(&mut anna, undo(json!([3]))).unwrap();
+    agree(&mut anna, &mut ben);
+    let mut there = ActionRunner::new("Reader");
+    assert_eq!(first_notes(&ben), [60, 62]);
+    assert_eq!(ben.project().clips().len(), 2);
+    let page = read(&mut there, &mut ben, json!({"kind":"history","limit":1}));
+    assert_eq!(page["items"][0]["label"], "Undo Part of Arrange");
+    // Everybody can see which one it was.
+    let theirs = format!("Anna {step}");
+    let rows = read(
+        &mut there,
+        &mut ben,
+        json!({"kind":"history","step":theirs}),
+    )["actions"]
+        .take();
+    assert_eq!(
+        (&rows[2]["do"], &rows[2]["undone"]),
+        (&json!("change_notes"), &json!(true))
+    );
+    assert!(
+        rows[0]["undone"].is_null() && rows[1]["undone"].is_null(),
+        "{rows}"
+    );
+    a.undo(&mut anna, undone["step"].as_u64().unwrap()).unwrap();
+    agree(&mut anna, &mut ben);
+    assert_eq!(first_notes(&ben), [64, 62]);
 }

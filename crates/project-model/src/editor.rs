@@ -65,9 +65,32 @@ struct Draft {
     dirty: Dirty,
     /// The project before the first write, see [`Editor::keep_project`].
     original: Option<Arc<Project>>,
+    /// Where the writes of each action begin, see [`Editor::begin_action`].
+    actions: Vec<(String, usize)>,
 }
 
 impl Draft {
+    /// The name of each action and what it has changed, without what it has put back itself.
+    fn changed_by_actions(&mut self) -> Vec<(String, Vec<(ObjectId, Field)>)> {
+        let mut end = self.before.len();
+        let actions = std::mem::take(&mut self.actions).into_iter().rev();
+        let changed = actions.map(|(name, start)| {
+            let own = start..std::mem::replace(&mut end, start);
+            let writes = self.change.writes[own.clone()].iter();
+            let mut values = HashMap::new();
+            for (write, before) in writes.zip(&self.before[own]) {
+                let old = before.as_ref().map_or(&Value::Unset, |entry| &entry.value);
+                let value = values.entry((write.object, write.field));
+                value.or_insert((old, old)).1 = &write.value;
+            }
+            let changed = values.into_iter().filter(|(_, (old, new))| old != new);
+            (name, changed.map(|(key, _)| key).collect())
+        });
+        let mut changed: Vec<_> = changed.collect();
+        changed.reverse();
+        changed
+    }
+
     /// An undo writes one deletion per new object, each with the change that it
     /// came from. For many short notes that can be more than the edit itself.
     fn size_of_undo(&self) -> usize {
@@ -278,7 +301,7 @@ impl Editor {
         editor
     }
 
-    fn empty(me: PersonId, session: u64, clock: Clock) -> Self {
+    pub(crate) fn empty(me: PersonId, session: u64, clock: Clock) -> Self {
         Self {
             me,
             agent: None,
@@ -476,8 +499,10 @@ impl Editor {
         self.edit(ChangeKind::Edit, label, |editor| {
             let result = edits(editor)?;
             if let Some(draft) = &editor.draft {
-                // `finish` can add a byte.
-                let size = draft.change.to_bytes().len() + 1;
+                // `finish` can add a byte, and the actions.
+                let actions = draft.actions.iter();
+                let actions = actions.map(|(name, _)| name.len() + crate::change::ACTION_BYTES);
+                let size = draft.change.to_bytes().len() + 1 + actions.sum::<usize>();
                 if size.max(draft.size_of_undo()) > limit {
                     return Err(EditError::Impossible(
                         "this is too large to share as one change. Do it in several parts",
@@ -486,6 +511,14 @@ impl Editor {
             }
             Ok(result)
         })
+    }
+
+    /// Within a [`group`](Self::group): what follows is the next action of an agent's
+    /// request. The change remembers it for [`Self::undo_agent_actions`].
+    pub fn begin_action(&mut self, name: &str) {
+        if let Some(draft) = &mut self.draft {
+            draft.actions.push((name.to_owned(), draft.before.len()));
+        }
     }
 
     /// Marks the state in the history, as Cmd-S does. Everything is on disk
@@ -684,7 +717,7 @@ impl Editor {
 
     /// Adds a change that exists already, without showing it yet.
     /// Returns whether a conflicting birth requires rebuilding the project.
-    fn merge(&mut self, change: Change, touched: &mut Vec<ObjectId>) -> bool {
+    pub(crate) fn merge(&mut self, change: Change, touched: &mut Vec<ObjectId>) -> bool {
         let mut rebuild = false;
         self.clock.see(change.id.time);
         let is_mine = change.author.person == self.me;
@@ -742,6 +775,7 @@ impl Editor {
                 needs_compaction: false,
                 dirty: Dirty::default(),
                 original: None,
+                actions: Vec::new(),
             });
         }
         let start = self.draft.as_ref().map_or(0, |draft| draft.before.len());
@@ -972,6 +1006,7 @@ impl Editor {
         let Some(mut draft) = self.draft.take() else {
             return Ok(());
         };
+        let actions = draft.changed_by_actions();
         if draft.needs_compaction {
             self.compact(&mut draft);
         }
@@ -992,6 +1027,9 @@ impl Editor {
         change.finish(self.knows_until(), &self.document);
         if self.rebuilds(&change, &before) {
             change.look_after();
+        }
+        if !actions.is_empty() {
+            change.note_actions(actions);
         }
 
         if let Err(error) = self.store_change(&change) {

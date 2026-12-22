@@ -17,8 +17,12 @@ use crate::{
 mod change_queries;
 mod dependencies;
 mod partial_undo;
+mod single_actions;
+
+use single_actions::ANOTHER_ACTION;
 
 pub use partial_undo::LeftOut;
+pub use single_actions::StepAction;
 
 #[derive(Clone, Copy)]
 enum UndoBy<'a> {
@@ -2162,6 +2166,7 @@ impl Editor {
                     ),
                     None => format!("{what}. Only they can undo that."),
                 },
+                (Some(_), Some(Author { agent: Some(a), .. })) if a.task == ANOTHER_ACTION => what,
                 (Some(_), Some(Author { agent: Some(a), .. })) => {
                     format!("{what}. Undo step {} first.", a.task)
                 }
