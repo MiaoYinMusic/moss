@@ -20,7 +20,7 @@ if "anna" not in globals():
 profile = anna.folder / "settings"
 work = anna.folder / "work"
 number = 0
-# What Moss gives the agent when Anna allows it. Later builds bring it along.
+# What Moss gives the agent with its first add. Once Anna allows that, later builds bring it.
 key = None
 
 
@@ -52,18 +52,20 @@ def tool(name, fails=False, **args):
 
 
 def complete(answer, fails=False):
-    global key
     while True:
         state = tool("job", fails=fails, job=answer["job"])
         if fails and state:
             return state
         if not fails and state["finished"]:
-            key = state.get("key", key)
+            assert "key" not in state, "Others with the same name can read a job"
             return state["result"]
 
 
 def add(bundle):
-    return tool("plugin", action="add", path=str(bundle), key=key)
+    global key
+    answer = tool("plugin", action="add", path=str(bundle), **({"key": key} if key else {}))
+    key = answer.get("key", key)
+    return answer
 
 
 def build(code, command):
@@ -127,21 +129,21 @@ def story():
     receive(first)
 
     # Nothing is copied or loaded before the person has agreed.
-    job = tool("plugin", action="add", path=str(bundle))
+    job = add(bundle)
     anna.do('wait-for "wants to add"', "shot question.png")
     assert not any((profile / "Plug-ins").iterdir()), "Copied before Allow"
     anna.do("click #plugin-no")
     print(complete(job, fails=True))
-    print(complete(tool("plugin", action="add", path=str(bundle)), fails=True))
+    print(complete(add(bundle), fails=True))
     anna.do("key cmd-,", "wait-idle", "window settings", 'click "Agents"', "wait-idle",
             "shot agents.png", "click #retry-plugins", "key cmd-w", "window main")
-    job = tool("plugin", action="add", path=str(bundle))
+    job = add(bundle)
     anna.do('wait-for "wants to add"', "click #plugin-yes")
     started = time.monotonic()
     result = complete(job)
     print(f"First build after {time.monotonic() - started:.1f} s", json.dumps(result))
     assert result["installed"] and result["build"] == 1 and not result["plugins"][0]["problems"]
-    assert key, "Allowing gives the agent a key"
+    assert key, "The first add gives the agent a key"
 
     made = edit(
         "Play through the new plug-in",
@@ -186,7 +188,9 @@ def story():
     first = builds()
     half = code.replace("* (float)s->gain", "* (float)s->gain * 0.5f")
     build(half, command)
-    result = complete(add(bundle))
+    job = add(bundle)
+    assert "key" not in job, "A key that Anna allowed stays"
+    result = complete(job)
     assert result["installed"] and result["build"] == 2 and result["replaced"] == 1, result
     deadline = time.monotonic() + 60
     while builds() == first:
@@ -212,16 +216,19 @@ def story():
 
     # Somebody changes the copy in the profile. The next copy on the track does not start
     # before Anna allows the changed files, the way she allowed the first build.
-    ready = anna.state().count("    here Ready")
+    def running(state):
+        return len(re.findall(r"^    here (Ready|Late)", state, re.M))
+
+    ready = running(anna.state())
     installed = next((profile / "Plug-ins").glob("*/Name.clap"))
     (installed / "Contents/changed.txt").write_text("changed", encoding="utf8")
-    edit("Second gain", dict(do="add_effect", track="keys", effect="Example Gain"))
-    print(anna.until("changed since you allowed it").partition("Second")[0][-600:])
+    edit("Second gain", dict(do="add_effect", track="Guide", effect="Example Gain"))
+    anna.until("changed since you allowed it")
     anna.do('wait-for "has changed since you allowed it"', "shot changed.png")
     assert tool("plugin", action="look")["plugins"][0]["changed"]
     anna.do("click #plugin-yes")
     for state in anna.states(60):
-        if "changed since" not in state and state.count("    here Ready") > ready:
+        if "changed since" not in state and running(state) > ready:
             break
     else:
         raise AssertionError("The allowed files did not start. Check state.txt")

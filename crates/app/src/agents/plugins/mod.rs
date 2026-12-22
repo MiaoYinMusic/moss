@@ -118,13 +118,32 @@ impl Record {
     }
 }
 
+/// An installed bundle as the person allowed it.
+#[derive(Clone, PartialEq)]
+struct Allowed {
+    origin: PathBuf,
+    sha256: String,
+    build: u64,
+}
+
 /// What may load, shared with the check before each load.
 #[derive(Default)]
 pub(crate) struct Trust {
-    /// Each installed bundle, with its origin and the SHA-256 of what the person allowed.
-    bundles: BTreeMap<PathBuf, (PathBuf, String)>,
-    /// Origins whose installed files differ from that. They wait for the person.
+    /// By the path of each installed bundle.
+    bundles: BTreeMap<PathBuf, Allowed>,
+    /// Origins whose installed files differ from what the person allowed. They wait
+    /// for the person.
     changed: BTreeSet<PathBuf>,
+}
+
+impl Record {
+    fn allowed(&self) -> Allowed {
+        Allowed {
+            origin: self.origin.clone(),
+            sha256: self.sha256.clone(),
+            build: self.build,
+        }
+    }
 }
 
 pub(crate) struct Home {
@@ -169,7 +188,7 @@ impl Home {
         self.trust.borrow_mut().bundles = self
             .records
             .iter()
-            .map(|r| (r.bundle(&self.root), (r.origin.clone(), r.sha256.clone())))
+            .map(|r| (r.bundle(&self.root), r.allowed()))
             .collect();
     }
     /// Looks at the installed files once, without waiting for them.
@@ -259,45 +278,55 @@ fn refresh(cx: &mut App) {
     }
 }
 
-/// Hashes the files on a thread of their own. Only what the person allowed loads.
+type Hashing = mpsc::Receiver<io::Result<[u8; 32]>>;
+
+/// Hashes the files of a bundle on a thread of their own.
+fn hashing(bundle: PathBuf) -> io::Result<Hashing> {
+    let (tx, rx) = mpsc::channel();
+    thread::Builder::new()
+        .name("Plug-in check".into())
+        .spawn(move || {
+            let _ = tx.send(files::bundle(&bundle, None, &AtomicBool::new(false)));
+        })?;
+    Ok(rx)
+}
+fn hashed(rx: &Hashing) -> Poll<io::Result<[u8; 32]>> {
+    match rx.try_recv() {
+        Ok(hash) => Poll::Ready(hash),
+        Err(mpsc::TryRecvError::Empty) => Poll::Pending,
+        Err(mpsc::TryRecvError::Disconnected) => {
+            Poll::Ready(Err(io::Error::other("The check stopped.")))
+        }
+    }
+}
+
+/// Only what the person allowed loads.
 fn check(trust: &Rc<RefCell<Trust>>, path: &Path, name: &str) -> Option<Reply<()>> {
-    let (origin, allowed) = trust.borrow().bundles.get(path)?.clone();
+    let allowed = trust.borrow().bundles.get(path)?.clone();
     let changed = format!("{name} changed since you allowed it. Answer in the Moss window");
-    if trust.borrow().changed.contains(&origin) {
+    if trust.borrow().changed.contains(&allowed.origin) {
         return Some(Box::pin(std::future::ready(Err(PluginError::NotStarted(
             changed,
         )))));
     }
-    let (tx, rx) = mpsc::channel();
-    let bundle = path.to_owned();
-    let started = thread::Builder::new()
-        .name("Plug-in check".into())
-        .spawn(move || {
-            let _ = tx.send(files::bundle(&bundle, None, &AtomicBool::new(false)));
-        });
+    let hashing = hashing(path.to_owned());
     let (trust, path, name) = (trust.clone(), path.to_owned(), name.to_owned());
     Some(Box::pin(async move {
         let failed =
             |e: io::Error| PluginError::NotStarted(format!("Moss could not check {name}. {e}"));
-        started.map_err(failed)?;
-        let hash = std::future::poll_fn(|_| match rx.try_recv() {
-            Ok(hash) => Poll::Ready(hash),
-            Err(mpsc::TryRecvError::Empty) => Poll::Pending,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Poll::Ready(Err(io::Error::other("The check stopped.")))
-            }
-        })
-        .await
-        .map_err(failed)?;
+        let rx = hashing.map_err(failed)?;
+        let hash = std::future::poll_fn(|_| hashed(&rx))
+            .await
+            .map_err(failed)?;
         let mut trust = trust.borrow_mut();
         match trust.bundles.get(&path) {
-            Some((_, now)) if now.eq_ignore_ascii_case(&hex(&hash)) => Ok(()),
-            // Another build took its place meanwhile, and its slots start again.
-            Some((_, now)) if *now != allowed => Err(PluginError::NotStarted(format!(
+            // A new build or the person's answer came meanwhile. Its slots start again.
+            Some(now) if *now != allowed => Err(PluginError::NotStarted(format!(
                 "A new build of {name} arrived"
             ))),
+            Some(now) if now.sha256.eq_ignore_ascii_case(&hex(&hash)) => Ok(()),
             Some(_) => {
-                trust.changed.insert(origin);
+                trust.changed.insert(allowed.origin);
                 Err(PluginError::NotStarted(changed))
             }
             None => Err(PluginError::NotStarted(format!("{name} was removed"))),
@@ -305,21 +334,28 @@ fn check(trust: &Rc<RefCell<Trust>>, path: &Path, name: &str) -> Option<Reply<()
     }))
 }
 
-/// The person allows the files that are there now. Settings → Plug-ins tells
-/// when they cannot be read.
-fn allow_again(origin: &Path, cx: &mut App) -> io::Result<()> {
+/// The person allowed changed files. Like a new build, they wait until the files
+/// are hashed and the running copies have saved their settings.
+struct Again {
+    was: Allowed,
+    rx: Hashing,
+    hash: Option<[u8; 32]>,
+    start: Instant,
+}
+
+/// Records the files as they are now. Settings → Plug-ins tells when that fails.
+fn allow_again(origin: &Path, hash: [u8; 32], cx: &mut App) -> io::Result<()> {
     let home = cx.global_mut::<Home>();
     let Some(i) = home.records.iter().position(|r| r.origin == origin) else {
         return Ok(());
     };
     let mut record = home.records[i].clone();
+    record.sha256 = hex(&hash);
+    // So that every copy starts again, also when the files are as before.
+    record.build += 1;
+    record.when = now();
     let folder = record.folder(&home.root);
-    let written = files::bundle(&record.bundle(&home.root), None, &AtomicBool::new(false))
-        .and_then(|hash| {
-            record.sha256 = hex(&hash);
-            record.when = now();
-            files::rewrite(&home.root, &record)
-        });
+    let written = files::rewrite(&home.root, &record);
     home.skipped.retain(|p| *p != folder);
     if written.is_ok() {
         home.records[i] = record;
@@ -435,6 +471,12 @@ impl Add {
             .map(|r| r.infos(&root))
             .unwrap_or_default();
         keep_ids(&old, &infos)?;
+        // The check loads the previous build to compare settings, but only the files
+        // that the person allowed.
+        let changed = previous.as_ref().is_some_and(|r| {
+            !files::bundle(&r.bundle(&root), None, cancelled)
+                .is_ok_and(|hash| hex(&hash).eq_ignore_ascii_case(&r.sha256))
+        });
         let build = previous.as_ref().map_or(1, |r| r.build + 1);
         let (mut allowed, mut keys) = previous.map(|r| (r.allowed, r.keys)).unwrap_or_default();
         allowed.insert(agent.clone());
@@ -455,13 +497,16 @@ impl Add {
             p.vendor = clean(&p.vendor);
             p.version = clean(&p.version);
             p.categories = clean(&p.categories);
-            let report = moss_plugin_host::check_until_cancelled(
+            let mut report = moss_plugin_host::check_until_cancelled(
                 p,
-                old.iter().find(|q| q.id == p.id),
+                old.iter().filter(|_| !changed).find(|q| q.id == p.id),
                 cancelled,
             );
             if cancelled.load(Ordering::Relaxed) {
                 return Err(io::Error::other("Cancelled"));
+            }
+            if changed {
+                report.remarks.push(PREVIOUS_CHANGED.into());
             }
             failed |= !report.problems.is_empty();
             results.push(result(p, &report));
@@ -550,10 +595,8 @@ pub(crate) struct Question {
 
 struct Request {
     question: Question,
-    /// The agent's, or the one that it gets when the person allows.
-    key: Option<String>,
-    /// The person has just allowed it, so the answer gives the key.
-    tell: bool,
+    /// The agent's, or a new one. It counts once the person allows the request.
+    key: String,
     state: Rc<RefCell<Value>>,
     cancelled: Arc<AtomicBool>,
     worker: Option<mpsc::Receiver<Update>>,
@@ -568,6 +611,7 @@ pub(crate) struct Queue {
     /// Origins of changed builds that the person did not allow. A refusal of a
     /// name must not hide them, since anybody can give that name.
     kept_out: BTreeSet<PathBuf>,
+    again: Option<Again>,
 }
 
 impl Queue {
@@ -592,20 +636,71 @@ impl Queue {
         if !q.changed {
             return self.access(q.job, yes, cx);
         }
-        if yes && allow_again(&q.path, cx).is_ok() {
+        let home = cx.global::<Home>();
+        let record = home.records.iter().find(|r| r.origin == q.path);
+        if yes
+            && self.again.is_none()
+            && let Some(r) = record
+            && let Ok(rx) = hashing(r.bundle(&home.root))
+        {
+            self.again = Some(Again {
+                was: r.allowed(),
+                rx,
+                hash: None,
+                start: Instant::now(),
+            });
             return;
         }
         // Settings → Agents can let it ask again.
         self.kept_out.insert(q.path.clone());
     }
 
+    fn finish_again(&mut self, s: &mut Session, cx: &mut App) {
+        let Some(a) = &mut self.again else {
+            return;
+        };
+        let hash = match a.hash {
+            Some(hash) => hash,
+            None => match hashed(&a.rx) {
+                Poll::Pending => return,
+                Poll::Ready(Ok(hash)) => {
+                    a.start = Instant::now();
+                    *a.hash.insert(hash)
+                }
+                Poll::Ready(Err(_)) => {
+                    self.kept_out.insert(a.was.origin.clone());
+                    self.again = None;
+                    return;
+                }
+            },
+        };
+        let home = cx.global::<Home>();
+        // Removed, or a new build took its place meanwhile.
+        let Some(r) = home.records.iter().find(|r| r.allowed() == a.was) else {
+            self.again = None;
+            return;
+        };
+        let ids: Vec<_> = r.infos(&home.root).iter().map(|p| p.id).collect();
+        let mut state = json!({});
+        let ready = prepare(&mut a.start, &mut state, |give_up| {
+            s.prepare_plugin_build(&ids, give_up)
+        });
+        let origin = a.was.origin.clone();
+        match ready {
+            Ok(None) => return,
+            Ok(Some(_)) if allow_again(&origin, hash, cx).is_ok() => {}
+            _ => {
+                self.kept_out.insert(origin);
+            }
+        }
+        self.again = None;
+    }
+
     pub fn access(&mut self, job: u64, yes: bool, cx: &mut App) {
         let Some(r) = self.requests.front_mut().filter(|r| {
             r.question.job == job
                 && r.state.borrow()["finished"] != true
-                && !cx
-                    .global::<Home>()
-                    .allows(r.key.as_deref(), &r.question.path)
+                && !cx.global::<Home>().allows(Some(&r.key), &r.question.path)
         }) else {
             return;
         };
@@ -614,29 +709,19 @@ impl Queue {
                 .insert((r.question.agent.clone(), r.question.path.clone()));
             return;
         }
-        let home = cx.global_mut::<Home>();
-        // An agent that has a key for another path keeps it.
-        let key = match r.key.take().filter(|key| home.knows(key)) {
-            Some(key) => key,
-            None => {
-                match new_key() {
-                    Ok(key) => key,
-                    Err(e) => {
-                        r.state.replace(json!({"finished":true,"error":format!("Moss could not make a key. {e}")}));
-                        return;
-                    }
-                }
-            }
-        };
-        home.grants.insert((digest(&key), r.question.path.clone()));
-        r.key = Some(key);
-        r.tell = true;
+        cx.global_mut::<Home>()
+            .grants
+            .insert((digest(&r.key), r.question.path.clone()));
     }
 
     /// A build whose files changed since the person allowed them. It waits even
     /// while agents are off.
-    pub fn changed(&self, cx: &mut App) -> Option<Question> {
+    pub fn changed(&mut self, s: &mut Session, cx: &mut App) -> Option<Question> {
         if !cx.has_global::<Home>() {
+            return None;
+        }
+        self.finish_again(s, cx);
+        if self.again.is_some() {
             return None;
         }
         let home = cx.global_mut::<Home>();
@@ -691,9 +776,16 @@ impl Queue {
                     &home.root,
                 )
                 .map_err(|e| format!("Check the bundle path. {e}"))?;
-                let key = args["key"]
-                    .as_str()
-                    .map(|key| key.chars().take(128).collect());
+                // Only this answer gives a new key. Others with the same name can
+                // read the job.
+                let known = args["key"].as_str().filter(|key| home.knows(key));
+                let (key, new) = match known {
+                    Some(key) => (key.to_owned(), false),
+                    None => (
+                        new_key().map_err(|e| format!("Moss could not make a key. {e}"))?,
+                        true,
+                    ),
+                };
                 let state = Rc::new(RefCell::new(json!({"queued":true,"finished":false})));
                 let job = desk.plugin_job(s, state.clone()).map_err(|e| e.text)?;
                 let question = Question {
@@ -704,22 +796,25 @@ impl Queue {
                 };
                 self.requests.push_back(Request {
                     question,
-                    key,
-                    tell: false,
+                    key: key.clone(),
                     state,
                     cancelled: Default::default(),
                     worker: None,
                     tested: None,
                     former: vec![],
                 });
-                Ok(json!({"job":job,"queued":true,"finished":false}))
+                let mut answer = json!({"job":job,"queued":true,"finished":false});
+                if new {
+                    answer["key"] = key.into();
+                }
+                Ok(answer)
             }
             _ => Err("Use plugin guide in the MCP helper.".into()),
         }
     }
 
     pub fn tick(&mut self, s: &mut Session, cx: &mut App) -> Option<Question> {
-        let changed = self.changed(cx);
+        let changed = self.changed(s, cx);
         let asked = self.next(s, cx);
         changed.or(asked)
     }
@@ -742,7 +837,7 @@ impl Queue {
         }
         let allowed = r.worker.is_some()
             || r.tested.is_some()
-            || cx.global::<Home>().allows(r.key.as_deref(), &q.path);
+            || cx.global::<Home>().allows(Some(&r.key), &q.path);
         let result = if allowed {
             r.poll(s, cx)
         } else if self.refused.contains(&(q.agent.clone(), q.path.clone())) {
@@ -752,16 +847,11 @@ impl Queue {
                 "The person must allow this in the Moss window.".into();
             return Some(q.clone());
         };
-        let mut answer = match result {
+        let answer = match result {
             Ok(None) => return None,
             Ok(Some(answer)) => answer,
             Err(e) => json!({"finished":true,"error":e}),
         };
-        if r.tell
-            && let Some(key) = &r.key
-        {
-            answer["key"] = key.clone().into();
-        }
         r.state.replace(answer);
         self.requests.pop_front();
         None
@@ -769,6 +859,7 @@ impl Queue {
 }
 
 const RECORDING: &str = "The recording has to end first.";
+const PREVIOUS_CHANGED: &str = "The installed build changed since the person allowed it, so Moss did not load it to compare settings.";
 const BOUNCE: &str = "A bounce has to end first.";
 
 fn prepare(
@@ -865,7 +956,7 @@ impl Request {
                 root: home.root.clone(),
                 origin: path.clone(),
                 agent: self.question.agent.clone(),
-                key: self.key.clone().unwrap_or_default(),
+                key: self.key.clone(),
                 previous: previous.cloned(),
                 reserved: reserved(lib.read(cx), &ids),
             };

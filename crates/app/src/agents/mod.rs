@@ -186,7 +186,7 @@ impl Agents {
             }
             // A plug-in that changed since the person allowed it asks without agents too.
             let status = Status {
-                plugin: self.plugins.changed(cx),
+                plugin: self.plugins.changed(s, cx),
                 declined_plugins: self.plugins.has_declines(),
                 ..Default::default()
             };
