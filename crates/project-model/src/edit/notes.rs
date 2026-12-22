@@ -353,6 +353,24 @@ impl Editor {
         self.change_notes(source, &moved, &label)
     }
 
+    /// Transposes notes by a number of semitones, all of them or none: if one
+    /// would leave keys 0 to 127, they all stay. [`Self::move_notes`] would
+    /// take C8 an octave up only to G8, which is no octave.
+    pub fn transpose_notes(
+        &mut self,
+        source: SourceId,
+        ids: &[NoteId],
+        semitones: i32,
+    ) -> Result<(), EditError> {
+        let notes = self.changed(source, ids, |note| *note);
+        let fits = |note: &Note| (0..=127).contains(&(i32::from(note.key) + semitones));
+        if notes.iter().all(fits) {
+            self.move_notes(source, ids, 0, semitones)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Makes notes longer or shorter by the same time.
     pub fn resize_notes(
         &mut self,

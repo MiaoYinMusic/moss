@@ -859,7 +859,7 @@ fn edit_regions(e: &mut Editor, event: &RegionEvent) -> Result<(), EditError> {
                 return e.set_region_transpose(&ids(regions), i32::from(*semitones));
             }
             edit_notes(e, &ids(regions), "Transpose Notes", |e, source, notes| {
-                e.move_notes(source, notes, 0, (*semitones).into())
+                e.transpose_notes(source, notes, (*semitones).into())
             })
         }
         SetVelocity { regions, offset } => {

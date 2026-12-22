@@ -113,6 +113,8 @@ actions!(
         UnpackTakesToTracks,
         TransposeUp,
         TransposeDown,
+        TransposeOctaveUp,
+        TransposeOctaveDown,
         NudgeLeft,
         NudgeRight,
         PreviousRegion,
@@ -279,6 +281,8 @@ pub const COMMANDS: &[Command] = &[
     command::<UnpackTakesToTracks>("Unpack Take Folder to New Tracks", "ctrl-shift-cmd-u"),
     command::<TransposeUp>("Transpose +1 Semitone", "alt-up"),
     command::<TransposeDown>("Transpose −1 Semitone", "alt-down"),
+    command::<TransposeOctaveUp>("Transpose +1 Octave", "alt-shift-up"),
+    command::<TransposeOctaveDown>("Transpose −1 Octave", "alt-shift-down"),
     command::<NudgeLeft>("Nudge Region Position Left", "alt-left"),
     command::<NudgeRight>("Nudge Region Position Right", "alt-right"),
     command::<PreviousRegion>("Select Previous Region", "left"),
@@ -373,6 +377,8 @@ impl Command {
                 | "q"
                 | "alt-up"
                 | "alt-down"
+                | "alt-shift-up"
+                | "alt-shift-down"
                 | "alt-left"
                 | "alt-right"
         )
@@ -707,6 +713,8 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
             item::<Quantize>(),
             item::<TransposeUp>(),
             item::<TransposeDown>(),
+            item::<TransposeOctaveUp>(),
+            item::<TransposeOctaveDown>(),
             line(),
             item::<ToggleFlex>(),
             item::<SliceAtTransients>(),
@@ -893,6 +901,40 @@ mod tests {
         // These are key bindings.
         assert_eq!(label("enter"), None);
         assert_eq!(label("backspace"), None);
+    }
+
+    #[test]
+    fn octaves_follow_the_semitones_in_the_functions_menu() {
+        let functions = app_menus(&[], None)
+            .into_iter()
+            .find(|m| m.name == "Functions")
+            .unwrap();
+        let names: Vec<_> = (functions.items.iter())
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.to_string()),
+                _ => None,
+            })
+            .collect();
+        let at = names.iter().position(|n| n == "Transpose +1 Semitone");
+        assert_eq!(
+            names[at.unwrap()..][..4],
+            [
+                "Transpose +1 Semitone",
+                "Transpose −1 Semitone",
+                "Transpose +1 Octave",
+                "Transpose −1 Octave"
+            ]
+        );
+        assert_eq!(Command::of::<TransposeOctaveUp>().key_hint(), "⌥⇧↑");
+        assert_eq!(Command::of::<TransposeOctaveDown>().key_hint(), "⌥⇧↓");
+        // As with the semitones, the Piano Roll reads these keys itself.
+        for command in [
+            Command::of::<TransposeDown>(),
+            Command::of::<TransposeOctaveUp>(),
+            Command::of::<TransposeOctaveDown>(),
+        ] {
+            assert!(command.regions_only(), "{}", command.label);
+        }
     }
 
     #[test]

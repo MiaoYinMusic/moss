@@ -232,6 +232,8 @@ impl PianoRoll {
             .on_action(note_action::<commands::Quantize>(cx))
             .on_action(note_action::<commands::TransposeUp>(cx))
             .on_action(note_action::<commands::TransposeDown>(cx))
+            .on_action(note_action::<commands::TransposeOctaveUp>(cx))
+            .on_action(note_action::<commands::TransposeOctaveDown>(cx))
             .on_action(note_action::<DeleteSelection>(cx))
     }
 

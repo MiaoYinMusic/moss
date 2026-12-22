@@ -433,6 +433,54 @@ fn notes_move_together_and_stop_at_the_limits() {
 }
 
 #[test]
+fn an_octave_moves_whole_or_not_at_all() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.synth_track("Serum");
+    let clip = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let source = e.project().clip(clip).unwrap().source;
+    // C2 and G2.
+    let all = e
+        .add_notes(source, &[note(0, BEAT, 48), note(BEAT, BEAT, 55)])
+        .unwrap();
+    let keys = |e: &Editor| notes(e, clip).iter().map(|n| n.2).collect::<Vec<_>>();
+    let steps = e.history().len();
+    e.transpose_notes(source, &all, 12).unwrap();
+    assert_eq!(keys(e), [60, 67], "C3 and G3");
+    assert_eq!(e.history().len(), steps + 1);
+    band.sync_all();
+    assert_eq!(keys(&band.editors[1]), [60, 67], "the others have it too");
+
+    let e = &mut band.editors[0];
+    e.transpose_notes(source, &all, -12).unwrap();
+    assert_eq!(keys(e), [48, 55]);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(keys(e), [60, 67], "in one step");
+
+    // At the limits nothing moves, and the history stays as it is.
+    e.transpose_notes(source, &all, 53).unwrap();
+    assert_eq!(keys(e), [113, 120]);
+    let steps = e.history().len();
+    e.transpose_notes(source, &all, 12).unwrap();
+    assert_eq!(keys(e), [113, 120], "C8 would only reach G8");
+    assert_eq!(e.history().len(), steps);
+    // A semitone stops at the top key, as it always has.
+    e.transpose_notes(source, &all, 7).unwrap();
+    e.transpose_notes(source, &all, 1).unwrap();
+    assert_eq!(keys(e), [120, 127]);
+    e.transpose_notes(source, &all, -120).unwrap();
+    assert_eq!(keys(e), [0, 7]);
+    let steps = e.history().len();
+    for semitones in [-12, -1] {
+        e.transpose_notes(source, &all, semitones).unwrap();
+    }
+    assert_eq!(keys(e), [0, 7]);
+    assert_eq!(e.history().len(), steps);
+    band.sync_all();
+    assert_eq!(keys(&band.editors[1]), [0, 7]);
+}
+
+#[test]
 fn a_note_at_the_end_of_time_can_be_resized() {
     let mut e = editor(0);
     let track = e.synth_track("Serum");

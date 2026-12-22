@@ -91,7 +91,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Tracks area | Click Scissors in the toolbar, then click a region | Split at the pointer. Click the arrow next to Scissors to return to the Pointer tool |
 | Regions | Semicolon | Move the start of the selection to the playhead |
 | Regions and notes | ⌫ or Delete / ⌥← / ⌥→ | Delete selection / nudge left / nudge right |
-| MIDI | ⌥↑ / ⌥↓ | Transpose up / down one semitone |
+| MIDI | ⌥↑ / ⌥↓, ⌥⇧↑ / ⌥⇧↓ | Transpose up / down one semitone or one octave, also from Functions. Each region, or the notes selected in the Piano Roll, moves only if every note stays between C−2 and G8 |
 | Software instrument channel strip | Click MIDI FX | Insert an effect. Click its name to open the panel. Drag to reorder. Arpeggiator and Chord each have eight presets |
 | MIDI region inspector | Apply MIDI Effects to Region | Write the result to selected regions, remove sustain events used by the arpeggiator, keep other controllers and bypass MIDI effects on the same track. ⌘Z restores everything in one step |
 | More in the region inspector, Piano Roll toolbar | Q-Swing, Q-Strength, Q-Range | Set swing, strength and distance from the grid, then use Quantize |

@@ -132,6 +132,12 @@ impl Render for AudioEditor {
                 .on_action(Self::on::<commands::TransposeDown>(cx, |e, cx| {
                     e.pitch_command(PitchAction::Shift(-100), cx)
                 }))
+                .on_action(Self::on::<commands::TransposeOctaveUp>(cx, |e, cx| {
+                    e.pitch_command(PitchAction::Shift(1200), cx)
+                }))
+                .on_action(Self::on::<commands::TransposeOctaveDown>(cx, |e, cx| {
+                    e.pitch_command(PitchAction::Shift(-1200), cx)
+                }))
                 .on_action(Self::on::<commands::NudgeLeft>(cx, |e, cx| {
                     e.pitch_key(
                         "left",

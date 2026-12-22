@@ -785,6 +785,41 @@ fn fits_the_full_midi_range_and_refuses_out_of_range_group_edits(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn an_octave_moves_only_when_every_note_has_room(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut c = content();
+    let notes = Arc::make_mut(&mut c.notes);
+    // C8, and G−2, which has no octave below it.
+    notes[0].key = 120;
+    notes[1].key = 7;
+    r.set(Some(c));
+    r.cx.simulate_click(r.at(2100 * T, 62), NONE);
+    r.key("alt-shift-up");
+    r.key("alt-shift-down");
+    r.key("cmd-a");
+    r.key("alt-shift-up");
+    r.key("alt-shift-down");
+    // As from the menus.
+    r.cx.dispatch_action(crate::commands::TransposeOctaveUp);
+    r.cx.dispatch_action(crate::commands::TransposeOctaveDown);
+    r.key("alt-up");
+    r.key("alt-down");
+    let transpose = |ids: &[u128], semitones| RollEvent::Transpose {
+        ids: ids.to_vec(),
+        semitones,
+    };
+    assert_eq!(
+        r.edits(),
+        [
+            transpose(&[2], 12),
+            transpose(&[2], -12),
+            transpose(&[1, 2, 3], 1),
+            transpose(&[1, 2, 3], -1),
+        ]
+    );
+}
+
+#[gpui::test]
 fn a_velocity_edit_sets_the_next_pencil_velocity(cx: &mut TestAppContext) {
     let r = Rig::new(cx);
     let x = r.at(960 * T, 60).x;
