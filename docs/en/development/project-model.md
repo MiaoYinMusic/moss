@@ -246,7 +246,6 @@ If you have already received a collaborator’s move into a stack, undoing stack
 | A joins two regions and B adds, deletes or moves notes or edits velocity or controllers in one | Both survive. Joining copies notes into a new region. B’s computer reapplies B’s edit there as B’s step and follows further joins or splits by A |
 | Both join the same regions, then each edits notes or records MIDI into the result | One new region contains both sets of notes. If one person undoes the join, the region uses the other person’s copied notes and carries new notes along. Different spacing makes the joins distinct, so the later one goes back. This can happen after a move or trim or when only one person knows an intervening section was removed |
 | A joins two regions and B changes the gain, position or length of one or deletes it | The join stands. B’s change drops out of the song and Moss tells B. If B moved all the joined regions by the same distance, the result moves too |
-| A joins regions by drawing out the first one, and B moves only that one, without moving sections | A’s join goes back, so the music of the others stays where it was. Moss tells A. If B moved sections, the join stands and Moss tells A where the music is now |
 | A converts an alias to an independent copy while B edits its notes | The copy contains the notes from before B’s edit. Moss tells B |
 | One rearranges sections while the other adds something later in the song, including markers, chords or time or key signatures, or records there | Both survive. The addition stays put. Moss tells the contributor which section now contains it. A performer sees the notice after recording |
 | One rearranges sections and the other edits an existing chord in a section | When the section moves, the edited chord goes with it. If the section disappears, Moss tells the chord editor that the change did not survive |
@@ -254,7 +253,7 @@ If you have already received a collaborator’s move into a stack, undoing stack
 | One edits a key or time signature and the other moves a different section there slightly later | The incoming section supplies its signature. Moss tells the earlier editor that their change has no effect. Undoing the arrangement change restores it |
 | One changes the key inside a section and the other moves another section after it | The key applies until the next key signature, including the incoming section if it has no key of its own. Neither person gets a notice. Doing so would require extra signature writes or many notifications on every move |
 | Both add chords at the same place | Both remain in the document. Each lasts only until the next starts. At equal starts the newer chord appears |
-| One deletes a region or track or joins regions while the other records into them | The recording survives and plays once. Moss restores deleted items and reverses joins. If no part shows it after a split or a take-back removes its region, it gets a region of its own. That region goes again when the old one comes back, as long as nobody has touched it. A copy that another join holds is not made again then. A later deletion or join by the performer or someone who has received the recording stands |
+| One deletes a region or track or joins regions while the other records into them | The recording survives and plays once. Moss restores deleted items and reverses joins. If no part shows it after a split or a take-back removes its region, it gets a region of its own, which Moss never deletes. An alias elsewhere counts as showing it. If somebody later undoes what had hidden the recording, both regions show it until somebody deletes one of them. That is better than losing it. A later deletion or join by the performer or someone who has received the recording stands |
 | Write automation for the same control or tempo | Separate ranges both survive. For overlapping or touching ranges the first to reach the server wins. Deletes and pastes count as writes. Individual drags of different points both survive |
 | Bounce the same material or make two connections that together form a feedback loop | The first to reach the server stands. Moss takes back the entire later step. A track, its regions and its enclosing Summing Stack count as the same material |
 | Connect the same instrument output pair | The first connection wins. The other bus stays empty |
@@ -276,13 +275,13 @@ If you have already received a collaborator’s move into a stack, undoing stack
 
    Moss saves take-backs immediately like any change. After a crash it can see which ones already ran, so it neither repeats nor misses them.
 
-   A take-back can arrive after somebody has built on the song without it, or be made a second time because something older arrived. Moss then judges those later steps again, also if the take-back’s author knew them. A step that stood on the change goes back too. Otherwise its author learns where the song has changed around it.
+   A take-back also restores what older steps wrote, so the song can change around a step that the take-back’s author already knew. Moss then tells the author of that step where it is now. It does not repeat what it has already said since the project was opened.
 4. If someone else has already built on the change, both edits stand (“Keep …”). Moss tells both people what to check.
 5. Moss never takes back recordings.
 6. A notice tells the author who did what at the same time and what happened to their step. Agents also receive notice about their own steps.
 7. Where possible, the author’s computer reapplies cuts, note edits and changes to regions someone else split or joined. It makes an ordinary edit on the current regions. Humans need no notice because no action is necessary. Agents remember note IDs, so Moss tells them when IDs change. If reapplication fails, for example because both edited the same note, Moss leaves things alone and tells the author.
 
-Versions 0.2.3 and earlier never initiate a take-back but understand one from a newer version. If the older client’s change arrives later, it stays. The newer version tells the first editor what to check. Opening an old project rewrites nothing.
+Versions 0.2.3 and earlier never initiate a take-back but understand one from a newer version. If the older client’s change arrives later, it stays. The newer version tells the first editor what to check. Opening an old project rewrites nothing. Rules added after 0.2.8 only apply to steps that arrive after opening, so what an earlier version has settled stays.
 
 ### Undo and history
 

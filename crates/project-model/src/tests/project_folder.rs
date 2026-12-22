@@ -8,7 +8,7 @@ use super::*;
 use crate::{EditError, FolderError, InputChannels, UndoScope};
 
 /// A folder of its own for each test, removed at the end.
-pub(super) struct Scratch(PathBuf);
+pub(super) struct Scratch(pub PathBuf);
 
 impl Scratch {
     pub fn new(name: &str) -> Self {
