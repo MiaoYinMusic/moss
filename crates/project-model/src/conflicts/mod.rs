@@ -980,14 +980,18 @@ impl Editor {
             _ => None,
         };
         let moves_apart = |carrier: ObjectId, write: &Write| {
+            if write.field != Field::PLACEMENT || theirs.frames != Frames::Same {
+                return false;
+            }
+            // A trim can write the place that the region has.
+            let then = self.past().zero(carrier, |at| self.knew(&other.change, at));
             let mut drawn = (shape.heirs.iter())
                 .filter(|(region, heirs)| **region != carrier && heirs.contains(&carrier));
             let place_of = |region: ObjectId| {
                 let mut writes = other.change.writes.iter();
                 writes.find(|w| (w.object, w.field) == (region, Field::PLACEMENT))
             };
-            write.field == Field::PLACEMENT
-                && theirs.frames == Frames::Same
+            then.is_some_and(|then| zero(write) != Some(then))
                 && drawn.any(|(region, _)| place_of(*region).and_then(zero) != zero(write))
         };
         let breaks = |write: &Write| {
@@ -1025,6 +1029,19 @@ impl Editor {
         let news = seen(&steps[self.looked.told.min(steps.len())..]);
         let (mut least, mut end) = (u64::MAX, steps.len());
         let mut losers = Vec::new();
+        // Where each change has been taken back, with the numbers.
+        let take_backs = OnceCell::new();
+        let take_backs = || {
+            take_backs.get_or_init(|| {
+                let mut all = HashMap::<_, Vec<_>>::new();
+                for (place, step) in steps.iter().enumerate() {
+                    if let Some(gone) = step.change.takes_back() {
+                        all.entry(gone).or_default().push((place, step.number));
+                    }
+                }
+                all
+            })
+        };
         for &place in history.rebuilt.iter().rev() {
             least = least.min(seen(&steps[place + 1..end]));
             end = place;
@@ -1045,12 +1062,9 @@ impl Editor {
                     return false;
                 };
                 let is_new = other.number.is_none_or(|n| n > step.change.seen);
-                is_new
-                    && steps[..place].iter().any(|first| {
-                        first.change.id != other.change.id
-                            && first.change.id.is_behind(gone)
-                            && first.number.is_some_and(|n| n <= step.change.seen)
-                    })
+                let firsts = take_backs().get(&gone).into_iter().flatten();
+                let mut known = firsts.filter(|(at, _)| *at < place);
+                is_new && known.any(|(_, number)| number.is_some_and(|n| n <= step.change.seen))
             };
             let has_crossed = |other: &&Step| {
                 other.has_arrived && (other.change.seen < number || renews_known(other))
@@ -1725,55 +1739,63 @@ impl Editor {
         Ok(())
     }
 
-    /// A region that was made for a recording, see [`Self::look_at_news`], goes again when
-    /// all that it shows is heard in another region again: what had hidden it has been taken
-    /// back since. Only if nobody has done anything to it, or the notes would play twice.
+    /// A region that was made for a recording, see [`Self::look_at_news`], goes again when an
+    /// ordinary region plays all that it shows: what had hidden that has been taken back since.
+    /// Only if nobody has done anything to it, or the notes would play twice.
     fn drop_spare_rescues(&mut self) -> Result<(), EditError> {
         let steps = &self.history.steps;
-        let made = steps.iter().enumerate().filter(|(_, step)| {
-            self.is_by_me(step)
-                && step.change.kind == ChangeKind::Automatic
-                && step.change.label == KEEP_RECORDING
-        });
-        let made = made.flat_map(|(place, step)| {
+        let is_rescue = |step: &Step| {
+            step.change.kind == ChangeKind::Automatic && step.change.label == KEEP_RECORDING
+        };
+        // Those of everybody, so that a region made for one recording never counts for
+        // another one. Each computer would delete its own.
+        let mut rescues = BTreeMap::new();
+        for (place, step) in steps.iter().enumerate().filter(|(_, step)| is_rescue(step)) {
             let born = step.change.writes.iter();
             let born = born.filter(|w| w.value == Value::Birth(Birth::Clip));
-            born.map(move |w| (place, w.object))
-        });
-        let untouched = made.filter(|(place, region)| {
-            let mut later = steps[place + 1..].iter();
-            !later.any(|step| step.change.writes.iter().any(|w| w.object == *region))
-        });
-        let regions: Vec<_> = untouched.map(|(_, region)| region).collect();
-        if regions.is_empty() {
+            rescues.extend(born.map(|w| (w.object, (place, self.is_by_me(step)))));
+        }
+        if !rescues.values().any(|(_, is_mine)| *is_mine) {
             return Ok(());
         }
-        // One of two that show the same stays.
+        let mut touched = HashSet::new();
+        for (place, step) in steps.iter().enumerate() {
+            for write in &step.change.writes {
+                let made = rescues.get(&write.object);
+                if made.is_some_and(|(at, _)| *at < place) {
+                    touched.insert(write.object);
+                }
+            }
+        }
+        let mine: Vec<_> = { rescues.iter() }
+            .filter(|(region, (_, is_mine))| *is_mine && !touched.contains(*region))
+            .map(|(region, _)| *region)
+            .collect();
         let spare = |editor: &Self| {
             let project = &editor.project;
-            let mut spare = Vec::new();
-            for region in &regions {
-                let Some(clip) = project.clip(crate::ClipId(*region)) else {
-                    continue;
+            let is_spare = |region: &&ObjectId| {
+                let Some(clip) = project.clip(crate::ClipId(**region)) else {
+                    return false;
                 };
                 if !matches!(editor.birth(clip.source.0), Some(Birth::Midi { .. })) {
-                    continue;
+                    return false;
                 }
                 let notes = project.notes(clip.source);
                 let shows = |clip: &Clip, note: &crate::Note| {
                     clip.source_start < note.end() && note.start < clip.source_end
                 };
+                let plays = |clip: &Clip, note: &crate::Note| {
+                    clip.source_start <= note.start && note.end() <= clip.source_end
+                };
                 let shown: Vec<_> = notes.iter().filter(|note| shows(clip, note)).collect();
                 let others: Vec<_> = (project.clips())
-                    .filter(|other| other.id != clip.id && other.source == clip.source)
-                    .filter(|other| !spare.contains(&other.id.0))
+                    .filter(|other| other.source == clip.source && !other.muted)
+                    .filter(|other| !rescues.contains_key(&other.id.0))
                     .collect();
-                let is_heard = |note: &&crate::Note| others.iter().any(|other| shows(other, note));
-                if !shown.is_empty() && shown.iter().all(is_heard) {
-                    spare.push(*region);
-                }
-            }
-            spare
+                let is_heard = |note: &&crate::Note| others.iter().any(|other| plays(other, note));
+                !shown.is_empty() && shown.iter().all(is_heard)
+            };
+            mine.iter().filter(is_spare).copied().collect::<Vec<_>>()
         };
         let now = spare(self);
         if now.is_empty() {

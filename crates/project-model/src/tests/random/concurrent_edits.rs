@@ -1052,6 +1052,14 @@ fn a_join_comes_apart_if_somebody_else_moves_the_region_that_it_drew_out() {
     Partners::new(30108721).run();
 }
 
+/// Two have made the same join without knowing of each other. One had moved the regions with
+/// a section before, and what she made with another section after. Her computer gave the
+/// first move to the join of the other, and forgot the second. Found by a sweep of seeds.
+#[test]
+fn a_join_that_two_have_made_stays_where_one_has_moved_it() {
+    Partners::new(40058848).run();
+}
+
 /// A region that was made for a recording, and a copy of the recording that was made in a
 /// join of somebody else, or the old region that came back.
 #[test]

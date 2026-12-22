@@ -549,8 +549,12 @@ impl Editor {
                     && values.contains_key(&(write.object, Field::BIRTH))
                 {
                     let key = (write.object, Field::PLACEMENT);
-                    let place = old.later(by_ticks);
-                    self.give(todo, by, true, key, place.into(), old.into());
+                    // If I have made the same, I may have moved it since.
+                    let place = match todo.wanted.get(&key) {
+                        Some(wanted) => wanted.new.clone(),
+                        None => old.later(by_ticks).into(),
+                    };
+                    self.give(todo, by, true, key, place, old.into());
                 }
             }
         }
