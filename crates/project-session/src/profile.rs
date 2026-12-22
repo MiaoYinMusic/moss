@@ -378,8 +378,8 @@ impl Profile {
     /// Call it as often as you like. It only writes what makes a difference.
     pub(crate) fn remember_clock(&self, server: &Address, correction: ClockCorrection) {
         let known = self.clock_correction(server);
-        let change = correction.now() - known.map_or(0, |known| known.now());
-        if change.abs() < ClockCorrection::TOLERANCE_MS {
+        let change = (correction.now()).saturating_sub(known.map_or(0, |known| known.now()));
+        if change.saturating_abs() < ClockCorrection::TOLERANCE_MS {
             return;
         }
         let mut data = self.data.borrow_mut();
@@ -712,11 +712,25 @@ mod tests {
         assert_eq!(repaired, None);
         assert_eq!(profile.clock_correction(&server), Some(fast));
         assert_eq!(profile.clock_correction(&other), None);
-        // The same correction counts again when somebody has set the clock since.
+        // The clock went forward ten minutes while Moss was running.
         let old = ClockCorrection {
-            started_ms: fast.started_ms - 60_000,
+            started_ms: fast.started_ms - 600_000,
             ..fast
         };
+        profile.data.borrow_mut().clocks = BTreeMap::from([(server_id(&server), old)]);
+        profile.save(&profile.data.borrow()).unwrap();
+        drop(profile);
+
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        assert_eq!(profile.clock_correction(&server).unwrap().now(), 0);
+        let moved = ClockCorrection::new(old.milliseconds - 600_000);
+        profile.remember_clock(&server, moved);
+        drop(profile);
+
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        assert_eq!(profile.clock_correction(&server), Some(moved));
+        assert_eq!(moved.now(), -780_000);
+        // The same correction counts again when somebody has set the clock since.
         profile.data.borrow_mut().clocks = BTreeMap::from([(server_id(&server), old)]);
         profile.remember_clock(&server, fast);
         assert_eq!(profile.clock_correction(&server), Some(fast));

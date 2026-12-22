@@ -428,8 +428,8 @@ impl Sharing {
         self.room.tick(core, self.client.as_ref(), is_connected);
     }
 
-    /// Dates the next edits in the time of the server: by its last answer, or as it was in the
-    /// connections before. See [`ClockCorrection`](moss_sharing::ClockCorrection).
+    /// Dates edits by the client's last measurement, which follows changes to the clock.
+    /// Until the first measurement, only the saved correction is available.
     fn set_clock(&self, core: &mut Core) {
         let Some(invite) = self.invite.as_ref().or(self.former.as_ref()) else {
             return;
@@ -1345,7 +1345,7 @@ impl Sharing {
     }
 }
 
-/// Dates the edits in the time of the server from the start, before there is a connection.
+/// Applies the saved correction before the first edit if the start time still matches.
 pub(crate) fn recall_clock(editor: &mut Editor, profile: &Profile) {
     let invite = editor.folder().and_then(invite::last_known);
     let correction = invite.and_then(|invite| profile.clock_correction(&invite.address));

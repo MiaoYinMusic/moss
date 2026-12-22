@@ -4,10 +4,10 @@ use crate::wire;
 
 /// Server time minus the time of this computer, as it was measured the last time.
 ///
-/// It counts until somebody sets the clock of this computer, or starts the computer again.
-/// For a clock that was put right, the correction of the wrong one is an error. After a start,
-/// nobody can tell which of the two it is. Then nothing is corrected, as on a computer that
-/// was never connected, until the server answers again.
+/// It fits the clock of this computer as it was then. When somebody sets that clock,
+/// `Client::clock_correction` moves a measurement of this run of Moss along. For a saved one,
+/// nobody can tell a clock that was put right from a computer that was started again. Then
+/// nothing is corrected, as on a computer that was never connected, until the server answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockCorrection {
     pub milliseconds: i64,
@@ -26,6 +26,16 @@ impl ClockCorrection {
         Self {
             milliseconds,
             started_ms: started_ms(),
+        }
+    }
+
+    /// Only for a measurement from this run. The computer cannot have restarted since.
+    pub(crate) fn adjusted(self) -> Self {
+        let started_ms = started_ms();
+        let set_by = started_ms.saturating_sub(self.started_ms);
+        Self {
+            milliseconds: self.milliseconds.saturating_sub(set_by),
+            started_ms,
         }
     }
 

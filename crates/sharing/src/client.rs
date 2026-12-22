@@ -650,10 +650,11 @@ impl Client {
         now().saturating_add(self.shared.offset.load(Ordering::Relaxed))
     }
 
-    /// From the last answer of the server, also if the connection has ended since. None before
-    /// the first one.
+    /// The last measurement, adjusted if somebody has set the clock since, even offline.
+    /// None until the first usable answer.
     pub fn clock_correction(&self) -> Option<ClockCorrection> {
-        *self.shared.correction.lock().expect("clock")
+        let measured = *self.shared.correction.lock().expect("clock");
+        measured.map(ClockCorrection::adjusted)
     }
 }
 
@@ -1292,6 +1293,27 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_client_follows_a_clock_set_between_answers() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::join(crate::tests::config(listener.local_addr().unwrap(), 1));
+        let start = ClockCorrection::new(0).started_ms;
+        for set_by in [600_000, -600_000, 300, -300] {
+            let measured = ClockCorrection {
+                milliseconds: 42,
+                started_ms: start - set_by,
+            };
+            *client.shared.correction.lock().unwrap() = Some(measured);
+            let moved = client.clock_correction().unwrap();
+            let shift = moved.started_ms - measured.started_ms;
+            assert!(
+                (shift - set_by).abs() < 100,
+                "expected {set_by} ms, got {shift} ms"
+            );
+            assert_eq!(moved.now(), 42 - shift);
+        }
+    }
 
     #[test]
     fn heartbeat_continues_during_an_ordinary_chunk_write() {
