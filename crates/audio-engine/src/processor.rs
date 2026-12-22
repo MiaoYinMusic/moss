@@ -66,7 +66,8 @@ pub trait AudioProcessor: Send {
     ///
     /// `left` and `right` have equal lengths, at most [`MAX_BLOCK`] and never
     /// zero. They hold the track's signal so far: an effect transforms it, an
-    /// instrument overwrites it. `notes` is sorted by offset.
+    /// instrument overwrites it. `notes` is sorted by offset. An effect finds only its
+    /// parameters there, unless it [`takes_notes`](Self::takes_notes).
     ///
     /// Runs on the audio thread: no allocation, locks or logging. A processor
     /// that has to wait for something must give up at `deadline`, or audio drops
@@ -107,6 +108,28 @@ pub trait AudioProcessor: Send {
     /// worked on.
     fn finish(&mut self, _until: Instant, _left: &mut [f32], _right: &mut [f32]) -> bool {
         true
+    }
+
+    /// Whether it hears the notes of the track as an effect. An instrument always
+    /// does. Asked before every block.
+    fn takes_notes(&self) -> bool {
+        false
+    }
+
+    /// Whether it has a note output. The effects behind an effect with one hear only
+    /// what that sends. Many instruments have an output that they never use, so the
+    /// effects behind an instrument hear the track until it sends its first note.
+    fn sends_notes(&self) -> bool {
+        false
+    }
+
+    /// The notes and controllers that it sent in the last block, sorted by offset, at
+    /// most [`MAX_EVENTS`]. The offset is a frame of its sound, so of what went in
+    /// [`latency`](Self::latency) frames before.
+    ///
+    /// Every key that it presses is released later, even if the plugin crashes.
+    fn sent_notes(&self) -> &[NoteEvent] {
+        &[]
     }
 
     /// How many samples later than its input the output is. Asked before every

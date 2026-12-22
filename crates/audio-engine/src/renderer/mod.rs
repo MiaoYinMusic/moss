@@ -33,6 +33,7 @@ pub(super) mod live_input;
 pub(super) mod metronome;
 pub(super) mod midi_performance;
 pub(super) mod mixer;
+pub(super) mod note_path;
 pub(super) mod routing;
 pub(super) mod track;
 
