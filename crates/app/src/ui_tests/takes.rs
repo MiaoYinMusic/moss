@@ -60,6 +60,7 @@ impl<'a> Folder<'a> {
         let start = rig.project(|p| p.clips_on(track).map(|c| c.repeats_until).max().unwrap());
         let start = (start / BAR + 1) * BAR;
         let takes = [60, 62, 64].map(|key| NewMidiTake {
+            alternative: false,
             start,
             end: start + 2 * BAR,
             notes: vec![NewNote {
@@ -1239,6 +1240,7 @@ fn pasting_takes_of_notes_restores_what_was_copied_before_the_edits(cx: &mut Tes
             e.rename_take(Choice::Take(takes[0].id), "Later")?;
             e.delete_take(Choice::Take(takes[1].id))?;
             let pass = NewMidiTake {
+                alternative: false,
                 start: f.start,
                 end: f.start + BAR,
                 notes: vec![NewNote {

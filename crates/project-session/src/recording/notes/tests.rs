@@ -81,8 +81,7 @@ impl Player {
 
     fn played(&mut self) -> Vec<(Ticks, Ticks, u8)> {
         self.take.land(&mut self.editor).unwrap();
-        let notes = self.editor.project().performance(self.track).notes;
-        notes.iter().map(|n| (n.start, n.end, n.key)).collect()
+        self.music()
     }
 
     /// Records takes from the start of a cycle over `bars` bars on.
@@ -932,13 +931,189 @@ fn edits_while_waiting_change_the_preview_and_losing_the_track_ends_it() {
 }
 
 #[test]
-fn a_foot_on_the_pedal_while_listening_makes_no_take_and_silences_nothing() {
-    let mut p = Player::of_takes(1);
-    p.tap(60, 0, BEAT);
-    // In the next two passes somebody only listens, and moves the pedal.
+fn a_foot_on_the_pedal_while_listening_keeps_a_take_but_silences_nothing() {
+    let mut p = Player::of_takes(2);
+    p.tap(60, 0, BAR + BEAT);
     p.play(PEDAL_DOWN, 0, heard(1, BEAT));
     p.play(PEDAL_UP, 0, heard(1, 2 * BEAT));
-    p.take.look(heard(2, BAR - 1), 0., p.cycle);
-    assert_eq!(p.played(), [(BEAT, BEAT + BEAT / 2, 60)]);
-    assert_eq!(p.takes(), [(vec![vec![60]], String::new())]);
+    p.tap(62, 2, BEAT);
+    let tail = (BAR + BEAT, BAR + BEAT + BEAT / 2, 60);
+    assert_eq!(p.played(), [tail]);
+    assert_eq!(
+        p.takes(),
+        [(vec![vec![60], vec![], vec![62, 60]], "Take 1".into())]
+    );
+    p.choose(0, 2);
+    assert_eq!(p.music(), [(BEAT, BEAT + BEAT / 2, 62), tail]);
+}
+
+impl Player {
+    fn music(&self) -> Vec<(Ticks, Ticks, u8)> {
+        let notes = self.editor.project().performance(self.track).notes;
+        notes.iter().map(|n| (n.start, n.end, n.key)).collect()
+    }
+
+    fn choose(&mut self, start: Ticks, index: usize) {
+        let project = self.editor.project();
+        let clip = project
+            .clips_on(self.track)
+            .find(|c| c.start == start)
+            .unwrap();
+        let id = project.takes_of(clip).unwrap().takes[index].id;
+        self.editor
+            .choose_take(clip.id, moss_project_model::Choice::Take(id))
+            .unwrap();
+    }
+
+    fn controls(&self, kind: ControlKind) -> Vec<(Ticks, f32)> {
+        self.editor
+            .project()
+            .performance(self.track)
+            .controls
+            .iter()
+            .filter(|c| c.kind == kind)
+            .map(|c| (c.tick, c.amount))
+            .collect()
+    }
+}
+
+#[test]
+fn a_pass_with_only_a_wheel_or_a_bend_is_kept_but_does_not_play() {
+    for bend in [false, true] {
+        let mut p = Player::of_takes(1);
+        p.play(ON, 60, heard(0, 0));
+        p.play(NoteKind::Off, 60, heard(0, BEAT));
+        for (tick, value) in [(BEAT, 0.7), (2 * BEAT, if bend { 0. } else { 0.2 })] {
+            let event = if bend {
+                NoteKind::PitchBend(value)
+            } else {
+                NoteKind::Control {
+                    controller: 1,
+                    value,
+                }
+            };
+            p.play(event, 0, heard(1, tick));
+        }
+        p.take.look(
+            if bend {
+                heard(1, BAR - 1)
+            } else {
+                heard(2, 10)
+            },
+            0.,
+            p.cycle,
+        );
+        assert_eq!(p.played(), [(0, BEAT, 60)]);
+        assert_eq!(p.takes(), [(vec![vec![60], vec![]], "Take 1".into())]);
+        p.choose(0, 1);
+        let kind = if bend {
+            ControlKind::PitchBend
+        } else {
+            ControlKind::Controller(1)
+        };
+        assert!(
+            p.controls(kind)
+                .starts_with(&[(BEAT, 0.7), (2 * BEAT, if bend { 0. } else { 0.2 })])
+        );
+    }
+}
+
+#[test]
+fn a_region_where_only_the_wheel_was_moved_keeps_playing_its_notes() {
+    let mut p = Player::of_takes(2);
+    p.region_with_note(0, 40);
+    p.region_with_note(BAR, 41);
+    for i in 1..=8 {
+        let wheel = NoteKind::Control {
+            controller: 1,
+            value: i as f32 / 8.,
+        };
+        p.play(wheel, 0, heard(0, i * BEAT / 4));
+    }
+    p.tap(60, 1, BAR);
+    assert_eq!(p.played(), [(0, BEAT, 40), (BAR, BAR + BEAT / 2, 60)]);
+    assert_eq!(p.takes()[0], (vec![vec![40], vec![]], "Take 1".into()));
+    p.choose(0, 1);
+    let moves = p.controls(ControlKind::Controller(1));
+    let expected = (1..=8).map(|i| (i * BEAT / 4, i as f32 / 8.));
+    assert!(moves.into_iter().take(8).eq(expected));
+}
+
+#[test]
+fn the_grid_moves_the_only_key_to_the_next_pass_and_leaves_the_controls_in_their_own_take() {
+    for pedal in [true, false] {
+        let mut p = Player::of_takes(1);
+        p.take.grid = Some(BEAT);
+        if pedal {
+            p.play(PEDAL_DOWN, 0, heard(0, BEAT));
+        } else {
+            p.play(NoteKind::Pressure(0.8), 0, heard(0, BEAT));
+            p.play(NoteKind::Pressure(0.), 0, heard(0, 2 * BEAT));
+        }
+        p.play(ON, 60, heard(0, BAR - BEAT / 4));
+        let end = if pedal {
+            p.play(NoteKind::Off, 60, heard(1, BEAT / 2));
+            BEAT / 2
+        } else {
+            p.play(NoteKind::Off, 60, heard(0, BAR - BEAT / 8));
+            BEAT / 8
+        };
+        p.play(ON, 62, heard(1, BEAT));
+        p.play(NoteKind::Off, 62, heard(1, 2 * BEAT));
+        assert_eq!(p.played(), [(0, end, 60), (BEAT, 2 * BEAT, 62)]);
+        assert_eq!(p.takes(), [(vec![vec![], vec![60, 62]], "Take 2".into())]);
+        p.choose(0, 0);
+        if pedal {
+            assert_eq!(
+                p.controls(ControlKind::Controller(64)),
+                [(BEAT, 1.), (BAR, 0.)]
+            );
+        } else {
+            assert_eq!(
+                p.controls(ControlKind::Pressure),
+                [(BEAT, 0.8), (2 * BEAT, 0.)]
+            );
+        }
+    }
+}
+
+#[test]
+fn turning_expression_volume_or_modulation_to_zero_counts_in_the_next_region() {
+    for (controller, stop) in [(11, 5 * BEAT), (11, 6 * BEAT), (7, 6 * BEAT), (1, 6 * BEAT)] {
+        let mut p = Player::of_takes(2);
+        p.cycle = None;
+        p.region_with_note(0, 40);
+        p.region_with_note(BAR, 41);
+        p.tap(60, 0, BEAT);
+        for (tick, value) in [(2 * BEAT, 1.), (5 * BEAT, 0.)] {
+            p.play(NoteKind::Control { controller, value }, 0, heard(0, tick));
+        }
+        p.take.look(heard(0, stop), 0., None);
+        assert_eq!(p.played(), [(BEAT, BEAT + BEAT / 2, 60)]);
+        assert!(
+            p.controls(ControlKind::Controller(controller))
+                .contains(&(5 * BEAT, 0.))
+        );
+    }
+}
+
+#[test]
+fn a_key_held_from_a_thirty_second_before_the_jump_belongs_to_the_next_pass_if_played() {
+    for (early, more) in [(BEAT / 8, false), (BEAT / 8, true), (BEAT / 20, true)] {
+        let mut p = Player::of_takes(1);
+        p.play(ON, 50, heard(0, 0));
+        p.play(NoteKind::Off, 50, heard(0, BEAT));
+        p.play(ON, 60, heard(0, BAR - early));
+        p.play(NoteKind::Off, 60, heard(1, BEAT));
+        if more {
+            p.play(ON, 62, heard(1, 2 * BEAT));
+            p.play(NoteKind::Off, 62, heard(1, 3 * BEAT));
+        }
+        p.take.look(heard(2, 10), 0., p.cycle);
+        if more {
+            assert_eq!(p.played(), [(0, BEAT, 60), (2 * BEAT, 3 * BEAT, 62)]);
+        } else {
+            assert_eq!(p.played(), [(0, BEAT, 50), (BAR - early, BAR, 60)]);
+        }
+    }
 }

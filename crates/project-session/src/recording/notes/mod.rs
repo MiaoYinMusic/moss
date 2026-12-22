@@ -19,6 +19,9 @@ pub(super) use recovery_log::read;
 /// Somebody who plays this much before the recording begins means its beginning.
 pub(super) const EARLY: Ticks = TICKS_PER_QUARTER / 4;
 
+/// A downbeat can come a thirty-second note early.
+const DOWNBEAT: Ticks = TICKS_PER_QUARTER / 8;
+
 /// What was played this long ago is behind what the engine is working on.
 const SETTLED: Ticks = 2 * TICKS_PER_SHOWN_TICK;
 
@@ -107,6 +110,7 @@ struct RecordedNote {
 /// What was played between two jumps of the cycle, for a take.
 struct Pass {
     number: usize,
+    alternative: bool,
     start: Ticks,
     end: Ticks,
     notes: Vec<RecordedNote>,
@@ -435,6 +439,7 @@ impl NoteTake {
                         .takes
                         .into_iter()
                         .take(plays + 1)
+                        .filter(|take| !take.alternative)
                         .reduce(|before, take| take.over(&before))
                 })
                 .flat_map(|take| take.notes)
@@ -459,11 +464,11 @@ impl NoteTake {
         let has_notes = !played.is_empty();
         let moves = self.moves.iter().filter(|m| m.place >= first);
         // Letting go of a pedal after a jump is not playing, unless there is nothing else.
-        let is_all = !has_notes && moves.clone().all(|m| m.amount == 0.0);
-        let moves = moves.filter(|m| is_all || m.amount != 0.0);
-        if !has_notes {
-            played.extend(moves.clone().map(|m| m.place.pass));
-        }
+        let lets_go =
+            |m: &Move| m.amount == 0. && m.kind.is_held() && m.kind != ControlKind::Controller(1);
+        let is_all = !has_notes && moves.clone().all(lets_go);
+        let moves = moves.filter(|m| is_all || !lets_go(m));
+        played.extend(moves.clone().map(|m| m.place.pass));
         let mut passes: BTreeMap<_, _> = (played.iter())
             .map(|&number| {
                 let before = number.checked_sub(1).map(|before| self.jumps[before].1);
@@ -471,6 +476,7 @@ impl NoteTake {
                 let end = self.jumps.get(number).map_or(self.now.tick, |jump| jump.0);
                 let pass = Pass {
                     number,
+                    alternative: false,
                     start,
                     end: end.max(start + 1),
                     notes: Vec::new(),
@@ -498,22 +504,25 @@ impl NoteTake {
             pass.and_modify(|it| it.moves.push(place.tick));
         }
         // The grid can have moved all that was played in a pass into the next one.
-        let passes = passes.into_values();
         passes
-            .filter(|pass| !has_notes || !pass.notes.is_empty())
+            .into_values()
+            .filter(|pass| !pass.moves.is_empty() || !pass.notes.is_empty())
+            .map(|mut pass| {
+                pass.alternative = has_notes && pass.notes.is_empty();
+                pass
+            })
             .collect()
     }
 
     /// The number of the pass that is heard afterwards: the last one, unless it was cut off
     /// in its first bar.
     fn plays(&self, passes: &[Pass]) -> usize {
-        let [.., before, last] = passes else {
-            return passes.first().map_or(0, |pass| pass.number);
-        };
+        let mut played = passes.iter().rev().filter(|pass| !pass.alternative);
+        let Some(last) = played.next() else { return 0 };
         let bar = self.bars.at(last.start).signature.bar_length();
         let is_cut_off = last.number == self.now.pass && self.is_cycling;
         match is_cut_off && last.end - last.start < bar {
-            true => before.number,
+            true => played.next().unwrap_or(last).number,
             false => last.number,
         }
     }
@@ -558,6 +567,14 @@ impl NoteTake {
         let played_in = start.pass;
         if let Some(grid) = self.grid {
             (start, end) = self.quantized(start, end, released, grid);
+        } else if self.makes_takes() && released.pass > played_in && end - start.tick <= DOWNBEAT {
+            start.pass += 1;
+            start.tick = self.jumps[played_in].1;
+            end = if released.pass == start.pass {
+                released.tick
+            } else {
+                self.jumps[start.pass].0
+            };
         }
         let note = RecordedNote {
             played,
@@ -956,10 +973,11 @@ impl NoteTake {
                 if !has_played {
                     continue;
                 }
-                if pass.number <= plays {
+                if !pass.alternative && pass.number <= plays {
                     heard = Some(takes.len());
                 }
                 takes.push(NewMidiTake {
+                    alternative: pass.alternative,
                     start: pass.start.clamp(start, until - 1),
                     end: pass.end.clamp(start + 1, until),
                     notes: inside(editor, into, until, &here, Some(right)),

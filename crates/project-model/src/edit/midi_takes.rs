@@ -54,6 +54,8 @@ impl OverlappingMidi {
 /// times are of the project.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NewMidiTake {
+    /// A pass of controllers alone when others have notes. Later takes skip it.
+    pub alternative: bool,
     /// It takes the place of what a region has between these times.
     pub start: Ticks,
     pub end: Ticks,
@@ -219,6 +221,7 @@ impl NewMidiTake {
         controls.extend(rest.behind);
         controls.sort_by_key(|c| c.tick);
         Self {
+            alternative: self.alternative,
             start: before.start.min(self.start),
             end: before.end.max(self.end),
             notes,
@@ -284,23 +287,30 @@ impl Editor {
                 &editor.project.notes(clip.source),
                 &editor.project.controls(clip.source),
             );
+            // A new region can have begun with a pass of controllers alone.
+            let skip = into.is_none() && takes[0].alternative;
             let mut base = NewMidiTake {
+                alternative: false,
                 start: clip.source_start,
                 end: clip.source_end,
-                notes,
-                controls,
+                notes: if skip { Vec::new() } else { notes },
+                controls: if skip { Vec::new() } else { controls },
             };
             let mut made = Vec::new();
             for take in others {
                 let (notes, controls) = in_source_time(&clip, &take.notes, &take.controls);
-                base = NewMidiTake {
+                let next = NewMidiTake {
+                    alternative: take.alternative,
                     start: clip.to_source(take.start),
                     end: clip.to_source(take.end),
                     notes,
                     controls,
                 }
                 .over(&base);
-                let source = editor.new_notes(signature, length, &base.notes, &base.controls)?;
+                let source = editor.new_notes(signature, length, &next.notes, &next.controls)?;
+                if !take.alternative {
+                    base = next;
+                }
                 let id = TakeId(editor.new_id());
                 editor.put_midi_take(id, folder.id, source, editor.me);
                 made.push(id);

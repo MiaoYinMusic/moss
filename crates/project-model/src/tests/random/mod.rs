@@ -465,6 +465,7 @@ impl Session {
                 };
                 if number.is_multiple_of(2) {
                     let pass = |key| NewMidiTake {
+                        alternative: false,
                         start: tick,
                         end: tick + 2 * BAR,
                         notes: vec![note(tick, BAR, key), note(tick + BAR, BEAT, key + 2)],

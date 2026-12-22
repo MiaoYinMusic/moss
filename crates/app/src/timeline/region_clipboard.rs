@@ -482,6 +482,7 @@ mod tests {
             let mut e = demo::editor(2, 7);
             let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
             let takes = [60, 62].map(|key| NewMidiTake {
+                alternative: false,
                 start: 0,
                 end: 2 * BAR,
                 notes: [0, BAR]

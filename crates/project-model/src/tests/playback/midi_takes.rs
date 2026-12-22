@@ -14,6 +14,7 @@ const CUTOFF: ControlKind = ControlKind::Controller(74);
 fn pass(start: Ticks, end: Ticks, notes: &[(Ticks, u8)]) -> NewMidiTake {
     let notes = notes.iter().map(|&(start, key)| note(start, BEAT, key));
     NewMidiTake {
+        alternative: false,
         start,
         end,
         notes: notes.collect(),
@@ -1684,6 +1685,7 @@ fn a_chord_and_pedal_go_on_across_two_or_three_regions_of_a_recording() {
         for start in (0..count).map(|i| i * BAR) {
             let clip = e.add_midi_clip(track, start, BAR, "").unwrap();
             let take = NewMidiTake {
+                alternative: false,
                 start,
                 end: start + BAR,
                 notes: [60, 64, 67]
