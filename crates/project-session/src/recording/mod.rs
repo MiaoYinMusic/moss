@@ -494,7 +494,7 @@ impl Recording {
             self.running.notes.push(take);
         }
         self.track_changed(core);
-        let silences = self.running.notes.iter().any(NoteTake::makes_takes);
+        let silences = self.records_midi_takes();
         if silences {
             self.update_overlay();
         }
@@ -880,7 +880,7 @@ impl Recording {
             .preview(|editor| {
                 for take in notes {
                     if !take.is_empty() && !take.can_use_track(editor) {
-                        return Err(EditError::Impossible("the recording needs a new track"));
+                        continue;
                     }
                     take.land_with_rides(editor)?;
                 }
@@ -900,7 +900,11 @@ impl Recording {
         self.overlay.take()
     }
 
-    fn update_overlay(&mut self) {
+    pub fn records_midi_takes(&self) -> bool {
+        self.running.notes.iter().any(NoteTake::makes_takes)
+    }
+
+    pub fn update_overlay(&mut self) {
         let new: BTreeMap<_, _> = if self.is_undone {
             BTreeMap::new()
         } else if self.is_finishing() {

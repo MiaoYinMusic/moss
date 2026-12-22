@@ -238,8 +238,8 @@ fn every_pass_of_the_cycle_is_a_take_and_only_the_last_one_is_heard() {
     rig.stop();
 
     let clip = only_clip(&rig, track);
-    // The previous pass has a note just across the stop. The original is gone.
-    let keys = vec![vec![40], vec![60], vec![62], vec![62, 64]];
+    // The new attack replaces the downbeat that straddles the stop.
+    let keys = vec![vec![40], vec![60], vec![62], vec![64]];
     assert_eq!(takes_of(&rig, &clip), (keys, "Take 3".to_owned()));
     assert_eq!((clip.start, clip.end()), (0, BAR));
     let heard: Vec<_> = played(&rig, track).iter().map(|note| note.2).collect();
@@ -2436,4 +2436,81 @@ fn the_count_in_plays_only_clicks_and_keeps_the_earlier_note_for_playback() {
         rig.play_from(0);
         assert!(between_clicks(&rig.play_for(BEAT_TIME)) > 0.01, "{mode:?}");
     }
+}
+
+#[test]
+fn the_first_block_after_ending_an_empty_take_plays_the_original_again() {
+    let mut missed = Vec::new();
+    for end in ["cancel", "stop", "punch out", "seek"] {
+        for tick in [true, false] {
+            let mut rig = recording_over_an_attack(0, 0);
+            rig.set_cycle(Some((0, BAR)), false);
+            rig.record().unwrap();
+            rig.play_for(Duration::from_millis(100));
+            match end {
+                "cancel" => rig.cancel_recording(),
+                "stop" => rig.stop(),
+                "punch out" => rig.record().unwrap(),
+                _ => rig.seek(0),
+            }
+            if end != "seek" {
+                rig.play_from(0);
+            }
+            if tick {
+                rig.tick();
+            }
+            if peak(&rig.advance(TICK)) <= 0.01 {
+                missed.push((end, tick));
+            }
+            rig.stop();
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn switching_off_the_cycle_just_before_a_jump_keeps_the_old_notes_silent() {
+    for tick in [true, false] {
+        let mut rig = recording_over_an_attack(BAR, 0);
+        rig.set_cycle(Some((0, BAR)), true);
+        rig.record().unwrap();
+        rig.play_for(BAR_TIME - 2 * TICK);
+        rig.advance(TICK);
+        rig.toggle_cycle();
+        if tick {
+            rig.tick();
+        }
+        assert_eq!(peak(&rig.advance(TICK)), 0., "tick {tick}");
+        rig.stop();
+    }
+}
+
+#[test]
+fn punching_out_of_an_empty_take_just_before_an_attack_lets_it_play_at_once() {
+    for tick in [true, false] {
+        let mut rig = recording_over_an_attack(BEAT, 0);
+        rig.record().unwrap();
+        rig.play_for(BEAT_TIME - TICK);
+        rig.record().unwrap();
+        if tick {
+            rig.tick();
+        }
+        assert!(
+            peak(&rig.advance(Duration::from_millis(15))) > 0.01,
+            "tick {tick}"
+        );
+        rig.stop();
+    }
+}
+
+#[test]
+fn seeking_after_recording_a_take_plays_the_new_note_before_the_next_tick() {
+    let mut rig = recording_over_an_attack(BAR, 0);
+    rig.record().unwrap();
+    rig.play_for(BEAT_TIME);
+    let (at, _) = tap(&mut rig, 62, BEAT_TIME);
+    rig.play_for(BAR_TIME);
+    rig.seek(at);
+    assert!(peak(&rig.advance(TICK)) > 0.01);
+    rig.stop();
 }

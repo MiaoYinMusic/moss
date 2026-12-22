@@ -1529,3 +1529,116 @@ fn a_key_and_pedal_go_on_when_the_lower_region_ends_under_the_upper_one() {
     assert_eq!(p.played(), [(BEAT, 5 * BEAT, 60)]);
     assert_eq!(p.pedal(), [(BEAT, true), (5 * BEAT, false)]);
 }
+
+#[test]
+fn losing_one_of_two_tracks_while_finishing_leaves_the_other_take_in_the_preview() {
+    let mut p = Player::of_takes(2);
+    p.region_with_note(0, 40);
+    p.region_with_note(BAR, 41);
+    let mut q = Player::of_takes(1);
+    q.take.track = p
+        .editor
+        .add_track(TrackKind::Instrument, "Pad", None)
+        .unwrap();
+    p.tap(60, 0, 0);
+    q.tap(60, 0, 0);
+    p.editor.delete_tracks(&[q.take.track]).unwrap();
+
+    let mut recording = crate::recording::Recording::default();
+    recording.finishing.notes = vec![p.take, q.take];
+    recording.update_overlay();
+    recording.preview_takes(&mut p.editor, true, &mut Vec::new());
+    let preview = recording
+        .project_for_playback(&p.editor)
+        .performance(p.track);
+    for take in &recording.finishing.notes {
+        take.land(&mut p.editor).unwrap();
+    }
+    assert_eq!(preview, p.editor.project().performance(p.track));
+}
+
+#[test]
+fn a_key_held_across_an_edge_is_drawn_only_inside_each_region_while_finishing() {
+    let mut p = Player::of_takes(2);
+    p.cycle = None;
+    p.region_with_note(BAR, 41);
+    p.play(ON, 62, heard(0, 3 * BEAT));
+    p.play(NoteKind::Off, 62, heard(0, 5 * BEAT));
+    let shown = p.take.shown(&p.editor, true);
+    let spans: Vec<_> = shown
+        .iter()
+        .map(|n| (n.start, n.start + n.length))
+        .collect();
+    assert_eq!(spans, [(3 * BEAT, BAR), (BAR, 5 * BEAT)]);
+    assert_eq!(p.played(), [(3 * BEAT, 5 * BEAT, 62)]);
+}
+
+#[test]
+fn an_early_key_is_drawn_at_the_beginning_of_its_source_while_finishing() {
+    let mut p = Player::new(BAR, true, None);
+    p.take.overlapping = OverlappingMidi::TakeFolder;
+    p.play(ON, 62, heard(0, BAR - BEAT / 8));
+    p.play(NoteKind::Off, 62, heard(0, BAR + BEAT));
+    let shown = p.take.shown(&p.editor, true);
+    assert_eq!(p.played(), [(BAR, BAR + BEAT, 62)]);
+    assert_eq!((shown[0].start, shown[0].length), (BAR, BEAT));
+}
+
+#[test]
+fn recovery_after_a_change_of_signature_keeps_both_takes_even_if_the_other_one_plays() {
+    let mut p = Player::of_takes(1);
+    p.take.look(None, 0., p.cycle);
+    let folder = crate::support::TempFolder::new("diary");
+    p.take.write_to(folder.path()).unwrap();
+    p.tap(60, 0, 0);
+    p.tap(62, 1, 0);
+    p.take.look(heard(1, 3 * BEAT), 0., p.cycle);
+    p.take.save().unwrap();
+    p.editor
+        .set_bpm(moss_project_model::Bpm::new(90.).unwrap())
+        .unwrap();
+    p.editor
+        .set_signature(0, moss_project_model::TimeSignature::new(3, 4))
+        .unwrap();
+    let recovered = read(p.take.path().unwrap(), p.editor.project().bars()).unwrap();
+    let live = p.played();
+    let takes = p.takes()[0].0.clone();
+    p.editor.undo(moss_project_model::UndoScope::Edits).unwrap();
+    p.take = recovered;
+    let restored = p.played();
+    assert_eq!(takes, [vec![60], vec![62]]);
+    assert_eq!(p.takes()[0].0, takes);
+    // Recovery counts the first bar in the signature of the reopened project.
+    assert_eq!(live, [(0, BEAT / 2, 60)]);
+    assert_eq!(restored, [(0, BEAT / 2, 62)]);
+}
+
+#[test]
+fn the_first_attack_snapped_before_a_loop_is_drawn_and_heard_where_it_lands() {
+    let mut p = Player::new(BEAT, true, None);
+    p.take.overlapping = OverlappingMidi::TakeFolder;
+    p.take.grid = Some(BAR);
+    let clip = p.editor.add_midi_clip(p.track, BEAT, BAR, "").unwrap();
+    p.editor.loop_clips(&[clip], Loop::Until(3 * BAR)).unwrap();
+    p.tap(60, 0, BEAT);
+    let shown = p.take.shown(&p.editor, true);
+    assert_eq!(p.played(), [(0, BEAT / 2, 60)]);
+    assert_eq!((shown[0].start, shown[0].length), (0, BEAT / 2));
+}
+
+#[test]
+fn an_early_attack_keeps_its_time_in_a_region_that_already_has_the_pedal() {
+    let mut p = Player::of_takes(3);
+    p.cycle = None;
+    for start in [0, BAR, 2 * BAR] {
+        p.editor.add_midi_clip(p.track, start, BAR, "").unwrap();
+    }
+    let start = 2 * BAR - BEAT / 8;
+    let end = 2 * BAR + BEAT;
+    p.play(PEDAL_DOWN, 0, heard(0, BEAT));
+    p.play(ON, 60, heard(0, start));
+    p.play(NoteKind::Off, 60, heard(0, end));
+    p.play(PEDAL_UP, 0, heard(0, end));
+    assert_eq!(p.played(), [(start, end, 60)]);
+    assert_eq!(p.pedal(), [(BEAT, true), (end, false)]);
+}

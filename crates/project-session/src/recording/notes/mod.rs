@@ -439,16 +439,8 @@ impl NoteTake {
             OverlappingMidi::TakeFolder if is_over => self
                 .regions(editor, self.track)
                 .into_iter()
-                .filter_map(|region| {
-                    let plays = region.plays?;
-                    region
-                        .takes
-                        .into_iter()
-                        .take(plays + 1)
-                        .filter(|take| !take.alternative)
-                        .reduce(|before, take| take.over(&before))
-                })
-                .flat_map(|take| take.notes)
+                .filter_map(|region| region.shown(editor.project()))
+                .flatten()
                 .collect(),
             OverlappingMidi::TakeFolder => {
                 let notes = self.notes_at(self.now);
@@ -916,7 +908,15 @@ impl NoteTake {
         let mut passes = self.passes();
         let plays = self.plays(&passes);
         for pass in &mut passes {
-            // The grid can put the last attack beyond the stop.
+            // The grid can put an attack on either side of the recorded time.
+            if self.grid.is_some() {
+                pass.start = pass
+                    .notes
+                    .iter()
+                    .map(|n| n.start)
+                    .fold(pass.start, Ticks::min)
+                    .max(0);
+            }
             let ends = pass.notes.iter().map(|n| n.start + n.length);
             let moves = pass.moves.iter().map(|tick| tick + 1);
             pass.end = ends.chain(moves).fold(pass.end, Ticks::max);
@@ -1013,27 +1013,7 @@ impl Pass {
             let part = at(note.start);
             played[part.region] |= !early(note, part);
         }
-        for mut note in self.notes {
-            let part = at(note.start);
-            let mut i = part.region;
-            // Only a downbeat on its own belongs to the next region.
-            if !played[i] {
-                note = from_there(note, part.end);
-                i = at(note.start).region;
-                played[i] = true;
-            }
-            loop {
-                takes[i].notes.push(note);
-                let edge = regions[i].end;
-                if note.start + note.length <= edge {
-                    break;
-                }
-                note = from_there(note, edge);
-                i = at(edge).region;
-                played[i] |= note.length > EARLY;
-            }
-        }
-
+        let mut releases = Vec::new();
         let mut held = BTreeMap::new();
         let mut controls = self.controls.iter().peekable();
         for &tick in edges.range(self.start..self.end).chain([&self.end]) {
@@ -1060,13 +1040,46 @@ impl Pass {
                     takes[next].controls.push(NewControl { tick, kind, amount });
                     played[next] |= played[i] && until - tick > EARLY;
                 }
-                if i != next && regions[i].end > tick && !played[next] {
-                    takes[i].controls.push(NewControl {
+                if i != next && regions[i].end > tick {
+                    releases.push((i, next, tick, kind));
+                }
+            }
+        }
+
+        for mut note in self.notes {
+            let part = at(note.start);
+            let mut i = part.region;
+            // Only a downbeat on its own belongs to the next region.
+            if !played[i] {
+                note = from_there(note, part.end);
+                i = at(note.start).region;
+                played[i] = true;
+            }
+            loop {
+                takes[i].notes.push(note);
+                let edge = regions[i].end;
+                if note.start + note.length <= edge {
+                    break;
+                }
+                note = from_there(note, edge);
+                i = at(edge).region;
+                played[i] |= note.length > EARLY;
+            }
+        }
+
+        // A lower region keeps sounding under the next one unless it lets go.
+        for (i, next, tick, kind) in releases {
+            if !played[next] {
+                let controls = &mut takes[i].controls;
+                let at = controls.partition_point(|c| c.tick < tick);
+                controls.insert(
+                    at,
+                    NewControl {
                         tick,
                         kind,
                         amount: 0.,
-                    });
-                }
+                    },
+                );
             }
         }
         for ((region, take), played) in regions.iter_mut().zip(takes).zip(played) {
@@ -1081,6 +1094,29 @@ impl Pass {
 }
 
 impl RegionTakes {
+    /// Draw only the part inside the window. The next region draws the rest.
+    fn shown(self, project: &Project) -> Option<Vec<NewNote>> {
+        let plays = self.plays?;
+        let first = self.takes.iter().map(|take| take.start).min()?;
+        let left = match self.into.and_then(|id| project.clip(id)) {
+            Some(clip) if clip.looped != Loop::Off => clip.start,
+            Some(clip) => clip.to_timeline(0),
+            None => project.bars().at(first).start,
+        };
+        let mut take = self
+            .takes
+            .into_iter()
+            .take(plays + 1)
+            .filter(|take| !take.alternative)
+            .reduce(|before, take| take.over(&before))?;
+        for note in &mut take.notes {
+            let end = (note.start + note.length).min(self.end);
+            note.start = note.start.max(left);
+            note.length = (end - note.start).max(1);
+        }
+        Some(take.notes)
+    }
+
     fn write(
         self,
         editor: &mut Editor,

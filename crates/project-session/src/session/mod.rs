@@ -1545,6 +1545,14 @@ impl Session {
             return;
         }
         if let Some(overlay) = overlay {
+            // A take can already have landed before tick collects its edits.
+            if !is_held && let Some(before) = &self.overlay {
+                news.tracks.extend(
+                    before
+                        .iter()
+                        .filter_map(|(&id, pass)| pass.silences.map(|_| id)),
+                );
+            }
             self.overlay = (!overlay.is_empty()).then_some(overlay);
         }
         if !is_held {
