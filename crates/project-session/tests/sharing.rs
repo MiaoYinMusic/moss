@@ -95,6 +95,11 @@ fn add_file(rig: &mut Rig, seed: u64, frames: u64) -> FileHash {
 /// A recording on a new track.
 fn record(rig: &mut Rig, seed: u64, frames: u64) -> FileHash {
     let file = add_file(rig, seed, frames);
+    add_region(rig, file, frames);
+    file
+}
+
+fn add_region(rig: &mut Rig, file: FileHash, frames: u64) {
     let recording = NewRecording {
         file,
         frames,
@@ -109,7 +114,6 @@ fn record(rig: &mut Rig, seed: u64, frames: u64) -> FileHash {
         })
     })
     .unwrap();
-    file
 }
 
 fn store(rig: &Rig) -> Store {
@@ -1997,6 +2001,79 @@ fn a_full_project_reports_the_upload_refusal_and_stays_connected() {
     assert_eq!(rig.sharing().uploads, Some(1));
     rig.until("refused again", |s| s.sharing().uploads == Some(0));
     assert!(!rig.sharing().upload_errors.is_empty());
+}
+
+#[test]
+fn shorter_server_history_while_a_recording_is_on_its_way() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let folder = TempFolder::new("relay");
+    let server = moss_sharing::Server::start(folder.path(), 0).unwrap();
+    let address = server.address();
+    let relay = moss_sharing::test_relay::Relay::start(address, false);
+    let mut a = Rig::new("Anna");
+    let mut b = Rig::without_project("Ben");
+    // Keep the file outside Anna's project until the server stops.
+    let file = add_file(&mut a, 7, 50_000);
+    let take = path_of(&a, file).unwrap();
+    let pending = a.folder().join("pending.wav");
+    fs::rename(&take, &pending).unwrap();
+
+    a.profile.set_tls_options(relay.options());
+    b.profile.set_tls_options(relay.options());
+    a.profile
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+    a.share().unwrap();
+    b.join(&invite(&a));
+    agree(&mut a, &mut b);
+
+    let project = fs::read_dir(folder.path())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.is_dir())
+        .unwrap();
+    let changes = project.join("changes");
+    let before = fs::metadata(&changes).unwrap().len();
+    add_track(&mut b, "Bass");
+    add_region(&mut a, file, 50_000);
+    agree(&mut a, &mut b);
+    assert_eq!(b.project().clips().len(), 1);
+    assert_eq!(b.files_on_their_way(), 1);
+    let edited = b.project().clone();
+
+    drop(server);
+    assert!(fs::metadata(&changes).unwrap().len() > before);
+    fs::File::options()
+        .write(true)
+        .open(changes)
+        .unwrap()
+        .set_len(before)
+        .unwrap();
+    fs::rename(pending, take).unwrap();
+    let _server = moss_sharing::Server::start(folder.path(), address).unwrap();
+    until([&mut a, &mut b], "both are refused", |rigs| {
+        rigs.iter()
+            .all(|rig| matches!(rig.sharing().status, SharingStatus::Refused(_)))
+    });
+    assert!(!project.join(file.to_string()).exists());
+    assert_eq!(path_of(&b, file), None);
+    assert!(store(&a).verify(&moss_media_files::Hash(file.0)).unwrap());
+    for rig in [&a, &b] {
+        assert_eq!(rig.project(), &edited);
+        let SharingStatus::Refused(reason) = &rig.sharing().status else {
+            unreachable!()
+        };
+        let text = reason.to_lowercase();
+        for word in ["is complete", "backup", "restore"] {
+            assert!(!text.contains(word), "{reason}");
+        }
+        for word in ["missing", "compare", "recordings", "save as", "new project"] {
+            assert!(text.contains(word), "{reason}");
+        }
+    }
 }
 
 #[test]
