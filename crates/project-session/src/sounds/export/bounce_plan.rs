@@ -722,6 +722,9 @@ impl Material for Input<'_> {
     fn is_here(&self, hash: FileHash) -> bool {
         self.sounds.is_here(hash)
     }
+    fn has_note_effect(&self, track: TrackId) -> bool {
+        !self.bypass && self.sounds.slots.has_note_effect(track)
+    }
     fn plays_live(&self, id: TrackId) -> bool {
         self.snapshot.live.contains(&id)
     }

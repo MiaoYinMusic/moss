@@ -67,6 +67,12 @@ pub(crate) trait Material {
     /// Where in the engine the effect of a slot is, if it runs.
     fn place_of(&self, slot: SlotId) -> Option<usize>;
 
+    /// Whether an effect that is not in the files of the instrument hears the notes of
+    /// this track. Then these files are no substitute for the instrument.
+    fn has_note_effect(&self, _: TrackId) -> bool {
+        false
+    }
+
     /// Whether the user has its window open, or has changed it and it is not saved
     /// yet. Then only the plug-in itself sounds right.
     fn is_in_hand(&self, slot: SlotId) -> bool;
@@ -698,6 +704,7 @@ impl Planned {
                 .instrument(track)
                 .is_some_and(|s| s.device.has_knobs())
             && instrument.iter().all(|s| !material.is_in_hand(s.id))
+            && !material.has_note_effect(track)
         {
             let clips = project.clips_on(track).filter(|c| {
                 !c.muted

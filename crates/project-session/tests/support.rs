@@ -312,6 +312,8 @@ pub struct FakePlugins {
     pub starts_at_random: Cell<bool>,
     /// The next ones are not there before this is false again.
     pub is_slow: Rc<Cell<bool>>,
+    /// Whether the next ones say that they take notes, and that they send some.
+    pub note_ports: Cell<[bool; 2]>,
 }
 
 impl FakePlugins {
@@ -412,6 +414,7 @@ impl PluginHost for FakePlugins {
             late_snapshot: Cell::default(),
             refuse: Cell::default(),
             sets: RefCell::default(),
+            note_ports: self.note_ports.get(),
         });
         if !offline {
             self.started.borrow_mut().push(Rc::downgrade(&fake));
@@ -448,6 +451,7 @@ pub struct FakePlugin {
     pub late_snapshot: Cell<bool>,
     pub refuse: Cell<bool>,
     pub sets: RefCell<Vec<(u32, f64)>>,
+    note_ports: [bool; 2],
 }
 
 #[derive(Default)]
@@ -519,6 +523,12 @@ impl Loaded {
 impl LoadedPlugin for Loaded {
     fn output_names(&self) -> &[String] {
         &self.0.outputs
+    }
+    fn takes_notes(&self) -> bool {
+        self.0.note_ports[0]
+    }
+    fn sends_notes(&self) -> bool {
+        self.0.note_ports[1]
     }
     fn take_edits(&self) -> Vec<TimedEdit> {
         self.0.edits.take()

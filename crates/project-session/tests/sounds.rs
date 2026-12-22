@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use moss_audio_engine::{AudioProcessor, NoteEvent, Transport};
+use moss_audio_engine::{AudioProcessor, MAX_EVENTS, NoteEvent, NoteKind, Transport};
 use moss_media_files::{Sound, write_wav};
 use moss_project_model::{
     Bpm, ClipId, FileHash, NewNote, Plugin, SlotId, SourceId, TICKS_PER_QUARTER, TrackId,
@@ -530,6 +530,75 @@ impl AudioProcessor for Arithmetic {
     }
 }
 
+/// Its level is the key that is down.
+#[derive(Default)]
+struct Reed(u8);
+
+impl AudioProcessor for Reed {
+    fn takes_notes(&self) -> bool {
+        true
+    }
+
+    fn reset(&mut self) {
+        self.0 = 0;
+    }
+
+    fn process(
+        &mut self,
+        _: &Transport,
+        notes: &[NoteEvent],
+        _: Instant,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        let mut notes = notes.iter().peekable();
+        for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
+            while let Some(note) = notes.next_if(|note| note.offset as usize <= i) {
+                match note.kind {
+                    NoteKind::On { .. } => self.0 = note.key,
+                    NoteKind::Off if note.key == self.0 => self.0 = 0,
+                    _ => {}
+                }
+            }
+            let level = f32::from(self.0) / 128.0;
+            (*l, *r) = (*l + level, *r + level);
+        }
+    }
+}
+
+/// Sends the notes that it hears an octave higher.
+struct Octave(Vec<NoteEvent>);
+
+impl AudioProcessor for Octave {
+    fn takes_notes(&self) -> bool {
+        true
+    }
+
+    fn sends_notes(&self) -> bool {
+        true
+    }
+
+    fn sent_notes(&self) -> &[NoteEvent] {
+        &self.0
+    }
+
+    fn process(
+        &mut self,
+        _: &Transport,
+        notes: &[NoteEvent],
+        _: Instant,
+        _: &mut [f32],
+        _: &mut [f32],
+    ) {
+        self.0.clear();
+        let higher = |note: &NoteEvent| NoteEvent {
+            key: note.key + 12,
+            ..*note
+        };
+        self.0.extend(notes.iter().map(higher));
+    }
+}
+
 /// Like a fake one, but too slow for a render.
 struct Late(Box<dyn LoadedPlugin>);
 
@@ -583,10 +652,12 @@ impl PluginHost for StrangeHost {
                     false => plugin,
                 };
                 let arithmetic = |times, plus| Box::new(Arithmetic { times, plus }) as Box<_>;
-                let processor = match &*name {
+                let processor: Box<dyn AudioProcessor> = match &*name {
                     "+1" => arithmetic(1.0, 0.125),
                     "x2" => arithmetic(2.0, 0.0),
                     "x0" => arithmetic(0.0, 0.0),
+                    "Reed" => Box::new(Reed::default()),
+                    "Octave" => Box::new(Octave(Vec::with_capacity(MAX_EVENTS))),
                     _ => processor,
                 };
                 (plugin, processor)
@@ -637,6 +708,41 @@ fn effects_work_in_their_order_wherever_they_are_put() {
     rig.move_plugin(second, other, 1).unwrap();
     assert_eq!(result(&mut rig), 2.0, "(0 + 1) * 2 on another track");
     assert_eq!(host.loaded.borrow().len(), 3, "nothing was started again");
+}
+
+#[test]
+fn an_effect_hears_the_notes_of_its_track_and_of_the_note_effect_before_it() {
+    let host = Rc::new(StrangeHost::default());
+    let mut rig = strange_rig(&host);
+    let (track, _, _) = song(&mut rig);
+    let names = ["x0", "Octave", "Reed"].into_iter().zip(20..);
+    let slots: Vec<_> = names
+        .map(|(name, id)| {
+            let slot = rig.insert_plugin(track, arithmetic(id, name), None);
+            slot.unwrap()
+        })
+        .collect();
+    rig.until("they are ready", |session| {
+        slots.iter().all(|slot| is_ready(session, *slot))
+    });
+    fade(&mut rig);
+    // The note of the song lasts for half a second.
+    let check = |sound: &[f32], key: f32| {
+        let (note, rest) = sound.split_at(2 * 24_000);
+        assert!(note.iter().all(|sample| *sample == key / 128.0), "{key}");
+        assert_eq!(peak(rest), 0.0);
+    };
+    check(&listen(&mut rig), 69.0 + 12.0);
+    let sound = bounce(&mut rig, "Octave.wav", Format::Float32);
+    check(&sound, 69.0 + 12.0);
+    rig.bypass_plugin(slots[1], true).unwrap();
+    fade(&mut rig);
+    check(&listen(&mut rig), 69.0);
+    let sound = bounce(&mut rig, "Bypassed.wav", Format::Float32);
+    check(&sound, 69.0);
+    rig.remove_plugin(slots[1]).unwrap();
+    fade(&mut rig);
+    check(&listen(&mut rig), 69.0);
 }
 
 #[test]
