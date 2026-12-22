@@ -484,3 +484,154 @@ fn a_looped_region_gets_only_what_was_played_in_its_first_pass() {
     });
     assert_eq!(player.takes(), expected);
 }
+
+#[test]
+fn aliases_on_two_armed_tracks_get_their_own_takes_even_when_they_play_different_ones() {
+    let mut p = Player::of_takes(1);
+    p.tap(60, 0, 0);
+    p.tap(62, 1, 0);
+    p.take.look(heard(1, BAR - 1), 0.0, p.cycle);
+    p.played();
+    let keys = p.track;
+    let clip = p.editor.project().clips_on(keys).next().unwrap().id;
+    let pad = p
+        .editor
+        .add_track(TrackKind::Instrument, "Pad", None)
+        .unwrap();
+    let to = moss_project_model::ClipTarget {
+        clip,
+        track: pad,
+        start: 0,
+    };
+    let alias = p.editor.copy_clips(&[to], true).unwrap()[0];
+    let first = p
+        .editor
+        .project()
+        .takes_of(p.editor.project().clip(alias).unwrap())
+        .unwrap()
+        .takes[1]
+        .id;
+    p.editor
+        .choose_take(alias, moss_project_model::Choice::Take(first))
+        .unwrap();
+    let shared = shared_sources(
+        p.editor.project(),
+        &[keys, pad],
+        OverlappingMidi::TakeFolder,
+    );
+
+    for (track, key) in [(keys, 70), (pad, 80)] {
+        let mut q = Player::of_takes(1);
+        q.take.track = track;
+        q.take.shared = shared.get(&track).cloned().unwrap_or_default();
+        q.tap(key, 0, 0);
+        q.take.look(heard(0, BAR - 1), 0.0, q.cycle);
+        q.take.land(&mut p.editor).unwrap();
+    }
+    for track in [keys, pad] {
+        p.track = track;
+        assert_eq!(p.takes()[0].0.len(), 3);
+    }
+}
+
+#[test]
+fn each_take_keeps_the_beats_before_the_zero_of_a_region_pulled_left() {
+    let mut p = Player::of_takes(2);
+    let clip = p.editor.add_midi_clip(p.track, BAR, BAR, "").unwrap();
+    p.editor.trim_left(&[(clip, 0)]).unwrap();
+    for pass in 0..2 {
+        for beat in 0..5 {
+            p.tap(60 + beat as u8, pass, beat * BEAT);
+        }
+    }
+    assert_eq!(
+        p.played().iter().map(|n| n.0).collect::<Vec<_>>(),
+        [0, BEAT, 2 * BEAT, 3 * BEAT, BAR]
+    );
+    assert_eq!(p.takes()[0].0.len(), 2);
+}
+
+#[test]
+fn a_take_keeps_a_last_note_that_would_snap_past_the_right_edge() {
+    for existing in [true, false] {
+        let mut p = Player::of_takes(1);
+        p.cycle = None;
+        p.take.grid = Some(BEAT);
+        if existing {
+            let id = p.editor.add_midi_clip(p.track, 0, BAR, "").unwrap();
+            let source = p.editor.project().clip(id).unwrap().source;
+            p.editor
+                .add_notes(
+                    source,
+                    &[NewNote {
+                        start: 0,
+                        length: BEAT,
+                        key: 40,
+                        velocity: 100,
+                    }],
+                )
+                .unwrap();
+        }
+        p.tap(60, 0, BEAT);
+        p.play(ON, 62, heard(0, BAR - BEAT / 4));
+        p.play(NoteKind::Off, 62, heard(0, BAR - BEAT / 8));
+        assert_eq!(p.played().last().unwrap().0, BAR - BEAT / 4);
+    }
+}
+
+#[test]
+fn the_last_take_keeps_the_intro_and_the_end_of_the_previous_pass_even_before_landing() {
+    for count in [true, false] {
+        let mut p = Player::new(0, count, (!count).then(|| heard(0, 0).unwrap()));
+        p.take.overlapping = OverlappingMidi::TakeFolder;
+        p.cycle = Some((BAR, 3 * BAR));
+        p.tap(60, 0, BEAT);
+        p.tap(61, 0, BAR);
+        p.tap(62, 0, 2 * BAR + BEAT);
+        p.tap(63, 1, BAR);
+        p.take.look(heard(1, 2 * BAR), 0., p.cycle);
+        let mut finished: Vec<_> = p.take.finished().notes.iter().map(|n| n.key).collect();
+        finished.sort();
+        let played = p.played();
+        assert_eq!(played.iter().map(|n| n.2).collect::<Vec<_>>(), [60, 63, 62]);
+        assert_eq!(finished, [60, 62, 63]);
+    }
+}
+
+#[test]
+fn a_pedal_held_over_two_regions_starts_the_second_take_down() {
+    let mut p = Player::of_takes(2);
+    for start in [0, BAR] {
+        p.editor.add_midi_clip(p.track, start, BAR, "").unwrap();
+    }
+    p.play(PEDAL_DOWN, 0, heard(0, 3 * BEAT));
+    p.tap(60, 0, 3 * BEAT);
+    p.tap(62, 0, BAR + BEAT);
+    p.play(PEDAL_UP, 0, heard(0, BAR + 2 * BEAT));
+    p.played();
+    let project = p.editor.project();
+    let second = project.clips_on(p.track).find(|c| c.start == BAR).unwrap();
+    let controls = project.controls(second.source);
+    assert_eq!((controls[0].tick, controls[0].amount), (0, 1.));
+}
+
+#[test]
+fn a_note_a_little_before_the_next_region_is_a_note_of_that_region() {
+    let mut p = Player::of_takes(2);
+    p.cycle = None;
+    for start in [0, BAR] {
+        p.editor.add_midi_clip(p.track, start, BAR, "").unwrap();
+    }
+    p.tap(60, 0, 0);
+    p.play(ON, 62, heard(0, BAR - BEAT / 8));
+    p.play(NoteKind::Off, 62, heard(0, BAR + BEAT));
+    p.take.look(heard(0, 2 * BAR - 1), 0.0, None);
+    let played = p.played();
+    assert_eq!(played.len(), 2);
+    assert_eq!(
+        (played[1].0, played[1].1, played[1].2),
+        (BAR, BAR + BEAT, 62)
+    );
+    let starts: Vec<_> = p.regions().iter().map(|region| region.0).collect();
+    assert_eq!(starts, [0, BAR]);
+}

@@ -238,8 +238,8 @@ fn every_pass_of_the_cycle_is_a_take_and_only_the_last_one_is_heard() {
     rig.stop();
 
     let clip = only_clip(&rig, track);
-    // Behind the stop, the last take goes on with what was there.
-    let keys = vec![vec![40], vec![60], vec![62], vec![64, 40]];
+    // The previous pass has a note just across the stop. The original is gone.
+    let keys = vec![vec![40], vec![60], vec![62], vec![62, 64]];
     assert_eq!(takes_of(&rig, &clip), (keys, "Take 3".to_owned()));
     assert_eq!((clip.start, clip.end()), (0, BAR));
     let heard: Vec<_> = played(&rig, track).iter().map(|note| note.2).collect();
@@ -2264,4 +2264,65 @@ fn two_people_each_record_a_duet_and_receive_the_other_performance() {
             })
         },
     );
+}
+
+#[test]
+fn the_old_pedal_is_released_when_recording_a_take() {
+    for (up_inside, before, during) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let (mut rig, track) = pianist();
+        let preferences = Preferences {
+            metronome_while_recording: false,
+            count_in_bars: 1,
+            overlapping_midi: OverlappingMidi::TakeFolder,
+            ..Preferences::default()
+        };
+        rig.set_preferences(preferences).unwrap();
+        rig.tick();
+        let length = if up_inside { 4 * BAR } else { BAR };
+        let clip = rig
+            .edit(|e| e.add_midi_clip(track, 0, length, "Old"))
+            .unwrap();
+        let source = rig.project().clip(clip).unwrap().source;
+        let note = NewNote {
+            start: 0,
+            length: BEAT,
+            key: 40,
+            velocity: 100,
+        };
+        rig.edit(|e| e.add_notes(source, &[note])).unwrap();
+        let pedal = ControlKind::Controller(64);
+        let mut controls = vec![moss_project_model::NewControl {
+            tick: 3 * BEAT,
+            kind: pedal,
+            amount: 1.0,
+        }];
+        if up_inside {
+            controls.push(moss_project_model::NewControl {
+                tick: BAR + BEAT / 2,
+                kind: pedal,
+                amount: 0.0,
+            });
+        }
+        rig.edit(|e| e.add_controls(source, &controls)).unwrap();
+        rig.seek(BAR);
+        if before {
+            rig.play_live(LiveEvent::Sustain(true));
+        }
+        rig.record().unwrap();
+        rig.play_for(BAR_TIME / 2);
+        if during {
+            rig.play_live(LiveEvent::Sustain(true));
+        }
+        rig.play_for(BAR_TIME / 2 + BEAT_TIME);
+        tap(&mut rig, 72, BEAT_TIME / 2);
+        rig.play_for(BAR_TIME);
+        let rest = rig.play_for(BEAT_TIME);
+        rig.stop();
+        assert_eq!(peak(&rest) > 0.001, before || during, "{}", peak(&rest));
+    }
 }

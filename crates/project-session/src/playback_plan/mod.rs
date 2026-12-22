@@ -16,8 +16,8 @@ use moss_audio_engine::{
 };
 use moss_project_model::{
     AudioSpan, Automated, Bars, Clip, ClipId, ControlKind, Dirty, FileHash, Fit, FlexMap, FlexMode,
-    Performance, Project, SlotId, SourceId, SourceKind, Ticks, TrackId, TrackKind, Version,
-    VersionId, begins_behind, gain_of,
+    MAX_TIME, NewControl, NewMidiTake, Performance, Project, SlotId, SourceId, SourceKind, Ticks,
+    TrackId, TrackKind, Version, VersionId, begins_behind, gain_of,
 };
 
 pub(crate) use track_renders::{Behind, PrintPlan};
@@ -25,6 +25,7 @@ pub(crate) use track_renders::{Behind, PrintPlan};
 use track_renders::Prints;
 
 use crate::SAMPLE_RATE;
+use crate::recording::control_of;
 use crate::sounds::FileState;
 use crate::state::{Mix, key_of};
 
@@ -576,11 +577,26 @@ impl Overlay {
                 false => Some(*note),
             }
         });
-        let mut controls: Vec<_> = (planned.controls.iter())
-            .filter(|control| !(from..until).contains(&control.tick))
-            .chain(&*self.controls)
-            .copied()
-            .collect();
+        let (planned, new) = (&planned.controls, &self.controls);
+        let mut controls: Vec<_> = match self.silences {
+            None => planned.iter().chain(&**new).copied().collect(),
+            // What was held before is let go, and comes back behind it.
+            Some((start, end)) => {
+                let before = NewMidiTake {
+                    end: MAX_TIME,
+                    controls: planned.iter().filter_map(new_control).collect(),
+                    ..NewMidiTake::default()
+                };
+                let take = NewMidiTake {
+                    start,
+                    end,
+                    controls: new.iter().filter_map(new_control).collect(),
+                    ..NewMidiTake::default()
+                };
+                let controls = take.over(&before).controls;
+                controls.iter().filter_map(plan_control).collect()
+            }
+        };
         controls.sort_by_key(|control| control.tick);
         let notes = left.chain(self.notes.iter().copied());
         (PlanNote::sorted(notes), controls.into())
@@ -1371,8 +1387,24 @@ pub(crate) fn plan_controls(performance: &Performance) -> Arc<[PlanControl]> {
     controls.collect()
 }
 
+pub(crate) fn plan_control(control: &NewControl) -> Option<PlanControl> {
+    Some(PlanControl {
+        tick: control.tick,
+        kind: note_kind(control.kind, control.amount)?,
+    })
+}
+
+fn new_control(control: &PlanControl) -> Option<NewControl> {
+    let (kind, amount) = control_of(control.kind)?;
+    Some(NewControl {
+        tick: control.tick,
+        kind,
+        amount,
+    })
+}
+
 /// As the engine and plugins get it.
-pub(crate) fn note_kind(kind: ControlKind, value: f32) -> Option<NoteKind> {
+fn note_kind(kind: ControlKind, value: f32) -> Option<NoteKind> {
     Some(match kind {
         ControlKind::Parameter { .. } => return None,
         ControlKind::Controller(controller) => NoteKind::Control { controller, value },

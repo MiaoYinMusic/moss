@@ -27,6 +27,7 @@ mod controls;
 mod input_monitoring;
 mod keyboards;
 mod notes;
+pub(crate) use notes::control_of;
 mod recovery;
 mod take_placement;
 
@@ -48,12 +49,12 @@ pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPrevi
 pub use input_monitoring::SPEAKERS as MONITORING_NOTICE;
 pub use keyboards::Keyboards;
 
-use crate::playback_plan::{Overlay, note_kind};
+use crate::playback_plan::{Overlay, plan_control};
 use crate::state::{Core, key_of};
 use crate::{Preferences, SAMPLE_RATE, SessionError};
 use audio_take::AudioTake;
 use keyboards::Played;
-use moss_audio_engine::{PlanControl, PlanNote};
+use moss_audio_engine::PlanNote;
 use notes::{Beginning, HeldMidiInput, NoteTake, Unsaved};
 use recovery::Unfinished;
 use take_placement::Facts;
@@ -448,7 +449,8 @@ impl Recording {
             core.mix.recorded.clone_from(tracks);
             core.mix.is_new = true;
         }
-        let mut shared = notes::shared_sources(project, &instruments);
+        let mut shared =
+            notes::shared_sources(project, &instruments, core.preferences.overlapping_midi);
         for track in instruments {
             let bars = project.bars().clone();
             let bar = bars.at(from).signature.bar_length();
@@ -848,7 +850,15 @@ impl Recording {
             self.running
                 .notes
                 .iter()
-                .filter_map(|take| Some((take.track, take.repeated()?)))
+                .filter_map(|take| {
+                    let mut music = take.repeated()?;
+                    if let Some((start, _)) = music.silences
+                        && let Some(hands) = self.hands.get(&take.track)
+                    {
+                        music.controls = hands.held_at(start);
+                    }
+                    Some((take.track, music))
+                })
                 .collect()
         };
         if new == self.unsaved {
@@ -867,14 +877,7 @@ impl Recording {
                                 key: note.key,
                                 velocity: f32::from(note.velocity) / 127.0,
                             })),
-                            controls: (unsaved.controls.iter())
-                                .filter_map(|control| {
-                                    Some(PlanControl {
-                                        tick: control.tick,
-                                        kind: note_kind(control.kind, control.amount)?,
-                                    })
-                                })
-                                .collect(),
+                            controls: (unsaved.controls.iter()).filter_map(plan_control).collect(),
                         },
                     )
                 })
