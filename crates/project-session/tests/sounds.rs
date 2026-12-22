@@ -1211,6 +1211,26 @@ fn a_crash_remains_visible_across_projects_until_the_build_changes() {
 }
 
 #[test]
+fn a_plugin_that_may_not_start_is_no_crash_of_its_build() {
+    let mut rig = Rig::new("Anna");
+    rig.plugins.build.set(1);
+    rig.plugins.is_kept_out.set(true);
+    let (_, slot) = rig.add_instrument("Keys");
+    let why = "It did not start: it changed.";
+    rig.until("kept out", |s| {
+        s.slot_state(slot).status == SlotStatus::Crashed(why.into())
+    });
+    let id =
+        moss_project_session::SystemPlugins::id(&rig.project().slot(slot).unwrap().device).unwrap();
+    assert!(rig.plugin_stats(id, ([1; 16], 1)).0.is_empty());
+    // One that cannot start by itself still counts.
+    rig.plugins.is_kept_out.set(false);
+    rig.plugins.is_broken.set(true);
+    rig.restart_plugin(slot).unwrap();
+    rig.until("broken", |s| !s.plugin_stats(id, ([1; 16], 1)).0.is_empty());
+}
+
+#[test]
 fn each_mac_enters_its_build_once_and_an_ordinary_installation_clears_it() {
     let mut rig = Rig::new("Anna");
     rig.plugins.build.set(1);

@@ -301,6 +301,7 @@ impl Home {
             grants: Default::default(),
             system: Default::default(),
             trust: Default::default(),
+            shown: Default::default(),
             checks: vec![],
         };
         home.check_all();

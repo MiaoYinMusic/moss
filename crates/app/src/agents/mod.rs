@@ -187,7 +187,7 @@ impl Agents {
             // A plug-in that changed since the person allowed it asks without agents too.
             let status = Status {
                 plugin: self.plugins.changed(s, cx),
-                declined_plugins: self.plugins.has_declines(),
+                declined_plugins: self.plugins.has_declines(cx),
                 ..Default::default()
             };
             if cx
@@ -288,7 +288,7 @@ impl Agents {
             }
         }
         status.plugin = self.plugins.tick(s, cx);
-        status.declined_plugins = self.plugins.has_declines();
+        status.declined_plugins = self.plugins.has_declines(cx);
         status.connected.sort();
         if cx.try_global::<Status>() != Some(&status) {
             cx.set_global(status);

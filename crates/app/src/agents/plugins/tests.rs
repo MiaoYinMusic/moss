@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::presenters::support::{Rig, TempFolder};
+use gpui::AppContext as _;
 use std::os::unix::fs::symlink;
 
 fn folders() -> (TempFolder, Home, PathBuf) {
@@ -179,9 +180,9 @@ fn consent_is_serial_and_decline_prevents_another_prompt_until_reset(
         queue.access(3, true, cx);
         assert_eq!(queue.tick(&mut rig, cx), Some(q.clone()));
         assert_eq!(fs::read_dir(&cx.global::<Home>().root).unwrap().count(), 0);
-        assert!(!queue.has_declines());
+        assert!(!queue.has_declines(cx));
         queue.access(q.job, false, cx);
-        assert!(queue.has_declines());
+        assert!(queue.has_declines(cx));
         assert!(queue.tick(&mut rig, cx).is_none());
         assert!(queue.tick(&mut rig, cx).is_none());
         for id in 1..=2 {
@@ -198,8 +199,8 @@ fn consent_is_serial_and_decline_prevents_another_prompt_until_reset(
         assert_eq!(queue.tick(&mut rig, cx).unwrap().path, second);
         queue.reconnect("A");
         assert_eq!(queue.refused.len(), 1);
-        queue.retry();
-        assert!(!queue.has_declines());
+        queue.retry(cx);
+        assert!(!queue.has_declines(cx));
     });
 }
 
@@ -509,7 +510,7 @@ fn only_the_files_that_the_person_allowed_load_without_a_question(cx: &mut gpui:
         // A check that began earlier does not load it either, whatever it saw.
         let earlier = guard(&info).unwrap();
         fs::write(&code, b"other").unwrap();
-        let Err(PluginError::NotStarted(why)) = wait(guard(&info).unwrap()) else {
+        let Err(PluginError::NotAllowed(why)) = wait(guard(&info).unwrap()) else {
             panic!("a changed build must not load");
         };
         assert!(wait(earlier).is_err());
@@ -538,7 +539,7 @@ fn only_the_files_that_the_person_allowed_load_without_a_question(cx: &mut gpui:
         let home = cx.global_mut::<Home>();
         home.records[0].build += 1;
         home.remember();
-        let Err(PluginError::NotStarted(why)) = wait(before) else {
+        let Err(PluginError::NotAllowed(why)) = wait(before) else {
             panic!("an old check must not let the new build load");
         };
         assert!(why.contains("new build"), "{why}");
@@ -557,21 +558,34 @@ fn only_the_files_that_the_person_allowed_load_without_a_question(cx: &mut gpui:
         assert!(wait(cx.global::<Home>().guard()(&info).unwrap()).is_err());
         queue.answer(&asked, false, cx);
         assert_eq!(queue.changed(&mut rig, cx), None);
-        assert!(queue.has_declines());
-        queue.retry();
+        assert!(queue.has_declines(cx));
+        // The next project has a queue of its own, and does not ask either.
+        queue = Queue::default();
+        assert_eq!(queue.changed(&mut rig, cx), None);
+        assert!(queue.has_declines(cx));
+        queue.retry(cx);
         assert_eq!(queue.changed(&mut rig, cx), Some(asked.clone()));
 
         // A new build ends a decline, so the next change asks again.
         queue.answer(&asked, false, cx);
         let trust = cx.global::<Home>().trust.clone();
-        trust.borrow_mut().changed.remove(&path);
+        trust.borrow_mut().blocked.remove(&path);
         assert_eq!(queue.changed(&mut rig, cx), None);
-        assert!(!queue.has_declines());
-        trust.borrow_mut().changed.insert(path.clone());
+        assert!(!queue.has_declines(cx));
+        // A click that comes too late changes nothing.
+        queue.answer(&asked, false, cx);
+        queue.answer(&asked, true, cx);
+        assert!(!queue.has_declines(cx) && queue.again.is_none());
+        trust
+            .borrow_mut()
+            .blocked
+            .insert(path.clone(), Blocked::Changed);
         assert_eq!(queue.changed(&mut rig, cx), Some(asked.clone()));
 
         // Files that cannot be read are not allowed, and Settings → Plug-ins tells.
         fs::remove_dir_all(r.bundle(&root)).unwrap();
+        queue.answer(&asked, true, cx);
+        // A double click does not decline it.
         queue.answer(&asked, true, cx);
         let deadline = Instant::now() + Duration::from_secs(30);
         while queue.again.is_some() {
@@ -579,8 +593,153 @@ fn only_the_files_that_the_person_allowed_load_without_a_question(cx: &mut gpui:
             assert!(Instant::now() < deadline, "the hash takes too long");
             thread::sleep(Duration::from_millis(1));
         }
-        assert!(queue.has_declines());
-        assert_eq!(cx.global::<Home>().skipped, [r.folder(&root)]);
+        assert!(!queue.has_declines(cx));
+        assert_eq!(cx.global::<Home>().skipped(), [r.folder(&root)]);
+    });
+}
+
+#[gpui::test]
+fn a_bundle_that_cannot_be_read_is_named_in_settings(cx: &mut gpui::TestAppContext) {
+    let (_dir, home, path) = folders();
+    let root = home.root.clone();
+    let r = installed(&root, &path, &[]);
+    let info = r.infos(&root).remove(0);
+    let link = r.bundle(&root).join("outside");
+    symlink(&path, &link).unwrap();
+    let mut rig = Rig::new("Anna");
+    let mut queue = Queue::default();
+    let tab = cx.update(|cx| {
+        let cache = root.parent().unwrap().join("cache");
+        let lib = PluginLibrary::open_with_scanner(cache, vec![], |_| panic!("no scan")).unwrap();
+        crate::settings::plugins_tab::share(lib, cx);
+        cx.set_global(Home::open(root.clone()).unwrap());
+        refresh(cx);
+        cx.new(crate::settings::plugins_tab::PluginsTab::new)
+    });
+    cx.read(|cx| assert_eq!(tab.read(cx).shown()[0].0, "Ready"));
+    // The check at the start finds it. There is nothing to ask, since Moss could not
+    // record what the person allows.
+    cx.update(|cx| {
+        assert_eq!(asked_after_start(&mut queue, &mut rig, cx), None);
+        assert_eq!(cx.global::<Home>().skipped(), [r.folder(&root)]);
+        let entry = &cx.global::<Home>().look(&rig)["plugins"][0];
+        assert_eq!(
+            (&entry["changed"], &entry["unreadable"]),
+            (&false.into(), &true.into())
+        );
+        let Err(PluginError::NotAllowed(why)) = wait(cx.global::<Home>().guard()(&info).unwrap())
+        else {
+            panic!("files that cannot be read must not load");
+        };
+        assert!(why.contains("could not check Gain") && why.contains("Settings → Plug-ins"));
+    });
+    cx.read(|cx| {
+        let (state, detail) = tab.read(cx).shown()[0];
+        assert_eq!(state, "Unreadable");
+        assert!(detail.contains("add the original bundle again"));
+    });
+    // The next load looks again.
+    fs::remove_file(link).unwrap();
+    cx.update(|cx| {
+        wait(cx.global::<Home>().guard()(&info).unwrap()).unwrap();
+        assert_eq!(queue.changed(&mut rig, cx), None);
+        assert!(cx.global::<Home>().skipped().is_empty());
+    });
+    cx.read(|cx| assert_eq!(tab.read(cx).shown()[0].0, "Ready"));
+    // A changed one says where the person can answer, before and after a decline.
+    fs::write(r.bundle(&root).join("binary"), b"other").unwrap();
+    let mut asked = None;
+    cx.update(|cx| {
+        wait(cx.global::<Home>().guard()(&info).unwrap()).unwrap_err();
+        asked = queue.changed(&mut rig, cx);
+    });
+    cx.read(|cx| {
+        let (state, detail) = tab.read(cx).shown()[0];
+        assert_eq!(state, "Changed");
+        assert!(detail.contains("Moss window"));
+    });
+    cx.update(|cx| {
+        queue.answer(&asked.unwrap(), false, cx);
+        queue.changed(&mut rig, cx);
+    });
+    cx.read(|cx| assert!(tab.read(cx).shown()[0].1.contains("Settings → Agents")));
+}
+
+#[gpui::test]
+fn allow_goes_on_when_the_build_it_waits_for_is_cancelled(cx: &mut gpui::TestAppContext) {
+    let (_dir, home, path) = folders();
+    let root = home.root.clone();
+    let r = installed(&root, &path, &["secret"]);
+    fs::write(r.bundle(&root).join("binary"), b"other").unwrap();
+    let mut rig = Rig::new("Anna");
+    let mut desk = ActionRunner::new("A");
+    let mut queue = Queue::default();
+    cx.update(|cx| {
+        cx.set_global(Home::open(root.clone()).unwrap());
+        let asked = asked_after_start(&mut queue, &mut rig, cx).unwrap();
+        let args = json!({"action":"add","path":path,"key":"secret"});
+        let added = queue.call(&rig, &desk, "A", &args, cx).unwrap();
+        // It is being checked, for as long as `_tx` lives.
+        let (_tx, rx) = mpsc::channel();
+        queue.requests[0].worker = Some(rx);
+        queue.answer(&asked, true, cx);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while queue.again.as_ref().unwrap().hash.is_none() {
+            assert_eq!(queue.changed(&mut rig, cx), None);
+            assert!(Instant::now() < deadline, "the hash takes too long");
+            thread::sleep(Duration::from_millis(1));
+        }
+        // The time for saving settings begins only after the build.
+        queue.again.as_mut().unwrap().start -= Duration::from_secs(11);
+        assert_eq!(queue.changed(&mut rig, cx), None);
+        let again = queue.again.as_ref().expect("the build may still arrive");
+        assert!(again.start.elapsed() < Duration::from_secs(10));
+        // Agents are switched off. Nobody takes the request from the queue.
+        queue.cancel_active();
+        assert!(desk.cancel(&mut rig, added["job"].as_u64().unwrap()));
+        assert_eq!(queue.changed(&mut rig, cx), None);
+        assert!(
+            queue.again.is_none(),
+            "it waits for a build that never comes"
+        );
+        assert_eq!(queue.requests.len(), 1);
+        assert_eq!(cx.global::<Home>().records[0].build, 2);
+        let info = r.infos(&root).remove(0);
+        wait(cx.global::<Home>().guard()(&info).unwrap()).unwrap();
+    });
+}
+
+#[gpui::test]
+fn a_build_queued_with_the_new_key_needs_no_answer_of_its_own(cx: &mut gpui::TestAppContext) {
+    let (_dir, home, path) = folders();
+    let mut rig = Rig::new("Anna");
+    let mut desk = ActionRunner::new("A");
+    let mut queue = Queue::default();
+    cx.update(|cx| {
+        cx.set_global(home);
+        // First declined, then allowed.
+        for yes in [false, true] {
+            queue.retry(cx);
+            let args = json!({"action":"add","path":path});
+            let first = queue.call(&rig, &desk, "A", &args, cx).unwrap();
+            let key = first["key"].as_str().unwrap().to_owned();
+            // The person has not answered yet when the next builds arrive.
+            let keyed = json!({"action":"add","path":path,"key":key});
+            let next = [(); 2].map(|()| queue.call(&rig, &desk, "A", &keyed, cx).unwrap());
+            assert!(next.iter().all(|answer| answer.get("key").is_none()));
+            let asked = queue.tick(&mut rig, cx).unwrap();
+            queue.answer(&asked, yes, cx);
+            while !queue.requests.is_empty() {
+                assert_eq!(queue.tick(&mut rig, cx), None, "asked twice");
+            }
+            assert_eq!(cx.global::<Home>().allows(Some(&key), &path), yes);
+            for answer in [&first, &next[0], &next[1]] {
+                let job = answer["job"].as_u64().unwrap();
+                let error = desk.job(&mut rig, job).unwrap()["error"].to_string();
+                // An allowed one gets as far as the library, which is not open here.
+                assert!(error.contains(if yes { "library" } else { "Declined" }));
+            }
+        }
     });
 }
 

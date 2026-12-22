@@ -1,5 +1,9 @@
 //! Local bundles supplied by agents. Only the window can release a queued add, and
-//! only files that the person allowed are loaded.
+//! files that differ from what the person allowed do not load.
+//!
+//! This finds accidents and programs that do not know of the check. The record lies
+//! beside the bundle, and Moss runs as the person, so a program with the same rights
+//! can change both. The documents say so.
 mod files;
 use files::Stage;
 use gpui::{App, Global};
@@ -131,9 +135,28 @@ struct Allowed {
 pub(crate) struct Trust {
     /// By the path of each installed bundle.
     bundles: BTreeMap<PathBuf, Allowed>,
-    /// Origins whose installed files differ from what the person allowed. They wait
-    /// for the person.
-    changed: BTreeSet<PathBuf>,
+    /// By origin. The answer outlives the project that it was given in.
+    blocked: BTreeMap<PathBuf, Blocked>,
+}
+
+/// Why an installed bundle does not load.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Blocked {
+    /// The files differ from what the person allowed. The window asks.
+    Changed,
+    /// The same, but it asks only after Settings → Agents lets it.
+    Declined,
+    /// Moss could not read the files. The next load tries again.
+    Unreadable,
+}
+
+impl Trust {
+    fn has_changed(&self, origin: &Path) -> bool {
+        matches!(
+            self.blocked.get(origin),
+            Some(Blocked::Changed | Blocked::Declined)
+        )
+    }
 }
 
 impl Record {
@@ -152,8 +175,11 @@ pub(crate) struct Home {
     records: Vec<Record>,
     /// Digests of keys allowed in this run, for paths without a record yet.
     grants: BTreeSet<(String, PathBuf)>,
-    pub(crate) skipped: Vec<PathBuf>,
+    /// Folders without a record that Moss can use.
+    skipped: Vec<PathBuf>,
     trust: Rc<RefCell<Trust>>,
+    /// What Settings → Plug-ins tells of `Trust::blocked`.
+    shown: BTreeMap<PathBuf, Blocked>,
     /// Of the installed files, since Moss started.
     checks: Vec<Reply<()>>,
 }
@@ -162,8 +188,39 @@ impl Home {
     fn forget(&mut self, index: usize) {
         let removed = self.records.remove(index);
         self.grants.retain(|(_, path)| *path != removed.origin);
-        self.trust.borrow_mut().changed.remove(&removed.origin);
+        self.trust.borrow_mut().blocked.remove(&removed.origin);
         self.remember();
+    }
+
+    /// Damaged folders, and bundles that Moss could not read.
+    pub fn skipped(&self) -> Vec<PathBuf> {
+        let trust = self.trust.borrow();
+        let unreadable = self.records.iter().filter(|r| {
+            let folder = r.folder(&self.root);
+            trust.blocked.get(&r.origin) == Some(&Blocked::Unreadable)
+                && !self.skipped.contains(&folder)
+        });
+        let unreadable = unreadable.map(|r| r.folder(&self.root));
+        self.skipped.iter().cloned().chain(unreadable).collect()
+    }
+    /// The state of a bundle that does not load, and what the person can do.
+    pub fn blocked(&self, path: &Path) -> Option<(&'static str, &'static str)> {
+        let trust = self.trust.borrow();
+        let blocked = trust.blocked.get(&trust.bundles.get(path)?.origin)?;
+        Some(match blocked {
+            Blocked::Changed => (
+                "Changed",
+                "Changed since you allowed it. Answer in the Moss window.",
+            ),
+            Blocked::Declined => (
+                "Changed",
+                "Changed since you allowed it. Let it ask again in Settings → Agents.",
+            ),
+            Blocked::Unreadable => (
+                "Unreadable",
+                "Moss cannot read its files. Check permissions or add the original bundle again.",
+            ),
+        })
     }
 
     fn allows(&self, key: Option<&str>, path: &Path) -> bool {
@@ -236,9 +293,11 @@ impl Home {
                     }
                 }
                 let (crashes, late, mean) = s.plugin_stats(p.id, (r.hash(), r.build));
-                let changed = self.trust.borrow().changed.contains(&r.origin);
+                let trust = self.trust.borrow();
+                let changed = trust.has_changed(&r.origin);
+                let unreadable = trust.blocked.get(&r.origin) == Some(&Blocked::Unreadable);
                 entries.push(json!({"name":p.name,"id":public_id(&p),"format":p.id.format.name(),"version":p.version,
-                    "origin":r.origin,"agent":r.agent,"when_ms":r.when,"build":r.build,"sha256":r.sha256,"changed":changed,
+                    "origin":r.origin,"agent":r.agent,"when_ms":r.when,"build":r.build,"sha256":r.sha256,"changed":changed,"unreadable":unreadable,
                     "uses":uses,"crashes":crashes.iter().map(|v|clean(v)).collect::<Vec<_>>(),"late_blocks":late,"mean_us":mean*1e6}));
             }
         }
@@ -303,39 +362,63 @@ fn hashed(rx: &Hashing) -> Poll<io::Result<[u8; 32]>> {
 /// Only what the person allowed loads.
 fn check(trust: &Rc<RefCell<Trust>>, path: &Path, name: &str) -> Option<Reply<()>> {
     let allowed = trust.borrow().bundles.get(path)?.clone();
-    let changed = format!("{name} changed since you allowed it. Answer in the Moss window");
-    if trust.borrow().changed.contains(&allowed.origin) {
-        return Some(Box::pin(std::future::ready(Err(PluginError::NotStarted(
+    // A slot keeps this sentence, so it has to be true before and after the answer.
+    let changed = format!(
+        "{name} changed since you allowed it. Answer in the Moss window. \
+         After a decline, let it ask again in Settings → Agents"
+    );
+    if trust.borrow().has_changed(&allowed.origin) {
+        return Some(Box::pin(std::future::ready(Err(PluginError::NotAllowed(
             changed,
         )))));
     }
     let hashing = hashing(path.to_owned());
     let (trust, path, name) = (trust.clone(), path.to_owned(), name.to_owned());
     Some(Box::pin(async move {
-        let failed =
-            |e: io::Error| PluginError::NotStarted(format!("Moss could not check {name}. {e}"));
-        let rx = hashing.map_err(failed)?;
-        let hash = std::future::poll_fn(|_| hashed(&rx))
-            .await
-            .map_err(failed)?;
+        let hash = match hashing {
+            Ok(rx) => std::future::poll_fn(|_| hashed(&rx)).await,
+            Err(e) => Err(e),
+        };
         let mut trust = trust.borrow_mut();
-        match trust.bundles.get(&path) {
+        let why = match trust.bundles.get(&path) {
+            None => format!("{name} was removed"),
             // A new build or the person's answer came meanwhile. Its slots start again.
-            Some(now) if *now != allowed => Err(PluginError::NotStarted(format!(
-                "A new build of {name} arrived"
-            ))),
+            Some(now) if *now != allowed => format!("A new build of {name} arrived"),
             // Another check saw other files meanwhile.
-            Some(_) if trust.changed.contains(&allowed.origin) => {
-                Err(PluginError::NotStarted(changed))
-            }
-            Some(now) if now.sha256.eq_ignore_ascii_case(&hex(&hash)) => Ok(()),
-            Some(_) => {
-                trust.changed.insert(allowed.origin);
-                Err(PluginError::NotStarted(changed))
-            }
-            None => Err(PluginError::NotStarted(format!("{name} was removed"))),
-        }
+            Some(_) if trust.has_changed(&allowed.origin) => changed,
+            Some(_) => match hash {
+                Ok(hash) if allowed.sha256.eq_ignore_ascii_case(&hex(&hash)) => {
+                    trust.blocked.remove(&allowed.origin);
+                    return Ok(());
+                }
+                Ok(_) => {
+                    trust.blocked.insert(allowed.origin, Blocked::Changed);
+                    changed
+                }
+                Err(e) => {
+                    trust.blocked.insert(allowed.origin, Blocked::Unreadable);
+                    let e = e.to_string();
+                    let e = e.trim_end_matches('.');
+                    format!("Moss could not check {name}. {e}. See Settings → Plug-ins")
+                }
+            },
+        };
+        Err(PluginError::NotAllowed(why))
     }))
+}
+
+/// Tells Settings → Plug-ins what does not load, once for each change.
+fn show_blocked(cx: &mut App) {
+    let home = cx.global_mut::<Home>();
+    if home.shown == home.trust.borrow().blocked {
+        return;
+    }
+    home.shown = home.trust.borrow().blocked.clone();
+    let skipped = home.skipped();
+    crate::settings::plugins_tab::show_skipped(&skipped, cx);
+    if let Some(lib) = crate::settings::plugins_tab::library(cx) {
+        lib.update(cx, |_, cx| cx.notify());
+    }
 }
 
 /// The person allowed changed files. Like a new build, they wait until the files
@@ -363,11 +446,11 @@ fn allow_again(origin: &Path, hash: [u8; 32], cx: &mut App) -> io::Result<()> {
     home.skipped.retain(|p| *p != folder);
     if written.is_ok() {
         home.records[i] = record;
-        home.trust.borrow_mut().changed.remove(origin);
+        home.trust.borrow_mut().blocked.remove(origin);
     } else {
         home.skipped.push(folder);
     }
-    let skipped = home.skipped.clone();
+    let skipped = home.skipped();
     crate::settings::plugins_tab::show_skipped(&skipped, cx);
     refresh(cx);
     written
@@ -475,12 +558,9 @@ impl Add {
             .map(|r| r.infos(&root))
             .unwrap_or_default();
         keep_ids(&old, &infos)?;
-        // The check loads the previous build to compare settings, but only the files
-        // that the person allowed.
-        let changed = previous.as_ref().is_some_and(|r| {
-            !files::bundle(&r.bundle(&root), None, cancelled)
-                .is_ok_and(|hash| hex(&hash).eq_ignore_ascii_case(&r.sha256))
-        });
+        let former = previous
+            .as_ref()
+            .map(|r| (r.bundle(&root), r.sha256.clone()));
         let build = previous.as_ref().map_or(1, |r| r.build + 1);
         let (mut allowed, mut keys) = previous.map(|r| (r.allowed, r.keys)).unwrap_or_default();
         allowed.insert(agent.clone());
@@ -501,11 +581,18 @@ impl Add {
             p.vendor = clean(&p.vendor);
             p.version = clean(&p.version);
             p.categories = clean(&p.categories);
-            let mut report = moss_plugin_host::check_until_cancelled(
-                p,
-                old.iter().filter(|_| !changed).find(|q| q.id == p.id),
-                cancelled,
-            );
+            let mut changed = false;
+            // The check loads the previous build to compare settings, but only the files
+            // that the person allowed. The new build is tried first, which takes a while,
+            // so this looks at them right before.
+            let previous = || {
+                let build = old.iter().find(|q| q.id == p.id)?;
+                let (path, sha256) = former.as_ref()?;
+                changed = !files::bundle(path, None, cancelled)
+                    .is_ok_and(|hash| hex(&hash).eq_ignore_ascii_case(sha256));
+                (!changed).then_some(build)
+            };
+            let mut report = moss_plugin_host::check_until_cancelled(p, previous, cancelled);
             if cancelled.load(Ordering::Relaxed) {
                 return Err(io::Error::other("Cancelled"));
             }
@@ -611,10 +698,9 @@ struct Request {
 #[derive(Default)]
 pub(crate) struct Queue {
     requests: VecDeque<Request>,
+    /// Of agents, by name. [`Blocked::Declined`] is for changed files, since anybody can
+    /// give a name.
     refused: BTreeSet<(String, PathBuf)>,
-    /// Origins of changed builds that the person did not allow. A refusal of a
-    /// name must not hide them, since anybody can give that name.
-    kept_out: BTreeSet<PathBuf>,
     again: Option<Again>,
 }
 
@@ -628,12 +714,22 @@ impl Queue {
     pub fn reconnect(&mut self, name: &str) {
         self.refused.retain(|(agent, _)| agent != name)
     }
-    pub fn has_declines(&self) -> bool {
-        !self.refused.is_empty() || !self.kept_out.is_empty()
+    pub fn has_declines(&self, cx: &App) -> bool {
+        !self.refused.is_empty()
+            || cx.try_global::<Home>().is_some_and(|home| {
+                let trust = home.trust.borrow();
+                trust.blocked.values().any(|b| *b == Blocked::Declined)
+            })
     }
-    pub fn retry(&mut self) {
+    pub fn retry(&mut self, cx: &App) {
         self.refused.clear();
-        self.kept_out.clear();
+        if let Some(home) = cx.try_global::<Home>() {
+            for blocked in home.trust.borrow_mut().blocked.values_mut() {
+                if *blocked == Blocked::Declined {
+                    *blocked = Blocked::Changed;
+                }
+            }
+        }
     }
     /// What the person clicked in the window.
     pub fn answer(&mut self, q: &Question, yes: bool, cx: &mut App) {
@@ -641,10 +737,17 @@ impl Queue {
             return self.access(q.job, yes, cx);
         }
         let home = cx.global::<Home>();
-        let record = home.records.iter().find(|r| r.origin == q.path);
-        if yes
-            && self.again.is_none()
-            && let Some(r) = record
+        let mut trust = home.trust.borrow_mut();
+        // A new build may have come before the click, or this is the second one.
+        let Some(blocked @ Blocked::Changed) = trust.blocked.get_mut(&q.path) else {
+            return;
+        };
+        if self.again.is_some() {
+            return;
+        }
+        if !yes {
+            *blocked = Blocked::Declined;
+        } else if let Some(r) = home.records.iter().find(|r| r.origin == q.path)
             && let Ok(rx) = hashing(r.bundle(&home.root))
         {
             self.again = Some(Again {
@@ -653,10 +756,7 @@ impl Queue {
                 hash: None,
                 start: Instant::now(),
             });
-            return;
         }
-        // Settings → Agents can let it ask again.
-        self.kept_out.insert(q.path.clone());
     }
 
     fn finish_again(&mut self, s: &mut Session, cx: &mut App) {
@@ -677,15 +777,9 @@ impl Queue {
             return;
         };
         let origin = a.was.origin.clone();
+        let block = |why| home.trust.borrow_mut().blocked.insert(origin.clone(), why);
         let Ok(hash) = hashed else {
-            // Settings → Plug-ins tells that Moss cannot read it.
-            let folder = r.folder(&home.root);
-            let home = cx.global_mut::<Home>();
-            home.skipped.retain(|p| *p != folder);
-            home.skipped.push(folder);
-            let skipped = home.skipped.clone();
-            crate::settings::plugins_tab::show_skipped(&skipped, cx);
-            self.kept_out.insert(origin);
+            block(Blocked::Unreadable);
             self.again = None;
             return;
         };
@@ -693,12 +787,14 @@ impl Queue {
             a.hash = Some(hash);
             a.start = Instant::now();
         }
-        // A build of the agent that is on its way takes its place, or follows it.
-        if self
-            .requests
-            .iter()
-            .any(|r| r.question.path == origin && (r.worker.is_some() || r.tested.is_some()))
-        {
+        // A build of the agent that is on its way takes its place, or follows it. One that
+        // was cancelled never arrives, and stays in the queue while agents are off.
+        if self.requests.iter().any(|r| {
+            r.question.path == origin
+                && (r.worker.is_some() || r.tested.is_some())
+                && r.state.borrow()["finished"] != true
+        }) {
+            a.start = Instant::now();
             return;
         }
         let ids: Vec<_> = r.infos(&home.root).iter().map(|p| p.id).collect();
@@ -710,7 +806,9 @@ impl Queue {
             Ok(None) => return,
             Ok(Some(_)) => {
                 if allow_again(&origin, hash, cx).is_err() {
-                    self.kept_out.insert(origin);
+                    // It must not ask at every tick while the folder cannot be written.
+                    let trust = &cx.global::<Home>().trust;
+                    trust.borrow_mut().blocked.insert(origin, Blocked::Declined);
                 }
             }
             // The settings could not be saved. The person is asked again.
@@ -744,6 +842,11 @@ impl Queue {
             return None;
         }
         self.finish_again(s, cx);
+        let asked = self.changed_build(cx);
+        show_blocked(cx);
+        asked
+    }
+    fn changed_build(&self, cx: &mut App) -> Option<Question> {
         if self.again.is_some() {
             return None;
         }
@@ -755,13 +858,10 @@ impl Queue {
                 .is_pending()
         });
         let trust = home.trust.borrow();
-        // A new build or a removal ends a decline.
-        self.kept_out
-            .retain(|origin| trust.changed.contains(origin));
         let r = home
             .records
             .iter()
-            .find(|r| trust.changed.contains(&r.origin) && !self.kept_out.contains(&r.origin))?;
+            .find(|r| trust.blocked.get(&r.origin) == Some(&Blocked::Changed))?;
         Some(Question {
             job: 0,
             agent: r.agent.clone(),
@@ -804,7 +904,11 @@ impl Queue {
                 .map_err(|e| format!("Check the bundle path. {e}"))?;
                 // Only this answer gives a new key. Others with the same name can
                 // read the job.
-                let known = args["key"].as_str().filter(|key| home.knows(key));
+                // The person may not have answered yet. Only the client that got the key of
+                // a waiting job knows it.
+                let known = args["key"]
+                    .as_str()
+                    .filter(|key| home.knows(key) || self.requests.iter().any(|r| r.key == *key));
                 let (key, new) = match known {
                     Some(key) => (key.to_owned(), false),
                     None => (
@@ -945,10 +1049,10 @@ impl Request {
                 let home = cx.global_mut::<Home>();
                 home.records.retain(|r| &r.origin != path);
                 home.records.push(tested.record.clone());
-                home.trust.borrow_mut().changed.remove(path);
+                home.trust.borrow_mut().blocked.remove(path);
                 if home.skipped.contains(&dest) {
                     home.skipped.retain(|p| *p != dest);
-                    let skipped = home.skipped.clone();
+                    let skipped = home.skipped();
                     crate::settings::plugins_tab::show_skipped(&skipped, cx);
                 }
                 refresh(cx);

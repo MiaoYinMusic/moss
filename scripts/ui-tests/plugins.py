@@ -201,6 +201,22 @@ def story():
     print(f"The new build: {softer:.3f} to {halved:.3f}")
     assert abs(halved / softer - .5) < .02, "The new build does not play everywhere"
 
+    # Somebody changes the copy in the profile while the next build is checked. Moss
+    # does not load it to compare settings, says so, and replaces it.
+    installed = next((profile / "Plug-ins").glob("*/Name.clap"))
+    job = add(bundle)
+    deadline = time.monotonic() + 30
+    while not any((profile / "Plug-ins").glob(".stage-*")):
+        assert time.monotonic() < deadline, "The check does not begin"
+        time.sleep(.02)
+    (installed / "Contents/changed.txt").write_text("changed", encoding="utf8")
+    result = complete(job)
+    print("Changed during the check:", json.dumps(result))
+    assert result["installed"] and result["build"] == 3, result
+    assert any("changed since the person allowed it" in remark
+               for remark in result["plugins"][0]["remarks"]), result
+    assert not tool("plugin", action="look")["plugins"][0]["changed"]
+
     # A build that fails leaves the installed one alone.
     for name, bad, word in [
         ("infinite", code.replace("* (float)s->gain", "/ 0.0f"), "finite"),
@@ -211,7 +227,7 @@ def story():
         answer = complete(add(bundle), fails=True)
         print(name, answer)
         assert word in answer, answer
-    assert tool("plugin", action="look")["plugins"][0]["build"] == 2
+    assert tool("plugin", action="look")["plugins"][0]["build"] == 3
     assert abs(bounce("kept.wav") - halved) < .001
 
     # Somebody changes the copy in the profile. The next copy on the track does not start

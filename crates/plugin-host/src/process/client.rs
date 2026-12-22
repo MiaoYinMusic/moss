@@ -42,6 +42,8 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(100);
 pub enum PluginError {
     /// No process could be started for the plugin.
     NotStarted(String),
+    /// Moss kept the plugin from running. It is not the plugin's fault. Contains why.
+    NotAllowed(String),
     /// The plugin is running, but refused. Contains why.
     Refused(String),
     /// The process has ended. Contains how.
@@ -52,7 +54,7 @@ impl fmt::Display for PluginError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             PluginError::NotStarted(why) => write!(f, "cannot start a plugin process: {why}"),
-            PluginError::Refused(why) => f.write_str(why),
+            PluginError::NotAllowed(why) | PluginError::Refused(why) => f.write_str(why),
             PluginError::Ended(how) => write!(f, "the plugin {how}"),
         }
     }

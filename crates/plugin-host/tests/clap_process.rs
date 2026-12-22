@@ -4,6 +4,7 @@
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_plugin_host::{AudioConfig, Health, PluginError, PluginId, PluginProcess, wait_for};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
@@ -146,6 +147,21 @@ fn main() {
         check.problems.is_empty() && check.settings_match,
         "{check:?}"
     );
+    // Looks at the former build only when all of the new one is tried. It may have
+    // changed by then.
+    fs::write(&fault, []).unwrap();
+    let mut asked = 0;
+    let break_it = || {
+        asked += 1;
+        fs::write(&fault, [1]).unwrap();
+        None
+    };
+    let check = moss_plugin_host::check_until_cancelled(fx, break_it, &AtomicBool::new(false));
+    assert!(
+        check.problems.is_empty() && check.settings_match,
+        "{check:?}"
+    );
+    assert_eq!(asked, 1);
     fs::write(fault, []).unwrap();
     for info in [fx, synth] {
         let check = moss_plugin_host::check(info, Some(info));

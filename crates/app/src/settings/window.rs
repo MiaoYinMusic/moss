@@ -1745,7 +1745,7 @@ impl SettingsWindow {
                     )
                     .on_click(|_, _, cx| {
                         if let Some(w) = crate::application::project(cx).cloned() {
-                            w.update(cx, |w, _| w.agents.plugins.retry())
+                            w.update(cx, |w, cx| w.agents.plugins.retry(cx))
                         }
                     }),
                 )
