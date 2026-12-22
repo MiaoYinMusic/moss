@@ -318,7 +318,6 @@ impl Parameters {
             .id(("option", i))
             .debug_selector(move || format!("option-{i}"))
             .when(selected, |d| d.text_color(theme::accent()))
-            .hover(|s| s.bg(theme::accent_soft()))
             .child(name)
             .on_mouse_down(
                 MouseButton::Left,

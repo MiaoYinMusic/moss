@@ -24,7 +24,9 @@ pub enum MenuKey {
 }
 
 impl MenuKeys {
-    /// Begins at a line, such as the value that is in effect.
+    /// Begins at a line, such as the value that is in effect. The rows of such a list
+    /// have no colour for the pointer of their own. It would show a second mark if the
+    /// list opens under the pointer.
     pub fn at(line: usize) -> Self {
         let keys = Self::default();
         keys.marked.set(Some(line));

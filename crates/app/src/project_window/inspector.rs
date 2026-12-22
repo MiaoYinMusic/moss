@@ -939,7 +939,6 @@ impl Inspector {
                     .px_2()
                     .cursor_pointer()
                     .rounded(px(5.))
-                    .hover(|d| d.bg(theme::accent_soft()))
                     .on_click(
                         cx.listener(move |this, _, w, cx| this.close_quantize(Some(q), w, cx)),
                     )
