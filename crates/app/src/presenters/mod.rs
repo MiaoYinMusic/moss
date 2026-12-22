@@ -14,3 +14,6 @@ pub mod projects;
 #[cfg(test)]
 #[path = "../../../project-session/tests/support.rs"]
 pub(crate) mod support;
+#[cfg(test)]
+#[path = "../../../project-session/tests/support/server.rs"]
+pub(crate) mod test_server;

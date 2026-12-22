@@ -81,6 +81,7 @@ AudioInput ─► VoiceIn ─► Gate ─► Encoder ─► VoiceConnection::say
 ```
 
 - `Session` 里的 `Call` 管状态，每次 tick 跟着 `Sharing` 的客户端走：换了客户端就挂断，重新加入，麦克风关掉。收发在 `moss call` 线程里，窗口卡住时不断。睡眠、断线太久和输入被拔掉时，也由它先停止发送，窗口随后说明原因。
+- 只在这台 Mac 上分享的工程没有通话。这时 `Sharing::calls_through` 在两边都不给 `Call` 客户端，状态是 `CallStatus::OnlyHere`。`moss://` 邀请都算只在这台 Mac 上，除非它的地址是 Settings → Sharing 里的服务器，比如故事用的本机回环服务器。对运行这个服务器的那份 Moss 来说，它总是算。
 - 语音有自己的连接，在 `Hello.seen` 里用保留值 `wire::VOICE` 要求。旧服务器按原有规则拒绝，只有那一句原话才算“服务器太旧”。
 - 包的编号按说话人的时钟走，不说话时也走。收听一方靠它算出每个包晚了多少，决定等多久。
 - `VoiceOut` 在电平表和限制器之后加进输出，所以不在混音、渲染和测量里。`VoiceIn` 在录音输入上有自己的位置，不占录音的 64 个。
