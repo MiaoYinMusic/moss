@@ -492,9 +492,11 @@ fn can_hide(field: Field) -> bool {
     )
 }
 
-/// For values of a step that my or another computer has only repeated: the edit that has given
-/// them first. None if nobody has, because a region was deleted that shows nothing any more.
-type FirstEdits = HashMap<(ObjectId, Field), Option<ChangeId>>;
+/// The label of a step that shows a recording again.
+const KEEP_RECORDING: &str = "Keep Recording";
+
+/// Values of a step, each with the edit that has given it first.
+type FirstEdits = HashMap<(ObjectId, Field), ChangeId>;
 
 /// What is found when steps of others are compared with mine.
 #[derive(Default)]
@@ -575,20 +577,22 @@ impl Change {
         self.kind == ChangeKind::Automatic && self.label == KEEP_EDIT
     }
 
+    /// Whether it gives recordings regions of their own, see [`Editor::show_recordings`].
+    fn gives_own_regions(&self) -> bool {
+        self.kind == ChangeKind::Automatic
+            && self.label == KEEP_RECORDING
+            && self.writes.iter().any(|w| w.field == Field::BIRTH)
+    }
+
     /// What a computer has only done again because of others, of the values that can hide a
-    /// recording. Its author knew no more than when they were given first.
+    /// recording. 0.2.8 did not write that down.
     fn repeats(&self) -> FirstEdits {
-        if self.is_renewal() {
-            let writes = self.writes.iter().filter(|w| can_hide(w.field));
-            return writes.map(|w| ((w.object, w.field), w.origin)).collect();
-        }
-        let marks = self.mix_edits().find_map(|edit| match edit {
-            MixEdit::Repeats(marks) => Some(marks),
-            _ => None,
+        let marks = self.mix_edits().flat_map(|edit| match edit {
+            MixEdit::Repeats(marks) => marks,
+            _ => Vec::new(),
         });
-        let marks = marks.into_iter().flatten();
-        let marks = marks.flat_map(|(id, keys)| keys.into_iter().map(move |key| (key, Some(id))));
-        marks.collect()
+        let values = marks.flat_map(|(id, keys)| keys.into_iter().map(move |key| (key, id)));
+        values.collect()
     }
 
     /// Whether the author of this change, which is the step at `place` here, knew the one
@@ -1691,7 +1695,7 @@ impl Editor {
             });
             let mut objects = it.objects;
             objects.retain(|id| !has_notes || !self.is_clip(*id) || self.is_made(*id));
-            self.edit(ChangeKind::Automatic, "Keep Recording", |editor| {
+            self.edit(ChangeKind::Automatic, KEEP_RECORDING, |editor| {
                 for object in objects {
                     editor.put(object, Field::DELETED, false);
                 }
@@ -1711,7 +1715,7 @@ impl Editor {
             lost.retain(|it| !heard.contains(it));
         }
         let takes: Vec<_> = recorded.keys().copied().collect();
-        let takes = self.edit(ChangeKind::Automatic, "Keep Recording", |editor| {
+        let takes = self.edit(ChangeKind::Automatic, KEEP_RECORDING, |editor| {
             Ok(editor.show_recordings(&takes, &lost))
         })?;
         for (id, region) in takes {
@@ -1739,77 +1743,53 @@ impl Editor {
         })
     }
 
-    /// The edits that this step only repeats, see [`Change::repeats`]. What it has repeated can
-    /// be a repetition itself.
-    fn first_edits(&self, change: &Change) -> FirstEdits {
-        let mut edits = change.repeats();
-        let mut older = HashMap::new();
-        for (key, first) in &mut edits {
-            let mut by = change.id;
-            // A damaged project could have a circle.
-            while let Some(id) = first.filter(|id| *id < by) {
-                let step = self.history.step(id);
-                let repeats = || step.map(|step| step.change.repeats()).unwrap_or_default();
-                let Some(before) = older.entry(id).or_insert_with(repeats).get(key) else {
-                    break;
-                };
-                (by, *first) = (id, *before);
-            }
-        }
-        edits
-    }
-
-    /// Whether the author of the edit `first`, which the step at `place` repeats or is, knew the
-    /// recording at `start`. The steps from `end` on know nothing by themselves, see
-    /// [`Self::hidden_on_purpose`].
-    fn knew_recording(
-        &self,
-        place: usize,
-        first: Option<ChangeId>,
-        start: usize,
-        end: usize,
-    ) -> bool {
-        let Some(first) = first else {
-            return false;
+    /// What a step only repeats, see [`Change::repeats`], although whoever has done it first had
+    /// not received this recording of mine.
+    fn blind_values(&self, repeats: &FirstEdits, recording: &Step) -> Vec<(ObjectId, Field)> {
+        let is_blind = |id| {
+            let first = self.history.step(id);
+            first.is_some_and(|first| recording.number > Some(first.change.seen))
         };
-        let at = self.history.place(first).unwrap_or(place);
-        let step = &self.history.steps[at];
-        if self.is_by_me(step) {
-            return if at == place { place < end } else { start < at };
+        let blind = repeats.iter().filter(|(_, id)| is_blind(**id));
+        let blind: Vec<_> = blind.map(|(key, _)| *key).collect();
+        match !blind.is_empty() && self.has_own_region(&recording.change) {
+            true => Vec::new(),
+            false => blind,
         }
-        let number = self.history.steps[start].number;
-        number.is_some_and(|number| number <= step.change.seen)
     }
 
-    /// My recordings that this step of somebody else has seen, but not the author of an edit that
-    /// it repeats. That edit can have come long before, when it did not hide anything.
+    /// My recordings that this step of somebody else can hide although it has received them,
+    /// because it repeats an edit. That one can have come long before, when it hid nothing.
     fn unknown_to_repeated(&self, place: usize) -> Vec<ChangeId> {
-        let steps = &self.history.steps;
-        let change = &steps[place].change;
-        if self.history.taken_back.contains_key(&change.id) {
-            return Vec::new();
-        }
-        let first: BTreeSet<_> = self.first_edits(change).into_values().flatten().collect();
-        let edits = first.iter().filter_map(|id| self.history.step(*id));
-        let Some(seen) = edits.map(|step| step.change.seen).min() else {
+        let history = &self.history;
+        let change = &history.steps[place].change;
+        let repeats = change.repeats();
+        let first = repeats.values().filter_map(|id| history.step(*id));
+        let Some(seen) = first.map(|step| step.change.seen).min() else {
             return Vec::new();
         };
-        let later = steps.iter().enumerate();
-        let later = later.skip(self.history.first_unseen(seen));
-        let unknown = later.filter(|(at, step)| {
-            let knew = |first: &ChangeId| self.knew_recording(place, Some(*first), *at, place);
-            step.number.is_some_and(|n| n <= change.seen)
-                && self.is_by_me(step)
-                && step.change.is_recording()
-                && self.is_in_force(&step.change)
-                && !first.iter().all(knew)
+        if history.taken_back.contains_key(&change.id) {
+            return Vec::new();
+        }
+        let between = history.steps[..history.first_unseen(change.seen)].iter();
+        let between = between.skip(history.first_unseen(seen));
+        let mine = between.filter(|step| {
+            self.is_by_me(step) && step.change.is_recording() && self.is_in_force(&step.change)
         });
-        unknown.map(|(_, step)| step.change.id).collect()
+        let blind = mine.map(|step| (&step.change, self.blind_values(&repeats, step)));
+        let blind = blind.filter(|(_, values)| !values.is_empty());
+        let unknown = blind.filter(|(recording, values)| {
+            let showing = self.have_ever_shown(recording);
+            values.iter().any(|(region, _)| showing.contains(region))
+        });
+        unknown.map(|(recording, _)| recording.id).collect()
     }
 
     /// What of these recordings, each with its `silent` parts, was hidden by somebody who knew
     /// it: by me, or by others who had heard it. They have deleted it, or it is a part of a
     /// join now. The steps from `end` on are what my computer has just done because of others.
+    /// What others only repeat does not count if they had not known it at first. So a mark can
+    /// bring back more than 0.2.8 does, but never hide more.
     fn hidden_on_purpose(
         &mut self,
         recordings: &[(ChangeId, Option<Vec<ObjectId>>)],
@@ -1833,6 +1813,9 @@ impl Editor {
         let document = std::mem::take(&mut self.document);
         let project = std::mem::take(&mut self.project);
         let mut are_heard = HashSet::new();
+        // The step that has hidden it on purpose, or has given it a region of its own, which
+        // anybody can delete. From then on a repeated step counts like any other.
+        let mut decided = HashMap::<_, usize>::new();
         let (mut touched, mut has_project) = (Vec::new(), false);
         for place in (0..stays.len()).filter(|place| stays[*place]) {
             let step = &self.history.steps[place];
@@ -1840,24 +1823,27 @@ impl Editor {
                 self.document.merge(&step.change);
                 continue;
             }
-            let change = &step.change;
-            let edits = self.first_edits(change);
-            let mut before = Vec::new();
-            for write in &change.writes {
+            let repeats = step.change.repeats();
+            let old = repeats.keys();
+            let old = old.map(|key| (*key, self.document.entry(key.0, key.1).cloned()));
+            let old: HashMap<_, _> = old.collect();
+            for write in &step.change.writes {
                 let document = &mut self.document;
-                if can_hide(write.field) {
-                    before.push((write, document.entry(write.object, write.field).cloned()));
-                }
-                has_project &= !document.merge_write(change.id, write, &mut touched);
+                has_project &= !document.merge_write(step.change.id, write, &mut touched);
             }
             for ((start, recording, silent), showing) in silent.iter().zip(&showing) {
-                let hides = |editor: &Self, w: &Write| {
-                    can_hide(w.field) && (showing.contains(&w.object) || !editor.is_clip(w.object))
+                let hides = |w: &Write| {
+                    let is_about_it = || showing.contains(&w.object) || !self.is_clip(w.object);
+                    can_hide(w.field) && is_about_it()
                 };
-                if place < *start || place > *start && !change.writes.iter().any(|w| hides(self, w))
-                {
+                if place < *start || place > *start && !step.change.writes.iter().any(hides) {
                     continue;
                 }
+                let number = self.history.steps[*start].number;
+                let is_known = match self.is_by_me(step) {
+                    true => place < end,
+                    false => number.is_some_and(|number| number <= step.change.seen),
+                };
                 let touched = std::mem::take(&mut touched);
                 match std::mem::replace(&mut has_project, true) {
                     true => drop(self.project.refresh(&self.document, touched)),
@@ -1868,36 +1854,43 @@ impl Editor {
                 let mut gone = Vec::new();
                 for it in *silent {
                     if !now.contains(it) {
-                        are_heard.insert(*it);
                         hidden.remove(it);
-                    } else if are_heard.remove(it) {
+                        if !are_heard.insert(*it) {
+                            continue;
+                        }
+                        // Whoever cuts a region without knowing that shows it only for a moment.
+                        let steps = &self.history.steps;
+                        let knew = |at: &usize| step.change.is_made_after(place, *at, &steps[*at]);
+                        if step.change.gives_own_regions() {
+                            decided.insert(*it, place);
+                        } else if decided.get(it).is_some_and(knew) {
+                            decided.remove(it);
+                        }
+                    } else if are_heard.remove(it) && is_known {
                         gone.push(*it);
                     }
                 }
                 if gone.is_empty() {
                     continue;
                 }
-                let hiding = before.iter().filter(|(w, _)| hides(self, w));
-                let (known, blind): (Vec<_>, Vec<_>) = hiding.partition(|(w, _)| {
-                    let first = edits.get(&(w.object, w.field)).copied();
-                    self.knew_recording(place, first.unwrap_or(Some(change.id)), *start, end)
-                });
-                if known.is_empty() {
-                    continue;
-                }
-                // It repeats edits of both kinds. Would it be silent without the blind ones?
+                // What the server had numbered then says nothing about my own steps.
+                let blind = match self.is_by_me(step) {
+                    true => Vec::new(),
+                    false => self.blind_values(&repeats, &self.history.steps[*start]),
+                };
                 if !blind.is_empty() {
-                    for (w, old) in &blind {
-                        self.document.restore(w.object, w.field, old.clone());
+                    // Would it be silent without them as well?
+                    let document = self.document.clone();
+                    for key in blind {
+                        self.document.restore(key.0, key.1, old[&key].clone());
                     }
-                    let all = std::mem::replace(&mut self.project, Project::of(&self.document));
+                    let without = Project::of(&self.document);
+                    let project = std::mem::replace(&mut self.project, without);
                     let still = self.silent_in(*recording).unwrap_or_default();
-                    gone.retain(|it| still.contains(it));
-                    self.project = all;
-                    for (w, _) in blind {
-                        self.document.write(w.object, w.field, w.entry(change.id));
-                    }
+                    gone.retain(|it| still.contains(it) || decided.contains_key(it));
+                    (self.document, self.project) = (document, project);
                 }
+                decided.extend(gone.iter().map(|it| (*it, place)));
                 hidden.extend(gone);
             }
         }
