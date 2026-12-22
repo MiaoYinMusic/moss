@@ -60,7 +60,7 @@ use crate::project_window::share_dialog::{ShareDialog, ShareEvent};
 use crate::project_window::workspace::{Command, Workspace};
 use crate::timeline::global_tracks::{EditTempo, RenameGlobal};
 use crate::timeline::{OpenEditor, Timeline};
-use crate::widgets::Floating;
+use crate::widgets::{Floating, Menus};
 use crate::{application, file_dialogs, widgets, widgets::theme};
 
 /// How often the session is looked after.
@@ -116,6 +116,7 @@ pub struct ProjectWindow {
     /// Something is being typed in the LCD or a dialog.
     pub entry: Option<ControlBarInput>,
     pub open_popup: Option<Popup>,
+    pub popup_keys: widgets::MenuKeys,
     /// Where the pointer was, for a menu that the right button has opened.
     pub popup_at: Point<Pixels>,
     pub parameter_search: Option<Search>,
@@ -185,6 +186,7 @@ impl ProjectWindow {
                 let folder = project.clip(clip).and_then(|c| project.takes_of(c));
                 if folder.is_none_or(|f| take.is_some_and(|id| f.take(id).is_none())) {
                     this.open_popup = None;
+                    this.popup_keys.reset();
                 }
             }
             cx.notify();
@@ -313,6 +315,7 @@ impl ProjectWindow {
             number_drag: None,
             entry: None,
             open_popup: None,
+            popup_keys: widgets::MenuKeys::default(),
             popup_at: Point::default(),
             parameter_search: None,
             splitter: None,
@@ -1342,10 +1345,6 @@ impl ProjectWindow {
         if self.typing_key(event, cx) {
             return;
         }
-        if self.open_popup.is_some() && event.keystroke.key == "escape" {
-            self.close_popup(window, cx);
-            return cx.stop_propagation();
-        }
         if event.keystroke.key == "escape" {
             self.timeline.update(cx, Timeline::cancel);
             return cx.stop_propagation();
@@ -1363,6 +1362,25 @@ impl ProjectWindow {
             window.dispatch_action((command.action)(), cx);
         }
         cx.stop_propagation();
+    }
+
+    /// A menu that is open and does not have the focus itself.
+    fn has_menu(&self, cx: &App) -> bool {
+        self.open_popup.is_some()
+            || self.effects.panels.read(cx).has_menu(cx)
+            || self.layout.inspector && self.mixing.inspector.read(cx).has_menu(cx)
+    }
+
+    /// Such a menu gets the keys before whatever has the focus. The focus stays
+    /// where it is, because it decides what the commands in the menu are about.
+    fn menu_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let is_taken = self.popup_key(event, window, cx)
+            || (self.effects.panels).update(cx, |p, cx| p.menu_key(event, window, cx))
+            || self.layout.inspector
+                && (self.mixing.inspector).update(cx, |i, cx| i.menu_key(event, window, cx));
+        if is_taken {
+            cx.stop_propagation();
+        }
     }
 
     /// Musical typing comes before the key commands, as in Logic.
@@ -1647,10 +1665,10 @@ impl Render for ProjectWindow {
         });
         let side = (self.layout.side).map(|side| self.render_side(side, cx));
         let typing = (self.typing.clone()).filter(|typing| typing.read(cx).is_visible());
-        let is_typing_text = self.timeline.read(cx).dialog.is_some();
+        let keeps_keys = self.timeline.read(cx).dialog.is_some() || self.has_menu(cx);
         let shell = cx.weak_entity();
         let root = div()
-            .key_context(match is_typing_text {
+            .key_context(match keeps_keys {
                 true => "Daw TextField",
                 false => "Daw",
             })
@@ -1660,6 +1678,7 @@ impl Render for ProjectWindow {
                     this.timeline.update(cx, |_, cx| cx.notify());
                 }
             }))
+            .capture_key_down(cx.listener(Self::menu_key))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
                 this.typing_key(event, cx);

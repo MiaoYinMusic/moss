@@ -8,6 +8,7 @@ mod fields;
 mod file_drag;
 mod global_tracks;
 mod loops;
+mod menus;
 mod stacks;
 mod takes;
 

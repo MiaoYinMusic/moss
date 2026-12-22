@@ -28,7 +28,7 @@ pub use paint::key_name;
 use crate::menus::{OpenMenu, Popup};
 use crate::timeline::grid::Grid;
 use crate::timeline::viewport::{Extent, Viewport};
-use crate::widgets;
+use crate::widgets::{self, Menus};
 use controller_lane::{Strip, StripDrag, Way};
 
 type Pt = Point<Pixels>;
@@ -469,6 +469,7 @@ pub struct PianoRoll {
     fit_pending: bool,
     grid: Grid,
     snap_menu: bool,
+    menu_keys: widgets::MenuKeys,
     q: moss_project_model::QuantizeOptions,
     q_menu: bool,
     q_grid: Option<Ticks>,
@@ -508,6 +509,7 @@ impl PianoRoll {
             fit_pending: true,
             grid: Grid::default(),
             snap_menu: false,
+            menu_keys: widgets::MenuKeys::default(),
             q: Default::default(),
             q_menu: false,
             q_grid: None,
@@ -1133,6 +1135,7 @@ impl PianoRoll {
         self.snap_menu = false;
         self.q_menu = false;
         self.strip.menu = None;
+        self.menu_keys.reset();
         cx.notify();
     }
 
@@ -1266,8 +1269,7 @@ impl PianoRoll {
     }
 
     fn command(&mut self, key: &str, m: Modifiers, cx: &mut Context<Self>) -> bool {
-        let has_menu = self.q_menu || self.snap_menu || self.strip.menu.is_some();
-        if key == "escape" && (self.gesture.is_some() || has_menu) {
+        if key == "escape" && self.gesture.is_some() {
             self.cancel(cx);
             return true;
         }
@@ -1378,7 +1380,10 @@ impl PianoRoll {
         true
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu_key(event, window, cx) {
+            return cx.stop_propagation();
+        }
         let k = &event.keystroke;
         if (event.is_held
             && matches!(k.key.as_str(), "q" | "p" | "e" | ";" | "；")

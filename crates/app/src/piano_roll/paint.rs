@@ -5,9 +5,11 @@ use crate::commands::{
 };
 use crate::menus::{ForceLegato, RemoveOverlaps};
 use crate::musical_time::Position;
+use crate::project_window::inspector::{QField, Quantize};
 use crate::timeline::grid::Snap;
 use crate::widgets::editor_paint::{label, paint_lines, paint_tag, rect, vertical};
 use crate::widgets::icons::{Icon, icon};
+use crate::widgets::{MenuLine, Menus};
 use crate::{widgets, widgets::theme};
 use gpui::{
     ContentMask, Div, FontWeight, HitboxBehavior, MouseUpEvent, PinchEvent, Render, canvas, div,
@@ -36,6 +38,25 @@ pub(super) fn note_action<A: gpui::Action + Default>(
             roll.command(&key.key, key.modifiers, cx);
         }
     })
+}
+
+impl Menus for PianoRoll {
+    fn menu_lines(&self, _: &App) -> Vec<MenuLine<Self>> {
+        match &self.strip.menu {
+            _ if self.q_menu => self.quantize_lines(),
+            _ if self.snap_menu => self.snap_lines(),
+            Some(menu) => self.strip_lines(menu),
+            None => Vec::new(),
+        }
+    }
+
+    fn menu_keys(&self) -> &widgets::MenuKeys {
+        &self.menu_keys
+    }
+
+    fn close_menu(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.cancel(cx);
+    }
 }
 
 impl Render for PianoRoll {
@@ -103,7 +124,10 @@ impl Render for PianoRoll {
             .bg(theme::panel())
             .text_color(theme::text())
             .text_size(px(12.0))
-            .key_context("PianoRoll")
+            .key_context(match self.has_menu(cx) {
+                true => "PianoRoll TextField",
+                false => "PianoRoll",
+            })
             .track_focus(&self.focus)
             .border_1()
             .border_color(theme::border())
@@ -357,7 +381,6 @@ impl PianoRoll {
     }
 
     fn quantize_button(&self, cx: &Context<Self>) -> Div {
-        use crate::project_window::inspector::{QField, Quantize};
         let options = QField::ALL.map(|field| {
             let mut row = div().flex().items_center().gap_1().child(field.label());
             if let Some((subject, editor)) = &self.q_edit
@@ -407,35 +430,47 @@ impl PianoRoll {
         );
         let mut button = div().relative().child(menu);
         if self.q_menu {
-            let rows = Quantize::ALL.into_iter().skip(1).map(|q| {
-                let grid = crate::presenters::mixing::grid(q);
-                widgets::menu_row(
-                    format!("roll-q-{}", q.label()),
-                    q.label(),
-                    self.q_grid.unwrap_or_else(|| self.step()) == grid,
-                )
-                .on_click(cx.listener(move |p, _, _, cx| {
-                    p.q_grid = Some(grid);
-                    p.q_menu = false;
-                    if p.editable() && !p.selected.is_empty() {
-                        cx.emit(RollEvent::Quantize {
-                            ids: p.selected.clone(),
-                            grid,
-                            options: p.q,
-                        });
-                    }
-                    cx.notify();
-                }))
-            });
-            button = button.child(widgets::menu_below(
-                rows,
-                cx.listener(|p, _, _, cx| {
-                    p.q_menu = false;
-                    cx.notify();
-                }),
-            ));
+            button = button.child(self.menu_below(cx));
         }
         widgets::group().child(button).children(options)
+    }
+
+    fn menu_below(&self, cx: &Context<Self>) -> Div {
+        let close = cx.listener(|r, _: &MouseDownEvent, _, cx| r.cancel(cx));
+        widgets::menu_below(self.menu_rows(cx), close)
+    }
+
+    fn quantize_lines(&self) -> Vec<MenuLine<Self>> {
+        let now = self.q_grid.unwrap_or_else(|| self.step());
+        let values = Quantize::ALL.into_iter().skip(1).map(|q| {
+            let grid = crate::presenters::mixing::grid(q);
+            let id = format!("roll-q-{}", q.label());
+            MenuLine::new(id, q.label(), now == grid, move |p: &mut Self, _, cx| {
+                p.q_grid = Some(grid);
+                p.q_menu = false;
+                if p.editable() && !p.selected.is_empty() {
+                    cx.emit(RollEvent::Quantize {
+                        ids: p.selected.clone(),
+                        grid,
+                        options: p.q,
+                    });
+                }
+            })
+        });
+        values.collect()
+    }
+
+    fn snap_lines(&self) -> Vec<MenuLine<Self>> {
+        let lines = Snap::ALL.map(|snap| {
+            let id = format!("roll-{}", snap.label());
+            let is_used = self.grid.snap == snap;
+            MenuLine::new(id, snap.label(), is_used, move |r: &mut Self, _, _| {
+                r.grid.snap = snap;
+                r.grid.is_on = true;
+                r.snap_menu = false;
+            })
+        });
+        lines.into()
     }
 
     fn snap_button(&self, snap: &'static str, cx: &Context<Self>) -> Div {
@@ -446,27 +481,10 @@ impl PianoRoll {
             },
         ));
         let button = div().relative().child(button);
-        if !self.snap_menu {
-            return button;
+        match self.snap_menu {
+            true => button.child(self.menu_below(cx)),
+            false => button,
         }
-        let rows = Snap::ALL.map(|s| {
-            let row = widgets::menu_row(
-                format!("roll-{}", s.label()),
-                s.label(),
-                self.grid.snap == s,
-            );
-            row.on_click(cx.listener(move |r, _, _, cx| {
-                r.grid.snap = s;
-                r.grid.is_on = true;
-                r.snap_menu = false;
-                cx.notify();
-            }))
-        });
-        let close = cx.listener(|r, _: &MouseDownEvent, _, cx| {
-            r.snap_menu = false;
-            cx.notify();
-        });
-        button.child(widgets::menu_below(rows, close))
     }
 
     fn cursor(&self, window: &Window) -> Option<CursorStyle> {

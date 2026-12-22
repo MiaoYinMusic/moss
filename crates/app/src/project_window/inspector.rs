@@ -10,8 +10,8 @@ use gpui::{
 use crate::mixer::channel_strip::{Positions, StripData, StripEvent, StripKind, WIDTH};
 use crate::mixer::plugin_menu::PluginCatalog;
 use crate::mixer::{Levels, Mixer};
-use crate::widgets::Floating;
 use crate::widgets::icons::{Icon, icon};
+use crate::widgets::{Floating, MenuKey, MenuKeys, MenuLine, Menus};
 use crate::{widgets, widgets::theme};
 
 /// None means the control does not apply, e.g. velocity on audio or a locked
@@ -43,6 +43,20 @@ pub struct RegionVersion {
     pub status: &'static str,
     pub pinned: Option<u128>,
     pub choices: Vec<(u128, String)>,
+}
+
+impl RegionVersion {
+    /// What the list offers, or nothing if there is only one version.
+    fn lines(&self) -> Vec<(Option<u128>, String)> {
+        if self.choices.is_empty() && self.pinned.is_none() {
+            return Vec::new();
+        }
+        let choices = self.choices.iter();
+        let choices = choices.map(|(id, name)| (Some(*id), name.clone()));
+        std::iter::once((None, "Automatic".to_owned()))
+            .chain(choices)
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,7 +205,7 @@ enum Property {
 
 struct QuantizeMenu {
     at: Point<Pixels>,
-    selected: usize,
+    keys: MenuKeys,
     focus: FocusHandle,
     previous: Option<FocusHandle>,
 }
@@ -244,6 +258,7 @@ pub struct Inspector {
     follow_tempo: Option<bool>,
     menu: Option<QuantizeMenu>,
     version_open: bool,
+    version_keys: MenuKeys,
     more: bool,
     edit: Option<(Property, widgets::Editor)>,
 }
@@ -265,6 +280,7 @@ impl Inspector {
             follow_tempo: None,
             menu: None,
             version_open: false,
+            version_keys: MenuKeys::default(),
             more: false,
             edit: None,
         }
@@ -297,6 +313,7 @@ impl Inspector {
         {
             self.menu = None;
             self.version_open = false;
+            self.version_keys.reset();
             self.edit = None;
         }
         self.track = track;
@@ -533,7 +550,7 @@ impl Inspector {
                                 .unwrap_or(0);
                             this.menu = Some(QuantizeMenu {
                                 at: e.position(),
-                                selected,
+                                keys: MenuKeys::at(selected),
                                 focus,
                                 previous,
                             });
@@ -744,39 +761,43 @@ impl Inspector {
             && let Some(version) = &region.version
         {
             let mut row = header("Version");
-            if version.choices.is_empty() && version.pinned.is_none() {
+            let lines = version.lines();
+            if lines.is_empty() {
                 row = row.child(version.status);
             } else {
-                let mut choices = vec![(None, "Automatic".to_owned())];
-                choices.extend(
-                    version
-                        .choices
-                        .iter()
-                        .map(|(id, name)| (Some(*id), name.clone())),
-                );
-                let region = region.id;
                 panel =
                     panel.child(row.child(div().text_color(theme::text()).child(version.status)));
                 row = div().w_full().child(widgets::popup(
                     "version",
-                    choices,
+                    lines,
                     &version.pinned,
                     self.version_open,
-                    cx.listener(move |this, version: &Option<Option<u128>>, _, cx| {
-                        this.version_open = !this.version_open;
-                        if let Some(version) = version {
-                            cx.emit(RegionEvent::PinVersion {
-                                region,
-                                version: *version,
-                            });
-                        }
-                        cx.notify();
-                    }),
+                    Some(&self.version_keys),
+                    cx.listener(
+                        |this, version: &Option<Option<u128>>, _, cx| match version {
+                            Some(version) => this.pin_version(*version, cx),
+                            None => {
+                                this.version_open = !this.version_open;
+                                this.version_keys.reset();
+                                cx.notify();
+                            }
+                        },
+                    ),
                 ));
             }
             panel = panel.child(row);
         }
         panel.child(self.colours(cx))
+    }
+
+    fn pin_version(&mut self, version: Option<u128>, cx: &mut Context<Self>) {
+        self.version_open = false;
+        self.version_keys.reset();
+        if let [region] = self.regions.as_slice() {
+            let region = region.id;
+            cx.emit(RegionEvent::PinVersion { region, version });
+        }
+        cx.notify();
     }
 
     fn colours(&self, cx: &Context<Self>) -> Div {
@@ -866,11 +887,13 @@ impl Inspector {
     /// Use this before taking the inspector out of the window.
     pub fn close_popups(&mut self, cx: &mut Context<Self>) {
         self.menu = None;
+        self.version_open = false;
+        self.version_keys.reset();
         self.mixer.update(cx, |mixer, cx| mixer.close_popups(cx));
         cx.notify();
     }
 
-    fn close_menu(&mut self, choice: Option<Quantize>, w: &mut Window, cx: &mut Context<Self>) {
+    fn close_quantize(&mut self, choice: Option<Quantize>, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = self.menu.take() {
             if let Some(previous) = menu.previous {
                 previous.focus(w, cx);
@@ -888,18 +911,14 @@ impl Inspector {
         }
     }
 
-    fn menu_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(menu) = &mut self.menu else { return };
-        let selected = menu.selected;
+    fn quantize_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = &self.menu else { return };
         cx.stop_propagation();
-        match e.keystroke.key.as_str() {
-            "up" => menu.selected = selected.saturating_sub(1),
-            "down" => menu.selected = (selected + 1).min(Quantize::ALL.len() - 1),
-            "escape" => return self.close_menu(None, w, cx),
-            "enter" => return self.close_menu(Some(Quantize::ALL[selected]), w, cx),
-            _ => return,
+        match menu.keys.press(e, &[true; Quantize::ALL.len()]) {
+            Some(MenuKey::Choose(line)) => self.close_quantize(Some(Quantize::ALL[line]), w, cx),
+            Some(MenuKey::Close) => self.close_quantize(None, w, cx),
+            None => cx.notify(),
         }
-        cx.notify();
     }
 
     fn quantize_menu(&self, menu: &QuantizeMenu, cx: &Context<Self>) -> Div {
@@ -910,9 +929,9 @@ impl Inspector {
             .floating()
             .track_focus(&menu.focus)
             .key_context("TextField")
-            .on_key_down(cx.listener(Self::menu_key))
+            .on_key_down(cx.listener(Self::quantize_key))
             .children(Quantize::ALL.into_iter().enumerate().map(|(i, q)| {
-                div()
+                let row = div()
                     .id(q.label())
                     .debug_selector(|| q.label().into())
                     .h(px(23.))
@@ -920,16 +939,46 @@ impl Inspector {
                     .px_2()
                     .cursor_pointer()
                     .rounded(px(5.))
-                    .when(i == menu.selected, |d| d.bg(theme::accent_soft()))
-                    .hover(|d| d.bg(theme::control_hover()))
-                    .on_click(cx.listener(move |this, _, w, cx| this.close_menu(Some(q), w, cx)))
-                    .child(q.label())
+                    .hover(|d| d.bg(theme::accent_soft()))
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| this.close_quantize(Some(q), w, cx)),
+                    )
+                    .child(q.label());
+                menu.keys.line(i, row)
             }));
         widgets::popup_at(
             menu.at,
             list,
-            cx.listener(|this, _, w, cx| this.close_menu(None, w, cx)),
+            cx.listener(|this, _, w, cx| this.close_quantize(None, w, cx)),
         )
+    }
+}
+
+/// The list of versions. The one of Quantize has a focus of its own.
+impl Menus for Inspector {
+    fn menu_lines(&self, _: &App) -> Vec<MenuLine<Self>> {
+        let [region] = self.regions.as_slice() else {
+            return Vec::new();
+        };
+        let version = region.version.iter().filter(|_| self.version_open);
+        version
+            .flat_map(RegionVersion::lines)
+            .map(|(id, name)| {
+                let pin = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                    this.pin_version(id, cx);
+                };
+                MenuLine::new("version", name, false, pin)
+            })
+            .collect()
+    }
+
+    fn menu_keys(&self) -> &MenuKeys {
+        &self.version_keys
+    }
+
+    fn close_menu(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.version_open = false;
+        cx.notify();
     }
 }
 

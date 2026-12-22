@@ -266,7 +266,10 @@ impl ProjectWindow {
             window,
             move |shell, _, event, window, cx| match event {
                 TextFieldEvent::Cancelled => shell.close_popup(window, cx),
-                TextFieldEvent::Changed => cx.notify(),
+                TextFieldEvent::Changed => {
+                    shell.popup_keys.reset();
+                    cx.notify();
+                }
                 TextFieldEvent::Confirmed => {
                     let first = shell.popup_items(popup, window, cx).into_iter().flatten();
                     if let Some(item) = { first }.next() {
