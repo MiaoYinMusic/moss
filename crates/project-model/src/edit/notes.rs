@@ -7,8 +7,8 @@ use super::automation::passed_points;
 use super::{Made, title};
 use crate::project::value::Birth;
 use crate::{
-    ChangeKind, Control, ControlId, ControlKind, EditError, Editor, Field, MAX_TIME, Motion, Note,
-    NoteId, Point, PointId, SourceId, Ticks,
+    ChangeKind, ClipId, Control, ControlId, ControlKind, EditError, Editor, Field, MAX_TIME,
+    Motion, Note, NoteId, Point, PointId, SourceId, Ticks,
 };
 
 /// A note to be added. Times are in time of the source; only
@@ -124,6 +124,12 @@ impl Note {
             }
         }
     }
+}
+
+/// Whether notes stay within keys 0 to 127 if they move by a number of semitones.
+fn have_room(notes: &[Note], semitones: i32) -> bool {
+    let mut keys = notes.iter().map(|note| i32::from(note.key) + semitones);
+    keys.all(|key| (0..=127).contains(&key))
 }
 
 impl Editor {
@@ -353,22 +359,73 @@ impl Editor {
         self.change_notes(source, &moved, &label)
     }
 
-    /// Transposes notes by a number of semitones, all of them or none: if one
-    /// would leave keys 0 to 127, they all stay. [`Self::move_notes`] would
-    /// take C8 an octave up only to G8, which is no octave.
+    /// Transposes notes by a number of semitones, all of them or none: it fails
+    /// if one would leave keys 0 to 127. [`Self::move_notes`] would take C8 an
+    /// octave up only to G8, which is no octave.
     pub fn transpose_notes(
         &mut self,
         source: SourceId,
         ids: &[NoteId],
         semitones: i32,
     ) -> Result<(), EditError> {
-        let notes = self.changed(source, ids, |note| *note);
-        let fits = |note: &Note| (0..=127).contains(&(i32::from(note.key) + semitones));
-        if notes.iter().all(fits) {
-            self.move_notes(source, ids, 0, semitones)
-        } else {
-            Ok(())
+        self.find_notes(source)?;
+        if !have_room(&self.changed(source, ids, |note| *note), semitones) {
+            return Err(EditError::OutOfRange(
+                "nothing moved, because a note would leave C−2 to G8. Transpose by less or \
+                 leave that note out",
+            ));
         }
+        self.move_notes(source, ids, 0, semitones)
+    }
+
+    /// Transposes the notes that MIDI regions show, in one step. Regions that
+    /// show the same notes, such as aliases, move together. If a note of theirs
+    /// would leave keys 0 to 127, they stay, and the others move without them.
+    /// Returns the regions that stay.
+    pub fn transpose_regions(
+        &mut self,
+        clips: &[ClipId],
+        semitones: i32,
+    ) -> Result<Vec<ClipId>, EditError> {
+        let mut sources = BTreeMap::<_, Vec<_>>::new();
+        for clip in self.find_clips(clips)? {
+            let notes = self.project.notes(clip.source);
+            let first = |tick| notes.partition_point(|note| note.start < tick);
+            let shown = first(clip.source_start)..first(clip.source_end);
+            sources
+                .entry(clip.source)
+                .or_default()
+                .push((shown, clip.id));
+        }
+        self.group("Transpose Notes", |editor| {
+            let mut stay = Vec::new();
+            for (source, mut regions) in sources {
+                regions.retain(|(shown, _)| !shown.is_empty());
+                regions.sort_by_key(|(shown, _)| shown.start);
+                // The halves of a split share a source, but no note.
+                let mut groups = Vec::<(Range<usize>, Vec<ClipId>)>::new();
+                for (shown, clip) in regions {
+                    match groups.last_mut() {
+                        Some((all, clips)) if shown.start < all.end => {
+                            all.end = all.end.max(shown.end);
+                            clips.push(clip);
+                        }
+                        _ => groups.push((shown, vec![clip])),
+                    }
+                }
+                let notes = editor.project.notes(source);
+                let mut ids = Vec::new();
+                for (shown, clips) in groups {
+                    let notes = &notes[shown];
+                    match have_room(notes, semitones) {
+                        true => ids.extend(notes.iter().map(|note| note.id)),
+                        false => stay.extend(clips),
+                    }
+                }
+                editor.move_notes(source, &ids, 0, semitones)?;
+            }
+            Ok(stay)
+        })
     }
 
     /// Makes notes longer or shorter by the same time.

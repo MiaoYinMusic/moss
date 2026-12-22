@@ -3164,6 +3164,89 @@ fn octaves_move_regions_and_notes_in_one_step_each(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_transposition_without_room_says_what_stayed(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (track, _) = r.clip(MIDI);
+    // Two halves of one source: C3 in bar 1, and C8 in bar 2, which has no octave above it.
+    let (left, right) = r.document.update(r.cx, |w, cx| {
+        let halves = w.edit(cx, |e| {
+            let ids: Vec<_> = e.project().clips_on(track).map(|c| c.id).collect();
+            e.delete_clips(&ids)?;
+            let left = e.add_midi_clip(track, 0, 2 * BAR, "Verse")?;
+            let source = e.project().clip(left).unwrap().source;
+            let notes = [(0, 60), (BAR, 120)].map(|(start, key)| moss_project_model::NewNote {
+                start,
+                length: BAR / 4,
+                key,
+                velocity: 90,
+            });
+            e.add_notes(source, &notes)?;
+            Ok((left, e.split_clips(&[left], BAR)?[0]))
+        });
+        halves.unwrap()
+    });
+    r.tick();
+    let source = r.project(|p| p.clip(left).unwrap().source);
+    let keys =
+        |r: &mut Rig| -> Vec<u8> { r.project(|p| p.notes(source).iter().map(|n| n.key).collect()) };
+    let steps =
+        |r: &mut Rig| (r.cx).read(|cx| r.document.read(cx).session().editor().history().len());
+    // What the banner says, which goes away with the next edit that works.
+    let said = |r: &mut Rig| {
+        let notice = (r.cx).read(|cx| r.document.read(cx).notices.banner().cloned());
+        notice.map(|n| n.text.to_string())
+    };
+    let select = |r: &mut Rig, regions: &[ClipId]| {
+        (r.document).update(r.cx, |w, cx| w.select(Some(track), regions.to_vec(), cx));
+        r.tick();
+    };
+    let right_stayed = "“Verse” at bar 2 did not move, because a note would leave C−2 to G8. \
+                        Transpose by less.";
+
+    // The left half has room. The right one shows other notes, and does not hold it back.
+    select(&mut r, &[left, right]);
+    let first = steps(&mut r);
+    r.press("alt-shift-up", false);
+    assert_eq!((keys(&mut r), steps(&mut r)), (vec![72, 120], first + 1));
+    assert_eq!(said(&mut r).as_deref(), Some(right_stayed));
+    r.press("alt-shift-down", false);
+    assert_eq!((keys(&mut r), said(&mut r)), (vec![60, 108], None));
+    r.press("cmd-z", false);
+    r.press("cmd-z", false);
+    assert_eq!(keys(&mut r), [60, 120]);
+
+    // Nothing moves, by key and by a number in the inspector.
+    select(&mut r, &[right]);
+    let first = steps(&mut r);
+    r.press("alt-shift-up", false);
+    assert_eq!(said(&mut r).as_deref(), Some(right_stayed));
+    r.click_widget("dismiss-notice");
+    let field = r.center("Transpose");
+    r.double_click(field);
+    r.frames();
+    r.cx.simulate_keystrokes("cmd-a");
+    r.enter_text("10");
+    assert_eq!(said(&mut r).as_deref(), Some(right_stayed));
+    assert_eq!((keys(&mut r), steps(&mut r)), (vec![60, 120], first));
+
+    // The Piano Roll says it, too.
+    r.click_widget("dismiss-notice");
+    let at = r.at(BAR + BAR / 2, 0);
+    r.double_click(at);
+    r.tick();
+    r.press("cmd-a", false);
+    r.press("alt-shift-up", false);
+    assert_eq!(
+        said(&mut r).as_deref(),
+        Some(
+            "Nothing moved, because a note would leave C−2 to G8. Transpose by less or leave \
+             that note out."
+        )
+    );
+    assert_eq!((keys(&mut r), steps(&mut r)), (vec![60, 120], first));
+}
+
+#[gpui::test]
 fn cut_is_unavailable_without_a_region(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let can_cut = |r: &mut Rig| {

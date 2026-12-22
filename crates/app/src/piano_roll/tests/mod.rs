@@ -763,7 +763,7 @@ fn chords_keep_separate_velocity_stems_and_the_shortest_note_limits_a_trim(
 }
 
 #[gpui::test]
-fn fits_the_full_midi_range_and_refuses_out_of_range_group_edits(cx: &mut TestAppContext) {
+fn fits_the_full_midi_range_and_keeps_groups_behind_the_start(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let mut c = content();
     c.id = 43;
@@ -778,24 +778,18 @@ fn fits_the_full_midi_range_and_refuses_out_of_range_group_edits(cx: &mut TestAp
     assert!(lanes.contains(&r.at(3000 * T, 127)));
     r.cx.simulate_click(r.at(2100 * T, 62), NONE);
     r.key("cmd-a");
-    for key in ["alt-up", "alt-shift-down", "alt-left"] {
-        r.key(key);
-    }
+    r.key("alt-left");
     assert!(r.edits().is_empty());
 }
 
 #[gpui::test]
-fn an_octave_moves_only_when_every_note_has_room(cx: &mut TestAppContext) {
+fn transposing_asks_for_the_whole_step_also_without_room(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let mut c = content();
-    let notes = Arc::make_mut(&mut c.notes);
-    // C8, and G−2, which has no octave below it.
-    notes[0].key = 120;
-    notes[1].key = 7;
+    // C8, which has no octave above it. The editor refuses it and says why.
+    Arc::make_mut(&mut c.notes)[0].key = 120;
     r.set(Some(c));
     r.cx.simulate_click(r.at(2100 * T, 62), NONE);
-    r.key("alt-shift-up");
-    r.key("alt-shift-down");
     r.key("cmd-a");
     r.key("alt-shift-up");
     r.key("alt-shift-down");
@@ -804,19 +798,11 @@ fn an_octave_moves_only_when_every_note_has_room(cx: &mut TestAppContext) {
     r.cx.dispatch_action(crate::commands::TransposeOctaveDown);
     r.key("alt-up");
     r.key("alt-down");
-    let transpose = |ids: &[u128], semitones| RollEvent::Transpose {
-        ids: ids.to_vec(),
+    let asked = [12, -12, 12, -12, 1, -1].map(|semitones| RollEvent::Transpose {
+        ids: vec![1, 2, 3],
         semitones,
-    };
-    assert_eq!(
-        r.edits(),
-        [
-            transpose(&[2], 12),
-            transpose(&[2], -12),
-            transpose(&[1, 2, 3], 1),
-            transpose(&[1, 2, 3], -1),
-        ]
-    );
+    });
+    assert_eq!(r.edits(), asked);
 }
 
 #[gpui::test]

@@ -452,21 +452,31 @@ impl Mixing {
         Ok(())
     }
 
+    /// Returns what to say if some of the regions stay as they are.
     pub fn region_event(
         &mut self,
         session: &mut Session,
         event: &RegionEvent,
-    ) -> Result<(), String> {
-        if let RegionEvent::SetQuantize {
-            regions,
-            quantize,
-            options,
-        } = event
-            && *quantize != Quantize::Off
-        {
-            return quantize_with(session, &ids(regions), grid(*quantize), *options);
+    ) -> Result<Option<String>, String> {
+        match event {
+            RegionEvent::SetQuantize {
+                regions,
+                quantize,
+                options,
+            } if *quantize != Quantize::Off => {
+                quantize_with(session, &ids(regions), grid(*quantize), *options)?;
+            }
+            RegionEvent::SetTranspose { regions, semitones }
+                if !regions.first().is_some_and(|id| {
+                    let clip = session.project().clip(ClipId::from_raw(*id));
+                    clip.is_some_and(|c| c.kind == TrackKind::Audio)
+                }) =>
+            {
+                return transpose(session, &ids(regions), *semitones);
+            }
+            _ => session.edit(|e| edit_regions(e, event)).map_err(sentence)?,
         }
-        session.edit(|e| edit_regions(e, event)).map_err(sentence)
+        Ok(None)
     }
 }
 
@@ -491,6 +501,44 @@ pub fn turn(
         true => session.release(of),
         false => Ok(()),
     }
+}
+
+/// Moves the notes of MIDI regions. Returns what to say if some of them stay.
+fn transpose(
+    session: &mut Session,
+    regions: &[ClipId],
+    semitones: i8,
+) -> Result<Option<String>, String> {
+    const NAMED: usize = 3;
+    let stay = session
+        .edit(|e| e.transpose_regions(regions, semitones.into()))
+        .map_err(sentence)?;
+    let project = session.project();
+    let mut stay: Vec<_> = stay.iter().filter_map(|id| project.clip(*id)).collect();
+    stay.sort_by_key(|clip| clip.start);
+    // The halves of a split have the same name.
+    let named = stay.iter().take(NAMED).map(|clip| {
+        let track = project.track(clip.track).filter(|_| clip.name.is_empty());
+        let name = track.map_or(&clip.name, |track| &track.name);
+        let bar = project.bars().at(clip.start).index + 1;
+        format!("“{name}” at bar {bar}")
+    });
+    let mut named: Vec<_> = named.collect();
+    match stay.len().saturating_sub(NAMED) {
+        0 => {}
+        1 => named.push("one more region".to_owned()),
+        more => named.push(format!("{more} more regions")),
+    }
+    let Some(last) = named.pop() else {
+        return Ok(None);
+    };
+    let regions = match named.is_empty() {
+        true => last,
+        false => format!("{} and {last}", named.join(", ")),
+    };
+    Ok(Some(format!(
+        "{regions} did not move, because a note would leave C−2 to G8. Transpose by less."
+    )))
 }
 
 /// Moves notes and hits to the grid, in one step.
@@ -850,17 +898,9 @@ fn edit_regions(e: &mut Editor, event: &RegionEvent) -> Result<(), EditError> {
         ApplyMidi(regions) => e.apply_midi_effects(&ids(regions)),
         SetQuantize { .. } => Ok(()),
         FineTune { regions, cents } => e.set_region_fine_tune(&ids(regions), i32::from(*cents)),
+        // Of audio. `transpose` moves the notes of MIDI regions.
         SetTranspose { regions, semitones } => {
-            if regions
-                .first()
-                .and_then(|id| e.project().clip(ClipId::from_raw(*id)))
-                .is_some_and(|c| c.kind == TrackKind::Audio)
-            {
-                return e.set_region_transpose(&ids(regions), i32::from(*semitones));
-            }
-            edit_notes(e, &ids(regions), "Transpose Notes", |e, source, notes| {
-                e.transpose_notes(source, notes, (*semitones).into())
-            })
+            e.set_region_transpose(&ids(regions), i32::from(*semitones))
         }
         SetVelocity { regions, offset } => {
             edit_notes(e, &ids(regions), "Change Velocity", |e, source, notes| {
@@ -1037,11 +1077,14 @@ mod tests {
             notes.iter().map(|n| n.key).collect::<Vec<_>>()
         };
         let steps = rig.history().len();
-        let up = RegionEvent::SetTranspose {
-            regions: vec![low.raw(), alias.raw(), high.raw()],
-            semitones: 12,
-        };
-        rig.edit(|e| edit_regions(e, &up)).unwrap();
+        let stayed = transpose(&mut rig, &[low, alias, high], 12).unwrap();
+        assert_eq!(
+            stayed.as_deref(),
+            Some(
+                "“Keys” at bar 3 did not move, because a note would leave C−2 to G8. \
+                 Transpose by less."
+            )
+        );
         // The alias shows the same notes, which move once.
         assert_eq!(keys(&rig, low), [72, 76]);
         assert_eq!(keys(&rig, alias), [72, 76]);
@@ -1049,6 +1092,53 @@ mod tests {
         assert_eq!(rig.history().len(), steps + 1);
         rig.undo(UndoScope::Edits).unwrap();
         assert_eq!(keys(&rig, low), [60, 64]);
+        assert_eq!(transpose(&mut rig, &[low, high], 7), Ok(None));
+    }
+
+    #[test]
+    fn a_few_regions_that_stay_are_named_and_more_are_counted() {
+        use moss_project_model::TICKS_PER_WHOLE as BAR;
+        let mut rig = Rig::new("Sam");
+        let clips: Vec<_> = rig
+            .edit(|e| {
+                let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+                let clips = ["Bells", "Flute", "", "Harp", "Harp"].into_iter().zip(0..);
+                let clips = clips.map(|(name, bar)| {
+                    let clip = e.add_midi_clip(track, bar * BAR, BAR, name)?;
+                    let source = e.project().clip(clip).unwrap().source;
+                    let top = NewNote {
+                        start: 0,
+                        length: BAR,
+                        key: 127,
+                        velocity: 90,
+                    };
+                    e.add_notes(source, &[top])?;
+                    Ok(clip)
+                });
+                clips.collect()
+            })
+            .unwrap();
+        let steps = rig.history().len();
+        for (count, named) in [
+            (1, "“Bells” at bar 1"),
+            (2, "“Bells” at bar 1 and “Flute” at bar 2"),
+            (3, "“Bells” at bar 1, “Flute” at bar 2 and “Keys” at bar 3"),
+            (
+                4,
+                "“Bells” at bar 1, “Flute” at bar 2, “Keys” at bar 3 and one more region",
+            ),
+            (
+                5,
+                "“Bells” at bar 1, “Flute” at bar 2, “Keys” at bar 3 and 2 more regions",
+            ),
+        ] {
+            let said = transpose(&mut rig, &clips[..count], 1).unwrap().unwrap();
+            assert!(
+                said.starts_with(&format!("{named} did not move, ")),
+                "{said}"
+            );
+        }
+        assert_eq!(rig.history().len(), steps);
     }
 
     #[gpui::test]
@@ -1149,6 +1239,14 @@ mod tests {
         let clip = other
             .add_midi_clip(track, 0, TICKS_PER_QUARTER, "Verse")
             .unwrap();
+        let source = other.project().clip(clip).unwrap().source;
+        let top = NewNote {
+            start: 0,
+            length: TICKS_PER_QUARTER,
+            key: 127,
+            velocity: 90,
+        };
+        other.add_notes(source, &[top]).unwrap();
         rig.edit(|e| e.receive((1..).zip(other.take_outgoing())))
             .unwrap();
         rig.select_track(Some(track));
