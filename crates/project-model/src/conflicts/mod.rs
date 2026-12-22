@@ -74,20 +74,6 @@ pub enum Outcome {
     MadeAgain,
 }
 
-#[cfg(test)]
-thread_local! {
-    /// For songs that people with 0.2.8 share with others, and to compare the two.
-    pub(crate) static AS_0_2_8: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Whether to decide as 0.2.8 did. Only tests ask for that.
-fn is_0_2_8() -> bool {
-    #[cfg(test)]
-    return AS_0_2_8.get();
-    #[cfg(not(test))]
-    false
-}
-
 /// How far the history has been looked through.
 #[derive(Default)]
 pub(crate) struct Looked {
@@ -102,10 +88,6 @@ pub(crate) struct Looked {
     going: BTreeMap<usize, usize>,
     /// Takings back before this step are compared with all that is older.
     renewed: usize,
-    /// How many steps there were when the project was opened.
-    pub opened: usize,
-    /// What the authors of my steps have been told last about where they stand now.
-    moved: BTreeMap<ChangeId, String>,
     /// Every change is compared with many others, so this is kept as long as that takes.
     shapes: RefCell<HashMap<ChangeId, Arc<Shape>>>,
     past: RefCell<Past>,
@@ -506,9 +488,6 @@ struct Found {
     /// Steps of mine around which the song has changed, and because of which step. One
     /// message for each, also if it has changed several times.
     around: BTreeMap<ChangeId, ChangeId>,
-    /// The same, because something was taken back by somebody who knew the step. Its author
-    /// may know already where it stands.
-    around_again: BTreeMap<ChangeId, ChangeId>,
     /// Steps that have put notes into other regions, as copies.
     copied: Vec<Copied>,
     /// Steps that have cut or joined regions, and what I have done without knowing it.
@@ -725,8 +704,6 @@ impl Editor {
             judged: end,
             going: std::mem::take(&mut self.looked.going),
             renewed: self.looked.renewed,
-            opened: self.looked.opened,
-            moved: std::mem::take(&mut self.looked.moved),
             ..Looked::default()
         };
         // A notice on its own leaves no edit to mark how far we got.
@@ -762,14 +739,6 @@ impl Editor {
             .looked
             .told
             .max(told.min(self.first_open().unwrap_or(told)));
-        self.looked.opened = self.history.steps.len();
-    }
-
-    /// Whether a step has come since the project was opened. What came before that may have
-    /// been settled by an older Moss. Nothing may change in a song because its rules were
-    /// others, so nothing is done where they were.
-    fn is_new(&self, place: usize) -> bool {
-        place >= self.looked.opened
     }
 
     /// What has come during a recording or another gesture is only looked at when that is
@@ -1611,7 +1580,6 @@ impl Editor {
         let Found {
             met: mut other,
             mut around,
-            around_again,
             copied,
             crossed,
             mut rescued,
@@ -1630,13 +1598,6 @@ impl Editor {
         met.extend(other);
         self.make_again(copied, met);
         self.do_to_parts(&crossed)?;
-        let mut again = BTreeSet::new();
-        for (mine, theirs) in around_again {
-            around.entry(mine).or_insert_with(|| {
-                again.insert(mine);
-                theirs
-            });
-        }
         around.retain(|mine, _| {
             let both = met.iter().filter(|met| met.outcome == Outcome::Both);
             let is_told = both.flat_map(|met| &met.changes).any(|id| id == mine);
@@ -1645,26 +1606,14 @@ impl Editor {
             !is_told && place.is_none_or(|place| self.written_over_by(place).is_empty())
         });
         if !around.is_empty() {
-            let mut told = std::mem::take(&mut self.looked.moved);
             self.as_settled(|editor| {
                 let then = editor.sections_at(around.keys().copied());
-                let mut before = HashMap::new();
                 for (mine, theirs) in around {
-                    let is_again = again.contains(&mine);
-                    let before = is_again.then(|| {
-                        let sections = || editor.sections_with_gone(theirs);
-                        &**before.entry(theirs).or_insert_with(sections)
-                    });
-                    let Some(what) = editor.moved(mine, &then, before) else {
-                        continue;
-                    };
-                    if !is_again || told.get(&mine) != Some(&what) {
-                        told.insert(mine, what.clone());
+                    if let Some(what) = editor.moved(mine, &then) {
                         editor.meet(met, mine, theirs, Outcome::Moved, what);
                     }
                 }
             });
-            self.looked.moved = told;
         }
         // The region can still come back by itself, if what has hidden it has to go.
         let silent: Vec<_> = match recorded.is_empty() {
@@ -2040,12 +1989,6 @@ impl Editor {
         } else {
             change.seen
         };
-        // Every taking back puts back what was written by those who knew less. So the song
-        // can also have changed around steps of mine that its author knew.
-        let seen_moved = match change.takes_back() {
-            Some(_) if self.is_new(place) && !is_0_2_8() => change.seen_before(self),
-            _ => seen_around,
-        };
         let shape = self.shape_of(theirs);
         found.crossed.extend(self.crossed_by(place, &blind));
         // What I make again in the regions of one step can have been copied by the next one.
@@ -2119,8 +2062,6 @@ impl Editor {
                     Some(what) => self.meet(met, id, change.id, Outcome::Lost, what),
                     None => drop(found.around.insert(id, change.id)),
                 }
-            } else if shape.frames != Frames::Same && step.number.is_none_or(|n| n > seen_moved) {
-                found.around_again.insert(id, change.id);
             }
         }
         if !is_seen {
@@ -2545,16 +2486,6 @@ impl Editor {
         seen
     }
 
-    /// The sections as they would be if this had not taken anything back.
-    fn sections_with_gone(&self, taking_back: ChangeId) -> Vec<SongSection> {
-        let step = self.history.step(taking_back);
-        let gone = step.and_then(|step| step.change.takes_back());
-        let steps = self.history.steps.iter().enumerate();
-        let is_there =
-            |(at, step): &(usize, &Step)| self.stays(*at, step) || Some(step.change.id) == gone;
-        self.sections_of(steps.filter(is_there).map(|(_, step)| &step.change))
-    }
-
     /// Where a chord is heard. Nothing if another one hides it.
     fn chord_span(&self, id: ObjectId) -> Option<Range<Ticks>> {
         let record = self.document.record(id)?;
@@ -2677,13 +2608,8 @@ impl Editor {
     }
 
     /// Says where things are that stand in another part of the song now than when they were
-    /// put there, and than `before`, if that is known.
-    fn moved(
-        &self,
-        id: ChangeId,
-        known: &Sections,
-        before: Option<&[SongSection]>,
-    ) -> Option<String> {
+    /// put there.
+    fn moved(&self, id: ChangeId, known: &Sections) -> Option<String> {
         let now = self.project.song_sections();
         let place = self.history.place(id)?;
         let step = &self.history.steps[place];
@@ -2708,9 +2634,6 @@ impl Editor {
             .filter_map(|(object, field, span, by)| {
                 let rest = following.get(&object).map_or(0, |whole| whole - by);
                 let (span, by) = (span.start + rest..span.end + rest, by + rest);
-                if let Some(before) = before {
-                    first_difference(before, now, &span, 0)?;
-                }
                 Some((object, field, first_difference(then, now, &span, by)?, by))
             });
         let (object, field, tick, by) = moved.next()?;

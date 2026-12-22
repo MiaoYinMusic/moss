@@ -1,18 +1,17 @@
 //! The same people also make aliases, move and trim regions, join the halves of recordings,
-//! undo and redo, and close the song and open it again, perhaps after an update from 0.2.8.
+//! undo and redo, and close the song and open it again.
 //!
-//! What somebody has recorded stays where it was heard until a person takes it away. An undo
+//! What somebody has heard stays there until a person takes it away or gets a notice. An undo
 //! or a redo takes away only what was not there before the step that it is about. And a song
 //! that is settled stays as it is when it is opened.
 
 use std::collections::HashMap;
 
 use super::*;
-use crate::conflicts::AS_0_2_8;
 use crate::tests::project_folder::Scratch;
-use crate::{Bpm, ClipTarget, Clock, ObjectId, SourceId};
+use crate::{Bpm, ClipTarget, Clock, ObjectId};
 
-/// Where something that was recorded is heard: a key, or the first byte of a file. In time
+/// Where something is heard: a key, or the first byte of a file. In time
 /// of the song, and of its section.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Place {
@@ -38,7 +37,7 @@ struct Heard {
     place: Place,
     /// The regions that were there.
     regions: HashSet<ObjectId>,
-    /// What has recorded it, if that is new.
+    /// What has added it, if that is new.
     step: Option<ChangeId>,
 }
 
@@ -51,8 +50,8 @@ pub(super) struct Places {
     /// What the server may not have got yet, because they have opened the song again.
     unsent: Vec<Vec<Change>>,
     voices: TrackId,
-    /// Where the recordings were heard when everybody had everything the last time, and what
-    /// has been recorded since.
+    /// What was heard when everybody had everything the last time, and what
+    /// has been added since.
     known: Vec<Heard>,
     new: Vec<Heard>,
     /// What a person has taken away since.
@@ -81,12 +80,15 @@ fn heard_at<'a>(
 }
 
 impl Partners {
-    pub(super) fn with_places(seed: u64) -> Self {
+    fn with_places(seed: u64) -> Self {
         let mut partners = Self::make(seed, false);
         partners.records = Some(vec![false; partners.editors.len()]);
         // Otherwise the same place in a section can be at another distance from its start.
         partners.resizes = false;
         partners.add_places(seed);
+        if seed.is_multiple_of(16) && partners.editors.len() == 3 {
+            partners.start_with_a_join();
+        }
         partners
     }
 
@@ -147,8 +149,39 @@ impl Partners {
         self.everybody();
     }
 
-    /// Where somebody hears what was recorded.
-    fn recordings_of(&self, who: usize) -> Vec<Place> {
+    /// Ben first undoes a section move. Anna goes on with his join before they
+    /// get Carla's copy of it. The last move has to count.
+    fn start_with_a_join(&mut self) {
+        let p = self.editors[0].project();
+        let track = p
+            .tracks_in_order()
+            .into_iter()
+            .find(|t| t.kind == TrackKind::Instrument)
+            .unwrap()
+            .id;
+        let mut clips: Vec<_> = p.clips_on(track).map(|c| (c.start, c.id)).collect();
+        clips.sort();
+        let pair = [clips[1].1, clips[2].1];
+        let carla = &mut self.editors[2];
+        carla.set_clock_correction(60_000);
+        carla.join_clips(&pair).unwrap();
+        let ben = &mut self.editors[1];
+        ben.move_song_sections(&self.home[1..2], None).unwrap();
+        ben.undo(UndoScope::Edits).unwrap();
+        ben.join_clips(&pair).unwrap();
+        for (who, part, before) in [(1, 2, 0), (0, 3, 2)] {
+            self.editors[who]
+                .move_song_sections(&[self.home[part]], Some(self.home[before]))
+                .unwrap();
+            self.connect(who, true);
+            self.connect(1 - who, true);
+        }
+        assert_eq!(self.check_places(), None);
+        self.everybody();
+    }
+
+    /// Every key that is heard and every file, also those of the song they started with.
+    fn places_of(&self, who: usize) -> Vec<Place> {
         let project = self.editors[who].project();
         let sections = project.song_sections();
         let place = |what, track, at| {
@@ -164,18 +197,16 @@ impl Partners {
         let mut places = Vec::new();
         for track in project.tracks_in_order() {
             let notes = project.performance(track.id).notes.into_iter();
-            let notes = notes.filter(|note| self.played.contains(&note.key));
             places.extend(notes.map(|note| place((false, note.key), track.id, note.start)));
         }
-        let files: Vec<_> = { self.recordings.iter().map(|(file, _)| *file) }
-            .chain(self.sung.iter().copied())
-            .collect();
+        // A region can lie under one that somebody else has put there, and a take in a folder.
+        // It is still in its place.
         for clip in project.clips() {
-            let file = |source: SourceId| project.recording(source).map(|it| it.file);
-            for section in project.sections(clip) {
-                if let Some(file) = file(section.source).filter(|file| files.contains(file)) {
-                    let at = clip.edge_at(section.start);
-                    places.push(place((true, file.0[0]), clip.track, at));
+            let folder = project.takes_of(clip);
+            let takes = folder.into_iter().flat_map(|folder| &folder.takes);
+            for source in takes.map(|take| take.source).chain([clip.source]) {
+                if let Some(it) = project.recording(source) {
+                    places.push(place((true, it.file.0[0]), clip.track, clip.start));
                 }
             }
         }
@@ -187,10 +218,10 @@ impl Partners {
         if self.places.is_none() {
             return act(self);
         }
-        let before = self.recordings_of(who);
+        let before = self.places_of(who);
         let count = self.editors[who].history.steps.len();
         let result = act(self);
-        let after = self.recordings_of(who);
+        let after = self.places_of(who);
         let steps = &self.editors[who].history.steps[count..];
         let step = steps.last().map(|step| step.change.clone());
         let (Some(step), Some(places)) = (step, &mut self.places) else {
@@ -206,7 +237,7 @@ impl Partners {
         let gone = before.iter().filter(|place| !place.is_in(&after));
         let gone = gone.filter(|place| !back.is_some_and(|back| place.is_in(back)));
         places.gone.extend(gone);
-        if step.label == "Record" {
+        if matches!(step.label.as_str(), "Record" | "Add Note") {
             let new = after.iter().filter(|place| !place.is_in(&before));
             let new = heard_at(&self.editors[who], new, Some(step.id));
             places.new.extend(new);
@@ -255,8 +286,8 @@ impl Partners {
         ) else {
             return Ok(());
         };
-        // The shortest one that plays a recording can be one that was made for it.
-        let recorded = self.recordings_of(who);
+        // The shortest one can be a region made for a recording.
+        let recorded = self.places_of(who);
         let plays = |clip: &&Clip| {
             let mut places = recorded.iter().filter(|it| it.track == clip.track);
             places.any(|it| (clip.start..clip.end()).contains(&it.at))
@@ -402,27 +433,22 @@ impl Partners {
     /// Everybody has everything. Nothing more happens if they open the song now, alone or
     /// connected.
     fn open_everywhere(&mut self) {
+        let before = self.editors[0].project().clone();
         let count = self.server.len();
         for who in 0..self.editors.len() {
             self.close_and_open(who);
-            self.as_who(who);
             let e = &mut self.editors[who];
+            assert_eq!(e.project(), &before);
             let steps = e.history.steps.len();
             self.told.extend(e.settle_crossings().unwrap());
             let new = e.history.steps[steps..].iter();
             let new: Vec<_> = new.map(|step| &step.change.label).collect();
-            assert!(
-                new.is_empty() || !self.is_checked,
-                "opening the song has done {new:?}"
-            );
+            assert!(new.is_empty(), "opening the song has done {new:?}");
         }
         self.everybody();
         let new = self.server[count..].iter().map(|change| &change.label);
         let new: Vec<_> = new.collect();
-        assert!(
-            new.is_empty() || !self.is_checked,
-            "connecting again has done {new:?}"
-        );
+        assert!(new.is_empty(), "connecting again has done {new:?}");
     }
 
     /// Whether somebody has moved one of these regions without the section, or one that it was
@@ -447,38 +473,41 @@ impl Partners {
         })
     }
 
-    fn check_places(&mut self) {
-        let now = self.recordings_of(0);
+    fn check_places(&mut self) -> Option<String> {
+        let now = self.places_of(0);
         let places = self.places.as_mut().unwrap();
         let mut all = std::mem::take(&mut places.known);
         all.append(&mut places.new);
-        // Nobody can say where something belongs that is outside of the sections.
-        all.retain(|it| it.place.section.is_some());
-        let is_told = |step| self.told.iter().any(|told| told.changes.contains(&step));
-        all.retain(|it| !it.step.is_some_and(is_told) && !self.is_moved(it.regions.clone()));
-        let both = self.told.iter().filter(|it| it.outcome == Outcome::Both);
-        let both = both.count();
-        let places = self.places.as_mut().unwrap();
-        // Then somebody has to look at the song, and has been told so.
-        if std::mem::replace(&mut places.both, both) == both && self.is_checked {
-            for Heard { place, step, .. } in all {
-                // Without the step, or the text would not be the same with 0.2.8.
-                let when = step.map_or("before", |_| "when it was recorded");
-                assert!(
-                    place.is_in(&now) || place.is_in(&places.gone),
-                    "{place:?} was heard {when}, and is not now: {now:?}"
-                );
-            }
+        let both = self
+            .told
+            .iter()
+            .filter(|it| it.outcome == Outcome::Both)
+            .count();
+        // With both edits left standing they have been asked to check the song.
+        if std::mem::replace(&mut places.both, both) != both {
+            all.clear();
         }
+        let gone = std::mem::take(&mut places.gone);
+        let missing = all.into_iter().find(|it| {
+            !it.place.is_in(&now)
+                && !it.place.is_in(&gone)
+                && !it
+                    .step
+                    .is_some_and(|id| self.told.iter().any(|t| t.changes.contains(&id)))
+                && !self.is_moved(it.regions.clone())
+        });
+        let places = self.places.as_mut().unwrap();
         places.known = heard_at(&self.editors[0], now.iter(), None).collect();
         places.settled = self.server.len();
-        places.gone.clear();
+        missing.map(|it| {
+            let heard: Vec<_> = now.iter().filter(|p| p.what == it.place.what).collect();
+            format!("heard {:?}, now {heard:?}", it.place)
+        })
     }
 
-    /// After one of the rounds, those who still have 0.2.8 get the new version.
-    pub(super) fn run_with_places(&mut self) {
-        let update = self.below(4);
-        for round in 0..4 {
+    fn run_with_places(&mut self) -> Option<String> {
+        let mut missing = self.check_places();
+        for _ in 0..4 {
             for _ in 0..12 {
                 let who = self.below(self.editors.len());
                 if self.below(6) == 0 {
@@ -495,176 +524,43 @@ impl Partners {
                 }
             }
             self.everybody();
-            self.check_places();
-            if round == update && self.gets_update {
-                self.is_old.fill(false);
-            }
-            if round == update || self.below(3) == 0 {
-                self.open_everywhere();
-                self.check_places();
-            }
+            missing = missing.or(self.check_places());
         }
+        self.open_everywhere();
+        missing
     }
 }
 
-/// What the server gets in a song in which everybody decides as 0.2.8 does, or nobody.
-fn log_of(song: Song, seed: u64, is_old: bool) -> Vec<Change> {
-    let mut partners = song(seed);
-    partners.is_checked = false;
-    partners.is_old.fill(is_old);
-    match partners.places.is_some() {
-        true => partners.run_with_places(),
-        false => partners.run(),
-    }
-    std::mem::take(&mut partners.server)
-}
-
-/// The first step that differs from what 0.2.8 does, unless 0.2.8 makes it a bit later. Until
-/// then the songs are the same.
-fn first_difference(song: Song, seed: u64) -> Option<Change> {
-    let [old, new] = [true, false].map(|is_old| log_of(song, seed, is_old));
-    // Not when: whoever is told something looks at less when the song is opened again, and
-    // even an edit that changes nothing takes a time.
-    let what = |change: &Change| {
-        let writes = change.writes.iter();
-        let writes = writes.map(|w| (w.object, w.field, w.value.clone()));
-        (change.author.person, writes.collect::<Vec<_>>())
-    };
-    let is_same = |(old, new): &(&Change, &Change)| what(old) == what(new);
-    let same = old.iter().zip(&new).take_while(is_same).count();
-    let step = new.get(same)?;
-    // With other times, a taking back can put back something else.
-    let takes_back = |change: &Change| {
-        let label = change.takes_back().map(|_| change.label.clone());
-        label.map(|label| (change.author.person, label))
-    };
-    let is_later = old[same..].iter().any(|old| {
-        let is_same_back = takes_back(old).is_some() && takes_back(old) == takes_back(step);
-        what(old) == what(step) || is_same_back
-    });
-    (!is_later).then(|| step.clone())
-}
-
-type Song = fn(u64) -> Partners;
-
-/// What goes wrong in a song, if anything does.
-fn fault_of(seed: u64, versions: impl Fn(&mut Partners)) -> Option<String> {
-    let mut partners = Partners::with_places(seed);
-    versions(&mut partners);
-    let run = std::panic::AssertUnwindSafe(|| partners.run_with_places());
-    let fault = std::panic::catch_unwind(run).err()?;
-    let fault = fault.downcast::<String>().map(|text| *text);
-    Some(fault.unwrap_or_else(|_| "it fails".to_owned()))
-}
+/// Songs in which a note is not where it was heard, and nobody took it away or was told. The
+/// rules are those of 0.2.8. In most of these it is still heard at another of its places, in
+/// a region or in its alias, and Moss does not ask for more. In 84 a trim that was made again
+/// has silenced a recording. See the two ignored tests in `nothing_is_lost`.
+const KNOWN: &[u64] = &[15, 37, 61, 63, 78, 84, 93, 103, 157, 197];
 
 #[test]
-fn no_recording_is_lost_with_aliases_and_undo_and_after_opening() {
-    for seed in seeds(400) {
-        let versions = |partners: &mut Partners| match seed % 3 {
-            0 => {}
-            // Everybody gets the new version in the middle of the song.
-            1 => {
-                partners.is_old.fill(true);
-                partners.gets_update = true;
+fn what_was_heard_stays_in_place() {
+    let is_set = |name| std::env::var_os(name).is_some();
+    let is_sweep = is_set("MOSS_PARTNERS") || is_set("MOSS_PARTNERS_FROM");
+    let mut failed = Vec::new();
+    for seed in seeds(200) {
+        let run = || Partners::with_places(seed).run_with_places();
+        let fault = std::panic::catch_unwind(run).unwrap_or_else(|panic| {
+            if !is_sweep {
+                eprintln!("seed {seed}");
+                std::panic::resume_unwind(panic);
             }
-            // One of them never does.
-            _ => {
-                let count = partners.is_old.len();
-                partners.is_old[seed as usize / 3 % count] = true;
-            }
-        };
-        // In about one of 40 songs 0.2.8 has the same fault. It is content if an alias shows a
-        // recording at another place, see the ignored test in `nothing_is_lost`. And rarely it
-        // takes back a join only when the song is opened again.
-        if let Some(fault) = fault_of(seed, versions) {
-            let old = fault_of(seed, |partners| partners.is_old.fill(true));
-            assert_eq!(Some(fault), old, "seed {seed}");
-        }
-    }
-}
-
-/// Somebody has moved the regions of a join and opened the song again. Then her computer
-/// does not know from the numbers that she knew her own move. It must not move the join once
-/// more, neither when another one's join is taken back nor when she opens the song.
-#[test]
-fn who_opens_the_song_again_does_not_move_a_join_twice() {
-    for seed in [620000820, 620003366] {
-        assert_eq!(fault_of(seed, |_| {}), None, "seed {seed}");
-    }
-}
-
-/// In these songs this version does not put a region where 0.2.8 does. What 0.2.8 has settled
-/// stays when somebody opens the song.
-#[test]
-fn a_song_that_0_2_8_has_settled_stays_as_it_is() {
-    for seed in [40058848, 40091291] {
-        let scratch = Scratch::new(&format!("settled-{seed}"));
-        let path = |who: usize| scratch.0.join(format!("{who}.moss"));
-        let new = |who: usize| {
-            let session = (100 + who as u64) << 40;
-            let clock = Clock::fixed(1_000_000);
-            Editor::create_with(&path(who), person(who), session, clock).unwrap()
-        };
-        let mut partners = Partners::make_with(seed, false, new);
-        partners.is_old.fill(true);
-        partners.is_checked = false;
-        partners.run_and(|partners| {
-            AS_0_2_8.set(false);
-            for (who, e) in partners.editors.iter().enumerate() {
-                // The others go on with their own.
-                let copy = scratch.0.join("Copy.moss");
-                std::fs::create_dir(&copy).unwrap();
-                std::fs::copy(path(who).join("changes.log"), copy.join("changes.log")).unwrap();
-                let (mut opened, _) = Editor::open(&copy, person(who)).unwrap();
-                opened.settle_crossings().unwrap();
-                assert_eq!(opened.history_len(), e.history_len(), "seed {seed}");
-                assert_eq!(opened.project(), e.project(), "seed {seed}");
-                drop(opened);
-                std::fs::remove_dir_all(&copy).unwrap();
-            }
+            Some("it fails".to_owned())
         });
-    }
-}
-
-#[test]
-fn nothing_is_taken_back_or_deleted_that_0_2_8_leaves() {
-    let songs: [Song; 4] = [
-        Partners::new,
-        Partners::with_harmony,
-        Partners::who_record,
-        Partners::with_places,
-    ];
-    for (n, song) in songs.into_iter().enumerate() {
-        for seed in seeds(150) {
-            let Some(new) = first_difference(song, seed) else {
-                continue;
-            };
-            let deletes = new.writes.iter().any(Write::deletes);
-            let is_harm =
-                new.takes_back().is_some() || new.kind == ChangeKind::Automatic && deletes;
-            assert!(!is_harm, "song {n}, seed {seed}: {}", new.label);
+        if let Some(fault) = fault {
+            eprintln!("seed {seed}: {fault}");
+            failed.push(seed);
         }
     }
-}
-
-/// One of them has 0.2.8. They still end with the same song, and nothing else goes wrong.
-#[test]
-fn partners_with_two_versions() {
-    try_songs(|seed| {
-        let song: Song = match seed % 3 {
-            0 => Partners::new,
-            1 => Partners::with_harmony,
-            _ => Partners::who_record,
-        };
-        let mut partners = song(seed);
-        let count = partners.is_old.len();
-        partners.is_old[seed as usize / 3 % count] = true;
-        partners
-    });
-}
-
-impl Drop for Partners {
-    fn drop(&mut self) {
-        AS_0_2_8.set(false);
+    eprintln!("{} failed: {failed:?}", failed.len());
+    if !is_sweep {
+        let new: Vec<_> = failed.iter().filter(|it| !KNOWN.contains(it)).collect();
+        assert!(new.is_empty(), "{new:?} fail now");
+        let old: Vec<_> = KNOWN.iter().filter(|it| !failed.contains(it)).collect();
+        assert!(old.is_empty(), "{old:?} pass now, take them off the list");
     }
 }

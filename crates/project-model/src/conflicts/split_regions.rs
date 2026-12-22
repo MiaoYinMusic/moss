@@ -540,8 +540,6 @@ impl Editor {
             .filter(|w| w.deletes() && self.is_clip(w.object));
         let is_moved = |w: &Write| todo.wanted.contains_key(&(w.object, Field::PLACEMENT));
         let is_mine = gone.clone().any(is_moved);
-        let place = self.history.place(by);
-        let is_new = place.is_some_and(|place| self.is_new(place));
         let mut shifts = gone.map(|w| self.shifted(w.object, by));
         if let Some(Some(by_ticks)) = shifts.next().filter(|_| is_mine)
             && shifts.all(|other| other == Some(by_ticks))
@@ -551,31 +549,12 @@ impl Editor {
                     && values.contains_key(&(write.object, Field::BIRTH))
                 {
                     let key = (write.object, Field::PLACEMENT);
-                    let along = old.later(by_ticks);
-                    let place = self.place_of_mine(write, todo).unwrap_or(along);
-                    if place != along && !is_new {
-                        continue;
-                    }
+                    let place = old.later(by_ticks);
                     self.give(todo, by, true, key, place.into(), old.into());
                 }
             }
         }
         Ok(())
-    }
-
-    /// Where I have put what somebody else has joined, if I have joined the same, or if this
-    /// only puts back what I have made. Then it has gone with its parts already.
-    fn place_of_mine(&self, write: &Write, todo: &Todo) -> Option<Placement> {
-        if super::is_0_2_8() {
-            return None;
-        }
-        let maker = write.origin.and_then(|id| self.history.step(id));
-        let is_mine = maker.is_some_and(|step| self.is_by_me(step));
-        let wanted = todo.wanted.get(&(write.object, Field::PLACEMENT));
-        match wanted.map_or(&write.value, |wanted| &wanted.new) {
-            Value::Placement(place) if is_mine || wanted.is_some() => Some(*place),
-            _ => None,
-        }
     }
 
     /// How far a region is now from where the author of this change had it, whoever has moved
@@ -640,7 +619,7 @@ impl Editor {
     ) -> Vec<(ChangeId, ClipId)> {
         let mut shown = Vec::new();
         for id in mine {
-            for (clip, section) in self.hidden_in(*id, silent, &shown) {
+            for (clip, section) in self.hidden_in(*id, silent) {
                 shown.push((*id, self.show_section(&clip, &section)));
             }
             self.settle();
@@ -690,13 +669,6 @@ impl Editor {
         if copies.is_empty() {
             return false;
         }
-        let clips = self.project.clips();
-        let clips = clips.filter(|clip| copies.contains(&clip.source));
-        self.is_copied_in(note, source, &clips.collect::<Vec<_>>())
-    }
-
-    /// Whether one of these regions shows a copy of this note.
-    fn is_copied_in(&self, note: ObjectId, source: SourceId, clips: &[&Clip]) -> bool {
         let notes = self.project.notes(source);
         let Some(note) = notes.iter().find(|it| it.id.0 == note) else {
             return false;
@@ -705,8 +677,9 @@ impl Editor {
             (it.start, it.length, it.key, it.velocity)
                 == (note.start, note.length, note.key, note.velocity)
         };
-        clips.iter().any(|clip| {
-            clip.source_start < note.end()
+        self.project.clips().any(|clip| {
+            copies.contains(&clip.source)
+                && clip.source_start < note.end()
                 && note.start < clip.source_end
                 && self.project.notes(clip.source).iter().any(is_same)
         })
@@ -761,14 +734,11 @@ impl Editor {
     }
 
     /// The `silent` parts of a recording, each with a region that shows another part of the
-    /// same source or take folder, or has shown it when it was recorded. Not what the regions
-    /// that were `shown` just now play: if my computer has put the notes into another source
-    /// as well, see [`Self::make_again`], they would play twice.
+    /// same source or take folder, or has shown it when it was recorded.
     fn hidden_in(
         &mut self,
         recording: ChangeId,
         silent: &HashSet<ObjectId>,
-        shown: &[(ChangeId, ClipId)],
     ) -> Vec<(Clip, Section)> {
         let (Some(start), Some(step)) =
             (self.history.place(recording), self.history.step(recording))
@@ -780,16 +750,6 @@ impl Editor {
         for (from, mut played) in all {
             let clips = self.showing(from);
             played.retain(|it| silent.contains(&it.id) && !it.is_in(&clips));
-            if !shown.is_empty() && !super::is_0_2_8() {
-                let source = SourceId(from);
-                let copies = self.past().copies(source);
-                let new = shown.iter().filter_map(|(_, it)| self.project.clip(*it));
-                let new = new.filter(|clip| copies.contains(&clip.source));
-                // One that is silent, or stays with an older version, plays nothing new.
-                let new = new.filter(|clip| !clip.muted && clip.pinned.is_none());
-                let new: Vec<_> = new.collect();
-                played.retain(|it| !self.is_copied_in(it.id, source, &new));
-            }
             // All takes of a cycle lie at the same place. The last one is heard.
             let Some(last) = played.last() else {
                 continue;

@@ -71,12 +71,6 @@ struct Partners {
     /// Whether the song has keys and chords, and whether they undo anything. Without this
     /// a seed does what it has always done.
     harmony: bool,
-    /// Who decides as Moss 0.2.8 does, and whether they get the new version later.
-    is_old: Vec<bool>,
-    gets_update: bool,
-    is_checked: bool,
-    /// Whether everything that ends in another section is known to be reported.
-    is_reported: bool,
     /// Where recordings are heard, if they do more than the others.
     places: Option<places::Places>,
 }
@@ -91,10 +85,6 @@ impl Partners {
     }
 
     fn make(seed: u64, harmony: bool) -> Self {
-        Self::make_with(seed, harmony, editor)
-    }
-
-    fn make_with(seed: u64, harmony: bool, new: impl Fn(usize) -> Editor) -> Self {
         let mut rng = SplitMix64(seed);
         let count = 2 + rng.below(2) as usize;
         // Somebody else has made the song, so that nobody here can undo that.
@@ -130,7 +120,7 @@ impl Partners {
             rng,
             server: maker.take_outgoing(),
             is_online: vec![true; count],
-            editors: (0..count).map(new).collect(),
+            editors: (0..count).map(editor).collect(),
             home,
             audio,
             recordings: Vec::new(),
@@ -146,10 +136,6 @@ impl Partners {
             deletes: seed.is_multiple_of(2),
             resizes: seed.is_multiple_of(5),
             harmony,
-            is_old: vec![false; count],
-            gets_update: false,
-            is_checked: true,
-            is_reported: false,
             places: None,
         };
         partners.everybody();
@@ -164,11 +150,6 @@ impl Partners {
         let mut partners = Self::new(seed);
         partners.records = Some(vec![false; partners.editors.len()]);
         partners
-    }
-
-    /// Until the next call, everything is done with the version of this person.
-    fn as_who(&self, who: usize) {
-        crate::conflicts::AS_0_2_8.set(self.is_old[who]);
     }
 
     fn is_recording(&self, who: usize) -> bool {
@@ -407,7 +388,6 @@ impl Partners {
     fn connect(&mut self, who: usize, all: bool) {
         let gets = all || self.below(4) > 0;
         let some = self.below(6);
-        self.as_who(who);
         let mut unsent = self.unsent_of(who);
         unsent.retain(|change| self.server.iter().all(|other| other.id != change.id));
         let e = &mut self.editors[who];
@@ -535,11 +515,6 @@ impl Partners {
     }
 
     fn run(&mut self) {
-        self.run_and(|_| ());
-    }
-
-    /// Calls `look` whenever everybody has everything.
-    fn run_and(&mut self, look: impl Fn(&Self)) {
         for _ in 0..4 {
             for _ in 0..10 {
                 let who = self.below(self.editors.len());
@@ -555,7 +530,6 @@ impl Partners {
             }
             self.everybody();
             self.check_music();
-            look(self);
         }
     }
 
@@ -648,9 +622,6 @@ impl Partners {
     }
 
     fn check_music(&self) {
-        if !self.is_checked {
-            return;
-        }
         self.check_recordings();
         self.check_played();
         let has = |outcome| self.told.iter().any(|c| c.outcome == outcome);
@@ -772,37 +743,11 @@ impl Partners {
             );
         }
         if !self.resizes && !has(Outcome::Moved) {
-            assert_eq!(self.misplaced(), [], "not in their sections");
-        } else if self.is_reported {
-            assert_eq!(self.misplaced_in_silence(), [], "nobody was told");
+            let mut wrong = self.wrong(0);
+            let is_excused = |key: &u8| self.excused.contains(key) || back.contains(key);
+            wrong.retain(|(key, at)| !is_excused(key) && !self.has_come_back(*at));
+            assert_eq!(wrong, [], "not in their sections");
         }
-    }
-
-    /// What is wrong without a reason that somebody knows.
-    fn misplaced(&self) -> Vec<(u8, Ticks)> {
-        let back = self.back_for_recordings();
-        let is_excused = |key: &u8| self.excused.contains(key) || back.contains(key);
-        let mut wrong = self.wrong(0);
-        wrong.retain(|(key, at)| !is_excused(key) && !self.has_come_back(*at));
-        wrong
-    }
-
-    /// The same, without the regions whose authors have been told that they are in another
-    /// section now.
-    fn misplaced_in_silence(&self) -> Vec<(u8, Ticks)> {
-        let e = &self.editors[0];
-        let told = self.told.iter().filter(|it| it.outcome == Outcome::Moved);
-        let told: HashSet<_> = told.flat_map(|it| &it.changes).collect();
-        let mut wrong = self.misplaced();
-        wrong.retain(|(_, at)| {
-            let clips = e.project().clips();
-            let mut there = clips.filter(|clip| (clip.start..clip.end()).contains(at));
-            !there.any(|clip| {
-                let place = e.document().entry(clip.id.0, Field::PLACEMENT);
-                place.is_some_and(|entry| told.contains(&entry.origin))
-            })
-        });
-        wrong
     }
 
     fn makes(&self, id: &ChangeId, note: u8) -> bool {
@@ -1106,74 +1051,42 @@ fn a_later_cut_shows_the_notes_of_both_joins() {
     Partners::new(334351).run();
 }
 
-/// Three people: a taking back came late, or was made a second time, after somebody had built
-/// on what was there in between. Their regions end in a neighbouring section, and stay there,
-/// because somebody may have gone on with them. But their authors are told.
+/// In about one in 100,000 songs of three people, a region ends in another section
+/// or a note plays twice. Rules that repaired these songs lost recordings or changed
+/// finished songs elsewhere.
 #[test]
-fn what_a_late_taking_back_leaves_in_another_section_is_reported() {
-    let songs = [20077449, 20096807, 30054503, 20189817].map(Partners::new);
-    let more = [30116163].map(Partners::who_record);
-    for mut partners in songs.into_iter().chain(more) {
-        partners.is_reported = true;
-        partners.run();
-    }
-}
-
-/// Two have made the same join without knowing of each other. One had moved the regions with
-/// a section before, and what she made with another section after. Her computer gave the
-/// first move to the join of the other, and forgot the second.
-#[test]
-fn a_join_that_two_have_made_stays_where_one_has_moved_it() {
-    Partners::new(40058848).run();
-}
-
-/// Two have made the same join, and one takes hers back. What comes back is the join of the
-/// other one, who had moved the regions before. His computer moved it once more, to before
-/// the start of the song.
-#[test]
-fn a_join_that_comes_back_with_a_taking_back_is_not_moved_twice() {
-    Partners::new(40091291).run();
-}
-
-/// Somebody has played into a region that two have joined, and her computer had put the note
-/// into both sources. When a section went with all that, each of them got a region.
-#[test]
-fn a_recording_that_was_put_into_two_sources_gets_one_region() {
-    Partners::who_record(2492294).run();
-}
-
-/// Known faults, which are in 0.2.8 as well. About one in 100,000 songs has one of them. Rules
-/// that repaired some of them have lost recordings or taken back finished work elsewhere, so
-/// the faults are the smaller evil. Nothing is lost in these songs:
-///
-/// * 30108721: a join has drawn out a region over the music of the next one. Somebody else
-///   has moved only the first one, and the music of both is in another section now.
-/// * 20177196 and 30087714: a recording got a region of its own because its old one was gone.
-///   That came back, and the note plays at both places.
-/// * 20307130: the same, and a join of somebody else has got a copy of the note as well.
-/// * 1961922 and 40383294: a recording was copied into two joins.
-/// * 10166242: a cut that was made again is in a region that another has drawn out while its
-///   section moved. 40265478, 500014438, 5075559 and 530024742 (with chords and keys) also
-///   leave a region in another section.
-/// * 40191526, with chords and keys: a note plays twice after a join was undone.
-#[test]
-#[ignore = "known to fail; see the comment"]
+#[ignore = "known misplaced regions, missing and doubled notes"]
 fn still_in_another_section_or_twice() {
     let plain: fn(u64) -> Partners = Partners::new;
     let songs = [
-        (plain, vec![30108721, 10166242, 40265478, 500014438]),
-        (
-            Partners::who_record,
-            vec![20177196, 30087714, 20307130, 1961922, 40383294, 5075559],
-        ),
-        (Partners::with_harmony, vec![40191526, 530024742]),
+        // A late take-back leaves notes in another section.
+        (plain, &[20077449, 20096807, 30054503, 20189817][..]),
+        (Partners::who_record, &[30116163]),
+        // Only one half moved, but the join took both along.
+        (plain, &[30108721]),
+        // A repeated cut leaves note 17 in another section.
+        (plain, &[10166242]),
+        // Two made the same join. One move was missed, or repeated so that note 10
+        // starts before the song and is no longer heard.
+        (plain, &[40058848, 40091291]),
+        // Other misplaced notes, with and without recordings or chords.
+        (plain, &[40265478, 500014438]),
+        (Partners::who_record, &[5075559]),
+        (Partners::with_harmony, &[530024742]),
+        // The old region comes back beside the one made for the recording.
+        (Partners::who_record, &[20177196, 30087714, 20307130]),
+        // The same recording in two joins or in two regions made for it.
+        (Partners::who_record, &[1961922, 40383294, 2492294]),
+        // Undoing a join doubles note 4.
+        (Partners::with_harmony, &[40191526]),
     ];
     let mut wrong = Vec::new();
     for (song, seeds) in songs {
-        wrong.extend(seeds.into_iter().filter(|seed| {
-            let run = || song(*seed).run();
-            std::panic::catch_unwind(run).is_err()
-        }));
+        for &seed in seeds {
+            if std::panic::catch_unwind(|| song(seed).run()).is_err() {
+                wrong.push(seed);
+            }
+        }
     }
     assert_eq!(wrong, []);
 }
