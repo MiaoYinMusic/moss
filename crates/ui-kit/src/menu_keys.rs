@@ -44,16 +44,38 @@ impl MenuKeys {
     /// `enabled` has an entry for each line. The mark skips those that cannot be
     /// chosen. Whoever calls this must keep the key from everybody else.
     pub fn press(&self, event: &KeyDownEvent, enabled: &[bool]) -> Option<MenuKey> {
+        self.press_in_columns(event, enabled, 1)
+    }
+
+    /// The same for a list that runs in rows of `columns` items, in which Left and
+    /// Right also move the mark.
+    pub fn press_in_columns(
+        &self,
+        event: &KeyDownEvent,
+        enabled: &[bool],
+        columns: usize,
+    ) -> Option<MenuKey> {
         let marked = self.marked.get();
         let can_choose = |line: &usize| enabled.get(*line) == Some(&true);
+        let after = |step: usize| {
+            let first = marked.map_or(0, |line| line + step);
+            (first..enabled.len()).step_by(step).find(can_choose)
+        };
+        let before = |step: usize| {
+            let end = marked.unwrap_or(enabled.len() + step - 1);
+            let mut lines = (0..end).rev().skip(step - 1).step_by(step);
+            lines.find(can_choose)
+        };
         let next = match event.keystroke.key.as_str() {
             "escape" => return Some(MenuKey::Close),
             // A held key must not go on in the menu that a line opens.
             "enter" if !event.is_held => {
                 return marked.filter(can_choose).map(MenuKey::Choose);
             }
-            "down" => (marked.map_or(0, |line| line + 1)..enabled.len()).find(can_choose),
-            "up" => (0..marked.unwrap_or(enabled.len())).rev().find(can_choose),
+            "down" => after(columns),
+            "up" => before(columns),
+            "right" if columns > 1 => after(1),
+            "left" if columns > 1 => before(1),
             _ => None,
         };
         if let Some(line) = next {

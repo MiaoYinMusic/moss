@@ -978,6 +978,7 @@ impl Menus for Inspector {
 
     fn close_menu(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.version_open = false;
+        self.version_keys.reset();
         cx.notify();
     }
 }

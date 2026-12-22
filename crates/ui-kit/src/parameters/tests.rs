@@ -101,6 +101,56 @@ fn handles_share_reset_menu_and_text_entry_with_the_values(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn the_keys_move_through_the_columns_of_a_long_list(cx: &mut TestAppContext) {
+    const NOTES: &[Parameter] = &[choice(
+        1,
+        "Note",
+        &["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"],
+        4.,
+    )];
+    let view = cx.new(|cx| Parameters::new(NOTES, None, cx));
+    let mut events = cx.events(&view);
+    let press = |key: &'static str, cx: &mut TestAppContext| {
+        let event = KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        view.update(cx, |p, cx| p.menu_key(&event, cx))
+    };
+    assert!(!press("down", cx));
+    // A B C
+    // D E F
+    // G H I
+    // J
+    for (keys, wanted) in [
+        ("enter", 4.),
+        ("right enter", 5.),
+        ("right right enter", 6.),
+        ("down down enter", 7.),
+        ("left down down enter", 9.),
+        ("up up left enter", 0.),
+        ("space delete escape", 4.),
+    ] {
+        view.update(cx, |p, _| {
+            p.put(1, 4.);
+            p.open_choices(1);
+        });
+        for key in keys.split(' ') {
+            assert!(press(key, cx), "{keys}");
+        }
+        view.update(cx, |p, _| {
+            assert!(!p.has_menu(), "{keys}");
+            assert_eq!(p.value(1), wanted, "{keys}");
+        });
+        if !keys.ends_with("escape") {
+            assert_eq!(events.try_recv().unwrap(), turn(1, wanted, true));
+        }
+        assert!(events.try_recv().is_err());
+    }
+}
+
+#[gpui::test]
 fn a_later_vertical_move_starts_at_the_sustain_now_on_screen(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     let mut events = cx.events(&view);

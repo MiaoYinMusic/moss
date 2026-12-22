@@ -454,6 +454,7 @@ impl ProjectWindow {
         {
             let channels = self.document.read(cx).session().input_channels();
             self.open_popup = (channels > 0).then_some(Popup::Inputs { track, channels });
+            self.popup_keys.reset();
         }
         if !changed.parameters.is_empty() {
             let shows_lanes = self.timeline.read(cx).automation.is_shown;
@@ -1070,11 +1071,13 @@ impl ProjectWindow {
             return root;
         }
         let selected = self.document.read(cx).midi_selection().next().is_some();
-        root.on_action(cx.listener(|this, _: &commands::ImportMidi, _, cx| {
+        root.on_action(cx.listener(|this, _: &commands::ImportMidi, window, cx| {
+            this.close_menus(window, cx);
             this.choose_media(file_dialogs::Wanted::Midi, cx);
         }))
         .when(selected, |root| {
-            root.on_action(cx.listener(|this, _: &commands::ExportMidi, _, cx| {
+            root.on_action(cx.listener(|this, _: &commands::ExportMidi, window, cx| {
+                this.close_menus(window, cx);
                 this.export_midi(cx);
             }))
         })
@@ -1383,6 +1386,17 @@ impl ProjectWindow {
         }
     }
 
+    /// A command that comes while a menu is open is from the menu bar. As everywhere
+    /// on the Mac, the menu closes. It would keep the keys from a dialog, too.
+    pub fn close_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_menu(cx) {
+            return;
+        }
+        self.close_popup(window, cx);
+        (self.effects.panels).update(cx, |p, cx| p.close_menus(window, cx));
+        (self.mixing.inspector).update(cx, |i, cx| i.close_menu(window, cx));
+    }
+
     /// Musical typing comes before the key commands, as in Logic.
     fn typing_key(&mut self, event: &impl gpui::KeyEvent, cx: &mut Context<Self>) -> bool {
         let Some(typing) = &self.typing else {
@@ -1665,6 +1679,8 @@ impl Render for ProjectWindow {
         });
         let side = (self.layout.side).map(|side| self.render_side(side, cx));
         let typing = (self.typing.clone()).filter(|typing| typing.read(cx).is_visible());
+        // This may close a menu that has no place any more.
+        let control_bar = self.render_control_bar(window, cx);
         let keeps_keys = self.timeline.read(cx).dialog.is_some() || self.has_menu(cx);
         let shell = cx.weak_entity();
         let root = div()
@@ -1693,7 +1709,7 @@ impl Render for ProjectWindow {
             .bg(theme::window())
             .text_color(theme::text())
             .text_size(px(13.0))
-            .child(self.render_control_bar(window, cx))
+            .child(control_bar)
             .child(
                 div()
                     .flex_1()

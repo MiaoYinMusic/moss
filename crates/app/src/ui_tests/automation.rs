@@ -1287,6 +1287,20 @@ fn one_of_many_knobs_is_found_by_typing(cx: &mut TestAppContext) {
     assert!(!r.is_playing());
     r.press("escape", false);
     assert_eq!(r.shell(|s| s.open_popup), None);
+
+    // A dialog from the menu bar takes the place of the menu, and then gives the
+    // keys back to the tracks area.
+    r.choose(parameters, "1 EQ");
+    r.frames();
+    r.cx.dispatch_action(crate::commands::GoToPosition);
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.cx.simulate_input("3");
+    assert_eq!(r.typed(), "3");
+    r.press("escape", false);
+    r.frames();
+    r.press("a", false);
+    assert!(r.lanes(0).is_empty());
 }
 
 #[gpui::test]
