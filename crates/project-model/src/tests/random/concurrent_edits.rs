@@ -1060,6 +1060,14 @@ fn a_join_that_two_have_made_stays_where_one_has_moved_it() {
     Partners::new(40058848).run();
 }
 
+/// Two have made the same join, and one takes hers back. What comes back is the join of the
+/// other one, who had moved the regions before. His computer moved it once more, to before
+/// the start of the song. Found by a sweep of seeds.
+#[test]
+fn a_join_that_comes_back_with_a_taking_back_is_not_moved_twice() {
+    Partners::new(40091291).run();
+}
+
 /// A region that was made for a recording, and a copy of the recording that was made in a
 /// join of somebody else, or the old region that came back.
 #[test]

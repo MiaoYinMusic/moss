@@ -540,22 +540,38 @@ impl Editor {
             .filter(|w| w.deletes() && self.is_clip(w.object));
         let is_moved = |w: &Write| todo.wanted.contains_key(&(w.object, Field::PLACEMENT));
         let is_mine = gone.clone().any(is_moved);
-        let mut shifts = gone.map(|w| self.shifted(w.object, by));
-        if let Some(Some(by_ticks)) = shifts.next().filter(|_| is_mine)
-            && shifts.all(|other| other == Some(by_ticks))
-        {
+        let shift = |from: ChangeId| {
+            let mut shifts = gone.clone().map(|w| self.shifted(w.object, from));
+            let first = shifts.next().flatten();
+            first.filter(|first| shifts.all(|other| other == Some(*first)))
+        };
+        if let Some(by_ticks) = shift(by).filter(|_| is_mine) {
+            let mut places = Vec::new();
             for write in &change.writes {
                 if let Value::Placement(old) = write.value
                     && values.contains_key(&(write.object, Field::BIRTH))
                 {
+                    // A taking back puts back what another has made, from where that one
+                    // had the regions.
+                    let from = write.origin.filter(|_| change.takes_back().is_some());
+                    let by_ticks = match from {
+                        Some(from) if from != by => shift(from),
+                        _ => Some(by_ticks),
+                    };
+                    let Some(by_ticks) = by_ticks else {
+                        continue;
+                    };
                     let key = (write.object, Field::PLACEMENT);
                     // If I have made the same, I may have moved it since.
                     let place = match todo.wanted.get(&key) {
                         Some(wanted) => wanted.new.clone(),
                         None => old.later(by_ticks).into(),
                     };
-                    self.give(todo, by, true, key, place, old.into());
+                    places.push((key, place, old));
                 }
+            }
+            for (key, place, old) in places {
+                self.give(todo, by, true, key, place, old.into());
             }
         }
         Ok(())
