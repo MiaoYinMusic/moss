@@ -62,6 +62,8 @@ icons! {
     Stop = r##"<rect fill="#000" stroke="none" x="6" y="6" width="12" height="12" rx="2.2"/>"##;
     Play = r##"<path fill="#000" stroke-width="1.6" d="M7.8 5.6v12.8L18.6 12z"/>"##;
     Record = r##"<circle fill="#000" stroke="none" cx="12" cy="12" r="6.6"/>"##;
+    // The dot makes room for a plus at its lower right.
+    RecordNewRegion = r##"<path fill="#000" stroke="none" d="M18.4 13.5A6.6 6.6 0 1 0 13.5 18.4A5.4 5.4 0 0 1 18.4 13.5z"/><path stroke-width="2.2" d="M18.9 14.9v8M14.9 18.9h8"/>"##;
     Cycle = r##"<path d="M4 12v-.5a4 4 0 0 1 4-4h11M15.8 4.2l3.3 3.3-3.3 3.3M20 12v.5a4 4 0 0 1-4 4H5M8.2 13.2l-3.3 3.3 3.3 3.3"/>"##;
     Metronome = r##"<path d="M9.6 4h4.8l3.3 16H6.3zM7.4 15.2h9.2M12 15.2l6.5-8.7"/>"##;
     // Tools and tracks.

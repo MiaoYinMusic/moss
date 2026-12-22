@@ -45,6 +45,9 @@ impl ProjectWindow {
                 self.document.read(cx).session().transport().recording,
                 |root| root.on_action(in_shell::<DiscardRecording>(cx, Self::discard_recording)),
             )
+            .on_action(cx.listener(|this, action: &SetOverlappingAudio, _, cx| {
+                this.set_overlapping_audio(action.overlapping, cx);
+            }))
             .on_action(in_shell::<ToggleAutoInputMonitoring>(
                 cx,
                 Self::toggle_auto_input,

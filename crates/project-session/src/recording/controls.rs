@@ -7,7 +7,9 @@ use std::time::SystemTime;
 
 use moss_audio_engine::OfflineInput;
 use moss_media_files::Peaks;
-use moss_project_model::{Field, InputChannels, NewNote, Ticks, TrackId, TrackKind};
+use moss_project_model::{
+    Field, InputChannels, NewNote, OverlappingAudio, Ticks, TrackId, TrackKind,
+};
 
 use crate::{Session, SessionError};
 
@@ -338,6 +340,13 @@ impl Session {
     /// recorded: do not play any then, because they would get into the recording.
     pub fn audition(&mut self, track: Option<TrackId>) -> bool {
         self.recording.audition(&mut self.core, track)
+    }
+
+    /// What the next recording does where regions of audio are already, on all of its
+    /// tracks. See [`Preferences::overlapping_audio`](crate::Preferences::overlapping_audio).
+    pub fn set_overlapping_audio(&mut self, overlapping: OverlappingAudio) {
+        self.core.preferences.overlapping_audio = overlapping;
+        self.core.changed.transport = true;
     }
 
     /// The regions that are being recorded, one on each track. They are there from the

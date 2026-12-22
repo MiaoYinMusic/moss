@@ -28,7 +28,7 @@ pub use multitrack_takes::{Apart, OutOfStep, Step};
 pub use notes::{NewControl, NewNote, QuantizeOptions, passed_controls};
 pub use routing::MAX_SENDS;
 pub use song::NewVersion;
-pub use takes::{NewTake, NewTakes, Stroke};
+pub use takes::{NewTake, NewTakes, OverlappingAudio, Stroke};
 pub use timing::{Moves, Retimed, Retiming};
 
 use crate::project::value::Birth;

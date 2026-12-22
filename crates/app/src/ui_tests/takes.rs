@@ -1,8 +1,9 @@
 //! Check how the tracks area shows and edits take folders, and how takes are chosen and combined.
 
-use moss_project_model::{Choice, Clip, FileHash, NewTake, NewTakes, TakeId};
+use moss_project_model::{Choice, Clip, FileHash, NewTake, NewTakes, OverlappingAudio, TakeId};
 
 use super::*;
+use crate::commands::{OVERLAPPING_AUDIO, SetOverlappingAudio};
 use crate::timeline::takes::{Button, TAKE_HEIGHT};
 
 const BEAT: Ticks = TICKS_PER_QUARTER;
@@ -217,6 +218,66 @@ fn recording_round_a_cycle_opens_a_folder_with_a_take_for_each_pass(cx: &mut Tes
     });
     assert_eq!(takes, 2);
     assert!(r.timeline(|t| t.shows_takes(clip)));
+}
+
+#[gpui::test]
+fn the_record_button_has_a_menu_for_what_a_recording_does_over_others(cx: &mut TestAppContext) {
+    use OverlappingAudio::{NewRegion, TakeFolder};
+    let mut r = Rig::new(cx);
+    let chosen = |r: &mut Rig| {
+        let folder = r.parts.folder().to_owned();
+        let (saved, _) = crate::settings::Settings::load(&folder).unwrap();
+        let session = r
+            .document
+            .read_with(r.cx, |w, _| w.session().preferences().overlapping_audio);
+        assert_eq!(saved.overlapping_audio, session, "it is kept");
+        session
+    };
+    let steps = r
+        .document
+        .read_with(r.cx, |w, _| w.session().history().len());
+    let button = r.center("record");
+    r.right_click(button);
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Record));
+    let labels =
+        (r.shell.clone()).update_in(r.cx, |s, window, cx| s.labels(Popup::Record, window, cx));
+    assert_eq!(labels, [OVERLAPPING_AUDIO, "Take Folder", "New Region"]);
+    // The heading is no button.
+    r.click_widget(OVERLAPPING_AUDIO);
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Record));
+    r.click_widget("New Region");
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    assert_eq!(chosen(&mut r), NewRegion);
+
+    // A click with Control is the same as the right button, and records nothing.
+    r.cx.simulate_click(button, Modifiers::control());
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Record));
+    r.click_widget("Take Folder");
+    assert_eq!(chosen(&mut r), TakeFolder);
+    assert!(!r.transport().recording && !r.is_playing());
+
+    // The Record menu of the menu bar.
+    r.cx.dispatch_action(SetOverlappingAudio {
+        overlapping: NewRegion,
+    });
+    assert_eq!(chosen(&mut r), NewRegion);
+    let now = r
+        .document
+        .read_with(r.cx, |w, _| w.session().history().len());
+    assert_eq!(now, steps, "it is no edit of the song");
+}
+
+#[gpui::test]
+fn what_an_agent_chooses_for_recordings_is_kept(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let other = OverlappingAudio::NewRegion;
+    r.document
+        .update(r.cx, |w, _| w.session_mut().set_overlapping_audio(other));
+    r.tick();
+    r.cx.update(|window, cx| r.shell.update(cx, |s, cx| s.put_away(window, cx)));
+    let (saved, _) = crate::settings::Settings::load(r.parts.folder()).unwrap();
+    assert_eq!(saved.overlapping_audio, other);
 }
 
 #[gpui::test]

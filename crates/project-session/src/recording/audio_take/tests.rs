@@ -92,7 +92,11 @@ fn stopping_a_little_late_does_not_cut_the_next_region() {
     let (mut editor, track) = editor();
     let next = add_old(&mut editor, track, 2 * BAR, 2);
     land(&mut editor, &written(track, 0, 2 * BAR_FRAMES + 30_000)).unwrap();
-    assert_eq!(clip(&editor, next).length, 2 * BAR);
+    // It has the take, and plays on from where it began as before.
+    assert_eq!(editor.project().clips_on(track).count(), 1);
+    let region = clip(&editor, next);
+    assert_eq!((region.start, region.end()), (0, 4 * BAR));
+    assert_eq!(editor.project().takes_of(&region).unwrap().takes.len(), 2);
     let expected = [(0, 2 * BAR, true), (2 * BAR, 4 * BAR, false)];
     assert_eq!(heard(&editor, track), expected);
 }

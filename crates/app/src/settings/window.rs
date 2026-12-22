@@ -48,7 +48,7 @@ pub trait Devices {
         None
     }
 
-    fn read_listening(&self, _settings: &mut Settings, _: &App) {}
+    fn read_session_choices(&self, _settings: &mut Settings, _: &App) {}
 
     fn apply_settings(&self, _settings: &Settings, _: &mut App) -> Result<(), String> {
         Ok(())
@@ -173,7 +173,7 @@ pub fn change_settings(cx: &mut App, change: impl FnOnce(&mut Settings)) -> Resu
     let (devices, current) = (prefs.devices.clone(), prefs.current.clone());
     let mut next = current.read(cx).clone();
     // The last click in People may be newer than the last tick.
-    devices.read_listening(&mut next, cx);
+    devices.read_session_choices(&mut next, cx);
     change(&mut next);
     devices.apply_settings(&next, cx)?;
     current.update(cx, |settings, cx| {
@@ -196,20 +196,20 @@ pub fn save_settings(cx: &App) -> Result<(), String> {
     })
 }
 
-/// What is chosen for calls in the project's window. Returns whether it is new, and then
-/// [`save_settings`] has to follow.
-pub fn keep_call_settings(cx: &mut App, preferences: &moss_project_session::Preferences) -> bool {
+/// What is chosen for calls in the project's window, and for recordings by an agent. Returns
+/// whether it is new, and then [`save_settings`] has to follow.
+pub fn keep_session_choices(cx: &mut App, preferences: &moss_project_session::Preferences) -> bool {
     let Some(current) = cx.try_global::<Preferences>().map(|it| it.current.clone()) else {
         return false;
     };
-    let settings = current.read(cx);
-    if (settings.hears_call, &settings.voice_volumes)
-        == (preferences.hears_call, &preferences.voice_volumes)
-    {
+    let mut next = current.read(cx).clone();
+    next.set_session_choices(preferences);
+    if next == *current.read(cx) {
         return false;
     }
-    current.update(cx, |settings, _| {
-        settings.set_listening(preferences);
+    current.update(cx, |settings, cx| {
+        *settings = next;
+        cx.notify();
     });
     true
 }

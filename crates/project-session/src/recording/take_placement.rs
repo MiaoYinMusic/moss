@@ -4,7 +4,9 @@
 use std::fmt::Write;
 
 use moss_audio_engine::Segment;
-use moss_project_model::{Bars, Bpm, SAMPLE_RATE, TICKS_PER_SHOWN_TICK, TempoMap, Ticks, TrackId};
+use moss_project_model::{
+    Bars, Bpm, OverlappingAudio, SAMPLE_RATE, TICKS_PER_SHOWN_TICK, TempoMap, Ticks, TrackId,
+};
 
 /// Jumps that are shorter than this many seconds do not make a new region.
 const INAUDIBLE: f64 = 0.001;
@@ -21,6 +23,8 @@ pub(super) struct Facts {
     /// The tempo at which it was recorded.
     pub tempo: TempoMap,
     pub cycle: Option<(Ticks, Ticks)>,
+    /// What was chosen when it began.
+    pub overlapping: OverlappingAudio,
     /// How the engine counts the pass in which it began.
     pub first_pass: u32,
     /// Of the file.
@@ -209,6 +213,7 @@ impl Facts {
         if let Some((start, end)) = self.cycle {
             let _ = writeln!(text, "cycle = {start} {end}");
         }
+        let _ = writeln!(text, "overlapping = {}", self.overlapping.name());
         for (tick, bpm) in self.tempo.changes() {
             let _ = writeln!(text, "tempo = {tick} {}", bpm.get());
         }
@@ -251,6 +256,9 @@ impl Facts {
                     let mut next = || numbers.next()?.parse().ok();
                     facts.cycle = Some((next()?, next()?));
                 }
+                "overlapping" => {
+                    facts.overlapping = OverlappingAudio::named(value).unwrap_or_default();
+                }
                 "segment" => facts.segments.push(Segment {
                     frame: numbers.next()?.parse().ok()?,
                     tick: numbers.next()?.parse().ok()?,
@@ -288,6 +296,7 @@ impl Facts {
             from: 0,
             tempo: TempoMap::default(),
             cycle: None,
+            overlapping: OverlappingAudio::default(),
             first_pass: 0,
             rate: SAMPLE_RATE,
             segments: Vec::new(),
@@ -463,9 +472,15 @@ mod tests {
         let mut facts = facts(&[segment(12, -1.25e-7, 0), segment(99, 1.0 / 3.0, 1)]);
         facts.cycle = Some((BAR, 2 * BAR));
         facts.rate = 44_100.0;
+        facts.overlapping = OverlappingAudio::NewRegion;
         facts.tempo = TempoMap::new(Bpm::new(123.456).unwrap(), [(BAR, Bpm::default(), None)]);
         let text = facts.encode();
         assert_eq!(Facts::parse(&text), Some(facts));
+        // An older Moss has no such line, and a later one may know more.
+        for line in ["", "overlapping = tracks\n"] {
+            let other = Facts::parse(&text.replace("overlapping = new_region\n", line));
+            assert_eq!(other.unwrap().overlapping, OverlappingAudio::TakeFolder);
+        }
         assert!(Facts::parse(&format!("{text}mood = good\n")).is_some());
         for damaged in ["", "track", &text[40..], &text.replace("44100", "x")] {
             assert_eq!(Facts::parse(damaged), None, "{damaged}");

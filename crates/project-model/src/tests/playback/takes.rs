@@ -4,7 +4,7 @@ use crate::demo::SplitMix64;
 use crate::tests::*;
 use crate::{
     Bpm, Choice, ClipTarget, CompPart, EditError, FlexMode, FlexPoint, Loop, NewTake, NewTakes,
-    Stroke, TakeFolder, TakeId, UndoScope,
+    OverlappingAudio, Stroke, TICKS_PER_SHOWN_TICK, TakeFolder, TakeId, UndoScope,
 };
 
 /// Frames of a bar at the tempo of a new project.
@@ -35,6 +35,13 @@ impl Editor {
         self.record_takes(track, new, "Voice").unwrap()
     }
 
+    /// As regions of their own.
+    fn record_apart(&mut self, track: TrackId, new: &NewTakes) -> Vec<ClipId> {
+        let tempo = new.bpm.into();
+        self.record_takes_over(track, new, "Voice", &tempo, OverlappingAudio::NewRegion)
+            .unwrap()
+    }
+
     fn takes(&self, clip: ClipId) -> TakeFolder {
         let clip = self.project().clip(clip).unwrap();
         self.project().takes_of(clip).unwrap().clone()
@@ -53,6 +60,17 @@ impl Editor {
             assert_eq!(span.frames as f64, bars(span.end - span.start) * 96_000.0);
             let first = span.first_frame as f64 / BAR_FRAMES as f64;
             (bars(span.start), bars(span.end), span.file.0[0], first)
+        });
+        spans.collect()
+    }
+
+    /// The same of one file. The others can be stretched.
+    fn heard_of(&self, track: TrackId, file: u8) -> Vec<(f64, f64, u8, f64)> {
+        let bars = |ticks: Ticks| ticks as f64 / BAR as f64;
+        let spans = self.project().audio_spans(track).into_iter();
+        let spans = spans.filter(|span| span.file == hash(file)).map(|span| {
+            let first = span.first_frame as f64 / BAR_FRAMES as f64;
+            (bars(span.start), bars(span.end), file, first)
         });
         spans.collect()
     }
@@ -173,9 +191,9 @@ fn a_recording_over_several_regions_goes_into_all_of_them() {
     let first = e.record(track, &passes(1, &[(1.0, 3.0)]))[0];
     let second = e.record(track, &passes(2, &[(5.0, 7.0)]))[0];
     let third = e.record(track, &passes(3, &[(8.5, 12.0)]))[0];
-    // It stops half a bar into the third one, whose beginning stays.
+    // It stops half a bar into the third one, which goes on as before.
     let clips = e.record(track, &passes(4, &[(0.0, 9.0), (0.0, 9.0)]));
-    assert_eq!(clips, [first, second]);
+    assert_eq!(clips, [first, second, third]);
     assert_eq!(
         e.heard(track),
         [(0.0, 8.5, 4, 9.0), (8.5, 12.0, 3, 0.0)],
@@ -186,11 +204,224 @@ fn a_recording_over_several_regions_goes_into_all_of_them() {
         let old = Choice::Take(e.take(clip, 0));
         e.choose_take(clip, old).unwrap();
     }
-    assert!(e.project().clip(third).unwrap().chosen.is_none());
     assert_eq!(
         e.heard(track),
         [(1.0, 3.0, 1, 0.0), (5.0, 7.0, 2, 0.0), (8.5, 12.0, 3, 0.0)]
     );
+}
+
+/// Where a recording can lie over a region from bar 4 to bar 8, and what is heard then.
+/// The third is the bar of the file.
+type Heard = &'static [(f64, f64, u8, f64)];
+const OVERLAPS: [(&str, (f64, f64), Heard, Heard); 6] = [
+    (
+        "the last half bar",
+        (7.5, 10.0),
+        &[(4.0, 7.5, 1, 0.0), (7.5, 10.0, 2, 0.0)],
+        &[(4.0, 7.5, 1, 0.0), (7.5, 10.0, 2, 0.0)],
+    ),
+    (
+        "the last half bar and no more",
+        (7.5, 8.0),
+        &[(4.0, 7.5, 1, 0.0), (7.5, 8.0, 2, 0.0)],
+        &[(4.0, 7.5, 1, 0.0), (7.5, 8.0, 2, 0.0)],
+    ),
+    (
+        "the middle",
+        (5.0, 6.5),
+        &[(4.0, 5.0, 1, 0.0), (5.0, 6.5, 2, 0.0), (6.5, 8.0, 1, 2.5)],
+        &[(4.0, 5.0, 1, 0.0), (5.0, 6.5, 2, 0.0), (6.5, 8.0, 1, 2.5)],
+    ),
+    (
+        "the first two bars",
+        (2.0, 6.0),
+        &[(2.0, 6.0, 2, 0.0), (6.0, 8.0, 1, 2.0)],
+        &[(2.0, 6.0, 2, 0.0), (6.0, 8.0, 1, 2.0)],
+    ),
+    (
+        "the first half bar, which goes on playing in a take folder",
+        (2.0, 4.5),
+        &[(2.0, 4.0, 2, 0.0), (4.0, 8.0, 1, 0.0)],
+        &[(2.0, 4.5, 2, 0.0), (4.5, 8.0, 1, 0.5)],
+    ),
+    (
+        "all of it",
+        (3.0, 9.0),
+        &[(3.0, 9.0, 2, 0.0)],
+        &[(3.0, 9.0, 2, 0.0)],
+    ),
+];
+
+#[test]
+fn every_overlap_makes_a_take_however_short_it_is() {
+    for (what, pass, expected, _) in OVERLAPS {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let old = e.record(track, &passes(1, &[(4.0, 8.0)]))[0];
+        let before = e.project().clip(old).cloned();
+        assert_eq!(e.record(track, &passes(2, &[pass])), [old], "{what}");
+        assert_eq!(e.project().clips().count(), 1, "{what}");
+        assert_eq!(e.heard(track), expected, "{what}");
+        // The folder has all of the recording, and has grown to hold it.
+        let folder = e.takes(old);
+        assert_eq!(folder.takes.len(), 2, "{what}");
+        let bars = |ticks: Ticks| ticks as f64 / BAR as f64;
+        let take = &folder.takes[1];
+        assert_eq!(bars(take.end - take.start), pass.1 - pass.0, "{what}");
+        let (start, end) = e.span(old);
+        let grown = (pass.0.min(4.0), pass.1.max(8.0));
+        assert_eq!((bars(start), bars(end)), grown, "{what}");
+        check(&e);
+        e.undo(UndoScope::Edits).unwrap();
+        assert_eq!(e.project().clip(old).cloned(), before, "{what}");
+        assert_eq!(e.heard(track), [(4.0, 8.0, 1, 0.0)], "{what}");
+    }
+}
+
+#[test]
+fn what_does_not_play_at_the_end_of_a_take_can_be_chosen() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let old = e.record(track, &passes(1, &[(4.0, 8.0)]))[0];
+    e.record(track, &passes(2, &[(2.0, 4.5)]));
+    let new = e.take(old, 1);
+    e.comp(old, &[stroke(0.0, 0.5, Some(new))]).unwrap();
+    assert_eq!(e.heard(track), [(2.0, 4.5, 2, 0.0), (4.5, 8.0, 1, 0.5)]);
+}
+
+#[test]
+fn stopping_late_gives_the_next_region_a_take_and_changes_nothing_in_its_sound() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let first = e.record(track, &passes(1, &[(0.0, 4.0)]))[0];
+    let next = e.record(track, &passes(2, &[(4.0, 8.0)]))[0];
+    assert_eq!(e.record(track, &passes(3, &[(1.0, 4.25)])), [first, next]);
+    let heard = [(0.0, 1.0, 1, 0.0), (1.0, 4.0, 3, 0.0), (4.0, 8.0, 2, 0.0)];
+    assert_eq!(e.heard(track), heard);
+    assert_eq!(e.plays(next), "Take 1", "it needs no comp");
+    assert_eq!(e.takes(next).takes.len(), 2);
+    // Half a bar before the end of one, and on through the next.
+    let clips = e.record(track, &passes(4, &[(3.5, 8.0)]));
+    assert_eq!(clips, [first, next]);
+    let heard = [(0.0, 1.0, 1, 0.0), (1.0, 3.5, 3, 0.0), (3.5, 8.0, 4, 0.0)];
+    assert_eq!(e.heard(track), heard);
+    assert_eq!(e.plays(next), "Take 3");
+}
+
+#[test]
+fn regions_that_only_touch_the_recording_get_no_take() {
+    // Rounding can leave less than anybody sees.
+    for rounded in [0, TICKS_PER_SHOWN_TICK - 1] {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let old = e.record(track, &passes(1, &[(4.0, 8.0)]))[0];
+        let mut before = passes(2, &[(2.0, 4.0)]);
+        before.takes[0].end += rounded;
+        let mut after = passes(3, &[(8.0, 10.0)]);
+        after.takes[0].start -= rounded;
+        for new in [before, after] {
+            assert_ne!(e.record(track, &new), [old]);
+        }
+        assert_eq!(e.project().clips().count(), 3);
+        assert!(e.project().clips().all(|clip| clip.chosen.is_none()));
+        assert_eq!(e.span(old), (4 * BAR, 8 * BAR));
+    }
+    // The shortest overlap that there can be.
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let old = e.record(track, &passes(1, &[(4.0, 8.0)]))[0];
+    let mut new = passes(2, &[(8.0, 10.0)]);
+    new.takes[0].start -= TICKS_PER_SHOWN_TICK;
+    assert_eq!(e.record(track, &new), [old]);
+}
+
+#[test]
+fn a_new_region_lies_on_top_and_leaves_the_others_alone() {
+    for (what, pass, _, expected) in OVERLAPS {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let old = e.record(track, &passes(1, &[(4.0, 8.0)]))[0];
+        let before = e.project().clip(old).cloned();
+        let new = e.record_apart(track, &passes(2, &[pass]));
+        assert!(!new.contains(&old), "{what}");
+        assert_eq!(e.project().clip(old).cloned(), before, "{what}");
+        assert_eq!(e.heard(track), expected, "{what}");
+        assert!(e.project().clips().all(|clip| clip.chosen.is_none()));
+        // The region that starts later is the one that is heard. So the new one begins
+        // again where the old one does.
+        let parts = if pass.0 < 4.0 { 2 } else { 1 };
+        assert_eq!(new.len(), parts, "{what}");
+        assert_eq!(e.project().clips().count(), 1 + parts, "{what}");
+        check(&e);
+        e.undo(UndoScope::Edits).unwrap();
+        assert_eq!(e.project().clips().count(), 1, "{what}");
+    }
+}
+
+#[test]
+fn a_new_region_lies_on_top_at_any_tempo() {
+    for bpm in [31.7, 97.3, 133.7, 401.9] {
+        for start in 0..60 {
+            let mut e = editor(0);
+            let track = e.audio_track();
+            e.set_bpm(Bpm::new(bpm).unwrap()).unwrap();
+            let start = 2 * BAR + 1_237 * start;
+            let old = e.add_recording(track, two_bars(1), start, start, "");
+            let old = e.project().clip(old.unwrap()).unwrap().start;
+            // Somebody has changed the tempo since it was recorded, at 120.
+            e.record_apart(track, &passes(2, &[(1.0, 6.0)]));
+            let spans = e.project().audio_spans(track);
+            let heard = spans.iter().find(|s| (s.start..s.end).contains(&(old + 9)));
+            assert_eq!(heard.unwrap().file, hash(2), "{bpm} bpm, from {old}");
+        }
+    }
+}
+
+#[test]
+fn the_passes_of_a_new_region_are_takes_of_each_other_only() {
+    for (from, parts) in [(4.0, 1), (3.0, 2)] {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let old = e.record(track, &passes(1, &[(4.0, 8.0), (4.0, 8.0)]))[0];
+        let before = (e.project().clip(old).cloned(), e.takes(old));
+        let new = e.record_apart(track, &passes(2, &[(from, 6.0), (from, 6.0), (from, 6.0)]));
+        assert_eq!((e.project().clip(old).cloned(), e.takes(old)), before);
+        assert_eq!(new.len(), parts);
+        let folder = e.takes(new[0]);
+        assert_eq!(folder.takes.len(), 3);
+        assert_ne!(folder.id, before.1.id);
+        for part in new {
+            assert_eq!(e.plays(part), "Take 3");
+            assert_eq!(e.takes(part), folder);
+        }
+        let last = 2.0 * (6.0 - from);
+        assert_eq!(e.heard(track)[0], (from, 6.0, 2, last));
+        assert_eq!(e.heard(track)[1], (6.0, 8.0, 1, 6.0));
+    }
+}
+
+#[test]
+fn a_new_region_mutes_no_loop_and_touches_nothing_reversed_or_stretched() {
+    type Change = fn(&mut Editor, ClipId);
+    let ways: [Change; 3] = [
+        |e, id| e.loop_clips(&[id], Loop::Until(9 * BAR)).unwrap(),
+        |e, id| e.set_region_reverse(&[id], true).unwrap(),
+        |e, id| e.set_region_stretch(&[id], 110.).unwrap(),
+    ];
+    for way in ways {
+        for start in [1, 3, 5] {
+            let mut e = editor(0);
+            let track = e.audio_track();
+            let old = e.add_recording(track, two_bars(1), 3 * BAR, 3 * BAR, "");
+            let old = old.unwrap();
+            way(&mut e, old);
+            let before = e.project().clip(old).cloned();
+            e.record_apart(track, &passes(2, &[(start.into(), 11.0)]));
+            assert_eq!(e.project().clip(old).cloned(), before);
+            let recorded: Vec<_> = e.heard_of(track, 2);
+            assert_eq!(recorded, [(start.into(), 11.0, 2, 0.0)]);
+        }
+    }
 }
 
 #[test]
@@ -230,6 +461,21 @@ fn loops_are_left_alone_or_muted() {
     e.record(track, &passes(4, &[(9.0, 15.0)]));
     assert!(e.project().clip(inside).unwrap().muted);
     assert_eq!(*e.heard(track).last().unwrap(), (9.0, 15.0, 4, 0.0));
+}
+
+#[test]
+fn a_region_over_a_loop_keeps_its_beginning_too() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let below = e.record(track, &passes(1, &[(4.0, 6.0)]))[0];
+    e.loop_clips(&[below], Loop::Until(12 * BAR)).unwrap();
+    let above = e.add_recording(track, two_bars(2), 4 * BAR + BEAT, 4 * BAR + BEAT, "");
+    let before = e.heard(track);
+    // As a take of it, the region would begin before the loop, and lie under it.
+    let new = e.record(track, &passes(3, &[(2.0, 4.5)]));
+    assert_ne!(new, [above.unwrap()]);
+    assert_eq!(e.heard(track)[0], (2.0, 4.0, 3, 0.0));
+    assert_eq!(e.heard(track)[1..], before);
 }
 
 #[test]
@@ -790,6 +1036,92 @@ fn an_older_moss_plays_what_is_heard_for_the_longest_time() {
     assert_eq!(plays(&e), Some(a.source.into()));
 }
 
+/// A few regions over each other, some of them looped, muted or trimmed.
+fn add_some_regions(e: &mut Editor, track: TrackId, rng: &mut SplitMix64) {
+    for file in 0..2 + rng.below(5) {
+        let at = rng.below(48) as Ticks * BEAT;
+        let recording = NewRecording {
+            frames: 24_000 * (1 + rng.below(24)),
+            follow_tempo: rng.below(4) == 0,
+            ..two_bars(file as u8)
+        };
+        let clip = e.add_recording(track, recording, at, at, "").unwrap();
+        match rng.below(6) {
+            0 => {
+                let until = Loop::Until(at + rng.below(60) as Ticks * BEAT);
+                e.loop_clips(&[clip], until).unwrap();
+            }
+            1 => e.mute_clips(&[clip], true).unwrap(),
+            2 => drop(e.trim_left(&[(clip, at + 2 * BEAT)])),
+            _ => {}
+        }
+    }
+}
+
+/// Up to three passes from the same beat, some of them shorter.
+fn some_passes(file: u8, bpm: Bpm, rng: &mut SplitMix64) -> NewTakes {
+    let cycle = rng.below(40) as Ticks * BEAT;
+    let length = (1 + rng.below(16)) as Ticks * BEAT;
+    let takes: Vec<_> = (0..1 + rng.below(3) as i64)
+        .map(|pass| NewTake {
+            start: cycle,
+            end: cycle + length - rng.below(2) as Ticks * length / 2,
+            frame: (pass * 1_000_000) as f64,
+        })
+        .collect();
+    NewTakes {
+        file: hash(file),
+        frames: 4_000_000,
+        bpm,
+        takes,
+    }
+}
+
+/// The file that is heard at this time, and its frame at 120 bpm.
+fn sound_at(spans: &[crate::AudioSpan], tick: Ticks) -> Option<(FileHash, f64)> {
+    let span = spans.iter().find(|s| (s.start..s.end).contains(&tick))?;
+    let frame = span.first_frame as f64 + (tick - span.start) as f64 * 1.5625;
+    Some((span.file, frame))
+}
+
+#[test]
+fn new_regions_are_heard_wherever_something_was_recorded_and_change_no_other() {
+    for seed in 0..500 {
+        let mut rng = SplitMix64(seed);
+        let mut e = editor(0);
+        let track = e.audio_track();
+        add_some_regions(&mut e, track, &mut rng);
+        for file in 100..103 {
+            let new = some_passes(file, e.project().bpm(), &mut rng);
+            let spans = e.project().audio_spans(track);
+            let old: Vec<_> = e.project().clips().cloned().collect();
+            e.record_apart(track, &new);
+            check(&e);
+            for clip in &old {
+                assert_eq!(e.project().clip(clip.id), Some(clip), "seed {seed}");
+            }
+            let after = e.project().audio_spans(track);
+            for tick in (BEAT / 2..80 * BEAT).step_by(BEAT as usize) {
+                let last = new.takes.iter().rev();
+                let take = last.clone().find(|t| (t.start..t.end).contains(&tick));
+                let recorded = take.map(|t| (tick - t.start) as f64 * 1.5625 + t.frame);
+                let recorded = recorded.map(|frame| (new.file, frame));
+                let expected = recorded.or_else(|| sound_at(&spans, tick));
+                let now = sound_at(&after, tick);
+                let is_right = match (now, expected) {
+                    (Some(a), Some(b)) => a.0 == b.0 && (a.1 - b.1).abs() <= 2.0,
+                    (a, b) => a.is_none() && b.is_none(),
+                };
+                let beat = tick as f64 / BEAT as f64;
+                assert!(
+                    is_right,
+                    "seed {seed}, beat {beat}: {now:?}, not {expected:?}"
+                );
+            }
+        }
+    }
+}
+
 /// What was recorded is heard, from the last pass that has it, and everything else
 /// stays as it was.
 #[test]
@@ -804,70 +1136,35 @@ fn recording_never_changes_what_was_not_recorded() {
         let mut rng = SplitMix64(seed);
         let mut e = editor(0);
         let track = e.audio_track();
-        for file in 0..2 + rng.below(5) {
-            let at = rng.below(48) as Ticks * BEAT;
-            let recording = NewRecording {
-                frames: 24_000 * (1 + rng.below(24)),
-                follow_tempo: rng.below(4) == 0,
-                ..two_bars(file as u8)
-            };
-            let clip = e.add_recording(track, recording, at, at, "").unwrap();
-            match rng.below(6) {
-                0 => {
-                    let until = Loop::Until(at + rng.below(60) as Ticks * BEAT);
-                    e.loop_clips(&[clip], until).unwrap();
-                }
-                1 => e.mute_clips(&[clip], true).unwrap(),
-                2 => drop(e.trim_left(&[(clip, at + 2 * BEAT)])),
-                _ => {}
-            }
-        }
+        add_some_regions(&mut e, track, &mut rng);
         for file in 100..103 {
-            let cycle = rng.below(40) as Ticks * BEAT;
-            let length = (1 + rng.below(16)) as Ticks * BEAT;
-            let takes: Vec<_> = (0..1 + rng.below(3) as i64)
-                .map(|pass| NewTake {
-                    start: cycle,
-                    end: cycle + length - rng.below(2) as Ticks * length / 2,
-                    frame: (pass * 1_000_000) as f64,
-                })
-                .collect();
-            let new = NewTakes {
-                file: hash(file),
-                frames: 4_000_000,
-                bpm: e.project().bpm(),
-                takes,
-            };
+            let new = some_passes(file, e.project().bpm(), &mut rng);
+            let cycle = new.takes[0].start;
             let before = e.project().audio_spans(track);
             // They are muted as a whole if they begin inside of it.
             let loops = e.project().clips_on(track);
             let loops = loops.filter(|clip| clip.looped != Loop::Off && !clip.muted);
             let loops: Vec<_> = loops.cloned().collect();
-            e.record(track, &new);
-            check(&e);
-            let after = e.project().audio_spans(track);
-            let at = |spans: &[crate::AudioSpan], tick: Ticks| {
-                let span = spans.iter().find(|s| (s.start..s.end).contains(&tick))?;
-                let frame = span.first_frame as f64 + (tick - span.start) as f64 * 1.5625;
-                Some((span.file, frame))
-            };
             let end = new.takes.iter().map(|take| take.end).max().unwrap();
             // The beginning of the next region stays if the recording stops there.
             let next = e.project().clips_on(track).map(|clip| clip.start);
             let next = next.filter(|start| end - BAR < *start && *start < end);
             let next: Vec<_> = next.collect();
+            e.record(track, &new);
+            check(&e);
+            let after = e.project().audio_spans(track);
             for tick in (BEAT / 2..80 * BEAT).step_by(BEAT as usize) {
                 let last = new.takes.iter().rev();
                 let recorded = last
                     .filter(|take| (take.start..take.end).contains(&tick))
                     .map(|take| (new.file, take.frame + (tick - take.start) as f64 * 1.5625))
                     .next();
-                let now = at(&after, tick);
+                let now = sound_at(&after, tick);
                 let is = |other: Option<(FileHash, f64)>| match (now, other) {
                     (Some(a), Some(b)) => a.0 == b.0 && (a.1 - b.1).abs() <= 2.0,
                     (a, b) => a.is_none() && b.is_none(),
                 };
-                let was = at(&before, tick);
+                let was = sound_at(&before, tick);
                 let stays = tick < end && next.iter().any(|start| *start <= tick);
                 if loops
                     .iter()
