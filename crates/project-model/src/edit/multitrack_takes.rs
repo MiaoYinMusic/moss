@@ -945,6 +945,9 @@ impl Editor {
         before: Option<&[CompPart]>,
         after: &[CompPart],
     ) -> Result<Vec<Partner>, EditError> {
+        if clip.kind != crate::TrackKind::Audio {
+            return Ok(Vec::new());
+        }
         let tracks = self.locked_tracks(clip.track);
         Microphones::new(self).plans(clip, before, after, &tracks)
     }

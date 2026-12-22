@@ -1,0 +1,591 @@
+//! Take folders of notes: every pass of a recording is a take, and one of them plays.
+
+use super::*;
+use crate::project::takes::folder_of;
+use crate::{
+    Choice, EditError, Field, NewMidiTake, ObjectId, SourceId, TICKS_PER_SHOWN_TICK, TakeFolder,
+    UndoScope, Value,
+};
+
+const PEDAL: ControlKind = ControlKind::Controller(64);
+const CUTOFF: ControlKind = ControlKind::Controller(74);
+
+/// One pass from bar to bar, with these notes of a beat at these times of the project.
+fn pass(start: Ticks, end: Ticks, notes: &[(Ticks, u8)]) -> NewMidiTake {
+    let notes = notes.iter().map(|&(start, key)| note(start, BEAT, key));
+    NewMidiTake {
+        start,
+        end,
+        notes: notes.collect(),
+        controls: Vec::new(),
+    }
+}
+
+/// A bar for each key.
+fn passes(start: Ticks, keys: &[u8]) -> Vec<NewMidiTake> {
+    let keys = keys.iter();
+    keys.map(|&key| pass(start, start + BAR, &[(start, key)]))
+        .collect()
+}
+
+fn control(tick: Ticks, kind: ControlKind, amount: f32) -> NewControl {
+    NewControl { tick, kind, amount }
+}
+
+impl Editor {
+    fn keys_track(&mut self) -> TrackId {
+        self.add_track(TrackKind::Instrument, "Keys", None).unwrap()
+    }
+
+    /// Plays the last one.
+    fn play_in(&mut self, track: TrackId, into: Option<ClipId>, takes: &[NewMidiTake]) -> ClipId {
+        self.record_midi_takes(track, into, takes, takes.len() - 1)
+            .unwrap()
+    }
+
+    fn takes_in(&self, clip: ClipId) -> TakeFolder {
+        let clip = self.project().clip(clip).unwrap();
+        self.project().takes_of(clip).unwrap().clone()
+    }
+
+    fn chosen_name(&self, clip: ClipId) -> String {
+        let chosen = self.project().clip(clip).unwrap().chosen.unwrap();
+        self.takes_in(clip).name_of(chosen.choice).to_owned()
+    }
+
+    fn choose(&mut self, clip: ClipId, index: usize) -> Result<(), EditError> {
+        let take = self.takes_in(clip).takes[index].id;
+        self.choose_take(clip, Choice::Take(take))
+    }
+
+    fn source_of(&self, clip: ClipId) -> SourceId {
+        self.project().clip(clip).unwrap().source
+    }
+}
+
+fn names(folder: &TakeFolder) -> Vec<&str> {
+    folder.takes.iter().map(|take| &*take.name).collect()
+}
+
+fn keys(e: &Editor, track: TrackId) -> Vec<u8> {
+    played(e, track).iter().map(|note| note.2).collect()
+}
+
+#[test]
+fn every_pass_of_notes_is_a_take_and_the_chosen_one_plays() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.play_in(track, None, &passes(BAR, &[60, 62, 64]));
+    assert_eq!(e.project().clips().count(), 1);
+    assert_eq!(e.span(clip), (BAR, 2 * BAR));
+    let folder = e.takes_in(clip);
+    assert_eq!(folder.kind, TrackKind::Instrument);
+    assert_eq!(names(&folder), ["Take 1", "Take 2", "Take 3"]);
+    assert!(folder.takes.iter().all(|take| take.author == e.me()));
+    assert_eq!(e.chosen_name(clip), "Take 3");
+    assert_eq!(played(&e, track), [(BAR, BAR + BEAT, 64)]);
+
+    e.choose(clip, 0).unwrap();
+    assert_eq!(keys(&e, track), [60]);
+    // The Piano Roll changes the take that plays, and no other one.
+    e.add_notes(e.source_of(clip), &[note(BEAT, BEAT, 72)])
+        .unwrap();
+    assert_eq!(keys(&e, track), [60, 72]);
+    e.choose(clip, 1).unwrap();
+    assert_eq!(keys(&e, track), [62]);
+    e.choose(clip, 0).unwrap();
+    assert_eq!(keys(&e, track), [60, 72]);
+    for _ in 0..4 {
+        e.undo(UndoScope::Edits).unwrap();
+    }
+    assert_eq!(keys(&e, track), [64]);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.project().clips().count(), 0);
+    e.redo(UndoScope::Edits).unwrap();
+    assert_eq!(e.takes_in(clip), folder);
+    assert_eq!(keys(&e, track), [64]);
+    check(&e);
+}
+
+#[test]
+fn a_region_with_notes_becomes_the_first_take_and_undo_brings_it_back() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.chords(track, 0, BAR);
+    let (before, notes) = (e.project().clip(clip).cloned(), keys(&e, track));
+    // It grows for a longer recording.
+    let long = [pass(0, 2 * BAR, &[(0, 72), (BAR, 74)])];
+    e.play_in(track, Some(clip), &long);
+    assert_eq!(names(&e.takes_in(clip)), ["Take 1", "Take 2"]);
+    assert_eq!(e.span(clip), (0, 2 * BAR));
+    assert_eq!(keys(&e, track), [72, 74]);
+    e.play_in(track, Some(clip), &passes(0, &[80, 81]));
+    assert_eq!(e.takes_in(clip).takes.len(), 4);
+    assert_eq!(keys(&e, track), [81, 74], "what lies behind it stays");
+    e.choose(clip, 0).unwrap();
+    assert_eq!(keys(&e, track), notes);
+    for _ in 0..3 {
+        e.undo(UndoScope::Edits).unwrap();
+    }
+    assert_eq!(e.project().clip(clip).cloned(), before);
+    check(&e);
+
+    // An empty one has nothing to keep. A single pass makes no folder at all.
+    let empty = e.add_midi_clip(track, 4 * BAR, BAR, "").unwrap();
+    e.play_in(track, Some(empty), &passes(4 * BAR, &[60]));
+    assert!(e.project().clip(empty).unwrap().chosen.is_none());
+    let empty = e.add_midi_clip(track, 6 * BAR, BAR, "").unwrap();
+    let new = passes(6 * BAR, &[60, 62]);
+    e.record_midi_takes(track, Some(empty), &new, 0).unwrap();
+    assert_eq!(names(&e.takes_in(empty)), ["Take 1", "Take 2"]);
+    assert_eq!(e.chosen_name(empty), "Take 1");
+}
+
+#[test]
+fn a_take_keeps_what_the_region_plays_around_it() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.add_midi_clip(track, 0, 4 * BAR, "").unwrap();
+    let source = e.source_of(clip);
+    let old = [
+        note(0, BEAT, 40),
+        note(BAR - BEAT, 2 * BEAT, 41), // sounds into the new part
+        note(BAR - 10, BEAT, 42),       // means its first beat
+        note(BAR + BEAT, BEAT, 43),     // in it
+        note(2 * BAR - 10, BEAT, 44),   // means what comes behind it
+        note(3 * BAR, BEAT, 45),
+    ];
+    e.add_notes(source, &old).unwrap();
+    let old = [
+        control(0, CUTOFF, 0.2),
+        control(BAR - BEAT, PEDAL, 1.0),
+        control(BAR + BEAT, CUTOFF, 0.4),
+        control(3 * BAR, PEDAL, 0.0),
+    ];
+    e.add_controls(source, &old).unwrap();
+
+    let mut new = pass(BAR, 2 * BAR, &[(BAR, 60)]);
+    new.controls = vec![control(BAR + 2 * BEAT, CUTOFF, 0.9)];
+    e.play_in(track, Some(clip), &[new]);
+    let expected = [
+        (0, BEAT, 40),
+        (BAR - BEAT, BAR, 41),
+        (BAR, BAR + BEAT, 60),
+        (2 * BAR - 10, 2 * BAR - 10 + BEAT, 44),
+        (3 * BAR, 3 * BAR + BEAT, 45),
+    ];
+    assert_eq!(played(&e, track), expected);
+    let controls = e.project().controls(e.source_of(clip));
+    let controls: Vec<_> = controls
+        .iter()
+        .map(|c| (c.tick, c.kind, c.amount))
+        .collect();
+    let expected = [
+        (0, CUTOFF, 0.2),
+        (BAR - BEAT, PEDAL, 1.0),
+        // The pedal goes up for the new part, and is down again behind it.
+        (BAR, PEDAL, 0.0),
+        (BAR + 2 * BEAT, CUTOFF, 0.9),
+        (2 * BAR, PEDAL, 1.0),
+        (2 * BAR, CUTOFF, 0.4),
+        (3 * BAR, PEDAL, 0.0),
+    ];
+    assert_eq!(controls, expected);
+}
+
+#[test]
+fn a_take_folder_of_notes_is_cut_moved_and_looped_like_every_region() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let new = [60, 62].map(|key| pass(0, 2 * BAR, &[(0, key), (BAR, key + 1)]));
+    let clip = e.play_in(track, None, &new);
+    let right = e.split_clips(&[clip], BAR).unwrap()[0];
+    assert_eq!(keys(&e, track), [62, 63]);
+    // Each half chooses for itself.
+    e.choose(right, 0).unwrap();
+    assert_eq!(keys(&e, track), [62, 61]);
+    let move_to = |clip, start| ClipTarget { clip, track, start };
+    e.move_clips(&[move_to(right, 4 * BAR)]).unwrap();
+    e.loop_clips(&[right], Loop::Until(6 * BAR)).unwrap();
+    e.trim_right(&[(clip, BEAT)]).unwrap();
+    let expected = [
+        (0, BEAT, 62),
+        (4 * BAR, 4 * BAR + BEAT, 61),
+        (5 * BAR, 5 * BAR + BEAT, 61),
+    ];
+    assert_eq!(played(&e, track), expected);
+    // The other takes have the same length when somebody chooses them.
+    e.trim_right(&[(clip, 2 * BAR)]).unwrap();
+    e.stretch_regions(&[clip], 0.5).unwrap();
+    assert_eq!(
+        played(&e, track)[..2],
+        [(0, BEAT / 2, 62), (BAR / 2, BAR / 2 + BEAT / 2, 63)]
+    );
+    e.choose(clip, 0).unwrap();
+    assert_eq!(
+        played(&e, track)[..2],
+        [(0, BEAT / 2, 60), (BAR / 2, BAR / 2 + BEAT / 2, 61)]
+    );
+    // The other half has gone on with the old ones.
+    e.choose(right, 1).unwrap();
+    assert_eq!(played(&e, track)[2], (4 * BAR, 4 * BAR + BEAT, 63));
+    check(&e);
+}
+
+#[test]
+fn a_copy_has_takes_of_its_own_and_an_alias_shares_them() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.play_in(track, None, &passes(0, &[60, 62, 64]));
+    let first = e.takes_in(clip).takes[0].id;
+    e.rename_take(Choice::Take(first), "Rough").unwrap();
+    e.delete_take(Choice::Take(e.takes_in(clip).takes[1].id))
+        .unwrap();
+    let at = |start| ClipTarget { clip, track, start };
+    let copy = e.copy_clips(&[at(2 * BAR)], false).unwrap()[0];
+    let alias = e.copy_clips(&[at(4 * BAR)], true).unwrap()[0];
+    let (folder, own) = (e.takes_in(clip), e.takes_in(copy));
+    assert_eq!(names(&own), ["Rough", "Take 3"]);
+    assert_eq!(names(&own), names(&folder));
+    assert_eq!(e.takes_in(alias), folder);
+    assert!(own.id != folder.id && own.takes[0].source != folder.takes[0].source);
+
+    // Changes of one take reach the alias, and not the copy.
+    e.add_notes(e.source_of(clip), &[note(BEAT, BEAT, 70)])
+        .unwrap();
+    assert_eq!(keys(&e, track), [64, 70, 64, 64, 70]);
+    e.choose(alias, 0).unwrap();
+    e.choose(copy, 0).unwrap();
+    assert_eq!(keys(&e, track), [64, 70, 60, 60]);
+    e.make_independent(&[alias]).unwrap();
+    assert_ne!(e.takes_in(alias).id, folder.id);
+    let part = e.duplicate_part(&[track], 0, BEAT, 8 * BAR).unwrap()[0];
+    assert_eq!(names(&e.takes_in(part)), ["Rough", "Take 3"]);
+    assert_ne!(e.takes_in(part).id, folder.id);
+    assert_eq!(e.source_of(clip), folder.takes[1].source);
+    check(&e);
+}
+
+#[test]
+fn takes_of_notes_become_ordinary_regions_again() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.play_in(track, None, &passes(0, &[60, 62, 64]));
+    let regions = e.unpack_takes(clip, false).unwrap();
+    assert_eq!(regions.len(), 3);
+    let shown = |id: &ClipId| {
+        let clip = e.project().clip(*id).unwrap();
+        assert!(clip.chosen.is_none());
+        let notes = e.project().notes(clip.source);
+        (clip.name.clone(), clip.muted, notes[0].key)
+    };
+    let expected = [
+        ("Take 3", false, 64),
+        ("Take 2", true, 62),
+        ("Take 1", true, 60),
+    ];
+    let expected = expected.map(|(name, muted, key)| (name.to_owned(), muted, key));
+    assert_eq!(regions.iter().map(shown).collect::<Vec<_>>(), expected);
+    assert_eq!(keys(&e, track), [64]);
+    e.undo(UndoScope::Edits).unwrap();
+    e.choose(clip, 1).unwrap();
+    assert_eq!(e.flatten_takes(&[clip]).unwrap(), [clip]);
+    assert!(e.project().clip(clip).unwrap().chosen.is_none());
+    assert_eq!(keys(&e, track), [62]);
+    // A new folder does not have the old takes.
+    e.play_in(track, Some(clip), &passes(0, &[70]));
+    assert_eq!(e.takes_in(clip).takes.len(), 2);
+    check(&e);
+}
+
+#[test]
+fn what_takes_of_notes_cannot_do_says_so() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.play_in(track, None, &passes(0, &[60, 62]));
+    let other = e.chords(track, BAR, BAR);
+    let before = e.project().clone();
+    assert!(e.new_comp(clip).is_err());
+    assert!(e.comp(clip, &[]).is_err());
+    assert!(e.unpack_takes(clip, true).is_err());
+    assert!(e.pack_takes(&[clip, other]).is_err());
+    assert!(e.join_clips(&[clip, other]).is_err());
+    assert!(e.record_midi_takes(track, None, &[], 0).is_err());
+    assert_eq!(*e.project(), before);
+    // The halves of a split are one again.
+    let right = e.split_clips(&[clip], 2 * BEAT).unwrap()[0];
+    assert_eq!(e.join_clips(&[clip, right]).unwrap(), clip);
+    assert_eq!(e.takes_in(clip).takes.len(), 2);
+}
+
+#[test]
+fn a_deleted_take_leaves_the_newest_one_to_play() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.play_in(track, None, &passes(0, &[60, 62, 64]));
+    let folder = e.takes_in(clip);
+    e.delete_take(Choice::Take(folder.takes[2].id)).unwrap();
+    assert_eq!(e.chosen_name(clip), "Take 2");
+    assert_eq!(keys(&e, track), [62]);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(keys(&e, track), [64]);
+}
+
+#[test]
+fn choosing_a_take_leaves_a_pinned_version() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.play_in(track, None, &passes(0, &[60, 62]));
+    let version = e.render(clip);
+    e.pin_version(clip, version).unwrap();
+    e.choose(clip, 0).unwrap();
+    assert_eq!(e.project().clip(clip).unwrap().pinned, None);
+    assert_eq!(keys(&e, track), [60]);
+}
+
+// ---- together ------------------------------------------------------------
+
+#[test]
+fn takes_that_two_people_play_at_once_go_into_one_folder() {
+    for late in 0..2 {
+        let mut band = Band::new(2);
+        let track = band.editors[0].keys_track();
+        let clip = band.editors[0].chords(track, 0, BAR);
+        band.sync_all();
+        band.editors[late].set_clock_correction(60_000);
+        for (e, keys) in band.editors.iter_mut().zip([[60, 62], [70, 72]]) {
+            e.play_in(track, Some(clip), &passes(0, &keys));
+        }
+        for i in 0..2 {
+            band.sync(i);
+            assert!(band.editors[i].settle_crossings().unwrap().is_empty());
+        }
+        band.sync_all();
+        let [anna, ben] = &mut band.editors[..] else {
+            panic!()
+        };
+        let folder = anna.takes_in(clip);
+        assert_eq!(folder.takes.len(), 5);
+        assert_eq!(anna.project().clips().count(), 1, "no region of its own");
+        assert_eq!(keys(anna, track), [[62], [72]][late]);
+        let by_ben = |take: &&crate::Take| take.author == ben.me();
+        assert_eq!(folder.takes.iter().filter(by_ben).count(), 2);
+
+        // Only who has played a take can delete it. The region was Anna's.
+        let [first, .., last] = &folder.takes[..] else {
+            panic!()
+        };
+        let theirs = if last.author == ben.me() { ben } else { anna };
+        theirs.delete_take(Choice::Take(last.id)).unwrap();
+        let ben = &mut band.editors[1];
+        let error = ben.delete_take(Choice::Take(first.id)).unwrap_err();
+        assert!(matches!(error, EditError::Locked { .. }), "{error}");
+        band.sync_all();
+        assert_eq!(band.editors[0].takes_in(clip).takes.len(), 4);
+    }
+}
+
+#[test]
+fn takes_are_chosen_deleted_and_played_at_the_same_time() {
+    // What Ben does while Anna records.
+    type Edit = fn(&mut Editor, TrackId, ClipId);
+    let edits: [(&str, Edit); 9] = [
+        ("choose", |e, _, clip| e.choose(clip, 0).unwrap()),
+        ("delete the take", |e, _, clip| {
+            let take = e.takes_in(clip).takes[1].id;
+            e.delete_take(Choice::Take(take)).unwrap();
+        }),
+        ("rename", |e, _, clip| {
+            let take = e.takes_in(clip).takes[1].id;
+            e.rename_take(Choice::Take(take), "Good").unwrap();
+        }),
+        ("flatten", |e, _, clip| {
+            drop(e.flatten_takes(&[clip]).unwrap())
+        }),
+        ("unpack", |e, _, clip| {
+            drop(e.unpack_takes(clip, false).unwrap())
+        }),
+        ("split", |e, _, clip| {
+            drop(e.split_clips(&[clip], 2 * BEAT).unwrap())
+        }),
+        ("delete the region", |e, _, clip| {
+            e.delete_clips(&[clip]).unwrap()
+        }),
+        ("edit notes", |e, _, clip| {
+            let source = e.source_of(clip);
+            e.add_notes(source, &[note(BEAT, BEAT, 90)]).unwrap();
+        }),
+        ("make independent", |e, _, clip| {
+            e.make_independent(&[clip]).unwrap()
+        }),
+    ];
+    for (name, edit) in edits {
+        for late in 0..2 {
+            for first in 0..2 {
+                let case = format!("{name}, late {late}, first {first}");
+                let mut band = Band::new(2);
+                let track = band.editors[1].keys_track();
+                let clip = band.editors[1].play_in(track, None, &passes(0, &[60, 62]));
+                band.sync_all();
+                band.editors[late].set_clock_correction(60_000);
+                band.editors[0].play_in(track, Some(clip), &passes(0, &[70, 72]));
+                edit(&mut band.editors[1], track, clip);
+                for _ in 0..4 {
+                    for i in [first, 1 - first] {
+                        band.sync(i);
+                        band.editors[i].settle_crossings().unwrap();
+                    }
+                }
+                band.sync_all();
+                let e = &band.editors[0];
+                // Everything that Anna has played can still be found.
+                let regions: Vec<_> = e.project().clips().collect();
+                let sources = regions.iter().flat_map(|clip| {
+                    let folder = e.project().takes_of(clip);
+                    let takes = folder.into_iter().flat_map(|folder| &folder.takes);
+                    takes.map(|take| take.source).chain([clip.source])
+                });
+                let there: Vec<_> = sources
+                    .flat_map(|source| e.project().notes(source).to_vec())
+                    .map(|note| note.key)
+                    .collect();
+                assert!(there.contains(&72), "{case}: {there:?}");
+                assert!(!keys(e, track).is_empty(), "{case}");
+                // And nothing plays twice.
+                let mut heard = played(e, track);
+                let count = heard.len();
+                heard.dedup();
+                assert_eq!(heard.len(), count, "{case}: {heard:?}");
+            }
+        }
+    }
+}
+
+// ---- Moss 0.2.8 ------------------------------------------------------------
+
+#[test]
+fn an_older_moss_finds_no_recording_in_a_take_of_notes() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.play_in(track, None, &passes(0, &[60, 62]));
+    let folder = e.takes_in(clip);
+    for take in &folder.takes {
+        let record = e.document().record(take.id.0).unwrap();
+        // It looks here, and shows an ordinary region if there is nothing.
+        assert_eq!(record.object(Field::SOURCE), None);
+        assert_eq!(record.object(Field::NOTES), Some(take.source.0));
+    }
+    // What that region plays there is what it plays here.
+    for index in [0, 1] {
+        e.choose(clip, index).unwrap();
+        let written = e.document().record(clip.0).unwrap().object(Field::SOURCE);
+        assert_eq!(written, Some(folder.takes[index].source.0));
+        let edges = [Field::LEFT, Field::RIGHT].map(|f| e.document().value(clip.0, f).clone());
+        assert_eq!(edges, [Value::Integer(0), Value::Integer(BAR)]);
+    }
+}
+
+/// Gives a region other notes, as Moss 0.2.8 does: it knows nothing of its takes.
+fn give_notes(e: &mut Editor, clip: ClipId, key: u8) {
+    e.group("Convert Alias to Region Copy", |e| {
+        let source = SourceId(e.new_id());
+        let birth = crate::project::value::Birth::Midi {
+            copied_from: None,
+            signature: (4, 4),
+        };
+        e.put(source, Field::BIRTH, birth);
+        e.put(source, Field::LENGTH, BAR);
+        e.put_note(source, &note(0, BEAT, key))?;
+        e.put(clip, Field::SOURCE, Value::Object(source.0));
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_region_that_an_older_moss_gave_other_notes_plays_them() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.play_in(track, None, &passes(0, &[60, 62]));
+    let start = 2 * BAR;
+    let alias = e.copy_clips(&[ClipTarget { clip, track, start }], true);
+    let alias = alias.unwrap()[0];
+    give_notes(&mut e, alias, 80);
+    assert_eq!(keys(&e, track), [62, 80]);
+    assert!(e.project().clip(alias).unwrap().chosen.is_none());
+    assert_eq!(e.takes_in(clip).takes.len(), 2);
+    // A copy of it is an ordinary region, too, and new takes do not go to the old ones.
+    let start = 4 * BAR;
+    let copy = e.copy_clips(
+        &[ClipTarget {
+            clip: alias,
+            track,
+            start,
+        }],
+        false,
+    );
+    let copy = copy.unwrap()[0];
+    let written: Option<ObjectId> = e.document().record(copy.0).unwrap().object(Field::TAKE);
+    assert_eq!(written, None);
+    e.play_in(track, Some(alias), &passes(2 * BAR, &[90]));
+    assert_eq!(names(&e.takes_in(alias)), ["Take 1", "Take 2"]);
+    assert_ne!(e.takes_in(alias).id, e.takes_in(clip).id);
+    assert_eq!(keys(&e, track), [62, 90, 80]);
+    check(&e);
+}
+
+#[test]
+fn a_shown_tick_is_not_lost_at_the_edge_of_a_take() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.chords(track, 0, BAR);
+    let mut new = pass(0, BAR, &[]);
+    new.notes = vec![note(BAR - TICKS_PER_SHOWN_TICK, TICKS_PER_SHOWN_TICK, 72)];
+    e.play_in(track, Some(clip), &[new]);
+    assert_eq!(keys(&e, track), [72]);
+    let take = e.takes_in(clip).takes[1].id;
+    assert_eq!(folder_of(take.0, e.document()), Some(e.takes_in(clip).id));
+}
+
+#[test]
+fn takes_that_an_older_moss_has_pushed_aside_come_back() {
+    // Ben has Moss 0.2.8. He has seen the takes or not when he gives the region other notes.
+    for has_seen in [true, false] {
+        let mut band = Band::new(3);
+        let track = band.editors[0].keys_track();
+        let clip = band.editors[0].chords(track, 0, BAR);
+        band.sync_all();
+        band.editors[1].set_clock_correction(60_000);
+        let new = passes(0, &[70, 72]);
+        band.editors[0].play_in(track, Some(clip), &new);
+        if has_seen {
+            band.sync_all();
+        }
+        give_notes(&mut band.editors[1], clip, 80);
+        let mut told = Vec::new();
+        for _ in 0..3 {
+            for i in [0, 1, 2] {
+                band.sync(i);
+                told.extend(band.editors[i].settle_crossings().unwrap());
+            }
+        }
+        band.sync_all();
+        let e = &band.editors[2];
+        assert!(e.project().clip(clip).unwrap().chosen.is_none());
+        let mut others = e.project().clips().filter(|c| c.id != clip);
+        let kept = others.next().unwrap();
+        assert!(
+            others.next().is_none(),
+            "only the one who has played them does it"
+        );
+        assert_eq!(names(&e.takes_in(kept.id)), ["Take 1", "Take 2", "Take 3"]);
+        assert_eq!(e.chosen_name(kept.id), "Take 3");
+        // What somebody has heard since is not doubled.
+        assert_eq!(kept.muted, has_seen);
+        assert!(keys(e, track).contains(&80));
+        let [told] = &told[..] else {
+            panic!("{told:?}")
+        };
+        assert_eq!(told.outcome, crate::Outcome::Recovered);
+    }
+}

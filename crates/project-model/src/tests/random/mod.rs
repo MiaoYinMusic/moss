@@ -12,8 +12,8 @@ use super::*;
 use crate::demo::SplitMix64;
 use crate::{
     Agent, Automated, Bpm, BuiltIn, ChangeId, ChangeKind, Clip, ClipTarget, ControlKind, EditError,
-    FlexMode, FlexPoint, Loop, NewControl, NewTake, NewTakes, OverlappingAudio, Point, SendId,
-    Stroke, Tap, TimeSignature, UndoScope,
+    FlexMode, FlexPoint, Loop, NewControl, NewMidiTake, NewTake, NewTakes, OverlappingAudio, Point,
+    SendId, Stroke, Tap, TimeSignature, UndoScope,
 };
 
 fn seed_range(count: u64) -> std::ops::Range<u64> {
@@ -463,7 +463,19 @@ impl Session {
                     kind: ControlKind::Controller(64),
                     amount: 1.0,
                 };
-                e.record_midi(track, into, tick, tick + 2 * BAR, &played, &[pedal])?;
+                if number.is_multiple_of(2) {
+                    let pass = |key| NewMidiTake {
+                        start: tick,
+                        end: tick + 2 * BAR,
+                        notes: vec![note(tick, BAR, key), note(tick + BAR, BEAT, key + 2)],
+                        controls: vec![pedal],
+                    };
+                    let takes = [pass(62), pass(65), pass(68)];
+                    let count = 1 + number / 2 % 3;
+                    e.record_midi_takes(track, into, &takes[..count], number % count)?;
+                } else {
+                    e.record_midi(track, into, tick, tick + 2 * BAR, &played, &[pedal])?;
+                }
             }
             (42, _, Some(track), ..) => {
                 let modes = [None, Some(FlexMode::Slicing), Some(FlexMode::Polyphonic)];

@@ -6,7 +6,7 @@ use crate::change::Write;
 use crate::change_table::{Entry, Record};
 use crate::edit::slots::FIRST_STATE;
 use crate::editor::{EditError, Editor};
-use crate::project::takes::folder_of;
+use crate::project::takes::{entry_of_take, folder_of, source_of_take};
 use crate::project::value::Birth;
 use crate::{
     Author, Automated, Change, ChangeId, ChangeKind, ClipId, CompId, ControlKind, Document, Field,
@@ -1438,11 +1438,15 @@ impl Editor {
         for take in self.project.members.values().flat_map(|m| &m.takes) {
             if let Some(record) = self.document.record(take.0)
                 && !record.is_deleted()
-                && let Some(entry) = record.entry(Field::SOURCE)
+                && let Some(entry) = entry_of_take(record)
                 && let Value::Object(source) = entry.value
                 && born.contains(&source)
             {
-                let what = format!("uses its recording in {}", self.describe(take.0));
+                let music = match self.birth(source) {
+                    Some(Birth::Midi { .. }) => "notes",
+                    _ => "recording",
+                };
+                let what = format!("uses its {music} in {}", self.describe(take.0));
                 return Err(self.blocked(Some(entry.origin), what));
             }
         }
@@ -2314,7 +2318,7 @@ impl Editor {
             for w in &step.change.writes {
                 if matches!(
                     w.field,
-                    Field::SOURCE | Field::TAKE | Field::PLACEMENT | Field::DELETED
+                    Field::SOURCE | Field::NOTES | Field::TAKE | Field::PLACEMENT | Field::DELETED
                 ) || w.field == Field::START && fields.contains_key(&w.object)
                 {
                     at.write(
@@ -2345,12 +2349,16 @@ impl Editor {
             let takes = folder.and_then(|folder| self.project.members.get(&folder));
             let takes = takes.into_iter().flat_map(|members| &members.takes);
             let mut shown: Vec<_> = takes
-                .filter_map(|take| at.record(take.0)?.object(Field::SOURCE))
+                .filter_map(|take| Some(source_of_take(at.record(take.0)?)?.0))
                 .chain(folder.map(|folder| folder.0))
                 .collect();
-            if folder.is_none() {
-                shown.extend(r.object(Field::SOURCE));
-            }
+            // Also if an older Moss has given it other notes than those of its takes.
+            let own = r.object(Field::SOURCE);
+            let is_midi = |id: &ObjectId| matches!(self.birth(*id), Some(Birth::Midi { .. }));
+            shown.extend(own.filter(|id| match is_midi(id) {
+                true => !shown.contains(id),
+                false => folder.is_none(),
+            }));
             for object in shown {
                 let regions = aliases.entry(object).or_default();
                 regions.push((ClipId(id), p.at - p.source_tick));

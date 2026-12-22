@@ -251,8 +251,8 @@ impl Editor {
                     .map(|members| &members.takes);
                 for take in takes.into_iter().flatten() {
                     let record = self.document.record(take.0);
-                    if let Some(source) = record.and_then(|r| r.object(Field::SOURCE)) {
-                        links.join(Object(folder.0), Object(source));
+                    if let Some(source) = record.and_then(source_of_take) {
+                        links.join(Object(folder.0), Object(source.0));
                     }
                 }
             }

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::change_table::Record;
 use crate::project::flex::FlexMarker;
 use crate::project::mixing::{Group, MainOutput, send};
-use crate::project::takes::folder_of;
+use crate::project::takes::{folder_of, source_of_take};
 use crate::project::value::{Birth, Placement, VersionBirth};
 use crate::project::{Events, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB};
 use crate::{
@@ -359,9 +359,8 @@ impl Project {
 
         if !sources.is_empty() {
             let is_affected = |take: &TakeId| {
-                let record = document.record(take.0);
-                let source = record.and_then(|record| record.object(Field::SOURCE));
-                source.is_some_and(|source| sources.contains(&SourceId(source)))
+                let source = document.record(take.0).and_then(source_of_take);
+                source.is_some_and(|source| sources.contains(&source))
             };
             let members = self.members.iter();
             let affected = members.filter(|(_, members)| members.takes.iter().any(is_affected));
@@ -610,8 +609,7 @@ impl Project {
         };
         self.track(placement.track)
             .filter(|track| track.kind.has_clips())?;
-        let take = record.object(Field::TAKE);
-        let takes = take.and_then(|take| self.chosen(take, document));
+        let takes = self.chosen(record, document);
         let source = match takes {
             Some((chosen, folder)) => {
                 let first = match chosen.choice {
@@ -658,9 +656,10 @@ impl Project {
         let reversed = reverse
             && takes.is_none()
             && FlexMode::allows_reverse(self.track(placement.track)?.flex);
-        let (whole_start, whole_end) = takes.map_or((source.start, source.end), |(_, folder)| {
-            (folder.start, folder.end)
-        });
+        let (whole_start, whole_end) = match takes {
+            Some((_, folder)) if kind == TrackKind::Audio => (folder.start, folder.end),
+            _ => (source.start, source.end),
+        };
 
         let pinned = record.object(Field::VERSION).map(VersionId);
         let open_end = match pinned.and_then(|id| self.version(id)) {

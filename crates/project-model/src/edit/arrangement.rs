@@ -3,12 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::midi_takes::NoteCopies;
 use super::{keys_between, title};
 use crate::project::arrangement::length_of;
 use crate::project::value::Birth;
 use crate::{
     Automated, ChangeKind, Clip, ClipId, CompId, Curve, EditError, Editor, Field, Loop, MAX_TIME,
-    MarkerId, Motion, ObjectId, Placement, Point, SongSectionId, SourceId, Ticks, TrackKind, Value,
+    MarkerId, Motion, ObjectId, Placement, Point, SongSectionId, Ticks, TrackKind, Value,
 };
 
 const MISSING_MARKER: EditError =
@@ -746,7 +747,7 @@ fn needed_edges(edges: Vec<Edge>, motion: Motion) -> impl Iterator<Item = Edge> 
 
 #[derive(Default)]
 struct Copies {
-    sources: BTreeMap<SourceId, SourceId>,
+    notes: NoteCopies,
     comps: BTreeMap<CompId, CompId>,
 }
 
@@ -976,13 +977,12 @@ impl Editor {
         let id = ClipId(self.new_id());
         self.put(id, Field::BIRTH, Birth::Clip);
         if independent && clip.kind == TrackKind::Instrument {
-            let source = self.copy_of_source(clip.source, &mut copies.sources)?;
-            self.put(id, Field::SOURCE, Value::Object(source.0));
             self.copy_values(
                 clip.id.0,
                 id.0,
                 &[Field::BIRTH, Field::PLACEMENT, Field::SOURCE],
             );
+            self.own_notes(clip, id, &mut copies.notes)?;
         } else {
             self.copy_values(clip.id.0, id.0, &[Field::BIRTH, Field::PLACEMENT]);
             if independent {

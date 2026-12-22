@@ -540,6 +540,7 @@ mod tests {
             (Field::CHORD, 13),
             (Field::TAKE, 53),
             (Field::MADE_FOR, 54),
+            (Field::NOTES, 55),
         ];
         for (field, number) in fields {
             assert_eq!(field.0, number);

@@ -7,9 +7,9 @@ use super::{Made, check_kind, title};
 use crate::project::takes::{SEAM_MS, cover, folder_of};
 use crate::project::value::{Birth, RecordingBirth};
 use crate::{
-    Bpm, ChangeId, ChangeKind, Choice, Clip, ClipId, CompId, CompPart, EditError, Editor, Field,
-    FileHash, Loop, MAX_TIME, ObjectId, Placement, Recording, Section, SourceId,
-    TICKS_PER_SHOWN_TICK, TakeFolder, TakeFolderId, TakeId, Ticks, TrackId, TrackKind, Value,
+    Bpm, ChangeKind, Choice, Clip, ClipId, CompId, CompPart, EditError, Editor, Field, FileHash,
+    Loop, MAX_TIME, ObjectId, Placement, Recording, Section, SourceId, TICKS_PER_SHOWN_TICK,
+    TakeFolder, TakeFolderId, TakeId, Ticks, TrackId, TrackKind, Value,
 };
 
 /// What was recorded from start to stop, in the `files` folder already.
@@ -100,6 +100,16 @@ fn strokes_between(before: &[CompPart], after: &[CompPart]) -> Vec<Stroke> {
         }
     }
     strokes
+}
+
+/// Notes are not cut where one take ends and another one goes on.
+fn check_comps(clip: &Clip) -> Result<(), EditError> {
+    match clip.kind {
+        TrackKind::Instrument => Err(EditError::WrongKind(
+            "takes of notes cannot be put together; choose a whole take",
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// A region that gets the takes between two times of the timeline.
@@ -559,9 +569,7 @@ impl Editor {
             .tempo
             .clone();
         let bpm = tempo.first();
-        let before = self.document.entry(clip.id.0, Field::TAKE);
-        let since = before.map_or(ChangeId::NOBODY, |entry| entry.stamp);
-        let folder = TakeFolderId(ObjectId::folder_of(clip.id.0, since));
+        let folder = self.folder_for(clip);
         self.put(folder, Field::BIRTH, Birth::TakeFolder { bpm: bpm.get() });
         self.put_tempo(folder, &tempo);
         let edges = (clip.source_start, clip.source_end);
@@ -631,8 +639,11 @@ impl Editor {
     }
 
     /// Lets a region play this. The project must show it already.
-    fn put_choice(&mut self, clip: ClipId, choice: Choice) -> Result<(), EditError> {
+    pub(super) fn put_choice(&mut self, clip: ClipId, choice: Choice) -> Result<(), EditError> {
         self.put(clip, Field::TAKE, Value::Object(choice.into()));
+        if let Value::Object(notes) = *self.document.value(choice.into(), Field::NOTES) {
+            self.put(clip, Field::SOURCE, Value::Object(notes));
+        }
         self.settle();
         self.put_fallback(clip)
     }
@@ -683,8 +694,13 @@ impl Editor {
         if !folder.choices().any(|other| other == choice) {
             return Err(EditError::Impossible("this take has been deleted"));
         }
+        self.check_player(&clip)?;
         let label = format!("Select {}", folder.name_of(choice));
         self.edit(ChangeKind::Edit, &label, |editor| {
+            if clip.pinned.is_some() {
+                // It is a version of the take that was chosen before.
+                editor.put(clip.id, Field::VERSION, Value::Unset);
+            }
             let partners = editor.partners_in_choice(&clip, None, &folder.parts(choice))?;
             editor.choose_along(&partners, &folder, choice)?;
             editor.put_choice(clip.id, choice)?;
@@ -742,6 +758,7 @@ impl Editor {
     pub fn comp(&mut self, clip: ClipId, strokes: &[Stroke]) -> Result<Choice, EditError> {
         self.edit(ChangeKind::Edit, "Comp Takes", |editor| {
             let clip = editor.find_clip(clip)?;
+            check_comps(&clip)?;
             let (folder, choice) = editor.find_takes(&clip)?;
             let before = folder.parts(choice);
             let mut parts = before.clone();
@@ -841,6 +858,7 @@ impl Editor {
     pub fn new_comp(&mut self, clip: ClipId) -> Result<Choice, EditError> {
         self.edit(ChangeKind::Edit, "New Comp", |editor| {
             let clip = editor.find_clip(clip)?;
+            check_comps(&clip)?;
             let (folder, choice) = editor.find_takes(&clip)?;
             let parts = folder.parts(choice);
             let partners = editor.partners_in_choice(&clip, Some(&parts), &parts)?;
@@ -936,6 +954,7 @@ impl Editor {
             editor.settle();
             for (id, replacement) in players {
                 let clip = editor.find_clip(id)?;
+                editor.check_player(&clip)?;
                 // Others go along where they can. This must not keep a take from being
                 // deleted.
                 let parts = editor.find_takes(&clip)?.0.parts(replacement);
@@ -1087,6 +1106,11 @@ impl Editor {
         self.edit(ChangeKind::Edit, label, |editor| {
             let clip = editor.find_clip(clip)?;
             let (folder, choice) = editor.find_takes(&clip)?;
+            if to_new_tracks && folder.kind != TrackKind::Audio {
+                return Err(EditError::Impossible(
+                    "takes of notes can only be unpacked on their own track",
+                ));
+            }
             let mut regions = Vec::new();
             let mut track = editor.find_track(clip.track)?.clone();
             let song_track = track.name.clone();
@@ -1118,6 +1142,8 @@ impl Editor {
                 editor.put(region, Field::NAME, take.name.as_str());
                 editor.put(region, Field::MUTED, true);
                 editor.put(region, Field::LOOP, Value::Unset);
+                // It is one of the take that was heard.
+                editor.put(region, Field::VERSION, Value::Unset);
                 regions.push(region);
             }
             regions.splice(0..0, editor.flatten(&clip)?);
@@ -1181,7 +1207,9 @@ impl Editor {
             let mut recordings = Vec::new();
             for clip in &clips {
                 let recording = editor.project.recording(clip.source).cloned();
-                recordings.push(recording.ok_or(EditError::WrongKind("only audio has takes"))?);
+                recordings.push(
+                    recording.ok_or(EditError::WrongKind("choose audio recordings to pack"))?,
+                );
             }
             let Some(base) = clips.iter().min_by_key(|clip| clip.height()).cloned() else {
                 return Err(EditError::Impossible("select the regions to pack first"));

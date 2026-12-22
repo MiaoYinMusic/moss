@@ -241,7 +241,8 @@ fn check(editor: &Editor) {
         for section in &sections {
             assert!(clip.source_start <= section.start && section.start < section.end);
             assert!(section.end <= clip.source_end);
-            assert!(project.recording(section.source).is_some() || clip.chosen.is_none());
+            let is_audio = project.recording(section.source).is_some();
+            assert!(is_audio == (clip.kind == TrackKind::Audio) || clip.chosen.is_none());
         }
         for pair in project.flex(clip.source).points().windows(2) {
             assert!(pair[0].frame < pair[1].frame && pair[0].heard_at < pair[1].heard_at);

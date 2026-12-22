@@ -7,14 +7,18 @@
 //!
 //! A comp is written as strokes, one over the other. Two people who choose
 //! different parts at the same time both get what they wanted.
+//!
+//! A take can also be a source of notes. It is as long as the region, whatever that shows,
+//! and there are no comps of such takes. Which one the region plays is said by its source. If
+//! that is of no take, because an older Moss has made a copy of it, it is no take folder.
 
 use std::collections::{BTreeSet, HashSet};
 
-use crate::change_table::Record;
-use crate::project::value::Birth;
+use crate::change_table::{Entry, Record};
+use crate::project::value::{Birth, Value};
 use crate::{
-    Bpm, Clip, CompId, Document, Field, FileHash, ObjectId, PersonId, Project, SourceId, Stroke,
-    TakeFolderId, TakeId, Ticks,
+    Bpm, Clip, CompId, Document, Field, FileHash, MAX_TIME, ObjectId, PersonId, Project, SourceId,
+    SourceKind, Stroke, TakeFolderId, TakeId, Ticks, TrackKind,
 };
 
 /// As long as two takes of a comp are mixed where they meet, see `SEAM_SECONDS` of the
@@ -24,6 +28,8 @@ pub(crate) const SEAM_MS: f64 = 10.;
 #[derive(Clone, Debug, PartialEq)]
 pub struct TakeFolder {
     pub id: TakeFolderId,
+    /// Of the tracks on which it can be: it has takes of audio or of notes, never both.
+    pub kind: TrackKind,
     /// Of its clock. Takes that were recorded at another tempo are stretched if
     /// the region does not follow the tempo of the project.
     pub bpm: Bpm,
@@ -43,7 +49,8 @@ pub struct Take {
     /// "Take 3" if nobody has given it another one.
     pub name: String,
     pub source: SourceId,
-    /// The part of the recording that belongs to it, in time of the folder.
+    /// The part of the recording that belongs to it, in time of the folder. Notes have no
+    /// such limits.
     pub start: Ticks,
     pub end: Ticks,
     /// Who recorded it.
@@ -241,8 +248,8 @@ impl Project {
     /// have no such limit.
     pub fn limits(&self, clip: &Clip) -> Option<(Ticks, Ticks)> {
         match self.takes_of(clip) {
-            Some(folder) => Some((folder.start, folder.end)),
-            None => self.source(clip.source).map(|s| (s.start, s.end)),
+            Some(folder) if folder.kind == TrackKind::Audio => Some((folder.start, folder.end)),
+            _ => self.source(clip.source).map(|s| (s.start, s.end)),
         }
     }
 
@@ -304,7 +311,7 @@ impl Project {
         };
         let take = |t: &Take| (t.id, t.source, t.start, t.end);
         let renamed = self.take_folder(id).is_some_and(|old| {
-            old.tempo == folder.tempo
+            (old.kind, &old.tempo) == (folder.kind, &folder.tempo)
                 && old.takes.iter().map(take).eq(folder.takes.iter().map(take))
                 && old.comps.len() == folder.comps.len()
                 && old
@@ -344,13 +351,16 @@ impl Project {
             })?;
             visible.push(newest);
         }
-        let takes = visible;
+        let kind = visible.first()?.1;
+        let takes = visible.into_iter().filter(|(_, of)| *of == kind);
+        let takes: Vec<_> = takes.map(|(take, _)| take).collect();
         let start = takes.iter().map(|take| take.start).min()?;
         let end = takes.iter().map(|take| take.end).max()?;
 
         let comps = in_order(members.comps.iter().map(|id| id.0), document);
         let comps = comps.into_iter().enumerate();
-        let comps = comps.filter(|(_, (_, record))| !record.is_deleted());
+        let comps =
+            comps.filter(|(_, (_, record))| kind == TrackKind::Audio && !record.is_deleted());
         let comps = comps.map(|(index, (id, record))| Comp {
             id: CompId(id),
             name: match record.text(Field::NAME) {
@@ -361,6 +371,7 @@ impl Project {
         });
         Some(TakeFolder {
             id,
+            kind,
             bpm: Bpm::new(*bpm).unwrap_or_default(),
             tempo: document.record(id.0)?.tempo(*bpm),
             comps: comps.collect(),
@@ -370,23 +381,39 @@ impl Project {
         })
     }
 
-    /// `None` while its recording is not there.
-    fn describe_take(&self, id: TakeId, index: usize, record: &Record) -> Option<Take> {
-        let source = self.source(SourceId(record.object(Field::SOURCE)?))?;
-        let recording = self.recording(source.id)?;
-        let edge = |field, whole: Ticks| record.integer(field).unwrap_or(whole);
-        let start = edge(Field::LEFT, source.start).clamp(source.start, source.end - 1);
-        Some(Take {
+    /// `None` while its recording or its notes are not there.
+    fn describe_take(
+        &self,
+        id: TakeId,
+        index: usize,
+        record: &Record,
+    ) -> Option<(Take, TrackKind)> {
+        let source = self.source(source_of_take(record)?)?;
+        let (kind, start, end, author) = match &source.kind {
+            SourceKind::Recording(recording) => {
+                let edge = |field, whole: Ticks| record.integer(field).unwrap_or(whole);
+                let start = edge(Field::LEFT, source.start).clamp(source.start, source.end - 1);
+                let end = edge(Field::RIGHT, source.end).clamp(start + 1, source.end);
+                (TrackKind::Audio, start, end, recording.author)
+            }
+            SourceKind::Midi { .. } => {
+                let author = PersonId(record.object(Field::OWNER)?);
+                (TrackKind::Instrument, -MAX_TIME, MAX_TIME, author)
+            }
+        };
+        let name = match record.text(Field::NAME) {
+            "" => format!("Take {}", index + 1),
+            name => name.to_owned(),
+        };
+        let take = Take {
             id,
-            name: match record.text(Field::NAME) {
-                "" => format!("Take {}", index + 1),
-                name => name.to_owned(),
-            },
+            name,
             source: source.id,
             start,
-            end: edge(Field::RIGHT, source.end).clamp(start + 1, source.end),
-            author: recording.author,
-        })
+            end,
+            author,
+        };
+        Some((take, kind))
     }
 
     fn comp_of(&self, id: CompId, takes: &[Take], document: &Document) -> Vec<CompPart> {
@@ -419,17 +446,54 @@ impl Project {
         parts
     }
 
-    /// What a region plays if this is what is written about it.
+    /// What a region plays from a take folder if this is what is written about it.
     pub(crate) fn chosen(
         &self,
-        written: ObjectId,
+        region: &Record,
         document: &Document,
     ) -> Option<(Chosen, &TakeFolder)> {
+        let mut written = region.object(Field::TAKE)?;
         let id = folder_of(written, document)?;
         let folder = self.take_folder(id)?;
+        if folder.kind == TrackKind::Instrument {
+            // Then an older Moss always plays the same.
+            let source = SourceId(region.object(Field::SOURCE)?);
+            let mut takes = self.takes_of_notes(id, document);
+            written = takes.find(|(_, of)| *of == source)?.0.0;
+        }
         let choice = folder.choice(written)?;
         Some((Chosen { folder: id, choice }, folder))
     }
+}
+
+impl Project {
+    /// All takes of notes that were ever in this folder, also those that are deleted.
+    pub(crate) fn takes_of_notes<'a>(
+        &'a self,
+        folder: TakeFolderId,
+        document: &'a Document,
+    ) -> impl Iterator<Item = (TakeId, SourceId)> + 'a {
+        let members = self.members.get(&folder);
+        let takes = members.into_iter().flat_map(|members| &members.takes);
+        takes.filter_map(|take| {
+            let notes = document.record(take.0)?.object(Field::NOTES)?;
+            Some((*take, SourceId(notes)))
+        })
+    }
+}
+
+/// The recording or the notes of a take.
+pub(crate) fn source_of_take(take: &Record) -> Option<SourceId> {
+    entry_of_take(take).and_then(|entry| match entry.value {
+        Value::Object(source) => Some(SourceId(source)),
+        _ => None,
+    })
+}
+
+/// The same with who has written it.
+pub(crate) fn entry_of_take(take: &Record) -> Option<&Entry> {
+    let fields = [Field::SOURCE, Field::NOTES];
+    fields.into_iter().find_map(|field| take.entry(field))
 }
 
 /// Which folder a take or a comp belongs to, also if it is deleted.

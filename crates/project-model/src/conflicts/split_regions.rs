@@ -13,15 +13,16 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
-use super::Frames;
+use super::{Frames, Met, Outcome};
 use crate::change::Write;
 use crate::change_table::Entry;
 use crate::edit::half_of;
 use crate::history::Step;
+use crate::project::takes::folder_of;
 use crate::project::value::Birth;
 use crate::{
-    Change, ChangeId, Clip, ClipId, EditError, Editor, Field, Loop, Note, ObjectId, Placement,
-    Section, SourceId, TakeId, Ticks, TrackKind, Value,
+    Change, ChangeId, ChangeKind, Clip, ClipId, EditError, Editor, Field, Loop, Note, ObjectId,
+    Placement, Section, SourceId, TakeId, Ticks, TrackKind, Value,
 };
 
 /// The label of a step that does to parts what several edits have done to their regions.
@@ -45,8 +46,7 @@ pub(super) struct Part {
 struct Played {
     id: ObjectId,
     span: Range<Ticks>,
-    /// Of a take.
-    source: Option<SourceId>,
+    source: SourceId,
 }
 
 impl Played {
@@ -620,11 +620,82 @@ impl Editor {
         let mut shown = Vec::new();
         for id in mine {
             for (clip, section) in self.hidden_in(*id, silent) {
-                shown.push((*id, self.show_section(&clip, &section)));
+                shown.push((*id, self.show_take(&clip, &section)));
             }
             self.settle();
         }
         shown
+    }
+
+    /// An older Moss can give a region other notes, and does not know that it has takes of
+    /// notes. If no other region has them, whoever has played the newest one gets them back in
+    /// a region of their own. It is muted: the other one has a copy of what was heard.
+    pub(super) fn keep_lost_takes(
+        &mut self,
+        news: Range<usize>,
+        met: &mut Vec<Met>,
+    ) -> Result<(), EditError> {
+        let mut lost = BTreeMap::new();
+        let steps = self.history.steps.iter().enumerate();
+        let news = steps.skip(news.start).take(news.len());
+        for (_, step) in news.filter(|(at, step)| step.has_arrived && self.stays(*at, step)) {
+            let writes = &step.change.writes;
+            let gives = |field| writes.iter().filter(move |w| w.field == field);
+            let regions = gives(Field::SOURCE).map(|w| w.object);
+            for region in regions.filter(|it| gives(Field::TAKE).all(|w| w.object != *it)) {
+                let clip = self.project.clip(ClipId(region));
+                let record = self.document.record(region);
+                let take = record.and_then(|record| record.object(Field::TAKE));
+                let folder = take.and_then(|take| folder_of(take, &self.document));
+                let folder = folder.and_then(|id| self.project.take_folder(id));
+                let Some((clip, folder)) = clip.zip(folder) else {
+                    continue;
+                };
+                let is_shown = |clip: &Clip| clip.chosen.is_some_and(|it| it.folder == folder.id);
+                if let Some(newest) = folder.takes.last()
+                    && folder.kind == TrackKind::Instrument
+                    && newest.author == self.me
+                    && !self.project.clips().any(is_shown)
+                {
+                    let section = Section {
+                        start: clip.source_start,
+                        end: clip.source_end,
+                        source: newest.source,
+                        take: Some(newest.id),
+                    };
+                    lost.insert(folder.id, (clip.clone(), section, step.change.id));
+                }
+            }
+        }
+        if lost.is_empty() {
+            return Ok(());
+        }
+        let regions = self.edit(ChangeKind::Automatic, "Keep Recording", |editor| {
+            let regions = lost.values().map(|(clip, section, _)| {
+                let region = editor.show_take(clip, section);
+                editor.put(region, Field::MUTED, true);
+                region
+            });
+            Ok(regions.collect::<Vec<_>>())
+        })?;
+        for ((_, section, by), region) in lost.values().zip(regions) {
+            let take = section.take.and_then(|take| self.document.record(take.0));
+            if let Some(take) = take {
+                let what = self.describe(region.0);
+                self.meet(met, take.created(), *by, Outcome::Recovered, what);
+            }
+        }
+        Ok(())
+    }
+
+    /// Of a take of notes, the new region has all the takes of its folder. Those of the same
+    /// recording are nowhere else.
+    fn show_take(&mut self, clip: &Clip, section: &Section) -> ClipId {
+        let region = self.show_section(clip, section);
+        if let Some(take) = section.take {
+            self.put(region, Field::TAKE, Value::Object(take.0));
+        }
+        region
     }
 
     /// The notes and takes of a recording that no region shows. None if it has no such
@@ -690,6 +761,16 @@ impl Editor {
     fn played_in(&self, change: &Change) -> BTreeMap<ObjectId, Vec<Played>> {
         let mut played = BTreeMap::<_, Vec<_>>::new();
         let mut notes = HashSet::new();
+        // Notes of a new take count as that take. Most of them are not heard, and that is
+        // meant.
+        let takes = change.writes.iter().filter(|w| w.field == Field::NOTES);
+        let takes: HashSet<_> = takes
+            .filter(|w| !w.object.is_original_take())
+            .filter_map(|w| match w.value {
+                Value::Object(source) => Some(source),
+                _ => None,
+            })
+            .collect();
         for write in &change.writes {
             match write.value {
                 Value::Birth(Birth::Take { folder }) if !write.object.is_original_take() => {
@@ -700,11 +781,14 @@ impl Editor {
                         .or_default()
                         .extend(take.map(|take| Played {
                             id: take.id.0,
-                            span: take.start..take.end,
-                            source: Some(take.source),
+                            span: match self.project.source(take.source) {
+                                Some(it) if takes.contains(&it.id.0) => 0..it.end,
+                                _ => take.start..take.end,
+                            },
+                            source: take.source,
                         }));
                 }
-                Value::Birth(Birth::Note { source, .. }) => {
+                Value::Birth(Birth::Note { source, .. }) if !takes.contains(&source.0) => {
                     played.entry(source.0).or_default();
                     notes.insert(write.object);
                 }
@@ -718,7 +802,7 @@ impl Editor {
                 played.extend(mine.map(|note| Played {
                     id: note.id.0,
                     span: note.start..note.end(),
-                    source: None,
+                    source: SourceId(*source),
                 }));
             }
         }
@@ -763,12 +847,21 @@ impl Editor {
             };
             let start = played.iter().map(|it| it.span.start).min();
             let end = played.iter().map(|it| it.span.end).max();
-            let section = Section {
+            let mut section = Section {
                 start: start.unwrap_or(last.span.start),
                 end: end.unwrap_or(last.span.end),
-                source: last.source.unwrap_or(clip.source),
+                source: last.source,
                 take: None,
             };
+            if clip.kind == TrackKind::Instrument
+                && matches!(self.birth(from), Some(Birth::TakeFolder { .. }))
+            {
+                let (first, end) = (clip.source_start.max(0), clip.source_end.min(section.end));
+                if first < end {
+                    (section.start, section.end) = (first, end);
+                }
+                section.take = Some(TakeId(last.id));
+            }
             hidden.push((clip, section));
         }
         hidden

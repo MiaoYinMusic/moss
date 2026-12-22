@@ -43,7 +43,7 @@ use crate::project::value::Birth;
 use crate::time::chord::chord_start;
 use crate::{
     Author, Automated, Change, ChangeId, ChangeKind, Clip, ClipId, Document, EditError, Editor,
-    Field, ObjectId, PersonId, Project, SongSectionId, SourceId, Ticks, Value,
+    Field, ObjectId, PersonId, Project, SongSectionId, SourceId, TakeFolderId, Ticks, Value,
 };
 
 /// Edits of mine that have crossed one of somebody else, and what has become of them.
@@ -688,6 +688,7 @@ impl Editor {
         let mut copied = self.gone_with_undo(&mut met);
         copied.extend(self.copied_without(count, &met));
         self.look_at_news(staying, count..end, copied, &mut met)?;
+        self.keep_lost_takes(self.looked.told.min(end)..end, &mut met)?;
         self.tell_of_notes_gone_with_parts(end, &mut met);
         // Only now, or a part of a region in another section would belong to a cut that
         // knows the new order already, and its author would not be told.
@@ -1680,7 +1681,14 @@ impl Editor {
         for (id, region) in takes {
             if !are_back.contains(&id) {
                 let what = self.describe(region.0);
-                self.meet(met, id, recorded[&id], Outcome::Recovered, what);
+                let by = recorded[&id];
+                // The region may have other notes, but this is there again.
+                for lost in met.iter_mut().filter(|met| met.outcome == Outcome::Lost) {
+                    lost.changes
+                        .retain(|lost_id| (*lost_id, lost.theirs) != (id, by));
+                }
+                met.retain(|met| !met.changes.is_empty());
+                self.meet(met, id, by, Outcome::Recovered, what);
             }
         }
         Ok(())
@@ -2266,11 +2274,27 @@ impl Editor {
         left.collect()
     }
 
-    /// The source of a region, and its take folder.
+    /// The source of a region, and its take folder. Of one with takes of notes, also the
+    /// sources of all the others.
     fn contents(&self, clip: ObjectId) -> Vec<ObjectId> {
         let object = |field| self.document.record(clip)?.object(field);
+        let source = object(Field::SOURCE);
         let folder = object(Field::TAKE).and_then(|take| self.holder(take));
-        object(Field::SOURCE).into_iter().chain(folder).collect()
+        let takes = folder.into_iter().flat_map(|folder| {
+            let takes = self
+                .project
+                .takes_of_notes(TakeFolderId(folder), &self.document);
+            takes.filter(|(take, notes)| Some(notes.0) == source || !self.is_deleted(take.0))
+        });
+        let notes: Vec<_> = takes.map(|(_, notes)| notes.0).collect();
+        // An older Moss can have given it other notes. Then it is no take folder any more.
+        let is_folder = notes.is_empty() || source.is_some_and(|it| notes.contains(&it));
+        let others = notes.iter().copied().filter(|notes| Some(*notes) != source);
+        let all = folder.into_iter().chain(others);
+        source
+            .into_iter()
+            .chain(all.filter(|_| is_folder))
+            .collect()
     }
 
     /// What has to come back so that all the edits of a change are there.

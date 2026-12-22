@@ -1,6 +1,7 @@
 //! Test playback boundaries and audible events.
 
 pub(super) mod flex;
+pub(super) mod midi_takes;
 pub(super) mod mixing;
 pub(super) mod stacks;
 pub(super) mod takes;

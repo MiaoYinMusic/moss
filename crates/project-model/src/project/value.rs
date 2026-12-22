@@ -89,6 +89,10 @@ impl Field {
     /// Of a comp that came with a copy of a region: that copy. Not set: somebody made it,
     /// or gave it a name.
     pub const MADE_FOR: Self = Self(54);
+    /// Of a take of notes: its source. Moss 0.2.8 and older only know takes with a recording
+    /// in [`Self::SOURCE`], and must not find anything there. So they show a region that has
+    /// takes of notes as an ordinary one, which plays its own source.
+    pub const NOTES: Self = Self(55);
 
     // Sources, notes, controller events and points of automation. A note is
     // created with all its values in one; these replace single ones later.
@@ -283,7 +287,8 @@ pub enum Birth {
         bpm: f64,
     },
     /// [`Field::SOURCE`] is its recording, whose beat zero is that of the folder.
-    /// [`Field::LEFT`] and [`Field::RIGHT`] say which part of it.
+    /// [`Field::LEFT`] and [`Field::RIGHT`] say which part of it. Of notes, all of
+    /// [`Field::NOTES`] belongs to it, and [`Field::OWNER`] is who has played them.
     Take {
         folder: TakeFolderId,
     },
