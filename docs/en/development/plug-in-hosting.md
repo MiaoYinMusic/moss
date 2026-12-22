@@ -42,6 +42,8 @@ The plug-in process owns the editor window and has no Dock icon. Cmd-Q in the wi
 
 At load time the child process chooses an implementation by the format in `PluginInfo::id`. It then uses `Hosted` and `HostedProcessor` for requests and audio. All three formats share the same memory transport, watchdog and offline rendering path.
 
+A plug-in can refuse a block, which then stays silent. A file must not contain such a hole, so Moss discards the render and a notice names the plug-in. Renders for collaborators get a second try first. Refusals before the first note or sound do no harm if the plug-in has not completed a block yet. An Audio Unit can also report that it cannot render right now because it is changing its own state. Offline rendering then retries the same block every millisecond, for up to 20 seconds.
+
 ### Audio Units
 
 macOS registers Audio Units. At startup and on registration changes the main process reads only descriptions, names and versions. Each instance runs in a separate Moss child process. For AUv3 the system also loads the unit asynchronously out of process. The child’s main thread sets the floating-point format, maximum block size, input and transport callbacks and, for offline work, OfflineRender. It then initializes the unit.

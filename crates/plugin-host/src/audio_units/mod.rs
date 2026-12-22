@@ -100,6 +100,7 @@ impl Plugin {
             instance.clone(),
             channels,
             midi,
+            offline,
             parameters.ranges.clone(),
             rx,
             tx,

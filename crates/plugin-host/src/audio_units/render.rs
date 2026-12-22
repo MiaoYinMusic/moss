@@ -5,7 +5,8 @@ use objc2_audio_toolbox::*;
 use objc2_core_audio_types::*;
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::{
     Instance,
@@ -96,6 +97,9 @@ pub(crate) struct Processor {
     instance: Arc<MainThreadDrop<Instance>>,
     channels: u32,
     midi: bool,
+    offline: bool,
+    /// The last block, or a part of it.
+    refused: bool,
     ranges: Ranges,
     updates: rtrb::Consumer<Ranges>,
     retired: rtrb::Producer<Ranges>,
@@ -114,6 +118,7 @@ impl Processor {
         instance: Arc<MainThreadDrop<Instance>>,
         channels: u32,
         midi: bool,
+        offline: bool,
         ranges: Ranges,
         updates: rtrb::Consumer<Ranges>,
         retired: rtrb::Producer<Ranges>,
@@ -122,6 +127,8 @@ impl Processor {
             instance,
             channels,
             midi,
+            offline,
+            refused: false,
             ranges,
             updates,
             retired,
@@ -268,7 +275,11 @@ fn channel_messages_use_midi_byte_ranges() {
     );
 }
 
-impl crate::hosted::HostedProcessor for Processor {}
+impl crate::hosted::HostedProcessor for Processor {
+    fn has_refused(&self) -> bool {
+        self.refused
+    }
+}
 
 impl AudioProcessor for Processor {
     fn silence(&mut self) {
@@ -280,10 +291,11 @@ impl AudioProcessor for Processor {
         &mut self,
         t: &Transport,
         notes: &[NoteEvent],
-        _: Instant,
+        deadline: Instant,
         left: &mut [f32],
         right: &mut [f32],
     ) {
+        self.refused = false;
         self.events(notes, left.len() as u32);
         // Some units apply even a scheduled immediate event at frame zero.
         // Split at each point, continuing concurrent ramps across boundaries.
@@ -300,14 +312,22 @@ impl AudioProcessor for Processor {
                 .map_or(left.len() as u32, |p| p.offset);
             let range = start as usize..end as usize;
             self.schedule(start, end, notes);
-            self.render(*t, start, &mut left[range.clone()], &mut right[range]);
+            let (left, right) = (&mut left[range.clone()], &mut right[range]);
+            self.render(*t, start, deadline, left, right);
             start = end;
         }
     }
 }
 
 impl Processor {
-    fn render(&mut self, mut t: Transport, offset: u32, left: &mut [f32], right: &mut [f32]) {
+    fn render(
+        &mut self,
+        mut t: Transport,
+        offset: u32,
+        deadline: Instant,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
         let frames = left.len();
         // SAFETY: only this thread writes the block. End the mutable borrow
         // before calling the AU, which may pull input from the same storage.
@@ -340,32 +360,42 @@ impl Processor {
             block.input[1][..frames].copy_from_slice(right);
         }
 
-        let mut list = Buffers {
-            count: self.channels,
-            buffers: [left.as_mut_ptr(), right.as_mut_ptr()].map(|p| AudioBuffer {
-                mData: p.cast(),
-                mNumberChannels: 1,
-                mDataByteSize: (frames * 4) as u32,
-            }),
-        };
         // SAFETY: timestamp consists of numeric fields, unused fields are zero.
         let mut stamp: AudioTimeStamp = unsafe { std::mem::zeroed() };
         stamp.mFlags = AudioTimeStampFlags::SampleTimeValid;
         stamp.mSampleTime = self.sample as f64;
         self.sample += frames as i64;
-        let mut flags = AudioUnitRenderActionFlags::empty();
-        // SAFETY: initialized unit, increasing sample times and writable,
-        // non-overlapping buffers for all negotiated output channels.
-        let status = unsafe {
-            AudioUnitRender(
-                self.instance.unit,
-                &mut flags,
-                NonNull::from(&mut stamp),
-                0,
-                frames as u32,
-                NonNull::from(&mut list).cast(),
-            )
+        let (status, flags) = loop {
+            let mut list = Buffers {
+                count: self.channels,
+                buffers: [left.as_mut_ptr(), right.as_mut_ptr()].map(|p| AudioBuffer {
+                    mData: p.cast(),
+                    mNumberChannels: 1,
+                    mDataByteSize: (frames * 4) as u32,
+                }),
+            };
+            let mut flags = AudioUnitRenderActionFlags::empty();
+            // SAFETY: initialized unit, increasing sample times and writable,
+            // non-overlapping buffers for all negotiated output channels.
+            let status = unsafe {
+                AudioUnitRender(
+                    self.instance.unit,
+                    &mut flags,
+                    NonNull::from(&mut stamp),
+                    0,
+                    frames as u32,
+                    NonNull::from(&mut list).cast(),
+                )
+            };
+            // The unit is changing something of its own, and can render again soon.
+            // A file has the time to wait for that.
+            let is_busy = status == kAudioUnitErr_CannotDoInCurrentContext;
+            if !(is_busy && self.offline && Instant::now() < deadline) {
+                break (status, flags);
+            }
+            thread::sleep(Duration::from_millis(1));
         };
+        self.refused |= status != 0;
         if status != 0
             || flags.contains(AudioUnitRenderActionFlags::UnitRenderAction_OutputIsSilence)
         {

@@ -60,6 +60,8 @@ pub const NEVER_CONTENT: u32 = 2;
 pub const METER: u32 = 4;
 /// Saves nothing and refuses to read that.
 pub const NO_SETTINGS: u32 = 8;
+/// Cannot process anything now.
+pub const REFUSES: u32 = 16;
 
 #[derive(Default)]
 pub struct Trace {
@@ -582,6 +584,9 @@ extern "C" fn process(p: *const Plugin, block: *const Process) -> i32 {
     let d = data(p);
     d.check(15, true, 8);
     let t = &d.trace;
+    if t.habits.load(Relaxed) & REFUSES != 0 {
+        return PROCESS_ERROR;
+    }
     // SAFETY: the host supplies the declared port layout and frames and
     // keeps event lists and transport valid for this block.
     unsafe {

@@ -521,6 +521,8 @@ impl AudioThread {
                             block.right,
                         );
                         shared.write_outputs(&*processor, block.left.len());
+                        let refused = offline && processor.has_refused();
+                        shared.refused.store(refused.into(), Ordering::Relaxed);
                     });
                     // A wake for an edit can fall between two callbacks.
                     // Allow the next block to carry it while audio is running.

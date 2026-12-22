@@ -369,6 +369,9 @@ impl Processor {
 }
 
 impl HostedProcessor for Processor {
+    fn has_refused(&self) -> bool {
+        !self.valid
+    }
     fn flush(&mut self) {
         let mut l = [0.; MAX_BLOCK];
         let mut r = [0.; MAX_BLOCK];

@@ -31,6 +31,8 @@ pub struct RemoteProcessor {
     late_for: Option<Instant>,
     tail: u32,
     silence: bool,
+    /// The plugin has something to play, or has shown that it is ready.
+    has_begun: bool,
 }
 
 impl RemoteProcessor {
@@ -46,6 +48,7 @@ impl RemoteProcessor {
             late_for: None,
             tail: 0,
             silence: false,
+            has_begun: false,
         }
     }
 }
@@ -132,6 +135,9 @@ impl AudioProcessor for RemoteProcessor {
                 left,
                 right,
             );
+            let has_refused = has_result
+                && self.offline_timeout.is_some()
+                && process.shared.refused.load(Relaxed) != 0;
             let finished = Instant::now();
             if !has_result && finished < deadline && !process.has_ended() {
                 return false;
@@ -145,6 +151,16 @@ impl AudioProcessor for RemoteProcessor {
                 // Perhaps just in time, but whatever comes after it has none left.
                 self.count_late(deadline);
             }
+            if has_refused {
+                // The file has a hole there. Before the first sound that does no harm:
+                // some plugins are not ready at once.
+                let counts = u64::from(self.has_begun);
+                self.link.process.timing.refused.fetch_add(counts, Relaxed);
+                left.fill(0.0);
+                right.fill(0.0);
+                return true;
+            }
+            self.has_begun |= has_result;
             if has_result && (self.offline_timeout.is_none() || finished < deadline) {
                 self.completed = true;
                 return true;
@@ -207,13 +223,13 @@ impl RemoteProcessor {
             self.silence = false;
         }
         if self.offline_timeout.is_some() {
+            let plays = notes
+                .iter()
+                .any(|e| matches!(e.kind, NoteKind::On { .. } | NoteKind::Off))
+                || left.iter().chain(right).any(|s| *s != 0.0);
+            self.has_begun |= plays;
             let duration = process.shared.tail.load(Acquire);
-            if duration > 0
-                && (notes
-                    .iter()
-                    .any(|e| matches!(e.kind, NoteKind::On { .. } | NoteKind::Off))
-                    || left.iter().chain(right).any(|s| *s != 0.0))
-            {
+            if duration > 0 && plays {
                 self.tail = duration;
             } else {
                 self.tail = self.tail.saturating_sub(left.len() as u32);
@@ -369,6 +385,8 @@ pub struct Timing {
     /// except if it just finished and nothing comes after it. Offline this
     /// counts failed blocks, including any sent after the process died.
     pub late: u64,
+    /// Blocks that the plugin has refused in a render. They are silent.
+    pub refused: u64,
     /// Mean time that the plugin itself took for a block.
     pub plugin: Duration,
     /// What its being in another process added to that, on average and at most.
@@ -381,6 +399,7 @@ pub struct Timing {
 pub struct TimingCounters {
     blocks: AtomicU64,
     late: AtomicU64,
+    refused: AtomicU64,
     plugin_nanos: AtomicU64,
     overhead_nanos: AtomicU64,
     worst_overhead_nanos: AtomicU64,
@@ -403,6 +422,7 @@ impl TimingCounters {
         Timing {
             blocks,
             late: self.late.load(Relaxed),
+            refused: self.refused.load(Relaxed),
             plugin: mean(&self.plugin_nanos),
             overhead: mean(&self.overhead_nanos),
             worst_overhead: Duration::from_nanos(self.worst_overhead_nanos.load(Relaxed)),

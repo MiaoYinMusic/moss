@@ -492,6 +492,8 @@ struct StrangeHost {
     is_stuck: Rc<Cell<bool>>,
     /// Those that render do not keep up.
     is_late: Cell<bool>,
+    /// Those that render refuse a block.
+    is_unwilling: Cell<bool>,
     loaded: RefCell<Vec<(String, bool)>>,
 }
 
@@ -531,7 +533,8 @@ impl AudioProcessor for Arithmetic {
 }
 
 /// Like a fake one, but too slow for a render.
-struct Late(Box<dyn LoadedPlugin>);
+/// With how many blocks were late, and how many it has refused.
+struct Late(Box<dyn LoadedPlugin>, [u64; 2]);
 
 #[rustfmt::skip]
 impl LoadedPlugin for Late {
@@ -546,7 +549,8 @@ impl LoadedPlugin for Late {
     fn take_quit_request(&self) -> bool { self.0.take_quit_request() }
     fn latency(&self) -> u32 { u32::MAX }
     fn timing(&self) -> moss_plugin_host::Timing {
-        moss_plugin_host::Timing { late: 1, ..self.0.timing() }
+        let [late, refused] = self.1;
+        moss_plugin_host::Timing { late, refused, ..self.0.timing() }
     }
 }
 
@@ -568,7 +572,7 @@ impl PluginHost for StrangeHost {
         (self.loaded.borrow_mut()).push((plugin.name().to_owned(), offline));
         let mut reply = self.fakes.load(plugin, config, offline);
         let is_stuck = self.is_stuck.clone();
-        let is_late = self.is_late.get();
+        let missing = [&self.is_late, &self.is_unwilling].map(|it| u64::from(it.get()));
         let name = plugin.name().to_owned();
         Box::pin(poll_fn(move |context| {
             if is_stuck.get() {
@@ -578,9 +582,9 @@ impl PluginHost for StrangeHost {
                 return Poll::Pending;
             };
             Poll::Ready(result.map(|(plugin, processor)| {
-                let plugin = match is_late {
-                    true => Box::new(Late(plugin)) as Box<dyn LoadedPlugin>,
-                    false => plugin,
+                let plugin = match missing {
+                    [0, 0] => plugin,
+                    _ => Box::new(Late(plugin, missing)) as Box<dyn LoadedPlugin>,
                 };
                 let arithmetic = |times, plus| Box::new(Arithmetic { times, plus }) as Box<_>;
                 let processor = match &*name {
@@ -1050,18 +1054,23 @@ fn a_loud_render_is_turned_down_in_its_file_only() {
 }
 
 #[test]
-fn a_render_that_did_not_keep_up_is_thrown_away() {
+fn a_render_with_a_hole_is_thrown_away() {
     let host = Rc::new(StrangeHost::default());
     let mut rig = strange_rig(&host);
     let (track, _, clip) = song(&mut rig);
-    host.is_late.set(true);
-    render(&mut rig, track);
     let source = rig.project().clip(clip).unwrap().source;
-    assert_eq!(rig.project().versions_of(source).count(), 0);
-    let notice = rig.notices().pop().unwrap();
-    assert!(notice.contains("did not keep up"), "{notice}");
+    for (trouble, why) in [
+        (&host.is_late, "did not keep up"),
+        (&host.is_unwilling, "left out a part of the sound"),
+    ] {
+        trouble.set(true);
+        render(&mut rig, track);
+        assert_eq!(rig.project().versions_of(source).count(), 0);
+        let notice = rig.notices().pop().unwrap();
+        assert!(notice.contains(why), "{notice}");
+        trouble.set(false);
+    }
     // Asking again is trying again.
-    host.is_late.set(false);
     render(&mut rig, track);
     assert_eq!(rig.project().versions_of(source).count(), 1);
 }

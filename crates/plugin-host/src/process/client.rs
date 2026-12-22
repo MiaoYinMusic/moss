@@ -99,7 +99,8 @@ impl PluginProcess {
 
     /// Loads a separate instance for a bounce. Use its processor on a render
     /// thread only. It waits up to 20 seconds per block regardless of the
-    /// callback deadline. Discard the render if `timing().late` is nonzero.
+    /// callback deadline. Discard the render if `timing().late` or
+    /// `timing().refused` is nonzero.
     pub async fn load_offline(
         info: &PluginInfo,
         config: AudioConfig,
@@ -791,6 +792,7 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use super::*;
+    use crate::process::shared_memory::ReceivedBlock;
 
     // No supervisor. The test supplies replies and decides when the child exits.
     fn process() -> Process {
@@ -846,6 +848,46 @@ mod tests {
             thread::sleep(Duration::from_millis(1));
         }
         drop(processor);
+    }
+
+    /// Plugins may refuse blocks until they are ready, which is what the time before a
+    /// render is for.
+    #[test]
+    fn a_refused_block_counts_from_the_first_sound_on() {
+        let plugin = plugin();
+        let wait = Duration::from_secs(30);
+        let mut processor = RemoteProcessor::new(plugin.link.clone(), Some(wait));
+        let transport = moss_audio_engine::Transport {
+            playing: true,
+            bpm: 120.0,
+            position_beats: 0.0,
+            time_signature: (4, 4),
+            bar_start_beats: 0.0,
+            bar: 0,
+            position_samples: 0,
+            continuous_samples: 0,
+            loop_beats: None,
+        };
+        let mut play = |input: f32, refuses: bool| {
+            let shared = &plugin.link.process.shared;
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    let answer = |block: ReceivedBlock| {
+                        block.left.fill(1.0);
+                        shared.refused.store(refuses.into(), Ordering::Relaxed);
+                    };
+                    while !shared.serve(wait, answer) {}
+                });
+                let (mut left, mut right) = ([input], [input]);
+                processor.process(&transport, &[], Instant::now(), &mut left, &mut right);
+                (left, plugin.timing().refused)
+            })
+        };
+        assert_eq!(play(0.0, true), ([0.0], 0));
+        assert_eq!(play(0.0, false), ([1.0], 0));
+        assert_eq!(play(0.0, true), ([0.0], 1));
+        assert_eq!(play(0.5, true), ([0.0], 2));
+        assert_eq!(play(0.5, false), ([1.0], 2));
     }
 
     #[test]

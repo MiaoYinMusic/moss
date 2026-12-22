@@ -20,7 +20,11 @@ const CRASH: u32 = u32::from_be_bytes(*b"exit");
 const HANG: u32 = u32::from_be_bytes(*b"hang");
 const MONO: u32 = u32::from_be_bytes(*b"mono");
 const MUSIC: u32 = u32::from_be_bytes(*b"midi");
-const MODES: [u32; 6] = [GAIN, TONE, CRASH, HANG, MONO, MUSIC];
+/// Is busy with itself for a moment in the third block.
+const BUSY: u32 = u32::from_be_bytes(*b"busy");
+/// Does not get done with the third block.
+const LATE: u32 = u32::from_be_bytes(*b"late");
+const MODES: [u32; 8] = [GAIN, TONE, CRASH, HANG, MONO, MUSIC, BUSY, LATE];
 
 pub fn id(code: [u8; 4]) -> [u8; 16] {
     let mode = u32::from_be_bytes(code);
@@ -70,6 +74,7 @@ struct TestUnit {
     input: Option<AURenderCallbackStruct>,
     host: Option<HostCallbackInfo>,
     offline: bool,
+    refusals: u32,
     max: u32,
     sample: f64,
     keys: [f32; 128],
@@ -112,6 +117,7 @@ unsafe extern "C-unwind" fn factory(
         input: None,
         host: None,
         offline: false,
+        refusals: 0,
         max: 0,
         sample: 0.,
         keys: [0.; 128],
@@ -395,6 +401,18 @@ unsafe extern "C" fn render(
             || stamp.as_ref().mSampleTime != (*unit).sample
         {
             return -50;
+        }
+        if matches!(mode, BUSY | LATE) && (*unit).sample == 512. && (*unit).refusals < 3 {
+            (*unit).refusals += 1;
+            if mode == BUSY && (*unit).offline {
+                return kAudioUnitErr_CannotDoInCurrentContext;
+            }
+            // The host goes on without this block.
+            (*unit).sample += frames as f64;
+            return match mode {
+                BUSY => kAudioUnitErr_CannotDoInCurrentContext,
+                _ => kAudioUnitErr_RenderTimeout,
+            };
         }
         (*unit).sample += frames as f64;
         if let Some(cb) = (*unit).input {

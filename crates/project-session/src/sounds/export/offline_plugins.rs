@@ -122,7 +122,11 @@ impl Ensemble {
                 return Some(format!("“{name}” {how}."));
             }
             // A block without its result is silent, and nobody would notice.
-            (plugin.timing().late > 0).then(|| format!("“{name}” did not keep up."))
+            let timing = plugin.timing();
+            if timing.late > 0 {
+                return Some(format!("“{name}” did not keep up."));
+            }
+            (timing.refused > 0).then(|| format!("“{name}” left out a part of the sound."))
         })
     }
 }

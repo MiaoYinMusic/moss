@@ -33,6 +33,8 @@ const HANG_IN_PROCESS: i16 = 1;
 /// Takes longer than any block, once.
 const STALL_IN_PROCESS: i16 = 2;
 const WAIT_FOR_RELEASE: i16 = 3;
+/// Gives this one block back without any sound.
+const REFUSE_IN_PROCESS: i16 = 4;
 const STALL: Duration = Duration::from_millis(150);
 
 // States that trigger a fault instead of being loaded.
@@ -374,6 +376,7 @@ impl IAudioProcessorTrait for Plugin {
                         match event.__field0.noteOn.pitch {
                             DIE_IN_PROCESS => die(),
                             HANG_IN_PROCESS => hang(),
+                            REFUSE_IN_PROCESS => return kResultFalse,
                             WAIT_FOR_RELEASE => {
                                 let mut path =
                                     std::path::PathBuf::from(env::var_os("MOSS_TEST_LOG").unwrap());

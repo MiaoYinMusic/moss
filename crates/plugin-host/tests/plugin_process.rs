@@ -45,6 +45,7 @@ const DIE_IN_PROCESS: u8 = 0;
 const HANG_IN_PROCESS: u8 = 1;
 const STALL_IN_PROCESS: u8 = 2;
 const WAIT_FOR_RELEASE: u8 = 3;
+const REFUSE_IN_PROCESS: u8 = 4;
 
 const APP_FLAG: &str = "--app-that-gets-killed";
 const UPDATED_APP_FLAG: &str = "--app-that-gets-updated";
@@ -573,6 +574,14 @@ fn offline_rendering(plugins: &Plugins) {
     drop(rig);
     let (mut rig, second) = render();
     assert_eq!(first, second);
+
+    // Nobody could tell it from a rest in the music.
+    let deadline = Instant::now();
+    let (left, _) = rig.block(deadline, &[note(REFUSE_IN_PROCESS, true)]);
+    assert_eq!(left, [0.0; FRAMES]);
+    assert_eq!(rig.block(deadline, &[]).0, [0.25; FRAMES]);
+    let timing = rig.process.timing();
+    assert_eq!((timing.refused, timing.late), (1, 0));
 
     let deadline = Instant::now();
     assert_eq!(

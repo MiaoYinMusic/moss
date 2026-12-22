@@ -199,6 +199,21 @@ pub(super) fn fixture(_: &Plugins) {
         rig.processor.reset();
         assert_eq!(rig.block(Instant::now() + LONG, &[]).0, [0.; FRAMES]);
     }
+    // A file can wait for a unit that is busy with itself. Playback cannot.
+    for (code, offline, refused) in [
+        (*b"busy", true, 0),
+        (*b"busy", false, 0),
+        (*b"late", true, 1),
+    ] {
+        let mut rig = load(&fixture_unit(code), offline);
+        rig.input = 0.5;
+        let blocks = [0; 4].map(|_| rig.block(Instant::now() + LONG, &[]).0);
+        let waits = &code == b"busy" && offline;
+        let third = if waits { 0.5 } else { 0. };
+        let expected = [0.5, 0.5, third, 0.5].map(|level| [level; FRAMES]);
+        assert!(blocks == expected, "{}", code.escape_ascii());
+        assert_eq!(rig.process.timing().refused, refused);
+    }
     let mut crashed = load(&fixture_unit(*b"exit"), false);
     assert_eq!(
         crashed.play_within(Duration::from_millis(100), &[]).0,
