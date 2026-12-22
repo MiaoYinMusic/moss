@@ -46,6 +46,7 @@ struct Played {
     id: ObjectId,
     span: Range<Ticks>,
     source: SourceId,
+    take: Option<TakeId>,
 }
 
 impl Played {
@@ -126,23 +127,27 @@ impl Change {
         if self.kind != crate::ChangeKind::Edit {
             return self.seen;
         }
-        let parts = self
-            .writes
-            .iter()
-            .filter(|w| w.field == Field::TAKE && w.object.is_of_same_edit());
+        let parts = self.writes.iter().filter(|w| {
+            matches!(w.field, Field::TAKE | Field::SOURCE) && w.object.is_of_same_edit()
+        });
         let earlier = parts.filter_map(|w| {
-            let Value::Object(take) = w.value else {
+            let Value::Object(id) = w.value else {
                 return None;
             };
-            let record = editor.document.record(take)?;
-            record.object(Field::NOTES)?;
+            let record = editor.document.record(id)?;
+            match w.field {
+                Field::TAKE => {
+                    record.object(Field::NOTES)?;
+                }
+                Field::SOURCE if matches!(record.birth(), Some(Birth::Midi { .. })) => {}
+                _ => return None,
+            }
             let made = &editor.history.step(record.created())?.change;
             let same = made.id.session == self.id.session
                 && made.id != self.id
                 && (self.label == SEVERAL || self.label == made.label);
-            let gave = |it: &Write| {
-                it.field == Field::TAKE && it.value == w.value && it.object != w.object
-            };
+            let gave =
+                |it: &Write| it.field == w.field && it.value == w.value && it.object != w.object;
             (same && made.writes.iter().any(gave)).then_some(made.seen)
         });
         earlier.fold(self.seen, u64::min)
@@ -716,9 +721,7 @@ impl Editor {
     /// Making the region independent leaves the recording in its new folder.
     /// Only losing that copy can hide the take.
     fn take_in_copy(&self, played: &Played) -> bool {
-        if !matches!(self.birth(played.id), Some(Birth::Take { .. }))
-            || self.project.recording(played.source).is_some()
-        {
+        if played.take.is_none() {
             return false;
         }
         self.project.clips().any(|c| {
@@ -763,8 +766,7 @@ impl Editor {
         let mut played = BTreeMap::<_, Vec<_>>::new();
         let mut notes = HashSet::new();
         let mut controls = BTreeMap::<_, HashSet<_>>::new();
-        // Notes of a new take count as that take. Most of them are not heard, and that is
-        // meant.
+        let mut old = HashMap::new();
         let takes = change.writes.iter().filter(|w| w.field == Field::NOTES);
         let takes: HashSet<_> = takes
             .filter(|w| !w.object.is_original_take())
@@ -776,19 +778,49 @@ impl Editor {
         for write in &change.writes {
             match write.value {
                 Value::Birth(Birth::Take { folder }) if !write.object.is_original_take() => {
-                    let take = self.project.take_folder(folder);
-                    let take = take.and_then(|folder| folder.take(TakeId(write.object)));
-                    played
-                        .entry(folder.0)
-                        .or_default()
-                        .extend(take.map(|take| Played {
-                            id: take.id.0,
-                            span: match self.project.source(take.source) {
-                                Some(it) if takes.contains(&it.id.0) => 0..it.end,
-                                _ => take.start..take.end,
-                            },
-                            source: take.source,
+                    let Some(folder) = self.project.take_folder(folder) else {
+                        continue;
+                    };
+                    let Some(take) = folder.take(TakeId(write.object)) else {
+                        continue;
+                    };
+                    let list = played.entry(folder.id.0).or_default();
+                    let source = take.source;
+                    let midi = takes.contains(&source.0);
+                    if midi {
+                        // A punch copies the music around it. Only the new notes need rescuing.
+                        let place = |n: &Note| (n.start, n.length, n.key, n.velocity);
+                        let before = old.entry(folder.id).or_insert_with(|| {
+                            let other =
+                                folder.takes.iter().filter(|t| !takes.contains(&t.source.0));
+                            let mut before = HashSet::new();
+                            for t in other {
+                                before.extend(self.project.notes(t.source).iter().map(place));
+                            }
+                            before
+                        });
+                        let notes = self.project.notes(source);
+                        let new = notes.iter().filter(|n| !before.contains(&place(n)));
+                        let count = list.len();
+                        list.extend(new.map(|n| Played {
+                            id: n.id.0,
+                            span: n.start..n.end(),
+                            source,
+                            take: Some(take.id),
                         }));
+                        if list.len() > count {
+                            continue;
+                        }
+                    }
+                    list.push(Played {
+                        id: take.id.0,
+                        span: match self.project.source(source) {
+                            Some(it) if midi => 0..it.end,
+                            _ => take.start..take.end,
+                        },
+                        source,
+                        take: midi.then_some(take.id),
+                    });
                 }
                 Value::Birth(Birth::Control { source, .. }) if !takes.contains(&source.0) => {
                     controls.entry(source).or_default().insert(write.object);
@@ -815,6 +847,7 @@ impl Editor {
                     .or_default()
                     .extend(mine.map(|c| Played {
                         id: c.id.0,
+                        take: None,
                         span: c.tick..it.end.max(c.tick + 1),
                         source,
                     }));
@@ -826,6 +859,7 @@ impl Editor {
                 let mine = all.iter().filter(|note| notes.contains(&note.id.0));
                 played.extend(mine.map(|note| Played {
                     id: note.id.0,
+                    take: None,
                     span: note.start..note.end(),
                     source: SourceId(*source),
                 }));
@@ -876,16 +910,16 @@ impl Editor {
                 start: start.unwrap_or(last.span.start),
                 end: end.unwrap_or(last.span.end),
                 source: last.source,
-                take: None,
+                take: last.take,
             };
-            if clip.kind == TrackKind::Instrument
-                && matches!(self.birth(from), Some(Birth::TakeFolder { .. }))
+            if played
+                .iter()
+                .all(|it| it.take.is_some_and(|t| t.0 == it.id))
             {
                 let (first, end) = (clip.source_start.max(0), clip.source_end.min(section.end));
                 if first < end {
                     (section.start, section.end) = (first, end);
                 }
-                section.take = Some(TakeId(last.id));
             }
             hidden.push((clip, section));
         }

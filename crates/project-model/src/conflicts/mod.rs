@@ -1709,13 +1709,33 @@ impl Editor {
         let mut kept = BTreeMap::new();
         for lost in met.iter().filter(|met| met.outcome == Outcome::Lost) {
             let mine = lost.changes.iter().filter_map(|id| self.history.step(*id));
-            for (step, write) in
-                mine.flat_map(|step| step.change.writes.iter().map(move |w| (step, w)))
-            {
-                if let (Field::SOURCE, Value::Object(source)) = (write.field, &write.value)
-                    && let Some(folder) = self.folder_over(step, write.object, SourceId(*source))
-                {
-                    kept.insert(*source, (write.object, folder));
+            for step in mine {
+                let born = step.born();
+                for write in &step.change.writes {
+                    let Value::Object(id) = write.value else {
+                        continue;
+                    };
+                    if !matches!(write.field, Field::SOURCE | Field::TAKE) || !born.contains(&id) {
+                        continue;
+                    }
+                    let region = write.object;
+                    let Some(folder) = self.folder_over(step, region, write.field) else {
+                        continue;
+                    };
+                    // A later edit may be in a different take from the one that played then.
+                    let own = self.holder(id).filter(|f| born.contains(f));
+                    let takes = own
+                        .and_then(|f| self.project.take_folder(TakeFolderId(f)))
+                        .into_iter()
+                        .flat_map(|f| &f.takes)
+                        .filter(|t| born.contains(&t.source.0))
+                        .map(|t| t.source);
+                    let source = (write.field == Field::SOURCE).then_some(SourceId(id));
+                    for source in source.into_iter().chain(takes) {
+                        if self.missing_copy(source, folder) {
+                            kept.insert(source.0, (region, folder));
+                        }
+                    }
                 }
             }
         }
@@ -1751,8 +1771,8 @@ impl Editor {
     }
 
     /// The take folder that somebody has given to this region without knowing `step`, in which
-    /// I gave it this source. None if the notes are not out of reach.
-    fn folder_over(&self, step: &Step, region: ObjectId, source: SourceId) -> Option<TakeFolderId> {
+    /// I gave it notes of its own.
+    fn folder_over(&self, step: &Step, region: ObjectId, field: Field) -> Option<TakeFolderId> {
         let id = step.change.id;
         let at = self.history.place(id)?;
         let clip = self.project.clip(ClipId(region))?;
@@ -1760,31 +1780,31 @@ impl Editor {
         let by = self
             .history
             .step(self.document.entry(region, Field::TAKE)?.stamp)?;
+        let is_mine = self.stays(at, step) && !self.history.undone().includes(id, (region, field));
+        let is_blind = by.change.kind == ChangeKind::Edit && !self.knew(&by.change, at);
+        (is_mine && is_blind).then_some(folder)
+    }
+
+    fn missing_copy(&self, source: SourceId, folder: TakeFolderId) -> bool {
         let Some(Birth::Midi {
             copied_from: Some(original),
             ..
         }) = self.birth(source.0)
         else {
-            return None;
+            return false;
         };
-        let key = (region, Field::SOURCE);
-        let is_mine = step.born().contains(&source.0)
-            && self.stays(at, step)
-            && !self.history.undone().includes(id, key);
-        let is_blind = by.change.kind == ChangeKind::Edit && !self.knew(&by.change, at);
-        if !is_mine || !is_blind {
-            return None;
-        }
-        let music = self.music_in(source);
         let take = ObjectId::original_notes(folder.0, source.0);
-        let mut shown = { self.project.clips() }.flat_map(|clip| self.project.sources_of(clip));
+        let shown = |id| {
+            self.project
+                .clips()
+                .flat_map(|c| self.project.sources_of(c))
+                .any(|s| s == id)
+        };
         let is_there = self.document.record(take).is_some()
-            || shown.any(|it| it == source)
-            || self.project.sources_of(clip).any(|it| it == *original)
-                && self.music_in(*original) == music;
-        let is_empty =
-            self.project.notes(source).is_empty() && self.project.controls(source).is_empty();
-        (!is_there && !is_empty).then_some(folder)
+            || shown(source)
+            || shown(*original) && self.music_in(*original) == self.music_in(source);
+        !is_there
+            && (!self.project.notes(source).is_empty() || !self.project.controls(source).is_empty())
     }
 
     /// Whether all of a recording is heard, now or as soon as everybody has taken back what

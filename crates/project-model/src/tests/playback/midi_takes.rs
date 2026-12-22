@@ -1476,7 +1476,8 @@ fn notes_drawn_in_an_independent_alias_survive_a_simultaneous_recording() {
                     assert!(take.id.0.is_original_take());
                     assert_eq!(take.author, ben.me());
                     let kept = band.server.last().unwrap();
-                    assert_eq!(kept.writes.len(), 3);
+                    // Stretch changes the other take as well.
+                    assert_eq!(kept.writes.len(), if folder && stretch { 6 } else { 3 });
                     assert!(
                         kept.writes
                             .iter()
@@ -1891,4 +1892,181 @@ fn each_region_renders_its_part_of_a_held_note_with_a_transposer() {
             .sum::<Ticks>()
     });
     assert_eq!(parts.collect::<Vec<_>>(), [BEAT, BEAT]);
+}
+
+fn shows(e: &Editor, track: TrackId, start: Ticks, key: u8) -> bool {
+    let p = e.project();
+    p.clips_on(track).any(|c| {
+        p.sources_of(c).any(|s| {
+            p.notes(s).iter().any(|n| {
+                n.key == key
+                    && c.to_timeline(n.start) == start
+                    && c.source_start <= n.start
+                    && n.end() <= c.source_end
+            })
+        })
+    })
+}
+
+#[test]
+fn making_an_ordinary_region_independent_cannot_hide_a_take_in_its_new_half() {
+    let mut missing = Vec::new();
+    for late in 0..2 {
+        for first in 0..2 {
+            let mut band = Band::new(2);
+            let anna = &mut band.editors[0];
+            let track = anna.keys_track();
+            let clip = anna.add_midi_clip(track, 0, BAR, "").unwrap();
+            anna.add_notes(anna.source_of(clip), &[note(0, BEAT, 50)])
+                .unwrap();
+            anna.copy_clips(
+                &[ClipTarget {
+                    clip,
+                    track,
+                    start: 2 * BAR,
+                }],
+                true,
+            )
+            .unwrap();
+            band.sync_all();
+            band.editors[late].set_clock_correction(60_000);
+            let anna = &mut band.editors[0];
+            anna.play_in(track, Some(clip), &[pass(0, 2 * BEAT, &[(BEAT, 71)])]);
+            anna.split_clips(&[clip], BEAT).unwrap();
+            band.editors[1].make_independent(&[clip]).unwrap();
+            settle_pair(&mut band, first);
+            let e = &band.editors[0];
+            if !shows(e, track, BEAT, 71) && !shows(e, track, 2 * BAR + BEAT, 71) {
+                missing.push((late, first, visible_keys(e)));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[test]
+fn switching_takes_after_making_an_alias_independent_keeps_edits_to_the_other_take() {
+    let mut missing = Vec::new();
+    for late in 0..2 {
+        for first in 0..2 {
+            for pedal in [false, true] {
+                let mut band = Band::new(2);
+                let anna = &mut band.editors[0];
+                let track = anna.keys_track();
+                let clip = anna.play_in(track, None, &passes(0, &[60, 62]));
+                let to = ClipTarget {
+                    clip,
+                    track,
+                    start: 2 * BAR,
+                };
+                let alias = anna.copy_clips(&[to], true).unwrap()[0];
+                band.sync_all();
+                band.editors[late].set_clock_correction(60_000);
+                let ben = &mut band.editors[1];
+                ben.make_independent(&[alias]).unwrap();
+                ben.choose(alias, 0).unwrap();
+                let source = ben.source_of(alias);
+                if pedal {
+                    ben.record_midi(
+                        track,
+                        Some(alias),
+                        to.start,
+                        3 * BAR,
+                        &[],
+                        &[control(to.start + BEAT, PEDAL, 1.)],
+                    )
+                    .unwrap();
+                } else {
+                    ben.add_notes(source, &[note(BEAT, BEAT, 90)]).unwrap();
+                }
+                band.editors[0].play_in(track, Some(alias), &passes(to.start, &[70]));
+                let told = settle_pair(&mut band, first);
+                let e = &band.editors[0];
+                let p = e.project();
+                assert!(
+                    shows(e, track, to.start, 70) || shows(e, track, 0, 70),
+                    "{late} {first} {told:?}"
+                );
+                if !p.clips_on(track).any(|c| {
+                    c.to_timeline(BEAT) == to.start + BEAT
+                        && c.source_start <= BEAT
+                        && BEAT < c.source_end
+                        && p.sources_of(c).any(|s| s == source)
+                }) {
+                    missing.push((late, first, pedal, told));
+                    continue;
+                }
+                if pedal {
+                    assert!(
+                        p.controls(source)
+                            .iter()
+                            .any(|c| c.kind == PEDAL && c.tick == BEAT && c.amount == 1.)
+                    );
+                } else {
+                    assert!(shows(e, track, to.start + BEAT, 90));
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[test]
+fn shortening_a_region_cannot_hide_the_recorded_notes_of_a_concurrent_take() {
+    let mut missing = Vec::new();
+    for late in 0..2 {
+        for first in 0..2 {
+            for edit in ["trim", "stretch", "split and delete"] {
+                let mut band = Band::new(2);
+                let anna = &mut band.editors[0];
+                let track = anna.keys_track();
+                let clip = clip_with(anna, track, 0, &[note(BEAT, BEAT, 50)]);
+                band.sync_all();
+                band.editors[late].set_clock_correction(60_000);
+                let at = BAR + BEAT;
+                band.editors[0].play_in(track, Some(clip), &[pass(0, 2 * BAR, &[(at, 70)])]);
+                let ben = &mut band.editors[1];
+                match edit {
+                    "stretch" => ben.stretch_regions(&[clip], 0.5).unwrap(),
+                    "split and delete" => {
+                        let right = ben.split_clips(&[clip], BAR).unwrap()[0];
+                        ben.delete_clips(&[right]).unwrap();
+                    }
+                    _ => ben.trim_right(&[(clip, BAR)]).unwrap(),
+                }
+                settle_pair(&mut band, first);
+                let e = &band.editors[0];
+                if !shows(e, track, at, 70) {
+                    missing.push((late, first, edit, played(e, track)));
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[test]
+fn a_trim_only_recovers_the_part_that_was_played_and_is_now_hidden() {
+    for first in 0..2 {
+        for hidden in [false, true] {
+            let mut band = Band::new(2);
+            let anna = &mut band.editors[0];
+            let track = anna.keys_track();
+            let clip = clip_with(anna, track, 0, &[note(7 * BEAT, BEAT, 50)]);
+            band.sync_all();
+            band.editors[1].set_clock_correction(60_000);
+            let mut take = pass(0, 6 * BEAT, &[(BEAT, 60)]);
+            if hidden {
+                take.notes.push(note(5 * BEAT, BEAT, 70));
+            }
+            band.editors[0].play_in(track, Some(clip), &[take]);
+            band.editors[1].trim_right(&[(clip, BAR)]).unwrap();
+            settle_pair(&mut band, first);
+            let e = &band.editors[0];
+            assert_eq!(shows(e, track, 5 * BEAT, 70), hidden);
+            assert!(shows(e, track, BEAT, 60));
+            assert!(!shows(e, track, 7 * BEAT, 50));
+            assert_eq!(e.project().clips().count(), 1 + usize::from(hidden));
+        }
+    }
 }
