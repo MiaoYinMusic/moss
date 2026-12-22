@@ -409,9 +409,10 @@ impl Recording {
         self.route(core);
     }
 
-    /// Records from `from` on, with a count-in if nothing plays yet. Sets
-    /// `core.transport` and tells the engine.
-    pub fn start(&mut self, core: &mut Core, from: Ticks) -> Result<(), SessionError> {
+    /// Gets everything ready for recording from `from` on: the files, and what the plan must
+    /// say. Returns whether the engine needs that plan before [`Self::start`], because old
+    /// notes must be silent from the first moment on.
+    pub fn prepare(&mut self, core: &mut Core, from: Ticks) -> Result<bool, SessionError> {
         self.audition(core, None);
         self.remind_of_overload();
         if !core.mix.armed.is_empty() {
@@ -482,6 +483,9 @@ impl Recording {
                 overlapping: core.preferences.overlapping_midi,
             };
             let mut take = NoteTake::new(beginning, bars, self.hands.entry(track).or_default());
+            if take.makes_takes() {
+                take.look(None, from as f64, core.transport.active_cycle());
+            }
             take.shared = shared.remove(&track).unwrap_or_default();
             // Without its file a crash would take it along. Still record.
             let _ = take.write_to(&unfinished_folder(core));
@@ -490,15 +494,24 @@ impl Recording {
             self.running.notes.push(take);
         }
         self.track_changed(core);
-        if !is_playing {
-            core.engine.record(from, count_in);
+        let silences = self.running.notes.iter().any(NoteTake::makes_takes);
+        if silences {
+            self.update_overlay();
+        }
+        Ok(silences)
+    }
+
+    /// Records from `from` on, with a count-in if nothing plays yet. Sets
+    /// `core.transport` and tells the engine.
+    pub fn start(&mut self, core: &mut Core, from: Ticks) {
+        if !core.transport.playing {
+            core.engine.record(from, core.preferences.count_in_bars);
         }
         core.transport.playing = true;
         core.transport.recording = true;
         core.changed.transport = true;
         core.update_metronome();
         self.update_previews(core);
-        Ok(())
     }
 
     fn start_audio(

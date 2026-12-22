@@ -2405,3 +2405,35 @@ fn an_old_attack_just_before_the_jump_or_stop_is_silent_while_recording() {
         assert_eq!(peak(&heard), 0., "cycle on: {cycling}");
     }
 }
+
+#[test]
+fn the_first_block_of_a_take_is_silent_even_before_the_first_tick() {
+    let peaks = [false, true].map(|cycling| {
+        let mut rig = recording_over_an_attack(0, 0);
+        rig.set_cycle(Some((0, BAR)), cycling);
+        rig.record().unwrap();
+        let first = rig.advance(Duration::from_millis(10));
+        rig.stop();
+        peak(&first)
+    });
+    assert_eq!(peaks, [0., 0.]);
+}
+
+#[test]
+fn the_count_in_plays_only_clicks_and_keeps_the_earlier_note_for_playback() {
+    for mode in OverlappingMidi::ALL {
+        let mut rig = recording_over_an_attack(BEAT / 2, 1);
+        rig.set_overlapping_midi(mode);
+        rig.seek(BAR);
+        rig.record().unwrap();
+        let between_clicks =
+            |audio: &[f32]| peak(&audio[2 * frames(BEAT / 2)..2 * frames(3 * BEAT / 4)]);
+        let first = rig.advance(BEAT_TIME);
+        assert!(peak(&first) > 0.01);
+        assert_eq!(between_clicks(&first), 0., "{mode:?}");
+        rig.play_for(BAR_TIME);
+        rig.stop();
+        rig.play_from(0);
+        assert!(between_clicks(&rig.play_for(BEAT_TIME)) > 0.01, "{mode:?}");
+    }
+}

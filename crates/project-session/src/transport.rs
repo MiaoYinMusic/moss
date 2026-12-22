@@ -210,14 +210,20 @@ impl Session {
             true => here,
             false => start.unwrap_or(here),
         };
-        let result = self.recording.start(&mut self.core, from);
+        match self.recording.prepare(&mut self.core, from) {
+            Err(error) => {
+                self.sharing.come_back(&mut self.core);
+                return Err(error);
+            }
+            // The first block can run before the next tick.
+            Ok(true) => self.update_plan(),
+            Ok(false) => {}
+        }
+        self.recording.start(&mut self.core, from);
         if !self.recording.can_audition() {
             self.stop_sample(None);
         }
-        if result.is_err() {
-            self.sharing.come_back(&mut self.core);
-        }
-        result
+        Ok(())
     }
 
     /// Ends a recording without keeping it, and stops.

@@ -1534,7 +1534,7 @@ impl Session {
     /// Tells the engine what to play, if that is different now.
     ///
     /// During a recording, nothing that others do may change what is heard.
-    fn update_plan(&mut self) {
+    pub(crate) fn update_plan(&mut self) {
         let is_held = self.core.transport.recording;
         let overlay = self.recording.take_overlay();
         let (dirty, news) = &mut self.unplanned;
