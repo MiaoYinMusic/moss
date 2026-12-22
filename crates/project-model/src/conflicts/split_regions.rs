@@ -272,7 +272,7 @@ impl Editor {
 
     /// Cutting off the beginning of a recording ties it to the timeline there. That does not
     /// say that it should stay where it is.
-    fn only_ties(&self, change: &Change, write: &Write) -> bool {
+    pub(super) fn only_ties(&self, change: &Change, write: &Write) -> bool {
         let Value::Placement(new) = write.value else {
             return false;
         };

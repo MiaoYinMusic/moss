@@ -975,24 +975,31 @@ impl Editor {
         // would be gone with it. The same if there is a new recording in one of them.
         // Or if the other has moved it without the regions whose music went into it, unless
         // it has rearranged the song: then its author is told, see `look_at`.
-        let zero = |w: &Write| match &w.value {
-            Value::Placement(place) => Some(place.zero()),
+        let place = |value: &Value| match value {
+            Value::Placement(place) => Some((place.track, place.zero())),
             _ => None,
         };
         let moves_apart = |carrier: ObjectId, write: &Write| {
-            if write.field != Field::PLACEMENT || theirs.frames != Frames::Same {
+            let is_move = write.field == Field::PLACEMENT && theirs.frames == Frames::Same;
+            // Trimming the beginning of a recording writes where it is.
+            if !is_move || self.only_ties(&other.change, write) {
                 return false;
             }
-            // A trim can write the place that the region has.
-            let then = self.past().zero(carrier, |at| self.knew(&other.change, at));
+            let knew = |at| self.knew(&other.change, at);
+            let past = self.past();
+            let then = past
+                .value(carrier, Field::PLACEMENT, knew)
+                .map(|e| place(&e.value));
+            drop(past);
             let mut drawn = (shape.heirs.iter())
                 .filter(|(region, heirs)| **region != carrier && heirs.contains(&carrier));
             let place_of = |region: ObjectId| {
                 let mut writes = other.change.writes.iter();
                 writes.find(|w| (w.object, w.field) == (region, Field::PLACEMENT))
             };
-            then.is_some_and(|then| zero(write) != Some(then))
-                && drawn.any(|(region, _)| place_of(*region).and_then(zero) != zero(write))
+            let to = place(&write.value);
+            then.is_some_and(|then| then != to)
+                && drawn.any(|(region, _)| place_of(*region).and_then(|w| place(&w.value)) != to)
         };
         let breaks = |write: &Write| {
             shape.carriers.iter().any(|carrier| {
@@ -1788,8 +1795,10 @@ impl Editor {
                     clip.source_start <= note.start && note.end() <= clip.source_end
                 };
                 let shown: Vec<_> = notes.iter().filter(|note| shows(clip, note)).collect();
+                // A region that plays a version that was made before plays no new notes.
                 let others: Vec<_> = (project.clips())
                     .filter(|other| other.source == clip.source && !other.muted)
+                    .filter(|other| other.pinned.is_none())
                     .filter(|other| !rescues.contains_key(&other.id.0))
                     .collect();
                 let is_heard = |note: &&crate::Note| others.iter().any(|other| plays(other, note));
