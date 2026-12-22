@@ -74,7 +74,7 @@
 
 ## 通话
 
-工程要通过服务器分享才能通话，选 This Mac only 时没有麦克风按钮。戴上耳机，点 Play together 左边的麦克风，或选 File → Microphone On/Off in Call。灰色划掉是关，绿色是开，黄色是还没连上。通话没有快捷键。打开 People、History 或 Messages 用控制条右边的按钮，未读消息用圆点提示。
+工程要通过服务器分享才能通话。用 This Mac only 分享的工程没有通话：两边的 Moss 都不加入，也都没有麦克风按钮。戴上耳机，点 Play together 左边的麦克风，或选 File → Microphone On/Off in Call。灰色划掉是关，绿色是开，黄色是还没连上。通话没有快捷键。打开 People、History 或 Messages 用控制条右边的按钮，未读消息用圆点提示。
 
 在 People 里，说话的人有绿色的圈。这里可以调每个人的音量，也能关掉 Hear the call。总音量不管通话。通话声不进录音、电平表或并轨文件。上传和下载会给说话的人让路。
 

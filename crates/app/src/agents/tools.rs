@@ -200,6 +200,7 @@ fn call(s: &mut Session, args: &Value) -> Result<Value, Problem> {
     });
     let status = match call.status {
         CallStatus::NotShared => "not_shared",
+        CallStatus::OnlyHere => "this_mac_only",
         CallStatus::Connecting => "connecting",
         CallStatus::Ready => "ready",
         CallStatus::Left => "left",
@@ -217,13 +218,16 @@ fn call(s: &mut Session, args: &Value) -> Result<Value, Problem> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::presenters::people::in_a_call;
+    use crate::presenters::people::{in_a_call, in_a_call_through};
     use crate::presenters::support::Rig;
+    use crate::presenters::test_server::TestServer;
 
     #[test]
     fn a_name_shared_by_two_callers_changes_neither_volume() {
-        let [mut anna, mut ben] = in_a_call();
+        let server = TestServer::start();
+        let [mut anna, mut ben] = in_a_call_through(&server);
         let mut other = Rig::without_project("Anna");
+        other.use_server(&server);
         other.join(anna.sharing().invite.as_deref().unwrap());
         crate::presenters::support::until(
             [&mut anna, &mut ben, &mut other],
@@ -295,6 +299,11 @@ mod tests {
         let calls = json!({"action":"look"});
         let seen = call(&mut rig, &calls).unwrap();
         assert_eq!(seen["status"], "not_shared");
+        rig.share().unwrap();
+        rig.tick();
+        let seen = call(&mut rig, &calls).unwrap();
+        // The people sit beside each other.
+        assert_eq!(seen["status"], "this_mac_only");
         assert_eq!(seen["my_microphone"], false);
         for action in ["unmute_microphone", "microphone_on", "join", "talk"] {
             assert!(call(&mut rig, &json!({"action":action})).is_err());
