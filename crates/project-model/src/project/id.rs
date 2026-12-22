@@ -284,6 +284,15 @@ impl ChangeId {
         Some(Self { session, ..self })
     }
 
+    /// The same for a change that makes `object` because of this one, by somebody who has not
+    /// made this one. Several can do that at the same moment, so all of `session` counts.
+    pub(crate) fn behind_for(self, object: ObjectId, session: u64) -> Option<Self> {
+        let parts = [object.session, object.number, session];
+        let by = 1 + ObjectId::derived(0, parts).number % (Self::BEHIND - 1);
+        let session = self.session.checked_add(by)?;
+        Some(Self { session, ..self })
+    }
+
     pub(crate) fn is_behind(self, other: Self) -> bool {
         let by = self.session.wrapping_sub(other.session);
         self.time == other.time && (1..Self::BEHIND).contains(&by)

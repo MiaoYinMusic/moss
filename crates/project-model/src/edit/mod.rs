@@ -35,8 +35,8 @@ pub use timing::{Moves, Retimed, Retiming};
 
 use crate::project::value::Birth;
 use crate::{
-    Clip, ClipId, EditError, Editor, Field, MAX_TIME, ObjectId, PersonId, Slot, SlotId, Source,
-    SourceId, TakeFolderId, Ticks, Track, TrackId, TrackKind, Value,
+    ChangeId, Clip, ClipId, EditError, Editor, Field, MAX_TIME, ObjectId, PersonId, Slot, SlotId,
+    Source, SourceId, TakeFolderId, Ticks, Track, TrackId, TrackKind, Value,
 };
 
 impl Editor {
@@ -199,15 +199,6 @@ impl Editor {
         id
     }
 
-    /// A region for takes that an older Moss has pushed aside at `place`. None if somebody
-    /// has made it already, also if it has been deleted since.
-    pub(crate) fn bear_kept_takes(&mut self, takes: TakeFolderId, place: ClipId) -> Option<ClipId> {
-        let parents = [takes.0, place.0];
-        let id = ObjectId::same_edit(&parents, &[Made::KeptTakes as u64, 0], 0);
-        let is_new = self.document.record(id).is_none();
-        is_new.then(|| ClipId(self.bear_once(Made::KeptTakes, &parents, 0, Birth::Clip)))
-    }
-
     /// Copies the values of an object, also those that only a newer Moss knows,
     /// except for `skipped`.
     fn copy_values(&mut self, from: ObjectId, to: ObjectId, skipped: &[Field]) {
@@ -232,6 +223,13 @@ enum Made {
     Flattened = 4,
     Unpacked = 5,
     KeptTakes = 6,
+}
+
+/// The region that brings the takes of `folder` back, which `region` has lost by a change. All
+/// who do it at the same time make the same one.
+pub(crate) fn kept_takes(folder: TakeFolderId, region: ClipId, by: ChangeId) -> ClipId {
+    let what = [Made::KeptTakes as u64, by.time, by.session];
+    ClipId(ObjectId::same_edit(&[folder.0, region.0], &what, 0))
 }
 
 /// What a region that is cut in two at this time of its source has on its right, see

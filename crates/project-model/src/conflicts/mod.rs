@@ -86,6 +86,9 @@ pub(crate) struct Looked {
     /// Steps of others that their authors' computers are about to take back, and the one
     /// because of which. They must not hide anything.
     going: BTreeMap<usize, usize>,
+    /// Steps that may have taken takes of notes from the song. The server has not told yet
+    /// what there was before them, or what becomes of mine.
+    waiting: BTreeSet<usize>,
     /// Takings back before this step are compared with all that is older.
     renewed: usize,
     /// Every change is compared with many others, so this is kept as long as that takes.
@@ -687,8 +690,11 @@ impl Editor {
         self.renew_written_over(count)?;
         let mut copied = self.gone_with_undo(&mut met);
         copied.extend(self.copied_without(count, &met));
+        let mut news = std::mem::take(&mut self.looked.waiting);
+        news.extend(&staying);
+        news.extend(self.looked.told.min(end)..end);
         self.look_at_news(staying, count..end, copied, &mut met)?;
-        self.keep_lost_takes(self.looked.told.min(end)..end, &mut met)?;
+        self.keep_lost_takes(news.into_iter(), &mut met)?;
         self.tell_of_notes_gone_with_parts(end, &mut met);
         // Only now, or a part of a region in another section would belong to a cut that
         // knows the new order already, and its author would not be told.
@@ -705,6 +711,7 @@ impl Editor {
             judged: end,
             going: std::mem::take(&mut self.looked.going),
             renewed: self.looked.renewed,
+            waiting: std::mem::take(&mut self.looked.waiting),
             ..Looked::default()
         };
         // A notice on its own leaves no edit to mark how far we got.

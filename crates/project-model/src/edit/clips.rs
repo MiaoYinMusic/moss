@@ -1140,50 +1140,56 @@ impl Editor {
                 ));
             }
 
-            let end = clips.iter().map(|clip| clip.repeats_until).max();
-            let end = end.unwrap_or(last.end());
-            let bar = editor.project.bars().at(first.start);
-            let source = SourceId(editor.new_id());
-            let birth = Birth::Midi {
-                copied_from: Some(first.source),
-                signature: (bar.signature.beats(), bar.signature.unit()),
-            };
-            let (notes, controls) = editor.copies_of(&clips, bar.start);
-            editor.put(source, Field::BIRTH, birth);
-            editor.put(source, Field::LENGTH, end - bar.start);
-            for note in &notes {
-                editor.put_note(source, note)?;
-            }
-            for control in &controls {
-                editor.put_control(source, control)?;
-            }
-            // If somebody else joins the same regions, only one of the sources is shown.
-            // The clips are already in timeline order. After moving a
-            // section, joining B to A makes different music than A to B, and so do other
-            // distances between them.
-            let parents: Vec<_> = clips.iter().map(|clip| clip.id.0).collect();
-            let places = clips.iter().flat_map(|c| [c.start, c.placement().zero()]);
-            let places = places.map(|at| (at - first.start) as u64);
-            let place = places.fold(0, |all: u64, it| all.wrapping_mul(0x0100_0000_01b3) ^ it);
-            let joined = ClipId(editor.bear_once(Made::Joined, &parents, place, Birth::Clip));
-            editor.put(joined, Field::SOURCE, Value::Object(source.0));
-            let kept = [Field::NAME, Field::COLOUR, Field::MUTED, Field::GAIN];
-            for field in kept {
-                let value = written_value(editor, first.id, field);
-                editor.put(joined, field, value);
-            }
-            editor.put(joined, Field::LEFT, first.start - bar.start);
-            let placement = Placement {
-                source_tick: 0,
-                at: bar.start,
-                ..first.placement()
-            };
-            editor.put(joined, Field::PLACEMENT, placement);
-            for clip in &clips {
-                editor.put(clip.id, Field::DELETED, true);
-            }
-            Ok(joined)
+            editor.join_midi_clips(&clips)
         })
+    }
+
+    /// Joins the notes of regions in timeline order.
+    pub(crate) fn join_midi_clips(&mut self, clips: &[Clip]) -> Result<ClipId, EditError> {
+        let first = &clips[0];
+        let end = clips.iter().map(|clip| clip.repeats_until).max();
+        let end = end.unwrap_or(first.end());
+        let bar = self.project.bars().at(first.start);
+        let source = SourceId(self.new_id());
+        let birth = Birth::Midi {
+            copied_from: Some(first.source),
+            signature: (bar.signature.beats(), bar.signature.unit()),
+        };
+        let (notes, controls) = self.copies_of(clips, bar.start);
+        self.put(source, Field::BIRTH, birth);
+        self.put(source, Field::LENGTH, end - bar.start);
+        for note in &notes {
+            self.put_note(source, note)?;
+        }
+        for control in &controls {
+            self.put_control(source, control)?;
+        }
+        // If somebody else joins the same regions, only one of the sources is shown.
+        // The clips are already in timeline order. After moving a
+        // section, joining B to A makes different music than A to B, and so do other
+        // distances between them.
+        let parents: Vec<_> = clips.iter().map(|clip| clip.id.0).collect();
+        let places = clips.iter().flat_map(|c| [c.start, c.placement().zero()]);
+        let places = places.map(|at| (at - first.start) as u64);
+        let place = places.fold(0, |all: u64, it| all.wrapping_mul(0x0100_0000_01b3) ^ it);
+        let joined = ClipId(self.bear_once(Made::Joined, &parents, place, Birth::Clip));
+        self.put(joined, Field::SOURCE, Value::Object(source.0));
+        let kept = [Field::NAME, Field::COLOUR, Field::MUTED, Field::GAIN];
+        for field in kept {
+            let value = written_value(self, first.id, field);
+            self.put(joined, field, value);
+        }
+        self.put(joined, Field::LEFT, first.start - bar.start);
+        let placement = Placement {
+            source_tick: 0,
+            at: bar.start,
+            ..first.placement()
+        };
+        self.put(joined, Field::PLACEMENT, placement);
+        for clip in clips {
+            self.put(clip.id, Field::DELETED, true);
+        }
+        Ok(joined)
     }
 
     /// The notes and the controller events of regions, for a source that starts at `from`.
