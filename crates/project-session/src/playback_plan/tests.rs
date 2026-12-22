@@ -447,6 +447,7 @@ fn during_a_recording_others_change_nothing_that_is_heard() {
     let overlay = Overlay {
         notes: [played].into(),
         controls: [].into(),
+        silences: None,
     };
     let mut soloed = Mix {
         soloed: [TrackId::from_raw(9)].into(),
@@ -1075,4 +1076,30 @@ fn a_tempo_change_after_the_music_keeps_the_live_instrument() {
     assert_eq!(clips, [late.start]);
     let notes: Vec<_> = played.tracks[0].notes.iter().map(|n| n.start).collect();
     assert_eq!(notes, [2 * BAR]);
+}
+
+#[test]
+fn a_new_take_silences_the_files_of_the_ones_before_it() {
+    // The regions of a track can also come from files, for effects that do not run here.
+    let clip = |start, end| PlanClip {
+        start,
+        end,
+        samples: Arc::from([]),
+        reversed: false,
+        first_frame: 7,
+        gain: 1.0,
+        fade_in: Fade::over(5),
+        fade_out: Fade::over(5),
+    };
+    let clips: Arc<[PlanClip]> =
+        [clip(0, 40), clip(10, 200), clip(100, 120), clip(300, 400)].into();
+    let mut overlay = Overlay {
+        silences: Some((100, 300)),
+        ..Overlay::default()
+    };
+    let left = overlay.outside(&clips);
+    let left = left.iter().map(|c| (c.start, c.end, c.fade_out.frames));
+    assert!(left.eq([(0, 40, 5), (10, 100, 0), (300, 400, 5)]));
+    overlay.silences = None;
+    assert!(Arc::ptr_eq(&overlay.outside(&clips), &clips));
 }

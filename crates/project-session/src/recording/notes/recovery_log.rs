@@ -5,6 +5,7 @@
 //! ```text
 //! track = 0123…            where it belongs
 //! from = 61440
+//! takes = 0 0              each pass is a take; an older Moss skips this line
 //! on = 0 62000 60 100      a key: pass, tick, key, velocity
 //! off = 0 70000 60
 //! move = 0 70100 64 1      a pedal or a wheel
@@ -19,7 +20,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use moss_audio_engine::host_time_from_nanos;
-use moss_project_model::{Bars, ControlKind, SourceId, TrackId};
+use moss_project_model::{Bars, ControlKind, OverlappingMidi, SourceId, TrackId};
 
 use super::{Beginning, HeldMidiInput, Move, NoteTake, Place};
 use crate::recording::audio_take::new_name;
@@ -69,6 +70,10 @@ impl NoteTake {
         }
         for source in &self.shared {
             let _ = writeln!(text, "alias = {:032x}", source.raw());
+        }
+        if self.overlapping == OverlappingMidi::TakeFolder {
+            // The numbers mean nothing. Without them, Moss 0.2.8 would stop reading here.
+            text += "takes = 0 0\n";
         }
         self.diary.news.insert_str(0, &text);
         self.save()
@@ -150,6 +155,40 @@ fn recovery_reads_older_diaries_and_shared_sources() {
     }
 }
 
+/// What Moss 0.2.8 does with a line that it does not know: it reads on after two numbers, of
+/// which the first one is a pass that there was. Otherwise it drops all that follows.
+#[test]
+fn an_older_moss_reads_on_after_the_line_about_takes() {
+    let rig = crate::support::Rig::new("Anna");
+    let mut texts = OverlappingMidi::ALL.map(|overlapping| {
+        let beginning = Beginning {
+            track: TrackId::from_raw(0x11),
+            track_name: "Pad".into(),
+            from: 0,
+            starts_at: Some(0),
+            heard: None,
+            grid: Some(960),
+            overlapping,
+        };
+        let mut take = NoteTake::new(beginning, Bars::default(), &HeldMidiInput::default());
+        take.write_to(rig.folder()).unwrap();
+        let text = fs::read_to_string(take.path().unwrap()).unwrap();
+        assert_eq!(
+            parse(&text, &Bars::default()).unwrap().overlapping,
+            overlapping
+        );
+        text
+    });
+    let new: Vec<_> = texts[0]
+        .lines()
+        .filter(|line| !texts[1].contains(line))
+        .collect();
+    assert_eq!(new, ["takes = 0 0"]);
+    texts[0] = texts[0].replace("takes", "something newer");
+    let text = format!("{}on = 0 0 60 95\noff = 0 960 60\n", texts[0]);
+    assert_eq!(parse(&text, &Bars::default()).unwrap().notes().len(), 1);
+}
+
 fn parse(text: &str, bars: &Bars) -> Option<NoteTake> {
     let mut lines = text.split_inclusive('\n').peekable();
     let mut field = |name: &str| {
@@ -174,6 +213,7 @@ fn parse(text: &str, bars: &Bars) -> Option<NoteTake> {
         starts_at: Some(starts_at),
         heard: None,
         grid,
+        overlapping: OverlappingMidi::Merge,
     };
     let mut take = NoteTake::new(beginning, bars.clone(), &HeldMidiInput::default());
     take.first_pass = first_pass;
@@ -228,6 +268,7 @@ impl NoteTake {
                     amount,
                 });
             }
+            "takes" => self.overlapping = OverlappingMidi::TakeFolder,
             "now" => {}
             // Of a newer version.
             _ => return Some(()),

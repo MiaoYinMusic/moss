@@ -17,7 +17,7 @@ use moss_audio_engine::{
 use moss_project_model::{
     AudioSpan, Automated, Bars, Clip, ClipId, ControlKind, Dirty, FileHash, Fit, FlexMap, FlexMode,
     Performance, Project, SlotId, SourceId, SourceKind, Ticks, TrackId, TrackKind, Version,
-    VersionId, gain_of,
+    VersionId, begins_behind, gain_of,
 };
 
 pub(crate) use track_renders::{Behind, PrintPlan};
@@ -204,10 +204,13 @@ pub(crate) struct ShapeKey {
 
 /// Notes that are heard already, but are not in the project yet: those of the
 /// earlier passes of a recording with the cycle on.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Overlay {
     pub notes: Arc<[PlanNote]>,
     pub controls: Arc<[PlanControl]>,
+    /// Between these times nothing else of the track is heard, because a new take is
+    /// recorded there.
+    pub silences: Option<(Ticks, Ticks)>,
 }
 
 /// How a region of notes is heard on this computer.
@@ -328,6 +331,10 @@ impl Planner {
             let midi_fx = planned.midi_score(project, id, mix, overlay, &notes, &controls);
             let (clips, prints) = if mix.recorded.contains(&id) {
                 (Arc::from([]), Vec::new())
+            } else if let Some(overlay) = overlay.filter(|it| it.silences.is_some()) {
+                let groups = planned.clips.iter();
+                let groups = groups.map(|(slots, clips)| (slots.clone(), overlay.outside(clips)));
+                joined(&groups.collect::<Vec<_>>(), material)
             } else {
                 joined(&planned.clips, material)
             };
@@ -351,7 +358,10 @@ impl Planner {
                     strip.input = Some((key_of(from), pair));
                 }
                 if let Some(clips) = self.tracks.get(&from).and_then(|t| t.outputs.get(&pair)) {
-                    strip.clips = clips.clone();
+                    strip.clips = match overlay.and_then(|takes| takes.get(&from)) {
+                        Some(overlay) => overlay.outside(clips),
+                        None => clips.clone(),
+                    };
                 }
             }
             strip
@@ -553,13 +563,48 @@ impl Mix {
 
 impl Overlay {
     fn onto(&self, planned: &Planned) -> (Arc<[PlanNote]>, Arc<[PlanControl]>) {
-        let notes = planned.notes.iter().chain(&*self.notes).copied();
+        let (from, until) = self.silences.unwrap_or((0, 0));
+        // As the take will have it, see `Editor::record_midi_takes`.
+        let left = planned.notes.iter().filter_map(|note| {
+            let begins = |edge| begins_behind(note.start, note.end, edge);
+            match begins(from) && !begins(until) {
+                true => None,
+                false if note.start < from => Some(PlanNote {
+                    end: note.end.min(from),
+                    ..*note
+                }),
+                false => Some(*note),
+            }
+        });
         let mut controls: Vec<_> = (planned.controls.iter())
+            .filter(|control| !(from..until).contains(&control.tick))
             .chain(&*self.controls)
             .copied()
             .collect();
         controls.sort_by_key(|control| control.tick);
+        let notes = left.chain(self.notes.iter().copied());
         (PlanNote::sorted(notes), controls.into())
+    }
+
+    /// The files of regions, up to where they are silent. What a longer file plays behind
+    /// that is not heard during the recording either.
+    fn outside(&self, clips: &Arc<[PlanClip]>) -> Arc<[PlanClip]> {
+        let Some((from, until)) = self.silences else {
+            return clips.clone();
+        };
+        let clips = clips.iter().filter(|clip| {
+            let is_inside = from <= clip.start && clip.start < until;
+            !is_inside
+        });
+        let clips = clips.map(|clip| match clip.start < from && from < clip.end {
+            true => PlanClip {
+                end: from,
+                fade_out: Fade::default(),
+                ..clip.clone()
+            },
+            false => clip.clone(),
+        });
+        clips.collect()
     }
 }
 

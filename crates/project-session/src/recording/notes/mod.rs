@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use moss_audio_engine::{Heard, NoteKind};
 use moss_project_model::{
-    Bars, ClipId, ControlKind, EditError, Editor, Loop, NewControl, NewNote, Project, SourceId,
-    TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind,
+    Bars, ClipId, ControlKind, EditError, Editor, Loop, MAX_TIME, NewControl, NewMidiTake, NewNote,
+    OverlappingMidi, Project, SourceId, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks, TrackId,
+    TrackKind,
 };
 
 use super::keyboards::Played;
@@ -89,6 +90,26 @@ impl HeldMidiInput {
 struct RecordedNote {
     played: NewNote,
     snapped: NewNote,
+    /// Of the cycle. The grid can move a note into the next one.
+    played_in: usize,
+}
+
+/// What was played between two jumps of the cycle, for a take.
+struct Pass {
+    number: usize,
+    start: Ticks,
+    end: Ticks,
+    notes: Vec<RecordedNote>,
+    controls: Vec<NewControl>,
+}
+
+/// What the engine must play that the project does not have yet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Unsaved {
+    pub notes: Vec<NewNote>,
+    pub controls: Vec<NewControl>,
+    /// Between these times nothing else of the track is heard: the takes before this one.
+    pub silences: Option<(Ticks, Ticks)>,
 }
 
 struct Stroke {
@@ -133,6 +154,7 @@ pub(super) struct NoteTake {
     diary: MidiRecoveryLog,
     /// MIDI sources also used by another instrument in this pass.
     pub shared: BTreeSet<SourceId>,
+    overlapping: OverlappingMidi,
 }
 
 /// Where a [`NoteTake`] begins.
@@ -146,6 +168,7 @@ pub(super) struct Beginning {
     /// What is heard now.
     pub heard: Option<Heard>,
     pub grid: Option<Ticks>,
+    pub overlapping: OverlappingMidi,
 }
 
 impl NoteTake {
@@ -157,6 +180,7 @@ impl NoteTake {
             starts_at,
             heard,
             grid,
+            overlapping,
         } = beginning;
         let heard = heard.filter(|heard| heard.playing);
         let first_pass = match starts_at {
@@ -186,6 +210,7 @@ impl NoteTake {
             moves: Vec::new(),
             diary: MidiRecoveryLog::default(),
             shared: BTreeSet::new(),
+            overlapping,
         };
         for (key, velocity) in &hands.keys {
             take.press(*key, *velocity, BEFORE);
@@ -365,6 +390,85 @@ impl NoteTake {
             .collect()
     }
 
+    /// What is drawn while it grows. Of takes only the one that is played now, or that will
+    /// be heard when `is_over`.
+    pub fn shown(&self, is_over: bool) -> Vec<NewNote> {
+        match self.overlapping {
+            OverlappingMidi::Merge => self.notes(),
+            OverlappingMidi::TakeFolder if is_over => self.finished().notes,
+            OverlappingMidi::TakeFolder => {
+                let notes = self.notes_at(self.now);
+                let notes = notes.filter(|(place, _)| place.pass == self.now.pass);
+                notes.map(|(_, note)| note.snapped).collect()
+            }
+        }
+    }
+
+    /// The passes in which something was played.
+    fn passes(&self) -> Vec<Pass> {
+        let mut played: BTreeSet<usize> = (self.notes_at(self.now))
+            .map(|(_, note)| note.played_in)
+            .collect();
+        if played.is_empty() {
+            // Letting go of a pedal after a jump is not playing.
+            let first = Place {
+                pass: 0,
+                tick: self.from,
+            };
+            let moves = self.moves.iter().filter(|m| m.place >= first);
+            let moved = |is_let_go: bool| {
+                let moves = moves.clone().filter(move |m| is_let_go || m.amount != 0.0);
+                moves.map(|m| m.place.pass)
+            };
+            played.extend(moved(false));
+            if played.is_empty() {
+                played.extend(moved(true));
+            }
+        }
+        let mut passes: BTreeMap<_, _> = (played.iter())
+            .map(|&number| {
+                let before = number.checked_sub(1).map(|before| self.jumps[before].1);
+                let start = before.unwrap_or(self.from);
+                let end = self.jumps.get(number).map_or(self.now.tick, |jump| jump.0);
+                let pass = Pass {
+                    number,
+                    start,
+                    end: end.max(start + 1),
+                    notes: Vec::new(),
+                    controls: Vec::new(),
+                };
+                (number, pass)
+            })
+            .collect();
+        for (place, mut note) in self.notes_at(self.now) {
+            let mut number = place.pass;
+            if !played.contains(&number) {
+                // The grid would put it alone into a pass where nobody has played.
+                (number, note.snapped) = (note.played_in, note.played);
+            }
+            passes.entry(number).and_modify(|it| it.notes.push(note));
+        }
+        for (place, control) in self.controls_at(self.now, true) {
+            let pass = passes.entry(place.pass);
+            pass.and_modify(|it| it.controls.push(control));
+        }
+        passes.into_values().collect()
+    }
+
+    /// The number of the pass that is heard afterwards: the last one, unless it was cut off
+    /// in its first bar.
+    fn plays(&self, passes: &[Pass]) -> usize {
+        let [.., before, last] = passes else {
+            return passes.first().map_or(0, |pass| pass.number);
+        };
+        let bar = self.bars.at(last.start).signature.bar_length();
+        let is_cut_off = last.number == self.now.pass && self.is_cycling;
+        match is_cut_off && last.end - last.start < bar {
+            true => before.number,
+            false => last.number,
+        }
+    }
+
     /// With the time at which each begins, as if the keys that are down were
     /// released at `now`.
     fn notes_at(&self, now: Place) -> impl Iterator<Item = (Place, RecordedNote)> {
@@ -402,12 +506,14 @@ impl NoteTake {
             velocity: stroke.velocity,
         };
         let played = note(start, end);
+        let played_in = start.pass;
         if let Some(grid) = self.grid {
             (start, end) = self.quantized(start, end, released, grid);
         }
         let note = RecordedNote {
             played,
             snapped: note(start, end),
+            played_in,
         };
         Some((start, note))
     }
@@ -439,7 +545,11 @@ impl NoteTake {
 
     /// Until `now`. At the end of a recording, pedals go up and wheels go back.
     fn controls_at(&self, now: Place, is_over: bool) -> Vec<(Place, NewControl)> {
-        let mut controls = Controls::default();
+        let mut controls = Controls {
+            // Another take does not have what the first one has set.
+            starts_anew: self.overlapping == OverlappingMidi::TakeFolder,
+            ..Controls::default()
+        };
         let first = Place {
             pass: 0,
             tick: self.from,
@@ -475,7 +585,24 @@ impl NoteTake {
     /// It contains this pass as well, as far as the engine has passed it: the first
     /// note of the next pass must be there before the jump. What is behind the
     /// engine is not played twice.
-    pub fn repeated(&self) -> Option<(Vec<NewNote>, Vec<NewControl>)> {
+    ///
+    /// Of takes, nothing is heard again: not the passes before, and not the region.
+    pub fn repeated(&self) -> Option<Unsaved> {
+        if self.overlapping == OverlappingMidi::TakeFolder {
+            let (start, end) = self.range();
+            // Behind the end of the cycle it does not jump any more.
+            let cycle = self
+                .cycle
+                .filter(|(_, end)| self.is_cycling && self.now.tick < *end);
+            let silences = match cycle {
+                Some((first, last)) => (start.min(first), end.max(last)),
+                None => (start, MAX_TIME),
+            };
+            return Some(Unsaved {
+                silences: Some(silences),
+                ..Unsaved::default()
+            });
+        }
         let (_, end) = self.cycle?;
         if self.jumps.is_empty() && !self.is_cycling {
             return None;
@@ -488,29 +615,53 @@ impl NoteTake {
         let held_until = Place { pass, tick: end };
         let notes = self.notes_at(held_until);
         let controls = self.controls_at(self.now, false).into_iter();
-        Some((
-            notes
+        Some(Unsaved {
+            notes: notes
                 .filter(|n| n.0 < settled)
                 .map(|n| n.1.snapped)
                 .collect(),
-            controls.filter(|c| c.0 < settled).map(|c| c.1).collect(),
-        ))
+            controls: controls.filter(|c| c.0 < settled).map(|c| c.1).collect(),
+            silences: None,
+        })
     }
 
-    /// All passes after punch-out, including the last key and pedal releases.
-    /// Playback may restart anywhere before the audio files are ready.
-    pub fn finished(&self) -> (Vec<NewNote>, Vec<NewControl>) {
+    /// All passes after punch-out, including the last key and pedal releases, or the take
+    /// that will be heard. Playback may restart anywhere before the audio files are ready.
+    pub fn finished(&self) -> Unsaved {
+        if self.overlapping == OverlappingMidi::TakeFolder {
+            let mut passes = self.passes();
+            let plays = self.plays(&passes);
+            passes.retain(|pass| pass.number == plays);
+            let Some(pass) = passes.pop() else {
+                return Unsaved::default();
+            };
+            return Unsaved {
+                notes: pass.notes.iter().map(|note| note.snapped).collect(),
+                controls: pass.controls,
+                silences: Some((pass.start, pass.end)),
+            };
+        }
         let controls = self.controls_at(self.now, true);
-        (
-            self.notes(),
-            controls.into_iter().map(|(_, control)| control).collect(),
-        )
+        Unsaved {
+            notes: self.notes(),
+            controls: controls.into_iter().map(|(_, control)| control).collect(),
+            silences: None,
+        }
     }
 
     /// Puts it into the project, as one step. `false` if nothing was played.
     pub fn land(&self, editor: &mut Editor) -> Result<bool, EditError> {
         if self.is_empty() {
             return Ok(false);
+        }
+        if self.overlapping == OverlappingMidi::TakeFolder {
+            let passes = self.passes();
+            let plays = self.plays(&passes);
+            editor.group("Record", |editor| {
+                let track = self.usable_track(editor)?;
+                lay_takes(editor, &self.shared, track, passes, plays)
+            })?;
+            return Ok(true);
         }
         let notes = self.notes_at(self.now).collect();
         let (start, end) = self.range();
@@ -571,6 +722,8 @@ struct Controls {
     list: Vec<(Place, NewControl)>,
     values: BTreeMap<ControlKind, f32>,
     pass: usize,
+    /// After a jump, everything is said again, not only what is held.
+    starts_anew: bool,
 }
 
 impl Controls {
@@ -617,7 +770,7 @@ impl Controls {
             tick: start,
         };
         for (kind, amount) in self.values.clone() {
-            if amount != 0.0 && is_held(kind) {
+            if amount != 0.0 && (is_held(kind) || self.starts_anew) {
                 self.push(place, kind, amount);
             }
         }
@@ -665,37 +818,11 @@ fn lay(
     if notes.is_empty() && controls.is_empty() {
         return Ok(());
     }
-    let into = region_at(editor, track, start);
-    if let Some(id) = into
-        && editor
-            .project()
-            .clip(id)
-            .is_some_and(|c| shared.contains(&c.source))
-    {
-        editor.make_independent(&[id])?;
-    }
+    let into = own_region_at(editor, shared, track, start)?;
     let seam = into.and_then(|clip| seam(editor, clip, end));
-    let edges = into
-        .and_then(|id| editor.project().clip(id))
-        .filter(|c| c.looped != Loop::Off || !c.is_open_ended)
-        .map(|c| (c.start, c.end().max(end)));
-    // Nobody would hear an attack that is moved over an edge.
-    let is_lost = |note: &RecordedNote| {
-        edges.is_some_and(|(left, right)| {
-            note.snapped.start >= right || (note.snapped.start < left && note.played.start >= left)
-        })
-    };
     let (later_notes, here): (Vec<_>, Vec<_>) =
         (notes.into_iter()).partition(|n| seam.is_some_and(|at| n.snapped.start >= at));
-    let here: Vec<_> = (here.iter())
-        .map(|note| {
-            if is_lost(note) {
-                note.played
-            } else {
-                note.snapped
-            }
-        })
-        .collect();
+    let here = inside(editor, into, end, &here);
     let Some(seam) = seam else {
         editor.record_midi(track, into, start, end, &here, &controls)?;
         return Ok(());
@@ -712,6 +839,111 @@ fn lay(
         later_notes,
         later_controls,
     )
+}
+
+/// Makes takes of what was played in each pass. Every region that lies there gets its part, and
+/// a new one what lies before the next region. The pass with the number `plays` is heard,
+/// or the last one before it that has something in that region.
+fn lay_takes(
+    editor: &mut Editor,
+    shared: &BTreeSet<SourceId>,
+    track: TrackId,
+    mut passes: Vec<Pass>,
+    plays: usize,
+) -> Result<(), EditError> {
+    let has_notes = passes.iter().any(|pass| !pass.notes.is_empty());
+    let start = passes.iter().map(|pass| pass.start).min();
+    let end = passes.iter().map(|pass| pass.end).max();
+    let (Some(mut start), Some(end)) = (start, end) else {
+        return Ok(());
+    };
+    while start < end {
+        let into = own_region_at(editor, shared, track, start)?;
+        let clips = editor.project().clips_on(track);
+        let next = clips.filter(|clip| {
+            let is_next = start < clip.start && clip.start < end;
+            is_next && region_at(editor, track, clip.start) == Some(clip.id)
+        });
+        let next = next.map(|clip| clip.start).min();
+        let seam = into.and_then(|clip| seam(editor, clip, end));
+        let until = next.into_iter().chain(seam).min().unwrap_or(end);
+        let is_last = until == end;
+
+        let (mut takes, mut heard) = (Vec::new(), None);
+        for pass in &mut passes {
+            let notes = std::mem::take(&mut pass.notes);
+            let is_here = |note: &RecordedNote| is_last || note.snapped.start < until;
+            let (here, later) = notes.into_iter().partition(is_here);
+            let here: Vec<_> = here;
+            pass.notes = later;
+            let controls = std::mem::take(&mut pass.controls);
+            let is_here = |control: &NewControl| is_last || control.tick < until;
+            let (controls, later) = controls.into_iter().partition(is_here);
+            let controls: Vec<_> = controls;
+            pass.controls = later;
+            // A pedal alone makes no take if there were notes in other places.
+            if here.is_empty() && (has_notes || controls.is_empty()) {
+                continue;
+            }
+            if pass.number <= plays || heard.is_none() {
+                heard = Some(takes.len());
+            }
+            takes.push(NewMidiTake {
+                start: pass.start.clamp(start, until - 1),
+                end: pass.end.clamp(start + 1, until),
+                notes: inside(editor, into, until, &here),
+                controls,
+            });
+        }
+        if let Some(heard) = heard {
+            editor.record_midi_takes(track, into, &takes, heard)?;
+        }
+        start = until;
+    }
+    Ok(())
+}
+
+/// What goes into a region that is recorded until `end`. Nobody would hear an attack that the
+/// grid moves over an edge.
+fn inside(
+    editor: &Editor,
+    into: Option<ClipId>,
+    end: Ticks,
+    notes: &[RecordedNote],
+) -> Vec<NewNote> {
+    let edges = into
+        .and_then(|id| editor.project().clip(id))
+        .filter(|c| c.looped != Loop::Off || !c.is_open_ended)
+        .map(|c| (c.start, c.end().max(end)));
+    let is_lost = |note: &RecordedNote| {
+        edges.is_some_and(|(left, right)| {
+            note.snapped.start >= right || (note.snapped.start < left && note.played.start >= left)
+        })
+    };
+    let notes = notes.iter().map(|note| match is_lost(note) {
+        true => note.played,
+        false => note.snapped,
+    });
+    notes.collect()
+}
+
+/// The same as [`region_at`]. It gets notes of its own if another track records into them.
+fn own_region_at(
+    editor: &mut Editor,
+    shared: &BTreeSet<SourceId>,
+    track: TrackId,
+    tick: Ticks,
+) -> Result<Option<ClipId>, EditError> {
+    let into = region_at(editor, track, tick);
+    if let Some(id) = into
+        && editor
+            .project()
+            .clip(id)
+            .is_some_and(|c| shared.contains(&c.source))
+    {
+        editor.make_independent(&[id])?;
+    }
+    Ok(into)
 }
 
 /// The region that takes what is recorded at `tick`: the one on top, if its notes

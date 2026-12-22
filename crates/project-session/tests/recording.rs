@@ -10,8 +10,9 @@ use std::time::Duration;
 use moss_media_files::{Sound, Store};
 use moss_midi_input::Message;
 use moss_project_model::{
-    Choice, Clip, ClipTarget, ControlKind, EditError, FileHash, OverlappingAudio, Person, PersonId,
-    TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind, UndoScope,
+    Choice, Clip, ClipTarget, ControlKind, EditError, FileHash, NewNote, OverlappingAudio,
+    OverlappingMidi, Person, PersonId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
+    UndoScope,
 };
 use moss_project_session::{
     LiveEvent, MidiEvent, OfflineInput, Preferences, SAMPLE_RATE, SessionError,
@@ -177,6 +178,110 @@ fn the_passes_of_the_cycle_merge() {
     assert_eq!((clip.start, clip.end()), (BAR, 2 * BAR));
     rig.undo(UndoScope::Edits).unwrap();
     assert!(clips(&rig, track).is_empty());
+}
+
+/// The keys of each take of a region, and the name of the one that plays.
+fn takes_of(rig: &Rig, clip: &Clip) -> (Vec<Vec<u8>>, String) {
+    let folder = rig.project().takes_of(clip).unwrap();
+    let keys = folder.takes.iter().map(|take| {
+        let notes = rig.project().notes(take.source);
+        notes.iter().map(|note| note.key).collect()
+    });
+    let name = folder.name_of(clip.chosen.unwrap().choice);
+    (keys.collect(), name.to_owned())
+}
+
+#[test]
+fn every_pass_of_the_cycle_is_a_take_and_only_the_last_one_is_heard() {
+    let (mut rig, track) = pianist();
+    let preferences = Preferences {
+        metronome_while_recording: false,
+        count_in_bars: 0,
+        overlapping_midi: OverlappingMidi::TakeFolder,
+        ..Preferences::default()
+    };
+    rig.set_preferences(preferences).unwrap();
+    rig.tick();
+    rig.set_cycle(Some((0, BAR)), true);
+    let clip = rig.edit(|e| e.add_midi_clip(track, 0, BAR, "Old")).unwrap();
+    let source = rig.project().clip(clip).unwrap().source;
+    let old = NewNote {
+        start: 3 * BEAT,
+        length: BEAT / 2,
+        key: 40,
+        velocity: 127,
+    };
+    rig.edit(|e| e.add_notes(source, &[old])).unwrap();
+    rig.play();
+    assert!(
+        peak(&rig.play_for(BAR_TIME)) > 0.01,
+        "the old notes can be heard"
+    );
+    rig.stop();
+    rig.play_for(BAR_TIME);
+
+    rig.seek(0);
+    rig.record().unwrap();
+    // A choice for the next recording leaves this one alone.
+    rig.set_overlapping_midi(OverlappingMidi::Merge);
+    rig.play_for(Duration::from_millis(100));
+    for key in [60, 62] {
+        tap(&mut rig, key, Duration::from_millis(200));
+        let rest = rig.play_for(BAR_TIME - Duration::from_millis(200));
+        // Neither the region nor the pass before sounds again. This one has died away.
+        let rest = &rest[rest.len() / 2..];
+        assert!(peak(rest) < 1e-3, "{key}: {}", peak(rest));
+        assert_eq!(rig.recording()[0].notes.len(), 0, "it is a new pass");
+    }
+    // Somebody plays a wrong note, and stops.
+    tap(&mut rig, 64, Duration::from_millis(100));
+    rig.stop();
+
+    let clip = only_clip(&rig, track);
+    // Behind the stop, the last take goes on with what was there.
+    let keys = vec![vec![40], vec![60], vec![62], vec![64, 40]];
+    assert_eq!(takes_of(&rig, &clip), (keys, "Take 3".to_owned()));
+    assert_eq!((clip.start, clip.end()), (0, BAR));
+    let heard: Vec<_> = played(&rig, track).iter().map(|note| note.2).collect();
+    assert_eq!(heard, [62]);
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
+    assert_eq!(only_clip(&rig, track).source, source);
+    let heard: Vec<_> = played(&rig, track).iter().map(|note| note.2).collect();
+    assert_eq!(heard, [40]);
+}
+
+#[test]
+fn punching_into_a_region_makes_a_take_with_the_rest_of_it() {
+    let (mut rig, track) = pianist();
+    rig.set_overlapping_midi(OverlappingMidi::TakeFolder);
+    let clip = rig
+        .edit(|e| e.add_midi_clip(track, 0, 4 * BAR, ""))
+        .unwrap();
+    let source = rig.project().clip(clip).unwrap().source;
+    let old = [0, 1, 2, 3].map(|bar| NewNote {
+        start: bar * BAR,
+        length: BEAT,
+        key: 40 + bar as u8,
+        velocity: 100,
+    });
+    rig.edit(|e| e.add_notes(source, &old)).unwrap();
+    rig.play_from(BAR - BEAT);
+    rig.play_for(BEAT_TIME / 2);
+    rig.record().unwrap();
+    rig.play_for(BEAT_TIME);
+    let (start, end) = tap(&mut rig, 60, BEAT_TIME);
+    rig.play_for(2 * BEAT_TIME);
+    rig.record().unwrap();
+    let expected = [
+        (0, BEAT, 40),
+        (start, end, 60),
+        (2 * BAR, 2 * BAR + BEAT, 42),
+        (3 * BAR, 3 * BAR + BEAT, 43),
+    ];
+    assert_played(&rig, track, &expected);
+    let clip = only_clip(&rig, track);
+    assert_eq!(takes_of(&rig, &clip).1, "Take 2");
+    assert_eq!((clip.start, clip.end()), (0, 4 * BAR));
 }
 
 #[test]
@@ -531,6 +636,34 @@ fn notes_survive_a_crash() {
     assert_eq!(bend.map(|bend| bend.amount), Some(-0.5));
     assert_eq!(unfinished(&rig), (0, 1));
     assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
+}
+
+#[test]
+fn a_crash_leaves_the_takes_of_notes_apart() {
+    let (mut rig, track) = pianist();
+    rig.set_overlapping_midi(OverlappingMidi::TakeFolder);
+    rig.set_cycle(Some((BAR, 2 * BAR)), true);
+    rig.record().unwrap();
+    rig.play_for(BAR_TIME + BEAT_TIME);
+    for key in [60, 62] {
+        tap(&mut rig, key, BEAT_TIME);
+        rig.play_for(3 * BEAT_TIME);
+    }
+    let folder = rig.song().join("unfinished");
+    let files = std::fs::read_dir(&folder).unwrap();
+    let mut files = files.map(|file| file.unwrap().path());
+    let file = files.find(|path| path.is_file()).unwrap();
+    let left = std::fs::read(&file).unwrap();
+    rig.cancel_recording();
+    rig.close();
+    std::fs::write(&file, left).unwrap();
+    rig.open();
+    // It has nothing to do with what is chosen now.
+    rig.set_overlapping_midi(OverlappingMidi::Merge);
+    let found = rig.interrupted_recordings()[0].path.clone();
+    rig.recover_recording(&found).unwrap();
+    let clip = only_clip(&rig, track);
+    assert_eq!(takes_of(&rig, &clip).0, [vec![60], vec![62]]);
 }
 
 #[test]

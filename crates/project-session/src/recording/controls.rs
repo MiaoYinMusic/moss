@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use moss_audio_engine::OfflineInput;
 use moss_media_files::Peaks;
 use moss_project_model::{
-    Field, InputChannels, NewNote, OverlappingAudio, Ticks, TrackId, TrackKind,
+    Field, InputChannels, NewNote, OverlappingAudio, OverlappingMidi, Ticks, TrackId, TrackKind,
 };
 
 use crate::{Session, SessionError};
@@ -346,6 +346,12 @@ impl Session {
     /// tracks. See [`Preferences::overlapping_audio`](crate::Preferences::overlapping_audio).
     pub fn set_overlapping_audio(&mut self, overlapping: OverlappingAudio) {
         self.core.preferences.overlapping_audio = overlapping;
+        self.core.changed.transport = true;
+    }
+
+    /// The same for notes, see [`Preferences::overlapping_midi`](crate::Preferences::overlapping_midi).
+    pub fn set_overlapping_midi(&mut self, overlapping: OverlappingMidi) {
+        self.core.preferences.overlapping_midi = overlapping;
         self.core.changed.transport = true;
     }
 

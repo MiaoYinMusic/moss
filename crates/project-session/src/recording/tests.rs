@@ -772,7 +772,7 @@ fn punch_out_keeps_playing_the_notes_until_the_audio_lands() {
     assert!(peak(&rig.play_for(BAR_TIME)) > 0.01);
     sing(&mut rig, &mut mic, 3 * TICK);
     rig.until("the project takes over", |s| s.recording().is_empty());
-    assert!(rig.recording.repeated.is_empty());
+    assert!(rig.recording.unsaved.is_empty());
     assert_eq!(rig.project().clips().len(), 2);
 }
 

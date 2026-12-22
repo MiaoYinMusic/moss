@@ -42,9 +42,7 @@ use moss_audio_engine::{
     host_time_from_nanos,
 };
 use moss_midi_input::InputId;
-use moss_project_model::{
-    EditError, InputChannels, NewControl, NewNote, Ticks, TrackId, TrackKind, UndoScope,
-};
+use moss_project_model::{EditError, InputChannels, Ticks, TrackId, TrackKind, UndoScope};
 
 pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview};
 pub use input_monitoring::SPEAKERS as MONITORING_NOTICE;
@@ -56,7 +54,7 @@ use crate::{Preferences, SAMPLE_RATE, SessionError};
 use audio_take::AudioTake;
 use keyboards::Played;
 use moss_audio_engine::{PlanControl, PlanNote};
-use notes::{Beginning, HeldMidiInput, NoteTake};
+use notes::{Beginning, HeldMidiInput, NoteTake, Unsaved};
 use recovery::Unfinished;
 use take_placement::Facts;
 
@@ -122,7 +120,7 @@ pub(crate) struct Recording {
     interrupted: Vec<InterruptedRecording>,
 
     previews: Vec<RecordingPreview>,
-    repeated: BTreeMap<TrackId, Repeated>,
+    unsaved: BTreeMap<TrackId, Unsaved>,
     overlay: Option<BTreeMap<TrackId, Overlay>>,
 }
 
@@ -140,9 +138,6 @@ struct Talking {
     /// For the thread of the call, until it takes it.
     voice: Option<VoiceIn>,
 }
-
-/// See [`NoteTake::repeated`].
-type Repeated = (Vec<NewNote>, Vec<NewControl>);
 
 impl Recording {
     /// Once, when the project is there: connects the MIDI keyboards to the engine,
@@ -464,6 +459,7 @@ impl Recording {
                 starts_at: (!is_playing).then_some(from - Ticks::from(count_in) * bar),
                 heard,
                 grid: core.preferences.input_quantize,
+                overlapping: core.preferences.overlapping_midi,
             };
             let mut take = NoteTake::new(beginning, bars, self.hands.entry(track).or_default());
             take.shared = shared.remove(&track).unwrap_or_default();
@@ -855,22 +851,23 @@ impl Recording {
                 .filter_map(|take| Some((take.track, take.repeated()?)))
                 .collect()
         };
-        if new == self.repeated {
+        if new == self.unsaved {
             return;
         }
         self.overlay = Some(
             new.iter()
-                .map(|(&track, (notes, controls))| {
+                .map(|(&track, unsaved)| {
                     (
                         track,
                         Overlay {
-                            notes: PlanNote::sorted(notes.iter().map(|note| PlanNote {
+                            silences: unsaved.silences,
+                            notes: PlanNote::sorted(unsaved.notes.iter().map(|note| PlanNote {
                                 start: note.start,
                                 end: note.start + note.length,
                                 key: note.key,
                                 velocity: f32::from(note.velocity) / 127.0,
                             })),
-                            controls: (controls.iter())
+                            controls: (unsaved.controls.iter())
                                 .filter_map(|control| {
                                     Some(PlanControl {
                                         tick: control.tick,
@@ -883,7 +880,7 @@ impl Recording {
                 })
                 .collect(),
         );
-        self.repeated = new;
+        self.unsaved = new;
     }
 
     pub fn previews(&self) -> &[RecordingPreview] {
@@ -901,7 +898,7 @@ impl Recording {
         let mut new = Vec::new();
         if !self.is_undone {
             for notes in &takes.notes {
-                new.push(preview_of_notes(core, notes));
+                new.push(preview_of_notes(core, notes, self.is_finishing()));
             }
             new.extend(takes.audio.iter().map(|take| preview_of_audio(take, heard)));
         }
@@ -1413,7 +1410,7 @@ fn correct(input: &mut AudioInput, preferences: &Preferences) {
     input.set_correction(-f64::from(preferences.recording_delay) / SAMPLE_RATE);
 }
 
-fn preview_of_notes(core: &Core, take: &NoteTake) -> RecordingPreview {
+fn preview_of_notes(core: &Core, take: &NoteTake, is_over: bool) -> RecordingPreview {
     let (start, end) = take.range();
     let bars = core.editor.project().bars();
     // A region that is there already does not become longer at its beginning.
@@ -1426,7 +1423,7 @@ fn preview_of_notes(core: &Core, take: &NoteTake) -> RecordingPreview {
         start,
         // Equal until it begins.
         end: if end > take.from { end } else { start },
-        notes: take.notes(),
+        notes: take.shown(is_over),
         peaks: None,
         first_frame: 0,
         frames: 0,
