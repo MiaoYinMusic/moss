@@ -3,7 +3,7 @@
 //! Moments that are hard to meet with a real engine. Everything else is in
 //! `tests/recording.rs`.
 
-use moss_project_model::{Person, PersonId};
+use moss_project_model::{ClipTarget, Person, PersonId};
 
 use super::*;
 
@@ -1302,6 +1302,68 @@ impl Player {
     }
 }
 
+impl Player {
+    /// An edit that makes new sources or regions of the same music.
+    fn rebuild(&mut self, dice: &mut Dice) -> &'static str {
+        let e = &mut self.editor;
+        let mut clips: Vec<_> = e.project().clips_on(self.track).cloned().collect();
+        clips.sort_by_key(|c| (c.start, c.id));
+        let mut ids: Vec<_> = clips.iter().map(|c| c.id).collect();
+        match dice.draw(5) {
+            0 => {
+                e.make_independent(&ids).unwrap();
+                "make independent"
+            }
+            1 => {
+                clips.retain(|c| c.chosen.is_some());
+                let ids: Vec<_> = clips.iter().map(|c| c.id).collect();
+                if !ids.is_empty() {
+                    e.flatten_takes(&ids).unwrap();
+                }
+                "flatten"
+            }
+            2 => {
+                let track = e.add_track(TrackKind::Instrument, "Copy", None).unwrap();
+                let to = clips.iter().map(|c| ClipTarget {
+                    clip: c.id,
+                    track,
+                    start: c.start,
+                });
+                e.copy_clips(&to.collect::<Vec<_>>(), dice.draw(2) == 0)
+                    .unwrap();
+                self.track = track;
+                "copy"
+            }
+            3 => {
+                let at = dice.draw(24) * BEAT / 2;
+                // What has no number strikes again when only one half gets a new source. And a
+                // half without its beginning says again how the pedal stood under another region.
+                let music = e.project().performance(self.track);
+                let mut notes = music.notes.iter();
+                let last = music.controls.iter().rfind(|c| c.tick < at);
+                let is_whole = last.is_none_or(|c| c.amount == 0. || c.hold.is_some())
+                    && notes.all(|n| n.hold.is_some() || at <= n.start || n.end <= at)
+                    && clips.windows(2).all(|c| c[0].end() <= c[1].start);
+                clips.retain(|c| is_whole && c.can_split_at(at));
+                ids = clips.iter().map(|c| c.id).collect();
+                if !ids.is_empty() {
+                    e.split_clips(&ids, at).unwrap();
+                }
+                "split"
+            }
+            _ => {
+                let pair = clips.windows(2).find(|pair| {
+                    pair[0].end() == pair[1].start && pair.iter().all(|c| c.chosen.is_none())
+                });
+                if let Some([a, b]) = pair {
+                    e.join_clips(&[a.id, b.id]).unwrap();
+                }
+                "join"
+            }
+        }
+    }
+}
+
 struct Dice(u64);
 
 impl Dice {
@@ -1416,6 +1478,11 @@ fn random_keys_and_pedals_play_once_at_their_own_times_across_regions() {
                     .all(|n| n.start >= span.end || n.end <= span.start || n.key >= 60),
                 "{seed}: {regions:?} old notes in {old:?}"
             );
+        }
+        let heard = (played, pedal);
+        for _ in 0..4 {
+            let edit = p.rebuild(&mut dice);
+            assert_eq!((p.music(), p.pedal()), heard, "{seed}: {edit} {regions:?}");
         }
     }
 }

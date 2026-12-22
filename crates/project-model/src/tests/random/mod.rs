@@ -461,11 +461,17 @@ impl Session {
                 let played = [note(tick, BAR, 62), note(tick + BAR, BEAT, 64)];
                 let pedal = NewControl::new(tick, ControlKind::Controller(64), 1.0);
                 if number.is_multiple_of(2) {
+                    // So few numbers that the parts of different recordings meet.
+                    let hold = Some(crate::ObjectId::from_raw(1 + tick as u128 / 7 % 3));
+                    let held = |start, length, key| NewNote {
+                        hold,
+                        ..note(start, length, key)
+                    };
                     let pass = |key| NewMidiTake {
                         start: tick,
                         end: tick + 2 * BAR,
-                        notes: vec![note(tick, BAR, key), note(tick + BAR, BEAT, key + 2)],
-                        controls: vec![pedal],
+                        notes: vec![held(tick, BAR, key), held(tick + BAR, BEAT, key + 2)],
+                        controls: vec![NewControl { hold, ..pedal }],
                         ..Default::default()
                     };
                     let takes = [pass(62), pass(65), pass(68)];
