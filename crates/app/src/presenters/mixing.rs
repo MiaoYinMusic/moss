@@ -1000,6 +1000,57 @@ mod tests {
         cx.simulate_click(at, Modifiers::default());
     }
 
+    #[test]
+    fn an_octave_moves_each_set_of_shared_notes_once_or_not_at_all() {
+        use moss_project_model::{ClipTarget, TICKS_PER_QUARTER as Q};
+        let mut rig = Rig::new("Sam");
+        let (low, alias, high) = rig
+            .edit(|e| {
+                let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+                let mut region = |start, keys: &[u8]| {
+                    let clip = e.add_midi_clip(track, start, 4 * Q, "")?;
+                    let source = e.project().clip(clip).unwrap().source;
+                    let notes = keys.iter().map(|&key| NewNote {
+                        start: 0,
+                        length: Q,
+                        key,
+                        velocity: 90,
+                    });
+                    e.add_notes(source, &notes.collect::<Vec<_>>())?;
+                    Ok::<_, EditError>(clip)
+                };
+                // C3 and E3, and C3 with C8, which has no octave above it.
+                let low = region(0, &[60, 64])?;
+                let high = region(8 * Q, &[60, 120])?;
+                let alias = ClipTarget {
+                    clip: low,
+                    track,
+                    start: 16 * Q,
+                };
+                let alias = e.copy_clips(&[alias], true)?[0];
+                Ok((low, alias, high))
+            })
+            .unwrap();
+        let keys = |rig: &Rig, clip| {
+            let source = rig.project().clip(clip).unwrap().source;
+            let notes = rig.project().notes(source);
+            notes.iter().map(|n| n.key).collect::<Vec<_>>()
+        };
+        let steps = rig.history().len();
+        let up = RegionEvent::SetTranspose {
+            regions: vec![low.raw(), alias.raw(), high.raw()],
+            semitones: 12,
+        };
+        rig.edit(|e| edit_regions(e, &up)).unwrap();
+        // The alias shows the same notes, which move once.
+        assert_eq!(keys(&rig, low), [72, 76]);
+        assert_eq!(keys(&rig, alias), [72, 76]);
+        assert_eq!(keys(&rig, high), [60, 120]);
+        assert_eq!(rig.history().len(), steps + 1);
+        rig.undo(UndoScope::Edits).unwrap();
+        assert_eq!(keys(&rig, low), [60, 64]);
+    }
+
     #[gpui::test]
     fn the_instrument_strip_keeps_the_armed_audio_input(cx: &mut TestAppContext) {
         let mut rig = Rig::new("Sam");
