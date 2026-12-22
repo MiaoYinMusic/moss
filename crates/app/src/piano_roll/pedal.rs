@@ -160,6 +160,7 @@ mod tests {
         events
             .map(|(i, &(tick, number))| Control {
                 id: ControlId::from_raw(i as u128 + 1),
+                goes_on: false,
                 tick,
                 kind: ControlKind::Controller(64),
                 amount: number as f32 / 127.0,

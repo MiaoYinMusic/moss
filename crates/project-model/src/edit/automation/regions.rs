@@ -217,6 +217,7 @@ impl RegionLane {
             for p in group {
                 events.push(Control {
                     id: ControlId(p.id.0),
+                    goes_on: false,
                     tick: p.tick,
                     kind: self.kind,
                     amount: finite(p.value)?.clamp(0.0, 1.0) as f32,

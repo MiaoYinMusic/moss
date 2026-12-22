@@ -173,8 +173,7 @@ impl Write {
         use crate::project::value::Birth;
         use crate::{ControlKind, TrackId, TrackKind};
 
-        // GOES_ON alone needs no new format. Preparation steps show no notes,
-        // and a later copy already has the original take in its history.
+        // GOES_ON alone needs no new format. An older player can still play each part.
         if self.object == TrackId::OUTPUT.into()
             || !matches!(self.field.0, 0..=3 | 10..=11 | 20..=24 | 30..=33 | 40..=49 | 56 | 60..=64)
         {

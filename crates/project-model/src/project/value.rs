@@ -91,7 +91,7 @@ impl Field {
     pub const MADE_FOR: Self = Self(54);
     /// The source of a take of notes. Only audio takes use [`Self::SOURCE`].
     pub const NOTES: Self = Self(55);
-    /// Notes and pedals can go on into another source across a region edge.
+    /// Flag on a note or controller event held across a region edge.
     pub const GOES_ON: Self = Self(56);
 
     // Sources, notes, controller events and points of automation. A note is

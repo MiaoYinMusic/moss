@@ -14,11 +14,11 @@ const CUTOFF: ControlKind = ControlKind::Controller(74);
 fn pass(start: Ticks, end: Ticks, notes: &[(Ticks, u8)]) -> NewMidiTake {
     let notes = notes.iter().map(|&(start, key)| note(start, BEAT, key));
     NewMidiTake {
-        alternative: false,
         start,
         end,
         notes: notes.collect(),
         controls: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -1692,15 +1692,20 @@ fn a_chord_and_pedal_go_on_across_two_or_three_regions_of_a_recording() {
         let mut clips = Vec::new();
         for start in (0..count).map(|i| i * BAR) {
             let clip = e.add_midi_clip(track, start, BAR, "").unwrap();
-            let take = NewMidiTake {
-                alternative: false,
+            let mut take = NewMidiTake {
                 start,
                 end: start + BAR,
                 notes: [60, 64, 67]
                     .map(|key| note(start, end - start, key))
                     .to_vec(),
                 controls: vec![control(start, PEDAL, 1.)],
+
+                ..Default::default()
             };
+            if start > 0 {
+                take.continued.extend(0..3);
+                take.held.insert(0);
+            }
             e.play_in(track, Some(clip), &[take]);
             clips.push(clip);
         }
@@ -1715,6 +1720,15 @@ fn a_chord_and_pedal_go_on_across_two_or_three_regions_of_a_recording() {
         let regions: Vec<_> = e.project().clips_on(track).collect();
         assert_eq!(e.project().performance_alone(&regions), music);
         assert_eq!(music.midi_ends(regions), [count * BAR]);
+        let copy = e.keys_track();
+        let mut copies = crate::NoteCopies::default();
+        for id in &clips {
+            let clip = e.project().clip(*id).unwrap().clone();
+            let saved = e.project().saved_midi_takes(&clip);
+            e.paste_midi_takes(&clip, &saved, &mut copies, copy, clip.start)
+                .unwrap();
+        }
+        assert_eq!(e.project().performance(copy), music);
         let chord = [60, 64, 67].map(|key| (0, end, key));
         assert_eq!(played(&e, track), chord);
         e.insert_midi_effect(track, crate::MidiEffect::Transposer, None)
@@ -1724,7 +1738,8 @@ fn a_chord_and_pedal_go_on_across_two_or_three_regions_of_a_recording() {
             let clip = e.project().clip(*id).unwrap();
             e.project().midi_part(clip, clip.start).unwrap()
         });
-        assert_eq!(parts.collect::<Vec<_>>(), music.notes);
+        let lengths = parts.map(|n| n.end - n.start);
+        assert_eq!(lengths.sum::<Ticks>(), 3 * end);
         e.unpack_takes(clips[0], false).unwrap();
         assert_eq!(played(&e, track), chord);
         e.flatten_takes(&clips).unwrap();
@@ -1739,6 +1754,14 @@ fn a_note_over_a_split_survives_recording_in_one_half_and_copying_both() {
         let mut e = editor(0);
         let track = e.keys_track();
         let clip = clip_with(&mut e, track, 0, &[note(BAR - BEAT, 2 * BEAT, 60)]);
+        e.add_controls(
+            e.source_of(clip),
+            &[
+                control(BAR - BEAT, PEDAL, 1.),
+                control(BAR + BEAT, PEDAL, 0.),
+            ],
+        )
+        .unwrap();
         let right = e.split_clips(&[clip], BAR).unwrap()[0];
         let clips = [clip, right];
         let start = [0, BAR + 2 * BEAT][half];
@@ -1751,6 +1774,9 @@ fn a_note_over_a_split_survives_recording_in_one_half_and_copying_both() {
             let notes = played(e, track);
             assert_eq!(notes.len(), 2, "{notes:?}");
             assert!(notes.contains(&(BAR - BEAT, BAR + BEAT, 60)));
+            let music = e.project().performance(track);
+            let releases = music.controls.iter().filter(|c| c.amount == 0.);
+            assert_eq!(releases.map(|c| c.tick).collect::<Vec<_>>(), [BAR + BEAT]);
         };
         check(&e);
         e.make_independent(&clips).unwrap();
@@ -1798,4 +1824,71 @@ fn a_new_velocity_or_end_at_the_edge_of_a_take_is_another_attack() {
     other.velocity -= 1;
     clip_with(&mut e, track, BAR, &[other, note(0, 2 * BEAT, 62)]);
     assert_eq!(keys(&e, track), [60, 62, 60, 62]);
+}
+
+#[test]
+fn a_later_punch_leaves_two_attacks_and_a_pedal_release_at_the_edge() {
+    let mut e = editor(0);
+    let t = e.keys_track();
+    let a = clip_with(&mut e, t, 0, &[note(0, BAR + BEAT, 60)]);
+    e.trim_right(&[(a, BAR)]).unwrap();
+    e.add_controls(e.source_of(a), &[control(0, PEDAL, 1.)])
+        .unwrap();
+    let b = clip_with(&mut e, t, BAR, &[note(0, BEAT, 60)]);
+    e.add_controls(
+        e.source_of(b),
+        &[control(0, PEDAL, 1.), control(BEAT, PEDAL, 0.)],
+    )
+    .unwrap();
+    let read = |e: &Editor| {
+        let mut notes = played(e, t);
+        notes.retain(|n| n.2 == 60);
+        let pedal: Vec<_> = e
+            .project()
+            .performance(t)
+            .controls
+            .iter()
+            .map(|c| (c.tick, c.amount))
+            .collect();
+        (notes, pedal)
+    };
+    let before = read(&e);
+    e.play_in(
+        t,
+        Some(b),
+        &[pass(
+            BAR + 2 * BEAT,
+            BAR + 3 * BEAT,
+            &[(BAR + 2 * BEAT, 70)],
+        )],
+    );
+    assert_eq!(read(&e), before);
+}
+
+#[test]
+fn each_region_renders_its_part_of_a_held_note_with_a_transposer() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    for start in [0, BAR] {
+        let clip = e.add_midi_clip(track, start, BAR, "").unwrap();
+        let at = start.max(BAR - BEAT);
+        let mut take = pass(start, start + BAR, &[]);
+        take.notes.push(note(at, BAR + BEAT - at, 60));
+        if start == BAR {
+            take.continued.insert(0);
+        }
+        e.play_in(track, Some(clip), &[take]);
+    }
+    e.insert_midi_effect(track, crate::MidiEffect::Transposer, None)
+        .unwrap();
+    assert_eq!(played(&e, track), [(BAR - BEAT, BAR + BEAT, 60)]);
+    let p = e.project();
+    let parts = p.clips_on(track).map(|c| {
+        let notes = p.midi_part(c, c.start).unwrap();
+        notes
+            .iter()
+            .map(|n| n.end.min(c.end()) - n.start.max(c.start))
+            .sum::<Ticks>()
+    });
+    assert_eq!(parts.collect::<Vec<_>>(), [BEAT, BEAT]);
 }

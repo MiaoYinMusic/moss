@@ -114,8 +114,6 @@ pub struct Slot {
 pub struct Source {
     pub id: SourceId,
     pub kind: SourceKind,
-    /// A recording divided between regions can hold a key or a pedal across their edges.
-    pub goes_on: bool,
     /// Where it begins. Zero, or less for a recording that has something before
     /// its beat zero.
     pub start: Ticks,
@@ -149,6 +147,8 @@ pub struct Recording {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Note {
     pub id: NoteId,
+    /// This note continues across a region edge.
+    pub goes_on: bool,
     /// In time of the source.
     pub start: Ticks,
     pub length: Ticks,
@@ -168,6 +168,8 @@ impl Note {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Control {
     pub id: ControlId,
+    /// This value is held across a region edge.
+    pub goes_on: bool,
     /// In time of the source.
     pub tick: Ticks,
     pub kind: ControlKind,

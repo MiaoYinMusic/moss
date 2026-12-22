@@ -98,7 +98,6 @@ fn midi_takes(r: &mut Rig, keys: &[u8]) -> moss_project_model::ClipId {
     let bar = moss_project_model::TICKS_PER_WHOLE;
     let takes: Vec<_> = (keys.iter())
         .map(|&key| moss_project_model::NewMidiTake {
-            alternative: false,
             start: 0,
             end: bar,
             notes: vec![moss_project_model::NewNote {
@@ -108,6 +107,7 @@ fn midi_takes(r: &mut Rig, keys: &[u8]) -> moss_project_model::ClipId {
                 velocity: 100,
             }],
             controls: Vec::new(),
+            ..Default::default()
         })
         .collect();
     r.edit(|e| {

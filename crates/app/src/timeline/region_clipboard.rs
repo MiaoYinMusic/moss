@@ -482,7 +482,6 @@ mod tests {
             let mut e = demo::editor(2, 7);
             let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
             let takes = [60, 62].map(|key| NewMidiTake {
-                alternative: false,
                 start: 0,
                 end: 2 * BAR,
                 notes: [0, BAR]
@@ -494,6 +493,7 @@ mod tests {
                     })
                     .to_vec(),
                 controls: Vec::new(),
+                ..Default::default()
             });
             let left = e.record_midi_takes(track, None, &takes, Some(1)).unwrap();
             let right = e.split_clips(&[left], BAR).unwrap()[0];

@@ -21,6 +21,7 @@ const CONTROL: Modifiers = Modifiers {
 fn control(id: u128, tick: Ticks, kind: ControlKind, number: i32) -> Control {
     Control {
         id: ControlId::from_raw(id),
+        goes_on: false,
         tick,
         kind,
         amount: controllers::amount(kind, number),

@@ -1642,3 +1642,32 @@ fn an_early_attack_keeps_its_time_in_a_region_that_already_has_the_pedal() {
     assert_eq!(p.played(), [(start, end, 60)]);
     assert_eq!(p.pedal(), [(BEAT, true), (end, false)]);
 }
+
+#[test]
+fn a_repeated_attack_on_the_grid_survives_the_tail_of_the_first_note() {
+    let mut results = vec![];
+    for split in [false, true] {
+        let mut p = Player::of_takes(2);
+        p.take.grid = Some(BEAT);
+        let clips = if split {
+            vec![(0, BAR), (BAR, BAR)]
+        } else {
+            vec![(0, 2 * BAR)]
+        };
+        for (start, len) in clips {
+            p.editor.add_midi_clip(p.track, start, len, "").unwrap();
+        }
+        for (tick, kind) in [
+            (11 * BEAT / 4, ON),
+            (31 * BEAT / 8, NoteKind::Off),
+            (4 * BEAT, ON),
+            (33 * BEAT / 8, NoteKind::Off),
+        ] {
+            p.play(kind, 60, heard(0, tick));
+        }
+        p.take.look(heard(1, 5), 5., p.cycle);
+        let notes = p.played();
+        results.push(notes);
+    }
+    assert_eq!(results[1], results[0]);
+}

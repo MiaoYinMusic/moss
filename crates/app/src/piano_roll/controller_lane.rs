@@ -61,6 +61,7 @@ impl ControlEdit {
     ) -> Vec<Control> {
         let new = |tick, amount| Control {
             id: ControlId::from_raw(0),
+            goes_on: false,
             tick,
             kind,
             amount,
@@ -560,6 +561,7 @@ impl PianoRoll {
                 };
                 let from = Control {
                     id: ControlId::from_raw(0),
+                    goes_on: false,
                     tick,
                     kind,
                     amount: amount?,

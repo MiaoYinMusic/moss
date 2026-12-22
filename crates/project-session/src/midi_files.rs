@@ -1004,6 +1004,54 @@ mod tests {
     }
 
     #[test]
+    fn a_punch_later_in_the_region_keeps_both_attacks_in_the_midi_file() {
+        use moss_project_model::NewMidiTake;
+        let mut e = Editor::in_memory(Person {
+            id: PersonId::generate(),
+            name: "A".into(),
+            colour: None,
+        });
+        let t = e.add_track(TrackKind::Instrument, "", None).unwrap();
+        let a = e.add_midi_clip(t, 0, 8 * Q, "").unwrap();
+        let b = e.add_midi_clip(t, 4 * Q, 8 * Q, "").unwrap();
+        let note = |start, length, key| NewNote {
+            start,
+            length,
+            key,
+            velocity: 100,
+        };
+        e.add_notes(e.project().clip(a).unwrap().source, &[note(0, 5 * Q, 60)])
+            .unwrap();
+        e.add_notes(e.project().clip(b).unwrap().source, &[note(0, Q, 60)])
+            .unwrap();
+        e.trim_right(&[(a, 4 * Q)]).unwrap();
+
+        let attacks = |e: &Editor| {
+            let song = export(e.project(), &[a, b]).unwrap();
+            song.tracks[0]
+                .notes
+                .iter()
+                .filter(|n| n.key == 60)
+                .map(|n| (n.start, n.end))
+                .collect::<Vec<_>>()
+        };
+        let before = attacks(&e);
+        e.record_midi_takes(
+            t,
+            Some(b),
+            &[NewMidiTake {
+                start: 6 * Q,
+                end: 7 * Q,
+                notes: vec![note(6 * Q, Q, 70)],
+                ..Default::default()
+            }],
+            Some(0),
+        )
+        .unwrap();
+        assert_eq!(attacks(&e), before);
+    }
+
+    #[test]
     fn selection_plays_trimmed_transposed_repeats_with_controller_state() {
         let mut r = Rig::new("Mo");
         let (track, _) = r.add_instrument("Keys");

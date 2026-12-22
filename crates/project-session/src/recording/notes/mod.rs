@@ -1037,7 +1037,9 @@ impl Pass {
                     .find(|c| c.kind == kind)
                     .map_or(self.end, |c| c.tick);
                 if until > tick {
-                    takes[next].controls.push(NewControl { tick, kind, amount });
+                    let take = &mut takes[next];
+                    take.held.insert(take.controls.len());
+                    take.controls.push(NewControl { tick, kind, amount });
                     played[next] |= played[i] && until - tick > EARLY;
                 }
                 if i != next && regions[i].end > tick {
@@ -1063,6 +1065,8 @@ impl Pass {
                 }
                 note = from_there(note, edge);
                 i = at(edge).region;
+                let take = &mut takes[i];
+                take.continued.insert(take.notes.len());
                 played[i] |= note.length > EARLY;
             }
         }
@@ -1070,8 +1074,11 @@ impl Pass {
         // A lower region keeps sounding under the next one unless it lets go.
         for (i, next, tick, kind) in releases {
             if !played[next] {
-                let controls = &mut takes[i].controls;
+                let take = &mut takes[i];
+                let controls = &mut take.controls;
                 let at = controls.partition_point(|c| c.tick < tick);
+                let later = take.held.split_off(&at);
+                take.held.extend(later.into_iter().map(|i| i + 1));
                 controls.insert(
                     at,
                     NewControl {
