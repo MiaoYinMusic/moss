@@ -8,7 +8,7 @@ use objc2::rc::Retained;
 use objc2_audio_toolbox::*;
 use objc2_core_audio_types::*;
 use objc2_core_foundation::CFString;
-use objc2_foundation::NSDictionary;
+use objc2_foundation::{NSArray, NSDictionary, NSString};
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -20,7 +20,9 @@ const CRASH: u32 = u32::from_be_bytes(*b"exit");
 const HANG: u32 = u32::from_be_bytes(*b"hang");
 const MONO: u32 = u32::from_be_bytes(*b"mono");
 const MUSIC: u32 = u32::from_be_bytes(*b"midi");
-const MODES: [u32; 6] = [GAIN, TONE, CRASH, HANG, MONO, MUSIC];
+/// Sends the notes that it hears an octave higher.
+const OCTAVE: u32 = u32::from_be_bytes(*b"octv");
+const MODES: [u32; 7] = [GAIN, TONE, CRASH, HANG, MONO, MUSIC, OCTAVE];
 
 pub fn id(code: [u8; 4]) -> [u8; 16] {
     let mode = u32::from_be_bytes(code);
@@ -28,7 +30,7 @@ pub fn id(code: [u8; 4]) -> [u8; 16] {
     let mut id = *b"aufxgainMssT\0\0\0\0";
     id[..4].copy_from_slice(match mode {
         TONE => b"aumu",
-        MUSIC => b"aumf",
+        MUSIC | OCTAVE => b"aumf",
         _ => b"aufx",
     });
     id[4..8].copy_from_slice(&code);
@@ -69,6 +71,7 @@ struct TestUnit {
     gain: AtomicU32,
     input: Option<AURenderCallbackStruct>,
     host: Option<HostCallbackInfo>,
+    output: Option<MidiOutput>,
     offline: bool,
     max: u32,
     sample: f64,
@@ -77,6 +80,15 @@ struct TestUnit {
     count: usize,
     events: [Event; 64],
     changes: usize,
+}
+
+/// `AUMIDIOutputCallbackStruct`, without the bindings of Core MIDI.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MidiOutput {
+    call:
+        unsafe extern "C-unwind" fn(*mut c_void, *const AudioTimeStamp, u32, *const c_void) -> i32,
+    data: *mut c_void,
 }
 
 #[repr(C)]
@@ -111,6 +123,7 @@ unsafe extern "C-unwind" fn factory(
         gain: AtomicU32::new(1f32.to_bits()),
         input: None,
         host: None,
+        output: None,
         offline: false,
         max: 0,
         sample: 0.,
@@ -244,6 +257,11 @@ unsafe extern "C" fn get(
                     .write(if gain > 1. { 96. } else { 48. } / 48000.);
             }
             kAudioUnitProperty_TailTime => out.cast::<f64>().write(0.025),
+            kAudioUnitProperty_MIDIOutputCallbackInfo if (*unit).mode == OCTAVE => {
+                let names = NSArray::from_retained_slice(&[NSString::from_str("Octave")]);
+                out.cast::<*mut NSArray<NSString>>()
+                    .write(Retained::into_raw(names));
+            }
             kAudioUnitProperty_ClassInfo => out
                 .cast::<*mut NSDictionary>()
                 .write(Retained::into_raw(NSDictionary::new())),
@@ -276,6 +294,7 @@ unsafe extern "C" fn set(
             kAudioUnitProperty_OfflineRender => (*unit).offline = *data.cast::<u32>() != 0,
             kAudioUnitProperty_SetRenderCallback => (*unit).input = Some(*data.cast()),
             kAudioUnitProperty_HostCallbacks => (*unit).host = Some(*data.cast()),
+            kAudioUnitProperty_MIDIOutputCallback => (*unit).output = Some(*data.cast()),
             kAudioUnitProperty_ClassInfo => return -50,
             _ => return -10879,
         }
@@ -415,6 +434,25 @@ unsafe extern "C" fn render(
         host.beatAndTempoProc.unwrap()(host.hostUserData, ptr::null_mut(), &mut bpm);
         if bpm != 120. || moss_audio_engine::allocation_violations() != 0 {
             return -50;
+        }
+        if let Some(output) = (*unit).output {
+            // One `MIDIPacketList` with a packet for each note: the time, the number of
+            // bytes, and the bytes, padded to 16.
+            let mut list = [0u8; 4 + 64 * 16];
+            let count = (*unit).count;
+            list[..4].copy_from_slice(&(count as u32).to_ne_bytes());
+            let packets = list[4..].as_chunks_mut::<16>().0.iter_mut();
+            let notes = &(&(*unit).notes)[..count];
+            for (packet, &(at, status, key, velocity)) in packets.zip(notes) {
+                packet[..8].copy_from_slice(&u64::from(at).to_ne_bytes());
+                packet[8..10].copy_from_slice(&3u16.to_ne_bytes());
+                let is_note = matches!(status, 0x80 | 0x90);
+                let key = key + if is_note { 12 } else { 0 };
+                packet[10..13].copy_from_slice(&[status, key, velocity].map(|v| v as u8));
+            }
+            (output.call)(output.data, stamp.as_ptr(), 0, list.as_ptr().cast());
+            // The host has no use for a second output.
+            (output.call)(output.data, stamp.as_ptr(), 1, list.as_ptr().cast());
         }
         let mut gain = f32::from_bits((*unit).gain.load(Relaxed));
         for frame in 0..frames {

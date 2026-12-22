@@ -68,6 +68,8 @@ pub struct Instance {
     pub midi: MidiMapping,
     pub playback: crate::parameters::playback_values::Playback,
     pub process_mode: i32,
+    /// Whether it has an input and an output for events.
+    event_buses: [bool; 2],
     _factory: Factory,
 }
 
@@ -101,6 +103,7 @@ impl Instance {
             midi: MidiMapping::default(),
             playback: crate::parameters::playback_values::Playback::default(),
             process_mode: kRealtime as i32,
+            event_buses: [false; 2],
             _factory: factory,
         };
         instance.connect();
@@ -160,6 +163,7 @@ impl Instance {
         // request that the plugin made so far.
         self.handler.take_restart_flags();
         self.midi.refresh(self.controller());
+        self.event_buses = [INPUT, OUTPUT].map(|direction| self.bus_count(EVENT, direction) > 0);
         Ok(Buses {
             inputs: self.bus_layout(INPUT),
             outputs: self.bus_layout(OUTPUT),
@@ -307,6 +311,15 @@ impl Instance {
             self.component
                 .activateBus(media, direction, index, active.into())
         };
+    }
+
+    /// Once active. Any thread, as the next one.
+    pub fn takes_notes(&self) -> bool {
+        self.event_buses[0]
+    }
+
+    pub fn sends_notes(&self) -> bool {
+        self.event_buses[1]
     }
 
     /// Delay the plugin adds, in frames. Valid once active.

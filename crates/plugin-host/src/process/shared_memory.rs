@@ -19,11 +19,22 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::KeyQueue;
+use crate::sent_notes::{decode, encode};
 use crate::vst3::processor::BLOCK_EVENTS;
-use moss_audio_engine::{MAX_BLOCK, NoteEvent, Transport};
+use moss_audio_engine::{MAX_BLOCK, MAX_EVENTS, NoteEvent, Transport};
 
 /// An arbitrary nonzero word could be damage from a crash.
 pub const QUIT: u32 = u32::from_le_bytes(*b"QUIT");
+
+/// The bits of [`Shared::note_ports`].
+pub const TAKES_NOTES: u32 = 1;
+pub const SENDS_NOTES: u32 = 2;
+
+/// For a plugin with an input or an output for notes.
+pub fn note_ports(takes_notes: bool, sends_notes: bool) -> u32 {
+    let bit = |has_port, bit| if has_port { bit } else { 0 };
+    bit(takes_notes, TAKES_NOTES) | bit(sends_notes, SENDS_NOTES)
+}
 
 /// Keeps the counters of the two sides in different cache lines.
 #[repr(align(128))]
@@ -45,6 +56,7 @@ pub struct Shared {
     outputs: AtomicU32,
     pub side_chain: AtomicU32,
     pub has_side_chain: AtomicU32,
+    pub note_ports: AtomicU32,
 
     // What the plugin process tells about itself.
     /// How long the plugin took for the newest block.
@@ -78,6 +90,10 @@ struct Block {
     right: [f32; MAX_BLOCK],
     detector: [[f32; MAX_BLOCK]; 2],
     keyed: bool,
+    /// More than there is room for if the plugin has sent more.
+    sent_count: u32,
+    /// See [`encode`].
+    sent: [u64; MAX_EVENTS],
 }
 
 // The total size alone can stay the same, because it is rounded up.
@@ -91,6 +107,22 @@ pub struct ReceivedBlock<'a> {
     pub left: &'a mut [f32],
     pub right: &'a mut [f32],
     pub detector: Option<[&'a [f32]; 2]>,
+    pub sent: Sent<'a>,
+}
+
+/// Room for what the plugin sends from its note output.
+pub struct Sent<'a> {
+    count: &'a mut u32,
+    words: &'a mut [u64; MAX_EVENTS],
+}
+
+impl Sent<'_> {
+    pub fn write(&mut self, events: &[NoteEvent]) {
+        *self.count = events.len() as u32;
+        for (word, event) in self.words.iter_mut().zip(events) {
+            *word = encode(event);
+        }
+    }
 }
 
 impl SharedMemory {
@@ -195,6 +227,27 @@ impl SharedMemory {
         }
         true
     }
+
+    /// What the plugin has sent during the newest block, and whether that is all.
+    /// Only while it [`is_idle`](Self::is_idle).
+    pub fn sent_notes(&self) -> (impl Iterator<Item = NoteEvent>, bool) {
+        let block = self.block.get();
+        // SAFETY: as in `send`. Every bit pattern is a valid number, and `decode`
+        // believes none of them.
+        let read = move |i: usize| unsafe {
+            debug_assert!(i < MAX_EVENTS);
+            (&raw const (*block).sent).cast::<u64>().add(i).read()
+        };
+        // SAFETY: as above.
+        let (count, frames) = unsafe {
+            (
+                (&raw const (*block).sent_count).read() as usize,
+                (&raw const (*block).frames).read().min(MAX_BLOCK),
+            )
+        };
+        let events = (0..count.min(MAX_EVENTS)).filter_map(move |i| decode(read(i), frames));
+        (events, count <= MAX_EVENTS)
+    }
 }
 
 impl Shared {
@@ -238,7 +291,12 @@ impl Shared {
         // program, has filled it with valid values.
         let block = unsafe { &mut *self.block.get() };
         let started = Instant::now();
+        block.sent_count = 0;
         process(ReceivedBlock {
+            sent: Sent {
+                count: &mut block.sent_count,
+                words: &mut block.sent,
+            },
             detector: block
                 .keyed
                 .then(|| block.detector.each_ref().map(|c| &c[..block.frames])),
@@ -624,6 +682,28 @@ mod tests {
         assert_eq!((left, right), ([3.0; 7], [4.0; 7]));
         assert!(app.is_idle());
         assert!(server.join().unwrap());
+    }
+
+    #[test]
+    fn sent_notes_come_back_and_too_many_are_told() {
+        let (app, plugin) = pair();
+        let run = |sent: &[NoteEvent]| {
+            let none = std::iter::empty();
+            assert!(app.send(&TRANSPORT, none, soon(), &[0.0; 7], &[0.0; 7], None));
+            assert!(plugin.serve(Duration::ZERO, |mut block| block.sent.write(sent)));
+            let (events, is_complete) = app.sent_notes();
+            (events.collect::<Vec<_>>(), is_complete)
+        };
+        let beyond = NoteEvent { offset: 7, ..NOTE };
+        assert_eq!(run(&[NOTE, beyond, NOTE]), (vec![NOTE, NOTE], true));
+        assert_eq!(run(&[]), (vec![], true));
+        let full = [NOTE; MAX_EVENTS + 1];
+        assert_eq!(run(&full[1..]), (full[1..].to_vec(), true));
+        assert_eq!(run(&full), (full[1..].to_vec(), false));
+        // A block in which the plugin does not say anything has none.
+        assert!(app.send(&TRANSPORT, std::iter::empty(), soon(), &[0.0], &[0.0], None));
+        assert!(plugin.serve(Duration::ZERO, |_| {}));
+        assert_eq!(app.sent_notes().0.count(), 0);
     }
 
     #[test]

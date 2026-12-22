@@ -3,6 +3,7 @@
 mod callbacks;
 mod events;
 mod instantiate;
+mod midi_output;
 mod parameters;
 mod property;
 pub(crate) mod registry;
@@ -17,8 +18,12 @@ use std::rc::Rc;
 use std::sync::{Arc, atomic::Ordering::Relaxed};
 
 use crate::{
-    AudioConfig, HostError, PluginInfo, hosted::Hosted, main_thread::MainThreadDrop,
-    parameters::Catalog, parameters::gestures::EditQueue, process::KeyQueue,
+    AudioConfig, HostError, PluginInfo,
+    hosted::Hosted,
+    main_thread::MainThreadDrop,
+    parameters::Catalog,
+    parameters::gestures::EditQueue,
+    process::{KeyQueue, note_ports},
 };
 use callbacks::Block;
 use events::{Changes, Listener};
@@ -59,6 +64,7 @@ pub(crate) struct Plugin {
     rate: f64,
     info: PluginInfo,
     v3: bool,
+    note_ports: u32,
     main: MainThreadMarker,
     instance: Arc<MainThreadDrop<Instance>>,
 }
@@ -81,6 +87,7 @@ impl Plugin {
         let effect = kind != registry::INSTRUMENT;
         let channels = render::format(unit, rate, effect)?;
         Block::install(instance.block.get(), unit, effect)?;
+        let sends_notes = midi_output::install(instance.block.get(), unit);
         if offline {
             set(unit, kAudioUnitProperty_OfflineRender, GLOBAL, 1u32);
         }
@@ -109,6 +116,7 @@ impl Plugin {
             main,
             info: info.clone(),
             v3,
+            note_ports: note_ports(midi, sends_notes),
             rate,
             editor: RefCell::default(),
             changes,
@@ -160,6 +168,9 @@ impl Plugin {
 }
 
 impl Hosted for Plugin {
+    fn note_ports(&self) -> u32 {
+        self.note_ports
+    }
     fn latency(&self) -> u32 {
         self.latency.get()
     }

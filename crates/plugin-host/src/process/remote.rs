@@ -11,17 +11,27 @@ use std::time::{Duration, Instant};
 use moss_audio_engine::{AudioProcessor, MAX_EVENTS, NoteEvent, NoteKind, Transport};
 
 use super::client::Link;
+use super::shared_memory::{SENDS_NOTES, TAKES_NOTES};
 use crate::midi::{CONTROLLERS, controller};
+use crate::sent_notes::NoteOutput;
 
 /// Twice what the slowest plugin needs that is known so far. BA-1 plays no notes
 /// until it has heard 85 ms, and its timer has run after that. The filters of
 /// Repro-1 need 250 ms with a moving transport, or its first note has a thump.
 const LEAD_IN: Duration = Duration::from_millis(500);
 
+/// About a second. If the plugin is silent for that long, its notes end, too.
+const LONGEST_GAP: usize = 48_000;
+
 pub struct RemoteProcessor {
     /// Keeps the plugin alive for as long as the engine uses it.
     link: Arc<Link>,
     missed: MissedNotes,
+    output: NoteOutput,
+    /// The plugin has or gets a block whose notes were not fetched.
+    is_unread: bool,
+    /// How many frames came without a result since the last one.
+    gap: usize,
     detector: Box<[[f32; moss_audio_engine::MAX_BLOCK]; 2]>,
     keyed: bool,
     completed: bool,
@@ -40,6 +50,9 @@ impl RemoteProcessor {
             offline_timeout,
             pending: None,
             missed: MissedNotes::default(),
+            output: NoteOutput::default(),
+            is_unread: false,
+            gap: 0,
             detector: Box::new([[0.; moss_audio_engine::MAX_BLOCK]; 2]),
             keyed: false,
             completed: false,
@@ -74,6 +87,20 @@ impl AudioProcessor for RemoteProcessor {
         self.reset();
         self.silence = true;
         self.tail = 0;
+        self.output.forget();
+        self.is_unread = false;
+    }
+
+    fn takes_notes(&self) -> bool {
+        self.has_note_port(TAKES_NOTES)
+    }
+
+    fn sends_notes(&self) -> bool {
+        self.has_note_port(SENDS_NOTES)
+    }
+
+    fn sent_notes(&self) -> &[NoteEvent] {
+        self.output.events()
     }
 
     fn has_pending_echo(&self) -> bool {
@@ -117,6 +144,7 @@ impl AudioProcessor for RemoteProcessor {
             None => deadline,
         };
         self.completed = false;
+        self.output.clear();
         self.pending = self
             .send(transport, notes, deadline, left, right)
             .then_some(Pending { started, deadline });
@@ -140,6 +168,10 @@ impl AudioProcessor for RemoteProcessor {
             if has_result {
                 let plugin_nanos = process.shared.plugin_nanos.load(Relaxed);
                 process.timing.record(finished - started, plugin_nanos);
+                let (events, is_complete) = process.shared.sent_notes();
+                self.output.add(events, is_complete);
+                self.is_unread = false;
+                self.gap = 0;
             }
             if finished >= deadline {
                 // Perhaps just in time, but whatever comes after it has none left.
@@ -149,6 +181,11 @@ impl AudioProcessor for RemoteProcessor {
                 self.completed = true;
                 return true;
             }
+        }
+        self.gap = self.gap.saturating_add(left.len());
+        if self.gap >= LONGEST_GAP || self.link.process.has_ended() {
+            // Nobody else would end its notes.
+            self.output.release();
         }
         // Offline each missing block matters, even after a crash.
         if self.offline_timeout.is_some() {
@@ -172,6 +209,10 @@ struct Pending {
 }
 
 impl RemoteProcessor {
+    fn has_note_port(&self, port: u32) -> bool {
+        self.link.process.shared.note_ports.load(Acquire) & port != 0
+    }
+
     fn deadline(&self) -> Instant {
         self.pending
             .map_or_else(Instant::now, |pending| pending.deadline)
@@ -219,6 +260,15 @@ impl RemoteProcessor {
                 self.tail = self.tail.saturating_sub(left.len() as u32);
             }
         }
+        if self.is_unread && process.shared.is_idle() {
+            // The last block came too late. A note that starts or ends late is better
+            // than one that does neither.
+            let (events, is_complete) = process.shared.sent_notes();
+            let events = events.map(|event| NoteEvent { offset: 0, ..event });
+            self.output.add(events, is_complete);
+            self.is_unread = false;
+            self.gap = 0;
+        }
         let all_notes = self.missed.iter().chain(notes.iter().copied());
         if !process
             .shared
@@ -229,6 +279,7 @@ impl RemoteProcessor {
             self.count_late(deadline);
             return false;
         }
+        self.is_unread = true;
         // Even if the result is late, these notes reached the plugin.
         self.missed.sent(notes);
         true

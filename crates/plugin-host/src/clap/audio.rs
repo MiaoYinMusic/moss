@@ -6,8 +6,13 @@ use super::{
     events::{self, Events, Output},
     parameters::{Ranges, label},
 };
-use crate::{HostError, hosted::HostedProcessor, process::MissedNotes};
-use moss_audio_engine::{AudioProcessor, MAX_BLOCK};
+use crate::{
+    HostError,
+    hosted::HostedProcessor,
+    process::{MissedNotes, note_ports},
+    sent_notes::SentNotes,
+};
+use moss_audio_engine::{AudioProcessor, MAX_BLOCK, NoteEvent, NoteKind};
 use std::{
     ptr,
     sync::atomic::Ordering::{Acquire, Relaxed, Release},
@@ -21,6 +26,7 @@ struct Port {
     pointers: Vec<*mut f32>,
 }
 
+#[derive(Default)]
 struct Ports {
     ports: Vec<Port>,
     buffers: Vec<AudioBuffer>,
@@ -127,7 +133,9 @@ impl Ports {
 pub struct Layout {
     inputs: Ports,
     outputs: Ports,
+    /// Of the first input for notes. None without one.
     dialects: u32,
+    sends_notes: bool,
     ranges: Ranges,
     effect: bool,
 }
@@ -139,6 +147,7 @@ unsafe impl Send for Layout {}
 impl Layout {
     pub fn new(p: &Plugin, effect: bool, ranges: Ranges) -> Result<Self, HostError> {
         let mut dialects = 0;
+        let mut sends_notes = false;
         if let Some(ext) = p.note_ports()
             && let (Some(count), Some(get)) = (ext.count, ext.get)
         {
@@ -148,12 +157,25 @@ impl Layout {
                 if (1..=128).contains(&count(p, true)) && get(p, 0, true, &mut info) {
                     dialects = info.supported_dialects
                 }
+                sends_notes = (1..=128).contains(&count(p, false));
             }
         }
+        let has_sound = |input| {
+            let count = p.audio_ports().and_then(|ext| ext.count);
+            // SAFETY: inactive plugin, main thread.
+            count.is_some_and(|count| unsafe { count(p, input) } != 0)
+        };
+        // One that only makes notes needs no ports for sound.
+        let (inputs, outputs) = if sends_notes && !has_sound(false) {
+            Default::default()
+        } else {
+            (Ports::read(p, true)?, Ports::read(p, false)?)
+        };
         Ok(Self {
-            inputs: Ports::read(p, true)?,
-            outputs: Ports::read(p, false)?,
+            inputs,
+            outputs,
             dialects,
+            sends_notes,
             ranges,
             effect,
         })
@@ -169,6 +191,10 @@ impl Layout {
             .map(|p| p.name.clone())
             .collect()
     }
+    pub fn note_ports(&self) -> u32 {
+        let takes = self.dialects & (DIALECT_CLAP | DIALECT_MIDI) != 0;
+        note_ports(takes, self.sends_notes)
+    }
     pub fn side_chain(&self) -> bool {
         self.effect && self.inputs.ports.len() > 1
     }
@@ -181,6 +207,9 @@ pub struct Processor {
     stopped: rtrb::Producer<Layout>,
     edits: rtrb::Consumer<(u32, f64)>,
     events: Events,
+    /// Those of the last block.
+    sent: SentNotes,
+    has_restarted: bool,
     /// What came while the plugin was restarting.
     missed: MissedNotes,
     offline: bool,
@@ -211,6 +240,8 @@ impl Processor {
             stopped,
             edits,
             events: Events::new(),
+            sent: SentNotes::new(),
+            has_restarted: false,
             missed: MissedNotes::default(),
             offline,
             started: false,
@@ -233,6 +264,7 @@ impl Processor {
         if r.restart.load(Acquire) {
             self.stop();
             self.valid = false;
+            self.has_restarted = true;
             // Only one layout exists. Main returns it after reactivation.
             if let Some(layout) = self.layout.take()
                 && let Err(rtrb::PushError::Full(old)) = self.stopped.push(layout)
@@ -257,10 +289,23 @@ impl Processor {
         true
     }
 
+    /// After a restart the plugin has forgotten the notes that it has sent, and nobody
+    /// else would end them.
+    fn end_notes(&mut self) {
+        if std::mem::take(&mut self.has_restarted) {
+            let (controller, value) = (123, 0.);
+            self.sent.push(NoteEvent {
+                offset: 0,
+                key: 0,
+                kind: NoteKind::Control { controller, value },
+            });
+        }
+    }
+
     fn run(
         &mut self,
         transport: Option<&moss_audio_engine::Transport>,
-        notes: &[moss_audio_engine::NoteEvent],
+        notes: &[NoteEvent],
         l: &mut [f32],
         r: &mut [f32],
     ) -> bool {
@@ -269,6 +314,7 @@ impl Processor {
             if transport.is_none() {
                 return false;
             }
+            self.end_notes();
             if !self.offline {
                 self.missed.record(notes);
                 return false;
@@ -276,6 +322,9 @@ impl Processor {
             // Silence would go into the file unnoticed. If the main thread never
             // comes back, the app gives up on this block and the render fails.
             thread::sleep(Duration::from_millis(1));
+        }
+        if transport.is_some() {
+            self.end_notes();
         }
         let Some(layout) = &mut self.layout else {
             return false;
@@ -312,6 +361,7 @@ impl Processor {
             if process { frames } else { 1 },
             requests.loaded.swap(false, Acquire),
             rate,
+            (transport.is_some() && layout.sends_notes).then_some(&mut self.sent),
         );
         let out = output.list();
         let success = if process {
@@ -361,7 +411,8 @@ impl Processor {
             requests.refused.store(!accepted || !success, Relaxed);
             requests.setting.store(false, Release);
         }
-        if process && success {
+        // Without a port for sound, that passes.
+        if process && success && !layout.outputs.ports.is_empty() {
             layout.outputs.copy(0, l, r)
         }
         process && success
@@ -398,6 +449,9 @@ impl AudioProcessor for Processor {
         self.missed.reset();
         self.reset = true
     }
+    fn sent_notes(&self) -> &[NoteEvent] {
+        self.sent.as_slice()
+    }
     fn side_chain(&mut self, l: &[f32], r: &[f32]) {
         self.detector[0][..l.len()].copy_from_slice(l);
         self.detector[1][..r.len()].copy_from_slice(r);
@@ -417,11 +471,12 @@ impl AudioProcessor for Processor {
     fn process(
         &mut self,
         t: &moss_audio_engine::Transport,
-        notes: &[moss_audio_engine::NoteEvent],
+        notes: &[NoteEvent],
         _: Instant,
         l: &mut [f32],
         r: &mut [f32],
     ) {
+        self.sent.clear();
         self.valid = self.run(Some(t), notes, l, r);
         if !self.valid {
             l.fill(0.);

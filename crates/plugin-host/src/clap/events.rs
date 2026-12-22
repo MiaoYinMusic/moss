@@ -2,9 +2,11 @@
 
 use super::{abi::*, host::Requests, parameters::Ranges};
 use crate::{
-    ParameterEdit, TimedEdit, parameters::gestures::nanos_of, vst3::processor::BLOCK_EVENTS,
+    ParameterEdit, TimedEdit, midi, parameters::gestures::nanos_of, sent_notes::SentNotes,
+    vst3::processor::BLOCK_EVENTS,
 };
 use moss_audio_engine::NoteKind;
+use std::cell::RefCell;
 use std::ptr;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -129,7 +131,7 @@ impl Events {
                     }));
                 }
                 _ if midi => {
-                    if let Some((a, b, c)) = crate::midi::message(&note) {
+                    if let Some((a, b, c)) = midi::message(&note) {
                         self.push(Event::Midi(MidiEvent {
                             header: header::<MidiEvent>(EVENT_MIDI, time),
                             port_index: 0,
@@ -208,6 +210,8 @@ pub struct Output<'a> {
     muted: bool,
     start: u64,
     rate: f64,
+    /// `None` outside of a block, or without a port for them.
+    notes: Option<RefCell<&'a mut SentNotes>>,
 }
 
 impl<'a> Output<'a> {
@@ -218,6 +222,7 @@ impl<'a> Output<'a> {
         frames: u32,
         muted: bool,
         rate: f64,
+        notes: Option<&'a mut SentNotes>,
     ) -> Self {
         Self {
             requests,
@@ -227,6 +232,7 @@ impl<'a> Output<'a> {
             muted,
             start: nanos_of(moss_audio_engine::host_time()),
             rate,
+            notes: notes.map(RefCell::new),
         }
     }
     pub fn list(&self) -> OutputEvents {
@@ -235,6 +241,66 @@ impl<'a> Output<'a> {
             try_push: Some(push),
         }
     }
+
+    /// Returns `false` if there is no room for it.
+    fn send(&self, note: Option<moss_audio_engine::NoteEvent>) -> bool {
+        let (Some(notes), Some(note)) = (&self.notes, note) else {
+            // It is fine, but no device behind this one gets it.
+            return true;
+        };
+        notes.borrow_mut().push(note)
+    }
+}
+
+/// `None` for what the engine does not pass on, such as another port, or an expression
+/// of one note.
+fn note_of(e: &NoteEvent, frames: u32) -> Option<moss_audio_engine::NoteEvent> {
+    let key = u8::try_from(e.key).ok().filter(|key| *key < 128);
+    let kind = match e.header.kind {
+        EVENT_NOTE_ON if e.velocity > 0. => NoteKind::On {
+            velocity: e.velocity.min(1.) as f32,
+        },
+        EVENT_NOTE_ON | EVENT_NOTE_OFF | EVENT_NOTE_CHOKE => NoteKind::Off,
+        // The voice of a note has ended, but perhaps not its key.
+        _ => return None,
+    };
+    let every_key = e.key == -1 && kind == NoteKind::Off;
+    let (key, kind) = if every_key {
+        let (controller, value) = (123, 0.);
+        (0, NoteKind::Control { controller, value })
+    } else {
+        (key?, kind)
+    };
+    is_first_port(e.port_index).then_some(moss_audio_engine::NoteEvent {
+        offset: at(e.header.time, frames),
+        key,
+        kind,
+    })
+}
+
+fn expression_of(e: &NoteExpressionEvent, frames: u32) -> Option<moss_audio_engine::NoteEvent> {
+    if e.key != -1 || e.note_id != -1 || !e.value.is_finite() || !is_first_port(e.port_index) {
+        return None;
+    }
+    Some(moss_audio_engine::NoteEvent {
+        offset: at(e.header.time, frames),
+        key: 0,
+        kind: match e.expression {
+            EXPRESSION_PRESSURE => NoteKind::Pressure(e.value.clamp(0., 1.) as f32),
+            // The usual range of a pitch wheel, as in `prepare`.
+            EXPRESSION_TUNING => NoteKind::PitchBend((e.value / 2.).clamp(-1., 1.) as f32),
+            _ => return None,
+        },
+    })
+}
+
+fn is_first_port(index: i16) -> bool {
+    matches!(index, -1 | 0)
+}
+
+/// Rather at the edge of the block than lost, because it can be a release.
+fn at(time: u32, frames: u32) -> u32 {
+    time.min(frames - 1)
 }
 
 extern "C" fn push(list: *const OutputEvents, event: *const EventHeader) -> bool {
@@ -254,7 +320,33 @@ extern "C" fn push(list: *const OutputEvents, event: *const EventHeader) -> bool
     }
     // SAFETY: the payload may be unaligned. Check its exact size before reading it.
     let h = unsafe { event.read_unaligned() };
-    if h.space_id != CORE_EVENTS || h.time >= out.frames {
+    if h.space_id != CORE_EVENTS {
+        return false;
+    }
+    let size = h.size as usize;
+    // SAFETY: each checks the kind of the event and its size before reading it.
+    let sent = unsafe {
+        match h.kind {
+            EVENT_NOTE_ON..=EVENT_NOTE_END if size == size_of::<NoteEvent>() => Some(note_of(
+                &event.cast::<NoteEvent>().read_unaligned(),
+                out.frames,
+            )),
+            EVENT_NOTE_EXPRESSION if size == size_of::<NoteExpressionEvent>() => {
+                let e = event.cast::<NoteExpressionEvent>().read_unaligned();
+                Some(expression_of(&e, out.frames))
+            }
+            EVENT_MIDI if size == size_of::<MidiEvent>() => {
+                let e = event.cast::<MidiEvent>().read_unaligned();
+                let note = midi::event(at(h.time, out.frames), e.data);
+                Some(note.filter(|_| e.port_index == 0))
+            }
+            _ => None,
+        }
+    };
+    if let Some(note) = sent {
+        return out.send(note);
+    }
+    if h.time >= out.frames {
         return false;
     }
     let muted = out.muted || out.requests.loaded.load(Relaxed);

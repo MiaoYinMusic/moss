@@ -692,6 +692,10 @@ fn executable_name(_plist: &Path) -> Option<String> {
 // contain tabs and newlines, and paths need not be UTF-8.
 const HEADER: &[u8] = b"MossVST3\x01";
 
+/// Up to Moss 0.2.8, a CLAP bundle with nothing but note effects failed for this
+/// reason. Such a bundle is scanned once more.
+const NOTES_ONLY: &str = "only note plug-ins found";
+
 fn put(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
     out.extend_from_slice(bytes);
@@ -827,7 +831,7 @@ impl Cache {
             }
             let enabled = *input.split_off_first()? != 0;
             let tag = *input.split_off_first()?;
-            let state = match tag {
+            let mut state = match tag {
                 b'R' => {
                     let count = u64::from_le_bytes(input.split_off(..8)?.try_into().ok()?);
                     if count == 0 {
@@ -868,6 +872,11 @@ impl Cache {
                     },
                 },
             };
+            if let NeedsAttention { reason } = &state
+                && matches!(reason, ScanError::Failed(why) if why.contains(NOTES_ONLY))
+            {
+                state = Waiting;
+            }
             bundles.push(Bundle {
                 path,
                 stamp,
@@ -1407,6 +1416,22 @@ mod tests {
                 .collect::<String>(),
             expected
         );
+    }
+
+    #[test]
+    fn a_bundle_of_note_effects_that_an_older_moss_refused_is_scanned_again() {
+        let failed = |why: &str| Bundle {
+            state: NeedsAttention {
+                reason: ScanError::Failed(why.into()),
+            },
+            ..cached("a.clap", PluginId::clap("a"), "a")
+        };
+        let old = "only note plug-ins found. Moss needs an instrument or audio effect";
+        let mut cache = legacy_cache();
+        cache.bundles = vec![failed(old), failed("CLAP descriptors")];
+        let read = Cache::decode(&cache.encode()).unwrap();
+        assert_eq!(read.bundles[0].state, Waiting);
+        assert_eq!(read.bundles[1].state, cache.bundles[1].state);
     }
 
     #[test]

@@ -42,6 +42,8 @@ pub(crate) use keys::KeyQueue;
 pub use realtime::make_realtime;
 pub(crate) use remote::MissedNotes;
 pub use remote::Timing;
+#[cfg(target_os = "macos")]
+pub(crate) use shared_memory::note_ports;
 
 /// Set only for plugin processes.
 const VARIABLE: &str = "MOSS_PLUGIN_PROCESS";

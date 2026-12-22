@@ -29,6 +29,8 @@ pub(crate) trait Hosted {
     fn has_side_chain(&self) -> bool {
         false
     }
+    /// See [`note_ports`](crate::process::note_ports).
+    fn note_ports(&self) -> u32;
     /// All stereo outputs, the main one first. Empty if there is only that.
     fn output_names(&self) -> &[String] {
         &[]
