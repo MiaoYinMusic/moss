@@ -1030,3 +1030,43 @@ fn joining_in_opposite_orders_does_not_double_the_music() {
 fn a_later_cut_shows_the_notes_of_both_joins() {
     Partners::new(334351).run();
 }
+
+/// Three people: a taking back came late, or was made a second time, after somebody had built
+/// on what was there in between. Their regions ended in a neighbouring section.
+#[test]
+fn what_was_built_while_a_taking_back_came_late_stays_in_its_section() {
+    for seed in [20077449, 20096807, 30054503, 20182131, 20189817] {
+        eprintln!("seed {seed}");
+        Partners::new(seed).run();
+    }
+    for seed in [5075559, 30116163] {
+        eprintln!("seed {seed} who record");
+        Partners::who_record(seed).run();
+    }
+}
+
+/// One has drawn out a region over the music of the next one, while the computer of another
+/// moved it along with a section that he had moved.
+#[test]
+fn a_join_comes_apart_if_somebody_else_moves_the_region_that_it_drew_out() {
+    Partners::new(30108721).run();
+}
+
+/// A region that was made for a recording, and a copy of the recording that was made in a
+/// join of somebody else, or the old region that came back.
+#[test]
+fn a_recording_that_got_a_region_of_its_own_is_heard_once() {
+    for seed in [20177196, 20307130, 30087714, 2492294] {
+        eprintln!("seed {seed}");
+        Partners::who_record(seed).run();
+    }
+}
+
+/// Still wrong: in 10166242 a cut that is made again lands in a region that another has drawn
+/// out while the section moved, and in 1961922 a recording is copied twice, by two joins.
+#[test]
+#[ignore = "known to fail; see the comment"]
+fn still_in_another_section_or_twice() {
+    Partners::new(10166242).run();
+    Partners::who_record(1961922).run();
+}

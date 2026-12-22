@@ -32,6 +32,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 pub(crate) use reapply_edits::SPLIT;
+
+/// What brings back a region for a recording, or makes one.
+const KEEP_RECORDING: &str = "Keep Recording";
 use reapply_edits::{COPIED, Copied, Cut, KEEP_EDIT, Origins, source_in};
 use split_regions::Crossed;
 
@@ -688,6 +691,7 @@ impl Editor {
         let mut copied = self.gone_with_undo(&mut met);
         copied.extend(self.copied_without(count, &met));
         self.look_at_news(staying, count..end, copied, &mut met)?;
+        self.drop_spare_rescues()?;
         self.tell_of_notes_gone_with_parts(end, &mut met);
         // Only now, or a part of a region in another section would belong to a cut that
         // knows the new order already, and its author would not be told.
@@ -969,12 +973,31 @@ impl Editor {
         // Any other edit stays, whatever the order. So regions that were joined come apart
         // again if the other has deleted or shortened the one that they went into, or they
         // would be gone with it. The same if there is a new recording in one of them.
+        // Or if the other has moved it without the regions whose music went into it, unless
+        // it has rearranged the song: then its author is told, see `look_at`.
+        let zero = |w: &Write| match &w.value {
+            Value::Placement(place) => Some(place.zero()),
+            _ => None,
+        };
+        let moves_apart = |carrier: ObjectId, write: &Write| {
+            let mut drawn = (shape.heirs.iter())
+                .filter(|(region, heirs)| **region != carrier && heirs.contains(&carrier));
+            let place_of = |region: ObjectId| {
+                let mut writes = other.change.writes.iter();
+                writes.find(|w| (w.object, w.field) == (region, Field::PLACEMENT))
+            };
+            write.field == Field::PLACEMENT
+                && theirs.frames == Frames::Same
+                && drawn.any(|(region, _)| place_of(*region).and_then(zero) != zero(write))
+        };
         let breaks = |write: &Write| {
             shape.carriers.iter().any(|carrier| {
                 let is_newer = other.change.id > step.change.id;
                 let is_other = write.field == carrier.field && write.value != carrier.value;
                 carrier.object == write.object
-                    && (is_other && is_newer || write.deletes() && self.is_deleted(write.object))
+                    && (is_other && is_newer
+                        || write.deletes() && self.is_deleted(write.object)
+                        || moves_apart(carrier.object, write))
             })
         };
         let is_recorded = || {
@@ -1015,7 +1038,23 @@ impl Editor {
             if number <= least || history.is_settled(step.change.id) {
                 continue;
             }
-            let has_crossed = |other: &&Step| other.has_arrived && other.change.seen < number;
+            // What takes back a step again, because something older has come since, leaves
+            // out what was built on the first taking back. Also if its author knew that.
+            let renews_known = |other: &Step| {
+                let Some(gone) = other.change.takes_back() else {
+                    return false;
+                };
+                let is_new = other.number.is_none_or(|n| n > step.change.seen);
+                is_new
+                    && steps[..place].iter().any(|first| {
+                        first.change.id != other.change.id
+                            && first.change.id.is_behind(gone)
+                            && first.number.is_some_and(|n| n <= step.change.seen)
+                    })
+            };
+            let has_crossed = |other: &&Step| {
+                other.has_arrived && (other.change.seen < number || renews_known(other))
+            };
             let mut later = steps[place + 1..].iter().filter(has_crossed).peekable();
             if later.peek().is_none() {
                 continue;
@@ -1654,7 +1693,7 @@ impl Editor {
             });
             let mut objects = it.objects;
             objects.retain(|id| !has_notes || !self.is_clip(*id) || self.is_made(*id));
-            self.edit(ChangeKind::Automatic, "Keep Recording", |editor| {
+            self.edit(ChangeKind::Automatic, KEEP_RECORDING, |editor| {
                 for object in objects {
                     editor.put(object, Field::DELETED, false);
                 }
@@ -1674,7 +1713,7 @@ impl Editor {
             lost.retain(|it| !heard.contains(it));
         }
         let takes: Vec<_> = recorded.keys().copied().collect();
-        let takes = self.edit(ChangeKind::Automatic, "Keep Recording", |editor| {
+        let takes = self.edit(ChangeKind::Automatic, KEEP_RECORDING, |editor| {
             Ok(editor.show_recordings(&takes, &lost))
         })?;
         for (id, region) in takes {
@@ -1686,9 +1725,77 @@ impl Editor {
         Ok(())
     }
 
+    /// A region that was made for a recording, see [`Self::look_at_news`], goes again when
+    /// all that it shows is heard in another region again: what had hidden it has been taken
+    /// back since. Only if nobody has done anything to it, or the notes would play twice.
+    fn drop_spare_rescues(&mut self) -> Result<(), EditError> {
+        let steps = &self.history.steps;
+        let made = steps.iter().enumerate().filter(|(_, step)| {
+            self.is_by_me(step)
+                && step.change.kind == ChangeKind::Automatic
+                && step.change.label == KEEP_RECORDING
+        });
+        let made = made.flat_map(|(place, step)| {
+            let born = step.change.writes.iter();
+            let born = born.filter(|w| w.value == Value::Birth(Birth::Clip));
+            born.map(move |w| (place, w.object))
+        });
+        let untouched = made.filter(|(place, region)| {
+            let mut later = steps[place + 1..].iter();
+            !later.any(|step| step.change.writes.iter().any(|w| w.object == *region))
+        });
+        let regions: Vec<_> = untouched.map(|(_, region)| region).collect();
+        if regions.is_empty() {
+            return Ok(());
+        }
+        // One of two that show the same stays.
+        let spare = |editor: &Self| {
+            let project = &editor.project;
+            let mut spare = Vec::new();
+            for region in &regions {
+                let Some(clip) = project.clip(crate::ClipId(*region)) else {
+                    continue;
+                };
+                if !matches!(editor.birth(clip.source.0), Some(Birth::Midi { .. })) {
+                    continue;
+                }
+                let notes = project.notes(clip.source);
+                let shows = |clip: &Clip, note: &crate::Note| {
+                    clip.source_start < note.end() && note.start < clip.source_end
+                };
+                let shown: Vec<_> = notes.iter().filter(|note| shows(clip, note)).collect();
+                let others: Vec<_> = (project.clips())
+                    .filter(|other| other.id != clip.id && other.source == clip.source)
+                    .filter(|other| !spare.contains(&other.id.0))
+                    .collect();
+                let is_heard = |note: &&crate::Note| others.iter().any(|other| shows(other, note));
+                if !shown.is_empty() && shown.iter().all(is_heard) {
+                    spare.push(*region);
+                }
+            }
+            spare
+        };
+        let now = spare(self);
+        if now.is_empty() {
+            return Ok(());
+        }
+        let settled = self.as_settled(spare);
+        let gone: Vec<_> = now.into_iter().filter(|it| settled.contains(it)).collect();
+        if gone.is_empty() {
+            return Ok(());
+        }
+        self.edit(ChangeKind::Automatic, "Play Recording Once", |editor| {
+            for region in gone {
+                editor.put(region, Field::DELETED, true);
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
     /// Whether all of a recording is heard, now or as soon as everybody has taken back what
     /// has to go.
-    fn is_heard(&mut self, recording: ChangeId) -> bool {
+    pub(super) fn is_heard(&mut self, recording: ChangeId) -> bool {
         let is_heard = |editor: &Self| editor.silent_in(recording).is_some_and(|it| it.is_empty());
         is_heard(self) || self.as_settled(is_heard)
     }
@@ -1989,6 +2096,12 @@ impl Editor {
         } else {
             change.seen
         };
+        // Every taking back puts back what was written by those who knew less. So the song
+        // can also have changed around steps of mine that its author knew.
+        let seen_moved = match change.takes_back() {
+            Some(_) => change.seen_before(self),
+            None => seen_around,
+        };
         let shape = self.shape_of(theirs);
         found.crossed.extend(self.crossed_by(place, &blind));
         // What I make again in the regions of one step can have been copied by the next one.
@@ -2062,6 +2175,8 @@ impl Editor {
                     Some(what) => self.meet(met, id, change.id, Outcome::Lost, what),
                     None => drop(found.around.insert(id, change.id)),
                 }
+            } else if shape.frames != Frames::Same && step.number.is_none_or(|n| n > seen_moved) {
+                found.around.insert(id, change.id);
             }
         }
         if !is_seen {

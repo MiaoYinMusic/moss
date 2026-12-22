@@ -749,7 +749,14 @@ impl Editor {
         let all = self.played_in(&step.change);
         for (from, mut played) in all {
             let clips = self.showing(from);
-            played.retain(|it| silent.contains(&it.id) && !it.is_in(&clips));
+            // Or a copy of it that was made in another source, which can have got a region
+            // just now.
+            let copies = self.past().copies(SourceId(from));
+            played.retain(|it| {
+                silent.contains(&it.id)
+                    && !it.is_in(&clips)
+                    && !self.is_heard_in_copy(it.id, SourceId(from), &copies)
+            });
             // All takes of a cycle lie at the same place. The last one is heard.
             let Some(last) = played.last() else {
                 continue;

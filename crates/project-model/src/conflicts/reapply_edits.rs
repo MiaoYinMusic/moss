@@ -374,7 +374,16 @@ impl Editor {
     pub(super) fn make_again(&mut self, mut copied: Vec<Copied>, met: &mut Vec<Met>) {
         for i in 0..copied.len() {
             let Copied { by, join, .. } = copied[i];
-            for mine in std::mem::take(&mut copied[i].missing) {
+            for mut mine in std::mem::take(&mut copied[i].missing) {
+                // What I have played is not played a second time if a region shows it already,
+                // perhaps one that was made for it.
+                mine.retain(|id| {
+                    let step = self.history.step(*id);
+                    !step.is_some_and(|step| step.change.is_recording()) || !self.is_heard(*id)
+                });
+                if mine.is_empty() {
+                    continue;
+                }
                 let outcome = match self.edit_copies(&mine, join) {
                     Some(Ok(id)) => {
                         // The same person can have gone on with the region.
