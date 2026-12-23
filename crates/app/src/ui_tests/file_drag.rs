@@ -49,7 +49,7 @@ fn midi(r: &Rig, conductor: bool) -> PathBuf {
     path
 }
 
-fn project(cx: &mut TestAppContext) -> Rig<'_> {
+pub(super) fn project(cx: &mut TestAppContext) -> Rig<'_> {
     let parts = support::Rig::without_project("file-drag");
     let mut session = Session::create(&parts.song(), parts.setup()).unwrap();
     session
@@ -430,7 +430,7 @@ fn the_first_midi_files_meter_and_tempo_also_apply_to_queued_audio(cx: &mut Test
     });
 }
 
-fn open_panel(r: &mut Rig, kind: Instrument) -> moss_project_model::SlotId {
+pub(super) fn open_panel(r: &mut Rig, kind: Instrument) -> moss_project_model::SlotId {
     let track = r.project(|p| p.tracks_in_order()[1].id);
     let slot = r.document.update(r.cx, |w, cx| {
         w.with_session(cx, |s| {

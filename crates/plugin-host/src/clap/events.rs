@@ -2,9 +2,11 @@
 
 use super::{abi::*, host::Requests, parameters::Ranges};
 use crate::{
-    ParameterEdit, TimedEdit, parameters::gestures::nanos_of, vst3::processor::BLOCK_EVENTS,
+    ParameterEdit, TimedEdit, midi, parameters::gestures::nanos_of, sent_notes::SentNotes,
+    vst3::processor::BLOCK_EVENTS,
 };
 use moss_audio_engine::NoteKind;
+use std::cell::RefCell;
 use std::ptr;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -129,7 +131,7 @@ impl Events {
                     }));
                 }
                 _ if midi => {
-                    if let Some((a, b, c)) = crate::midi::message(&note) {
+                    if let Some((a, b, c)) = midi::message(&note) {
                         self.push(Event::Midi(MidiEvent {
                             header: header::<MidiEvent>(EVENT_MIDI, time),
                             port_index: 0,
@@ -208,6 +210,37 @@ pub struct Output<'a> {
     muted: bool,
     start: u64,
     rate: f64,
+    /// `None` outside of a block, or without a port for them.
+    notes: Option<RefCell<Notes<'a>>>,
+}
+
+type Notes<'a> = (&'a mut SentNotes, &'a mut Voices);
+
+/// The number that the plugin has given to the newest note of each key, or -1. It can
+/// end a note by this number alone.
+pub struct Voices([i32; 128]);
+
+impl Default for Voices {
+    fn default() -> Self {
+        Self([-1; 128])
+    }
+}
+
+impl Voices {
+    fn start(&mut self, key: u8, id: i32) {
+        // A number can be used again.
+        for voice in &mut self.0 {
+            if *voice == id {
+                *voice = -1;
+            }
+        }
+        self.0[usize::from(key)] = id;
+    }
+
+    fn key_of(&self, id: i32) -> Option<u8> {
+        let key = self.0.iter().position(|voice| *voice == id)?;
+        Some(key as u8)
+    }
 }
 
 impl<'a> Output<'a> {
@@ -218,6 +251,7 @@ impl<'a> Output<'a> {
         frames: u32,
         muted: bool,
         rate: f64,
+        notes: Option<Notes<'a>>,
     ) -> Self {
         Self {
             requests,
@@ -227,6 +261,7 @@ impl<'a> Output<'a> {
             muted,
             start: nanos_of(moss_audio_engine::host_time()),
             rate,
+            notes: notes.map(RefCell::new),
         }
     }
     pub fn list(&self) -> OutputEvents {
@@ -235,6 +270,100 @@ impl<'a> Output<'a> {
             try_push: Some(push),
         }
     }
+
+    /// Returns `false` if there is no room for it.
+    fn send(&self, note: Sent) -> bool {
+        let Some(notes) = &self.notes else {
+            return true;
+        };
+        let (sent, voices) = &mut *notes.borrow_mut();
+        let note = match note {
+            // It is fine, but no device behind this one gets it.
+            Sent::Nothing => None,
+            Sent::Event(event) => Some(event),
+            Sent::Voice(id, event) => {
+                voices.start(event.key, id);
+                Some(event)
+            }
+            // Without its key it has ended before.
+            Sent::EndOf(id, event) => voices
+                .key_of(id)
+                .map(|key| moss_audio_engine::NoteEvent { key, ..event }),
+        };
+        note.is_none_or(|note| sent.push(note))
+    }
+}
+
+/// What an event says to the devices behind the plugin.
+enum Sent {
+    /// The engine does not pass it on, such as another port, or an expression of one
+    /// note.
+    Nothing,
+    Event(moss_audio_engine::NoteEvent),
+    /// A note starts that has this number.
+    Voice(i32, moss_audio_engine::NoteEvent),
+    /// The end of the note with this number, whose key the plugin does not say.
+    EndOf(i32, moss_audio_engine::NoteEvent),
+}
+
+impl From<Option<moss_audio_engine::NoteEvent>> for Sent {
+    fn from(event: Option<moss_audio_engine::NoteEvent>) -> Self {
+        event.map_or(Self::Nothing, Self::Event)
+    }
+}
+
+fn note_of(e: &NoteEvent, frames: u32) -> Sent {
+    let key = u8::try_from(e.key).ok().filter(|key| *key < 128);
+    let kind = match e.header.kind {
+        EVENT_NOTE_ON if e.velocity > 0. => NoteKind::On {
+            velocity: e.velocity.min(1.) as f32,
+        },
+        EVENT_NOTE_ON | EVENT_NOTE_OFF | EVENT_NOTE_CHOKE => NoteKind::Off,
+        // The voice of a note has ended, but perhaps not its key.
+        _ => return Sent::Nothing,
+    };
+    if !is_first_port(e.port_index) {
+        return Sent::Nothing;
+    }
+    let offset = at(e.header.time, frames);
+    let event = |key, kind| moss_audio_engine::NoteEvent { offset, key, kind };
+    match (key, kind) {
+        (Some(key), NoteKind::Off) => Sent::Event(event(key, kind)),
+        (Some(key), _) => Sent::Voice(e.note_id, event(key, kind)),
+        (None, NoteKind::Off) if e.key == -1 && e.note_id >= 0 => {
+            Sent::EndOf(e.note_id, event(0, kind))
+        }
+        (None, NoteKind::Off) if e.key == -1 => {
+            let (controller, value) = (123, 0.);
+            Sent::Event(event(0, NoteKind::Control { controller, value }))
+        }
+        _ => Sent::Nothing,
+    }
+}
+
+fn expression_of(e: &NoteExpressionEvent, frames: u32) -> Option<moss_audio_engine::NoteEvent> {
+    if e.key != -1 || e.note_id != -1 || !e.value.is_finite() || !is_first_port(e.port_index) {
+        return None;
+    }
+    Some(moss_audio_engine::NoteEvent {
+        offset: at(e.header.time, frames),
+        key: 0,
+        kind: match e.expression {
+            EXPRESSION_PRESSURE => NoteKind::Pressure(e.value.clamp(0., 1.) as f32),
+            // The usual range of a pitch wheel, as in `prepare`.
+            EXPRESSION_TUNING => NoteKind::PitchBend((e.value / 2.).clamp(-1., 1.) as f32),
+            _ => return None,
+        },
+    })
+}
+
+fn is_first_port(index: i16) -> bool {
+    matches!(index, -1 | 0)
+}
+
+/// Rather at the edge of the block than lost, because it can be a release.
+fn at(time: u32, frames: u32) -> u32 {
+    time.min(frames - 1)
 }
 
 extern "C" fn push(list: *const OutputEvents, event: *const EventHeader) -> bool {
@@ -254,7 +383,33 @@ extern "C" fn push(list: *const OutputEvents, event: *const EventHeader) -> bool
     }
     // SAFETY: the payload may be unaligned. Check its exact size before reading it.
     let h = unsafe { event.read_unaligned() };
-    if h.space_id != CORE_EVENTS || h.time >= out.frames {
+    if h.space_id != CORE_EVENTS {
+        return false;
+    }
+    let size = h.size as usize;
+    // SAFETY: each checks the kind of the event and its size before reading it.
+    let sent = unsafe {
+        match h.kind {
+            EVENT_NOTE_ON..=EVENT_NOTE_END if size == size_of::<NoteEvent>() => {
+                let e = event.cast::<NoteEvent>().read_unaligned();
+                Some(note_of(&e, out.frames))
+            }
+            EVENT_NOTE_EXPRESSION if size == size_of::<NoteExpressionEvent>() => {
+                let e = event.cast::<NoteExpressionEvent>().read_unaligned();
+                Some(expression_of(&e, out.frames).into())
+            }
+            EVENT_MIDI if size == size_of::<MidiEvent>() => {
+                let e = event.cast::<MidiEvent>().read_unaligned();
+                let note = midi::event(at(h.time, out.frames), e.data);
+                Some(note.filter(|_| e.port_index == 0).into())
+            }
+            _ => None,
+        }
+    };
+    if let Some(note) = sent {
+        return out.send(note);
+    }
+    if h.time >= out.frames {
         return false;
     }
     let muted = out.muted || out.requests.loaded.load(Relaxed);

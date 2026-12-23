@@ -1210,6 +1210,35 @@ fn two_uploaders_can_restore_a_deleted_file_for_a_waiting_reader() {
 }
 
 #[test]
+fn shortened_history_leaves_a_partial_upload_alone() {
+    let temp = Temp::new();
+    let path = temp.0.join("changes");
+    let mut log = change_log::Log::open(&path).unwrap();
+    log.append(&[change(1)]).unwrap();
+    let store = files::Store::new(temp.0.clone(), Arc::default());
+    let audio = vec![7; CHUNK_SIZE + 1];
+    let hash = Sha256::digest(&audio).into();
+    let total = audio.len() as u64;
+    let chunk = &audio[..CHUNK_SIZE];
+    assert!(matches!(
+        store.put(hash, total, 0, chunk.to_vec()).unwrap(),
+        Reply::Resume(_, offset) if offset == CHUNK_SIZE as u64
+    ));
+
+    fs::write(&path, []).unwrap();
+    let error = log.append(&[change(2)]).unwrap_err();
+    assert_eq!(fs::metadata(path).unwrap().len(), 0);
+    let part = temp.0.join(hex(&hash)).with_extension("part");
+    assert_eq!(fs::read(part).unwrap(), chunk);
+    assert_eq!(
+        error.to_string(),
+        "The server is missing part of the project history. Stop using the old invitation. \
+         Compare everyone's edits and check for recordings that haven't arrived before sharing \
+         a verified copy as a new project."
+    );
+}
+
+#[test]
 fn a_shortened_open_log_must_not_acknowledge_a_hole() {
     let temp = Temp::new();
     let path = temp.0.join("record");

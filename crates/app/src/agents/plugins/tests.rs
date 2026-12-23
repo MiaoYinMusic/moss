@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::presenters::support::{Rig, TempFolder};
+use gpui::AppContext as _;
 use std::os::unix::fs::symlink;
 
 fn folders() -> (TempFolder, Home, PathBuf) {
@@ -103,6 +104,7 @@ fn record(origin: &Path, build: u64) -> Record {
         origin: origin.into(),
         agent: "A".into(),
         allowed: ["A".into()].into(),
+        keys: vec![],
         when: 1,
         build,
         sha256: "01".repeat(32),
@@ -178,9 +180,9 @@ fn consent_is_serial_and_decline_prevents_another_prompt_until_reset(
         queue.access(3, true, cx);
         assert_eq!(queue.tick(&mut rig, cx), Some(q.clone()));
         assert_eq!(fs::read_dir(&cx.global::<Home>().root).unwrap().count(), 0);
-        assert!(!queue.has_declines());
+        assert!(!queue.has_declines(cx));
         queue.access(q.job, false, cx);
-        assert!(queue.has_declines());
+        assert!(queue.has_declines(cx));
         assert!(queue.tick(&mut rig, cx).is_none());
         assert!(queue.tick(&mut rig, cx).is_none());
         for id in 1..=2 {
@@ -197,8 +199,8 @@ fn consent_is_serial_and_decline_prevents_another_prompt_until_reset(
         assert_eq!(queue.tick(&mut rig, cx).unwrap().path, second);
         queue.reconnect("A");
         assert_eq!(queue.refused.len(), 1);
-        queue.retry();
-        assert!(!queue.has_declines());
+        queue.retry(cx);
+        assert!(!queue.has_declines(cx));
     });
 }
 
@@ -338,12 +340,13 @@ fn an_installed_id_is_reserved_except_for_its_existing_profile_build() {
 fn consent_survives_a_failed_check_until_removal(cx: &mut gpui::TestAppContext) {
     let (_dir, home, path) = folders();
     let mut rig = Rig::new("Anna");
-    let desk = ActionRunner::new("A");
+    let mut desk = ActionRunner::new("A");
     let mut queue = Queue::default();
     cx.update(|cx| {
         cx.set_global(home);
         let args = json!({"action":"add","path":path});
-        queue.call(&rig, &desk, "A", &args, cx).unwrap();
+        let added = queue.call(&rig, &desk, "A", &args, cx).unwrap();
+        let key = added["key"].as_str().unwrap().to_owned();
         let q = queue.tick(&mut rig, cx).unwrap();
         assert_eq!(
             queue.requests[0].state.borrow()["waiting"],
@@ -353,18 +356,436 @@ fn consent_survives_a_failed_check_until_removal(cx: &mut gpui::TestAppContext) 
         // No library is open, so the first request fails before a record exists.
         assert!(queue.tick(&mut rig, cx).is_none());
         assert!(queue.requests.is_empty());
-        queue.call(&rig, &desk, "A", &args, cx).unwrap();
+        let failed = desk.job(&mut rig, q.job).unwrap();
+        assert!(failed["error"].as_str().unwrap().contains("library"));
+        // Others with the same name may read the job, so it has no key.
+        assert!(failed.get("key").is_none());
+        let keyed = json!({"action":"add","path":path,"key":key});
+        let again = queue.call(&rig, &desk, "A", &keyed, cx).unwrap();
+        assert!(again.get("key").is_none());
         assert!(queue.tick(&mut rig, cx).is_none());
         let home = cx.global_mut::<Home>();
-        assert!(home.allows(&q));
-        assert!(!home.allows(&Question {
-            agent: "B".into(),
-            ..q.clone()
-        }));
+        assert!(home.allows(Some(&key), &path));
+        assert!(!home.allows(None, &path));
+        assert!(!home.allows(Some(&key), &path.with_extension("vst3")));
         home.records.push(record(&path, 1));
         home.forget(0);
-        assert!(!home.allows(&q));
+        assert!(!home.allows(Some(&key), &path));
     });
+}
+
+#[gpui::test]
+fn a_second_client_with_the_same_name_asks_for_itself(cx: &mut gpui::TestAppContext) {
+    let (_dir, home, path) = folders();
+    let mut rig = Rig::new("Anna");
+    let mut first = ActionRunner::new("Codex");
+    let mut second = ActionRunner::with_shared("Codex", first.shared());
+    let mut queue = Queue::default();
+    cx.update(|cx| {
+        cx.set_global(home);
+        let args = json!({"action":"add","path":path});
+        let added = queue.call(&rig, &first, "Codex", &args, cx).unwrap();
+        let key = added["key"].as_str().unwrap().to_owned();
+        let asked = queue.tick(&mut rig, cx).unwrap();
+        queue.answer(&asked, true, cx);
+        queue.tick(&mut rig, cx);
+        assert!(
+            second
+                .job(&mut rig, asked.job)
+                .unwrap()
+                .get("key")
+                .is_none()
+        );
+        // The same name without the key has to ask for itself.
+        let own = queue.call(&rig, &second, "Codex", &args, cx).unwrap();
+        assert_ne!(own["key"], key);
+        let again = queue.tick(&mut rig, cx).unwrap();
+        assert_eq!((again.job, again.changed), (asked.job + 1, false));
+        queue.answer(&again, false, cx);
+        // A key that Moss never gave is no better. The name was declined.
+        let mut wrong = args.clone();
+        wrong["key"] = "0".repeat(32).into();
+        queue.call(&rig, &second, "Codex", &wrong, cx).unwrap();
+        assert!(queue.tick(&mut rig, cx).is_none());
+        assert!(queue.tick(&mut rig, cx).is_none());
+        for job in [asked.job + 1, asked.job + 2] {
+            let error = &second.job(&mut rig, job).unwrap()["error"];
+            assert!(error.as_str().unwrap().contains("Declined"));
+        }
+        // Declining the other one leaves the first alone.
+        let keyed = json!({"action":"add","path":path,"key":key});
+        queue.call(&rig, &first, "Codex", &keyed, cx).unwrap();
+        assert!(queue.tick(&mut rig, cx).is_none());
+        let reply = first.job(&mut rig, asked.job + 3).unwrap();
+        assert!(!reply["error"].as_str().unwrap().contains("Declined"));
+        // A key for one path counts for another only after the person allows it.
+        let other = path.with_extension("vst3");
+        fs::create_dir(&other).unwrap();
+        let elsewhere = json!({"action":"add","path":other,"key":key});
+        let added = queue.call(&rig, &first, "Codex", &elsewhere, cx).unwrap();
+        assert!(added.get("key").is_none());
+        let asked = queue.tick(&mut rig, cx).unwrap();
+        assert_eq!(asked.path, other);
+        queue.answer(&asked, true, cx);
+        assert!(cx.global::<Home>().allows(Some(&key), &other));
+    });
+}
+
+fn installed(home: &Path, path: &Path, keys: &[&str]) -> Record {
+    let mut r = record(path, 1);
+    r.sha256 = hex(&files::bundle(path, None, &AtomicBool::new(false)).unwrap());
+    for key in keys {
+        keep(&mut r.keys, key);
+    }
+    fs::create_dir(r.folder(home)).unwrap();
+    fs::create_dir(r.bundle(home)).unwrap();
+    for entry in fs::read_dir(path).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), r.bundle(home).join(entry.file_name())).unwrap();
+    }
+    fs::write(
+        r.folder(home).join("record.json"),
+        serde_json::to_vec(&r).unwrap(),
+    )
+    .unwrap();
+    r
+}
+
+fn wait(mut check: Reply<()>) -> Result<(), PluginError> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Poll::Ready(answer) = check.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            return answer;
+        }
+        assert!(Instant::now() < deadline, "the check takes too long");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// What the person gets asked once the checks since the start are done.
+fn asked_after_start(queue: &mut Queue, s: &mut Session, cx: &mut App) -> Option<Question> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let asked = queue.changed(s, cx);
+        if cx.global::<Home>().checks.is_empty() {
+            return asked;
+        }
+        assert!(Instant::now() < deadline, "the checks take too long");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Until Moss has hashed the files that the person allowed again.
+fn allow_changed(queue: &mut Queue, asked: &Question, s: &mut Session, cx: &mut App) {
+    queue.answer(asked, true, cx);
+    assert!(queue.again.is_some());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while queue.again.is_some() {
+        assert_eq!(queue.changed(s, cx), None, "asked while hashing");
+        assert!(Instant::now() < deadline, "the hash takes too long");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[gpui::test]
+fn only_the_files_that_the_person_allowed_load_without_a_question(cx: &mut gpui::TestAppContext) {
+    let (_dir, home, path) = folders();
+    let root = home.root.clone();
+    let r = installed(&root, &path, &[]);
+    let info = r.infos(&root).remove(0);
+    let code = r.bundle(&root).join("binary");
+    let mut rig = Rig::new("Anna");
+    let mut queue = Queue::default();
+    cx.update(|cx| {
+        cx.set_global(Home::open(root.clone()).unwrap());
+        assert_eq!(asked_after_start(&mut queue, &mut rig, cx), None);
+        let guard = cx.global::<Home>().guard();
+        // Only the profile's own builds are checked.
+        let mut elsewhere = info.clone();
+        elsewhere.path = path.clone();
+        assert!(guard(&elsewhere).is_none());
+        wait(guard(&info).unwrap()).unwrap();
+        assert_eq!(queue.changed(&mut rig, cx), None);
+
+        // A check that began earlier does not load it either, whatever it saw.
+        let earlier = guard(&info).unwrap();
+        fs::write(&code, b"other").unwrap();
+        let Err(PluginError::NotAllowed(why)) = wait(guard(&info).unwrap()) else {
+            panic!("a changed build must not load");
+        };
+        assert!(wait(earlier).is_err());
+        assert!(why.contains("Gain changed since you allowed it"), "{why}");
+        // Even if the person declined another client with the same name.
+        queue.refused.insert(("A".into(), path.clone()));
+        let asked = queue.changed(&mut rig, cx).unwrap();
+        assert_eq!((asked.agent.as_str(), &asked.path), ("A", &path));
+        assert!(asked.changed);
+        // Until the person answers, it does not even look again.
+        fs::write(&code, b"first").unwrap();
+        assert!(wait(guard(&info).unwrap()).is_err());
+        assert_eq!(
+            cx.global::<Home>().look(&rig)["plugins"][0]["changed"],
+            true
+        );
+
+        fs::write(&code, b"other").unwrap();
+        allow_changed(&mut queue, &asked, &mut rig, cx);
+        assert_eq!(queue.changed(&mut rig, cx), None);
+        wait(guard(&info).unwrap()).unwrap();
+        // Its slots start again, also those that failed with the files as before.
+        assert_eq!(cx.global::<Home>().records[0].build, 2);
+        // A check that began before a new build does not count for the new one.
+        let before = guard(&info).unwrap();
+        let home = cx.global_mut::<Home>();
+        home.records[0].build += 1;
+        home.remember();
+        let Err(PluginError::NotAllowed(why)) = wait(before) else {
+            panic!("an old check must not let the new build load");
+        };
+        assert!(why.contains("new build"), "{why}");
+        assert_eq!(queue.changed(&mut rig, cx), None);
+    });
+    // The next start remembers what the person allowed, and sees the next change.
+    let reopened = Home::open(root.clone()).unwrap();
+    let hash = files::bundle(&r.bundle(&root), None, &AtomicBool::new(false)).unwrap();
+    assert_eq!(reopened.records[0].sha256, hex(&hash));
+    assert!(reopened.skipped.is_empty());
+    fs::write(&code, b"third").unwrap();
+    cx.update(|cx| {
+        cx.set_global(Home::open(root.clone()).unwrap());
+        let asked = asked_after_start(&mut queue, &mut rig, cx).unwrap();
+        assert!(asked.changed);
+        assert!(wait(cx.global::<Home>().guard()(&info).unwrap()).is_err());
+        queue.answer(&asked, false, cx);
+        assert_eq!(queue.changed(&mut rig, cx), None);
+        assert!(queue.has_declines(cx));
+        // The next project has a queue of its own, and does not ask either.
+        queue = Queue::default();
+        assert_eq!(queue.changed(&mut rig, cx), None);
+        assert!(queue.has_declines(cx));
+        queue.retry(cx);
+        assert_eq!(queue.changed(&mut rig, cx), Some(asked.clone()));
+
+        // A new build ends a decline, so the next change asks again.
+        queue.answer(&asked, false, cx);
+        let trust = cx.global::<Home>().trust.clone();
+        trust.borrow_mut().blocked.remove(&path);
+        assert_eq!(queue.changed(&mut rig, cx), None);
+        assert!(!queue.has_declines(cx));
+        // A click that comes too late changes nothing.
+        queue.answer(&asked, false, cx);
+        queue.answer(&asked, true, cx);
+        assert!(!queue.has_declines(cx) && queue.again.is_none());
+        trust
+            .borrow_mut()
+            .blocked
+            .insert(path.clone(), Blocked::Changed);
+        assert_eq!(queue.changed(&mut rig, cx), Some(asked.clone()));
+
+        // Files that cannot be read are not allowed, and Settings → Plug-ins tells.
+        fs::remove_dir_all(r.bundle(&root)).unwrap();
+        queue.answer(&asked, true, cx);
+        // A double click does not decline it.
+        queue.answer(&asked, true, cx);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while queue.again.is_some() {
+            assert_eq!(queue.changed(&mut rig, cx), None);
+            assert!(Instant::now() < deadline, "the hash takes too long");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!queue.has_declines(cx));
+        assert_eq!(cx.global::<Home>().skipped(), [r.folder(&root)]);
+    });
+}
+
+#[gpui::test]
+fn a_bundle_that_cannot_be_read_is_named_in_settings(cx: &mut gpui::TestAppContext) {
+    let (_dir, home, path) = folders();
+    let root = home.root.clone();
+    let r = installed(&root, &path, &[]);
+    let info = r.infos(&root).remove(0);
+    let link = r.bundle(&root).join("outside");
+    symlink(&path, &link).unwrap();
+    let mut rig = Rig::new("Anna");
+    let mut queue = Queue::default();
+    let tab = cx.update(|cx| {
+        let cache = root.parent().unwrap().join("cache");
+        let lib = PluginLibrary::open_with_scanner(cache, vec![], |_| panic!("no scan")).unwrap();
+        crate::settings::plugins_tab::share(lib, cx);
+        cx.set_global(Home::open(root.clone()).unwrap());
+        refresh(cx);
+        cx.new(crate::settings::plugins_tab::PluginsTab::new)
+    });
+    cx.read(|cx| assert_eq!(tab.read(cx).shown()[0].0, "Ready"));
+    // The check at the start finds it. There is nothing to ask, since Moss could not
+    // record what the person allows.
+    cx.update(|cx| {
+        assert_eq!(asked_after_start(&mut queue, &mut rig, cx), None);
+        assert_eq!(cx.global::<Home>().skipped(), [r.folder(&root)]);
+        let entry = &cx.global::<Home>().look(&rig)["plugins"][0];
+        assert_eq!(
+            (&entry["changed"], &entry["unreadable"]),
+            (&false.into(), &true.into())
+        );
+        let Err(PluginError::NotAllowed(why)) = wait(cx.global::<Home>().guard()(&info).unwrap())
+        else {
+            panic!("files that cannot be read must not load");
+        };
+        assert!(why.contains("could not check Gain") && why.contains("Settings → Plug-ins"));
+    });
+    cx.read(|cx| {
+        let (state, detail) = tab.read(cx).shown()[0];
+        assert_eq!(state, "Unreadable");
+        assert!(detail.contains("add the original bundle again"));
+    });
+    // The next load looks again.
+    fs::remove_file(link).unwrap();
+    cx.update(|cx| {
+        wait(cx.global::<Home>().guard()(&info).unwrap()).unwrap();
+        assert_eq!(queue.changed(&mut rig, cx), None);
+        assert!(cx.global::<Home>().skipped().is_empty());
+    });
+    cx.read(|cx| assert_eq!(tab.read(cx).shown()[0].0, "Ready"));
+    // A changed one says where the person can answer, before and after a decline.
+    fs::write(r.bundle(&root).join("binary"), b"other").unwrap();
+    let mut asked = None;
+    cx.update(|cx| {
+        wait(cx.global::<Home>().guard()(&info).unwrap()).unwrap_err();
+        asked = queue.changed(&mut rig, cx);
+    });
+    cx.read(|cx| {
+        let (state, detail) = tab.read(cx).shown()[0];
+        assert_eq!(state, "Changed");
+        assert!(detail.contains("Moss window"));
+    });
+    cx.update(|cx| {
+        queue.answer(&asked.unwrap(), false, cx);
+        queue.changed(&mut rig, cx);
+    });
+    cx.read(|cx| assert!(tab.read(cx).shown()[0].1.contains("Settings → Agents")));
+}
+
+#[gpui::test]
+fn allow_goes_on_when_the_build_it_waits_for_is_cancelled(cx: &mut gpui::TestAppContext) {
+    let (_dir, home, path) = folders();
+    let root = home.root.clone();
+    let r = installed(&root, &path, &["secret"]);
+    fs::write(r.bundle(&root).join("binary"), b"other").unwrap();
+    let mut rig = Rig::new("Anna");
+    let mut desk = ActionRunner::new("A");
+    let mut queue = Queue::default();
+    cx.update(|cx| {
+        cx.set_global(Home::open(root.clone()).unwrap());
+        let asked = asked_after_start(&mut queue, &mut rig, cx).unwrap();
+        let args = json!({"action":"add","path":path,"key":"secret"});
+        let added = queue.call(&rig, &desk, "A", &args, cx).unwrap();
+        // It is being checked, for as long as `_tx` lives.
+        let (_tx, rx) = mpsc::channel();
+        queue.requests[0].worker = Some(rx);
+        queue.answer(&asked, true, cx);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while queue.again.as_ref().unwrap().hash.is_none() {
+            assert_eq!(queue.changed(&mut rig, cx), None);
+            assert!(Instant::now() < deadline, "the hash takes too long");
+            thread::sleep(Duration::from_millis(1));
+        }
+        // The time for saving settings begins only after the build.
+        queue.again.as_mut().unwrap().start -= Duration::from_secs(11);
+        assert_eq!(queue.changed(&mut rig, cx), None);
+        let again = queue.again.as_ref().expect("the build may still arrive");
+        assert!(again.start.elapsed() < Duration::from_secs(10));
+        // Agents are switched off. Nobody takes the request from the queue.
+        queue.cancel_active();
+        assert!(desk.cancel(&mut rig, added["job"].as_u64().unwrap()));
+        assert_eq!(queue.changed(&mut rig, cx), None);
+        assert!(
+            queue.again.is_none(),
+            "it waits for a build that never comes"
+        );
+        assert_eq!(queue.requests.len(), 1);
+        assert_eq!(cx.global::<Home>().records[0].build, 2);
+        let info = r.infos(&root).remove(0);
+        wait(cx.global::<Home>().guard()(&info).unwrap()).unwrap();
+    });
+}
+
+#[gpui::test]
+fn a_build_queued_with_the_new_key_needs_no_answer_of_its_own(cx: &mut gpui::TestAppContext) {
+    let (_dir, home, path) = folders();
+    let mut rig = Rig::new("Anna");
+    let mut desk = ActionRunner::new("A");
+    let mut queue = Queue::default();
+    cx.update(|cx| {
+        cx.set_global(home);
+        // First declined, then allowed.
+        for yes in [false, true] {
+            queue.retry(cx);
+            let args = json!({"action":"add","path":path});
+            let first = queue.call(&rig, &desk, "A", &args, cx).unwrap();
+            let key = first["key"].as_str().unwrap().to_owned();
+            // The person has not answered yet when the next builds arrive.
+            let keyed = json!({"action":"add","path":path,"key":key});
+            let next = [(); 2].map(|()| queue.call(&rig, &desk, "A", &keyed, cx).unwrap());
+            assert!(next.iter().all(|answer| answer.get("key").is_none()));
+            let asked = queue.tick(&mut rig, cx).unwrap();
+            queue.answer(&asked, yes, cx);
+            while !queue.requests.is_empty() {
+                assert_eq!(queue.tick(&mut rig, cx), None, "asked twice");
+            }
+            assert_eq!(cx.global::<Home>().allows(Some(&key), &path), yes);
+            for answer in [&first, &next[0], &next[1]] {
+                let job = answer["job"].as_u64().unwrap();
+                let error = desk.job(&mut rig, job).unwrap()["error"].to_string();
+                // An allowed one gets as far as the library, which is not open here.
+                assert!(error.contains(if yes { "library" } else { "Declined" }));
+            }
+        }
+    });
+}
+
+#[gpui::test]
+fn an_agent_allowed_by_an_older_moss_asks_once_more(cx: &mut gpui::TestAppContext) {
+    let (_dir, home, path) = folders();
+    let root = home.root.clone();
+    let r = installed(&root, &path, &[]);
+    // Moss 0.2.8 wrote names only.
+    let mut old = serde_json::to_value(&r).unwrap();
+    old.as_object_mut().unwrap().remove("keys");
+    fs::write(r.folder(&root).join("record.json"), old.to_string()).unwrap();
+    let mut rig = Rig::new("Anna");
+    let desk = ActionRunner::new("A");
+    let mut queue = Queue::default();
+    cx.update(|cx| {
+        let home = Home::open(root.clone()).unwrap();
+        assert!(home.skipped.is_empty() && home.records[0].keys.is_empty());
+        cx.set_global(home);
+        assert_eq!(asked_after_start(&mut queue, &mut rig, cx), None);
+        let args = json!({"action":"add","path":path});
+        let added = queue.call(&rig, &desk, "A", &args, cx).unwrap();
+        let key = added["key"].as_str().unwrap().to_owned();
+        let asked = queue.tick(&mut rig, cx).unwrap();
+        assert!(!asked.changed);
+        queue.answer(&asked, true, cx);
+        queue.tick(&mut rig, cx);
+        let keyed = json!({"action":"add","path":path,"key":key});
+        queue.call(&rig, &desk, "A", &keyed, cx).unwrap();
+        assert!(queue.tick(&mut rig, cx).is_none());
+    });
+    // A record of this version keeps the key over a restart, but not the key itself.
+    let echo = path.with_file_name("Echo.clap");
+    fs::create_dir(&echo).unwrap();
+    fs::write(echo.join("binary"), b"echo").unwrap();
+    let mut r = installed(&root, &echo, &["secret"]);
+    let saved = fs::read_to_string(r.folder(&root).join("record.json")).unwrap();
+    assert!(!saved.contains("secret") && saved.contains(&digest("secret")));
+    let reopened = Home::open(root).unwrap();
+    assert!(reopened.allows(Some("secret"), &r.origin));
+    assert!(!reopened.allows(Some("other"), &r.origin));
+    for n in 0..9 {
+        keep(&mut r.keys, &n.to_string());
+    }
+    assert_eq!(r.keys.len(), 8);
+    assert_eq!(r.keys.last(), Some(&digest("8")));
 }
 
 #[test]

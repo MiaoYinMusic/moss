@@ -55,6 +55,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Tracks area and Piano Roll | ⌃⌥-scroll or pinch | Zoom horizontally around the pointer |
 | Dragging | Press ⌃ / ⌃⇧ after starting the drag | Snap to a division or a finer step / snap to a single displayed tick. Holding ⌃ before clicking opens a menu |
 | Shortcut menus | Two-finger click, right-click or ⌃-click | Open menus on track headers, regions, empty track space, the Piano Roll, channel strips and plug-in slots. Clicking an unselected item selects it first. Clicking a selected item keeps the full selection |
+| Open menus | ↑ / ↓, Return, Esc | Mark an item, choose it, close the menu. ← / → also move the mark in a list with several columns. Until the menu closes, key commands do not reach the project |
 
 ## Projects, windows and tracks
 
@@ -91,7 +92,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Tracks area | Click Scissors in the toolbar, then click a region | Split at the pointer. Click the arrow next to Scissors to return to the Pointer tool |
 | Regions | Semicolon | Move the start of the selection to the playhead |
 | Regions and notes | ⌫ or Delete / ⌥← / ⌥→ | Delete selection / nudge left / nudge right |
-| MIDI | ⌥↑ / ⌥↓ | Transpose up / down one semitone |
+| MIDI | ⌥↑ / ⌥↓, ⌥⇧↑ / ⌥⇧↓ | Transpose up / down one semitone or one octave, also from Functions. A region, or the notes selected in the Piano Roll, moves only if every note stays between C−2 and G8. A message names the regions that stay. Regions that show the same notes, such as aliases, move or stay together. The halves of a split region do not hold each other back |
 | Software instrument channel strip | Click MIDI FX | Insert an effect. Click its name to open the panel. Drag to reorder. Arpeggiator and Chord each have eight presets |
 | MIDI region inspector | Apply MIDI Effects to Region | Write the result to selected regions, remove sustain events used by the arpeggiator, keep other controllers and bypass MIDI effects on the same track. ⌘Z restores everything in one step |
 | More in the region inspector, Piano Roll toolbar | Q-Swing, Q-Strength, Q-Range | Set swing, strength and distance from the grid, then use Quantize |
@@ -120,6 +121,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Computer keyboard | ⌘K | Show or hide Musical Typing. Playing keys take priority while open. Space and R still work |
 | Musical Typing | A W S E D F T G Y H U J K O L P ; ' | Play 18 consecutive semitones from left to right. You can also click the keys |
 | Musical Typing | Z / X, C / V, Tab, 1 / 2 | Lower / raise octave, decrease / increase velocity, hold for sustain, bend down / up |
+| MIDI keyboards and Musical Typing | Record → Keyboard Transpose +1 Semitone / Keyboard Transpose −1 Semitone / Reset Keyboard Transpose | Play C and hear D. Also − and + in the Musical Typing panel and in Settings → MIDI. Double-click the value to reset it. These commands have no keys. See [Play in another key](../features/instruments-and-routing.md#play-in-another-key) |
 | Plug-ins | V | Hide or restore plug-in windows. If there is no previous set, open the selected track’s plug-ins |
 
 ## Recording and take folders
@@ -148,7 +150,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Audio | ⇧⌘I | Import an audio file at the playhead |
 | Audio | Drag an upper corner or ⌃⇧-drag either edge | Set fade in or fade out length in milliseconds. Drag the line vertically to change curvature. ⌃-click the line for a menu with Remove Fade. For a fade out, the menu also offers Out, X, EqP and X S. The last three center on a join and play as Out without one. Drag either upper corner at a join to resize the whole crossfade. Each side can span up to the shorter region’s length. Split inside a crossfade and both pieces continue along the original curve. Click a line to select the region under the pointer. Dragging the line changes the left region’s fade out |
 | Regions | Drag menu above the tracks | Overlap keeps overlaps. No Overlap trims covered material underneath. X-Fade cuts halfway through each overlap with an adjacent audio region you can hear and adds an equal-power crossfade only at the two ends of the dragged group. This setting affects only mouse drags on your Mac |
-| Audio | ⌃⌥G | Normalize Region Gain sets gain by peak or integrated loudness. Measure together, by track or by region. Loudness needs at least 400 ms. If a group has measurable loudness, shorter regions get the same gain. Moss skips silent files and limits gain to ±30 dB |
+| Audio | ⌃⌥G | Normalize Region Gain sets gain by true peak (dBTP) or integrated loudness (LUFS). Measure together, by track or by region. Loudness needs at least 400 ms. If a group has measurable loudness, shorter regions get the same gain. Moss skips silent files and limits gain to ±30 dB |
 | Audio | Inspector → More → Reverse | Play the trimmed passage backward from its end at the left edge. Flex Time suspends reverse. Flex Pitch allows reverse without moving the region. Flatten take folders first so each region has one recording |
 | Regions | ⌥-drag the lower-right corner, or either lower corner for MIDI | Stretch selected regions by the same ratio. MIDI and tempo-following audio use beats. Other audio uses seconds. Audio keeps its pitch. For audio regions, you can also double-click Stretch in the inspector and enter 25 to 400. Use 100 to reset. Moss makes MIDI aliases independent before changing notes and controllers |
 | Audio | ⌃F | Toggle Flex on selected audio tracks. On first use Moss analyzes the sound. Clear drum hits get Slicing and other audio gets Polyphonic. Turning Flex off and on keeps the algorithm |
@@ -232,7 +234,7 @@ Drag an audio or MIDI file over Tracks to see where each region will land and ho
 
 | Key or gesture | Missing feature |
 | --- | --- |
-| Audio Units | Moss lists only AUv2 and AUv3 instruments (aumu), effects (aufx) and MIDI-controlled effects (aumf) registered by the system for the current architecture. MIDI-controlled effects receive their instrument track’s MIDI. Panners, generators, offline-only plug-ins and MIDI processors are unsupported. Only mono or stereo main buses work |
+| Audio Units | Moss lists only AUv2 and AUv3 instruments (aumu), effects (aufx) and MIDI-controlled effects (aumf) registered by the system for the current architecture. MIDI-controlled effects receive their instrument track’s MIDI, or the notes that a plug-in before them sends. Panners, generators, offline-only plug-ins and MIDI processors are unsupported. Only mono or stereo main buses work |
 | B / T / ⌃⌘P | Browser / tool menu / global plug-in search and insertion. For now, click an empty slot to search |
 | Tab | Switch focus between editing areas. Click with the mouse for now |
 | ⇧R | Capture what you just played without starting recording |

@@ -21,7 +21,9 @@ impl Library {
     /// After plugins_tab::install, before opening the first project.
     pub fn new(system: Rc<SystemPlugins>, cx: &mut App) -> Self {
         if cx.has_global::<crate::agents::plugins::Home>() {
-            cx.global_mut::<crate::agents::plugins::Home>().system = Rc::downgrade(&system);
+            let home = cx.global_mut::<crate::agents::plugins::Home>();
+            home.system = Rc::downgrade(&system);
+            system.check_before_load(home.guard());
         }
         let source = plugins_tab::library(cx);
         let catalog = cx.new(|cx| {

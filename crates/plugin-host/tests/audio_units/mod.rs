@@ -214,6 +214,31 @@ pub(super) fn fixture(_: &Plugins) {
         assert!(blocks == expected, "{}", code.escape_ascii());
         assert_eq!(rig.process.timing().refused, refused);
     }
+    let mut octave = load(&fixture_unit(*b"octv"), false);
+    assert!(octave.process.takes_notes() && octave.process.sends_notes());
+    assert!(!octave.processor.only_makes_notes());
+    // The point divides the block, and the notes keep their place in it.
+    let notes = [
+        super::at(7, note(60, true)),
+        point(100, LEVEL, 0.5),
+        control(100, 64, 1.),
+        super::at(200, note(60, false)),
+    ];
+    octave.input = 0.5;
+    let (left, _) = octave.block(Instant::now() + LONG, &notes);
+    assert_eq!((left[99], left[100]), (0.5, 0.5));
+    let sent = [
+        super::at(7, note(72, true)),
+        control(100, 64, 1.),
+        super::at(200, note(72, false)),
+    ];
+    assert_eq!(octave.processor.sent_notes(), sent);
+    octave.block(Instant::now() + LONG, &[]);
+    assert_eq!(octave.processor.sent_notes(), []);
+    let mut plain = load(&fixture_unit(*b"gain"), false);
+    assert!(!plain.process.takes_notes() && !plain.process.sends_notes());
+    plain.block(Instant::now() + LONG, &[note(60, true)]);
+    assert_eq!(plain.processor.sent_notes(), []);
     let mut crashed = load(&fixture_unit(*b"exit"), false);
     assert_eq!(
         crashed.play_within(Duration::from_millis(100), &[]).0,

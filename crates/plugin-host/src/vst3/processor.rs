@@ -20,7 +20,8 @@ use vst3::Steinberg::kResultOk;
 use crate::main_thread::MainThreadDrop;
 use crate::midi::{CONTROLLERS, controller};
 use crate::parameters::edits::Edit;
-use crate::vst3::com::{EventList, ParameterChanges, interface};
+use crate::sent_notes::SentNotes;
+use crate::vst3::com::{EventList, ParameterChanges, SentEvents, interface};
 use crate::vst3::{BusLayout, Buses, Instance};
 
 /// A full live block plus all retriggers, controllers and parameters that
@@ -50,8 +51,9 @@ pub struct Processor {
     keyed: bool,
     outputs: BusBuffers,
     notes: ComWrapper<EventList>,
-    /// Required by the interface, but not routed anywhere.
-    output_events: ComWrapper<EventList>,
+    output_events: ComWrapper<SentEvents>,
+    /// Those of the last block.
+    sent: SentNotes,
     parameters: ComWrapper<ParameterChanges>,
     played: HashMap<u32, usize>,
     output_parameters: ComWrapper<ParameterChanges>,
@@ -86,7 +88,8 @@ impl Processor {
             inputs: BusBuffers::new(buses.inputs),
             outputs: BusBuffers::new(buses.outputs),
             notes: EventList::new(MAX_EVENTS + 2 * 128),
-            output_events: EventList::new(MAX_EVENTS),
+            output_events: SentEvents::new(),
+            sent: SentNotes::new(),
             played: HashMap::with_capacity(crate::MAX_PARAMETERS),
             parameters: ParameterChanges::input(MAX_EDITS + BLOCK_EVENTS),
             output_parameters: ParameterChanges::new(MAX_OUTPUT_PARAMETERS),
@@ -121,7 +124,7 @@ impl Processor {
         self.parameters.prepare();
         self.output_parameters.clear();
         self.notes.clear();
-        self.output_events.clear();
+        self.output_events.begin(0);
         // SAFETY: all-zero is valid for this C struct. Null buses and context
         // denote a parameter-only call.
         let mut data: ProcessData = unsafe { mem::zeroed() };
@@ -140,6 +143,9 @@ impl Processor {
 }
 
 impl AudioProcessor for Processor {
+    fn sent_notes(&self) -> &[NoteEvent] {
+        self.sent.as_slice()
+    }
     fn output_pair(&self, pair: u8, l: &mut [f32], r: &mut [f32]) {
         if let Some(range) = self.outputs.pairs.get(usize::from(pair)) {
             self.outputs.read(range.clone(), l, r);
@@ -186,7 +192,7 @@ impl AudioProcessor for Processor {
             }
         }
         self.parameters.prepare();
-        self.output_events.clear();
+        self.output_events.begin(frames);
         self.output_parameters.clear();
 
         let mut context = process_context(transport, self.sample_rate);
@@ -207,13 +213,17 @@ impl AudioProcessor for Processor {
         // SAFETY: the plugin is active, and every pointer in `data` is valid
         // during the call.
         let result = unsafe { self.instance.processor.process(&mut data) };
+        self.output_events.finish(&mut self.sent);
 
         if from_app {
             self.instance.handler.edits.finish(result == kResultOk);
         }
         self.refused = result != kResultOk;
         if !self.refused {
-            self.outputs.read_main(left, right);
+            // One that only makes notes lets the sound pass.
+            if !self.instance.only_makes_notes() {
+                self.outputs.read_main(left, right);
+            }
             for (id, value) in self.parameters.played_values() {
                 self.instance
                     .playback
@@ -460,7 +470,12 @@ pub(crate) mod tests {
 
     impl Fixture {
         fn new(inputs: &[Bus], outputs: &[Bus]) -> Self {
+            Self::with_events(inputs, outputs, [0; 2])
+        }
+
+        fn with_events(inputs: &[Bus], outputs: &[Bus], event_buses: [i32; 2]) -> Self {
             let plugin = TestPlugin::new(inputs, outputs);
+            plugin.script().event_buses = event_buses;
             let mut instance = Instance::new(plugin.factory(), &COMPONENT_ID).unwrap();
             let buses = instance.activate(48_000.0, false).unwrap();
             let instance = Arc::new(MainThreadDrop::new(instance));
@@ -539,6 +554,32 @@ pub(crate) mod tests {
         let mut fixture = Fixture::new(&[MAIN_STEREO], &[MAIN_STEREO]);
         fixture.plugin.script().failing_call = Some("process");
         assert_eq!(fixture.process(&[]), (0.0, 0.0));
+    }
+
+    #[test]
+    fn sends_notes_and_lets_the_sound_pass_if_it_makes_none() {
+        for (outputs, sound) in [(&[][..], (0.5, 1.0)), (&[MAIN_STEREO], (1.0, 2.0))] {
+            let mut fixture = Fixture::with_events(&[], outputs, [1, 1]);
+            assert!(fixture.instance.takes_notes() && fixture.instance.sends_notes());
+            assert_eq!(fixture.instance.only_makes_notes(), outputs.is_empty());
+            let on = NoteEvent {
+                offset: 3,
+                key: 60,
+                kind: NoteKind::On { velocity: 1.0 },
+            };
+            let off = NoteEvent {
+                offset: 7,
+                key: 60,
+                kind: NoteKind::Off,
+            };
+            let before = ALLOCATIONS.get();
+            // The test plugin sends what it hears.
+            assert_eq!(fixture.process(&[on, off]), sound);
+            assert_eq!(fixture.processor.sent_notes(), [on, off]);
+            assert_eq!(fixture.process(&[]), sound);
+            assert_eq!(fixture.processor.sent_notes(), []);
+            assert_eq!(ALLOCATIONS.get(), before);
+        }
     }
 
     #[test]

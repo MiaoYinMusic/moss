@@ -33,6 +33,8 @@ pub struct Script {
     pub inputs: Vec<Bus>,
     pub active: Vec<(BusDirection, int32)>,
     pub outputs: Vec<Bus>,
+    /// How many inputs and outputs it has for events.
+    pub event_buses: [int32; 2],
     /// The call that returns an error.
     pub failing_call: Option<&'static str>,
     pub calls: Vec<&'static str>,
@@ -168,7 +170,7 @@ impl IComponentTrait for Component {
     unsafe fn getBusCount(&self, media: MediaType, direction: BusDirection) -> int32 {
         let script = self.0.script();
         if media != kAudio as MediaType {
-            0
+            script.event_buses[usize::from(direction != kInput as BusDirection)]
         } else if direction == kInput as BusDirection {
             script.inputs.len() as int32
         } else {

@@ -520,7 +520,7 @@ impl ProjectWindow {
     fn render_lcd(
         &mut self,
         room: Lcd,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let display = self.layout.display;
@@ -528,6 +528,11 @@ impl ProjectWindow {
         let shows_time =
             display == Display::Time || display == Display::BeatsAndTime && !room.only_first;
         let shows_project = display == Display::BeatsAndProject && !room.only_first;
+        let shows_division = shows_project && !room.no_division;
+        if !shows_division && self.open_popup == Some(Popup::Division) {
+            // The menu goes with its button. Unseen, it would still take the keys.
+            self.close_popup(window, cx);
+        }
         let mut parts = Vec::new();
         parts.extend(shows_beats.then(|| self.render_beats(cx)));
         parts.extend(shows_time.then(|| self.render_time(cx)));
@@ -535,7 +540,7 @@ impl ProjectWindow {
             parts.push(self.render_tempo(cx));
             parts.push(self.render_signature(cx));
             parts.extend(room.key.then(|| self.render_key(cx)));
-            parts.extend((!room.no_division).then(|| self.render_division(window, cx)));
+            parts.extend(shows_division.then(|| self.render_division(window, cx)));
         }
         parts.extend(room.load.then(|| self.render_load(cx)));
         let choose = div()

@@ -8,7 +8,7 @@ use crate::{
     playback_plan::{Need, audio_clip, need_of},
     state::Core,
 };
-use moss_audio_engine::PlanClip;
+use moss_audio_engine::{FRAME_EPSILON, PlanClip};
 use moss_project_model::{
     AudioSpan, Clip, ClipId, EditError, MAX_CLIP_GAIN_DB, TempoMap, Ticks, TrackKind,
 };
@@ -24,7 +24,9 @@ pub enum GainProcess {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GainMethod {
+    /// True peak in dBTP.
     Peak,
+    /// Integrated, in LUFS.
     Loudness,
 }
 
@@ -283,13 +285,26 @@ impl Request {
                 let mut meter = Meter::default();
                 let parts = groups.get(&c.id).map_or(&[][..], Vec::as_slice);
                 let range = range.clone().unwrap_or(c.start..c.repeats_until);
-                PlanClip::visit_region(parts, &tempo, range, |l, r| {
+                let frame =
+                    |tick| (tempo.frames_between(range.start, tick) + FRAME_EPSILON).floor() as i64;
+                if let Some(first) = parts.first().filter(|p| p.start == range.start) {
+                    meter.true_peak.start_region(|i| sample(first, i));
+                }
+                PlanClip::visit_region(parts, &tempo, range.clone(), |l, r| {
                     for (&a, &b) in l.iter().zip(r) {
                         meter.add(a.into(), b.into());
                     }
                     signals.report(i as f32 / clips.len() as f32)
                 });
-                result.regions.insert(c.id, meter.finish());
+                let levels = if let Some(last) = parts.last().filter(|p| p.end >= range.end) {
+                    let end = frame(range.end) - frame(last.start);
+                    let peak = std::mem::take(&mut meter.true_peak)
+                        .finish_region(|i| sample(last, end + i));
+                    meter.levels(peak)
+                } else {
+                    meter.finish()
+                };
+                result.regions.insert(c.id, levels);
             }
             Ok(result)
         }));
@@ -324,6 +339,20 @@ impl Request {
     }
 }
 
+/// The frame of the recording so far from the start of the clip. It can lie outside.
+fn sample(clip: &PlanClip, offset: i64) -> [f64; 2] {
+    let frames = clip.samples.as_chunks::<2>().0;
+    let first = clip.first_frame.min(frames.len() as u64) as i64;
+    let i = if clip.reversed {
+        first - 1 - offset
+    } else {
+        first + offset
+    };
+    frames
+        .get(i as usize)
+        .map_or([0.; 2], |frame| frame.map(f64::from))
+}
+
 fn apply(
     core: &mut Core,
     clips: &[Clip],
@@ -339,7 +368,7 @@ fn apply(
     let level = |c: &Clip| {
         let l = result.regions[&c.id];
         match target.method {
-            GainMethod::Peak => l.peak_dbfs,
+            GainMethod::Peak => l.true_peak_dbtp,
             GainMethod::Loudness => l.loudness_lufs,
         }
     };

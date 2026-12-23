@@ -394,6 +394,31 @@ impl Project {
         let PassageSound::Live { zero, .. } = passage.sound else {
             return None;
         };
+        self.performance_of_passage(passage, zero)
+    }
+
+    /// The notes of the file that goes in, for effects that hear them. The recipe has
+    /// them in that of the file. `None` if these effects do not hear them either while
+    /// their owner plays the song, who then has a file of the instrument or of other
+    /// effects, or if another version was chosen.
+    pub fn notes_of_file(&self, job: &PrintJob) -> Option<crate::Performance> {
+        let passage = &job.passage;
+        let PassageSound::Notes {
+            zero,
+            fit: Fit::Exact | Fit::Uncut,
+            ..
+        } = passage.sound
+        else {
+            return None;
+        };
+        let owner = self.instrument(passage.track)?.owner;
+        let clip = self.clip(*passage.clips.first()?)?;
+        let is_live =
+            job.input.is_none() && clip.sound_from == passage.track && owner == job.segment.owner;
+        is_live.then(|| self.performance_of_passage(passage, zero))?
+    }
+
+    fn performance_of_passage(&self, passage: &Passage, zero: Ticks) -> Option<crate::Performance> {
         let mut clip = self.clip(*passage.clips.first()?)?.clone();
         clip.start = passage.start;
         clip.source_start = passage.start - zero;

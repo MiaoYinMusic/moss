@@ -563,3 +563,35 @@ fn pitch_drags_send_one_operation_on_release(cx: &mut TestAppContext) {
             notes
         }] if notes.len() == 2 && notes[1].shift == -45));
 }
+
+#[gpui::test]
+fn octave_commands_move_flex_pitch_notes_by_twelve_hundred_cents(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let track = rig.project.project().clip(DRUMS).unwrap().track;
+    rig.project
+        .set_track_flex(track, Some(FlexMode::Pitch))
+        .unwrap();
+    rig.show(&[DRUMS]);
+    let at = rig.read(|e| {
+        let r = e.region(DRUMS).unwrap();
+        e.bar(r, r.notes().next().unwrap(), 0).center()
+    });
+    rig.click(at, 1);
+    rig.cx.simulate_keystrokes("cmd-a");
+    rig.take();
+    // As from the menus, and by key.
+    rig.cx.dispatch_action(crate::commands::TransposeOctaveUp);
+    rig.cx.dispatch_action(crate::commands::TransposeOctaveDown);
+    rig.cx.simulate_keystrokes("alt-shift-up alt-up");
+    let shifts: Vec<_> = (rig.take().into_iter())
+        .map(|event| match event {
+            AudioEvent::Pitch {
+                clip: DRUMS,
+                action: PitchAction::Shift(cents),
+                notes,
+            } => (cents, notes.len()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(shifts, [(1200, 2), (-1200, 2), (1200, 2), (100, 2)]);
+}

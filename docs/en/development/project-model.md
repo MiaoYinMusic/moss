@@ -253,7 +253,7 @@ If you have already received a collaborator’s move into a stack, undoing stack
 | One edits a key or time signature and the other moves a different section there slightly later | The incoming section supplies its signature. Moss tells the earlier editor that their change has no effect. Undoing the arrangement change restores it |
 | One changes the key inside a section and the other moves another section after it | The key applies until the next key signature, including the incoming section if it has no key of its own. Neither person gets a notice. Doing so would require extra signature writes or many notifications on every move |
 | Both add chords at the same place | Both remain in the document. Each lasts only until the next starts. At equal starts the newer chord appears |
-| One deletes a region or track or joins regions while the other records into them | The recording survives and plays once. Moss restores deleted items and reverses joins. If no part shows it after a split or a take-back removes its region, it gets a region of its own. A later deletion or join by the performer or someone who has received the recording stands |
+| One trims or deletes a region, deletes a track or joins regions while the other records into them | The recording survives. Moss restores deleted items and reverses joins. If no part shows it after a split or a take-back removes its region, it gets a region of its own and Moss tells the performer. An alias elsewhere counts as showing the recording. Moss never deletes the region it made. If someone undoes the edit that hid the recording, both regions play it until someone deletes one. A later deletion or join by the performer or someone who has received the recording stands |
 | Write automation for the same control or tempo | Separate ranges both survive. For overlapping or touching ranges the first to reach the server wins. Deletes and pastes count as writes. Individual drags of different points both survive |
 | Bounce the same material or make two connections that together form a feedback loop | The first to reach the server stands. Moss takes back the entire later step. A track, its regions and its enclosing Summing Stack count as the same material |
 | Connect the same instrument output pair | The first connection wins. The other bus stays empty |
@@ -261,7 +261,7 @@ If you have already received a collaborator’s move into a stack, undoing stack
 | Edit pitch and gain of one note or edit different sample zones | Both edits survive |
 | Put two stacks inside each other | Moss breaks one link using the output cycle rule |
 
-**Timestamps** combine server-corrected time with a counter and never fall below the highest time seen. An inaccurate clock affects which change wins. All copies still converge.
+**Timestamps** combine server-corrected time with a counter and never fall below the highest time seen. Offline, Moss uses the [last correction](sharing.md#changes-and-files). An inaccurate clock affects which change wins. All copies still converge.
 
 **View repairs never write back to the document.** A merged document can contain inconsistencies, such as a region on a deleted track. The arrangement view handles these with fixed rules and leaves the document alone. An early openDAW approach let each client roll back independently. Copies silently diverged. A later prototype used rules that depend only on the final document [Source].
 
@@ -279,7 +279,13 @@ If you have already received a collaborator’s move into a stack, undoing stack
 6. A notice tells the author who did what at the same time and what happened to their step. Agents also receive notice about their own steps.
 7. Where possible, the author’s computer reapplies cuts, note edits and changes to regions someone else split or joined. It makes an ordinary edit on the current regions. Humans need no notice because no action is necessary. Agents remember note IDs, so Moss tells them when IDs change. If reapplication fails, for example because both edited the same note, Moss leaves things alone and tells the author.
 
-Versions 0.2.3 and earlier never initiate a take-back but understand one from a newer version. If the older client’s change arrives later, it stays. The newer version tells the first editor what to check. Opening an old project rewrites nothing.
+Versions 0.2.3 and earlier never initiate a take-back but understand one from a newer version. If the older client’s change arrives later, it stays. The newer version tells the first editor what to check. Rarely, Moss takes back or keeps a conflicting join only when someone reopens the project.
+
+When a computer repeats an edit by itself, its author still knew only what they knew the first time. For example, A records into a region and splits it while B trims that part off. By the time B’s computer repeats the trim on the parts, it has received the recording, but B had not heard it. So the recording gets a region of its own and Moss tells A. If B had received the recording before trimming it away, it stays hidden. It also stays hidden if it had already got a region of its own that someone then deleted, or if someone who had received it had hidden it before.
+
+The repeated step stores which edit each of its values comes from. B’s computer writes this and A’s computer reads it, so both need a version newer than 0.2.8. With 0.2.8 on either side, the recording can still fall silent without a notice. Drawing out the edge of the region brings it back.
+
+Some rare faults remain, as in 0.2.8. If A splits a region, deletes the second part and records a new ending while B trims the end, the ending can fall silent without a notice. A recording that its performer has trimmed away comes back, with a notice, if someone else splits the region at the same moment. One fault has an ignored test. In about one in 110,000 random songs edited by three people, and one in 300,000 edited by two, a region ends up in another section, a note plays twice or an added note disappears (`still_in_another_section_or_twice`). Everyone still gets the same song.
 
 ### Undo and history
 

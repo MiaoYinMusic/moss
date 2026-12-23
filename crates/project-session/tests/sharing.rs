@@ -10,7 +10,7 @@ use std::fs;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use moss_media_files::{Store, write_wav};
 use moss_midi_input::Message;
@@ -95,6 +95,11 @@ fn add_file(rig: &mut Rig, seed: u64, frames: u64) -> FileHash {
 /// A recording on a new track.
 fn record(rig: &mut Rig, seed: u64, frames: u64) -> FileHash {
     let file = add_file(rig, seed, frames);
+    add_region(rig, file, frames);
+    file
+}
+
+fn add_region(rig: &mut Rig, file: FileHash, frames: u64) {
     let recording = NewRecording {
         file,
         frames,
@@ -109,7 +114,6 @@ fn record(rig: &mut Rig, seed: u64, frames: u64) -> FileHash {
         })
     })
     .unwrap();
-    file
 }
 
 fn store(rig: &Rig) -> Store {
@@ -2000,6 +2004,79 @@ fn a_full_project_reports_the_upload_refusal_and_stays_connected() {
 }
 
 #[test]
+fn shorter_server_history_while_a_recording_is_on_its_way() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let folder = TempFolder::new("relay");
+    let server = moss_sharing::Server::start(folder.path(), 0).unwrap();
+    let address = server.address();
+    let relay = moss_sharing::test_relay::Relay::start(address, false);
+    let mut a = Rig::new("Anna");
+    let mut b = Rig::without_project("Ben");
+    // Keep the file outside Anna's project until the server stops.
+    let file = add_file(&mut a, 7, 50_000);
+    let take = path_of(&a, file).unwrap();
+    let pending = a.folder().join("pending.wav");
+    fs::rename(&take, &pending).unwrap();
+
+    a.profile.set_tls_options(relay.options());
+    b.profile.set_tls_options(relay.options());
+    a.profile
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+    a.share().unwrap();
+    b.join(&invite(&a));
+    agree(&mut a, &mut b);
+
+    let project = fs::read_dir(folder.path())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.is_dir())
+        .unwrap();
+    let changes = project.join("changes");
+    let before = fs::metadata(&changes).unwrap().len();
+    add_track(&mut b, "Bass");
+    add_region(&mut a, file, 50_000);
+    agree(&mut a, &mut b);
+    assert_eq!(b.project().clips().len(), 1);
+    assert_eq!(b.files_on_their_way(), 1);
+    let edited = b.project().clone();
+
+    drop(server);
+    assert!(fs::metadata(&changes).unwrap().len() > before);
+    fs::File::options()
+        .write(true)
+        .open(changes)
+        .unwrap()
+        .set_len(before)
+        .unwrap();
+    fs::rename(pending, take).unwrap();
+    let _server = moss_sharing::Server::start(folder.path(), address).unwrap();
+    until([&mut a, &mut b], "both are refused", |rigs| {
+        rigs.iter()
+            .all(|rig| matches!(rig.sharing().status, SharingStatus::Refused(_)))
+    });
+    assert!(!project.join(file.to_string()).exists());
+    assert_eq!(path_of(&b, file), None);
+    assert!(store(&a).verify(&moss_media_files::Hash(file.0)).unwrap());
+    for rig in [&a, &b] {
+        assert_eq!(rig.project(), &edited);
+        let SharingStatus::Refused(reason) = &rig.sharing().status else {
+            unreachable!()
+        };
+        let text = reason.to_lowercase();
+        for word in ["is complete", "backup", "restore"] {
+            assert!(!text.contains(word), "{reason}");
+        }
+        for word in ["missing", "compare", "recordings", "save as", "new project"] {
+            assert!(text.contains(word), "{reason}");
+        }
+    }
+}
+
+#[test]
 fn a_remote_server_keeps_the_project_when_anna_closes() {
     if !moss_sharing::test_relay::available() {
         return;
@@ -2082,6 +2159,78 @@ fn a_remote_server_keeps_the_project_when_anna_closes() {
     a.share().unwrap();
     assert_eq!(invite(&a), link);
     assert!(!a.sharing().is_host);
+}
+
+/// By how much the last edit is later than the server's clock says now, in milliseconds. That
+/// clock is `late`.
+fn ahead_of_server(rig: &Rig, late: Duration) -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() - late;
+    let edit = rig.history().last().unwrap().unix_ms;
+    edit as i64 - now.as_millis() as i64
+}
+
+/// Both Macs are three seconds fast. Ben stays connected. Anna quits Moss, starts it again
+/// without a network, and is the first who gives the track a name.
+#[test]
+fn a_fast_mac_has_the_time_of_the_server_after_an_offline_restart() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    const FAST: Duration = Duration::from_secs(3);
+    let in_time = |rig: &Rig, edit: &str| {
+        let ahead = ahead_of_server(rig, FAST);
+        assert!(ahead.abs() < 1_500, "{edit}: {ahead} ms ahead");
+    };
+    let folder = TempFolder::new("fast");
+    let server = moss_sharing::Server::start(folder.path(), 0).unwrap();
+    let relay = moss_sharing::test_relay::Relay::with_late_clock(server.address(), FAST);
+    let mut a = Rig::new("Anna");
+    let mut b = Rig::without_project("Ben");
+    a.profile.set_tls_options(relay.options());
+    b.profile.set_tls_options(relay.options());
+    a.profile
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+    let track = add_track(&mut a, "Voice");
+    a.share().unwrap();
+    a.until("shared", |a| is_connected(a) && a.sharing().unsent == 0);
+    b.join(&invite(&a));
+    agree(&mut a, &mut b);
+    // No edit is dated before one that its author knew. Those from before the first
+    // connection are three seconds ahead.
+    let start = Instant::now();
+    until([&mut a, &mut b], "the server is as late as that", |_| {
+        start.elapsed() > FAST
+    });
+    a.edit(|editor| editor.rename_track(track, "Online"))
+        .unwrap();
+    in_time(&a, "Anna online");
+    agree(&mut a, &mut b);
+
+    a.close();
+    let nobody = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut away = relay.options();
+    away.resolve.as_mut().unwrap().1 = nobody.local_addr().unwrap();
+    drop(nobody);
+    // Opening the project tells the others the new name. That is an edit, too.
+    a.profile.set_me("Anna Lee", None).unwrap();
+    a.restart();
+    a.profile.set_tls_options(away);
+    a.open();
+    a.until("Anna is offline", is_offline);
+    a.edit(|editor| editor.rename_track(track, "Anna’s"))
+        .unwrap();
+    in_time(&a, "Anna offline");
+    thread::sleep(Duration::from_secs(1));
+    b.edit(|editor| editor.rename_track(track, "Ben’s"))
+        .unwrap();
+    in_time(&b, "Ben online");
+
+    a.close();
+    a.profile.set_tls_options(relay.options());
+    a.open();
+    agree(&mut a, &mut b);
+    assert_eq!(track_names(&a), ["Ben’s"], "the later name wins");
 }
 
 /// Anna shares on her Mac with Ben, and there is a server that she can choose.

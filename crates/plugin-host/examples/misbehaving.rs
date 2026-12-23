@@ -2,7 +2,8 @@
 //!
 //! The left output is the input plus 0.125 for each held note. The right output is
 //! the setting, a number that is also the plugin's whole state. Some notes and
-//! states trigger faults, see below.
+//! states trigger faults, see below. [`OCTAVE`] has no sound, and sends the notes and the
+//! pedal that it hears an octave higher.
 
 #[path = "../src/vst3/test_plugin/parameters.rs"]
 mod parameters;
@@ -19,10 +20,13 @@ use objc2::MainThreadOnly;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSTextView, NSView, NSWindow};
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
 use objc2_foundation::{NSPoint, NSString};
+use vst3::Steinberg::Vst::BusDirections_::kInput;
 use vst3::Steinberg::Vst::BusInfo_::BusFlags_::kDefaultActive;
 use vst3::Steinberg::Vst::BusTypes_::kMain;
-use vst3::Steinberg::Vst::Event_::EventTypes_::{kNoteOffEvent, kNoteOnEvent};
-use vst3::Steinberg::Vst::MediaTypes_::kAudio;
+use vst3::Steinberg::Vst::Event_::EventTypes_::{
+    kLegacyMIDICCOutEvent, kNoteOffEvent, kNoteOnEvent,
+};
+use vst3::Steinberg::Vst::MediaTypes_::{kAudio, kEvent};
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{Class, ComPtr, ComRef, ComWrapper};
@@ -53,14 +57,21 @@ const WORK_IN_SET_STATE: u8 = b'w';
 const LOADING: Duration = Duration::from_millis(400);
 
 /// The classes in this bundle, in the order of their ids.
-const CLASSES: [&CStr; 5] = [
+const CLASSES: [&CStr; 7] = [
     c"Obedient",
     c"Hangs While Loading",
     c"Dies While Loading",
     c"Refuses To Load",
     LOADS_LATER,
+    OCTAVE,
+    HEARS_NOTES,
 ];
 const LOADS_LATER: &CStr = c"Loads Later";
+const OCTAVE: &CStr = c"Octave";
+/// An effect with an input for notes.
+const HEARS_NOTES: &CStr = c"Hears Notes";
+/// The parameter of the pedal, see `getMidiControllerAssignment`.
+const PEDAL: u32 = 1064;
 
 /// `SIGKILL`, because a crash would leave a report and a dialog behind each time.
 fn die() -> ! {
@@ -209,6 +220,46 @@ impl Plugin {
             loading.fetch_sub(1, Relaxed);
         });
     }
+
+    /// Sends the events of a block, the last ones first.
+    unsafe fn transpose(&self, data: &ProcessData) {
+        // SAFETY: the host supplies borrowed lists for this call.
+        unsafe {
+            let Some(output) = ComRef::from_raw(data.outputEvents) else {
+                return;
+            };
+            if let Some(changes) = ComRef::from_raw(data.inputParameterChanges) {
+                for queue in (0..changes.getParameterCount()).map(|i| changes.getParameterData(i)) {
+                    let Some(queue) =
+                        ComRef::from_raw(queue).filter(|q| q.getParameterId() == PEDAL)
+                    else {
+                        continue;
+                    };
+                    for i in 0..queue.getPointCount() {
+                        let mut event: Event = std::mem::zeroed();
+                        let mut value = 0.0;
+                        queue.getPoint(i, &mut event.sampleOffset, &mut value);
+                        event.r#type = kLegacyMIDICCOutEvent as uint16;
+                        event.__field0.midiCCOut.controlNumber = 64;
+                        event.__field0.midiCCOut.value = (value * 127.0).round() as int8;
+                        output.addEvent(&mut event);
+                    }
+                }
+            }
+            if let Some(input) = ComRef::from_raw(data.inputEvents) {
+                for i in (0..input.getEventCount()).rev() {
+                    let mut event: Event = std::mem::zeroed();
+                    input.getEvent(i, &mut event);
+                    if event.r#type == kNoteOnEvent as uint16 {
+                        event.__field0.noteOn.pitch += 12;
+                    } else {
+                        event.__field0.noteOff.pitch += 12;
+                    }
+                    output.addEvent(&mut event);
+                }
+            }
+        }
+    }
 }
 
 impl Class for Plugin {
@@ -243,8 +294,12 @@ impl IComponentTrait for Plugin {
         kNotImplemented
     }
 
-    unsafe fn getBusCount(&self, media: MediaType, _direction: BusDirection) -> int32 {
-        (media == kAudio as MediaType).into()
+    unsafe fn getBusCount(&self, media: MediaType, direction: BusDirection) -> int32 {
+        let has_input = self.class == HEARS_NOTES && direction == kInput as BusDirection;
+        match self.class == OCTAVE || (media == kEvent as MediaType && has_input) {
+            true => (media == kEvent as MediaType).into(),
+            false => (media == kAudio as MediaType).into(),
+        }
     }
 
     unsafe fn getBusInfo(
@@ -411,6 +466,10 @@ impl IAudioProcessorTrait for Plugin {
                         self.processed.store(value.to_bits(), Relaxed);
                     }
                 }
+            }
+            if self.class == OCTAVE {
+                self.transpose(data);
+                return kResultOk;
             }
             if data.numSamples == 0 {
                 return kResultOk;

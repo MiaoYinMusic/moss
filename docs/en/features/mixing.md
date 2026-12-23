@@ -127,7 +127,7 @@ A bounce captures the full mix, including buses, Stereo Out and current solos.
 
 ### Export tracks or regions
 
-- Moss takes audio from the track, bypasses sends and output routing and ignores mute and solo switches. Including volume and pan also includes mute automation. Normalization uses the peak across both channels of each file. Overload protection lowers only files above 0 dB.
+- Moss takes audio from the track, bypasses sends and output routing and ignores mute and solo switches. Including volume and pan also includes mute automation. Normalization brings each file to a true peak of 0 dBTP, measured across both channels and between samples. Overload protection lowers only files above 0 dBTP.
 - Include Audio Tail starts off in the export dialog. Turn it on to keep reverb, delay and other tails. Track exports by an agent always include them. For multiple tracks with tails, volume and pan on, Moss first calculates the mix. For both whole-song and cycle exports, files end on the same frame after reverb, delay and other tails decay. Muted tracks and tracks still audible after a Stereo Out fade continue to their own ends.
 - If another track in the mix lacks audio, export still works. Each track ends with its own tail, as in a single-track export. To reconstruct the original sound, combine the strips that feed Stereo Out directly, including returns, and pass the sum through the Stereo Out effects and fader. A muted track still sounds in its own export.
 

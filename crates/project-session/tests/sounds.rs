@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use moss_audio_engine::{AudioProcessor, NoteEvent, Transport};
+use moss_audio_engine::{AudioProcessor, MAX_EVENTS, NoteEvent, NoteKind, Transport};
 use moss_media_files::{Sound, write_wav};
 use moss_project_model::{
     Bpm, ClipId, FileHash, NewNote, Plugin, SlotId, SourceId, TICKS_PER_QUARTER, TrackId,
@@ -496,6 +496,8 @@ struct StrangeHost {
     is_unwilling: Cell<bool>,
     /// Those that render give this many frames with values that are no sound.
     unusable: Cell<u64>,
+    /// New ones hear no notes, as with Moss 0.2.8.
+    is_deaf: Cell<bool>,
     loaded: RefCell<Vec<(String, bool)>>,
 }
 
@@ -534,12 +536,83 @@ impl AudioProcessor for Arithmetic {
     }
 }
 
+/// Its level is the key that is down.
+#[derive(Default)]
+struct Reed(u8);
+
+impl AudioProcessor for Reed {
+    fn takes_notes(&self) -> bool {
+        true
+    }
+
+    fn reset(&mut self) {
+        self.0 = 0;
+    }
+
+    fn process(
+        &mut self,
+        _: &Transport,
+        notes: &[NoteEvent],
+        _: Instant,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        let mut notes = notes.iter().peekable();
+        for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
+            while let Some(note) = notes.next_if(|note| note.offset as usize <= i) {
+                match note.kind {
+                    NoteKind::On { .. } => self.0 = note.key,
+                    NoteKind::Off if note.key == self.0 => self.0 = 0,
+                    _ => {}
+                }
+            }
+            let level = f32::from(self.0) / 128.0;
+            (*l, *r) = (*l + level, *r + level);
+        }
+    }
+}
+
+/// Sends the notes that it hears an octave higher.
+struct Octave(Vec<NoteEvent>);
+
+impl AudioProcessor for Octave {
+    fn takes_notes(&self) -> bool {
+        true
+    }
+
+    fn sends_notes(&self) -> bool {
+        true
+    }
+
+    fn sent_notes(&self) -> &[NoteEvent] {
+        &self.0
+    }
+
+    fn process(
+        &mut self,
+        _: &Transport,
+        notes: &[NoteEvent],
+        _: Instant,
+        _: &mut [f32],
+        _: &mut [f32],
+    ) {
+        self.0.clear();
+        let higher = |note: &NoteEvent| NoteEvent {
+            key: note.key + 12,
+            ..*note
+        };
+        self.0.extend(notes.iter().map(higher));
+    }
+}
+
 /// Like a fake one, but too slow for a render.
 /// With how many blocks were late, how many it has refused, and its unusable frames.
 struct Late(Box<dyn LoadedPlugin>, [u64; 3]);
 
 #[rustfmt::skip]
 impl LoadedPlugin for Late {
+    fn takes_notes(&self) -> bool { self.0.takes_notes() }
+    fn sends_notes(&self) -> bool { self.0.sends_notes() }
     fn health(&self) -> moss_project_session::Health { self.0.health() }
     fn changes(&self) -> u32 { self.0.changes() }
     fn save_state(&self) -> Reply<Vec<u8>> { self.0.save_state() }
@@ -576,6 +649,7 @@ impl PluginHost for StrangeHost {
         let is_stuck = self.is_stuck.clone();
         let [late, refused] = [&self.is_late, &self.is_unwilling].map(|it| it.get().into());
         let missing = [late, refused, self.unusable.get()];
+        let is_deaf = self.is_deaf.get();
         let name = plugin.name().to_owned();
         Box::pin(poll_fn(move |context| {
             if is_stuck.get() {
@@ -590,10 +664,13 @@ impl PluginHost for StrangeHost {
                     _ => Box::new(Late(plugin, missing)) as Box<dyn LoadedPlugin>,
                 };
                 let arithmetic = |times, plus| Box::new(Arithmetic { times, plus }) as Box<_>;
-                let processor = match &*name {
+                let processor: Box<dyn AudioProcessor> = match &*name {
                     "+1" => arithmetic(1.0, 0.125),
                     "x2" => arithmetic(2.0, 0.0),
                     "x0" => arithmetic(0.0, 0.0),
+                    "Reed" if !is_deaf => Box::new(Reed::default()),
+                    "Reed" => arithmetic(1.0, 0.0),
+                    "Octave" => Box::new(Octave(Vec::with_capacity(MAX_EVENTS))),
                     _ => processor,
                 };
                 (plugin, processor)
@@ -644,6 +721,68 @@ fn effects_work_in_their_order_wherever_they_are_put() {
     rig.move_plugin(second, other, 1).unwrap();
     assert_eq!(result(&mut rig), 2.0, "(0 + 1) * 2 on another track");
     assert_eq!(host.loaded.borrow().len(), 3, "nothing was started again");
+}
+
+#[test]
+fn an_effect_hears_the_notes_of_its_track_and_of_the_note_effect_before_it() {
+    let host = Rc::new(StrangeHost::default());
+    let mut rig = strange_rig(&host);
+    let (track, _, _) = song(&mut rig);
+    let names = ["x0", "Octave", "Reed"].into_iter().zip(20..);
+    let slots: Vec<_> = names
+        .map(|(name, id)| {
+            let slot = rig.insert_plugin(track, arithmetic(id, name), None);
+            slot.unwrap()
+        })
+        .collect();
+    rig.until("they are ready", |session| {
+        slots.iter().all(|slot| is_ready(session, *slot))
+    });
+    fade(&mut rig);
+    // The note of the song lasts for half a second.
+    let check = |sound: &[f32], key: f32| {
+        let (note, rest) = sound.split_at(2 * 24_000);
+        assert!(note.iter().all(|sample| *sample == key / 128.0), "{key}");
+        assert_eq!(peak(rest), 0.0);
+    };
+    check(&listen(&mut rig), 69.0 + 12.0);
+    let sound = bounce(&mut rig, "Octave.wav", Format::Float32);
+    check(&sound, 69.0 + 12.0);
+    rig.bypass_plugin(slots[1], true).unwrap();
+    fade(&mut rig);
+    check(&listen(&mut rig), 69.0);
+    let sound = bounce(&mut rig, "Bypassed.wav", Format::Float32);
+    check(&sound, 69.0);
+    rig.remove_plugin(slots[1]).unwrap();
+    fade(&mut rig);
+    check(&listen(&mut rig), 69.0);
+}
+
+#[test]
+fn a_bounce_does_not_take_the_file_of_a_moss_whose_effects_heard_no_notes() {
+    let host = Rc::new(StrangeHost::default());
+    let mut rig = strange_rig(&host);
+    let (track, _, clip) = song(&mut rig);
+    // With a MIDI effect, a bounce would rather take the file.
+    rig.insert_midi_effect(track, moss_project_model::MidiEffect::Transposer, None)
+        .unwrap();
+    host.fakes.note_ports.set([true, false]);
+    for (name, id) in [("x0", 20), ("Reed", 21)] {
+        let slot = rig.insert_plugin(track, arithmetic(id, name), None);
+        let slot = slot.unwrap();
+        rig.until("it is ready", |session| is_ready(session, slot));
+    }
+    fade(&mut rig);
+    host.is_deaf.set(true);
+    render(&mut rig, track);
+    host.is_deaf.set(false);
+    rig.until("the file is loaded", |session| {
+        session.region_sound(clip) == Some(RegionSound::UpToDate)
+    });
+    let live = listen(&mut rig);
+    assert_eq!(peak(&live), 69.0 / 128.0);
+    let file = bounce(&mut rig, "Bounce.wav", Format::Float32);
+    assert_eq!(difference(&live, &file[..live.len()]), 0.0);
 }
 
 #[test]
@@ -1260,6 +1399,26 @@ fn a_crash_remains_visible_across_projects_until_the_build_changes() {
     rig.open();
     assert!(rig.plugin_stats(id, ([1; 16], 1)).0[0].contains("crashed"));
     assert!(rig.plugin_stats(id, ([2; 16], 2)).0.is_empty());
+}
+
+#[test]
+fn a_plugin_that_may_not_start_is_no_crash_of_its_build() {
+    let mut rig = Rig::new("Anna");
+    rig.plugins.build.set(1);
+    rig.plugins.is_kept_out.set(true);
+    let (_, slot) = rig.add_instrument("Keys");
+    let why = "It did not start: it changed.";
+    rig.until("kept out", |s| {
+        s.slot_state(slot).status == SlotStatus::Crashed(why.into())
+    });
+    let id =
+        moss_project_session::SystemPlugins::id(&rig.project().slot(slot).unwrap().device).unwrap();
+    assert!(rig.plugin_stats(id, ([1; 16], 1)).0.is_empty());
+    // One that cannot start by itself still counts.
+    rig.plugins.is_kept_out.set(false);
+    rig.plugins.is_broken.set(true);
+    rig.restart_plugin(slot).unwrap();
+    rig.until("broken", |s| !s.plugin_stats(id, ([1; 16], 1)).0.is_empty());
 }
 
 #[test]

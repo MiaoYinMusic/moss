@@ -259,6 +259,10 @@ impl ActionRunner {
             if !held.is_empty() {
                 fields.insert("held_keys".into(), json!(held));
             }
+            let semitones = session.preferences().keyboard_transpose;
+            if semitones != 0 {
+                fields.insert("keyboard_transpose".into(), json!(semitones));
+            }
         }
         let mut more = more;
         let meters = signatures["more"].as_u64().unwrap_or_default() as usize;
@@ -777,6 +781,13 @@ fn strip(
             if let Some(plugin) = slot.device.plugin() {
                 about["format"] = json!(plugin.format.name());
                 about["vendor"] = json!(plugin.vendor);
+                let state = session.slot_state(slot.id);
+                if state.takes_notes {
+                    about["takes_notes"] = json!(true);
+                }
+                if state.sends_notes {
+                    about["sends_notes"] = json!(true);
+                }
             }
             if let Some(source) = slot.side_chain {
                 about["side_chain"] = json!(names.of(Thing::Track(source)));

@@ -8,6 +8,7 @@ mod fields;
 mod file_drag;
 mod global_tracks;
 mod loops;
+mod menus;
 mod stacks;
 mod takes;
 
@@ -2767,6 +2768,30 @@ fn the_toolbar_fits_between_the_panels(cx: &mut TestAppContext) {
         "zoom-horizontal",
     ];
     lie_apart(&mut rig, middle, &all);
+    (rig.document).update(rig.cx, |w, _| w.session_mut().set_keyboard_transpose(-24));
+    rig.tick();
+    rig.frames();
+    lie_apart(
+        &mut rig,
+        middle,
+        &[&all[..], &[Popup::Transpose.id()]].concat(),
+    );
+
+    // The long labels come only where there is room for them, also with one more button.
+    (rig.timeline.clone()).update(rig.cx, |timeline, _| {
+        timeline.drag_mode = moss_project_model::DragMode::NoOverlap;
+    });
+    for semitones in [0, -11] {
+        (rig.document).update(rig.cx, |w, _| {
+            w.session_mut().set_keyboard_transpose(semitones);
+        });
+        rig.tick();
+        for width in (1120..1480).step_by(8) {
+            rig.cx.simulate_resize(size(px(width as f32), px(480.0)));
+            rig.frames();
+            lie_apart(&mut rig, width as f32 - SIDE_WIDTH, &all);
+        }
+    }
 }
 
 /// The tracks have almost no room here.
@@ -2965,6 +2990,89 @@ fn musical_typing_lights_the_roll_until_closed_or_the_window_loses_focus(cx: &mu
 }
 
 #[gpui::test]
+fn the_keyboard_transpose_is_seen_in_the_window_and_kept_on_this_mac(cx: &mut TestAppContext) {
+    use crate::commands::{KeyboardTransposeDown, KeyboardTransposeUp};
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.press("cmd-k", false);
+    r.tick();
+    let before = r.project(|p| p.clone());
+    let steps = |r: &mut Rig| {
+        r.cx.read(|cx| r.document.read(cx).session().history().len())
+    };
+    let history = steps(&mut r);
+    let saved = |r: &Rig| {
+        let (settings, _) = crate::settings::Settings::load(r.parts.folder()).unwrap();
+        settings.keyboard_transpose
+    };
+    let held = |r: &mut Rig, key| {
+        r.cx.read(|cx| r.shell.read(cx).roll.read(cx).key_is_held(key))
+    };
+    let chip = Popup::Transpose.id();
+    assert!(r.cx.debug_bounds(chip).is_none());
+
+    // A finger is down while it changes, from the menu bar and in the panel.
+    r.press("a", false);
+    r.cx.dispatch_action(KeyboardTransposeUp);
+    r.click_widget("transpose-up");
+    r.tick();
+    assert!(r.cx.debug_bounds(chip).is_some());
+    assert_eq!(saved(&r), 2);
+    assert!(held(&mut r, 60));
+    r.cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: Keystroke::parse("a").unwrap(),
+    });
+    r.tick();
+    assert!(!held(&mut r, 60));
+    r.press("a", false);
+    let send = |r: &mut Rig, message| {
+        r.parts.keyboards.inject(moss_project_session::MidiEvent {
+            source: 1,
+            host_time: 1,
+            channel: 0,
+            message,
+        });
+        r.tick();
+    };
+    let (key, velocity) = (64, 90);
+    send(&mut r, moss_midi_input::Message::NoteOn { key, velocity });
+    assert!(held(&mut r, 62) && held(&mut r, 66));
+    assert!(!held(&mut r, 60) && !held(&mut r, 64));
+    send(&mut r, moss_midi_input::Message::NoteOff { key, velocity });
+
+    r.click_widget(chip);
+    r.click_widget("Reset Keyboard Transpose");
+    r.tick();
+    assert!(r.cx.debug_bounds(chip).is_none());
+    assert_eq!(saved(&r), 0);
+    assert!(held(&mut r, 62), "until the finger goes up");
+    r.press("cmd-k", false);
+    r.tick();
+    assert!(!held(&mut r, 62));
+
+    // An agent has only the session.
+    (r.document).update(r.cx, |w, _| w.session_mut().set_keyboard_transpose(-5));
+    r.tick();
+    r.press("cmd-k", false);
+    r.press("a", false);
+    r.tick();
+    assert!(held(&mut r, 55));
+    r.click_widget(chip);
+    (r.document).update(r.cx, |w, _| w.session_mut().set_keyboard_transpose(0));
+    r.tick();
+    assert_eq!(r.shell(|shell| shell.open_popup), None);
+    r.cx.dispatch_action(KeyboardTransposeDown);
+    assert_eq!(saved(&r), -1);
+    (r.document).update(r.cx, |w, _| w.session_mut().set_keyboard_transpose(-7));
+    let shell = r.shell.clone();
+    r.cx.update(|window, cx| shell.update(cx, |shell, cx| shell.put_away(window, cx)));
+    assert_eq!(saved(&r), -7);
+    assert_eq!(steps(&mut r), history);
+    assert!(r.project(|p| *p == before));
+}
+
+#[gpui::test]
 fn musical_typing_takes_its_keys_from_the_commands(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let track = r.selected_track();
@@ -3065,6 +3173,185 @@ fn menus_in_the_roll_cannot_cut_the_region(cx: &mut TestAppContext) {
     r.click_widget("menu-edit");
     r.click_widget("Cut");
     assert_eq!(r.selected(), [MIDI]);
+}
+
+#[gpui::test]
+fn octaves_move_regions_and_notes_in_one_step_each(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (source, start) = r.project(|p| {
+        let clip = p.clip(MIDI).unwrap();
+        (clip.source, clip.source_start)
+    });
+    let keys =
+        |r: &mut Rig| -> Vec<u8> { r.project(|p| p.notes(source).iter().map(|n| n.key).collect()) };
+    let up = |keys: &[u8], by: u8| -> Vec<u8> { keys.iter().map(|k| k + by).collect() };
+    let steps =
+        |r: &mut Rig| (r.cx).read(|cx| r.document.read(cx).session().editor().history().len());
+    let below_semitones = |r: &mut Rig, popup: Popup| {
+        let shell = r.shell.clone();
+        let labels =
+            (r.cx).update(|window, cx| shell.update(cx, |s, cx| s.labels(popup, window, cx)));
+        let at = labels.iter().position(|l| l == "Transpose −1 Semitone");
+        labels[at.unwrap() + 1..][..2].to_vec()
+    };
+    let octaves = ["Transpose +1 Octave", "Transpose −1 Octave"];
+    let before = keys(&mut r);
+
+    // The selected region in the Tracks area.
+    let at = r.at(BAR / 4, 0);
+    r.click(at);
+    assert_eq!(r.selected(), [MIDI]);
+    assert_eq!(below_semitones(&mut r, Popup::Region), octaves);
+    assert_eq!(below_semitones(&mut r, Popup::Functions), octaves);
+    let first = steps(&mut r);
+    r.press("alt-shift-up", false);
+    assert_eq!(keys(&mut r), up(&before, 12));
+    assert_eq!(steps(&mut r), first + 1);
+    r.press("alt-shift-down", false);
+    assert_eq!(keys(&mut r), before);
+    r.press("cmd-z", false);
+    assert_eq!(keys(&mut r), up(&before, 12), "one step");
+    r.press("cmd-z", false);
+    assert_eq!(keys(&mut r), before);
+
+    // C8 has no octave above it. The region stays, without a step, as for a
+    // semitone above the top key.
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            let note = moss_project_model::NewNote {
+                start,
+                length: 100,
+                key: 120,
+                velocity: 90,
+            };
+            e.add_notes(source, &[note])
+        })
+        .unwrap();
+    });
+    let high = keys(&mut r);
+    let first = steps(&mut r);
+    r.press("alt-shift-up", false);
+    assert_eq!((keys(&mut r), steps(&mut r)), (high.clone(), first));
+    r.press("alt-up", false);
+    assert_eq!((keys(&mut r), steps(&mut r)), (up(&high, 1), first + 1));
+    r.press("cmd-z", false);
+    r.press("cmd-z", false);
+    assert_eq!(keys(&mut r), before);
+
+    // The menus of the Piano Roll, for the selected note.
+    r.double_click(at);
+    r.tick();
+    r.press("right", false);
+    let note = |r: &mut Rig| {
+        let selected =
+            r.cx.read(|cx| r.shell.read(cx).roll.read(cx).selection().to_vec());
+        let [id] = selected.as_slice() else {
+            panic!("{selected:?}")
+        };
+        r.project(|p| {
+            p.notes(source)
+                .iter()
+                .find(|n| n.id.raw() == *id)
+                .unwrap()
+                .key
+        })
+    };
+    let key = note(&mut r);
+    assert_eq!(below_semitones(&mut r, Popup::Notes), octaves);
+    assert_eq!(below_semitones(&mut r, Popup::Functions), octaves);
+    r.click_widget("menu-functions");
+    r.click_widget("Transpose +1 Octave");
+    assert_eq!(note(&mut r), key + 12);
+    r.press("alt-shift-down", false);
+    assert_eq!(note(&mut r), key);
+    r.press("cmd-z", false);
+    assert_eq!(note(&mut r), key + 12);
+    r.click_widget("menu-functions");
+    r.click_widget("Transpose −1 Octave");
+    assert_eq!(note(&mut r), key);
+}
+
+#[gpui::test]
+fn a_transposition_without_room_says_what_stayed(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (track, _) = r.clip(MIDI);
+    // Two halves of one source: C3 in bar 1, and C8 in bar 2, which has no octave above it.
+    let (left, right) = r.document.update(r.cx, |w, cx| {
+        let halves = w.edit(cx, |e| {
+            let ids: Vec<_> = e.project().clips_on(track).map(|c| c.id).collect();
+            e.delete_clips(&ids)?;
+            let left = e.add_midi_clip(track, 0, 2 * BAR, "Verse")?;
+            let source = e.project().clip(left).unwrap().source;
+            let notes = [(0, 60), (BAR, 120)].map(|(start, key)| moss_project_model::NewNote {
+                start,
+                length: BAR / 4,
+                key,
+                velocity: 90,
+            });
+            e.add_notes(source, &notes)?;
+            Ok((left, e.split_clips(&[left], BAR)?[0]))
+        });
+        halves.unwrap()
+    });
+    r.tick();
+    let source = r.project(|p| p.clip(left).unwrap().source);
+    let keys =
+        |r: &mut Rig| -> Vec<u8> { r.project(|p| p.notes(source).iter().map(|n| n.key).collect()) };
+    let steps =
+        |r: &mut Rig| (r.cx).read(|cx| r.document.read(cx).session().editor().history().len());
+    // What the banner says, which goes away with the next edit that works.
+    let said = |r: &mut Rig| {
+        let notice = (r.cx).read(|cx| r.document.read(cx).notices.banner().cloned());
+        notice.map(|n| n.text.to_string())
+    };
+    let select = |r: &mut Rig, regions: &[ClipId]| {
+        (r.document).update(r.cx, |w, cx| w.select(Some(track), regions.to_vec(), cx));
+        r.tick();
+    };
+    let right_stayed = "“Verse” at bar 2 did not move, because a note would leave C−2 to G8. \
+                        Transpose by less.";
+
+    // The left half has room. The right one shows other notes, and does not hold it back.
+    select(&mut r, &[left, right]);
+    let first = steps(&mut r);
+    r.press("alt-shift-up", false);
+    assert_eq!((keys(&mut r), steps(&mut r)), (vec![72, 120], first + 1));
+    assert_eq!(said(&mut r).as_deref(), Some(right_stayed));
+    r.press("alt-shift-down", false);
+    assert_eq!((keys(&mut r), said(&mut r)), (vec![60, 108], None));
+    r.press("cmd-z", false);
+    r.press("cmd-z", false);
+    assert_eq!(keys(&mut r), [60, 120]);
+
+    // Nothing moves, by key and by a number in the inspector.
+    select(&mut r, &[right]);
+    let first = steps(&mut r);
+    r.press("alt-shift-up", false);
+    assert_eq!(said(&mut r).as_deref(), Some(right_stayed));
+    r.click_widget("dismiss-notice");
+    let field = r.center("Transpose");
+    r.double_click(field);
+    r.frames();
+    r.cx.simulate_keystrokes("cmd-a");
+    r.enter_text("10");
+    assert_eq!(said(&mut r).as_deref(), Some(right_stayed));
+    assert_eq!((keys(&mut r), steps(&mut r)), (vec![60, 120], first));
+
+    // The Piano Roll says it, too.
+    r.click_widget("dismiss-notice");
+    let at = r.at(BAR + BAR / 2, 0);
+    r.double_click(at);
+    r.tick();
+    r.press("cmd-a", false);
+    r.press("alt-shift-up", false);
+    assert_eq!(
+        said(&mut r).as_deref(),
+        Some(
+            "Nothing moved, because a note would leave C−2 to G8. Transpose by less or leave \
+             that note out."
+        )
+    );
+    assert_eq!((keys(&mut r), steps(&mut r)), (vec![60, 120], first));
 }
 
 #[gpui::test]
