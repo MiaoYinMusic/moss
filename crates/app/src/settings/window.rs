@@ -1862,20 +1862,38 @@ mod tests {
     struct Rig<'a> {
         view: Entity<SettingsWindow>,
         devices: Rc<Fake>,
-        folder: PathBuf,
+        folder: TempFolder,
         cx: &'a mut VisualTestContext,
     }
 
-    fn setup(cx: &mut TestAppContext) -> (Rc<Fake>, PathBuf) {
+    /// Goes when the test ends, also when it fails.
+    struct TempFolder(PathBuf);
+
+    impl std::ops::Deref for TempFolder {
+        type Target = PathBuf;
+
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for TempFolder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn setup(cx: &mut TestAppContext) -> (Rc<Fake>, TempFolder) {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let folder = std::env::temp_dir().join(format!(
             "moss-settings-ui-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
+        // An earlier process with the same number may have left one behind.
+        let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir(&folder).unwrap();
-        let cleanup = folder.clone();
-        cx.on_quit(move || std::fs::remove_dir_all(cleanup).unwrap());
+        let folder = TempFolder(folder);
         let devices = Rc::new(Fake {
             profile: Some(moss_project_session::Profile::open(&folder).unwrap().0),
             ..Default::default()
