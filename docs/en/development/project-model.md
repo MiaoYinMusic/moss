@@ -285,7 +285,7 @@ When a computer repeats an edit by itself, its author still knew only what they 
 
 The repeated step stores which edit each of its values comes from. B’s computer writes this and A’s computer reads it, so both need a version newer than 0.2.8. With 0.2.8 on either side, the recording can still fall silent without a notice. Drawing out the edge of the region brings it back.
 
-Some rare faults remain, as in 0.2.8. If A splits a region, deletes the second part and records a new ending while B trims the end, the ending can fall silent without a notice. A recording that its performer has trimmed away comes back, with a notice, if someone else splits the region at the same moment. One fault has an ignored test. In about one in 100,000 random songs edited by three people, a region ends up in another section or a note plays twice (`still_in_another_section_or_twice`).
+Some rare faults remain, as in 0.2.8. If A splits a region, deletes the second part and records a new ending while B trims the end, the ending can fall silent without a notice. A recording that its performer has trimmed away comes back, with a notice, if someone else splits the region at the same moment. One fault has an ignored test. In about one in 110,000 random songs edited by three people, and one in 300,000 edited by two, a region ends up in another section, a note plays twice or an added note disappears (`still_in_another_section_or_twice`). Everyone still gets the same song.
 
 ### Undo and history
 
