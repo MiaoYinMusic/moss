@@ -23,7 +23,7 @@ pub struct Change {
     pub(crate) writes: Vec<Write>,
     format: u8,
     /// What was appended after 0.2.3, which keeps it and passes it on. The first byte is
-    /// [`LOOKED_AFTER`], see [`Change::is_looked_after`].
+    /// [`LOOKED_AFTER`] or [`NOT_LOOKED_AFTER`], see [`Change::is_looked_after`].
     pub(crate) rest: Vec<u8>,
 }
 
@@ -98,6 +98,15 @@ impl fmt::Display for ChangeError {
 impl std::error::Error for ChangeError {}
 
 const LOOKED_AFTER: u8 = 1;
+/// Only there if something follows.
+const NOT_LOOKED_AFTER: u8 = 0;
+
+/// Cannot be read, so that a reader stops there as it does at what it does not know.
+#[derive(Serialize, Deserialize)]
+pub(crate) enum Reserved {}
+
+/// Values of a step, by the edit that has given them first.
+pub(crate) type Repeats = Vec<(ChangeId, Vec<(ObjectId, Field)>)>;
 
 // The guards of a ride lie outside what was written. A print can have any
 // name and looks just like a recording. Keep the intent after the wire
@@ -106,17 +115,36 @@ const LOOKED_AFTER: u8 = 1;
 pub(crate) enum MixEdit {
     Ride(crate::Automated, std::ops::Range<crate::Ticks>),
     Print(ObjectId),
+    // The place here is the number in the file. Pull request 64 has taken 2 for the actions of
+    // an agent's request, which must always be the last entry of a change, and 3 for those that
+    // were undone.
+    Actions(Reserved),
+    UndoneActions(Reserved),
+    /// Not about the mix: what a computer has only done again because of others, of the values
+    /// that can hide a recording. See `Change::repeats`.
+    Repeats(Repeats),
 }
 
 impl Change {
     pub(crate) fn note_mix(&mut self, edit: MixEdit) {
         self.look_after();
-        self.rest = postcard::to_extend(&edit, std::mem::take(&mut self.rest))
-            .expect("MixEdit contains only numbers");
+        self.note(&edit);
+    }
+
+    /// This does not say that the change is looked after.
+    pub(crate) fn note(&mut self, edit: &MixEdit) {
+        if self.rest.is_empty() {
+            self.rest.push(NOT_LOOKED_AFTER);
+        }
+        self.rest = postcard::to_extend(edit, std::mem::take(&mut self.rest))
+            .expect("MixEdit contains only names, numbers and bytes");
     }
 
     pub(crate) fn mix_edits(&self) -> impl Iterator<Item = MixEdit> + '_ {
-        let mut rest = self.rest.strip_prefix(&[LOOKED_AFTER]).unwrap_or_default();
+        let mut rest = match self.rest.split_first() {
+            Some((&(LOOKED_AFTER | NOT_LOOKED_AFTER), rest)) => rest,
+            _ => &[],
+        };
         std::iter::from_fn(move || {
             let (edit, tail) = postcard::take_from_bytes(rest).ok()?;
             rest = tail;
@@ -383,8 +411,9 @@ impl Change {
     }
 
     pub(crate) fn look_after(&mut self) {
-        if self.rest.is_empty() {
-            self.rest.push(LOOKED_AFTER);
+        match self.rest.first_mut() {
+            Some(first) => *first = LOOKED_AFTER,
+            None => self.rest.push(LOOKED_AFTER),
         }
     }
 
@@ -445,6 +474,73 @@ mod tests {
             ],
             ..Change::new(id(3), author, kind, "Undo Rename Region")
         }
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    enum Old {
+        Ride(crate::Automated, std::ops::Range<crate::Ticks>),
+        Print(ObjectId),
+    }
+
+    fn read_in_0_2_8(change: &Change) -> Vec<Old> {
+        let mut rest = change.rest.strip_prefix(&[1]).unwrap_or_default();
+        let mut edits = Vec::new();
+        while let Ok((edit, tail)) = postcard::take_from_bytes(rest) {
+            edits.push(edit);
+            rest = tail;
+        }
+        edits
+    }
+
+    #[test]
+    fn repeating_a_value_does_not_change_who_looks_after_it() {
+        let mut c = change();
+        let id = ChangeId {
+            time: 5,
+            session: 6,
+        };
+        let part = ObjectId::from_raw(7 << 64 | 8);
+        let repeats = vec![(id, vec![(part, Field::RIGHT)])];
+        let before = c.to_bytes();
+        c.note(&MixEdit::Repeats(repeats.clone()));
+        assert_eq!(&c.to_bytes()[before.len()..], [0, 4, 1, 5, 6, 1, 7, 8, 42]);
+        assert!(!c.is_looked_after());
+        assert!(read_in_0_2_8(&c).is_empty());
+        for first in [0, 1] {
+            if first == 1 {
+                c.look_after();
+            }
+            let read = Change::from_bytes(&c.to_bytes()).unwrap();
+            assert_eq!(read, c);
+            assert_eq!(read.rest[0], first);
+            assert_eq!(read.is_looked_after(), first == 1);
+            assert!(matches!(read.mix_edits().next(), Some(MixEdit::Repeats(r)) if r == repeats));
+        }
+    }
+
+    #[test]
+    fn an_older_moss_reads_the_mix_up_to_the_first_unknown_entry() {
+        let mut c = change();
+        let tempo = crate::Automated::Tempo;
+        c.note_mix(MixEdit::Ride(tempo, 2..4));
+        for tag in [2, 3] {
+            let mut bytes = c.to_bytes();
+            bytes.extend([tag, 0, 0]);
+            let read = Change::from_bytes(&bytes).unwrap();
+            assert_eq!(read.to_bytes(), bytes);
+            let mut edits = read.mix_edits();
+            assert!(matches!(edits.next(), Some(MixEdit::Ride(t, r)) if t == tempo && r == (2..4)));
+            assert!(edits.next().is_none());
+        }
+        let source = ObjectId::from_raw(7);
+        c.note_mix(MixEdit::Print(source));
+        let key = (source, Field::SOURCE);
+        c.note(&MixEdit::Repeats(vec![(c.id, vec![key])]));
+        assert!(c.is_looked_after());
+        assert_eq!(
+            read_in_0_2_8(&c),
+            [Old::Ride(tempo, 2..4), Old::Print(source)]
+        );
     }
 
     #[test]

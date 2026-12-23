@@ -15,7 +15,7 @@ use crate::project_window::layout::Lower;
 const HITS: [usize; 7] = [12_000, 24_000, 38_000, 48_000, 60_000, 72_000, 84_000];
 
 /// A project with nothing but two seconds of drums at 120 BPM.
-fn drums(cx: &mut TestAppContext) -> (Rig<'_>, ClipId) {
+pub(super) fn drums(cx: &mut TestAppContext) -> (Rig<'_>, ClipId) {
     let parts = support::Rig::without_project("drums");
     let path = parts.folder().join("Beat.wav");
     let mut noise = 1_u32;

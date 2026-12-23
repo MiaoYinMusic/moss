@@ -1233,7 +1233,12 @@ fn one_of_many_knobs_is_found_by_typing(cx: &mut TestAppContext) {
     r.cx.simulate_input("GAIN 5");
     r.frames();
     assert_eq!(names(&mut r), ["Band 5 Gain ●"]);
-    r.cx.simulate_keystrokes("backspace 4 enter");
+    // The arrow keys mark what has been found, without leaving the field. The mark
+    // goes when one types on, and Return takes the first one again.
+    r.cx.simulate_keystrokes("backspace backspace down down space");
+    r.frames();
+    assert!(names(&mut r).len() > 2);
+    r.cx.simulate_keystrokes("4 enter");
     r.frames();
     assert_eq!(r.shell(|s| s.open_popup), None);
     assert!(r.shell(|s| s.parameter_search.is_none()));
@@ -1249,6 +1254,53 @@ fn one_of_many_knobs_is_found_by_typing(cx: &mut TestAppContext) {
     r.frames();
     assert_eq!(r.shell(|s| s.open_popup), None);
     assert_eq!(r.lanes(0)[0].of, knob("Band 4 Gain"));
+
+    // Return opens the next menu. While it is held, nothing is chosen there.
+    r.open_menu(parameters);
+    let line = names(&mut r).iter().position(|name| name == "1 EQ");
+    for _ in 0..=line.unwrap() {
+        r.press("down", false);
+    }
+    r.press("enter", false);
+    r.frames();
+    let popup = r.shell(|s| s.open_popup);
+    assert!(matches!(popup, Some(Popup::Knobs { .. })), "{popup:?}");
+    r.press("enter", true);
+    r.press("down", false);
+    r.press("enter", true);
+    assert_eq!(r.shell(|s| s.open_popup), popup);
+    r.cx.simulate_input("GAIN");
+    r.frames();
+    let second = names(&mut r)[1].trim_end_matches(" ●").to_owned();
+    r.cx.simulate_keystrokes("down down enter");
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    assert_eq!(r.lanes(0)[0].of, knob(&second));
+
+    // The menu keeps the keys even if its field has lost the focus.
+    r.choose(parameters, "1 EQ");
+    r.frames();
+    let shell = r.shell.clone();
+    (r.cx).update(|window, cx| shell.read(cx).focus.clone().focus(window, cx));
+    r.frames();
+    r.press("space", false);
+    assert!(!r.is_playing());
+    r.press("escape", false);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+
+    // A dialog from the menu bar takes the place of the menu, and then gives the
+    // keys back to the tracks area.
+    r.choose(parameters, "1 EQ");
+    r.frames();
+    r.cx.dispatch_action(crate::commands::GoToPosition);
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.cx.simulate_input("3");
+    assert_eq!(r.typed(), "3");
+    r.press("escape", false);
+    r.frames();
+    r.press("a", false);
+    assert!(r.lanes(0).is_empty());
 }
 
 #[gpui::test]

@@ -36,7 +36,7 @@
 - 用 `numbers` 只选这些编号，`except` 排除这些编号，都只给一个片段。改音符或控制器时，`linked_regions` 列出因共享内容而跟着改变的片段，也包括列在 `without_match` 或 `left_out` 里的替身。
 - 片段自动变长时，`grew` 按编号列出新的结束位置。一起选中的替身按共享的音符算一次，`split_notes` 用上每个替身里的切点。`legato` 和 `change_speed` 遇到共享音符的片段边缘不同、做法冲突时，先用 `make_independent` 分开。
 - 录音时不能改动已有片段里的音符，请先停止录音。
-- `transpose` 给 `semitones` 按半音移 MIDI 音符。整段录音移调用 `set_region` 的 `transpose`。也能给 `steps` 和 `scale`，按音阶级数移 MIDI 或 Flex Pitch 音符。如 `{"do":"transpose","regions":"r5","steps":2,"scale":"C major"}` 把 E 移到 G，F 移到 A，F♯ 还是比 F 高半音，移到 A♯。
+- `transpose` 给 `semitones` 按半音移 MIDI 音符，`12` 或 `-12` 是一个八度。片段里选中的音有一个会超出 0 到 127，这个片段就不移。按编号或用 `selected` 指定片段时，整个请求都会失败。用 `all`、轨道或范围时，其他片段照样移，不移的列在 `left_out`。替身自己放得下时照样会移，它和 `left_out` 里的片段共用的音也跟着移。整段录音移调用 `set_region` 的 `transpose`。也能给 `steps` 和 `scale`，按音阶级数移 MIDI 或 Flex Pitch 音符。如 `{"do":"transpose","regions":"r5","steps":2,"scale":"C major"}` 把 E 移到 G，F 移到 A，F♯ 还是比 F 高半音，移到 A♯。
 - 音阶同 `correct_pitch`，两者也接受 `set_key` 的写法，如 `Am`、`Bb`、`F#m`。保留颤音和偏离最近琴键的音分。`notes_moved` 是移动的音符数，`outside_scale` 列出原先在音阶外的音，`unisons` 列出原来不同、现在同时落在一个键上的两个音。各最多 50 行，其余的数目写在 `more_outside_scale` 和 `more_unisons`。
 - 鼓的每个键是另一件鼓，用 `all` 或只给范围时跳过，列在 `left_out`。点名片段或轨道才会移，移过的列在 `changed_drums`。`take` 只用于录音。
 - `write_controller` 和 `delete_controller` 接受控制器编号或读出的名称，如 `pressure`、`controller 74` 和 `pitch bend`。
@@ -248,7 +248,7 @@
 - `loudness_lufs` 是综合响度，用与片段测量相同的表。太短（不足 400 毫秒）或低于门限时是 `null`。
 - `tracks` 按列表顺序一次测多轨。`each` 可给长度（如 `"1 bar"`、`"1 beat"`）或 `"section"`，只测范围内的部分。给 `"hit"` 时选一个录音片段或一条音频轨。从每个起音测到下一个，最长 250 毫秒。给了 `tracks` 或 `each` 就返回 `columns` 和 `rows`，每行依次是 `track`、`from`、`to`、`peak_dbfs`、`rms_dbfs`、`loudness_lufs`、`bands_dbfs`。
 - 每行的六段按表头 `band_edges_hz` 从低到高排列。起音另有从歌曲开头算起的秒数 `seconds` 和强度 `strength`。同一轨的响度滤波不中断。一次最多 500 行，超过时按轨道或时间分开测。
-- `normalize_regions` 选 `peak_dbfs` 或 `loudness_lufs`，`group` 可用 `all`、`per_track`、`individually`。它替换片段原有的增益，默认的 `all` 给各片段相同增益。结果的 `gain_db` 按片段编号给出处理后的增益，另列受限的和跳过的片段。跳过的保留原增益。
+- `normalize_regions` 选 `true_peak_dbtp` 或 `loudness_lufs`，`group` 可用 `all`、`per_track`、`individually`。它替换片段原有的增益，默认的 `all` 给各片段相同增益。结果的 `gain_db` 按片段编号给出处理后的增益，另列受限的和跳过的片段。跳过的保留原增益。
 
 ### 导入
 

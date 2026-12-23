@@ -13,8 +13,8 @@ use moss_project_model::{
 };
 use moss_project_session::{
     BounceRange, BounceSource, Destination, Effect, ExportOptions, FileState, FilesPerBounce,
-    Format, InPlaceOptions, JobKind, Late, Normalize, RegionSound, Session, SharingStatus,
-    SlotStatus, SourceAction,
+    Format, InPlaceOptions, JobKind, Late, LevelMeter, Normalize, RegionSound, Session,
+    SharingStatus, SlotStatus, SourceAction,
 };
 use support::{Rig, difference, effect, instrument, peak, until};
 
@@ -1207,12 +1207,18 @@ fn export_cycle_bypass_normalize_and_cancel() {
         .map(|r| {
             let samples = read(&r.files[0]);
             assert_eq!(samples.len(), 48000);
-            peak(&samples)
+            let mut meter = LevelMeter::default();
+            for &[l, r] in samples.as_chunks().0 {
+                meter.add(l.into(), r.into());
+            }
+            (peak(&samples), meter.finish().true_peak_dbtp)
         })
         .collect();
-    for (actual, wanted) in peaks.iter().zip([0.4 * left(128), 0.4, 1.0]) {
+    for ((actual, _), wanted) in peaks.iter().zip([0.4 * left(128), 0.4]) {
         assert!((actual - wanted).abs() < 1e-5);
     }
+    let (sample, top) = peaks[2];
+    assert!(sample > 0.9 && (-0.001..=0.).contains(&top), "{peaks:?}");
     assert_eq!(peaks.len(), 3);
     assert!(!folder.join("Voice 4.wav").exists());
 }

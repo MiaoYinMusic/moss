@@ -1552,8 +1552,8 @@ fn a_take_that_is_deleted_comes_back_for_a_recording_but_not_for_a_drawn_note() 
 }
 
 #[test]
-fn a_recording_in_one_half_puts_nothing_behind_the_edge_of_an_alias() {
-    // No takes here. This is as in Moss 0.2.8.
+fn a_merged_recording_that_only_an_alias_would_have_gets_a_region_of_its_own() {
+    // No takes here. This is as it was without them.
     for late in 0..2 {
         for first in 0..2 {
             let mut band = Band::new(2);
@@ -1577,8 +1577,8 @@ fn a_recording_in_one_half_puts_nothing_behind_the_edge_of_an_alias() {
             band.editors[1].make_independent(&[clip]).unwrap();
             settle_pair(&mut band, first);
             let e = &band.editors[0];
-            assert_eq!(played(e, track), [(5 * BEAT, 6 * BEAT, 50)]);
-            assert_eq!(e.project().clips().count(), 3);
+            let at = |beat, key| (beat * BEAT, (beat + 1) * BEAT, key);
+            assert_eq!(played(e, track), [at(5, 50), at(21, 50), at(21, 70)]);
         }
     }
 }

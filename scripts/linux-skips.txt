@@ -27,32 +27,38 @@ application::tests::switching_off_updates_during_a_check_must_not_promise_instal
 application::tests::the_driver_answers_all_update_buttons_by_name
 application::tests::who_does_not_want_updates_gets_one_only_after_asking
 updates::tests::a_damaged_download_is_not_used
-updates::tests::a_disappearing_asset_is_not_a_missing_invitation
+updates::tests::a_download_has_an_end
 updates::tests::a_download_interrupted_by_quitting_can_start_again
 updates::tests::a_failed_newer_download_preserves_the_verified_update
 updates::tests::a_failed_swap_is_reported_and_can_be_retried
-updates::tests::a_full_disk_does_not_mean_github_is_offline
-updates::tests::a_gh_that_cannot_run_needs_attention
+updates::tests::a_file_that_disappears_may_come_back
+updates::tests::a_folder_that_cannot_be_written_does_not_mean_github_is_offline
 updates::tests::a_new_tag_on_an_old_zip_does_not_pass_the_version_check
 updates::tests::a_newer_staged_release_does_not_repeat_whats_new
+updates::tests::a_redirect_does_not_leave_the_encrypted_connection
 updates::tests::a_release_is_downloaded_once_and_takes_the_place_of_the_old_one
 updates::tests::a_second_profile_shows_and_keeps_the_notes_once
 updates::tests::a_signed_app_that_prints_the_version_but_exits_unsuccessfully_is_rejected
 updates::tests::an_app_on_another_disk_is_replaced_too
 updates::tests::an_app_that_somebody_else_has_signed_is_not_even_started
 updates::tests::an_app_that_was_changed_or_is_another_version_is_not_used
+updates::tests::an_app_without_a_signature_is_not_used
 updates::tests::an_incomplete_record_is_never_an_offer
 updates::tests::an_older_copy_started_after_the_swap_must_not_offer_the_backup
 updates::tests::an_update_that_was_exchanged_after_the_download_is_not_installed
 updates::tests::automatic_checks_say_a_lasting_problem_once_and_recover
 updates::tests::downloading_must_leave_projects_in_a_preexisting_updates_folder_alone
-updates::tests::it_says_what_has_to_be_done_about_github
+updates::tests::github_learns_the_version_of_moss_and_nothing_else
+updates::tests::it_says_what_is_wrong_with_github
 updates::tests::losing_the_staged_executable_before_quit_keeps_the_working_app
+updates::tests::only_a_server_with_a_trusted_certificate_is_believed
 updates::tests::the_first_start_shows_the_installed_notes_once_and_the_menu_reopens_them
 updates::tests::the_last_profile_to_quit_must_not_downgrade_the_first
 updates::tests::the_next_start_says_what_has_become_of_an_update
 updates::tests::the_old_digest_does_not_accept_a_replacement_during_download
+updates::tests::the_real_github_answers
 updates::tests::the_real_signature_is_accepted
+updates::tests::without_a_network_it_is_tried_again_later
 
 # Plug-ins.
 agents::plugins::tests::damaged_records_can_be_replaced_without_hiding_other_bundles
@@ -85,6 +91,8 @@ devices::tests::an_unknown_device_is_an_error_that_tells_what_to_do
 process::shared_memory::tests::waiting_ends_on_time
 
 # Reading an audio file, also one that Moss has recorded or rendered.
+a_bounce_does_not_take_the_file_of_a_moss_whose_effects_heard_no_notes
+an_effect_hears_the_notes_of_its_track_and_of_the_note_effect_before_it
 agent
 arrangement
 chain
@@ -403,11 +411,18 @@ sounds::tests::flex::two_people_edit_one_pitch_note_and_bounce_identically
 sounds::tests::imports_go_on_after_the_project_was_closed
 sounds::tests::sampler_uses_the_recording_available_at_render_time
 sounds::tests::tempo::a_cut_through_a_stretched_tone_is_inaudible
+sounds::tests::tempo::a_loop_meets_its_peak_target_across_cuts
+sounds::tests::tempo::a_region_meets_its_peak_target_between_the_samples
 sounds::tests::tempo::a_render_plays_at_the_new_tempo_without_the_instrument
+sounds::tests::tempo::a_reversed_hit_keeps_its_full_peak_at_a_split
+sounds::tests::tempo::a_split_bass_gets_the_same_gain_on_each_piece
+sounds::tests::tempo::a_split_tone_meets_its_target_together_and_apart
+sounds::tests::tempo::clicks_outside_a_slice_do_not_set_its_gain
 sounds::tests::tempo::equal_loudness_gain_includes_a_short_non_silent_region
 sounds::tests::tempo::fourth_beat_follows_tempo_only_when_asked
 sounds::tests::tempo::level_jobs_measure_the_window_and_only_write_gain
 sounds::tests::tempo::normalization_skips_silence_and_does_not_overwrite_concurrent_gain
+sounds::tests::tempo::normalized_exports_stay_at_or_below_0_dbtp
 sounds::tests::tempo::nothing_from_a_crossing_plays_past_the_shorter_region
 sounds::tests::tempo::region_export_and_in_place_bake_the_same_reversed_stretch_and_curve
 sounds::tests::tempo::reversed_stretch_uses_the_same_samples_on_both_sides_of_a_crossfade
@@ -503,6 +518,7 @@ ui_tests::file_drag::sampler_headers_and_panel_follow_the_pointer_until_drop
 ui_tests::file_drag::snapped_audio_and_midi_match_the_drop_across_a_tempo_change
 ui_tests::file_drag::the_first_midi_files_meter_and_tempo_also_apply_to_queued_audio
 ui_tests::file_drag::unsnapped_audio_and_bar_aligned_midi_match_the_drop
+ui_tests::menus::the_menus_of_the_audio_editor_keep_the_keys_from_the_region
 unattended_import_finishes_once_and_is_replayable_after_reconnect
 undo_while_recording_a_voice_brings_the_old_one_back
 undo_while_recording_notes_throws_away_the_recording_only

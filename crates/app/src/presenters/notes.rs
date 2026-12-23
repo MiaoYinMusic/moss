@@ -601,7 +601,7 @@ fn apply_event(
             ids
         }
         RollEvent::Transpose { ids, semitones } => {
-            editor.move_notes(source, &model_ids(ids), 0, (*semitones).into())?;
+            editor.transpose_notes(source, &model_ids(ids), (*semitones).into())?;
             ids
         }
         RollEvent::Resize { ids, left, ticks } => {

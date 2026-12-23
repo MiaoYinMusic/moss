@@ -40,7 +40,7 @@ Since 0.2.5, releases carry a Developer ID signature and Apple notarization. On 
 
 macOS can block unnotarized versions (0.2.4 and earlier) on first launch. If you trust the download, confirm **Open Anyway** in **System Settings → Privacy & Security**.
 
-**Automatic updates require the [GitHub CLI](https://cli.github.com) (`gh`) and a GitHub login.** Run `brew install gh` and `gh auth login` in Terminal. With automatic updates on, Moss checks hourly, downloads and verifies updates, then installs them on quit. Choose **Moss → Check for Updates…** to check now. You can turn off automatic updates in **Settings → General**.
+With automatic updates on, Moss checks GitHub hourly, downloads and verifies updates, then installs them on quit. You need no GitHub account. Versions 0.2.8 and earlier update themselves only with the [GitHub CLI](https://cli.github.com) (`gh`) and a login. Without it, download the latest version once. Choose **Moss → Check for Updates…** to check now. You can turn off automatic updates in **Settings → General**.
 
 ### Build it yourself
 

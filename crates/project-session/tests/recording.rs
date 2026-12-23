@@ -376,6 +376,126 @@ fn musical_typing_is_recorded_like_a_keyboard() {
 }
 
 #[test]
+fn a_transposed_keyboard_sounds_shows_and_records_the_same_note() {
+    let perform = |keyboard_transpose, key| {
+        let (mut rig, track) = pianist();
+        let preferences = Preferences {
+            keyboard_transpose,
+            metronome_while_recording: false,
+            ..Preferences::default()
+        };
+        rig.set_preferences(preferences).unwrap();
+        rig.record().unwrap();
+        rig.play_for(BAR_TIME);
+        press(&rig, key);
+        let sound = rig.play_for(BEAT_TIME);
+        let held: Vec<_> = rig.held_keys().collect();
+        release(&rig, key);
+        rig.play_for(BEAT_TIME);
+        rig.stop();
+        let recorded: Vec<_> = played(&rig, track).iter().map(|note| note.2).collect();
+        (sound, held, recorded)
+    };
+    let (sound, held, recorded) = perform(2, 60);
+    assert_eq!((held, recorded), (vec![62], vec![62]));
+    let differs = |other: &[f32]| {
+        peak(
+            &sound
+                .iter()
+                .zip(other)
+                .map(|(a, b)| a - b)
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert!(peak(&sound) > 0.01);
+    assert_eq!(differs(&perform(0, 62).0), 0.0);
+    assert!(differs(&perform(0, 60).0) > 0.01);
+}
+
+#[test]
+fn a_key_releases_what_it_has_played_after_the_transpose_has_changed() {
+    let (mut rig, _) = pianist();
+    let (bass, _) = rig.add_instrument("Bass");
+    let before = rig.history();
+    rig.set_keyboard_transpose(2);
+    press(&rig, 60);
+    rig.play_for(BEAT_TIME);
+    rig.set_keyboard_transpose(-12);
+    rig.select_track(Some(bass));
+    press(&rig, 64);
+    rig.play_for(BEAT_TIME);
+    assert!(rig.held_keys().eq([52, 62]));
+    release(&rig, 60);
+    rig.play_for(BEAT_TIME);
+    assert!(rig.held_keys().eq([52]));
+    release(&rig, 64);
+    rig.play_for(BAR_TIME);
+    assert!(rig.held_keys().next().is_none());
+    assert_eq!(peak(&rig.play_for(BEAT_TIME)), 0.0);
+
+    // The first release is lost on the way.
+    press(&rig, 60);
+    rig.set_keyboard_transpose(0);
+    press(&rig, 60);
+    rig.play_for(BEAT_TIME);
+    assert!(rig.held_keys().eq([60]));
+    release(&rig, 60);
+    rig.play_for(BAR_TIME);
+    assert_eq!(peak(&rig.play_for(BEAT_TIME)), 0.0);
+    assert_eq!(rig.history(), before);
+}
+
+#[test]
+fn notes_beyond_the_range_of_midi_are_not_played() {
+    let (mut rig, _) = pianist();
+    // Farther than it goes.
+    for (semitones, last, beyond, sounds) in [(100, 103, 104, 127), (-100, 24, 23, 0)] {
+        rig.set_keyboard_transpose(semitones);
+        assert_eq!(
+            rig.preferences().keyboard_transpose,
+            semitones.signum() * 24
+        );
+        press(&rig, beyond);
+        assert_eq!(peak(&rig.play_for(BEAT_TIME)), 0.0);
+        assert!(rig.held_keys().next().is_none());
+        press(&rig, last);
+        rig.play_for(BEAT_TIME);
+        // By now it would be a note, but it has never begun.
+        rig.set_keyboard_transpose(0);
+        release(&rig, beyond);
+        rig.play_for(BEAT_TIME);
+        assert!(rig.held_keys().eq([sounds]));
+        release(&rig, last);
+        rig.play_for(BAR_TIME);
+        assert!(rig.held_keys().next().is_none());
+    }
+}
+
+#[test]
+fn what_is_clicked_on_the_screen_is_not_transposed() {
+    let (mut rig, track) = pianist();
+    let drums = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Kit", None))
+        .unwrap();
+    let pads = rig
+        .insert_instrument(drums, moss_project_session::Instrument::Drums)
+        .unwrap();
+    rig.select_track(Some(track));
+    rig.set_keyboard_transpose(5);
+    rig.play_live(LiveEvent::NoteOn {
+        key: 60,
+        velocity: 80,
+    });
+    rig.play_pad(pads, 36, true).unwrap();
+    rig.tick();
+    assert!(rig.held_keys().eq([36, 60]));
+    rig.play_live(LiveEvent::NoteOff { key: 60 });
+    rig.play_pad(pads, 36, false).unwrap();
+    rig.tick();
+    assert!(rig.held_keys().next().is_none());
+}
+
+#[test]
 fn a_region_that_shows_a_part_of_its_source_takes_the_notes_where_they_were_heard() {
     let (mut rig, track) = pianist();
     let clip = rig

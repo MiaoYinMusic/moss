@@ -84,7 +84,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, Context, CursorStyle, Div, Entity, EventEmitter, Hsla, MouseButton,
+    App, Bounds, Context, CursorStyle, Div, Entity, EventEmitter, Hsla, KeyDownEvent, MouseButton,
     MouseDownEvent, Pixels, Point, Size, StyleRefinement, Window, canvas, div, point, prelude::*,
     px, size,
 };
@@ -93,6 +93,7 @@ use moss_effects::{Effect, Meters, Parameter};
 use crate::{widgets, widgets::theme};
 use paint::Monitor;
 use spectrum::Spectrum;
+use widgets::Menus;
 use widgets::parameters::{Edit, Parameters, area, centered};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -265,6 +266,32 @@ impl Panels {
 
     pub fn is_open(&self, slot: u128) -> bool {
         self.get(slot).is_some()
+    }
+
+    /// Whether the presets of a panel are open, or the list of a parameter.
+    pub fn has_menu(&self, cx: &App) -> bool {
+        let mut panels = self.stack.iter().map(|f| f.panel.read(cx));
+        panels.any(|p| p.has_menu(cx) || p.parameters.read(cx).has_menu())
+    }
+
+    /// Returns false if none is. Then the key is for somebody else.
+    pub fn menu_key(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
+        let mut panels = self.stack.iter().rev().map(|f| &f.panel);
+        panels.any(|panel| {
+            panel.update(cx, |p, cx| {
+                p.menu_key(event, window, cx)
+                    || p.parameters.update(cx, |p, cx| p.menu_key(event, cx))
+            })
+        })
+    }
+
+    pub fn close_menus(&self, window: &mut Window, cx: &mut App) {
+        for f in &self.stack {
+            f.panel.update(cx, |p, cx| {
+                p.close_menu(window, cx);
+                p.parameters.update(cx, |p, cx| p.close_menu(cx));
+            });
+        }
     }
 
     /// In stacking order, with the front panel last.

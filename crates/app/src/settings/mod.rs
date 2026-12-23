@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use moss_midi_input::InputId;
 use moss_project_model::{InputChannels, OverlappingAudio, OverlappingMidi, PersonId};
-use moss_project_session::MOST_VOLUME_DB;
+use moss_project_session::{KEYBOARD_TRANSPOSE, MOST_VOLUME_DB};
 
 pub const BUFFER_SIZES: [u32; 6] = [32, 64, 128, 256, 512, 1024];
 pub const COLORS: usize = crate::widgets::theme::TRACK_COLOURS;
@@ -54,6 +54,8 @@ pub struct Settings {
     /// Samples, signed.
     pub recording_delay: i32,
     pub disabled_midi: BTreeMap<InputId, String>,
+    /// Semitones, for MIDI keyboards and Musical Typing.
+    pub keyboard_transpose: i8,
     pub hears_call: bool,
     /// None is the same as the input of recordings.
     pub call_input: Option<InputChannels>,
@@ -80,6 +82,7 @@ impl Default for Settings {
             metronome_while_recording: true,
             recording_delay: 0,
             disabled_midi: BTreeMap::new(),
+            keyboard_transpose: 0,
             hears_call: true,
             call_input: None,
             voice_volumes: BTreeMap::new(),
@@ -222,6 +225,7 @@ impl Settings {
             ),
             format!("recording.metronome = {}", self.metronome_while_recording),
             format!("recording.delay = {}", self.recording_delay),
+            format!("midi.keyboard_transpose = {}", self.keyboard_transpose),
             format!("call.hear = {}", self.hears_call),
             format!("me.name = {}", quote(&self.name)),
             format!("agents.enabled = {}", self.agents),
@@ -284,6 +288,12 @@ impl Settings {
                 }
                 "recording.overlapping_midi" => {
                     settings.overlapping_midi = OverlappingMidi::named(value).unwrap_or_default();
+                }
+                "midi.keyboard_transpose" => {
+                    let semitones = value.parse().ok();
+                    settings.keyboard_transpose = semitones
+                        .filter(|it| KEYBOARD_TRANSPOSE.contains(it))
+                        .unwrap_or(0);
                 }
                 "call.hear" => settings.hears_call = value.parse().unwrap_or(true),
                 "call.input" => settings.call_input = input_channels(value),
@@ -370,9 +380,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn damaged_call_values_do_not_select_a_channel_or_boost_a_voice() {
+    fn damaged_values_do_not_select_a_channel_boost_a_voice_or_shift_the_keyboard() {
         let settings = Settings::parse(
             "call.input = 7 future
+midi.keyboard_transpose = 25
 call.volume.1 = inf
 call.volume.2 = NaN
 call.volume.3 = -inf
@@ -380,6 +391,7 @@ call.hear = false",
         )
         .unwrap();
         assert_eq!(settings.call_input, None);
+        assert_eq!(settings.keyboard_transpose, 0);
         assert!(!settings.hears_call);
         assert_eq!(settings.voice_volumes.len(), 1);
         assert_eq!(
@@ -438,6 +450,7 @@ call.hear = false",
         settings.metronome_while_recording = false;
         settings.recording_delay = -5000;
         settings.disabled_midi.insert(-31, "Keys = \"A\"".into());
+        settings.keyboard_transpose = -24;
         settings.name = " 冬\\天\r\n ".into();
         settings.color = Some(7);
         settings.update_by_itself = false;

@@ -375,3 +375,27 @@ fn look_and_read_explain_slots_that_need_a_newer_moss() {
         assert!(text.contains("next") && text.contains("Fake Gain"));
     }
 }
+
+#[test]
+fn a_strip_tells_which_plugins_take_and_send_notes() {
+    let (mut d, mut s) = start();
+    let track = s.project().tracks_in_order()[0].id;
+    let mut slots = Vec::new();
+    for ports in [[false, false], [true, false], [true, true]] {
+        s.plugins.note_ports.set(ports);
+        slots.push(s.insert_plugin(track, support::effect(), None).unwrap());
+        s.until("it runs", |s| {
+            slots
+                .iter()
+                .all(|slot| s.slot_state(*slot).status == moss_project_session::SlotStatus::Ready)
+        });
+    }
+    let strip = read(&mut d, &mut s, json!({"kind":"strip","track":"Keys"}));
+    let told: Vec<_> = { strip["plug_ins"].as_array().unwrap().iter() }
+        .map(|slot| (slot.get("takes_notes"), slot.get("sends_notes")))
+        .collect();
+    let yes = Some(&Value::Bool(true));
+    // The first one is the EQ of Moss.
+    let wanted = [(None, None), (None, None), (yes, None), (yes, yes)];
+    assert_eq!(told, wanted);
+}

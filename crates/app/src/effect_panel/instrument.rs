@@ -8,6 +8,7 @@ use moss_project_model::{Zone, ZoneId};
 use moss_project_session::{FileState, PADS, SAMPLE_RATE};
 use waveform::Trim;
 use widgets::parameters::button;
+use widgets::{MenuLine, Menus};
 
 #[derive(Default)]
 pub(super) struct Selection {
@@ -18,6 +19,7 @@ pub(super) struct Selection {
     playing: Option<u8>,
     preset: Option<usize>,
     menu: bool,
+    menu_keys: widgets::MenuKeys,
     trim: Option<Trim>,
     held: Option<ZoneId>,
     wave: waveform::Wave,
@@ -50,13 +52,49 @@ fn captioned(title: &'static str, value: String) -> Div {
         .child(value)
 }
 
+impl Menus for Panel {
+    fn menu_lines(&self, _: &App) -> Vec<MenuLine<Self>> {
+        let names = self.selection.menu.then(|| self.presets());
+        let names = names.into_iter().flatten().enumerate();
+        names
+            .map(|(index, name)| {
+                MenuLine::new(name, name, false, move |p: &mut Self, _, cx| {
+                    p.choose_preset(index, cx);
+                })
+            })
+            .collect()
+    }
+
+    fn menu_keys(&self) -> &widgets::MenuKeys {
+        &self.selection.menu_keys
+    }
+
+    fn close_menu(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.selection.menu = false;
+        self.selection.menu_keys.reset();
+        cx.notify();
+    }
+}
+
 impl Panel {
-    pub(super) fn preset_button(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
-        let names = match self.data.effect {
+    fn presets(&self) -> Vec<&'static str> {
+        match self.data.effect {
             Face::Instrument(i) => i.presets(),
             Face::Midi(fx) => fx.presets(),
-            _ => return None,
-        };
+            _ => Vec::new(),
+        }
+    }
+
+    fn choose_preset(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.selection.menu = false;
+        self.selection.menu_keys.reset();
+        self.selection.preset = Some(index);
+        cx.emit(PanelEvent::Preset(self.data.slot, index));
+        cx.notify();
+    }
+
+    pub(super) fn preset_button(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let names = self.presets();
         if names.is_empty() {
             return None;
         }
@@ -88,15 +126,8 @@ impl Panel {
         )
     }
     pub(super) fn preset_menu(&self, cx: &Context<Self>) -> Option<Div> {
-        let names = match self.data.effect {
-            Face::Instrument(i) => i.presets(),
-            Face::Midi(fx) => fx.presets(),
-            _ => return None,
-        };
-        if names.is_empty() {
-            return None;
-        }
-        if !self.selection.menu {
+        let names = self.presets();
+        if names.is_empty() || !self.selection.menu {
             return None;
         }
 
@@ -114,12 +145,9 @@ impl Panel {
             .shadow_lg()
             .p(px(4.))
             .occlude()
-            .on_mouse_down_out(cx.listener(|p, _, _, cx| {
-                p.selection.menu = false;
-                cx.notify();
-            }))
+            .on_mouse_down_out(cx.listener(|p, _, window, cx| p.close_menu(window, cx)))
             .children(names.into_iter().enumerate().map(|(i, name)| {
-                widgets::findable(div().relative(), format!("preset-{i}"), name)
+                let row = widgets::findable(div().relative(), format!("preset-{i}"), name)
                     .w_full()
                     .h(px(26.))
                     .pl(px(10.))
@@ -134,13 +162,9 @@ impl Panel {
                     .child(name)
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |p, _, _, cx| {
-                            p.selection.menu = false;
-                            p.selection.preset = Some(i);
-                            cx.emit(PanelEvent::Preset(p.data.slot, i));
-                            cx.notify();
-                        }),
-                    )
+                        cx.listener(move |p, _, _, cx| p.choose_preset(i, cx)),
+                    );
+                self.selection.menu_keys.line(i, row)
             })),
         )
     }

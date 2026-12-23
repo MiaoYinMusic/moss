@@ -110,6 +110,7 @@ impl ProjectWindow {
     }
 
     fn audio_files(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menus(window, cx);
         let previous = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         let dialog = cx.new(|cx| Dialog::new(self.document.clone(), action, window, cx));
         self.show_bounce(dialog, previous, window, cx);
@@ -538,7 +539,7 @@ impl Render for Dialog {
                         .items_center()
                         .gap_2()
                         .child(div().w(px(92.)).child(self.name.clone()))
-                        .child(if self.method == 0 { "dBFS" } else { "LUFS" }),
+                        .child(if self.method == 0 { "dBTP" } else { "LUFS" }),
                 ));
         } else if place {
             panel = panel

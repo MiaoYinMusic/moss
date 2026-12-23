@@ -378,7 +378,7 @@ fn normalization_returns_the_absolute_gains() {
     let r = job(
         &mut d,
         &mut s,
-        json!({"do":"normalize_regions","regions":"r1","peak_dbfs":-3,"group":"all"}),
+        json!({"do":"normalize_regions","regions":"r1","true_peak_dbtp":-3,"group":"all"}),
     );
     assert_eq!(
         r["gain_db"]["r1"],

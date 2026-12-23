@@ -1,5 +1,7 @@
 //! The edits of one person: tracks, regions, notes, the mixer, plug-ins and time signatures.
 
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::{
     Bpm, ClipTarget, ControlKind, EditError, Loop, MAX_TIME, NewControl, Note, NoteId,
@@ -429,6 +431,99 @@ fn notes_move_together_and_stop_at_the_limits() {
         .map(|note| note.velocity)
         .collect();
     assert_eq!(velocities, [1, 127, 127, 127]);
+    check(&e);
+}
+
+#[test]
+fn an_octave_moves_whole_or_not_at_all() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.synth_track("Serum");
+    let clip = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let source = e.project().clip(clip).unwrap().source;
+    // C2 and G2.
+    let all = e
+        .add_notes(source, &[note(0, BEAT, 48), note(BEAT, BEAT, 55)])
+        .unwrap();
+    let keys = |e: &Editor| notes(e, clip).iter().map(|n| n.2).collect::<Vec<_>>();
+    let steps = e.history().len();
+    e.transpose_notes(source, &all, 12).unwrap();
+    assert_eq!(keys(e), [60, 67], "C3 and G3");
+    assert_eq!(e.history().len(), steps + 1);
+    band.sync_all();
+    assert_eq!(keys(&band.editors[1]), [60, 67], "the others have it too");
+
+    let e = &mut band.editors[0];
+    e.transpose_notes(source, &all, -12).unwrap();
+    assert_eq!(keys(e), [48, 55]);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(keys(e), [60, 67], "in one step");
+
+    // At the limits nothing moves, and the history stays as it is.
+    e.transpose_notes(source, &all, 53).unwrap();
+    assert_eq!(keys(e), [113, 120]);
+    let refused = |e: &mut Editor, semitones| {
+        let (before, steps) = (keys(e), e.history().len());
+        let result = e.transpose_notes(source, &all, semitones);
+        assert!(matches!(result, Err(EditError::OutOfRange(_))));
+        assert_eq!((keys(e), e.history().len()), (before, steps));
+    };
+    // C8 would only reach G8.
+    refused(e, 12);
+    e.transpose_notes(source, &all, 7).unwrap();
+    assert_eq!(keys(e), [120, 127]);
+    refused(e, 1);
+    e.transpose_notes(source, &all, -120).unwrap();
+    assert_eq!(keys(e), [0, 7]);
+    refused(e, -12);
+    refused(e, -1);
+    band.sync_all();
+    assert_eq!(keys(&band.editors[1]), [0, 7]);
+}
+
+#[test]
+fn only_regions_that_show_the_same_notes_hold_each_other_back() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    // C3 in bars 1, 2 and 4, C8 in bar 3, and nothing in bar 5.
+    let first = e.add_midi_clip(track, 0, 5 * BAR, "Verse").unwrap();
+    let source = e.project().clip(first).unwrap().source;
+    let bars = [(0, 60), (1, 60), (2, 120), (3, 60)];
+    let bars = bars.map(|(bar, key)| note(bar * BAR, BEAT, key));
+    e.add_notes(source, &bars).unwrap();
+    let second = e.split_clips(&[first], BAR).unwrap()[0];
+    let fourth = e.split_clips(&[second], 3 * BAR).unwrap()[0];
+    let empty = e.split_clips(&[fourth], 4 * BAR).unwrap()[0];
+    // Aliases of bars 2 to 3, one of which shows only the C3.
+    let at = |e: &mut Editor, start| {
+        let alias = ClipTarget {
+            clip: second,
+            track,
+            start,
+        };
+        e.copy_clips(&[alias], true).unwrap()[0]
+    };
+    let (whole, short) = (at(&mut e, 8 * BAR), at(&mut e, 12 * BAR));
+    e.trim_right(&[(short, 13 * BAR)]).unwrap();
+    let keys =
+        |e: &Editor| -> Vec<_> { (e.project().notes(source).iter()).map(|n| n.key).collect() };
+    assert_eq!(keys(&e), [60, 60, 120, 60]);
+
+    let steps = e.history().len();
+    let all = [short, empty, fourth, whole, second, first];
+    let stay: BTreeSet<_> = e.transpose_regions(&all, 12).unwrap().into_iter().collect();
+    assert_eq!(keys(&e), [72, 60, 120, 72]);
+    assert_eq!(stay, BTreeSet::from([second, whole, short]));
+    assert_eq!(e.history().len(), steps + 1);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(keys(&e), [60, 60, 120, 60]);
+
+    // The short alias by itself, whose only note has room.
+    assert_eq!(e.transpose_regions(&[short, empty], 12).unwrap(), []);
+    assert_eq!(keys(&e), [60, 72, 120, 60]);
+    let steps = e.history().len();
+    assert_eq!(e.transpose_regions(&[second], 12).unwrap(), [second]);
+    assert_eq!(e.history().len(), steps);
     check(&e);
 }
 

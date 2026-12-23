@@ -83,7 +83,7 @@ impl Parameters {
                 true
             });
         } else if matches!(p.kind, Kind::Choice(_)) && self.choice_position.is_none() {
-            self.choices = Some(id);
+            self.open_choices(id);
             cx.notify();
         } else {
             let (key, held, movement): (_, _, Box<Movement>) = if let Target::Handle(h) = target {
@@ -279,13 +279,10 @@ impl Parameters {
         )
     }
 
-    fn menu(&self, id: u16, extent: Size<Pixels>) -> Option<Div> {
-        let p = self.parameter(id);
-        let Kind::Choice(items) = p.kind else {
-            return None;
-        };
-
-        let cols = if items.len() > 7 { 3 } else { 1 };
+    fn menu(&self, choices: &Choices, extent: Size<Pixels>) -> Div {
+        let id = choices.id;
+        let items = self.items(id);
+        let cols = columns(items.len());
         let rows = items.len().div_ceil(cols);
         let width = cols as f32 * 106. + 12.;
         let height = rows as f32 * 29. + 12.;
@@ -304,10 +301,7 @@ impl Parameters {
             .border_color(theme::outline())
             .shadow_lg()
             .rounded(px(8.))
-            .on_mouse_down_out(self.listener(|p, _, _, cx| {
-                p.choices = None;
-                cx.notify();
-            }));
+            .on_mouse_down_out(self.listener(|p, _, _, cx| p.close_menu(cx)));
         for (i, &name) in items.iter().enumerate() {
             let selected = self.value(id) == i as f64;
             let item = area(
@@ -323,20 +317,16 @@ impl Parameters {
             .rounded(px(4.))
             .id(("option", i))
             .debug_selector(move || format!("option-{i}"))
-            .when(selected, |d| d.bg(theme::accent_soft()))
-            .hover(move |s| s.bg(theme::control_hover()))
+            .when(selected, |d| d.text_color(theme::accent()))
             .child(name)
             .on_mouse_down(
                 MouseButton::Left,
-                self.listener(move |p, _, _, cx| {
-                    p.choices = None;
-                    p.turn(vec![(id, i as f64)], true, cx);
-                    cx.notify();
-                }),
+                self.listener(move |p, _, _, cx| p.choose(id, i, cx)),
             );
+            let item = choices.keys.line(i, item);
             menu = menu.child(widgets::findable(item, format!("option-{i}"), name));
         }
-        Some(menu)
+        menu
     }
 
     /// Panics for an unknown parameter ID.
@@ -395,7 +385,7 @@ impl Parameters {
 
     pub fn panel(&self, frame: Div, extent: Size<Pixels>) -> Div {
         frame
-            .children(self.choices.and_then(|id| self.menu(id, extent)))
+            .children(self.choices.as_ref().map(|open| self.menu(open, extent)))
             .children(self.tracker())
     }
 }

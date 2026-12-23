@@ -55,6 +55,17 @@ impl ProjectWindow {
                 cx,
                 Self::toggle_auto_input,
             ))
+            .on_action(in_shell::<KeyboardTransposeUp>(cx, |this, cx| {
+                this.transpose_keyboard(1, cx);
+            }))
+            .on_action(in_shell::<KeyboardTransposeDown>(cx, |this, cx| {
+                this.transpose_keyboard(-1, cx);
+            }))
+            .when(self.keyboard_transpose(cx) != 0, |root| {
+                root.on_action(in_shell::<ResetKeyboardTranspose>(cx, |this, cx| {
+                    this.set_keyboard_transpose(0, cx);
+                }))
+            })
             .on_action(in_shell::<ToggleCountIn>(cx, Self::toggle_count_in))
             .on_action(in_shell::<ToggleMetronome>(cx, Self::toggle_metronome))
             .on_action(in_shell::<GoToEndOfLastRegion>(
@@ -354,6 +365,12 @@ impl ProjectWindow {
                 .on_action(in_shell::<TransposeDown>(cx, |this, cx| {
                     this.transpose(-1, cx);
                 }))
+                .on_action(in_shell::<TransposeOctaveUp>(cx, |this, cx| {
+                    this.transpose(12, cx);
+                }))
+                .on_action(in_shell::<TransposeOctaveDown>(cx, |this, cx| {
+                    this.transpose(-12, cx);
+                }))
             })
             .on_action(in_timeline::<NudgeLeft>(cx, |t, cx| t.nudge(-1, cx)))
             .on_action(in_timeline::<NudgeRight>(cx, |t, cx| t.nudge(1, cx)))
@@ -508,15 +525,18 @@ fn in_shell<A: Action>(
     cx: &Context<ProjectWindow>,
     run: fn(&mut ProjectWindow, &mut Context<ProjectWindow>),
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-    cx.listener(move |shell, _: &A, _, cx| run(shell, cx))
+    in_window(cx, move |shell, _, cx| run(shell, cx))
 }
 
 /// The same, for a method that needs the window, for example to move the focus.
 fn in_window<A: Action>(
     cx: &Context<ProjectWindow>,
-    run: fn(&mut ProjectWindow, &mut Window, &mut Context<ProjectWindow>),
+    run: impl Fn(&mut ProjectWindow, &mut Window, &mut Context<ProjectWindow>) + 'static,
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-    cx.listener(move |shell, _: &A, window, cx| run(shell, window, cx))
+    cx.listener(move |shell, _: &A, window, cx| {
+        shell.close_menus(window, cx);
+        run(shell, window, cx);
+    })
 }
 
 /// A listener that carries out an action with a method of [`Timeline`].
@@ -524,5 +544,5 @@ fn in_timeline<A: Action>(
     cx: &Context<ProjectWindow>,
     run: fn(&mut Timeline, &mut Context<Timeline>),
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-    cx.listener(move |shell, _: &A, _, cx| shell.timeline.update(cx, run))
+    in_window(cx, move |shell, _, cx| shell.timeline.update(cx, run))
 }

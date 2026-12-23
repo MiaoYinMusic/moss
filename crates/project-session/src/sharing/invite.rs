@@ -25,9 +25,10 @@ pub(super) fn refusal(reason: &str) -> String {
         _ if reason.starts_with("Cannot join") => "This invitation is not valid, or not any \
             more. Ask for a new one."
             .into(),
-        _ if reason.starts_with("The server is missing") => "The server has lost a part of this \
-            project, but this copy is complete. Choose Save As, and share the new copy with \
-            everybody."
+        _ if reason.starts_with("The server is missing") => "The server is missing part of this \
+            project's history. Stop using the old invitation. Compare everyone's copies for \
+            missing edits and recordings that haven't arrived. In a verified copy, choose \
+            File → Save As… and share the new project. Send a new invitation."
             .into(),
         _ => reason.to_owned(),
     }
@@ -56,18 +57,15 @@ pub(super) fn prepare_join(
     // The folder may have changed while the server answered.
     let mut editor = if rejoin {
         super::SharedCopy::check(path, invite, true)?;
-        open_copy(path, me.clone(), invite, false)?
+        open_copy(path, me, invite, false)?
     } else {
         match Editor::create(path, me.clone()) {
-            Err(FolderError::AlreadyExists(_)) => open_copy(path, me.clone(), invite, true)?,
+            Err(FolderError::AlreadyExists(_)) => open_copy(path, me, invite, true)?,
             made => made?,
         }
     };
     if let Some(folder) = editor.folder_mut() {
         remember(folder, invite)?;
-    }
-    if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
-        editor.introduce(&me)?;
     }
     Ok(editor)
 }

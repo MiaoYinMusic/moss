@@ -165,6 +165,7 @@ impl Recording {
         let live = core.engine.live_input();
         self.played = Some(core.keyboards.connect(live.clone()));
         self.live = Some(live);
+        (core.keyboards).set_transpose(core.preferences.keyboard_transpose);
         if let Some(folder) = core.unfinished_folder() {
             self.interrupted = recovery::find(&folder, core.editor.project());
         }

@@ -135,6 +135,17 @@ impl Rig {
         self.session.take().unwrap().close().unwrap();
     }
 
+    /// Starts Moss again: it knows only what is on disk. The project must be closed.
+    pub fn restart(&mut self) {
+        let folder = self.profile.folder().to_owned();
+        let nobody = Profile::open(&self.folder().join("nobody")).unwrap().0;
+        assert!(Rc::strong_count(&self.profile) == 1, "Moss still runs");
+        self.profile = Rc::new(nobody);
+        let (profile, repaired) = Profile::open(&folder).unwrap();
+        assert_eq!(repaired, None);
+        self.profile = Rc::new(profile);
+    }
+
     /// Opens `Song.moss`, after closing it if it is open.
     pub fn open(&mut self) {
         if let Some(session) = self.session.take() {
@@ -312,10 +323,14 @@ pub struct FakePlugins {
     pub outputs: RefCell<Vec<String>>,
     /// The next ones do not start.
     pub is_broken: Cell<bool>,
+    /// Moss does not let the next ones start.
+    pub is_kept_out: Cell<bool>,
     /// As Repro-5: the next ones start with another sound each, also offline.
     pub starts_at_random: Cell<bool>,
     /// The next ones are not there before this is false again.
     pub is_slow: Rc<Cell<bool>>,
+    /// Whether the next ones say that they take notes, and that they send some.
+    pub note_ports: Cell<[bool; 2]>,
 }
 
 impl FakePlugins {
@@ -391,6 +406,10 @@ impl PluginHost for FakePlugins {
             let error = PluginError::NotStarted("it is broken".into());
             return Box::pin(future::ready(Err(error)));
         }
+        if self.is_kept_out.get() {
+            let error = PluginError::NotAllowed("it changed".into());
+            return Box::pin(future::ready(Err(error)));
+        }
         let plugin = plugin.plugin().unwrap();
         self.loads.set(self.loads.get() + 1);
         let settings = Arc::new(Settings::default());
@@ -416,6 +435,7 @@ impl PluginHost for FakePlugins {
             late_snapshot: Cell::default(),
             refuse: Cell::default(),
             sets: RefCell::default(),
+            note_ports: self.note_ports.get(),
         });
         if !offline {
             self.started.borrow_mut().push(Rc::downgrade(&fake));
@@ -452,6 +472,7 @@ pub struct FakePlugin {
     pub late_snapshot: Cell<bool>,
     pub refuse: Cell<bool>,
     pub sets: RefCell<Vec<(u32, f64)>>,
+    note_ports: [bool; 2],
 }
 
 #[derive(Default)]
@@ -523,6 +544,12 @@ impl Loaded {
 impl LoadedPlugin for Loaded {
     fn output_names(&self) -> &[String] {
         &self.0.outputs
+    }
+    fn takes_notes(&self) -> bool {
+        self.0.note_ports[0]
+    }
+    fn sends_notes(&self) -> bool {
+        self.0.note_ports[1]
     }
     fn take_edits(&self) -> Vec<TimedEdit> {
         self.0.edits.take()
