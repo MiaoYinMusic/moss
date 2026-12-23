@@ -114,7 +114,7 @@ mod tests {
     fn menu_actions_and_shortcuts_edit_only_the_selection(cx: &mut TestAppContext) {
         cx.update(|cx| {
             crate::commands::bind_keys(cx);
-            cx.set_menus(crate::commands::app_menus(&[], None));
+            cx.set_menus(crate::commands::app_menus(&[], None, Default::default()));
         });
         let (field, cx) = field(cx, "One two");
         cx.simulate_keystrokes("end alt-shift-left cmd-c home cmd-v");

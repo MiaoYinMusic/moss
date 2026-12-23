@@ -4,6 +4,7 @@
 use super::Client;
 use crate::project_window::people_panel::QUIETEST_DB;
 use moss_actions::{Outcome, Pointing, Position, Problem, Request, Undo};
+use moss_project_model::OverlappingAudio;
 use moss_project_session::{Audition, CallStatus, KEYBOARD_TRANSPOSE, MOST_VOLUME_DB, Session};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -116,21 +117,23 @@ enum Transport {
     Seek { at: String },
     Cycle { from: String, to: String },
     CycleOff {},
+    OverlappingAudio { mode: Option<String> },
     KeyboardTranspose { semitones: i8 },
 }
 fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
     let pos = |text| Position(text).read(s.project().bars());
     let command = serde_json::from_value(args.clone()).map_err(|e| {
-        Problem::new(format!(r#"{e}. Use at for seek or play, from and to for cycle and semitones for keyboard_transpose, for example {{"action":"cycle","from":"1","to":"5"}}."#))
+        Problem::new(format!(r#"{e}. Use at for seek or play, from and to for cycle, mode for overlapping_audio and semitones for keyboard_transpose, for example {{"action":"cycle","from":"1","to":"5"}}."#))
     })?;
-    let state = |s: &Session| {
-        json!({
-            "playing": s.transport().playing,
-            "cycle_is_on": s.transport().cycle_is_on,
-            "keyboard_transpose": s.preferences().keyboard_transpose,
-        })
-    };
     let command = match command {
+        Transport::OverlappingAudio { mode } => {
+            if let Some(mode) = mode {
+                let mode = OverlappingAudio::named(&mode)
+                    .ok_or_else(|| Problem::new("Set mode to take_folder or new_region."))?;
+                s.set_overlapping_audio(mode);
+            }
+            return Ok(local_state(s));
+        }
         Transport::Play { at } => Audition::Play(at.map(pos).transpose()?),
         Transport::Stop {} => Audition::Stop,
         Transport::Seek { at } => Audition::Seek(pos(at)?),
@@ -147,12 +150,22 @@ fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
                 return Err(Problem::new("Give semitones from -24 to 24."));
             }
             s.set_keyboard_transpose(semitones);
-            return Ok(state(s));
+            return Ok(local_state(s));
         }
     };
     s.local_transport(command)
         .map_err(|e| Problem::new(e.to_string()))?;
-    Ok(state(s))
+    Ok(local_state(s))
+}
+
+fn local_state(s: &Session) -> Value {
+    let transport = s.transport();
+    json!({
+        "playing": transport.playing,
+        "cycle_is_on": transport.cycle_is_on,
+        "overlapping_audio": s.preferences().overlapping_audio.name(),
+        "keyboard_transpose": s.preferences().keyboard_transpose,
+    })
 }
 
 /// There is no way to switch the microphone on. Only the person at this Mac does that.
@@ -416,6 +429,38 @@ mod tests {
         assert!(!rig.transport().playing && !rig.transport().recording);
         assert!(!rig.transport().cycle_is_on);
         assert_eq!(rig.editor().document(), &before);
+    }
+
+    #[test]
+    fn an_agent_reads_and_sets_what_recordings_do_over_others() {
+        let mut rig = Rig::new("Anna");
+        let before = rig.editor().document().clone();
+        let mut ask = |args: Value| {
+            super::super::mcp::check_arguments("transport", &args)?;
+            transport(&mut rig, &args)
+        };
+        let read = json!({"action":"overlapping_audio"});
+        let now = |answer: Value| answer["overlapping_audio"].clone();
+        assert_eq!(now(ask(read.clone()).unwrap()), "take_folder");
+        let set = json!({"action":"overlapping_audio","mode":"new_region"});
+        assert_eq!(now(ask(set).unwrap()), "new_region");
+        assert_eq!(now(ask(read.clone()).unwrap()), "new_region");
+        for wrong in [
+            json!({"action":"overlapping_audio","mode":"merge"}),
+            json!({"action":"overlapping_audio","at":"2"}),
+            json!({"action":"stop","mode":"take_folder"}),
+        ] {
+            assert!(ask(wrong).is_err());
+        }
+        let wrong = json!({"action":"overlapping_audio","semitones":2});
+        let error = ask(wrong).unwrap_err();
+        assert!(error.text.contains("mode for overlapping_audio"));
+        assert_eq!(now(ask(json!({"action":"stop"})).unwrap()), "new_region");
+        assert_eq!(rig.editor().document(), &before);
+        assert_eq!(
+            rig.preferences().overlapping_audio,
+            OverlappingAudio::NewRegion
+        );
     }
 
     #[test]

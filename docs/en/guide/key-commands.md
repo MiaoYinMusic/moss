@@ -133,7 +133,8 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Recording | ⌃R | Toggle record enable for one or more selected tracks. ⌥-click R to turn off R on the others. All armed audio tracks and the instrument tracks the keyboard plays record together. Each gets its own region and one undo covers all tracks. When recording tracks share a MIDI source, Moss first makes an independent copy of each alias that will receive overdubs. Only the last track armed for a given audio input records it. Changes to R or selection during recording apply next time |
 | Recording | R / Space / ⌘. | Start recording. Press R again to end recording and keep playing. Space stops and keeps the recording. ⌘. discards it and returns to the previous position. ⌘。 also discards it |
 | Recording | Record audio with cycle on | Each pass becomes a take in the same folder. The folder opens when you stop, with the newest take on top and playing. During recording you can still see the previous pass behind the current one. From the second pass on, Moss skips the final pass only if it is incomplete and shorter than one bar |
-| Recording | Record over an audio region with cycle off | Usually adds a take. Recording only the middle creates a comp with the new middle and the original ends. For looped, reversed or stretched regions, Moss puts the new recording in a separate region |
+| Recording | Record over audio regions | Add a take to every region the recording overlaps. Recording only the middle creates a comp with the new middle and the original ends. See [What becomes a take](#what-becomes-a-take) |
+| Record button | Right-click, or Record → Overlapping Audio Recordings | Choose **Take Folder** (default) or **New Region** for the next recording. A small plus on the red dot means New Region. Hover over the button to see the mode |
 | Take folder | Triangle left of title, double-click region body or ⌥F | Expand or collapse. Lower tracks move down to make room |
 | Take folder | Swipe across a take | Use this take for that passage. Release the mouse to apply the edit. Undo it in one step. Several passages make a comp. Each join starts a 10 ms transition that survives flattening |
 | Take folder | Drag an edge of the chosen passage / drag its middle | Move the join to lengthen one side and shorten the other / move the whole block. Hold ⇧ to leave silence behind |
@@ -142,6 +143,15 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Take folder | ⇧⌘↑ / ⇧⌘↓ | Select the previous / next take or comp |
 | Take folder | Arrow right of title or right-click a take | Choose a take or comp, create a comp, rename, delete, flatten or unpack |
 | Take folder | ⌃⌘F / ⌃⌘U / ⌃⇧⌘U | Pack selected audio regions into a take folder / unpack with unused takes muted / unpack to new tracks |
+
+### What becomes a take
+
+- **Take Folder.** Every audio region on the track that the recording overlaps gets it as a take, however short the overlap. This includes a recording that begins just before the region ends. The folder grows to hold a longer recording. Without an overlap, the recording becomes a new region, even if it touches another one.
+- One exception covers stopping late. If you stop less than a bar into the next region and that region goes on, it stays exactly as it is, plays its own beginning and gets no take. If no other region holds the recording, it becomes a new region.
+- All takes in a folder play with the gain, Transpose and fades of the region. When the folder grows, the fades move to its new ends.
+- Muted regions are ignored. Where regions lie on top of each other, the upper one gets the take. If they begin together and the recording begins before them, all of them get it and grow, so that the upper one stays on top. Looped, reversed and stretched regions cannot hold takes. If one is already playing where the recording begins and nothing else can hold the take, the recording becomes a region on top of it. Moss mutes one that begins later, unless you stop less than a bar into it.
+- **New Region.** The recording becomes a region of its own on top. Older regions stay unchanged. With cycle on, the passes of this recording share a new take folder. Of overlapping regions you always hear the one that begins last, so Moss cuts the new region wherever an older one begins under it. That way you hear all of the recording. Over three regions that begin during the recording, it arrives in four parts. All parts are selected, and one undo removes them. With cycle on, each part chooses its take separately.
+- The choice applies to all armed tracks. It stays on this Mac after a restart, outside the project and its undo history. A recording keeps the mode it began with, even if you change the mode meanwhile or recover it after a crash.
 
 ## Audio and Flex
 

@@ -13,8 +13,8 @@ use super::*;
 use crate::demo::SplitMix64;
 use crate::{
     Agent, Automated, Bpm, BuiltIn, ChangeId, ChangeKind, Clip, ClipTarget, ControlKind, EditError,
-    FlexMode, FlexPoint, Loop, NewControl, NewTake, NewTakes, Point, SendId, Stroke, Tap,
-    TimeSignature, UndoScope,
+    FlexMode, FlexPoint, Loop, NewControl, NewTake, NewTakes, OverlappingAudio, Point, SendId,
+    Stroke, Tap, TimeSignature, UndoScope,
 };
 
 fn seed_range(count: u64) -> std::ops::Range<u64> {
@@ -520,7 +520,11 @@ impl Session {
                     },
                     takes,
                 };
-                e.record_takes(track, &new, name)?;
+                let overlapping = match number % 3 {
+                    0 => OverlappingAudio::NewRegion,
+                    _ => OverlappingAudio::TakeFolder,
+                };
+                e.record_takes_over(track, &new, name, &new.bpm.into(), overlapping)?;
             }
             (50..=52 | 57 | 58, Some(clip), ..) => {
                 let Some(folder) = e.project().takes_of(e.project().clip(clip).unwrap()) else {

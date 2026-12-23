@@ -12,6 +12,7 @@ use gpui::{
     Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem, Modifiers,
     actions,
 };
+use moss_project_model::OverlappingAudio;
 use moss_project_session::KeyPress;
 pub use moss_ui_kit::text_field::{Copy, Cut, DeleteSelection, Paste, Redo, SelectAll, Undo};
 
@@ -167,6 +168,16 @@ actions!(
 #[action(namespace = daw, no_json)]
 pub struct OpenRecent {
     pub path: PathBuf,
+}
+
+/// What the setting is called here and at the Record button.
+pub const OVERLAPPING_AUDIO: &str = "Overlapping Audio Recordings";
+
+/// Record > Overlapping Audio Recordings.
+#[derive(Clone, Copy, Debug, PartialEq, Action)]
+#[action(namespace = daw, no_json)]
+pub struct SetOverlappingAudio {
+    pub overlapping: OverlappingAudio,
 }
 
 pub struct Command {
@@ -560,8 +571,13 @@ fn item<A: Action + Default>() -> MenuItem {
 
 /// The menu bar at the top of the screen, with the same menus as in Logic Pro.
 /// `recent` are the projects of File > Open Recent.
-/// `update` is the version that is ready to be installed.
-pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
+/// `update` is the version that is ready to be installed. `overlapping` is what is checked in
+/// the Record menu.
+pub fn app_menus(
+    recent: &[PathBuf],
+    update: Option<Version>,
+    overlapping: OverlappingAudio,
+) -> Vec<Menu> {
     let line = MenuItem::separator;
     let name = |path: &Path| {
         let name = path.file_stem().unwrap_or_default();
@@ -691,6 +707,15 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
             item::<Record>(),
             item::<DiscardRecording>(),
             line(),
+            MenuItem::submenu(
+                Menu::new(OVERLAPPING_AUDIO).items(OverlappingAudio::ALL.map(|choice| {
+                    let action = SetOverlappingAudio {
+                        overlapping: choice,
+                    };
+                    MenuItem::action(choice.label(), action).checked(choice == overlapping)
+                })),
+            ),
+            line(),
             item::<ArmTrack>(),
             item::<MonitorTrack>(),
             item::<ToggleAutoInputMonitoring>(),
@@ -793,7 +818,7 @@ mod tests {
     #[test]
     fn whats_new_follows_the_update_command_even_when_a_release_is_ready() {
         for ready in [None, Some(Version::current())] {
-            let moss = &app_menus(&[], ready)[0];
+            let moss = &app_menus(&[], ready, Default::default())[0];
             assert_eq!(moss.name, "Moss");
             assert!(
                 matches!(&moss.items[0], MenuItem::Action { action, .. } if action.partial_eq(&CheckForUpdates))
@@ -807,7 +832,7 @@ mod tests {
 
     #[test]
     fn midi_file_menus_and_shortcuts() {
-        let file = app_menus(&[], None)
+        let file = app_menus(&[], None, Default::default())
             .into_iter()
             .find(|m| m.name == "File")
             .unwrap();
@@ -915,7 +940,7 @@ mod tests {
 
     #[test]
     fn octaves_follow_the_semitones_in_the_functions_menu() {
-        let functions = app_menus(&[], None)
+        let functions = app_menus(&[], None, Default::default())
             .into_iter()
             .find(|m| m.name == "Functions")
             .unwrap();

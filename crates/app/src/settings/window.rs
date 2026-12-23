@@ -197,8 +197,8 @@ pub fn save_settings(cx: &App) -> Result<(), String> {
     })
 }
 
-/// What is chosen for calls in the project's window, and the keyboard transpose of an
-/// agent. Returns whether it is new, and then [`save_settings`] has to follow.
+/// What is chosen for calls in the project's window, and for recordings and the keyboard
+/// transpose by an agent. Returns whether it is new, and then [`save_settings`] has to follow.
 pub fn keep_live_settings(cx: &mut App, preferences: &moss_project_session::Preferences) -> bool {
     let Some(current) = cx.try_global::<Preferences>().map(|it| it.current.clone()) else {
         return false;

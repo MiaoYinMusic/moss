@@ -444,6 +444,7 @@ impl Recording {
                 from,
                 tempo: project.tempo().clone(),
                 cycle: core.transport.active_cycle(),
+                overlapping: core.preferences.overlapping_audio,
                 first_pass,
                 rate: SAMPLE_RATE,
                 segments: Vec::new(),

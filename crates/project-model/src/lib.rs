@@ -44,8 +44,9 @@ pub use change_table::Document;
 pub use conflicts::{EditConflict, Outcome};
 pub use edit::{
     Apart, AutomationPass, ClipTarget, MAX_SENDS, Moves, NO_CUT, NewControl, NewNote, NewRecording,
-    NewTake, NewTakes, NewVersion, OutOfStep, PITCH_VERSION, PitchEdit, PitchNote, PitchScale,
-    PitchTarget, QuantizeOptions, Retimed, Retiming, Step, Stroke, passed_controls,
+    NewTake, NewTakes, NewVersion, OutOfStep, OverlappingAudio, PITCH_VERSION, PitchEdit,
+    PitchNote, PitchScale, PitchTarget, QuantizeOptions, Retimed, Retiming, Step, Stroke,
+    passed_controls,
 };
 pub use editor::{Clock, EditError, Editor};
 pub use history::{HistoryEntry, HistoryObject, HistoryWrites, LeftOut, StepAction, UndoScope};

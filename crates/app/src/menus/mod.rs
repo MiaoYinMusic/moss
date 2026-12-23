@@ -3,12 +3,12 @@
 use std::rc::Rc;
 
 use gpui::{
-    Action, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, Pixels, Point,
-    SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*, px,
+    Action, Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
+    Pixels, Point, SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*, px,
 };
 use moss_project_model::{
-    Automated, Choice, ClipId, InputChannels, Loop, PointId, SendId, SlotId, TakeId, Ticks,
-    TrackId, TrackKind,
+    Automated, Choice, ClipId, InputChannels, Loop, OverlappingAudio, PointId, SendId, SlotId,
+    TakeId, Ticks, TrackId, TrackKind,
 };
 
 use crate::audio_editor::AudioEvent;
@@ -65,7 +65,9 @@ pub enum Popup {
     Division,
     /// What the LCD shows.
     Display,
-    // What the right button opens, at the pointer. Each is about what is selected.
+    // What the right button opens, at the pointer. Most are about what is selected.
+    /// How the Record button records.
+    Record,
     /// The selected track.
     Track,
     TrackColour(TrackId),
@@ -155,7 +157,8 @@ impl Popup {
     fn is_at_pointer(self) -> bool {
         matches!(
             self,
-            Self::Track
+            Self::Record
+                | Self::Track
                 | Self::TrackColour(_)
                 | Self::GlobalColour
                 | Self::Signatures(_)
@@ -195,6 +198,7 @@ impl Popup {
             Self::Snap => "menu-snap",
             Self::Division => "menu-division",
             Self::Display => "menu-display",
+            Self::Record => "menu-record",
             Self::Track => "menu-track",
             Self::GlobalColour => "menu-global-colour",
             Self::Signatures(_) => "menu-signatures",
@@ -229,13 +233,16 @@ struct Item {
     label: SharedString,
     key: String,
     checked: bool,
+    /// Says what the items below it are about, and does nothing.
+    is_heading: bool,
     action: Option<fn() -> Box<dyn Action>>,
     run: Rc<Run>,
 }
 
 impl Item {
     fn is_enabled(&self, window: &Window, cx: &Context<ProjectWindow>) -> bool {
-        (self.action).is_none_or(|make| window.is_action_available(&*make(), cx))
+        !self.is_heading
+            && (self.action).is_none_or(|make| window.is_action_available(&*make(), cx))
     }
 }
 
@@ -247,6 +254,7 @@ fn command<A: Action + Default>(checked: bool) -> Item {
         key: command.key_hint(),
         action: Some(command.action),
         checked,
+        is_heading: false,
         run: Rc::new(|_, window, cx| window.dispatch_action(Box::new(A::default()), cx)),
     }
 }
@@ -273,6 +281,7 @@ fn function<A: Action + Default>(label: &'static str) -> Item {
         key: String::new(),
         action: Some(|| Box::new(A::default())),
         checked: false,
+        is_heading: false,
         run: Rc::new(|_, window, cx| window.dispatch_action(Box::new(A::default()), cx)),
     }
 }
@@ -288,7 +297,15 @@ fn choice(
         key: String::new(),
         action: None,
         checked,
+        is_heading: false,
         run: Rc::new(move |shell, _, cx| run(shell, cx)),
+    }
+}
+
+fn heading(label: &'static str) -> Item {
+    Item {
+        is_heading: true,
+        ..choice(label, false, |_, _| {})
     }
 }
 
@@ -814,6 +831,7 @@ impl ProjectWindow {
                     .collect(),
                 ]
             }
+            Popup::Record => vec![self.overlapping_audio_items(cx)],
             Popup::Track => self.track_items(cx),
             Popup::TrackColour(id) => {
                 let now = self
@@ -1020,6 +1038,20 @@ impl ProjectWindow {
 // ---- the menus at the pointer ---------------------------------------------------
 
 impl ProjectWindow {
+    fn overlapping_audio_items(&self, cx: &Context<Self>) -> Vec<Item> {
+        let preferences = self.document.read(cx).session().preferences();
+        let now = preferences.overlapping_audio;
+        let choices = OverlappingAudio::ALL.map(|overlapping| {
+            choice(overlapping.label(), overlapping == now, move |shell, cx| {
+                shell.set_overlapping_audio(overlapping, cx);
+            })
+        });
+        [heading(OVERLAPPING_AUDIO)]
+            .into_iter()
+            .chain(choices)
+            .collect()
+    }
+
     /// Only if something here belongs to somebody else.
     fn take_over_item(&self, cx: &Context<Self>) -> Vec<Item> {
         let w = self.document.read(cx);
@@ -1465,11 +1497,13 @@ fn popup_row(
         label,
         key,
         checked,
+        is_heading,
         run,
         ..
     } = item;
     let row = div()
-        .id(label.clone())
+        // Two lines can have the same name, such as takes or choices in two groups.
+        .id(index)
         .debug_selector(|| label.to_string())
         .relative()
         .h(px(24.0))
@@ -1479,7 +1513,12 @@ fn popup_row(
         .gap_2()
         .whitespace_nowrap()
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .when(!enabled, |row| row.opacity(0.45))
+        .when(is_heading, |row| {
+            row.text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::text_dim())
+        })
+        .when(!enabled && !is_heading, |row| row.opacity(0.45))
         .when(enabled, |row| {
             let row = row
                 .cursor_pointer()
@@ -1491,7 +1530,7 @@ fn popup_row(
             keys.line(index, row)
         });
     widgets::findable(row, "menu-item", label.clone())
-        .child(widgets::check(checked))
+        .when(!is_heading, |row| row.child(widgets::check(checked)))
         .child(div().flex_1().child(label))
         .child(div().pl_4().text_color(theme::text_dim()).child(key))
 }

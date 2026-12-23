@@ -5,17 +5,18 @@
 use std::time::Duration;
 
 use gpui::{
-    App, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, SharedString,
-    Stateful, Window, div, prelude::*, px,
+    App, ClickEvent, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels,
+    SharedString, Stateful, Window, div, prelude::*, px,
 };
-use moss_project_model::{Bars, Bpm, MAX_TIME, Ticks, TimeSignature};
+use moss_project_model::{Bars, Bpm, MAX_TIME, OverlappingAudio, Ticks, TimeSignature};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::{
-    Forward, PlayOrStop, Record, Rewind, ToggleCountIn, ToggleCycle, ToggleEditor, ToggleInspector,
-    ToggleMessages, ToggleMetronome, ToggleMixer, TogglePeople, ToggleUndoHistory, hint,
+    Command, Forward, PlayOrStop, Record, Rewind, ToggleCountIn, ToggleCycle, ToggleEditor,
+    ToggleInspector, ToggleMessages, ToggleMetronome, ToggleMixer, TogglePeople, ToggleUndoHistory,
+    hint,
 };
-use crate::menus::Popup;
+use crate::menus::{OpenMenu, Popup};
 use crate::mixer::channel_strip::{db_text, decibels, fraction};
 use crate::musical_time::{Position, time_text};
 use crate::presenters::people::{MICROPHONE, TOGETHER};
@@ -356,7 +357,9 @@ impl ProjectWindow {
     }
 
     fn render_transport(&self, has_skip: bool, cx: &Context<Self>) -> Div {
-        let transport = self.document.read(cx).session().transport().clone();
+        let session = self.document.read(cx).session();
+        let transport = session.transport().clone();
+        let overlapping = session.preferences().overlapping_audio;
         widgets::capsule()
             .when(has_skip, |buttons| {
                 buttons
@@ -396,12 +399,29 @@ impl ProjectWindow {
                 widgets::bar_icon(
                     "record",
                     "Record",
-                    Icon::Record,
+                    match overlapping {
+                        OverlappingAudio::TakeFolder => Icon::Record,
+                        OverlappingAudio::NewRegion => Icon::RecordNewRegion,
+                    },
                     theme::alarm(),
                     transport.recording.then(theme::alarm),
                 )
-                .tooltip(widgets::tip(hint::<Record>()))
-                .on_click(cx.listener(|this, _, _, cx| this.record(cx))),
+                // It would stay in front of the menu.
+                .when(self.open_popup != Some(Popup::Record), |button| {
+                    button.tooltip(widgets::tip(record_hint(overlapping)))
+                })
+                .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    if widgets::wants_menu(event) {
+                        let (popup, at) = (Popup::Record, event.position);
+                        this.open_menu(&OpenMenu { popup, at }, window, cx);
+                    }
+                }))
+                .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                    // With Control, it was for the menu.
+                    if !event.modifiers().control {
+                        this.record(cx);
+                    }
+                })),
             )
             .child(
                 bar_icon(
@@ -1028,6 +1048,13 @@ fn beats_away(from: Ticks, steps: i64, bars: &Bars) -> Ticks {
     (start + offset).min(end - 1)
 }
 
+/// What a click on the button does now.
+fn record_hint(overlapping: OverlappingAudio) -> String {
+    let command = Command::of::<Record>();
+    let (label, key) = (command.label, command.key_hint());
+    format!("{label}: {}   {key}", overlapping.label())
+}
+
 fn bar_icon(
     id: &'static str,
     label: &'static str,
@@ -1097,6 +1124,12 @@ fn caption(text: &'static str) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_record_button_says_what_it_does_and_its_key() {
+        let hints = OverlappingAudio::ALL.map(record_hint);
+        assert_eq!(hints, ["Record: Take Folder   R", "Record: New Region   R"]);
+    }
 
     #[test]
     fn a_narrow_window_keeps_what_is_used_most() {

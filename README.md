@@ -83,7 +83,7 @@ Choose **New Project**, give it a name and click **Create**.
 
 Press `R` to record and Space to stop and keep the performance. Moss saves edits as you go. `⌘S` marks a point in History.
 
-**To record several takes**, drag a cycle range in the upper half of the ruler and record. Each pass becomes a take. After the first pass, Moss omits an unfinished last pass shorter than one bar. When you stop, the region expands with the newest take on top. Drag across the best parts to combine them. The arrow in the region title lists all takes.
+**To record several takes**, drag a cycle range in the upper half of the ruler and record. Each pass becomes a take. After the first pass, Moss omits an unfinished last pass shorter than one bar. When you stop, the region expands with the newest take on top. Drag across the best parts to combine them. The arrow in the region title lists all takes. Recording over existing audio adds a take too. To put recordings in separate regions, right-click the Record button and choose **New Region**.
 
 ### Try two copies on one Mac
 
