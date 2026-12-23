@@ -2875,6 +2875,52 @@ fn a_paste_of_short_notes_that_fits_but_its_undo_does_not_goes_out_in_parts() {
 }
 
 #[test]
+fn undo_of_a_copy_sent_in_parts_checks_bens_note_but_undo_of_its_alias_does_not() {
+    let (mut band, track, clip) = flattened_with_wheel(120_000);
+    let target = [ClipTarget {
+        clip,
+        track,
+        start: 129 * BAR,
+    }];
+    let from = band.server.len();
+    let anna = &mut band.editors[0];
+    let copy = anna.copy_clips(&target, false).unwrap()[0];
+    let copied = anna.next_undo(UndoScope::Edits).unwrap();
+    let target = [ClipTarget {
+        clip: copy,
+        track,
+        start: 257 * BAR,
+    }];
+    let alias = anna.copy_clips(&target, true).unwrap()[0];
+    let made_alias = anna.next_undo(UndoScope::Edits).unwrap();
+    anna.undo_changes(&[copied]).unwrap();
+    assert!(anna.project().clip(alias).is_some());
+    assert!(anna.project().clip(copy).is_none());
+    anna.redo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    let changes = &band.server[from..];
+    assert!(changes[0].prepares_takes());
+    assert!(changes.iter().all(|c| c.to_bytes().len() <= 4_194_304));
+    let ben = &mut band.editors[1];
+    assert_eq!(ben.project().controls(ben.source_of(copy)).len(), 120_000);
+    ben.add_notes(ben.source_of(copy), &[note(BEAT, BEAT, 90)])
+        .unwrap();
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    anna.undo_changes(&[made_alias]).unwrap();
+    assert!(anna.project().clip(alias).is_none());
+    blocked_by_ben(anna.undo(UndoScope::Edits));
+    band.sync_all();
+    for e in &band.editors {
+        assert!(keys(e, track).contains(&90));
+    }
+    let undo = band.server.last().unwrap().id;
+    let anna = &mut band.editors[0];
+    anna.undo_changes(&[undo]).unwrap();
+    assert!(keys(anna, track).contains(&90));
+}
+
+#[test]
 fn undo_of_one_preparation_step_keeps_a_silent_rest_silent() {
     let mut e = editor(0);
     let track = e.keys_track();
@@ -2899,4 +2945,49 @@ fn undo_of_one_preparation_step_keeps_a_silent_rest_silent() {
     let notes = e.project().notes(e.source_of(clip));
     let rest = notes.iter().find(|n| n.key == 75);
     assert_eq!((split, rest.map(|n| n.velocity)), (false, None));
+}
+
+#[test]
+fn undo_of_a_large_recording_checks_bens_later_note_in_the_new_region_after_the_takes() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let track = anna.keys_track();
+    let clip = anna.add_midi_clip(track, 0, BAR, "").unwrap();
+    band.sync_all();
+    let mut right = pass(BAR, 129 * BAR, &[(BAR, 62)]);
+    right.controls = (0..115_000)
+        .map(|i| control(BAR + i * 50, CUTOFF, (i % 100) as f32 / 100.))
+        .collect();
+    let anna = &mut band.editors[0];
+    let new = anna
+        .group("Record", |e| {
+            e.record_midi_takes(track, Some(clip), &passes(0, &[60]), Some(0))?;
+            e.record_midi_takes(track, None, &[right], Some(0))
+        })
+        .unwrap();
+    let recorded = anna.next_undo(UndoScope::Edits).unwrap();
+    let from = band.server.len();
+    band.sync_all();
+    assert!(band.server[from].prepares_takes());
+    let ben = &mut band.editors[1];
+    ben.add_notes(ben.source_of(new), &[note(BEAT, BEAT, 90)])
+        .unwrap();
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    blocked_by_ben(anna.undo(UndoScope::Edits));
+    assert_eq!(keys(anna, track), [60, 62, 90]);
+
+    // Another session can send a step between the parts.
+    let mut other = Editor::with_session(person(0), 200 << 40, Clock::fixed(1_000_000));
+    band.server
+        .insert(from + 1, editor(2).take_outgoing().pop().unwrap());
+    other.receive((1..).zip(band.server)).unwrap();
+    blocked_by_ben(other.undo_changes(&[recorded]).map(|_| String::new()));
+    let folder = crate::tests::project_folder::Scratch::new("prepared");
+    other.save_as(&folder.project()).unwrap();
+    drop(other);
+    let (mut opened, warning) = Editor::open(&folder.project(), person(0)).unwrap();
+    assert_eq!(warning, None);
+    blocked_by_ben(opened.undo(UndoScope::Edits));
+    assert_eq!(keys(&opened, track), [60, 62, 90]);
 }

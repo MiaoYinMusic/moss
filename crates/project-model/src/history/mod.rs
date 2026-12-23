@@ -151,6 +151,14 @@ impl History {
         self.places.get(&id).map(|place| &self.steps[*place])
     }
 
+    /// The step that shows the notes that this one has only prepared.
+    fn prepared_for(&self, id: ChangeId) -> Option<ChangeId> {
+        let later = self.steps[self.place(id)?..].iter().map(|s| &s.change);
+        let mut own = later.filter(|change| change.id.session == id.session);
+        own.next().filter(|change| change.prepares_takes())?;
+        own.find(|change| !change.prepares_takes()).map(|it| it.id)
+    }
+
     pub fn arrived_since(&self, id: ChangeId, start: usize) -> Option<&Change> {
         let place = *self.places.get(&id)?;
         (place >= start).then(|| &self.steps[place].change)
@@ -1974,6 +1982,17 @@ impl Editor {
             let object = write.object;
             if keep.contains(&(object, write.field)) {
                 continue;
+            }
+            // Notes that went ahead in steps of their own count as born here. With takes,
+            // `restore` asks whether another region still has them.
+            if !redo
+                && write.field == Field::SOURCE
+                && let Value::Object(source) = write.value
+                && let Some(made) = self.creator(source)
+                && self.history.prepared_for(made) == Some(id)
+                && { self.project.clip(ClipId(object)) }.is_none_or(|c| c.chosen.is_none())
+            {
+                born.insert(source);
             }
             if matches!(write.value, Value::Birth(Birth::PitchNote { .. })) {
                 // A second split shortens an existing part without setting
