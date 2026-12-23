@@ -19,7 +19,7 @@ pub struct NewNote {
     pub length: Ticks,
     /// 0..=127
     pub key: u8,
-    /// 1..=127
+    /// 1..=127, or 0 if it only lengthens another one, see [`Hold`].
     pub velocity: u8,
     pub hold: Hold,
 }
@@ -87,7 +87,7 @@ impl NewNote {
                 "a note must begin inside of its region and have a length",
             ));
         }
-        if self.key > 127 || !(1..=127).contains(&self.velocity) {
+        if self.key > 127 || self.velocity > 127 || self.velocity == 0 && self.hold.from.is_none() {
             return Err(EditError::OutOfRange(
                 "a note has a key from 0 to 127 and a velocity from 1 to 127",
             ));
@@ -206,6 +206,7 @@ impl Editor {
                 let part = NewNote {
                     start: tick,
                     length: last - tick,
+                    velocity: n.velocity.max(1),
                     hold: Hold {
                         from: None,
                         to: n.hold.to,
@@ -258,6 +259,9 @@ impl Editor {
                 if n.end() > head.end() {
                     head.length = n.end() - head.start;
                     head.hold.to = n.hold.to;
+                }
+                if head.velocity == 0 {
+                    head.velocity = n.velocity;
                 }
                 remove.push(n.id);
             }
@@ -509,7 +513,10 @@ impl Editor {
         by: i32,
     ) -> Result<(), EditError> {
         let louder = self.changed(source, ids, |note| Note {
-            velocity: i32::from(note.velocity).saturating_add(by).clamp(1, 127) as u8,
+            velocity: match note.velocity {
+                0 => 0,
+                velocity => i32::from(velocity).saturating_add(by).clamp(1, 127) as u8,
+            },
             ..*note
         });
         self.change_notes(source, &louder, "Change Velocity")
@@ -589,10 +596,7 @@ impl Editor {
                 region.is_none_or(|id| id == c.id)
                     && (c.source_start..c.source_end).contains(&note.start)
             });
-            // The rest of a held note has no attack to quantize.
-            if region.is_some() && clip.is_none()
-                || note.hold.from.is_some() && clip.is_some_and(|c| c.source_start == note.start)
-            {
+            if region.is_some() && clip.is_none() || clip.is_some_and(|c| c.continues(note)) {
                 return *note;
             }
             let at = clip.map_or(note.start, |c| c.to_timeline(note.start));
@@ -604,10 +608,11 @@ impl Editor {
             {
                 return *note;
             }
-            Note {
+            let new = Note {
                 start: start.clamp(0, MAX_TIME - note.length),
                 ..*note
-            }
+            };
+            clip.map_or(new, |c| c.keep_hold(note, new))
         });
         let label = title("Quantize", quantized.len(), "Note");
         self.change_notes(source, &quantized, &label)

@@ -344,13 +344,13 @@ impl Project {
         self.performance_in(&Self::windows(clips), true, false)
     }
 
-    /// The same for a join. The attack of a short rest can be in a region that stays outside.
+    /// The same for a join, with the silent ends of keys whose attack stays outside of it.
     pub(crate) fn music_to_join(&self, clips: &[Clip]) -> Performance {
         self.performance_in(&Self::windows(clips), true, true)
     }
 
     /// `join` makes one sound of the parts of what somebody held over an edge, see [`Hold`].
-    /// `keep` leaves rests in that would not be heard.
+    /// `keep` leaves those in that make no sound of their own.
     fn performance_in(&self, windows: &[Window], join: bool, keep: bool) -> Performance {
         let mut performance = Performance {
             parameters: self.play_parameters(windows),
@@ -358,18 +358,14 @@ impl Project {
         };
         let mut releases = Vec::new();
         let mut attacks = BTreeMap::<_, Vec<_>>::new();
-        let mut rests = Vec::new();
         let (notes, controls) = (&mut performance.notes, &mut performance.controls);
         for &window in windows {
             let first = notes.len();
             self.play_notes(window, notes);
             self.play_controls(window, controls, &mut releases);
-            let new = notes.iter().enumerate().skip(first);
-            for (i, n) in new.filter(|(_, n)| n.hold != Hold::default()) {
-                if !keep && n.hold.from.is_some() && n.start == window.from {
-                    rests.push(i);
-                }
-                if join {
+            if join {
+                let new = notes.iter().enumerate().skip(first);
+                for (i, n) in new.filter(|(_, n)| n.hold != Hold::default()) {
                     let place = (n.start, n.key, n.hold.from);
                     attacks.entry(place).or_default().push(i);
                 }
@@ -391,14 +387,21 @@ impl Project {
                 }
             }
         }
-        // A key that was let go just behind the edge is no attack without its first part.
-        rests.retain(|&i| notes[i].end - notes[i].start <= crate::edit::A_LITTLE);
         // Two regions on top of each other can both go on there, so it is only taken out now.
-        for i in continued.into_iter().chain(rests) {
+        for i in continued {
             notes[i].end = notes[i].start;
         }
         notes.retain(|n| n.start < n.end);
+        let mut silent: Vec<_> = notes.extract_if(.., |n| n.velocity == 0).collect();
         *notes = one_per_key(std::mem::take(notes));
+        if keep && !silent.is_empty() {
+            // They must neither cut a note that sounds nor make it go on from another one.
+            let overlap =
+                |s: &PlayNote, n: &PlayNote| n.key == s.key && n.start < s.end && s.start < n.end;
+            silent.retain(|s| !notes.iter().any(|n| overlap(s, n)));
+            notes.append(&mut silent);
+            notes.sort_by_key(|n| (n.start, n.key));
+        }
         let pedals = controls.iter().filter(|_| join);
         let pedals = pedals.filter_map(|c| Some((c.tick, c.kind, c.hold.from?)));
         let pedals: BTreeSet<_> = pedals.collect();
@@ -682,24 +685,31 @@ impl Project {
             amount: c.amount,
             hold: c.hold,
         };
-        let mut play = |tick, c: &crate::Control| match c.amount == 0.0 && c.hold.to.is_some() {
-            true => releases.push(event(tick, c)),
-            false => played.push(event(tick, c)),
+        let mut last = BTreeMap::new();
+        let mut play = |tick, c: &crate::Control| {
+            let control = event(tick, c);
+            let before: Option<PlayControl> = last.insert(c.kind, control);
+            // It must not come before a press of its own source at the same tick.
+            let is_first = before.is_none_or(|b| b.tick != tick || b.amount == 0.);
+            match c.amount == 0. && c.hold.to.is_some() && is_first {
+                true => releases.push(control),
+                false => played.push(control),
+            }
         };
         let controls = events.controls.as_slice();
         let first = controls.partition_point(|c| window.zero + c.tick < window.from);
         let end = controls.partition_point(|c| window.zero + c.tick < window.to);
-        let mut last = BTreeMap::new();
+        let mut before = BTreeMap::new();
         for control in controls[..first]
             .iter()
             .filter(|c| c.kind.motion() == Motion::Step)
         {
-            last.insert(control.kind, control);
+            before.insert(control.kind, control.tick);
         }
         // Replay the last tick of each lane in source order. RPN selection
         // and deselection can both occur on that tick, around Data Entry.
         for c in &controls[..first] {
-            if last.get(&c.kind).is_some_and(|event| event.tick == c.tick) {
+            if before.get(&c.kind) == Some(&c.tick) {
                 play(window.from, c);
             }
         }
@@ -707,13 +717,13 @@ impl Project {
             .iter()
             .filter(|c| c.kind.motion() == Motion::Step)
         {
-            last.insert(control.kind, control);
             play(window.zero + control.tick, control);
         }
         let held = (last.into_values()).filter(|c| c.kind.is_held() && c.amount != 0.0);
         releases.extend(held.map(|c| PlayControl {
             amount: 0.0,
-            ..event(window.to, c)
+            tick: window.to,
+            ..c
         }));
     }
 
@@ -1478,7 +1488,9 @@ fn one_per_key(mut notes: Vec<PlayNote>) -> Vec<PlayNote> {
         if let Some(index) = *last {
             let before = &mut played[index];
             if before.start == note.start {
-                before.hold.from = before.hold.from.or(note.hold.from);
+                if before.hold.from != note.hold.from {
+                    before.hold.from = None;
+                }
                 // Shorter notes come first.
                 if before.end < note.end || note.hold.to.is_some() {
                     before.hold.to = note.hold.to;

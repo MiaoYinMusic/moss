@@ -54,6 +54,9 @@ pub struct Take {
     /// such limits.
     pub start: Ticks,
     pub end: Ticks,
+    /// Of notes: the part of the source that was played. Around it is a copy of what was there
+    /// before. `None` if nobody can know it, as for what a region had before its first take.
+    pub played: Option<(Ticks, Ticks)>,
     /// Who recorded it.
     pub author: PersonId,
 }
@@ -410,16 +413,19 @@ impl Project {
         record: &Record,
     ) -> Option<(Take, TrackKind)> {
         let source = self.source(source_of_take(record)?)?;
-        let (kind, start, end, author) = match &source.kind {
+        let (kind, start, end, author, played) = match &source.kind {
             SourceKind::Recording(recording) => {
                 let edge = |field, whole: Ticks| record.integer(field).unwrap_or(whole);
                 let start = edge(Field::LEFT, source.start).clamp(source.start, source.end - 1);
                 let end = edge(Field::RIGHT, source.end).clamp(start + 1, source.end);
-                (TrackKind::Audio, start, end, recording.author)
+                (TrackKind::Audio, start, end, recording.author, None)
             }
             SourceKind::Midi { .. } => {
                 let author = PersonId(record.object(Field::OWNER)?);
-                (TrackKind::Instrument, -MAX_TIME, MAX_TIME, author)
+                let played = record
+                    .integer(Field::LEFT)
+                    .zip(record.integer(Field::RIGHT));
+                (TrackKind::Instrument, -MAX_TIME, MAX_TIME, author, played)
             }
         };
         let name = match record.text(Field::NAME) {
@@ -432,6 +438,7 @@ impl Project {
             source: source.id,
             start,
             end,
+            played,
             author,
         };
         Some((take, kind))

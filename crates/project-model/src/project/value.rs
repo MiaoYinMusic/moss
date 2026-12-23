@@ -292,7 +292,8 @@ pub enum Birth {
     },
     /// [`Field::SOURCE`] is its recording, whose beat zero is that of the folder.
     /// [`Field::LEFT`] and [`Field::RIGHT`] say which part of it. Of notes, all of
-    /// [`Field::NOTES`] belongs to it, and [`Field::OWNER`] is who has played them.
+    /// [`Field::NOTES`] plays, and they say which part of it is from [`Field::OWNER`]. Around
+    /// that it has what was there before.
     Take {
         folder: TakeFolderId,
     },

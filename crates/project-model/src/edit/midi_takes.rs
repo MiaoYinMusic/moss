@@ -187,7 +187,9 @@ impl NewMidiTake {
         controls.extend(self.controls);
         if goes_on {
             // It goes on as it did, whatever the new part has left behind.
+            let is_said = |kind| old.clone().any(|c| c.tick == to && c.kind == kind);
             let changed = then.into_values().filter(|c| match now.get(&c.kind) {
+                _ if is_said(c.kind) => false,
                 Some(now) => {
                     now.amount != c.amount || c.hold.to.is_some() && now.hold.to != c.hold.to
                 }
@@ -277,13 +279,20 @@ impl Editor {
             base.end = clip.source_end;
             let mut made = Vec::new();
             for take in others {
-                let next = take.in_source(&clip).over(&base);
+                let take = take.in_source(&clip);
+                let start = take
+                    .notes
+                    .iter()
+                    .map(|n| n.start)
+                    .fold(take.start, Ticks::min);
+                let played = (start, take.end);
+                let next = take.over(&base);
                 let source = editor.new_notes(signature, length, &next)?;
-                if !take.alternative {
+                if !next.alternative {
                     base = next;
                 }
                 let id = TakeId(editor.new_id());
-                editor.put_midi_take(id, folder.id, source, editor.me);
+                editor.put_midi_take(id, folder.id, source, editor.me, Some(played));
                 made.push(id);
             }
             editor.settle();
@@ -406,7 +415,7 @@ impl Editor {
         let folder = self.folder_for(clip);
         self.put(folder, Field::BIRTH, folder_of_notes());
         let take = TakeId(ObjectId::original_notes(folder.0, clip.source.0));
-        self.put_midi_take(take, folder, clip.source, self.player_of(clip.source));
+        self.put_midi_take(take, folder, clip.source, self.player_of(clip.source), None);
         // Somebody can have made it, too, and undone it. See `bear_once`.
         self.put(take, Field::DELETED, Value::Flag(false));
         self.put(clip.id, Field::TAKE, Value::Object(take.0));
@@ -444,16 +453,21 @@ impl Editor {
         }
     }
 
-    pub(crate) fn put_midi_take(
+    fn put_midi_take(
         &mut self,
         take: TakeId,
         folder: TakeFolderId,
         source: SourceId,
         player: PersonId,
+        played: Option<(Ticks, Ticks)>,
     ) {
         self.put(take, Field::BIRTH, Birth::Take { folder });
         self.put(take, Field::NOTES, Value::Object(source.0));
         self.put(take, Field::OWNER, Value::Object(player.0));
+        if let Some((start, end)) = played {
+            self.put(take, Field::LEFT, start);
+            self.put(take, Field::RIGHT, end);
+        }
     }
 
     /// Whether the instrument of a region is mine or everybody's, so that I can say what it
@@ -504,7 +518,7 @@ impl Editor {
 
     fn copy_midi_take(&mut self, take: &Take, folder: TakeFolderId, source: SourceId) -> TakeId {
         let id = TakeId(self.new_id());
-        self.put_midi_take(id, folder, source, take.author);
+        self.put_midi_take(id, folder, source, take.author, take.played);
         // It can have another place in the new folder, and so another number.
         self.put(id, Field::NAME, take.name.as_str());
         id

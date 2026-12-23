@@ -231,7 +231,7 @@ impl Choose {
             .filter(|(i, n)| {
                 matches(*i, c.to_timeline(n.start))
                     && (lo..=hi).contains(&n.key)
-                    && (min..=max).contains(&n.velocity)
+                    && (self.velocity.is_none() || (min..=max).contains(&n.velocity))
             })
             .map(|(_, n)| *n)
             .collect();
@@ -747,6 +747,9 @@ impl Act for Change {
                     }
                     if let Some(v) = self.velocity {
                         n.velocity = v;
+                    }
+                    if n.velocity == 0 {
+                        continue;
                     }
                     if let Some(v) = self.add_velocity {
                         n.velocity = (i16::from(n.velocity) + v).clamp(1, 127) as u8;

@@ -1089,3 +1089,41 @@ fn what_read_takes_lists_can_be_written_back() {
     perform(&mut d, &mut r, edit).unwrap();
     assert_eq!(takes(&mut d, &mut r).as_array().unwrap().len(), 4);
 }
+
+#[test]
+fn an_agent_reads_a_late_release_at_zero_and_can_give_it_an_attack() {
+    let (mut d, mut r) = (ActionRunner::new("Agent"), Rig::new("Anna"));
+    let clip = midi_takes(&mut r, &[50, 36]);
+    let region = r.project().clip(clip).unwrap();
+    let (track, source) = (region.track, region.source);
+    r.edit(|e| {
+        let mut tail = moss_project_model::NewNote::from(&e.project().notes(source)[0]);
+        tail.key = 60;
+        tail.velocity = 0;
+        tail.length = BEAT / 8;
+        tail.hold.from = Some(e.new_id());
+        e.add_notes(source, &[tail])
+    })
+    .unwrap();
+    d.look(&r, &Pointing::default());
+    for (field, value) in [
+        ("add_velocity", 10),
+        ("scale_velocity", 50),
+        ("velocity", 90),
+    ] {
+        let read = d
+            .read(
+                &mut r,
+                &Pointing::default(),
+                json!({"kind":"region","region":"r1"}),
+            )
+            .unwrap();
+        assert_eq!(read["events"][1][3], 0);
+        let heard = r.project().performance(track);
+        assert_eq!(heard.notes.len(), 1);
+        assert_eq!(heard.notes[0].key, 36);
+        let action = json!({"do":"change_notes","regions":"r1",(field):value});
+        perform(&mut d, &mut r, json!([action])).unwrap();
+    }
+    assert_eq!(r.project().performance(track).notes.len(), 2);
+}

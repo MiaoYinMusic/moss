@@ -1469,8 +1469,17 @@ impl Editor {
         let position = |tick| start + scale(tick - c.source_start);
         // The other takes stay in step with the one that is heard.
         let c = &self.find_clip(c.id)?;
-        if c.chosen.is_some() {
+        if let Some(chosen) = c.chosen {
             self.stretching_takes();
+            let takes = self.project.takes_of_notes(chosen.folder, &self.document);
+            let ids: Vec<_> = takes.map(|(id, _)| id).collect();
+            for id in ids {
+                for field in [Field::LEFT, Field::RIGHT] {
+                    if let Some(tick) = self.document.record(id.0).and_then(|r| r.integer(field)) {
+                        self.put(id, field, position(tick));
+                    }
+                }
+            }
         }
         for source in sources {
             for note in self.project.notes(source).iter() {

@@ -929,7 +929,7 @@ impl PianoRoll {
             }
         } else if self.areas.lanes.contains(&p) {
             if let Some((note, part)) = self.hit(p) {
-                self.last_velocity = note.velocity;
+                self.last_velocity = note.velocity.max(1);
                 self.last_length = note.length;
                 if !self.selected(note.id) {
                     if !m.shift {
@@ -1201,7 +1201,7 @@ impl PianoRoll {
                     (self.stem_x(item.note.start, item.chord_slot) - g.now.x).abs()
                 }) {
                     self.last_length = self.notes.sorted[self.notes.by_id[&id]].note.length;
-                    self.last_velocity = velocity;
+                    self.last_velocity = velocity.max(1);
                 }
                 cx.emit(RollEvent::SetVelocity {
                     values: values.into_iter().collect(),

@@ -146,8 +146,8 @@ pub struct Recording {
 
 /// The edges of regions over which a key or a controller was held while recording takes. A
 /// part that goes on `to` an edge and one that comes `from` the same edge are one sound if
-/// they touch. Only the recorder makes these IDs, one for each edge and pass, and every copy
-/// keeps them.
+/// they touch. Only the recorder makes these IDs, one for each key and controller at each
+/// edge, and every copy keeps them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Hold {
     pub from: Option<ObjectId>,
@@ -163,7 +163,8 @@ pub struct Note {
     pub length: Ticks,
     /// MIDI key number, 0..=127.
     pub key: u8,
-    /// MIDI velocity, 1..=127.
+    /// MIDI velocity, 1..=127. At 0 it makes no sound of its own and only lengthens the one
+    /// that it goes on from: a key was let go a little behind the edge.
     pub velocity: u8,
 }
 

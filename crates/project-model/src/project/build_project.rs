@@ -1003,13 +1003,15 @@ fn note(id: NoteId, document: &Document) -> Option<Note> {
     let start = record.integer(Field::START).unwrap_or(*start);
     let start = start.clamp(0, MAX_TIME - 1);
     let length = record.integer(Field::LENGTH).unwrap_or(*length);
+    let hold = hold(record);
+    let least = i64::from(hold.from.is_none());
     Some(Note {
         id,
-        hold: hold(record),
+        hold,
         start,
         length: length.clamp(1, MAX_TIME - start),
         key: small(Field::KEY, *key).clamp(0, 127) as u8,
-        velocity: small(Field::VELOCITY, *velocity).clamp(1, 127) as u8,
+        velocity: small(Field::VELOCITY, *velocity).clamp(least, 127) as u8,
     })
 }
 

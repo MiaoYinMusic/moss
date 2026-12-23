@@ -75,7 +75,9 @@ impl Project {
     fn first_pass(&self, clip: &Clip, transients: &[(i64, f64)], stored: bool) -> Vec<Onset> {
         if clip.kind == TrackKind::Instrument {
             let notes = self.notes(clip.source);
-            let shown = notes.iter().filter(|note| clip.shows(note.start));
+            let shown = notes
+                .iter()
+                .filter(|note| clip.shows(note.start) && note.velocity > 0);
             let onsets = shown.map(|note| Onset {
                 at: clip.to_timeline(note.start) as f64,
                 strength: f64::from(note.velocity) / 127.0,
@@ -160,6 +162,20 @@ impl Clip {
                             && other.to_timeline(new) == c.to_timeline(new)
                     })
             })
+    }
+
+    /// Whether a note is the rest of one from the region before. It has no attack to move.
+    pub(super) fn continues(&self, note: &Note) -> bool {
+        note.hold.from.is_some() && note.start == self.source_start
+    }
+
+    /// A held note still reaches the edge after its attack has moved, because the rest behind
+    /// the edge stays there. Otherwise that would be struck.
+    pub(super) fn keep_hold(&self, old: &Note, mut new: Note) -> Note {
+        if old.hold.to.is_some() && old.end() >= self.source_end {
+            new.length = new.length.max(self.source_end - new.start);
+        }
+        new
     }
 
     fn shows(&self, source_tick: Ticks) -> bool {
@@ -284,6 +300,19 @@ impl Editor {
                 continue;
             };
             let strength = f64::from(note.velocity) / 127.;
+            if c.continues(&note) {
+                if moves == Moves::Time {
+                    let end = place(c, note.end(), strength)
+                        .0
+                        .clamp(note.start + 1, MAX_TIME);
+                    let new = Note {
+                        length: end - note.start,
+                        ..note
+                    };
+                    notes.push((c, note, new));
+                }
+                continue;
+            }
             let (mut start, velocity) = place(c, note.start, strength);
             let length = match moves {
                 Moves::Beginnings => note.length,
@@ -305,7 +334,11 @@ impl Editor {
             let mut new = Note {
                 start,
                 length,
-                velocity: (velocity * 127.).round().clamp(1., 127.) as u8,
+                velocity: if note.velocity == 0 {
+                    0
+                } else {
+                    (velocity * 127.).round().clamp(1., 127.) as u8
+                },
                 ..note
             };
             if !c.stays_visible(&windows, note.start, start) || start > MAX_TIME - length {
@@ -316,7 +349,7 @@ impl Editor {
             if moves == Moves::Time {
                 starts.insert(note.start, new.start);
             }
-            notes.push((note, new));
+            notes.push((c, note, new));
         }
         let mut controls = Vec::new();
         if moves == Moves::Time && done.selected.is_none() {
@@ -348,10 +381,13 @@ impl Editor {
         }
         let moved: Vec<_> = notes
             .into_iter()
-            .filter_map(|(old, mut new)| {
-                if let Some(&start) = starts.get(&old.start) {
+            .filter_map(|(c, old, mut new)| {
+                if !c.continues(&old)
+                    && let Some(&start) = starts.get(&old.start)
+                {
                     new.start = start;
                 }
+                let new = c.keep_hold(&old, new);
                 (new != old).then_some(new)
             })
             .collect();

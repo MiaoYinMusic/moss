@@ -20,8 +20,8 @@ use crate::edit::half_of;
 use crate::history::{Step, Undone};
 use crate::project::value::Birth;
 use crate::{
-    Change, ChangeId, Clip, ClipId, EditError, Editor, Field, Loop, NewNote, Note, ObjectId,
-    Placement, Section, SourceId, TakeId, Ticks, TrackKind, Value,
+    Change, ChangeId, Clip, ClipId, EditError, Editor, Field, Loop, Note, ObjectId, Placement,
+    Section, SourceId, TakeId, Ticks, TrackKind, Value,
 };
 
 /// The label of a step that does to parts what several edits have done to their regions.
@@ -747,29 +747,30 @@ impl Editor {
                         });
                         continue;
                     }
-                    // Around what was played it has a copy of what was there before. A note that
-                    // sounded where the recording began is shorter in it.
-                    let old = folder.takes.iter().take_while(|take| !is_new(take.source));
-                    let old: Vec<_> = old.map(|take| self.project.notes(take.source)).collect();
-                    let place = |n: &Note| NewNote {
-                        length: 0,
-                        ..NewNote::from(n)
+                    // Around what was played it has a copy of what was there before. Where the
+                    // notes were born says it, whatever has been edited since.
+                    let fields = change.writes.iter().filter(|w| w.object == take.id.0);
+                    let edge = |field| match fields.clone().find(|w| w.field == field)?.value {
+                        Value::Integer(t) => Some(t),
+                        _ => None,
                     };
-                    let mut lengths = HashMap::<_, Ticks>::new();
-                    for note in old.iter().flat_map(|notes| notes.iter()) {
-                        let length = lengths.entry(place(note)).or_default();
-                        *length = note.length.max(*length);
-                    }
-                    let is_played = |n: &&Note| {
-                        let old = lengths.get(&place(n));
-                        old.is_none_or(|length| n.length > *length)
-                    };
+                    let range = edge(Field::LEFT).zip(edge(Field::RIGHT));
                     let new = self.project.notes(take.source);
-                    let new = new.iter().filter(is_played);
-                    notes.extend(new.map(|note| note.id.0));
+                    notes.extend(new.iter().filter_map(|n| match self.birth(n.id.0)? {
+                        Birth::Note {
+                            start,
+                            velocity: 1..,
+                            ..
+                        } if range.is_none_or(|(a, b)| (a..b).contains(start)) => Some(n.id.0),
+                        _ => None,
+                    }));
                     played.entry(take.source.0).or_default();
                 }
-                Value::Birth(Birth::Note { source, .. }) if !is_new(source) => {
+                Value::Birth(Birth::Note {
+                    source,
+                    velocity: 1..,
+                    ..
+                }) if !is_new(source) => {
                     played.entry(source.0).or_default();
                     notes.insert(write.object);
                 }
