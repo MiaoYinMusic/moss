@@ -315,15 +315,19 @@ impl Editor {
 }
 
 // What these regions play through the effects, each note with the strike that it
-// comes from. Over the edges in `cut`, something held goes on in another region.
+// comes from. Over the edges in `cut`, something held goes on, maybe between two other regions.
 fn mapped_notes(
     chain: &MidiChain,
     mut music: Performance,
     clips: &[Clip],
     cut: &BTreeSet<Ticks>,
 ) -> Result<Vec<(PlayNote, Option<PlayNote>)>, EditError> {
-    let mut edges = clips.iter().flat_map(|c| [c.start, c.repeats_until]);
-    if chain.has_arp() && edges.any(|t| cut.contains(&t)) {
+    let held = |id: Option<_>, tick| id.is_some() && cut.contains(&tick);
+    let (mut notes, mut controls) = (music.notes.iter(), music.controls.iter());
+    if chain.has_arp()
+        && (notes.any(|n| held(n.hold.from, n.start) || held(n.hold.to, n.end))
+            || controls.any(|c| held(c.hold.from.or(c.hold.to), c.tick)))
+    {
         return Err(JOIN);
     }
     let ends = music.midi_ends(clips);
@@ -353,8 +357,8 @@ fn mapped_notes(
         .collect();
     let mut silent = Vec::new();
     for (w, own) in alone {
-        let comes = w.hold.from.is_some() && cut.contains(&w.start);
-        let goes = w.hold.to.is_some() && cut.contains(&w.end);
+        let comes = held(w.hold.from, w.start);
+        let goes = held(w.hold.to, w.end);
         let is_cut = comes || goes;
         // Its part in the other region would get other notes, or strike them again.
         if is_cut && !chain.is_steady() {
@@ -575,6 +579,53 @@ mod tests {
                 e.mute_clips(&[ids[0]], true).unwrap();
                 e.apply_midi_effects(&[ids[side]]).unwrap();
             }
+        }
+    }
+
+    #[test]
+    fn an_arpeggiator_needs_both_sides_only_if_the_chosen_regions_hold_a_key_or_pedal() {
+        let (mut e, t, ids) = held_key(88);
+        let top = e.add_midi_clip(t, BEAT, BEAT, "").unwrap();
+        let source = e.project().clip(top).unwrap().source;
+        let note = NewNote {
+            start: BEAT,
+            length: BEAT,
+            key: 72,
+            velocity: 90,
+            hold: Hold::default(),
+        };
+        e.add_notes(source, &[note]).unwrap();
+        e.insert_midi_effect(t, MidiEffect::Arpeggiator, None)
+            .unwrap();
+        for id in ids {
+            refused(&mut e, &[id]);
+        }
+        let notes =
+            |e: &Editor| ids.map(|id| e.project().notes(e.project().clip(id).unwrap().source));
+        let before = notes(&e);
+        e.apply_midi_effects(&[top]).unwrap();
+        assert!(e.project().notes(source).len() > 1);
+        assert_eq!(notes(&e), before);
+
+        let mut e = crate::demo::editor(0, 7);
+        let t = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let edge = Some(e.new_id());
+        let ids = [0, BEAT].map(|tick| {
+            let id = e.add_midi_clip(t, tick, BEAT, "").unwrap();
+            let source = e.project().clip(id).unwrap().source;
+            let mut pedal = crate::NewControl::new(tick, crate::ControlKind::Controller(64), 1.);
+            if tick == 0 {
+                pedal.hold.to = edge;
+            } else {
+                pedal.hold.from = edge;
+            }
+            e.add_controls(source, &[pedal]).unwrap();
+            id
+        });
+        e.insert_midi_effect(t, MidiEffect::Arpeggiator, None)
+            .unwrap();
+        for id in ids {
+            refused(&mut e, &[id]);
         }
     }
 
