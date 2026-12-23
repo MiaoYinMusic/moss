@@ -2775,3 +2775,101 @@ fn stretching_keeps_a_short_played_range_at_the_end_of_a_take_and_an_empty_one_e
         assert_eq!(right, (BAR / 4).max(left + 1));
     }
 }
+
+fn flattened_with_wheel(count: Ticks) -> (Band, TrackId, ClipId) {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    *e = Editor::with_session(person(0), 0xa001 << 40, Clock::fixed(1_800_000_000_000));
+    let track = e.keys_track();
+    let edge = e.new_id();
+    let mut head = pass(0, BAR, &[(BAR - BEAT, 60)]);
+    head.notes[0].hold.to = Some(edge);
+    let mut tail = pass(BAR, 129 * BAR, &[(BAR, 60)]);
+    tail.notes[0].hold.from = Some(edge);
+    tail.controls = (0..count)
+        .map(|i| {
+            control(
+                BAR + i * 20,
+                ControlKind::PitchBend,
+                0.25 + (i % 2) as f32 / 4.,
+            )
+        })
+        .collect();
+    let [first, second] = [head, tail].map(|take| {
+        let clip = e
+            .add_midi_clip(track, take.start, take.end - take.start, "")
+            .unwrap();
+        e.play_in(track, Some(clip), &[take])
+    });
+    e.flatten_takes(&[first, second]).unwrap();
+    band.sync_all();
+    (band, track, second)
+}
+
+#[test]
+fn a_flattened_copy_that_fits_stays_one_change_and_undo_checks_bens_note() {
+    let (mut band, track, clip) = flattened_with_wheel(110_000);
+    let target = [ClipTarget {
+        clip,
+        track,
+        start: 129 * BAR,
+    }];
+    let from = band.server.len();
+    let copy = band.editors[0].copy_clips(&target, false).unwrap()[0];
+    band.sync_all();
+    let steps = &band.server[from..];
+    let bytes = steps[0].to_bytes();
+    assert_eq!((steps.len(), bytes[0]), (1, 1));
+    assert!(
+        (3584 * 1024..=4_194_304).contains(&bytes.len()),
+        "{}",
+        bytes.len()
+    );
+    let ben = &mut band.editors[1];
+    ben.add_notes(ben.source_of(copy), &[note(BEAT, BEAT, 90)])
+        .unwrap();
+    band.sync_all();
+    blocked_by_ben(band.editors[0].undo(UndoScope::Edits));
+    assert!(keys(&band.editors[0], track).contains(&90));
+}
+
+#[test]
+fn a_note_drawn_while_somebody_joins_two_of_three_regions_is_in_the_joined_one() {
+    let (mut band, track, middle) = flattened_with_wheel(110_000);
+    let last = band.editors[0]
+        .add_midi_clip(track, 129 * BAR, BAR, "")
+        .unwrap();
+    band.sync_all();
+    let joined = band.editors[0].join_clips(&[middle, last]).unwrap();
+    let ben = &mut band.editors[1];
+    ben.add_notes(ben.source_of(last), &[note(BEAT, BEAT, 90)])
+        .unwrap();
+    settle_pair(&mut band, 0);
+    for e in &band.editors {
+        assert!(
+            e.project()
+                .notes(e.source_of(joined))
+                .iter()
+                .any(|n| n.key == 90)
+        );
+        assert!(keys(e, track).contains(&90));
+    }
+}
+
+#[test]
+fn a_paste_of_short_notes_that_fits_but_its_undo_does_not_goes_out_in_parts() {
+    let mut e = Editor::with_session(person(0), 0xa001 << 40, Clock::fixed(1_800_000_000_000));
+    let track = e.keys_track();
+    let mut notes: Vec<_> = (0..130_000).map(|i| note(i, 1, 60)).collect();
+    notes[0].hold.from = Some(e.new_id());
+    e.take_outgoing();
+    e.group("Paste Regions", |e| {
+        let clip = e.add_midi_clip(track, 0, 3 * BAR, "")?;
+        e.add_notes(e.source_of(clip), &notes)
+    })
+    .unwrap();
+    let changes = e.take_outgoing();
+    let size: usize = changes.iter().map(|c| c.to_bytes().len()).sum();
+    assert!(size < 4_194_304, "{size}");
+    assert!(changes.len() > 1);
+}

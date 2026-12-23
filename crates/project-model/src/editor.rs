@@ -26,7 +26,7 @@ use crate::{
 /// Every edit is one gesture, and one [`Change`]. When the function returns, the
 /// change is on disk, if the project has a folder, and [`Editor::project`] shows
 /// it. If it fails, nothing has changed. An edit that sets what is there already
-/// leaves no trace.
+/// leaves no trace. Only the notes of a very large one go ahead in steps of their own.
 pub struct Editor {
     pub(crate) me: PersonId,
     pub(crate) agent: Option<Agent>,
@@ -99,7 +99,10 @@ fn compacted(writes: impl IntoIterator<Item = (Write, Option<Entry>)>) -> (Writt
     })
 }
 
-/// The server takes changes of up to 4 MiB. This leaves some room.
+/// The server takes changes of up to 4 MiB.
+const LIMIT: usize = 4 * 1024 * 1024;
+
+/// For takes of notes, this leaves some room.
 const LARGE: usize = 3584 * 1024;
 
 /// The label of the steps before that of a large recording, see [`Editor::finish_in_parts`].
@@ -143,9 +146,16 @@ impl Draft {
         redo.to_bytes().len()
     }
 
-    /// Whether the others could not get it, or its undo.
+    /// Whether the others could not get it, or its undo. What fits stays one step, so that the
+    /// edits that somebody else makes at the same time find it whole.
     fn is_large(&self) -> bool {
-        self.change.to_bytes().len() > LARGE || self.size_of_undo() > LARGE
+        let takes = self.change.writes.iter().any(|w| w.field == Field::NOTES);
+        self.exceeds(if takes { LARGE } else { LIMIT })
+    }
+
+    fn exceeds(&self, limit: usize) -> bool {
+        // `finish` can add a byte.
+        self.change.to_bytes().len() + 1 > limit || self.size_of_undo() > limit
     }
 
     /// The name of each action and what it has written, as if it had been a change of its own.
@@ -1211,11 +1221,7 @@ impl Editor {
             self.compact(&mut draft);
         }
         if draft.stretches_takes {
-            const LIMIT: usize = 4 * 1024 * 1024;
-            if draft.change.to_bytes().len() + 1 > LIMIT
-                || draft.size_of_undo() > LIMIT
-                || draft.size_of_redo() > LIMIT
-            {
+            if draft.exceeds(LIMIT) || draft.size_of_redo() > LIMIT {
                 self.draft = Some(draft);
                 self.withdraw(0);
                 self.draft = None;
@@ -1224,7 +1230,7 @@ impl Editor {
                 ));
             }
         } else if draft.change.kind == ChangeKind::Edit && self.agent.is_none() {
-            // An agent's request is refused before it gets so large, see `group_within`.
+            // An agent's request is one step, or refused, see `group_within`.
             let sources = draft.sources_to_prepare();
             if !sources.is_empty() && draft.is_large() {
                 return self.finish_in_parts(draft, &sources);
