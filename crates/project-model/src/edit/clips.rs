@@ -311,9 +311,9 @@ impl Editor {
             && clip.source_start > 0
         {
             self.put(clip.id, Field::LEFT, clip.to_source(first).max(0));
+            self.settle();
+            clip = self.find_clip(clip.id)?;
         }
-        self.settle();
-        clip = self.find_clip(clip.id)?;
         Ok(clip)
     }
 

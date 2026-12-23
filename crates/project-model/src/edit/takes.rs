@@ -807,8 +807,8 @@ impl Editor {
     pub fn comp(&mut self, clip: ClipId, strokes: &[Stroke]) -> Result<Choice, EditError> {
         self.edit(ChangeKind::Edit, "Comp Takes", |editor| {
             let clip = editor.find_clip(clip)?;
-            check_comps(&clip)?;
             let (folder, choice) = editor.find_takes(&clip)?;
+            check_comps(&clip)?;
             let before = folder.parts(choice);
             let mut parts = before.clone();
             if (strokes.iter().filter_map(|stroke| stroke.take)).any(|id| folder.take(id).is_none())
@@ -907,8 +907,8 @@ impl Editor {
     pub fn new_comp(&mut self, clip: ClipId) -> Result<Choice, EditError> {
         self.edit(ChangeKind::Edit, "New Comp", |editor| {
             let clip = editor.find_clip(clip)?;
-            check_comps(&clip)?;
             let (folder, choice) = editor.find_takes(&clip)?;
+            check_comps(&clip)?;
             let parts = folder.parts(choice);
             let partners = editor.partners_in_choice(&clip, Some(&parts), &parts)?;
             let mut made = BTreeMap::new();

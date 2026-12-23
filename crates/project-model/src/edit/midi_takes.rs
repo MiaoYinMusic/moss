@@ -241,13 +241,13 @@ impl Editor {
                 && let Some(first) = others.split_off_first()
             {
                 // Even a single tick can finish a note cut at the edge.
-                let fitted = editor.fit_edges(clip.id, first.first(), first.end)?;
-                editor.put_events(fitted.source, &first.in_source(&fitted))?;
+                editor.fit_edges(clip.id, first.first(), first.end)?;
                 editor.settle();
+                clip = editor.find_clip(clip.id)?;
+                editor.put_events(clip.source, &first.in_source(&clip))?;
                 if others.is_empty() {
                     return Ok(clip.id);
                 }
-                clip = editor.find_clip(clip.id)?;
             }
 
             // Give the region its own edges before fitting them, so aliases stay as they are.
@@ -255,7 +255,9 @@ impl Editor {
             editor.make_midi_folder(&clip)?;
             editor.settle();
             let first = others.iter().filter_map(NewMidiTake::first).min();
-            let clip = editor.fit_edges(clip.id, first, end)?;
+            editor.fit_edges(clip.id, first, end)?;
+            editor.settle();
+            let clip = editor.find_clip(clip.id)?;
             let (folder, choice) = editor.find_takes(&clip)?;
             let source = editor.find_source(clip.source)?;
             let signature = signature_of(source)?;
