@@ -80,7 +80,7 @@ pub fn install(args: &crate::args::Args, folder: &Path, cx: &mut App) {
         Ok(mut library) => {
             match Home::open(folder.join("Plug-ins")) {
                 Ok(home) => {
-                    show_skipped(&home.skipped, cx);
+                    show_skipped(&home.skipped(), cx);
                     home.refresh(&mut library);
                     cx.set_global(home);
                 }
@@ -319,6 +319,11 @@ impl PluginsTab {
                         row.detail = format!("{} · {}", row.maker, row.path.display());
                         row.can_retry = false;
                     }
+                    if let Some((state, detail)) = home.blocked(&row.path) {
+                        row.state = state;
+                        row.warning = true;
+                        row.detail = detail.into();
+                    }
                 }
             }
             if self.selected_row().is_none() {
@@ -326,6 +331,12 @@ impl PluginsTab {
             }
             cx.notify();
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shown(&self) -> Vec<(&str, &str)> {
+        let rows = self.rows.iter();
+        rows.map(|row| (row.state, row.detail.as_str())).collect()
     }
 
     fn selected_row(&self) -> Option<&Row> {

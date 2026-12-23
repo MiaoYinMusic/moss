@@ -166,7 +166,12 @@ impl Slots {
                     live.counted = t;
                 }
                 for event in &events {
-                    if let Event::Failed { why, .. } = event {
+                    if let Event::Failed {
+                        why,
+                        is_crash: true,
+                        ..
+                    } = event
+                    {
                         stats.crashes.push(why.clone())
                     }
                 }
@@ -588,7 +593,7 @@ fn is_passed_by(live: &Live, playing: &BTreeSet<TrackId>) -> bool {
 fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> {
     match event {
         Event::Notice(text) => core.notice(text),
-        Event::Failed { why, notice } => {
+        Event::Failed { why, notice, .. } => {
             if let Phase::Running(running) = &mut live.phase {
                 // Keep the accepted moves. Unanswered requests die with this instance.
                 running.parameters.hands.tick(core, live.slot, true);

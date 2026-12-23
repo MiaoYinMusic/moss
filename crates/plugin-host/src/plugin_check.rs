@@ -71,12 +71,14 @@ struct Test<'a> {
 }
 
 pub fn check(info: &PluginInfo, previous: Option<&PluginInfo>) -> Check {
-    check_until_cancelled(info, previous, &AtomicBool::new(false))
+    check_until_cancelled(info, || previous, &AtomicBool::new(false))
 }
 
-pub fn check_until_cancelled(
+/// Asks for the previous build right before it opens. Its files may have changed since
+/// the check began.
+pub fn check_until_cancelled<'a>(
     info: &PluginInfo,
-    previous: Option<&PluginInfo>,
+    previous: impl FnOnce() -> Option<&'a PluginInfo>,
     cancelled: &AtomicBool,
 ) -> Check {
     let mut test = Test {
@@ -301,7 +303,11 @@ impl Test<'_> {
         Ok(result)
     }
 
-    fn run(&mut self, info: &PluginInfo, previous: Option<&PluginInfo>) -> Run {
+    fn run<'a>(
+        &mut self,
+        info: &PluginInfo,
+        previous: impl FnOnce() -> Option<&'a PluginInfo>,
+    ) -> Run {
         let mut first = self.open(info, "loading")?;
         let p = &first.plugin;
         self.report.outputs = p.output_names().iter().map(|n| clean(n)).collect();
@@ -351,7 +357,7 @@ impl Test<'_> {
         self.close(fresh)?;
         let saved = self.save(info, false)?;
         self.restore(info, saved, sound)?;
-        if let Some(old) = previous {
+        if let Some(old) = previous() {
             match self.save(old, true) {
                 Ok(saved) => self.restore(info, saved, sound)?,
                 Err(why) => {

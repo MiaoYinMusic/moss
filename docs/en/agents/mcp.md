@@ -78,9 +78,11 @@ Submit a build with `{"action":"add","path":"/…/Name.clap"}`. You get a job nu
 
 The first time this agent submits this path, Moss asks the person in the window. Only after approval does Moss copy, check and install the build. New versions must retain every previous plug-in ID. Moss checks one submission at a time and queues up to eight more.
 
+The answer to `add` has a `key` unless you sent one that the person has allowed. Only this answer has it, because other connections with the same name can read the job. The key counts once the person allows the job. Send it with every later build from this path, also while the person has not answered yet, and in later sessions: `{"action":"add","path":"/…/Name.clap","key":"…"}`. Moss knows the agent by this key, not by its name. Another client with the same name, or the same agent without its key, has to ask again. A key also works for a new path once the person allows it there. Agents allowed by Moss 0.2.8 or earlier have no key yet. Their next build asks once more.
+
 Each plug-in result includes the name, ID, up to 40 parameters, tested and eligible counts (`parameters_swept` and `parameters_eligible`), level, latency, processing load as a fraction of the block time (`mean_block_fraction` and `worst_block_fraction`), `problems` that block installation and `remarks` worth reviewing. A crash adds `ended`, `step` and `stderr`. The `replaced` count tells you how many active instances switched to the new version.
 
-`{"action":"look"}` lists added plug-ins, where they run, a list of crashes and hangs for this build in `crashes` (including failures in exports and renders), and the number of late playback blocks in `late_blocks`. `{"action":"remove","plugin":"Name"}` moves the entire bundle in the Moss profile to the Trash. Removal is unavailable during recording, bouncing and export.
+`{"action":"look"}` lists added plug-ins, where they run, a list of crashes and hangs for this build in `crashes` (including failures in exports and renders), and the number of late playback blocks in `late_blocks`. `changed` is true when the installed files differ from what the person allowed. Moss then loads nothing of it until the person allows it again. `unreadable` is true when Moss could not read them. Submit the build again to repair that. A load that Moss refused is not in `crashes`. `{"action":"remove","plugin":"Name"}` moves the entire bundle in the Moss profile to the Trash. Removal is unavailable during recording, bouncing and export.
 
 Use the usual `do` actions to insert the plug-in on a track and adjust its knobs.
 
@@ -108,7 +110,7 @@ You usually need to restart the client only if the helper reports a version mism
 
 Each connection remembers its own list numbers and which changes `others` has reported. After reconnecting, reread list numbers. The first reply starts a new count for `others`. Call `read` with `kind` set to `history` for changes during the gap. Short IDs still work if the project stayed open.
 
-The client supplies its own name. Moss displays `title` when available. Connections with the same name share permission but remember list numbers separately. An ordinary disconnect preserves permission for that name. Closing the project, turning off agent access or disconnecting the client in Settings → Agents clears the corresponding permission.
+The client supplies its own name. Moss displays `title` when available. Connections with the same name share permission to work in the project but remember list numbers separately. Permission to add plug-ins goes by a key instead. An ordinary disconnect preserves permission for that name. Closing the project, turning off agent access or disconnecting the client in Settings → Agents clears the corresponding permission.
 
 ## Protocol
 

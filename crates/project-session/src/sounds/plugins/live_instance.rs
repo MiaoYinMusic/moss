@@ -104,7 +104,9 @@ enum RestoreStep {
 /// What comes after a colon.
 pub(in crate::sounds) fn reason(error: PluginError) -> String {
     let why = match error {
-        PluginError::NotStarted(why) | PluginError::Refused(why) => why,
+        PluginError::NotStarted(why) | PluginError::NotAllowed(why) | PluginError::Refused(why) => {
+            why
+        }
         PluginError::Ended(how) => format!("it {how}"),
     };
     why.trim_end_matches('.').to_owned()
@@ -121,6 +123,8 @@ pub(in crate::sounds) enum Event {
         /// A sentence for the slot.
         why: String,
         notice: String,
+        /// Not if Moss kept it from starting.
+        is_crash: bool,
     },
     /// A sentence for the user.
     Notice(String),
@@ -299,8 +303,9 @@ impl Live {
             match answer(reply) {
                 None => return Vec::new(),
                 Some(Err(error)) => {
+                    let is_crash = !matches!(error, PluginError::NotAllowed(_));
                     let why = reason(error);
-                    return vec![self.failure(format!("It did not start: {why}."))];
+                    return vec![self.failure(format!("It did not start: {why}."), is_crash)];
                 }
                 Some(Ok(loaded)) => self.run(loaded),
             }
@@ -316,6 +321,7 @@ impl Live {
                     self.device.name(),
                     self.track_name
                 ),
+                is_crash: true,
             }];
         }
         let late_blocks = running.plugin.timing().late;
@@ -328,9 +334,9 @@ impl Live {
         match running.restore(self.settings, store, is_shared, arrived, now) {
             Ok(()) => {}
             Err(why) if running.keeper.is_none() => {
-                return vec![self.failure(format!(
-                    "{why}. Try again, or choose the plug-in again to start without them."
-                ))];
+                let why =
+                    format!("{why}. Try again, or choose the plug-in again to start without them.");
+                return vec![self.failure(why, true)];
             }
             Err(why) => {
                 // It goes on with what it has.
@@ -373,11 +379,12 @@ impl Live {
         }
     }
 
-    fn failure(&self, why: String) -> Event {
+    fn failure(&self, why: String, is_crash: bool) -> Event {
         let (plugin, track) = (self.device.name(), &self.track_name);
         Event::Failed {
             notice: format!("“{plugin}” on “{track}” does not run. {why}"),
             why,
+            is_crash,
         }
     }
 

@@ -29,13 +29,17 @@ pub(super) fn check_arguments(name: &str, args: &Value) -> Result<(), moss_actio
             Some("remove") => Some("plugin"),
             _ => None,
         };
-        if args
-            .as_object()
-            .is_none_or(|m| m.len() != 1 + usize::from(field.is_some()))
-            || field.is_some_and(|k| args[k].as_str().is_none_or(|s| s.trim().is_empty()))
+        // The key that an earlier add of this path gave.
+        let key = (args["action"] == "add" && args.get("key").is_some()).then_some("key");
+        if args.as_object().is_none_or(|m| {
+            m.len() != 1 + usize::from(field.is_some()) + usize::from(key.is_some())
+        }) || [field, key]
+            .into_iter()
+            .flatten()
+            .any(|k| args[k].as_str().is_none_or(|s| s.trim().is_empty()))
         {
             return Err(moss_actions::Problem::new(
-                "Give only action and its argument. Use topic for guide, path for add, plugin for remove and no argument for look.",
+                "Give only action and its argument. Use topic for guide, path for add (and the key that you got for it), plugin for remove and no argument for look.",
             ));
         }
     }
@@ -71,7 +75,7 @@ fn tool_list() -> Value {
         tool("measure",r#"Measure LUFS, peak, true peak (dBTP, not in rows), RMS and bands after pan. An audio region measures the recording alone before gain, fades and strip, without bands. A MIDI region or each measures its track. Use from and to to narrow a region. Use tracks or each (1 beat, 1 bar, section, hit) for up to 500 rows. Each hit measures the track at each recording attack. Check remarks. After 25 seconds use the returned job number."#,json!({"from":"1","to":"5","track":"t2"}),json!({"from":string,"to":string,"track":string,"tracks":{"type":"array","items":string,"minItems":1},"region":string,"each":string}),&[]),
         tool("transport",r#"Local playback only. Give at for seek, from and to for cycle, in bars."#,json!({"action":"play","at":"2.3"}),json!({"action":{"type":"string","enum":["play","stop","seek","cycle","cycle_off"]},"at":string,"from":string,"to":string}),&["action"]),
         tool("call",r#"The voice call of a shared project: who is in it, whose microphone is on, and who talks now. You can switch the person's microphone off but never on, and set how loud somebody is on this Mac (0 dB is normal, silent:true for nothing)."#,json!({"action":"look"}),json!({"action":{"type":"string","enum":["look","mute_microphone","volume"]},"person":string,"db":{"type":"number","minimum":-36,"maximum":12},"silent":{"type":"boolean"}}),&["action"]),
-        tool("plugin","Read guide topics start, clap, vst3, au or share. Add an absolute bundle path and use job for its check. Look lists local builds. Remove a bundle by plug-in name or id.",json!({"action":"guide"}),json!({"action":{"type":"string","enum":["guide","add","look","remove"]},"topic":{"type":"string","enum":["start","clap","vst3","au","share"]},"path":string,"plugin":string}),&["action"]),
+        tool("plugin","Read guide topics start, clap, vst3, au or share. Add an absolute bundle path, with the key that its first add gave, and use job for its check. Look lists local builds. Remove a bundle by plug-in name or id.",json!({"action":"guide"}),json!({"action":{"type":"string","enum":["guide","add","look","remove"]},"topic":{"type":"string","enum":["start","clap","vst3","au","share"]},"path":string,"key":string,"plugin":string}),&["action"]),
         tool("job",r#"Wait for a result. The last 100 results can be read again. After 25 seconds it gives the progress (0 to 1) instead. Or request cancellation."#,json!({"job":1}),json!({"job":number,"cancel":{"type":"boolean"}}),&["job"])
     ]})
 }
@@ -629,7 +633,12 @@ fn guide_topics_and_examples_work_without_a_project() {
         json!({"action":"look","allow":true}),
         json!({"action":"add"}),
         json!({"action":"remove","path":"a"}),
+        json!({"action":"add","key":"k"}),
+        json!({"action":"add","path":"/A.clap","key":" "}),
+        json!({"action":"look","key":"k"}),
     ] {
-        assert!(check_arguments("plugin", &args).is_err());
+        assert!(check_arguments("plugin", &args).is_err(), "{args}");
     }
+    let keyed = json!({"action":"add","path":"/A.clap","key":"k"});
+    check_arguments("plugin", &keyed).unwrap();
 }

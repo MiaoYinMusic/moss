@@ -11,6 +11,7 @@ pub(super) mod state_saver;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::pin::Pin;
+use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
 use moss_audio_engine::AudioProcessor;
@@ -214,9 +215,35 @@ pub struct SystemPlugins {
     builds: RefCell<HashMap<PluginId, ([u8; 16], u64)>>,
     revision: std::cell::Cell<u64>,
     installed: RefCell<HashMap<PluginId, PluginInfo>>,
+    check: RefCell<Option<Rc<Check>>>,
+}
+
+/// Asked before and after each load. An answer that fails keeps the plug-in from
+/// starting, or ends it.
+type Check = dyn Fn(&PluginInfo) -> Option<Reply<()>>;
+
+/// Opens files between two checks, since they can change after the first one.
+async fn open_checked<T>(
+    check: impl Fn() -> Option<Reply<()>>,
+    open: impl Future<Output = Result<T, PluginError>>,
+) -> Result<T, PluginError> {
+    if let Some(before) = check() {
+        before.await?;
+    }
+    let opened = open.await?;
+    if let Some(after) = check() {
+        after.await?;
+    }
+    Ok(opened)
 }
 
 impl SystemPlugins {
+    /// For the builds that agents add: their files must still be the ones that
+    /// the person allowed.
+    pub fn check_before_load(&self, check: impl Fn(&PluginInfo) -> Option<Reply<()>> + 'static) {
+        self.check.replace(Some(Rc::new(check)));
+    }
+
     pub fn set_builds(&self, entries: &[(PluginInfo, [u8; 16], u64)]) {
         let installed = self.installed.borrow();
         let next = entries
@@ -336,14 +363,16 @@ impl PluginHost for SystemPlugins {
         outputs: u16,
     ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
         let info = identity(plugin).and_then(|id| self.installed.borrow().get(&id).cloned());
+        let check = self.check.borrow().clone();
         let name = plugin.name().to_owned();
         Box::pin(async move {
             let info = info.ok_or_else(|| {
                 PluginError::NotStarted(format!("{name} is not installed on this Mac"))
             })?;
-            let (process, processor) =
-                PluginProcess::load_with_outputs(&info, config, offline, side_chain, outputs)
-                    .await?;
+            let open =
+                PluginProcess::load_with_outputs(&info, config, offline, side_chain, outputs);
+            let check = || check.as_ref()?(&info);
+            let (process, processor) = open_checked(check, open).await?;
             Ok((Box::new(process) as Box<dyn LoadedPlugin>, processor))
         })
     }
@@ -405,4 +434,68 @@ fn clap_identity_comes_from_the_public_id_on_both_sides() {
     info.id = expected;
     host.add([info]);
     assert!(host.has_same_version(&read));
+}
+
+#[test]
+fn a_failed_check_keeps_the_plugin_from_starting() {
+    let info = PluginInfo {
+        path: "Gain.clap".into(),
+        id: PluginId::clap("org.gain"),
+        clap_id: "org.gain".into(),
+        name: "Gain".into(),
+        vendor: "Me".into(),
+        version: "1".into(),
+        categories: "Fx".into(),
+    };
+    let host = SystemPlugins::default();
+    host.add([info.clone()]);
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = asked.clone();
+    host.check_before_load(move |p| {
+        seen.set(seen.get() + 1);
+        let refused = async { Err(PluginError::NotAllowed("Gain changed".into())) };
+        (p.path == info.path).then(|| Box::pin(refused) as Reply<()>)
+    });
+    let config = AudioConfig {
+        sample_rate: crate::SAMPLE_RATE,
+        buffer_frames: 512,
+    };
+    let device = SystemPlugins::describe(&host.installed.borrow()[&PluginId::clap("org.gain")]);
+    let mut reply = host.load(&device, config, false);
+    // A process would take longer than the first poll.
+    let Some(Err(PluginError::NotAllowed(why))) = answer(&mut reply) else {
+        panic!("the check must answer first");
+    };
+    assert_eq!((why.as_str(), asked.get()), ("Gain changed", 1));
+}
+
+#[test]
+fn files_that_change_while_a_plugin_opens_end_it() {
+    let is_changed = std::cell::Cell::new(false);
+    let process = Rc::new(());
+    let check = || {
+        let answer = match is_changed.get() {
+            true => Err(PluginError::NotAllowed("Gain changed".into())),
+            false => Ok(()),
+        };
+        Some(Box::pin(std::future::ready(answer)) as Reply<()>)
+    };
+    let open = |changes| {
+        let (process, is_changed) = (process.clone(), &is_changed);
+        async move {
+            is_changed.set(changes);
+            Ok(process)
+        }
+    };
+    for changes in [false, true] {
+        let mut loading = std::pin::pin!(open_checked(check, open(changes)));
+        let answer = loading
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+        let Poll::Ready(answer) = answer else {
+            panic!("nothing waits");
+        };
+        assert_eq!(answer.is_err(), changes);
+        assert_eq!(Rc::strong_count(&process), if changes { 1 } else { 2 });
+    }
 }

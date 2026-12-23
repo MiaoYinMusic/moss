@@ -312,6 +312,8 @@ pub struct FakePlugins {
     pub outputs: RefCell<Vec<String>>,
     /// The next ones do not start.
     pub is_broken: Cell<bool>,
+    /// Moss does not let the next ones start.
+    pub is_kept_out: Cell<bool>,
     /// As Repro-5: the next ones start with another sound each, also offline.
     pub starts_at_random: Cell<bool>,
     /// The next ones are not there before this is false again.
@@ -389,6 +391,10 @@ impl PluginHost for FakePlugins {
     ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
         if self.is_broken.get() || !self.is_installed(plugin) {
             let error = PluginError::NotStarted("it is broken".into());
+            return Box::pin(future::ready(Err(error)));
+        }
+        if self.is_kept_out.get() {
+            let error = PluginError::NotAllowed("it changed".into());
             return Box::pin(future::ready(Err(error)));
         }
         let plugin = plugin.plugin().unwrap();
