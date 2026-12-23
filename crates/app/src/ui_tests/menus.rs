@@ -1,0 +1,413 @@
+//! An open menu takes the keys. No command reaches the song behind it.
+
+use std::cell::RefCell;
+
+use moss_project_model::FlexMode;
+use moss_project_session::{Effect, Instrument};
+
+use super::*;
+use crate::commands::{
+    Command, ExportAllTracks, NewTracks, RenameRegions, ToggleCatch, ZoomVerticalOut,
+};
+use crate::mixer::examples;
+use crate::project_window::inspector::RegionEvent;
+
+/// Each does something in at least one of the views behind a menu.
+const COMMANDS: [&str; 12] = [
+    "space",
+    "backspace",
+    "delete",
+    "cmd-delete",
+    "cmd-x",
+    "cmd-r",
+    "cmd-z",
+    "alt-up",
+    "q",
+    "m",
+    "left",
+    "p",
+];
+
+impl Rig<'_> {
+    fn is_there(&mut self, selector: &'static str) -> bool {
+        self.cx.debug_bounds(selector).is_some()
+    }
+
+    /// Everything that a key could change behind a menu.
+    fn song(&mut self) -> (Project, Vec<ClipId>, bool, f64) {
+        let project = self.project(Project::clone);
+        (project, self.selected(), self.is_playing(), self.playhead())
+    }
+
+    fn open_delay(&mut self) -> moss_project_model::SlotId {
+        let slot = self.document.update(self.cx, |w, cx| {
+            w.with_session(cx, |s| {
+                let track = TrackId::from_raw(2);
+                s.insert_effect(track, Effect::Delay, None).unwrap()
+            })
+        });
+        self.shell.update(self.cx, |s, cx| {
+            let document = s.document.clone();
+            document.update(cx, |w, cx| s.effects.open(w.session(), slot, cx));
+        });
+        self.frames();
+        slot
+    }
+
+    fn press_all(&mut self, keys: &[&'static str]) {
+        for key in keys {
+            self.press(key, false);
+            self.cx.run_until_parked();
+        }
+    }
+
+    /// `line` is in the menu that `open` opens.
+    fn keeps_keys(&mut self, line: &'static str, open: impl Fn(&mut Self)) {
+        open(self);
+        self.frames();
+        assert!(self.is_there(line), "{line} is not open");
+        let song = self.song();
+        for key in COMMANDS {
+            self.press(key, false);
+            self.cx.run_until_parked();
+            assert!(self.song() == song, "{key} went through the menu of {line}");
+            assert!(self.is_there(line), "{key} has closed the menu of {line}");
+        }
+        self.press("escape", false);
+        self.cx.run_until_parked();
+        assert!(!self.is_there(line), "{line} is still open");
+        assert!(self.song() == song, "escape went through {line}");
+        // The commands work again.
+        self.press("space", false);
+        assert!(self.is_playing(), "no command after {line}");
+        self.press("space", false);
+        assert!(!self.is_playing());
+        self.document
+            .update(self.cx, |w, _| w.session_mut().seek(song.3 as Ticks));
+    }
+}
+
+#[gpui::test]
+fn the_menus_of_the_window_keep_the_keys_from_the_song(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let region = r.at(BAR / 4, 0);
+    r.click(region);
+    r.tick();
+    assert_eq!(r.selected(), [MIDI]);
+    for (button, list) in [
+        ("menu-edit", "menu-edit-list"),
+        ("menu-functions", "menu-functions-list"),
+        ("menu-view", "menu-view-list"),
+        ("menu-drag", "menu-drag-list"),
+        ("menu-snap", "menu-snap-list"),
+        ("menu-display", "menu-display-list"),
+        ("output-slot", "menu-outputs-list"),
+    ] {
+        r.keeps_keys(list, |r| r.click_widget(button));
+    }
+    r.keeps_keys("menu-region-list", |r| r.right_click(region));
+    r.press("backspace", false);
+    assert!(r.project(|p| p.clip(MIDI).is_none()));
+}
+
+#[gpui::test]
+fn the_arrow_keys_mark_a_line_of_a_menu_and_return_chooses_it(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    // The first line and the last one. Return does nothing without a mark.
+    r.click_widget("menu-snap");
+    r.press("enter", false);
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Snap));
+    for (keys, snap) in [
+        (&["down", "enter"][..], Snap::ALL[0]),
+        (&["up", "enter"], Snap::ALL[3]),
+        (&["down", "down", "enter"], Snap::ALL[1]),
+        // It stops at both ends.
+        (&["down", "up", "up", "enter"], Snap::ALL[0]),
+        (&["up", "down", "enter"], Snap::ALL[3]),
+    ] {
+        if r.shell(|s| s.open_popup.is_none()) {
+            r.click_widget("menu-snap");
+        }
+        r.press_all(keys);
+        assert_eq!(r.timeline(|t| t.grid.snap), snap, "{keys:?}");
+        assert_eq!(r.shell(|s| s.open_popup), None);
+    }
+    assert_eq!(r.playhead(), 0.);
+
+    // Undo, Redo and Paste cannot be chosen now, so that Cut, Copy and Delete
+    // follow each other.
+    let region = r.at(BAR / 4, 0);
+    r.click(region);
+    r.tick();
+    r.click_widget("menu-edit");
+    r.press_all(&["down", "down", "down", "enter"]);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    assert!(r.project(|p| p.clip(MIDI).is_none()));
+    r.press("cmd-z", false);
+    assert!(r.project(|p| p.clip(MIDI).is_some()));
+}
+
+#[gpui::test]
+fn the_pointer_moves_the_mark_of_a_menu(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.click_widget("menu-snap");
+    let bar = r.center("Bar");
+    r.cx.simulate_mouse_move(bar, None, Modifiers::default());
+    r.press_all(&["down", "enter"]);
+    assert_eq!(r.timeline(|t| t.grid.snap), Snap::Beat);
+    // The mark can come back to where the pointer still is.
+    r.click_widget("menu-snap");
+    r.cx.simulate_mouse_move(bar, None, Modifiers::default());
+    r.press_all(&["down", "up", "enter"]);
+    assert_eq!(r.timeline(|t| t.grid.snap), Snap::Bar);
+    // Beside the menu nothing is marked.
+    r.click_widget("menu-snap");
+    r.cx.simulate_mouse_move(bar, None, Modifiers::default());
+    let beside = point(px(700.), px(700.));
+    r.cx.simulate_mouse_move(beside, None, Modifiers::default());
+    r.press("enter", false);
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Snap));
+    assert_eq!(r.timeline(|t| t.grid.snap), Snap::Bar);
+}
+
+#[gpui::test]
+fn a_long_menu_scrolls_to_the_marked_line(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.cx.simulate_resize(size(px(1440.), px(280.)));
+    r.click_widget("menu-view");
+    let is_seen = |r: &mut Rig, line| {
+        let list = r.cx.debug_bounds("menu-view-list").unwrap();
+        list.contains(&r.center(line))
+    };
+    let first = Command::of::<ToggleCatch>().label;
+    let last = Command::of::<ZoomVerticalOut>().label;
+    assert!(is_seen(&mut r, first) && !is_seen(&mut r, last));
+    r.press("up", false);
+    r.frames();
+    assert!(!is_seen(&mut r, first) && is_seen(&mut r, last));
+    // The next time it begins at the top.
+    r.press("escape", false);
+    r.click_widget("menu-view");
+    assert!(is_seen(&mut r, first) && !is_seen(&mut r, last));
+}
+
+#[gpui::test]
+fn the_menus_of_the_piano_roll_keep_the_keys_from_the_notes(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let region = r.at(BAR / 4, 0);
+    r.double_click(region);
+    r.tick();
+    r.press("right", false);
+    let source = r.project(|p| p.clip(MIDI).unwrap().source);
+    let count = r.project(|p| p.notes(source).len());
+    for (button, line) in [
+        ("roll-quantize", "roll-q-1/4"),
+        ("roll-menu", "roll-Bar"),
+        ("roll-strip", "roll-show-velocity"),
+    ] {
+        r.keeps_keys(line, |r| r.click_widget(button));
+    }
+    // The menus of the window leave the focus in the Piano Roll, too.
+    r.keeps_keys("menu-edit-list", |r| r.click_widget("menu-edit"));
+    r.press("backspace", false);
+    assert_eq!(r.project(|p| p.notes(source).len()), count - 1);
+    assert_eq!(r.selected(), [MIDI]);
+}
+
+#[gpui::test]
+fn the_menus_of_the_audio_editor_keep_the_keys_from_the_region(cx: &mut TestAppContext) {
+    let (mut r, clip) = audio::drums(cx);
+    r.press("e", false);
+    for (button, line) in [("audio-mode", "flex-Slicing"), ("audio-menu", "audio-Bar")] {
+        r.keeps_keys(line, |r| r.click_widget(button));
+    }
+    // Slicing, Polyphonic, Flex Pitch.
+    r.click_widget("audio-mode");
+    r.press_all(&["up", "enter"]);
+    r.tick();
+    let mode = r.project(|p| p.track(p.clip(clip).unwrap().track).unwrap().flex);
+    assert_eq!(mode, Some(FlexMode::Pitch));
+    for (button, line) in [
+        ("pitch-root", "pitch-root-11"),
+        ("pitch-scale", "pitch-Minor"),
+    ] {
+        r.keeps_keys(line, |r| r.click_widget(button));
+    }
+}
+
+#[gpui::test]
+fn the_presets_of_an_instrument_keep_the_keys_from_the_song(cx: &mut TestAppContext) {
+    let mut r = file_drag::project(cx);
+    let slot = file_drag::open_panel(&mut r, Instrument::Synth);
+    r.keeps_keys("preset-1", |r| r.click_widget("instrument-presets"));
+    let values = |r: &mut Rig| r.project(|p| format!("{:?}", p.slot(slot)));
+    let before = values(&mut r);
+    r.click_widget("instrument-presets");
+    r.press_all(&["down", "down", "enter"]);
+    r.frames();
+    assert!(!r.is_there("preset-1"));
+    assert_ne!(values(&mut r), before);
+}
+
+#[gpui::test]
+fn the_choices_of_a_knob_keep_the_keys_from_the_song(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let region = r.at(BAR / 4, 0);
+    r.click(region);
+    r.tick();
+    let slot = r.open_delay();
+    r.keeps_keys("option-1", |r| r.click_widget("knob-1"));
+    // The note that is in effect is marked at first. They stand in three columns.
+    let note = |r: &mut Rig| {
+        let values = |p: &Project| p.slot(slot).unwrap().knobs.get(&1).copied();
+        r.project(values)
+    };
+    assert_eq!(note(&mut r), None);
+    r.click_widget("knob-1");
+    r.press_all(&["down", "left", "enter"]);
+    r.frames();
+    assert!(!r.is_there("option-1"));
+    assert_eq!(note(&mut r), Some(12.));
+    r.press("backspace", false);
+    assert!(r.project(|p| p.clip(MIDI).is_none()));
+}
+
+/// The menu bar of the Mac leaves the menus in the window alone.
+#[gpui::test]
+fn a_command_from_the_menu_bar_closes_an_open_menu(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let region = r.at(BAR / 4, 0);
+    r.click(region);
+    r.tick();
+    r.click_widget("menu-edit");
+    r.cx.dispatch_action(RenameRegions);
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.cx.simulate_input("Hello");
+    r.press("enter", false);
+    r.tick();
+    assert_eq!(r.project(|p| p.clip(MIDI).unwrap().name.clone()), "Hello");
+
+    // This dialog leaves the focus where it was.
+    r.open_delay();
+    r.click_widget("knob-1");
+    r.frames();
+    assert!(r.is_there("option-1"));
+    r.cx.dispatch_action(NewTracks);
+    r.frames();
+    assert!(!r.is_there("option-1") && r.timeline(|t| t.dialog.is_some()));
+    r.press("escape", false);
+    assert!(r.timeline(|t| t.dialog.is_none()));
+
+    r.click_widget("menu-edit");
+    r.cx.dispatch_action(ExportAllTracks);
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    assert!(r.shell(|s| s.bounce_dialog.is_some()));
+}
+
+#[gpui::test]
+fn a_menu_goes_with_its_button(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    for has_dropouts in [false, true] {
+        // At 950 the dropouts need the place of the division.
+        let width = if has_dropouts { 950. } else { 1440. };
+        r.cx.simulate_resize(size(px(width), px(860.)));
+        r.click_widget("menu-division");
+        r.frames();
+        assert!(r.is_there("menu-division-list"));
+        if has_dropouts {
+            r.shell.update(r.cx, |shell, cx| {
+                shell.has_dropouts = true;
+                cx.notify();
+            });
+        } else {
+            r.cx.simulate_resize(size(px(800.), px(860.)));
+        }
+        r.cx.run_until_parked();
+        assert!(!r.is_there("menu-division-list"));
+        assert_eq!(r.shell(|s| s.open_popup), None);
+        r.press("space", false);
+        assert!(r.is_playing());
+        r.press("space", false);
+    }
+}
+
+#[gpui::test]
+fn a_menu_that_closes_by_itself_leaves_no_mark(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut interface = r.document.update(r.cx, |w, cx| {
+        w.select_track(TrackId::from_raw(2), cx);
+        w.session_mut().use_offline_input(4)
+    });
+    r.tick();
+    r.click_widget("input-slot");
+    r.frames();
+    assert!(r.is_there("Input 1"));
+    r.press_all(&["down", "down"]);
+    interface.disconnect();
+    r.tick();
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.click_widget("menu-snap");
+    r.press("enter", false);
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Snap));
+    assert_eq!(r.timeline(|t| t.grid.snap), Snap::Smart);
+}
+
+#[gpui::test]
+fn the_versions_of_a_region_keep_the_keys_from_the_song(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let region = r.at(BAR / 4, 0);
+    r.click(region);
+    r.tick();
+    let inspector = r.shell(|s| s.mixing.inspector.clone());
+    let pinned = Rc::new(RefCell::new(Vec::new()));
+    let events = pinned.clone();
+    r.cx.update(|_, cx| {
+        cx.subscribe(&inspector, move |_, event: &RegionEvent, _| {
+            if let RegionEvent::PinVersion { version, .. } = event {
+                events.borrow_mut().push(*version);
+            }
+        })
+        .detach();
+        // This region has two frozen versions, 2 and 1.
+        inspector.update(cx, |inspector, cx| {
+            let regions = vec![examples::region()];
+            inspector.set_data(regions, None, examples::strip(7), None, cx);
+        });
+    });
+    r.frames();
+    r.keeps_keys("version-2", |r| r.click_widget("version"));
+    assert!(pinned.borrow().is_empty());
+    // Automatic comes first, and lies under the pointer.
+    r.click_widget("version");
+    r.press_all(&["down", "down", "enter"]);
+    assert_eq!(*pinned.borrow(), [Some(2)]);
+    assert!(!r.is_there("version-2"));
+    r.click_widget("version");
+    assert!(r.is_there("version-2"));
+    r.cx.dispatch_action(NewTracks);
+    r.frames();
+    assert!(!r.is_there("version-2") && r.timeline(|t| t.dialog.is_some()));
+}
+
+#[gpui::test]
+fn the_group_menu_is_used_with_the_keys(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.pick(1, Default::default());
+    r.tick();
+    r.keeps_keys("groups-active", |r| r.click_widget("group-slot"));
+    r.click_widget("group-slot");
+    r.frames();
+    // Without a group there are no settings to open.
+    r.press_all(&["down", "down", "enter"]);
+    r.tick();
+    let is_on = (r.document).read_with(r.cx, |w, _| w.session().groups_active());
+    assert!(!is_on);
+    r.click_widget("group-slot");
+    r.frames();
+    r.press_all(&["down", "enter"]);
+    r.frames();
+    assert_eq!(r.project(|p| p.groups().count()), 1);
+    assert!(r.is_there("close-groups"));
+}

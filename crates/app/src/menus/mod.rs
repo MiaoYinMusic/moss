@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    Action, Context, Div, Entity, FocusHandle, Focusable, MouseButton, Pixels, Point, SharedString,
-    Stateful, Window, anchored, deferred, div, point, prelude::*, px,
+    Action, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, Pixels, Point,
+    SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*, px,
 };
 use moss_project_model::{
     Automated, Choice, ClipId, InputChannels, Loop, PointId, SendId, SlotId, TakeId, Ticks,
@@ -22,9 +22,9 @@ use crate::timeline::Tool;
 use crate::timeline::global_tracks::GlobalTrack;
 use crate::timeline::grid::{DIVISIONS, Snap};
 use crate::timeline::viewport::ZoomLevels;
-use crate::widgets::Floating;
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::text_field::TextField;
+use crate::widgets::{Floating, MenuKey, MenuKeys};
 use crate::{widgets, widgets::theme};
 
 mod global_tracks;
@@ -231,6 +231,12 @@ struct Item {
     checked: bool,
     action: Option<fn() -> Box<dyn Action>>,
     run: Rc<Run>,
+}
+
+impl Item {
+    fn is_enabled(&self, window: &Window, cx: &Context<ProjectWindow>) -> bool {
+        (self.action).is_none_or(|make| window.is_action_available(&*make(), cx))
+    }
 }
 
 /// A command from the list, with its key.
@@ -533,7 +539,25 @@ impl ProjectWindow {
     ) -> impl IntoElement + use<> {
         let mut sections = self.popup_items(popup, window, cx);
         sections.retain(|items| !items.is_empty());
-        let sections = sections.into_iter().enumerate();
+        // One list, in which a line can be scrolled to. The first line of a
+        // section has the border above it.
+        let rows = sections
+            .into_iter()
+            .enumerate()
+            .flat_map(|(section, items)| {
+                let items = items.into_iter().enumerate();
+                items.map(move |(index, item)| (section > 0 && index == 0, item))
+            });
+        let rows = rows.enumerate().map(|(index, (has_border, item))| {
+            div()
+                .when(has_border, |row| {
+                    row.mt_1()
+                        .pt_1()
+                        .border_t_1()
+                        .border_color(theme::divider())
+                })
+                .child(popup_row(index, item, &self.popup_keys, window, cx))
+        });
         // An interface may have more inputs than fit into a window.
         let most = window.viewport_size().height - px(16.0);
         let list = div()
@@ -541,23 +565,12 @@ impl ProjectWindow {
             .debug_selector(|| format!("{}-list", popup.id()))
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.popup_keys.scroll)
             .py_1()
             .flex()
             .flex_col()
             .text_size(px(13.0))
-            .children(sections.map(|(index, items)| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .when(index > 0, |section| {
-                        section
-                            .mt_1()
-                            .pt_1()
-                            .border_t_1()
-                            .border_color(theme::divider())
-                    })
-                    .children(items.into_iter().map(|item| popup_row(item, window, cx)))
-            }));
+            .children(rows);
         // Covers the window, so that a click next to the menu only closes it.
         let backdrop =
             anchored().position(point(px(0.0), px(0.0))).child(
@@ -606,8 +619,44 @@ impl ProjectWindow {
             .child(deferred(list).priority(2))
     }
 
+    /// Gives a key to the open menu. Returns false if it is for somebody else.
+    pub fn popup_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(popup) = self.open_popup else {
+            return false;
+        };
+        // What is typed goes to the search field, and Return there takes the first
+        // that is found.
+        let search = self.parameter_search.as_ref();
+        if search.is_some_and(|search| search.field.focus_handle(cx).is_focused(window)) {
+            match event.keystroke.key.as_str() {
+                "up" | "down" => {}
+                "enter" if event.is_held || self.popup_keys.has_mark() => {}
+                _ => return false,
+            }
+        }
+        let items = self.popup_items(popup, window, cx).into_iter().flatten();
+        let mut items: Vec<_> = items.collect();
+        let enabled: Vec<_> = items.iter().map(|i| i.is_enabled(window, cx)).collect();
+        match self.popup_keys.press(event, &enabled) {
+            Some(MenuKey::Choose(index)) => {
+                let item = items.swap_remove(index);
+                self.close_popup(window, cx);
+                (item.run)(self, window, cx);
+            }
+            Some(MenuKey::Close) => self.close_popup(window, cx),
+            None => cx.notify(),
+        }
+        true
+    }
+
     pub fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_popup = None;
+        self.popup_keys.reset();
         if let Some(Search {
             back: Some(back), ..
         }) = self.parameter_search.take()
@@ -1404,15 +1453,21 @@ impl ProjectWindow {
     }
 }
 
-fn popup_row(item: Item, window: &Window, cx: &Context<ProjectWindow>) -> impl IntoElement + use<> {
+fn popup_row(
+    index: usize,
+    item: Item,
+    keys: &MenuKeys,
+    window: &Window,
+    cx: &Context<ProjectWindow>,
+) -> impl IntoElement + use<> {
+    let enabled = item.is_enabled(window, cx);
     let Item {
         label,
         key,
         checked,
-        action,
         run,
+        ..
     } = item;
-    let enabled = action.is_none_or(|make| window.is_action_available(&*make(), cx));
     let row = div()
         .id(label.clone())
         .debug_selector(|| label.to_string())
@@ -1426,12 +1481,14 @@ fn popup_row(item: Item, window: &Window, cx: &Context<ProjectWindow>) -> impl I
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .when(!enabled, |row| row.opacity(0.45))
         .when(enabled, |row| {
-            row.cursor_pointer()
+            let row = row
+                .cursor_pointer()
                 .hover(|style| style.bg(theme::accent_soft()))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.close_popup(window, cx);
                     run(this, window, cx);
-                }))
+                }));
+            keys.line(index, row)
         });
     widgets::findable(row, "menu-item", label.clone())
         .child(widgets::check(checked))

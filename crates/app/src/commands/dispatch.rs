@@ -515,15 +515,18 @@ fn in_shell<A: Action>(
     cx: &Context<ProjectWindow>,
     run: fn(&mut ProjectWindow, &mut Context<ProjectWindow>),
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-    cx.listener(move |shell, _: &A, _, cx| run(shell, cx))
+    in_window(cx, move |shell, _, cx| run(shell, cx))
 }
 
 /// The same, for a method that needs the window, for example to move the focus.
 fn in_window<A: Action>(
     cx: &Context<ProjectWindow>,
-    run: fn(&mut ProjectWindow, &mut Window, &mut Context<ProjectWindow>),
+    run: impl Fn(&mut ProjectWindow, &mut Window, &mut Context<ProjectWindow>) + 'static,
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-    cx.listener(move |shell, _: &A, window, cx| run(shell, window, cx))
+    cx.listener(move |shell, _: &A, window, cx| {
+        shell.close_menus(window, cx);
+        run(shell, window, cx);
+    })
 }
 
 /// A listener that carries out an action with a method of [`Timeline`].
@@ -531,5 +534,5 @@ fn in_timeline<A: Action>(
     cx: &Context<ProjectWindow>,
     run: fn(&mut Timeline, &mut Context<Timeline>),
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-    cx.listener(move |shell, _: &A, _, cx| shell.timeline.update(cx, run))
+    in_window(cx, move |shell, _, cx| shell.timeline.update(cx, run))
 }

@@ -1,8 +1,8 @@
 //! Plain values and gestures shared by parameter panels.
-use crate::{self as widgets, theme};
+use crate::{self as widgets, MenuKey, MenuKeys, theme};
 use gpui::{
-    App, Context, Div, EventEmitter, FocusHandle, Focusable, MouseButton, MouseMoveEvent, Pixels,
-    Point, Window, canvas, div, prelude::*, px,
+    App, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
+    MouseMoveEvent, Pixels, Point, Window, canvas, div, prelude::*, px,
 };
 use moss_sound_kit::{Kind, Parameter};
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,19 +45,30 @@ impl Drag {
     }
 }
 
+/// The open list of a parameter with a few choices.
+struct Choices {
+    id: u16,
+    keys: MenuKeys,
+}
+
 pub struct Parameters {
     catalog: &'static [Parameter],
     values: Values,
     automated: BTreeSet<u16>,
     edit: Option<Editing>,
     drag: Option<Drag>,
-    choices: Option<u16>,
+    choices: Option<Choices>,
     watching: bool,
     choice_position: Option<ChoicePosition>,
     view: gpui::WeakEntity<Self>,
 }
 
 impl EventEmitter<Edit> for Parameters {}
+
+/// A long list of choices stands in columns.
+fn columns(items: usize) -> usize {
+    if items > 7 { 3 } else { 1 }
+}
 
 fn unknown(id: u16) -> ! {
     panic!("unknown parameter {id}")
@@ -217,12 +228,56 @@ impl Parameters {
             && d.turns.is_empty()
             && matches!(self.parameter(d.id).kind, Kind::Choice(_))
         {
-            self.choices = Some(d.id);
+            self.open_choices(d.id);
         }
         if let Some(edit) = self.finish() {
             cx.emit(edit);
         }
         cx.notify();
+    }
+
+    fn open_choices(&mut self, id: u16) {
+        let keys = MenuKeys::at(self.value(id) as usize);
+        self.choices = Some(Choices { id, keys });
+    }
+
+    fn choose(&mut self, id: u16, item: usize, cx: &mut Context<Self>) {
+        self.choices = None;
+        self.turn(vec![(id, item as f64)], true, cx);
+    }
+
+    /// Whether the list of a choice is open. It does not take the focus, so the owner
+    /// has to give it the keys.
+    pub fn has_menu(&self) -> bool {
+        self.choices.is_some()
+    }
+
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.choices = None;
+        cx.notify();
+    }
+
+    /// Returns false if no list is open. Otherwise nobody else may get the key.
+    pub fn menu_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(Choices { id, keys }) = &self.choices else {
+            return false;
+        };
+        let id = *id;
+        let count = self.items(id).len();
+        match keys.press_in_columns(event, &vec![true; count], columns(count)) {
+            Some(MenuKey::Choose(item)) => self.choose(id, item, cx),
+            Some(MenuKey::Close) => self.close_menu(cx),
+            None => cx.notify(),
+        }
+        true
+    }
+
+    /// What a choice offers, and nothing for the other kinds.
+    fn items(&self, id: u16) -> &'static [&'static str] {
+        match self.parameter(id).kind {
+            Kind::Choice(items) => items,
+            _ => &[],
+        }
     }
 
     /// Deliver the returned edit before the change that hides these controls.

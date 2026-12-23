@@ -779,6 +779,7 @@ impl SettingsWindow {
             choices,
             selected,
             self.popup == Some(id),
+            None,
             cx.listener(move |this, choice: &Option<T>, window, cx| {
                 this.focus.focus(window, cx);
                 this.popup = if this.popup.is_some() { None } else { Some(id) };
