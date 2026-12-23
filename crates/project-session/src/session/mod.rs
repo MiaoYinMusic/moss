@@ -210,13 +210,9 @@ impl Session {
     ) -> Result<(Editor, Option<String>), SessionError> {
         // Editor::open creates the media directory if it seems to be missing.
         check_media_folder(&path.join("files"))?;
-        let (mut editor, repaired) = Editor::open(path, me.clone())?;
+        let opened = Editor::open(path, me)?;
         crate::sounds::remove_old_measurements(path);
-        // The folder remembers its person. The name and the colour may be new.
-        if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
-            editor.introduce(&me)?;
-        }
-        Ok((editor, repaired))
+        Ok(opened)
     }
 
     /// A project that is not on disk, such as the demo. Its files are in a
@@ -228,6 +224,13 @@ impl Session {
     fn new(mut editor: Editor, mut setup: Setup) -> Result<Self, SessionError> {
         setup.preferences.check_ranges();
         editor.set_combined_undo_limit(moss_sharing::MAX_CHANGE);
+        // Before the first edit. All later ones are dated after it.
+        crate::sharing::recall_clock(&mut editor, &setup.profile);
+        // The folder remembers its person. The name and the colour may be new.
+        let me = setup.profile.me().clone();
+        if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
+            editor.introduce(&me)?;
+        }
         let temporary = editor.folder().is_none().then(temporary_folder);
         let store = open_store(&editor, temporary.as_deref())?;
         let is_offline = setup.output == Output::Offline;

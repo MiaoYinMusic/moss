@@ -10,7 +10,7 @@ use std::fs;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use moss_media_files::{Store, write_wav};
 use moss_midi_input::Message;
@@ -2082,6 +2082,78 @@ fn a_remote_server_keeps_the_project_when_anna_closes() {
     a.share().unwrap();
     assert_eq!(invite(&a), link);
     assert!(!a.sharing().is_host);
+}
+
+/// By how much the last edit is later than the server's clock says now, in milliseconds. That
+/// clock is `late`.
+fn ahead_of_server(rig: &Rig, late: Duration) -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() - late;
+    let edit = rig.history().last().unwrap().unix_ms;
+    edit as i64 - now.as_millis() as i64
+}
+
+/// Both Macs are three seconds fast. Ben stays connected. Anna quits Moss, starts it again
+/// without a network, and is the first who gives the track a name.
+#[test]
+fn a_fast_mac_has_the_time_of_the_server_after_an_offline_restart() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    const FAST: Duration = Duration::from_secs(3);
+    let in_time = |rig: &Rig, edit: &str| {
+        let ahead = ahead_of_server(rig, FAST);
+        assert!(ahead.abs() < 1_500, "{edit}: {ahead} ms ahead");
+    };
+    let folder = TempFolder::new("fast");
+    let server = moss_sharing::Server::start(folder.path(), 0).unwrap();
+    let relay = moss_sharing::test_relay::Relay::with_late_clock(server.address(), FAST);
+    let mut a = Rig::new("Anna");
+    let mut b = Rig::without_project("Ben");
+    a.profile.set_tls_options(relay.options());
+    b.profile.set_tls_options(relay.options());
+    a.profile
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+    let track = add_track(&mut a, "Voice");
+    a.share().unwrap();
+    a.until("shared", |a| is_connected(a) && a.sharing().unsent == 0);
+    b.join(&invite(&a));
+    agree(&mut a, &mut b);
+    // No edit is dated before one that its author knew. Those from before the first
+    // connection are three seconds ahead.
+    let start = Instant::now();
+    until([&mut a, &mut b], "the server is as late as that", |_| {
+        start.elapsed() > FAST
+    });
+    a.edit(|editor| editor.rename_track(track, "Online"))
+        .unwrap();
+    in_time(&a, "Anna online");
+    agree(&mut a, &mut b);
+
+    a.close();
+    let nobody = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut away = relay.options();
+    away.resolve.as_mut().unwrap().1 = nobody.local_addr().unwrap();
+    drop(nobody);
+    // Opening the project tells the others the new name. That is an edit, too.
+    a.profile.set_me("Anna Lee", None).unwrap();
+    a.restart();
+    a.profile.set_tls_options(away);
+    a.open();
+    a.until("Anna is offline", is_offline);
+    a.edit(|editor| editor.rename_track(track, "Anna’s"))
+        .unwrap();
+    in_time(&a, "Anna offline");
+    thread::sleep(Duration::from_secs(1));
+    b.edit(|editor| editor.rename_track(track, "Ben’s"))
+        .unwrap();
+    in_time(&b, "Ben online");
+
+    a.close();
+    a.profile.set_tls_options(relay.options());
+    a.open();
+    agree(&mut a, &mut b);
+    assert_eq!(track_names(&a), ["Ben’s"], "the later name wins");
 }
 
 /// Anna shares on her Mac with Ben, and there is a server that she can choose.

@@ -261,7 +261,7 @@ If you have already received a collaborator’s move into a stack, undoing stack
 | Edit pitch and gain of one note or edit different sample zones | Both edits survive |
 | Put two stacks inside each other | Moss breaks one link using the output cycle rule |
 
-**Timestamps** combine server-corrected time with a counter and never fall below the highest time seen. An inaccurate clock affects which change wins. All copies still converge.
+**Timestamps** combine server-corrected time with a counter and never fall below the highest time seen. Offline, Moss uses the [last correction](sharing.md#changes-and-files). An inaccurate clock affects which change wins. All copies still converge.
 
 **View repairs never write back to the document.** A merged document can contain inconsistencies, such as a region on a deleted track. The arrangement view handles these with fixed rules and leaves the document alone. An early openDAW approach let each client roll back independently. Copies silently diverged. A later prototype used rules that depend only on the final document [Source].
 

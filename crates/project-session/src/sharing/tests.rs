@@ -3,10 +3,10 @@
 //! What cannot be brought about from outside. `tests/sharing.rs` has the rest.
 
 use std::fs;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use moss_project_model::{Agent, Change, Loop, TICKS_PER_QUARTER, TrackKind, UndoScope};
-use moss_sharing::Event;
+use moss_sharing::{ClockCorrection, Event};
 
 use super::SharingStatus;
 use crate::Session;
@@ -48,6 +48,60 @@ fn the_dialog_learns_how_the_server_is_reached() {
     });
     drop(server);
     rig.until("no route", |s| s.sharing().route.is_none());
+}
+
+/// The correction is for the clock as it was. After somebody has put that right, it would
+/// make every edit wrong.
+#[test]
+fn a_clock_that_somebody_has_set_is_not_corrected_until_the_server_answers() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut rig, _server, relay) = on_server();
+    let address = relay.address();
+    let measured = rig.sharing.client.as_ref().unwrap().clock_correction();
+    assert!(measured.unwrap().now().abs() < ClockCorrection::TOLERANCE_MS);
+    assert_eq!(rig.profile.clock_correction(&address), None);
+    rig.close();
+
+    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut away = relay.options();
+    away.resolve.as_mut().unwrap().1 = nobody.local_addr().unwrap();
+    drop(nobody);
+    // What Moss has written down before it quit, and then by how much an edit is ahead.
+    let ahead = |rig: &mut Rig, started_ms: i64| {
+        let path = rig.profile.folder().join("profile.txt");
+        let text = fs::read_to_string(&path).unwrap();
+        let clock = format!("server.clock = {address} 300000 {started_ms}");
+        fs::write(&path, format!("{text}{clock}\n")).unwrap();
+        rig.restart();
+        rig.profile.set_tls_options(away.clone());
+        rig.open();
+        rig.until("offline", |s| {
+            matches!(s.sharing().status, SharingStatus::Offline(_))
+        });
+        rig.edit(|editor| editor.add_track(TrackKind::Audio, "Later", None))
+            .unwrap();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let edit = rig.history().last().unwrap().unix_ms;
+        rig.close();
+        edit as i64 - now.as_millis() as i64
+    };
+    // The Mac was five minutes slow. Setting its clock has moved its start along.
+    let start = ClockCorrection::new(0).started_ms;
+    let by = ahead(&mut rig, start - 300_000);
+    assert!(by.abs() < 1_000, "{by} ms");
+    let by = ahead(&mut rig, start);
+    assert!((by - 300_000).abs() < 1_000, "{by} ms");
+
+    // The server answers again, and says that the clock is right.
+    rig.profile.set_tls_options(relay.options());
+    rig.open();
+    let profile = rig.profile.clone();
+    rig.until("a new measurement", |_| {
+        let known = profile.clock_correction(&relay.address()).unwrap();
+        known.now().abs() < ClockCorrection::TOLERANCE_MS
+    });
 }
 
 #[test]
