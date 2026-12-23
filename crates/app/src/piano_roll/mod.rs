@@ -1347,16 +1347,12 @@ impl PianoRoll {
             }
             (false, true, _, "up" | "down") => {
                 if edit {
+                    // The editor says why if a note has no room.
                     let semitones = if m.shift { 12 } else { 1 } * if key == "up" { 1 } else { -1 };
-                    let l = self.limits();
-                    if i16::from(l.low) + i16::from(semitones) >= 0
-                        && i16::from(l.high) + i16::from(semitones) <= 127
-                    {
-                        cx.emit(RollEvent::Transpose {
-                            ids: ids(),
-                            semitones,
-                        });
-                    }
+                    cx.emit(RollEvent::Transpose {
+                        ids: ids(),
+                        semitones,
+                    });
                 }
             }
             (false, false, false, "q") => {

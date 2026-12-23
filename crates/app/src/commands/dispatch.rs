@@ -344,6 +344,12 @@ impl ProjectWindow {
                 .on_action(in_shell::<TransposeDown>(cx, |this, cx| {
                     this.transpose(-1, cx);
                 }))
+                .on_action(in_shell::<TransposeOctaveUp>(cx, |this, cx| {
+                    this.transpose(12, cx);
+                }))
+                .on_action(in_shell::<TransposeOctaveDown>(cx, |this, cx| {
+                    this.transpose(-12, cx);
+                }))
             })
             .on_action(in_timeline::<NudgeLeft>(cx, |t, cx| t.nudge(-1, cx)))
             .on_action(in_timeline::<NudgeRight>(cx, |t, cx| t.nudge(1, cx)))

@@ -3068,6 +3068,185 @@ fn menus_in_the_roll_cannot_cut_the_region(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn octaves_move_regions_and_notes_in_one_step_each(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (source, start) = r.project(|p| {
+        let clip = p.clip(MIDI).unwrap();
+        (clip.source, clip.source_start)
+    });
+    let keys =
+        |r: &mut Rig| -> Vec<u8> { r.project(|p| p.notes(source).iter().map(|n| n.key).collect()) };
+    let up = |keys: &[u8], by: u8| -> Vec<u8> { keys.iter().map(|k| k + by).collect() };
+    let steps =
+        |r: &mut Rig| (r.cx).read(|cx| r.document.read(cx).session().editor().history().len());
+    let below_semitones = |r: &mut Rig, popup: Popup| {
+        let shell = r.shell.clone();
+        let labels =
+            (r.cx).update(|window, cx| shell.update(cx, |s, cx| s.labels(popup, window, cx)));
+        let at = labels.iter().position(|l| l == "Transpose −1 Semitone");
+        labels[at.unwrap() + 1..][..2].to_vec()
+    };
+    let octaves = ["Transpose +1 Octave", "Transpose −1 Octave"];
+    let before = keys(&mut r);
+
+    // The selected region in the Tracks area.
+    let at = r.at(BAR / 4, 0);
+    r.click(at);
+    assert_eq!(r.selected(), [MIDI]);
+    assert_eq!(below_semitones(&mut r, Popup::Region), octaves);
+    assert_eq!(below_semitones(&mut r, Popup::Functions), octaves);
+    let first = steps(&mut r);
+    r.press("alt-shift-up", false);
+    assert_eq!(keys(&mut r), up(&before, 12));
+    assert_eq!(steps(&mut r), first + 1);
+    r.press("alt-shift-down", false);
+    assert_eq!(keys(&mut r), before);
+    r.press("cmd-z", false);
+    assert_eq!(keys(&mut r), up(&before, 12), "one step");
+    r.press("cmd-z", false);
+    assert_eq!(keys(&mut r), before);
+
+    // C8 has no octave above it. The region stays, without a step, as for a
+    // semitone above the top key.
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            let note = moss_project_model::NewNote {
+                start,
+                length: 100,
+                key: 120,
+                velocity: 90,
+            };
+            e.add_notes(source, &[note])
+        })
+        .unwrap();
+    });
+    let high = keys(&mut r);
+    let first = steps(&mut r);
+    r.press("alt-shift-up", false);
+    assert_eq!((keys(&mut r), steps(&mut r)), (high.clone(), first));
+    r.press("alt-up", false);
+    assert_eq!((keys(&mut r), steps(&mut r)), (up(&high, 1), first + 1));
+    r.press("cmd-z", false);
+    r.press("cmd-z", false);
+    assert_eq!(keys(&mut r), before);
+
+    // The menus of the Piano Roll, for the selected note.
+    r.double_click(at);
+    r.tick();
+    r.press("right", false);
+    let note = |r: &mut Rig| {
+        let selected =
+            r.cx.read(|cx| r.shell.read(cx).roll.read(cx).selection().to_vec());
+        let [id] = selected.as_slice() else {
+            panic!("{selected:?}")
+        };
+        r.project(|p| {
+            p.notes(source)
+                .iter()
+                .find(|n| n.id.raw() == *id)
+                .unwrap()
+                .key
+        })
+    };
+    let key = note(&mut r);
+    assert_eq!(below_semitones(&mut r, Popup::Notes), octaves);
+    assert_eq!(below_semitones(&mut r, Popup::Functions), octaves);
+    r.click_widget("menu-functions");
+    r.click_widget("Transpose +1 Octave");
+    assert_eq!(note(&mut r), key + 12);
+    r.press("alt-shift-down", false);
+    assert_eq!(note(&mut r), key);
+    r.press("cmd-z", false);
+    assert_eq!(note(&mut r), key + 12);
+    r.click_widget("menu-functions");
+    r.click_widget("Transpose −1 Octave");
+    assert_eq!(note(&mut r), key);
+}
+
+#[gpui::test]
+fn a_transposition_without_room_says_what_stayed(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (track, _) = r.clip(MIDI);
+    // Two halves of one source: C3 in bar 1, and C8 in bar 2, which has no octave above it.
+    let (left, right) = r.document.update(r.cx, |w, cx| {
+        let halves = w.edit(cx, |e| {
+            let ids: Vec<_> = e.project().clips_on(track).map(|c| c.id).collect();
+            e.delete_clips(&ids)?;
+            let left = e.add_midi_clip(track, 0, 2 * BAR, "Verse")?;
+            let source = e.project().clip(left).unwrap().source;
+            let notes = [(0, 60), (BAR, 120)].map(|(start, key)| moss_project_model::NewNote {
+                start,
+                length: BAR / 4,
+                key,
+                velocity: 90,
+            });
+            e.add_notes(source, &notes)?;
+            Ok((left, e.split_clips(&[left], BAR)?[0]))
+        });
+        halves.unwrap()
+    });
+    r.tick();
+    let source = r.project(|p| p.clip(left).unwrap().source);
+    let keys =
+        |r: &mut Rig| -> Vec<u8> { r.project(|p| p.notes(source).iter().map(|n| n.key).collect()) };
+    let steps =
+        |r: &mut Rig| (r.cx).read(|cx| r.document.read(cx).session().editor().history().len());
+    // What the banner says, which goes away with the next edit that works.
+    let said = |r: &mut Rig| {
+        let notice = (r.cx).read(|cx| r.document.read(cx).notices.banner().cloned());
+        notice.map(|n| n.text.to_string())
+    };
+    let select = |r: &mut Rig, regions: &[ClipId]| {
+        (r.document).update(r.cx, |w, cx| w.select(Some(track), regions.to_vec(), cx));
+        r.tick();
+    };
+    let right_stayed = "“Verse” at bar 2 did not move, because a note would leave C−2 to G8. \
+                        Transpose by less.";
+
+    // The left half has room. The right one shows other notes, and does not hold it back.
+    select(&mut r, &[left, right]);
+    let first = steps(&mut r);
+    r.press("alt-shift-up", false);
+    assert_eq!((keys(&mut r), steps(&mut r)), (vec![72, 120], first + 1));
+    assert_eq!(said(&mut r).as_deref(), Some(right_stayed));
+    r.press("alt-shift-down", false);
+    assert_eq!((keys(&mut r), said(&mut r)), (vec![60, 108], None));
+    r.press("cmd-z", false);
+    r.press("cmd-z", false);
+    assert_eq!(keys(&mut r), [60, 120]);
+
+    // Nothing moves, by key and by a number in the inspector.
+    select(&mut r, &[right]);
+    let first = steps(&mut r);
+    r.press("alt-shift-up", false);
+    assert_eq!(said(&mut r).as_deref(), Some(right_stayed));
+    r.click_widget("dismiss-notice");
+    let field = r.center("Transpose");
+    r.double_click(field);
+    r.frames();
+    r.cx.simulate_keystrokes("cmd-a");
+    r.enter_text("10");
+    assert_eq!(said(&mut r).as_deref(), Some(right_stayed));
+    assert_eq!((keys(&mut r), steps(&mut r)), (vec![60, 120], first));
+
+    // The Piano Roll says it, too.
+    r.click_widget("dismiss-notice");
+    let at = r.at(BAR + BAR / 2, 0);
+    r.double_click(at);
+    r.tick();
+    r.press("cmd-a", false);
+    r.press("alt-shift-up", false);
+    assert_eq!(
+        said(&mut r).as_deref(),
+        Some(
+            "Nothing moved, because a note would leave C−2 to G8. Transpose by less or leave \
+             that note out."
+        )
+    );
+    assert_eq!((keys(&mut r), steps(&mut r)), (vec![60, 120], first));
+}
+
+#[gpui::test]
 fn cut_is_unavailable_without_a_region(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let can_cut = |r: &mut Rig| {

@@ -644,6 +644,8 @@ impl ProjectWindow {
                     },
                     command::<TransposeUp>(false),
                     command::<TransposeDown>(false),
+                    command::<TransposeOctaveUp>(false),
+                    command::<TransposeOctaveDown>(false),
                 ],
                 if roll {
                     vec![
@@ -835,6 +837,8 @@ impl ProjectWindow {
                     renamed::<Quantize>("Quantize Selected Notes"),
                     command::<TransposeUp>(false),
                     command::<TransposeDown>(false),
+                    command::<TransposeOctaveUp>(false),
+                    command::<TransposeOctaveDown>(false),
                     function::<ForceLegato>("Force Legato"),
                     function::<RemoveOverlaps>("Remove Overlaps"),
                 ],
@@ -1200,6 +1204,8 @@ impl ProjectWindow {
                 command::<Quantize>(false),
                 command::<TransposeUp>(false),
                 command::<TransposeDown>(false),
+                command::<TransposeOctaveUp>(false),
+                command::<TransposeOctaveDown>(false),
             ],
             false => vec![
                 open("Open in Audio Editor"),

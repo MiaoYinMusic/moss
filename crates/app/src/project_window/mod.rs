@@ -720,7 +720,10 @@ impl ProjectWindow {
 
     pub fn region_event(&mut self, event: &RegionEvent, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
-            w.bridge(cx, |session, _| self.mixing.region_event(session, event));
+            let stayed = w.bridge(cx, |session, _| self.mixing.region_event(session, event));
+            if let Some(stayed) = stayed.flatten() {
+                w.complain(stayed, cx);
+            }
         });
     }
 
