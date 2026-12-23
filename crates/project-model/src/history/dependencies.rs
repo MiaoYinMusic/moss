@@ -67,6 +67,11 @@ impl Editor {
                 open.extend(back.filter(|id| seen.insert(**id)));
                 continue;
             }
+            // Another edit on the same receipt may have nothing to do with sections.
+            let change = &step.change;
+            if !change.writes.iter().any(|w| self.is_section(w.object)) {
+                continue;
+            }
             let born = step.born();
             let writes = step.change.writes.iter();
             let writes = writes.filter(|w| self.is_section(w.object) && !born.contains(&w.object));
@@ -94,8 +99,17 @@ impl Editor {
                 let now = new.iter().find(|now| now.id == s.id);
                 now.is_some_and(|now| now.start != s.start)
             };
-            let mut objects = step.change.writes.iter().map(|w| w.object);
-            let is_copy = objects.any(|object| !self.is_section(object));
+            // Music written by another action did not come with the section.
+            let is_music = |w: &Write| !self.is_section(w.object);
+            let actions = change.actions();
+            let is_copy = if actions.is_empty() {
+                change.writes.iter().any(is_music)
+            } else {
+                actions.iter().any(|action| {
+                    action.writes(change).any(|w| self.is_section(w.object))
+                        && action.writes(change).any(is_music)
+                })
+            };
             let has_border = has(Field::LEFT) || has(Field::RIGHT);
             let is_deleted = has(Field::DELETED);
             // Also if the two halves of a split become one again.

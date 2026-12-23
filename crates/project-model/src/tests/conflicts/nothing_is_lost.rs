@@ -399,7 +399,17 @@ fn request(
     first: impl Fn(&mut Editor),
     second: impl Fn(&mut Editor),
 ) -> [ChangeId; 2] {
-    e.set_agent(Some(agent(1)));
+    request_at(e, 1, together, first, second)
+}
+
+fn request_at(
+    e: &mut Editor,
+    task: u64,
+    together: bool,
+    first: impl Fn(&mut Editor),
+    second: impl Fn(&mut Editor),
+) -> [ChangeId; 2] {
+    e.set_agent(Some(agent(task)));
     let ids = if together {
         e.group("Edges", |e| {
             e.begin_action("first");
@@ -413,7 +423,7 @@ fn request(
     } else {
         first(e);
         let id = last(e);
-        e.set_agent(Some(agent(2)));
+        e.set_agent(Some(agent(task + 1)));
         second(e);
         [id, last(e)]
     };
@@ -428,6 +438,80 @@ fn undo_action(e: &mut Editor, ids: [ChangeId; 2], n: usize) -> Result<(), EditE
     } else {
         e.undo_agent_changes(&[ids[n - 1]], agent(3), n as u64)
     }
+}
+
+fn undo_edge(people: usize) {
+    for together in [false, true] {
+        let mut band = Band::new(people);
+        let e = &mut band.editors[0];
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let region = e.add_midi_clip(track, 0, 8 * BAR, "R").unwrap();
+        let source = e.project().clip(region).unwrap().source;
+        trim(e, region, 2);
+        let here = |e: &mut Editor| {
+            e.add_marker(BAR, "Here").unwrap();
+        };
+        let edge = request(e, together, |e| trim(e, region, 8), here);
+        band.sync_all();
+        let e = &mut band.editors[people - 1];
+        let add = |e: &mut Editor| {
+            if people == 1 {
+                e.add_notes(source, &[note(5 * BAR, BEAT, 99)]).unwrap();
+            } else {
+                play(e, track, region, 5);
+            }
+        };
+        let music = request_at(e, 4, together, add, |e| {
+            e.add_marker(2 * BAR, "There").unwrap();
+        });
+        if together {
+            e.undo_agent_actions(&music[..1], agent(6), &[4], &[2], |_| Ok(()))
+                .unwrap();
+        } else {
+            e.undo_agent_changes(&music[1..], agent(6), 5).unwrap();
+        }
+        band.sync_all();
+        let e = &mut band.editors[0];
+        assert_eq!(bars_of(e, track, 99), [500]);
+        let blocked = |result: Result<(), EditError>| {
+            let error = result.unwrap_err();
+            let EditError::UndoBlocked {
+                blocking, label, ..
+            } = error
+            else {
+                panic!("{error}");
+            };
+            assert_eq!(blocking, Some(music[0]));
+            if together {
+                assert_eq!(label, "Undo Edges");
+            }
+        };
+        // The whole step is checked without taking the history apart.
+        blocked(e.undo_agent_changes(&edge[..1], agent(7), 1));
+        blocked(undo_action(e, edge, 1));
+        band.sync_all();
+        for e in &band.editors {
+            assert_eq!(bars_of(e, track, 99), [500]);
+        }
+
+        band.editors[people - 1]
+            .undo_agent_changes(&music[..1], agent(8), 4)
+            .unwrap();
+        band.sync_all();
+        undo_action(&mut band.editors[0], edge, 1).unwrap();
+        band.sync_all();
+        assert_eq!(band.editors[0].span(region), (0, 2 * BAR));
+    }
+}
+
+#[test]
+fn a_note_of_a_step_undone_in_part_keeps_the_edge() {
+    undo_edge(1);
+}
+
+#[test]
+fn a_recording_of_a_step_undone_in_part_keeps_the_edge() {
+    undo_edge(2);
 }
 
 fn marked(c: &Change, part: ClipId, field: Field, first: ChangeId) -> bool {

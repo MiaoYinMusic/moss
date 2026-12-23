@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::change::Action;
+use crate::change::{Action, MixEdit};
 use crate::editor::Clock;
 
 /// The task of the actions that stay. Steps count from 1.
@@ -401,14 +401,24 @@ impl Editor {
     }
 
     /// The steps whose actions an undo or redo of `ids` has to see as changes of their own.
-    /// So it is as soon as one of them was undone without the others.
+    /// None if it can do without a copy, where [`History::undone`] knows the actions.
     pub(super) fn apart(&self, ids: &[ChangeId]) -> Option<Apart> {
         if self.history.in_parts.is_empty() {
             return None;
         }
-        Some(self.apart_with(ids, None)).filter(|apart| !apart.0.is_empty())
+        let apart = self.apart_with(ids, None);
+        // The sections of others have taken along what is here, but not what was away.
+        let has_sections = |split: &Split| {
+            let step = self.history.step(split.of);
+            step.is_some_and(|step| step.change.writes.iter().any(|w| self.is_section(w.object)))
+        };
+        let mut splits = apart.0.iter();
+        let is_needed = splits.any(|split| split.chosen.is_some() || has_sections(split));
+        is_needed.then_some(apart)
     }
 
+    /// All steps that are undone in part, also those that this is not about: in the copy they
+    /// would count as undone, and nothing would protect what is left of them.
     fn apart_with(&self, ids: &[ChangeId], chosen: Option<Split>) -> Apart {
         let history = &self.history;
         let undone = history.undone();
@@ -438,12 +448,8 @@ impl Editor {
                 });
             } else if let Some(receipt) = receipt {
                 split.chosen = Some(history.actions_in(receipt, &split));
-            } else {
-                // Its sections have taken along what is here, but not what was away.
-                let is_in_parts = is_in_parts && !left.is_empty();
-                if !is_in_parts || !step.writes.iter().any(|w| self.is_section(w.object)) {
-                    return None;
-                }
+            } else if !is_in_parts || left.is_empty() {
+                return None;
             }
             (!split.actions.is_empty()).then_some(split)
         });
@@ -628,7 +634,16 @@ impl Editor {
                 }
             } else {
                 let writes = change.writes.iter().map(write_there).collect();
-                changes.push(new(apart.there(change.id), writes));
+                let mut whole = new(apart.there(change.id), writes);
+                // A section moves only what came with it in the same action.
+                if change.writes.iter().any(|w| self.is_section(w.object))
+                    && let Some(note) = change
+                        .mix_edits()
+                        .find(|m| matches!(m, MixEdit::Actions(_)))
+                {
+                    whole.note(&note);
+                }
+                changes.push(whole);
             }
             for change in changes {
                 copy.merge(change, &mut Vec::new());

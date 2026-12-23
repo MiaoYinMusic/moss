@@ -2845,3 +2845,48 @@ fn actions_are_chosen_from_one_active_step() {
     }
     assert_eq!(s.editor().document(), &before);
 }
+
+#[test]
+fn a_note_of_a_step_undone_in_part_keeps_the_edge() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    step(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"instrument","name":"Keys"},
+            {"do":"add_region","track":"Keys","at":"1","length":"8 bars","notes":[["1.2","1/8",60,80]]}
+        ]),
+    );
+    step(
+        &mut d,
+        &mut s,
+        json!([{"do":"trim_region","region":"r1","to":"3"}]),
+    );
+    let edge = step(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"trim_region","region":"r1","to":"9"},
+            {"do":"add_marker","at":"1","name":"Here"}
+        ]),
+    );
+    let music = step(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_notes","region":"r1","notes":[["6","1/8",99,80]]},
+            {"do":"add_marker","at":"5","name":"There"}
+        ]),
+    );
+    d.undo(&mut s, chosen(music, &[2])).unwrap();
+    let why = d.undo(&mut s, chosen(edge, &[1])).unwrap_err().text;
+    assert!(why.contains(&format!("Undo step {music} first.")), "{why}");
+    let track = s.project().tracks_in_order()[0].id;
+    assert!(
+        s.project()
+            .performance(track)
+            .notes
+            .iter()
+            .any(|n| n.key == 99)
+    );
+}
