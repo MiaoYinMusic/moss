@@ -1174,9 +1174,19 @@ fn a_recording_keeps_to_what_was_chosen_when_it_began_on_all_its_tracks() {
         let copy = singer.rig.edit(|e| e.copy_clips(&[target], false));
         let copy = copy.unwrap()[0];
         overdub(&mut singer);
+        let check_preview = |singer: &Singer| {
+            let previews = singer.rig.recording();
+            assert_eq!(previews.len(), 2);
+            for preview in previews {
+                assert_eq!(preview.new_region, chosen == OverlappingAudio::NewRegion);
+            }
+        };
+        check_preview(&singer);
         // That is for the next recording.
         let other = OverlappingAudio::ALL.into_iter().find(|it| *it != chosen);
         singer.rig.set_overlapping_audio(other.unwrap());
+        singer.rig.tick();
+        check_preview(&singer);
         singer.rig.stop();
         singer.wait();
         for (track, old) in [(singer.track, old.id), (room, copy)] {

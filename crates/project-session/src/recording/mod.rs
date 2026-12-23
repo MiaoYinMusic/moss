@@ -44,7 +44,8 @@ use moss_audio_engine::{
 };
 use moss_midi_input::InputId;
 use moss_project_model::{
-    EditError, Editor, InputChannels, Project, Ticks, TrackId, TrackKind, UndoScope,
+    EditError, Editor, InputChannels, OverlappingAudio, Project, Ticks, TrackId, TrackKind,
+    UndoScope,
 };
 
 pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview};
@@ -1506,6 +1507,7 @@ fn preview_of_notes(core: &mut Core, take: &NoteTake, is_over: bool) -> Recordin
         frames: 0,
         pass: take.pass(),
         makes_takes: take.makes_takes(),
+        new_region: false,
         previous: None,
     }
 }
@@ -1535,6 +1537,7 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
         frames: 0,
         pass,
         makes_takes: true,
+        new_region: facts.overlapping == OverlappingAudio::NewRegion,
         previous: None,
     };
     let frames =

@@ -185,6 +185,51 @@ impl<'a> Folder<'a> {
 }
 
 #[gpui::test]
+fn a_recording_counts_only_the_takes_it_will_join(cx: &mut TestAppContext) {
+    use crate::timeline::paint::recording_names;
+    use moss_project_session::{PreviousPass, RecordingPreview};
+
+    let folder = Folder::with_passes(cx, &[8, 8]);
+    let r = folder.rig;
+    r.document.update(r.cx, |w, _| {
+        let drums = w.project().clip(DRUMS).unwrap();
+        let track = drums.track;
+        let file = w.project().recording(drums.source).unwrap().file;
+        let peaks = w.peaks(file).unwrap();
+        for (start, new_region, names, behind) in [
+            (drums.start, false, ["Take 2", "Take 3"], "Take 2"),
+            (folder.start, false, ["Take 3", "Take 4"], "Take 3"),
+            (drums.start, true, ["Recording", "Take 2"], "Take 1"),
+            (folder.start, true, ["Recording", "Take 2"], "Take 1"),
+        ] {
+            for pass in 0..=1 {
+                w.example_recording = Some(RecordingPreview {
+                    track,
+                    start,
+                    end: start + BEAT,
+                    notes: vec![],
+                    peaks: Some(peaks.clone()),
+                    first_frame: u64::from(pass) * 96_000,
+                    frames: 24_000,
+                    pass,
+                    makes_takes: true,
+                    new_region,
+                    previous: (pass == 1).then_some(PreviousPass {
+                        start,
+                        end: start + BAR,
+                        first_frame: 0,
+                        frames: 96_000,
+                    }),
+                });
+                let [name, before] = recording_names(w, &w.recording()[0]);
+                assert_eq!(name, names[pass as usize]);
+                assert!(pass == 0 || before == behind);
+            }
+        }
+    });
+}
+
+#[gpui::test]
 fn recording_round_a_cycle_opens_a_folder_with_a_take_for_each_pass(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let mut interface = r.document.update(r.cx, |w, _| {

@@ -51,6 +51,8 @@ pub struct RecordingPreview {
     pub pass: u32,
     /// Whether each pass becomes a take. Notes can go together instead.
     pub makes_takes: bool,
+    /// Whether it becomes a region of its own, whatever lies underneath. Only for audio.
+    pub new_region: bool,
     /// The pass before this one, which will be a take of its own. Only for audio.
     pub previous: Option<PreviousPass>,
 }
