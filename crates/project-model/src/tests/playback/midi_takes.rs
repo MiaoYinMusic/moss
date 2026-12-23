@@ -794,19 +794,25 @@ fn both_halves_play_the_same_take_if_the_one_they_played_is_deleted_during_the_c
 fn takes_are_kept_if_somebody_makes_the_region_independent_meanwhile() {
     for late in 0..2 {
         for first in 0..2 {
-            let mut band = Band::new(2);
-            band.editors[late].set_clock_correction(60_000);
-            let track = band.editors[0].keys_track();
-            let clip = band.editors[0].play_in(track, None, &passes(0, &[50]));
-            band.sync_all();
-            band.editors[0].play_in(track, Some(clip), &passes(0, &[70, 71]));
-            for editor in &mut band.editors {
-                editor.make_independent(&[clip]).unwrap();
+            for flatten in [false, true] {
+                let mut band = Band::new(2);
+                band.editors[late].set_clock_correction(60_000);
+                let track = band.editors[0].keys_track();
+                let clip = band.editors[0].play_in(track, None, &passes(0, &[50]));
+                band.sync_all();
+                let anna = &mut band.editors[0];
+                anna.play_in(track, Some(clip), &passes(0, &[70, 71]));
+                if flatten {
+                    anna.flatten_takes(&[clip]).unwrap();
+                }
+                band.editors[1].make_independent(&[clip]).unwrap();
+                settle_pair(&mut band, first);
+                let heard = keys(&band.editors[0], track);
+                let new: Vec<_> = heard.iter().filter(|key| **key >= 70).collect();
+                assert_eq!(new, [&71], "{late} {first} {flatten} {heard:?}");
+                let there = visible_keys(&band.editors[0]);
+                assert!(flatten || there.contains(&70), "{late} {first} {there:?}");
             }
-            settle_pair(&mut band, first);
-            let keys = visible_keys(&band.editors[0]);
-            let is_there = [70, 71].iter().all(|key| keys.contains(key));
-            assert!(is_there, "{late} {first} {keys:?}");
         }
     }
 }
@@ -1427,73 +1433,28 @@ fn a_longer_take_leaves_an_alias_of_the_original_as_long_as_it_was() {
 }
 
 #[test]
-fn notes_drawn_in_an_independent_alias_survive_a_simultaneous_recording() {
+fn a_note_drawn_in_an_independent_copy_is_kept_or_its_author_is_told() {
+    // Recording takes gives a region other notes, as making it independent does. The recording
+    // is always there.
     for late in 0..2 {
         for first in 0..2 {
-            for case in 0..8 {
-                let [folder, stretch, both] = [1, 2, 4].map(|bit| case & bit > 0);
-                let mut band = Band::new(2);
-                let anna = &mut band.editors[0];
-                let track = anna.keys_track();
-                let keys = if folder { &[60, 62][..] } else { &[60][..] };
-                let clip = anna.play_in(track, None, &passes(0, keys));
-                let to = ClipTarget {
-                    clip,
-                    track,
-                    start: 2 * BAR,
-                };
-                let alias = anna.copy_clips(&[to], true).unwrap()[0];
-                band.sync_all();
-                band.editors[late].set_clock_correction(60_000);
-                let ben = &mut band.editors[1];
-                if stretch {
-                    ben.stretch_regions(&[alias], 0.5).unwrap();
-                } else {
-                    ben.make_independent(&[alias]).unwrap();
-                }
-                let conversion = ben.next_undo(UndoScope::Edits).unwrap();
-                let source = ben.source_of(alias);
-                ben.add_notes(source, &[note(BEAT, BEAT, 90)]).unwrap();
-                let anna = &mut band.editors[0];
-                if both {
-                    anna.make_independent(&[alias]).unwrap();
-                    anna.add_notes(anna.source_of(alias), &[note(BEAT, BEAT, 80)])
-                        .unwrap();
-                }
-                anna.play_in(track, Some(alias), &passes(to.start, &[70]));
-                let told = settle_pair(&mut band, first);
-                let ben = &mut band.editors[1];
-                let heard = visible_keys(ben);
-                assert!(
-                    [90, 70].iter().all(|key| heard.contains(key))
-                        && (!both || heard.contains(&80)),
-                    "{heard:?} {told:?}"
-                );
-                if late == 0 {
-                    assert_eq!(told, [crate::Outcome::Recovered]);
-                    let takes = ben.takes_in(alias);
-                    let take = takes.takes.iter().find(|t| t.source == source).unwrap();
-                    assert!(take.id.0.is_original_take());
-                    assert_eq!(take.author, ben.me());
-                    let kept = band.server.last().unwrap();
-                    // Stretch changes the other take as well.
-                    assert_eq!(kept.writes.len(), if folder && stretch { 6 } else { 3 });
-                    assert!(
-                        kept.writes
-                            .iter()
-                            .all(|w| matches!(w.field, Field::BIRTH | Field::NOTES | Field::OWNER))
-                    );
-                }
-                ben.undo(UndoScope::Edits).unwrap();
-                let undo = ben.undo_changes(&[conversion]);
-                if late == 0 {
-                    assert!(matches!(undo, Err(EditError::UndoBlocked { .. })));
-                } else {
-                    undo.unwrap();
-                }
-                settle_pair(&mut band, first);
-                assert!(visible_keys(&band.editors[0]).contains(&70));
-            }
+            let mut band = Band::new(2);
+            let anna = &mut band.editors[0];
+            let track = anna.keys_track();
+            let clip = anna.play_in(track, None, &passes(0, &[60, 62]));
+            settle_pair(&mut band, 0);
+            band.editors[late].set_clock_correction(60_000);
+            band.editors[0].play_in(track, Some(clip), &passes(0, &[70]));
+            let ben = &mut band.editors[1];
+            ben.make_independent(&[clip]).unwrap();
+            ben.add_notes(ben.source_of(clip), &[note(BEAT, BEAT, 95)])
+                .unwrap();
+            let told = settle_pair(&mut band, first);
+            let keys = visible_keys(&band.editors[0]);
+            assert!(keys.contains(&70), "{late} {first} {keys:?}");
+            assert_eq!(keys.contains(&95), late == 1, "{late} {first} {keys:?}");
+            let is_told = told.contains(&crate::Outcome::Lost);
+            assert_eq!(is_told, late == 0, "{late} {first} {told:?}");
         }
     }
 }
@@ -1528,29 +1489,72 @@ fn a_split_and_a_conversion_cannot_hide_a_simultaneous_take() {
 }
 
 #[test]
-fn a_pedal_recorded_into_a_take_while_it_is_deleted_comes_back() {
+fn a_take_that_is_deleted_comes_back_for_a_recording_but_not_for_a_drawn_note() {
     for first in 0..2 {
-        let mut band = Band::new(2);
-        let anna = &mut band.editors[0];
-        let track = anna.keys_track();
-        let clip = anna.play_in(track, None, &passes(0, &[60, 62]));
-        let take = anna.takes_in(clip).takes[1].id;
-        band.sync_all();
-        band.editors[0].delete_take(Choice::Take(take)).unwrap();
-        let pedal = control(BEAT, PEDAL, 1.);
-        band.editors[1]
-            .record_midi(track, Some(clip), 0, BAR, &[], &[pedal])
-            .unwrap();
-        let told = settle_pair(&mut band, first);
-        let played = band.editors[0].project().performance(track);
-        assert!(
-            played
-                .controls
-                .iter()
-                .any(|c| c.kind == PEDAL && c.amount == 1.),
-            "{told:?}"
-        );
-        assert_eq!(told, [crate::Outcome::Recovered]);
+        for what in ["draw", "record", "pedal"] {
+            let mut band = Band::new(2);
+            let anna = &mut band.editors[0];
+            let track = anna.keys_track();
+            let clip = anna.play_in(track, None, &passes(0, &[60, 62]));
+            anna.choose(clip, 0).unwrap();
+            let take = anna.takes_in(clip).takes[1].clone();
+            settle_pair(&mut band, 0);
+            band.editors[0].delete_take(Choice::Take(take.id)).unwrap();
+            let ben = &mut band.editors[1];
+            let new = [note(BEAT, BEAT, 90)];
+            if what == "draw" {
+                ben.add_notes(take.source, &new).unwrap();
+            } else {
+                let notes = if what == "record" { &new[..] } else { &[] };
+                let pedal = control(BEAT, PEDAL, 1.);
+                ben.choose(clip, 1).unwrap();
+                ben.record_midi(track, Some(clip), 0, BAR, notes, &[pedal])
+                    .unwrap();
+                ben.choose(clip, 0).unwrap();
+            }
+            let told = settle_pair(&mut band, first);
+            let e = &band.editors[0];
+            let is_back = what != "draw";
+            assert_eq!(e.project().clips().count(), 1);
+            assert_eq!(e.takes_in(clip).take(take.id).is_some(), is_back, "{what}");
+            let outcome = match is_back {
+                true => crate::Outcome::Recovered,
+                false => crate::Outcome::Lost,
+            };
+            assert_eq!(told, [outcome], "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_recording_in_one_half_puts_nothing_behind_the_edge_of_an_alias() {
+    // No takes here. This is as in Moss 0.2.8.
+    for late in 0..2 {
+        for first in 0..2 {
+            let mut band = Band::new(2);
+            let anna = &mut band.editors[0];
+            let track = anna.keys_track();
+            let clip = clip_with(anna, track, 0, &[note(5 * BEAT, BEAT, 50)]);
+            let to = ClipTarget {
+                clip,
+                track,
+                start: 4 * BAR,
+            };
+            let alias = anna.copy_clips(&[to], true).unwrap()[0];
+            anna.trim_right(&[(alias, 4 * BAR + BEAT)]).unwrap();
+            band.sync_all();
+            band.editors[late].set_clock_correction(60_000);
+            let anna = &mut band.editors[0];
+            let half = anna.split_clips(&[clip], BAR).unwrap()[0];
+            let new = [note(5 * BEAT, BEAT, 70)];
+            anna.record_midi(track, Some(half), 5 * BEAT, 6 * BEAT, &new, &[])
+                .unwrap();
+            band.editors[1].make_independent(&[clip]).unwrap();
+            settle_pair(&mut band, first);
+            let e = &band.editors[0];
+            assert_eq!(played(e, track), [(5 * BEAT, 6 * BEAT, 50)]);
+            assert_eq!(e.project().clips().count(), 3);
+        }
     }
 }
 
@@ -1913,109 +1917,6 @@ fn shows(e: &Editor, track: TrackId, start: Ticks, key: u8) -> bool {
             })
         })
     })
-}
-
-#[test]
-fn making_an_ordinary_region_independent_cannot_hide_a_take_in_its_new_half() {
-    let mut missing = Vec::new();
-    for late in 0..2 {
-        for first in 0..2 {
-            let mut band = Band::new(2);
-            let anna = &mut band.editors[0];
-            let track = anna.keys_track();
-            let clip = anna.add_midi_clip(track, 0, BAR, "").unwrap();
-            anna.add_notes(anna.source_of(clip), &[note(0, BEAT, 50)])
-                .unwrap();
-            anna.copy_clips(
-                &[ClipTarget {
-                    clip,
-                    track,
-                    start: 2 * BAR,
-                }],
-                true,
-            )
-            .unwrap();
-            band.sync_all();
-            band.editors[late].set_clock_correction(60_000);
-            let anna = &mut band.editors[0];
-            anna.play_in(track, Some(clip), &[pass(0, 2 * BEAT, &[(BEAT, 71)])]);
-            anna.split_clips(&[clip], BEAT).unwrap();
-            band.editors[1].make_independent(&[clip]).unwrap();
-            settle_pair(&mut band, first);
-            let e = &band.editors[0];
-            if !shows(e, track, BEAT, 71) && !shows(e, track, 2 * BAR + BEAT, 71) {
-                missing.push((late, first, visible_keys(e)));
-            }
-        }
-    }
-    assert!(missing.is_empty(), "{missing:?}");
-}
-
-#[test]
-fn switching_takes_after_making_an_alias_independent_keeps_edits_to_the_other_take() {
-    let mut missing = Vec::new();
-    for late in 0..2 {
-        for first in 0..2 {
-            for pedal in [false, true] {
-                let mut band = Band::new(2);
-                let anna = &mut band.editors[0];
-                let track = anna.keys_track();
-                let clip = anna.play_in(track, None, &passes(0, &[60, 62]));
-                let to = ClipTarget {
-                    clip,
-                    track,
-                    start: 2 * BAR,
-                };
-                let alias = anna.copy_clips(&[to], true).unwrap()[0];
-                band.sync_all();
-                band.editors[late].set_clock_correction(60_000);
-                let ben = &mut band.editors[1];
-                ben.make_independent(&[alias]).unwrap();
-                ben.choose(alias, 0).unwrap();
-                let source = ben.source_of(alias);
-                if pedal {
-                    ben.record_midi(
-                        track,
-                        Some(alias),
-                        to.start,
-                        3 * BAR,
-                        &[],
-                        &[control(to.start + BEAT, PEDAL, 1.)],
-                    )
-                    .unwrap();
-                } else {
-                    ben.add_notes(source, &[note(BEAT, BEAT, 90)]).unwrap();
-                }
-                band.editors[0].play_in(track, Some(alias), &passes(to.start, &[70]));
-                let told = settle_pair(&mut band, first);
-                let e = &band.editors[0];
-                let p = e.project();
-                assert!(
-                    shows(e, track, to.start, 70) || shows(e, track, 0, 70),
-                    "{late} {first} {told:?}"
-                );
-                if !p.clips_on(track).any(|c| {
-                    c.to_timeline(BEAT) == to.start + BEAT
-                        && c.source_start <= BEAT
-                        && BEAT < c.source_end
-                        && p.sources_of(c).any(|s| s == source)
-                }) {
-                    missing.push((late, first, pedal, told));
-                    continue;
-                }
-                if pedal {
-                    assert!(
-                        p.controls(source)
-                            .iter()
-                            .any(|c| c.kind == PEDAL && c.tick == BEAT && c.amount == 1.)
-                    );
-                } else {
-                    assert!(shows(e, track, to.start + BEAT, 90));
-                }
-            }
-        }
-    }
-    assert!(missing.is_empty(), "{missing:?}");
 }
 
 #[test]

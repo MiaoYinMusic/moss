@@ -43,8 +43,7 @@ use crate::project::value::Birth;
 use crate::time::chord::chord_start;
 use crate::{
     Author, Automated, Change, ChangeId, ChangeKind, Clip, ClipId, Document, EditError, Editor,
-    Field, ObjectId, PersonId, Project, SongSectionId, SourceId, TakeFolderId, TakeId, Ticks,
-    Value,
+    Field, ObjectId, PersonId, Project, SongSectionId, SourceId, Ticks, Value,
 };
 
 /// Edits of mine that have crossed one of somebody else, and what has become of them.
@@ -1503,10 +1502,7 @@ impl Editor {
         news.dedup();
         let again = self.placed_again();
         let seen = { news.iter().chain(&again) }
-            .map(|place| {
-                let change = &steps[*place].change;
-                change.seen_before(self).min(change.seen_when_copying(self))
-            })
+            .map(|place| steps[*place].change.seen_before(self))
             .min();
         let Some(seen) = seen else {
             self.make_again(copied, met);
@@ -1602,7 +1598,6 @@ impl Editor {
         met.extend(other);
         self.make_again(copied, met);
         self.do_to_parts(&crossed)?;
-        self.keep_independent_notes(met)?;
         around.retain(|mine, _| {
             let both = met.iter().filter(|met| met.outcome == Outcome::Both);
             let is_told = both.flat_map(|met| &met.changes).any(|id| id == mine);
@@ -1685,126 +1680,10 @@ impl Editor {
         for (id, region) in takes {
             if !are_back.contains(&id) {
                 let what = self.describe(region.0);
-                let by = recorded[&id];
-                self.recovered(met, id, by, what);
+                self.meet(met, id, recorded[&id], Outcome::Recovered, what);
             }
         }
         Ok(())
-    }
-
-    fn recovered(&self, met: &mut Vec<Met>, id: ChangeId, by: ChangeId, what: String) {
-        for lost in met
-            .iter_mut()
-            .filter(|m| m.outcome == Outcome::Lost && m.theirs == by)
-        {
-            lost.changes.retain(|other| *other != id);
-        }
-        met.retain(|m| !m.changes.is_empty());
-        self.meet(met, id, by, Outcome::Recovered, what);
-    }
-
-    /// Somebody can have recorded takes into a region, or chosen one, while I gave it notes of
-    /// its own. If theirs win, mine are a take in that folder, like all that a region had.
-    fn keep_independent_notes(&mut self, met: &mut Vec<Met>) -> Result<(), EditError> {
-        let mut kept = BTreeMap::new();
-        for lost in met.iter().filter(|met| met.outcome == Outcome::Lost) {
-            let mine = lost.changes.iter().filter_map(|id| self.history.step(*id));
-            for step in mine {
-                let born = step.born();
-                for write in &step.change.writes {
-                    let Value::Object(id) = write.value else {
-                        continue;
-                    };
-                    if !matches!(write.field, Field::SOURCE | Field::TAKE) || !born.contains(&id) {
-                        continue;
-                    }
-                    let region = write.object;
-                    let Some(folder) = self.folder_over(step, region, write.field) else {
-                        continue;
-                    };
-                    // A later edit may be in a different take from the one that played then.
-                    let own = self.holder(id).filter(|f| born.contains(f));
-                    let takes = own
-                        .and_then(|f| self.project.take_folder(TakeFolderId(f)))
-                        .into_iter()
-                        .flat_map(|f| &f.takes)
-                        .filter(|t| born.contains(&t.source.0))
-                        .map(|t| t.source);
-                    let source = (write.field == Field::SOURCE).then_some(SourceId(id));
-                    for source in source.into_iter().chain(takes) {
-                        if self.missing_copy(source, folder) {
-                            kept.insert(source.0, (region, folder));
-                        }
-                    }
-                }
-            }
-        }
-        if kept.is_empty() {
-            return Ok(());
-        }
-        let is_in = |id: &ChangeId| {
-            let writes = self
-                .history
-                .step(*id)
-                .into_iter()
-                .flat_map(|step| &step.change.writes);
-            let mut objects = writes.flat_map(|w| self.part_of(w.object));
-            objects
-                .find_map(|object| kept.get(&object))
-                .map(|(region, _)| *region)
-        };
-        let lost = met.iter().filter(|met| met.outcome == Outcome::Lost);
-        let told = lost.flat_map(|met| met.changes.iter().map(|id| (*id, met.theirs)));
-        let told = told.filter_map(|(id, by)| Some((id, by, is_in(&id)?)));
-        let told: Vec<_> = told.collect();
-        self.edit(ChangeKind::Automatic, "Keep Recording", |editor| {
-            for (source, (_, folder)) in kept {
-                let take = TakeId(ObjectId::original_notes(folder.0, source));
-                editor.put_midi_take(take, folder, SourceId(source), editor.me);
-            }
-            Ok(())
-        })?;
-        for (mine, by, region) in told {
-            self.recovered(met, mine, by, self.describe(region));
-        }
-        Ok(())
-    }
-
-    /// The take folder that somebody has given to this region without knowing `step`, in which
-    /// I gave it notes of its own.
-    fn folder_over(&self, step: &Step, region: ObjectId, field: Field) -> Option<TakeFolderId> {
-        let id = step.change.id;
-        let at = self.history.place(id)?;
-        let clip = self.project.clip(ClipId(region))?;
-        let folder = clip.chosen?.folder;
-        let by = self
-            .history
-            .step(self.document.entry(region, Field::TAKE)?.stamp)?;
-        let is_mine = self.stays(at, step) && !self.history.undone().includes(id, (region, field));
-        let is_blind = by.change.kind == ChangeKind::Edit && !self.knew(&by.change, at);
-        (is_mine && is_blind).then_some(folder)
-    }
-
-    fn missing_copy(&self, source: SourceId, folder: TakeFolderId) -> bool {
-        let Some(Birth::Midi {
-            copied_from: Some(original),
-            ..
-        }) = self.birth(source.0)
-        else {
-            return false;
-        };
-        let take = ObjectId::original_notes(folder.0, source.0);
-        let shown = |id| {
-            self.project
-                .clips()
-                .flat_map(|c| self.project.sources_of(c))
-                .any(|s| s == id)
-        };
-        let is_there = self.document.record(take).is_some()
-            || shown(source)
-            || shown(*original) && self.music_in(*original) == self.music_in(source);
-        !is_there
-            && (!self.project.notes(source).is_empty() || !self.project.controls(source).is_empty())
     }
 
     /// Whether all of a recording is heard, now or as soon as everybody has taken back what
@@ -1874,9 +1753,7 @@ impl Editor {
                 let number = self.history.steps[*start].number;
                 let is_known = match self.is_by_me(step) {
                     true => place < end,
-                    false => {
-                        number.is_some_and(|number| number <= step.change.seen_when_copying(self))
-                    }
+                    false => number.is_some_and(|number| number <= step.change.seen),
                 };
                 let touched = std::mem::take(&mut touched);
                 match std::mem::replace(&mut has_project, true) {
@@ -1907,9 +1784,7 @@ impl Editor {
         for write in &recording.writes {
             match write.value {
                 Value::Birth(Birth::Take { folder }) => drop(music.insert(folder.0)),
-                Value::Birth(Birth::Note { source, .. } | Birth::Control { source, .. }) => {
-                    sources.insert(source);
-                }
+                Value::Birth(Birth::Note { source, .. }) => drop(sources.insert(source)),
                 _ => {}
             }
         }
@@ -1991,16 +1866,11 @@ impl Editor {
     /// The steps of mine whose author had not seen this one, the last one first.
     fn blind_to(&self, place: usize, mine: &[usize], also: impl Fn(&usize) -> bool) -> Vec<&Step> {
         let steps = &self.history.steps;
-        let change = &steps[place].change;
-        let seen = change.seen_before(self);
-        let recorded = seen.min(change.seen_when_copying(self));
+        let seen = steps[place].change.seen_before(self);
         let blind = mine.iter().filter(|at| **at < place || also(at));
         let blind = blind.map(|at| &steps[*at]);
         blind
-            .filter(|step| {
-                step.number
-                    .is_none_or(|n| n > seen || n > recorded && step.change.is_recording())
-            })
+            .filter(|step| step.number.is_none_or(|n| n > seen))
             .collect()
     }
 
@@ -2134,17 +2004,9 @@ impl Editor {
         let mine: HashSet<_> = mine.filter(|w| w.deletes()).map(|w| w.object).collect();
         gone.retain(|_, back| !back.iter().all(|object| mine.contains(object)));
 
-        // With a take of notes, those go that somebody has drawn into it.
-        let deleted = change.writes.iter().filter(|w| w.deletes());
-        let deleted = deleted.filter_map(|w| self.document.record(w.object)?.object(Field::NOTES));
-        let deleted: HashSet<_> = deleted.collect();
-        let is_gone = |w: &Write| match w.value {
-            Value::Birth(Birth::Note { source, .. }) => deleted.contains(&source.0),
-            _ => false,
-        };
         for step in blind {
             let id = step.change.id;
-            if step.change.is_recording() || step.change.writes.iter().any(is_gone) {
+            if step.change.is_recording() {
                 found.recorded.insert(id, change.id);
             }
             let is_later = step.number.is_some() && step.number < theirs.number;
@@ -2305,7 +2167,10 @@ impl Editor {
                 }
             }
         }
-        let left = self.left_by(change);
+        let mut left = self.left_by(change);
+        // With a take of notes go its notes.
+        let notes = |id: &ObjectId| self.document.record(*id)?.object(Field::NOTES);
+        left.extend(gone.keys().filter_map(|id| Some((notes(id)?, *id))));
         if hidden.is_empty() && left.is_empty() {
             return gone;
         }
@@ -2404,26 +2269,25 @@ impl Editor {
         left.collect()
     }
 
-    /// The source of a region, and its take folder. Of one with takes of notes, also the
-    /// sources of all the others.
+    /// The source of a region, and its take folder. If that has takes of notes, also their
+    /// sources.
     fn contents(&self, clip: ObjectId) -> Vec<ObjectId> {
-        let record = self.document.record(clip);
-        let object = |field| record?.object(field);
-        let source = object(Field::SOURCE);
-        if !source.is_some_and(|id| matches!(self.birth(id), Some(Birth::Midi { .. }))) {
-            let folder = object(Field::TAKE).and_then(|take| self.holder(take));
-            return source.into_iter().chain(folder).collect();
+        let Some(record) = self.document.record(clip) else {
+            return Vec::new();
+        };
+        let source = record.object(Field::SOURCE);
+        let mut contents: Vec<_> = source.into_iter().collect();
+        let is_midi = |id| matches!(self.birth(id), Some(Birth::Midi { .. }));
+        if !source.is_some_and(is_midi) {
+            let take = record.object(Field::TAKE);
+            contents.extend(take.and_then(|take| self.holder(take)));
+        } else if let Some(chosen) = self.project.chosen(record, &self.document) {
+            contents.push(chosen.folder.0);
+            let takes = self.project.takes_of_notes(chosen.folder, &self.document);
+            let takes = takes.filter(|(take, _)| !self.is_deleted(take.0));
+            contents.extend(takes.map(|(_, notes)| notes.0));
         }
-        let chosen = record.and_then(|record| self.project.chosen(record, &self.document));
-        let shown = self.project.clip(ClipId(clip));
-        let takes = shown.and_then(|clip| self.project.takes_of(clip));
-        // One that nobody sees now can come back.
-        let takes = takes.or_else(|| self.project.take_folder(chosen?.folder));
-        let takes = takes.into_iter().flat_map(|folder| &folder.takes);
-        let others = takes.map(|take| take.source.0);
-        let others = others.filter(|other| Some(*other) != source);
-        let folder = chosen.map(|chosen| chosen.folder.0);
-        source.into_iter().chain(folder).chain(others).collect()
+        contents
     }
 
     /// What has to come back so that all the edits of a change are there.
