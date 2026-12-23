@@ -9,8 +9,8 @@ use moss_audio_engine::{Engine, TrackKey};
 use moss_media_files::Store;
 use moss_plugin_host::KeyPress;
 use moss_project_model::{
-    Automated, Dirty, Editor, FileHash, InputChannels, OverlappingAudio, PersonId, Project, SlotId,
-    Ticks, TrackId, TrackKind,
+    Automated, Dirty, Editor, FileHash, InputChannels, OverlappingAudio, OverlappingMidi, PersonId,
+    Project, SlotId, Ticks, TrackId, TrackKind,
 };
 
 use crate::{AutomationMode, Keyboards, PluginHost, Profile, SessionError, Transport};
@@ -65,6 +65,8 @@ pub struct Preferences {
     /// What recorded audio does where regions are already. A recording keeps to what was
     /// chosen when it began.
     pub overlapping_audio: OverlappingAudio,
+    /// The same for recorded notes.
+    pub overlapping_midi: OverlappingMidi,
     /// Semitones between a key that is played and what sounds and is recorded, in
     /// [`KEYBOARD_TRANSPOSE`]. See [`transposed`].
     pub keyboard_transpose: i8,
@@ -109,6 +111,7 @@ impl Default for Preferences {
             recording_delay: 0,
             input_quantize: None,
             overlapping_audio: OverlappingAudio::default(),
+            overlapping_midi: OverlappingMidi::default(),
             keyboard_transpose: 0,
         }
     }

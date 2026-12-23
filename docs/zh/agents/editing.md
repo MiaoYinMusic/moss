@@ -30,7 +30,7 @@
 | `change_notes` | 用带正负号的长度 `by` 一起移动选中的音符，保留间距。不能同时给 `start` |
 | `stretch_midi` | 把 `regions` 里的音符和控制器一起伸缩。给目标长度 `length` 或新旧长度之比 `ratio`。`left:true` 固定右端。`changes` 逐个给出新范围和是否分开了共享内容 |
 
-- `change_notes` 改力度时三选一。用 `velocity` 统一设值，`scale_velocity` 按百分比缩放，`add_velocity` 加减整数（−126 到 126）。例如 `"add_velocity":-10` 让每个音轻 10，保留原来的力度差，碰到 1 或 127 时逐音截住。
+- `change_notes` 改力度时三选一。用 `velocity` 统一设值，`scale_velocity` 按百分比缩放，`add_velocity` 加减整数（−126 到 126）。例如 `"add_velocity":-10` 让每个音轻 10，保留原来的力度差，碰到 1 或 127 时逐音截住。后两种都不改[力度为 0 的音](reading.md)。
 - `split_notes`、`join_notes`、`remove_overlaps`、`change_notes`、`delete_notes`、`transpose`、`legato`、`change_speed`、`quantize`、`swing`、`align`、`apply_groove`、`humanize` 的 `choose` 可以只匹配部分片段。
 - 没匹配的片段编号列在 `without_match`，全部匹配就省略这个字段。一个音都没选到才报错。点名了别人锁住的片段仍会失败。`choose` 的 `pitch` 可以是一个音高，也可以是最低和最高两个。
 - 用 `numbers` 只选这些编号，`except` 排除这些编号，都只给一个片段。改音符或控制器时，`linked_regions` 列出因共享内容而跟着改变的片段，也包括列在 `without_match` 或 `left_out` 里的替身。
@@ -73,6 +73,7 @@
 | `unpack_takes` | 拆开 `regions`。当前播放的内容留在原轨，其余遍静音。给 `new_tracks:true` 把其余遍各放一轨。片段用各自那一遍的名字。`regions` 和 `tracks` 一一对应 |
 | `edit_take` | 给 `region` 和 `read takes` 里的 `take` 或 `comp` 序号。用 `name` 改名，空串恢复原名。`delete:true` 删除一遍时，`changed_comps` 列出用过这一遍的合成编号。删除后要重读序号。共用的文件夹一起改。只有录音的人能删那一遍 |
 
+- MIDI 片段也可以有分段，`read takes` 用 `notes` 给出每遍的音符数。`choose_take`、`edit_take`、`flatten_takes` 和不带 `new_tracks` 的 `unpack_takes` 用法相同，`comp` 和 `pack_takes` 只用于音频。`read region` 加 `take` 可以看另一遍的音符，不切换播放。要改那一遍的音符，先选它。
 - `read takes` 只列片段露出的部分，可以原样写回 `comp`。完全没露出的遍标 `hidden:true`，序号不变。
 - `choose_take` 和 `comp` 对 Quantize Locked 的同一遍录音一起生效，跟着换的片段列在 `moved_with`。有一支麦克风没有一起录的那一遍时，都不改并报错。
 - `comp` 选的遍必须覆盖指定的整段。`new:true` 先把当前听到的内容另存为新合成，再按 `parts` 改。省略 `parts` 就只另存。返回片段号和合成序号。循环的合成有空白或分成几段时，先关掉循环再用 `flatten_takes`。
@@ -133,7 +134,7 @@
 - 移动效果器时，目标要有空位。同轨换序或移除效果器，保留的曲线跟着各自的实例。带参数曲线的插件跨轨移动时，涉及乐器轨就拒绝。`replace_effect` 换到 Compressor、Gate 或第三方效果时保留侧链，换到没有侧链的自带效果时用 `lost_side_chains` 列出原连接。
 - `set_effect` 的 `side_chain` 给轨道或总线编号，给 `null` 断开。`set_strip` 可给 `output:"No Output"`。多输出乐器的第 1 对留在原通道，`add_output_bus`、`remove_output_bus` 选 `pair` 或 `all:true`。要删的总线有子轨时，先拆开，整次请求都不删。
 - MIDI 效果用同一组效果操作，位置从 1 单独计数。例：`{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/16","Swing":"60%"}}`。`set_midi_chord` 给 Chord 的 `slot`、输入音名 `key` 和至多六个音名 `notes`。
-- `apply_midi_effects` 写入指定的 `regions`，并旁通该轨上的 MIDI 效果。静音和发声的片段分开处理。重叠片段的音符各归原片段，跨拆分处的长音仍是一个音。琶音器一起处理和弦。
+- `apply_midi_effects` 写入指定的 `regions`，并旁通该轨上的 MIDI 效果。静音和发声的片段分开处理。重叠片段的音符各归原片段，跨拆分处的长音仍是一个音，录音时跨过两个片段边界按着的键也是。只指定其中一个片段时，琶音、回声和随机的音会被拒绝，请两个都指定。只有踏板跨过边界时也一样，否则回声到边界为止。琶音器一起处理和弦。
 
 ### 别人的插件
 

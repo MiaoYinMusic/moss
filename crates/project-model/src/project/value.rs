@@ -89,6 +89,14 @@ impl Field {
     /// Of a comp that came with a copy of a region: that copy. Not set: somebody made it,
     /// or gave it a name.
     pub const MADE_FOR: Self = Self(54);
+    /// The source of a take of notes. Only audio takes use [`Self::SOURCE`].
+    pub const NOTES: Self = Self(55);
+    /// Of a note or a controller event: the edge of a region over which somebody held it while
+    /// recording takes, so that it goes on here. An ID that names no object, see
+    /// [`crate::Hold`].
+    pub const HOLD_FROM: Self = Self(56);
+    /// The edge over which it goes on in another region.
+    pub const HOLD_TO: Self = Self(57);
 
     // Sources, notes, controller events and points of automation. A note is
     // created with all its values in one; these replace single ones later.
@@ -283,7 +291,9 @@ pub enum Birth {
         bpm: f64,
     },
     /// [`Field::SOURCE`] is its recording, whose beat zero is that of the folder.
-    /// [`Field::LEFT`] and [`Field::RIGHT`] say which part of it.
+    /// [`Field::LEFT`] and [`Field::RIGHT`] say which part of it. Of notes, all of
+    /// [`Field::NOTES`] plays, and they say which part of it is from [`Field::OWNER`]. Around
+    /// that it has what was there before.
     Take {
         folder: TakeFolderId,
     },

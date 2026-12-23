@@ -7,20 +7,21 @@ use super::automation::passed_points;
 use super::{Made, title};
 use crate::project::value::Birth;
 use crate::{
-    ChangeKind, ClipId, Control, ControlId, ControlKind, EditError, Editor, Field, MAX_TIME,
-    Motion, Note, NoteId, Point, PointId, SourceId, Ticks,
+    ChangeKind, ClipId, Control, ControlId, ControlKind, EditError, Editor, Field, Hold, MAX_TIME,
+    Motion, Note, NoteId, ObjectId, Point, PointId, SourceId, Ticks, Value,
 };
 
 /// A note to be added. Times are in time of the source; only
 /// [`Editor::record_midi`] takes them in time of the project.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NewNote {
     pub start: Ticks,
     pub length: Ticks,
     /// 0..=127
     pub key: u8,
-    /// 1..=127
+    /// 1..=127, or 0 if it only lengthens another one, see [`Hold`].
     pub velocity: u8,
+    pub hold: Hold,
 }
 
 /// A controller event to be added, with its time as in [`NewNote`].
@@ -30,6 +31,42 @@ pub struct NewControl {
     pub kind: ControlKind,
     /// See [`ControlKind`] for its range.
     pub amount: f32,
+    pub hold: Hold,
+}
+
+impl From<&Note> for NewNote {
+    fn from(n: &Note) -> Self {
+        Self {
+            start: n.start,
+            length: n.length,
+            key: n.key,
+            velocity: n.velocity,
+            hold: n.hold,
+        }
+    }
+}
+
+impl NewControl {
+    /// One that goes on from no other.
+    pub fn new(tick: Ticks, kind: ControlKind, amount: f32) -> Self {
+        Self {
+            tick,
+            kind,
+            amount,
+            hold: Default::default(),
+        }
+    }
+}
+
+impl From<&Control> for NewControl {
+    fn from(c: &Control) -> Self {
+        Self {
+            tick: c.tick,
+            kind: c.kind,
+            amount: c.amount,
+            hold: c.hold,
+        }
+    }
 }
 
 impl NewNote {
@@ -50,7 +87,7 @@ impl NewNote {
                 "a note must begin inside of its region and have a length",
             ));
         }
-        if self.key > 127 || !(1..=127).contains(&self.velocity) {
+        if self.key > 127 || self.velocity > 127 || self.velocity == 0 && self.hold.from.is_none() {
             return Err(EditError::OutOfRange(
                 "a note has a key from 0 to 127 and a velocity from 1 to 127",
             ));
@@ -106,7 +143,7 @@ impl Note {
     pub fn connect(notes: &mut [Note], legato: bool, mut next: Option<Ticks>) {
         let mut pitches = [None; 128];
         for chord in notes.chunk_by_mut(|a, b| a.start == b.start).rev() {
-            for n in chord.iter_mut() {
+            for n in chord.iter_mut().filter(|n| n.velocity > 0) {
                 let stop = if legato {
                     next
                 } else {
@@ -118,7 +155,7 @@ impl Note {
                     n.length = stop - n.start;
                 }
             }
-            for n in chord {
+            for n in chord.iter().filter(|n| n.velocity > 0) {
                 next = Some(n.start);
                 pitches[usize::from(n.key)] = next;
             }
@@ -133,6 +170,15 @@ fn have_room(notes: &[Note], semitones: i32) -> bool {
 }
 
 impl Editor {
+    pub(super) fn put_hold(&mut self, id: ObjectId, hold: Hold) {
+        if let Some(from) = hold.from {
+            self.put(id, Field::HOLD_FROM, Value::Object(from));
+        }
+        if let Some(to) = hold.to {
+            self.put(id, Field::HOLD_TO, Value::Object(to));
+        }
+    }
+
     /// Cut at source positions or divide each note evenly. Keep each
     /// original id on its first piece and return the new ids.
     pub fn split_notes(
@@ -160,8 +206,12 @@ impl Editor {
                 let part = NewNote {
                     start: tick,
                     length: last - tick,
-                    key: n.key,
-                    velocity: n.velocity,
+                    velocity: n.velocity.max(1),
+                    hold: Hold {
+                        from: None,
+                        to: n.hold.to,
+                    },
+                    ..NewNote::from(&*n)
                 };
                 right.push((n.id, part));
                 last = tick;
@@ -187,8 +237,9 @@ impl Editor {
             let parts = right.iter().map(|(note, part)| {
                 part.check()?;
                 let (place, birth) = (part.start as u64, part.birth(source));
-                let part = e.bear_once(Made::PartOfNote, &[note.0], place, birth);
-                Ok(NoteId(part))
+                let id = e.bear_once(Made::PartOfNote, &[note.0], place, birth);
+                e.put_hold(id, part.hold);
+                Ok(NoteId(id))
             });
             parts.collect()
         })
@@ -205,7 +256,13 @@ impl Editor {
         for n in self.changed(source, ids, |n| *n) {
             let head = first.entry(n.key).or_insert(n);
             if head.id != n.id {
-                head.length = head.length.max(n.end() - head.start);
+                if n.end() > head.end() {
+                    head.length = n.end() - head.start;
+                    head.hold.to = n.hold.to;
+                }
+                if head.velocity == 0 {
+                    head.velocity = n.velocity;
+                }
                 remove.push(n.id);
             }
         }
@@ -215,6 +272,13 @@ impl Editor {
         let kept: Vec<_> = first.into_values().collect();
         self.group("Join Notes", |e| {
             e.change_notes(source, &kept, "Join Notes")?;
+            for n in &kept {
+                e.put(
+                    n.id,
+                    Field::HOLD_TO,
+                    n.hold.to.map_or(Value::Unset, Value::Object),
+                );
+            }
             e.delete_notes(source, &remove)?;
             Ok(kept.iter().map(|n| n.id).collect())
         })
@@ -274,13 +338,7 @@ impl Editor {
                     // Somebody else has just deleted it.
                     continue;
                 }
-                NewNote {
-                    start: note.start,
-                    length: note.length,
-                    key: note.key,
-                    velocity: note.velocity,
-                }
-                .check()?;
+                NewNote::from(note).check()?;
                 editor.put_number(note.id, Field::START, note.start);
                 editor.put_number(note.id, Field::LENGTH, note.length);
                 editor.put_number(note.id, Field::KEY, note.key.into());
@@ -455,7 +513,10 @@ impl Editor {
         by: i32,
     ) -> Result<(), EditError> {
         let louder = self.changed(source, ids, |note| Note {
-            velocity: i32::from(note.velocity).saturating_add(by).clamp(1, 127) as u8,
+            velocity: match note.velocity {
+                0 => 0,
+                velocity => i32::from(velocity).saturating_add(by).clamp(1, 127) as u8,
+            },
             ..*note
         });
         self.change_notes(source, &louder, "Change Velocity")
@@ -535,7 +596,7 @@ impl Editor {
                 region.is_none_or(|id| id == c.id)
                     && (c.source_start..c.source_end).contains(&note.start)
             });
-            if region.is_some() && clip.is_none() {
+            if region.is_some() && clip.is_none() || clip.is_some_and(|c| c.continues(note)) {
                 return *note;
             }
             let at = clip.map_or(note.start, |c| c.to_timeline(note.start));
@@ -547,10 +608,11 @@ impl Editor {
             {
                 return *note;
             }
-            Note {
+            let new = Note {
                 start: start.clamp(0, MAX_TIME - note.length),
                 ..*note
-            }
+            };
+            clip.map_or(new, |c| c.keep_hold(note, new))
         });
         let label = title("Quantize", quantized.len(), "Note");
         self.change_notes(source, &quantized, &label)
@@ -607,6 +669,7 @@ impl Editor {
             amount: control.kind.limit(control.amount),
         };
         self.put(id, Field::BIRTH, birth);
+        self.put_hold(id.0, control.hold);
         Ok(id)
     }
 
@@ -730,7 +793,8 @@ impl Editor {
 
     /// Replaces the course of a MIDI controller over a half-open range in source
     /// time. Each of the `steps` holds until the next one, and after the range the
-    /// old course goes on. Holding a pedal down for a while is a single step.
+    /// old course goes on. Holding a pedal down for a while is a single step. A step can be a
+    /// copy, with its [`Hold`].
     ///
     /// Steps that change nothing are not written, so a course that comes from a
     /// hand or from a computer has as few events as it can.
@@ -739,7 +803,7 @@ impl Editor {
         source: SourceId,
         kind: ControlKind,
         range: Range<Ticks>,
-        steps: &[(Ticks, f64)],
+        steps: &[(Ticks, f64, Hold)],
     ) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, "Draw Controller Events", |editor| {
             editor.find_notes(source)?;
@@ -753,24 +817,24 @@ impl Editor {
                     "choose an increasing range within the source time limits",
                 ));
             }
-            for &(tick, value) in steps {
+            let mut new = BTreeMap::new();
+            for &(tick, value, hold) in steps {
                 if !range.contains(&tick) {
                     return Err(EditError::OutOfRange(
                         "put every controller event inside the range that is drawn",
                     ));
                 }
                 check_amount(kind, value)?;
+                new.insert(tick, (value as f32, hold));
             }
             let list = editor.project.controls(source);
             let lane: Vec<_> = list.iter().filter(|c| c.kind == kind).collect();
             // What is heard just before `tick`, if anybody can know that.
             let before = |tick| {
-                let last = lane.iter().rfind(|c| c.tick < tick).map(|c| c.amount);
-                last.or(kind.is_held().then_some(0.0))
+                let last = lane.iter().rfind(|c| c.tick < tick);
+                let last = last.map(|c| (c.amount, c.hold));
+                last.or(kind.is_held().then_some((0.0, Hold::default())))
             };
-            let mut new: BTreeMap<_, _> = (steps.iter())
-                .map(|&(tick, value)| (tick, value as f32))
-                .collect();
             // A manually extended region can play beyond the source end.
             let goes_on = editor
                 .project
@@ -787,9 +851,13 @@ impl Editor {
             for control in lane.iter().filter(|c| range.contains(&c.tick)) {
                 editor.put(control.id, Field::DELETED, true);
             }
-            for (tick, amount) in new {
-                if now.replace(amount) != Some(amount) {
-                    editor.put_control(source, &NewControl { tick, kind, amount })?;
+            for (tick, (amount, hold)) in new {
+                let changes = now
+                    .is_none_or(|now| now.0 != amount || hold.to.is_some() && now.1.to != hold.to);
+                if changes {
+                    now = Some((amount, hold));
+                    let control = NewControl::new(tick, kind, amount);
+                    editor.put_control(source, &NewControl { hold, ..control })?;
                 }
             }
             Ok(())
@@ -868,14 +936,7 @@ impl Editor {
                 editor.put(point.id, Field::DELETED, true);
             }
             for (tick, value) in new {
-                editor.put_control(
-                    source,
-                    &NewControl {
-                        tick,
-                        kind,
-                        amount: value as f32,
-                    },
-                )?;
+                editor.put_control(source, &NewControl::new(tick, kind, value as f32))?;
             }
             Ok(())
         })
@@ -1042,6 +1103,7 @@ mod tests {
             .add_notes(
                 source,
                 &[NewNote {
+                    hold: Default::default(),
                     start: BEAT,
                     length: 11,
                     key: 61,
@@ -1071,6 +1133,7 @@ mod tests {
             .add_notes(
                 source,
                 &[NewNote {
+                    hold: Default::default(),
                     start: BEAT,
                     length: BEAT / 2,
                     key: 60,
@@ -1096,6 +1159,7 @@ mod tests {
         let clip = e.add_midi_clip(track, 0, 4 * BEAT, "").unwrap();
         let source = e.project().clip(clip).unwrap().source;
         let note = NewNote {
+            hold: Default::default(),
             start: 200,
             length: 80,
             key: 60,
@@ -1137,6 +1201,7 @@ mod tests {
             .add_notes(
                 source,
                 &[NewNote {
+                    hold: Default::default(),
                     start: BEAT,
                     length: 80,
                     key: 60,
@@ -1167,6 +1232,7 @@ mod tests {
         let c = e.add_midi_clip(track, 0, 10 * BEAT, "").unwrap();
         let source = e.project().clip(c).unwrap().source;
         let notes = [1, 5, 8].map(|i| NewNote {
+            hold: Default::default(),
             start: i * BEAT,
             length: 80,
             key: 60,

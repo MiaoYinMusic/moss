@@ -45,7 +45,7 @@ pub(super) struct Part {
 struct Played {
     id: ObjectId,
     span: Range<Ticks>,
-    /// Of a take.
+    /// Of a recording that is a take.
     source: Option<SourceId>,
 }
 
@@ -636,7 +636,12 @@ impl Editor {
         let mut shown = Vec::new();
         for id in mine {
             for (clip, section) in self.hidden_in(*id, silent) {
-                shown.push((*id, self.show_section(&clip, &section)));
+                let region = self.show_section(&clip, &section);
+                // With a take of notes come all others of its folder.
+                if let Some(take) = section.take {
+                    self.put(region, Field::TAKE, Value::Object(take.0));
+                }
+                shown.push((*id, region));
             }
             self.settle();
         }
@@ -719,21 +724,53 @@ impl Editor {
     fn played_in(&self, change: &Change) -> BTreeMap<ObjectId, Vec<Played>> {
         let mut played = BTreeMap::<_, Vec<_>>::new();
         let mut notes = HashSet::new();
+        // The first take has what the region had. If that was recorded by this change as well,
+        // its notes count like all others.
+        let takes = change.writes.iter().filter(|w| w.field == Field::NOTES);
+        let takes = takes.filter(|w| !w.object.is_original_take());
+        let takes: Vec<_> = takes.map(|w| &w.value).collect();
+        let is_new = |source: SourceId| takes.contains(&&Value::Object(source.0));
         for write in &change.writes {
             match write.value {
                 Value::Birth(Birth::Take { folder }) if !write.object.is_original_take() => {
-                    let take = self.project.take_folder(folder);
-                    let take = take.and_then(|folder| folder.take(TakeId(write.object)));
-                    played
-                        .entry(folder.0)
-                        .or_default()
-                        .extend(take.map(|take| Played {
+                    let Some(folder) = self.project.take_folder(folder) else {
+                        continue;
+                    };
+                    let Some(take) = folder.take(TakeId(write.object)) else {
+                        continue;
+                    };
+                    if folder.kind == TrackKind::Audio {
+                        played.entry(folder.id.0).or_default().push(Played {
                             id: take.id.0,
                             span: take.start..take.end,
                             source: Some(take.source),
-                        }));
+                        });
+                        continue;
+                    }
+                    // Around what was played it has a copy of what was there before. Where the
+                    // notes were born says it, whatever has been edited since.
+                    let fields = change.writes.iter().filter(|w| w.object == take.id.0);
+                    let edge = |field| match fields.clone().find(|w| w.field == field)?.value {
+                        Value::Integer(t) => Some(t),
+                        _ => None,
+                    };
+                    let range = edge(Field::LEFT).zip(edge(Field::RIGHT));
+                    let new = self.project.notes(take.source);
+                    notes.extend(new.iter().filter_map(|n| match self.birth(n.id.0)? {
+                        Birth::Note {
+                            start,
+                            velocity: 1..,
+                            ..
+                        } if range.is_none_or(|(a, b)| (a..b).contains(start)) => Some(n.id.0),
+                        _ => None,
+                    }));
+                    played.entry(take.source.0).or_default();
                 }
-                Value::Birth(Birth::Note { source, .. }) => {
+                Value::Birth(Birth::Note {
+                    source,
+                    velocity: 1..,
+                    ..
+                }) if !is_new(source) => {
                     played.entry(source.0).or_default();
                     notes.insert(write.object);
                 }
@@ -792,12 +829,23 @@ impl Editor {
             };
             let start = played.iter().map(|it| it.span.start).min();
             let end = played.iter().map(|it| it.span.end).max();
-            let section = Section {
+            let source = last.source.unwrap_or(SourceId(from));
+            let folder = self.project.takes_of(&clip);
+            let folder = folder.filter(|folder| folder.kind == TrackKind::Instrument);
+            let mut takes = folder.into_iter().flat_map(|folder| &folder.takes);
+            let mut section = Section {
                 start: start.unwrap_or(last.span.start),
                 end: end.unwrap_or(last.span.end),
-                source: last.source.unwrap_or(clip.source),
-                take: None,
+                source,
+                take: takes.find(|take| take.source == source).map(|take| take.id),
             };
+            // One region is enough for all takes of a folder.
+            let is_same = |(it, _): &(Clip, Section)| it.id == clip.id && section.take.is_some();
+            if let Some(at) = hidden.iter().position(is_same) {
+                let (_, it) = hidden.remove(at);
+                section.start = section.start.min(it.start);
+                section.end = section.end.max(it.end);
+            }
             hidden.push((clip, section));
         }
         hidden

@@ -98,14 +98,7 @@ impl RegionLane {
         let (clip, tick) = self.at(editor, tick)?;
         let source = clip.source;
         let amount = finite(value)?.clamp(0.0, 1.0) as f32;
-        let id = editor.put_control(
-            source,
-            &NewControl {
-                tick,
-                kind: self.kind,
-                amount,
-            },
-        )?;
+        let id = editor.put_control(source, &NewControl::new(tick, self.kind, amount))?;
         Ok(PointId(id.0))
     }
 
@@ -217,6 +210,7 @@ impl RegionLane {
             for p in group {
                 events.push(Control {
                     id: ControlId(p.id.0),
+                    hold: Default::default(),
                     tick: p.tick,
                     kind: self.kind,
                     amount: finite(p.value)?.clamp(0.0, 1.0) as f32,
@@ -327,11 +321,7 @@ impl RegionLane {
                     } else {
                         editor.put_control(
                             window.source,
-                            &NewControl {
-                                tick: c.tick - 1,
-                                kind: self.kind,
-                                amount: value as f32,
-                            },
+                            &NewControl::new(c.tick - 1, self.kind, value as f32),
                         )?;
                         break;
                     }

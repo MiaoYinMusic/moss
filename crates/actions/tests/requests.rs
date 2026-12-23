@@ -2216,6 +2216,7 @@ fn manual_notes_survive_agent_undo_but_history_can_remove_the_region() {
         e.add_notes(
             source,
             &[moss_project_model::NewNote {
+                hold: Default::default(),
                 start: BEAT,
                 length: BEAT,
                 key: 60,

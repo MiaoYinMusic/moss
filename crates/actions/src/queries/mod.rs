@@ -302,7 +302,7 @@ impl ActionRunner {
     ) -> Result<Value, Problem> {
         let mut told = Told::default();
         self.names().name_conflicts(session.project());
-        let answer = self.one_region(session, region, skip, false, &mut told)?;
+        let answer = self.one_region(session, region, None, skip, false, &mut told)?;
         self.numbers.learn(told);
         Ok(answer)
     }
@@ -311,20 +311,41 @@ impl ActionRunner {
         &mut self,
         session: &Session,
         region: &str,
+        take: Option<usize>,
         skip: usize,
         hidden: bool,
         told: &mut Told,
     ) -> Result<Value, Problem> {
         let p = session.project();
-        let mut names = self.names();
-        let clip = read_clip(p, &names, region)?;
+        let clip = read_clip(p, &self.names(), region)?;
         let mut page = Page {
             skip,
             budget: None,
             hidden,
             told,
         };
-        let (about, _) = events(session, &mut names, clip, &aliases(p), &mut page)?;
+        let Some(number) = take else {
+            let (about, _) = events(session, &mut self.names(), clip, &aliases(p), &mut page)?;
+            return Ok(about);
+        };
+        let folder = p.takes_of(clip);
+        let folder = folder.filter(|folder| folder.kind == TrackKind::Instrument);
+        let folder = folder
+            .ok_or_else(|| Problem::new(format!("{region} has no MIDI takes. Omit take.")))?;
+        let take = &folder.takes[self.numbers.take(p, clip, number)?];
+        let view = p
+            .take_clip(clip, take.id)
+            .ok_or_else(|| Problem::new("Read takes and choose a take number."))?;
+        // The numbers of notes go on meaning those that play.
+        let mut others = Told::default();
+        if view.source != clip.source {
+            page.told = &mut others;
+        }
+        let (mut about, _) = events(session, &mut self.names(), &view, &aliases(p), &mut page)?;
+        about["take"] = json!(number);
+        if view.source != clip.source {
+            about["remark"] = json!("Choose this take before you edit its notes.");
+        }
         Ok(about)
     }
 
@@ -1102,8 +1123,11 @@ impl ActionRunner {
                 return Err(Problem::new("Give either region or regions."));
             }
         }
-        if q.take.is_some() && q.kind != "pitches" {
-            return Err(Problem::new("Use take with kind pitches."));
+        if q.take.is_some() && !matches!(q.kind.as_str(), "pitches" | "region") {
+            return Err(Problem::new("Use take with kind pitches or region."));
+        }
+        if q.take.is_some() && q.regions.is_some() {
+            return Err(Problem::new("Give one region with take."));
         }
         if q.kind != "check" && (q.from.is_some() || q.to.is_some()) {
             return Err(Problem::new("Give from and to only for kind check."));
@@ -1319,7 +1343,7 @@ impl ActionRunner {
                 Some(wanted) => self.read_regions(s, pointing, wanted, skip, q.hidden, told)?,
                 None => {
                     let region = q.region.as_deref().unwrap_or_default();
-                    self.one_region(s, region, skip, q.hidden, told)?
+                    self.one_region(s, region, q.take, skip, q.hidden, told)?
                 }
             },
             "details" => {
@@ -1937,6 +1961,12 @@ fn takes(s: &Session, c: &Clip, skip: usize, told: &mut Told) -> Result<Value, P
         match shown(t.start, t.end) {
             Some([from, to]) => (row["from"], row["to"]) = (json!(from), json!(to)),
             None => row["hidden"] = json!(true),
+        }
+        if f.kind == TrackKind::Instrument {
+            let notes = p.notes(t.source);
+            let visible =
+                |n: &&moss_project_model::Note| (c.source_start..c.source_end).contains(&n.start);
+            row["notes"] = json!(notes.iter().filter(visible).count());
         }
         row
     });

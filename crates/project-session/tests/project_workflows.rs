@@ -147,6 +147,7 @@ impl Singer {
 
 fn note(start: Ticks, length: Ticks, key: u8) -> NewNote {
     NewNote {
+        hold: Default::default(),
         start,
         length,
         key,
@@ -2234,7 +2235,7 @@ fn region_parameters_reach_the_same_frame_live_in_a_bounce_and_for_ben() {
         nth: 1,
         parameter: 7,
     };
-    let point = |tick, amount| NewControl { tick, kind, amount };
+    let point = |tick, amount| NewControl::new(tick, kind, amount);
     let points = [
         point(0, 0.0),
         point(BEAT, 1.0),

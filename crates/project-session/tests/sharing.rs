@@ -205,11 +205,7 @@ fn two_people_shape_one_controller_at_the_same_time() {
             let clip = editor.add_midi_clip(track, 0, 2 * BAR, "")?;
             let source = editor.project().clip(clip).unwrap().source;
             let events = [(0, 0.5), (BEAT, -0.5), (2 * BEAT, 0.25), (BAR, 0.0)];
-            let events = events.map(|(tick, amount)| NewControl {
-                tick,
-                kind: bend,
-                amount,
-            });
+            let events = events.map(|(tick, amount)| NewControl::new(tick, bend, amount));
             editor.add_controls(source, &events)?;
             Ok(source)
         })
@@ -236,7 +232,10 @@ fn two_people_shape_one_controller_at_the_same_time() {
     };
     b.edit(|editor| {
         editor.group("Draw Pitch Bend", |editor| {
-            let steps = [(3 * BEAT, 0.75), (3 * BEAT + 50, 1.0)];
+            let steps = [
+                (3 * BEAT, 0.75, Default::default()),
+                (3 * BEAT + 50, 1.0, Default::default()),
+            ];
             editor.draw_controls(source, bend, 3 * BEAT..BAR, &steps)?;
             editor.place_controls(source, &[last], "Move Pitch Bend")
         })
@@ -605,6 +604,7 @@ fn what_others_do_during_a_recording_is_told_after_it() {
             b.select_track(Some(track));
         }
         let note = NewNote {
+            hold: Default::default(),
             start: 0,
             length: 480,
             key: 60,
@@ -905,6 +905,7 @@ fn a_change_that_is_too_large_is_told() {
     let (mut a, mut b) = together();
     let notes: Vec<_> = (0..200_000)
         .map(|i| NewNote {
+            hold: Default::default(),
             start: i * 960,
             length: 900,
             key: (i % 128) as u8,
@@ -1132,6 +1133,7 @@ fn an_instrument_that_only_one_has_is_heard_by_both() {
     let mut a = Rig::new("Anna");
     let (track, _) = a.add_instrument("Organ");
     let note = |start, key| NewNote {
+        hold: Default::default(),
         start,
         length: TICKS_PER_QUARTER,
         key,
@@ -1486,6 +1488,7 @@ fn add_downbeat(b: &mut Rig) -> moss_project_model::SlotId {
         let clip = editor.add_midi_clip(track, 0, 2 * BAR, "")?;
         let source = editor.project().clip(clip).unwrap().source;
         let note = NewNote {
+            hold: Default::default(),
             start: BAR,
             length: TICKS_PER_QUARTER,
             key: 60,

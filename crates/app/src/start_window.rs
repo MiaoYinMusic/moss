@@ -1447,6 +1447,7 @@ pub(crate) mod preview {
                                 offset: 4 * Q,
                                 notes: (0..16)
                                     .map(|i| RollNote {
+                                        hold: Default::default(),
                                         id: i as u128 + 1,
                                         start: i * Q / 2,
                                         length: Q / 2,

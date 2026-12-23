@@ -2291,7 +2291,10 @@ impl Editor {
                 }
             }
         }
-        let left = self.left_by(change);
+        let mut left = self.left_by(change);
+        // With a take of notes go its notes.
+        let notes = |id: &ObjectId| self.document.record(*id)?.object(Field::NOTES);
+        left.extend(gone.keys().filter_map(|id| Some((notes(id)?, *id))));
         if hidden.is_empty() && left.is_empty() {
             return gone;
         }
@@ -2390,11 +2393,25 @@ impl Editor {
         left.collect()
     }
 
-    /// The source of a region, and its take folder.
+    /// The source of a region, and its take folder. If that has takes of notes, also their
+    /// sources.
     fn contents(&self, clip: ObjectId) -> Vec<ObjectId> {
-        let object = |field| self.document.record(clip)?.object(field);
-        let folder = object(Field::TAKE).and_then(|take| self.holder(take));
-        object(Field::SOURCE).into_iter().chain(folder).collect()
+        let Some(record) = self.document.record(clip) else {
+            return Vec::new();
+        };
+        let source = record.object(Field::SOURCE);
+        let mut contents: Vec<_> = source.into_iter().collect();
+        let is_midi = |id| matches!(self.birth(id), Some(Birth::Midi { .. }));
+        if !source.is_some_and(is_midi) {
+            let take = record.object(Field::TAKE);
+            contents.extend(take.and_then(|take| self.holder(take)));
+        } else if let Some(chosen) = self.project.chosen(record, &self.document) {
+            contents.push(chosen.folder.0);
+            let takes = self.project.takes_of_notes(chosen.folder, &self.document);
+            let takes = takes.filter(|(take, _)| !self.is_deleted(take.0));
+            contents.extend(takes.map(|(_, notes)| notes.0));
+        }
+        contents
     }
 
     /// What has to come back so that all the edits of a change are there.

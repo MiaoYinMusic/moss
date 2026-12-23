@@ -1,6 +1,7 @@
 //! Test playback boundaries and audible events.
 
 pub(super) mod flex;
+pub(super) mod midi_takes;
 pub(super) mod mixing;
 pub(super) mod stacks;
 pub(super) mod takes;
@@ -122,7 +123,7 @@ fn controllers_are_caught_up_with_and_let_go() {
     let source = e.project().clip(clip).unwrap().source;
     let pedal = ControlKind::Controller(64);
     let volume = ControlKind::Controller(7);
-    let control = |tick, kind, amount| NewControl { tick, kind, amount };
+    let control = |tick, kind, amount| NewControl::new(tick, kind, amount);
     e.add_controls(
         source,
         &[
@@ -134,7 +135,12 @@ fn controllers_are_caught_up_with_and_let_go() {
     )
     .unwrap();
     e.trim_left(&[(clip, BAR)]).unwrap();
-    let play = |tick, kind, amount| PlayControl { tick, kind, amount };
+    let play = |tick, kind, amount| PlayControl {
+        hold: Default::default(),
+        tick,
+        kind,
+        amount,
+    };
     assert_eq!(
         e.project().performance(track).controls,
         [
@@ -270,11 +276,7 @@ const KNOB: ControlKind = ControlKind::Parameter {
 };
 
 fn knob(tick: Ticks, amount: f32) -> NewControl {
-    NewControl {
-        tick,
-        kind: KNOB,
-        amount,
-    }
+    NewControl::new(tick, KNOB, amount)
 }
 
 #[test]
@@ -581,7 +583,12 @@ fn all_controller_operations_respect_the_instrument_owner() {
         b.thin_controls(source, KNOB, 0.1).map(drop),
         b.delete_control_kind(source, KNOB),
         b.place_controls(source, &[point], "Move"),
-        b.draw_controls(source, ControlKind::PitchBend, 0..20, &[(0, 0.5)]),
+        b.draw_controls(
+            source,
+            ControlKind::PitchBend,
+            0..20,
+            &[(0, 0.5, Default::default())],
+        ),
     ] {
         assert!(matches!(result, Err(crate::EditError::Locked { .. })));
     }
@@ -621,7 +628,7 @@ fn a_later_region_takes_over_only_its_own_parameter() {
 }
 
 fn midi(tick: Ticks, kind: ControlKind, amount: f32) -> NewControl {
-    NewControl { tick, kind, amount }
+    NewControl::new(tick, kind, amount)
 }
 
 /// The events of one kind.
@@ -641,23 +648,25 @@ fn a_drawn_course_has_no_event_that_changes_nothing() {
     let clip = clip_with(&mut e, track, 0, &[]);
     let source = e.project().clip(clip).unwrap().source;
     let steps = [(0, 0.0), (BEAT, 0.5), (2 * BEAT, 0.5), (3 * BEAT, -1.0)];
+    let steps = steps.map(|(tick, value)| (tick, value, Default::default()));
     // The wheel is at rest before its first event, and goes back there.
     e.draw_controls(source, bend, 0..BAR, &steps).unwrap();
     let drawn = [(BEAT, 0.5), (3 * BEAT, -1.0), (BAR, 0.0)];
     assert_eq!(lane(&e, source, bend), drawn);
     // Nobody knows how loud it was before.
-    e.draw_controls(source, volume, 0..BAR, &[(0, 0.0)])
+    e.draw_controls(source, volume, 0..BAR, &[(0, 0.0, Default::default())])
         .unwrap();
     assert_eq!(lane(&e, source, volume), [(0, 0.0)]);
     // What is outside of the range is heard as before, with or without an event
     // where the range ends.
     let part = BEAT + 10..3 * BEAT;
-    e.draw_controls(source, bend, part, &[(2 * BEAT, 0.25)])
+    e.draw_controls(source, bend, part, &[(2 * BEAT, 0.25, Default::default())])
         .unwrap();
     let expected = [(BEAT, 0.5), (2 * BEAT, 0.25), (3 * BEAT, -1.0), (BAR, 0.0)];
     assert_eq!(lane(&e, source, bend), expected);
     let part = BEAT..2 * BEAT + 10;
-    e.draw_controls(source, bend, part, &[(BEAT, 1.0)]).unwrap();
+    e.draw_controls(source, bend, part, &[(BEAT, 1.0, Default::default())])
+        .unwrap();
     let expected = [
         (BEAT, 1.0),
         (2 * BEAT + 10, 0.25),
@@ -670,10 +679,20 @@ fn a_drawn_course_has_no_event_that_changes_nothing() {
     assert_eq!(lane(&e, source, bend), [(BEAT, 1.0), (BAR, 0.0)]);
     // Nothing plays after the end of the source, so nothing is written there.
     let end = e.project().source(source).unwrap().end;
-    e.draw_controls(source, pedal, BEAT..2 * BEAT, &[(BEAT, 1.0)])
-        .unwrap();
-    e.draw_controls(source, pedal, end - BEAT..end, &[(end - BEAT, 1.0)])
-        .unwrap();
+    e.draw_controls(
+        source,
+        pedal,
+        BEAT..2 * BEAT,
+        &[(BEAT, 1.0, Default::default())],
+    )
+    .unwrap();
+    e.draw_controls(
+        source,
+        pedal,
+        end - BEAT..end,
+        &[(end - BEAT, 1.0, Default::default())],
+    )
+    .unwrap();
     let presses = [(BEAT, 1.0), (2 * BEAT, 0.0), (end - BEAT, 1.0)];
     assert_eq!(lane(&e, source, pedal), presses);
     assert_eq!(lane(&e, source, volume), [(0, 0.0)]);
@@ -699,7 +718,12 @@ fn what_cannot_be_drawn_leaves_everything_as_it_is() {
         (ControlKind::Controller(128), 0..20, (0, 0.0)),
         (KNOB, 0..20, (0, 0.0)),
     ] {
-        let result = e.draw_controls(source, kind, range.clone(), &[step]);
+        let result = e.draw_controls(
+            source,
+            kind,
+            range.clone(),
+            &[(step.0, step.1, Default::default())],
+        );
         assert!(result.is_err(), "{kind:?} {range:?} {step:?}");
     }
     assert_eq!(lane(&e, source, bend), [(10, 0.5)]);
@@ -1021,11 +1045,7 @@ fn stretching_an_alias_moves_notes_and_pedal_without_touching_the_original() {
     let source = e.project().clip(id).unwrap().source;
     e.add_controls(
         source,
-        &[NewControl {
-            tick: BEAT,
-            kind: ControlKind::Controller(64),
-            amount: 1.,
-        }],
+        &[NewControl::new(BEAT, ControlKind::Controller(64), 1.)],
     )
     .unwrap();
     let alias = e

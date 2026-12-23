@@ -2,13 +2,13 @@
 
 use std::cell::RefCell;
 
-use moss_project_model::{FlexMode, OverlappingAudio};
+use moss_project_model::{FlexMode, OverlappingAudio, OverlappingMidi};
 use moss_project_session::{Effect, Instrument};
 
 use super::*;
 use crate::commands::{
-    Command, ExportAllTracks, NewTracks, RenameRegions, SetOverlappingAudio, ToggleCatch,
-    ZoomVerticalOut,
+    Command, ExportAllTracks, NewTracks, RenameRegions, SetOverlappingAudio, SetOverlappingMidi,
+    ToggleCatch, ZoomVerticalOut,
 };
 use crate::mixer::examples;
 use crate::project_window::inspector::RegionEvent;
@@ -315,6 +315,13 @@ fn a_command_from_the_menu_bar_closes_an_open_menu(cx: &mut TestAppContext) {
     r.click_widget("menu-edit");
     r.cx.dispatch_action(SetOverlappingAudio {
         overlapping: OverlappingAudio::NewRegion,
+    });
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), None);
+
+    r.click_widget("menu-edit");
+    r.cx.dispatch_action(SetOverlappingMidi {
+        overlapping: OverlappingMidi::TakeFolder,
     });
     r.frames();
     assert_eq!(r.shell(|s| s.open_popup), None);

@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use moss_midi_input::InputId;
-use moss_project_model::{InputChannels, OverlappingAudio, PersonId};
+use moss_project_model::{InputChannels, OverlappingAudio, OverlappingMidi, PersonId};
 use moss_project_session::{KEYBOARD_TRANSPOSE, MOST_VOLUME_DB};
 
 pub const BUFFER_SIZES: [u32; 6] = [32, 64, 128, 256, 512, 1024];
@@ -49,6 +49,7 @@ pub struct Settings {
     pub count_in_bars: u8,
     pub input_quantize: Option<moss_project_model::Ticks>,
     pub overlapping_audio: OverlappingAudio,
+    pub overlapping_midi: OverlappingMidi,
     pub metronome_while_recording: bool,
     /// Samples, signed.
     pub recording_delay: i32,
@@ -77,6 +78,7 @@ impl Default for Settings {
             count_in_bars: 1,
             input_quantize: None,
             overlapping_audio: OverlappingAudio::default(),
+            overlapping_midi: OverlappingMidi::default(),
             metronome_while_recording: true,
             recording_delay: 0,
             disabled_midi: BTreeMap::new(),
@@ -217,6 +219,10 @@ impl Settings {
                 "recording.overlapping_audio = {}",
                 self.overlapping_audio.name()
             ),
+            format!(
+                "recording.overlapping_midi = {}",
+                self.overlapping_midi.name()
+            ),
             format!("recording.metronome = {}", self.metronome_while_recording),
             format!("recording.delay = {}", self.recording_delay),
             format!("midi.keyboard_transpose = {}", self.keyboard_transpose),
@@ -279,6 +285,9 @@ impl Settings {
                 // A later version may write these in another way. That is no damage.
                 "recording.overlapping_audio" => {
                     settings.overlapping_audio = OverlappingAudio::named(value).unwrap_or_default();
+                }
+                "recording.overlapping_midi" => {
+                    settings.overlapping_midi = OverlappingMidi::named(value).unwrap_or_default();
                 }
                 "midi.keyboard_transpose" => {
                     let semitones = value.parse().ok();
@@ -396,6 +405,8 @@ call.hear = false",
     fn a_way_to_record_that_only_a_later_version_knows_is_no_damage() {
         let settings = Settings::parse("recording.overlapping_audio = tracks").unwrap();
         assert_eq!(settings.overlapping_audio, OverlappingAudio::TakeFolder);
+        let settings = Settings::parse("recording.overlapping_midi = tracks").unwrap();
+        assert_eq!(settings.overlapping_midi, OverlappingMidi::Merge);
     }
 
     #[test]
@@ -434,6 +445,8 @@ call.hear = false",
         settings.count_in_bars = 0;
         assert_eq!(settings.overlapping_audio, OverlappingAudio::TakeFolder);
         settings.overlapping_audio = OverlappingAudio::NewRegion;
+        assert_eq!(settings.overlapping_midi, OverlappingMidi::Merge);
+        settings.overlapping_midi = OverlappingMidi::TakeFolder;
         settings.metronome_while_recording = false;
         settings.recording_delay = -5000;
         settings.disabled_midi.insert(-31, "Keys = \"A\"".into());

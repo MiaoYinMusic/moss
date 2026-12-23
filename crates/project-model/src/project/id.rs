@@ -107,6 +107,12 @@ impl ObjectId {
         }
     }
 
+    /// The same region can have different notes on two computers.
+    pub(crate) fn original_notes(folder: Self, source: Self) -> Self {
+        let parts = [folder.session, folder.number, source.session, source.number];
+        Self::derived(Self::ORIGINAL_TAKES, parts)
+    }
+
     pub(crate) fn is_original_take(self) -> bool {
         self.session == Self::ORIGINAL_TAKES
     }
@@ -383,6 +389,28 @@ mod tests {
         assert_eq!("12".parse::<FileHash>(), Err(ParseHashError));
         assert_eq!("g".repeat(64).parse::<FileHash>(), Err(ParseHashError));
         assert_eq!("é".repeat(32).parse::<FileHash>(), Err(ParseHashError));
+    }
+
+    #[test]
+    fn the_ids_of_folders_and_their_original_takes_stay_the_same() {
+        let clip = ObjectId {
+            session: 1,
+            number: 2,
+        };
+        let since = ChangeId {
+            time: 3,
+            session: 4,
+        };
+        let source = ObjectId {
+            session: 5,
+            number: 6,
+        };
+        let folder = ObjectId::folder_of(clip, since);
+        let audio = ObjectId::original_take(folder);
+        let notes = ObjectId::original_notes(folder, source);
+        assert_eq!(folder.raw(), 0xffff_ffff_ffff_fffe_898f_7e1c_e696_4921);
+        assert_eq!(audio.raw(), 0xffff_ffff_ffff_fffd_898f_7e1c_e696_4921);
+        assert_eq!(notes.raw(), 0xffff_ffff_ffff_fffd_7376_af69_c8ac_d6df);
     }
 
     #[test]

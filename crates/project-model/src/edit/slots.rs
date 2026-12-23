@@ -148,7 +148,7 @@ impl Editor {
                 .project
                 .clips()
                 .filter(|c| c.sound_from == t)
-                .map(|c| c.source)
+                .flat_map(|c| self.project.sources_of(c))
                 .collect();
             for source in sources {
                 for c in self.project.controls(source).iter() {
@@ -187,14 +187,7 @@ impl Editor {
             // A removed instance has no destination. Do not leave its
             // events for the next instance to inherit.
             let Some(kind) = kind else { continue };
-            self.put_control(
-                source,
-                &crate::NewControl {
-                    tick: c.tick,
-                    amount: c.amount,
-                    kind,
-                },
-            )?;
+            self.put_control(source, &crate::NewControl::new(c.tick, kind, c.amount))?;
         }
         Ok(())
     }

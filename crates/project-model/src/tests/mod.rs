@@ -52,6 +52,7 @@ fn plugin(name: &str, is_instrument: bool) -> Device {
 
 fn note(start: Ticks, length: Ticks, key: u8) -> NewNote {
     NewNote {
+        hold: Default::default(),
         start,
         length,
         key,
@@ -233,6 +234,10 @@ fn check(editor: &Editor) {
     for clip in project.clips() {
         assert!(project.track(clip.track).unwrap().kind.has_clips());
         assert!(project.source(clip.source).is_some());
+        if clip.kind == TrackKind::Instrument {
+            let written = editor.document().record(clip.id.0).unwrap();
+            assert_eq!(written.object(crate::Field::SOURCE), Some(clip.source.0));
+        }
         assert!(clip.start >= 0 && clip.length > 0 && clip.end() <= crate::MAX_TIME);
         assert!(clip.source_start < clip.source_end);
         assert!(clip.repeats_until >= clip.end());
@@ -241,7 +246,8 @@ fn check(editor: &Editor) {
         for section in &sections {
             assert!(clip.source_start <= section.start && section.start < section.end);
             assert!(section.end <= clip.source_end);
-            assert!(project.recording(section.source).is_some() || clip.chosen.is_none());
+            let is_audio = project.recording(section.source).is_some();
+            assert!(is_audio == (clip.kind == TrackKind::Audio) || clip.chosen.is_none());
         }
         for pair in project.flex(clip.source).points().windows(2) {
             assert!(pair[0].frame < pair[1].frame && pair[0].heard_at < pair[1].heard_at);
@@ -392,11 +398,7 @@ fn midi_fx_apply_consumes_only_an_arpeggiators_pedal() {
         let t = e.synth_track("Organ");
         let c = e.chords(t, 0, BAR);
         let source = e.project().clip(c).unwrap().source;
-        let pedal = |tick, amount| NewControl {
-            tick,
-            amount,
-            kind: Controller(64),
-        };
+        let pedal = |tick, amount| NewControl::new(tick, Controller(64), amount);
         e.add_controls(source, &[pedal(0, 1.), pedal(3 * BEAT, 0.)])
             .unwrap();
         e.insert_midi_effect(t, fx, None).unwrap();
@@ -417,11 +419,7 @@ fn midi_fx_trimmed_alias_cancels_the_carried_pedal_only_here() {
     let track = e.synth_track("Organ");
     let clip = e.chords(track, 0, BAR);
     let source = e.project().clip(clip).unwrap().source;
-    let pedal = |tick, amount| NewControl {
-        tick,
-        kind: Controller(64),
-        amount,
-    };
+    let pedal = |tick, amount| NewControl::new(tick, Controller(64), amount);
     e.add_controls(
         source,
         &[pedal(0, 1.), pedal(2 * BEAT, 0.), pedal(3 * BEAT, 1.)],

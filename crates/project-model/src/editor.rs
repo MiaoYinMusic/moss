@@ -26,7 +26,7 @@ use crate::{
 /// Every edit is one gesture, and one [`Change`]. When the function returns, the
 /// change is on disk, if the project has a folder, and [`Editor::project`] shows
 /// it. If it fails, nothing has changed. An edit that sets what is there already
-/// leaves no trace.
+/// leaves no trace. Only the notes of a very large one go ahead in steps of their own.
 pub struct Editor {
     pub(crate) me: PersonId,
     pub(crate) agent: Option<Agent>,
@@ -62,6 +62,7 @@ struct Draft {
     stale: Vec<ObjectId>,
     /// Most edits, even large rearrangements, write each field just once.
     needs_compaction: bool,
+    stretches_takes: bool,
     /// See [`Editor::note_repeated`].
     repeats: BTreeMap<(ObjectId, Field), ChangeId>,
     dirty: Dirty,
@@ -98,7 +99,65 @@ fn compacted(writes: impl IntoIterator<Item = (Write, Option<Entry>)>) -> (Writt
     })
 }
 
+/// The server takes changes of up to 4 MiB.
+const LIMIT: usize = 4 * 1024 * 1024;
+
+/// For takes of notes, this leaves some room.
+const LARGE: usize = 3584 * 1024;
+
+/// The label of the steps before that of a large recording, see [`Editor::finish_in_parts`].
+const PREPARE_TAKES: &str = "Prepare MIDI Takes";
+
+/// About 2.5 MiB if each of them moves a knob of a plug-in.
+const WRITES_IN_A_PART: usize = 24_000;
+
 impl Draft {
+    /// The new sources of a recording of takes, or of a copy. That can come from a region
+    /// without takes any more. Then what was held over an edge still says so.
+    fn sources_to_prepare(&self) -> BTreeSet<ObjectId> {
+        let writes = &self.change.writes;
+        if !writes
+            .iter()
+            .any(|w| matches!(w.field, Field::NOTES | Field::HOLD_FROM | Field::HOLD_TO))
+        {
+            return BTreeSet::new();
+        }
+        let born = writes
+            .iter()
+            .filter(|w| matches!(w.value, Value::Birth(Birth::Midi { .. })));
+        born.map(|w| w.object).collect()
+    }
+
+    /// A redo has an origin even for values written for the first time.
+    fn size_of_redo(&self) -> usize {
+        let of = self.change.id;
+        let latest = ChangeId {
+            time: crate::change::LATEST,
+            ..of
+        };
+        let mut redo = self.change.clone();
+        redo.id = latest;
+        redo.seen = u64::MAX;
+        redo.kind = ChangeKind::Redo(latest);
+        redo.label = format!("Redo {}", redo.label);
+        for write in &mut redo.writes {
+            write.origin.get_or_insert(of);
+        }
+        redo.to_bytes().len()
+    }
+
+    /// Whether the others could not get it, or its undo. What fits stays one step, so that the
+    /// edits that somebody else makes at the same time find it whole.
+    fn is_large(&self) -> bool {
+        let takes = self.change.writes.iter().any(|w| w.field == Field::NOTES);
+        self.exceeds(if takes { LARGE } else { LIMIT })
+    }
+
+    fn exceeds(&self, limit: usize) -> bool {
+        // `finish` can add a byte.
+        self.change.to_bytes().len() + 1 > limit || self.size_of_undo() > limit
+    }
+
     /// The name of each action and what it has written, as if it had been a change of its own.
     fn writes_of_actions(&mut self) -> Vec<(String, Vec<Write>)> {
         let mut end = self.before.len();
@@ -516,6 +575,32 @@ impl Editor {
             && !self.folder().is_some_and(ProjectFolder::is_read_only)
     }
 
+    /// The project as it would be after these edits. Nothing is changed, saved or shared.
+    pub fn preview(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<(), EditError>,
+    ) -> Result<Project, EditError> {
+        if self.draft.is_some() {
+            return Err(EditError::Impossible("a part of an edit cannot be tried"));
+        }
+        let before = (self.clock.last, self.next_number);
+        let mut after = None;
+        let result = self.group("", |editor| {
+            editor.keep_project();
+            edit(editor)?;
+            editor.settle();
+            after = Some(editor.project.clone());
+            // This takes all of it back, as if it had failed.
+            Err::<(), _>(EditError::Impossible("this was only tried"))
+        });
+        (self.clock.last, self.next_number) = before;
+        match (after, result) {
+            (Some(project), _) => Ok(project),
+            (None, Err(error)) => Err(error),
+            (None, Ok(())) => unreachable!("it always fails"),
+        }
+    }
+
     /// Several edits as one gesture: one step in the history, all or nothing.
     /// Inside, every edit sees the ones before it. Undo, redo, going back and
     /// saving are steps of their own and fail inside.
@@ -836,6 +921,7 @@ impl Editor {
                 before: Vec::new(),
                 stale: Vec::new(),
                 needs_compaction: false,
+                stretches_takes: false,
                 repeats: BTreeMap::new(),
                 dirty: Dirty::default(),
                 original: None,
@@ -922,6 +1008,13 @@ impl Editor {
         }
     }
 
+    /// Writes a value even if it is there already, so that it wins over older ones that have
+    /// not come yet.
+    pub(crate) fn put_again(&mut self, object: ObjectId, field: Field, value: Value) {
+        let now = self.draft.as_ref().map(|draft| draft.change.id);
+        self.put_from(object, field, value, now);
+    }
+
     /// Says that the computer has only repeated the value that it has just put here, and which
     /// edit has given it first. It does not count if the value was there already.
     pub(crate) fn note_repeated(&mut self, object: ObjectId, field: Field, first: ChangeId) {
@@ -973,7 +1066,8 @@ impl Editor {
         self.session
     }
 
-    pub(crate) fn new_id(&mut self) -> ObjectId {
+    /// A fresh ID in this editing session.
+    pub fn new_id(&mut self) -> ObjectId {
         self.next_number += 1;
         ObjectId {
             session: self.session,
@@ -1055,6 +1149,80 @@ impl Editor {
         Ok(())
     }
 
+    /// Writes the notes of `sources` in steps of their own, and then the rest as the step that
+    /// was meant. Until that is there, nothing shows them. So it can also fail in between.
+    fn finish_in_parts(
+        &mut self,
+        mut draft: Draft,
+        sources: &BTreeSet<ObjectId>,
+    ) -> Result<(), EditError> {
+        let events = draft.change.writes.iter().filter_map(|w| match w.value {
+            Value::Birth(Birth::Note { source, .. } | Birth::Control { source, .. }) => {
+                sources.contains(&source.0).then_some(w.object)
+            }
+            _ => None,
+        });
+        let music: HashSet<_> = events.chain(sources.iter().copied()).collect();
+        let is_music = |write: &Write| music.contains(&write.object);
+        // If the last step would still be too large, keep the gesture in one piece.
+        let writes = std::mem::take(&mut draft.change.writes);
+        let before = std::mem::take(&mut draft.before);
+        for (write, old) in writes.iter().zip(&before).filter(|(w, _)| !is_music(w)) {
+            draft.change.writes.push(write.clone());
+            draft.before.push(old.clone());
+        }
+        if draft.is_large() {
+            draft.change.writes = writes;
+            draft.before = before;
+            return self.finish_whole(draft, Vec::new());
+        }
+        for (write, before) in writes.iter().zip(before) {
+            self.document.restore(write.object, write.field, before);
+        }
+        self.project = Project::of(&self.document);
+        let change = draft.change;
+        let mut writes: Vec<_> = writes.into_iter().filter(is_music).collect();
+        let write = |editor: &mut Self, writes: &[Write]| {
+            for w in writes {
+                editor.put_from(w.object, w.field, w.value.clone(), w.origin);
+            }
+        };
+        let prepare = |editor: &mut Self, part: &[Write]| {
+            editor.edit(ChangeKind::Automatic, PREPARE_TAKES, |editor| {
+                if let Some(draft) = &mut editor.draft {
+                    draft.change.prepare_takes();
+                }
+                write(editor, part);
+                Ok(())
+            })
+        };
+        // Undo of one part must never separate a note from its hold.
+        writes.sort_by_key(|w| w.object);
+        let (mut start, mut end) = (0, 0);
+        for object in writes.chunk_by(|a, b| a.object == b.object) {
+            if end - start + object.len() > WRITES_IN_A_PART {
+                prepare(self, &writes[start..end])?;
+                start = end;
+            }
+            end += object.len();
+        }
+        prepare(self, &writes[start..])?;
+        self.edit(change.kind, &change.label, |editor| {
+            write(editor, &change.writes);
+            if let Some(draft) = &mut editor.draft {
+                draft.change.rest = change.rest;
+            }
+            Ok(())
+        })
+    }
+
+    /// Check the whole gesture, including other regions stretched with these.
+    pub(crate) fn stretching_takes(&mut self) {
+        if let Some(draft) = &mut self.draft {
+            draft.stretches_takes = true;
+        }
+    }
+
     fn finish(&mut self) -> Result<(), EditError> {
         let Some(mut draft) = self.draft.take() else {
             return Ok(());
@@ -1063,6 +1231,30 @@ impl Editor {
         if draft.needs_compaction {
             self.compact(&mut draft);
         }
+        if draft.stretches_takes {
+            if draft.exceeds(LIMIT) || draft.size_of_redo() > LIMIT {
+                self.draft = Some(draft);
+                self.withdraw(0);
+                self.draft = None;
+                return Err(EditError::Impossible(
+                    "These takes are too large to stretch together. Flatten the take folder first.",
+                ));
+            }
+        } else if draft.change.kind == ChangeKind::Edit && self.agent.is_none() {
+            // An agent's request is one step, or refused, see `group_within`.
+            let sources = draft.sources_to_prepare();
+            if !sources.is_empty() && draft.is_large() {
+                return self.finish_in_parts(draft, &sources);
+            }
+        }
+        self.finish_whole(draft, actions)
+    }
+
+    fn finish_whole(
+        &mut self,
+        draft: Draft,
+        actions: Vec<(String, Vec<Write>)>,
+    ) -> Result<(), EditError> {
         let Draft {
             mut change,
             repeats,

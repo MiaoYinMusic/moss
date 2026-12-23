@@ -1538,22 +1538,32 @@ impl Session {
     /// Tells the engine what to play, if that is different now.
     ///
     /// During a recording, nothing that others do may change what is heard.
-    fn update_plan(&mut self) {
+    pub(crate) fn update_plan(&mut self) {
         let is_held = self.core.transport.recording;
         let overlay = self.recording.take_overlay();
-        let (dirty, news) = &self.unplanned;
+        let (dirty, news) = &mut self.unplanned;
+        self.recording
+            .preview_takes(&mut self.core.editor, !dirty.is_empty(), &mut news.tracks);
         let has_news = !(dirty.is_empty() && news.files.is_empty() && news.tracks.is_empty());
         if !self.core.mix.is_new && overlay.is_none() && (is_held || !has_news) {
             return;
         }
         if let Some(overlay) = overlay {
+            // A take can already have landed before tick collects its edits.
+            if !is_held && let Some(before) = &self.overlay {
+                news.tracks.extend(
+                    before
+                        .iter()
+                        .filter_map(|(&id, pass)| pass.silences.map(|_| id)),
+                );
+            }
             self.overlay = (!overlay.is_empty()).then_some(overlay);
         }
         if !is_held {
             self.planner.forget(dirty, &news.files, &news.tracks);
             self.unplanned = Default::default();
         }
-        let project = self.core.editor.project();
+        let project = self.recording.project_for_playback(&self.core.editor);
         let (mix, overlay) = (&self.core.mix, self.overlay.as_ref());
         let plan = (self.planner).plan(project, &self.sounds, mix, overlay, is_held);
         self.core.engine.set_plan(plan);

@@ -2535,6 +2535,7 @@ fn a_recording_preview_can_extend_past_the_song_without_an_edit(cx: &mut TestApp
             first_frame: 0,
             frames: 48_000,
             pass: 0,
+            makes_takes: false,
             previous: None,
         });
         cx.notify();
@@ -3219,6 +3220,7 @@ fn octaves_move_regions_and_notes_in_one_step_each(cx: &mut TestAppContext) {
     r.document.update(r.cx, |w, cx| {
         w.edit(cx, |e| {
             let note = moss_project_model::NewNote {
+                hold: Default::default(),
                 start,
                 length: 100,
                 key: 120,
@@ -3283,6 +3285,7 @@ fn a_transposition_without_room_says_what_stayed(cx: &mut TestAppContext) {
             let left = e.add_midi_clip(track, 0, 2 * BAR, "Verse")?;
             let source = e.project().clip(left).unwrap().source;
             let notes = [(0, 60), (BAR, 120)].map(|(start, key)| moss_project_model::NewNote {
+                hold: Default::default(),
                 start,
                 length: BAR / 4,
                 key,
@@ -3675,6 +3678,7 @@ fn replace_selects_the_new_track_before_refresh(cx: &mut TestAppContext) {
             e.add_notes(
                 source,
                 &[moss_project_model::NewNote {
+                    hold: Default::default(),
                     start: 0,
                     length: 1000,
                     key: 60,

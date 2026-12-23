@@ -27,7 +27,9 @@ use gpui::{
     KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString,
     StyleRefinement, Task, Window, div, prelude::*, px,
 };
-use moss_project_model::{Automated, OverlappingAudio, SendId, SlotId, Ticks, TrackId, TrackKind};
+use moss_project_model::{
+    Automated, OverlappingAudio, OverlappingMidi, SendId, SlotId, Ticks, TrackId, TrackKind,
+};
 use moss_project_session::{
     Changed, KEYBOARD_TRANSPOSE, Meters, Session, ShareTarget, SharingStatus,
 };
@@ -898,6 +900,17 @@ impl ProjectWindow {
     pub fn set_overlapping_audio(&mut self, overlapping: OverlappingAudio, cx: &mut Context<Self>) {
         let result = crate::settings_window::change_settings(cx, |s| {
             s.overlapping_audio = overlapping;
+        });
+        if let Err(problem) = result {
+            self.complain(problem, cx);
+        }
+        cx.notify();
+    }
+
+    /// The same for notes.
+    pub fn set_overlapping_midi(&mut self, overlapping: OverlappingMidi, cx: &mut Context<Self>) {
+        let result = crate::settings_window::change_settings(cx, |s| {
+            s.overlapping_midi = overlapping;
         });
         if let Err(problem) = result {
             self.complain(problem, cx);

@@ -168,6 +168,7 @@ fn session_child() {
                 e.add_notes(
                     source,
                     &[NewNote {
+                        hold: Default::default(),
                         start: 0,
                         length: BEAT,
                         key: 60,

@@ -13,8 +13,8 @@ use super::*;
 use crate::demo::SplitMix64;
 use crate::{
     Agent, Automated, Bpm, BuiltIn, ChangeId, ChangeKind, Clip, ClipTarget, ControlKind, EditError,
-    FlexMode, FlexPoint, Loop, NewControl, NewTake, NewTakes, OverlappingAudio, Point, SendId,
-    Stroke, Tap, TimeSignature, UndoScope,
+    FlexMode, FlexPoint, Loop, NewControl, NewMidiTake, NewTake, NewTakes, OverlappingAudio, Point,
+    SendId, Stroke, Tap, TimeSignature, UndoScope,
 };
 
 fn seed_range(count: u64) -> std::ops::Range<u64> {
@@ -377,6 +377,7 @@ impl Session {
             (24, Some(_), _, _, Some(source)) => {
                 e.add_notes(source, &[note(tick, BEAT, number as u8 % 128)])?;
                 let control = NewControl {
+                    hold: Default::default(),
                     tick,
                     kind: if number.is_multiple_of(3) {
                         ControlKind::Parameter {
@@ -440,7 +441,10 @@ impl Session {
                         source,
                         ControlKind::PitchBend,
                         tick..tick + BAR,
-                        &[(tick, 0.5), (tick + BEAT, -0.5)],
+                        &[
+                            (tick, 0.5, Default::default()),
+                            (tick + BEAT, -0.5, Default::default()),
+                        ],
                     )?,
                     4 => {
                         let first = e.project().controls(source).first().copied();
@@ -459,12 +463,32 @@ impl Session {
             (40 | 41, _, Some(track), ..) => {
                 let into = clip.filter(|_| !number.is_multiple_of(3));
                 let played = [note(tick, BAR, 62), note(tick + BAR, BEAT, 64)];
-                let pedal = NewControl {
-                    tick,
-                    kind: ControlKind::Controller(64),
-                    amount: 1.0,
-                };
-                e.record_midi(track, into, tick, tick + 2 * BAR, &played, &[pedal])?;
+                let pedal = NewControl::new(tick, ControlKind::Controller(64), 1.0);
+                if number.is_multiple_of(2) {
+                    // So few numbers that the parts of different recordings meet.
+                    let edge = |n: u128| Some(crate::ObjectId::from_raw(1 + n % 3));
+                    let i = tick as u128 / 7;
+                    let hold = crate::Hold {
+                        from: edge(i),
+                        to: edge(i + 1),
+                    };
+                    let held = |start, length, key| NewNote {
+                        hold,
+                        ..note(start, length, key)
+                    };
+                    let pass = |key| NewMidiTake {
+                        start: tick,
+                        end: tick + 2 * BAR,
+                        notes: vec![held(tick, BAR, key), held(tick + BAR, BEAT, key + 2)],
+                        controls: vec![NewControl { hold, ..pedal }],
+                        ..Default::default()
+                    };
+                    let takes = [pass(62), pass(65), pass(68)];
+                    let count = 1 + number / 2 % 3;
+                    e.record_midi_takes(track, into, &takes[..count], Some(number % count))?;
+                } else {
+                    e.record_midi(track, into, tick, tick + 2 * BAR, &played, &[pedal])?;
+                }
             }
             (42, _, Some(track), ..) => {
                 let modes = [None, Some(FlexMode::Slicing), Some(FlexMode::Polyphonic)];

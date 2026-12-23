@@ -18,7 +18,7 @@ Choose a server in Settings → Sharing. Follow the [invitation steps](../guide/
 - Anyone can bypass or remove effects after an instrument. MIDI effects before it follow the instrument. If it has an owner, only that person can edit, bypass or remove them.
 - The owner of the instrument a region uses can edit its notes. Built-in instruments have no owner, so everyone can edit their notes.
 - If several instruments share a source, you need permission to edit notes on all of them. Otherwise, select the region on your own instrument and press ⌃A to make an independent copy first.
-- Everyone can edit other material, including recordings, comps, region positions and track volume. Only the person who recorded a take can delete it.
+- Everyone can edit other material, including recordings, comps, region positions and track volume. Only the person who recorded a take can delete it. This holds for MIDI takes too. Choosing a MIDI take changes notes, so the owner of the instrument does that.
 - Members with the same plug-in installed can choose Take Over. History records the change so work can continue after the original owner leaves.
 
 Taking over an instrument also transfers the same owner’s effects that follow it, up to the first active third-party effect owned by someone else. Built-in and bypassed effects do not break the group. One ⌘Z returns them all. The previous owner gets a message naming the new owner, track and plug-in and explaining how to take it back.
@@ -91,6 +91,8 @@ An agent can see who is speaking, adjust other people’s volume on this Mac and
 While B records, others see that B is recording. Moss writes files locally first. Regions and waveforms appear as soon as recording stops. Audio uploads in the background. A colored dot before another person’s take name identifies the person who recorded it.
 
 If both people record over the same region at once, both takes go into one folder. You hear the take that finished last. Neither person can undo the folder with ⌘Z. Each can delete their own take.
+
+**[MIDI takes](../guide/key-commands.md#midi-takes) need a Moss newer than 0.2.9 on every Mac.** Moss tells you when somebody in the song has an older version. As soon as anybody records MIDI takes, an older Moss stops syncing this song and asks for an update. It can go on with its own copy until then, and that work is merged after the update. Merge, the default, works with older versions.
 
 If both swipe for the first time together, each gets a comp. You hear the later one and can choose the other from the menu. If a comp already exists, Moss combines the edits. At the same position, the later edit wins.
 

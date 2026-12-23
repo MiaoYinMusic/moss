@@ -605,11 +605,7 @@ fn impossible_notes_are_refused() {
 fn recorded_notes_make_a_region_or_go_into_one() {
     let mut e = editor(0);
     let track = e.synth_track("Serum");
-    let pedal = NewControl {
-        tick: BAR + BEAT,
-        kind: ControlKind::Controller(64),
-        amount: 1.0,
-    };
+    let pedal = NewControl::new(BAR + BEAT, ControlKind::Controller(64), 1.0);
     let clip = e
         .record_midi(
             track,
@@ -737,11 +733,7 @@ fn what_is_recorded_before_a_region_keeps_its_time() {
     let mut e = editor(0);
     let track = e.synth_track("Serum");
     let clip = e.add_midi_clip(track, 4 * BAR, BAR, "").unwrap();
-    let pedal = |tick, amount| NewControl {
-        tick,
-        kind: ControlKind::Controller(64),
-        amount,
-    };
+    let pedal = |tick, amount| NewControl::new(tick, ControlKind::Controller(64), amount);
     let played = [
         note(2 * BAR + BEAT, BEAT, 60),
         // Held until after the region begins.

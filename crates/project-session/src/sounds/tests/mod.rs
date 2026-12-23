@@ -85,6 +85,7 @@ impl Stage {
 
     fn add_note(&mut self, source: SourceId, key: u8) {
         let note = NewNote {
+            hold: Default::default(),
             start: 0,
             length: TICKS_PER_QUARTER,
             key,
@@ -453,6 +454,7 @@ fn the_effects_of_a_file_are_heard_once() {
     let clip = rig.edit(|editor| editor.add_midi_clip(track, 0, BAR, ""));
     let source = rig.project().clip(clip.unwrap()).unwrap().source;
     let note = NewNote {
+        hold: Default::default(),
         start: 0,
         length: BAR / 2,
         key: 60,

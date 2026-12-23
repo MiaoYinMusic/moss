@@ -73,6 +73,7 @@ fn sing_frames(rig: &mut Rig, frames: u64) -> (TrackId, ClipId) {
 
 fn play_notes(rig: &mut Rig, track: TrackId, start: Ticks, keys: &[u8]) -> ClipId {
     let notes = keys.iter().zip(0..).map(|(key, beat)| NewNote {
+        hold: Default::default(),
         start: beat * BEAT,
         length: BEAT / 2,
         key: *key,
@@ -1815,6 +1816,7 @@ fn an_effect_is_heard_while_a_region_that_was_cut_is_rendered_again() {
     let clip = play_notes(&mut anna, track, 0, &[60, 64]);
     let source = anna.project().clip(clip).unwrap().source;
     let long = NewNote {
+        hold: Default::default(),
         start: 2 * BEAT,
         length: 3 * BEAT / 2,
         key: 67,
@@ -1868,6 +1870,7 @@ fn sampler_is_shared_even_when_the_next_effect_is_owned() {
     assert_eq!(ben.editor().slot_locked_by(slot), None);
     assert_eq!(peak(&bounce(&mut ben)), 0.);
     let note = NewNote {
+        hold: Default::default(),
         start: BEAT,
         length: BEAT,
         key: 60,
@@ -2318,6 +2321,7 @@ fn a_built_in_instrument_steers_an_owned_effect_for_everybody() {
         // Ben plays the trigger, too: its notes and its knobs are his as well.
         let source = ben.project().clip(clip).unwrap().source;
         let note = NewNote {
+            hold: Default::default(),
             start: 3 * BEAT,
             length: BEAT / 2,
             key: 36,
@@ -2664,6 +2668,7 @@ fn midi_fx_shared_synth_apply_and_undo() {
             e.add_notes(
                 source,
                 &[NewNote {
+                    hold: Default::default(),
                     start: 0,
                     length: BEAT,
                     key: 67,
@@ -2673,21 +2678,9 @@ fn midi_fx_shared_synth_apply_and_undo() {
             e.add_controls(
                 source,
                 &[
-                    NewControl {
-                        tick: 0,
-                        kind: ControlKind::Controller(1),
-                        amount: 0.2,
-                    },
-                    NewControl {
-                        tick: 0,
-                        kind: ControlKind::Controller(64),
-                        amount: 1.,
-                    },
-                    NewControl {
-                        tick: 3 * BEAT,
-                        kind: ControlKind::Controller(64),
-                        amount: 0.,
-                    },
+                    NewControl::new(0, ControlKind::Controller(1), 0.2),
+                    NewControl::new(0, ControlKind::Controller(64), 1.),
+                    NewControl::new(3 * BEAT, ControlKind::Controller(64), 0.),
                 ],
             )?;
             Ok(())
@@ -3562,6 +3555,7 @@ fn sampler_slice_methods_keep_drum_frames_and_replay_the_loop() {
         let source = e.project().clip(midi).unwrap().source;
         let notes: Vec<_> = (0..4)
             .map(|i| NewNote {
+                hold: Default::default(),
                 start: i * BEAT,
                 length: BEAT,
                 key: 36 + i as u8,

@@ -162,6 +162,11 @@ impl Session {
     /// it is off.
     pub fn set_cycle(&mut self, cycle: Option<(Ticks, Ticks)>, is_on: bool) {
         self.core.set_cycle(cycle, is_on);
+        if self.recording.records_midi_takes() {
+            self.recording.hear(&self.core);
+            self.recording.update_overlay();
+            self.update_plan();
+        }
         self.sharing.song_changed(&mut self.core);
     }
 
@@ -210,21 +215,26 @@ impl Session {
             true => here,
             false => start.unwrap_or(here),
         };
-        let result = self.recording.start(&mut self.core, from);
+        match self.recording.prepare(&mut self.core, from) {
+            Err(error) => {
+                self.sharing.come_back(&mut self.core);
+                return Err(error);
+            }
+            // The first block can run before the next tick.
+            Ok(true) => self.update_plan(),
+            Ok(false) => {}
+        }
+        self.recording.start(&mut self.core, from);
         if !self.recording.can_audition() {
             self.stop_sample(None);
         }
-        if result.is_err() {
-            self.sharing.come_back(&mut self.core);
-        }
-        result
+        Ok(())
     }
 
     /// Ends a recording without keeping it, and stops.
     pub fn cancel_recording(&mut self) {
         let was_recording = self.core.transport.recording;
-        self.sounds.end_note_rides(&mut self.core);
-        self.recording.cancel(&mut self.core);
+        self.end_recording(true);
         if was_recording {
             self.core.stop_playing();
         }
@@ -233,8 +243,20 @@ impl Session {
     /// Ends a recording and keeps it, because the playhead goes somewhere else.
     fn punch_out(&mut self) {
         if self.core.transport.recording {
-            self.sounds.end_note_rides(&mut self.core);
+            self.end_recording(false);
+        }
+    }
+
+    fn end_recording(&mut self, cancel: bool) {
+        let takes = self.recording.records_midi_takes();
+        self.sounds.end_note_rides(&mut self.core);
+        if cancel {
+            self.recording.cancel(&mut self.core);
+        } else {
             self.recording.stop(&mut self.core);
+        }
+        if takes {
+            self.update_plan();
         }
     }
 }

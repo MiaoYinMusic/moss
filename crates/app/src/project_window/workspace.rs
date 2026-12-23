@@ -900,7 +900,7 @@ impl Workspace {
         self.people = (project.people())
             .map(|p| (p.id, person_colour(project, p.id, p.colour)))
             .collect();
-        let mut sources = HashMap::new();
+        let mut shared = HashMap::new();
         for c in project.clips() {
             self.lanes.entry(c.track).or_default().push(Entry {
                 id: c.id,
@@ -918,14 +918,18 @@ impl Workspace {
             if c.kind != TrackKind::Instrument {
                 continue;
             }
-            // Split halves share a source too, but show disjoint windows.
-            let others = sources.entry(c.source).or_insert_with(Vec::<&Clip>::new);
-            for other in others.iter() {
-                if other.source_start < c.source_end && other.source_end > c.source_start {
-                    self.aliases.extend([c.id, other.id]);
+            // Split halves share a source too, but show disjoint windows. Takes are shared
+            // even if each region plays another one.
+            let folder = c.chosen.map(|chosen| chosen.folder.raw());
+            for of in [Some(c.source.raw()), folder].into_iter().flatten() {
+                let others = shared.entry(of).or_insert_with(Vec::<&Clip>::new);
+                for other in others.iter() {
+                    if other.source_start < c.source_end && other.source_end > c.source_start {
+                        self.aliases.extend([c.id, other.id]);
+                    }
                 }
+                others.push(c);
             }
-            others.push(c);
         }
         for lane in self.lanes.values_mut() {
             lane.sort_by_key(|entry| entry.start);
@@ -1026,6 +1030,12 @@ impl Workspace {
     }
 
     /// Whether a change of its notes changes another region as well.
+    /// Whether a selected take folder can have comps. Takes of notes play as a whole.
+    pub fn has_audio_takes(&self) -> bool {
+        let mut folders = self.selected_regions().filter(|clip| clip.chosen.is_some());
+        folders.any(|clip| clip.kind == TrackKind::Audio)
+    }
+
     pub fn is_alias(&self, id: ClipId) -> bool {
         self.aliases.contains(&id)
     }

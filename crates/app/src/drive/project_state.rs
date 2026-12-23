@@ -4,7 +4,7 @@
 use std::fmt::Write;
 
 use gpui::App;
-use moss_project_model::{Automated, MIN_VOLUME_DB, Project, Track, TrackId};
+use moss_project_model::{Automated, MIN_VOLUME_DB, Project, Track, TrackId, TrackKind};
 use moss_project_session::{AutomationMode, CallStatus, Session, SharingStatus};
 
 use crate::application;
@@ -308,7 +308,13 @@ fn write_track(
             writeln!(out, "    plays {:?}", folder.name_of(chosen.choice))?;
             for take in &folder.takes {
                 let (name, start, end) = (&take.name, take.start, take.end);
-                writeln!(out, "    take {name:?} {start}..{end}")?;
+                match folder.kind {
+                    TrackKind::Instrument => {
+                        let count = project.notes(take.source).len();
+                        writeln!(out, "    take {name:?} with {count} notes")?;
+                    }
+                    _ => writeln!(out, "    take {name:?} {start}..{end}")?,
+                }
             }
             for section in project.sections(clip) {
                 let take = section.take.and_then(|id| folder.take(id));

@@ -258,15 +258,8 @@ fn loops_split_inside_a_pass_and_each_track_keeps_what_it_played() {
     let lane = Automated::Parameter(e.project().instrument(track).unwrap().id, 7);
     e.add_points(lane, &[(0, 0.1), (2 * BEAT, 0.9)]).unwrap();
     let kind = ControlKind::Controller(10);
-    e.add_controls(
-        source,
-        &[NewControl {
-            tick: BEAT / 2,
-            kind,
-            amount: 0.75,
-        }],
-    )
-    .unwrap();
+    e.add_controls(source, &[NewControl::new(BEAT / 2, kind, 0.75)])
+        .unwrap();
     let version = e.render(keys).unwrap();
     e.pin_version(keys, Some(version)).unwrap();
     let audio = e.audio_track();

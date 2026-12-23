@@ -695,9 +695,10 @@ impl Editor {
         let gone = gone.filter_map(|w| self.project.clip(ClipId(w.object)));
         let mut gone: Vec<_> = gone.cloned().collect();
         gone.sort_by_key(|clip| (clip.start, clip.id));
-        let copies = join.writes.iter().filter_map(|write| {
+        let sources = join.writes.iter().filter(|w| w.field == Field::SOURCE);
+        let copies = sources.filter_map(|write| {
             let region = write.object;
-            let source = source_in(join, region).filter(|_| write.field == Field::SOURCE)?;
+            let source = source_in(join, region)?;
             let to = join.writes.iter().find_map(|w| match &w.value {
                 Value::Placement(to) if w.object == region => Some(to),
                 _ => None,
@@ -740,19 +741,11 @@ impl Editor {
 
     fn music_in(&self, source: SourceId) -> Music {
         let notes = self.project.notes(source);
-        let notes = notes.iter().map(|note| NewNote {
-            start: note.start,
-            length: note.length,
-            key: note.key,
-            velocity: note.velocity,
-        });
         let controls = self.project.controls(source);
-        let controls = controls.iter().map(|control| NewControl {
-            tick: control.tick,
-            kind: control.kind,
-            amount: control.amount,
-        });
-        (notes.collect(), controls.collect())
+        (
+            notes.iter().map(NewNote::from).collect(),
+            controls.iter().map(NewControl::from).collect(),
+        )
     }
 
     /// Replaces those copies that would be others. Returns how many it has written.
@@ -760,7 +753,7 @@ impl Editor {
         let source = copies.source;
         let notes = |music: &Music| music.0.clone().into_iter();
         let (gone, new) = difference(notes(&copies.old), notes(&copies.new));
-        let key = |c: &NewControl| (c.tick, c.kind, c.amount.to_bits());
+        let key = |c: &NewControl| (c.tick, c.kind, c.amount.to_bits(), c.hold);
         let controls = |music: &Music| music.1.iter().map(key).collect::<Vec<_>>().into_iter();
         let (gone_controls, new_controls) =
             difference(controls(&copies.old), controls(&copies.new));
@@ -785,33 +778,27 @@ impl Editor {
             EditError::Impossible("somebody has changed the note there as well");
         let mut there = self.project.notes(source).to_vec();
         for old in gone {
-            let is_it = |note: &Note| {
-                (note.start, note.length, note.key, note.velocity)
-                    == (old.start, old.length, old.key, old.velocity)
-            };
+            let is_it = |note: &Note| NewNote::from(note) == old;
             let at = there.iter().position(is_it).ok_or(CHANGED)?;
             self.put(there.swap_remove(at).id, Field::DELETED, true);
         }
         // It can have got there before, if several have joined the same.
-        let key = |start, length, key, velocity| (start, length, key, velocity);
-        let known = there.iter();
-        let known = known.map(|n| key(n.start, n.length, n.key, n.velocity));
-        let mut known: HashSet<_> = known.collect();
+        let mut known: HashSet<_> = there.iter().map(NewNote::from).collect();
         for note in &new {
-            match known.insert(key(note.start, note.length, note.key, note.velocity)) {
+            match known.insert(*note) {
                 true => drop(self.put_note(source, note)?),
                 false => count -= 1,
             }
         }
         let mut there = self.project.controls(source).to_vec();
         for old in gone_controls {
-            let is_it = |c: &Control| (c.tick, c.kind, c.amount.to_bits()) == old;
+            let is_it = |c: &Control| (c.tick, c.kind, c.amount.to_bits(), c.hold) == old;
             let at = there.iter().position(is_it).ok_or(CHANGED)?;
             self.put(there.swap_remove(at).id, Field::DELETED, true);
         }
-        for (tick, kind, amount) in new_controls {
-            let amount = f32::from_bits(amount);
-            self.put_control(source, &NewControl { tick, kind, amount })?;
+        for (tick, kind, amount, hold) in new_controls {
+            let control = NewControl::new(tick, kind, f32::from_bits(amount));
+            self.put_control(source, &NewControl { hold, ..control })?;
         }
         Ok(count)
     }
@@ -829,6 +816,16 @@ pub(super) fn source_in(change: &Change, region: ObjectId) -> Option<SourceId> {
 
 /// The notes and controller events that a change has made in a source.
 fn copied_in(change: &Change, source: SourceId) -> Music {
+    let mut holds = HashMap::<_, crate::Hold>::new();
+    for w in &change.writes {
+        if let Value::Object(id) = w.value {
+            match w.field {
+                Field::HOLD_FROM => holds.entry(w.object).or_default().from = Some(id),
+                Field::HOLD_TO => holds.entry(w.object).or_default().to = Some(id),
+                _ => {}
+            }
+        }
+    }
     let mut music = Music::default();
     for write in &change.writes {
         match write.value {
@@ -844,6 +841,7 @@ fn copied_in(change: &Change, source: SourceId) -> Music {
                     length,
                     key,
                     velocity,
+                    hold: holds.get(&write.object).copied().unwrap_or_default(),
                 });
             }
             Value::Birth(Birth::Control {
@@ -852,7 +850,9 @@ fn copied_in(change: &Change, source: SourceId) -> Music {
                 kind,
                 amount,
             }) if of == source => {
-                music.1.push(NewControl { tick, kind, amount });
+                let hold = holds.get(&write.object).copied().unwrap_or_default();
+                let control = NewControl::new(tick, kind, amount);
+                music.1.push(NewControl { hold, ..control });
             }
             _ => {}
         }

@@ -112,6 +112,7 @@ fn notes(editor: &mut Editor) -> (TrackId, Clip) {
     let clip = editor.add_midi_clip(track, BAR, 2 * BAR, "").unwrap();
     let clip = editor.project().clip(clip).unwrap().clone();
     let note = NewNote {
+        hold: Default::default(),
         start: BAR,
         length: BAR / 4,
         key: 60,
@@ -148,6 +149,7 @@ fn publish_as(editor: &mut Editor, track: TrackId, clip: &Clip, file: FileHash) 
 
 fn add_note(editor: &mut Editor, clip: &Clip, key: u8) {
     let note = NewNote {
+        hold: Default::default(),
         start: 0,
         length: BAR,
         key,
@@ -454,6 +456,7 @@ fn during_a_recording_others_change_nothing_that_is_heard() {
     let overlay = Overlay {
         notes: [played].into(),
         controls: [].into(),
+        silences: None,
     };
     let mut soloed = Mix {
         soloed: [TrackId::from_raw(9)].into(),
@@ -1140,4 +1143,42 @@ fn a_print_has_the_notes_if_its_owner_hears_them_with_the_effect() {
         assert_eq!(theirs.clips.len(), 1);
         assert!(!theirs.is_instrument && theirs.notes.is_empty());
     }
+}
+
+#[test]
+fn a_new_take_silences_the_files_of_the_ones_before_it() {
+    // The regions of a track can also come from files, for effects that do not run here.
+    let clip = |start, end| PlanClip {
+        start,
+        end,
+        samples: Arc::from([]),
+        reversed: false,
+        first_frame: 7,
+        gain: 1.0,
+        fade_in: Fade::over(5),
+        fade_out: Fade::over(5),
+    };
+    let clips: Arc<[PlanClip]> =
+        [clip(0, 40), clip(10, 200), clip(100, 120), clip(300, 400)].into();
+    let mut overlay = Overlay {
+        silences: Some((100, 300)),
+        ..Overlay::default()
+    };
+    let left = overlay.outside(&clips);
+    let left = left.iter().map(|c| (c.start, c.end, c.fade_out.frames));
+    assert!(left.eq([(0, 40, 5), (10, 100, 0), (300, 400, 5)]));
+    overlay.silences = None;
+    assert!(Arc::ptr_eq(&overlay.outside(&clips), &clips));
+}
+
+pub(crate) fn live_track(
+    project: &Project,
+    track: TrackId,
+    overlay: Option<&BTreeMap<TrackId, Overlay>>,
+) -> PlanTrack {
+    let mut material = Fake::default();
+    material.live.insert(track);
+    let mut planner = Planner::default();
+    let mut plan = planner.plan(project, &material, &Mix::default(), overlay, false);
+    plan.tracks.remove(0)
 }

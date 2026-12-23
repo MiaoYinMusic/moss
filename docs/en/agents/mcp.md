@@ -64,9 +64,11 @@ Set `action` in `transport` to `play` (optional `at`), `stop`, `seek` (requires 
 
 `{"action":"overlapping_audio"}` tells what the person’s next recording does where audio regions already are. Add `mode` to change it. With `take_folder` the recording becomes [a take of every region it overlaps](../guide/key-commands.md#what-becomes-a-take). With `new_region` it becomes a region of its own. The setting stays on this Mac, outside the project, and can’t be undone. It also works during recording but leaves the current recording alone.
 
+`{"action":"overlapping_midi"}` is the same choice for notes. With `take_folder` each pass of the cycle becomes [a MIDI take](../guide/key-commands.md#midi-takes). With `merge`, the default, all passes go into the region.
+
 The action `keyboard_transpose` sets [Keyboard Transpose](../features/instruments-and-routing.md#play-in-another-key). Give `semitones` from −24 to 24, as in `{"action":"keyboard_transpose","semitones":2}`. It applies to keys that the person presses from then on, even during recording. It is no edit of the project and has no undo step. To shift existing notes, use `do`.
 
-Every reply gives `playing`, `cycle_is_on`, `overlapping_audio` and `keyboard_transpose`. `pointing.keyboard_transpose` in `look` appears only while the value is not 0.
+Every reply gives `playing`, `cycle_is_on`, `overlapping_audio`, `overlapping_midi` and `keyboard_transpose`. `pointing.keyboard_transpose` in `look` appears only while the value is not 0.
 
 ### Voice chat
 
@@ -106,7 +108,7 @@ Jobs continue after an ordinary connection loss. An authorized agent with the sa
 
 - Agents and people use the same editing interface and follow the same plug-in ownership rules.
 - Installing a native plug-in requires approval in the window. MCP gives agents no way to turn on the microphone, send invitations or export audio to arbitrary directories.
-- Agents can’t start recording, delete files from the computer or change options in Settings. `arm_tracks`, `set_track_inputs` and `overlapping_audio` in `transport` prepare for recording. A person must start recording. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place.
+- Agents can’t start recording, delete files from the computer or change options in Settings. `arm_tracks`, `set_track_inputs` and `overlapping_audio` and `overlapping_midi` in `transport` prepare for recording. A person must start recording. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place.
 
 Import only files the person explicitly specifies. A shared project sends those files to the collaborator.
 

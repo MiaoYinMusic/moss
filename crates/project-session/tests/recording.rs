@@ -10,8 +10,9 @@ use std::time::Duration;
 use moss_media_files::{Sound, Store};
 use moss_midi_input::Message;
 use moss_project_model::{
-    Choice, Clip, ClipTarget, ControlKind, EditError, FileHash, OverlappingAudio, Person, PersonId,
-    TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind, UndoScope,
+    Choice, Clip, ClipTarget, ControlKind, EditError, FileHash, NewNote, OverlappingAudio,
+    OverlappingMidi, Person, PersonId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
+    UndoScope,
 };
 use moss_project_session::{
     LiveEvent, MidiEvent, OfflineInput, Preferences, SAMPLE_RATE, SessionError,
@@ -177,6 +178,112 @@ fn the_passes_of_the_cycle_merge() {
     assert_eq!((clip.start, clip.end()), (BAR, 2 * BAR));
     rig.undo(UndoScope::Edits).unwrap();
     assert!(clips(&rig, track).is_empty());
+}
+
+/// The keys of each take of a region, and the name of the one that plays.
+fn takes_of(rig: &Rig, clip: &Clip) -> (Vec<Vec<u8>>, String) {
+    let folder = rig.project().takes_of(clip).unwrap();
+    let keys = folder.takes.iter().map(|take| {
+        let notes = rig.project().notes(take.source);
+        notes.iter().map(|note| note.key).collect()
+    });
+    let name = folder.name_of(clip.chosen.unwrap().choice);
+    (keys.collect(), name.to_owned())
+}
+
+#[test]
+fn every_pass_of_the_cycle_is_a_take_and_only_the_last_one_is_heard() {
+    let (mut rig, track) = pianist();
+    let preferences = Preferences {
+        metronome_while_recording: false,
+        count_in_bars: 0,
+        overlapping_midi: OverlappingMidi::TakeFolder,
+        ..Preferences::default()
+    };
+    rig.set_preferences(preferences).unwrap();
+    rig.tick();
+    rig.set_cycle(Some((0, BAR)), true);
+    let clip = rig.edit(|e| e.add_midi_clip(track, 0, BAR, "Old")).unwrap();
+    let source = rig.project().clip(clip).unwrap().source;
+    let old = NewNote {
+        hold: Default::default(),
+        start: 3 * BEAT,
+        length: BEAT / 2,
+        key: 40,
+        velocity: 127,
+    };
+    rig.edit(|e| e.add_notes(source, &[old])).unwrap();
+    rig.play();
+    assert!(
+        peak(&rig.play_for(BAR_TIME)) > 0.01,
+        "the old notes can be heard"
+    );
+    rig.stop();
+    rig.play_for(BAR_TIME);
+
+    rig.seek(0);
+    rig.record().unwrap();
+    // A choice for the next recording leaves this one alone.
+    rig.set_overlapping_midi(OverlappingMidi::Merge);
+    rig.play_for(Duration::from_millis(100));
+    for key in [60, 62] {
+        tap(&mut rig, key, Duration::from_millis(200));
+        let rest = rig.play_for(BAR_TIME - Duration::from_millis(200));
+        // Neither the region nor the pass before sounds again. This one has died away.
+        let rest = &rest[rest.len() / 2..];
+        assert!(peak(rest) < 1e-3, "{key}: {}", peak(rest));
+        assert_eq!(rig.recording()[0].notes.len(), 0, "it is a new pass");
+    }
+    // Somebody plays a wrong note, and stops.
+    tap(&mut rig, 64, Duration::from_millis(100));
+    rig.stop();
+
+    let clip = only_clip(&rig, track);
+    // The new attack replaces the downbeat that straddles the stop.
+    let keys = vec![vec![40], vec![60], vec![62], vec![64]];
+    assert_eq!(takes_of(&rig, &clip), (keys, "Take 3".to_owned()));
+    assert_eq!((clip.start, clip.end()), (0, BAR));
+    let heard: Vec<_> = played(&rig, track).iter().map(|note| note.2).collect();
+    assert_eq!(heard, [62]);
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
+    assert_eq!(only_clip(&rig, track).source, source);
+    let heard: Vec<_> = played(&rig, track).iter().map(|note| note.2).collect();
+    assert_eq!(heard, [40]);
+}
+
+#[test]
+fn punching_into_a_region_makes_a_take_with_the_rest_of_it() {
+    let (mut rig, track) = pianist();
+    rig.set_overlapping_midi(OverlappingMidi::TakeFolder);
+    let clip = rig
+        .edit(|e| e.add_midi_clip(track, 0, 4 * BAR, ""))
+        .unwrap();
+    let source = rig.project().clip(clip).unwrap().source;
+    let old = [0, 1, 2, 3].map(|bar| NewNote {
+        hold: Default::default(),
+        start: bar * BAR,
+        length: BEAT,
+        key: 40 + bar as u8,
+        velocity: 100,
+    });
+    rig.edit(|e| e.add_notes(source, &old)).unwrap();
+    rig.play_from(BAR - BEAT);
+    rig.play_for(BEAT_TIME / 2);
+    rig.record().unwrap();
+    rig.play_for(BEAT_TIME);
+    let (start, end) = tap(&mut rig, 60, BEAT_TIME);
+    rig.play_for(2 * BEAT_TIME);
+    rig.record().unwrap();
+    let expected = [
+        (0, BEAT, 40),
+        (start, end, 60),
+        (2 * BAR, 2 * BAR + BEAT, 42),
+        (3 * BAR, 3 * BAR + BEAT, 43),
+    ];
+    assert_played(&rig, track, &expected);
+    let clip = only_clip(&rig, track);
+    assert_eq!(takes_of(&rig, &clip).1, "Take 2");
+    assert_eq!((clip.start, clip.end()), (0, 4 * BAR));
 }
 
 #[test]
@@ -421,6 +528,7 @@ fn notes_that_were_cut_off_do_not_come_back() {
         let clip = e.add_midi_clip(track, 0, 2 * BAR, "Verse")?;
         let source = e.project().clip(clip).unwrap().source;
         let note = |start, key| moss_project_model::NewNote {
+            hold: Default::default(),
             start,
             length: BEAT,
             key,
@@ -651,6 +759,34 @@ fn notes_survive_a_crash() {
     assert_eq!(bend.map(|bend| bend.amount), Some(-0.5));
     assert_eq!(unfinished(&rig), (0, 1));
     assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
+}
+
+#[test]
+fn a_crash_leaves_the_takes_of_notes_apart() {
+    let (mut rig, track) = pianist();
+    rig.set_overlapping_midi(OverlappingMidi::TakeFolder);
+    rig.set_cycle(Some((BAR, 2 * BAR)), true);
+    rig.record().unwrap();
+    rig.play_for(BAR_TIME + BEAT_TIME);
+    for key in [60, 62] {
+        tap(&mut rig, key, BEAT_TIME);
+        rig.play_for(3 * BEAT_TIME);
+    }
+    let folder = rig.song().join("unfinished");
+    let files = std::fs::read_dir(&folder).unwrap();
+    let mut files = files.map(|file| file.unwrap().path());
+    let file = files.find(|path| path.is_file()).unwrap();
+    let left = std::fs::read(&file).unwrap();
+    rig.cancel_recording();
+    rig.close();
+    std::fs::write(&file, left).unwrap();
+    rig.open();
+    // It has nothing to do with what is chosen now.
+    rig.set_overlapping_midi(OverlappingMidi::Merge);
+    let found = rig.interrupted_recordings()[0].path.clone();
+    rig.recover_recording(&found).unwrap();
+    let clip = only_clip(&rig, track);
+    assert_eq!(takes_of(&rig, &clip).0, [vec![60], vec![62]]);
 }
 
 #[test]
@@ -2251,4 +2387,251 @@ fn two_people_each_record_a_duet_and_receive_the_other_performance() {
             })
         },
     );
+}
+
+#[test]
+fn the_old_pedal_is_released_when_recording_a_take() {
+    for (up_inside, before, during) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let (mut rig, track) = pianist();
+        let preferences = Preferences {
+            metronome_while_recording: false,
+            count_in_bars: 1,
+            overlapping_midi: OverlappingMidi::TakeFolder,
+            ..Preferences::default()
+        };
+        rig.set_preferences(preferences).unwrap();
+        rig.tick();
+        let length = if up_inside { 4 * BAR } else { BAR };
+        let clip = rig
+            .edit(|e| e.add_midi_clip(track, 0, length, "Old"))
+            .unwrap();
+        let source = rig.project().clip(clip).unwrap().source;
+        let note = NewNote {
+            hold: Default::default(),
+            start: 0,
+            length: BEAT,
+            key: 40,
+            velocity: 100,
+        };
+        rig.edit(|e| e.add_notes(source, &[note])).unwrap();
+        let pedal = ControlKind::Controller(64);
+        let mut controls = vec![moss_project_model::NewControl::new(3 * BEAT, pedal, 1.0)];
+        if up_inside {
+            controls.push(moss_project_model::NewControl::new(
+                BAR + BEAT / 2,
+                pedal,
+                0.0,
+            ));
+        }
+        rig.edit(|e| e.add_controls(source, &controls)).unwrap();
+        rig.seek(BAR);
+        if before {
+            rig.play_live(LiveEvent::Sustain(true));
+        }
+        rig.record().unwrap();
+        rig.play_for(BAR_TIME / 2);
+        if during {
+            rig.play_live(LiveEvent::Sustain(true));
+        }
+        rig.play_for(BAR_TIME / 2 + BEAT_TIME);
+        tap(&mut rig, 72, BEAT_TIME / 2);
+        rig.play_for(BAR_TIME);
+        let rest = rig.play_for(BEAT_TIME);
+        rig.stop();
+        assert_eq!(peak(&rest) > 0.001, before || during, "{}", peak(&rest));
+    }
+}
+
+#[test]
+fn the_finishing_duet_plays_the_same_take_after_redo_and_after_the_file_arrives() {
+    let (mut singer, keys) = duet();
+    let voice = singer.track;
+    singer.rig.edit(|e| e.mute_tracks(&[voice], true)).unwrap();
+    singer
+        .rig
+        .set_preferences(Preferences {
+            metronome_while_recording: false,
+            count_in_bars: 0,
+            input_quantize: Some(BEAT),
+            overlapping_midi: OverlappingMidi::TakeFolder,
+            ..Preferences::default()
+        })
+        .unwrap();
+    singer.rig.record().unwrap();
+    singer.listen(Duration::from_millis(1880));
+    press(&singer.rig, 62);
+    singer.listen(Duration::from_millis(60));
+    release(&singer.rig, 62);
+    singer.rig.stop();
+    // The writer waits for its last buffer while only the output advances.
+    let listen = |rig: &mut Rig| {
+        rig.play_from(0);
+        let heard = rig.play_for(BAR_TIME + BEAT_TIME / 2);
+        rig.stop();
+        peak(&heard[2 * frames(BAR)..])
+    };
+    assert!(listen(&mut singer.rig) > 0.01);
+    assert!(clips(&singer.rig, keys).is_empty());
+    assert!(near(singer.rig.recording()[0].notes[0].start, BAR));
+    singer.rig.undo(UndoScope::Edits).unwrap();
+    assert!(singer.rig.recording().is_empty());
+    assert_eq!(listen(&mut singer.rig), 0.);
+    singer.rig.redo(UndoScope::Edits).unwrap();
+    assert!(listen(&mut singer.rig) > 0.01);
+    assert!(clips(&singer.rig, keys).is_empty());
+    singer.wait();
+    assert_eq!(singer.clips().len(), 1);
+    assert!(near(played(&singer.rig, keys)[0].0, BAR));
+    assert!(listen(&mut singer.rig) > 0.01);
+}
+
+fn recording_over_an_attack(start: Ticks, count_in_bars: u32) -> Rig {
+    let (mut rig, track) = pianist();
+    rig.set_preferences(Preferences {
+        metronome_while_recording: false,
+        count_in_bars,
+        overlapping_midi: OverlappingMidi::TakeFolder,
+        ..Preferences::default()
+    })
+    .unwrap();
+    rig.edit(|e| {
+        let clip = e.add_midi_clip(track, 0, 2 * BAR, "")?;
+        let source = e.project().clip(clip).unwrap().source;
+        let note = NewNote {
+            hold: Default::default(),
+            start,
+            length: BEAT,
+            key: 60,
+            velocity: 127,
+        };
+        e.add_notes(source, &[note])
+    })
+    .unwrap();
+    rig
+}
+
+#[test]
+fn an_old_attack_just_before_the_jump_or_stop_is_silent_while_recording() {
+    for cycling in [false, true] {
+        let mut rig = recording_over_an_attack(BAR - BEAT / 8, 0);
+        rig.set_cycle(Some((0, BAR)), cycling);
+        rig.record().unwrap();
+        let heard = rig.play_for(BAR_TIME);
+        rig.stop();
+        assert_eq!(peak(&heard), 0., "cycle on: {cycling}");
+    }
+}
+
+#[test]
+fn the_first_block_of_a_take_is_silent_even_before_the_first_tick() {
+    let peaks = [false, true].map(|cycling| {
+        let mut rig = recording_over_an_attack(0, 0);
+        rig.set_cycle(Some((0, BAR)), cycling);
+        rig.record().unwrap();
+        let first = rig.advance(Duration::from_millis(10));
+        rig.stop();
+        peak(&first)
+    });
+    assert_eq!(peaks, [0., 0.]);
+}
+
+#[test]
+fn the_count_in_plays_only_clicks_and_keeps_the_earlier_note_for_playback() {
+    for mode in OverlappingMidi::ALL {
+        let mut rig = recording_over_an_attack(BEAT / 2, 1);
+        rig.set_overlapping_midi(mode);
+        rig.seek(BAR);
+        rig.record().unwrap();
+        let between_clicks =
+            |audio: &[f32]| peak(&audio[2 * frames(BEAT / 2)..2 * frames(3 * BEAT / 4)]);
+        let first = rig.advance(BEAT_TIME);
+        assert!(peak(&first) > 0.01);
+        assert_eq!(between_clicks(&first), 0., "{mode:?}");
+        rig.play_for(BAR_TIME);
+        rig.stop();
+        rig.play_from(0);
+        assert!(between_clicks(&rig.play_for(BEAT_TIME)) > 0.01, "{mode:?}");
+    }
+}
+
+#[test]
+fn the_first_block_after_ending_an_empty_take_plays_the_original_again() {
+    let mut missed = Vec::new();
+    for end in ["cancel", "stop", "punch out", "seek"] {
+        for tick in [true, false] {
+            let mut rig = recording_over_an_attack(0, 0);
+            rig.set_cycle(Some((0, BAR)), false);
+            rig.record().unwrap();
+            rig.play_for(Duration::from_millis(100));
+            match end {
+                "cancel" => rig.cancel_recording(),
+                "stop" => rig.stop(),
+                "punch out" => rig.record().unwrap(),
+                _ => rig.seek(0),
+            }
+            if end != "seek" {
+                rig.play_from(0);
+            }
+            if tick {
+                rig.tick();
+            }
+            if peak(&rig.advance(TICK)) <= 0.01 {
+                missed.push((end, tick));
+            }
+            rig.stop();
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn switching_off_the_cycle_just_before_a_jump_keeps_the_old_notes_silent() {
+    for tick in [true, false] {
+        let mut rig = recording_over_an_attack(BAR, 0);
+        rig.set_cycle(Some((0, BAR)), true);
+        rig.record().unwrap();
+        rig.play_for(BAR_TIME - 2 * TICK);
+        rig.advance(TICK);
+        rig.toggle_cycle();
+        if tick {
+            rig.tick();
+        }
+        assert_eq!(peak(&rig.advance(TICK)), 0., "tick {tick}");
+        rig.stop();
+    }
+}
+
+#[test]
+fn punching_out_of_an_empty_take_just_before_an_attack_lets_it_play_at_once() {
+    for tick in [true, false] {
+        let mut rig = recording_over_an_attack(BEAT, 0);
+        rig.record().unwrap();
+        rig.play_for(BEAT_TIME - TICK);
+        rig.record().unwrap();
+        if tick {
+            rig.tick();
+        }
+        assert!(
+            peak(&rig.advance(Duration::from_millis(15))) > 0.01,
+            "tick {tick}"
+        );
+        rig.stop();
+    }
+}
+
+#[test]
+fn seeking_after_recording_a_take_plays_the_new_note_before_the_next_tick() {
+    let mut rig = recording_over_an_attack(BAR, 0);
+    rig.record().unwrap();
+    rig.play_for(BEAT_TIME);
+    let (at, _) = tap(&mut rig, 62, BEAT_TIME);
+    rig.play_for(BAR_TIME);
+    rig.seek(at);
+    assert!(peak(&rig.advance(TICK)) > 0.01);
+    rig.stop();
 }

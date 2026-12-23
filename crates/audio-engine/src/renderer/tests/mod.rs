@@ -2448,6 +2448,7 @@ fn midi_fx_plan() -> Plan {
     let music = Performance {
         notes: [60, 65]
             .map(|key| PlayNote {
+                hold: Default::default(),
                 start: 0,
                 end: BEAT * 4,
                 key,
@@ -2598,6 +2599,7 @@ fn fx_plan(
         notes: list
             .iter()
             .map(|&(start, end, key)| PlayNote {
+                hold: Default::default(),
                 start,
                 end,
                 key,

@@ -12,7 +12,7 @@ use gpui::{
     Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem, Modifiers,
     actions,
 };
-use moss_project_model::OverlappingAudio;
+use moss_project_model::{OverlappingAudio, OverlappingMidi};
 use moss_project_session::KeyPress;
 pub use moss_ui_kit::text_field::{Copy, Cut, DeleteSelection, Paste, Redo, SelectAll, Undo};
 
@@ -178,6 +178,31 @@ pub const OVERLAPPING_AUDIO: &str = "Overlapping Audio Recordings";
 #[action(namespace = daw, no_json)]
 pub struct SetOverlappingAudio {
     pub overlapping: OverlappingAudio,
+}
+
+pub const OVERLAPPING_MIDI: &str = "Overlapping MIDI Recordings";
+
+/// Record > Overlapping MIDI Recordings.
+#[derive(Clone, Copy, Debug, PartialEq, Action)]
+#[action(namespace = daw, no_json)]
+pub struct SetOverlappingMidi {
+    pub overlapping: OverlappingMidi,
+}
+
+/// What is checked in the Record menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Overlapping {
+    pub audio: OverlappingAudio,
+    pub midi: OverlappingMidi,
+}
+
+impl Overlapping {
+    pub fn of(settings: &crate::settings::Settings) -> Self {
+        Self {
+            audio: settings.overlapping_audio,
+            midi: settings.overlapping_midi,
+        }
+    }
 }
 
 pub struct Command {
@@ -571,12 +596,11 @@ fn item<A: Action + Default>() -> MenuItem {
 
 /// The menu bar at the top of the screen, with the same menus as in Logic Pro.
 /// `recent` are the projects of File > Open Recent.
-/// `update` is the version that is ready to be installed. `overlapping` is what is checked in
-/// the Record menu.
+/// `update` is the version that is ready to be installed.
 pub fn app_menus(
     recent: &[PathBuf],
     update: Option<Version>,
-    overlapping: OverlappingAudio,
+    overlapping: Overlapping,
 ) -> Vec<Menu> {
     let line = MenuItem::separator;
     let name = |path: &Path| {
@@ -712,9 +736,17 @@ pub fn app_menus(
                     let action = SetOverlappingAudio {
                         overlapping: choice,
                     };
-                    MenuItem::action(choice.label(), action).checked(choice == overlapping)
+                    MenuItem::action(choice.label(), action).checked(choice == overlapping.audio)
                 })),
             ),
+            MenuItem::submenu(Menu::new(OVERLAPPING_MIDI).items(OverlappingMidi::ALL.map(
+                |choice| {
+                    let action = SetOverlappingMidi {
+                        overlapping: choice,
+                    };
+                    MenuItem::action(choice.label(), action).checked(choice == overlapping.midi)
+                },
+            ))),
             line(),
             item::<ArmTrack>(),
             item::<MonitorTrack>(),

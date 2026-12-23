@@ -4,7 +4,7 @@
 use super::Client;
 use crate::project_window::people_panel::QUIETEST_DB;
 use moss_actions::{Outcome, Pointing, Position, Problem, Request, Undo};
-use moss_project_model::OverlappingAudio;
+use moss_project_model::{OverlappingAudio, OverlappingMidi};
 use moss_project_session::{Audition, CallStatus, KEYBOARD_TRANSPOSE, MOST_VOLUME_DB, Session};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -118,12 +118,13 @@ enum Transport {
     Cycle { from: String, to: String },
     CycleOff {},
     OverlappingAudio { mode: Option<String> },
+    OverlappingMidi { mode: Option<String> },
     KeyboardTranspose { semitones: i8 },
 }
 fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
     let pos = |text| Position(text).read(s.project().bars());
     let command = serde_json::from_value(args.clone()).map_err(|e| {
-        Problem::new(format!(r#"{e}. Use at for seek or play, from and to for cycle, mode for overlapping_audio and semitones for keyboard_transpose, for example {{"action":"cycle","from":"1","to":"5"}}."#))
+        Problem::new(format!(r#"{e}. Use at for seek or play, from and to for cycle, mode for overlapping_audio and overlapping_midi, and semitones for keyboard_transpose, for example {{"action":"cycle","from":"1","to":"5"}}."#))
     })?;
     let command = match command {
         Transport::OverlappingAudio { mode } => {
@@ -131,6 +132,14 @@ fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
                 let mode = OverlappingAudio::named(&mode)
                     .ok_or_else(|| Problem::new("Set mode to take_folder or new_region."))?;
                 s.set_overlapping_audio(mode);
+            }
+            return Ok(local_state(s));
+        }
+        Transport::OverlappingMidi { mode } => {
+            if let Some(mode) = mode {
+                let mode = OverlappingMidi::named(&mode)
+                    .ok_or_else(|| Problem::new("Set mode to take_folder or merge."))?;
+                s.set_overlapping_midi(mode);
             }
             return Ok(local_state(s));
         }
@@ -164,6 +173,7 @@ fn local_state(s: &Session) -> Value {
         "playing": transport.playing,
         "cycle_is_on": transport.cycle_is_on,
         "overlapping_audio": s.preferences().overlapping_audio.name(),
+        "overlapping_midi": s.preferences().overlapping_midi.name(),
         "keyboard_transpose": s.preferences().keyboard_transpose,
     })
 }
@@ -454,12 +464,40 @@ mod tests {
         }
         let wrong = json!({"action":"overlapping_audio","semitones":2});
         let error = ask(wrong).unwrap_err();
-        assert!(error.text.contains("mode for overlapping_audio"));
+        assert!(
+            error
+                .text
+                .contains("mode for overlapping_audio and overlapping_midi")
+        );
         assert_eq!(now(ask(json!({"action":"stop"})).unwrap()), "new_region");
         assert_eq!(rig.editor().document(), &before);
         assert_eq!(
             rig.preferences().overlapping_audio,
             OverlappingAudio::NewRegion
+        );
+    }
+
+    #[test]
+    fn an_agent_reads_and_sets_whether_recorded_notes_become_takes() {
+        let mut rig = Rig::new("Anna");
+        let mut ask = |args: Value| {
+            super::super::mcp::check_arguments("transport", &args)?;
+            transport(&mut rig, &args)
+        };
+        let read = json!({"action":"overlapping_midi"});
+        let now = |answer: Value| answer["overlapping_midi"].clone();
+        assert_eq!(now(ask(read.clone()).unwrap()), "merge");
+        let set = json!({"action":"overlapping_midi","mode":"take_folder"});
+        assert_eq!(now(ask(set).unwrap()), "take_folder");
+        // The other one is a choice of its own.
+        let audio = ask(json!({"action":"overlapping_audio"})).unwrap();
+        assert_eq!(audio["overlapping_audio"], "take_folder");
+        let wrong = json!({"action":"overlapping_midi","mode":"new_region"});
+        assert!(ask(wrong).is_err());
+        assert_eq!(now(ask(read).unwrap()), "take_folder");
+        assert_eq!(
+            rig.preferences().overlapping_midi,
+            OverlappingMidi::TakeFolder
         );
     }
 

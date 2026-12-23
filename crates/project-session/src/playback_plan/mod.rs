@@ -16,8 +16,8 @@ use moss_audio_engine::{
 };
 use moss_project_model::{
     AudioSpan, Automated, Bars, Clip, ClipId, ControlKind, Dirty, FileHash, Fit, FlexMap, FlexMode,
-    Performance, Project, SlotId, SourceId, SourceKind, Ticks, TrackId, TrackKind, Version,
-    VersionId, gain_of,
+    MAX_TIME, NewControl, NewMidiTake, Performance, Project, SlotId, SourceId, SourceKind, Ticks,
+    TrackId, TrackKind, Version, VersionId, begins_behind, gain_of,
 };
 
 pub(crate) use track_renders::{Behind, PrintPlan};
@@ -25,6 +25,7 @@ pub(crate) use track_renders::{Behind, PrintPlan};
 use track_renders::Prints;
 
 use crate::SAMPLE_RATE;
+use crate::recording::control_of;
 use crate::sounds::FileState;
 use crate::state::{Mix, key_of};
 
@@ -211,10 +212,13 @@ pub(crate) struct ShapeKey {
 
 /// Notes that are heard already, but are not in the project yet: those of the
 /// earlier passes of a recording with the cycle on.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Overlay {
     pub notes: Arc<[PlanNote]>,
     pub controls: Arc<[PlanControl]>,
+    /// Between these times nothing else of the track is heard, because a new take is
+    /// recorded there.
+    pub silences: Option<(Ticks, Ticks)>,
 }
 
 /// How a region of notes is heard on this computer.
@@ -335,6 +339,10 @@ impl Planner {
             let midi_fx = planned.midi_score(project, id, mix, overlay, &notes, &controls);
             let (clips, prints) = if mix.recorded.contains(&id) {
                 (Arc::from([]), Vec::new())
+            } else if let Some(overlay) = overlay.filter(|it| it.silences.is_some()) {
+                let groups = planned.clips.iter();
+                let groups = groups.map(|(slots, clips)| (slots.clone(), overlay.outside(clips)));
+                joined(&groups.collect::<Vec<_>>(), material)
             } else {
                 joined(&planned.clips, material)
             };
@@ -358,7 +366,10 @@ impl Planner {
                     strip.input = Some((key_of(from), pair));
                 }
                 if let Some(clips) = self.tracks.get(&from).and_then(|t| t.outputs.get(&pair)) {
-                    strip.clips = clips.clone();
+                    strip.clips = match overlay.and_then(|takes| takes.get(&from)) {
+                        Some(overlay) => overlay.outside(clips),
+                        None => clips.clone(),
+                    };
                 }
             }
             strip
@@ -560,13 +571,63 @@ impl Mix {
 
 impl Overlay {
     fn onto(&self, planned: &Planned) -> (Arc<[PlanNote]>, Arc<[PlanControl]>) {
-        let notes = planned.notes.iter().chain(&*self.notes).copied();
-        let mut controls: Vec<_> = (planned.controls.iter())
-            .chain(&*self.controls)
-            .copied()
-            .collect();
+        let left = planned.notes.iter().copied().filter_map(|mut note| {
+            let Some((from, until)) = self.silences else {
+                return Some(note);
+            };
+            // Even an early attack for the next bar would sound before the jump.
+            if note.start < until && begins_behind(note.start, note.end, from) {
+                return None;
+            }
+            if note.start < from {
+                note.end = note.end.min(from);
+            }
+            Some(note)
+        });
+        let (planned, new) = (&planned.controls, &self.controls);
+        let mut controls: Vec<_> = match self.silences {
+            None => planned.iter().chain(&**new).copied().collect(),
+            // What was held before is let go, and comes back behind it.
+            Some((start, end)) => {
+                let before = NewMidiTake {
+                    end: MAX_TIME,
+                    controls: planned.iter().filter_map(new_control).collect(),
+                    ..NewMidiTake::default()
+                };
+                let take = NewMidiTake {
+                    start,
+                    end,
+                    controls: new.iter().filter_map(new_control).collect(),
+                    ..NewMidiTake::default()
+                };
+                let controls = take.over(&before).controls;
+                controls.iter().filter_map(plan_control).collect()
+            }
+        };
         controls.sort_by_key(|control| control.tick);
+        let notes = left.chain(self.notes.iter().copied());
         (PlanNote::sorted(notes), controls.into())
+    }
+
+    /// The files of regions, up to where they are silent. What a longer file plays behind
+    /// that is not heard during the recording either.
+    fn outside(&self, clips: &Arc<[PlanClip]>) -> Arc<[PlanClip]> {
+        let Some((from, until)) = self.silences else {
+            return clips.clone();
+        };
+        let clips = clips.iter().filter(|clip| {
+            let is_inside = from <= clip.start && clip.start < until;
+            !is_inside
+        });
+        let clips = clips.map(|clip| match clip.start < from && from < clip.end {
+            true => PlanClip {
+                end: from,
+                fade_out: Fade::default(),
+                ..clip.clone()
+            },
+            false => clip.clone(),
+        });
+        clips.collect()
     }
 }
 
@@ -594,6 +655,7 @@ impl Planned {
         music
             .notes
             .extend(notes.iter().map(|n| moss_project_model::PlayNote {
+                hold: Default::default(),
                 start: n.start,
                 end: n.end,
                 key: n.key,
@@ -606,6 +668,7 @@ impl Planned {
                     controller: 64,
                     value,
                 } => Some(moss_project_model::PlayControl {
+                    hold: Default::default(),
                     tick: c.tick,
                     kind: ControlKind::Controller(64),
                     amount: value,
@@ -730,10 +793,11 @@ impl Planned {
                 material.includes_clip(c.id) && !c.muted && !is_from_file(c) && !is_printed(c)
             });
             let clips: Vec<_> = clips.collect();
+            let music = material.performance(project, &clips);
             if project.has_midi_fx(track) {
-                ends = Project::midi_ends(clips.iter().copied()).into();
+                ends = music.midi_ends(clips.iter().copied()).into();
             }
-            material.performance(project, &clips)
+            music
         } else {
             Performance::default()
         };
@@ -1334,8 +1398,20 @@ pub(crate) fn plan_controls(performance: &Performance) -> Arc<[PlanControl]> {
     controls.collect()
 }
 
+pub(crate) fn plan_control(control: &NewControl) -> Option<PlanControl> {
+    Some(PlanControl {
+        tick: control.tick,
+        kind: note_kind(control.kind, control.amount)?,
+    })
+}
+
+fn new_control(control: &PlanControl) -> Option<NewControl> {
+    let (kind, amount) = control_of(control.kind)?;
+    Some(NewControl::new(control.tick, kind, amount))
+}
+
 /// As the engine and plugins get it.
-pub(crate) fn note_kind(kind: ControlKind, value: f32) -> Option<NoteKind> {
+fn note_kind(kind: ControlKind, value: f32) -> Option<NoteKind> {
     Some(match kind {
         ControlKind::Parameter { .. } => return None,
         ControlKind::Controller(controller) => NoteKind::Control { controller, value },
@@ -1346,7 +1422,7 @@ pub(crate) fn note_kind(kind: ControlKind, value: f32) -> Option<NoteKind> {
 
 /// The lowest volume of a fader is silence.
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 mod tempo_tests {

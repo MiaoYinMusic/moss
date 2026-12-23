@@ -27,6 +27,7 @@ mod controls;
 mod input_monitoring;
 mod keyboards;
 mod notes;
+pub(crate) use notes::control_of;
 mod recovery;
 mod take_placement;
 
@@ -43,20 +44,20 @@ use moss_audio_engine::{
 };
 use moss_midi_input::InputId;
 use moss_project_model::{
-    EditError, InputChannels, NewControl, NewNote, Ticks, TrackId, TrackKind, UndoScope,
+    EditError, Editor, InputChannels, Project, Ticks, TrackId, TrackKind, UndoScope,
 };
 
 pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview};
 pub use input_monitoring::SPEAKERS as MONITORING_NOTICE;
 pub use keyboards::Keyboards;
 
-use crate::playback_plan::{Overlay, note_kind};
+use crate::playback_plan::{Overlay, plan_control};
 use crate::state::{Core, key_of};
 use crate::{Preferences, SAMPLE_RATE, SessionError};
 use audio_take::AudioTake;
 use keyboards::Played;
-use moss_audio_engine::{PlanControl, PlanNote};
-use notes::{Beginning, HeldMidiInput, NoteTake};
+use moss_audio_engine::PlanNote;
+use notes::{Beginning, HeldMidiInput, NoteTake, Unsaved};
 use recovery::Unfinished;
 use take_placement::Facts;
 
@@ -122,7 +123,11 @@ pub(crate) struct Recording {
     interrupted: Vec<InterruptedRecording>,
 
     previews: Vec<RecordingPreview>,
-    repeated: BTreeMap<TrackId, Repeated>,
+    /// The tracks of takes of notes that wait for the audio files of the same recording.
+    waiting: Vec<TrackId>,
+    /// The project as it will be with them. That is what plays until then.
+    landed: Option<Project>,
+    unsaved: BTreeMap<TrackId, Unsaved>,
     overlay: Option<BTreeMap<TrackId, Overlay>>,
 }
 
@@ -141,8 +146,17 @@ struct Talking {
     voice: Option<VoiceIn>,
 }
 
-/// See [`NoteTake::repeated`].
-type Repeated = (Vec<NewNote>, Vec<NewControl>);
+impl NoteTake {
+    /// Also what the hands have done to plug-ins. Returns what to tell about that.
+    fn land_with_rides(&self, editor: &mut Editor) -> Result<Vec<String>, EditError> {
+        self.land(editor)?;
+        Ok(self
+            .rides
+            .as_ref()
+            .map(|rides| rides.land(editor))
+            .unwrap_or_default())
+    }
+}
 
 impl Recording {
     /// Once, when the project is there: connects the MIDI keyboards to the engine,
@@ -396,9 +410,10 @@ impl Recording {
         self.route(core);
     }
 
-    /// Records from `from` on, with a count-in if nothing plays yet. Sets
-    /// `core.transport` and tells the engine.
-    pub fn start(&mut self, core: &mut Core, from: Ticks) -> Result<(), SessionError> {
+    /// Gets everything ready for recording from `from` on: the files, and what the plan must
+    /// say. Returns whether the engine needs that plan before [`Self::start`], because old
+    /// notes must be silent from the first moment on.
+    pub fn prepare(&mut self, core: &mut Core, from: Ticks) -> Result<bool, SessionError> {
         self.audition(core, None);
         self.remind_of_overload();
         if !core.mix.armed.is_empty() {
@@ -454,7 +469,8 @@ impl Recording {
             core.mix.recorded.clone_from(tracks);
             core.mix.is_new = true;
         }
-        let mut shared = notes::shared_sources(project, &instruments);
+        let mut shared =
+            notes::shared_sources(project, &instruments, core.preferences.overlapping_midi);
         for track in instruments {
             let bars = project.bars().clone();
             let bar = bars.at(from).signature.bar_length();
@@ -465,8 +481,12 @@ impl Recording {
                 starts_at: (!is_playing).then_some(from - Ticks::from(count_in) * bar),
                 heard,
                 grid: core.preferences.input_quantize,
+                overlapping: core.preferences.overlapping_midi,
             };
             let mut take = NoteTake::new(beginning, bars, self.hands.entry(track).or_default());
+            if take.makes_takes() {
+                take.look(None, from as f64, core.transport.active_cycle());
+            }
             take.shared = shared.remove(&track).unwrap_or_default();
             // Without its file a crash would take it along. Still record.
             let _ = take.write_to(&unfinished_folder(core));
@@ -475,15 +495,24 @@ impl Recording {
             self.running.notes.push(take);
         }
         self.track_changed(core);
-        if !is_playing {
-            core.engine.record(from, count_in);
+        let silences = self.records_midi_takes();
+        if silences {
+            self.update_overlay();
+        }
+        Ok(silences)
+    }
+
+    /// Records from `from` on, with a count-in if nothing plays yet. Sets
+    /// `core.transport` and tells the engine.
+    pub fn start(&mut self, core: &mut Core, from: Ticks) {
+        if !core.transport.playing {
+            core.engine.record(from, core.preferences.count_in_bars);
         }
         core.transport.playing = true;
         core.transport.recording = true;
         core.changed.transport = true;
         core.update_metronome();
         self.update_previews(core);
-        Ok(())
     }
 
     fn start_audio(
@@ -692,14 +721,7 @@ impl Recording {
             let notes = takes
                 .notes
                 .iter()
-                .map(|take| {
-                    take.land(editor).map(|_| {
-                        take.rides
-                            .as_ref()
-                            .map(|rides| rides.land(editor))
-                            .unwrap_or_default()
-                    })
-                })
+                .map(|take| take.land_with_rides(editor))
                 .collect::<Vec<_>>();
             let audio = takes
                 .audio
@@ -834,57 +856,103 @@ impl Recording {
         core.notice(text);
     }
 
+    /// While takes of notes wait for the audio files, tries how the project will be with them.
+    /// `changed` says that somebody has edited it. The planner has to `forget` their tracks
+    /// when that begins, changes or ends.
+    pub fn preview_takes(&mut self, editor: &mut Editor, changed: bool, forget: &mut Vec<TrackId>) {
+        let notes = &self.finishing.notes;
+        let waiting = !self.is_undone && notes.iter().any(NoteTake::makes_takes);
+        if !waiting {
+            forget.append(&mut self.waiting);
+            self.landed = None;
+            return;
+        }
+        if !changed && !self.waiting.is_empty() {
+            return;
+        }
+        if changed && !self.waiting.is_empty() {
+            for (preview, take) in self.previews.iter_mut().zip(notes) {
+                preview.notes = take.shown(editor, true);
+            }
+        }
+        self.waiting = notes.iter().map(|take| take.track).collect();
+        forget.extend(&self.waiting);
+        self.landed = editor
+            .preview(|editor| {
+                for take in notes {
+                    if !take.is_empty() && !take.can_use_track(editor) {
+                        continue;
+                    }
+                    take.land_with_rides(editor)?;
+                }
+                Ok(())
+            })
+            .ok();
+    }
+
+    /// What the playback plan is made of.
+    pub fn project_for_playback<'a>(&'a self, editor: &'a Editor) -> &'a Project {
+        self.landed.as_ref().unwrap_or_else(|| editor.project())
+    }
+
     /// What the plan must add during cycles and while the files are being completed.
     /// `None` unless it is different from the last time.
     pub fn take_overlay(&mut self) -> Option<BTreeMap<TrackId, Overlay>> {
         self.overlay.take()
     }
 
-    fn update_overlay(&mut self) {
+    pub fn records_midi_takes(&self) -> bool {
+        self.running.notes.iter().any(NoteTake::makes_takes)
+    }
+
+    pub fn update_overlay(&mut self) {
         let new: BTreeMap<_, _> = if self.is_undone {
             BTreeMap::new()
         } else if self.is_finishing() {
             self.finishing
                 .notes
                 .iter()
+                .filter(|take| !take.makes_takes())
                 .map(|take| (take.track, take.finished()))
                 .collect()
         } else {
             self.running
                 .notes
                 .iter()
-                .filter_map(|take| Some((take.track, take.repeated()?)))
+                .filter_map(|take| {
+                    let mut music = take.repeated()?;
+                    if let Some((start, _)) = music.silences
+                        && let Some(hands) = self.hands.get(&take.track)
+                    {
+                        music.controls = hands.held_at(start);
+                    }
+                    Some((take.track, music))
+                })
                 .collect()
         };
-        if new == self.repeated {
+        if new == self.unsaved {
             return;
         }
         self.overlay = Some(
             new.iter()
-                .map(|(&track, (notes, controls))| {
+                .map(|(&track, unsaved)| {
                     (
                         track,
                         Overlay {
-                            notes: PlanNote::sorted(notes.iter().map(|note| PlanNote {
+                            silences: unsaved.silences,
+                            notes: PlanNote::sorted(unsaved.notes.iter().map(|note| PlanNote {
                                 start: note.start,
                                 end: note.start + note.length,
                                 key: note.key,
                                 velocity: f32::from(note.velocity) / 127.0,
                             })),
-                            controls: (controls.iter())
-                                .filter_map(|control| {
-                                    Some(PlanControl {
-                                        tick: control.tick,
-                                        kind: note_kind(control.kind, control.amount)?,
-                                    })
-                                })
-                                .collect(),
+                            controls: (unsaved.controls.iter()).filter_map(plan_control).collect(),
                         },
                     )
                 })
                 .collect(),
         );
-        self.repeated = new;
+        self.unsaved = new;
     }
 
     pub fn previews(&self) -> &[RecordingPreview] {
@@ -901,8 +969,13 @@ impl Recording {
         };
         let mut new = Vec::new();
         if !self.is_undone {
-            for notes in &takes.notes {
-                new.push(preview_of_notes(core, notes));
+            if self.is_finishing() && !self.waiting.is_empty() && !self.previews.is_empty() {
+                new = std::mem::take(&mut self.previews);
+                new.truncate(takes.notes.len());
+            } else {
+                for notes in &takes.notes {
+                    new.push(preview_of_notes(core, notes, self.is_finishing()));
+                }
             }
             new.extend(takes.audio.iter().map(|take| preview_of_audio(take, heard)));
         }
@@ -1414,7 +1487,7 @@ fn correct(input: &mut AudioInput, preferences: &Preferences) {
     input.set_correction(-f64::from(preferences.recording_delay) / SAMPLE_RATE);
 }
 
-fn preview_of_notes(core: &Core, take: &NoteTake) -> RecordingPreview {
+fn preview_of_notes(core: &mut Core, take: &NoteTake, is_over: bool) -> RecordingPreview {
     let (start, end) = take.range();
     let bars = core.editor.project().bars();
     // A region that is there already does not become longer at its beginning.
@@ -1427,11 +1500,12 @@ fn preview_of_notes(core: &Core, take: &NoteTake) -> RecordingPreview {
         start,
         // Equal until it begins.
         end: if end > take.from { end } else { start },
-        notes: take.notes(),
+        notes: take.shown(&mut core.editor, is_over),
         peaks: None,
         first_frame: 0,
         frames: 0,
         pass: take.pass(),
+        makes_takes: take.makes_takes(),
         previous: None,
     }
 }
@@ -1460,6 +1534,7 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
         first_frame: 0,
         frames: 0,
         pass,
+        makes_takes: true,
         previous: None,
     };
     let frames =

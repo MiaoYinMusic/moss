@@ -7,8 +7,8 @@ use gpui::{
     Pixels, Point, SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*, px,
 };
 use moss_project_model::{
-    Automated, Choice, ClipId, InputChannels, Loop, OverlappingAudio, PointId, SendId, SlotId,
-    TakeId, Ticks, TrackId, TrackKind,
+    Automated, Choice, ClipId, InputChannels, Loop, OverlappingAudio, OverlappingMidi, PointId,
+    SendId, SlotId, TakeId, Ticks, TrackId, TrackKind,
 };
 
 use crate::audio_editor::AudioEvent;
@@ -831,7 +831,10 @@ impl ProjectWindow {
                     .collect(),
                 ]
             }
-            Popup::Record => vec![self.overlapping_audio_items(cx)],
+            Popup::Record => vec![
+                self.overlapping_audio_items(cx),
+                self.overlapping_midi_items(cx),
+            ],
             Popup::Track => self.track_items(cx),
             Popup::TrackColour(id) => {
                 let now = self
@@ -1047,6 +1050,20 @@ impl ProjectWindow {
             })
         });
         [heading(OVERLAPPING_AUDIO)]
+            .into_iter()
+            .chain(choices)
+            .collect()
+    }
+
+    fn overlapping_midi_items(&self, cx: &Context<Self>) -> Vec<Item> {
+        let preferences = self.document.read(cx).session().preferences();
+        let now = preferences.overlapping_midi;
+        let choices = OverlappingMidi::ALL.map(|overlapping| {
+            choice(overlapping.label(), overlapping == now, move |shell, cx| {
+                shell.set_overlapping_midi(overlapping, cx);
+            })
+        });
+        [heading(OVERLAPPING_MIDI)]
             .into_iter()
             .chain(choices)
             .collect()
@@ -1333,16 +1350,21 @@ impl ProjectWindow {
                 command::<ResetFlex>(false),
             ],
         };
+        let has_audio_takes = w.has_audio_takes();
+        let for_audio = |item: Item| has_audio_takes.then_some(item);
         let takes = match w.selected_regions().any(|clip| clip.chosen.is_some()) {
-            true => vec![
-                command::<ToggleTakes>(false),
-                command::<PreviousTake>(false),
-                command::<NextTake>(false),
-                command::<NewComp>(false),
-                command::<FlattenTakes>(false),
-                command::<UnpackTakes>(false),
-                command::<UnpackTakesToTracks>(false),
-            ],
+            true => [
+                Some(command::<ToggleTakes>(false)),
+                Some(command::<PreviousTake>(false)),
+                Some(command::<NextTake>(false)),
+                for_audio(command::<NewComp>(false)),
+                Some(command::<FlattenTakes>(false)),
+                Some(command::<UnpackTakes>(false)),
+                for_audio(command::<UnpackTakesToTracks>(false)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             false if !is_midi && w.selection().regions.len() > 1 => {
                 vec![command::<PackTakes>(false)]
             }
@@ -1404,19 +1426,23 @@ impl ProjectWindow {
             (shell.timeline).update(cx, |t, cx| t.delete_take(meant, cx));
         });
         let quick_swipe = self.timeline.read(cx).takes.quick_swipe;
+        // Takes of notes play as a whole, and stay on their track.
+        let is_audio = folder.kind == TrackKind::Audio;
+        let for_audio = |item: Item| is_audio.then_some(item);
+        let new_comp = for_audio(command::<NewComp>(false));
+        let mut back = vec![
+            command::<FlattenTakes>(false),
+            command::<UnpackTakes>(false),
+        ];
+        back.extend(for_audio(command::<UnpackTakesToTracks>(false)));
+        let mut view = vec![command::<ToggleTakes>(false)];
+        view.extend(for_audio(command::<ToggleQuickSwipe>(quick_swipe)));
         vec![
             comps.map(item).collect(),
             takes.map(item).collect(),
-            vec![command::<NewComp>(false), rename, delete],
-            vec![
-                command::<FlattenTakes>(false),
-                command::<UnpackTakes>(false),
-                command::<UnpackTakesToTracks>(false),
-            ],
-            vec![
-                command::<ToggleTakes>(false),
-                command::<ToggleQuickSwipe>(quick_swipe),
-            ],
+            new_comp.into_iter().chain([rename, delete]).collect(),
+            back,
+            view,
         ]
     }
 

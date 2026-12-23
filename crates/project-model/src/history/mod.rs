@@ -6,7 +6,7 @@ use crate::change::Write;
 use crate::change_table::{Entry, Record};
 use crate::edit::slots::FIRST_STATE;
 use crate::editor::{EditError, Editor};
-use crate::project::takes::folder_of;
+use crate::project::takes::{entry_of_take, folder_of, source_of_take};
 use crate::project::value::Birth;
 use crate::{
     Author, Automated, Change, ChangeId, ChangeKind, ClipId, CompId, ControlKind, Document, Field,
@@ -149,6 +149,14 @@ impl History {
 
     pub fn step(&self, id: ChangeId) -> Option<&Step> {
         self.places.get(&id).map(|place| &self.steps[*place])
+    }
+
+    /// The step that shows the notes that this one has only prepared.
+    fn prepared_for(&self, id: ChangeId) -> Option<ChangeId> {
+        let later = self.steps[self.place(id)?..].iter().map(|s| &s.change);
+        let mut own = later.filter(|change| change.id.session == id.session);
+        own.next().filter(|change| change.prepares_takes())?;
+        own.find(|change| !change.prepares_takes()).map(|it| it.id)
     }
 
     pub fn arrived_since(&self, id: ChangeId, start: usize) -> Option<&Change> {
@@ -1049,7 +1057,7 @@ impl Editor {
                 editor.check_untouched(*id, by, true, &HashSet::new())?;
             }
             let first = undone.first().copied().unwrap_or(undo);
-            editor.restore(first, &[undo], values, &HashSet::new())
+            editor.restore(first, &[undo], values, &HashSet::new(), by, true)
         })?;
         Ok(label)
     }
@@ -1083,7 +1091,7 @@ impl Editor {
         self.edit(ChangeKind::Redo(undo), label, |editor| {
             editor.check_untouched(undo, by, false, &HashSet::new())?;
             let before = editor.keep_project();
-            editor.restore(undo, &[undo], values, &HashSet::new())?;
+            editor.restore(undo, &[undo], values, &HashSet::new(), by, false)?;
             editor.check_later_music(&before, undo, by)?;
             check(&editor.project)
         })
@@ -1334,7 +1342,7 @@ impl Editor {
                         notices.push((thing, format!("{who} {what}")));
                     }
                 }
-                editor.restore(*id, &gone_steps, values, &born)?;
+                editor.restore(*id, &gone_steps, values, &born, by, false)?;
                 editor.restore_places(*id, &gone_steps, deleted, &mut notices);
                 if let Some(before) = before {
                     editor.check_result(*id, ids, keep, by, &mut notices)?;
@@ -1402,7 +1410,13 @@ impl Editor {
         gone: &[ChangeId],
         values: Vec<Restored>,
         born: &HashSet<ObjectId>,
+        by: UndoBy,
+        redo: bool,
     ) -> Result<(), EditError> {
+        let takes = self.note_windows().filter(|(c, _)| c.chosen.is_some());
+        let takes: Vec<_> = { takes }
+            .map(|(c, source)| (c.id, source, c.source_start..c.source_end))
+            .collect();
         let visible: Vec<_> = self.project.clips().map(|c| (c.id, c.track)).collect();
         let used = self.takes_in_comps(born);
         let hiding: HashSet<_> = values
@@ -1424,6 +1438,27 @@ impl Editor {
         self.settle();
         if let Some(old) = sections {
             self.follow_restored(id, gone, &old);
+        }
+
+        // What somebody has added to a take that no region has any more would be gone.
+        let mut shown = HashMap::<_, Vec<_>>::new();
+        for (clip, source) in self.note_windows().filter(|_| !takes.is_empty()) {
+            shown.entry(source).or_default().push(clip);
+        }
+        for (clip, source, part) in takes {
+            let shown = shown.get(&source).map_or(&[][..], Vec::as_slice);
+            if shown.iter().any(|c| c.id == clip) {
+                continue;
+            }
+            let part = match shown {
+                [] => crate::Ticks::MIN..crate::Ticks::MAX,
+                _ => part,
+            };
+            let shown: Vec<_> = { shown.iter() }
+                .map(|c| c.source_start..c.source_end)
+                .collect();
+            let mut lost = self.music_only_in(source, &part, &shown).into_iter();
+            lost.try_for_each(|object| self.check_all(object, id, by, redo))?;
         }
 
         let is_deleted = |clip: ClipId| {
@@ -1484,11 +1519,15 @@ impl Editor {
         for take in self.project.members.values().flat_map(|m| &m.takes) {
             if let Some(record) = self.document.record(take.0)
                 && !record.is_deleted()
-                && let Some(entry) = record.entry(Field::SOURCE)
+                && let Some(entry) = entry_of_take(record)
                 && let Value::Object(source) = entry.value
                 && born.contains(&source)
             {
-                let what = format!("uses its recording in {}", self.describe(take.0));
+                let music = match self.birth(source) {
+                    Some(Birth::Midi { .. }) => "notes",
+                    _ => "recording",
+                };
+                let what = format!("uses its {music} in {}", self.describe(take.0));
                 return Err(self.blocked(Some(entry.origin), what));
             }
         }
@@ -1857,6 +1896,52 @@ impl Editor {
             && !step.is_some_and(|step| step.change.kind == ChangeKind::Automatic)
     }
 
+    /// Every region of notes with its source, and with those of its other takes.
+    fn note_windows(&self) -> impl Iterator<Item = (&crate::Clip, SourceId)> {
+        let clips = self.project.clips();
+        let clips = clips.filter(|clip| clip.kind == TrackKind::Instrument);
+        clips.flat_map(|clip| {
+            self.project
+                .sources_of(clip)
+                .map(move |source| (clip, source))
+        })
+    }
+
+    /// Fails if somebody else has changed something about this object since step `id`.
+    fn check_all(
+        &self,
+        object: ObjectId,
+        id: ChangeId,
+        by: UndoBy,
+        redo: bool,
+    ) -> Result<(), EditError> {
+        // To redo a join gives back what it had copied then. What has come since is not in it,
+        // even if it is older.
+        let is_redo = redo || !self.history.undone_by(id).is_empty();
+        let place = |id| self.history.place(id);
+        let has_come =
+            |origin| is_redo && place(origin) > place(id) && self.is_work_of_others(origin, by);
+        let is_music = matches!(
+            self.birth(object),
+            Some(Birth::Clip | Birth::Note { .. } | Birth::Control { .. })
+        );
+        let record = self.document.record(object);
+        let mut entries = record.into_iter().flat_map(Record::entries);
+        entries.try_for_each(|(field, entry)| {
+            let is_later =
+                self.later_work(entry.origin, id, by) || is_music && has_come(entry.origin);
+            match is_later {
+                true => Err(self.changed_since(object, field, entry)),
+                false => Ok(()),
+            }
+        })
+    }
+
+    fn changed_since(&self, object: ObjectId, field: Field, entry: &Entry) -> EditError {
+        let what = format!("has changed {} since", self.describe_field(object, field));
+        self.blocked(Some(entry.origin), what)
+    }
+
     /// Fails if somebody else has changed later what step `id` wrote, or
     /// something about the objects that it created or split.
     fn check_untouched(
@@ -1871,33 +1956,11 @@ impl Editor {
         };
         let is_mine = |origin| self.can_undo(origin, by);
         let theirs = |origin| self.later_work(origin, id, by);
-        let fail_if = |is_it: bool, object: ObjectId, field: Field, entry: &Entry| {
-            if !is_it {
-                return Ok(());
-            }
-            let what = format!("has changed {} since", self.describe_field(object, field));
-            Err(self.blocked(Some(entry.origin), what))
+        let check = |object, field, entry: &Entry| match theirs(entry.origin) {
+            true => Err(self.changed_since(object, field, entry)),
+            false => Ok(()),
         };
-        let check =
-            |object, field, entry: &Entry| fail_if(theirs(entry.origin), object, field, entry);
-        // To redo a join gives back what it had copied then. What has come since is not in it,
-        // even if it is older.
-        let is_redo = redo || !self.history.undone_by(id).is_empty();
-        let place = |id| self.history.place(id);
-        let has_come =
-            |origin| is_redo && place(origin) > place(id) && self.is_work_of_others(origin, by);
-        let check_all = |object: ObjectId| {
-            let record = self.document.record(object);
-            let is_music = matches!(
-                self.birth(object),
-                Some(Birth::Clip | Birth::Note { .. } | Birth::Control { .. })
-            );
-            let mut entries = record.into_iter().flat_map(Record::entries);
-            entries.try_for_each(|(field, entry)| {
-                let is_later = theirs(entry.origin) || is_music && has_come(entry.origin);
-                fail_if(is_later, object, field, entry)
-            })
-        };
+        let check_all = |object| self.check_all(object, id, by, redo);
 
         let mut born = step.born();
         born.retain(|object| !keep.contains(&(*object, Field::BIRTH)));
@@ -1919,6 +1982,17 @@ impl Editor {
             let object = write.object;
             if keep.contains(&(object, write.field)) {
                 continue;
+            }
+            // Notes that went ahead in steps of their own count as born here. With takes,
+            // `restore` asks whether another region still has them.
+            if !redo
+                && write.field == Field::SOURCE
+                && let Value::Object(source) = write.value
+                && let Some(made) = self.creator(source)
+                && self.history.prepared_for(made) == Some(id)
+                && { self.project.clip(ClipId(object)) }.is_none_or(|c| c.chosen.is_none())
+            {
+                born.insert(source);
             }
             if matches!(write.value, Value::Birth(Birth::PitchNote { .. })) {
                 // A second split shortens an existing part without setting
@@ -2361,7 +2435,7 @@ impl Editor {
             for w in &step.change.writes {
                 if matches!(
                     w.field,
-                    Field::SOURCE | Field::TAKE | Field::PLACEMENT | Field::DELETED
+                    Field::SOURCE | Field::NOTES | Field::TAKE | Field::PLACEMENT | Field::DELETED
                 ) || w.field == Field::START && fields.contains_key(&w.object)
                 {
                     at.write(
@@ -2392,12 +2466,13 @@ impl Editor {
             let takes = folder.and_then(|folder| self.project.members.get(&folder));
             let takes = takes.into_iter().flat_map(|members| &members.takes);
             let mut shown: Vec<_> = takes
-                .filter_map(|take| at.record(take.0)?.object(Field::SOURCE))
+                .filter_map(|take| Some(source_of_take(at.record(take.0)?)?.0))
                 .chain(folder.map(|folder| folder.0))
                 .collect();
-            if folder.is_none() {
-                shown.extend(r.object(Field::SOURCE));
-            }
+            // A simultaneous edit can give it other notes than those of its takes.
+            let own = r.object(Field::SOURCE).filter(|id| !shown.contains(id));
+            let is_midi = |id: &ObjectId| matches!(self.birth(*id), Some(Birth::Midi { .. }));
+            shown.extend(own.filter(|id| folder.is_none() || is_midi(id)));
             for object in shown {
                 let regions = aliases.entry(object).or_default();
                 regions.push((ClipId(id), p.at - p.source_tick));
@@ -2610,8 +2685,16 @@ impl Editor {
                 }
             }
         }
+        // Nothing plays these notes yet. The recording that shows them can still be on its way.
+        let prepared = steps[last + 1..].iter().map(|step| &step.change);
+        let prepared = prepared.filter(|change| change.prepares_takes());
+        let prepared = prepared.flat_map(|change| &change.writes);
+        let prepared: HashSet<_> = prepared.map(|write| write.object).collect();
         let mut values = Vec::new();
         for (object, record) in self.document.objects() {
+            if prepared.contains(&object) {
+                continue;
+            }
             // Only the project itself, the main output and signatures are never
             // created.
             let is_fixed = object == ObjectId::PROJECT
@@ -3034,6 +3117,7 @@ mod tests {
             a.undo(Edits).unwrap();
             sync(&mut a, &mut b);
             let note = crate::NewNote {
+                hold: Default::default(),
                 start: 0,
                 length: 100,
                 key: 60,

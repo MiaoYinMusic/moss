@@ -231,7 +231,7 @@ impl Choose {
             .filter(|(i, n)| {
                 matches(*i, c.to_timeline(n.start))
                     && (lo..=hi).contains(&n.key)
-                    && (min..=max).contains(&n.velocity)
+                    && (self.velocity.is_none() || (min..=max).contains(&n.velocity))
             })
             .map(|(_, n)| *n)
             .collect();
@@ -748,6 +748,9 @@ impl Act for Change {
                     if let Some(v) = self.velocity {
                         n.velocity = v;
                     }
+                    if n.velocity == 0 {
+                        continue;
+                    }
                     if let Some(v) = self.add_velocity {
                         n.velocity = (i16::from(n.velocity) + v).clamp(1, 127) as u8;
                     }
@@ -1167,7 +1170,7 @@ impl Act for Write {
         }
         let mut points = Vec::new();
         for (at, ControllerValue(v)) in self.points {
-            points.push((c.to_source(at.read(s.bars())?), v));
+            points.push((c.to_source(at.read(s.bars())?), v, Default::default()));
         }
         let before = Linked::new(s, [c.id]);
         let at_end =
@@ -1226,11 +1229,7 @@ impl Act for Erase {
                 } else {
                     s.editor.add_controls(
                         c.source,
-                        &[moss_project_model::NewControl {
-                            tick,
-                            kind,
-                            amount: 0.,
-                        }],
+                        &[moss_project_model::NewControl::new(tick, kind, 0.)],
                     )?;
                 }
             }

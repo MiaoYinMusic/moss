@@ -1039,7 +1039,7 @@ fn folder() -> Problem {
     Problem::new("Choose a take folder or use pack_takes first.")
 }
 
-/// Comp a performance from parts of takes. Later choices cover earlier ones.
+/// Comp a performance from parts of audio takes. Later choices cover earlier ones.
 /// Quantize Locked microphones that recorded it together get the same parts.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1064,6 +1064,11 @@ impl Act for Comp {
         };
         if c.chosen.is_none() {
             return Err(invalid());
+        }
+        if c.kind != TrackKind::Audio {
+            return Err(Problem::new(format!(
+                "{id}: MIDI takes cannot be put together. Use choose_take."
+            )));
         }
         let numbers = self.parts.iter().filter_map(|part| part.2);
         let mut places = s.numbered(&c, List::Take, numbers)?.into_iter();
@@ -1157,7 +1162,7 @@ impl Act for Comp {
     }
 }
 
-/// Flatten take folders into ordinary audio regions playing the current choice.
+/// Flatten take folders into ordinary regions playing the current choice.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Flatten {

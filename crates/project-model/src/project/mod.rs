@@ -144,15 +144,26 @@ pub struct Recording {
     pub author: PersonId,
 }
 
+/// Parts of the same key or controller are one sound where they touch if
+/// `to` and `from` name the same edge. Recording takes and applying MIDI
+/// effects can make these IDs. Copies keep them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Hold {
+    pub from: Option<ObjectId>,
+    pub to: Option<ObjectId>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Note {
     pub id: NoteId,
+    pub hold: Hold,
     /// In time of the source.
     pub start: Ticks,
     pub length: Ticks,
     /// MIDI key number, 0..=127.
     pub key: u8,
-    /// MIDI velocity, 1..=127.
+    /// MIDI velocity, 1..=127. At 0 it makes no sound of its own and only lengthens the one
+    /// that it goes on from: a key was let go a little behind the edge.
     pub velocity: u8,
 }
 
@@ -166,6 +177,7 @@ impl Note {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Control {
     pub id: ControlId,
+    pub hold: Hold,
     /// In time of the source.
     pub tick: Ticks,
     pub kind: ControlKind,
@@ -571,6 +583,8 @@ pub struct Project {
     pub(crate) flexes: BTreeMap<SourceId, FlexMap>,
     /// Those with at least one take.
     pub(crate) take_folders: BTreeMap<TakeFolderId, TakeFolder>,
+    /// The same for regions that play a take of notes which has been deleted: with that one.
+    pub(crate) with_deleted: BTreeMap<ClipId, TakeFolder>,
     /// Also of folders that have not arrived yet, and what is deleted.
     pub(crate) members: BTreeMap<TakeFolderId, Members>,
     /// What has been chosen for each comp, one thing over the other.

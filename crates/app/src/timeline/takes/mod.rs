@@ -10,13 +10,13 @@ use gpui::{
     point, px, size,
 };
 use moss_project_model::{
-    Choice, Clip, ClipId, Loop, Project, Section, Stroke, TakeFolder, TakeId, Ticks,
+    Choice, Clip, ClipId, Loop, Project, Section, Stroke, TakeFolder, TakeId, Ticks, TrackKind,
 };
 
 use crate::menus::{OpenMenu, Popup};
 use crate::project_window::track_dialogs::Dialog;
 use crate::timeline::paint::{clip_inset, clip_title_bottom};
-use crate::timeline::{Gesture, Timeline, Tool, passed_threshold};
+use crate::timeline::{Gesture, OpenEditor, Timeline, Tool, passed_threshold};
 use crate::widgets;
 
 type Pt = Point<Pixels>;
@@ -64,8 +64,9 @@ pub enum Button {
     QuickSwipe,
 }
 
-/// Where the buttons are in a title that is visible between two edges.
-pub fn buttons(title: Bounds<Pixels>) -> Vec<(Button, Bounds<Pixels>)> {
+/// Where the buttons are in a title that is visible between two edges. Takes of notes play as
+/// a whole, so they have no Quick Swipe.
+pub fn buttons(title: Bounds<Pixels>, kind: TrackKind) -> Vec<(Button, Bounds<Pixels>)> {
     if title.size.width < px(BUTTON + 3.0) {
         return Vec::new();
     }
@@ -75,7 +76,9 @@ pub fn buttons(title: Bounds<Pixels>) -> Vec<(Button, Bounds<Pixels>)> {
         // What is right of them changes the length of the loop.
         let right = title.right() - px(9.0);
         found.push((Button::Menu, at(right - px(BUTTON))));
-        found.push((Button::QuickSwipe, at(right - px(2.0 * BUTTON + 2.0))));
+        if kind == TrackKind::Audio {
+            found.push((Button::QuickSwipe, at(right - px(2.0 * BUTTON + 2.0))));
+        }
     }
     found
 }
@@ -86,6 +89,8 @@ pub struct Swipe {
     pub clip: ClipId,
     take: TakeId,
     choice: Choice,
+    /// Takes of notes play as a whole, wherever the pointer goes.
+    is_whole: bool,
     timeline: (Ticks, Ticks),
     source: (Ticks, Ticks),
     pressed: Pt,
@@ -102,7 +107,8 @@ pub struct Swipe {
 impl Swipe {
     pub fn whole_take(&self, quick_swipe: bool) -> Option<Choice> {
         let single = matches!(self.choice, Choice::Take(id) if id != self.take);
-        (!self.has_moved && (!quick_swipe || single)).then_some(Choice::Take(self.take))
+        let is_whole = self.is_whole || (!self.has_moved && (!quick_swipe || single));
+        is_whole.then_some(Choice::Take(self.take))
     }
 
     /// Undo or another person's edit can remove the part while we hold it.
@@ -131,6 +137,7 @@ impl Swipe {
 
     pub fn cursor(self) -> CursorStyle {
         match self.kind {
+            _ if self.is_whole => CursorStyle::PointingHand,
             Kind::Choose => CursorStyle::IBeam,
             Kind::Edge { .. } => CursorStyle::ResizeLeftRight,
             Kind::Part { .. } => CursorStyle::ClosedHand,
@@ -479,7 +486,7 @@ impl Timeline {
                 lane.top() + px(clip_title_bottom(lane.size.height.into())),
             ),
         );
-        let mut buttons = buttons(title).into_iter();
+        let mut buttons = buttons(title, clip.kind).into_iter();
         let found = buttons.find(|(_, bounds)| bounds.contains(&p));
         found.map(|(button, _)| (clip.id, button))
     }
@@ -550,7 +557,7 @@ impl Timeline {
             return Some(CursorStyle::PointingHand);
         }
         let under = self.take_under(p, cx)?;
-        if !self.takes.quick_swipe {
+        if !self.takes.quick_swipe || self.has_whole_takes(under.clip, cx) {
             return Some(CursorStyle::PointingHand);
         }
         Some(match self.swipe_kind(p, under, cx) {
@@ -558,6 +565,11 @@ impl Timeline {
             Kind::Edge { .. } => CursorStyle::ResizeLeftRight,
             Kind::Part { .. } => CursorStyle::OpenHand,
         })
+    }
+
+    fn has_whole_takes(&self, clip: ClipId, cx: &Context<Self>) -> bool {
+        let clip = self.document.read(cx).project().clip(clip);
+        clip.is_some_and(|clip| clip.kind == TrackKind::Instrument)
     }
 
     /// Whether this press was about takes.
@@ -591,7 +603,13 @@ impl Timeline {
             let track = w.project().clip(under.clip).map(|clip| clip.track);
             self.select(track, w.with_partners([under.clip]), cx);
         }
-        let kind = match self.takes.quick_swipe {
+        let is_whole = self.has_whole_takes(under.clip, cx);
+        if is_whole && event.click_count == 2 {
+            // The first click has chosen it.
+            cx.emit(OpenEditor(under.clip));
+            return true;
+        }
+        let kind = match self.takes.quick_swipe && !is_whole {
             true => self.swipe_kind(p, under, cx),
             false => Kind::Choose,
         };
@@ -606,6 +624,7 @@ impl Timeline {
             clip: under.clip,
             take: under.take,
             choice: chosen.choice,
+            is_whole,
             timeline: (clip.start, clip.end()),
             source: (clip.source_start, clip.source_end),
             pressed: p,

@@ -303,8 +303,9 @@ impl Change {
 const ORIGINAL: u8 = 1;
 const EXTENDED: u8 = 2;
 const PLUGINS: u8 = 3;
+const MIDI_TAKES: u8 = 4;
 /// An older Moss stops at a change with a greater number.
-pub const NEWEST_FORMAT: u8 = PLUGINS;
+pub const NEWEST_FORMAT: u8 = MIDI_TAKES;
 
 impl Value {
     pub(crate) fn needs_format_three(&self) -> bool {
@@ -347,8 +348,9 @@ impl Write {
         use crate::project::value::Birth;
         use crate::{ControlKind, TrackId, TrackKind};
 
+        // A held note or pedal needs no new format. An older player can still play each part.
         if self.object == TrackId::OUTPUT.into()
-            || !matches!(self.field.0, 0..=3 | 10..=11 | 20..=24 | 30..=33 | 40..=49 | 60..=64)
+            || !matches!(self.field.0, 0..=3 | 10..=11 | 20..=24 | 30..=33 | 40..=49 | 56..=57 | 60..=64)
         {
             return false;
         }
@@ -461,21 +463,41 @@ impl Change {
         }
     }
 
+    /// An older reader must stop at the first part of a large edit. With only a part of
+    /// it, going back would delete that for everybody. No other automatic step may ever get
+    /// this format, because [`Self::prepares_takes`] knows them by it.
+    pub(crate) fn prepare_takes(&mut self) {
+        self.format = MIDI_TAKES;
+    }
+
+    /// Whether it only holds notes that a later step shows. An automatic step with this
+    /// format and without a take is nothing else.
+    pub(crate) fn prepares_takes(&self) -> bool {
+        self.kind == ChangeKind::Automatic
+            && self.format == MIDI_TAKES
+            && self.writes.iter().all(|w| w.field != Field::NOTES)
+    }
+
     // Decide once when the author finishes the gesture. Forwarding a change
-    // must never raise or lower the version chosen by another writer.
+    // must never raise or lower the version chosen by another writer. `prepare_takes` can have
+    // chosen a higher one already.
     pub(crate) fn finish(&mut self, seen: u64, document: &crate::Document) {
         self.seen = seen;
-        // Undo and history restore a birth by clearing its deletion flag.
-        if self.writes.iter().any(|w| {
+        // A take of notes cannot be restored without an earlier write of NOTES.
+        // Older readers must stop there, before they can edit away the other takes.
+        if self.writes.iter().any(|w| w.field == Field::NOTES) {
+            self.format = MIDI_TAKES;
+        } else if self.writes.iter().any(|w| {
+            // Undo and history restore a birth by clearing its deletion flag.
             w.field == Field::PLUGIN_BUILD
                 || w.value.needs_format_three()
                 || w.field == Field::DELETED
                     && !w.deletes()
                     && document.value(w.object, Field::BIRTH).needs_format_three()
         }) {
-            self.format = PLUGINS;
+            self.format = self.format.max(PLUGINS);
         } else if !self.writes.iter().all(Write::fits_original) {
-            self.format = EXTENDED;
+            self.format = self.format.max(EXTENDED);
         }
     }
 
@@ -518,7 +540,7 @@ impl Change {
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChangeError> {
         let (&format, bytes) = bytes.split_first().ok_or(ChangeError::Damaged)?;
-        if !matches!(format, ORIGINAL | EXTENDED | PLUGINS) {
+        if !matches!(format, ORIGINAL | EXTENDED | PLUGINS | MIDI_TAKES) {
             return Err(ChangeError::TooNew);
         }
         let (wire, rest) =
@@ -898,7 +920,7 @@ mod tests {
         let mut bytes = newer.to_bytes();
         bytes.extend([7, 7, 7]);
 
-        for format in [ORIGINAL, EXTENDED, PLUGINS] {
+        for format in [ORIGINAL, EXTENDED, PLUGINS, MIDI_TAKES] {
             bytes[0] = format;
             let read = Change::from_bytes(&bytes).unwrap();
             assert_eq!(read.kind, newer.kind);
@@ -965,6 +987,9 @@ mod tests {
             (Field::CHORD, 13),
             (Field::TAKE, 53),
             (Field::MADE_FOR, 54),
+            (Field::NOTES, 55),
+            (Field::HOLD_FROM, 56),
+            (Field::HOLD_TO, 57),
         ];
         for (field, number) in fields {
             assert_eq!(field.0, number);
@@ -980,7 +1005,7 @@ mod tests {
             assert!(Change::from_bytes(&good[..length]).is_err(), "{length}");
         }
         let mut newer = good.clone();
-        newer[0] = PLUGINS + 1;
+        newer[0] = NEWEST_FORMAT + 1;
         assert_eq!(Change::from_bytes(&newer), Err(ChangeError::TooNew));
 
         // A clock at the end of time would stop all others.

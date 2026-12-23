@@ -16,7 +16,9 @@ use gpui::{
     Point, ScrollEvent, SharedString, Style, TextAlign, TextRun, TransformationMatrix, Window,
     fill, font, point, px, relative, size,
 };
-use moss_project_model::{Clip, Loop, NewNote, Note, TICKS_PER_SHOWN_TICK, Ticks, TrackKind};
+use moss_project_model::{
+    Clip, Loop, NewNote, Note, Project, TICKS_PER_SHOWN_TICK, Ticks, TrackKind,
+};
 use moss_project_session::RecordingPreview;
 
 use crate::musical_time::Position;
@@ -682,8 +684,8 @@ fn paint_clip(
     let wave = recording
         .zip(peaks.as_deref())
         .map(|(r, peaks)| Waveform::recording(peaks, r, c, flex.as_ref(), p.column_ticks(t)));
-    let notes = (c.kind == TrackKind::Instrument).then(|| project.notes(c.source));
     let takes = project.takes_of(c).zip(c.chosen);
+    let is_midi = c.kind == TrackKind::Instrument;
     let sections = takes.map(|_| takes::paint::sections(t, w, c, cx));
     let owner = recording
         .map(|r| r.author)
@@ -713,8 +715,8 @@ fn paint_clip(
             pass += stride;
             continue;
         };
-        if let Some(notes) = &notes {
-            body.notes(notes.iter().map(BarNote::from), start - c.source_start, p);
+        if is_midi && (takes.is_none() || stride != 1) {
+            body.notes_of(project, c, start, p);
         }
         if let Some(sections) = sections.as_ref().filter(|_| stride == 1) {
             takes::paint::comp(t, w, &body, c, sections, start - c.start, p);
@@ -846,12 +848,7 @@ fn paint_overview(
                     };
                     let project = w.project();
                     if clip.kind == TrackKind::Instrument {
-                        let notes = project.notes(clip.source);
-                        body.notes(
-                            notes.iter().map(BarNote::from),
-                            clip.start - clip.source_start,
-                            p,
-                        );
+                        body.notes_of(project, clip, clip.start, p);
                     } else if let Some(rec) = project.recording(clip.source)
                         && let Some(peaks) = w.peaks(rec.file)
                     {
@@ -892,7 +889,11 @@ fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &
     let lane = t.lane_bounds(row);
     // The passes of the cycle, and what was there before.
     let under = w.between(preview.track, preview.start, preview.end);
-    let under = under.filter(|clip| !clip.muted).map(|clip| {
+    let is_empty = |clip: &Clip| {
+        clip.kind == TrackKind::Instrument && w.project().notes(clip.source).is_empty()
+    };
+    let under = under.filter(|clip| !clip.muted && !is_empty(clip));
+    let under = under.map(|clip| {
         let folder = w.project().takes_of(clip);
         folder.map_or(1, |folder| folder.takes.len())
     });
@@ -931,7 +932,7 @@ fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &
         );
         body.wave(wave, preview.start, preview.end, p);
     }
-    let name = match preview.notes.is_empty() && take > 1 {
+    let name = match preview.makes_takes && take > 1 {
         true => format!("Take {take}"),
         false => "Recording".into(),
     };
@@ -1079,6 +1080,13 @@ impl Body<'_> {
             left += px(SIGN);
         }
         p.label(name, point(left, top + px(1.)), self.visible, self.title);
+    }
+
+    /// The notes of a region, or of a pass of its loop, that begins at `start`.
+    pub fn notes_of(&self, project: &Project, clip: &Clip, start: Ticks, p: &mut Painter) {
+        let notes = project.notes(clip.source);
+        let notes = notes.iter().map(BarNote::from);
+        self.notes(notes, start - clip.source_start, p);
     }
 
     fn notes(&self, notes: impl Iterator<Item = BarNote> + Clone, offset: Ticks, p: &mut Painter) {

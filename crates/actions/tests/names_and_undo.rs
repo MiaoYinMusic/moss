@@ -1206,6 +1206,7 @@ fn selective_undo_preserves_later_music() {
             if actor == 2 {
                 let op = pick(7);
                 let note = NewNote {
+                    hold: Default::default(),
                     start: bar / 4,
                     length: bar / 8,
                     key,
