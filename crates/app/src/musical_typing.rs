@@ -458,7 +458,6 @@ impl Render for MusicalTyping {
             return div().hidden();
         }
         let width = 1. / WHITE.len() as f32;
-        let tracking = self.moving.is_some() || self.held.iter().any(|p| p.mouse);
         let keys = div()
             .relative()
             .flex()
@@ -508,9 +507,8 @@ impl Render for MusicalTyping {
             .child(self.title(cx))
             .child(self.controls(cx))
             .child(keys)
-            .when(tracking, |panel| {
-                panel.child(widgets::pointer_tracker(cx.processor(Self::follow_pointer)))
-            });
+            // Always listen because a tap can end before the next frame.
+            .child(widgets::pointer_tracker(cx.processor(Self::follow_pointer)));
         // Only the empty space shrinks, so the panel stays inside the window.
         let layer = div().absolute().inset_0().flex().flex_col();
         let row = div()
@@ -534,7 +532,7 @@ impl Render for MusicalTyping {
 mod tests {
     use super::*;
     use TypingEvent::*;
-    use gpui::{Keystroke, TestAppContext, VisualTestContext, point, size};
+    use gpui::{InputEvent, Keystroke, TestAppContext, VisualTestContext, point, size};
 
     fn down(cx: &mut VisualTestContext, key: &str, held: bool) {
         cx.simulate_event(KeyDownEvent {
@@ -560,6 +558,53 @@ mod tests {
 
     fn bounds(cx: &mut VisualTestContext) -> Bounds<Pixels> {
         cx.debug_bounds("musical-typing").unwrap()
+    }
+
+    fn tap(cx: &mut VisualTestContext, position: Point<Pixels>) {
+        let down = MouseDownEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        };
+        let up = gpui::MouseUpEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        };
+        cx.update(|window, cx| {
+            window.dispatch_event(down.to_platform_input(), cx);
+            window.dispatch_event(up.to_platform_input(), cx);
+        });
+    }
+
+    #[gpui::test]
+    fn taps_between_frames_release_the_note_and_the_title(cx: &mut TestAppContext) {
+        let (panel, cx) = cx.add_window_view(MusicalTyping::new);
+        let mut events = cx.events(&panel);
+        cx.simulate_resize(size(px(1000.), px(600.)));
+
+        let a = cx.debug_bounds("typing-a").unwrap().center();
+        tap(cx, a);
+        let key = 60;
+        assert_eq!(events.try_recv().unwrap(), NoteOn { key, velocity: 100 });
+        assert_eq!(events.try_recv().ok(), Some(NoteOff { key }));
+        assert!(events.try_recv().is_err());
+
+        let before = bounds(cx);
+        let title = point(
+            before.center().x,
+            cx.debug_bounds("close-typing").unwrap().center().y,
+        );
+        tap(cx, title);
+        assert_eq!(cx.read(|cx| panel.read(cx).moving), None);
+        assert_eq!(bounds(cx), before);
+
+        let none = Default::default();
+        cx.simulate_mouse_down(point(px(40.), px(40.)), MouseButton::Left, none);
+        let _idle = cx.update(|_, cx| cx.observe(&panel, |_, _| panic!("idle panel notified")));
+        cx.simulate_mouse_move(point(px(80.), px(80.)), MouseButton::Left, none);
+        assert_eq!(bounds(cx), before);
+        cx.simulate_mouse_move(point(px(40.), px(40.)), None, none);
     }
 
     #[gpui::test]
