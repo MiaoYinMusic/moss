@@ -5,8 +5,8 @@ use crate::piano_roll::key_name;
 use crate::widgets::Floating;
 use crate::{widgets, widgets::theme};
 use gpui::{
-    App, ClickEvent, Context, EventEmitter, FocusHandle, KeyDownEvent, KeyEvent, KeyUpEvent,
-    MouseButton, Window, div, prelude::*, px, relative,
+    App, Bounds, ClickEvent, Context, EventEmitter, FocusHandle, KeyDownEvent, KeyEvent,
+    KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Point, Window, div, prelude::*, px, relative,
 };
 use moss_project_session::{KEYBOARD_TRANSPOSE, transposed};
 use std::any::Any;
@@ -108,6 +108,12 @@ pub struct MusicalTyping {
     focus: FocusHandle,
     previous: Option<FocusHandle>,
     visible: bool,
+    /// Of the last frame.
+    bounds: Bounds<Pixels>,
+    /// Where somebody has put it. Until then it is at the bottom in the middle.
+    origin: Option<Point<Pixels>>,
+    /// Where the pointer and the panel were when the drag began.
+    moving: Option<(Point<Pixels>, Point<Pixels>)>,
     base: u8,
     transpose: i8,
     velocity: u8,
@@ -133,6 +139,9 @@ impl MusicalTyping {
             focus,
             previous: None,
             visible: false,
+            bounds: Bounds::default(),
+            origin: None,
+            moving: None,
             base: 60,
             transpose: 0,
             velocity: 100,
@@ -164,6 +173,7 @@ impl MusicalTyping {
             self.previous = window.focused(cx);
             self.focus.focus(window, cx);
         } else {
+            self.moving = None;
             self.release_all(cx);
             if self.focus.is_focused(window) {
                 if let Some(focus) = self.previous.take() {
@@ -293,6 +303,32 @@ impl MusicalTyping {
         }
     }
 
+    fn follow_pointer(
+        &mut self,
+        position: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(position) = position else {
+            self.release_mouse(cx);
+            if self.moving.take().is_some() {
+                cx.notify();
+            }
+            return;
+        };
+        if let Some((start, origin)) = self.moving {
+            let next = widgets::inside(
+                origin + (position - start),
+                self.bounds.size,
+                window.viewport_size(),
+            );
+            if next != self.origin.unwrap_or(origin) {
+                self.origin = Some(next);
+                cx.notify();
+            }
+        }
+    }
+
     fn control(&self, key: char, label: String, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
         let id = format!("typing-{key}");
         let button = if NOTES.contains(key) {
@@ -341,6 +377,13 @@ impl MusicalTyping {
     }
 
     fn title(&self, cx: &Context<Self>) -> gpui::Div {
+        // What has clicks of its own does not move the panel.
+        let fixed = || {
+            div().on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+        };
         let close = widgets::close("close-typing")
             .on_click(cx.listener(|this, _, window, cx| this.set_visible(false, window, cx)));
         let transpose = transpose_control(
@@ -352,7 +395,7 @@ impl MusicalTyping {
             .items_center()
             .gap_2()
             .h(px(24.))
-            .child(div().flex_1().flex().child(close))
+            .child(div().flex_1().flex().child(fixed().child(close)))
             .child("Musical Typing")
             .child(
                 div()
@@ -363,7 +406,7 @@ impl MusicalTyping {
                     .gap_2()
                     .text_xs()
                     .child("Transpose")
-                    .child(transpose),
+                    .child(fixed().child(transpose)),
             )
     }
 
@@ -410,12 +453,12 @@ fn button(key: &str) -> Option<char> {
 }
 
 impl Render for MusicalTyping {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.visible {
             return div().hidden();
         }
         let width = 1. / WHITE.len() as f32;
-        let view = cx.weak_entity();
+        let tracking = self.moving.is_some() || self.held.iter().any(|p| p.mouse);
         let keys = div()
             .relative()
             .flex()
@@ -434,17 +477,27 @@ impl Render for MusicalTyping {
                     .h(px(68.))
             }));
         let panel = div()
+            .debug_selector(|| "musical-typing".into())
             .occlude()
             .track_focus(&self.focus)
+            .flex_none()
             .w(px(620.))
-            .max_w_full()
+            .max_w(window.viewport_size().width - px(16.))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.key(event, cx);
             }))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
                 this.key(event, cx);
             }))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    this.moving = Some((e.position, this.bounds.origin));
+                    cx.notify();
+                }),
+            )
             .flex()
             .flex_col()
             .gap_2()
@@ -455,21 +508,25 @@ impl Render for MusicalTyping {
             .child(self.title(cx))
             .child(self.controls(cx))
             .child(keys)
-            .when(self.held.iter().any(|p| p.mouse), |panel| {
-                panel.child(widgets::pointer_tracker(move |position, _, cx| {
-                    if position.is_none() {
-                        let _ = view.update(cx, |this, cx| this.release_mouse(cx));
-                    }
-                }))
+            .when(tracking, |panel| {
+                panel.child(widgets::pointer_tracker(cx.processor(Self::follow_pointer)))
             });
-        div()
-            .absolute()
-            .bottom_4()
-            .left_2()
-            .right_2()
+        // Only the empty space shrinks, so the panel stays inside the window.
+        let layer = div().absolute().inset_0().flex().flex_col();
+        let row = div()
             .flex()
-            .justify_center()
-            .child(panel)
+            .flex_none()
+            .on_children_prepainted(cx.processor(|this, children: Vec<Bounds<Pixels>>, _, _| {
+                this.bounds = *children.last().unwrap();
+            }));
+        match self.origin {
+            Some(at) => layer
+                .child(div().h(at.y))
+                .child(row.child(div().w(at.x)).child(panel)),
+            None => layer
+                .child(row.mt_auto().justify_center().child(panel))
+                .child(div().h(px(32.))),
+        }
     }
 }
 
@@ -499,6 +556,112 @@ mod tests {
                 modifiers: gpui::Modifiers::shift(),
             },
         });
+    }
+
+    fn bounds(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+        cx.debug_bounds("musical-typing").unwrap()
+    }
+
+    #[gpui::test]
+    fn dragging_the_title_keeps_the_chord_and_allows_another_note(cx: &mut TestAppContext) {
+        let (panel, cx) = cx.add_window_view(MusicalTyping::new);
+        let mut events = cx.events(&panel);
+        cx.simulate_resize(size(px(1001.), px(600.)));
+        let before = bounds(cx);
+        let title = point(
+            before.center().x,
+            cx.debug_bounds("close-typing").unwrap().center().y,
+        );
+        let by = point(px(37.), px(-83.));
+        let none = Default::default();
+        down(cx, "a", false);
+        cx.simulate_mouse_down(title, MouseButton::Left, none);
+        cx.simulate_mouse_move(title + by, MouseButton::Left, none);
+        assert_eq!(bounds(cx), before + by);
+        assert!(cx.update(|window, cx| panel.read(cx).focus.is_focused(window)));
+        down(cx, "s", false);
+        for key in [60, 62] {
+            assert_eq!(events.try_recv().unwrap(), NoteOn { key, velocity: 100 });
+        }
+        cx.simulate_mouse_move(title, MouseButton::Left, none);
+        assert_eq!(bounds(cx), before);
+        cx.simulate_mouse_up(point(px(-1.), px(-1.)), MouseButton::Left, none);
+        cx.simulate_mouse_move(title + by, MouseButton::Left, none);
+        assert_eq!(bounds(cx), before);
+        assert!(events.try_recv().is_err());
+        up(cx, "a");
+        up(cx, "s");
+        for key in [60, 62] {
+            assert_eq!(events.try_recv().unwrap(), NoteOff { key });
+        }
+    }
+
+    #[gpui::test]
+    fn the_gaps_and_labels_move_the_panel_but_keys_and_buttons_do_not(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(MusicalTyping::new);
+        cx.simulate_resize(size(px(1100.), px(600.)));
+        let none = Default::default();
+        let before = bounds(cx);
+        let by = point(px(-48.), px(-54.));
+        for id in [
+            "typing-a",
+            "typing-w",
+            "typing-z",
+            "typing-x",
+            "typing-c",
+            "typing-v",
+            "typing-1",
+            "typing-2",
+            "typing-\t",
+            "transpose-down",
+            "transpose-up",
+            "transpose-value",
+            "close-typing",
+        ] {
+            let at = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_mouse_down(at, MouseButton::Left, none);
+            cx.simulate_mouse_move(at + by, MouseButton::Left, none);
+            cx.simulate_mouse_up(at + by, MouseButton::Left, none);
+            assert_eq!(bounds(cx), before, "{id}");
+        }
+        for (left, right) in [("typing-x", "typing-c"), ("typing-c", "typing-v")] {
+            let left = cx.debug_bounds(left).unwrap();
+            let right = cx.debug_bounds(right).unwrap();
+            let at = point((left.right() + right.left()) * 0.5, left.center().y);
+            let start = bounds(cx);
+            cx.simulate_mouse_down(at, MouseButton::Left, none);
+            cx.simulate_mouse_move(at + by, MouseButton::Left, none);
+            assert_eq!(bounds(cx), start + by);
+            cx.simulate_mouse_move(at + by, None, none);
+            cx.simulate_mouse_move(at, MouseButton::Left, none);
+            assert_eq!(bounds(cx), start + by);
+        }
+    }
+
+    #[gpui::test]
+    fn the_panel_stays_inside_even_when_its_controls_wrap(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(MusicalTyping::new);
+        let large = size(px(1000.), px(600.));
+        cx.simulate_resize(large);
+        let before = bounds(cx);
+        let at = before.origin + point(px(100.), px(20.));
+        let none = Default::default();
+        let outside = point(px(1500.), px(900.));
+        cx.simulate_mouse_down(at, MouseButton::Left, none);
+        cx.simulate_mouse_move(point(px(-1.), px(-1.)), MouseButton::Left, none);
+        assert_eq!(bounds(cx).origin, point(px(0.), px(0.)));
+        cx.simulate_mouse_move(outside, MouseButton::Left, none);
+        assert_eq!(bounds(cx).bottom_right(), point(large.width, large.height));
+        cx.simulate_mouse_up(outside, MouseButton::Left, none);
+        let corner = bounds(cx);
+        cx.simulate_resize(size(px(1300.), px(800.)));
+        assert_eq!(bounds(cx), corner);
+        cx.simulate_resize(size(px(410.), px(380.)));
+        let small = bounds(cx);
+        assert!(small.size.height > before.size.height);
+        assert_eq!(small.bottom_right(), point(px(410.), px(380.)));
+        cx.simulate_resize(size(px(410.), px(120.)));
+        assert_eq!(bounds(cx).top(), px(0.));
     }
 
     #[gpui::test]

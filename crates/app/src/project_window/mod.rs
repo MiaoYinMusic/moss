@@ -1787,17 +1787,7 @@ impl Render for ProjectWindow {
                     .child(middle)
                     .children(side),
             )
-            .children(typing.map(|typing| {
-                div()
-                    .absolute()
-                    .bottom(px(16.0))
-                    .left_0()
-                    .right_0()
-                    .px_4()
-                    .flex()
-                    .justify_center()
-                    .child(typing)
-            }))
+            .children(typing)
             .when(
                 self.number_drag.is_some() || self.splitter.is_some(),
                 |root| {
