@@ -131,7 +131,10 @@ impl NewMidiTake {
         let (notes, controls) = in_source_time(clip, &self.notes, &self.controls, 1);
         Self {
             alternative: self.alternative,
-            start: clip.to_source(self.start),
+            start: notes
+                .iter()
+                .map(|n| n.start)
+                .fold(clip.to_source(self.start), Ticks::min),
             end: clip.to_source(self.end),
             notes,
             controls,
@@ -141,9 +144,16 @@ impl NewMidiTake {
     /// This one with what `before` has outside its part. That is what somebody would hear who
     /// had recorded one after the other.
     pub fn over(self, before: &Self) -> Self {
+        self.over_with_range(before).0
+    }
+
+    /// With the part that was played: none of the notes in it is from `before`.
+    fn over_with_range(self, before: &Self) -> (Self, (Ticks, Ticks)) {
         let (from, to) = (self.start, self.end);
+        let mut right = to;
         let goes_on = to < before.end;
-        let last = self.notes.iter().map(|note| note.start).max();
+        let struck = self.notes.iter().filter(|note| note.velocity > 0);
+        let last = struck.map(|note| note.start).max();
         let mut notes = Vec::new();
         for note in &before.notes {
             // A late stop can leave the downbeat to the old take, unless it was played again.
@@ -152,7 +162,12 @@ impl NewMidiTake {
                     && begins_behind(note.start, note.start + note.length, to)
                     && last.is_none_or(|at| at < note.start.saturating_sub(A_LITTLE));
             let length = match begins_behind(note.start, note.start + note.length, from) {
-                _ if stays => note.length,
+                _ if stays => {
+                    if note.start >= from {
+                        right = right.min(note.start);
+                    }
+                    note.length
+                }
                 true => continue,
                 false => (note.start + note.length).min(from) - note.start,
             };
@@ -199,13 +214,14 @@ impl NewMidiTake {
         }
         controls.extend(old.filter(|c| c.tick >= to));
         controls.sort_by_key(|c| c.tick);
-        Self {
+        let take = Self {
             alternative: self.alternative,
             start: before.start.min(from),
             end: before.end.max(to),
             notes,
             controls,
-        }
+        };
+        (take, (from, right))
     }
 }
 
@@ -240,7 +256,7 @@ impl Editor {
             let mut clip = editor.find_clip(clip)?;
             editor.check_notes(clip.source)?;
             let mut others = takes;
-            if into.is_none()
+            let played = if into.is_none()
                 && plays.is_some()
                 && let Some(first) = others.split_off_first()
             {
@@ -248,15 +264,19 @@ impl Editor {
                 editor.fit_edges(clip.id, first.first(), first.end)?;
                 editor.settle();
                 clip = editor.find_clip(clip.id)?;
-                editor.put_events(clip.source, &first.in_source(&clip))?;
+                let first = first.in_source(&clip);
+                editor.put_events(clip.source, &first)?;
                 if others.is_empty() {
                     return Ok(clip.id);
                 }
-            }
+                Some((first.start, first.end))
+            } else {
+                None
+            };
 
             // Give the region its own edges before fitting them, so aliases stay as they are.
             editor.keep_playing_take(&clip);
-            editor.make_midi_folder(&clip)?;
+            editor.make_midi_folder(&clip, played);
             editor.settle();
             let first = others.iter().filter_map(NewMidiTake::first).min();
             editor.fit_edges(clip.id, first, end)?;
@@ -279,14 +299,7 @@ impl Editor {
             base.end = clip.source_end;
             let mut made = Vec::new();
             for take in others {
-                let take = take.in_source(&clip);
-                let start = take
-                    .notes
-                    .iter()
-                    .map(|n| n.start)
-                    .fold(take.start, Ticks::min);
-                let played = (start, take.end);
-                let next = take.over(&base);
+                let (next, played) = take.in_source(&clip).over_with_range(&base);
                 let source = editor.new_notes(signature, length, &next)?;
                 if !next.alternative {
                     base = next;
@@ -408,20 +421,25 @@ impl Editor {
     }
 
     /// As for recordings: what the region has now becomes its first take.
-    fn make_midi_folder(&mut self, clip: &Clip) -> Result<(), EditError> {
+    fn make_midi_folder(&mut self, clip: &Clip, played: Option<(Ticks, Ticks)>) {
         if clip.chosen.is_some() {
-            return Ok(());
+            return;
         }
         let folder = self.folder_for(clip);
         self.put(folder, Field::BIRTH, folder_of_notes());
         let take = TakeId(ObjectId::original_notes(folder.0, clip.source.0));
-        self.put_midi_take(take, folder, clip.source, self.player_of(clip.source), None);
+        self.put_midi_take(
+            take,
+            folder,
+            clip.source,
+            self.player_of(clip.source),
+            played,
+        );
         // Somebody can have made it, too, and undone it. See `bear_once`.
         self.put(take, Field::DELETED, Value::Flag(false));
         self.put(clip.id, Field::TAKE, Value::Object(take.0));
         self.put(clip.id, Field::LEFT, clip.source_start);
         self.put(clip.id, Field::RIGHT, clip.source_end);
-        Ok(())
     }
 
     /// The id of the folder that a region gets. Somebody who records over it at the same time

@@ -2531,3 +2531,133 @@ fn joining_the_end_of_a_held_key_to_a_written_note_makes_one_that_sounds() {
     e.choose(a, 0).unwrap();
     assert_eq!(played(&e, track), [(BAR, BAR + 3 * BEAT, tail.key)]);
 }
+
+#[test]
+fn a_trim_after_a_late_stop_does_not_recover_the_old_downbeat() {
+    for first in 0..2 {
+        let mut band = Band::new(2);
+        let e = &mut band.editors[0];
+        let track = e.keys_track();
+        let clip = clip_with(e, track, 0, &[note(BAR, BEAT, 60)]);
+        band.sync_all();
+        let take = pass(0, BAR + BEAT / 8, &[(BEAT, 64)]);
+        band.editors[0].play_in(track, Some(clip), &[take]);
+        let ben = &mut band.editors[1];
+        ben.set_clock_correction(60_000);
+        ben.trim_right(&[(clip, BAR)]).unwrap();
+        settle_pair(&mut band, first);
+        for e in &band.editors {
+            assert_eq!(played(e, track), [(BEAT, 2 * BEAT, 64)]);
+            assert_eq!(e.takes_in(clip).takes[1].played, Some((0, BAR)));
+        }
+    }
+}
+
+fn punch_with_pickup(repeat: bool) -> (Band, TrackId, ClipId) {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.keys_track();
+    let hat = note(2 * BEAT + BEAT / 16, BEAT / 16, 42);
+    let clip = clip_with(e, track, 0, &[hat]);
+    band.sync_all();
+    let mut take = pass(2 * BEAT + BEAT / 8, BAR, &[(2 * BEAT, 60)]);
+    if repeat {
+        take.start = 2 * BEAT;
+        take.notes.push(hat);
+    }
+    band.editors[0].play_in(track, Some(clip), &[take]);
+    (band, track, clip)
+}
+
+#[test]
+fn a_trim_up_to_the_punch_only_recovers_a_hat_played_again_after_the_pickup() {
+    for first in 0..2 {
+        for repeat in [false, true] {
+            let (mut band, track, clip) = punch_with_pickup(repeat);
+            let ben = &mut band.editors[1];
+            ben.set_clock_correction(60_000);
+            ben.trim_left(&[(clip, 2 * BEAT + BEAT / 8)]).unwrap();
+            settle_pair(&mut band, first);
+            for e in &band.editors {
+                let music = keys(e, track);
+                assert!(music.contains(&60));
+                assert_eq!(music.contains(&42), repeat, "{music:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn repeating_a_hat_after_a_pickup_writes_a_different_recording() {
+    let record = |repeat| {
+        punch_with_pickup(repeat).0.editors[0]
+            .take_outgoing()
+            .pop()
+            .unwrap()
+            .to_bytes()
+    };
+    assert!(record(false) != record(true));
+}
+
+#[test]
+fn the_wheel_alone_at_a_late_stop_leaves_the_old_downbeat_outside_the_played_range() {
+    for start in [0, BEAT / 32] {
+        let mut e = editor(0);
+        let track = e.keys_track();
+        let clip = clip_with(&mut e, track, 0, &[note(0, BEAT, 60)]);
+        let mut take = pass(start, BEAT / 8, &[]);
+        take.controls
+            .push(control(start, ControlKind::PitchBend, 0.5));
+        e.play_in(track, Some(clip), &[take]);
+        assert_eq!(keys(&e, track), [60]);
+        let (left, right) = e.takes_in(clip).takes[1].played.unwrap();
+        assert!(
+            left <= right && !(left..right).contains(&0),
+            "{left}..{right}"
+        );
+    }
+}
+
+#[test]
+fn the_first_take_has_a_played_range_only_if_recorded_with_the_others() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let empty = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let written = clip_with(&mut e, track, BAR, &[note(0, BEAT, 60)]);
+    let single = e.play_in(track, None, &passes(3 * BAR, &[60]));
+    for clip in [empty, written, single] {
+        let at = e.project().clip(clip).unwrap().start;
+        e.play_in(track, Some(clip), &passes(at, &[62, 64]));
+        assert_eq!(e.takes_in(clip).takes[0].played, None);
+    }
+    let record = |start| {
+        let mut e = editor(0);
+        let track = e.keys_track();
+        let first = pass(BAR + start, 2 * BAR, &[(BAR + BEAT, 60)]);
+        let second = pass(BAR, 2 * BAR, &[(BAR + BEAT, 62)]);
+        let clip = e.play_in(track, None, &[first, second]);
+        let range = e.takes_in(clip).takes[0].played;
+        (range, e.take_outgoing().pop().unwrap().to_bytes())
+    };
+    let [whole, part, early] = [0, BEAT, BEAT + 100].map(record);
+    assert_eq!(whole.0, Some((0, BAR)));
+    assert_eq!(part.0, Some((BEAT, BAR)));
+    assert_eq!(early.0, part.0);
+    assert!(whole.1 != part.1);
+}
+
+#[test]
+fn a_late_release_with_a_wheel_move_is_no_new_attack_on_the_old_downbeat() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = clip_with(&mut e, track, 0, &[note(0, BEAT, 60)]);
+    let mut take = pass(0, BEAT / 8, &[]);
+    let mut tail = note(0, BEAT / 16, 64);
+    tail.hold.from = Some(e.new_id());
+    tail.velocity = 0;
+    take.notes.push(tail);
+    take.controls.push(control(0, ControlKind::PitchBend, 0.5));
+    e.play_in(track, Some(clip), &[take]);
+    assert_eq!(keys(&e, track), [60]);
+    assert_eq!(e.takes_in(clip).takes[1].played, Some((0, 0)));
+}

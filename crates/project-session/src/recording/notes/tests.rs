@@ -1303,6 +1303,30 @@ impl Player {
 }
 
 impl Player {
+    /// Between the edges of what was played in a take lie its own strikes and no older ones.
+    /// Each key is struck only once.
+    fn check_played_parts(&self, seed: u64) {
+        let project = self.editor.project();
+        for clip in project.clips_on(self.track) {
+            let mut before = BTreeSet::new();
+            for take in project.takes_of(clip).into_iter().flat_map(|f| &f.takes) {
+                let notes = project.notes(take.source);
+                let struck = notes.iter().filter(|n| n.velocity > 0);
+                if let Some((left, right)) = take.played {
+                    for n in struck.clone() {
+                        let is_new = !before.contains(&n.key);
+                        assert_eq!(
+                            (left..right).contains(&n.start),
+                            is_new,
+                            "{seed}: {left}..{right} {n:?}"
+                        );
+                    }
+                }
+                before.extend(struck.map(|n| n.key));
+            }
+        }
+    }
+
     /// An edit that makes new sources or regions of the same music.
     fn rebuild(&mut self, dice: &mut Dice) -> &'static str {
         let e = &mut self.editor;
@@ -1469,6 +1493,7 @@ fn random_keys_and_pedals_play_once_at_their_own_times_across_regions() {
             right && foot.len() == pedal.len(),
             "{seed}: {regions:?} {expected:?} pedal {foot:?} played {pedal:?}"
         );
+        p.check_played_parts(seed);
         let project = p.editor.project();
         for clip in project.clips_on(p.track).filter(|c| c.chosen.is_some()) {
             let old = project.performance_alone(&[clip]).notes;
@@ -1532,6 +1557,7 @@ fn random_passes_keep_every_key_and_move_in_view_and_play_the_chosen_attacks() {
         let passes = p.take.passes();
         let chosen = p.take.plays(&passes);
         let played = p.played();
+        p.check_played_parts(seed);
         let project = p.editor.project();
         let mut visible = BTreeSet::new();
         let mut controls = Vec::new();
@@ -2770,4 +2796,22 @@ fn a_dry_or_wet_first_bar_leaves_the_pedal_of_the_untouched_second_region_alone(
             );
         }
     }
+}
+
+#[test]
+fn the_first_take_keeps_the_start_of_recording_inside_the_cycle() {
+    let first = [0, BEAT].map(|from| {
+        let mut p = Player::new(from, true, None);
+        p.take.overlapping = OverlappingMidi::TakeFolder;
+        p.cycle = Some((0, BAR));
+        p.tap(60, 0, BEAT);
+        p.tap(62, 1, 2 * BEAT);
+        p.take.look(heard(2, SHORTEST), 0., p.cycle);
+        p.played();
+        let project = p.editor.project();
+        let folder = project.takes_of(project.clips().next().unwrap()).unwrap();
+        assert_eq!(folder.takes[1].played, Some((0, BAR)));
+        folder.takes[0].played
+    });
+    assert_eq!(first, [Some((0, BAR)), Some((BEAT, BAR))]);
 }
