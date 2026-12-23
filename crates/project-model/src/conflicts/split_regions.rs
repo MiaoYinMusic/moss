@@ -17,7 +17,7 @@ use super::{Frames, can_hide};
 use crate::change::Write;
 use crate::change_table::Entry;
 use crate::edit::half_of;
-use crate::history::Step;
+use crate::history::{Step, Undone};
 use crate::project::value::Birth;
 use crate::{
     Change, ChangeId, Clip, ClipId, EditError, Editor, Field, Loop, Note, ObjectId, Placement,
@@ -181,7 +181,7 @@ impl Editor {
     }
 
     /// What these edits have given to regions, except for what is a part of a cut or a join.
-    fn wanted(&self, mine: &[ChangeId]) -> AllWanted {
+    fn wanted(&self, mine: &[ChangeId], undone: &Undone) -> AllWanted {
         let is_gone = |region| {
             let entry = self.document.entry(region, Field::DELETED);
             let entry = entry.filter(|entry| entry.value == Value::Flag(true));
@@ -195,6 +195,7 @@ impl Editor {
             let shape = self.shape_of(step);
             let born = step.born();
             let first = step.change.repeats();
+            let step = undone.remaining(step);
             for (write, before) in step.change.writes.iter().zip(&step.before) {
                 let region = write.object;
                 let is_cut = || born.contains(&region) || shape.heirs.contains_key(&region);
@@ -350,6 +351,10 @@ impl Editor {
                 authors.push(author.clone());
             }
         }
+        if authors.is_empty() {
+            return Ok(());
+        }
+        let undone = self.history.undone();
         for author in authors {
             let is_theirs = |id: &&ChangeId| {
                 let step = self.original(**id);
@@ -375,7 +380,7 @@ impl Editor {
                 for crossed in &crossed {
                     if mine != crossed.mine {
                         mine = &crossed.mine;
-                        todo.wanted = editor.wanted(mine);
+                        todo.wanted = editor.wanted(mine, &undone);
                         todo.wanted.retain(|key, _| !todo.spent.contains(key));
                         todo.wanted.extend(todo.given.clone());
                     }

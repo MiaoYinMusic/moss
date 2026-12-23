@@ -5,6 +5,7 @@
 //! rules for what was built on them, and the step here gets the same values back. What is
 //! left of such a step goes the same way, and so does the redo.
 
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -214,6 +215,40 @@ fn part_of(label: &str) -> String {
 }
 
 impl Undone {
+    /// What is left of a step after some of its actions were undone: of each value what the
+    /// last of the others has written.
+    pub(crate) fn remaining<'a>(&self, step: &'a Step) -> Cow<'a, Step> {
+        let change = &step.change;
+        let Some(gone) = self.actions.get(&change.id).filter(|gone| !gone.is_empty()) else {
+            return Cow::Borrowed(step);
+        };
+        let actions = change.actions();
+        if actions.is_empty() {
+            return Cow::Borrowed(step);
+        }
+        let key = |w: &Write| (w.object, w.field);
+        let mut left = step.clone();
+        let old = change.writes.iter().map(key).zip(left.before.drain(..));
+        let mut before: HashMap<_, _> = old.collect();
+        let mut last = BTreeMap::new();
+        for (i, action) in actions.iter().enumerate().rev() {
+            for w in action.writes(change) {
+                // Where the step has no write, the last action put the old value back.
+                before
+                    .entry(key(w))
+                    .or_insert_with(|| Some(w.entry(change.id)));
+                if !gone.contains(&i) {
+                    last.entry(key(w)).or_insert(w);
+                }
+            }
+        }
+        let writes = last
+            .into_iter()
+            .map(|(key, w)| (w.clone(), before.remove(&key).flatten()));
+        (left.change.writes, left.before) = writes.unzip();
+        Cow::Owned(left)
+    }
+
     fn has_action(&self, step: &Change, actions: &[Action], i: usize) -> bool {
         let id = step.id;
         let mut writes = actions[i].writes(step);

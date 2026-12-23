@@ -170,3 +170,59 @@ fn the_share_limit_includes_the_actions_of_a_request() {
         );
     }
 }
+
+#[test]
+fn the_combined_undo_limit_counts_which_actions_went() {
+    let undo = |limit, together: bool| {
+        let mut e = editor(0);
+        let agent = |task| crate::Agent {
+            task,
+            name: "Band".into(),
+        };
+        let add = |e: &mut Editor, name| e.add_track(TrackKind::Audio, name, None).map(drop);
+        e.set_agent(Some(agent(1)));
+        add(&mut e, "L").unwrap();
+        let first = e.unsent().last().unwrap().id;
+        if !together {
+            e.set_agent(Some(agent(2)));
+            add(&mut e, "M").unwrap();
+        }
+        e.set_agent(Some(agent(3)));
+        e.group_within(1024, "Tracks", |e| {
+            if together {
+                e.begin_action("add_track");
+                add(e, "M")?;
+                e.begin_action("add_track");
+            }
+            add(e, "R")
+        })
+        .unwrap();
+        let ids = [e.unsent().last().unwrap().id, first];
+        let before = e.project().clone();
+        e.set_combined_undo_limit(limit);
+        let result = if together {
+            e.undo_agent_actions(&ids, agent(4), &[1, 3], &[2], |_| Ok(()))
+        } else {
+            e.undo_agent_changes_checked(&ids, agent(4), &[1, 3], |_| Ok(()))
+        };
+        if result.is_err() {
+            assert_eq!(e.project(), &before);
+        }
+        result.map(|_| {
+            let tracks = e.project().tracks_in_order();
+            assert_eq!(tracks.len(), 1);
+            assert_eq!(tracks[0].name, "M");
+            let receipt = e.unsent().last().unwrap();
+            assert_eq!(receipt.undone_actions().len(), usize::from(together));
+            receipt.to_bytes().len()
+        })
+    };
+    for together in [false, true] {
+        let size = undo(usize::MAX, together).unwrap();
+        assert!(matches!(
+            undo(size - 1, together),
+            Err(EditError::Impossible(_))
+        ));
+        assert_eq!(undo(size, together).unwrap(), size);
+    }
+}

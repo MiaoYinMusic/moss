@@ -53,6 +53,7 @@ pub(crate) struct History {
     in_parts: HashSet<ChangeId>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Step {
     pub change: Change,
     /// What each of its writes replaced, if it is one of mine.
