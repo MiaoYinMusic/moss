@@ -89,7 +89,9 @@ impl Log {
         let size = self.file.metadata()?.len();
         if size < self.end() {
             return Err(invalid(
-                "Missing project history. Stop the server and restore the backup.",
+                "The server is missing part of the project history. Stop using the old invitation. \
+                 Compare everyone's edits and check for recordings that haven't arrived before sharing \
+                 a verified copy as a new project.",
             ));
         }
         let (mut records, mut ends) = (Vec::new(), Vec::new());

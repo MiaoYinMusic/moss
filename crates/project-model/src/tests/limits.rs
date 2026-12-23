@@ -123,3 +123,106 @@ fn interrupted_local_and_keep_records_preserve_the_last_complete_edit() {
         assert_eq!(opened.project().name(), "After");
     }
 }
+
+/// The change also has what its actions have written over. That counts before it is made.
+#[test]
+fn the_share_limit_includes_the_actions_of_a_request() {
+    // Each action adds a track and renames so many of the last ones, so what is in the change
+    // in the end belongs to many actions. The names are longer than their undo.
+    let make = |limit: usize, renamed: &[usize]| {
+        let mut e = editor(0);
+        e.set_agent(Some(crate::Agent {
+            task: 1,
+            name: "Band".into(),
+        }));
+        let done = e.group_within(limit, "Tracks", |e| {
+            let mut tracks = Vec::new();
+            for (action, renamed) in renamed.iter().enumerate() {
+                e.begin_action("add_track");
+                let name = format!("{action:02}{}", "A".repeat(150));
+                tracks.push(e.add_track(TrackKind::Audio, &name, None)?);
+                for track in tracks.iter().rev().skip(1).step_by(2).take(*renamed) {
+                    e.rename_track(*track, &name)?;
+                }
+            }
+            Ok(())
+        });
+        done.map(|()| {
+            let change = e.unsent().last().unwrap();
+            assert_eq!(change.actions().len(), renamed.len());
+            change.to_bytes().len()
+        })
+    };
+    for renamed in [&[0; 40][..], &[1; 40], &[0, 3, 1, 5].repeat(10)] {
+        let size = make(usize::MAX, renamed).unwrap();
+        // The smallest limit that is enough.
+        let (mut below, mut limit) = (0, 4 * size);
+        while limit - below > 1 {
+            let middle = (below + limit) / 2;
+            match make(middle, renamed) {
+                Ok(_) => limit = middle,
+                Err(_) => below = middle,
+            }
+        }
+        assert!(
+            size <= limit,
+            "{size} bytes with a limit of {limit}: {renamed:?}"
+        );
+    }
+}
+
+#[test]
+fn the_combined_undo_limit_counts_which_actions_went() {
+    let undo = |limit, together: bool| {
+        let mut e = editor(0);
+        let agent = |task| crate::Agent {
+            task,
+            name: "Band".into(),
+        };
+        let add = |e: &mut Editor, name| e.add_track(TrackKind::Audio, name, None).map(drop);
+        e.set_agent(Some(agent(1)));
+        add(&mut e, "L").unwrap();
+        let first = e.unsent().last().unwrap().id;
+        if !together {
+            e.set_agent(Some(agent(2)));
+            add(&mut e, "M").unwrap();
+        }
+        e.set_agent(Some(agent(3)));
+        e.group_within(1024, "Tracks", |e| {
+            if together {
+                e.begin_action("add_track");
+                add(e, "M")?;
+                e.begin_action("add_track");
+            }
+            add(e, "R")
+        })
+        .unwrap();
+        let ids = [e.unsent().last().unwrap().id, first];
+        let before = e.project().clone();
+        e.set_combined_undo_limit(limit);
+        let result = if together {
+            e.undo_agent_actions(&ids, agent(4), &[1, 3], &[2], |_| Ok(()))
+        } else {
+            e.undo_agent_changes_checked(&ids, agent(4), &[1, 3], |_| Ok(()))
+        };
+        if result.is_err() {
+            assert_eq!(e.project(), &before);
+        }
+        result.map(|_| {
+            let tracks = e.project().tracks_in_order();
+            assert_eq!(tracks.len(), 1);
+            assert_eq!(tracks[0].name, "M");
+            let receipt = e.unsent().last().unwrap();
+            assert_eq!(receipt.undone_actions().len(), usize::from(together));
+            receipt.to_bytes().len()
+        })
+    };
+    for together in [false, true] {
+        let size = undo(usize::MAX, together).unwrap();
+        assert!(matches!(
+            undo(size - 1, together),
+            Err(EditError::Impossible(_))
+        ));
+        assert_eq!(undo(size, together).unwrap(), size);
+    }
+}

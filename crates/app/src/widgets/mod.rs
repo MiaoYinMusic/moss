@@ -1,8 +1,10 @@
 //! Shared controls and the parts that draw the project.
 
 pub(super) mod editor_paint;
+mod menus;
 pub(super) mod text_field;
 
+pub use menus::{MenuLine, Menus};
 pub use moss_ui_kit::*;
 
 /// A narrow panel for checking shared controls without opening an audio device.
@@ -30,6 +32,7 @@ pub fn capture_controls(args: &crate::args::Args) -> std::process::ExitCode {
                     vec![(1, "Studio Keyboard".into())],
                     &1,
                     false,
+                    None,
                     |_, _, _| {},
                 ))
                 .child(

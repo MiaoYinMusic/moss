@@ -72,6 +72,18 @@ pub struct Undo {
     /// Keep what later work depends on.
     #[serde(default)]
     pub partly: bool,
+    /// Only these actions of the step, by their place in the request, from 1.
+    pub actions: Option<Vec<usize>>,
+}
+
+/// What of the steps goes.
+#[derive(Clone, Copy)]
+enum Part<'a> {
+    All,
+    /// All that nothing later depends on.
+    Safe,
+    /// These actions of the first step.
+    Actions(&'a [usize]),
 }
 
 impl Undo {
@@ -86,6 +98,7 @@ impl From<u64> for Undo {
             step: Some(StepNumber::Here(step)),
             steps: None,
             partly: false,
+            actions: None,
         }
     }
 }
@@ -367,6 +380,7 @@ impl ActionRunner {
                     if number > 0 {
                         names.name_conflicts(editor.project());
                     }
+                    editor.begin_action(action["do"].as_str().unwrap_or_default());
                     let mut stage = ActionContext {
                         catalog: &catalog,
                         work: &mut work,
@@ -520,7 +534,7 @@ impl ActionRunner {
 
     /// Takes back one request by this agent for the current person. Fails if somebody
     /// else has built on it. With `partly` it keeps what they have built on, and the
-    /// answer names that in `left_out`.
+    /// answer names that in `left_out`. With `actions` it takes back only these.
     pub fn undo(
         &mut self,
         session: &mut Session,
@@ -530,17 +544,29 @@ impl ActionRunner {
             step,
             steps,
             partly,
+            actions,
         } = wanted.into();
         let list = steps.is_some();
+        let part = match &actions {
+            Some(actions) => Part::Actions(actions),
+            None if partly => Part::Safe,
+            None => Part::All,
+        };
+        let is_whole = matches!(part, Part::All);
         let wanted = match (step, steps) {
             (Some(step), None) => vec![step],
-            (None, Some(steps)) if !steps.is_empty() && !partly => steps,
+            (None, Some(steps)) if !steps.is_empty() && is_whole => steps,
             _ => {
                 return Err(Problem::new(
-                    r#"Give one step or a non-empty list of steps, for example {"step":2} or {"steps":[3,2]}. Use partly only with one step."#,
+                    r#"Give one step or a non-empty list of steps, for example {"step":2} or {"steps":[3,2]}. Use partly or actions only with one step."#,
                 ));
             }
         };
+        if actions.as_ref().is_some_and(|a| a.is_empty() || partly) {
+            return Err(Problem::new(
+                r#"Give the numbers of one or more actions as read history lists them for that step, for example {"step":2,"actions":[3]}, and leave out partly."#,
+            ));
+        }
         let history = session.history();
         let mut tasks = Vec::new();
         let mut entries = Vec::new();
@@ -569,23 +595,29 @@ impl ActionRunner {
         let redo = entries
             .iter()
             .any(|h| matches!(h.kind, ChangeKind::Undo(_)));
-        if redo && (partly || tasks.len() > 1) {
+        if redo && (!is_whole || tasks.len() > 1) {
             return Err(Problem::new(
                 "Give the step of an undo alone to redo it in full.",
             ));
         }
         tasks.sort_unstable_by(|a, b| b.cmp(a));
         let ids: Vec<_> = entries.iter().map(|h| h.id).collect();
+        if actions.is_some() && ids.len() > 1 {
+            return Err(Problem::new(format!(
+                "Step {} has several entries in the history. Undo the whole step.",
+                tasks[0]
+            )));
+        }
         let label = entries.last().map(|h| &h.label);
         self.save_settings(session, &entries)?;
         let by = session.agent_edit(&self.agent, "Undo").agent;
         let receipt = by.task;
-        let left = match self.take_back(session, &ids, by, &tasks, partly, false) {
+        let left = match self.take_back(session, &ids, by, &tasks, part, false) {
             Ok(left) => left,
             Err((problem, _)) if redo => return Err(problem),
             Err(failure) => {
-                let mut problem = self.dependencies(session, &history, &tasks, &ids, failure);
-                if !list && !partly && self.can_undo_partly(session, &ids, tasks[0]) {
+                let mut problem = self.dependencies(session, &history, &tasks, &ids, part, failure);
+                if !list && is_whole && self.can_undo_partly(session, &ids, tasks[0]) {
                     problem
                         .text
                         .push_str(" Use partly:true for the rest of this step.");
@@ -598,6 +630,9 @@ impl ActionRunner {
         let undone = if list { json!(tasks) } else { json!(tasks[0]) };
         let mut answer =
             json!({"step":receipt,"undone":undone,"label":label,"names_are_data":true});
+        if let Some(actions) = &actions {
+            answer["actions"] = json!(actions);
+        }
         let kept = session.editor().kept_edges(&ids);
         if !kept.is_empty() {
             let mut names = self.names();
@@ -612,19 +647,8 @@ impl ActionRunner {
         if !left.is_empty() {
             let mut names = self.names();
             let rows = left.iter().take(LEFT_OUT).map(|(objects, why)| {
-                let objects = objects.iter().map(|&object| Thing::history_object(object));
-                let mut kinds = BTreeSet::new();
-                let mut ids = Vec::new();
-                for (kind, thing) in objects {
-                    match thing {
-                        Some(thing) => ids.push(names.of(thing)),
-                        None => drop(kinds.insert(kind)),
-                    }
-                }
-                let mut row = json!({"ids":ids,"reason":why});
-                if ids.is_empty() {
-                    row["what"] = json!(kinds);
-                }
+                let mut row = names.row_of(objects);
+                row["reason"] = json!(why);
                 row
             });
             answer["left_out"] = rows.collect();
@@ -645,9 +669,15 @@ impl ActionRunner {
         history: &[HistoryEntry],
         tasks: &[u64],
         ids: &[ChangeId],
+        part: Part,
         failure: (Problem, Option<ChangeId>),
     ) -> Problem {
         let start = Instant::now();
+        // All of the later steps has to go, and of this one what was asked for.
+        let part = match part {
+            Part::Safe => Part::All,
+            part => part,
+        };
         let mut is_all = true;
         let (mut problem, mut blocking) = failure;
         let mut reason = problem.clone();
@@ -682,7 +712,7 @@ impl ActionRunner {
             }
             all.push(step);
             ids.extend(entries.iter().map(|h| h.id));
-            match self.take_back(session, &ids, self.trial_of(step), &all, false, true) {
+            match self.take_back(session, &ids, self.trial_of(step), &all, part, true) {
                 Ok(_) => break,
                 Err(next) => (reason, blocking) = next,
             }
@@ -791,7 +821,7 @@ impl ActionRunner {
         let ids: Vec<_> = entries.iter().map(|h| h.id).collect();
         let by = self.trial_of(step);
         self.save_settings(session, &entries).is_ok()
-            && (self.take_back(session, &ids, by, &[step], false, true)).is_ok()
+            && (self.take_back(session, &ids, by, &[step], Part::All, true)).is_ok()
     }
 
     fn can_undo_partly(&self, session: &mut Session, ids: &[ChangeId], step: u64) -> bool {
@@ -823,7 +853,7 @@ impl ActionRunner {
         ids: &[ChangeId],
         by: Agent,
         tasks: &[u64],
-        partly: bool,
+        part: Part,
         is_trial: bool,
     ) -> Result<LeftOut, (Problem, Option<ChangeId>)> {
         let step = tasks[0];
@@ -847,9 +877,10 @@ impl ActionRunner {
                 false => Ok(()),
             }
         };
-        let result = session.edit(|editor| match partly {
-            true => editor.undo_agent_partly(ids, by, step, check),
-            false => editor.undo_agent_changes_checked(ids, by, tasks, check),
+        let result = session.edit(|editor| match part {
+            Part::Safe => editor.undo_agent_partly(ids, by, step, check),
+            Part::All => editor.undo_agent_changes_checked(ids, by, tasks, check),
+            Part::Actions(actions) => editor.undo_agent_actions(ids, by, tasks, actions, check),
         });
         match (result, problem) {
             (Err(_), _) if is_trial && passed => Ok(LeftOut::new()),

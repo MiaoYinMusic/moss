@@ -254,6 +254,8 @@ impl Editor {
             let is_undo = matches!(step.change.kind, ChangeKind::Undo(_) | ChangeKind::Redo(_));
             self.is_in_force(&step.change) && !is_undo && !self.looked.going.contains_key(at)
         });
+        let current = undone.remaining(&steps[place]);
+        let change = &current.change;
         let mut work = BTreeMap::<_, (&Value, Option<Entry>)>::new();
         for write in &change.writes {
             let entry = self.document.entry(write.object, write.field);
@@ -262,6 +264,7 @@ impl Editor {
             }
         }
         for (_, step) in &others {
+            let step = undone.remaining(step);
             for write in &step.change.writes {
                 let key = (write.object, write.field);
                 if undone.includes(step.change.id, key) {
@@ -351,8 +354,21 @@ impl Editor {
         }
         self.edit(ChangeKind::Automatic, KEEP_EDIT, |editor| {
             let objects: BTreeSet<_> = lost.iter().map(|((object, _), _)| *object).collect();
-            for ((object, field), entry) in lost {
+            for (key @ (object, field), entry) in lost {
                 editor.put_from(object, field, entry.value, Some(entry.origin));
+                if !super::can_hide(field) {
+                    continue;
+                }
+                // The last step of mine that has given it counts. An undo or a redo can have
+                // chosen the same value again.
+                let value = editor.document.value(object, field);
+                let wrote = |w: &Write| (w.object, w.field) == key && &w.value == value;
+                let mine = |s: &&Step| editor.is_by_me(s) && s.change.writes.iter().any(wrote);
+                if let Some(step) = editor.history.steps.iter().rev().find(mine) {
+                    let change = &step.change;
+                    let first = change.repeats().get(&key).copied().unwrap_or(change.id);
+                    editor.note_repeated(object, field, first);
+                }
             }
             for object in objects {
                 let edge = |field| match editor.document.value(object, field) {

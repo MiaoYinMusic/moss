@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 
+use crate::wire::{self, Reply};
 use crate::{Address, TlsOptions};
 
 thread_local! {
@@ -142,20 +143,32 @@ impl Relay {
         } else {
             Duration::ZERO
         };
-        Self::launch(backend, latency, delay, 4000)
+        Self::launch(backend, latency, delay, 4000, Duration::ZERO)
+    }
+
+    /// The clock of the server is so late, or that of this computer so fast.
+    pub fn with_late_clock(backend: SocketAddr, late: Duration) -> Self {
+        Self::launch(backend, Duration::ZERO, Duration::ZERO, 4000, late)
     }
 
     /// One-way propagation time, with a 2 Mbit/s link in each direction.
     pub fn delayed(backend: SocketAddr, latency: Duration) -> Self {
-        Self::launch(backend, latency, Duration::ZERO, 4000)
+        Self::launch(backend, latency, Duration::ZERO, 4000, Duration::ZERO)
     }
 
     /// 64 Mbit/s, with one round trip of data larger than a short chunk.
     pub fn broadband(backend: SocketAddr) -> Self {
-        Self::launch(backend, Duration::from_millis(12), Duration::ZERO, 125)
+        let latency = Duration::from_millis(12);
+        Self::launch(backend, latency, Duration::ZERO, 125, Duration::ZERO)
     }
 
-    fn launch(backend: SocketAddr, latency: Duration, delay: Duration, ns_per_byte: u64) -> Self {
+    fn launch(
+        backend: SocketAddr,
+        latency: Duration,
+        delay: Duration,
+        ns_per_byte: u64,
+        late: Duration,
+    ) -> Self {
         assert_eq!(backend.ip(), std::net::Ipv4Addr::LOCALHOST);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -174,7 +187,7 @@ impl Relay {
                     let quit = &quit;
                     scope.spawn(move || {
                         thread::sleep(delay);
-                        let _ = forward(socket, tls, backend, latency, ns_per_byte, quit);
+                        let _ = forward(socket, tls, backend, latency, ns_per_byte, late, quit);
                     });
                 }
             })
@@ -211,6 +224,7 @@ fn forward(
     backend: SocketAddr,
     latency: Duration,
     ns_per_byte: u64,
+    late: Duration,
     quit: &AtomicBool,
 ) -> io::Result<()> {
     socket.set_nonblocking(false)?;
@@ -230,11 +244,58 @@ fn forward(
     let mut secure = StreamOwned::new(tls, socket);
     let mut up = Link::default();
     let mut down = Link::default();
+    let mut replies = Replies {
+        source: plain.try_clone()?,
+        late: late.as_micros() as i64,
+        bytes: Vec::new(),
+        ready: Vec::new(),
+    };
     while !quit.load(Ordering::Acquire) {
         up.step(&mut secure, &mut plain, latency, ns_per_byte)?;
-        down.step(&mut plain, &mut secure, latency, ns_per_byte)?;
+        match replies.late {
+            0 => down.step(&mut plain, &mut secure, latency, ns_per_byte)?,
+            _ => down.step(&mut replies, &mut secure, latency, ns_per_byte)?,
+        }
     }
     plain.shutdown(Shutdown::Both)
+}
+
+/// What the server says, as if its clock were late.
+struct Replies {
+    source: TcpStream,
+    late: i64,
+    /// The beginning of a message.
+    bytes: Vec<u8>,
+    ready: Vec<u8>,
+}
+
+impl Read for Replies {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        while self.ready.is_empty() {
+            let count = self.source.read(buffer)?;
+            if count == 0 {
+                return Ok(0);
+            }
+            self.bytes.extend_from_slice(&buffer[..count]);
+            while let Some(&size) = self.bytes.first_chunk()
+                && let end = 4 + u32::from_be_bytes(size) as usize
+                && let Some(message) = self.bytes.get(4..end)
+            {
+                match wire::decode(message) {
+                    Ok(Reply::Pong { t0, time }) => {
+                        let time = time - self.late;
+                        wire::write(&mut self.ready, &Reply::Pong { t0, time })?;
+                    }
+                    _ => self.ready.extend_from_slice(&self.bytes[..end]),
+                }
+                self.bytes.drain(..end);
+            }
+        }
+        let count = self.ready.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&self.ready[..count]);
+        self.ready.drain(..count);
+        Ok(count)
+    }
 }
 
 #[derive(Default)]

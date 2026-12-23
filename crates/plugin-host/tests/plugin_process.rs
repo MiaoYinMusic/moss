@@ -40,11 +40,14 @@ const HANGS_WHILE_LOADING: usize = 1;
 const DIES_WHILE_LOADING: usize = 2;
 const REFUSES_TO_LOAD: usize = 3;
 const LOADS_LATER: usize = 4;
+const OCTAVE: usize = 5;
+const HEARS_NOTES: usize = 6;
 const WORK_IN_SET_STATE: u8 = b'w';
 const DIE_IN_PROCESS: u8 = 0;
 const HANG_IN_PROCESS: u8 = 1;
 const STALL_IN_PROCESS: u8 = 2;
 const WAIT_FOR_RELEASE: u8 = 3;
+const REFUSE_IN_PROCESS: u8 = 4;
 
 const APP_FLAG: &str = "--app-that-gets-killed";
 const UPDATED_APP_FLAG: &str = "--app-that-gets-updated";
@@ -79,7 +82,7 @@ fn main() -> ExitCode {
         env::set_var("MOSS_TEST_HIDDEN_EDITOR", "1");
     }
     let scanned = moss_plugin_host::scan_bundle(&bundle, LONG).unwrap();
-    assert_eq!(scanned.len(), 5);
+    assert_eq!(scanned.len(), 7);
     let plugins = Arc::new(Plugins {
         infos: scanned,
         log,
@@ -96,7 +99,7 @@ fn main() -> ExitCode {
             settings_wait_until_sounds_are_loaded,
         ),
     ];
-    let tests: [Test; 22] = [
+    let tests: [Test; 27] = [
         ("in-process AU registration", audio_units::fixture),
         ("Apple Audio Units", audio_units::apple),
         ("parameter requests and edits", parameter_requests),
@@ -104,6 +107,17 @@ fn main() -> ExitCode {
         ("window gestures", gestures),
         ("mapped controllers and reset", controllers_and_reset),
         ("offline rendering and failure", offline_rendering),
+        ("a note effect sends notes", a_note_effect_sends_notes),
+        (
+            "a refused release comes again",
+            a_refused_release_comes_again,
+        ),
+        (
+            "notes of a late or dead note effect end",
+            notes_of_a_late_or_dead_effect_end,
+        ),
+        ("a render passes notes on", a_render_passes_notes_on),
+        ("a busy unit passes notes on", a_busy_unit_passes_notes_on),
         (
             "settings do not wait for ever",
             settings_do_not_wait_for_ever,
@@ -574,6 +588,14 @@ fn offline_rendering(plugins: &Plugins) {
     let (mut rig, second) = render();
     assert_eq!(first, second);
 
+    // Nobody could tell it from a rest in the music.
+    let deadline = Instant::now();
+    let (left, _) = rig.block(deadline, &[note(REFUSE_IN_PROCESS, true)]);
+    assert_eq!(left, [0.0; FRAMES]);
+    assert_eq!(rig.block(deadline, &[]).0, [0.25; FRAMES]);
+    let timing = rig.process.timing();
+    assert_eq!((timing.refused, timing.late), (1, 0));
+
     let deadline = Instant::now();
     assert_eq!(
         rig.play_until(deadline, &[note(DIE_IN_PROCESS, true)]),
@@ -582,6 +604,231 @@ fn offline_rendering(plugins: &Plugins) {
     assert_eq!(rig.process.timing().late, 1);
     assert_eq!(rig.play_until(deadline, &[]), (0.0, 0.0));
     assert_eq!(rig.process.timing().late, 2);
+}
+
+fn at(offset: u32, event: NoteEvent) -> NoteEvent {
+    NoteEvent { offset, ..event }
+}
+
+fn a_note_effect_sends_notes(plugins: &Plugins) {
+    for (class, ports) in [
+        (OBEDIENT, (false, false)),
+        (HEARS_NOTES, (true, false)),
+        (OCTAVE, (true, true)),
+    ] {
+        let mut rig = plugins.load(class).unwrap();
+        let process = (rig.process.takes_notes(), rig.process.sends_notes());
+        let processor = (rig.processor.takes_notes(), rig.processor.sends_notes());
+        assert_eq!((process, processor), (ports, ports));
+        assert_eq!(rig.processor.only_makes_notes(), class == OCTAVE);
+        rig.block(Instant::now() + LONG, &[note(60, true)]);
+        assert_eq!(rig.processor.sent_notes().is_empty(), class != OCTAVE);
+    }
+    let mut rig = plugins.load(OCTAVE).unwrap();
+    rig.input = 0.5;
+    let notes = [
+        at(3, note(60, true)),
+        control(5, 64, 1.0),
+        at(9, note(60, false)),
+        at(9, note(61, true)),
+        control(200, 64, 0.0),
+    ];
+    // It makes no sound, so that of the track passes.
+    let (left, right) = rig.block(Instant::now() + LONG, &notes);
+    assert_eq!((left, right), ([0.5; FRAMES], [0.5; FRAMES]));
+    // It has sent them in another order.
+    let sent = [
+        at(3, note(72, true)),
+        control(5, 64, 1.0),
+        at(9, note(73, true)),
+        at(9, note(72, false)),
+        control(200, 64, 0.0),
+    ];
+    assert_eq!(rig.processor.sent_notes(), sent);
+    rig.block(Instant::now() + LONG, &[]);
+    assert_eq!(rig.processor.sent_notes(), []);
+}
+
+fn a_refused_release_comes_again(plugins: &Plugins) {
+    let mut rig = plugins.load(OCTAVE).unwrap();
+    rig.block(Instant::now() + LONG, &[note(60, true)]);
+    assert_eq!(rig.processor.sent_notes(), [note(72, true)]);
+    let refused = [note(REFUSE_IN_PROCESS, true), at(7, note(60, false))];
+    rig.block(Instant::now() + LONG, &refused);
+    assert_eq!(rig.processor.sent_notes(), []);
+    rig.block(Instant::now() + LONG, &[]);
+    assert_eq!(rig.processor.sent_notes(), [note(72, false)]);
+}
+
+fn notes_of_a_late_or_dead_effect_end(plugins: &Plugins) {
+    let mut rig = plugins.load(OCTAVE).unwrap();
+    rig.block(Instant::now() + LONG, &[note(60, true)]);
+    assert_eq!(rig.processor.sent_notes(), [note(72, true)]);
+    // Nobody waits any more when it lets go of one key and presses another.
+    let hold = plugins.log.with_extension(rig.process.id().to_string());
+    fs::write(&hold, "").unwrap();
+    let missed = [note(60, false), at(7, note(WAIT_FOR_RELEASE, true))];
+    rig.play_within(Duration::from_millis(20), &missed);
+    assert_eq!(rig.processor.sent_notes(), []);
+    fs::remove_file(hold).unwrap();
+    let mut sent = Vec::new();
+    wait_until("the late notes", || {
+        // Without a result for a second of sound, its notes would end by themselves.
+        thread::sleep(Duration::from_millis(50));
+        rig.block(Instant::now() + LONG, &[]);
+        sent.extend_from_slice(rig.processor.sent_notes());
+        !sent.is_empty()
+    });
+    let pressed = note(WAIT_FOR_RELEASE + 12, true);
+    assert_eq!(sent, [note(72, false), pressed]);
+
+    let die = note(DIE_IN_PROCESS, true);
+    let mut sent = Vec::new();
+    rig.play_within(Duration::from_millis(20), &[die]);
+    sent.extend_from_slice(rig.processor.sent_notes());
+    rig.wait_for_health(|health| matches!(health, Health::Ended(_)));
+    for _ in 0..3 {
+        rig.play(&[]);
+        sent.extend_from_slice(rig.processor.sent_notes());
+    }
+    assert_eq!(sent, [note(WAIT_FOR_RELEASE + 12, false)]);
+}
+
+// A quarter note is 24 000 frames at 120 BPM.
+const QUARTER: i64 = 15_360;
+type Heard = (i64, u8, bool);
+struct Listener(Arc<std::sync::Mutex<Vec<Heard>>>);
+
+impl AudioProcessor for Listener {
+    fn takes_notes(&self) -> bool {
+        true
+    }
+    fn process(
+        &mut self,
+        t: &Transport,
+        notes: &[NoteEvent],
+        _: Instant,
+        _: &mut [f32],
+        _: &mut [f32],
+    ) {
+        let mut heard = self.0.lock().unwrap();
+        for note in notes {
+            let is_on = match note.kind {
+                NoteKind::On { .. } => true,
+                NoteKind::Off => false,
+                _ => continue,
+            };
+            let frame = t.continuous_samples + i64::from(note.offset);
+            if heard.len() < heard.capacity() {
+                heard.push((frame, note.key, is_on));
+            }
+        }
+    }
+}
+
+/// An instrument, a note effect and two effects that hear what that sends, the first of
+/// them in this process.
+fn render_notes(
+    plugins: &Plugins,
+    middle: &PluginInfo,
+    notes: &[(i64, i64, u8)],
+) -> (Vec<Heard>, Vec<f32>) {
+    let load = |info| {
+        wait_for(PluginProcess::load_offline(info, CONFIG), LONG)
+            .unwrap()
+            .unwrap()
+    };
+    let instrument = load(&plugins.infos[OBEDIENT]);
+    let octave = load(middle);
+    let effect = load(&plugins.infos[HEARS_NOTES]);
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    // The first lock allocates, too.
+    heard.lock().unwrap().reserve(64);
+    let processors = vec![
+        (1, 0, instrument.1),
+        (1, 1, octave.1),
+        (1, 2, Box::new(Listener(heard.clone())) as Box<_>),
+        (1, 3, effect.1),
+    ];
+    let notes = notes
+        .iter()
+        .map(|&(start, end, key)| moss_audio_engine::PlanNote {
+            start,
+            end,
+            key,
+            velocity: 1.0,
+        });
+    let plan = moss_audio_engine::Plan {
+        tracks: vec![moss_audio_engine::PlanTrack {
+            key: 1,
+            is_instrument: true,
+            notes: moss_audio_engine::PlanNote::sorted(notes),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let rendered = moss_audio_engine::render_offline(
+        &plan,
+        processors,
+        0..3 * QUARTER,
+        CONFIG.sample_rate,
+        |_| true,
+    );
+    for process in [&instrument.0, &octave.0, &effect.0] {
+        let timing = process.timing();
+        assert_eq!((timing.late, timing.refused), (0, 0));
+    }
+    let heard = std::mem::take(&mut *heard.lock().unwrap());
+    (heard, rendered.samples)
+}
+
+fn a_render_passes_notes_on(plugins: &Plugins) {
+    let notes = [(0, QUARTER / 2, 60), (QUARTER, 2 * QUARTER, 64)];
+    let (heard, samples) = render_notes(plugins, &plugins.infos[OCTAVE], &notes);
+    // Before the first note they have some time to get ready. Every plug-in says that it
+    // is 42 frames late, so the sound of the instrument comes to the note effect then.
+    let start = heard[0].0;
+    let heard = heard.iter().map(|&(at, key, on)| (at - start, key, on));
+    let heard: Vec<_> = heard.collect();
+    assert_eq!(
+        heard,
+        [
+            (0, 72, true),
+            (12_000, 72, false),
+            (24_000, 76, true),
+            (48_000, 76, false)
+        ]
+    );
+    // Each of the two adds an eighth while it holds a key, and neither really is late.
+    let left = |frame: usize| samples[2 * frame];
+    for (frame, level) in [(6_000, 0.25), (18_000, 0.0), (36_000, 0.25), (60_000, 0.0)] {
+        assert_eq!(left(frame), level, "frame {frame}");
+    }
+}
+
+fn a_busy_unit_passes_notes_on(plugins: &Plugins) {
+    // At 25 frames per 16 ticks, the third block has an end, a whole note
+    // and a start, even with the instrument's 42 frames of latency.
+    let notes = [(0, 672, 60), (736, 800, 62), (864, 6_000, 64)];
+    let render = |code| render_notes(plugins, &audio_units::fixture_unit(code), &notes);
+    let (heard, samples) = render(*b"octv");
+    let start = heard[0].0;
+    assert_eq!(
+        heard,
+        [
+            (start, 72, true),
+            (start + 1_050, 72, false),
+            (start + 1_150, 74, true),
+            (start + 1_250, 74, false),
+            (start + 1_350, 76, true),
+            (start + 9_375, 76, false),
+        ]
+    );
+    for code in [*b"boct", *b"fwrd"] {
+        let (busy, sound) = render(code);
+        assert_eq!(busy, heard);
+        assert!(sound == samples);
+    }
 }
 
 /// Settings for the plugin, which are one byte.

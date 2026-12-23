@@ -1,19 +1,176 @@
-//! Test downloading and replacing Moss, with a `gh` that is a script and apps whose program is one.
+//! Test downloading and replacing Moss, with a GitHub on this Mac and apps whose program is a script.
 
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
 
 use gpui::TestAppContext;
+use moss_sharing::{TlsOptions, test_relay::Relay};
+use reqwest::blocking::{ClientBuilder, RequestBuilder};
+use serde_json::json;
 
+use super::release::Limit;
 use super::*;
 use crate::presenters::support::Rig;
 
 const NEW: &str = "99.1.0";
+const LATEST: &str = "/repos/MiaoYinMusic/moss/releases/latest";
+const ASSET: &str = "/repos/MiaoYinMusic/moss/releases/assets/7";
+/// GitHub keeps the files somewhere else, and says where.
+const FILE: &str = "/storage/published.zip";
 /// The apps here are signed ad hoc, so only their name can be asked for.
 const TEST_SIGNER: &str = "identifier \"com.example.moss-test\"";
 
+/// How to reach a [`GitHub`].
+#[derive(Clone)]
+pub struct Server {
+    address: String,
+    tls: TlsOptions,
+}
+
+impl Server {
+    pub fn request(&self, client: ClientBuilder, page: &str) -> reqwest::Result<RequestBuilder> {
+        // This Mac may have a proxy, which does not know the server.
+        let mut client = client.no_proxy();
+        if let Some((name, address)) = &self.tls.resolve {
+            client = client.resolve(name, *address);
+        }
+        if let Some(root) = &self.tls.extra_root_pem {
+            client = client.tls_certs_merge([reqwest::Certificate::from_pem(root)?]);
+        }
+        Ok(client.build()?.get(format!("{}/{page}", self.address)))
+    }
+}
+
+#[derive(Default)]
+struct Pages {
+    /// The whole answer for each path. GitHub does not have the others.
+    answers: HashMap<String, Vec<u8>>,
+    /// What was asked for, with the headers.
+    requests: Vec<String>,
+    /// Sends one byte after the other.
+    is_slow: bool,
+    is_closed: bool,
+}
+
+/// The part of GitHub that Moss talks to, on 127.0.0.1. It speaks TLS through the
+/// relay of the sharing tests.
+struct GitHub {
+    relay: Relay,
+    behind: SocketAddr,
+    pages: Arc<Mutex<Pages>>,
+}
+
+impl GitHub {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let behind = listener.local_addr().unwrap();
+        let pages = Arc::<Mutex<Pages>>::default();
+        let served = pages.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                if served.lock().unwrap().is_closed {
+                    break;
+                }
+                // Moss may go away at any time.
+                let _ = serve(stream.unwrap(), &served);
+            }
+        });
+        Self {
+            relay: Relay::start(behind, false),
+            behind,
+            pages,
+        }
+    }
+
+    fn address(&self) -> String {
+        format!("https://{}", self.relay.address())
+    }
+
+    fn server(&self) -> Server {
+        Server {
+            address: self.address(),
+            tls: self.relay.options(),
+        }
+    }
+}
+
+impl Drop for GitHub {
+    fn drop(&mut self) {
+        self.pages.lock().unwrap().is_closed = true;
+        let _ = TcpStream::connect(self.behind);
+    }
+}
+
+fn serve(mut stream: TcpStream, pages: &Mutex<Pages>) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut request = Vec::new();
+    let mut byte = [0];
+    while !request.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte)?;
+        request.push(byte[0]);
+    }
+    let request = String::from_utf8(request).unwrap();
+    let path = request.split(' ').nth(1).unwrap().to_owned();
+    let (answer, is_slow) = {
+        let mut pages = pages.lock().unwrap();
+        pages.requests.push(request);
+        let answer = pages.answers.get(&path).cloned();
+        let missing = || http("404 Not Found", "", b"{\"message\": \"Not Found\"}");
+        (answer.unwrap_or_else(missing), pages.is_slow)
+    };
+    if !is_slow {
+        return stream.write_all(&answer);
+    }
+    for byte in answer {
+        stream.write_all(&[byte])?;
+        thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}
+
+/// `headers` has a line end after each one.
+fn http(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
+    let head = format!(
+        "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    [head.as_bytes(), body].concat()
+}
+
+fn ok(body: &[u8]) -> Vec<u8> {
+    http("200 OK", "", body)
+}
+
+/// What GitHub says about a release, without the parts that Moss does not read.
+fn release(tag: &str, digest: Option<&str>) -> Vec<u8> {
+    let version = tag.trim_start_matches('v');
+    let file = |id: u32, name: String| {
+        json!({
+            "id": id,
+            "name": name,
+            "state": "uploaded",
+            "digest": digest.map(|digest| format!("sha256:{digest}")),
+        })
+    };
+    let answer = json!({
+        "tag_name": tag,
+        "draft": false,
+        "body": "Louder.\r\n\r\nFaster.\r\n",
+        "assets": [
+            file(6, format!("Moss-{version}-x86_64.zip")),
+            file(7, format!("Moss-{version}-arm64.zip")),
+        ],
+    });
+    ok(answer.to_string().as_bytes())
+}
+
 /// A folder of its own, with an installed Moss in it.
-pub struct Place(PathBuf);
+pub struct Place(PathBuf, GitHub);
 
 impl Drop for Place {
     fn drop(&mut self) {
@@ -47,7 +204,7 @@ impl Place {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        let place = Self(std::env::temp_dir().join(name));
+        let place = Self(std::env::temp_dir().join(name), GitHub::start());
         fs::create_dir_all(&place.0).unwrap();
         place.make_app("Applications/Moss.app", "0.0.1", "abc1234");
         place
@@ -94,25 +251,24 @@ impl Place {
             .unwrap();
         let digest = String::from_utf8(digest.stdout).unwrap();
         let digest = digest.split_whitespace().next().unwrap().to_owned();
-        self.answer(&format!(
-            "case \"$*\" in\n\
-             *releases/latest*) echo latest >> '{log}'; printf '%s\\n' '{tag}' '7 sha256:{digest}' 'Louder.' '' 'Faster.' ;;\n\
-             *releases/assets/7) echo file >> '{log}'; cat '{zip}' ;;\n\
-             *) echo \"What is $*?\" >&2; exit 1 ;;\n\
-             esac",
-            log = self.0.join("log").display(),
-            zip = zip.display(),
-        ))
+        self.answer(LATEST, release(tag, Some(&digest)));
+        let there = format!("Location: {}{FILE}\r\n", self.1.address());
+        self.answer(ASSET, http("302 Found", &there, b""));
+        self.answer(FILE, ok(&fs::read(zip).unwrap()));
+        self.source()
     }
 
-    /// GitHub answers with this script.
-    fn answer(&self, script: &str) -> Source {
-        let gh = self.0.join("gh");
-        write_program(&gh, script);
+    /// GitHub gives this answer from now on.
+    fn answer(&self, path: &str, answer: Vec<u8>) {
+        let mut pages = self.1.pages.lock().unwrap();
+        pages.answers.insert(path.to_owned(), answer);
+    }
+
+    fn source(&self) -> Source {
         Source {
             folder: self.0.join("profile/Updates"),
-            gh: Some(gh),
             signer: TEST_SIGNER,
+            server: Some(self.1.server()),
         }
     }
 
@@ -132,7 +288,7 @@ impl Place {
 
     /// The newest release is older than any Moss that has this test in it.
     pub fn take_release_back(&self) {
-        self.answer("printf '%s\\n' v0.0.1 '' ''");
+        self.answer(LATEST, release("v0.0.1", None));
     }
 
     pub fn replace_release(&self, version: &str) {
@@ -158,8 +314,13 @@ impl Place {
 
     /// What was asked for so far.
     pub fn log(&self) -> Vec<String> {
-        let log = fs::read_to_string(self.0.join("log")).unwrap_or_default();
-        log.lines().map(str::to_owned).collect()
+        let name = |request: &String| match request.split(' ').nth(1)? {
+            LATEST => Some("latest".to_owned()),
+            FILE => Some("file".to_owned()),
+            _ => None,
+        };
+        let pages = self.1.pages.lock().unwrap();
+        pages.requests.iter().filter_map(name).collect()
     }
 }
 
@@ -210,10 +371,9 @@ fn a_damaged_download_is_not_used() {
     let place = Place::new();
     let source = place.publish("v99.1.0", NEW);
     let release = source.newest().unwrap();
-    let zip = place.0.join("published.zip");
-    let mut bytes = fs::read(&zip).unwrap();
+    let mut bytes = fs::read(place.0.join("published.zip")).unwrap();
     bytes[100] ^= 1;
-    fs::write(&zip, bytes).unwrap();
+    place.answer(FILE, ok(&bytes));
     let problem = source.fetch(&release).unwrap_err();
     assert!(matches!(&problem, Problem::Passing(text) if text.contains("damaged")));
     assert_eq!(source.staged(), None);
@@ -297,34 +457,150 @@ fn the_real_signature_is_accepted() {
 }
 
 #[test]
-fn it_says_what_has_to_be_done_about_github() {
+fn an_app_without_a_signature_is_not_used() {
     let place = Place::new();
-    let problem = |script: &str| place.answer(script).newest().unwrap_err();
-    let lasting = |script: &str, hint: &str| match problem(script) {
-        Problem::Lasting(text) => assert!(text.contains(hint), "{text}"),
-        problem => panic!("{problem:?}"),
+    let app = place.make_app("release/Moss.app", NEW, "abc1234");
+    tool("/usr/bin/codesign", &["--remove-signature", text(&app)]);
+    let source = place.publish_app("v99.1.0", &app);
+    let problem = source.fetch(&source.newest().unwrap()).unwrap_err();
+    assert!(problem.text().contains("not signed at all"), "{problem:?}");
+    assert_eq!(source.staged(), None);
+}
+
+#[test]
+fn it_says_what_is_wrong_with_github() {
+    let place = Place::new();
+    let source = place.source();
+    let problem = |answer: Vec<u8>| {
+        place.answer(LATEST, answer);
+        source.newest().unwrap_err()
     };
-    lasting(
-        "echo 'To get started, run gh auth login' >&2; exit 4",
-        "gh auth login",
-    );
-    lasting(
-        "echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1",
-        "gh auth login",
-    );
-    lasting("echo 'gh: Not Found (HTTP 404)' >&2; exit 1", "/releases");
-    lasting("echo nonsense", "does not understand");
-    for script in [
-        "echo 'dial tcp: no such host' >&2; exit 1",
-        "echo 'gh: Server Error (HTTP 502)' >&2; exit 1",
-        "kill -9 $$",
+    let missing = source.newest().unwrap_err();
+    assert!(matches!(&missing, Problem::Lasting(text) if text.contains("/releases")));
+    for nonsense in ["nonsense", "[]", "{\"tag_name\": \"v99.1.0\"}"] {
+        let problem = problem(ok(nonsense.as_bytes()));
+        assert!(
+            matches!(&problem, Problem::Lasting(text) if text.contains("does not understand")),
+            "{problem:?}"
+        );
+    }
+    let none_left = "X-RateLimit-Limit: 60\r\nX-RateLimit-Remaining: 0\r\n";
+    for (answer, hint) in [
+        (http("403 Forbidden", none_left, b"{}"), "in an hour"),
+        (http("429 Too Many Requests", "", b"{}"), "in an hour"),
+        (http("403 Forbidden", "", b"{}"), "403 Forbidden"),
+        (http("502 Bad Gateway", "", b""), "502 Bad Gateway"),
+        (
+            b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{".to_vec(),
+            "GitHub",
+        ),
+        (Vec::new(), "GitHub"),
     ] {
-        assert!(matches!(problem(script), Problem::Passing(_)), "{script}");
+        let problem = problem(answer);
+        assert!(
+            matches!(&problem, Problem::Passing(text) if text.contains(hint)),
+            "{problem:?}"
+        );
     }
     // A release that is still being made.
-    let source = place.answer("printf '%s\\n' v99.1.0 '' ''");
+    place.answer(LATEST, release("v99.1.0", None));
     let problem = source.fetch(&source.newest().unwrap()).unwrap_err();
     assert!(problem.text().contains("without a file"), "{problem:?}");
+}
+
+#[test]
+fn without_a_network_it_is_tried_again_later() {
+    let place = Place::new();
+    let mut source = place.publish("v99.1.0", NEW);
+    // The end of a connection has a port to itself, and nobody listens there.
+    let connection = TcpStream::connect(place.1.behind).unwrap();
+    let closed = connection.local_addr().unwrap();
+    let server = source.server.as_mut().unwrap();
+    server.address = format!("https://relay.moss.test:{}", closed.port());
+    server.tls.resolve = Some(("relay.moss.test".into(), closed));
+    let problem = source.newest().unwrap_err();
+    assert!(
+        matches!(&problem, Problem::Passing(text) if text.contains("Connection refused")),
+        "{problem:?}"
+    );
+}
+
+#[test]
+fn github_learns_the_version_of_moss_and_nothing_else() {
+    let place = Place::new();
+    place.stage();
+    let requests = place.1.pages.lock().unwrap().requests.clone();
+    let agent = format!("user-agent: Moss/{}", Version::current());
+    assert_eq!(requests.len(), 3, "the release, its file and where that is");
+    for request in requests {
+        let mut headers: Vec<_> = request.lines().skip(1).filter(|l| !l.is_empty()).collect();
+        headers.retain(|line| !line.starts_with("accept: ") && !line.starts_with("host: "));
+        assert_eq!(headers, [&agent], "{request}");
+    }
+}
+
+#[test]
+fn only_a_server_with_a_trusted_certificate_is_believed() {
+    let place = Place::new();
+    let mut source = place.publish("v99.1.0", NEW);
+    source.server.as_mut().unwrap().tls.extra_root_pem = None;
+    let problem = source.newest().unwrap_err();
+    assert!(matches!(problem, Problem::Passing(_)), "{problem:?}");
+    assert!(place.log().is_empty(), "it must not even be asked");
+}
+
+#[test]
+fn a_redirect_does_not_leave_the_encrypted_connection() {
+    let place = Place::new();
+    let source = place.publish("v99.1.0", NEW);
+    // The same good file, but anybody on the way could exchange it.
+    let there = format!("Location: http://{}{FILE}\r\n", place.1.behind);
+    place.answer(ASSET, http("302 Found", &there, b""));
+    let problem = source.fetch(&source.newest().unwrap()).unwrap_err();
+    assert!(matches!(problem, Problem::Passing(_)), "{problem:?}");
+    assert_eq!(place.log(), ["latest"]);
+    assert_eq!(source.staged(), None);
+}
+
+#[test]
+fn a_download_has_an_end() {
+    let place = Place::new();
+    let source = place.source();
+    let answer = place.0.join("answer");
+    let ask = |time, size| {
+        let limit = Limit { time, size };
+        let missing = Problem::Lasting("It is missing.".into());
+        source.ask_github("latest", "*/*", &answer, limit, missing)
+    };
+    let long = Duration::from_secs(60);
+    let body = [7; 1000];
+    let chunked =
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3e8\r\n";
+    let chunked = [chunked.as_bytes(), &body, b"\r\n0\r\n\r\n"].concat();
+    for page in [ok(&body), chunked] {
+        place.answer(LATEST, page);
+        ask(long, 1000).unwrap();
+        assert_eq!(fs::read(&answer).unwrap(), body);
+        let problem = ask(long, 999).unwrap_err();
+        assert!(problem.text().contains("more than Moss expects"));
+    }
+    // There is always something new, but it would take five seconds.
+    place.1.pages.lock().unwrap().is_slow = true;
+    let start = std::time::Instant::now();
+    let problem = ask(Duration::from_secs(1), 1000).unwrap_err();
+    assert!(matches!(problem, Problem::Passing(_)), "{problem:?}");
+    assert!(start.elapsed() < Duration::from_secs(4));
+}
+
+/// Asks the real GitHub about the newest release, but does not download it.
+#[test]
+#[ignore = "needs the internet"]
+fn the_real_github_answers() {
+    let place = Place::new();
+    let mut source = place.source();
+    source.server = None;
+    let release = source.newest().unwrap();
+    assert!(release.version >= Version::parse("0.2.8").unwrap());
 }
 
 #[test]
@@ -367,7 +643,7 @@ fn a_download_interrupted_by_quitting_can_start_again() {
     let place = Place::new();
     let source = place.publish("v99.1.0", NEW);
     let release = source.newest().unwrap();
-    // The previous gh still has the file open. It must not write into the new zip.
+    // Another Moss still has the file open. It must not write into the new zip.
     let zip = source.folder.join("Moss.zip");
     let old = fs::File::create(&zip).unwrap();
     old.set_len(123).unwrap();
@@ -422,7 +698,7 @@ fn downloading_must_leave_projects_in_a_preexisting_updates_folder_alone() {
         .unwrap();
     let release = source.newest().unwrap();
     // Even a failed download must leave the project usable.
-    fs::remove_file(place.0.join("published.zip")).unwrap();
+    place.answer(FILE, http("502 Bad Gateway", "", b""));
     assert!(source.fetch(&release).is_err());
     assert!(
         song.join("changes.log").is_file(),
@@ -473,9 +749,9 @@ fn the_last_profile_to_quit_must_not_downgrade_the_first(cx: &mut TestAppContext
 fn a_new_tag_on_an_old_zip_does_not_pass_the_version_check() {
     let place = Place::new();
     let source = place.stage();
-    let script = source.gh.as_ref().unwrap();
-    let old = fs::read_to_string(script).unwrap();
-    fs::write(script, old.replace("v99.1.0", "v99.2.0")).unwrap();
+    let digest = fs::read_to_string(source.folder.join("ready.txt")).unwrap();
+    let digest = digest.lines().nth(1).unwrap();
+    place.answer(LATEST, release("v99.2.0", Some(digest)));
     let release = source.newest().unwrap();
     assert_eq!(release.version.to_string(), "99.2.0");
     assert!(source.fetch(&release).is_err());
@@ -488,34 +764,23 @@ fn a_failed_newer_download_preserves_the_verified_update() {
     let good = source.staged().unwrap();
     place.publish("v99.2.0", "99.2.0");
     let release = source.newest().unwrap();
-    place.answer("echo 'connection lost' >&2; exit 1");
+    // The connection is lost after half of it.
+    let mut half = ok(&fs::read(place.0.join("published.zip")).unwrap());
+    half.truncate(half.len() / 2);
+    place.answer(FILE, half);
     assert!(matches!(source.fetch(&release), Err(Problem::Passing(_))));
     assert_eq!(source.staged(), Some(good));
 }
 
 #[test]
-fn a_disappearing_asset_is_not_a_missing_invitation() {
+fn a_file_that_disappears_may_come_back() {
     let place = Place::new();
     let source = place.publish("v99.1.0", NEW);
     let release = source.newest().unwrap();
-    place.answer("echo 'gh: Not Found (HTTP 404)' >&2; exit 1");
+    place.1.pages.lock().unwrap().answers.remove(ASSET);
     let problem = source.fetch(&release).unwrap_err();
-    assert!(!problem.text().contains("invitation"), "{problem:?}");
-    assert!(matches!(problem, Problem::Passing(_)));
-}
-
-#[test]
-fn a_gh_that_cannot_run_needs_attention() {
-    let place = Place::new();
-    let source = place.answer("exit 0");
-    fs::set_permissions(
-        source.gh.as_ref().unwrap(),
-        fs::Permissions::from_mode(0o644),
-    )
-    .unwrap();
-    let problem = source.newest().unwrap_err();
     assert!(
-        matches!(&problem, Problem::Lasting(text) if text.contains("gh")),
+        matches!(&problem, Problem::Passing(text) if text.contains("no longer on GitHub")),
         "{problem:?}"
     );
 }
@@ -551,7 +816,7 @@ fn a_failed_swap_is_reported_and_can_be_retried(cx: &mut TestAppContext) {
 #[gpui::test]
 fn automatic_checks_say_a_lasting_problem_once_and_recover(cx: &mut TestAppContext) {
     let place = Place::new();
-    let source = place.answer("exit 4");
+    let source = place.source();
     cx.update(|cx| cx.set_global(Updates::new(source, place.installed())));
     let news = || {
         cx.update(look);
@@ -559,28 +824,30 @@ fn automatic_checks_say_a_lasting_problem_once_and_recover(cx: &mut TestAppConte
         assert!(!cx.has_pending_prompt());
         cx.update(take_news)
     };
-    assert!(news()[0].contains("gh auth login"));
+    assert!(news()[0].contains("could not find the latest Moss"));
     assert!(news().is_empty());
-    place.answer("exit 1");
+    place.answer(LATEST, http("429 Too Many Requests", "", b""));
     assert!(news().is_empty());
-    place.answer("printf '%s\\n' v0.0.1 '' ''");
+    place.take_release_back();
     assert!(news().is_empty());
-    place.answer("exit 4");
-    assert!(news()[0].contains("gh auth login"));
+    place.answer(LATEST, http("404 Not Found", "", b""));
+    assert!(news()[0].contains("could not find the latest Moss"));
 }
 
 #[test]
-fn a_full_disk_does_not_mean_github_is_offline() {
+fn a_folder_that_cannot_be_written_does_not_mean_github_is_offline() {
     let place = Place::new();
     let source = place.publish("v99.1.0", NEW);
     let release = source.newest().unwrap();
-    place.answer("printf 'partial'; echo 'write /dev/stdout: no space left on device' >&2; exit 1");
+    let access = |mode| {
+        fs::set_permissions(&source.folder, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    access(0o555);
     let problem = source.fetch(&release).unwrap_err();
+    access(0o755);
+    assert!(problem.text().contains("Permission denied"), "{problem:?}");
+    assert!(!problem.text().contains("GitHub"), "{problem:?}");
     assert_eq!(source.staged(), None);
-    assert!(
-        !problem.text().contains("GitHub could not be reached"),
-        "{problem:?}"
-    );
 }
 
 #[test]

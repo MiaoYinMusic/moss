@@ -8,20 +8,30 @@ use std::sync::atomic::{
 };
 use std::time::{Duration, Instant};
 
-use moss_audio_engine::{AudioProcessor, MAX_EVENTS, NoteEvent, NoteKind, Transport};
+use moss_audio_engine::{AudioProcessor, MAX_EVENTS, NoteEvent, NoteKind, Transport, is_usable};
 
 use super::client::Link;
+use super::shared_memory::{ONLY_MAKES_NOTES, SENDS_NOTES, TAKES_NOTES};
 use crate::midi::{CONTROLLERS, controller};
+use crate::sent_notes::NoteOutput;
 
 /// Twice what the slowest plugin needs that is known so far. BA-1 plays no notes
 /// until it has heard 85 ms, and its timer has run after that. The filters of
 /// Repro-1 need 250 ms with a moving transport, or its first note has a thump.
 const LEAD_IN: Duration = Duration::from_millis(500);
 
+/// About a second. If the plugin is silent for that long, its notes end, too.
+const LONGEST_GAP: usize = 48_000;
+
 pub struct RemoteProcessor {
     /// Keeps the plugin alive for as long as the engine uses it.
     link: Arc<Link>,
     missed: MissedNotes,
+    output: NoteOutput,
+    /// The plugin has or gets a block whose notes were not fetched.
+    is_unread: bool,
+    /// How many frames came without a result since the last one.
+    gap: usize,
     detector: Box<[[f32; moss_audio_engine::MAX_BLOCK]; 2]>,
     keyed: bool,
     completed: bool,
@@ -31,6 +41,8 @@ pub struct RemoteProcessor {
     late_for: Option<Instant>,
     tail: u32,
     silence: bool,
+    /// The plugin has something to play, or has shown that it is ready.
+    has_begun: bool,
 }
 
 impl RemoteProcessor {
@@ -40,12 +52,16 @@ impl RemoteProcessor {
             offline_timeout,
             pending: None,
             missed: MissedNotes::default(),
+            output: NoteOutput::default(),
+            is_unread: false,
+            gap: 0,
             detector: Box::new([[0.; moss_audio_engine::MAX_BLOCK]; 2]),
             keyed: false,
             completed: false,
             late_for: None,
             tail: 0,
             silence: false,
+            has_begun: false,
         }
     }
 }
@@ -54,6 +70,7 @@ impl AudioProcessor for RemoteProcessor {
     fn output_pair(&self, pair: u8, l: &mut [f32], r: &mut [f32]) {
         if self.completed {
             self.link.process.shared.read_output(pair, l, r);
+            self.count_unusable(l, r);
         }
     }
 
@@ -74,6 +91,24 @@ impl AudioProcessor for RemoteProcessor {
         self.reset();
         self.silence = true;
         self.tail = 0;
+        self.output.forget();
+        self.is_unread = false;
+    }
+
+    fn takes_notes(&self) -> bool {
+        self.has_note_port(TAKES_NOTES)
+    }
+
+    fn sends_notes(&self) -> bool {
+        self.has_note_port(SENDS_NOTES)
+    }
+
+    fn only_makes_notes(&self) -> bool {
+        self.has_note_port(ONLY_MAKES_NOTES)
+    }
+
+    fn sent_notes(&self) -> &[NoteEvent] {
+        self.output.events()
     }
 
     fn has_pending_echo(&self) -> bool {
@@ -117,6 +152,7 @@ impl AudioProcessor for RemoteProcessor {
             None => deadline,
         };
         self.completed = false;
+        self.output.clear();
         self.pending = self
             .send(transport, notes, deadline, left, right)
             .then_some(Pending { started, deadline });
@@ -132,6 +168,9 @@ impl AudioProcessor for RemoteProcessor {
                 left,
                 right,
             );
+            let has_refused = has_result
+                && self.offline_timeout.is_some()
+                && process.shared.refused.load(Relaxed) != 0;
             let finished = Instant::now();
             if !has_result && finished < deadline && !process.has_ended() {
                 return false;
@@ -140,15 +179,36 @@ impl AudioProcessor for RemoteProcessor {
             if has_result {
                 let plugin_nanos = process.shared.plugin_nanos.load(Relaxed);
                 process.timing.record(finished - started, plugin_nanos);
+                let (events, is_complete) = process.shared.sent_notes();
+                self.output.add(events, is_complete);
+                self.is_unread = false;
+                self.gap = 0;
             }
             if finished >= deadline {
                 // Perhaps just in time, but whatever comes after it has none left.
                 self.count_late(deadline);
             }
-            if has_result && (self.offline_timeout.is_none() || finished < deadline) {
-                self.completed = true;
+            if has_refused {
+                // The file has a hole there. Before the first sound that does no harm:
+                // some plugins are not ready at once, and are told about the pedal and
+                // all the other values again.
+                let counts = u64::from(self.has_begun);
+                self.link.process.timing.refused.fetch_add(counts, Relaxed);
+                left.fill(0.0);
+                right.fill(0.0);
                 return true;
             }
+            self.has_begun |= has_result;
+            if has_result && (self.offline_timeout.is_none() || finished < deadline) {
+                self.completed = true;
+                self.count_unusable(left, right);
+                return true;
+            }
+        }
+        self.gap = self.gap.saturating_add(left.len());
+        if self.gap >= LONGEST_GAP || self.link.process.has_ended() {
+            // Nobody else would end its notes.
+            self.output.release();
         }
         // Offline each missing block matters, even after a crash.
         if self.offline_timeout.is_some() {
@@ -172,6 +232,10 @@ struct Pending {
 }
 
 impl RemoteProcessor {
+    fn has_note_port(&self, port: u32) -> bool {
+        self.link.process.shared.note_ports.load(Acquire) & port != 0
+    }
+
     fn deadline(&self) -> Instant {
         self.pending
             .map_or_else(Instant::now, |pending| pending.deadline)
@@ -199,7 +263,10 @@ impl RemoteProcessor {
             return false;
         }
         let notes = &notes[..notes.len().min(MAX_EVENTS)];
-        if self.silence && process.shared.is_idle() {
+        // One look for all of it. If the plugin is done a moment later, the next block
+        // would overwrite what it has sent, perhaps the end of a note.
+        let is_idle = process.shared.is_idle();
+        if self.silence && is_idle {
             process
                 .shared
                 .silence
@@ -207,31 +274,57 @@ impl RemoteProcessor {
             self.silence = false;
         }
         if self.offline_timeout.is_some() {
+            let plays = notes
+                .iter()
+                .any(|e| matches!(e.kind, NoteKind::On { .. } | NoteKind::Off))
+                || left.iter().chain(right).any(|s| *s != 0.0);
+            self.has_begun |= plays;
             let duration = process.shared.tail.load(Acquire);
-            if duration > 0
-                && (notes
-                    .iter()
-                    .any(|e| matches!(e.kind, NoteKind::On { .. } | NoteKind::Off))
-                    || left.iter().chain(right).any(|s| *s != 0.0))
-            {
+            if duration > 0 && plays {
                 self.tail = duration;
             } else {
                 self.tail = self.tail.saturating_sub(left.len() as u32);
             }
         }
-        let all_notes = self.missed.iter().chain(notes.iter().copied());
-        if !process
-            .shared
-            .send(transport, all_notes, deadline, left, right, detector)
-        {
+        if self.is_unread && is_idle {
+            // The last block came too late. A note that starts or ends late is better
+            // than one that does neither.
+            let (events, is_complete) = process.shared.sent_notes();
+            let events = events.map(|event| NoteEvent { offset: 0, ..event });
+            self.output.add(events, is_complete);
+            self.is_unread = false;
+            self.gap = 0;
+        }
+        let is_sent = is_idle && {
+            let all_notes = self.missed.iter().chain(notes.iter().copied());
+            process
+                .shared
+                .send(transport, all_notes, deadline, left, right, detector)
+        };
+        if !is_sent {
             // Still busy with an older block.
             self.missed.record(notes);
             self.count_late(deadline);
             return false;
         }
+        self.is_unread = true;
         // Even if the result is late, these notes reached the plugin.
         self.missed.sent(notes);
         true
+    }
+
+    /// A render says how much of the sound is missing for that reason.
+    fn count_unusable(&self, left: &[f32], right: &[f32]) {
+        if self.offline_timeout.is_some() {
+            let frames = left.iter().zip(right);
+            let unusable = frames.filter(|(l, r)| !is_usable(**l) || !is_usable(**r));
+            let unusable = unusable.count() as u64;
+            self.link
+                .process
+                .timing
+                .unusable
+                .fetch_add(unusable, Relaxed);
+        }
     }
 
     /// Several blocks can share a deadline. All of them are silent if the first
@@ -282,6 +375,19 @@ impl MissedNotes {
             value: 0.0,
         });
         self.controllers[129] = Some(NoteKind::PitchBend(0.0));
+    }
+
+    /// The plugin has refused a block with these notes, but may have heard them all the
+    /// same. So this keeps only what it can be told twice, which a pressed key is not.
+    pub fn refused(&mut self, notes: &[NoteEvent]) {
+        for note in notes {
+            let bit = 1u128 << (note.key & 127);
+            match note.kind {
+                NoteKind::On { .. } => self.released &= !bit,
+                NoteKind::Off => self.released |= bit,
+                _ => self.record(std::slice::from_ref(note)),
+            }
+        }
     }
 
     pub fn record(&mut self, notes: &[NoteEvent]) {
@@ -369,6 +475,11 @@ pub struct Timing {
     /// except if it just finished and nothing comes after it. Offline this
     /// counts failed blocks, including any sent after the process died.
     pub late: u64,
+    /// Blocks that the plugin has refused in a render. They are silent.
+    pub refused: u64,
+    /// Frames of a render with values in them that are no sound, such as infinity.
+    /// They are silent.
+    pub unusable: u64,
     /// Mean time that the plugin itself took for a block.
     pub plugin: Duration,
     /// What its being in another process added to that, on average and at most.
@@ -381,6 +492,8 @@ pub struct Timing {
 pub struct TimingCounters {
     blocks: AtomicU64,
     late: AtomicU64,
+    refused: AtomicU64,
+    unusable: AtomicU64,
     plugin_nanos: AtomicU64,
     overhead_nanos: AtomicU64,
     worst_overhead_nanos: AtomicU64,
@@ -403,6 +516,8 @@ impl TimingCounters {
         Timing {
             blocks,
             late: self.late.load(Relaxed),
+            refused: self.refused.load(Relaxed),
+            unusable: self.unusable.load(Relaxed),
             plugin: mean(&self.plugin_nanos),
             overhead: mean(&self.overhead_nanos),
             worst_overhead: Duration::from_nanos(self.worst_overhead_nanos.load(Relaxed)),

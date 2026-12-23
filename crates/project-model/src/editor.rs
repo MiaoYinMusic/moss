@@ -2,7 +2,7 @@
 //!
 //! The only way to change a project.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::path::Path;
@@ -62,12 +62,72 @@ struct Draft {
     stale: Vec<ObjectId>,
     /// Most edits, even large rearrangements, write each field just once.
     needs_compaction: bool,
+    /// See [`Editor::note_repeated`].
+    repeats: BTreeMap<(ObjectId, Field), ChangeId>,
     dirty: Dirty,
     /// The project before the first write, see [`Editor::keep_project`].
     original: Option<Arc<Project>>,
+    /// Where the writes of each action begin, see [`Editor::begin_action`].
+    actions: Vec<(String, usize)>,
+    /// If it takes back only some actions of a step, see [`Change::undone_actions`].
+    undone_actions: Vec<(ChangeId, Vec<usize>)>,
+}
+
+type Written = Vec<(Write, Option<Entry>)>;
+
+/// One write per value, with what was there before all of them. Those that changed nothing in
+/// the end come second.
+fn compacted(writes: impl IntoIterator<Item = (Write, Option<Entry>)>) -> (Written, Written) {
+    let mut places: HashMap<(ObjectId, Field), usize> = HashMap::new();
+    let mut last = Written::new();
+    for (write, before) in writes {
+        match places.get(&(write.object, write.field)) {
+            Some(&place) => last[place].0 = write,
+            None => {
+                places.insert((write.object, write.field), last.len());
+                last.push((write, before));
+            }
+        }
+    }
+    last.into_iter().partition(|(write, before)| match before {
+        Some(before) => {
+            let origin = write.origin.unwrap_or(before.origin);
+            (&before.value, before.origin) != (&write.value, origin)
+        }
+        None => write.value != Value::Unset,
+    })
 }
 
 impl Draft {
+    /// The name of each action and what it has written, as if it had been a change of its own.
+    fn writes_of_actions(&mut self) -> Vec<(String, Vec<Write>)> {
+        let mut end = self.before.len();
+        let actions = std::mem::take(&mut self.actions).into_iter().rev();
+        let actions = actions.map(|(name, start)| {
+            let own = start..std::mem::replace(&mut end, start);
+            let writes = self.change.writes[own.clone()].iter().cloned();
+            let (writes, _) = compacted(writes.zip(self.before[own].iter().cloned()));
+            (name, writes.into_iter().map(|(write, _)| write).collect())
+        });
+        let mut actions: Vec<_> = actions.collect();
+        actions.reverse();
+        actions
+    }
+
+    /// At most how many bytes [`Change::note_actions`] adds, besides the values that are
+    /// written more than once.
+    fn size_of_notes(&self) -> usize {
+        if self.actions.is_empty() {
+            return 0;
+        }
+        let names = self.actions.iter().map(|(name, _)| name.len());
+        let writes = &self.change.writes;
+        let values: HashSet<_> = writes.iter().map(|w| (w.object, w.field)).collect();
+        names.sum::<usize>()
+            + self.actions.len() * crate::change::ACTION_BYTES
+            + (writes.len() - values.len()) * crate::change::REPLACED_BYTES
+    }
+
     /// An undo writes one deletion per new object, each with the change that it
     /// came from. For many short notes that can be more than the edit itself.
     fn size_of_undo(&self) -> usize {
@@ -278,7 +338,7 @@ impl Editor {
         editor
     }
 
-    fn empty(me: PersonId, session: u64, clock: Clock) -> Self {
+    pub(crate) fn empty(me: PersonId, session: u64, clock: Clock) -> Self {
         Self {
             me,
             agent: None,
@@ -304,8 +364,17 @@ impl Editor {
 
     /// A new project in a new folder; `path` should end in `.moss`.
     pub fn create(path: &Path, me: Person) -> Result<Self, FolderError> {
+        Self::create_with(path, me, random_session(), Clock::system())
+    }
+
+    pub(crate) fn create_with(
+        path: &Path,
+        me: Person,
+        session: u64,
+        clock: Clock,
+    ) -> Result<Self, FolderError> {
         let folder = ProjectFolder::create(path, me.id)?;
-        let mut editor = Self::empty(me.id, random_session(), Clock::system());
+        let mut editor = Self::empty(me.id, session, clock);
         editor.folder = Some(folder);
         editor.introduce(&me).map_err(FolderError::from_edit)?;
         Ok(editor)
@@ -317,9 +386,18 @@ impl Editor {
     /// from another computer. Ask [`Self::me`] afterwards. The second value says
     /// what had to be repaired.
     pub fn open(path: &Path, me: Person) -> Result<(Self, Option<String>), FolderError> {
+        Self::open_with(path, me, random_session(), Clock::system())
+    }
+
+    pub(crate) fn open_with(
+        path: &Path,
+        me: Person,
+        session: u64,
+        clock: Clock,
+    ) -> Result<(Self, Option<String>), FolderError> {
         let (folder, opened) = ProjectFolder::open(path, me.id)?;
         let person = folder.local().person;
-        let mut editor = Self::empty(person, random_session(), Clock::system());
+        let mut editor = Self::empty(person, session, clock);
         let mut newest = None;
         let mut here = None;
         let mut told_at = 0;
@@ -476,9 +554,9 @@ impl Editor {
         self.edit(ChangeKind::Edit, label, |editor| {
             let result = edits(editor)?;
             if let Some(draft) = &editor.draft {
-                // `finish` can add a byte.
+                // `finish` can add a byte, and the actions.
                 let size = draft.change.to_bytes().len() + 1;
-                if size.max(draft.size_of_undo()) > limit {
+                if size.max(draft.size_of_undo()) + draft.size_of_notes() > limit {
                     return Err(EditError::Impossible(
                         "this is too large to share as one change. Do it in several parts",
                     ));
@@ -486,6 +564,24 @@ impl Editor {
             }
             Ok(result)
         })
+    }
+
+    /// Within a [`group`](Self::group): what follows is the next action of an agent's
+    /// request. The change remembers it for [`Self::undo_agent_actions`].
+    pub fn begin_action(&mut self, name: &str) {
+        if let Some(draft) = &mut self.draft {
+            draft.actions.push((name.to_owned(), draft.before.len()));
+        }
+    }
+
+    /// Within an undo that was done in a copy of the history, see `single_actions`: it takes
+    /// back only these actions of the steps. All that it has written stays, also a value that
+    /// is the same as before but comes from another action now.
+    pub(crate) fn note_undone_actions(&mut self, actions: Vec<(ChangeId, Vec<usize>)>) {
+        if let Some(draft) = &mut self.draft {
+            draft.undone_actions = actions;
+            draft.needs_compaction = false;
+        }
     }
 
     /// Marks the state in the history, as Cmd-S does. Everything is on disk
@@ -684,7 +780,7 @@ impl Editor {
 
     /// Adds a change that exists already, without showing it yet.
     /// Returns whether a conflicting birth requires rebuilding the project.
-    fn merge(&mut self, change: Change, touched: &mut Vec<ObjectId>) -> bool {
+    pub(crate) fn merge(&mut self, change: Change, touched: &mut Vec<ObjectId>) -> bool {
         let mut rebuild = false;
         self.clock.see(change.id.time);
         let is_mine = change.author.person == self.me;
@@ -740,8 +836,11 @@ impl Editor {
                 before: Vec::new(),
                 stale: Vec::new(),
                 needs_compaction: false,
+                repeats: BTreeMap::new(),
                 dirty: Dirty::default(),
                 original: None,
+                actions: Vec::new(),
+                undone_actions: Vec::new(),
             });
         }
         let start = self.draft.as_ref().map_or(0, |draft| draft.before.len());
@@ -823,6 +922,14 @@ impl Editor {
         }
     }
 
+    /// Says that the computer has only repeated the value that it has just put here, and which
+    /// edit has given it first. It does not count if the value was there already.
+    pub(crate) fn note_repeated(&mut self, object: ObjectId, field: Field, first: ChangeId) {
+        if let Some(draft) = &mut self.draft {
+            draft.repeats.insert((object, field), first);
+        }
+    }
+
     /// Writes a value that `origin` wrote first.
     pub(crate) fn put_from(
         &mut self,
@@ -846,6 +953,7 @@ impl Editor {
         };
         let won = self.document.write(object, field, entry);
         debug_assert!(won, "the clock is never behind what was seen");
+        draft.repeats.remove(&(object, field));
         draft.before.push(before);
         draft.stale.push(object);
         draft.change.writes.push(Write {
@@ -915,34 +1023,13 @@ impl Editor {
     }
 
     fn compact(&mut self, draft: &mut Draft) {
-        // One write per value, with what was there before all of them.
-        let mut places: HashMap<(ObjectId, Field), usize> = HashMap::new();
-        let mut writes: Vec<(Write, Option<Entry>)> = Vec::new();
-        for (write, before) in draft.change.writes.drain(..).zip(draft.before.drain(..)) {
-            match places.get(&(write.object, write.field)) {
-                Some(&place) => writes[place].0 = write,
-                None => {
-                    places.insert((write.object, write.field), writes.len());
-                    writes.push((write, before));
-                }
-            }
-        }
+        let writes = draft.change.writes.drain(..).zip(draft.before.drain(..));
+        let (writes, same) = compacted(writes);
         let mut restored = Vec::new();
-        writes.retain(|(write, before)| {
-            let is_new = match before {
-                Some(before) => {
-                    let origin = write.origin.unwrap_or(before.origin);
-                    (&before.value, before.origin) != (&write.value, origin)
-                }
-                None => write.value != Value::Unset,
-            };
-            if !is_new {
-                self.document
-                    .restore(write.object, write.field, before.clone());
-                restored.push(write.object);
-            }
-            is_new
-        });
+        for (write, before) in same {
+            self.document.restore(write.object, write.field, before);
+            restored.push(write.object);
+        }
         // The original writer can decide which route wins a circle.
         if !restored.is_empty() {
             draft
@@ -972,13 +1059,16 @@ impl Editor {
         let Some(mut draft) = self.draft.take() else {
             return Ok(());
         };
+        let actions = draft.writes_of_actions();
         if draft.needs_compaction {
             self.compact(&mut draft);
         }
         let Draft {
             mut change,
+            repeats,
             before,
             dirty,
+            undone_actions,
             ..
         } = draft;
         // Even a create-then-delete task needs a durable undo receipt.
@@ -989,9 +1079,25 @@ impl Editor {
         {
             return Ok(());
         }
+        let mut repeated = BTreeMap::<_, Vec<_>>::new();
+        for key in change.writes.iter().map(|w| (w.object, w.field)) {
+            if let Some(first) = repeats.get(&key) {
+                repeated.entry(*first).or_default().push(key);
+            }
+        }
+        if !repeated.is_empty() {
+            let repeated = repeated.into_iter().collect();
+            change.note(&crate::change::MixEdit::Repeats(repeated));
+        }
         change.finish(self.knows_until(), &self.document);
         if self.rebuilds(&change, &before) {
             change.look_after();
+        }
+        if !actions.is_empty() {
+            change.note_actions(actions);
+        }
+        if !undone_actions.is_empty() {
+            change.note_undone_actions(undone_actions);
         }
 
         if let Err(error) = self.store_change(&change) {

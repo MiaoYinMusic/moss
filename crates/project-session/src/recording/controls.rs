@@ -329,8 +329,20 @@ impl Session {
         (0..128).filter(move |key| held & (1 << key) != 0)
     }
 
-    /// Plays the live instruments from the keyboard of the computer. Every key that
-    /// goes down must come up, also when the window loses the focus.
+    /// Moves what MIDI keyboards play by semitones, for keys that go down from now on.
+    /// Changes [`Preferences::keyboard_transpose`](crate::Preferences::keyboard_transpose),
+    /// and is no step in the history.
+    pub fn set_keyboard_transpose(&mut self, semitones: i8) {
+        self.core.preferences.keyboard_transpose = semitones;
+        self.core.preferences.check_ranges();
+        let semitones = self.core.preferences.keyboard_transpose;
+        self.core.keyboards.set_transpose(semitones);
+        self.core.changed.devices = true;
+    }
+
+    /// Plays the live instruments from the keyboard of the computer, or from keys on the
+    /// screen. These are the notes that sound, whatever the keyboard transpose is. Every
+    /// key that goes down must come up, also when the window loses the focus.
     pub fn play_live(&mut self, event: LiveEvent) {
         self.recording.play_live(&mut self.core, event);
     }

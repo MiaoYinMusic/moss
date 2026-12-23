@@ -42,6 +42,10 @@ The plug-in process owns the editor window and has no Dock icon. Cmd-Q in the wi
 
 At load time the child process chooses an implementation by the format in `PluginInfo::id`. It then uses `Hosted` and `HostedProcessor` for requests and audio. All three formats share the same memory transport, watchdog and offline rendering path.
 
+A plug-in can refuse a block, which then stays silent. A file must not contain such a hole, so Moss discards the render and a notice names the plug-in. Renders for collaborators get a second try first. Refusals before the first note or sound do no harm if the plug-in has not completed a block yet. In playback too, the next block tells the plug-in once more which keys are up and where the pedal, the other controllers and the parameters are. It does not press a key again, because the plug-in may have heard it. An Audio Unit can also report that it cannot render right now because it is changing its own state. Offline rendering then retries the same block every millisecond, for up to 20 seconds. Notes that the unit sends in an attempt that it gives up do not count. Notes that it sends as soon as it is handed its input do, because it is handed that only once. So the effects after it hear each note once. The file is spoiled if that time runs out, so later blocks are not retried.
+
+A plug-in can also return values that are no sound: infinity, NaN or numbers far too large. The engine plays silence in their place. Some plug-ins do that only during rests, where nothing is missing. So Moss keeps the render, and once such values add up to about 3 ms, a notice names the plug-in and the length of the gap. Automatic renders say it once per track. Live playback silences such values too.
+
 ### Audio Units
 
 macOS registers Audio Units. At startup and on registration changes the main process reads only descriptions, names and versions. Each instance runs in a separate Moss child process. For AUv3 the system also loads the unit asynchronously out of process. The child’s main thread sets the floating-point format, maximum block size, input and transport callbacks and, for offline work, OfflineRender. It then initializes the unit.
@@ -50,7 +54,7 @@ The audio thread calls AudioUnitRender with a continuous sample clock. Callbacks
 
 The main thread listens for gestures and changes to parameter lists, presets, tails and latency. It releases the instance only after the audio thread returns the processor.
 
-Moss supports AUv2 and AUv3 instruments, effects and MIDI-controlled effects. An `aumf` effect can receive the same notes as the instrument on its channel strip. The inventory excludes AU MIDI processors.
+Moss supports AUv2 and AUv3 instruments, effects and MIDI-controlled effects (`aumf`). The inventory excludes AU MIDI processors.
 
 ### Component startup and shutdown
 
@@ -72,6 +76,18 @@ A plug-in can request a restart after latency, port or parameter list changes. A
 Offline rendering waits for restart so the file has no gaps. An idle `flush` delivers pending parameters so newly set values can go straight into saved state. Unused ports receive silence. Moss ignores or reports malformed replies about ports, parameters, events and state.
 
 Moss caps infinite tails at 30 seconds so a bounce can finish.
+
+### Notes between devices
+
+An effect with an event or note input hears the notes and controllers of its channel strip. For Audio Units that means `aumf`. What a plug-in sends from its own output replaces them for the devices after it, as with MIDI effects in Logic Pro. An effect without a note output passes them on. A note effect without audio outputs lets the sound pass, and it still hears the sound if it has an audio input.
+
+Many instruments and effects declare a note output that they never use. The devices after a plug-in with an audio output therefore keep hearing the notes before it until it sends its first note. This starts over on play, stop, seek and each cycle pass, unless somebody holds a live key, so playback matches an export. If the plug-in sends its first note later than the note that triggers it, as an arpeggiator can, the devices after it hear that first trigger too. A plug-in with a note output and no audio output exists only for its notes. The devices after it never hear the notes before it.
+
+- **Interface.** `AudioProcessor` in `audio-engine` has `takes_notes`, `sends_notes`, `only_makes_notes` and `sent_notes`. `Hosted::note_ports` reports the ports of each format to the app through shared memory. Playback, export and renders for others share this path.
+- **Timing.** `renderer/note_path.rs` holds notes back by the latency of the processors in between, so they arrive with their sound. A changing latency neither loses nor repeats a note.
+- **What passes.** Note on, note off, controllers, pitch bend and channel pressure from the first output, on one channel. Moss ignores pressure and expression for single notes, program changes and system exclusive data. A block has room for about 600 events from a plug-in. If there are more, Moss ends all its notes.
+- **No hanging notes.** `NoteOutput` in `sent_notes.rs` keeps track of the keys that devices after the plug-in believe are down. Events from a late block arrive with the next one. Moss releases the keys, pedal and pitch bend after a crash, after a second without a result and when a CLAP restarts. When you bypass, replace or remove a device, the effects that heard it release their keys. Stopping, seeking and cycling reset all of them.
+- **Renders for others.** Effects in a later [segment](rendering.md#how-moss-produces-sound) work on a file. Moss adds the notes of the track if the instrument has the same owner and no effect of another person comes between them. Otherwise the effect hears no notes, and its owner does not hear them either. If a note effect in the first segment changes the notes, effects in later segments still get those of the track in the render. Recipes did not change, so a file from Moss 0.2.8 or older stays current even though its VST3 and CLAP effects heard no notes. Render Track for Others makes a new one. The owner’s bounce does not depend on it: with an effect that hears notes on the track, the instrument always plays live.
 
 ### Installation and replacement
 

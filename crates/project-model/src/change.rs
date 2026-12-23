@@ -1,5 +1,6 @@
 //! One gesture of one person, as it is stored and sent.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -23,7 +24,7 @@ pub struct Change {
     pub(crate) writes: Vec<Write>,
     format: u8,
     /// What was appended after 0.2.3, which keeps it and passes it on. The first byte is
-    /// [`LOOKED_AFTER`], see [`Change::is_looked_after`].
+    /// [`LOOKED_AFTER`] or [`NOT_LOOKED_AFTER`], see [`Change::is_looked_after`].
     pub(crate) rest: Vec<u8>,
 }
 
@@ -98,6 +99,11 @@ impl fmt::Display for ChangeError {
 impl std::error::Error for ChangeError {}
 
 const LOOKED_AFTER: u8 = 1;
+/// Only there if something follows.
+const NOT_LOOKED_AFTER: u8 = 0;
+
+/// Values of a step, by the edit that has given them first.
+pub(crate) type Repeats = Vec<(ChangeId, Vec<(ObjectId, Field)>)>;
 
 // The guards of a ride lie outside what was written. A print can have any
 // name and looks just like a recording. Keep the intent after the wire
@@ -106,22 +112,191 @@ const LOOKED_AFTER: u8 = 1;
 pub(crate) enum MixEdit {
     Ride(crate::Automated, std::ops::Range<crate::Ticks>),
     Print(ObjectId),
+    /// Not about the mix: the actions of an agent's request. Always the last one, see
+    /// [`Change::note`].
+    Actions(ActionNotes),
+    /// Which actions of these steps an undo has taken back, from 0.
+    UndoneActions(Vec<(ChangeId, Vec<usize>)>),
+    /// Not about the mix: what a computer has only done again because of others, of the values
+    /// that can hide a recording. See `Change::repeats`.
+    Repeats(Repeats),
 }
+
+/// The actions of a request, by what they have written.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ActionNotes {
+    /// The name of each, such as "add_region", and what later ones have written over or put
+    /// back. The change itself has only the last value of each field.
+    actions: Vec<(String, Vec<Replaced>)>,
+    /// Which action has made the next so many writes of the change, one after the other.
+    owners: Vec<(usize, usize)>,
+}
+
+/// As [`WireWrite`].
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Replaced {
+    object: ObjectId,
+    field: Field,
+    value: Vec<u8>,
+    origin: Option<ChangeId>,
+}
+
+/// One action of a request, see [`Change::actions`].
+#[derive(Debug, PartialEq)]
+pub(crate) struct Action {
+    pub name: String,
+    /// The places of its writes in the change.
+    places: Vec<usize>,
+    replaced: Vec<Write>,
+}
+
+impl Action {
+    /// What it has written, as if it had been a change of its own. That is the change it
+    /// belongs to.
+    pub fn writes<'a>(&'a self, change: &'a Change) -> impl Iterator<Item = &'a Write> {
+        let own = self.places.iter().map(|place| &change.writes[*place]);
+        own.chain(&self.replaced)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.places.is_empty() && self.replaced.is_empty()
+    }
+}
+
+/// More than an action can add to a change, besides its name and what was written over.
+pub(crate) const ACTION_BYTES: usize = 32;
+/// And more than each value adds that was written over, besides itself.
+pub(crate) const REPLACED_BYTES: usize = 16;
 
 impl Change {
     pub(crate) fn note_mix(&mut self, edit: MixEdit) {
         self.look_after();
-        self.rest = postcard::to_extend(&edit, std::mem::take(&mut self.rest))
-            .expect("MixEdit contains only numbers");
+        self.note(&edit);
+    }
+
+    /// This does not say that the change is looked after. A reader stops at the first entry
+    /// that it does not know, so what 0.2.8 knows comes first, and the actions last.
+    pub(crate) fn note(&mut self, edit: &MixEdit) {
+        if self.rest.is_empty() {
+            self.rest.push(NOT_LOOKED_AFTER);
+        }
+        let rank = |edit: &MixEdit| match edit {
+            MixEdit::Ride(..) | MixEdit::Print(_) => 0,
+            MixEdit::Repeats(_) => 1,
+            MixEdit::UndoneActions(_) => 2,
+            MixEdit::Actions(_) => 3,
+        };
+        let mut rest = &self.rest[1..];
+        while let Ok((other, tail)) = postcard::take_from_bytes(rest) {
+            if rank(&other) > rank(edit) {
+                break;
+            }
+            rest = tail;
+        }
+        let at = self.rest.len() - rest.len();
+        let bytes =
+            postcard::to_allocvec(edit).expect("MixEdit contains only names, numbers and bytes");
+        self.rest.splice(at..at, bytes);
     }
 
     pub(crate) fn mix_edits(&self) -> impl Iterator<Item = MixEdit> + '_ {
-        let mut rest = self.rest.strip_prefix(&[LOOKED_AFTER]).unwrap_or_default();
+        let mut rest = match self.rest.split_first() {
+            Some((&(LOOKED_AFTER | NOT_LOOKED_AFTER), rest)) => rest,
+            _ => &[],
+        };
         std::iter::from_fn(move || {
             let (edit, tail) = postcard::take_from_bytes(rest).ok()?;
             rest = tail;
             Some(edit)
         })
+    }
+
+    /// The name of each action of a request, and all that it has written.
+    pub(crate) fn note_actions(&mut self, actions: Vec<(String, Vec<Write>)>) {
+        let key = |write: &Write| (write.object, write.field);
+        let all = actions.iter().enumerate();
+        // The last one that has written a value.
+        let last: HashMap<_, _> = all
+            .flat_map(|(i, (_, writes))| writes.iter().map(move |write| (key(write), i)))
+            .collect();
+        let mut owners: Vec<(usize, usize)> = Vec::new();
+        for write in &self.writes {
+            let of = last.get(&key(write)).copied();
+            let of = of.unwrap_or(actions.len().saturating_sub(1));
+            match owners.last_mut() {
+                Some((owner, count)) if *owner == of => *count += 1,
+                _ => owners.push((of, 1)),
+            }
+        }
+        let there: HashSet<_> = self.writes.iter().map(key).collect();
+        let actions = actions.into_iter().enumerate().map(|(i, (name, writes))| {
+            let is_replaced = |w: &Write| last.get(&key(w)) != Some(&i) || !there.contains(&key(w));
+            let replaced = writes.into_iter().filter(is_replaced).map(|w| Replaced {
+                object: w.object,
+                field: w.field,
+                value: w.value.append_to(Vec::new()),
+                origin: w.origin,
+            });
+            (name, replaced.collect())
+        });
+        let actions = actions.collect();
+        self.note(&MixEdit::Actions(ActionNotes { actions, owners }));
+    }
+
+    /// The actions of an agent's request in their order. Empty for all other changes and
+    /// those of older versions.
+    pub(crate) fn actions(&self) -> Vec<Action> {
+        let notes = self.mix_edits().find_map(|edit| match edit {
+            MixEdit::Actions(notes) => Some(notes),
+            _ => None,
+        });
+        let Some(ActionNotes { actions, owners }) = notes else {
+            return Vec::new();
+        };
+        let mut origins = actions.iter().flat_map(|(_, r)| r).filter_map(|r| r.origin);
+        if origins.any(|id| id.time > LATEST) {
+            return Vec::new();
+        }
+        let actions = actions.into_iter().map(|(name, replaced)| {
+            let replaced = replaced.into_iter().map(|w| Write {
+                object: w.object,
+                field: w.field,
+                value: Value::from_bytes(&w.value),
+                origin: w.origin,
+            });
+            Action {
+                name,
+                places: Vec::new(),
+                replaced: replaced.collect(),
+            }
+        });
+        let mut actions: Vec<_> = actions.collect();
+        let Some(last) = actions.len().checked_sub(1) else {
+            return actions;
+        };
+        let owners = owners
+            .into_iter()
+            .flat_map(|(of, count)| std::iter::repeat_n(of, count));
+        // Each write belongs to one of them, also if the numbers are damaged.
+        let owners = owners.chain(std::iter::repeat(last));
+        for (place, of) in (0..self.writes.len()).zip(owners) {
+            actions[of.min(last)].places.push(place);
+        }
+        actions
+    }
+
+    pub(crate) fn note_undone_actions(&mut self, actions: Vec<(ChangeId, Vec<usize>)>) {
+        self.note(&MixEdit::UndoneActions(actions));
+    }
+
+    /// The steps of which an undo has taken back only some actions, or the last ones that
+    /// were left, and which. All others it has taken back as a whole.
+    pub(crate) fn undone_actions(&self) -> Vec<(ChangeId, Vec<usize>)> {
+        let undone = self.mix_edits().find_map(|edit| match edit {
+            MixEdit::UndoneActions(undone) => Some(undone),
+            _ => None,
+        });
+        undone.unwrap_or_default()
     }
 }
 
@@ -377,8 +552,9 @@ impl Change {
     }
 
     pub(crate) fn look_after(&mut self) {
-        if self.rest.is_empty() {
-            self.rest.push(LOOKED_AFTER);
+        match self.rest.first_mut() {
+            Some(first) => *first = LOOKED_AFTER,
+            None => self.rest.push(LOOKED_AFTER),
         }
     }
 
@@ -441,6 +617,187 @@ mod tests {
         }
     }
 
+    #[derive(Debug, Deserialize, PartialEq)]
+    enum Old {
+        Ride(crate::Automated, std::ops::Range<crate::Ticks>),
+        Print(ObjectId),
+    }
+
+    fn read_in_0_2_8(change: &Change) -> Vec<Old> {
+        let mut rest = change.rest.strip_prefix(&[1]).unwrap_or_default();
+        let mut edits = Vec::new();
+        while let Ok((edit, tail)) = postcard::take_from_bytes(rest) {
+            edits.push(edit);
+            rest = tail;
+        }
+        edits
+    }
+
+    #[test]
+    fn repeating_a_value_does_not_change_who_looks_after_it() {
+        let mut c = change();
+        let id = ChangeId {
+            time: 5,
+            session: 6,
+        };
+        let part = ObjectId::from_raw(7 << 64 | 8);
+        let repeats = vec![(id, vec![(part, Field::RIGHT)])];
+        let before = c.to_bytes();
+        c.note(&MixEdit::Repeats(repeats.clone()));
+        assert_eq!(&c.to_bytes()[before.len()..], [0, 4, 1, 5, 6, 1, 7, 8, 42]);
+        assert!(!c.is_looked_after());
+        assert!(read_in_0_2_8(&c).is_empty());
+        for first in [0, 1] {
+            if first == 1 {
+                c.look_after();
+            }
+            let read = Change::from_bytes(&c.to_bytes()).unwrap();
+            assert_eq!(read, c);
+            assert_eq!(read.rest[0], first);
+            assert_eq!(read.is_looked_after(), first == 1);
+            assert!(matches!(read.mix_edits().next(), Some(MixEdit::Repeats(r)) if r == repeats));
+        }
+    }
+
+    #[test]
+    fn an_older_moss_reads_the_mix_up_to_the_first_unknown_entry() {
+        let mut c = change();
+        let tempo = crate::Automated::Tempo;
+        c.note_mix(MixEdit::Ride(tempo, 2..4));
+        for tag in [5, 6] {
+            let mut bytes = c.to_bytes();
+            bytes.extend([tag, 0, 0]);
+            let read = Change::from_bytes(&bytes).unwrap();
+            assert_eq!(read.to_bytes(), bytes);
+            let mut edits = read.mix_edits();
+            assert!(matches!(edits.next(), Some(MixEdit::Ride(t, r)) if t == tempo && r == (2..4)));
+            assert!(edits.next().is_none());
+            assert_eq!(read_in_0_2_8(&read), [Old::Ride(tempo, 2..4)]);
+            let mut more = read.clone();
+            more.note(&MixEdit::Repeats(Vec::new()));
+            assert!(more.rest.ends_with(&[4, 0, tag, 0, 0]));
+        }
+        let source = ObjectId::from_raw(7);
+        c.note_mix(MixEdit::Print(source));
+        let key = (source, Field::SOURCE);
+        c.note(&MixEdit::Repeats(vec![(c.id, vec![key])]));
+        assert!(c.is_looked_after());
+        assert_eq!(
+            read_in_0_2_8(&c),
+            [Old::Ride(tempo, 2..4), Old::Print(source)]
+        );
+    }
+
+    #[test]
+    fn the_bytes_of_actions_and_of_their_undo_stay_the_same() {
+        let mut c = change();
+        c.note_actions(vec![("a".into(), c.writes.clone())]);
+        assert_eq!(c.rest, [0, 2, 1, 1, b'a', 0, 1, 0, 2]);
+        let mut c = change();
+        c.note_undone_actions(vec![(
+            ChangeId {
+                time: 5,
+                session: 6,
+            },
+            vec![0, 2],
+        )]);
+        assert_eq!(c.rest, [0, 3, 1, 5, 6, 2, 0, 2]);
+    }
+
+    #[test]
+    fn the_mix_comes_first_and_the_actions_last_in_any_order() {
+        let tempo = crate::Automated::Tempo;
+        let source = ObjectId::from_raw(7);
+        let id = change().id;
+        let marks = vec![(id, vec![(source, Field::RIGHT)])];
+        let undone = vec![(id, vec![1])];
+        let entries = [
+            MixEdit::Ride(tempo, 2..4),
+            MixEdit::Print(source),
+            MixEdit::Repeats(marks.clone()),
+            MixEdit::UndoneActions(undone.clone()),
+            MixEdit::Actions(ActionNotes {
+                actions: vec![("a".into(), vec![])],
+                owners: vec![(0, 2)],
+            }),
+        ];
+        let bytes = entries
+            .each_ref()
+            .map(|e| postcard::to_allocvec(e).unwrap());
+        let check = |c: Change, order: &[usize], looked: bool| {
+            let sent = c.to_bytes();
+            let read = Change::from_bytes(&sent).unwrap();
+            assert_eq!(read, c);
+            assert_eq!(read.to_bytes(), sent);
+            assert_eq!(read.is_looked_after(), looked);
+            let got = read.mix_edits().map(|e| postcard::to_allocvec(&e).unwrap());
+            assert!(got.eq(order.iter().map(|i| bytes[*i].clone())));
+            let old = order.iter().take_while(|&&i| looked && i < 2);
+            let old = old.map(|i| match i {
+                0 => Old::Ride(tempo, 2..4),
+                _ => Old::Print(source),
+            });
+            assert!(read_in_0_2_8(&read).into_iter().eq(old));
+            assert_eq!(read.undone_actions(), undone);
+            let actions = read.actions();
+            assert_eq!(actions.len(), 1);
+            assert_eq!(actions[0].name, "a");
+            assert!(actions[0].writes(&read).eq(&read.writes));
+        };
+        for mut n in 0..120 {
+            let mut order = [0, 1, 2, 3, 4];
+            for i in (1..order.len()).rev() {
+                order.swap(i, n % (i + 1));
+                n /= i + 1;
+            }
+            // Another writer may have put them in any order.
+            for looked in [false, true] {
+                let mut c = change();
+                c.rest.push(u8::from(looked));
+                for i in order {
+                    c.rest.extend(&bytes[i]);
+                }
+                check(c, &order, looked);
+            }
+            let mut expected = order;
+            expected.sort_by_key(|i| (*i).max(1));
+            for at in 0..=6 {
+                let mut c = change();
+                for (place, i) in order.into_iter().enumerate() {
+                    if at == place {
+                        c.look_after();
+                    }
+                    c.note(&entries[i]);
+                }
+                if at == 5 {
+                    c.look_after();
+                }
+                check(c, &expected, at <= 5);
+            }
+        }
+    }
+
+    #[test]
+    fn an_edit_can_have_both_marks_and_actions() {
+        let first = change().id;
+        let mut e = crate::Editor::empty(change().author.person, 9, crate::Clock::fixed(1_000_000));
+        e.group("Tempo", |e| {
+            e.begin_action("tempo");
+            e.put(ObjectId::PROJECT, Field::BPM, 95.0);
+            e.note_repeated(ObjectId::PROJECT, Field::BPM, first);
+            Ok(())
+        })
+        .unwrap();
+        let c = e.unsent().last().unwrap();
+        assert_eq!(c.actions()[0].name, "tempo");
+        let mut edits = c.mix_edits();
+        assert!(
+            matches!(edits.next(), Some(MixEdit::Repeats(r)) if r == [(first, vec![(ObjectId::PROJECT, Field::BPM)])])
+        );
+        assert!(matches!(edits.next(), Some(MixEdit::Actions(_))));
+        assert!(edits.next().is_none());
+    }
+
     #[test]
     fn a_change_survives_a_round_trip() {
         let change = change();
@@ -463,6 +820,74 @@ mod tests {
         6d6520526567696f6e0c024d0102080406e589afe6ad8c018080040900000a0903000000\
         000060574000\
         ";
+
+    /// An action can write again what an earlier one wrote. Moss 0.2.8 reads the ride before
+    /// the actions and does not look after a change because of them.
+    #[test]
+    fn a_change_remembers_what_each_action_wrote() {
+        let mut change = change();
+        let [name, bpm] = [0, 1].map(|i| change.writes[i].clone());
+        let with = |write: &Write, value: Value| Write {
+            value,
+            ..write.clone()
+        };
+        let pan = Write {
+            field: Field::PAN,
+            ..bpm.clone()
+        };
+        // The pan is in the end what it was before, so the change does not have it.
+        let slow = with(&bpm, 60.0.into());
+        let expected = [
+            ("rename", vec![name.clone(), pan.clone()]),
+            ("nothing", vec![]),
+            ("tempo", vec![slow]),
+            ("all", vec![with(&pan, Value::Unset), bpm.clone()]),
+        ];
+        let named = expected
+            .iter()
+            .map(|(n, writes)| ((*n).to_owned(), writes.clone()));
+        change.note_actions(named.collect());
+        assert!(!change.is_looked_after());
+        let read = Change::from_bytes(&change.to_bytes()).unwrap();
+        assert_eq!(read, change);
+        for (action, (name, wrote)) in read.actions().iter().zip(&expected) {
+            assert_eq!(action.name, *name);
+            let writes: Vec<_> = action.writes(&read).cloned().collect();
+            assert_eq!(writes.len(), wrote.len());
+            assert!(
+                wrote.iter().all(|w| writes.contains(w)),
+                "{name}: {writes:?}"
+            );
+        }
+        assert_eq!(read.actions().len(), expected.len());
+
+        let mut ride = self::change();
+        ride.note_mix(MixEdit::Ride(crate::Automated::Tempo, 0..9));
+        ride.note_actions(vec![
+            ("ride".to_owned(), vec![name]),
+            ("tempo".to_owned(), vec![bpm]),
+        ]);
+        assert!(ride.is_looked_after());
+        assert!(matches!(ride.mix_edits().next(), Some(MixEdit::Ride(..))));
+        let count = |change: &Change| -> Vec<_> {
+            let actions = change.actions();
+            actions.iter().map(|a| a.writes(change).count()).collect()
+        };
+        assert_eq!(count(&ride), [1, 1]);
+        // What a damaged one says about writes that are not there does no harm.
+        ride.writes.truncate(1);
+        assert_eq!(count(&ride), [1, 0]);
+        assert!(self::change().actions().is_empty());
+
+        let mut undo = self::change();
+        let undone = vec![(undo.id, vec![0, 2])];
+        undo.note_undone_actions(undone.clone());
+        undo.look_after();
+        let read = Change::from_bytes(&undo.to_bytes()).unwrap();
+        assert!(read.is_looked_after() && read.actions().is_empty());
+        assert_eq!(read.undone_actions(), undone);
+        assert!(self::change().undone_actions().is_empty());
+    }
 
     #[test]
     fn what_a_newer_version_added_is_passed_on() {

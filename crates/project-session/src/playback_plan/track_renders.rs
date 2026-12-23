@@ -297,8 +297,10 @@ fn clip_of(project: &Project, material: &impl Material, part: &Printed) -> Optio
             .after_frames(part.start, last.saturating_sub(part.first_frame) as f64)
     });
     let end = tail.map_or(part.end, |tail| part.start + tail.ceil() as Ticks);
-    let fade = |ms| Fade {
+    let fade = |ms, beyond| Fade {
         frames: fade_frames(ms),
+        // One line can go on over several parts.
+        beyond: if ms > 0.0 { fade_frames(beyond) } else { 0 },
         ..Fade::default()
     };
     Some(PlanClip {
@@ -308,8 +310,8 @@ fn clip_of(project: &Project, material: &impl Material, part: &Printed) -> Optio
         first_frame: part.first_frame.min(samples.data.len() as u64 / 2),
         samples: samples.data,
         gain: part.gain as f32,
-        fade_in: fade(part.fade_in_ms),
-        fade_out: fade(part.fade_out_ms),
+        fade_in: fade(part.fade_in_ms, part.fade_in_before_ms),
+        fade_out: fade(part.fade_out_ms, part.fade_out_after_ms),
     })
 }
 
@@ -436,6 +438,7 @@ impl PrintPlan {
         let sources = project.detector_tracks(&job.segment);
         let mut clips = Self::passage_clips(project, material, passage, job.input)?;
         let own = &job.segment.through[job.segment.before..];
+        let notes_of_file = project.notes_of_file(job);
         if !sources.is_empty() {
             // Keep the original clock for all strips, including bus automation.
             let mixer = crate::state::Mix::default();
@@ -475,6 +478,12 @@ impl PrintPlan {
                 Self::play(project, [passage], &mut main);
             }
             Self::inserts(project, passage.track, own, &mut main);
+            if let Some(music) = &notes_of_file {
+                // The place of the instrument stays empty.
+                main.is_instrument = true;
+                main.notes = super::plan_notes(music);
+                main.controls = super::plan_controls(music);
+            }
             tracks.push(main);
             return Some(Self {
                 plan: Plan {
@@ -532,20 +541,22 @@ impl PrintPlan {
         let mut parameters: Vec<_> = parameters.collect();
         parameters.sort_by_key(|it| (it.slot, it.parameter));
         let start = passage.start - first.start;
-        let mut music = moss_project_model::Performance::default();
-        let end = if job.plays_instrument() {
-            music = project.live_performance(passage)?;
-            for n in &mut music.notes {
-                n.start -= first.start;
-                n.end -= first.start;
-            }
-            for c in &mut music.controls {
-                c.tick -= first.start;
-            }
-            passage.end - first.start
+        let has_notes = first_place == 0 || notes_of_file.is_some();
+        let (mut music, end) = if job.plays_instrument() {
+            let music = project.live_performance(passage)?;
+            (music, passage.end - first.start)
         } else {
-            clips.iter().map(|clip| clip.end).max()?
+            // The place of the instrument stays empty.
+            let music = notes_of_file.unwrap_or_default();
+            (music, clips.iter().map(|clip| clip.end).max()?)
         };
+        for n in &mut music.notes {
+            n.start -= first.start;
+            n.end -= first.start;
+        }
+        for c in &mut music.controls {
+            c.tick -= first.start;
+        }
         // A clip that is cut rings on for a moment, which the engine cuts short where
         // playback ends.
         let moment = tempo.after_frames(end, 0.05 * SAMPLE_RATE).ceil() as Ticks;
@@ -554,7 +565,7 @@ impl PrintPlan {
             plan: Plan {
                 tracks: vec![PlanTrack {
                     key: key_of(passage.track),
-                    is_instrument: first_place == 0,
+                    is_instrument: has_notes,
                     notes: super::plan_notes(&music),
                     controls: super::plan_controls(&music),
                     gain: 1.0,

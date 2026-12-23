@@ -30,8 +30,8 @@ use moss_project_session::Analysis;
 use crate::menus::{OpenMenu, Popup};
 use crate::timeline::grid::{Grid, Snap};
 use crate::timeline::viewport::{Extent, Viewport};
-use crate::widgets;
 use crate::widgets::theme::TrackColors;
+use crate::widgets::{self, Menus};
 
 type Pt = Point<Pixels>;
 type Rect = Bounds<Pixels>;
@@ -266,6 +266,7 @@ pub struct AudioEditor {
     wave_zoom: f32,
     grid: Grid,
     menu: Option<Menu>,
+    menu_keys: widgets::MenuKeys,
     playhead: f64,
     gesture: Option<Gesture>,
     scroll_zoom: bool,
@@ -289,6 +290,7 @@ impl AudioEditor {
             wave_zoom: WAVE_ZOOM.start,
             grid: Grid::default(),
             menu: None,
+            menu_keys: widgets::MenuKeys::default(),
             playhead: 0.0,
             gesture: None,
             scroll_zoom: false,
@@ -714,6 +716,7 @@ impl AudioEditor {
         self.pitch.drag = None;
         self.gesture = None;
         self.menu = None;
+        self.menu_keys.reset();
         cx.notify();
     }
 
@@ -766,13 +769,16 @@ impl AudioEditor {
         }
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu_key(event, window, cx) {
+            return cx.stop_propagation();
+        }
         if self.pitch_mode() && self.pitch_key(&event.keystroke.key, event.keystroke.modifiers, cx)
         {
             cx.stop_propagation();
             return;
         }
-        if event.keystroke.key == "escape" && (self.gesture.is_some() || self.menu.is_some()) {
+        if event.keystroke.key == "escape" && self.gesture.is_some() {
             self.cancel(cx);
             cx.stop_propagation();
         }

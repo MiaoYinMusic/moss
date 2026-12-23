@@ -5,7 +5,7 @@ use super::Client;
 use crate::project_window::people_panel::QUIETEST_DB;
 use moss_actions::{Outcome, Pointing, Position, Problem, Request, Undo};
 use moss_project_model::OverlappingAudio;
-use moss_project_session::{Audition, CallStatus, MOST_VOLUME_DB, Session};
+use moss_project_session::{Audition, CallStatus, KEYBOARD_TRANSPOSE, MOST_VOLUME_DB, Session};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -118,11 +118,12 @@ enum Transport {
     Cycle { from: String, to: String },
     CycleOff {},
     OverlappingAudio { mode: Option<String> },
+    KeyboardTranspose { semitones: i8 },
 }
 fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
     let pos = |text| Position(text).read(s.project().bars());
     let command = serde_json::from_value(args.clone()).map_err(|e| {
-        Problem::new(format!(r#"{e}. Use at for seek or play and from and to for cycle, for example {{"action":"cycle","from":"1","to":"5"}}."#))
+        Problem::new(format!(r#"{e}. Use at for seek or play, from and to for cycle, mode for overlapping_audio and semitones for keyboard_transpose, for example {{"action":"cycle","from":"1","to":"5"}}."#))
     })?;
     let command = match command {
         Transport::OverlappingAudio { mode } => {
@@ -144,6 +145,13 @@ fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
             Audition::Cycle(Some(range))
         }
         Transport::CycleOff {} => Audition::Cycle(None),
+        Transport::KeyboardTranspose { semitones } => {
+            if !KEYBOARD_TRANSPOSE.contains(&semitones) {
+                return Err(Problem::new("Give semitones from -24 to 24."));
+            }
+            s.set_keyboard_transpose(semitones);
+            return Ok(local_state(s));
+        }
     };
     s.local_transport(command)
         .map_err(|e| Problem::new(e.to_string()))?;
@@ -156,6 +164,7 @@ fn local_state(s: &Session) -> Value {
         "playing": transport.playing,
         "cycle_is_on": transport.cycle_is_on,
         "overlapping_audio": s.preferences().overlapping_audio.name(),
+        "keyboard_transpose": s.preferences().keyboard_transpose,
     })
 }
 
@@ -443,12 +452,82 @@ mod tests {
         ] {
             assert!(ask(wrong).is_err());
         }
+        let wrong = json!({"action":"overlapping_audio","semitones":2});
+        let error = ask(wrong).unwrap_err();
+        assert!(error.text.contains("mode for overlapping_audio"));
         assert_eq!(now(ask(json!({"action":"stop"})).unwrap()), "new_region");
         assert_eq!(rig.editor().document(), &before);
         assert_eq!(
             rig.preferences().overlapping_audio,
             OverlappingAudio::NewRegion
         );
+    }
+
+    #[test]
+    fn the_undo_tool_takes_single_actions() {
+        let mut rig = Rig::new("Anna");
+        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let peer = super::super::Peer::start(peer).unwrap();
+        let mut client = Client::new(1, "Codex".into(), peer, true, Default::default());
+        let mut call = |tool: &str, args: Value| {
+            let answer = client.execute(&mut rig, &Pointing::default(), tool, &args);
+            let tracks = rig.project().tracks_in_order();
+            let names: Vec<_> = tracks.iter().map(|track| track.name.clone()).collect();
+            (answer, names)
+        };
+        let add = |name: &str| json!({"do":"add_track","name":name,"kind":"audio"});
+        let (step, _) = call("do", json!({"label":"Mics","actions":[add("L"), add("R")]}));
+        let step = step.unwrap()["step"].take();
+        for wrong in [json!([]), json!(1), json!(["1"])] {
+            let (answer, names) = call("undo", json!({"step":step,"actions":wrong}));
+            assert!(answer.unwrap_err().text.contains("actions"));
+            assert_eq!(names, ["L", "R"]);
+        }
+        let (undone, names) = call("undo", json!({"step":step,"actions":[1]}));
+        assert_eq!(names, ["R"]);
+        let (_, names) = call("undo", json!({"step":undone.unwrap()["step"]}));
+        assert_eq!(names, ["L", "R"]);
+    }
+
+    #[test]
+    fn an_agent_transposes_the_keyboard_of_the_person_only() {
+        use moss_midi_input::Message;
+        let mut rig = Rig::new("Anna");
+        let before = (rig.editor().document().clone(), rig.history().len());
+        let set = |rig: &mut Rig, args| {
+            super::super::mcp::check_arguments("transport", &args)?;
+            transport(rig, &args)
+        };
+        let args = |semitones: Value| json!({"action":"keyboard_transpose","semitones":semitones});
+        let done = set(&mut rig, args(json!(2))).unwrap();
+        assert_eq!(done["keyboard_transpose"], 2);
+        assert_eq!(done["playing"], false);
+        for bad in [json!(25), json!(-25), json!(300), json!(1.5), Value::Null] {
+            assert!(set(&mut rig, args(bad)).is_err());
+        }
+        assert!(set(&mut rig, json!({"action":"keyboard_transpose"})).is_err());
+        rig.keyboards.inject(moss_project_session::MidiEvent {
+            source: 1,
+            host_time: 1,
+            channel: 0,
+            message: Message::NoteOn {
+                key: 60,
+                velocity: 90,
+            },
+        });
+        rig.tick();
+        let mut desk = moss_actions::ActionRunner::new("Codex");
+        let mut read = |rig: &mut Rig| {
+            let asked = json!({"kind":"pointing"});
+            desk.read(rig, &Pointing::default(), asked).unwrap()
+        };
+        let seen = read(&mut rig);
+        assert_eq!(seen["held_keys"], json!(["D3"]));
+        assert_eq!(seen["keyboard_transpose"], 2);
+        set(&mut rig, args(json!(0))).unwrap();
+        assert!(read(&mut rig).get("keyboard_transpose").is_none());
+        let after = (rig.editor().document().clone(), rig.history().len());
+        assert_eq!(after, before);
     }
 
     #[test]

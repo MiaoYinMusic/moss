@@ -4,6 +4,7 @@
 
 mod concurrent_edits;
 mod partial_undo;
+mod single_actions;
 mod song_sharing;
 
 use std::collections::{BTreeMap, HashSet};

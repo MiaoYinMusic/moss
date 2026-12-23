@@ -3,6 +3,7 @@
 pub mod editor_paint;
 mod envelope;
 pub mod icons;
+mod menu_keys;
 pub mod parameters;
 pub mod text_field;
 pub mod theme;
@@ -14,6 +15,7 @@ use gpui::{
 };
 
 use crate::icons::{Icon, icon};
+pub use crate::menu_keys::{MenuKey, MenuKeys};
 
 // GPUI only exposes its selector table to VisualTestContext. Collect a
 // fresh list during the requested draw so closed menus leave no targets.
@@ -665,11 +667,13 @@ pub fn tabs<T: Copy + Eq + 'static>(
 }
 
 /// None toggles the list. A selection returns its value, even for duplicate labels.
+/// With `keys` the list also shows what the arrow keys have marked.
 pub fn popup<T: PartialEq + 'static>(
     id: &'static str,
     choices: Vec<(T, String)>,
     selected: &T,
     open: bool,
+    keys: Option<&MenuKeys>,
     choose: impl Fn(&Option<T>, &mut Window, &mut App) + 'static,
 ) -> Div {
     let choose = std::rc::Rc::new(choose);
@@ -709,6 +713,7 @@ pub fn popup<T: PartialEq + 'static>(
         .w(px(332.0))
         .max_h(px(196.0))
         .overflow_y_scroll()
+        .when_some(keys, |list, keys| list.track_scroll(&keys.scroll))
         .flex()
         .flex_col()
         .floating()
@@ -723,7 +728,8 @@ pub fn popup<T: PartialEq + 'static>(
                     let row = div();
                     #[cfg(feature = "drive")]
                     let row = row.child(mark(format!("{id}-{index}").into(), label.clone().into()));
-                    row.id((id, index))
+                    let row = row
+                        .id((id, index))
                         .debug_selector(|| format!("{id}-{index}"))
                         .flex_none()
                         .h(px(26.0))
@@ -735,7 +741,11 @@ pub fn popup<T: PartialEq + 'static>(
                         .hover(|s| s.bg(theme::accent_soft()))
                         .child(check(checked))
                         .child(div().flex_1().truncate().child(label))
-                        .on_click(move |_, window, cx| choose(&choice, window, cx))
+                        .on_click(move |_, window, cx| choose(&choice, window, cx));
+                    match keys {
+                        Some(keys) => keys.line(index, row),
+                        None => row,
+                    }
                 }),
         );
     root.child(gpui::deferred(backdrop).priority(1))

@@ -29,6 +29,8 @@ pub(crate) trait Hosted {
     fn has_side_chain(&self) -> bool {
         false
     }
+    /// See [`note_ports`](crate::process::note_ports).
+    fn note_ports(&self) -> u32;
     /// All stereo outputs, the main one first. Empty if there is only that.
     fn output_names(&self) -> &[String] {
         &[]
@@ -49,11 +51,18 @@ pub(crate) trait Hosted {
 }
 
 pub(crate) trait HostedProcessor: AudioProcessor {
+    /// Whether the plug-in has refused the last block, which is silent then.
+    fn has_refused(&self) -> bool {
+        false
+    }
     fn flush(&mut self) {}
     fn stop(&mut self) {}
 }
 
 impl HostedProcessor for crate::vst3::processor::Processor {
+    fn has_refused(&self) -> bool {
+        self.refused
+    }
     fn flush(&mut self) {
         self.flush_if_idle();
     }

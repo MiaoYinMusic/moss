@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    Action, Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Pixels, Point,
-    SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*, px,
+    Action, Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
+    Pixels, Point, SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*, px,
 };
 use moss_project_model::{
     Automated, Choice, ClipId, InputChannels, Loop, OverlappingAudio, PointId, SendId, SlotId,
@@ -14,6 +14,7 @@ use moss_project_model::{
 use crate::audio_editor::AudioEvent;
 use crate::commands::*;
 use crate::mixer::channel_strip::StripEvent;
+use crate::musical_typing::transpose_text;
 use crate::project_window::ProjectWindow;
 use crate::project_window::control_bar::Display;
 use crate::project_window::layout::Lower;
@@ -21,9 +22,9 @@ use crate::timeline::Tool;
 use crate::timeline::global_tracks::GlobalTrack;
 use crate::timeline::grid::{DIVISIONS, Snap};
 use crate::timeline::viewport::ZoomLevels;
-use crate::widgets::Floating;
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::text_field::TextField;
+use crate::widgets::{Floating, MenuKey, MenuKeys};
 use crate::{widgets, widgets::theme};
 
 mod global_tracks;
@@ -57,6 +58,8 @@ pub enum Popup {
     View,
     Snap,
     Drag,
+    /// The keyboard transpose, while there is one.
+    Transpose,
     Fade(ClipId, bool),
     /// The length of a division.
     Division,
@@ -190,6 +193,7 @@ impl Popup {
             Self::Functions => "menu-functions",
             Self::View => "menu-view",
             Self::Drag => "menu-drag",
+            Self::Transpose => "menu-transpose",
             Self::Fade(..) => "menu-fade",
             Self::Snap => "menu-snap",
             Self::Division => "menu-division",
@@ -233,6 +237,13 @@ struct Item {
     is_heading: bool,
     action: Option<fn() -> Box<dyn Action>>,
     run: Rc<Run>,
+}
+
+impl Item {
+    fn is_enabled(&self, window: &Window, cx: &Context<ProjectWindow>) -> bool {
+        !self.is_heading
+            && (self.action).is_none_or(|make| window.is_action_available(&*make(), cx))
+    }
 }
 
 /// A command from the list, with its key.
@@ -314,7 +325,9 @@ impl ProjectWindow {
         if self.layout.side.is_some() {
             available -= crate::project_window::layout::SIDE_WIDTH;
         }
-        let compact = available < 810.;
+        let transpose = self.keyboard_transpose(cx);
+        // One more button, with a text as long as "−11  C→C♯".
+        let compact = available < if transpose == 0 { 810. } else { 920. };
         let drag_label = match drag_mode {
             _ if compact => "Drag",
             moss_project_model::DragMode::Overlap => "Drag: Overlap",
@@ -379,6 +392,20 @@ impl ProjectWindow {
                 .child(sign)
                 .child(slider.flex_shrink(1.0).min_w(px(24.0)))
         };
+        // Nobody should have to guess why the keyboard plays other notes.
+        let transpose = (transpose != 0).then(|| {
+            let mut text = transpose_text(transpose);
+            if compact {
+                text.truncate(text.find(' ').unwrap_or(text.len()));
+            }
+            let button = widgets::toggle_in(theme::cycle(), Popup::Transpose.id(), text, true)
+                .gap_1()
+                .child(widgets::chevron())
+                .tooltip(widgets::tip(
+                    "Keyboard Transpose, for MIDI keyboards and Musical Typing",
+                ));
+            self.popup_on(Popup::Transpose, button, window, cx)
+        });
         widgets::toolbar()
             .when(compact, |bar| bar.gap(px(3.)).px(px(3.)))
             .child(self.popup_bar(
@@ -406,6 +433,7 @@ impl ProjectWindow {
                     .child(pencil)
                     .child(scissors),
             )
+            .children(transpose)
             .child(div().flex_1())
             .child(widgets::group().child(self.popup_button(Popup::Drag, drag_label, window, cx)))
             .child(
@@ -528,7 +556,25 @@ impl ProjectWindow {
     ) -> impl IntoElement + use<> {
         let mut sections = self.popup_items(popup, window, cx);
         sections.retain(|items| !items.is_empty());
-        let sections = sections.into_iter().enumerate();
+        // One list, in which a line can be scrolled to. The first line of a
+        // section has the border above it.
+        let rows = sections
+            .into_iter()
+            .enumerate()
+            .flat_map(|(section, items)| {
+                let items = items.into_iter().enumerate();
+                items.map(move |(index, item)| (section > 0 && index == 0, item))
+            });
+        let rows = rows.enumerate().map(|(index, (has_border, item))| {
+            div()
+                .when(has_border, |row| {
+                    row.mt_1()
+                        .pt_1()
+                        .border_t_1()
+                        .border_color(theme::divider())
+                })
+                .child(popup_row(index, item, &self.popup_keys, window, cx))
+        });
         // An interface may have more inputs than fit into a window.
         let most = window.viewport_size().height - px(16.0);
         let list = div()
@@ -536,23 +582,12 @@ impl ProjectWindow {
             .debug_selector(|| format!("{}-list", popup.id()))
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.popup_keys.scroll)
             .py_1()
             .flex()
             .flex_col()
             .text_size(px(13.0))
-            .children(sections.map(|(index, items)| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .when(index > 0, |section| {
-                        section
-                            .mt_1()
-                            .pt_1()
-                            .border_t_1()
-                            .border_color(theme::divider())
-                    })
-                    .children(items.into_iter().map(|item| popup_row(item, window, cx)))
-            }));
+            .children(rows);
         // Covers the window, so that a click next to the menu only closes it.
         let backdrop =
             anchored().position(point(px(0.0), px(0.0))).child(
@@ -601,8 +636,44 @@ impl ProjectWindow {
             .child(deferred(list).priority(2))
     }
 
+    /// Gives a key to the open menu. Returns false if it is for somebody else.
+    pub fn popup_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(popup) = self.open_popup else {
+            return false;
+        };
+        // What is typed goes to the search field, and Return there takes the first
+        // that is found.
+        let search = self.parameter_search.as_ref();
+        if search.is_some_and(|search| search.field.focus_handle(cx).is_focused(window)) {
+            match event.keystroke.key.as_str() {
+                "up" | "down" => {}
+                "enter" if event.is_held || self.popup_keys.has_mark() => {}
+                _ => return false,
+            }
+        }
+        let items = self.popup_items(popup, window, cx).into_iter().flatten();
+        let mut items: Vec<_> = items.collect();
+        let enabled: Vec<_> = items.iter().map(|i| i.is_enabled(window, cx)).collect();
+        match self.popup_keys.press(event, &enabled) {
+            Some(MenuKey::Choose(index)) => {
+                let item = items.swap_remove(index);
+                self.close_popup(window, cx);
+                (item.run)(self, window, cx);
+            }
+            Some(MenuKey::Close) => self.close_popup(window, cx),
+            None => cx.notify(),
+        }
+        true
+    }
+
     pub fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_popup = None;
+        self.popup_keys.reset();
         if let Some(Search {
             back: Some(back), ..
         }) = self.parameter_search.take()
@@ -660,6 +731,8 @@ impl ProjectWindow {
                     },
                     command::<TransposeUp>(false),
                     command::<TransposeDown>(false),
+                    command::<TransposeOctaveUp>(false),
+                    command::<TransposeOctaveDown>(false),
                 ],
                 if roll {
                     vec![
@@ -852,6 +925,8 @@ impl ProjectWindow {
                     renamed::<Quantize>("Quantize Selected Notes"),
                     command::<TransposeUp>(false),
                     command::<TransposeDown>(false),
+                    command::<TransposeOctaveUp>(false),
+                    command::<TransposeOctaveDown>(false),
                     function::<ForceLegato>("Force Legato"),
                     function::<RemoveOverlaps>("Remove Overlaps"),
                 ],
@@ -921,6 +996,13 @@ impl ProjectWindow {
                         })
                     })
                     .into(),
+            ],
+            Popup::Transpose => vec![
+                vec![
+                    command::<KeyboardTransposeUp>(false),
+                    command::<KeyboardTransposeDown>(false),
+                ],
+                vec![command::<ResetKeyboardTranspose>(false)],
             ],
             Popup::Division => vec![
                 DIVISIONS
@@ -1231,6 +1313,8 @@ impl ProjectWindow {
                 command::<Quantize>(false),
                 command::<TransposeUp>(false),
                 command::<TransposeDown>(false),
+                command::<TransposeOctaveUp>(false),
+                command::<TransposeOctaveDown>(false),
             ],
             false => vec![
                 open("Open in Audio Editor"),
@@ -1401,18 +1485,25 @@ impl ProjectWindow {
     }
 }
 
-fn popup_row(item: Item, window: &Window, cx: &Context<ProjectWindow>) -> impl IntoElement + use<> {
+fn popup_row(
+    index: usize,
+    item: Item,
+    keys: &MenuKeys,
+    window: &Window,
+    cx: &Context<ProjectWindow>,
+) -> impl IntoElement + use<> {
+    let enabled = item.is_enabled(window, cx);
     let Item {
         label,
         key,
         checked,
         is_heading,
-        action,
         run,
+        ..
     } = item;
-    let enabled = action.is_none_or(|make| window.is_action_available(&*make(), cx));
     let row = div()
-        .id(label.clone())
+        // Two lines can have the same name, such as takes or choices in two groups.
+        .id(index)
         .debug_selector(|| label.to_string())
         .relative()
         .h(px(24.0))
@@ -1427,14 +1518,16 @@ fn popup_row(item: Item, window: &Window, cx: &Context<ProjectWindow>) -> impl I
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::text_dim())
         })
-        .when(!enabled, |row| row.opacity(0.45))
-        .when(enabled && !is_heading, |row| {
-            row.cursor_pointer()
+        .when(!enabled && !is_heading, |row| row.opacity(0.45))
+        .when(enabled, |row| {
+            let row = row
+                .cursor_pointer()
                 .hover(|style| style.bg(theme::accent_soft()))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.close_popup(window, cx);
                     run(this, window, cx);
-                }))
+                }));
+            keys.line(index, row)
         });
     widgets::findable(row, "menu-item", label.clone())
         .when(!is_heading, |row| row.child(widgets::check(checked)))

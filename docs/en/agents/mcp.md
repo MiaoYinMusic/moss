@@ -14,7 +14,7 @@ While a client is connected, **AI** replaces Share on the right of the control b
 
 ### Inspect the project
 
-`look` takes no arguments. Send `{}`. The `pointing` field identifies the selected tracks and regions, the short IDs and combined range of selected sections, markers and chords, and the region IDs and numbers of selected notes in the Piano Roll. It also gives the automation target, selected point numbers and positions, playhead position, cycle range and whether cycle is on. When you hold keys, `pointing.held_keys` lists their note names from lowest to highest.
+`look` takes no arguments. Send `{}`. The `pointing` field identifies the selected tracks and regions, the short IDs and combined range of selected sections, markers and chords, and the region IDs and numbers of selected notes in the Piano Roll. It also gives the automation target, selected point numbers and positions, playhead position, cycle range and whether cycle is on. When you hold keys, `pointing.held_keys` lists the notes that sound, from lowest to highest.
 
 ### Read details
 
@@ -40,6 +40,8 @@ If someone built on the step, undo the later steps first. Or set `"partly":true`
 
 Moss keeps or undoes related items together. These include both halves of a split, regions that share notes, a group of microphones and sections that moved together. A partial undo counts as an undo of that step. You can also get `left_out` without `partly`. Someone else may have deleted the same object, deleted its section, moved a section containing a key or time signature, or given another region its own copy of shared notes. Moss has undone the rest. Follow the `reason` for each remaining item.
 
+To undo only some actions of a step, add `actions`, as in `{"step":2,"actions":[3]}`. The numbers count from 1 in the order of the request, like `done`, and never change. [`read history`](reading.md#history) lists them for the step. Each action goes as if it had been a step of its own. The others stay and you can still undo them later. If a later action was built on it, Moss refuses, names that action and lists the numbers to undo together. If two actions wrote the same value, undoing the later one brings back what the earlier one wrote. The undo gets its own `step`, which redoes it. Undo the `step` without `actions` to take back whatever is left of it. Don’t combine `actions` with `partly` or a list of steps. Jobs and steps from Moss 0.2.8 or earlier have no list of actions.
+
 Later work must survive and sound the same after undo. This includes curves, every loop repetition, regions covering recordings and routing. Later notes keep their instruments and zones. When a section move, deletion or inserted copy moves music, undo must keep later additions in their sections.
 
 Adding, resizing or splitting a section leaves music in place, so you can undo that edit separately. If Moss keeps a region long enough for later notes, `kept` gives the `region` and `reason`. If undo would disturb later work, Moss refuses. It identifies whose edit blocks the undo or lists up to 30 steps to undo first, newest first, with a count of the rest.
@@ -62,7 +64,9 @@ Set `action` in `transport` to `play` (optional `at`), `stop`, `seek` (requires 
 
 `{"action":"overlapping_audio"}` tells what the person’s next recording does where audio regions already are. Add `mode` to change it. With `take_folder` the recording becomes [a take of every region it overlaps](../guide/key-commands.md#what-becomes-a-take). With `new_region` it becomes a region of its own. The setting stays on this Mac, outside the project, and can’t be undone. It also works during recording but leaves the current recording alone.
 
-Every action returns `playing`, `cycle_is_on` and `overlapping_audio`.
+The action `keyboard_transpose` sets [Keyboard Transpose](../features/instruments-and-routing.md#play-in-another-key). Give `semitones` from −24 to 24, as in `{"action":"keyboard_transpose","semitones":2}`. It applies to keys that the person presses from then on, even during recording. It is no edit of the project and has no undo step. To shift existing notes, use `do`.
+
+Every reply gives `playing`, `cycle_is_on`, `overlapping_audio` and `keyboard_transpose`. `pointing.keyboard_transpose` in `look` appears only while the value is not 0.
 
 ### Voice chat
 
@@ -82,9 +86,11 @@ Submit a build with `{"action":"add","path":"/…/Name.clap"}`. You get a job nu
 
 The first time this agent submits this path, Moss asks the person in the window. Only after approval does Moss copy, check and install the build. New versions must retain every previous plug-in ID. Moss checks one submission at a time and queues up to eight more.
 
+The answer to `add` has a `key` unless you sent one that the person has allowed. Only this answer has it, because other connections with the same name can read the job. The key counts once the person allows the job. Send it with every later build from this path, also while the person has not answered yet, and in later sessions: `{"action":"add","path":"/…/Name.clap","key":"…"}`. Moss knows the agent by this key, not by its name. Another client with the same name, or the same agent without its key, has to ask again. A key also works for a new path once the person allows it there. Agents allowed by Moss 0.2.8 or earlier have no key yet. Their next build asks once more.
+
 Each plug-in result includes the name, ID, up to 40 parameters, tested and eligible counts (`parameters_swept` and `parameters_eligible`), level, latency, processing load as a fraction of the block time (`mean_block_fraction` and `worst_block_fraction`), `problems` that block installation and `remarks` worth reviewing. A crash adds `ended`, `step` and `stderr`. The `replaced` count tells you how many active instances switched to the new version.
 
-`{"action":"look"}` lists added plug-ins, where they run, a list of crashes and hangs for this build in `crashes` (including failures in exports and renders), and the number of late playback blocks in `late_blocks`. `{"action":"remove","plugin":"Name"}` moves the entire bundle in the Moss profile to the Trash. Removal is unavailable during recording, bouncing and export.
+`{"action":"look"}` lists added plug-ins, where they run, a list of crashes and hangs for this build in `crashes` (including failures in exports and renders), and the number of late playback blocks in `late_blocks`. `changed` is true when the installed files differ from what the person allowed. Moss then loads nothing of it until the person allows it again. `unreadable` is true when Moss could not read them. Submit the build again to repair that. A load that Moss refused is not in `crashes`. `{"action":"remove","plugin":"Name"}` moves the entire bundle in the Moss profile to the Trash. Removal is unavailable during recording, bouncing and export.
 
 Use the usual `do` actions to insert the plug-in on a track and adjust its knobs.
 
@@ -112,7 +118,7 @@ You usually need to restart the client only if the helper reports a version mism
 
 Each connection remembers its own list numbers and which changes `others` has reported. After reconnecting, reread list numbers. The first reply starts a new count for `others`. Call `read` with `kind` set to `history` for changes during the gap. Short IDs still work if the project stayed open.
 
-The client supplies its own name. Moss displays `title` when available. Connections with the same name share permission but remember list numbers separately. An ordinary disconnect preserves permission for that name. Closing the project, turning off agent access or disconnecting the client in Settings → Agents clears the corresponding permission.
+The client supplies its own name. Moss displays `title` when available. Connections with the same name share permission to work in the project but remember list numbers separately. Permission to add plug-ins goes by a key instead. An ordinary disconnect preserves permission for that name. Closing the project, turning off agent access or disconnecting the client in Settings → Agents clears the corresponding permission.
 
 ## Protocol
 

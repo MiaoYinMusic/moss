@@ -17,6 +17,10 @@ pub struct SlotState {
     pub status: SlotStatus,
     pub window_is_open: bool,
     pub has_side_chain: bool,
+    /// Whether it has an input and an output for notes. An effect with an input hears
+    /// those of its track.
+    pub takes_notes: bool,
+    pub sends_notes: bool,
     /// In samples.
     pub latency: u32,
 }

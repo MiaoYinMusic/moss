@@ -13,6 +13,7 @@ use moss_project_model::{NewRecording, Ticks, project_file};
 use super::bounce_in_place;
 use super::bounce_plan::{Report, Snapshot};
 use super::offline_plugins::{Ensemble, Problem};
+use super::true_peak::TruePeak;
 use super::{BounceResult, JobId, Late, Normalize, Purpose, Request, file_key};
 use crate::playback_plan::Need;
 use crate::sharing::Sharing;
@@ -492,7 +493,16 @@ impl Bouncing {
                     return Ok(false);
                 };
                 if let Some(problem) = ensemble.problem(core, &sounds.slots) {
-                    return Err(SessionError::Say(format!("{problem} Try again.")));
+                    return Err(SessionError::Say(format!(
+                        "{problem} Try again. If that does not help, bypass the plug-in."
+                    )));
+                }
+                if let Some(gap) = ensemble.gap() {
+                    let remark = format!("{gap}, so there can be a gap in it.");
+                    // Several files can go through the same plug-in.
+                    if !self.result.remarks.contains(&remark) {
+                        self.result.remarks.push(remark);
+                    }
                 }
                 if matches!(self.request.purpose, Purpose::Measure(_)) {
                     return self.advance(core, sounds);
@@ -732,21 +742,25 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
     Some((info.dev(), info.ino()))
 }
 
+/// 0 dBTP, less what rounding the samples to 24 bits can add between them.
+const FULL_SCALE: f64 = 1. - 2e-7;
+
+/// Returns the highest sample of the result. Above 1.0 the file clips.
 fn normalize(samples: &mut [f32], mode: Normalize) -> f32 {
     let peak = silence_nonsense(samples);
-    let adjust = match mode {
-        Normalize::Off => false,
-        Normalize::OverloadProtection => peak > 1.0,
-        Normalize::On => peak > 0.0,
-    };
-    if adjust {
-        for sample in samples {
-            *sample /= peak;
-        }
-        1.0
-    } else {
-        peak
+    if mode == Normalize::Off || peak == 0.0 {
+        return peak;
     }
+    let true_peak = TruePeak::of(samples);
+    if mode == Normalize::OverloadProtection && true_peak <= 1.0 {
+        return peak;
+    }
+    let gain = FULL_SCALE / true_peak;
+    let turn = |sample: f32| (f64::from(sample) * gain) as f32;
+    for sample in samples {
+        *sample = turn(*sample);
+    }
+    turn(peak)
 }
 
 #[cfg(test)]
@@ -817,16 +831,17 @@ mod tests {
 
     #[test]
     fn overload_protection_only_turns_down_and_silence_stays_silent() {
+        let full = FULL_SCALE as f32;
         let mut quiet = [-0.5, 0.25];
         normalize(&mut quiet, Normalize::OverloadProtection);
         assert_eq!(quiet, [-0.5, 0.25]);
-        normalize(&mut quiet, Normalize::On);
-        assert_eq!(quiet, [-1., 0.5]);
+        assert_eq!(normalize(&mut quiet, Normalize::On), full);
+        assert_eq!(quiet, [-full, full / 2.]);
         let mut loud = [-2., 0.25];
-        normalize(&mut loud, Normalize::Off);
+        assert_eq!(normalize(&mut loud, Normalize::Off), 2.);
         assert_eq!(loud, [-2., 0.25]);
         normalize(&mut loud, Normalize::OverloadProtection);
-        assert_eq!(loud, [-1., 0.125]);
+        assert_eq!(loud, [-full, full / 8.]);
         let mut silence = [0., f32::NAN];
         normalize(&mut silence, Normalize::On);
         assert_eq!(silence, [0., 0.]);

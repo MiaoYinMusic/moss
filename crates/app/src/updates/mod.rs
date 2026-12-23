@@ -157,8 +157,9 @@ pub fn install(profile: &Path, cx: &mut App) {
     };
     let source = Source {
         folder: profile.join("Updates"),
-        gh: None,
         signer: SIGNER,
+        #[cfg(test)]
+        server: None,
     };
     cx.set_global(Updates::new(source, bundle));
     cx.spawn(async move |cx| {

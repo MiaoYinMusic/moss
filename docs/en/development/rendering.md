@@ -37,7 +37,7 @@ Automatic rendering lets a collaborator hear a plug-in they do not have. The tra
   - Other computers look anywhere in the project for a version differing only in BPM and stretch it to the current tempo. The source ID does not matter because notes and settings match.
   - For the first segment, try the latest version of this source with the same slots, then its latest version with any slots. Follow the chain of original sources, checking recipe, slots and latest version at each. Check up to 20 sources including the current one. Only if all fail does the region fall silent and show a warning.
   - Compare the fallback version with the current strip. Skip plug-ins already in the file and flag missing ones on the region.
-  - For later segments, an older render may differ in trim, gain and the settings of effects that cannot run on this computer. After a BPM change it no longer fits MIDI or audio with Follow Tempo on. Use it only if it was made from the same input file through the same slots, covers the passage and plays at the same speed. Otherwise skip that segment and mark the region **Without effects**. Never substitute old notes or silence.
+  - For later segments, an older render may differ in trim, gain and the settings of effects that cannot run on this computer. After a BPM change it no longer fits MIDI or audio with Follow Tempo on. Use it only if it was made from the same input file through the same slots, covers the passage and plays at the same speed. Moss adds the fades that the older file lacks. A fade longer than the last part of a comp starts in the part before, as it does for the owner. Otherwise skip that segment and mark the region **Without effects**. Never substitute old notes or silence.
   - **Finished audio** (bounces, exports and slices) must never silently use stale sound. If the new sound is on its way, Moss refuses once and asks the user to retry in a few seconds. On retry or if the owner is offline, Moss uses what the user hears and reports it. A bounce that would delete source regions only mutes them in this case. Agent requests fail every time unless they specify `without_missing`. See [Files and measurements](../agents/editing.md#files-and-measurements).
 - **Recorded and project tempos can differ.** Recordings and comps keep their own tempo maps. Effects process the passage as heard. Recipes must include tempo changes or a beat-synced delay will use the wrong interval. See [Tempo and renders](#what-collaborators-hear-rendered-audio).
 - Instrument rendering uses source positions. Later sections explain how effects hear neighboring regions and side chains.
@@ -243,9 +243,9 @@ A worker measures the in-memory render in blocks without writing a temporary fil
 
   With a project window open, `Workspace::tick` collects the results. Other callers in the same session cannot collect them again.
 
-`Session::levels` and `normalize_regions` return job IDs. `tick` waits for `Files` to finish reading and stretching. A worker measures peak, linear RMS and integrated loudness over the original region window, excluding region gain and fades.
+`Session::levels` and `normalize_regions` return job IDs. `tick` waits for `Files` to finish reading and stretching. A worker measures peak, true peak, linear RMS and integrated loudness over the original region window, excluding region gain and fades. Internal cuts use the same ramps as playback. At the outer edges, true peak uses adjacent samples from the recording.
 
-`take_levels` retrieves the results. Normalization rechecks the windows and gain, uses the highest value in each group as its reference and updates gain for the group in a single edit.
+`take_levels` retrieves the results. Normalization rechecks the windows and gain, uses the highest true peak or loudness in each group as its reference and updates gain for the group in a single edit.
 
 ## Risks
 

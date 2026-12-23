@@ -101,13 +101,13 @@ fn string(ptr: *const c_char, limit: usize) -> Option<String> {
     }
 }
 
-fn categories(features: &[String]) -> Option<String> {
+fn categories(features: &[String]) -> String {
     let has = |s: &str| features.iter().any(|f| f == s);
     let instrument = has("instrument");
-    if !instrument && !has("audio-effect") && (has("note-effect") || has("note-detector")) {
-        return None;
-    }
     let mut words = vec![if instrument { "Instrument" } else { "Fx" }];
+    if !instrument && !has("audio-effect") && (has("note-effect") || has("note-detector")) {
+        words.push("MIDI");
+    }
     for feature in features {
         let word = match feature.as_str() {
             "synthesizer" => "Synth",
@@ -135,7 +135,7 @@ fn categories(features: &[String]) -> Option<String> {
             words.push(word)
         }
     }
-    Some(words.join("|"))
+    words.join("|")
 }
 
 pub(crate) fn scan(path: &Path) -> Result<Vec<PluginInfo>, HostError> {
@@ -156,7 +156,6 @@ fn descriptors(factory: &PluginFactory, path: &Path) -> Result<Vec<PluginInfo>, 
     }
     let mut ids = HashSet::new();
     let mut plugins = Vec::new();
-    let mut notes = false;
     for i in 0..count {
         // SAFETY: index within the factory's count.
         let Some(d) = (unsafe { get(factory, i).as_ref() }) else {
@@ -181,10 +180,7 @@ fn descriptors(factory: &PluginFactory, path: &Path) -> Result<Vec<PluginInfo>, 
                 }
             }
         }
-        let Some(categories) = categories(&features) else {
-            notes = true;
-            continue;
-        };
+        let categories = categories(&features);
         if ids.insert(id.clone()) {
             plugins.push(PluginInfo {
                 path: path.into(),
@@ -196,11 +192,6 @@ fn descriptors(factory: &PluginFactory, path: &Path) -> Result<Vec<PluginInfo>, 
                 categories,
             });
         }
-    }
-    if notes && plugins.is_empty() {
-        return Err(HostError::Load(
-            "only note plug-ins found. Moss needs an instrument or audio effect".into(),
-        ));
     }
     Ok(plugins)
 }
@@ -214,30 +205,31 @@ mod tests {
     fn factory_classes_keep_their_ids_and_categories() {
         let path = Path::new("Fixture.clap");
         let classes = descriptors(&FACTORY, path).unwrap();
-        assert_eq!(classes.len(), 2);
+        assert_eq!(classes.len(), 3);
         assert_eq!(classes[0].id, PluginId::clap("org.moss.gain"));
         assert_eq!(classes[0].categories, "Fx|Dynamics");
         assert_eq!(classes[1].categories, "Instrument|Synth");
         assert_eq!(classes[1].clap_id, "org.moss.synth");
         assert_eq!(classes[1].path, path);
+        assert_eq!(classes[2].categories, "Fx|MIDI");
+        assert!(!classes[2].is_instrument());
     }
 
     #[test]
-    fn ids_and_note_only_classes_are_filtered() {
+    fn bad_ids_are_filtered_and_note_only_classes_are_effects() {
         for s in ["", "x\ny", "\u{7f}", &"a".repeat(1025)] {
             assert!(!valid_id(s))
         }
         assert!(valid_id(&"a".repeat(1024)));
         assert!(string(c"\xff".as_ptr(), 1024).is_none());
-        assert_eq!(categories(&["note-detector".into()]), None);
+        assert_eq!(categories(&["note-detector".into()]), "Fx|MIDI");
         assert_eq!(
             categories(&[
                 "note-effect".into(),
                 "audio-effect".into(),
                 "equalizer".into()
-            ])
-            .as_deref(),
-            Some("Fx|EQ")
+            ]),
+            "Fx|EQ"
         );
         extern "C" fn repeated(f: *const PluginFactory, _: u32) -> *const PluginDescriptor {
             // SAFETY: the fixture has a first descriptor.

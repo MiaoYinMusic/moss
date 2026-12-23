@@ -40,7 +40,7 @@ Moss 还在开发早期。需要一台**搭载 Apple 芯片、运行 macOS 14 �
 
 0.2.4 和更早的版本没有公证，第一次打开会被 macOS 阻止。如果你信任下载的文件，请前往**系统设置 → 隐私与安全性 → 仍要打开**，确认打开 Moss。
 
-**自动更新需要安装 [GitHub CLI](https://cli.github.com)（`gh`）并登录 GitHub。** 在终端运行 `brew install gh`，再运行 `gh auth login`。开启自动更新后，Moss 每小时检查一次新版本，下载并校验后，等你退出时安装。想立即检查，选 **Moss → Check for Updates…**。可以在 **Settings → General** 里关闭自动更新。
+开启自动更新后，Moss 每小时到 GitHub 检查一次新版本，下载并校验后，等你退出时安装，不需要 GitHub 账号。0.2.8 和更早的版本要装好 [GitHub CLI](https://cli.github.com)（`gh`）并登录才能自动更新；没有的话，手动下载一次最新版即可。想立即检查，选 **Moss → Check for Updates…**。可以在 **Settings → General** 里关闭自动更新。
 
 ### 自己编译
 

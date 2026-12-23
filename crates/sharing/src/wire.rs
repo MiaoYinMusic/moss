@@ -391,13 +391,20 @@ pub fn now() -> i64 {
     // Calendar time gives timestamps a useful origin. Use elapsed time after
     // that so a change to the computer's clock cannot move the playhead.
     static START: OnceLock<(Instant, i64)> = OnceLock::new();
-    let (start, base) = START.get_or_init(|| {
-        let wall = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        (Instant::now(), wall.as_micros() as i64)
-    });
+    let (start, base) = START.get_or_init(|| (Instant::now(), calendar()));
     base + start.elapsed().as_micros() as i64
+}
+
+/// The clock of this computer, in microseconds since 1970.
+pub fn calendar() -> i64 {
+    let time = SystemTime::now().duration_since(UNIX_EPOCH);
+    time.unwrap_or_default().as_micros() as i64
+}
+
+/// How far that clock is ahead of [`now`]. This changes when somebody sets the clock, and when
+/// the computer sleeps.
+pub fn ahead() -> i64 {
+    calendar() - now()
 }
 
 #[cfg(test)]
