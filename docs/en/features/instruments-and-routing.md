@@ -74,7 +74,7 @@ Only Moss’s built-in MIDI effects can go before an instrument, up to eight of 
 | Note Repeater | Create echoes with controls for repeat count, interval and successive velocity and pitch changes |
 | Randomizer | Randomize pitch, velocity and timing with a seed |
 
-Apply MIDI Effects to Region writes the result as ordinary notes for further editing and bypasses the effects. The arpeggiator uses the sustain pedal to hold the input chord. When applying it, Moss removes pedal events inside the region so they won’t sustain every step.
+Apply MIDI Effects to Region writes the result as ordinary notes for further editing and bypasses the effects. If you held a key from one recorded region into the next, select both. The arpeggiator uses the sustain pedal to hold the input chord. When applying it, Moss removes pedal events inside the region so they won’t sustain every step.
 
 Without an active arpeggiator, pedal events stay. Other controllers always stay. One undo restores notes, pedal events and effects. Turn loops into independent regions first. You can apply effects to overlapping regions together.
 
