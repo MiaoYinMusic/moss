@@ -167,7 +167,7 @@ Choose **Take Folder** under Overlapping MIDI Recordings to keep each performanc
 - Click a take, or swipe across it, to choose the whole take. MIDI takes have no comps. ⌃⌘U unpacks them on the same track, but not to new tracks. You cannot pack MIDI regions into a folder.
 - The Piano Roll, quantize, transpose and export work on the take that plays. Double-click a take in the open folder to edit it. Stretching a region stretches all its takes. If that is too much for one step, Moss asks you to flatten the folder first.
 - A copy of the region has its own takes. An alias and the halves of a split share them, but each can play a different one.
-- In a shared song, everybody needs a Moss newer than 0.2.8. An older one [stops at the first MIDI take](../features/collaboration.md) until it is updated.
+- In a shared song, everybody needs a Moss newer than 0.2.9. An older one [stops at the first MIDI take](../features/collaboration.md) until it is updated.
 
 This choice stays on this Mac too, and a recording keeps the mode it began with.
 
