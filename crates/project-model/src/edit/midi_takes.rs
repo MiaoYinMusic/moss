@@ -188,8 +188,10 @@ impl NewMidiTake {
         if goes_on {
             // It goes on as it did, whatever the new part has left behind.
             let changed = then.into_values().filter(|c| match now.get(&c.kind) {
-                Some(now) => now.amount != c.amount || c.hold.is_some() && now.hold != c.hold,
-                None => c.amount != 0.,
+                Some(now) => {
+                    now.amount != c.amount || c.hold.to.is_some() && now.hold.to != c.hold.to
+                }
+                None => c.amount != 0. || !c.kind.is_held(),
             });
             controls.extend(changed.map(|c| NewControl { tick: to, ..c }));
         }
@@ -492,7 +494,11 @@ impl Editor {
                 entry.insert(self.copy_midi_take(take, copy, source));
             }
         }
-        self.put(to, Field::TAKE, Value::Object(copies.takes[&plays].0));
+        let take = copies
+            .takes
+            .get(&plays)
+            .map_or(Value::Unset, |id| Value::Object(id.0));
+        self.put(to, Field::TAKE, take);
         Ok(())
     }
 

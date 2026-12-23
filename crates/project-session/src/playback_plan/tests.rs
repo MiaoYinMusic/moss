@@ -110,7 +110,7 @@ fn notes(editor: &mut Editor) -> (TrackId, Clip) {
     let clip = editor.add_midi_clip(track, BAR, 2 * BAR, "").unwrap();
     let clip = editor.project().clip(clip).unwrap().clone();
     let note = NewNote {
-        hold: None,
+        hold: Default::default(),
         start: BAR,
         length: BAR / 4,
         key: 60,
@@ -147,7 +147,7 @@ fn publish_as(editor: &mut Editor, track: TrackId, clip: &Clip, file: FileHash) 
 
 fn add_note(editor: &mut Editor, clip: &Clip, key: u8) {
     let note = NewNote {
-        hold: None,
+        hold: Default::default(),
         start: 0,
         length: BAR,
         key,

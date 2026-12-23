@@ -483,7 +483,7 @@ fn apply_event(
             velocity,
         } => {
             let note = NewNote {
-                hold: None,
+                hold: Default::default(),
                 start,
                 length,
                 key,
@@ -842,7 +842,7 @@ mod tests {
             .add_notes(
                 source,
                 &[NewNote {
-                    hold: None,
+                    hold: Default::default(),
                     start: Q,
                     length: Q,
                     key: 36,
@@ -1047,7 +1047,7 @@ mod tests {
 
     fn note(start: Ticks, length: Ticks, key: u8, velocity: u8) -> NewNote {
         NewNote {
-            hold: None,
+            hold: Default::default(),
             start,
             length,
             key,
@@ -1201,7 +1201,7 @@ mod tests {
         let id = keys(&mut rig);
         let source = rig.project().clip(id).unwrap().source;
         let mut first = note(0, Q + 1, 61, 95);
-        first.hold = Some(moss_project_model::ObjectId::from_raw(42));
+        first.hold.to = Some(moss_project_model::ObjectId::from_raw(42));
         let ids = apply(
             &mut rig,
             id,
@@ -1342,7 +1342,7 @@ mod tests {
             start: 5 * Q,
             end: 7 * Q,
             notes: vec![NewNote {
-                hold: None,
+                hold: Default::default(),
                 start: 6 * Q,
                 length: Q,
                 key: 62,

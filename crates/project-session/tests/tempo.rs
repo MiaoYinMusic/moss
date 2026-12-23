@@ -101,7 +101,7 @@ fn keys(rig: &mut Rig, count: Ticks) -> (TrackId, ClipId) {
     let source = rig.project().clip(clip).unwrap().source;
     let notes: Vec<_> = (0..count)
         .map(|i| NewNote {
-            hold: None,
+            hold: Default::default(),
             start: i * Q,
             length: Q / 4,
             key: 69,

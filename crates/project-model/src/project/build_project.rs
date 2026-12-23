@@ -16,10 +16,11 @@ use crate::project::value::{Birth, Placement, VersionBirth};
 use crate::project::{Events, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB};
 use crate::{
     Automated, Bpm, Choice, ChordId, ChordSpan, Clip, ClipId, CompId, Control, ControlId,
-    ControlKind, Device, Dirty, Document, Field, FlexId, FlexMap, FlexMode, Loop, MAX_TIME, Note,
-    NoteId, ObjectId, Person, PersonId, PointId, PrintId, Project, Recording, RenderFingerprint,
-    SendId, Slot, SlotId, Source, SourceId, SourceKind, TICKS_PER_QUARTER, TakeFolderId, TakeId,
-    Ticks, TimeSignature, Track, TrackId, TrackKind, Value, Version, VersionId,
+    ControlKind, Device, Dirty, Document, Field, FlexId, FlexMap, FlexMode, Hold, Loop, MAX_TIME,
+    Note, NoteId, ObjectId, Person, PersonId, PointId, PrintId, Project, Recording,
+    RenderFingerprint, SendId, Slot, SlotId, Source, SourceId, SourceKind, TICKS_PER_QUARTER,
+    TakeFolderId, TakeId, Ticks, TimeSignature, Track, TrackId, TrackKind, Value, Version,
+    VersionId,
 };
 
 /// What a clip shows if two people have trimmed it to nothing.
@@ -976,6 +977,13 @@ fn slot(id: SlotId, record: &Record) -> Option<Slot> {
     })
 }
 
+fn hold(record: &Record) -> Hold {
+    Hold {
+        from: record.object(Field::HOLD_FROM),
+        to: record.object(Field::HOLD_TO),
+    }
+}
+
 fn note(id: NoteId, document: &Document) -> Option<Note> {
     let record = document.record(id.0)?;
     let Some(Birth::Note {
@@ -997,7 +1005,7 @@ fn note(id: NoteId, document: &Document) -> Option<Note> {
     let length = record.integer(Field::LENGTH).unwrap_or(*length);
     Some(Note {
         id,
-        hold: record.object(Field::HOLD),
+        hold: hold(record),
         start,
         length: length.clamp(1, MAX_TIME - start),
         key: small(Field::KEY, *key).clamp(0, 127) as u8,
@@ -1017,7 +1025,7 @@ pub(crate) fn control(id: ControlId, document: &Document) -> Option<Control> {
     let amount = record.number(Field::AMOUNT).map_or(*amount, |n| n as f32);
     (!record.is_deleted()).then(|| Control {
         id,
-        hold: record.object(Field::HOLD),
+        hold: hold(record),
         tick: tick.clamp(0, MAX_TIME),
         kind: *kind,
         amount: kind.limit(amount),

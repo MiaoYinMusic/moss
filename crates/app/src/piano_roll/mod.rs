@@ -36,7 +36,7 @@ type Rect = Bounds<Pixels>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RollNote {
-    pub hold: Option<moss_project_model::ObjectId>,
+    pub hold: moss_project_model::Hold,
     pub id: u128,
     /// Relative to the source, even when the region has been trimmed.
     pub start: Ticks,
@@ -958,7 +958,7 @@ impl PianoRoll {
                 let velocity = self.last_velocity;
                 self.audition(Some(key), velocity, false, cx);
                 Drag::Draw(RollNote {
-                    hold: None,
+                    hold: Default::default(),
                     id: 0,
                     start,
                     length,

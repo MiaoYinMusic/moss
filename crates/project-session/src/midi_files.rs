@@ -252,7 +252,7 @@ fn track_notes(
         let off = time.tick(note.end)?.max(on + 1);
         end = end.max(off);
         notes.push(NewNote {
-            hold: None,
+            hold: Default::default(),
             start: on - start,
             length: off - on,
             key: note.key,
@@ -1012,7 +1012,7 @@ mod tests {
         let a = e.add_midi_clip(t, 0, 8 * Q, "").unwrap();
         let b = e.add_midi_clip(t, 4 * Q, 8 * Q, "").unwrap();
         let note = |start, length, key| NewNote {
-            hold: None,
+            hold: Default::default(),
             start,
             length,
             key,
@@ -1075,7 +1075,7 @@ mod tests {
                 let notes = e.add_notes(
                     source,
                     &[NewNote {
-                        hold: None,
+                        hold: Default::default(),
                         start: 0,
                         length: 3 * Q,
                         key: 60,
@@ -1088,7 +1088,7 @@ mod tests {
                     &[
                         NewControl::new(0, ControlKind::Controller(7), 0.5),
                         NewControl {
-                            hold: None,
+                            hold: Default::default(),
                             tick: Q,
                             kind: ControlKind::Parameter {
                                 plugin: moss_project_model::PluginKey::Vst3([1; 16]),

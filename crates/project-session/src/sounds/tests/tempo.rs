@@ -135,7 +135,7 @@ fn a_render_plays_at_the_new_tempo_without_the_instrument() {
         .unwrap();
     let source = rig.project().clip(clip).unwrap().source;
     let note = NewNote {
-        hold: None,
+        hold: Default::default(),
         start: 3 * BEAT,
         length: BEAT / 4,
         key: 69,

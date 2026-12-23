@@ -7,7 +7,7 @@ use super::automation::passed_points;
 use super::{Made, title};
 use crate::project::value::Birth;
 use crate::{
-    ChangeKind, ClipId, Control, ControlId, ControlKind, EditError, Editor, Field, MAX_TIME,
+    ChangeKind, ClipId, Control, ControlId, ControlKind, EditError, Editor, Field, Hold, MAX_TIME,
     Motion, Note, NoteId, ObjectId, Point, PointId, SourceId, Ticks, Value,
 };
 
@@ -21,8 +21,7 @@ pub struct NewNote {
     pub key: u8,
     /// 1..=127
     pub velocity: u8,
-    /// See [`Field::HOLD`].
-    pub hold: Option<ObjectId>,
+    pub hold: Hold,
 }
 
 /// A controller event to be added, with its time as in [`NewNote`].
@@ -32,7 +31,7 @@ pub struct NewControl {
     pub kind: ControlKind,
     /// See [`ControlKind`] for its range.
     pub amount: f32,
-    pub hold: Option<ObjectId>,
+    pub hold: Hold,
 }
 
 impl From<&Note> for NewNote {
@@ -54,7 +53,7 @@ impl NewControl {
             tick,
             kind,
             amount,
-            hold: None,
+            hold: Default::default(),
         }
     }
 }
@@ -171,6 +170,15 @@ fn have_room(notes: &[Note], semitones: i32) -> bool {
 }
 
 impl Editor {
+    pub(super) fn put_hold(&mut self, id: ObjectId, hold: Hold) {
+        if let Some(from) = hold.from {
+            self.put(id, Field::HOLD_FROM, Value::Object(from));
+        }
+        if let Some(to) = hold.to {
+            self.put(id, Field::HOLD_TO, Value::Object(to));
+        }
+    }
+
     /// Cut at source positions or divide each note evenly. Keep each
     /// original id on its first piece and return the new ids.
     pub fn split_notes(
@@ -198,6 +206,10 @@ impl Editor {
                 let part = NewNote {
                     start: tick,
                     length: last - tick,
+                    hold: Hold {
+                        from: None,
+                        to: n.hold.to,
+                    },
                     ..NewNote::from(&*n)
                 };
                 right.push((n.id, part));
@@ -225,9 +237,7 @@ impl Editor {
                 part.check()?;
                 let (place, birth) = (part.start as u64, part.birth(source));
                 let id = e.bear_once(Made::PartOfNote, &[note.0], place, birth);
-                if let Some(hold) = part.hold {
-                    e.put(id, Field::HOLD, Value::Object(hold));
-                }
+                e.put_hold(id, part.hold);
                 Ok(NoteId(id))
             });
             parts.collect()
@@ -245,7 +255,10 @@ impl Editor {
         for n in self.changed(source, ids, |n| *n) {
             let head = first.entry(n.key).or_insert(n);
             if head.id != n.id {
-                head.length = head.length.max(n.end() - head.start);
+                if n.end() > head.end() {
+                    head.length = n.end() - head.start;
+                    head.hold.to = n.hold.to;
+                }
                 remove.push(n.id);
             }
         }
@@ -255,6 +268,13 @@ impl Editor {
         let kept: Vec<_> = first.into_values().collect();
         self.group("Join Notes", |e| {
             e.change_notes(source, &kept, "Join Notes")?;
+            for n in &kept {
+                e.put(
+                    n.id,
+                    Field::HOLD_TO,
+                    n.hold.to.map_or(Value::Unset, Value::Object),
+                );
+            }
             e.delete_notes(source, &remove)?;
             Ok(kept.iter().map(|n| n.id).collect())
         })
@@ -569,7 +589,10 @@ impl Editor {
                 region.is_none_or(|id| id == c.id)
                     && (c.source_start..c.source_end).contains(&note.start)
             });
-            if region.is_some() && clip.is_none() {
+            // The rest of a held note has no attack to quantize.
+            if region.is_some() && clip.is_none()
+                || note.hold.from.is_some() && clip.is_some_and(|c| c.source_start == note.start)
+            {
                 return *note;
             }
             let at = clip.map_or(note.start, |c| c.to_timeline(note.start));
@@ -641,9 +664,7 @@ impl Editor {
             amount: control.kind.limit(control.amount),
         };
         self.put(id, Field::BIRTH, birth);
-        if let Some(hold) = control.hold {
-            self.put(id, Field::HOLD, Value::Object(hold));
-        }
+        self.put_hold(id.0, control.hold);
         Ok(id)
     }
 
@@ -768,7 +789,7 @@ impl Editor {
     /// Replaces the course of a MIDI controller over a half-open range in source
     /// time. Each of the `steps` holds until the next one, and after the range the
     /// old course goes on. Holding a pedal down for a while is a single step. A step can be a
-    /// copy, with its [`Field::HOLD`].
+    /// copy, with its [`Hold`].
     ///
     /// Steps that change nothing are not written, so a course that comes from a
     /// hand or from a computer has as few events as it can.
@@ -777,7 +798,7 @@ impl Editor {
         source: SourceId,
         kind: ControlKind,
         range: Range<Ticks>,
-        steps: &[(Ticks, f64, Option<ObjectId>)],
+        steps: &[(Ticks, f64, Hold)],
     ) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, "Draw Controller Events", |editor| {
             editor.find_notes(source)?;
@@ -807,7 +828,7 @@ impl Editor {
             let before = |tick| {
                 let last = lane.iter().rfind(|c| c.tick < tick);
                 let last = last.map(|c| (c.amount, c.hold));
-                last.or(kind.is_held().then_some((0.0, None)))
+                last.or(kind.is_held().then_some((0.0, Hold::default())))
             };
             // A manually extended region can play beyond the source end.
             let goes_on = editor
@@ -826,8 +847,8 @@ impl Editor {
                 editor.put(control.id, Field::DELETED, true);
             }
             for (tick, (amount, hold)) in new {
-                let changes =
-                    now.is_none_or(|now| now.0 != amount || hold.is_some() && now.1 != hold);
+                let changes = now
+                    .is_none_or(|now| now.0 != amount || hold.to.is_some() && now.1.to != hold.to);
                 if changes {
                     now = Some((amount, hold));
                     let control = NewControl::new(tick, kind, amount);
@@ -1077,7 +1098,7 @@ mod tests {
             .add_notes(
                 source,
                 &[NewNote {
-                    hold: None,
+                    hold: Default::default(),
                     start: BEAT,
                     length: 11,
                     key: 61,
@@ -1107,7 +1128,7 @@ mod tests {
             .add_notes(
                 source,
                 &[NewNote {
-                    hold: None,
+                    hold: Default::default(),
                     start: BEAT,
                     length: BEAT / 2,
                     key: 60,
@@ -1133,7 +1154,7 @@ mod tests {
         let clip = e.add_midi_clip(track, 0, 4 * BEAT, "").unwrap();
         let source = e.project().clip(clip).unwrap().source;
         let note = NewNote {
-            hold: None,
+            hold: Default::default(),
             start: 200,
             length: 80,
             key: 60,
@@ -1175,7 +1196,7 @@ mod tests {
             .add_notes(
                 source,
                 &[NewNote {
-                    hold: None,
+                    hold: Default::default(),
                     start: BEAT,
                     length: 80,
                     key: 60,
@@ -1206,7 +1227,7 @@ mod tests {
         let c = e.add_midi_clip(track, 0, 10 * BEAT, "").unwrap();
         let source = e.project().clip(c).unwrap().source;
         let notes = [1, 5, 8].map(|i| NewNote {
-            hold: None,
+            hold: Default::default(),
             start: i * BEAT,
             length: 80,
             key: 60,

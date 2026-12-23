@@ -3043,7 +3043,7 @@ mod tests {
             a.undo(Edits).unwrap();
             sync(&mut a, &mut b);
             let note = crate::NewNote {
-                hold: None,
+                hold: Default::default(),
                 start: 0,
                 length: 100,
                 key: 60,

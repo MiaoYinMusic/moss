@@ -376,7 +376,7 @@ impl Session {
             (24, Some(_), _, _, Some(source)) => {
                 e.add_notes(source, &[note(tick, BEAT, number as u8 % 128)])?;
                 let control = NewControl {
-                    hold: None,
+                    hold: Default::default(),
                     tick,
                     kind: if number.is_multiple_of(3) {
                         ControlKind::Parameter {
@@ -440,7 +440,10 @@ impl Session {
                         source,
                         ControlKind::PitchBend,
                         tick..tick + BAR,
-                        &[(tick, 0.5, None), (tick + BEAT, -0.5, None)],
+                        &[
+                            (tick, 0.5, Default::default()),
+                            (tick + BEAT, -0.5, Default::default()),
+                        ],
                     )?,
                     4 => {
                         let first = e.project().controls(source).first().copied();
@@ -462,7 +465,12 @@ impl Session {
                 let pedal = NewControl::new(tick, ControlKind::Controller(64), 1.0);
                 if number.is_multiple_of(2) {
                     // So few numbers that the parts of different recordings meet.
-                    let hold = Some(crate::ObjectId::from_raw(1 + tick as u128 / 7 % 3));
+                    let edge = |n: u128| Some(crate::ObjectId::from_raw(1 + n % 3));
+                    let i = tick as u128 / 7;
+                    let hold = crate::Hold {
+                        from: edge(i),
+                        to: edge(i + 1),
+                    };
                     let held = |start, length, key| NewNote {
                         hold,
                         ..note(start, length, key)

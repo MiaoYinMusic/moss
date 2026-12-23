@@ -147,7 +147,7 @@ impl Singer {
 
 fn note(start: Ticks, length: Ticks, key: u8) -> NewNote {
     NewNote {
-        hold: None,
+        hold: Default::default(),
         start,
         length,
         key,

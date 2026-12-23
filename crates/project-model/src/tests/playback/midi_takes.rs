@@ -1737,8 +1737,7 @@ fn a_chord_and_pedal_go_on_across_two_or_three_regions_of_a_recording() {
         let mut e = editor(0);
         let track = e.keys_track();
         let end = count * BAR - BEAT;
-        let holds = [(); 3].map(|()| e.new_id());
-        let pedal = e.new_id();
+        let mut from = None;
         let mut clips = Vec::new();
         for start in (0..count).map(|i| i * BAR) {
             let clip = e.add_midi_clip(track, start, BAR, "").unwrap();
@@ -1752,10 +1751,12 @@ fn a_chord_and_pedal_go_on_across_two_or_three_regions_of_a_recording() {
 
                 ..Default::default()
             };
-            for (note, id) in take.notes.iter_mut().zip(holds) {
-                note.hold = Some(id);
+            let to = (start + BAR < end).then(|| e.new_id());
+            for note in &mut take.notes {
+                note.hold = crate::Hold { from, to };
             }
-            take.controls[0].hold = Some(pedal);
+            take.controls[0].hold = crate::Hold { from, to };
+            from = to;
             e.play_in(track, Some(clip), &[take]);
             clips.push(clip);
         }
@@ -1854,8 +1855,8 @@ fn a_loop_or_two_ordinary_regions_strike_the_key_again() {
     let mut take = pass(0, BAR, &[]);
     take.notes = vec![note(0, BAR + BEAT, 60)];
     take.controls.push(control(0, PEDAL, 1.));
-    take.notes[0].hold = Some(e.new_id());
-    take.controls[0].hold = Some(e.new_id());
+    take.notes[0].hold.to = Some(e.new_id());
+    take.controls[0].hold.to = Some(e.new_id());
     e.play_in(track, Some(clip), &[take]);
     e.loop_clips(&[clip], Loop::Until(2 * BAR)).unwrap();
     assert_eq!(played(&e, track), [(0, BAR, 60), (BAR, 2 * BAR, 60)]);
@@ -1931,7 +1932,7 @@ fn each_region_renders_its_part_of_a_held_note_with_a_transposer() {
         let at = start.max(BAR - BEAT);
         let mut take = pass(start, start + BAR, &[]);
         take.notes.push(note(at, BAR + BEAT - at, 60));
-        take.notes[0].hold = Some(hold);
+        take.notes[0].hold = across(start, hold);
         e.play_in(track, Some(clip), &[take]);
     }
     e.insert_midi_effect(track, crate::MidiEffect::Transposer, None)
@@ -1946,6 +1947,12 @@ fn each_region_renders_its_part_of_a_held_note_with_a_transposer() {
             .sum::<Ticks>()
     });
     assert_eq!(parts.collect::<Vec<_>>(), [BEAT, BEAT]);
+    // The track joins even a short tail. On its own it has no attack.
+    let right = p.clips_on(track).find(|c| c.start == BAR).unwrap().clone();
+    let id = p.notes(right.source)[0].id;
+    e.resize_notes(right.source, &[id], -3 * BEAT / 4).unwrap();
+    assert_eq!(played(&e, track), [(BAR - BEAT, BAR + BEAT / 4, 60)]);
+    assert!(e.project().midi_part(&right, BAR).unwrap().is_empty());
 }
 
 fn shows(e: &Editor, track: TrackId, start: Ticks, key: u8) -> bool {
@@ -2059,9 +2066,15 @@ fn independent_trims_keep_both_attacks_after_recording_a_take() {
     check(&e);
 }
 
+fn across(start: Ticks, edge: crate::ObjectId) -> crate::Hold {
+    crate::Hold {
+        from: (start == BAR).then_some(edge),
+        to: (start == 0).then_some(edge),
+    }
+}
+
 fn held_pair(e: &mut Editor, track: TrackId, same: bool) -> [ClipId; 2] {
-    let mut key = e.new_id();
-    let mut pedal = e.new_id();
+    let mut edge = e.new_id();
     [0, BAR].map(|start| {
         let clip = e.add_midi_clip(track, start, BAR, "").unwrap();
         let at = start.max(BEAT);
@@ -2073,13 +2086,12 @@ fn held_pair(e: &mut Editor, track: TrackId, same: bool) -> [ClipId; 2] {
                 n.velocity -= 10;
                 down.amount = 0.8;
             } else {
-                key = e.new_id();
-                pedal = e.new_id();
+                edge = e.new_id();
             }
             take.controls.push(control(6 * BEAT, PEDAL, 0.));
         }
-        n.hold = Some(key);
-        down.hold = Some(pedal);
+        n.hold = across(start, edge);
+        down.hold = n.hold;
         take.notes.push(n);
         take.controls.insert(0, down);
         e.play_in(track, Some(clip), &[take])
@@ -2261,4 +2273,52 @@ fn edits_reapplied_to_a_join_keep_the_key_and_pedal_held() {
         assert_eq!(e.project().clips_on(track).count(), 2);
         assert_eq!(e.project().performance(track), music);
     }
+}
+
+#[test]
+fn joining_notes_keeps_the_end_of_the_last_one() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let [left, _] = held_pair(&mut e, track, true);
+    let s = e.source_of(left);
+    let old = e.project().notes(s)[0].id;
+    let new = e.add_notes(s, &[note(0, BEAT, 60)]).unwrap()[0];
+    e.join_notes(s, &[new, old]).unwrap();
+    assert_eq!(played(&e, track), [(0, 5 * BEAT, 60)]);
+    let last = e.add_notes(s, &[note(3 * BEAT, 3 * BEAT, 60)]).unwrap()[0];
+    e.join_notes(s, &[new, last]).unwrap();
+    assert_eq!(e.project().notes(s)[0].hold.to, None);
+}
+
+#[test]
+fn joining_a_shorter_unison_keeps_the_held_note() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let pair = held_pair(&mut e, track, true);
+    e.flatten_takes(&pair).unwrap();
+    let extra = clip_with(&mut e, track, 0, &[note(BEAT, BEAT, 60)]);
+    let before = played(&e, track);
+    e.join_clips(&[pair[0], extra]).unwrap();
+    assert_eq!(played(&e, track), before);
+}
+
+#[test]
+fn a_copy_of_a_take_without_a_player_is_an_ordinary_region() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = e.play_in(track, None, &passes(0, &[60, 62]));
+    let take = e.takes_in(clip).takes[1].id;
+    e.group("Missing player", |e| {
+        e.put(take, Field::OWNER, Value::Unset);
+        Ok(())
+    })
+    .unwrap();
+    let at = ClipTarget {
+        clip,
+        track,
+        start: BAR,
+    };
+    let copy = e.copy_clips(&[at], false).unwrap()[0];
+    assert!(e.project().clip(copy).unwrap().chosen.is_none());
+    assert_eq!(keys(&e, track), [62, 62]);
 }

@@ -812,11 +812,16 @@ pub(super) fn source_in(change: &Change, region: ObjectId) -> Option<SourceId> {
 
 /// The notes and controller events that a change has made in a source.
 fn copied_in(change: &Change, source: SourceId) -> Music {
-    let holds = change.writes.iter().filter_map(|w| match w.value {
-        Value::Object(hold) if w.field == Field::HOLD => Some((w.object, hold)),
-        _ => None,
-    });
-    let holds: HashMap<_, _> = holds.collect();
+    let mut holds = HashMap::<_, crate::Hold>::new();
+    for w in &change.writes {
+        if let Value::Object(id) = w.value {
+            match w.field {
+                Field::HOLD_FROM => holds.entry(w.object).or_default().from = Some(id),
+                Field::HOLD_TO => holds.entry(w.object).or_default().to = Some(id),
+                _ => {}
+            }
+        }
+    }
     let mut music = Music::default();
     for write in &change.writes {
         match write.value {
@@ -832,7 +837,7 @@ fn copied_in(change: &Change, source: SourceId) -> Music {
                     length,
                     key,
                     velocity,
-                    hold: holds.get(&write.object).copied(),
+                    hold: holds.get(&write.object).copied().unwrap_or_default(),
                 });
             }
             Value::Birth(Birth::Control {
@@ -841,7 +846,7 @@ fn copied_in(change: &Change, source: SourceId) -> Music {
                 kind,
                 amount,
             }) if of == source => {
-                let hold = holds.get(&write.object).copied();
+                let hold = holds.get(&write.object).copied().unwrap_or_default();
                 let control = NewControl::new(tick, kind, amount);
                 music.1.push(NewControl { hold, ..control });
             }

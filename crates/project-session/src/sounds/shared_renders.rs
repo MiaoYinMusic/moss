@@ -948,7 +948,7 @@ fn plan(project: &Project, job: &RenderJob) -> Option<Plan> {
             );
         } else {
             controls.push(moss_project_model::PlayControl {
-                hold: None,
+                hold: Default::default(),
                 tick: from,
                 kind,
                 amount: value as f32,
@@ -1069,7 +1069,7 @@ mod tests {
                 e.add_notes(
                     source,
                     &[moss_project_model::NewNote {
-                        hold: None,
+                        hold: Default::default(),
                         start: 0,
                         length: BAR,
                         key: 48 + bar as u8,

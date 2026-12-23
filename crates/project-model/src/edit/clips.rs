@@ -42,7 +42,7 @@ pub struct NewRecording {
 pub(super) const SHORTEST: Ticks = TICKS_PER_SHOWN_TICK;
 
 /// Whoever plays a note this much before a region means its beginning.
-pub(super) const A_LITTLE: Ticks = TICKS_PER_QUARTER / 4;
+pub(crate) const A_LITTLE: Ticks = TICKS_PER_QUARTER / 4;
 
 impl Editor {
     /// Adds an empty region. Its source begins on the bar line at or before
@@ -1181,7 +1181,7 @@ impl Editor {
 
     /// The notes and the controller events of regions, for a source that starts at `from`.
     pub(crate) fn copies_of(&self, clips: &[Clip], from: Ticks) -> (Vec<NewNote>, Vec<NewControl>) {
-        let played = self.project.performance_of(clips);
+        let played = self.project.music_to_join(clips);
         let notes = played.notes.iter().map(|note| NewNote {
             start: note.start - from,
             length: note.end - note.start,
@@ -1200,7 +1200,7 @@ impl Editor {
             controls.map(|event| control(event.tick, event.kind, event.amount, event.hold));
         let parameters = played.parameters.iter().flat_map(|(kind, curve)| {
             let points = curve.points().iter();
-            points.map(|(tick, value)| control(*tick, *kind, *value as f32, None))
+            points.map(|(tick, value)| control(*tick, *kind, *value as f32, Default::default()))
         });
         (notes.collect(), controls.chain(parameters).collect())
     }
@@ -1591,9 +1591,7 @@ impl Editor {
         note.check()?;
         let id = NoteId(self.new_id());
         self.put(id, Field::BIRTH, note.birth(source));
-        if let Some(hold) = note.hold {
-            self.put(id, Field::HOLD, Value::Object(hold));
-        }
+        self.put_hold(id.0, note.hold);
         Ok(id)
     }
 }

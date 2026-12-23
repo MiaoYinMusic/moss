@@ -91,7 +91,7 @@ fn fill(editor: &mut Editor, notes_per_clip: i64) -> (Vec<TrackId>, Vec<ClipId>)
             let source = editor.project().clip(clip).expect("it is new").source;
             let notes: Vec<_> = (0..notes_per_clip)
                 .map(|i| NewNote {
-                    hold: None,
+                    hold: Default::default(),
                     start: i * TICKS_PER_QUARTER / 4,
                     length: TICKS_PER_QUARTER / 4,
                     key: 40 + (i % 40) as u8,

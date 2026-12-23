@@ -655,7 +655,7 @@ impl Planned {
         music
             .notes
             .extend(notes.iter().map(|n| moss_project_model::PlayNote {
-                hold: None,
+                hold: Default::default(),
                 start: n.start,
                 end: n.end,
                 key: n.key,
@@ -668,7 +668,7 @@ impl Planned {
                     controller: 64,
                     value,
                 } => Some(moss_project_model::PlayControl {
-                    hold: None,
+                    hold: Default::default(),
                     tick: c.tick,
                     kind: ControlKind::Controller(64),
                     amount: value,

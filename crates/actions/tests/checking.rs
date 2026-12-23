@@ -574,7 +574,7 @@ fn a_large_song_is_checked_at_once() {
                 let key = (36 + 12 * random(4)) as u8 + scale[random(10) as usize];
                 notes.push((track, start + from, start + from + length, key));
                 part.push(NewNote {
-                    hold: None,
+                    hold: Default::default(),
                     start: from,
                     length,
                     key,

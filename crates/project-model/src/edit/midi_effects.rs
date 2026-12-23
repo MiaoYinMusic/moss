@@ -273,7 +273,7 @@ mod tests {
         e.add_notes(
             source,
             &[NewNote {
-                hold: None,
+                hold: Default::default(),
                 start: 0,
                 length: 4 * BEAT,
                 key: 60,
@@ -306,7 +306,7 @@ mod tests {
         e.add_notes(
             source,
             &[NewNote {
-                hold: None,
+                hold: Default::default(),
                 start: BEAT,
                 length: BEAT,
                 key: 64,
@@ -345,7 +345,7 @@ mod tests {
                     .map(|_| {
                         let start = dice(8) * BEAT / 2 % length;
                         NewNote {
-                            hold: None,
+                            hold: Default::default(),
                             start,
                             length: ((1 + dice(6)) * BEAT / 2).min(length - start),
                             key: 60 + dice(6) as u8,

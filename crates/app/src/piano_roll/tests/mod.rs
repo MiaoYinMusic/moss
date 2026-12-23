@@ -28,7 +28,7 @@ const SHIFT: Modifiers = Modifiers {
 
 fn content() -> RollContent {
     let note = |id, start, key, velocity| RollNote {
-        hold: None,
+        hold: Default::default(),
         id,
         start,
         length: 480 * T,
@@ -654,7 +654,7 @@ fn source_offset_is_independent_of_the_left_border(cx: &mut TestAppContext) {
 fn index_keeps_sustains_and_skips_invisible_notes() {
     let mut notes: Vec<_> = (0..20000)
         .map(|i| RollNote {
-            hold: None,
+            hold: Default::default(),
             id: i as u128,
             key: 60,
             velocity: 80,
@@ -836,7 +836,10 @@ fn note_actions_follow_the_selection_playhead_and_recording(cx: &mut TestAppCont
     use crate::menus::{ForceLegato, RemoveOverlaps};
     let mut r = Rig::new(cx);
     let mut c = content();
-    let hold = Some(moss_project_model::ObjectId::from_raw(42));
+    let hold = moss_project_model::Hold {
+        to: Some(moss_project_model::ObjectId::from_raw(42)),
+        ..Default::default()
+    };
     Arc::make_mut(&mut c.notes)[1].hold = hold;
     Arc::make_mut(&mut c.notes)[1].length = 2500 * T;
     Arc::make_mut(&mut c.notes)[0].key = 60;

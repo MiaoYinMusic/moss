@@ -206,7 +206,7 @@ fn every_pass_of_the_cycle_is_a_take_and_only_the_last_one_is_heard() {
     let clip = rig.edit(|e| e.add_midi_clip(track, 0, BAR, "Old")).unwrap();
     let source = rig.project().clip(clip).unwrap().source;
     let old = NewNote {
-        hold: None,
+        hold: Default::default(),
         start: 3 * BEAT,
         length: BEAT / 2,
         key: 40,
@@ -260,7 +260,7 @@ fn punching_into_a_region_makes_a_take_with_the_rest_of_it() {
         .unwrap();
     let source = rig.project().clip(clip).unwrap().source;
     let old = [0, 1, 2, 3].map(|bar| NewNote {
-        hold: None,
+        hold: Default::default(),
         start: bar * BAR,
         length: BEAT,
         key: 40 + bar as u8,
@@ -528,7 +528,7 @@ fn notes_that_were_cut_off_do_not_come_back() {
         let clip = e.add_midi_clip(track, 0, 2 * BAR, "Verse")?;
         let source = e.project().clip(clip).unwrap().source;
         let note = |start, key| moss_project_model::NewNote {
-            hold: None,
+            hold: Default::default(),
             start,
             length: BEAT,
             key,
@@ -2412,7 +2412,7 @@ fn the_old_pedal_is_released_when_recording_a_take() {
             .unwrap();
         let source = rig.project().clip(clip).unwrap().source;
         let note = NewNote {
-            hold: None,
+            hold: Default::default(),
             start: 0,
             length: BEAT,
             key: 40,
@@ -2503,7 +2503,7 @@ fn recording_over_an_attack(start: Ticks, count_in_bars: u32) -> Rig {
         let clip = e.add_midi_clip(track, 0, 2 * BAR, "")?;
         let source = e.project().clip(clip).unwrap().source;
         let note = NewNote {
-            hold: None,
+            hold: Default::default(),
             start,
             length: BEAT,
             key: 60,

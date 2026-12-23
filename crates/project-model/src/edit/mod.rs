@@ -23,6 +23,7 @@ mod timing;
 mod tracks;
 
 pub use automation::AutomationPass;
+pub(crate) use clips::A_LITTLE;
 pub use clips::{ClipTarget, NewRecording};
 pub use flex::NO_CUT;
 pub use midi_takes::{NewMidiTake, NoteCopies, OverlappingMidi, SavedMidiTake, begins_behind};

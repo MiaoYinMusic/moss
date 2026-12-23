@@ -1167,7 +1167,7 @@ impl Act for Write {
         }
         let mut points = Vec::new();
         for (at, ControllerValue(v)) in self.points {
-            points.push((c.to_source(at.read(s.bars())?), v, None));
+            points.push((c.to_source(at.read(s.bars())?), v, Default::default()));
         }
         let before = Linked::new(s, [c.id]);
         let at_end =

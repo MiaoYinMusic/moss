@@ -201,9 +201,9 @@ impl Write {
         use crate::project::value::Birth;
         use crate::{ControlKind, TrackId, TrackKind};
 
-        // HOLD alone needs no new format. An older player can still play each part.
+        // A held note or pedal needs no new format. An older player can still play each part.
         if self.object == TrackId::OUTPUT.into()
-            || !matches!(self.field.0, 0..=3 | 10..=11 | 20..=24 | 30..=33 | 40..=49 | 56 | 60..=64)
+            || !matches!(self.field.0, 0..=3 | 10..=11 | 20..=24 | 30..=33 | 40..=49 | 56..=57 | 60..=64)
         {
             return false;
         }
@@ -643,7 +643,8 @@ mod tests {
             (Field::TAKE, 53),
             (Field::MADE_FOR, 54),
             (Field::NOTES, 55),
-            (Field::HOLD, 56),
+            (Field::HOLD_FROM, 56),
+            (Field::HOLD_TO, 57),
         ];
         for (field, number) in fields {
             assert_eq!(field.0, number);

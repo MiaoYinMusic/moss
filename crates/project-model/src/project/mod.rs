@@ -144,11 +144,20 @@ pub struct Recording {
     pub author: PersonId,
 }
 
+/// The edges of regions over which a key or a controller was held while recording takes. A
+/// part that goes on `to` an edge and one that comes `from` the same edge are one sound if
+/// they touch. Only the recorder makes these IDs, one for each edge and pass, and every copy
+/// keeps them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Hold {
+    pub from: Option<ObjectId>,
+    pub to: Option<ObjectId>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Note {
     pub id: NoteId,
-    /// See [`Field::HOLD`].
-    pub hold: Option<ObjectId>,
+    pub hold: Hold,
     /// In time of the source.
     pub start: Ticks,
     pub length: Ticks,
@@ -168,8 +177,7 @@ impl Note {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Control {
     pub id: ControlId,
-    /// See [`Field::HOLD`].
-    pub hold: Option<ObjectId>,
+    pub hold: Hold,
     /// In time of the source.
     pub tick: Ticks,
     pub kind: ControlKind,

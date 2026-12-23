@@ -63,7 +63,7 @@ impl<'a> Folder<'a> {
             start,
             end: start + 2 * BAR,
             notes: vec![NewNote {
-                hold: None,
+                hold: Default::default(),
                 start: start + BEAT,
                 length: BEAT,
                 key,
@@ -1244,7 +1244,7 @@ fn pasting_takes_of_notes_restores_what_was_copied_before_the_edits(cx: &mut Tes
                 start: f.start,
                 end: f.start + BAR,
                 notes: vec![NewNote {
-                    hold: None,
+                    hold: Default::default(),
                     start: f.start,
                     length: BEAT,
                     key: 90,

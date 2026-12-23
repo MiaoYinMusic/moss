@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use moss_project_model::{Control, ControlId, ControlKind, NewControl, ObjectId, passed_controls};
+use moss_project_model::{Control, ControlId, ControlKind, Hold, NewControl, passed_controls};
 
 use super::controllers::{self, PEDAL};
 use super::pedal::{self, Edge, Press};
@@ -39,7 +39,7 @@ pub enum ControlEdit {
     /// See [`Editor::draw_controls`](moss_project_model::Editor::draw_controls).
     Draw {
         range: Range<Ticks>,
-        steps: Vec<(Ticks, f64, Option<ObjectId>)>,
+        steps: Vec<(Ticks, f64, Hold)>,
     },
     /// `up` lets go of a pedal that was pressed before the region began.
     Delete {
@@ -61,7 +61,7 @@ impl ControlEdit {
     ) -> Vec<Control> {
         let new = |tick, amount| Control {
             id: ControlId::from_raw(0),
-            hold: None,
+            hold: Default::default(),
             tick,
             kind,
             amount,
@@ -561,7 +561,7 @@ impl PianoRoll {
                 };
                 let from = Control {
                     id: ControlId::from_raw(0),
-                    hold: None,
+                    hold: Default::default(),
                     tick,
                     kind,
                     amount: amount?,
@@ -812,7 +812,7 @@ impl PianoRoll {
                 let range = *course.first_key_value()?.0..course.last_key_value()?.1.0;
                 let steps = course
                     .iter()
-                    .map(|(at, (_, value))| (*at, f64::from(*value), None));
+                    .map(|(at, (_, value))| (*at, f64::from(*value), Default::default()));
                 let steps = steps.collect();
                 ("Draw", ControlEdit::Draw { range, steps })
             }
@@ -838,7 +838,7 @@ impl PianoRoll {
                     "Change",
                     ControlEdit::Draw {
                         range: *to..self.region().end,
-                        steps: vec![(*to, 0.0, None)],
+                        steps: vec![(*to, 0.0, Default::default())],
                     },
                 ),
                 _ => ("Change", ControlEdit::Place(press.resized(*edge, *to))),
@@ -1189,7 +1189,7 @@ impl PianoRoll {
 
 /// Holds the pedal down for this time.
 fn hold(range: Range<Ticks>) -> ControlEdit {
-    let steps = vec![(range.start, 1.0, None)];
+    let steps = vec![(range.start, 1.0, Default::default())];
     ControlEdit::Draw { range, steps }
 }
 

@@ -21,7 +21,7 @@ const CONTROL: Modifiers = Modifiers {
 fn control(id: u128, tick: Ticks, kind: ControlKind, number: i32) -> Control {
     Control {
         id: ControlId::from_raw(id),
-        hold: None,
+        hold: Default::default(),
         tick,
         kind,
         amount: controllers::amount(kind, number),
@@ -141,7 +141,7 @@ fn drawn(kind: ControlKind, edit: ControlEdit) -> (Range<Ticks>, Vec<(Ticks, i32
 }
 
 fn held(range: Range<Ticks>) -> ControlEdit {
-    let steps = vec![(range.start, 1.0, None)];
+    let steps = vec![(range.start, 1.0, Default::default())];
     ControlEdit::Draw { range, steps }
 }
 
@@ -621,7 +621,7 @@ fn a_press_can_reach_over_the_edges_of_the_region(cx: &mut TestAppContext) {
     r.drag(r.on(right, 60) - side, r.on(right - PART, 60) - side, NONE);
     let up = ControlEdit::Draw {
         range: right - PART..right,
-        steps: vec![(right - PART, 0.0, None)],
+        steps: vec![(right - PART, 0.0, Default::default())],
     };
     assert_eq!(r.edit(), ("Change", up));
 }
@@ -1140,7 +1140,10 @@ fn delete_all_lets_go_of_a_pedal_from_before_the_region(cx: &mut TestAppContext)
 fn the_pedal_clipboard_keeps_the_recorded_hold(cx: &mut TestAppContext) {
     let mut song = Song::new(cx, Shape::Plain, PEDAL);
     let source = song.source();
-    let hold = Some(moss_project_model::ObjectId::from_raw(42));
+    let hold = moss_project_model::Hold {
+        to: Some(moss_project_model::ObjectId::from_raw(42)),
+        ..Default::default()
+    };
     song.session
         .edit(|e| {
             e.delete_control_kind(source, PEDAL)?;
@@ -1153,7 +1156,7 @@ fn the_pedal_clipboard_keeps_the_recorded_hold(cx: &mut TestAppContext) {
             let up = NewControl {
                 tick: 2 * BEAT,
                 amount: 0.,
-                hold: None,
+                hold: Default::default(),
                 ..down
             };
             e.add_controls(source, &[down, up])

@@ -469,7 +469,7 @@ mod tests {
                 end: 2 * BAR,
                 notes: [0, BAR]
                     .map(|start| NewNote {
-                        hold: None,
+                        hold: Default::default(),
                         start,
                         length: BAR / 4,
                         key,
@@ -514,7 +514,11 @@ mod tests {
         use moss_project_model::{ControlKind, NewMidiTake, TICKS_PER_QUARTER as Q, TrackKind};
         let mut e = demo::editor(2, 7);
         let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
-        let (key, pedal_id) = (e.new_id(), e.new_id());
+        let edge = e.new_id();
+        let hold = |start| moss_project_model::Hold {
+            from: (start > 0).then_some(edge),
+            to: (start == 0).then_some(edge),
+        };
         let clips = [0, 4 * Q].map(|start| {
             let clip = e.add_midi_clip(track, start, 4 * Q, "").unwrap();
             let at = start.max(Q);
@@ -522,7 +526,7 @@ mod tests {
                 tick: at,
                 kind: ControlKind::Controller(64),
                 amount: 1.,
-                hold: Some(pedal_id),
+                hold: hold(start),
             };
             let mut take = NewMidiTake {
                 start,
@@ -532,7 +536,7 @@ mod tests {
                     length: 5 * Q - at,
                     key: 60,
                     velocity: 127,
-                    hold: Some(key),
+                    hold: hold(start),
                 }],
                 controls: vec![down],
                 ..Default::default()
@@ -541,7 +545,7 @@ mod tests {
                 take.controls.push(NewControl {
                     tick: 6 * Q,
                     amount: 0.,
-                    hold: None,
+                    hold: Default::default(),
                     ..down
                 });
             }
@@ -557,7 +561,7 @@ mod tests {
         let n = music.notes[0];
         assert_eq!(
             (n.start, n.end, n.key, n.hold),
-            (13 * Q, 17 * Q, 60, Some(key))
+            (13 * Q, 17 * Q, 60, Default::default())
         );
         let pedal: Vec<_> = music
             .controls
@@ -567,9 +571,9 @@ mod tests {
         assert_eq!(
             pedal,
             [
-                (13 * Q, 1., Some(pedal_id)),
-                (16 * Q, 1., Some(pedal_id)),
-                (18 * Q, 0., None)
+                (13 * Q, 1., hold(0)),
+                (16 * Q, 1., hold(4 * Q)),
+                (18 * Q, 0., Default::default())
             ]
         );
     }

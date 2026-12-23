@@ -273,7 +273,7 @@ fn mixed(cx: &mut TestAppContext) -> (Rig<'_>, ClipId, ClipId) {
             let notes = e.add_midi_clip(synth, 0, TICKS_PER_WHOLE, "")?;
             let source = e.project().clip(notes).unwrap().source;
             let note = NewNote {
-                hold: None,
+                hold: Default::default(),
                 start: 500,
                 length: 7_000,
                 key: 60,

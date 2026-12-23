@@ -1051,7 +1051,7 @@ mod tests {
                     let clip = e.add_midi_clip(track, start, 4 * Q, "")?;
                     let source = e.project().clip(clip).unwrap().source;
                     let notes = keys.iter().map(|&key| NewNote {
-                        hold: None,
+                        hold: Default::default(),
                         start: 0,
                         length: Q,
                         key,
@@ -1108,7 +1108,7 @@ mod tests {
                     let clip = e.add_midi_clip(track, bar * BAR, BAR, name)?;
                     let source = e.project().clip(clip).unwrap().source;
                     let top = NewNote {
-                        hold: None,
+                        hold: Default::default(),
                         start: 0,
                         length: BAR,
                         key: 127,
@@ -1243,7 +1243,7 @@ mod tests {
             .unwrap();
         let source = other.project().clip(clip).unwrap().source;
         let top = NewNote {
-            hold: None,
+            hold: Default::default(),
             start: 0,
             length: TICKS_PER_QUARTER,
             key: 127,
@@ -1310,7 +1310,7 @@ mod tests {
             e.add_notes(
                 source,
                 &[NewNote {
-                    hold: None,
+                    hold: Default::default(),
                     start: 5300,
                     length: 960,
                     key: 60,

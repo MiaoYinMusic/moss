@@ -136,7 +136,7 @@ fn controllers_are_caught_up_with_and_let_go() {
     .unwrap();
     e.trim_left(&[(clip, BAR)]).unwrap();
     let play = |tick, kind, amount| PlayControl {
-        hold: None,
+        hold: Default::default(),
         tick,
         kind,
         amount,
@@ -583,7 +583,12 @@ fn all_controller_operations_respect_the_instrument_owner() {
         b.thin_controls(source, KNOB, 0.1).map(drop),
         b.delete_control_kind(source, KNOB),
         b.place_controls(source, &[point], "Move"),
-        b.draw_controls(source, ControlKind::PitchBend, 0..20, &[(0, 0.5, None)]),
+        b.draw_controls(
+            source,
+            ControlKind::PitchBend,
+            0..20,
+            &[(0, 0.5, Default::default())],
+        ),
     ] {
         assert!(matches!(result, Err(crate::EditError::Locked { .. })));
     }
@@ -643,24 +648,24 @@ fn a_drawn_course_has_no_event_that_changes_nothing() {
     let clip = clip_with(&mut e, track, 0, &[]);
     let source = e.project().clip(clip).unwrap().source;
     let steps = [(0, 0.0), (BEAT, 0.5), (2 * BEAT, 0.5), (3 * BEAT, -1.0)];
-    let steps = steps.map(|(tick, value)| (tick, value, None));
+    let steps = steps.map(|(tick, value)| (tick, value, Default::default()));
     // The wheel is at rest before its first event, and goes back there.
     e.draw_controls(source, bend, 0..BAR, &steps).unwrap();
     let drawn = [(BEAT, 0.5), (3 * BEAT, -1.0), (BAR, 0.0)];
     assert_eq!(lane(&e, source, bend), drawn);
     // Nobody knows how loud it was before.
-    e.draw_controls(source, volume, 0..BAR, &[(0, 0.0, None)])
+    e.draw_controls(source, volume, 0..BAR, &[(0, 0.0, Default::default())])
         .unwrap();
     assert_eq!(lane(&e, source, volume), [(0, 0.0)]);
     // What is outside of the range is heard as before, with or without an event
     // where the range ends.
     let part = BEAT + 10..3 * BEAT;
-    e.draw_controls(source, bend, part, &[(2 * BEAT, 0.25, None)])
+    e.draw_controls(source, bend, part, &[(2 * BEAT, 0.25, Default::default())])
         .unwrap();
     let expected = [(BEAT, 0.5), (2 * BEAT, 0.25), (3 * BEAT, -1.0), (BAR, 0.0)];
     assert_eq!(lane(&e, source, bend), expected);
     let part = BEAT..2 * BEAT + 10;
-    e.draw_controls(source, bend, part, &[(BEAT, 1.0, None)])
+    e.draw_controls(source, bend, part, &[(BEAT, 1.0, Default::default())])
         .unwrap();
     let expected = [
         (BEAT, 1.0),
@@ -674,10 +679,20 @@ fn a_drawn_course_has_no_event_that_changes_nothing() {
     assert_eq!(lane(&e, source, bend), [(BEAT, 1.0), (BAR, 0.0)]);
     // Nothing plays after the end of the source, so nothing is written there.
     let end = e.project().source(source).unwrap().end;
-    e.draw_controls(source, pedal, BEAT..2 * BEAT, &[(BEAT, 1.0, None)])
-        .unwrap();
-    e.draw_controls(source, pedal, end - BEAT..end, &[(end - BEAT, 1.0, None)])
-        .unwrap();
+    e.draw_controls(
+        source,
+        pedal,
+        BEAT..2 * BEAT,
+        &[(BEAT, 1.0, Default::default())],
+    )
+    .unwrap();
+    e.draw_controls(
+        source,
+        pedal,
+        end - BEAT..end,
+        &[(end - BEAT, 1.0, Default::default())],
+    )
+    .unwrap();
     let presses = [(BEAT, 1.0), (2 * BEAT, 0.0), (end - BEAT, 1.0)];
     assert_eq!(lane(&e, source, pedal), presses);
     assert_eq!(lane(&e, source, volume), [(0, 0.0)]);
@@ -703,7 +718,12 @@ fn what_cannot_be_drawn_leaves_everything_as_it_is() {
         (ControlKind::Controller(128), 0..20, (0, 0.0)),
         (KNOB, 0..20, (0, 0.0)),
     ] {
-        let result = e.draw_controls(source, kind, range.clone(), &[(step.0, step.1, None)]);
+        let result = e.draw_controls(
+            source,
+            kind,
+            range.clone(),
+            &[(step.0, step.1, Default::default())],
+        );
         assert!(result.is_err(), "{kind:?} {range:?} {step:?}");
     }
     assert_eq!(lane(&e, source, bend), [(10, 0.5)]);
