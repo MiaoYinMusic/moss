@@ -1552,6 +1552,24 @@ fn a_take_that_is_deleted_comes_back_for_a_recording_but_not_for_a_drawn_note() 
 }
 
 #[test]
+fn an_old_note_that_the_recording_cuts_does_not_come_back_after_a_trim() {
+    for first in 0..2 {
+        let mut band = Band::new(2);
+        let anna = &mut band.editors[0];
+        let track = anna.keys_track();
+        let old = note(2 * BEAT, 4 * BEAT, 40);
+        let clip = clip_with(anna, track, 0, &[old]);
+        settle_pair(&mut band, 0);
+        band.editors[1].set_clock_correction(60_000);
+        let take = pass(BAR, 2 * BAR, &[(5 * BEAT, 60)]);
+        band.editors[0].play_in(track, Some(clip), &[take]);
+        band.editors[1].trim_left(&[(clip, BAR)]).unwrap();
+        assert_eq!(settle_pair(&mut band, first), []);
+        assert_eq!(keys(&band.editors[0], track), [60]);
+    }
+}
+
+#[test]
 fn a_merged_recording_that_only_an_alias_would_have_gets_a_region_of_its_own() {
     // No takes here. This is as it was without them.
     for late in 0..2 {

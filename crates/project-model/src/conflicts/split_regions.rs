@@ -742,13 +742,25 @@ impl Editor {
                         });
                         continue;
                     }
-                    // Around what was played it has a copy of what was there before.
+                    // Around what was played it has a copy of what was there before. A note that
+                    // sounded where the recording began is shorter in it.
                     let old = folder.takes.iter().take_while(|take| !is_new(take.source));
                     let old: Vec<_> = old.map(|take| self.project.notes(take.source)).collect();
-                    let old = old.iter().flat_map(|notes| notes.iter());
-                    let old: HashSet<_> = old.map(NewNote::from).collect();
+                    let place = |n: &Note| NewNote {
+                        length: 0,
+                        ..NewNote::from(n)
+                    };
+                    let mut lengths = HashMap::<_, Ticks>::new();
+                    for note in old.iter().flat_map(|notes| notes.iter()) {
+                        let length = lengths.entry(place(note)).or_default();
+                        *length = note.length.max(*length);
+                    }
+                    let is_played = |n: &&Note| {
+                        let old = lengths.get(&place(n));
+                        old.is_none_or(|length| n.length > *length)
+                    };
                     let new = self.project.notes(take.source);
-                    let new = new.iter().filter(|n| !old.contains(&NewNote::from(*n)));
+                    let new = new.iter().filter(is_played);
                     notes.extend(new.map(|note| note.id.0));
                     played.entry(take.source.0).or_default();
                 }
