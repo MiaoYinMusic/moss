@@ -695,7 +695,8 @@ impl Editor {
     fn played_in(&self, change: &Change) -> BTreeMap<ObjectId, Vec<Played>> {
         let mut played = BTreeMap::<_, Vec<_>>::new();
         let mut notes = HashSet::new();
-        // What a region had before is no recording of this change.
+        // The first take has what the region had. If that was recorded by this change as well,
+        // its notes count like all others.
         let takes = change.writes.iter().filter(|w| w.field == Field::NOTES);
         let takes = takes.filter(|w| !w.object.is_original_take());
         let takes: Vec<_> = takes.map(|w| &w.value).collect();
