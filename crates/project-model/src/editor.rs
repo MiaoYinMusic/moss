@@ -103,7 +103,7 @@ fn compacted(writes: impl IntoIterator<Item = (Write, Option<Entry>)>) -> (Writt
 const LARGE: usize = 3584 * 1024;
 
 /// The label of the steps before that of a large recording, see [`Editor::finish_in_parts`].
-pub(crate) const PREPARE_TAKES: &str = "Prepare MIDI Takes";
+const PREPARE_TAKES: &str = "Prepare MIDI Takes";
 
 /// About 2.5 MiB if each of them moves a knob of a plug-in.
 const WRITES_IN_A_PART: usize = 24_000;
@@ -1142,12 +1142,14 @@ impl Editor {
         mut draft: Draft,
         sources: &BTreeSet<ObjectId>,
     ) -> Result<(), EditError> {
-        let is_music = |write: &Write| match write.value {
+        let events = draft.change.writes.iter().filter_map(|w| match w.value {
             Value::Birth(Birth::Note { source, .. } | Birth::Control { source, .. }) => {
-                sources.contains(&source.0)
+                sources.contains(&source.0).then_some(w.object)
             }
-            _ => sources.contains(&write.object),
-        };
+            _ => None,
+        });
+        let music: HashSet<_> = events.chain(sources.iter().copied()).collect();
+        let is_music = |write: &Write| music.contains(&write.object);
         // If the last step would still be too large, keep the gesture in one piece.
         let writes = std::mem::take(&mut draft.change.writes);
         let before = std::mem::take(&mut draft.before);
@@ -1165,14 +1167,17 @@ impl Editor {
         }
         self.project = Project::of(&self.document);
         let change = draft.change;
-        let music: Vec<_> = writes.into_iter().filter(is_music).collect();
+        let writes: Vec<_> = writes.into_iter().filter(is_music).collect();
         let write = |editor: &mut Self, writes: &[Write]| {
             for w in writes {
                 editor.put_from(w.object, w.field, w.value.clone(), w.origin);
             }
         };
-        for part in music.chunks(WRITES_IN_A_PART) {
+        for part in writes.chunks(WRITES_IN_A_PART) {
             self.edit(ChangeKind::Automatic, PREPARE_TAKES, |editor| {
+                if let Some(draft) = &mut editor.draft {
+                    draft.change.prepare_takes();
+                }
                 write(editor, part);
                 Ok(())
             })?;

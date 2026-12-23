@@ -748,9 +748,12 @@ fn a_long_region_with_twelve_takes_and_its_undo_can_be_shared() {
     assert!(e.project().clip(copy).is_none());
     check(&e);
     let changes = e.take_outgoing();
-    for step in changes.iter().filter(|c| c.label == "Prepare MIDI Takes") {
+    for step in changes
+        .iter()
+        .filter(|c| c.kind == crate::ChangeKind::Automatic)
+    {
         assert!(step.writes.iter().all(|w| w.field != Field::NOTES));
-        assert!(step.to_bytes()[0] < 4);
+        assert_eq!(step.to_bytes()[0], 4);
     }
     let sizes = changes.iter().map(|change| change.to_bytes().len());
     assert!(sizes.max().unwrap() <= 3584 * 1024);
@@ -1025,12 +1028,12 @@ fn recording_into_an_empty_region_with_a_large_first_pass_and_its_undo_fit_on_th
     let before = e.project().clip(clip).cloned();
     e.take_outgoing();
     e.play_in(track, Some(clip), &two_passes_with_controls(150_000));
+    let mut changes = e.take_outgoing();
+    assert!(changes.len() > 2);
+    assert!(changes.iter().all(|step| step.to_bytes()[0] == 4));
     e.undo(UndoScope::Edits).unwrap();
-    let sizes: Vec<_> = e
-        .take_outgoing()
-        .iter()
-        .map(|c| c.to_bytes().len())
-        .collect();
+    changes.extend(e.take_outgoing());
+    let sizes: Vec<_> = changes.iter().map(|c| c.to_bytes().len()).collect();
     assert!(sizes.iter().all(|size| *size < 4_194_304), "{sizes:?}");
     assert_eq!(e.project().clip(clip).cloned(), before);
     assert!(e.project().controls(e.source_of(clip)).is_empty());
@@ -1110,8 +1113,15 @@ fn going_back_leaves_a_recording_alone_that_is_still_on_its_way() {
     let first = sent.len() as u64 + 1;
     other.receive(sent).unwrap();
     let clip = e.play_in(track, None, &two_passes_with_controls(150_000));
-    let mut parts = (first..).zip(e.take_outgoing());
-    other.receive(parts.next()).unwrap();
+    let mut changes = e.take_outgoing();
+    for step in &mut changes {
+        step.label = "Préparer".into();
+    }
+    let mut parts = (first..).zip(changes);
+    let part = parts.next().unwrap();
+    let between = part.1.id;
+    other.receive([part, parts.next().unwrap()]).unwrap();
+    other.go_back_to(between).unwrap();
     other.go_back_to(before).unwrap();
     other.receive(parts).unwrap();
     assert_eq!(keys(&other, track), [62]);
@@ -2344,4 +2354,38 @@ fn a_copy_of_a_take_without_a_player_is_an_ordinary_region() {
     let copy = e.copy_clips(&[at], false).unwrap()[0];
     assert!(e.project().clip(copy).unwrap().chosen.is_none());
     assert_eq!(keys(&e, track), [62, 62]);
+}
+
+#[test]
+fn every_adjustment_of_a_held_wheel_reaches_the_other_copy_in_small_steps() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.keys_track();
+    let edge = 1024 * BEAT;
+    let a = e.add_midi_clip(track, 0, edge, "").unwrap();
+    let b = e.add_midi_clip(track, edge, BAR, "").unwrap();
+    let id = e.new_id();
+    let wheel = ControlKind::Controller(1);
+    let mut left = pass(0, edge, &[(BEAT, 60)]);
+    left.controls = (0..170_000)
+        .map(|i| {
+            let mut c = control(i * 90, wheel, 0.25 + (i % 2) as f32 / 4.);
+            c.hold.to = Some(id);
+            c
+        })
+        .collect();
+    let mut right = pass(edge, edge + BAR, &[(edge, 62)]);
+    let mut again = control(edge, wheel, 0.5);
+    again.hold.from = Some(id);
+    right.controls.push(again);
+    e.group("Record", |e| {
+        e.record_midi_takes(track, Some(a), &[left], Some(0))?;
+        e.record_midi_takes(track, Some(b), &[right], Some(0))
+    })
+    .unwrap();
+    band.sync(0);
+    let sizes: Vec<_> = band.server.iter().map(|c| c.to_bytes().len()).collect();
+    assert!(sizes.iter().all(|&n| n < 4 * 1024 * 1024), "{sizes:?}");
+    assert!(*sizes.last().unwrap() < 4096);
+    band.sync_all();
 }

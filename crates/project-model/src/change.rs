@@ -463,8 +463,23 @@ impl Change {
         }
     }
 
+    /// An older reader must stop at the first part of a large recording. With only a part of
+    /// it, going back would delete that for everybody.
+    pub(crate) fn prepare_takes(&mut self) {
+        self.format = MIDI_TAKES;
+    }
+
+    /// Whether it only holds notes for takes that a later step brings. Nothing else has this
+    /// format without a take.
+    pub(crate) fn prepares_takes(&self) -> bool {
+        self.kind == ChangeKind::Automatic
+            && self.format == MIDI_TAKES
+            && self.writes.iter().all(|w| w.field != Field::NOTES)
+    }
+
     // Decide once when the author finishes the gesture. Forwarding a change
-    // must never raise or lower the version chosen by another writer.
+    // must never raise or lower the version chosen by another writer. `prepare_takes` can have
+    // chosen a higher one already.
     pub(crate) fn finish(&mut self, seen: u64, document: &crate::Document) {
         self.seen = seen;
         // A take of notes cannot be restored without an earlier write of NOTES.
@@ -479,9 +494,9 @@ impl Change {
                     && !w.deletes()
                     && document.value(w.object, Field::BIRTH).needs_format_three()
         }) {
-            self.format = PLUGINS;
+            self.format = self.format.max(PLUGINS);
         } else if !self.writes.iter().all(Write::fits_original) {
-            self.format = EXTENDED;
+            self.format = self.format.max(EXTENDED);
         }
     }
 
