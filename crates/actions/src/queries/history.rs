@@ -192,6 +192,31 @@ impl ActionRunner {
         ] {
             answer[kind] = json!([]);
         }
+        // What Moss has added to a step since belongs to none of its actions.
+        if let [id] = ids[..] {
+            let actions = s.editor().actions_of(id);
+            more = actions.len().saturating_sub(skip.saturating_add(MOST));
+            let rows = actions.iter().enumerate().skip(skip).take(MOST);
+            let rows = rows.map(|(i, action)| {
+                let mut row = names.row_of(&action.things);
+                row["action"] = json!(i + 1);
+                row["do"] = json!(action.name);
+                if action.is_undone {
+                    row["undone"] = json!(true);
+                }
+                if let Some(ids) = row["ids"].as_array_mut()
+                    && ids.len() > SHOWN
+                {
+                    let hidden = ids.len() - SHOWN;
+                    ids.truncate(SHOWN);
+                    row["more_ids"] = json!(hidden);
+                }
+                row
+            });
+            if !actions.is_empty() {
+                answer["actions"] = rows.collect();
+            }
+        }
         for (object, writes) in s.editor().history_writes(&ids) {
             let (kind, thing) = Thing::history_object(object);
             let count = counts.entry(kind).or_insert(0usize);

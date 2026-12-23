@@ -38,6 +38,8 @@ Use `read project` for the main track and subtracks of a [track stack](editing.m
 
 Moss spends about 50 ms per page testing undos. It omits the field for steps it hasn’t tested in time. An agent’s undo has its own step number. Redo makes the original step active again. Edits in the window have no step number. Send `{"kind":"history","step":12}` to inspect step 12 for the current person.
 
+`actions` lists the actions of that request. Each row has the number `action`, the name `do` and up to 20 `ids` of what it changed, with the rest counted in `more_ids`. Without IDs, `what` names the category. `"undone":true` marks an action that is undone. Pass the numbers to [`undo`](mcp.md#undo-and-redo) to take back single actions.
+
 Other people’s steps include a name, as in `"B 12"`. Moss numbers duplicate names. Copy the whole value to look up the step. Results list short IDs and `fields` by category. Regions include counts of notes added, changed and deleted. Curves include the first and last positions written. Curves use `target` and tempo points, time signatures and key signatures use `at` in place of IDs.
 
 Each category returns up to 100 entries. All share one `skip`. Add `region`, as in `{"kind":"history","step":12,"region":"r1"}`, to compare just the MIDI notes in that region before and after the step.

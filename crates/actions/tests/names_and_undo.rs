@@ -3,7 +3,7 @@
 #[path = "../../project-session/tests/support.rs"]
 mod support;
 
-use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, StepNumber, Undo};
+use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, Undo};
 use moss_project_model::{
     Automated, Bpm, Clip, FileHash, FlexPoint, NewNote, NewRecording, NewTake, NewTakes, Note,
     Project, TICKS_PER_WHOLE, TrackId, TrackKind, UndoScope,
@@ -1328,11 +1328,7 @@ fn selective_undo_preserves_later_music() {
                 assert!(undoable.is_null() || undoable == false, "{at}: {why}");
                 assert_eq!(s.editor().document(), &document, "{at}");
                 refused += usize::from(index + 1 < log.len());
-                let part = Undo {
-                    step: Some(StepNumber::Here(task)),
-                    steps: None,
-                    partly: true,
-                };
+                let part = Undo::parse(json!({"step":task,"partly":true})).unwrap();
                 let answer = desks[actor].undo(&mut s, part);
                 assert_eq!(
                     why.text.contains("partly:true"),
@@ -2430,4 +2426,467 @@ fn after_a_reconnect_the_numbers_of_selected_notes_count() {
     next.look(&s, &pointing);
     send(&mut next, &mut s, up).unwrap();
     assert_eq!(s.project().notes(clip.source)[0].key, 61);
+}
+
+fn chosen(step: u64, actions: &[usize]) -> Undo {
+    Undo::parse(json!({"step":step,"actions":actions})).unwrap()
+}
+
+/// The actions of a step as the history lists them.
+fn listed(d: &mut ActionRunner, s: &mut Rig, step: u64) -> Vec<Value> {
+    let query = json!({"kind":"history","step":step});
+    let mut answer = d.read(s, &Pointing::default(), query).unwrap();
+    match answer["actions"].take() {
+        Value::Array(rows) => rows,
+        _ => panic!("no actions in {answer}"),
+    }
+}
+
+/// The song of [`song`] and a step with several things that have to do with each other or not.
+fn mixed_step() -> (ActionRunner, Rig, u64) {
+    let (mut d, mut s) = song();
+    let actions = json!([
+        {"do":"set_tempo","at":"1","bpm":93},
+        {"do":"add_track","kind":"instrument","name":"Pad","as":"pad"},
+        {"do":"add_region","track":"pad","at":"1","length":"1 bar","notes":[["1","1/4",48,70]],"as":"chords"},
+        {"do":"set_strip","track":"Keys","volume_db":-6},
+        {"do":"change_notes","regions":"r1","velocity":40},
+        {"do":"add_notes","region":"r1","notes":[["1.3","1/8",64,90]]}
+    ]);
+    let mixed = step(&mut d, &mut s, actions);
+    (d, s, mixed)
+}
+
+#[test]
+fn one_action_of_a_step_is_undone_and_redone() {
+    let (mut d, mut s, mixed) = mixed_step();
+    let rows = listed(&mut d, &mut s, mixed);
+    let row = |action, name: &str, id: &str| json!({"action":action,"do":name,"ids":[id]});
+    assert_eq!(
+        rows,
+        [
+            json!({"action":1,"do":"set_tempo","ids":[],"what":["project"]}),
+            row(2, "add_track", "t2"),
+            row(3, "add_region", "r2"),
+            row(4, "set_strip", "t1"),
+            row(5, "change_notes", "r1"),
+            row(6, "add_notes", "r1"),
+        ]
+    );
+    let all = s.project().clone();
+    let keys = all.tracks_in_order()[0].id;
+    let volume = |s: &Rig| s.project().track(keys).unwrap().volume_db;
+    let velocities = |s: &Rig| -> Vec<u8> {
+        let notes = s
+            .project()
+            .notes(s.project().clips().next().unwrap().source);
+        notes.iter().map(|note| note.velocity).collect()
+    };
+
+    let answer = d.undo(&mut s, chosen(mixed, &[4])).unwrap();
+    assert_eq!(answer["undone"], mixed);
+    assert_eq!(answer["actions"], json!([4]));
+    assert!(answer.get("left_out").is_none(), "{answer}");
+    assert_eq!(volume(&s), 0.0);
+    assert_eq!(s.project().bpm().get(), 93.0);
+    assert_eq!(s.project().clips().len(), 2);
+    assert_eq!(velocities(&s), [40, 90]);
+    let last = s.history().last().unwrap().clone();
+    assert_eq!(last.label, "Undo Part of Arrange");
+    assert!(last.author.agent.is_some_and(|a| a.name == "Band"));
+    let undone: Vec<_> = (listed(&mut d, &mut s, mixed).iter())
+        .map(|row| row["undone"] == true)
+        .collect();
+    assert_eq!(undone, [false, false, false, true, false, false]);
+    let again = d.undo(&mut s, chosen(mixed, &[4])).unwrap_err().text;
+    assert!(again.contains("action 4 was already undone"), "{again}");
+
+    // Two actions can have to do with the same region and still go one by one.
+    let notes = d.undo(&mut s, chosen(mixed, &[5])).unwrap();
+    assert_eq!(velocities(&s), [80, 90]);
+    let receipt = |answer: &Value| answer["step"].as_u64().unwrap();
+    d.undo(&mut s, receipt(&notes)).unwrap();
+    assert_eq!(velocities(&s), [40, 90]);
+
+    // The undo is a step like any other. It outlives the connection and the program.
+    drop(d);
+    s.open();
+    let mut d = ActionRunner::new("Band");
+    d.undo(&mut s, receipt(&answer)).unwrap();
+    assert_eq!(s.project(), &all);
+    assert!(
+        listed(&mut d, &mut s, mixed)
+            .iter()
+            .all(|row| row["undone"].is_null())
+    );
+    let answer = d.undo(&mut s, chosen(mixed, &[6, 1])).unwrap();
+    assert_eq!(velocities(&s), [40]);
+    assert_eq!(s.project().bpm().get(), 120.0);
+    d.undo(&mut s, receipt(&answer)).unwrap();
+    assert_eq!(s.project(), &all);
+}
+
+#[test]
+fn an_action_stays_if_others_were_built_on_it() {
+    let (mut d, mut s, mixed) = mixed_step();
+    let refused = |d: &mut ActionRunner, s: &mut Rig, step, actions: &[usize], words: &[&str]| {
+        let before = s.project().clone();
+        let steps = s.history().len();
+        let why = d.undo(s, chosen(step, actions)).unwrap_err().text;
+        for word in words {
+            assert!(why.contains(word), "{why} lacks {word}");
+        }
+        assert_eq!((s.project(), s.history().len()), (&before, steps));
+    };
+    // The region is on the track of that step.
+    let words = ["action 3 has", "Use actions:[2, 3] to undo them together."];
+    refused(&mut d, &mut s, mixed, &[2], &words);
+    // One that was built on another goes without it.
+    let region = d.undo(&mut s, chosen(mixed, &[3])).unwrap()["step"].as_u64();
+    assert_eq!(s.project().tracks_in_order().len(), 2);
+    assert_eq!(s.project().clips().len(), 1);
+    d.undo(&mut s, region.unwrap()).unwrap();
+
+    // Also if a later step was built on it. That one can go first.
+    let actions = json!([{"do":"change_notes","regions":"r1","velocity":99}]);
+    let louder = step(&mut d, &mut s, actions);
+    let first = format!("Undo step {louder} first.");
+    refused(&mut d, &mut s, mixed, &[5], &["the notes", &first]);
+    d.undo(&mut s, chosen(mixed, &[2, 3])).unwrap();
+    assert_eq!(s.project().tracks_in_order().len(), 1);
+    d.undo(&mut s, louder).unwrap();
+    d.undo(&mut s, chosen(mixed, &[5])).unwrap();
+    // What is left of the step goes as a whole.
+    d.undo(&mut s, mixed).unwrap();
+    let (_, fresh) = song();
+    assert_eq!(s.project().bpm(), fresh.project().bpm());
+    assert!(
+        s.history()
+            .iter()
+            .any(|h| h.is_undone && h.label == "Arrange")
+    );
+    let gone = d.undo(&mut s, chosen(mixed, &[1])).unwrap_err().text;
+    assert!(gone.contains("already undone"), "{gone}");
+}
+
+/// Two sections of two bars, and behind them a region and a marker at bar 5.
+fn song_with_sections() -> (ActionRunner, Rig) {
+    let (mut d, mut s) = song();
+    let actions = json!([
+        {"do":"add_track","kind":"instrument","name":"Other"},
+        {"do":"add_region","track":"Other","at":"5","length":"1 bar","notes":[["5.1","1/8",50,80]]},
+        {"do":"add_marker","name":"Coda","at":"5"},
+        {"do":"add_section","name":"Intro","length":"2 bars"},
+        {"do":"add_section","name":"Verse","length":"2 bars"}
+    ]);
+    step(&mut d, &mut s, actions);
+    (d, s)
+}
+
+/// The names of the sections, and at which beat the regions and the markers are.
+fn places(s: &Rig) -> (Vec<String>, Vec<i64>, Vec<i64>) {
+    let p = s.project();
+    let beat = |tick: i64| tick / (TICKS_PER_WHOLE / 4);
+    let mut regions: Vec<_> = p.clips().map(|clip| beat(clip.start)).collect();
+    regions.sort_unstable();
+    let sections = p.song_sections().iter().map(|section| section.name.clone());
+    let markers = p.markers().iter().map(|marker| beat(marker.tick));
+    (sections.collect(), regions, markers.collect())
+}
+
+/// Something is deleted and the sections move, in one request. What has come back goes along
+/// when the sections go back, no matter who does that and how.
+#[test]
+fn what_an_action_brought_back_follows_the_sections_of_its_step() {
+    #[derive(Debug)]
+    enum Rest {
+        Action,
+        Step,
+        Partly,
+        ByHand,
+    }
+    for gone in [
+        json!({"do":"delete_regions","regions":"r2"}),
+        json!({"do":"delete_marker","marker":"m1"}),
+        json!({"do":"delete_track","track":"Other"}),
+    ] {
+        for rest in [Rest::Action, Rest::Step, Rest::Partly, Rest::ByHand] {
+            let at = format!("{gone} {rest:?}");
+            let (mut d, mut s) = song_with_sections();
+            let before = places(&s);
+            let actions = json!([
+                gone,
+                {"do":"copy_sections","sections":["a1"]},
+                {"do":"set_strip","track":"Keys","pan":20}
+            ]);
+            let mixed = step(&mut d, &mut s, actions);
+            d.undo(&mut s, chosen(mixed, &[1])).unwrap();
+            let (sections, regions, markers) = places(&s);
+            assert_eq!(sections, ["Intro", "Verse", "Intro"], "{at}");
+            assert_eq!(
+                (regions.last(), &markers[..]),
+                (Some(&24), &[24][..]),
+                "{at}"
+            );
+            let answer = match rest {
+                Rest::Action => d.undo(&mut s, chosen(mixed, &[2])).unwrap(),
+                Rest::Step => d.undo(&mut s, mixed).unwrap(),
+                Rest::Partly => {
+                    let part = json!({"step":mixed,"partly":true});
+                    d.undo(&mut s, Undo::parse(part).unwrap()).unwrap()
+                }
+                Rest::ByHand => {
+                    let history = s.history();
+                    let agent = |h: &moss_project_model::HistoryEntry| h.author.agent.clone();
+                    let mut steps = history.iter();
+                    let made = steps.find(|h| agent(h).is_some_and(|a| a.task == mixed));
+                    let id = made.unwrap().id;
+                    s.edit(|e| e.undo_changes(&[id])).unwrap();
+                    json!({})
+                }
+            };
+            assert!(answer.get("left_out").is_none(), "{at}: {answer}");
+            assert_eq!(places(&s), before, "{at}");
+        }
+    }
+}
+
+/// The section moves of another action have nothing to do with an action, neither with its
+/// redo nor with what counts as undone.
+#[test]
+fn an_action_is_judged_by_itself_beside_moved_sections() {
+    let (mut d, mut s) = song_with_sections();
+    let actions = json!([
+        {"do":"add_section","name":"Outro","length":"2 bars"},
+        {"do":"move_sections","sections":["a2"],"before":"a1"}
+    ]);
+    let mixed = step(&mut d, &mut s, actions);
+    let receipt = d.undo(&mut s, chosen(mixed, &[1])).unwrap()["step"].take();
+    let add = json!([{"do":"add_region","track":"Other","at":"6","length":"1 bar"}]);
+    step(&mut d, &mut s, add);
+    let (_, regions, _) = places(&s);
+    d.undo(&mut s, receipt.as_u64().unwrap()).unwrap();
+    assert_eq!(places(&s).0, ["Verse", "Intro", "Outro"]);
+    assert_eq!(places(&s).1, regions);
+
+    // It comes back at another place than where the first action had put it, but that is not
+    // the undo of the first one.
+    let (mut d, mut s) = song_with_sections();
+    let before = places(&s);
+    let actions = json!([
+        {"do":"move_regions","regions":"r2","by":"1 beat"},
+        {"do":"delete_track","track":"Other"},
+        {"do":"copy_sections","sections":["a1"]}
+    ]);
+    let mixed = step(&mut d, &mut s, actions);
+    d.undo(&mut s, chosen(mixed, &[2])).unwrap();
+    let undone = |d: &mut ActionRunner, s: &mut Rig| -> Vec<bool> {
+        let rows = listed(d, s, mixed);
+        rows.iter().map(|row| row["undone"] == true).collect()
+    };
+    assert_eq!(undone(&mut d, &mut s), [false, true, false]);
+    d.undo(&mut s, mixed).unwrap();
+    assert_eq!(undone(&mut d, &mut s), [true; 3]);
+    assert_eq!(places(&s), before);
+}
+
+/// The step remembers each value between two actions.
+#[test]
+fn actions_that_wrote_the_same_value_go_one_by_one_or_together() {
+    let (mut d, mut s) = song();
+    let twice = json!([
+        {"do":"set_strip","track":"Keys","volume_db":-3},
+        {"do":"set_strip","track":"Keys","pan":10},
+        {"do":"set_strip","track":"Keys","volume_db":-9}
+    ]);
+    let twice = step(&mut d, &mut s, twice);
+    let strip = |s: &Rig| {
+        let keys = s.project().tracks_in_order()[0];
+        (keys.volume_db, keys.pan != 0.0)
+    };
+    let why = d.undo(&mut s, chosen(twice, &[1])).unwrap_err().text;
+    assert!(
+        why.contains("action 3 has changed the track “Keys” since"),
+        "{why}"
+    );
+    assert!(
+        why.contains("Use actions:[1, 3] to undo them together."),
+        "{why}"
+    );
+    // Also after the program was closed.
+    s.open();
+    let mut d = ActionRunner::new("Band");
+    let last = d.undo(&mut s, chosen(twice, &[3])).unwrap();
+    assert_eq!(strip(&s), (-3.0, true));
+    d.undo(&mut s, last["step"].as_u64().unwrap()).unwrap();
+    assert_eq!(strip(&s), (-9.0, true));
+    let both = d.undo(&mut s, chosen(twice, &[1, 3])).unwrap();
+    assert!(both.get("left_out").is_none(), "{both}");
+    assert_eq!(strip(&s), (0.0, true));
+    // The last one takes the step along.
+    d.undo(&mut s, chosen(twice, &[2])).unwrap();
+    assert_eq!(s.history().last().unwrap().label, "Undo Arrange");
+    let gone = d.undo(&mut s, twice).unwrap_err().text;
+    assert!(gone.contains("already undone"), "{gone}");
+
+    // Moss names all that has to go together, and then it can.
+    for actions in [
+        json!([
+            {"do":"add_region","track":"Keys","at":"5","length":"1 bar","notes":[["5.1","1/8",50,80]],"as":"n"},
+            {"do":"add_track","kind":"instrument","name":"New"},
+            {"do":"move_regions","regions":"n","track":"New"}
+        ]),
+        json!([
+            {"do":"copy_regions","regions":"r1","to":"6","alias":true,"as":"c"},
+            {"do":"make_independent","regions":"c"},
+            {"do":"transpose","regions":"c","semitones":3}
+        ]),
+        json!([
+            {"do":"split_regions","regions":"r1","at":["1.3"]},
+            {"do":"join_regions","regions":{"track":"Keys","from":"1","to":"2"}},
+            {"do":"set_strip","track":"Keys","mute":true}
+        ]),
+    ] {
+        let (mut d, mut s) = song();
+        let before = s.project().clone();
+        let count = actions.as_array().unwrap().len();
+        let mixed = step(&mut d, &mut s, actions.clone());
+        let after = s.project().clone();
+        for one in 1..=count {
+            let mut wanted = vec![one];
+            let answer = loop {
+                match d.undo(&mut s, chosen(mixed, &wanted)) {
+                    Ok(answer) => break answer,
+                    Err(why) => {
+                        let list = why.text.split_once("Use actions:[");
+                        let list = list.unwrap_or_else(|| panic!("{actions} {why}")).1;
+                        let list = list.split_once(']').unwrap().0.split(", ");
+                        let more: Vec<_> = list.map(|n| n.parse().unwrap()).collect();
+                        assert!(more.len() > wanted.len(), "{actions} {why}");
+                        wanted = more;
+                    }
+                }
+            };
+            assert!(answer.get("left_out").is_none(), "{actions} {answer}");
+            if wanted.len() == count {
+                assert!(
+                    s.project().clips().eq(before.clips()),
+                    "{actions} {wanted:?}"
+                );
+            }
+            d.undo(&mut s, answer["step"].as_u64().unwrap()).unwrap();
+            assert_eq!(s.project(), &after, "{actions} {wanted:?}");
+        }
+    }
+}
+
+/// The list says what was undone, also if nothing in the song shows it, and after a redo of
+/// something else.
+#[test]
+fn the_list_shows_which_actions_are_undone() {
+    let (mut d, mut s) = song();
+    let ride = |db: i32| {
+        json!({"do":"write_automation","target":{"track":"Keys","control":"volume"},
+            "points":[["1",db],["2",db - 3]],"from":"1","to":"2"})
+    };
+    let pan = json!({"do":"set_strip","track":"Keys","pan":20});
+    let mixed = step(&mut d, &mut s, json!([ride(-3), ride(-9), pan]));
+    let undone = |d: &mut ActionRunner, s: &mut Rig, step| -> Vec<bool> {
+        let rows = listed(d, s, step);
+        rows.iter().map(|row| row["undone"] == true).collect()
+    };
+    d.undo(&mut s, chosen(mixed, &[1, 2])).unwrap();
+    assert_eq!(undone(&mut d, &mut s, mixed), [true, true, false]);
+    let again = d.undo(&mut s, chosen(mixed, &[1, 2])).unwrap_err().text;
+    assert!(again.contains("action 1 was already undone"), "{again}");
+    d.undo(&mut s, chosen(mixed, &[3])).unwrap();
+    assert_eq!(undone(&mut d, &mut s, mixed), [true; 3]);
+    let page = json!({"kind":"history"});
+    let page = d.read(&mut s, &Pointing::default(), page).unwrap();
+    let rows = page["items"].as_array().unwrap();
+    let row = rows.iter().find(|row| row["step"] == mixed).unwrap();
+    assert!(row["undone"] == true && row["undoable"] != true, "{row}");
+
+    // The track comes back without the volume, which was undone before.
+    let actions = json!([
+        {"do":"add_track","kind":"instrument","name":"Pad","as":"pad"},
+        {"do":"set_strip","track":"pad","volume_db":-6},
+        {"do":"set_strip","track":"Keys","pan":30}
+    ]);
+    let mixed = step(&mut d, &mut s, actions);
+    d.undo(&mut s, chosen(mixed, &[2])).unwrap();
+    let track = d.undo(&mut s, chosen(mixed, &[1])).unwrap()["step"].as_u64();
+    assert_eq!(undone(&mut d, &mut s, mixed), [true, true, false]);
+    d.undo(&mut s, track.unwrap()).unwrap();
+    assert_eq!(undone(&mut d, &mut s, mixed), [false, true, false]);
+    let pad = s.project().tracks_in_order()[1];
+    assert_eq!((pad.name.as_str(), pad.volume_db), ("Pad", 0.0));
+}
+
+#[test]
+fn actions_are_chosen_from_one_active_step() {
+    let (mut d, mut s, mixed) = mixed_step();
+    let receipt = d.undo(&mut s, chosen(mixed, &[4])).unwrap()["step"].take();
+    let before = s.editor().document().clone();
+    for (wanted, words) in [
+        (json!({"step":mixed,"actions":[7]}), "only actions 1 to 6"),
+        (json!({"step":mixed,"actions":[0]}), "only actions 1 to 6"),
+        (json!({"step":mixed,"actions":[]}), "one or more actions"),
+        (
+            json!({"step":mixed,"actions":[1],"partly":true}),
+            "leave out partly",
+        ),
+        (json!({"steps":[mixed],"actions":[1]}), "only with one step"),
+        (json!({"actions":[1]}), "Give one step"),
+        (json!({"step":receipt,"actions":[1]}), "redo it in full"),
+    ] {
+        let error = d.undo(&mut s, Undo::parse(wanted).unwrap()).unwrap_err();
+        assert!(error.text.contains(words), "{error} lacks {words}");
+    }
+    assert_eq!(s.editor().document(), &before);
+}
+
+#[test]
+fn a_note_of_a_step_undone_in_part_keeps_the_edge() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    step(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"instrument","name":"Keys"},
+            {"do":"add_region","track":"Keys","at":"1","length":"8 bars","notes":[["1.2","1/8",60,80]]}
+        ]),
+    );
+    step(
+        &mut d,
+        &mut s,
+        json!([{"do":"trim_region","region":"r1","to":"3"}]),
+    );
+    let edge = step(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"trim_region","region":"r1","to":"9"},
+            {"do":"add_marker","at":"1","name":"Here"}
+        ]),
+    );
+    let music = step(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_notes","region":"r1","notes":[["6","1/8",99,80]]},
+            {"do":"add_marker","at":"5","name":"There"}
+        ]),
+    );
+    d.undo(&mut s, chosen(music, &[2])).unwrap();
+    let why = d.undo(&mut s, chosen(edge, &[1])).unwrap_err().text;
+    assert!(why.contains(&format!("Undo step {music} first.")), "{why}");
+    let track = s.project().tracks_in_order()[0].id;
+    assert!(
+        s.project()
+            .performance(track)
+            .notes
+            .iter()
+            .any(|n| n.key == 99)
+    );
 }

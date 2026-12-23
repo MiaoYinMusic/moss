@@ -1188,6 +1188,64 @@ fn undo_after_a_redo_does_not_follow_the_section_twice() {
     }
 }
 
+/// An agent adds a section at the end and something else. Nobody has copied a section there, so
+/// nothing moves, also if the two are undone together and redone. `in_part` is the undo of one
+/// action, which looks at the others in a copy of the history.
+#[test]
+fn a_section_that_is_added_beside_other_music_moves_nothing() {
+    for n in 0..12 {
+        let (together, in_part, taken_back) = (n % 2 == 0, n / 2 % 2 == 0, n / 4);
+        let mut e = editor(0);
+        let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+        e.add_song_section("A", 8 * BAR).unwrap();
+        let region = e.add_midi_clip(track, 10 * BAR, BAR, "R").unwrap();
+        let last = |e: &Editor| e.history().last().unwrap().id;
+        e.set_agent(Some(agent(9)));
+        let delete = |e: &mut Editor| {
+            e.begin_action("delete");
+            e.delete_clips(&[region])?;
+            e.begin_action("add_marker");
+            e.add_marker(0, "Start").map(drop)
+        };
+        e.group("Delete", delete).unwrap();
+        let deletion = [last(&e)];
+
+        let section = |e: &mut Editor| e.add_song_section("B", 4 * BAR).map(drop);
+        let marker = |e: &mut Editor| e.add_marker(BAR, "Here").map(drop);
+        let mut ids = Vec::new();
+        e.set_agent(Some(agent(1)));
+        if together {
+            let both = |e: &mut Editor| {
+                e.begin_action("add_section");
+                section(e)?;
+                e.begin_action("add_marker");
+                marker(e)
+            };
+            e.group("Both", both).unwrap();
+        } else {
+            section(&mut e).unwrap();
+            ids.push(last(&e));
+            marker(&mut e).unwrap();
+        }
+        ids.push(last(&e));
+        e.set_agent(None);
+        for task in 1..=taken_back {
+            e.undo_agent_changes(&ids, agent(task + 1), task).unwrap();
+            ids = vec![last(&e)];
+        }
+
+        let ok = |_: &_| Ok(());
+        let told = match in_part {
+            true => e.undo_agent_actions(&deletion, agent(10), &[9], &[1], ok),
+            false => e.undo_agent_changes_checked(&deletion, agent(10), &[9], ok),
+        };
+        check(&e);
+        let at = e.project().clip(region).unwrap().start / BAR;
+        let case = format!("{together} {in_part} {taken_back} {told:?}");
+        assert_eq!((at, told.unwrap().len()), (10, 0), "{case}");
+    }
+}
+
 /// It had been deleted once, and the sections have moved since.
 #[test]
 fn undo_of_a_copied_section_leaves_everything_where_it_was() {
