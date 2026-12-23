@@ -51,11 +51,18 @@ pub(crate) trait Hosted {
 }
 
 pub(crate) trait HostedProcessor: AudioProcessor {
+    /// Whether the plug-in has refused the last block, which is silent then.
+    fn has_refused(&self) -> bool {
+        false
+    }
     fn flush(&mut self) {}
     fn stop(&mut self) {}
 }
 
 impl HostedProcessor for crate::vst3::processor::Processor {
+    fn has_refused(&self) -> bool {
+        self.refused
+    }
     fn flush(&mut self) {
         self.flush_if_idle();
     }

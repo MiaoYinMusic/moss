@@ -101,7 +101,8 @@ impl PluginProcess {
 
     /// Loads a separate instance for a bounce. Use its processor on a render
     /// thread only. It waits up to 20 seconds per block regardless of the
-    /// callback deadline. Discard the render if `timing().late` is nonzero.
+    /// callback deadline. Discard the render if `timing().late` or
+    /// `timing().refused` is nonzero.
     pub async fn load_offline(
         info: &PluginInfo,
         config: AudioConfig,
@@ -811,6 +812,7 @@ mod tests {
     use moss_audio_engine::{NoteEvent, NoteKind};
 
     use super::*;
+    use crate::process::shared_memory::ReceivedBlock;
 
     // No supervisor. The test supplies replies and decides when the child exits.
     fn process() -> Process {
@@ -886,6 +888,124 @@ mod tests {
             false => NoteKind::Off,
         };
         NoteEvent { offset, key, kind }
+    }
+
+    fn offline_effect() -> (PluginProcess, RemoteProcessor) {
+        let plugin = plugin();
+        let shared = &plugin.link.process.shared;
+        shared
+            .note_ports
+            .store(TAKES_NOTES | SENDS_NOTES, Ordering::Relaxed);
+        let processor = RemoteProcessor::new(plugin.link.clone(), Some(OFFLINE_TIMEOUT));
+        assert!(processor.takes_notes() && processor.sends_notes());
+        (plugin, processor)
+    }
+
+    /// The effect answers after the callback has run out of time.
+    fn render(
+        plugin: &PluginProcess,
+        processor: &mut RemoteProcessor,
+        notes: &[NoteEvent],
+        sent: &[NoteEvent],
+        refused: bool,
+    ) -> [f32; 32] {
+        let (mut left, mut right) = ([0.; 32], [0.; 32]);
+        let deadline = Instant::now();
+        assert!(processor.begin(&TRANSPORT, notes, deadline, &left, &right));
+        assert!(!processor.finish(deadline, &mut left, &mut right));
+        let shared = &plugin.link.process.shared;
+        assert!(shared.serve(Duration::ZERO, |mut block| {
+            assert_eq!(block.notes, notes);
+            for event in sent {
+                block.left[event.offset as usize] = 0.5;
+                block.right[event.offset as usize] = 0.5;
+            }
+            block.sent.write(sent);
+            shared.refused.store(refused.into(), Ordering::Relaxed);
+        }));
+        assert!(processor.finish(Instant::now(), &mut left, &mut right));
+        assert_eq!(left, right);
+        assert_eq!(plugin.timing().late, 0);
+        left
+    }
+
+    #[test]
+    fn a_render_waits_for_the_sound_and_notes_of_an_effect() {
+        let (plugin, mut processor) = offline_effect();
+        let notes = [key(3, 60, true), key(23, 60, false)];
+        let sent = [key(5, 72, true), key(25, 72, false)];
+        let sound = render(&plugin, &mut processor, &notes, &sent, false);
+        let mut expected = [0.; 32];
+        expected[5] = 0.5;
+        expected[25] = 0.5;
+        assert_eq!(sound, expected);
+        assert_eq!(processor.sent_notes(), sent);
+        assert_eq!(plugin.timing().refused, 0);
+    }
+
+    #[test]
+    fn a_refused_block_still_ends_a_held_note() {
+        let (plugin, mut processor) = offline_effect();
+        let start = [key(3, 60, true)];
+        render(&plugin, &mut processor, &start, &start, false);
+        assert_eq!(processor.sent_notes(), start);
+        let end = [key(19, 60, false)];
+        let sent = [end[0], key(20, 61, true)];
+        let sound = render(&plugin, &mut processor, &end, &sent, true);
+        assert_eq!(sound, [0.; 32]);
+        assert_eq!(processor.sent_notes(), sent);
+        assert_eq!(plugin.timing().refused, 1);
+        // Reading the refused block again would strike the second key twice.
+        let release = [key(7, 61, false)];
+        render(&plugin, &mut processor, &[], &release, false);
+        assert_eq!(processor.sent_notes(), release);
+    }
+
+    #[test]
+    fn a_refused_first_note_counts_even_without_sound() {
+        for on in [true, false] {
+            let (plugin, mut processor) = offline_effect();
+            render(&plugin, &mut processor, &[key(9, 60, on)], &[], true);
+            assert_eq!(plugin.timing().refused, 1);
+        }
+    }
+
+    /// Plugins may refuse blocks until they are ready, which is what the time before a
+    /// render is for.
+    #[test]
+    fn a_refused_block_counts_from_the_first_sound_on() {
+        let plugin = plugin();
+        let wait = Duration::from_secs(30);
+        let mut processor = RemoteProcessor::new(plugin.link.clone(), Some(wait));
+        // `None` refuses the block.
+        let mut play = |input: f32, answer: Option<f32>| {
+            let shared = &plugin.link.process.shared;
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    let answer = |block: ReceivedBlock| {
+                        block.left.fill(answer.unwrap_or(1.0));
+                        shared
+                            .refused
+                            .store(answer.is_none().into(), Ordering::Relaxed);
+                    };
+                    while !shared.serve(wait, answer) {}
+                });
+                let (mut left, mut right) = ([input], [input]);
+                processor.process(&TRANSPORT, &[], Instant::now(), &mut left, &mut right);
+                let timing = plugin.timing();
+                (left, timing.refused, timing.unusable)
+            })
+        };
+        assert_eq!(play(0.0, None), ([0.0], 0, 0));
+        assert_eq!(play(0.0, Some(1.0)), ([1.0], 0, 0));
+        assert_eq!(play(0.0, None), ([0.0], 1, 0));
+        assert_eq!(play(0.5, None), ([0.0], 2, 0));
+        assert_eq!(play(0.5, Some(1.0)), ([1.0], 2, 0));
+        // The engine makes silence of these.
+        for (count, value) in (1..).zip([f32::INFINITY, f32::NAN, -2e6]) {
+            assert_eq!(play(0.5, Some(value)).2, count);
+        }
+        assert_eq!(play(0.5, Some(-1.0)), ([-1.0], 2, 3));
     }
 
     /// Hands over a block that nobody waits for, or only takes note of one.

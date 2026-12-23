@@ -54,6 +54,8 @@ pub(super) struct Renders {
     failures: HashMap<RecipeHash, u32>,
     /// Tracks whose plug-ins have rendered silence, as the user knows.
     silent: BTreeSet<TrackId>,
+    /// Those with a gap in a render, as the user knows.
+    with_gap: BTreeSet<TrackId>,
     waiting_for_keys: BTreeSet<String>,
     /// Settings of others that are needed and not here yet.
     missing: BTreeMap<FileHash, RecipeHash>,
@@ -471,6 +473,7 @@ impl Renders {
             return;
         }
         self.mention_silence(&render, &written, core);
+        self.mention_gap(&render, core);
         self.made.push(written.file);
         self.made.extend(written.outputs.iter().map(|(_, f)| *f));
         let recipe = render.work.job.recipe();
@@ -539,6 +542,21 @@ impl Renders {
                  for Others."
             );
             core.notice(notice);
+        }
+    }
+
+    /// The others can hear a gap. That is said once for each track, too.
+    fn mention_gap(&mut self, render: &Render, core: &mut Core) {
+        let Some(gap) = render.ensemble.gap() else {
+            return;
+        };
+        let is_asked = self.is_asked(&render.work);
+        if self.with_gap.insert(render.work.job.track()) || is_asked {
+            let name = &render.work.name;
+            core.notice(format!(
+                "{gap} when “{name}” was rendered, so others can hear a gap there. Choose Track > \
+                 Render Track for Others to try again."
+            ));
         }
     }
 

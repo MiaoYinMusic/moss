@@ -64,6 +64,8 @@ pub const METER: u32 = 4;
 pub const NO_SETTINGS: u32 = 8;
 /// The note effect has an input for sound, as one that finds the notes in it.
 pub const LISTENS: u32 = 16;
+/// Cannot process anything now.
+pub const REFUSES: u32 = 32;
 
 #[derive(Default)]
 pub struct Trace {
@@ -611,6 +613,9 @@ extern "C" fn process(p: *const Plugin, block: *const Process) -> i32 {
     let d = data(p);
     d.check(15, true, 8);
     let t = &d.trace;
+    if t.habits.load(Relaxed) & REFUSES != 0 {
+        return PROCESS_ERROR;
+    }
     // SAFETY: the host supplies the declared port layout and frames and
     // keeps event lists and transport valid for this block.
     unsafe {

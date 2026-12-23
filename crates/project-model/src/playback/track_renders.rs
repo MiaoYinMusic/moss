@@ -107,6 +107,9 @@ pub struct Printed {
     /// Those that are not in the file.
     pub fade_in_ms: f64,
     pub fade_out_ms: f64,
+    /// How much of these fades lies before and behind it, as in an [`AudioSpan`].
+    pub fade_in_before_ms: f64,
+    pub fade_out_after_ms: f64,
     /// Where the sound of the file ends that goes on behind `end`. `None` if the
     /// passage ends in the middle of the file, and the sound with it.
     pub last_frame: Option<u64>,
@@ -808,6 +811,8 @@ impl Project {
             gain: print.gain,
             fade_in_ms: 0.0,
             fade_out_ms: 0.0,
+            fade_in_before_ms: 0.0,
+            fade_out_after_ms: 0.0,
             last_frame: Some(print.frames),
         }
     }
@@ -907,6 +912,7 @@ impl Project {
                     Some(last) if last.goes_on_in(&part, print, self.tempo()) => {
                         last.end = part.end;
                         last.fade_out_ms = part.fade_out_ms;
+                        last.fade_out_after_ms = part.fade_out_after_ms;
                         last.last_frame = part.last_frame;
                     }
                     _ => parts.push(part),
@@ -1099,10 +1105,11 @@ impl Print {
         index: usize,
         piece: &PrintPiece,
     ) -> Option<Printed> {
-        let map = match &passage.sound {
-            PassageSound::Audio(spans) => spans[index].flex.as_ref().map(|(_, map)| map),
+        let span = match &passage.sound {
+            PassageSound::Audio(spans) => Some(&spans[index]),
             PassageSound::Notes { .. } | PassageSound::Live { .. } => None,
         };
+        let map = span.and_then(|span| span.flex.as_ref().map(|(_, map)| map));
         let output = |f: i64| map.map_or(f as f64, |map| map.output_frame(f as f64));
         let elapsed = |a, b| (output(b) - output(a)) / piece.speed;
         let ms = |a, b| elapsed(a, b) / SAMPLE_RATE * 1000.0;
@@ -1154,6 +1161,8 @@ impl Print {
             } else {
                 piece.fade_out_ms
             },
+            fade_in_before_ms: span.map_or(0.0, |span| span.fade_in_before_ms),
+            fade_out_after_ms: span.map_or(0.0, |span| span.fade_out_after_ms),
             last_frame: (ends && is_last).then_some(self.frames),
         })
     }

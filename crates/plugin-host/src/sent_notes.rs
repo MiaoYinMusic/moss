@@ -4,31 +4,48 @@ use moss_audio_engine::{MAX_EVENTS, NoteEvent, NoteKind};
 
 /// The events of one block, as the plugin sends them. Allocates only in
 /// [`new`](Self::new).
-pub(crate) struct SentNotes(Vec<NoteEvent>);
+pub(crate) struct SentNotes {
+    events: Vec<NoteEvent>,
+    /// See [`keep`](Self::keep).
+    kept: Vec<NoteEvent>,
+}
 
 impl SentNotes {
     pub fn new() -> Self {
         // The one that does not fit any more says that there were too many.
-        Self(Vec::with_capacity(MAX_EVENTS + 1))
+        Self {
+            events: Vec::with_capacity(MAX_EVENTS + 1),
+            kept: Vec::with_capacity(MAX_EVENTS + 1),
+        }
     }
 
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.events.clear();
+    }
+
+    /// What is there now stays, even if the plugin has to make the rest once more.
+    pub fn keep(&mut self) {
+        self.kept.clone_from(&self.events);
+    }
+
+    /// Forgets what came after [`keep`](Self::keep).
+    pub fn back_to_kept(&mut self) {
+        self.events.clone_from(&self.kept);
     }
 
     /// Returns `false` if there are too many.
     pub fn push(&mut self, event: NoteEvent) -> bool {
-        if self.0.len() > MAX_EVENTS {
+        if self.events.len() > MAX_EVENTS {
             return false;
         }
         // Not every plugin keeps the order of time.
-        let place = self.0.partition_point(|e| e.offset <= event.offset);
-        self.0.insert(place, event);
-        self.0.len() <= MAX_EVENTS
+        let place = self.events.partition_point(|e| e.offset <= event.offset);
+        self.events.insert(place, event);
+        self.events.len() <= MAX_EVENTS
     }
 
     pub fn as_slice(&self) -> &[NoteEvent] {
-        &self.0
+        &self.events
     }
 }
 
@@ -254,6 +271,26 @@ mod tests {
         let pushed = (0..2 * MAX_EVENTS).filter(|_| sent.push(event(9, 1, ON)));
         assert_eq!(pushed.count(), MAX_EVENTS - 4);
         assert_eq!(sent.as_slice().len(), MAX_EVENTS + 1);
+    }
+
+    #[test]
+    fn a_retry_forgets_only_what_the_failed_one_sent() {
+        use crate::vst3::processor::tests::ALLOCATIONS;
+
+        let mut sent = SentNotes::new();
+        let before = ALLOCATIONS.get();
+        let first = event(7, 60, ON);
+        let scheduled = event(20, 61, ON);
+        sent.push(first);
+        sent.push(scheduled);
+        sent.keep();
+        for _ in 0..2 {
+            sent.push(event(10, 60, NoteKind::Off));
+            sent.push(event(30, 62, ON));
+            sent.back_to_kept();
+            assert_eq!(sent.as_slice(), [first, scheduled]);
+        }
+        assert_eq!(ALLOCATIONS.get(), before);
     }
 
     #[test]

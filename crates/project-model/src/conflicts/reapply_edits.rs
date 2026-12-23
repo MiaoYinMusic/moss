@@ -254,6 +254,8 @@ impl Editor {
             let is_undo = matches!(step.change.kind, ChangeKind::Undo(_) | ChangeKind::Redo(_));
             self.is_in_force(&step.change) && !is_undo && !self.looked.going.contains_key(at)
         });
+        let current = undone.remaining(&steps[place]);
+        let change = &current.change;
         let mut work = BTreeMap::<_, (&Value, Option<Entry>)>::new();
         for write in &change.writes {
             let entry = self.document.entry(write.object, write.field);
@@ -262,6 +264,7 @@ impl Editor {
             }
         }
         for (_, step) in &others {
+            let step = undone.remaining(step);
             for write in &step.change.writes {
                 let key = (write.object, write.field);
                 if undone.includes(step.change.id, key) {

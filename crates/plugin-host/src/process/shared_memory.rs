@@ -68,6 +68,8 @@ pub struct Shared {
     pub latency: AtomicU32,
     pub tail: AtomicU32,
     pub silence: std::sync::atomic::AtomicBool,
+    /// Not zero if the plugin has refused the newest block of a render.
+    pub refused: AtomicU32,
     pub keys: KeyQueue,
     pub edits: crate::parameters::gestures::EditQueue,
     pub parameter_revision: AtomicU32,

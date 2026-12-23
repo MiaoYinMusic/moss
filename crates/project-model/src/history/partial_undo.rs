@@ -66,8 +66,14 @@ impl Editor {
     pub fn can_undo_partly(&mut self, ids: &[ChangeId], agent: crate::Agent, task: u64) -> bool {
         self.set_agent(Some(agent));
         let by = UndoBy::Agent(&[task]);
-        let rest = (self.selected(ids, by))
-            .and_then(|(ids, label)| self.what_stays(&ids, &label, by, Some(TRIALS)));
+        let rest = (self.selected(ids, by)).and_then(|(ids, label)| match self.apart(&ids) {
+            Some(apart) => {
+                let ids = self.there(&apart, &ids);
+                let mut copy = self.taken_apart(&apart);
+                copy.what_stays(&ids, &label, by, Some(TRIALS))
+            }
+            None => self.what_stays(&ids, &label, by, Some(TRIALS)),
+        });
         self.set_agent(None);
         rest.is_ok()
     }
@@ -78,6 +84,11 @@ impl Editor {
         by: UndoBy,
         check: impl FnOnce(&Project) -> Result<(), EditError>,
     ) -> Result<LeftOut, EditError> {
+        if let Some(apart) = self.apart(ids) {
+            let there = self.there(&apart, ids);
+            let undo = |copy: &mut Self| copy.undo_partly(&there, by, unchecked);
+            return self.undo_apart(&apart, undo, check);
+        }
         let (ids, label) = self.selected(ids, by)?;
         let (keep, mut left) = self.what_stays(&ids, &label, by, None)?;
         let label = match left.is_empty() {

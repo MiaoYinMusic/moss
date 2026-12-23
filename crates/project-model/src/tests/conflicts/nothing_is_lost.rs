@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::*;
 use crate::change::MixEdit;
-use crate::{Clock, Field};
+use crate::{ChangeId, Clock, Field};
 
 /// The bars in which this key is heard, in hundredths.
 fn bars_of(e: &Editor, track: TrackId, key: u8) -> Vec<Ticks> {
@@ -379,6 +379,318 @@ fn an_earlier_trim_of_the_performer_does_not_hide_the_recording() {
         play(&mut band.editors[0], track, part, 5);
         check_note(band, way, track, &[500]);
     });
+}
+
+fn agent(task: u64) -> Agent {
+    Agent {
+        task,
+        name: "Band".into(),
+    }
+}
+
+fn last(e: &Editor) -> ChangeId {
+    e.history.steps.last().unwrap().change.id
+}
+
+/// The same work in one request or in two.
+fn request(
+    e: &mut Editor,
+    together: bool,
+    first: impl Fn(&mut Editor),
+    second: impl Fn(&mut Editor),
+) -> [ChangeId; 2] {
+    request_at(e, 1, together, first, second)
+}
+
+fn request_at(
+    e: &mut Editor,
+    task: u64,
+    together: bool,
+    first: impl Fn(&mut Editor),
+    second: impl Fn(&mut Editor),
+) -> [ChangeId; 2] {
+    e.set_agent(Some(agent(task)));
+    let ids = if together {
+        e.group("Edges", |e| {
+            e.begin_action("first");
+            first(e);
+            e.begin_action("second");
+            second(e);
+            Ok(())
+        })
+        .unwrap();
+        [last(e); 2]
+    } else {
+        first(e);
+        let id = last(e);
+        e.set_agent(Some(agent(task + 1)));
+        second(e);
+        [id, last(e)]
+    };
+    e.set_agent(None);
+    ids
+}
+
+fn undo_action(e: &mut Editor, ids: [ChangeId; 2], n: usize) -> Result<(), EditError> {
+    if ids[0] == ids[1] {
+        e.undo_agent_actions(&ids[..1], agent(3), &[1], &[n], |_| Ok(()))
+            .map(drop)
+    } else {
+        e.undo_agent_changes(&[ids[n - 1]], agent(3), n as u64)
+    }
+}
+
+fn undo_edge(people: usize) {
+    for together in [false, true] {
+        let mut band = Band::new(people);
+        let e = &mut band.editors[0];
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let region = e.add_midi_clip(track, 0, 8 * BAR, "R").unwrap();
+        let source = e.project().clip(region).unwrap().source;
+        trim(e, region, 2);
+        let here = |e: &mut Editor| {
+            e.add_marker(BAR, "Here").unwrap();
+        };
+        let edge = request(e, together, |e| trim(e, region, 8), here);
+        band.sync_all();
+        let e = &mut band.editors[people - 1];
+        let add = |e: &mut Editor| {
+            if people == 1 {
+                e.add_notes(source, &[note(5 * BAR, BEAT, 99)]).unwrap();
+            } else {
+                play(e, track, region, 5);
+            }
+        };
+        let music = request_at(e, 4, together, add, |e| {
+            e.add_marker(2 * BAR, "There").unwrap();
+        });
+        if together {
+            e.undo_agent_actions(&music[..1], agent(6), &[4], &[2], |_| Ok(()))
+                .unwrap();
+        } else {
+            e.undo_agent_changes(&music[1..], agent(6), 5).unwrap();
+        }
+        band.sync_all();
+        let e = &mut band.editors[0];
+        assert_eq!(bars_of(e, track, 99), [500]);
+        let blocked = |result: Result<(), EditError>| {
+            let error = result.unwrap_err();
+            let EditError::UndoBlocked {
+                blocking, label, ..
+            } = error
+            else {
+                panic!("{error}");
+            };
+            assert_eq!(blocking, Some(music[0]));
+            if together {
+                assert_eq!(label, "Undo Edges");
+            }
+        };
+        // The whole step is checked without taking the history apart.
+        blocked(e.undo_agent_changes(&edge[..1], agent(7), 1));
+        blocked(undo_action(e, edge, 1));
+        band.sync_all();
+        for e in &band.editors {
+            assert_eq!(bars_of(e, track, 99), [500]);
+        }
+
+        band.editors[people - 1]
+            .undo_agent_changes(&music[..1], agent(8), 4)
+            .unwrap();
+        band.sync_all();
+        undo_action(&mut band.editors[0], edge, 1).unwrap();
+        band.sync_all();
+        assert_eq!(band.editors[0].span(region), (0, 2 * BAR));
+    }
+}
+
+#[test]
+fn a_note_of_a_step_undone_in_part_keeps_the_edge() {
+    undo_edge(1);
+}
+
+#[test]
+fn a_recording_of_a_step_undone_in_part_keeps_the_edge() {
+    undo_edge(2);
+}
+
+fn marked(c: &Change, part: ClipId, field: Field, first: ChangeId) -> bool {
+    c.mix_edits()
+        .any(|m| matches!(m, MixEdit::Repeats(r) if r == [(first, vec![(part.0, field)])]))
+}
+
+#[test]
+fn an_agents_trim_goes_to_the_part_without_hiding_the_recording() {
+    for together in [false, true] {
+        after_trimming(2, |band, way| {
+            let (track, region) = joined(band, way);
+            let other = &mut band.editors[0];
+            play(other, track, region, 5);
+            let part = cut(other, region, 2);
+            let ids = request(
+                &mut band.editors[1],
+                together,
+                |e| trim(e, region, 4),
+                |e| e.rename_track(track, "Piano").unwrap(),
+            );
+            check_note(band, way, track, &[500]);
+            let e = &band.editors[1];
+            assert_eq!(e.project().clip(part).unwrap().end(), 4 * BAR);
+            assert_eq!(e.actions_of(ids[0]).len(), if together { 2 } else { 0 });
+            let repeated = band
+                .server
+                .iter()
+                .find(|c| marked(c, part, Field::RIGHT, ids[0]))
+                .unwrap();
+            assert_eq!(repeated.author.agent, Some(agent(1)));
+        });
+    }
+}
+
+#[test]
+fn an_agents_renewed_trim_does_not_hide_the_recording() {
+    for together in [false, true] {
+        for undo in [0, 1, 2] {
+            after_trimming(2, |band, way| {
+                let (track, region) = joined(band, way);
+                let other = &mut band.editors[0];
+                let part = cut(other, region, 2);
+                play(other, track, part, 5);
+                // An older cut can also win when an undo puts its edge back.
+                if way.late == 1 {
+                    other.set_clock_correction(120_000);
+                    other.trim_left(&[(part, 3 * BAR)]).unwrap();
+                    other.undo(UndoScope::Edits).unwrap();
+                }
+                let e = &mut band.editors[1];
+                assert_eq!(cut(e, region, 2), part);
+                let ids = request(
+                    e,
+                    together,
+                    |e| e.trim_left(&[(part, 6 * BAR)]).unwrap(),
+                    |e| e.rename_track(track, "Piano").unwrap(),
+                );
+                check_note(band, way, track, &[500]);
+                let e = &band.editors[1];
+                assert_eq!(e.actions_of(ids[0]).len(), if together { 2 } else { 0 });
+                assert!(band.server.iter().any(|c| c.label == "Keep Recording"));
+                let keep = band.server.iter().find(|c| c.label == "Keep Edit").unwrap();
+                assert!(marked(keep, part, Field::LEFT, ids[0]));
+                assert_eq!(e.project().clip(part).unwrap().start, 6 * BAR);
+                if undo == 0 {
+                    return;
+                }
+                let e = &mut band.editors[1];
+                let result = undo_action(e, ids, undo);
+                // A later cut protects the region, also for a step of its own.
+                if undo == 1 && way.late == 0 {
+                    assert!(matches!(result, Err(EditError::UndoBlocked { .. })));
+                    return;
+                }
+                result.unwrap();
+                let receipt = last(e);
+                let sent = band.server.len();
+                for redo in [false, true] {
+                    if redo {
+                        band.editors[1]
+                            .undo_agent_changes(&[receipt], agent(4), 3)
+                            .unwrap();
+                    }
+                    assert!(way.settle(band).iter().all(Vec::is_empty));
+                    let e = &band.editors[1];
+                    let edge = if !redo && undo == 1 { 2 } else { 6 };
+                    let name = if !redo && undo == 2 { "Keys" } else { "Piano" };
+                    assert_eq!(e.project().clip(part).unwrap().start, edge * BAR);
+                    assert_eq!(e.project().track(track).unwrap().name, name);
+                    assert_eq!(bars_of(e, track, 99), [500]);
+                    assert_eq!(band.server.len(), sent + 1 + usize::from(redo));
+                    if undo == 2 {
+                        let entry = e.document.entry(part.0, Field::LEFT).unwrap();
+                        let by = &e.history.step(entry.stamp).unwrap().change;
+                        assert!(marked(by, part, Field::LEFT, ids[0]));
+                    }
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn keep_edit_uses_the_trim_that_was_not_undone() {
+    for together in [false, true] {
+        every_way(2, |band, way| {
+            let (track, region) = joined(band, way);
+            let other = &mut band.editors[0];
+            let part = cut(other, region, 2);
+            play(other, track, part, 5);
+            let e = &mut band.editors[1];
+            assert_eq!(cut(e, region, 2), part);
+            let ids = request(
+                e,
+                together,
+                |e| e.trim_left(&[(part, 4 * BAR)]).unwrap(),
+                |e| e.trim_left(&[(part, 6 * BAR)]).unwrap(),
+            );
+            undo_action(e, ids, 2).unwrap();
+            let receipt = last(e);
+            way.settle(band);
+            let e = &band.editors[1];
+            assert_eq!(e.project().clip(part).unwrap().start, 4 * BAR);
+            let keep = band.server.iter().find(|c| c.label == "Keep Edit");
+            assert_eq!(keep.is_some(), way.late == 0);
+            if let Some(keep) = keep {
+                assert!(marked(keep, part, Field::LEFT, receipt));
+            }
+            assert_eq!(bars_of(e, track, 99), [500]);
+        });
+    }
+}
+
+#[test]
+fn keep_edit_reads_what_is_left_of_the_other_cut() {
+    for together in [false, true] {
+        every_way(2, |band, way| {
+            let (_, region) = joined(band, way);
+            let e = &mut band.editors[1];
+            let part = cut(e, region, 2);
+            e.trim_left(&[(part, 6 * BAR)]).unwrap();
+            let first = last(e);
+            let other = &mut band.editors[0];
+            let ids = request(
+                other,
+                together,
+                |e| assert_eq!(cut(e, region, 2), part),
+                |e| e.trim_left(&[(part, 6 * BAR)]).unwrap(),
+            );
+            undo_action(other, ids, 2).unwrap();
+            way.settle(band);
+            let e = &band.editors[1];
+            assert_eq!(e.project().clip(part).unwrap().start, 6 * BAR);
+            let kept = band
+                .server
+                .iter()
+                .any(|c| marked(c, part, Field::LEFT, first));
+            assert_eq!(kept, way.late == 0);
+        });
+    }
+}
+
+/// Of the two trims only the first is left when it goes to the part.
+#[test]
+fn the_other_part_does_not_get_a_trim_that_was_undone() {
+    for together in [false, true] {
+        every_way(2, |band, way| {
+            let (track, region) = joined(band, way);
+            let part = cut(&mut band.editors[0], region, 2);
+            let e = &mut band.editors[1];
+            let ids = request(e, together, |e| trim(e, region, 6), |e| trim(e, region, 4));
+            undo_action(e, ids, 2).unwrap();
+            way.settle(band);
+            let e = &band.editors[1];
+            assert_eq!(e.project().clip(part).unwrap().end(), 6 * BAR);
+            assert_eq!(bars_of(e, track, 61), [500]);
+        });
+    }
 }
 
 fn shared_cut(band: &mut Band, way: &Way) -> (TrackId, ClipId, ClipId) {

@@ -728,6 +728,17 @@ fn a_restart_leaves_no_hole_in_a_file() {
 }
 
 #[test]
+fn a_refused_block_is_silent_and_reported() {
+    let mut f = make_rig(false, true);
+    for (habits, refuses) in [(0, false), (fixture::REFUSES, true), (0, false)] {
+        f.trace.habits.store(habits, Relaxed);
+        let (heard, has_refused) = f.audio(|a| (play(a, &[]).0, a.has_refused()));
+        assert_eq!((heard == 0., has_refused), (refuses, refuses));
+    }
+    f.finish()
+}
+
+#[test]
 fn a_latency_is_read_again_without_a_restart() {
     let mut f = rig(false);
     f.main.set_parameter(1, 0.5).unwrap();

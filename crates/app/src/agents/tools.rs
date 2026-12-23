@@ -495,6 +495,32 @@ mod tests {
     }
 
     #[test]
+    fn the_undo_tool_takes_single_actions() {
+        let mut rig = Rig::new("Anna");
+        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let peer = super::super::Peer::start(peer).unwrap();
+        let mut client = Client::new(1, "Codex".into(), peer, true, Default::default());
+        let mut call = |tool: &str, args: Value| {
+            let answer = client.execute(&mut rig, &Pointing::default(), tool, &args);
+            let tracks = rig.project().tracks_in_order();
+            let names: Vec<_> = tracks.iter().map(|track| track.name.clone()).collect();
+            (answer, names)
+        };
+        let add = |name: &str| json!({"do":"add_track","name":name,"kind":"audio"});
+        let (step, _) = call("do", json!({"label":"Mics","actions":[add("L"), add("R")]}));
+        let step = step.unwrap()["step"].take();
+        for wrong in [json!([]), json!(1), json!(["1"])] {
+            let (answer, names) = call("undo", json!({"step":step,"actions":wrong}));
+            assert!(answer.unwrap_err().text.contains("actions"));
+            assert_eq!(names, ["L", "R"]);
+        }
+        let (undone, names) = call("undo", json!({"step":step,"actions":[1]}));
+        assert_eq!(names, ["R"]);
+        let (_, names) = call("undo", json!({"step":undone.unwrap()["step"]}));
+        assert_eq!(names, ["L", "R"]);
+    }
+
+    #[test]
     fn an_agent_transposes_the_keyboard_of_the_person_only() {
         use moss_midi_input::Message;
         let mut rig = Rig::new("Anna");

@@ -59,6 +59,8 @@ pub struct Processor {
     output_parameters: ComWrapper<ParameterChanges>,
     edits: Consumer<Edit>,
     output_values: Producer<OutputValue>,
+    /// The last block, see `HostedProcessor::has_refused`.
+    pub refused: bool,
 }
 
 // SAFETY: `BusBuffers` only points into its own heap memory. The event and
@@ -93,6 +95,7 @@ impl Processor {
             output_parameters: ParameterChanges::new(MAX_OUTPUT_PARAMETERS),
             edits,
             output_values,
+            refused: false,
         }
     }
 
@@ -215,7 +218,8 @@ impl AudioProcessor for Processor {
         if from_app {
             self.instance.handler.edits.finish(result == kResultOk);
         }
-        if result == kResultOk {
+        self.refused = result != kResultOk;
+        if !self.refused {
             // One that only makes notes lets the sound pass.
             if !self.instance.only_makes_notes() {
                 self.outputs.read_main(left, right);

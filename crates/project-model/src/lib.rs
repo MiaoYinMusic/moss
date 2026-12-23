@@ -49,7 +49,7 @@ pub use edit::{
     Retimed, Retiming, SavedMidiTake, Step, Stroke, begins_behind, passed_controls,
 };
 pub use editor::{Clock, EditError, Editor};
-pub use history::{HistoryEntry, HistoryObject, HistoryWrites, LeftOut, UndoScope};
+pub use history::{HistoryEntry, HistoryObject, HistoryWrites, LeftOut, StepAction, UndoScope};
 pub use playback::instrument_renders::{Fit, RenderJob};
 pub use playback::track_renders::{
     NewPrint, Passage, PassageSound, Print, PrintJob, PrintRecipe, Printed, Segment,

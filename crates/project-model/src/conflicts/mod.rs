@@ -225,7 +225,7 @@ impl Mix {
                 MixEdit::Print(source) => {
                     mix.prints.insert(source);
                 }
-                MixEdit::Repeats(_) => {}
+                MixEdit::Actions(_) | MixEdit::UndoneActions(_) | MixEdit::Repeats(_) => {}
             }
         }
         for w in &change.writes {

@@ -1,4 +1,4 @@
-//! Take the MIDI that an Audio Unit sends while it renders.
+//! Take the MIDI that an Audio Unit sends.
 
 use objc2_audio_toolbox::*;
 use objc2_core_audio_types::AudioTimeStamp;
@@ -56,8 +56,8 @@ unsafe extern "C-unwind" fn take(
         // No device behind this one gets it.
         return 0;
     }
-    // SAFETY: called within render only, with the current block as context, and with a
-    // `MIDIPacketList` that is valid for this call.
+    // SAFETY: called while the unit gets its notes or renders, with the current block as
+    // context, and with a `MIDIPacketList` that is valid for this call.
     unsafe {
         let block = &mut *data.cast::<Block>();
         for_each_packet(list, |time, bytes| {
