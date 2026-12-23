@@ -262,7 +262,10 @@ impl RemoteProcessor {
             return false;
         }
         let notes = &notes[..notes.len().min(MAX_EVENTS)];
-        if self.silence && process.shared.is_idle() {
+        // One look for all of it. If the plugin is done a moment later, the next block
+        // would overwrite what it has sent, perhaps the end of a note.
+        let is_idle = process.shared.is_idle();
+        if self.silence && is_idle {
             process
                 .shared
                 .silence
@@ -282,7 +285,7 @@ impl RemoteProcessor {
                 self.tail = self.tail.saturating_sub(left.len() as u32);
             }
         }
-        if self.is_unread && process.shared.is_idle() {
+        if self.is_unread && is_idle {
             // The last block came too late. A note that starts or ends late is better
             // than one that does neither.
             let (events, is_complete) = process.shared.sent_notes();
@@ -291,11 +294,13 @@ impl RemoteProcessor {
             self.is_unread = false;
             self.gap = 0;
         }
-        let all_notes = self.missed.iter().chain(notes.iter().copied());
-        if !process
-            .shared
-            .send(transport, all_notes, deadline, left, right, detector)
-        {
+        let is_sent = is_idle && {
+            let all_notes = self.missed.iter().chain(notes.iter().copied());
+            process
+                .shared
+                .send(transport, all_notes, deadline, left, right, detector)
+        };
+        if !is_sent {
             // Still busy with an older block.
             self.missed.record(notes);
             self.count_late(deadline);
