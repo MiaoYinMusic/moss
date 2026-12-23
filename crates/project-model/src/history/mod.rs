@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::change::Write;
 use crate::change_table::{Entry, Record};
 use crate::edit::slots::FIRST_STATE;
-use crate::editor::{EditError, Editor};
+use crate::editor::{EditError, Editor, PREPARE_TAKES};
 use crate::project::takes::{entry_of_take, folder_of, source_of_take};
 use crate::project::value::Birth;
 use crate::{
@@ -2619,8 +2619,16 @@ impl Editor {
                 }
             }
         }
+        // Nothing plays these notes yet. The recording that shows them can still be on its way.
+        let prepared = steps[last + 1..].iter().filter(|step| {
+            step.change.kind == ChangeKind::Automatic && step.change.label == PREPARE_TAKES
+        });
+        let prepared: HashSet<_> = prepared.flat_map(|step| step.born()).collect();
         let mut values = Vec::new();
         for (object, record) in self.document.objects() {
+            if prepared.contains(&object) {
+                continue;
+            }
             // Only the project itself, the main output and signatures are never
             // created.
             let is_fixed = object == ObjectId::PROJECT

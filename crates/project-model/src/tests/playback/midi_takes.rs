@@ -1101,6 +1101,29 @@ fn undo_of_a_recording_checks_bens_later_notes_even_in_prepared_sources() {
 }
 
 #[test]
+fn going_back_leaves_a_recording_alone_that_is_still_on_its_way() {
+    let mut e = editor(0);
+    let mut other = editor(1);
+    let track = e.keys_track();
+    let sent: Vec<_> = (1..).zip(e.take_outgoing()).collect();
+    let before = sent[sent.len() - 1].1.id;
+    let first = sent.len() as u64 + 1;
+    other.receive(sent).unwrap();
+    let clip = e.play_in(track, None, &two_passes_with_controls(150_000));
+    let mut parts = (first..).zip(e.take_outgoing());
+    other.receive(parts.next()).unwrap();
+    other.go_back_to(before).unwrap();
+    other.receive(parts).unwrap();
+    assert_eq!(keys(&other, track), [62]);
+    let first = other.takes_in(clip).takes[0].source;
+    assert_eq!(other.project().notes(first).len(), 1);
+    assert_eq!(other.project().controls(first).len(), 150_000);
+    // Going back over all of it takes it back.
+    other.go_back_to(before).unwrap();
+    assert_eq!(other.project().clips().count(), 0);
+}
+
+#[test]
 fn undo_of_a_recording_can_leave_bens_notes_in_a_surviving_alias() {
     let mut band = Band::new(2);
     let anna = &mut band.editors[0];

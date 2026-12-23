@@ -73,6 +73,9 @@ struct Draft {
 /// The server takes changes of up to 4 MiB. This leaves some room.
 const LARGE: usize = 3584 * 1024;
 
+/// The label of the steps before that of a large recording, see [`Editor::finish_in_parts`].
+pub(crate) const PREPARE_TAKES: &str = "Prepare MIDI Takes";
+
 /// About 2.5 MiB if each of them moves a knob of a plug-in.
 const WRITES_IN_A_PART: usize = 24_000;
 
@@ -1112,7 +1115,7 @@ impl Editor {
             }
         };
         for part in music.chunks(WRITES_IN_A_PART) {
-            self.edit(ChangeKind::Automatic, "Prepare MIDI Takes", |editor| {
+            self.edit(ChangeKind::Automatic, PREPARE_TAKES, |editor| {
                 write(editor, part);
                 Ok(())
             })?;
