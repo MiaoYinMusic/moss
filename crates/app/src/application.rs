@@ -50,6 +50,8 @@ pub struct Application {
     settings: Entity<Settings>,
     library: Rc<Library>,
     store: ProjectStore,
+    /// What File > Open Recent shows.
+    recent: Vec<PathBuf>,
     project: Option<(WindowHandle<ProjectWindow>, Entity<Workspace>)>,
     start: Option<(WindowHandle<StartWindow>, Entity<StartWindow>)>,
     /// A window is being opened, or a project. Nothing else may be meanwhile.
@@ -178,6 +180,7 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
         settings,
         library,
         store,
+        recent: Vec::new(),
         project: None,
         start: None,
         is_busy: false,
@@ -534,10 +537,16 @@ pub fn refresh_recent(cx: &mut App) {
     let store = cx.global::<Application>().store.clone();
     let data = cx.background_spawn(async move { store.start_data(None) });
     cx.spawn(async move |cx| {
-        // The start window says what is wrong with the list.
-        let Ok(data) = data.await else { return };
-        let there = data.recents.into_iter().filter(|recent| !recent.missing);
-        let paths: Vec<_> = there.map(|recent| recent.path).collect();
+        let data = data.await;
+        let paths = cx.update(|cx| {
+            let recent = &mut cx.global_mut::<Application>().recent;
+            // The start window says what is wrong with the list. The other menus still change.
+            if let Ok(data) = data {
+                let there = data.recents.into_iter().filter(|recent| !recent.missing);
+                *recent = there.map(|recent| recent.path).collect();
+            }
+            recent.clone()
+        });
         cx.update(|cx| {
             let settings = cx.global::<Application>().settings.read(cx);
             let overlapping = settings.overlapping_audio;
@@ -1088,6 +1097,37 @@ mod tests {
             session.preferences().overlapping_audio
         });
         assert_eq!(next, new_region);
+    }
+
+    #[gpui::test]
+    fn the_menus_follow_the_way_to_record_without_the_list_of_projects(cx: &mut TestAppContext) {
+        use gpui::OwnedMenuItem::{Action, Submenu};
+
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "One", cx);
+        let listed = |cx: &mut TestAppContext| {
+            let menus = cx.update(|cx| cx.get_menus()).unwrap();
+            let file = menus.iter().find(|menu| menu.name == "File").unwrap();
+            file.items.iter().any(|item| match item {
+                Submenu(menu) if menu.name == "Open Recent" => menu
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, Action { name, .. } if name == "One")),
+                _ => false,
+            })
+        };
+        assert!(listed(cx));
+        assert_eq!(checked(cx), ["Take Folder"]);
+        std::fs::write(rig.profile.folder().join("recent-v1"), b"broken").unwrap();
+
+        let new_region = moss_project_model::OverlappingAudio::NewRegion;
+        let project = cx.update(|cx| project(cx).unwrap().clone());
+        project.update(cx, |w, _| w.session_mut().set_overlapping_audio(new_region));
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        assert_eq!(checked(cx), ["New Region"]);
+        assert!(listed(cx));
     }
 
     #[gpui::test]
