@@ -704,20 +704,20 @@ impl NoteTake {
         }
     }
 
-    /// Puts it into the project, as one step. `false` if nothing was played.
-    pub fn land(&self, editor: &mut Editor) -> Result<bool, EditError> {
+    /// Puts it into the project, as one step. Returns the regions that have it now, none
+    /// if nothing was played.
+    pub fn land(&self, editor: &mut Editor) -> Result<Vec<ClipId>, EditError> {
         if self.is_empty() {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         if self.overlapping == OverlappingMidi::TakeFolder {
-            editor.group("Record", |editor| {
+            return editor.group("Record", |editor| {
                 let track = self.usable_track(editor)?;
-                for region in self.regions(editor, track) {
-                    region.write(editor, &self.shared, track)?;
-                }
-                Ok(())
-            })?;
-            return Ok(true);
+                let regions = self.regions(editor, track).into_iter();
+                regions
+                    .map(|region| region.write(editor, &self.shared, track))
+                    .collect()
+            });
         }
         let notes = self.notes_at(self.now).collect();
         let (start, end) = self.range();
@@ -736,7 +736,7 @@ impl NoteTake {
             }
             // It began in the middle of the cycle, in another region than the one
             // at the cycle's start.
-            lay(
+            let mut clips = lay(
                 editor,
                 &self.shared,
                 track,
@@ -745,16 +745,16 @@ impl NoteTake {
                 controls,
             )?;
             let range = (start, self.from);
-            lay(
+            clips.extend(lay(
                 editor,
                 &self.shared,
                 track,
                 range,
                 notes_before,
                 controls_before,
-            )
-        })?;
-        Ok(true)
+            )?);
+            Ok(clips)
+        })
     }
 
     /// Somebody can have deleted the track meanwhile, or taken over its instrument.
@@ -873,7 +873,7 @@ pub(super) fn shared_sources(
 }
 
 /// Writes what was played in `start..end` into the region that is there, and into
-/// a new one where there is none.
+/// a new one where there is none. Returns those regions.
 fn lay(
     editor: &mut Editor,
     shared: &BTreeSet<SourceId>,
@@ -881,9 +881,9 @@ fn lay(
     (start, end): (Ticks, Ticks),
     notes: Vec<RecordedNote>,
     controls: Vec<NewControl>,
-) -> Result<(), EditError> {
+) -> Result<Vec<ClipId>, EditError> {
     if notes.is_empty() && controls.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let into = own_region_at(editor, shared, track, start)?;
     let seam = into.and_then(|clip| seam(editor, clip, end));
@@ -891,21 +891,22 @@ fn lay(
         (notes.into_iter()).partition(|n| seam.is_some_and(|at| n.snapped.start >= at));
     let here = inside(editor, into, end, &here);
     let Some(seam) = seam else {
-        editor.record_midi(track, into, start, end, &here, &controls)?;
-        return Ok(());
+        return editor.record_midi(track, into, start, end, &here, &controls);
     };
     let (controls, later_controls): (Vec<_>, _) = controls.into_iter().partition(|c| c.tick < seam);
+    let mut clips = Vec::new();
     if !(here.is_empty() && controls.is_empty()) {
-        editor.record_midi(track, into, start, seam, &here, &controls)?;
+        clips = editor.record_midi(track, into, start, seam, &here, &controls)?;
     }
-    lay(
+    clips.extend(lay(
         editor,
         shared,
         track,
         (seam, end),
         later_notes,
         later_controls,
-    )
+    )?);
+    Ok(clips)
 }
 
 impl NoteTake {
@@ -1156,7 +1157,7 @@ impl RegionTakes {
         editor: &mut Editor,
         shared: &BTreeSet<SourceId>,
         track: TrackId,
-    ) -> Result<(), EditError> {
+    ) -> Result<ClipId, EditError> {
         if self.into.is_some() {
             own_region_at(editor, shared, track, self.start)?;
         }
@@ -1166,7 +1167,7 @@ impl RegionTakes {
         if clip.is_some_and(|clip| clip.end() > self.end) {
             editor.trim_right(&[(id, self.end)])?;
         }
-        Ok(())
+        Ok(id)
     }
 }
 

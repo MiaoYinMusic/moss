@@ -68,7 +68,6 @@ pub struct Workspace {
     /// How regions sound. Filled while they are painted, because an answer reads
     /// all notes of a region.
     sounds: RefCell<HashMap<ClipId, Option<RegionSound>>>,
-    take: Option<Take>,
     // The preview can start on a bar line or wrap around the cycle.
     before_recording: Ticks,
     /// The audio track that the key R has armed, not the user. It is armed for as
@@ -79,15 +78,6 @@ pub struct Workspace {
     /// For pictures and tests without a microphone.
     #[cfg(any(test, feature = "capture"))]
     pub example_recording: Option<RecordingPreview>,
-}
-
-/// What is being recorded.
-struct Take {
-    tracks: Vec<TrackId>,
-    /// Of all passes. The last one can end long before the others.
-    range: (Ticks, Ticks),
-    /// All that were there when it began.
-    regions: HashSet<ClipId>,
 }
 
 /// Sorted by start. The running end also finds regions that began off screen.
@@ -158,7 +148,6 @@ impl Workspace {
             aliases: HashSet::new(),
             people: HashMap::new(),
             sounds: RefCell::default(),
-            take: None,
             before_recording: 0,
             armed_by_key: None,
             demo_peaks: HashMap::new(),
@@ -250,8 +239,8 @@ impl Workspace {
         } else if !changed.files.is_empty() || !changed.slots.is_empty() {
             self.sounds.get_mut().clear();
         }
-        if changed.recording {
-            self.follow_recording(cx);
+        if !changed.recorded.is_empty() {
+            self.select_recorded(changed.recorded.clone(), cx);
         }
         if changed.tracks {
             // The mixer selects tracks too.
@@ -275,53 +264,21 @@ impl Workspace {
 
     /// As in Logic, a take is selected when it is done, so that it can be quantized
     /// or opened at once.
-    fn follow_recording(&mut self, cx: &mut Context<Self>) {
-        let recording = self.session().recording();
-        if let [first, ..] = recording {
-            let range = (first.start, first.end);
-            let tracks = recording.iter().map(|it| it.track).collect();
-            match &mut self.take {
-                Some(take) if take.tracks == tracks => {
-                    let (start, end) = take.range;
-                    take.range = (start.min(range.0), end.max(range.1));
-                }
-                _ => {
-                    let regions = self.project().clips().map(|clip| clip.id).collect();
-                    self.take = Some(Take {
-                        tracks,
-                        range,
-                        regions,
-                    });
-                }
-            }
-            return;
-        }
-        let Some(take) = self.take.take() else {
+    fn select_recorded(&mut self, regions: Vec<ClipId>, cx: &mut Context<Self>) {
+        let project = self.project();
+        let clips = regions.iter().filter_map(|id| project.clip(*id));
+        let clips: Vec<_> = clips.collect();
+        let Some(first) = clips.first() else {
             return;
         };
-        let (start, end) = take.range;
-        let clips = (take.tracks.iter()).flat_map(|track| self.project().clips_on(*track));
-        let on_tracks: Vec<_> = clips
-            .filter(|clip| !clip.muted && clip.start < end && clip.end() > start)
-            .map(|clip| clip.id)
-            .collect();
-        let is_new = |id: &ClipId| !take.regions.contains(id);
-        let new: Vec<_> = on_tracks.iter().copied().filter(is_new).collect();
-        // Notes also go into a region that is there already.
-        let regions = if new.is_empty() { on_tracks } else { new };
-        if !regions.is_empty() {
-            let has_takes = |id: &ClipId| {
-                let clip = self.project().clip(*id);
-                clip.is_some_and(|clip| clip.chosen.is_some())
-            };
-            let with_takes = regions.iter().copied().filter(has_takes).collect();
-            cx.emit(Recorded(with_takes));
-            let selected = self.selection.track.filter(|id| take.tracks.contains(id));
-            let track = selected
-                .or(take.tracks.first().copied())
-                .map(|t| self.session().visible_parent(t, false));
-            self.select(track, regions, cx);
-        }
+        let with_takes = clips.iter().filter(|clip| clip.chosen.is_some());
+        let with_takes = with_takes.map(|clip| clip.id).collect();
+        let selected = self.selection.track;
+        let selected = selected.filter(|id| clips.iter().any(|clip| clip.track == *id));
+        let track = selected.unwrap_or(first.track);
+        let track = self.session().visible_parent(track, false);
+        cx.emit(Recorded(with_takes));
+        self.select(Some(track), regions, cx);
     }
 
     pub fn project(&self) -> &Project {

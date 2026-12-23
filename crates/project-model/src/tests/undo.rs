@@ -199,7 +199,7 @@ fn notes_stay_for_an_alias_on_a_track_that_may_come_back() {
     let track = anna.add_track(TrackKind::Instrument, "", None).unwrap();
     let other = anna.add_track(TrackKind::Instrument, "", None).unwrap();
     let notes = [note(0, BEAT, 60)];
-    let clip = anna.record_midi(track, None, 0, BAR, &notes, &[]).unwrap();
+    let clip = anna.record_midi(track, None, 0, BAR, &notes, &[]).unwrap()[0];
     band.sync_all();
     let ben = &mut band.editors[1];
     ben.copy_clips(&[to(clip, other, 0)], true).unwrap();

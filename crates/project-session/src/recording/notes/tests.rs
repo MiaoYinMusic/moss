@@ -263,7 +263,7 @@ fn messages_that_are_no_controllers_are_not_recorded() {
         value: 0.0,
     };
     player.play(all_notes_off, 0, heard(0, BEAT));
-    assert!(!player.take.land(&mut player.editor).unwrap());
+    assert_eq!(player.take.land(&mut player.editor).unwrap(), []);
     assert!(player.regions().is_empty());
 }
 
@@ -2197,7 +2197,7 @@ fn only_letting_go_leaves_the_region_alone() {
         p.take.write_to(folder.path()).unwrap();
         let path = p.take.path().unwrap();
         assert!(crate::recording::recovery::look_at(path, p.editor.project()).is_none());
-        assert!(!p.take.land(&mut p.editor).unwrap());
+        assert_eq!(p.take.land(&mut p.editor).unwrap(), []);
         assert_eq!(p.music(), [(0, BEAT, 40)]);
     }
 }

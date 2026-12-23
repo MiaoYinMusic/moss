@@ -10,7 +10,7 @@ use std::time::Duration;
 use moss_media_files::{Sound, Store};
 use moss_midi_input::Message;
 use moss_project_model::{
-    Choice, Clip, ClipTarget, ControlKind, EditError, FileHash, NewNote, OverlappingAudio,
+    Choice, Clip, ClipId, ClipTarget, ControlKind, EditError, FileHash, NewNote, OverlappingAudio,
     OverlappingMidi, Person, PersonId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
     UndoScope,
 };
@@ -1196,6 +1196,92 @@ fn a_recording_keeps_to_what_was_chosen_when_it_began_on_all_its_tracks() {
             let regions = if has_takes { 1 } else { 2 };
             assert_eq!(project.clips_on(track).count(), regions, "{chosen:?}");
         }
+    }
+}
+
+/// The regions that were said to have a recording, since somebody has last asked.
+fn recorded(rig: &mut Rig) -> Vec<ClipId> {
+    rig.tick();
+    let changes = rig.changes.drain(..);
+    changes.flat_map(|changed| changed.recorded).collect()
+}
+
+#[test]
+fn a_recording_tells_which_regions_have_it() {
+    let (mut singer, old) = sung(OverlappingAudio::TakeFolder);
+    assert_eq!(recorded(&mut singer.rig), [old.id], "a new one");
+    let room = singer.add_room();
+    // An old region on one track and a new one on the other.
+    overdub(&mut singer);
+    assert_eq!(recorded(&mut singer.rig), [], "not before it is there");
+    singer.rig.stop();
+    singer.wait();
+    let new = only_clip(&singer.rig, room).id;
+    assert_eq!(recorded(&mut singer.rig), [old.id, new]);
+
+    // Nobody wants these.
+    overdub(&mut singer);
+    singer.rig.cancel_recording();
+    singer.wait();
+    assert_eq!(recorded(&mut singer.rig), []);
+    overdub(&mut singer);
+    singer.rig.stop();
+    singer.rig.undo(UndoScope::Edits).unwrap();
+    singer.wait();
+    (singer.rig).until("it is there, and undone", |s| {
+        s.editor().redo_label(UndoScope::Edits).is_some()
+    });
+    assert_eq!(recorded(&mut singer.rig), []);
+}
+
+#[test]
+fn recorded_notes_tell_which_regions_have_them() {
+    for overlapping_midi in OverlappingMidi::ALL {
+        let (mut rig, track) = pianist();
+        let preferences = Preferences {
+            count_in_bars: 0,
+            overlapping_midi,
+            ..rig.preferences().clone()
+        };
+        rig.set_preferences(preferences).unwrap();
+        let [first, second] = [0, BAR].map(|start| {
+            let add = rig.edit(|e| e.add_midi_clip(track, start, BAR, ""));
+            add.unwrap()
+        });
+        let record = |rig: &mut Rig, bars: &[bool]| {
+            rig.seek(0);
+            rig.record().unwrap();
+            for is_played in bars {
+                rig.play_for(BEAT_TIME);
+                match is_played {
+                    true => drop(tap(rig, 60, BEAT_TIME)),
+                    false => drop(rig.play_for(BEAT_TIME)),
+                }
+                rig.play_for(2 * BEAT_TIME);
+            }
+            rig.stop();
+            recorded(rig)
+        };
+        for (bars, with_takes) in [
+            ([false, true], &[second][..]),
+            ([true, false], &[first]),
+            ([true, true], &[first, second]),
+            ([false, false], &[]),
+        ] {
+            let expected = match overlapping_midi {
+                // The region at the beginning grows, and has all of it.
+                OverlappingMidi::Merge if !with_takes.is_empty() => &[first],
+                _ => with_takes,
+            };
+            let told = record(&mut rig, &bars);
+            assert_eq!(told, expected, "{overlapping_midi:?}, {bars:?}");
+        }
+        rig.edit(|e| e.delete_clips(&[first, second])).unwrap();
+        rig.record().unwrap();
+        tap(&mut rig, 60, BEAT_TIME);
+        rig.stop();
+        let new = only_clip(&rig, track).id;
+        assert_eq!(recorded(&mut rig), [new], "a new one");
     }
 }
 

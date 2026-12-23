@@ -9,8 +9,8 @@ use moss_audio_engine::{Engine, TrackKey};
 use moss_media_files::Store;
 use moss_plugin_host::KeyPress;
 use moss_project_model::{
-    Automated, Dirty, Editor, FileHash, InputChannels, OverlappingAudio, OverlappingMidi, PersonId,
-    Project, SlotId, Ticks, TrackId, TrackKind,
+    Automated, ClipId, Dirty, Editor, FileHash, InputChannels, OverlappingAudio, OverlappingMidi,
+    PersonId, Project, SlotId, Ticks, TrackId, TrackKind,
 };
 
 use crate::{AutomationMode, Keyboards, PluginHost, Profile, SessionError, Transport};
@@ -129,6 +129,9 @@ pub struct Changed {
     pub tracks: bool,
     /// The growing region has grown, has begun or is gone.
     pub recording: bool,
+    /// The regions with the recording that has just got into the project, new ones and those
+    /// that were there. None if it was thrown away or undone meanwhile.
+    pub recorded: Vec<ClipId>,
     /// The set of keys held on local keyboards.
     pub held_keys: bool,
     /// Their peaks or their state.

@@ -14,8 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use moss_audio_engine::{EngineError, Segment, Take, TakeHandle, TakeStatus, host_time_from_nanos};
 use moss_media_files::{MediaError, Peaks, Recorder, Store};
 use moss_project_model::{
-    EditError, Editor, FileHash, NewTake, NewTakes, SAMPLE_RATE, TICKS_PER_SHOWN_TICK, Ticks,
-    TrackId, TrackKind,
+    ClipId, EditError, Editor, FileHash, NewTake, NewTakes, SAMPLE_RATE, TICKS_PER_SHOWN_TICK,
+    Ticks, TrackId, TrackKind,
 };
 
 use super::recovery;
@@ -210,10 +210,11 @@ impl AudioTake {
     }
 
     /// Keep the writer's answer until the log accepts the entire recording.
-    /// Report writer errors separately, after placing the other tracks.
-    pub fn place(&mut self, editor: &mut Editor) -> Result<bool, EditError> {
+    /// Report writer errors separately, after placing the other tracks. Returns the
+    /// regions that play it.
+    pub fn place(&mut self, editor: &mut Editor) -> Result<Vec<ClipId>, EditError> {
         let Some(Ok(written)) = &mut self.result else {
-            return Ok(false);
+            return Ok(Vec::new());
         };
         // Only this side knows when it was stopped.
         written.facts.until = self.facts.until;
@@ -432,13 +433,13 @@ pub(super) fn remove(path: &Path) {
 
 /// Puts a complete file into the project, as one step. Each pass of the cycle is a
 /// take, and so is what was recorded over something, unless it was to be a new region.
-/// `false` if it has no music.
-pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<bool, EditError> {
+/// Returns the regions that play it, none if it has no music.
+pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<Vec<ClipId>, EditError> {
     let facts = &written.facts;
     let stretches = facts.stretches(written.frames);
     let stretches = facts.without_remains(stretches, editor.project().bars());
     if stretches.is_empty() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
     // If somebody has changed the tempo, it still begins where it was sung, and lasts
     // as long, which is another number of beats now.
@@ -468,14 +469,13 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<bool, EditE
         takes: takes.collect(),
     };
     if new.takes.is_empty() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
     editor.group("Record", |editor| {
         let track = usable_track(editor, facts)?;
         let name = (editor.project().track(track)).map_or(String::new(), |t| t.name.clone());
         editor.record_takes_over(track, &new, &name, &facts.tempo, facts.overlapping)
-    })?;
-    Ok(true)
+    })
 }
 
 /// The track may have been deleted by somebody meanwhile.
