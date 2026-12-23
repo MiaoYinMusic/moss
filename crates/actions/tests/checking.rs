@@ -189,6 +189,46 @@ fn notes_that_ring_over_the_end() {
 }
 
 #[test]
+fn a_key_that_goes_on_in_the_next_region_is_not_cut() {
+    let mut band = Band::with(&["Pad"]);
+    band.act(json!([
+        {"do":"add_region","track":"Pad","at":"1","length":"1 bar"},
+        {"do":"add_region","track":"Pad","at":"2","length":"1 bar"}
+    ]));
+    let clips: Vec<_> = band.rig.project().clips().cloned().collect();
+    let [left, right] = [0, 4 * BEAT].map(|at| clips.iter().find(|c| c.start == at).unwrap().id);
+    // As the recorder writes it: one key goes on for a beat, the other was let go a little late.
+    let write = |e: &mut moss_project_model::Editor| {
+        for (key, rest, velocity) in [(60, BEAT, 90), (64, BEAT / 4, 0)] {
+            let edge = Some(e.new_id());
+            for clip in &clips {
+                let mut note = NewNote {
+                    start: 0,
+                    length: 4 * BEAT + rest,
+                    key,
+                    velocity: 90,
+                    hold: Default::default(),
+                };
+                match clip.id == right {
+                    true => {
+                        (note.length, note.velocity) = (rest, velocity);
+                        note.hold.from = edge;
+                    }
+                    false => note.hold.to = edge,
+                }
+                e.add_notes(clip.source, &[note])?;
+            }
+        }
+        e.trim_right(&[(left, 4 * BEAT)])
+    };
+    band.rig.edit(|e| e.group("Record", write)).unwrap();
+    assert!(band.check().get("cut_notes").is_none());
+    band.rig.edit(|e| e.mute_clips(&[right], true)).unwrap();
+    let rows = band.check()["cut_notes"]["rows"].take();
+    assert_eq!(rows.as_array().unwrap().len(), 2, "{rows}");
+}
+
+#[test]
 fn a_key_that_is_struck_while_it_sounds() {
     let mut band = Band::with(&["Pad", "Bass"]);
     band.act(json!([

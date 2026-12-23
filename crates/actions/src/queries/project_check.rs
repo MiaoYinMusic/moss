@@ -764,6 +764,17 @@ impl<'a> Part<'a> {
                 });
             }
         }
+        // Nothing is cut where the next region goes on with it, see `Hold`.
+        let rests = voices.iter();
+        let rests = rests.filter_map(|v| Some((v.from, v.note.key, v.note.hold.from?)));
+        let rests: BTreeSet<_> = rests.collect();
+        for v in &mut voices {
+            let next = v.note.hold.to.map(|to| (v.to, v.note.key, to));
+            if next.is_some_and(|next| rests.contains(&next)) {
+                v.cut = 0;
+            }
+        }
+        voices.retain(|v| v.note.velocity > 0);
         // The longer of two equal strokes is last, and the one that is heard.
         voices.sort_by_key(|v| (v.from, v.note.key, v.to));
         passes.sort_by_key(|w| w.from);
