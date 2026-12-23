@@ -8,7 +8,7 @@ Which format:
 - CLAP, if nobody asked for another. One C interface without an SDK to link, MIT licence. Topic clap has a complete plug-in in one file.
 - VST3 or AU, if the person also wants it in another program, such as Logic Pro (AU only). The shortest way is a CLAP that clap-wrapper turns into both. Topics vst3 and au.
 
-Instruments and Audio Unit music effects (`aumf`) on instrument tracks receive notes. Other effects do not.
+Instruments receive notes. On instrument tracks, effects with a note input receive them too: a CLAP with a note port, a VST3 with an event input, and Audio Unit music effects (`aumf`). If a plug-in sends notes, the effects after it hear those in place of the notes of the track, from its first note after each start of playback. The instrument always comes first, so a plug-in cannot change what it plays: use the MIDI effects of Moss for that. `read` with kind strip shows `takes_notes` and `sends_notes`.
 
 ## Build and try it
 1. Agree on the sound, controls, name and folder. Ask before installing compilers or SDKs. Choose a unique plug-in id before the first add and keep it on every rebuild.

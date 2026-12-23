@@ -43,6 +43,7 @@ mod midi;
 mod parameters;
 mod plugin_info;
 mod process;
+mod sent_notes;
 mod state;
 mod vst3;
 

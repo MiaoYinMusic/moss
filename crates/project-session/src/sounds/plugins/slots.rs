@@ -36,7 +36,6 @@ pub(in crate::sounds) struct Slots {
     pub revision: u64,
     stats: RefCell<BTreeMap<moss_plugin_host::PluginId, Stats>>,
     pub(in crate::sounds) unset_at_open: BTreeSet<SlotId>,
-    midi: super::processor_connection::MidiTracks,
     /// One for each slot whose plugin runs here, in the order of the project.
     pub(in crate::sounds) live: Vec<Live>,
     leaving: Vec<Leaving>,
@@ -368,8 +367,7 @@ impl Slots {
                         engine.set_processor(key_of(place.track), index, None);
                     }
                 }
-                let midi = self.midi.connect(key_of(place.track), &live.device);
-                live.seat.take(place, engine, midi);
+                live.seat.take(place, engine);
             }
         }
     }
@@ -460,6 +458,16 @@ impl Slots {
 
     pub fn plays_live(&self, track: TrackId) -> bool {
         self.playing.contains(&track)
+    }
+
+    /// See [`Material::has_note_effect`](crate::playback_plan::Material).
+    pub fn has_note_effect(&self, track: TrackId) -> bool {
+        self.live.iter().any(|live| {
+            live.track == track
+                && !live.device.is_instrument()
+                && !live.bypassed
+                && live.running().is_some_and(|r| r.plugin.takes_notes())
+        })
     }
 
     /// Settings that the project has and the store has not.

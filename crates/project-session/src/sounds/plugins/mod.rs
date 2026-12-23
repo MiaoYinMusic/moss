@@ -96,6 +96,14 @@ pub trait LoadedPlugin {
     fn has_side_chain(&self) -> bool {
         false
     }
+    /// Whether it has an input for notes.
+    fn takes_notes(&self) -> bool {
+        false
+    }
+    /// Whether it has an output for notes.
+    fn sends_notes(&self) -> bool {
+        false
+    }
     fn health(&self) -> Health;
     /// Goes up with every change of the settings.
     fn changes(&self) -> u32;
@@ -142,6 +150,12 @@ impl LoadedPlugin for PluginProcess {
     }
     fn has_side_chain(&self) -> bool {
         self.has_side_chain()
+    }
+    fn takes_notes(&self) -> bool {
+        self.takes_notes()
+    }
+    fn sends_notes(&self) -> bool {
+        self.sends_notes()
     }
     fn take_edits(&self) -> Vec<TimedEdit> {
         self.take_edits()

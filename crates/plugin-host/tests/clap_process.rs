@@ -106,12 +106,13 @@ fn main() {
     let fault = path.join("fault");
     fs::write(&fault, []).unwrap();
     let infos = moss_plugin_host::scan_build(&path, LONG).unwrap();
-    assert_eq!(infos.len(), 2);
-    let (fx, synth) = (&infos[0], &infos[1]);
+    assert_eq!(infos.len(), 3);
+    let (fx, synth, octave) = (&infos[0], &infos[1], &infos[2]);
     assert_eq!(fx.id, PluginId::clap("org.moss.gain"));
     assert_eq!(fx.categories, "Fx|Dynamics");
     assert_eq!(synth.clap_id, "org.moss.synth");
     assert_eq!(synth.categories, "Instrument|Synth");
+    assert_eq!(octave.categories, "Fx|MIDI");
     fs::write(&fault, [5]).unwrap();
     let (_, stderr) = moss_plugin_host::scan_build(&path, LONG).unwrap_err();
     assert_eq!(stderr.last().unwrap(), "scan stopped");
@@ -170,7 +171,39 @@ fn main() {
         assert!(!check.quiet && check.peak > 1. && check.blocks > 512);
         assert_eq!(check.parameters.len(), 3);
         assert_eq!(check.parameters[0].text, ["0", "2", "1"]);
+        assert!(check.takes_notes && !check.sends_notes);
     }
+    let check = moss_plugin_host::check(octave, None);
+    assert!(check.problems.is_empty(), "{check:?}");
+    assert!(check.takes_notes && check.sends_notes && check.heard);
+    let (p, mut a) = request(PluginProcess::load(octave, CONFIG));
+    assert!(p.takes_notes() && p.sends_notes() && a.sends_notes());
+    assert!(a.only_makes_notes());
+    let pass = |a: &mut dyn AudioProcessor, notes: &[NoteEvent]| {
+        let (mut l, mut r) = ([0.25; 128], [0.75; 128]);
+        a.process(&CLOCK, notes, Instant::now() + LONG, &mut l, &mut r);
+        (l, r)
+    };
+    let sound = pass(&mut *a, &[on(60)]);
+    assert_eq!(sound, ([0.25; 128], [0.75; 128]));
+    assert_eq!(a.sent_notes(), [on(72)]);
+    // The restart for a new setting ends the note.
+    request(p.set_parameter(1, 0.5));
+    let mut sent = Vec::new();
+    until(|| {
+        pass(&mut *a, &[]);
+        sent.extend_from_slice(a.sent_notes());
+        !sent.is_empty()
+    });
+    let off = NoteKind::Off;
+    assert_eq!(
+        sent[0],
+        NoteEvent {
+            kind: off,
+            ..on(72)
+        }
+    );
+    drop((p, a));
     let (p, mut a) = request(PluginProcess::load_routed(fx, CONFIG, false, true));
     assert!(p.has_side_chain());
     assert_eq!(request(p.parameters()).len(), 3);

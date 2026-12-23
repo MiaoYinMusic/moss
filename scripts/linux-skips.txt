@@ -91,6 +91,8 @@ devices::tests::an_unknown_device_is_an_error_that_tells_what_to_do
 process::shared_memory::tests::waiting_ends_on_time
 
 # Reading an audio file, also one that Moss has recorded or rendered.
+a_bounce_does_not_take_the_file_of_a_moss_whose_effects_heard_no_notes
+an_effect_hears_the_notes_of_its_track_and_of_the_note_effect_before_it
 agent
 arrangement
 chain

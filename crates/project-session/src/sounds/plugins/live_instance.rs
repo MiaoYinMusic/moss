@@ -247,6 +247,8 @@ impl Live {
         SlotState {
             status,
             has_side_chain: running.is_some_and(|r| r.plugin.has_side_chain()),
+            takes_notes: running.is_some_and(|r| r.plugin.takes_notes()),
+            sends_notes: running.is_some_and(|r| r.plugin.sends_notes()),
             window_is_open: running.is_some_and(|running| running.plugin.is_editor_open()),
             latency: running.map_or(0, |running| {
                 running.plugin.latency().min(MAX_LATENCY as u32)

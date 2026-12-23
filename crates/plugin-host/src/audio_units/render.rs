@@ -271,6 +271,12 @@ fn channel_messages_use_midi_byte_ranges() {
 impl crate::hosted::HostedProcessor for Processor {}
 
 impl AudioProcessor for Processor {
+    fn sent_notes(&self) -> &[NoteEvent] {
+        // SAFETY: only this thread uses the block. The next render, which writes there,
+        // needs `self` exclusively.
+        unsafe { (*self.instance.block.get()).sent.as_slice() }
+    }
+
     fn silence(&mut self) {
         // SAFETY: between renders on the one audio thread.
         unsafe { AudioUnitReset(self.instance.unit, GLOBAL, 0) };
@@ -285,6 +291,8 @@ impl AudioProcessor for Processor {
         right: &mut [f32],
     ) {
         self.events(notes, left.len() as u32);
+        // SAFETY: only this thread uses the block, and nothing renders now.
+        unsafe { (*self.instance.block.get()).sent.clear() };
         // Some units apply even a scheduled immediate event at frame zero.
         // Split at each point, continuing concurrent ramps across boundaries.
         let mut start = 0;
@@ -330,6 +338,7 @@ impl Processor {
         });
         block.transport = Some(t);
         block.frames = frames;
+        block.start = offset;
         block.sample = self.sample as f64;
         if self.channels == 1 {
             for ((sample, l), r) in block.input[0].iter_mut().zip(&*left).zip(&*right) {

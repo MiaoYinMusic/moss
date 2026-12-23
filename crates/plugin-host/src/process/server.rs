@@ -340,6 +340,9 @@ impl Server {
             .has_side_chain
             .store(plugin.has_side_chain().into(), Ordering::Release);
         self.shared
+            .note_ports
+            .store(plugin.note_ports(), Ordering::Release);
+        self.shared
             .latency
             .store(plugin.latency(), Ordering::Release);
         self.shared
@@ -520,6 +523,8 @@ impl AudioThread {
                             block.left,
                             block.right,
                         );
+                        let mut sent = block.sent;
+                        sent.write(processor.sent_notes());
                         shared.write_outputs(&*processor, block.left.len());
                     });
                     // A wake for an edit can fall between two callbacks.

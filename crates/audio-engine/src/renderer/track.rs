@@ -7,11 +7,14 @@ use std::time::Instant;
 use moss_project_model::Ticks;
 
 use crate::engine::playback_plan::{Compiled, Facts, PlanClip, PlanTrack, TrackKey, same_clips};
-use crate::processor::{AudioProcessor, MAX_BLOCK, MAX_LATENCY, NoteEvent, Transport};
+use crate::processor::{
+    AudioProcessor, MAX_BLOCK, MAX_EVENTS, MAX_LATENCY, NoteEvent, NoteKind, Transport,
+};
 use crate::renderer::automation::{Automation, Knobs, Timeline};
 use crate::renderer::clips::{Fades, Stretch, add_clips, add_started_clips, skip_past};
 use crate::renderer::midi_performance::{Performance, Scratch, Window};
 use crate::renderer::mixer::{DelayLine, Fader, Tail};
+use crate::renderer::note_path::{Listener, NotePath, Source};
 use crate::renderer::routing::Routes;
 
 /// The instrument and the effects after it.
@@ -61,6 +64,24 @@ struct Slot {
     latency: usize,
 }
 
+/// How the processor of a slot hears and sends notes.
+#[derive(Default)]
+struct NotePort {
+    listener: Listener,
+    /// Goes up when the notes that come from here begin anew.
+    generation: u32,
+    /// The effects behind it hear its own notes. See [`AudioProcessor::sends_notes`].
+    has_sent: bool,
+}
+
+impl NotePort {
+    /// The processor has forgotten the keys that it has sent.
+    fn begin_anew(&mut self) {
+        self.generation += 1;
+        self.has_sent = false;
+    }
+}
+
 #[derive(Default)]
 struct Detector {
     source: Option<TrackKey>,
@@ -93,6 +114,10 @@ impl Detector {
 impl Slot {
     fn is_active(&self) -> bool {
         self.processor.is_some() && (!self.bypassed || self.wet > 0.0)
+    }
+
+    fn takes_notes(&self) -> bool {
+        (self.processor.as_ref()).is_some_and(|processor| processor.takes_notes())
     }
 
     fn is_mixed(&self) -> bool {
@@ -288,6 +313,7 @@ pub(crate) struct Track {
     slots: [Slot; MAX_SLOTS],
     // Keep the hot loop over slots compact, including on strips without inserts.
     detectors: [Detector; MAX_SLOTS],
+    note_ports: [NotePort; MAX_SLOTS],
     /// Whether slot 0 is in use.
     is_instrument: bool,
 
@@ -295,6 +321,11 @@ pub(crate) struct Track {
     stage: usize,
     has_begun: bool,
     signal: Box<Stereo>,
+    notes: NotePath,
+    /// Whether an effect wants them.
+    has_listener: bool,
+    /// The notes and parameters of the current effect.
+    events: Vec<NoteEvent>,
     /// The signal before an effect that is fading in or out.
     dry: Box<Stereo>,
 
@@ -337,10 +368,14 @@ impl Track {
             meter,
             slots: Default::default(),
             detectors: Default::default(),
+            note_ports: Default::default(),
             is_instrument: false,
             stage: 0,
             has_begun: false,
             signal: silence(),
+            notes: NotePath::new(),
+            has_listener: false,
+            events: Vec::with_capacity(MAX_EVENTS),
             dry: silence(),
             clips: silence(),
             input: ClipInput::new(sample_rate),
@@ -375,16 +410,21 @@ impl Track {
         slot: usize,
         processor: Option<Box<dyn AudioProcessor>>,
     ) -> Option<Box<dyn AudioProcessor>> {
-        if slot == 0 {
-            if let Some(old) = &mut self.slots[0].processor {
-                old.silence();
-            }
-            self.performance.forget();
-        }
         let Some(place) = self.slots.get_mut(slot) else {
             return processor;
         };
+        if let Some(old) = &mut place.processor {
+            // It may come back in another slot, and will not see the ends of its notes.
+            old.silence();
+        }
+        if slot == 0 {
+            self.performance.forget();
+        }
         place.knobs.forget();
+        self.note_ports[slot] = NotePort {
+            generation: self.note_ports[slot].generation + 1,
+            ..NotePort::default()
+        };
         self.detectors[slot] = Detector::default();
         // An effect fades in.
         let at_once = slot == 0 || self.is_unheard;
@@ -396,9 +436,12 @@ impl Track {
         let Some(place) = self.slots.get_mut(slot) else {
             return;
         };
-        if slot == 0 && !bypassed && place.wet == 0.0 {
+        if !bypassed && place.wet == 0.0 {
             // It was told nothing meanwhile.
-            self.performance.forget();
+            if slot == 0 {
+                self.performance.forget();
+            }
+            self.note_ports[slot].begin_anew();
         }
         place.bypassed = bypassed;
     }
@@ -424,6 +467,7 @@ impl Track {
         self.arrival = 0;
         self.latency = 0;
         self.needs_history = false;
+        self.has_listener = false;
         for (i, slot) in self.slots.iter_mut().enumerate() {
             if let Some(processor) = &mut slot.processor {
                 processor.begin_callback(frames);
@@ -435,6 +479,7 @@ impl Track {
                 _ => 0,
             };
             self.latency = (self.latency + slot.latency).min(MAX_LATENCY);
+            self.has_listener |= i != 0 && slot.is_active() && slot.takes_notes();
         }
     }
 
@@ -531,7 +576,21 @@ impl Track {
         if !tail && !self.carries_input && (stop_live || !self.performance.is_played_live()) {
             self.processors().for_each(|processor| processor.reset());
             self.performance.processors_reset();
+            self.hear_the_track();
         }
+    }
+
+    /// Playback starts. What was sent before, perhaps by a click on a key in a window,
+    /// must not make it another one than an export.
+    pub fn begin_to_play(&mut self) {
+        if !self.performance.is_played_live() {
+            self.hear_the_track();
+        }
+    }
+
+    /// Until a processor sends a note, the effects behind it hear those before it.
+    fn hear_the_track(&mut self) {
+        (self.note_ports.iter_mut()).for_each(|port| port.has_sent = false);
     }
 
     /// The track is no longer in the plan. It fades out, and then it can go.
@@ -679,6 +738,17 @@ impl Track {
             self.signal[1][..frames].fill(0.0);
         }
 
+        self.notes.begin(block.transport.continuous_samples);
+        // Without an instrument, only a print has notes here. Then its sound is in a
+        // clip, and nobody plays live.
+        let has_notes = self.slots[0].processor.is_some() || !automation.track.notes.is_empty();
+        if self.has_listener && self.is_instrument && has_notes {
+            let source = Source {
+                slot: None,
+                generation: self.note_ports[0].generation,
+            };
+            self.notes.send(source, 0, self.performance.events());
+        }
         self.slot_time = if self.is_instrument { 0 } else { self.arrival };
         self.next_print = 0;
         self.stage = usize::from(!self.is_instrument);
@@ -732,16 +802,22 @@ impl Track {
             self.dry[0][..block.frames].copy_from_slice(left);
             self.dry[1][..block.frames].copy_from_slice(right);
         }
-        if self.stage != 0 {
-            self.performance.events.clear();
-        }
-        slot.knobs.add(
-            self.stage,
-            self.slot_time,
-            automation,
-            &mut self.performance.events,
-        );
-        let notes = self.performance.events();
+        let events = if self.stage == 0 {
+            &mut self.performance.events
+        } else {
+            self.events.clear();
+            let (time, frames) = (self.slot_time, block.frames);
+            let listener = &mut self.note_ports[self.stage].listener;
+            if slot.takes_notes()
+                && (self.notes).hear(listener, time, frames, &mut self.events)
+                && let Some(processor) = &mut slot.processor
+            {
+                processor.reset();
+            }
+            &mut self.events
+        };
+        (slot.knobs).add(self.stage, self.slot_time, automation, events);
+        let notes = &events[..];
         if let Some(processor) = &mut slot.processor {
             let detector = &mut self.detectors[self.stage];
             if !std::mem::take(&mut detector.fed) && self.stage != 0 {
@@ -778,7 +854,10 @@ impl Track {
                         right.fill(0.0);
                     }
                 } else {
-                    let notes = self.performance.events();
+                    let notes = match self.stage {
+                        0 => self.performance.events(),
+                        _ => &self.events,
+                    };
                     processor.process(block.transport, notes, block.deadline, left, right);
                 }
             }
@@ -792,6 +871,7 @@ impl Track {
     fn leave_slot(&mut self, automation: &mut Automation) {
         let frames = automation.frames;
         self.has_begun = false;
+        self.send_notes();
         let slot = &mut self.slots[self.stage];
         let [left, right] = &mut *self.signal;
         for sample in left[..frames].iter_mut().chain(&mut right[..frames]) {
@@ -816,11 +896,34 @@ impl Track {
             {
                 // It will not see the ends of its notes.
                 processor.silence();
+                self.note_ports[self.stage].listener = Listener::default();
             }
         }
         self.advance(automation);
         self.stage += 1;
         self.skip_empty_slots(automation);
+    }
+
+    /// The effects behind the current slot hear the notes that it has sent, once it
+    /// sends any.
+    fn send_notes(&mut self) {
+        let slot = &self.slots[self.stage];
+        let Some(processor) = slot.processor.as_ref().filter(|p| p.sends_notes()) else {
+            return;
+        };
+        let sent = processor.sent_notes();
+        let port = &mut self.note_ports[self.stage];
+        port.has_sent |= processor.only_makes_notes()
+            || (sent.iter()).any(|event| matches!(event.kind, NoteKind::On { .. }));
+        if self.has_listener && port.has_sent {
+            let source = Source {
+                slot: Some(self.stage as u8),
+                generation: port.generation,
+            };
+            // As its sound is, before an instrument waits for other inputs.
+            let time = (self.slot_time + slot.latency).min(MAX_LATENCY);
+            self.notes.send(source, time, sent);
+        }
     }
 
     fn skip_empty_slots(&mut self, automation: &mut Automation) {
