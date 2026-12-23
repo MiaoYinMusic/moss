@@ -124,7 +124,7 @@ enum Transport {
 fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
     let pos = |text| Position(text).read(s.project().bars());
     let command = serde_json::from_value(args.clone()).map_err(|e| {
-        Problem::new(format!(r#"{e}. Use at for seek or play, from and to for cycle and semitones for keyboard_transpose, for example {{"action":"cycle","from":"1","to":"5"}}."#))
+        Problem::new(format!(r#"{e}. Use at for seek or play, from and to for cycle, mode for overlapping_audio and overlapping_midi, and semitones for keyboard_transpose, for example {{"action":"cycle","from":"1","to":"5"}}."#))
     })?;
     let command = match command {
         Transport::OverlappingAudio { mode } => {
@@ -462,6 +462,13 @@ mod tests {
         ] {
             assert!(ask(wrong).is_err());
         }
+        let wrong = json!({"action":"overlapping_audio","semitones":2});
+        let error = ask(wrong).unwrap_err();
+        assert!(
+            error
+                .text
+                .contains("mode for overlapping_audio and overlapping_midi")
+        );
         assert_eq!(now(ask(json!({"action":"stop"})).unwrap()), "new_region");
         assert_eq!(rig.editor().document(), &before);
         assert_eq!(

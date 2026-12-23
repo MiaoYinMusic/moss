@@ -2,12 +2,13 @@
 
 use std::cell::RefCell;
 
-use moss_project_model::FlexMode;
+use moss_project_model::{FlexMode, OverlappingAudio, OverlappingMidi};
 use moss_project_session::{Effect, Instrument};
 
 use super::*;
 use crate::commands::{
-    Command, ExportAllTracks, NewTracks, RenameRegions, ToggleCatch, ZoomVerticalOut,
+    Command, ExportAllTracks, NewTracks, RenameRegions, SetOverlappingAudio, SetOverlappingMidi,
+    ToggleCatch, ZoomVerticalOut,
 };
 use crate::mixer::examples;
 use crate::project_window::inspector::RegionEvent;
@@ -105,6 +106,8 @@ fn the_menus_of_the_window_keep_the_keys_from_the_song(cx: &mut TestAppContext) 
     ] {
         r.keeps_keys(list, |r| r.click_widget(button));
     }
+    let record = r.center("record");
+    r.keeps_keys("menu-record-list", |r| r.right_click(record));
     r.keeps_keys("menu-region-list", |r| r.right_click(region));
     r.press("backspace", false);
     assert!(r.project(|p| p.clip(MIDI).is_none()));
@@ -133,6 +136,16 @@ fn the_arrow_keys_mark_a_line_of_a_menu_and_return_chooses_it(cx: &mut TestAppCo
         assert_eq!(r.shell(|s| s.open_popup), None);
     }
     assert_eq!(r.playhead(), 0.);
+
+    // The heading above the two choices is skipped.
+    let record = r.center("record");
+    r.right_click(record);
+    r.press_all(&["down", "down", "enter"]);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    let mode = r
+        .document
+        .read_with(r.cx, |w, _| w.session().preferences().overlapping_audio);
+    assert_eq!(mode, OverlappingAudio::NewRegion);
 
     // Undo, Redo and Paste cannot be chosen now, so that Cut, Copy and Delete
     // follow each other.
@@ -298,6 +311,20 @@ fn a_command_from_the_menu_bar_closes_an_open_menu(cx: &mut TestAppContext) {
     assert!(!r.is_there("option-1") && r.timeline(|t| t.dialog.is_some()));
     r.press("escape", false);
     assert!(r.timeline(|t| t.dialog.is_none()));
+
+    r.click_widget("menu-edit");
+    r.cx.dispatch_action(SetOverlappingAudio {
+        overlapping: OverlappingAudio::NewRegion,
+    });
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), None);
+
+    r.click_widget("menu-edit");
+    r.cx.dispatch_action(SetOverlappingMidi {
+        overlapping: OverlappingMidi::TakeFolder,
+    });
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), None);
 
     r.click_widget("menu-edit");
     r.cx.dispatch_action(ExportAllTracks);
