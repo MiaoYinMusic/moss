@@ -818,6 +818,31 @@ fn takes_are_kept_if_somebody_makes_the_region_independent_meanwhile() {
 }
 
 #[test]
+fn flattening_keeps_the_take_that_plays_while_somebody_records_another() {
+    for late in 0..2 {
+        for first in 0..2 {
+            for unpack in [false, true] {
+                let mut band = Band::new(2);
+                let track = band.editors[0].keys_track();
+                let clip = band.editors[0].play_in(track, None, &passes(0, &[60, 62]));
+                settle_pair(&mut band, 0);
+                band.editors[late].set_clock_correction(60_000);
+                band.editors[0].play_in(track, Some(clip), &passes(0, &[70]));
+                let ben = &mut band.editors[1];
+                match unpack {
+                    true => drop(ben.unpack_takes(clip, false).unwrap()),
+                    false => drop(ben.flatten_takes(&[clip]).unwrap()),
+                }
+                settle_pair(&mut band, first);
+                let keys = visible_keys(&band.editors[0]);
+                let is_there = [62, 70].iter().all(|key| keys.contains(key));
+                assert!(is_there, "{late} {first} {unpack} {keys:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_notes_of_a_region_stay_if_somebody_undoes_the_first_recording_over_them() {
     for late in 0..2 {
         for first in 0..2 {

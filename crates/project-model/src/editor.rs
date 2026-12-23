@@ -892,6 +892,13 @@ impl Editor {
         }
     }
 
+    /// Writes a value even if it is there already, so that it wins over older ones that have
+    /// not come yet.
+    pub(crate) fn put_again(&mut self, object: ObjectId, field: Field, value: Value) {
+        let now = self.draft.as_ref().map(|draft| draft.change.id);
+        self.put_from(object, field, value, now);
+    }
+
     /// Writes a value that `origin` wrote first.
     pub(crate) fn put_from(
         &mut self,

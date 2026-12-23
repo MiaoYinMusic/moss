@@ -1122,7 +1122,13 @@ impl Editor {
     /// Makes an ordinary region of `to`, which looks like `clip`.
     fn put_section(&mut self, clip: &Clip, to: ClipId, section: &Section) {
         self.put(to, Field::TAKE, Value::Unset);
-        self.put(to, Field::SOURCE, Value::Object(section.source.0));
+        let source = Value::Object(section.source.0);
+        match clip.kind {
+            // Both, or a region that somebody records into at the same time could lose the
+            // take that it plays: it would get the new notes, but no folder.
+            TrackKind::Instrument => self.put_again(to.0, Field::SOURCE, source),
+            _ => self.put(to, Field::SOURCE, source),
+        }
         self.put(to, Field::LEFT, section.start);
         self.put(to, Field::RIGHT, section.end);
         let at = clip.edge_at(section.start);
