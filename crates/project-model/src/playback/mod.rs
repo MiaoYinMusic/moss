@@ -247,7 +247,7 @@ impl Project {
                 from: pass,
                 to,
             };
-            let mut music = self.performance_in(&[window], false, false);
+            let mut music = self.performance_in(&[window], false, None);
             chain.process(&mut music, [to]);
             return Some(music.notes);
         }
@@ -301,7 +301,7 @@ impl Project {
         chain: &crate::MidiChain,
         mut windows: Vec<Window>,
     ) -> BTreeMap<(SourceId, Ticks, Ticks), Vec<PlayNote>> {
-        let mut music = self.performance_in(&windows, false, false);
+        let mut music = self.performance_in(&windows, false, None);
         windows.sort_by_key(|w| w.from);
         #[cfg(test)]
         MIDI_PART_RUNS.set(MIDI_PART_RUNS.get() + 1);
@@ -341,17 +341,27 @@ impl Project {
 
     /// What an instrument plays for these regions together.
     pub fn performance_of<'a>(&self, clips: impl IntoIterator<Item = &'a Clip>) -> Performance {
-        self.performance_in(&Self::windows(clips), true, false)
+        self.performance_in(&Self::windows(clips), true, None)
     }
 
     /// The same for a join, with the silent ends of keys whose attack stays outside of it.
-    pub(crate) fn music_to_join(&self, clips: &[Clip]) -> Performance {
-        self.performance_in(&Self::windows(clips), true, true)
+    /// `pairs` gets the parts that became one sound, each with the one before it.
+    pub(crate) fn music_to_join(
+        &self,
+        clips: &[Clip],
+        pairs: &mut Vec<(PlayNote, PlayNote)>,
+    ) -> Performance {
+        self.performance_in(&Self::windows(clips), true, Some(pairs))
     }
 
     /// `join` makes one sound of the parts of what somebody held over an edge, see [`Hold`].
-    /// `keep` leaves those in that make no sound of their own.
-    fn performance_in(&self, windows: &[Window], join: bool, keep: bool) -> Performance {
+    /// `keep` leaves those in that make no sound of their own, and gets the pairs.
+    fn performance_in(
+        &self,
+        windows: &[Window],
+        join: bool,
+        mut keep: Option<&mut Vec<(PlayNote, PlayNote)>>,
+    ) -> Performance {
         let mut performance = Performance {
             parameters: self.play_parameters(windows),
             ..Performance::default()
@@ -380,6 +390,9 @@ impl Project {
                 performance.joined.insert(n.end);
                 for &j in next {
                     if notes[j].end > notes[i].end {
+                        if let Some(pairs) = &mut keep {
+                            pairs.push((n, notes[j]));
+                        }
                         notes[i].end = notes[j].end;
                         notes[i].hold.to = notes[j].hold.to;
                     }
@@ -394,7 +407,7 @@ impl Project {
         notes.retain(|n| n.start < n.end);
         let mut silent: Vec<_> = notes.extract_if(.., |n| n.velocity == 0).collect();
         *notes = one_per_key(std::mem::take(notes));
-        if keep && !silent.is_empty() {
+        if keep.is_some() && !silent.is_empty() {
             // They must neither cut a note that sounds nor make it go on from another one.
             let overlap =
                 |s: &PlayNote, n: &PlayNote| n.key == s.key && n.start < s.end && s.start < n.end;

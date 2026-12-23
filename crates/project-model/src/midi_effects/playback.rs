@@ -102,6 +102,15 @@ impl MidiChain {
             .any(|s| s.effect == MidiEffect::Arpeggiator)
     }
 
+    /// Whether each strike makes all of its notes at once, and the same ones at any time.
+    pub(crate) fn is_steady(&self) -> bool {
+        self.stages.iter().all(|s| match s.effect {
+            MidiEffect::Velocity => true,
+            MidiEffect::Transposer | MidiEffect::Chord => s.curves.is_empty(),
+            _ => false,
+        })
+    }
+
     /// A region boundary ends pending echoes and latched notes. Adjacent
     /// slices of a single source should supply just their joint end.
     pub fn score(self, music: &Performance, ends: impl IntoIterator<Item = Ticks>) -> MidiScore {

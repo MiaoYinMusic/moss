@@ -1181,7 +1181,7 @@ impl Editor {
 
     /// The notes and the controller events of regions, for a source that starts at `from`.
     pub(crate) fn copies_of(&self, clips: &[Clip], from: Ticks) -> (Vec<NewNote>, Vec<NewControl>) {
-        let played = self.project.music_to_join(clips);
+        let played = self.project.music_to_join(clips, &mut Vec::new());
         let notes = played.notes.iter().map(|note| NewNote {
             start: note.start - from,
             length: note.end - note.start,

@@ -144,10 +144,9 @@ pub struct Recording {
     pub author: PersonId,
 }
 
-/// The edges of regions over which a key or a controller was held while recording takes. A
-/// part that goes on `to` an edge and one that comes `from` the same edge are one sound if
-/// they touch. Only the recorder makes these IDs, one for each key and controller at each
-/// edge, and every copy keeps them.
+/// Parts of the same key or controller are one sound where they touch if
+/// `to` and `from` name the same edge. Recording takes and applying MIDI
+/// effects can make these IDs. Copies keep them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Hold {
     pub from: Option<ObjectId>,
