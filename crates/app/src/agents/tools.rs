@@ -4,7 +4,7 @@
 use super::Client;
 use crate::project_window::people_panel::QUIETEST_DB;
 use moss_actions::{Outcome, Pointing, Position, Problem, Request, Undo};
-use moss_project_session::{Audition, CallStatus, MOST_VOLUME_DB, Session};
+use moss_project_session::{Audition, CallStatus, KEYBOARD_TRANSPOSE, MOST_VOLUME_DB, Session};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -116,12 +116,20 @@ enum Transport {
     Seek { at: String },
     Cycle { from: String, to: String },
     CycleOff {},
+    KeyboardTranspose { semitones: i8 },
 }
 fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
     let pos = |text| Position(text).read(s.project().bars());
     let command = serde_json::from_value(args.clone()).map_err(|e| {
-        Problem::new(format!(r#"{e}. Use at for seek or play and from and to for cycle, for example {{"action":"cycle","from":"1","to":"5"}}."#))
+        Problem::new(format!(r#"{e}. Use at for seek or play, from and to for cycle and semitones for keyboard_transpose, for example {{"action":"cycle","from":"1","to":"5"}}."#))
     })?;
+    let state = |s: &Session| {
+        json!({
+            "playing": s.transport().playing,
+            "cycle_is_on": s.transport().cycle_is_on,
+            "keyboard_transpose": s.preferences().keyboard_transpose,
+        })
+    };
     let command = match command {
         Transport::Play { at } => Audition::Play(at.map(pos).transpose()?),
         Transport::Stop {} => Audition::Stop,
@@ -134,10 +142,17 @@ fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
             Audition::Cycle(Some(range))
         }
         Transport::CycleOff {} => Audition::Cycle(None),
+        Transport::KeyboardTranspose { semitones } => {
+            if !KEYBOARD_TRANSPOSE.contains(&semitones) {
+                return Err(Problem::new("Give semitones from -24 to 24."));
+            }
+            s.set_keyboard_transpose(semitones);
+            return Ok(state(s));
+        }
     };
     s.local_transport(command)
         .map_err(|e| Problem::new(e.to_string()))?;
-    Ok(json!({"playing":s.transport().playing,"cycle_is_on":s.transport().cycle_is_on}))
+    Ok(state(s))
 }
 
 /// There is no way to switch the microphone on. Only the person at this Mac does that.
@@ -401,6 +416,47 @@ mod tests {
         assert!(!rig.transport().playing && !rig.transport().recording);
         assert!(!rig.transport().cycle_is_on);
         assert_eq!(rig.editor().document(), &before);
+    }
+
+    #[test]
+    fn an_agent_transposes_the_keyboard_of_the_person_only() {
+        use moss_midi_input::Message;
+        let mut rig = Rig::new("Anna");
+        let before = (rig.editor().document().clone(), rig.history().len());
+        let set = |rig: &mut Rig, args| {
+            super::super::mcp::check_arguments("transport", &args)?;
+            transport(rig, &args)
+        };
+        let args = |semitones: Value| json!({"action":"keyboard_transpose","semitones":semitones});
+        let done = set(&mut rig, args(json!(2))).unwrap();
+        assert_eq!(done["keyboard_transpose"], 2);
+        assert_eq!(done["playing"], false);
+        for bad in [json!(25), json!(-25), json!(300), json!(1.5), Value::Null] {
+            assert!(set(&mut rig, args(bad)).is_err());
+        }
+        assert!(set(&mut rig, json!({"action":"keyboard_transpose"})).is_err());
+        rig.keyboards.inject(moss_project_session::MidiEvent {
+            source: 1,
+            host_time: 1,
+            channel: 0,
+            message: Message::NoteOn {
+                key: 60,
+                velocity: 90,
+            },
+        });
+        rig.tick();
+        let mut desk = moss_actions::ActionRunner::new("Codex");
+        let mut read = |rig: &mut Rig| {
+            let asked = json!({"kind":"pointing"});
+            desk.read(rig, &Pointing::default(), asked).unwrap()
+        };
+        let seen = read(&mut rig);
+        assert_eq!(seen["held_keys"], json!(["D3"]));
+        assert_eq!(seen["keyboard_transpose"], 2);
+        set(&mut rig, args(json!(0))).unwrap();
+        assert!(read(&mut rig).get("keyboard_transpose").is_none());
+        let after = (rig.editor().document().clone(), rig.history().len());
+        assert_eq!(after, before);
     }
 
     #[test]

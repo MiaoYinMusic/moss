@@ -120,6 +120,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Computer keyboard | ⌘K | Show or hide Musical Typing. Playing keys take priority while open. Space and R still work |
 | Musical Typing | A W S E D F T G Y H U J K O L P ; ' | Play 18 consecutive semitones from left to right. You can also click the keys |
 | Musical Typing | Z / X, C / V, Tab, 1 / 2 | Lower / raise octave, decrease / increase velocity, hold for sustain, bend down / up |
+| MIDI keyboards and Musical Typing | Record → Keyboard Transpose +1 Semitone / Keyboard Transpose −1 Semitone / Reset Keyboard Transpose | Play C and hear D. Also − and + in the Musical Typing panel and in Settings → MIDI. Double-click the value to reset it. These commands have no keys. See [Play in another key](../features/instruments-and-routing.md#play-in-another-key) |
 | Plug-ins | V | Hide or restore plug-in windows. If there is no previous set, open the selected track’s plug-ins |
 
 ## Recording and take folders

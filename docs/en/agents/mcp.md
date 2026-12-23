@@ -14,7 +14,7 @@ While a client is connected, **AI** replaces Share on the right of the control b
 
 ### Inspect the project
 
-`look` takes no arguments. Send `{}`. The `pointing` field identifies the selected tracks and regions, the short IDs and combined range of selected sections, markers and chords, and the region IDs and numbers of selected notes in the Piano Roll. It also gives the automation target, selected point numbers and positions, playhead position, cycle range and whether cycle is on. When you hold keys, `pointing.held_keys` lists their note names from lowest to highest.
+`look` takes no arguments. Send `{}`. The `pointing` field identifies the selected tracks and regions, the short IDs and combined range of selected sections, markers and chords, and the region IDs and numbers of selected notes in the Piano Roll. It also gives the automation target, selected point numbers and positions, playhead position, cycle range and whether cycle is on. When you hold keys, `pointing.held_keys` lists the notes that sound, from lowest to highest.
 
 ### Read details
 
@@ -59,6 +59,10 @@ Moss tools return only text and numbers. The agent can’t hear the audio. Call 
 ### Local transport
 
 Set `action` in `transport` to `play` (optional `at`), `stop`, `seek` (requires `at`), `cycle` (requires `from` and `to`) or `cycle_off`. This controls only this Mac. Moss refuses during recording or shared playback.
+
+The action `keyboard_transpose` sets [Keyboard Transpose](../features/instruments-and-routing.md#play-in-another-key). Give `semitones` from −24 to 24, as in `{"action":"keyboard_transpose","semitones":2}`. It applies to keys that the person presses from then on, even during recording. It is no edit of the project and has no undo step. To shift existing notes, use `do`.
+
+Every reply gives `playing`, `cycle_is_on` and `keyboard_transpose`. `pointing.keyboard_transpose` in `look` appears only while the value is not 0.
 
 ### Voice chat
 

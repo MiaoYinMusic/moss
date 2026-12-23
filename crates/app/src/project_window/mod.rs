@@ -28,7 +28,9 @@ use gpui::{
     StyleRefinement, Task, Window, div, prelude::*, px,
 };
 use moss_project_model::{Automated, SendId, SlotId, Ticks, TrackId, TrackKind};
-use moss_project_session::{Changed, Meters, Session, ShareTarget, SharingStatus};
+use moss_project_session::{
+    Changed, KEYBOARD_TRANSPOSE, Meters, Session, ShareTarget, SharingStatus,
+};
 
 use crate::audio_editor::{AudioEditor, AudioEvent};
 use crate::benchmark::Bench;
@@ -132,8 +134,8 @@ pub struct ProjectWindow {
     title: String,
     intervals: u64,
     awake: Option<Awake>,
-    /// When the settings for calls have changed that are not on disk yet.
-    call_settings_at: Option<Instant>,
+    /// When settings have changed in the session that are not on disk yet.
+    live_settings_at: Option<Instant>,
     /// The panel and the question of Save As, and then the wait for files.
     saving_as: Option<Task<()>>,
     import_errors: Vec<String>,
@@ -296,7 +298,7 @@ impl ProjectWindow {
             effects,
             notes: Notes::default(),
             people: People::default(),
-            call_settings_at: None,
+            live_settings_at: None,
             roll,
             audio,
             sounds: Audio::default(),
@@ -388,8 +390,8 @@ impl ProjectWindow {
             self.refresh_title(window, cx);
         }
         // A slider that is dragged changes them many times.
-        if (self.call_settings_at).is_some_and(|at| at.elapsed() >= SAVE_INTERVAL) {
-            self.save_call_settings(cx);
+        if (self.live_settings_at).is_some_and(|at| at.elapsed() >= SAVE_INTERVAL) {
+            self.save_live_settings(cx);
         }
         // The view moves with the playhead. Where it stops is what counts.
         if self.saved_at.elapsed() >= SAVE_INTERVAL && !playing {
@@ -443,8 +445,11 @@ impl ProjectWindow {
         if changed.sharing && self.share_dialog.is_none() {
             self.tell_not_moved(cx);
         }
-        if changed.sharing {
-            self.keep_call_settings(cx);
+        if changed.sharing || changed.devices {
+            self.keep_live_settings(cx);
+        }
+        if changed.devices {
+            self.show_transpose(cx);
         }
         if changed.devices
             && let Some(Popup::Inputs { track, .. }) = self.open_popup
@@ -554,16 +559,16 @@ impl ProjectWindow {
         });
     }
 
-    fn keep_call_settings(&mut self, cx: &mut Context<Self>) {
+    fn keep_live_settings(&mut self, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
-            if crate::settings_window::keep_call_settings(cx, w.session().preferences()) {
-                self.call_settings_at = Some(Instant::now());
+            if crate::settings_window::keep_live_settings(cx, w.session().preferences()) {
+                self.live_settings_at = Some(Instant::now());
             }
         });
     }
 
-    fn save_call_settings(&mut self, cx: &mut Context<Self>) {
-        if self.call_settings_at.take().is_some()
+    fn save_live_settings(&mut self, cx: &mut Context<Self>) {
+        if self.live_settings_at.take().is_some()
             && let Err(problem) = crate::settings_window::save_settings(cx)
         {
             self.complain(problem, cx);
@@ -577,8 +582,8 @@ impl ProjectWindow {
             return;
         }
         self.save_window(window, cx);
-        self.keep_call_settings(cx);
-        self.save_call_settings(cx);
+        self.keep_live_settings(cx);
+        self.save_live_settings(cx);
         self.document.update(cx, |w, cx| {
             let typing = self.typing.as_ref();
             (self.notes).release_all(w.session_mut(), &self.roll, typing, cx);
@@ -883,6 +888,39 @@ impl ProjectWindow {
                 cx.notify();
             });
         }
+    }
+
+    /// In semitones, for everything that is played live on this Mac.
+    pub fn keyboard_transpose(&self, cx: &App) -> i8 {
+        let session = self.document.read(cx).session();
+        session.preferences().keyboard_transpose
+    }
+
+    pub fn transpose_keyboard(&mut self, by: i8, cx: &mut Context<Self>) {
+        let (least, most) = KEYBOARD_TRANSPOSE.into_inner();
+        let semitones = (self.keyboard_transpose(cx) + by).clamp(least, most);
+        self.set_keyboard_transpose(semitones, cx);
+    }
+
+    pub fn set_keyboard_transpose(&mut self, semitones: i8, cx: &mut Context<Self>) {
+        let result =
+            crate::settings_window::change_settings(cx, |s| s.keyboard_transpose = semitones);
+        if let Err(problem) = result {
+            self.complain(problem, cx);
+        }
+        self.show_transpose(cx);
+    }
+
+    /// An agent or the settings may have changed it.
+    fn show_transpose(&mut self, cx: &mut Context<Self>) {
+        let semitones = self.keyboard_transpose(cx);
+        if let Some(typing) = &self.typing {
+            typing.update(cx, |typing, cx| typing.set_transpose(semitones, cx));
+        }
+        if semitones == 0 && self.open_popup == Some(Popup::Transpose) {
+            self.open_popup = None;
+        }
+        cx.notify();
     }
 
     pub fn toggle_count_in(&mut self, cx: &mut Context<Self>) {
@@ -1275,6 +1313,9 @@ impl ProjectWindow {
         }
         let typing = cx.new(|cx| MusicalTyping::new(window, cx));
         cx.subscribe(&typing, |this, _, event: &TypingEvent, cx| {
+            if let TypingEvent::Transpose(semitones) = *event {
+                return this.set_keyboard_transpose(semitones, cx);
+            }
             this.document.update(cx, |w, _| {
                 // The last releases may come while the project is closing.
                 if !w.is_closed() {
@@ -1285,7 +1326,7 @@ impl ProjectWindow {
         .detach();
         cx.observe(&typing, |_, _, cx| cx.notify()).detach();
         self.typing = Some(typing);
-        cx.notify();
+        self.show_transpose(cx);
     }
 
     /// The window of a plug-in, or the panel of one of Moss's own effects.

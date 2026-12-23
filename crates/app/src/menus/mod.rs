@@ -14,6 +14,7 @@ use moss_project_model::{
 use crate::audio_editor::AudioEvent;
 use crate::commands::*;
 use crate::mixer::channel_strip::StripEvent;
+use crate::musical_typing::transpose_text;
 use crate::project_window::ProjectWindow;
 use crate::project_window::control_bar::Display;
 use crate::project_window::layout::Lower;
@@ -57,6 +58,8 @@ pub enum Popup {
     View,
     Snap,
     Drag,
+    /// The keyboard transpose, while there is one.
+    Transpose,
     Fade(ClipId, bool),
     /// The length of a division.
     Division,
@@ -187,6 +190,7 @@ impl Popup {
             Self::Functions => "menu-functions",
             Self::View => "menu-view",
             Self::Drag => "menu-drag",
+            Self::Transpose => "menu-transpose",
             Self::Fade(..) => "menu-fade",
             Self::Snap => "menu-snap",
             Self::Division => "menu-division",
@@ -298,7 +302,9 @@ impl ProjectWindow {
         if self.layout.side.is_some() {
             available -= crate::project_window::layout::SIDE_WIDTH;
         }
-        let compact = available < 810.;
+        let transpose = self.keyboard_transpose(cx);
+        // One more button, with a text as long as "−11  C→C♯".
+        let compact = available < if transpose == 0 { 810. } else { 920. };
         let drag_label = match drag_mode {
             _ if compact => "Drag",
             moss_project_model::DragMode::Overlap => "Drag: Overlap",
@@ -363,6 +369,20 @@ impl ProjectWindow {
                 .child(sign)
                 .child(slider.flex_shrink(1.0).min_w(px(24.0)))
         };
+        // Nobody should have to guess why the keyboard plays other notes.
+        let transpose = (transpose != 0).then(|| {
+            let mut text = transpose_text(transpose);
+            if compact {
+                text.truncate(text.find(' ').unwrap_or(text.len()));
+            }
+            let button = widgets::toggle_in(theme::cycle(), Popup::Transpose.id(), text, true)
+                .gap_1()
+                .child(widgets::chevron())
+                .tooltip(widgets::tip(
+                    "Keyboard Transpose, for MIDI keyboards and Musical Typing",
+                ));
+            self.popup_on(Popup::Transpose, button, window, cx)
+        });
         widgets::toolbar()
             .when(compact, |bar| bar.gap(px(3.)).px(px(3.)))
             .child(self.popup_bar(
@@ -390,6 +410,7 @@ impl ProjectWindow {
                     .child(pencil)
                     .child(scissors),
             )
+            .children(transpose)
             .child(div().flex_1())
             .child(widgets::group().child(self.popup_button(Popup::Drag, drag_label, window, cx)))
             .child(
@@ -908,6 +929,13 @@ impl ProjectWindow {
                         })
                     })
                     .into(),
+            ],
+            Popup::Transpose => vec![
+                vec![
+                    command::<KeyboardTransposeUp>(false),
+                    command::<KeyboardTransposeDown>(false),
+                ],
+                vec![command::<ResetKeyboardTranspose>(false)],
             ],
             Popup::Division => vec![
                 DIVISIONS

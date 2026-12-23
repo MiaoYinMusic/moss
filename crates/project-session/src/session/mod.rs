@@ -226,7 +226,7 @@ impl Session {
     }
 
     fn new(mut editor: Editor, mut setup: Setup) -> Result<Self, SessionError> {
-        setup.preferences.check_voice_volumes();
+        setup.preferences.check_ranges();
         editor.set_combined_undo_limit(moss_sharing::MAX_CHANGE);
         let temporary = editor.folder().is_none().then(temporary_folder);
         let store = open_store(&editor, temporary.as_deref())?;
@@ -1404,7 +1404,7 @@ impl Session {
 
     /// Uses other settings at once. If a device cannot be opened, the old ones stay.
     pub fn set_preferences(&mut self, mut new: Preferences) -> Result<(), SessionError> {
-        new.check_voice_volumes();
+        new.check_ranges();
         self.recording.check_preferences(&self.core, &new)?;
         let old = self.core.preferences.clone();
         if (&new.output, new.buffer_frames) != (&old.output, old.buffer_frames)
@@ -1418,6 +1418,7 @@ impl Session {
         if result.is_err() {
             self.core.preferences = old;
         }
+        self.set_keyboard_transpose(self.core.preferences.keyboard_transpose);
         self.core.update_metronome();
         if !self.core.preferences.hears_call {
             self.call.close(&mut self.core, &mut self.recording);

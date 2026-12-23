@@ -2767,6 +2767,30 @@ fn the_toolbar_fits_between_the_panels(cx: &mut TestAppContext) {
         "zoom-horizontal",
     ];
     lie_apart(&mut rig, middle, &all);
+    (rig.document).update(rig.cx, |w, _| w.session_mut().set_keyboard_transpose(-24));
+    rig.tick();
+    rig.frames();
+    lie_apart(
+        &mut rig,
+        middle,
+        &[&all[..], &[Popup::Transpose.id()]].concat(),
+    );
+
+    // The long labels come only where there is room for them, also with one more button.
+    (rig.timeline.clone()).update(rig.cx, |timeline, _| {
+        timeline.drag_mode = moss_project_model::DragMode::NoOverlap;
+    });
+    for semitones in [0, -11] {
+        (rig.document).update(rig.cx, |w, _| {
+            w.session_mut().set_keyboard_transpose(semitones);
+        });
+        rig.tick();
+        for width in (1120..1480).step_by(8) {
+            rig.cx.simulate_resize(size(px(width as f32), px(480.0)));
+            rig.frames();
+            lie_apart(&mut rig, width as f32 - SIDE_WIDTH, &all);
+        }
+    }
 }
 
 /// The tracks have almost no room here.
@@ -2962,6 +2986,89 @@ fn musical_typing_lights_the_roll_until_closed_or_the_window_loses_focus(cx: &mu
         r.tick();
         assert!(!held(&mut r));
     }
+}
+
+#[gpui::test]
+fn the_keyboard_transpose_is_seen_in_the_window_and_kept_on_this_mac(cx: &mut TestAppContext) {
+    use crate::commands::{KeyboardTransposeDown, KeyboardTransposeUp};
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.press("cmd-k", false);
+    r.tick();
+    let before = r.project(|p| p.clone());
+    let steps = |r: &mut Rig| {
+        r.cx.read(|cx| r.document.read(cx).session().history().len())
+    };
+    let history = steps(&mut r);
+    let saved = |r: &Rig| {
+        let (settings, _) = crate::settings::Settings::load(r.parts.folder()).unwrap();
+        settings.keyboard_transpose
+    };
+    let held = |r: &mut Rig, key| {
+        r.cx.read(|cx| r.shell.read(cx).roll.read(cx).key_is_held(key))
+    };
+    let chip = Popup::Transpose.id();
+    assert!(r.cx.debug_bounds(chip).is_none());
+
+    // A finger is down while it changes, from the menu bar and in the panel.
+    r.press("a", false);
+    r.cx.dispatch_action(KeyboardTransposeUp);
+    r.click_widget("transpose-up");
+    r.tick();
+    assert!(r.cx.debug_bounds(chip).is_some());
+    assert_eq!(saved(&r), 2);
+    assert!(held(&mut r, 60));
+    r.cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: Keystroke::parse("a").unwrap(),
+    });
+    r.tick();
+    assert!(!held(&mut r, 60));
+    r.press("a", false);
+    let send = |r: &mut Rig, message| {
+        r.parts.keyboards.inject(moss_project_session::MidiEvent {
+            source: 1,
+            host_time: 1,
+            channel: 0,
+            message,
+        });
+        r.tick();
+    };
+    let (key, velocity) = (64, 90);
+    send(&mut r, moss_midi_input::Message::NoteOn { key, velocity });
+    assert!(held(&mut r, 62) && held(&mut r, 66));
+    assert!(!held(&mut r, 60) && !held(&mut r, 64));
+    send(&mut r, moss_midi_input::Message::NoteOff { key, velocity });
+
+    r.click_widget(chip);
+    r.click_widget("Reset Keyboard Transpose");
+    r.tick();
+    assert!(r.cx.debug_bounds(chip).is_none());
+    assert_eq!(saved(&r), 0);
+    assert!(held(&mut r, 62), "until the finger goes up");
+    r.press("cmd-k", false);
+    r.tick();
+    assert!(!held(&mut r, 62));
+
+    // An agent has only the session.
+    (r.document).update(r.cx, |w, _| w.session_mut().set_keyboard_transpose(-5));
+    r.tick();
+    r.press("cmd-k", false);
+    r.press("a", false);
+    r.tick();
+    assert!(held(&mut r, 55));
+    r.click_widget(chip);
+    (r.document).update(r.cx, |w, _| w.session_mut().set_keyboard_transpose(0));
+    r.tick();
+    assert_eq!(r.shell(|shell| shell.open_popup), None);
+    r.cx.dispatch_action(KeyboardTransposeDown);
+    assert_eq!(saved(&r), -1);
+    (r.document).update(r.cx, |w, _| w.session_mut().set_keyboard_transpose(-7));
+    let shell = r.shell.clone();
+    r.cx.update(|window, cx| shell.update(cx, |shell, cx| shell.put_away(window, cx)));
+    assert_eq!(saved(&r), -7);
+    assert_eq!(steps(&mut r), history);
+    assert!(r.project(|p| *p == before));
 }
 
 #[gpui::test]

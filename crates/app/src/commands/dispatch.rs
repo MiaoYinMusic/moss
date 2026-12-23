@@ -49,6 +49,17 @@ impl ProjectWindow {
                 cx,
                 Self::toggle_auto_input,
             ))
+            .on_action(in_shell::<KeyboardTransposeUp>(cx, |this, cx| {
+                this.transpose_keyboard(1, cx);
+            }))
+            .on_action(in_shell::<KeyboardTransposeDown>(cx, |this, cx| {
+                this.transpose_keyboard(-1, cx);
+            }))
+            .when(self.keyboard_transpose(cx) != 0, |root| {
+                root.on_action(in_shell::<ResetKeyboardTranspose>(cx, |this, cx| {
+                    this.set_keyboard_transpose(0, cx);
+                }))
+            })
             .on_action(in_shell::<ToggleCountIn>(cx, Self::toggle_count_in))
             .on_action(in_shell::<ToggleMetronome>(cx, Self::toggle_metronome))
             .on_action(in_shell::<GoToEndOfLastRegion>(

@@ -259,6 +259,10 @@ impl ActionRunner {
             if !held.is_empty() {
                 fields.insert("held_keys".into(), json!(held));
             }
+            let semitones = session.preferences().keyboard_transpose;
+            if semitones != 0 {
+                fields.insert("keyboard_transpose".into(), json!(semitones));
+            }
         }
         let mut more = more;
         let meters = signatures["more"].as_u64().unwrap_or_default() as usize;

@@ -20,6 +20,7 @@ const LINK_HINT: &str = "Copy Link is for people you trust. Anyone with the link
 const SERVER_GUIDE: &str = "docs/en/guide/sharing-server.md";
 
 use crate::macos::{self, MicrophoneAccess};
+use crate::musical_typing;
 use crate::piano_roll::key_name;
 use crate::settings::plugins_tab::PluginsTab;
 use crate::settings::{AudioSettings, BUFFER_SIZES, COLORS, DELAYS, Settings};
@@ -48,7 +49,7 @@ pub trait Devices {
         None
     }
 
-    fn read_listening(&self, _settings: &mut Settings, _: &App) {}
+    fn read_live(&self, _settings: &mut Settings, _: &App) {}
 
     fn apply_settings(&self, _settings: &Settings, _: &mut App) -> Result<(), String> {
         Ok(())
@@ -172,8 +173,8 @@ pub fn change_settings(cx: &mut App, change: impl FnOnce(&mut Settings)) -> Resu
     let prefs = cx.global::<Preferences>();
     let (devices, current) = (prefs.devices.clone(), prefs.current.clone());
     let mut next = current.read(cx).clone();
-    // The last click in People may be newer than the last tick.
-    devices.read_listening(&mut next, cx);
+    // The last click in People, or an agent, may be newer than the last tick.
+    devices.read_live(&mut next, cx);
     change(&mut next);
     devices.apply_settings(&next, cx)?;
     current.update(cx, |settings, cx| {
@@ -196,20 +197,20 @@ pub fn save_settings(cx: &App) -> Result<(), String> {
     })
 }
 
-/// What is chosen for calls in the project's window. Returns whether it is new, and then
-/// [`save_settings`] has to follow.
-pub fn keep_call_settings(cx: &mut App, preferences: &moss_project_session::Preferences) -> bool {
+/// What is chosen for calls in the project's window, and the keyboard transpose of an
+/// agent. Returns whether it is new, and then [`save_settings`] has to follow.
+pub fn keep_live_settings(cx: &mut App, preferences: &moss_project_session::Preferences) -> bool {
     let Some(current) = cx.try_global::<Preferences>().map(|it| it.current.clone()) else {
         return false;
     };
-    let settings = current.read(cx);
-    if (settings.hears_call, &settings.voice_volumes)
-        == (preferences.hears_call, &preferences.voice_volumes)
-    {
+    let mut next = current.read(cx).clone();
+    next.set_live(preferences);
+    if next == *current.read(cx) {
         return false;
     }
-    current.update(cx, |settings, _| {
-        settings.set_listening(preferences);
+    current.update(cx, |settings, cx| {
+        *settings = next;
+        cx.notify();
     });
     true
 }
@@ -302,7 +303,7 @@ impl Tab {
         match self {
             Self::General => 344.0,
             Self::Audio => 600.0,
-            Self::Midi => 328.0,
+            Self::Midi => 416.0,
             Self::Plugins => 504.0,
             Self::Agents => 464.,
             Self::Sharing => 472.,
@@ -1099,7 +1100,19 @@ impl SettingsWindow {
                 list = list.child(hint(error.to_string()).text_color(theme::cycle()));
             }
         }
-        section("Inputs")
+        let transpose = musical_typing::transpose_control(
+            self.current.read(cx).keyboard_transpose,
+            cx.listener(|this, semitones: &i8, _, cx| {
+                this.change(cx, |s| s.keyboard_transpose = *semitones);
+            }),
+        );
+        let keyboard = section("Keyboard")
+            .child(row("Keyboard Transpose").child(transpose))
+            .child(row("").child(hint(
+                "Moves what you play on MIDI keyboards and with Musical Typing. You hear and \
+                 record the new notes.",
+            )));
+        let inputs = section("Inputs")
             .children(
                 self.devices
                     .midi_problem()
@@ -1114,7 +1127,13 @@ impl SettingsWindow {
             .child(hint(
                 "New keyboards are used automatically. Press a key or a pedal to see whether it \
                  arrives here.",
-            ))
+            ));
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(keyboard)
+            .child(inputs)
     }
 }
 
@@ -2295,6 +2314,26 @@ mod tests {
         let (key, velocity) = (60, 90);
         assert_eq!(describe(Message::NoteOn { key, velocity }), "Note C3 (90)");
         assert_eq!(describe(Message::PitchBend(-8192)), "Pitch bend (-8192)");
+    }
+
+    #[gpui::test]
+    fn the_keyboard_transpose_is_set_without_a_project(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("MIDI");
+        for (button, semitones) in [
+            ("transpose-up", 1),
+            ("transpose-up", 2),
+            ("transpose-down", 1),
+            ("transpose-down", 0),
+            ("transpose-down", -1),
+        ] {
+            rig.click(button);
+            assert_eq!(rig.saved().keyboard_transpose, semitones);
+            assert_eq!(
+                rig.saved().preferences().keyboard_transpose,
+                rig.saved().keyboard_transpose
+            );
+        }
     }
 
     #[gpui::test]
