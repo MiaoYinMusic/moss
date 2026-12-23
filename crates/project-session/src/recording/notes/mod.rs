@@ -564,7 +564,13 @@ impl NoteTake {
         let played_in = start.pass;
         if let Some(grid) = self.grid {
             (start, end) = self.quantized(start, end, released, grid);
-        } else if self.makes_takes() && released.pass > played_in && end - start.tick <= DOWNBEAT {
+        } else if self.makes_takes()
+            && released.pass > played_in
+            && end - start.tick <= DOWNBEAT
+            // As at a region edge, a late release alone belongs to the earlier pass.
+            && (released.pass > played_in + 1
+                || released.tick - self.jumps[played_in].1 > end - start.tick)
+        {
             start.pass += 1;
             start.tick = self.jumps[played_in].1;
             end = if released.pass == start.pass {

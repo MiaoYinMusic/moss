@@ -1517,24 +1517,32 @@ fn random_passes_keep_every_key_and_move_in_view_and_play_the_chosen_attacks() {
     for seed in 1..=1000 {
         let mut dice = Dice(seed);
         let mut p = dice.player();
-        p.take.grid = Some([BEAT / 4, BEAT, BAR][dice.draw(3) as usize]);
+        let grids = [None, Some(BEAT / 4), Some(BEAT), Some(BAR)];
+        p.take.grid = grids[dice.draw(4) as usize];
         let start = dice.draw(5) * BEAT / 2;
         p.take.from = start;
         p.cycle = Some((start, 3 * BAR));
         let last = dice.draw(4) as u32;
         let mut key = 60;
         let mut moves = Vec::new();
+        let mut held = Vec::<(Ticks, u8)>::new();
         for pass in 0..=last {
             let end = if pass == last {
                 start + 1 + dice.draw(3 * BAR - start)
             } else {
                 3 * BAR - 1
             };
-            let mut events = Vec::new();
+            let late = held.drain(..);
+            let late = late.map(|(over, key)| ((start + over).min(end), key, NoteKind::Off));
+            let mut events: Vec<_> = late.collect();
             for _ in 0..dice.draw(7) {
-                let start = start + dice.draw(end - start + 1);
-                events.push((start, key, ON));
-                events.push(((start + dice.draw(BEAT)).min(end), key, NoteKind::Off));
+                let down = start + dice.draw(end - start + 1);
+                let up = down + dice.draw(BEAT);
+                events.push((down, key, ON));
+                match up > end && pass < last {
+                    true => held.push((up - end, key)),
+                    false => events.push((up.min(end), key, NoteKind::Off)),
+                }
                 key += 1;
             }
             let tick = start + dice.draw(end - start + 1);
@@ -2796,6 +2804,104 @@ fn a_dry_or_wet_first_bar_leaves_the_pedal_of_the_untouched_second_region_alone(
             );
         }
     }
+}
+
+#[test]
+fn a_fill_before_the_jump_moves_only_if_more_of_the_hit_is_in_the_next_pass() {
+    let check = |before, after| {
+        let mut p = Player::of_takes(1);
+        p.tap(38, 0, BEAT);
+        p.play(ON, 45, heard(0, BAR - before));
+        p.play(NoteKind::Off, 45, heard(1, after));
+        p.tap(40, 1, 2 * BEAT);
+        p.take.look(heard(2, SHORTEST), 0., p.cycle);
+        let hit = |music: Vec<_>| music.into_iter().find(|&(_, _, key)| key == 45);
+        let second = hit(p.played());
+        p.choose(0, 0);
+        let first = hit(p.music());
+        let moved = before <= DOWNBEAT && after > before;
+        assert_eq!(
+            first,
+            (!moved).then_some((BAR - before, BAR, 45)),
+            "{before} {after}"
+        );
+        assert_eq!(second, moved.then_some((0, after, 45)), "{before} {after}");
+    };
+    for (bpm, early, late) in [
+        (120, 60, 5),
+        (120, 40, 20),
+        (120, 10, 50),
+        (60, 120, 10),
+        (60, 100, 30),
+        (120, 40, 40),
+    ] {
+        let ticks = |ms: Ticks| (ms * bpm * BEAT + 30_000) / 60_000;
+        check(ticks(early), ticks(late));
+    }
+    let mut dice = Dice(7);
+    for _ in 0..500 {
+        check(SHORTEST + dice.draw(EARLY), dice.draw(EARLY));
+    }
+}
+
+#[test]
+fn a_key_released_at_the_jump_does_not_drown_out_a_quiet_restrike() {
+    let mut p = Player::of_takes(1);
+    p.tap(48, 0, BEAT);
+    p.play(ON, 60, heard(0, BAR - DOWNBEAT));
+    p.play(NoteKind::Off, 60, heard(1, 0));
+    p.play(
+        NoteKind::On {
+            velocity: 40. / 127.,
+        },
+        60,
+        heard(1, 0),
+    );
+    p.play(NoteKind::Off, 60, heard(1, BEAT / 2));
+    p.tap(90, 1, 2 * BEAT);
+    p.take.look(heard(2, SHORTEST), 0., p.cycle);
+    p.played();
+    let strikes = |p: &Player| {
+        let music = p.editor.project().performance(p.track);
+        music
+            .notes
+            .iter()
+            .filter(|n| n.key == 60)
+            .map(|n| (n.start, n.end, n.velocity))
+            .collect::<Vec<_>>()
+    };
+    let second = strikes(&p);
+    p.choose(0, 0);
+    assert_eq!(
+        (strikes(&p), second),
+        (vec![(BAR - DOWNBEAT, BAR, 127)], vec![(0, BEAT / 2, 40)])
+    );
+}
+
+#[test]
+fn striking_before_the_jump_writes_a_different_recording_from_striking_on_it() {
+    let record = |at| {
+        let mut p = Player::of_takes(1);
+        let me = Person {
+            id: PersonId::from_raw(102),
+            name: "Anna".into(),
+            colour: None,
+        };
+        p.editor = Editor::with_session(me, 102 << 40, moss_project_model::Clock::fixed(1_000_000));
+        p.track = p
+            .editor
+            .add_track(TrackKind::Instrument, "Keys", None)
+            .unwrap();
+        p.take.track = p.track;
+        p.tap(48, 0, BEAT);
+        p.play(ON, 60, at);
+        p.play(NoteKind::Off, 60, heard(1, 154));
+        p.tap(90, 1, 2 * BEAT);
+        p.take.look(heard(2, SHORTEST), 0., p.cycle);
+        p.played();
+        p.editor.take_outgoing().pop().unwrap().to_bytes()
+    };
+    assert!(record(heard(0, BAR - 1690)) != record(heard(1, 0)));
 }
 
 #[test]
